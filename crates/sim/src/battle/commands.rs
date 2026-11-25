@@ -58,6 +58,8 @@ pub mod action {
     pub const TURN_START: usize = 1;
     pub const COUNTER: usize = 3;
     pub const TURN_END: usize = 6;
+    /// Poison bit (MsPoisonProcess).
+    pub const POISONED: usize = 8;
     /// An aeon's turn start.
     pub const AEON_TURN_START: usize = 0xc;
 }
@@ -195,7 +197,7 @@ fn set_command(b: &mut Battle, save: &mut [u8], slot: u8, record: &CommandRecord
 pub fn queue_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, kind: u8) {
     let slot = record[command::SLOT];
     if usize::from(slot) < r::FULL_SLOTS && kind <= 1 && !set_command(b, save, slot, record, kind) {
-        end_turn(b, slot);
+        end_turn(b, slot, false);
     }
 }
 
@@ -222,10 +224,17 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             return;
         }
         let slot = head.slot;
-        log::trace!("battle: MsCheckStatusBeforeAction for slot {slot:#x} is not run");
+        // 7af770: regeneration waits for the command cue to empty (or the effects, not modelled: none run).
+        match super::turn_status::regen_pending(b, usize::from(slot)) {
+            2 if !b.commands.cue.is_empty() => return,
+            _ => {}
+        }
+        let mut random = std::mem::take(&mut b.random);
+        super::turn_status::before_action(b, usize::from(slot), &mut random, &mut globals[0]);
+        b.random = random;
         b.commands.outcome = outcome(b);
         if b.records.get(usize::from(slot)).u8_at(r::DEATH_STATE) != 0 || b.commands.outcome != 0 {
-            end_turn(b, slot);
+            end_turn(b, slot, false);
             continue;
         }
         b.globals.chosen = slot;
@@ -386,15 +395,28 @@ pub fn run(
     let rec = b.records.get_mut(usize::from(slot));
     let n = rec.u8_at(r::IN_COMMAND_CUE).saturating_sub(1);
     rec.set_u8(r::IN_COMMAND_CUE, n);
-    end_turn(b, slot);
+    // The hits' reactions (MsSetDamage's requests: each target's entry 3, by the attacker).
+    for (target, by) in std::mem::take(&mut b.reactions) {
+        action_request(scripts, b, globals, target, by, action::COUNTER, false, Some(1));
+    }
+    // 78d980: the command's end: MsDeleteInputCue (marking poison), then MsPoisonProcess.
+    end_turn(b, slot, true);
     action_request(scripts, b, globals, slot, 0xff, action::TURN_END, false, Some(0));
+    // (run's caller holds the battle's streams in `random`.)
+    let bites = super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
+    if bites {
+        action_request(scripts, b, globals, slot, slot, action::POISONED, false, Some(1));
+    }
 }
 
 /// MsDeleteInputCue for the slot's turn: out of the input cue, and its next wait: the command's rank
 /// (+0xde8) × its turn ticks, halved and doubled by its status counters.
-pub fn end_turn(b: &mut Battle, slot: u8) {
+pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
     let Some(at) = b.turns.input_cue.iter().position(|e| e.slot == slot) else { return };
     let entry = b.turns.input_cue.remove(at);
+    // 7af800 (the threat's places, DAT c9fb: not set by anything ported), MsCheckStatusAfterInput, 7afb60.
+    super::turn_status::after_input(b);
+    super::turn_status::turn_gains(b.records.get_mut(usize::from(slot)));
     let ticks = {
         let agility = b.records.get(usize::from(slot)).u8_at(r::AGILITY);
         let index = r::clamp(i32::from(agility), 1, 0xff) - 1;
@@ -421,7 +443,8 @@ pub fn end_turn(b: &mut Battle, slot: u8) {
         let cost = r::clamp(wait, 0, 0xff) as u8;
         let v = rec.u8_at(r::CTB).wrapping_add(cost);
         rec.set_u8(r::CTB, v);
-        log::trace!("battle: MsCheckStatusAfterAction for slot {slot:#x} is not run");
+        super::turn_status::after_action(b, usize::from(slot));
+        let rec = b.records.get_mut(usize::from(slot));
         // 0078e5a0: the command's MP and overdrive are paid.
         let mp = r::clamp(rec.i32_at(r::MP) - i32::from(rec.u8_at(0x6cc)), 0, 9999);
         rec.set_i32(r::MP, mp);
@@ -435,6 +458,15 @@ pub fn end_turn(b: &mut Battle, slot: u8) {
             log::trace!("battle: MsUseChrMpLimit and MsLimitTidusLearn are not run");
         }
         rec.set_u16(0x6cc, 0);
+        // A poisoned record on the field, standing, is marked to take its poison as its command ends.
+        if poison_mark
+            && rec.u16_at(r::STATUS) & 8 != 0
+            && rec.u8_at(r::DEATH_STATE) == 0
+            && rec.u8_at(r::ACTIVE) != 0
+            && rec.u8_at(0xdf8) == 0
+        {
+            b.globals.poisoned = slot;
+        }
     }
 }
 

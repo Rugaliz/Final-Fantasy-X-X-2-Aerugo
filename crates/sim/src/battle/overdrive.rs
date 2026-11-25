@@ -1,6 +1,7 @@
 //! Overdrive charge (MsLimitUp) and the overdrive modes' events: what each mode (+0x5bb, the save record's
 //! +0x38) charges for, and the counts toward learning a mode (MsLimitTypeDamageCheck: save record +0x60 a u16
-//! count per mode, +0x88 the learned modes; the battle record +0x6f0 the modes counted this battle).
+//! count per mode, +0x88 the learned modes; the battle record +0x6f0 the modes counted since the last input,
+//! MsCheckStatusAfterInput clearing it).
 //!
 //! Mode numbers as the charge code tests them: 0 damage dealt, 1 an ally hurt, 2 damage taken, 3 healing an
 //! ally, 4–6 / 10 statuses, 7–9 kills, 0xb a victory, 0xc, 0xd every turn, 0xf a turn while weak, 0x10 a turn
@@ -74,7 +75,7 @@ pub fn charge(b: &mut Battle, slot: usize, amount: u32) -> u32 {
     gain
 }
 
-/// MsLimitTypeDamageCheck: once a battle per mode, an event of `mode` counts toward learning it (characters
+/// MsLimitTypeDamageCheck: once per input per mode, an event of `mode` counts toward learning it (characters
 /// 0–6 standing, or any with `anyway`): the save's count goes down; at 0 for a mode not learned, a mode is
 /// learned (DAT c02b, the message, set). Returns whether one was.
 pub fn count_mode(b: &mut Battle, save: &mut [u8], slot: usize, mode: u32, anyway: bool) -> bool {
@@ -164,6 +165,27 @@ pub fn on_hit(
         } else if mode == 0 || mode == 0x13 {
             log::error!("GAP: overdrive charge for damage dealt with no damage image (+0x6f4 is 0)");
         }
+    }
+}
+
+/// MsLimitTypeStatusCheck: a hit's statuses (`class80` of class 0x80 changed, the hit kind's bits) between
+/// `attacker` and `target`: a monster's on a character count modes 5 (status), 6 (kind bit 0), 10 (bit 1) for
+/// the target, even fallen; a character's on a monster mode 4.
+pub fn on_status(b: &mut Battle, save: &mut [u8], attacker: usize, target: usize, class80: u8, kind: u8) {
+    let a_monster = r::is_monster_slot(attacker);
+    let t_monster = r::is_monster_slot(target);
+    if a_monster && !t_monster {
+        if class80 > 0 {
+            mode_event(b, save, target, 5, true, 0x10);
+        }
+        if kind & 1 != 0 {
+            mode_event(b, save, target, 6, true, 0x10);
+        }
+        if kind & 2 != 0 {
+            mode_event(b, save, target, 10, true, 10);
+        }
+    } else if !a_monster && t_monster && class80 > 0 {
+        mode_event(b, save, attacker, 4, false, 0x10);
     }
 }
 

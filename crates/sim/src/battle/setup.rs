@@ -103,6 +103,7 @@ pub fn start(
         command_lists: Default::default(),
         item_lists: Default::default(),
         language_type: None,
+        reactions: Vec::new(),
     };
     b.area_id = b.encounter.area_id;
     log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");

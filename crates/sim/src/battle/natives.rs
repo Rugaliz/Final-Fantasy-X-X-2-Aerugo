@@ -48,6 +48,10 @@ pub struct BattleGlobals {
     pub battle_kind: u8,
     /// The character who stepped back for an aeon (DAT c9e9, MsExchangeChr; 0xff none).
     pub summoner: u8,
+    /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
+    pub poisoned: u8,
+    /// Battle 0x159/0: slot 0x14 has been hit, so slot 0x15 cannot fall (DAT c421ec, kept by 78e230).
+    pub first_monster_hit: bool,
     /// An overdrive mode was learned this battle (DAT c02b).
     pub mode_learned: bool,
     /// The command choice's GAP has been reported.
@@ -70,6 +74,8 @@ impl Default for BattleGlobals {
             choice_reported: false,
             battle_kind: 0,
             summoner: 0xff,
+            poisoned: 0xff,
+            first_monster_hit: false,
             mode_learned: false,
             monsters_fallen: 0,
             guards_on: true,

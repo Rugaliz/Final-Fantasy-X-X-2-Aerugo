@@ -714,6 +714,7 @@ pub fn apply_next_hit(
 ) -> bool {
     let mut left = false;
     let mut b_log = Vec::new();
+    let mut reacted = false;
     for k in 0..2 {
         let buffer = BUFFERS + k * BUFFER_SIZE;
         let rec = b.records.get(target);
@@ -728,25 +729,33 @@ pub fn apply_next_hit(
                 (rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x1c), rec.u8_at(buffer + 6) != 0)
             };
             super::overdrive::on_hit(b, save, attacker, target, hp, plain, counted);
-            let rec = b.records.get_mut(target);
-            rec.set_u8(r::LAST_ATTACKER, attacker as u8);
-            let kinds = rec.u16_at(hit + 0x18);
+            b.records.get_mut(target).set_u8(r::LAST_ATTACKER, attacker as u8);
+            let kinds = b.records.get(target).u16_at(hit + 0x18);
+            let mut hp_lost = 0;
             if kinds & 1 != 0 {
-                let dmg = rec.i32_at(hit + 0x20);
+                let dmg = b.records.get(target).i32_at(hit + 0x20);
                 b_log.push((attacker as u8, target as u8, dmg));
-                let hp = r::clamp(rec.i32_at(r::HP) - dmg, 0, rec.i32_at(r::MAX_HP));
-                rec.set_i32(r::HP, hp);
+                super::turn_status::change_hp(b, target, dmg);
+                let rec = b.records.get_mut(target);
                 let kept = rec.i32_at(0xf60) - dmg;
                 rec.set_i32(0xf60, kept);
+                hp_lost += dmg;
             }
+            let rec = b.records.get_mut(target);
             if kinds & 2 != 0 {
-                let mp = r::clamp(rec.i32_at(r::MP) - rec.i32_at(hit + 0x24), 0, rec.i32_at(r::MAX_MP));
-                rec.set_i32(r::MP, mp);
+                let v = rec.i32_at(hit + 0x24);
+                super::turn_status::change_mp(rec, v);
             }
             if kinds & 4 != 0 {
                 let w = r::clamp(i32::from(rec.u8_at(r::CTB)) + rec.i32_at(hit + 0x28), 0, 0xff);
                 rec.set_u8(r::CTB, w as u8);
             }
+            let (class80, hit_kind) = (rec.u8_at(hit + 4), rec.u8_at(hit + 3));
+            super::overdrive::on_status(b, save, attacker, target, class80, hit_kind);
+            let special = b.special();
+            let rec = b.records.get_mut(target);
+            let (before, regen_before, second_before) =
+                (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS + 0xa), rec.u8_at(0x617));
             let status = rec.u16_at(hit + 0x14);
             rec.set_u16(r::STATUS, status);
             for i in 0..0xd {
@@ -755,17 +764,49 @@ pub fn apply_next_hit(
             }
             let v = rec.u16_at(hit + 0x16);
             rec.set_u16(r::STATUS2, v);
+            let flags = rec.u8_at(hit + 6);
+            super::turn_status::limit_flags(rec, Some(flags));
+            if rec.u8_at(r::STATUS_COUNTERS + 0xa) != 0 && regen_before == 0 {
+                rec.set_u8(r::TICKS, 0);
+            }
             let falling = (rec.u16_at(r::STATUS) >> 2 & 1) as u8;
             rec.set_u8(r::FALLING, falling);
+            let now = rec.u16_at(r::STATUS);
+            if (now ^ before) & 1 != 0 {
+                super::turn_status::alive_change(rec, special);
+            }
+            if (now ^ before) >> 2 & 1 != 0 {
+                log::error!("GAP: battle petrification's change (78e150) is not ported");
+            }
+            if (rec.u8_at(0x617) ^ second_before) & 1 != 0 {
+                log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
+            }
+            if (now ^ before) >> 11 & 1 != 0 {
+                super::turn_status::defense_ends(b, target);
+            }
+            let rec = b.records.get_mut(target);
+            if rec.u16_at(r::ABILITY_WORDS) & 0x800 != 0 {
+                log::error!("GAP: battle Auto-Med (MsAutoCureProcess) is not ported");
+            }
+            if hp_lost > 0 && rec.u16_at(r::ABILITY_WORDS) & 0x400 != 0 {
+                log::error!("GAP: battle Auto-Potion (MsAutoPotionProcess) is not ported");
+            }
+            super::setup::weak_state(rec, special);
             rec.set_u8(buffer, applied + 1);
+            reacted = true;
             log::trace!(
-                "battle: the hit's numbers, sounds and reactions (MsNumberRegist, 79eff0) are not shown"
+                "battle: the hit's numbers, sounds and motions (MsNumberRegist, 79eff0, 78ca20) are not shown"
             );
         }
         let rec = b.records.get(target);
         if rec.u8_at(buffer) < rec.u8_at(buffer + 1) {
             left = true;
         } else {
+            if reacted {
+                // The target's reaction (its action entry 3, by the attacker).
+                b.records.get_mut(target).set_u8(0x6dd, 0);
+                b.reactions.push((target as u8, attacker as u8));
+            }
             // The buffer is done (7ac600 frees it).
             b.records.get_mut(target).set_u8(buffer + 2, 0xff);
         }

@@ -33,6 +33,7 @@ pub mod records;
 pub mod scripts;
 pub mod setup;
 pub mod status;
+pub mod turn_status;
 pub mod turns;
 
 use std::ops::Range;
@@ -250,6 +251,8 @@ pub struct Battle {
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's
     /// order: 703f), requested when the frame next can.
     pub pending_events: Vec<(usize, usize, bool)>,
+    /// Hit reactions to request (target, attacker: MsSetDamage's MsActionRequest entry 3).
+    pub reactions: Vec<(u8, u8)>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The random streams while the battle's frame runs (the field's, swapped in; the natives draw from them).
@@ -257,6 +260,11 @@ pub struct Battle {
 }
 
 impl Battle {
+    /// The battle's label (MsDamageCheckDeath, 7024): the area id << 16 | the formation.
+    pub fn label(&self) -> u32 {
+        u32::from(self.area_id) << 16 | u32::from(self.encounter.battle.formation_id)
+    }
+
     /// The formation chunk's flag the record set-up reads.
     pub fn special(&self) -> bool {
         self.file.chunk(battle_chunk::FORMATION).get(formation::SPECIAL).is_some_and(|&b| b != 0)
