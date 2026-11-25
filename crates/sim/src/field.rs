@@ -2929,6 +2929,7 @@ impl Event {
                     &mut self.state.rng_streams,
                     &percents,
                 );
+                crate::battle::commands::end_check(scripts, battle, globals);
             }
             return;
         }
@@ -3124,6 +3125,11 @@ impl Event {
     /// the monsters are gone.
     pub fn battle_outcome(&self) -> u8 {
         self.state.battle_state.as_ref().map_or(0, |b| b.commands.outcome)
+    }
+
+    /// The battle is over and written back to the save (its outcome); the host ends it.
+    pub fn battle_finished(&self) -> Option<u8> {
+        self.state.battle_state.as_ref().and_then(|b| b.finished)
     }
 
     /// The character waiting for the player's command, if any.

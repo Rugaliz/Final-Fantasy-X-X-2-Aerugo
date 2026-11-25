@@ -331,11 +331,15 @@ pub fn run(
                 let targets = record.u32_at(0x10 + index * 0x10);
                 for t in 0..r::FULL_SLOTS {
                     if targets >> t & 1 != 0 {
-                        while super::hits::apply_next_hit(b, usize::from(slot), index as u8, t) {}
+                        while super::hits::apply_next_hit(b, usize::from(slot), index as u8, t, random) {}
                     }
                 }
             }
         }
+    }
+    // MsInsertCommandCue: a character that ran a command shares the AP.
+    if usize::from(slot) < 8 {
+        b.spoils.acted[usize::from(slot)] = true;
     }
     b.commands.outcome = outcome(b);
     b.commands.cue.remove(0);
@@ -429,4 +433,36 @@ pub fn script_command(b: &mut Battle, slot: u8, id: u16, targets: u32) -> bool {
     b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, kept);
     b.commands.from_scripts[command::SET] += 1;
     true
+}
+
+/// The end's battle event entry by outcome (MsVoiceStanby phase 0x1d): 0x43 the party gone, 0x42 (2), 0x44
+/// (3, 5), 0x45 the monsters gone.
+fn end_entry(outcome: u8) -> Option<usize> {
+    match outcome {
+        1 => Some(0x43),
+        2 => Some(0x42),
+        3 | 5 => Some(0x44),
+        4 => Some(0x45),
+        _ => None,
+    }
+}
+
+/// MsVoiceStanby as far as ported: once the outcome is known and no command is left, the end's battle event
+/// entry runs, then the battle is written back and paid out (the waits for sounds, motions, the fades and the
+/// end screen are not modelled).
+pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    if b.finished.is_some() || !b.commands.cue.is_empty() {
+        return;
+    }
+    b.commands.outcome = outcome(b);
+    if b.commands.outcome == 0 {
+        return;
+    }
+    if let Some(entry) = end_entry(b.commands.outcome)
+        && let Some(w) = scripts::request(scripts, b, 0, None, entry)
+    {
+        scripts::run_now(scripts, b, globals, w);
+    }
+    let result = super::end::finish(b, &mut globals[0]);
+    b.finished = Some(result);
 }

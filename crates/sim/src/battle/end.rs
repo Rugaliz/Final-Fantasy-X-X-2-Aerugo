@@ -1,0 +1,214 @@
+//! The battle's spoils and its end.
+//!
+//! Every monster that falls adds its rewards (7990d0, from its file's rewards record: +0 gil, +2 AP (+4 when
+//! overkilled), two drops with chances +8 / +9, items +0xc (normal, rare) and amounts +0x14, the overkill
+//! ones at +0x18 / +0x20, an equipment chance +0xb) to the spoils (DAT 2310ea0). At the end MsBtlGetTerm keeps
+//! the AP only of characters who acted and still stand, 785fc0 writes the records back to the save, and the
+//! end screen pays the spoils out (AP into sphere levels, chr_gain_ap).
+
+use super::Battle;
+use super::records::{self as r, Fields};
+use crate::field::rng_streams::RngStreams;
+
+/// The spoils (DAT 2310ea0).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spoils {
+    /// In the battle at some point (+0, per character and aeon).
+    pub appeared: [bool; r::PARTY_SLOTS],
+    /// Ran a command (+0x24, characters).
+    pub acted: [bool; r::PARTY_SLOTS],
+    /// The AP at the battle's start (+0x38) and now (+0x80).
+    pub ap_start: [i32; r::PARTY_SLOTS],
+    pub ap: [i32; r::PARTY_SLOTS],
+    pub gil: i32,
+    /// Up to eight item stacks (+0xd4 ids, +0xe4 amounts, 99 at most).
+    pub items: Vec<(u16, u8)>,
+}
+
+/// 798ac0: an item joins the spoils.
+fn add_item(spoils: &mut Spoils, id: u16, amount: i32) {
+    if id == 0 || amount < 1 {
+        return;
+    }
+    if let Some(e) = spoils.items.iter_mut().find(|e| e.0 == id) {
+        e.1 = r::clamp(i32::from(e.1) + amount, 0, 99) as u8;
+        return;
+    }
+    if spoils.items.len() < 8 {
+        spoils.items.push((id, r::clamp(amount, 0, 99) as u8));
+    }
+}
+
+/// MsApUp: a record's share of a monster's AP (none escaped; none with ability word 2 bit 6; doubled with
+/// bit 4, tripled with bit 5 while standing on the field). Returns the gil factor (2 with bit 14).
+fn ap_up(rec: &[u8], ap: &mut i32, base: u32, gil_factor: i32) -> i32 {
+    if rec.u8_at(r::ESCAPED) != 0 {
+        return gil_factor;
+    }
+    let words = rec.u16_at(0x6be);
+    let mut gain = if words & 0x40 != 0 { 0 } else { base };
+    let mut factor = gil_factor;
+    if rec.u8_at(r::ACTIVE) != 0 && rec.u8_at(r::DEATH_STATE) == 0 {
+        if words & 0x4000 != 0 {
+            factor = 2;
+        }
+        if words & 0x20 != 0 {
+            gain *= 3;
+        } else if words & 0x10 != 0 {
+            gain *= 2;
+        }
+    }
+    *ap = r::clamp(ap.wrapping_add(gain as i32), 0, 999_999_999);
+    factor
+}
+
+/// 7990d0: a fallen monster's rewards into the spoils. `status2` is its second status word as it fell.
+pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u16, random: &mut RngStreams) {
+    let rewards = b.records.rewards[monster * r::REWARD_SIZE..(monster + 1) * r::REWARD_SIZE].to_vec();
+    let overkilled = b.records.get(monster).u8_at(0xf5f) != 0;
+    let (ap, items_at, amounts_at) =
+        if overkilled { (rewards.u16_at(4), 0x18, 0x20) } else { (rewards.u16_at(2), 0xc, 0x14) };
+    let gil = i32::from(rewards.u16_at(0));
+    let mut factor = 1;
+    for slot in 0..r::PARTY_SLOTS {
+        let rec = b.records.get(slot);
+        factor = ap_up(rec, &mut b.spoils.ap[slot], u32::from(ap), factor);
+    }
+    if b.records.get(monster).u8_at(0x701) == 2 {
+        log::error!("GAP: battle bribe spoils (7990d0's bribe branch) are not ported");
+    } else {
+        b.spoils.gil = r::clamp(factor * gil + b.spoils.gil, 0, 999_999_999);
+        for k in 0..2 {
+            let chance = i32::from(rewards.u8_at(8 + k));
+            if (random.next(10) as i32) % 0xff >= chance {
+                continue;
+            }
+            let rare = usize::from(random.next(11) & 0xff < 0x20);
+            let mut id = rewards.u16_at(items_at + 2 * (2 * k + rare));
+            let amount = i32::from(rewards.u8_at(amounts_at + 2 * k + rare));
+            // A monster that fell under one of five statuses drops that status's item instead.
+            id = match status2 {
+                s if s & 2 != 0 => 0x2046,
+                s if s & 4 != 0 => 0x2047,
+                s if s & 8 != 0 => 0x2048,
+                s if s & 0x10 != 0 => id,
+                s if s & 0x20 != 0 => 0x2049,
+                _ => id,
+            };
+            add_item(&mut b.spoils, id, amount);
+        }
+    }
+    let equipment_chance = i32::from(rewards.u8_at(0xb));
+    if (random.next(10) as i32) % 0xff < equipment_chance {
+        log::error!("GAP: battle equipment drops (MsGetItem) are not ported");
+    }
+    let _ = killer;
+}
+
+/// MsBtlGetTerm: only characters who acted and stand keep their AP.
+fn settle(b: &mut Battle) {
+    for slot in 0..r::PARTY_SLOTS {
+        let rec = b.records.get(slot);
+        if !b.spoils.acted[slot] || rec.u8_at(r::DEATH_STATE) != 0 || rec.u8_at(r::FALLING) != 0 {
+            b.spoils.ap[slot] = b.spoils.ap_start[slot];
+        }
+        if b.spoils.appeared[slot] {
+            log::trace!("battle: the save's battle count for slot {slot:#x} (MsSaveAddInfoData) is not kept");
+        }
+    }
+}
+
+/// Save offsets the end writes.
+mod save {
+    pub const PARTY: usize = 0x3d58;
+    pub const RECORDS: usize = 0x55cc;
+    pub const RECORD_SIZE: usize = 0x94;
+}
+
+/// 785fc0 with 786930 / 7860b0: the records back into the save: equipment, HP (a fallen character with no
+/// +0x6d8 countdown comes back with 1), MP, the countdown, overdrive mode / charge / maximum; the party order.
+fn write_back(b: &Battle, save: &mut [u8]) {
+    for slot in 0..r::PARTY_SLOTS {
+        let rec = b.records.get(slot);
+        let base = save::RECORDS + slot * save::RECORD_SIZE;
+        save.set_u8(base + 0x2d, rec.u8_at(r::WEAPON));
+        save.set_u8(base + 0x2e, rec.u8_at(r::ARMOUR));
+        let mut countdown = u32::from(rec.u8_at(0x6d8));
+        let mut hp = if rec.i32_at(r::HP) < 1 && countdown == 0 { 1 } else { rec.i32_at(r::HP) };
+        let mut mp = rec.i32_at(r::MP);
+        if countdown != 0 {
+            countdown -= 1;
+            if countdown == 0 {
+                hp = save.i32_at(base + 0x24);
+                mp = save.i32_at(base + 0x28);
+            }
+        }
+        save.set_u8(base + 0x3d, countdown as u8);
+        save.set_i32(base + 0x1c, r::clamp(hp, 0, save.i32_at(base + 0x24)));
+        save.set_i32(base + 0x20, r::clamp(mp, 0, save.i32_at(base + 0x28)));
+        save.set_u8(base + 0x38, rec.u8_at(r::OVERDRIVE_MODE));
+        save.set_u8(base + 0x39, rec.u8_at(r::OVERDRIVE));
+        save.set_u8(base + 0x3a, rec.u8_at(r::OVERDRIVE_MAX));
+    }
+    save[save::PARTY..save::PARTY + 3].copy_from_slice(&b.front_line[..3]);
+    save[save::PARTY + 3..save::PARTY + 3 + 20].copy_from_slice(&b.reserve_order);
+}
+
+/// chr_gain_ap (784610): AP into a character's record (+0x14 total, +0x18 toward the next level), sphere
+/// levels (+0x3b) gained while the level's need (784e90, from ply_rom +0x11..+0x14) is met, up to 99.
+pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i32) {
+    let base = save::RECORDS + slot * save::RECORD_SIZE;
+    let gain = r::clamp(ap, 0, 999_999_999);
+    let total = r::clamp(save.i32_at(base + 0x14).wrapping_add(gain), 0, 999_999_999);
+    save.set_i32(base + 0x14, total);
+    let mut toward = r::clamp(save.i32_at(base + 0x18).wrapping_add(gain), 0, 999_999_999) as u32;
+    save.set_u32(base + 0x18, toward);
+    let need = |save: &[u8]| -> u32 {
+        let rom =
+            super::kernel_record(&tables.ply_rom, slot as u32).map(|k| k.bytes.to_vec()).unwrap_or_default();
+        let level = u32::from(save.u8_at(base + 0x3c)) + u32::from(save.u8_at(base + 0x3b));
+        if level < 0x65 {
+            u32::from(rom.u8_at(0x13)) * (level + 1)
+                + (u32::from(rom.u8_at(0x11)) * level * level * level) / 100
+                + (u32::from(rom.u8_at(0x12)) * level * level) / 10
+        } else {
+            rom.u32_at(0x14)
+        }
+    };
+    let mut needed = need(save);
+    while needed <= toward {
+        if (needed as i32) < 1 || save.u8_at(base + 0x3b) > 0x62 {
+            return;
+        }
+        toward -= needed;
+        save.set_u32(base + 0x18, toward);
+        let lv = r::clamp(i32::from(save.u8_at(base + 0x3b)) + 1, 0, 99) as u8;
+        save.set_u8(base + 0x3b, lv);
+        needed = need(save);
+    }
+}
+
+/// The end once the outcome is known: settle the spoils, write the records back and pay the spoils out (the
+/// end screen itself is not shown). Returns the battle's result for the host (7928d0's).
+pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
+    settle(b);
+    write_back(b, save);
+    if b.commands.outcome == 4 || b.commands.outcome == 2 {
+        crate::items::add_gil(save, b.spoils.gil);
+        for &(id, n) in &b.spoils.items {
+            crate::items::add_item(save, id, i32::from(n));
+        }
+        if let Some(tables) = b.tables.clone() {
+            for slot in 0..8 {
+                if b.spoils.ap[slot] > 0 {
+                    gain_ap(&tables, save, slot, b.spoils.ap[slot]);
+                }
+            }
+        }
+        log::error!("GAP: the battle's end screen (the spoils window, 8ba390) is not shown");
+    }
+    if b.commands.outcome == 1 || b.commands.outcome == 3 {
+        log::error!("GAP: the party fell: the game over (AtelJumpGameOver) is not ported");
+    }
+    b.commands.outcome
+}

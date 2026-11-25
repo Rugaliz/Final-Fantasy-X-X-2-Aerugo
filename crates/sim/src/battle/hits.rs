@@ -510,7 +510,13 @@ fn calculate_hit(
 /// MsSetDamage, the HP part: the next hit of every buffer the attacker's command filled is applied (HP, then
 /// the status words it carries), the falling flag follows status bit 2, and the target falls at 0 HP
 /// (78c740). Returns whether hits are left.
-pub fn apply_next_hit(b: &mut Battle, attacker: usize, index: u8, target: usize) -> bool {
+pub fn apply_next_hit(
+    b: &mut Battle,
+    attacker: usize,
+    index: u8,
+    target: usize,
+    random: &mut RngStreams,
+) -> bool {
     let mut left = false;
     for k in 0..2 {
         let buffer = BUFFERS + k * BUFFER_SIZE;
@@ -563,14 +569,14 @@ pub fn apply_next_hit(b: &mut Battle, attacker: usize, index: u8, target: usize)
         }
     }
     if !left {
-        falls(b, attacker, target);
+        falls(b, attacker, target, random);
     }
     left
 }
 
 /// 78c740 as far as ported: a record in the battle at 0 HP (or with status word 2 bit 8) that has not fallen
 /// falls: the death state, the knocked-out bit, its killer, the monsters' kill count.
-pub fn falls(b: &mut Battle, attacker: usize, target: usize) -> bool {
+pub fn falls(b: &mut Battle, attacker: usize, target: usize, random: &mut RngStreams) -> bool {
     let rec = b.records.get(target);
     let kind = if rec.u16_at(r::STATUS2) >> 8 & 1 != 0 {
         2
@@ -582,6 +588,7 @@ pub fn falls(b: &mut Battle, attacker: usize, target: usize) -> bool {
     if rec.u8_at(r::IN_BATTLE) == 0 || kind == 0 || rec.u8_at(r::DEATH_STATE) != 0 {
         return false;
     }
+    let status2 = rec.u16_at(r::STATUS2);
     let rec = b.records.get_mut(target);
     let mut look = rec.u8_at(0x701);
     if look == 0 && kind == 2 {
@@ -595,6 +602,10 @@ pub fn falls(b: &mut Battle, attacker: usize, target: usize) -> bool {
     rec.set_u16(r::STATUS, status);
     if r::is_monster_slot(target) {
         b.globals.monsters_fallen = b.globals.monsters_fallen.wrapping_add(1);
+        if rec.i32_at(0xf60) < 1 {
+            rec.set_u8(0xf5f, 1);
+        }
+        super::end::monster_rewards(b, attacker, target, status2, random);
     }
     log::error!(
         "GAP: battle falling: the save's kill counts, captures, overkill, the clear of statuses and the fall motion (78c740) are not ported"

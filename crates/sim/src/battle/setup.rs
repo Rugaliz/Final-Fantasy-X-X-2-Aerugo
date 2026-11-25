@@ -94,14 +94,21 @@ pub fn start(
         turns: Default::default(),
         commands: Default::default(),
         tables: None,
+        spoils: Default::default(),
+        finished: None,
     };
     b.area_id = b.encounter.area_id;
     log::error!(
         "GAP: battle set-up: the damage image (MsSetChrImageDamageAttack), the command lists (MsSetRamChrAbility) and the weapons are not ported"
     );
     set_records(&mut b, inputs.tables, save);
-    // Read step 10.
+    // Read step 10, then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);
+    for slot in 0..r::PARTY_SLOTS {
+        if b.records.get(slot).u8_at(r::ACTIVE) != 0 {
+            b.spoils.appeared[slot] = true;
+        }
+    }
     count_battle(save);
     read_monsters(&mut b, inputs)?;
     set_monster_records(&mut b, inputs.tables, random);

@@ -23,6 +23,7 @@
 
 pub mod commands;
 pub mod damage;
+pub mod end;
 pub mod hits;
 pub mod natives;
 pub mod records;
@@ -219,6 +220,9 @@ pub struct Battle {
     pub commands: commands::Commands,
     /// The kernel tables (the turn end reads ctb_base).
     pub tables: Option<Arc<BattleTables>>,
+    pub spoils: end::Spoils,
+    /// The battle is over (7928d0's result) and written back.
+    pub finished: Option<u8>,
 }
 
 impl Battle {
