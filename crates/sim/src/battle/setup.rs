@@ -101,9 +101,12 @@ pub fn start(
         pending_events: Vec::new(),
         messages: Vec::new(),
         command_lists: Default::default(),
+        item_lists: Default::default(),
     };
     b.area_id = b.encounter.area_id;
     log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");
+    // MsBattleExe's 7906a0: the Item and Use lists.
+    super::inventory::set_up_lists(&mut b, inputs.tables, save);
     set_records(&mut b, inputs.tables, save);
     // Read step 10, then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);

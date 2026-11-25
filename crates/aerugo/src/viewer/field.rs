@@ -106,7 +106,7 @@ pub struct FieldView {
     /// The pause menu is open (game screen).
     pause_menu: bool,
     /// The battle command picked in the stand-in battle menu, waiting for its target.
-    battle_pick: Option<(u16, String)>,
+    battle_pick: Option<([u16; 2], String)>,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -820,12 +820,12 @@ impl FieldView {
                                             ui.collapsing(format!("{} ({:#06x})", e.name, e.id), |ui| {
                                                 for (id, name) in &e.list {
                                                     if ui.button(format!("{name} ({id:#06x})")).clicked() {
-                                                        pick = Some((*id, name.clone()));
+                                                        pick = Some(([e.id, *id], name.clone()));
                                                     }
                                                 }
                                             });
                                         }
-                                        Some(w) if own_list_window(w) => {
+                                        Some(_) if e.listed => {
                                             ui.add_enabled(
                                                 false,
                                                 egui::Button::new(format!("{} (empty)", e.name)),
@@ -842,7 +842,7 @@ impl FieldView {
                                         }
                                         None => {
                                             if ui.button(format!("{} ({:#06x})", e.name, e.id)).clicked() {
-                                                pick = Some((e.id, e.name.clone()));
+                                                pick = Some(([e.id, 0xff], e.name.clone()));
                                             }
                                         }
                                     }
@@ -1783,9 +1783,4 @@ fn read_prebg_quads(vfs: &Vfs, path: &str) -> Vec<PreBgQuad> {
         out.push(PreBgQuad { scene, layer, z, rect: [x0, y0, x1, y1], uv: [tl, br], texture });
     }
     out
-}
-
-/// A window kind that shows one of the slot's own lists (so an entry without one is empty, not unported).
-fn own_list_window(window: u8) -> bool {
-    aerugo_sim::battle::command_lists::window_list(window).is_some()
 }

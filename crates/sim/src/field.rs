@@ -3136,9 +3136,10 @@ impl Event {
     }
 
     /// The player's command for the waiting character (what the battle menu returns).
-    pub fn battle_command(&mut self, command: u16, targets: u32) {
+    /// `command` is the menu entry and what its window chose (0xff for an entry with none).
+    pub fn battle_command(&mut self, command: [u16; 2], targets: u32) {
         if let Some(b) = self.state.battle_state.as_mut() {
-            crate::battle::commands::player_command(b, command, targets);
+            crate::battle::commands::player_command(b, &mut self.vm.memory.global[0], command, targets);
         }
     }
 
@@ -3154,7 +3155,7 @@ impl Event {
 
     /// A combatant's battle menus (the command lists): the top menu, the overdrive menu and the side menu. An
     /// entry whose kind (kernel +0x16 bits 3 / 4: the submenu entries, Item, Switch, Weapon, Armor…) opens a
-    /// window (+0x17) carries that window's list when it is one of the slot's own (MsGetSaveWindow).
+    /// window (+0x17) carries that window's list when it is ported (MsGetSaveWindow), items with how many are held.
     pub fn battle_menus(&self, slot: usize) -> Vec<(&'static str, Vec<crate::battle::MenuEntry>)> {
         use crate::battle::command_lists::{self as lists, List};
         use crate::battle::records::Fields;
@@ -3196,13 +3197,23 @@ impl Event {
                         .flatten();
                     let window =
                         k.and_then(|k| (k.bytes.u8_at(0x16) & 0x18 != 0).then(|| k.bytes.u8_at(0x17)));
-                    let list = window
-                        .and_then(lists::window_list)
-                        .map(|l| {
-                            b.command_lists.commands(slot, l).into_iter().map(|e| (e, name(e))).collect()
+                    // MsGetSaveWindow: 6 the Item list, 0x11 the Use list, others the slot's own lists.
+                    let ids: Option<Vec<u16>> = match window {
+                        Some(6) => Some(b.item_lists.item.clone()),
+                        Some(0x11) => Some(b.item_lists.usable.clone()),
+                        w => w.and_then(lists::window_list).map(|l| b.command_lists.commands(slot, l)),
+                    };
+                    let listed = ids.is_some();
+                    let list = ids
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|&e| e != lists::EMPTY)
+                        .map(|e| match e >> 12 {
+                            2 => (e, format!("{} ×{}", name(e), crate::items::item_count(save, e))),
+                            _ => (e, name(e)),
                         })
-                        .unwrap_or_default();
-                    crate::battle::MenuEntry { id, name: name(id), window, list }
+                        .collect();
+                    crate::battle::MenuEntry { id, name: name(id), window, listed, list }
                 })
                 .collect()
         };

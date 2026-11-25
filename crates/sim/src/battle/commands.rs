@@ -170,7 +170,7 @@ pub fn action_request(
 }
 
 /// MsSetBtlCommand: a command joins the command cue.
-fn set_command(b: &mut Battle, slot: u8, record: &CommandRecord, kind: u8) -> bool {
+fn set_command(b: &mut Battle, save: &mut [u8], slot: u8, record: &CommandRecord, kind: u8) -> bool {
     if b.commands.cue.len() >= COMMAND_CUE_SIZE {
         return false;
     }
@@ -186,14 +186,15 @@ fn set_command(b: &mut Battle, slot: u8, record: &CommandRecord, kind: u8) -> bo
     c[6] = 0;
     c[7] = 0;
     b.commands.cue.push(c);
-    log::trace!("battle: MsUseItem for the new command is not run");
+    // MsUseItem: the command's items leave the inventory now.
+    super::inventory::use_items(b, save, slot, record, -1);
     true
 }
 
 /// 792d60: queue a command for its slot (or drop the slot's turn when the cue is full).
-pub fn queue_command(b: &mut Battle, record: &CommandRecord, kind: u8) {
+pub fn queue_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, kind: u8) {
     let slot = record[command::SLOT];
-    if usize::from(slot) < r::FULL_SLOTS && kind <= 1 && !set_command(b, slot, record, kind) {
+    if usize::from(slot) < r::FULL_SLOTS && kind <= 1 && !set_command(b, save, slot, record, kind) {
         end_turn(b, slot);
     }
 }
@@ -254,7 +255,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             log::error!("GAP: battle auto-command (799cd0) is not ported");
         } else if counter != 0 {
             // Under the first status counter the record queues an empty command its scripts fill.
-            queue_command(b, &record, head.kind);
+            queue_command(b, &mut globals[0], &record, head.kind);
         } else if status & 0x400 != 0 {
             log::error!("GAP: battle command under status bit 10 (MsGetComInfo) is not ported");
         } else if status & 0x300 != 0 {
@@ -262,7 +263,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
         } else if monster {
             // 792120: a formation monster's command comes from its action scripts when it runs (slot 0xe's
             // random rule does not apply to monster slots).
-            queue_command(b, &record, head.kind);
+            queue_command(b, &mut globals[0], &record, head.kind);
         } else {
             if slot == 0xe {
                 log::error!("GAP: battle slot 0xe's random command rule (792120, stream 0x11) is not ported");
@@ -279,17 +280,17 @@ fn is_aeon(b: &Battle, slot: u8) -> bool {
 }
 
 /// The player's command for the character waiting (what the menu returns): `command` with `targets`.
-pub fn player_command(b: &mut Battle, command: u16, targets: u32) {
+pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], targets: u32) {
     let Some(slot) = b.commands.awaiting_input.take() else { return };
     let mut record: CommandRecord = [0; COMMAND_SIZE];
     record[command::SLOT] = slot;
-    record.set_u16(8, command);
-    record.set_u16(10, 0xff);
+    record.set_u16(8, command[0]);
+    record.set_u16(10, command[1]);
     record.set_u32(0x10, targets);
     // One command in the record.
     record[command::SET] = 1;
     let kind = b.turns.input_cue.first().map_or(0, |e| e.kind);
-    queue_command(b, &record, kind);
+    queue_command(b, save, &record, kind);
 }
 
 /// MsBtlReadManage, so far: the head command runs its action scripts (the command entry) and ends the turn; the
@@ -321,6 +322,9 @@ pub fn run(
         record[command::STATE] = keep_state;
     }
     let index = usize::from(record[2]);
+    // Whether the command happened (MsBtlReadManage's local_10): paid, its targets kept, and after the
+    // calculation either no targets were asked for or some remain.
+    let mut happened = false;
     if let Some(tables) = b.tables.clone()
         && record[command::SET] != 0
         && super::hits::can_pay(&tables, b, &record, index)
@@ -339,7 +343,10 @@ pub fn run(
                 paid_gil: 0,
                 percents,
             };
-            if super::hits::calculate(&mut ctx, b, &mut record, index) {
+            let calculated = super::hits::calculate(&mut ctx, b, &mut record, index);
+            happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0
+                || record.u32_at(0x10 + index * 0x10) != 0;
+            if calculated {
                 if !b.globals.command_reported {
                     b.globals.command_reported = true;
                     log::error!(
@@ -361,6 +368,11 @@ pub fn run(
                 }
             }
         }
+    }
+    if !happened {
+        // MsUseItem: the items come back.
+        super::inventory::use_items(b, &mut globals[0], slot, &record, 1);
+        log::trace!("battle: the command did not happen (its messages, 0x3017 / 0x300e, are not shown)");
     }
     // MsInsertCommandCue: a character that ran a command shares the AP.
     if usize::from(slot) < 8 {

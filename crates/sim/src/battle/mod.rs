@@ -26,6 +26,7 @@ pub mod commands;
 pub mod damage;
 pub mod end;
 pub mod hits;
+pub mod inventory;
 pub mod natives;
 pub mod overdrive;
 pub mod records;
@@ -206,6 +207,8 @@ pub struct MenuEntry {
     pub id: u16,
     pub name: String,
     pub window: Option<u8>,
+    /// The window's list is ported (so an empty `list` is an empty window).
+    pub listed: bool,
     pub list: Vec<(u16, String)>,
 }
 
@@ -237,6 +240,8 @@ pub struct Battle {
     pub finished: Option<u8>,
     /// Battle messages shown (window, text index into the battle's text file, x, y, flags; 7042) until closed.
     pub messages: Vec<(i32, i32, i32, i32, i32)>,
+    /// The Item and Use lists (DAT c6b6 / c796).
+    pub item_lists: inventory::ItemLists,
     /// The battle menus' lists (DAT 2310cd8).
     pub command_lists: command_lists::CommandLists,
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's
