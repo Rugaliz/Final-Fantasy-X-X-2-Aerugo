@@ -2928,6 +2928,11 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                if let Some(t) = self.state.stat_tables.clone() {
+                    for chr in std::mem::take(&mut battle.save_param_requests) {
+                        crate::stats::set_save_param(&t, &mut globals[0], &mut self.state.stats, chr);
+                    }
+                }
                 crate::battle::commands::end_check(scripts, battle, globals);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
@@ -3190,6 +3195,13 @@ impl Event {
                 _ => String::new(),
             }
         };
+        let record_name = |slot: usize| -> String {
+            use crate::battle::records as r;
+            let rec = b.records.get(slot);
+            let raw = &rec[r::NAME..r::NAME + 0x28];
+            let raw = &raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())];
+            charset.map_or_else(String::new, |c| aerugo_formats::text::decode_display(raw, c))
+        };
         let entries = |list: List| -> Vec<crate::battle::MenuEntry> {
             b.command_lists
                 .commands(slot, list)
@@ -3204,6 +3216,8 @@ impl Event {
                     let ids: Option<Vec<u16>> = match window {
                         Some(6) => Some(b.item_lists.item.clone()),
                         Some(0x11) => Some(b.item_lists.usable.clone()),
+                        // MsGetBattleList(10): who can be switched in (by slot).
+                        Some(10) => Some(lists::switch_list(b).into_iter().map(u16::from).collect()),
                         w => w.and_then(lists::window_list).map(|l| b.command_lists.commands(slot, l)),
                     };
                     let listed = ids.is_some();
@@ -3211,8 +3225,9 @@ impl Event {
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|&e| e != lists::EMPTY)
-                        .map(|e| match e >> 12 {
-                            2 => (e, format!("{} ×{}", name(e), crate::items::item_count(save, e))),
+                        .map(|e| match (window, e >> 12) {
+                            (Some(10), _) => (e, record_name(usize::from(e))),
+                            (_, 2) => (e, format!("{} ×{}", name(e), crate::items::item_count(save, e))),
                             _ => (e, name(e)),
                         })
                         .collect();

@@ -104,6 +104,7 @@ pub fn start(
         item_lists: Default::default(),
         language_type: None,
         reactions: Vec::new(),
+        save_param_requests: Vec::new(),
     };
     b.area_id = b.encounter.area_id;
     log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");
@@ -417,6 +418,14 @@ fn finish_record(rec: &mut [u8], special: bool) {
         let v = rec.u16_at(r::STATUS) | r::STATUS_KO;
         rec.set_u16(r::STATUS, v);
         rec.set_u8(r::DEATH_STATE, 2);
+    }
+}
+
+/// MsSetRamChrParam for a character or aeon slot again (7079).
+pub(crate) fn reset_params(rec: &mut [u8], save: &[u8], slot: usize, tables: &BattleTables) {
+    if slot < r::PARTY_SLOTS {
+        let base = save::RECORDS + slot * save::RECORD_SIZE;
+        character_params(rec, save, base, tables);
     }
 }
 

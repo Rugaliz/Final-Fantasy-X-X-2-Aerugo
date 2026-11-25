@@ -48,6 +48,10 @@ pub struct BattleGlobals {
     pub battle_kind: u8,
     /// The character who stepped back for an aeon (DAT c9e9, MsExchangeChr; 0xff none).
     pub summoner: u8,
+    /// The battle's escape rule (DAT c9ff, 70a6): 1 escapes fail, 2 they always work, else a roll.
+    pub escape_rule: u8,
+    /// The commands wait for the records' places to settle (DAT c9f5; 792170 with no motions settles at once).
+    pub positions_wait: bool,
     /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
     pub poisoned: u8,
     /// Battle 0x159/0: slot 0x14 has been hit, so slot 0x15 cannot fall (DAT c421ec, kept by 78e230).
@@ -75,6 +79,8 @@ impl Default for BattleGlobals {
             battle_kind: 0,
             summoner: 0xff,
             poisoned: 0xff,
+            escape_rule: 0,
+            positions_wait: false,
             first_monster_hit: false,
             mode_learned: false,
             monsters_fallen: 0,
@@ -1162,6 +1168,35 @@ pub fn register(n: &mut Natives<Battle>) {
                     b.command_lists.set(slot, top, i, command);
                 }
             }
+            Value::Int(0)
+        }),
+    );
+    // 70a6(rule): the escape rule.
+    n.register(
+        0x70A6,
+        call(|b, c| {
+            b.globals.escape_rule = c.stack.pop_int() as u8;
+            Value::Int(0)
+        }),
+    );
+    // 7079: the worker's record's parameters from the save again (after an equipment change).
+    n.register(
+        0x7079,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Int(0);
+            }
+            let special = b.special();
+            let Some(tables) = b.tables.clone() else { return Value::Int(0) };
+            let s = usize::from(slot);
+            let save = c.memory.global[0].clone();
+            let rec = b.records.get_mut(s);
+            super::turn_status::reset_auto_status(rec);
+            super::setup::reset_params(rec, &save, s, &tables);
+            super::setup::weak_state(rec, special);
+            super::setup::set_auto_status(rec);
+            log::trace!("battle: 7079's display updates (79eff0, 79ed40) are not run");
             Value::Int(0)
         }),
     );

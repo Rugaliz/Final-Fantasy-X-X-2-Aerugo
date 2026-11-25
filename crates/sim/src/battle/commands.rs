@@ -376,6 +376,16 @@ pub fn run(
             let calculated = super::hits::calculate(&mut ctx, b, &mut record, index);
             happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0
                 || record.u32_at(0x10 + index * 0x10) != 0;
+            if happened {
+                // MsInsertCommandCue (before the effect plays and its hits land): the party's special
+                // commands' own effects.
+                let at = index * 0x10;
+                let ids = [record[8 + at], record[9 + at], record[10 + at], record[11 + at]];
+                if let Some((_, id)) = super::hits::command_record(&tables, &ids) {
+                    let second = record.u16_at(10 + at);
+                    super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
+                }
+            }
             if calculated {
                 if !b.globals.command_reported {
                     b.globals.command_reported = true;
@@ -423,6 +433,11 @@ pub fn run(
     rec.set_u8(r::COMMAND_INDEX, 0xff);
     // The hits' reactions (MsSetDamage's requests: each target's entry 3, by the attacker).
     run_reactions(scripts, b, globals);
+    // MsMagicEffectEnd: an equipment change, then what the command's end does (+0xdea).
+    if let Some(s) = super::party::equipment_change(b, &mut globals[0], usize::from(slot)) {
+        b.save_param_requests.push(s);
+    }
+    super::party::command_end(b, usize::from(slot));
     // 78d980: the command's end: MsDeleteInputCue (marking poison), then MsPoisonProcess.
     end_turn(b, slot, true);
     action_request(scripts, b, globals, slot, 0xff, action::TURN_END, false, Some(0));

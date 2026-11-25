@@ -29,6 +29,7 @@ pub mod hits;
 pub mod inventory;
 pub mod natives;
 pub mod overdrive;
+pub mod party;
 pub mod records;
 pub mod scripts;
 pub mod setup;
@@ -251,6 +252,8 @@ pub struct Battle {
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's
     /// order: 703f), requested when the frame next can.
     pub pending_events: Vec<(usize, usize, bool)>,
+    /// Slots whose save stats the field recomputes after the frame (MsSetSaveParam, after an equipment change).
+    pub save_param_requests: Vec<usize>,
     /// Action requests the record steps make (the record, by whom, the action entry: MsSetDamage's 3, 78c740's
     /// 4, MsDeleteInputCue's 6; the request's kind), run when the frame next can.
     pub reactions: Vec<(u8, u8, usize, u8)>,

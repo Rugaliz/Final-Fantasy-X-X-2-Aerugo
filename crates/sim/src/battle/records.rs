@@ -92,6 +92,12 @@ pub const KERNEL_SLOT: usize = 0x5c2;
 pub const COPY_NUMBER: usize = 0x5c3;
 /// Shown (+0x15): all four visibility parts (+0x16..+0x19) set (797080); +0x36 a showing still to be marked.
 pub const SHOWN: usize = 0x15;
+/// What the end of the record's command does (+0xdea: party::after) and its effect's state (+0xdfb; 8 an
+/// equipment change waiting, its kind +0xf64 and new piece +0xf66).
+pub const AFTER_COMMAND: usize = 0xdea;
+pub const EFFECT_STATE: usize = 0xdfb;
+pub const EQUIP_KIND: usize = 0xf64;
+pub const EQUIP_NEW: usize = 0xf66;
 pub const SHOW_PENDING: usize = 0x36;
 /// HP and MP now (+0x5d0 / +0x5d4), and when the last command was calculated (+0x6e4 / +0x6e8; set at the start).
 pub const HP: usize = 0x5d0;

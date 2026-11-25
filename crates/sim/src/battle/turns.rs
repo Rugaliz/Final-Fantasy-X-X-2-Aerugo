@@ -71,6 +71,12 @@ fn waits(rec: &[u8]) -> bool {
 
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
 pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
+    // 790c10: the wait for the places (c9f5) ends once they settle (792170; with no motions, at once), then
+    // 795c40 sets them.
+    if b.globals.positions_wait {
+        b.globals.positions_wait = false;
+        log::trace!("battle: 795c40's places are not modelled");
+    }
     // 791190: nothing while a battle event runs (and the other holds the frame keeps).
     if b.globals.event_running != 0 || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;
@@ -137,6 +143,52 @@ fn tick(b: &mut Battle) {
         }
         rec.set_u8(r::CTB, wait as u8);
     }
+}
+
+/// 7b2300: a record's input put into the cue right after `after`'s current one (or before the first not
+/// started), and with a priority (`extra` & 0xf0) after the entries of a priority not above it; a turn (kind 0)
+/// starts from no wait.
+pub fn insert_input(
+    b: &mut Battle,
+    slot: u8,
+    extra: u8,
+    turn: u8,
+    kind: u8,
+    after: u8,
+    started: bool,
+) -> bool {
+    let n = b.turns.input_cue.len();
+    if n > 0x3d {
+        return false;
+    }
+    let mut at = None;
+    if usize::from(after) < r::FULL_SLOTS {
+        let current = b.records.get(usize::from(after)).u8_at(r::INPUT_INDEX);
+        if current != 0xff && b.turns.input_cue.get(usize::from(current)).is_some_and(|e| e.slot == after) {
+            at = Some(usize::from(current) + 1);
+        }
+    }
+    let mut at = at.unwrap_or_else(|| b.turns.input_cue.iter().position(|e| !e.started).unwrap_or(0));
+    if extra & 0xf0 != 0 {
+        let mut k = at;
+        while k < n {
+            let e = b.turns.input_cue[k].extra;
+            if e & 0xf0 == 0 || extra < e {
+                break;
+            }
+            k += 1;
+        }
+        at = k;
+    }
+    let at = at.min(n);
+    let rec = b.records.get_mut(usize::from(slot));
+    let c = rec.u8_at(r::IN_CUE).wrapping_add(1);
+    rec.set_u8(r::IN_CUE, c);
+    if kind == 0 {
+        rec.set_u8(r::CTB, 0);
+    }
+    b.turns.input_cue.insert(at, InputCueEntry { slot, kind, turn, extra, started });
+    true
 }
 
 /// 7b2430: a record joins the input cue.

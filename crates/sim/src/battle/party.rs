@@ -1,0 +1,247 @@
+//! The party's own commands' effects (MsInsertCommandCue's: Switch, Escape, Flee, Weapon, Armor) and what the
+//! end of a command does with them (MsMagicEffectEnd's +0xdea), MsExchangeChr, MsSetEscapeFlag.
+
+use super::Battle;
+use super::records::{self as r, Fields};
+use crate::field::rng_streams::RngStreams;
+
+/// What the end of a command does (+0xdea).
+pub mod after {
+    pub const ESCAPE: u8 = 4;
+    pub const FLEE: u8 = 5;
+    pub const SWITCHED_OUT: u8 = 6;
+    pub const RAISED: u8 = 7;
+}
+
+/// MsSetEscapeFlag: escaped (off the field) or back.
+pub fn set_escaped(b: &mut Battle, slot: usize, escaped: bool) {
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(r::ESCAPED, u8::from(escaped));
+    rec.set_u8(r::ACTIVE, u8::from(!escaped));
+    if !escaped {
+        super::natives::set_visible(b, slot, 1, 1);
+    }
+}
+
+/// 78a780: whether an escape works: the battle's rule (DAT c9ff: 1 never, 2 always; 7xxx native, 0 otherwise)
+/// and a roll on the slot's damage stream above 190 of 256 fails it.
+fn escape_works(b: &Battle, slot: usize, random: &mut RngStreams) -> bool {
+    let rule = b.globals.escape_rule;
+    let roll = random.next(super::setup::damage_stream(&b.records, slot));
+    !(rule == 1 || (roll & 0xff > 0xbe && rule != 2))
+}
+
+/// 7b1090: an escape counts toward overdrive mode 0xc.
+fn escape_counts(b: &mut Battle, save: &mut [u8], slot: usize) {
+    super::overdrive::count_mode(b, save, slot, 0xc, false);
+    if b.records.get(slot).u8_at(r::OVERDRIVE_MODE) == 0xc {
+        super::overdrive::charge(b, save, slot, 10);
+    }
+}
+
+/// MsInsertCommandCue, the command's own effect for the party's special commands (`id`, the chosen `second`
+/// id): Switch (0x3002) exchanges the two; Escape (0x3003) rolls; Weapon / Armor (0x3004 / 0x3005) mark the
+/// change (7ad940); Flee (0x3018) the whole front line. (The motions and effects it picks are not modelled.)
+pub fn command_effect(
+    b: &mut Battle,
+    save: &mut [u8],
+    slot: usize,
+    id: u32,
+    second: u16,
+    random: &mut RngStreams,
+) {
+    match id & 0xffff {
+        0x3002 => {
+            b.globals.positions_wait = true;
+            b.records.get_mut(slot).set_u8(r::AFTER_COMMAND, after::SWITCHED_OUT);
+            exchange(b, slot as u8, second as u8, 0, false);
+        }
+        0x3003 => {
+            if escape_works(b, slot, random) {
+                escape_counts(b, save, slot);
+                let rec = b.records.get_mut(slot);
+                rec.set_u8(0x41c, 0);
+                let v = rec.u16_at(r::STATUS) & 0xfff7;
+                rec.set_u16(r::STATUS, v);
+                rec.set_u8(r::AFTER_COMMAND, after::ESCAPE);
+                log::trace!("battle: the escape's facing (MsGetDirMode) is not modelled");
+            }
+        }
+        0x3004 | 0x3005 => {
+            let rec = b.records.get_mut(slot);
+            if rec.u8_at(r::EFFECT_STATE) == 0 {
+                rec.set_u8(r::EQUIP_KIND, ((id & 0xffff) - 0x3004) as u8);
+                rec.set_u8(r::EFFECT_STATE, 8);
+                rec.set_u16(r::EQUIP_NEW, second & 0xfff);
+            }
+        }
+        0x3018 => {
+            b.globals.positions_wait = true;
+            let rec = b.records.get_mut(slot);
+            let v = rec.u16_at(r::STATUS) & 0xfff7;
+            rec.set_u16(r::STATUS, v);
+            rec.set_u8(r::AFTER_COMMAND, after::FLEE);
+            // 7ada60: the front line counts the escape.
+            for i in 0..7 {
+                let s = b.front_line[i];
+                if s == 0xff {
+                    continue;
+                }
+                let s = usize::from(s);
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41c, 0);
+                if rec.u8_at(r::ACTIVE) != 0 && rec.u8_at(r::DEATH_STATE) == 0 && rec.u8_at(r::FALLING) == 0 {
+                    escape_counts(b, save, s);
+                    let rec = b.records.get_mut(s);
+                    let v = rec.u8_at(0x4fd).wrapping_add(3);
+                    rec.set_u8(0x4fd, v);
+                    log::trace!("battle: the flee motion (7ab360 0x12) is not played");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The equipment change once its effect would have run (MsEffectStart's state 9, 7ad820): the save record's
+/// weapon / armour (+0x2d / +0x2e) and the pieces' wearer (+6, 7ab970), the record's (+0x592 / +0x593); the
+/// stats from the save again are asked for (MsSetSaveParam). Returns the slot when its stats need it.
+pub fn equipment_change(b: &mut Battle, save: &mut [u8], slot: usize) -> Option<usize> {
+    let rec = b.records.get(slot);
+    if rec.u8_at(r::EFFECT_STATE) != 8 {
+        return None;
+    }
+    let kind = usize::from(rec.u8_at(r::EQUIP_KIND) & 1);
+    let new = usize::from(rec.u16_at(r::EQUIP_NEW) & 0xfff);
+    crate::stats::equip(save, slot as u8, kind as i32, new as u32);
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(r::WEAPON + kind, new as u8);
+    rec.set_u8(r::EFFECT_STATE, 10);
+    rec.set_u32(0xf8c, 0);
+    log::trace!(
+        "battle: the equipment's model change (MsGetSaveWeaponModel, MsBtlWeaponFadeIn) is not modelled"
+    );
+    Some(slot)
+}
+
+/// MsExchangeChr: `out` leaves the field for `into` (mode 0 a switch; above 0 an aeon called, below 0 one
+/// returning): `out` off the field with its inputs dropped and its links ended, the front line and the
+/// reserve order exchanged; `into` on the field in `out`'s place, its first turn put in right after `out`'s.
+pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
+    let out_present = out != 0xff && b.records.get(usize::from(out)).u8_at(r::IN_BATTLE) != 0;
+    if out_present {
+        let o = usize::from(out);
+        let rec = b.records.get_mut(o);
+        for (to, from) in [(0x501, 0x50a), (0x500, 0x509), (0x502, 0x50b)] {
+            let v = rec.u8_at(from);
+            rec.set_u8(to, v);
+        }
+        if rec.u8_at(r::ESCAPED) == 0 {
+            rec.set_u8(r::ACTIVE, 0);
+            rec.set_u8(0xdf8, 1);
+            rec.set_u8(0x41c, 0);
+            for s in 0..r::FULL_SLOTS {
+                let h = b.records.get_mut(s);
+                if h.u16_at(r::STATUS) & 0x400 != 0 && usize::from(h.u8_at(0x5c4)) == o {
+                    let v = h.u16_at(r::STATUS) & 0xfbff;
+                    h.set_u16(r::STATUS, v);
+                }
+            }
+            super::turn_status::link_ends(b, o);
+            super::commands::drop_inputs(b, out);
+            let rec = b.records.get_mut(o);
+            if mode < 1 {
+                let v = rec.u8_at(0x4fd).wrapping_add(3);
+                rec.set_u8(0x4fd, v);
+                rec.set_u8(0x436, 0);
+            } else {
+                rec.set_u8(0xdcb, 1);
+                rec.set_u8(0x1a, 1);
+                b.globals.summoner = out;
+                log::error!(
+                    "GAP: battle aeon calls (MsExchangeChr's summon branch: c9e8, places) are not ported"
+                );
+            }
+            log::trace!("battle: the exchange's motions (7ab360, 7ac650) are not played");
+        }
+        if let Some(f) = b.front_line.iter_mut().find(|s| **s == out) {
+            *f = into;
+        }
+        if let Some(f) = b.reserve_order.iter_mut().take(0x11).find(|s| **s == into) {
+            *f = out;
+        }
+    }
+    if into == 0xff || b.records.get(usize::from(into)).u8_at(r::IN_BATTLE) == 0 {
+        return;
+    }
+    let i = usize::from(into);
+    if b.records.get(i).u8_at(r::ESCAPED) == 0 {
+        if mode < 1 && out_present {
+            let o = b.records.get(usize::from(out)).to_vec();
+            let rec = b.records.get_mut(i);
+            rec.set_u8(0x4fc, o.u8_at(0x500));
+            rec.set_u8(0x4fd, o.u8_at(0x501));
+            rec.set_u8(0x4fe, o.u8_at(0x502));
+            rec.set_u8(0x4ff, o.u8_at(0x4ff));
+            rec.set_u32(0x514, o.u32_at(0x514));
+            rec.set_u32(0x518, o.u32_at(0x518));
+            rec.set_u8(0x3f8, o.u8_at(0x3f8));
+            rec.set_u8(r::CTB, 0);
+        }
+        let rec = b.records.get_mut(i);
+        rec.set_u8(r::ACTIVE, 1);
+        rec.set_u8(0xdf8, 0);
+        if mode < 1 {
+            if i < r::PARTY_SLOTS {
+                b.spoils.appeared[i] = true;
+            }
+            let rec = b.records.get_mut(i);
+            if mode < 0 {
+                rec.set_u8(0xdcb, 0);
+                rec.set_u8(0x1a, 0);
+            } else {
+                rec.set_u8(0x3d, 1);
+            }
+        } else {
+            rec.set_u8(0x1e, 0);
+            rec.set_u8(0x43d, 4);
+        }
+    }
+    log::trace!("battle: the newcomer's model (7ad3f0, MsBtlReadCueRegistWeapon) is not loaded");
+    if out != 0xff && mode >= 0 {
+        b.records.get_mut(i).set_u8(0x716, 1);
+        super::turns::insert_input(b, into, 0, 1, 0, out, started);
+    }
+}
+
+/// MsMagicEffectEnd's end of a command, by +0xdea: an escape (4) takes the record off the field, a flee (5)
+/// everyone in the party, a switch (6) frees the one switched out (MsBtlChrFree: its visibility part 1 off);
+/// 7 waits for the places to settle (DAT c9f5). Then +0xde9 / +0xdea, +0xf5e, +0xe0f, +0xe1a are reset.
+pub fn command_end(b: &mut Battle, slot: usize) {
+    match b.records.get(slot).u8_at(r::AFTER_COMMAND) {
+        after::ESCAPE => set_escaped(b, slot, true),
+        after::FLEE => {
+            for s in 0..r::PARTY_SLOTS {
+                set_escaped(b, s, true);
+            }
+        }
+        after::SWITCHED_OUT => {
+            super::natives::set_visible(b, slot, 1, 0);
+            log::trace!("battle: MsBtlChrFree's model release is not modelled");
+        }
+        after::RAISED => b.globals.positions_wait = true,
+        1..=3 => {
+            log::error!("GAP: battle aeon returns (MsReturnSummon, MsSetChrPosAfterSummon) are not ported")
+        }
+        _ => {}
+    }
+    let rec = b.records.get_mut(slot);
+    rec.set_u16(0xde9, 0);
+    rec.set_u8(0xf5e, 0);
+    rec.set_u8(0xe0f, 1);
+    rec.set_u16(0xe1a, 0xffff);
+    if rec.u8_at(r::EFFECT_STATE) != 0 {
+        // MsEffectFree.
+        rec.set_u8(r::EFFECT_STATE, 0);
+    }
+}
