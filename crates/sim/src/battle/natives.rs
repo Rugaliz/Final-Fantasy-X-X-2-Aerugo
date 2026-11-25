@@ -35,6 +35,8 @@ pub struct BattleGlobals {
     pub last_fallen: u8,
     /// A voice the scripts played turns target 5 to 0 for 7110 / 7111 (DAT 11363bc).
     pub voice_rule: bool,
+    /// A mode the battle menu's targeting reads (DAT c9cd, 89d390; 7099).
+    pub menu_target_mode: u8,
     /// The battle menu on (7070 / 7071).
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
@@ -64,6 +66,7 @@ impl Default for BattleGlobals {
             event_running: 0,
             voice_rule: false,
             menu_on: true,
+            menu_target_mode: 0,
             special_camera_on: true,
             last_fallen: 0,
             command_reported: false,
@@ -835,6 +838,45 @@ pub fn register(n: &mut Natives<Battle>) {
             call(if shown { |b, c| model_visible(b, c, true) } else { |b, c| model_visible(b, c, false) }),
         );
     }
+    // 7067: whether a sound stream or a system message runs (none here).
+    n.register(0x7067, call(|_, _| Value::Int(0)));
+    // 7072(window, text): a battle message without a position (kept for the host, not drawn).
+    n.register(
+        0x7072,
+        call(|b, c| {
+            let text = c.stack.pop_int();
+            let window = c.stack.pop_int();
+            b.messages.retain(|m| m.0 != window);
+            b.messages.push((window, text, 0, 0, 0));
+            log::error!("GAP: battle message windows (7072, 89b230) are not drawn");
+            Value::Int(0)
+        }),
+    );
+    // 7099(mode): the battle menu's targeting mode.
+    n.register(
+        0x7099,
+        call(|b, c| {
+            b.globals.menu_target_mode = (c.stack.pop_int() & 3) as u8;
+            Value::Int(0)
+        }),
+    );
+    // 70a9(window): wait for the player to close the message window (closed at once: no window).
+    n.register(
+        0x70A9,
+        Native {
+            init: Some(|_, c| {
+                c.scratch[0] = c.stack.pop_int();
+            }),
+            wait: Some(|b, c| {
+                let window = c.scratch[0];
+                b.messages.retain(|m| m.0 != window);
+                aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+            }),
+            result: None,
+        },
+    );
+    // 00a9: a value from random stream 2 (its low word).
+    n.register(0x00A9, call(|b, _| Value::Int(i32::from(b.random.next(2) as u16))));
     // 7022(who): who strikes first.
     n.register(
         0x7022,
