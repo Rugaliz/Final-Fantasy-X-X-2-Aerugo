@@ -32,6 +32,7 @@ pub mod overdrive;
 pub mod records;
 pub mod scripts;
 pub mod setup;
+pub mod status;
 pub mod turns;
 
 use std::ops::Range;
@@ -240,6 +241,8 @@ pub struct Battle {
     pub finished: Option<u8>,
     /// Battle messages shown (window, text index into the battle's text file, x, y, flags; 7042) until closed.
     pub messages: Vec<(i32, i32, i32, i32, i32)>,
+    /// The game's language type (graphicGetCurrentLanguageType +4), which a few battle rules read.
+    pub language_type: Option<u32>,
     /// The Item and Use lists (DAT c6b6 / c796).
     pub item_lists: inventory::ItemLists,
     /// The battle menus' lists (DAT 2310cd8).

@@ -141,12 +141,15 @@ pub fn formula(
     (result, Some((defence, magic_defence)))
 }
 
-/// The battle debug switches the damage steps test (BattleConfig: a91f, a90a, a90d; all off in play).
+/// The battle debug switches the damage steps test (BattleConfig: a91f, a90a, a90d, a906; all off in play).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DebugSwitches {
     pub always_miss: bool,
     pub never_miss: bool,
     pub always_critical: bool,
+    /// The statuses are not calculated (DAT a906). (always_miss, a91f, also keeps every status off;
+    /// never_miss, a90a, lands every one and every Bribe.)
+    pub no_status: bool,
 }
 
 /// The kernel command record's fields the damage steps read (command.bin and the monsters' magic tables).
@@ -608,7 +611,7 @@ pub fn guard_kind(
 
 /// 0078c0f0: a physical hit takes off the hit record's +0x14 bit 8 when the target lacks +0x62b bit 0
 /// (counted), and a set +7 (1–0xfe) is cleared with +0x50f set (counted).
-pub fn physical_marks(target: &mut [u8], cmd: &[u8], counts: &mut [i32; 4], hit: &mut [u8]) {
+pub fn physical_marks(target: &mut [u8], cmd: &[u8], counts: &mut [i32; 8], hit: &mut [u8]) {
     if class(cmd) != 1 {
         return;
     }

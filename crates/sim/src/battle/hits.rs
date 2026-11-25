@@ -91,6 +91,12 @@ pub struct Context<'a> {
     pub paid_gil: i32,
     /// The auto-ability percents by slot (stats' table for the characters).
     pub percents: &'a [[u8; 4]],
+    /// The formation's special flag (DAT c9ce).
+    pub special: bool,
+    /// The game's language type (Bribe's one exception reads it).
+    pub language_type: Option<u32>,
+    /// The save image (the affection 7845e0 keeps).
+    pub save: &'a mut [u8],
 }
 
 fn percents_of(ctx: &Context<'_>, slot: usize) -> [u8; 4] {
@@ -240,6 +246,7 @@ fn calculate_target(
     }
     let first = usize::from(b.records.get(target).u8_at(buffer));
     let mut sum = 0i32;
+    let mut status_changes = 0;
     for k in first..first + usize::from(hits) {
         let hit = buffer + FIRST_HIT + k * HIT_SIZE;
         // 78dae0: the hit starts from the statuses the last one left (or the target's).
@@ -260,20 +267,36 @@ fn calculate_target(
             let bytes: Vec<u8> = rec[prev + 6..prev + 0x18].to_vec();
             rec[hit + 6..hit + 0x18].copy_from_slice(&bytes);
         }
-        sum = sum.wrapping_add(calculate_hit(ctx, b, attacker, target, cmd, id, hit));
+        let (hp, changes) = calculate_hit(ctx, b, attacker, target, cmd, id, hit);
+        sum = sum.wrapping_add(hp);
+        status_changes = changes;
     }
     let rec = b.records.get_mut(target);
     let falls = rec.i32_at(r::HP) - sum <= 0;
     rec.set_u8(0xdec, u8::from(falls));
     if attacker == 0 && target < 8 && sum != 0 {
-        log::trace!("battle: the affection change for slot {target:#x} (7845e0) is not ported");
+        // 7845e0: Tidus healing a party member raises its affection (save +0x2c, a u32 each), hurting it lowers it.
+        let delta: u32 = if sum < 0 { 1 } else { u32::MAX };
+        if (target as u32).wrapping_sub(1) < 7 {
+            let at = AFFECTION + 4 * target;
+            let v = ctx.save.u32_at(at).wrapping_add(delta);
+            if v < 0xfff_ffff {
+                ctx.save.set_u32(at, v);
+            }
+        }
     }
+    // The last hit's status changes (+0x16) and the hits filled (+1).
+    let rec = b.records.get_mut(target);
+    rec.set_u8(buffer + 0x16, status_changes as u8);
     let n = rec.u8_at(buffer).wrapping_add(hits);
     rec.set_u8(buffer + 1, n);
 }
 
+/// The save image's affection values (DAT 112cabc), by character.
+const AFFECTION: usize = 0x2c;
+
 /// 78e630: one hit's results into the hit record at `hit` (an offset in the target's record). Returns its HP
-/// result.
+/// result and how many statuses it changed.
 #[allow(clippy::too_many_arguments)]
 fn calculate_hit(
     ctx: &mut Context<'_>,
@@ -283,7 +306,7 @@ fn calculate_hit(
     cmd: &[u8],
     id: u32,
     hit: usize,
-) -> i32 {
+) -> (i32, i32) {
     let overkill = b.records.get(target).i32_at(r::OVERKILL_OR_BASE);
     let weapon = cmd.u32_at(damage::command::FLAGS) & 0x4_0000 != 0;
     let a = b.records.get(attacker).to_vec();
@@ -297,13 +320,35 @@ fn calculate_hit(
         )
     };
     let mut results = [0i32; 3];
+    // 78e630's local_88[1] / [2]: the hit nullified, the hit missed.
     let mut nullified = 0i32;
+    let mut missed = 0i32;
+    let mut counts = super::status::Counts::default();
+    // The defences the HP formula used (local_78 / local_88[0], the target's from the start), and whether the
+    // target's armour took the hit (local_88[3]).
+    let mut defence = i32::from(b.records.get(target).u8_at(r::STATS + 1));
+    let mut magic_defence = i32::from(b.records.get(target).u8_at(r::STATS + 3));
+    let mut armoured = false;
+    // The second-word statuses asked for (local_9c): the command's, or with flag bit 18 the attacker's too.
+    let marks2 = if !weapon {
+        u32::from(cmd.u16_at(0x54))
+    } else {
+        let mut m = u32::from(a.u16_at(r::ABILITY_WORD));
+        if cmd.u16_at(0x54) & 0x3e != 0 {
+            m &= !0x3e;
+        }
+        m | u32::from(cmd.u16_at(0x54))
+    };
+    // The asked kinds kept for the hit record's +2 (local_a4).
+    let mut asked_kept = 0u32;
+    // 78c1d0(1): the target may counter (all but the fallen-only miss, and a guarded hit only with a guard).
+    let mut counter_check = true;
     // The original's local_64 (the kinds asked, cleared where nullified) and local_5c (the kinds and marks the
     // steps build), and the status flags the status steps add (local_74).
     let mut asked = 0u32;
     let mut marks = 0u32;
     let mut status_flags = 0u32;
-    let mut code = 0u8;
+    let code: u8;
     let mut hit_kind = 0u32;
     let guard = damage::guard_kind(attacker, &a, target, b.records.get(target), cmd, ctx.guards_on);
     let mut hit_bytes: Vec<u8> = b.records.get(target)[hit..hit + HIT_SIZE].to_vec();
@@ -326,9 +371,12 @@ fn calculate_hit(
         if roll == 1 {
             hit_kind = 1;
             code = if attacker != target || cmd.u8_at(damage::command::CLASS) & 3 == 2 { 1 } else { 0x11 };
+            missed = 1;
         } else if roll == 2 {
-            // A command only for the fallen on one who has not: nothing.
+            // A command only for the fallen on one who has not: nothing (and no counter).
             code = 0;
+            missed = 1;
+            counter_check = false;
         } else {
             asked = u32::from(cmd.u8_at(0x23));
             marks = asked;
@@ -336,10 +384,14 @@ fn calculate_hit(
             let draw_value = |random: &mut RngStreams| random.next(damage_stream);
             if power != 0 {
                 if cmd.u8_at(0x23) & 1 != 0 {
-                    let mut counts = [0i32; 4];
-                    damage::physical_marks(b.records.get_mut(target), cmd, &mut counts, &mut hit_bytes);
+                    damage::physical_marks(
+                        b.records.get_mut(target),
+                        cmd,
+                        &mut counts.cleared,
+                        &mut hit_bytes,
+                    );
                     let random = &mut *ctx.random;
-                    let (mut d, _) = damage::formula(
+                    let (mut d, used) = damage::formula(
                         &a,
                         b.records.get(target),
                         Some(cmd),
@@ -352,6 +404,10 @@ fn calculate_hit(
                         ctx.paid_gil,
                         None,
                     );
+                    if let Some((d, m)) = used {
+                        defence = d;
+                        magic_defence = m;
+                    }
                     d = damage::shielded(b.records.get_mut(target), &mut marks, d);
                     d = damage::halved_by_hit(cmd, &mut marks, &mut hit_kind, &hit_bytes, d);
                     {
@@ -387,7 +443,6 @@ fn calculate_hit(
                     );
                     d = damage::drain_turn(&a, cmd, &hit_bytes, d);
                     d = damage::element_damage(b.records.get(target), element, d);
-                    let mut armoured = false;
                     d = damage::armour(&a, b.records.get(target), cmd, &hit_bytes, &mut armoured, d);
                     d = damage::guarded(b.records.get_mut(target), cmd, &mut marks, &hit_bytes, d);
                     d = damage::attacker_halved(&a, cmd, d);
@@ -448,26 +503,133 @@ fn calculate_hit(
                 &mut results[2],
             );
             let status_before = hit_bytes.u16_at(0x14);
-            if cmd.get(0x2e..0x3b).is_some_and(|c| c.iter().any(|&v| v != 0)) {
-                log::error!("GAP: battle status infliction (MsCalcDamage, 78b4e0) is not ported");
+            let mut delayed = false;
+            if !ctx.debug.no_status {
+                let mut t = b.records.get(target).to_vec();
+                let mut inp = super::status::Inputs {
+                    tables: ctx.tables,
+                    random: &mut *ctx.random,
+                    debug: &ctx.debug,
+                    special: ctx.special,
+                };
+                status_flags = super::status::inflict(
+                    &mut inp,
+                    attacker,
+                    &a,
+                    target,
+                    &mut t,
+                    cmd,
+                    &mut hit_bytes,
+                    status_flags,
+                    &mut results,
+                    &mut counts,
+                    &mut delayed,
+                );
+                super::status::inflict_second(
+                    &mut inp,
+                    attacker,
+                    &a,
+                    &mut t,
+                    cmd,
+                    &mut hit_bytes,
+                    marks2,
+                    &mut counts,
+                );
+                b.records.get_mut(target).copy_from_slice(&t);
+                if hit_bytes.u8_at(0x14) & 4 == 0 {
+                    let v = hit_bytes.u8_at(6) | cmd.u8_at(0x5a);
+                    hit_bytes.set_u8(6, v);
+                }
             }
             // 78ba30: a target with status bit 2 before and after the hit (+0x17 bit 0 clear) takes nothing.
             if hit_bytes.u8_at(0x14) & 4 != 0 && status_before & 4 != 0 && hit_bytes.u8_at(0x17) & 1 == 0 {
                 asked = 0;
                 results = [0; 3];
+                counts.set[6] += 1;
             }
+            super::status::delay_check(
+                b.records.get(target),
+                &mut results,
+                &mut counts,
+                status_flags,
+                delayed,
+            );
             // 78c480: a hit that knocks out (bit 0, not before) deals no damage.
             marks = status_flags;
             if status_before & 1 == 0 && hit_bytes.u8_at(0x14) & 1 != 0 {
                 results = [0; 3];
                 marks &= !7;
             }
-            log::trace!("battle: the hit's result code (78c270), 78d730 and 78bdd0 are not ported");
+            super::status::boosts(b.records.get_mut(target), cmd);
+            {
+                let mut t = b.records.get(target).to_vec();
+                let mut inp = super::status::Inputs {
+                    tables: ctx.tables,
+                    random: &mut *ctx.random,
+                    debug: &ctx.debug,
+                    special: ctx.special,
+                };
+                super::status::bribe(
+                    &mut inp,
+                    target,
+                    &mut t,
+                    cmd,
+                    &mut hit_bytes,
+                    ctx.paid_gil,
+                    ctx.language_type,
+                    &mut counts,
+                );
+                b.records.get_mut(target).copy_from_slice(&t);
+            }
+            asked_kept = asked;
+            let mut hit_counts = [nullified, missed];
+            code = super::status::result_code(
+                attacker,
+                target,
+                b.records.get(target),
+                cmd.u16_at(damage::command::CLASS) & 3,
+                armoured,
+                defence,
+                magic_defence,
+                &results,
+                &counts,
+                hit_bytes.u8_at(0x14),
+                hit_bytes.u8_at(7),
+                marks,
+                &mut hit_counts,
+            );
+            [nullified, missed] = hit_counts;
         }
     } else {
         marks = u32::from(cmd.u8_at(0x23));
+        nullified = 1;
         hit_kind = 2;
-        log::trace!("battle: the hit's result code (78c270) is not ported");
+        let mut hit_counts = [nullified, missed];
+        code = super::status::result_code(
+            attacker,
+            target,
+            b.records.get(target),
+            cmd.u16_at(damage::command::CLASS) & 3,
+            false,
+            0,
+            0,
+            &results,
+            &counts,
+            0,
+            hit_bytes.u8_at(7),
+            marks,
+            &mut hit_counts,
+        );
+        [nullified, missed] = hit_counts;
+        counter_check = guard != 0;
+    }
+    if counter_check {
+        let t = b.records.get(target);
+        if damage::guard_kind(attacker, &a, target, t, cmd, ctx.guards_on) != 0
+            && super::status::provokes(cmd)
+        {
+            b.records.get_mut(target).set_u8(0x6dc, 1);
+        }
     }
     let _ = asked;
     // The caps: 9999 (99999 with the attacker's ability word 2 bit 11), the command's +0x20 bit 7 99999, bit 6
@@ -501,10 +663,42 @@ fn calculate_hit(
         marks |= 0x80;
     }
     rec.set_u8(hit, code);
+    // 78c640: 2 nullified (and not missed), 1 missed with nothing asked.
+    let outcome = if missed == 0 && nullified != 0 { 2 } else { u8::from(asked_kept == 0 && missed != 0) };
+    rec.set_u8(hit + 1, outcome);
     rec.set_u16(hit + 0x18, marks as u16);
     rec.set_u16(hit + 0x1a, status_flags as u16);
+    rec.set_u8(hit + 2, asked_kept as u8);
     rec.set_u8(hit + 3, hit_kind as u8);
-    rec.i32_at(hit + 0x20)
+    rec.set_u8(hit + 4, counts.set[7] as u8);
+    let applied = [rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x24), rec.i32_at(hit + 0x28)];
+    let hp = applied[0];
+    // The formula's plain value (no variance, no piercing) for the overdrive charge.
+    let mut none = || 0u32;
+    let (plain, _) = damage::formula(
+        &a,
+        b.records.get(target),
+        Some(cmd),
+        formula,
+        power,
+        0,
+        Against::Hp,
+        false,
+        &mut none,
+        ctx.paid_gil,
+        None,
+    );
+    b.records.get_mut(target).set_i32(hit + 0x1c, plain);
+    // 78bf50: the attacker did something to the target (+0x715): a result its way, or a status changed.
+    let heals = cmd.u8_at(damage::command::CLASS) & 0x10 != 0;
+    let did = if heals { applied.iter().any(|&v| v < 0) } else { applied.iter().any(|&v| v >= 1) };
+    if did || counts.set[4] != 0 {
+        b.records.get_mut(attacker).set_u8(0x715, 1);
+    }
+    if counts.cleared[3] != 0 {
+        b.records.get_mut(attacker).set_u8(0xdea, 7);
+    }
+    (hp, counts.set[4])
 }
 
 /// MsSetDamage, the HP part: the next hit of every buffer the attacker's command filled is applied (HP, then

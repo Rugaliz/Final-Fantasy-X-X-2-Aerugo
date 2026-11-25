@@ -342,6 +342,9 @@ pub fn run(
                 guards_on: b.globals.guards_on,
                 paid_gil: 0,
                 percents,
+                special: b.special(),
+                language_type: b.language_type,
+                save: &mut globals[0],
             };
             let calculated = super::hits::calculate(&mut ctx, b, &mut record, index);
             happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0

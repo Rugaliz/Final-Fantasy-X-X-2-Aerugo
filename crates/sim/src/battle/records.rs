@@ -112,6 +112,11 @@ pub const STATUS_KO: u16 = 1;
 pub const AUTO_STATUS: usize = 0x630;
 pub const AUTO_STATUS2: usize = 0x636;
 pub const AUTO_STATUS2_ON: usize = 0x63c;
+/// The statuses in effect from the auto-statuses (set_auto_status): the status word's (+0x62a), the counters'
+/// (+0x62c) and the second word's (+0x62e). Those cannot be cured.
+pub const AUTO_STATUSES: usize = 0x62a;
+pub const AUTO_COUNTERS: usize = 0x62c;
+pub const AUTO_STATUSES2: usize = 0x62e;
 /// The resistances (+0x641, 0x19 bytes).
 pub const RESISTANCES: usize = 0x641;
 pub const RESISTANCE_COUNT: usize = 0x19;

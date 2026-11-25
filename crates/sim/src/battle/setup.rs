@@ -102,6 +102,7 @@ pub fn start(
         messages: Vec::new(),
         command_lists: Default::default(),
         item_lists: Default::default(),
+        language_type: None,
     };
     b.area_id = b.encounter.area_id;
     log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");
@@ -821,6 +822,12 @@ fn ctb_record(tables: &BattleTables, agility: u8) -> &[u8] {
     kernel_record(&tables.ctb_base, index as u32).map_or(&[], |k| k.bytes)
 }
 
+/// 78d1d0: the wait of `rank` turns (at least 1) of the record's ticks, through MsGetRomCTBbase.
+pub(crate) fn turn_wait(tables: &BattleTables, rec: &[u8], rank: u8) -> u8 {
+    let ticks = i32::from(ctb_record(tables, rec.u8_at(r::AGILITY)).u8_at(0));
+    wait_of(rec, ticks * i32::from(rank.max(1)))
+}
+
 /// MsGetRomCTBbase: a wait halved and doubled by the record's status counters, kept within 0–255.
 fn wait_of(rec: &[u8], wait: i32) -> u8 {
     let mut wait = wait;
@@ -1010,10 +1017,15 @@ fn copy_letters(records: &mut Records, random: &mut RngStreams) {
 /// MsCalcDamageCommand(slot, 0): the random stream of a slot's damage rolls (monsters slot + 8, aeons 0x1b,
 /// characters slot + 0x14).
 pub fn damage_stream(records: &Records, slot: usize) -> usize {
+    damage_stream_of(records.get(slot), slot)
+}
+
+/// The same from the slot's record.
+pub fn damage_stream_of(rec: &[u8], slot: usize) -> usize {
     let slot = slot & 0xff;
     if r::is_monster_slot(slot) {
         slot + 8
-    } else if is_aeon(records, slot) {
+    } else if rec.u8_at(r::ROM_FLAGS) >> 2 & 1 != 0 {
         0x1b
     } else {
         slot + 0x14
