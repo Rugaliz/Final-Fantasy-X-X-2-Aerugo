@@ -769,8 +769,8 @@ impl FieldView {
         if let Some(mode) = self.session.as_ref().and_then(|s| s.event.open_menu()) {
             self.menu_window(ui, mode);
         }
-        // Battles: the set-up is ported (records from the save and the monster files); the battle's frames are
-        // not, so a placeholder ends them as won.
+        // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
+        // while a character waits for a command, offers Attack on each standing monster.
         if let Some(s) = &mut self.session
             && let Some(b) = s.event.running_battle()
         {
@@ -781,7 +781,9 @@ impl FieldView {
             }
             let name = s.event.battle_name(&b);
             let roster = s.event.battle_roster();
-            let mut won = false;
+            let waiting = s.event.battle_awaits_command();
+            let mut chosen: Option<u16> = None;
+            let mut skip = false;
             egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
                 ui.label(format!(
                     "{} battle {name} (group {}, formation {}).",
@@ -795,10 +797,22 @@ impl FieldView {
                         c.slot, c.name, c.hp, c.max_hp, c.mp, c.max_mp, c.wait
                     ));
                 }
-                ui.label("The battle itself is not ported yet.");
-                won = ui.button("Win").clicked();
+                if let Some(slot) = waiting {
+                    let who =
+                        roster.iter().find(|c| usize::from(slot) == c.slot).map_or("?", |c| c.name.as_str());
+                    ui.label(format!("{who}: Attack"));
+                    for c in roster.iter().filter(|c| c.slot >= 0x14 && c.hp > 0) {
+                        if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
+                            chosen = Some(c.slot as u16);
+                        }
+                    }
+                }
+                skip = ui.button("End the battle (host)").clicked();
             });
-            if won {
+            if let Some(target) = chosen {
+                s.event.battle_command(0x3000, 1 << target);
+            }
+            if skip || s.event.battle_finished().is_some() {
                 s.event.finish_battle();
             }
         }

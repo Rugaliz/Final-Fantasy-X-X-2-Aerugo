@@ -96,6 +96,8 @@ pub fn start(
         tables: None,
         spoils: Default::default(),
         finished: None,
+        random: Default::default(),
+        hit_log: Vec::new(),
     };
     b.area_id = b.encounter.area_id;
     log::error!(

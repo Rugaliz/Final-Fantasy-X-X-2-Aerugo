@@ -190,6 +190,11 @@ pub fn select(b: &Battle, slot: u8, target: i32, with_absent_all: bool, with_abs
 /// btl_get_chr_stat over the slots `target` names: averages for values, counts for yes/no stats. Returns the
 /// value the scripts get.
 pub fn get_stat(b: &mut Battle, slot: u8, stat: i32, target: i32) -> i32 {
+    get_stat_counted(b, slot, stat, target).1
+}
+
+/// btl_get_chr_stat with its return: (how many averaged values, or the sum when none; the value).
+pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i32, i32) {
     let slots = select(b, slot, target, false, true);
     let (mut sum, mut averaged) = (0i32, 0i32);
     for s in (0..r::FULL_SLOTS).filter(|&s| slots >> s & 1 != 0) {
@@ -241,6 +246,12 @@ pub fn get_stat(b: &mut Battle, slot: u8, stat: i32, target: i32) -> i32 {
             0x2a | 0x2b => sum += i32::from(rec.u16_at(r::STATUS) >> (stat - 0x21) & 1),
             // The status counters (+0x608..+0x614): set or not.
             0x2d..=0x39 => sum += i32::from(rec.u8_at(r::STATUS_COUNTERS + (stat - 0x2d) as usize) != 0),
+            // The turn and target switches (+0xddd, +0xdd6 takes turns, +0xdd9 may be targeted, +0xdd7) and +0x16.
+            0x50 => sum += i32::from(rec.u8_at(0xddd) as i8),
+            0x51 => sum += i32::from(rec.u8_at(r::TAKES_TURNS) as i8),
+            0x52 => sum += i32::from(rec.u8_at(r::TARGETABLE) as i8),
+            0x53 => sum += i32::from(rec.u8_at(0xdd7) as i8),
+            0x54 => sum += i32::from(rec.u8_at(0x16) as i8),
             0x5b => sum += i32::from(rec.u8_at(0x420) as i8),
             0x85 => sum += i32::from(rec.u8_at(0x451) as i8),
             0xa6 => sum = sum.wrapping_add(rec.i32_at(0xd34)),
@@ -281,7 +292,73 @@ pub fn get_stat(b: &mut Battle, slot: u8, stat: i32, target: i32) -> i32 {
             }
         }
     }
-    if averaged > 0 { sum / averaged } else { sum }
+    if averaged > 0 { (averaged, sum / averaged) } else { (sum, sum) }
+}
+
+/// btl_filter_by_stat (7acd40): of `targets` (a target expression, or slot bits with `as_bits`), those whose
+/// stat counts (or, with mode bit 0x80, does not); mode 1 keeps the highest value, 2 the lowest, 0 all. With
+/// `pick`, one of several is drawn from `stream`. Returns the slots and the one picked.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_by_stat(
+    b: &mut Battle,
+    slot: u8,
+    targets: i32,
+    stat: i32,
+    stream: usize,
+    mode: u32,
+    as_bits: bool,
+    pick: bool,
+    random: Option<&mut crate::field::rng_streams::RngStreams>,
+) -> (u32, u8) {
+    let mask = if as_bits { targets as u32 } else { select(b, slot, targets, false, true) };
+    let invert = mode & 0x80 != 0;
+    let mode = mode & 0x7f;
+    let (mut kept, mut count, mut best, mut chosen) = (0u32, 0i32, 0i32, 0xffu8);
+    let mut last = 0i32;
+    for s in 0..r::FULL_SLOTS {
+        if mask >> s & 1 == 0 {
+            continue;
+        }
+        let (counted, value) = get_stat_counted(b, slot, stat, s as i32);
+        last = count;
+        if (counted == 0) != invert {
+            continue;
+        }
+        if chosen == 0xff || mode == 0 {
+            kept |= 1 << s;
+            count += 1;
+            best = value;
+            chosen = s as u8;
+        } else if best != value {
+            if (mode == 2 && value < best) || (mode == 1 && best < value) {
+                count = 1;
+                best = value;
+                kept = 1 << s;
+                chosen = s as u8;
+            }
+        } else {
+            count += 1;
+            kept |= 1 << s;
+        }
+        last = count;
+    }
+    if last > 1 && pick {
+        if let Some(random) = random {
+            let roll = random.next(stream) as i32 % count;
+            let mut k = 0;
+            for s in 0..r::FULL_SLOTS {
+                if kept >> s & 1 != 0 {
+                    if roll == k {
+                        return (kept, s as u8);
+                    }
+                    k += 1;
+                }
+            }
+        } else {
+            log::error!("GAP: battle random target pick without the random streams");
+        }
+    }
+    (kept, chosen)
 }
 
 /// btl_set_chr_stat on the slots `target` names; returns how many records took it.
@@ -348,7 +425,7 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
                 rec.set_u8(r::DEATH_LOOK_KEPT, value as u8);
             }
             0x51 => rec.set_u8(r::TAKES_TURNS, value as u8 & 1),
-            0x52 => rec.set_u8(0xdd9, value as u8 & 1),
+            0x52 => rec.set_u8(r::TARGETABLE, value as u8 & 1),
             0x53 => rec.set_u8(0xdd7, value as u8 & 1),
             stat::ATTACK_NORMAL_FRAME => rec.set_u8(r::ATTACK_NORMAL_FRAME, value as u8),
             0x7d => rec.set_u8(0x41e, value as u8 & 1),
@@ -510,6 +587,28 @@ pub fn register(n: &mut Natives<Battle>) {
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
             Value::Int(set_stat(b, slot, stat, target, value))
+        }),
+    );
+    // 7010(targets, stat, _, mode): the worker's targets: of `targets` the standing (stat 4) and targetable (0x52)
+    // ones, then by `stat` and `mode` (btl_filter_by_stat, one picked from stream 4); sets them as the record's
+    // targets and returns the one picked.
+    n.register(
+        0x7010,
+        call(|b, c| {
+            let mode = c.stack.pop_int() as u32;
+            let _unused = c.stack.pop_int();
+            let stat = c.stack.pop_int();
+            let targets = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let (m, _) = filter_by_stat(b, slot, targets, stat::NOT_FALLEN, 5, 0, false, false, None);
+            let (m, _) = filter_by_stat(b, slot, m as i32, 0x52, 5, 0, true, false, None);
+            let mut random = std::mem::take(&mut b.random);
+            let (m, picked) = filter_by_stat(b, slot, m as i32, stat, 4, mode, true, true, Some(&mut random));
+            b.random = random;
+            if has_record(usize::from(slot)) {
+                b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, m);
+            }
+            Value::Int(i32::from(picked))
         }),
     );
     // 7022(who): who strikes first.

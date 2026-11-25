@@ -518,6 +518,7 @@ pub fn apply_next_hit(
     random: &mut RngStreams,
 ) -> bool {
     let mut left = false;
+    let mut b_log = Vec::new();
     for k in 0..2 {
         let buffer = BUFFERS + k * BUFFER_SIZE;
         let rec = b.records.get(target);
@@ -532,6 +533,7 @@ pub fn apply_next_hit(
             let kinds = rec.u16_at(hit + 0x18);
             if kinds & 1 != 0 {
                 let dmg = rec.i32_at(hit + 0x20);
+                b_log.push((attacker as u8, target as u8, dmg));
                 let hp = r::clamp(rec.i32_at(r::HP) - dmg, 0, rec.i32_at(r::MAX_HP));
                 rec.set_i32(r::HP, hp);
                 let kept = rec.i32_at(0xf60) - dmg;
@@ -568,6 +570,7 @@ pub fn apply_next_hit(
             b.records.get_mut(target).set_u8(buffer + 2, 0xff);
         }
     }
+    b.hit_log.extend(b_log);
     if !left {
         falls(b, attacker, target, random);
     }

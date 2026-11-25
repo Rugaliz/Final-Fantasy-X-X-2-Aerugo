@@ -229,6 +229,8 @@ pub const SCALE: usize = 0x3a0;
 pub const IN_CUE: usize = 0xde6;
 pub const TURN_MARK: usize = 0xde8;
 pub const TAKES_TURNS: usize = 0xdd6;
+/// Whether the record may be targeted (+0xdd9; stat 0x52, the targeting natives filter on it).
+pub const TARGETABLE: usize = 0xdd9;
 pub const TICKS: usize = 0x6d2;
 /// Times the record is in the command cue (+0xde7), its turn's start entry has run (+0xdf7), its input cue
 /// index (+0xde4, 0xff none), a formation monster (+0xdf3), counted for the outcome (+0xdd2 / +0xdd3),

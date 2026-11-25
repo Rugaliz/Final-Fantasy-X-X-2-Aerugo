@@ -2916,20 +2916,18 @@ impl Event {
             if let (Some(scripts), Some(battle)) =
                 (self.state.battle_scripts.as_mut(), self.state.battle_state.as_mut())
             {
+                std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // 790c10: the turn order (790fb0), the command choice (792a90), the command run (MsBtlReadManage).
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle);
                 crate::battle::commands::choose(scripts, battle, globals);
                 let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
-                crate::battle::commands::run(
-                    scripts,
-                    battle,
-                    globals,
-                    &mut self.state.rng_streams,
-                    &percents,
-                );
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
+                battle.random = random;
                 crate::battle::commands::end_check(scripts, battle, globals);
+                std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
             return;
         }
