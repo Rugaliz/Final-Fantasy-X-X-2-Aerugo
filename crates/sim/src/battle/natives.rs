@@ -484,6 +484,17 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
             stat::SCRIPT_BIT => rec.set_u8(r::SCRIPT_BIT, value as u8 & 1),
             stat::ATTACK_NEAR_FRAME => rec.set_u8(r::ATTACK_NEAR_FRAME, value as u8),
             stat::ATTACK_MOTION_FRAME => rec.set_u8(r::ATTACK_MOTION_FRAME, value as u8),
+            0x54 => {
+                set_visible(b, s, 0, value as u8 & 1);
+            }
+            0x56 => {
+                rec.set_u8(0x50b, value as u8);
+                rec.set_u8(0x502, value as u8);
+            }
+            0x103 => rec.set_u8(r::COPY_NUMBER, value as u8),
+            0xf1 => {
+                log::trace!("battle slot {s:#x}: the model's body hit (7962d0, Ch_EnBodyHit) is not modelled")
+            }
             _ => {
                 if b.globals.reported.insert((true, stat)) {
                     log::error!("GAP: battle stat {stat:#x} (write) is not ported");
@@ -557,6 +568,37 @@ pub fn near_angle(from: f32, to: f32) -> f32 {
 }
 
 /// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
+/// 797080: one of a record's four visibility parts (+0x16 + `part`) set; it shows (+0x15) only with all four
+/// (one waiting to, +0x36, then also marks +0x1f; 7fb290 on its model). The record it carries (+0x13) and those that follow it
+/// (+0x43f, with +0x440) follow. The models' own hiding, map ids and body hits are not modelled.
+pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
+    let slot = slot & 0xff;
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(0x16 + part, on);
+    let shown = (0..4).all(|k| rec.u8_at(0x16 + k) != 0);
+    rec.set_u8(r::SHOWN, u8::from(shown));
+    if shown && rec.u8_at(r::SHOW_PENDING) != 0 {
+        rec.set_u8(r::SHOW_PENDING, 0);
+        rec.set_u8(0x1f, 1);
+    }
+    log::trace!(
+        "battle slot {slot:#x}: the model {} (Ch_SetHideBattle) is not applied",
+        if shown { "shown" } else { "hidden" }
+    );
+    let carried = rec.u8_at(0x13);
+    let leads = rec.u8_at(0x440) != 0;
+    if carried != 0xff {
+        set_visible(b, usize::from(carried), part, on);
+    }
+    if leads {
+        for s in 0..r::FULL_SLOTS {
+            if usize::from(b.records.get(s).u8_at(0x43f)) == slot {
+                set_visible(b, s, part, on);
+            }
+        }
+    }
+}
+
 fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {
     let slot = own_slot(b, c);
     let mut target = c.stack.pop_int();

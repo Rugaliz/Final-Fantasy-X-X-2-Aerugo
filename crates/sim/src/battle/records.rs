@@ -90,6 +90,9 @@ pub const WEAPON_POWER: usize = 0x5c7;
 /// (+0x5c3).
 pub const KERNEL_SLOT: usize = 0x5c2;
 pub const COPY_NUMBER: usize = 0x5c3;
+/// Shown (+0x15): all four visibility parts (+0x16..+0x19) set (797080); +0x36 a showing still to be marked.
+pub const SHOWN: usize = 0x15;
+pub const SHOW_PENDING: usize = 0x36;
 /// HP and MP now (+0x5d0 / +0x5d4), and when the last command was calculated (+0x6e4 / +0x6e8; set at the start).
 pub const HP: usize = 0x5d0;
 pub const MP: usize = 0x5d4;
