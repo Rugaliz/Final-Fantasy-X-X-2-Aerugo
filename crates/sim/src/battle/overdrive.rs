@@ -40,11 +40,10 @@ pub fn charge(b: &mut Battle, slot: usize, amount: u32) -> u32 {
     }
     let words = rec.u16_at(0x6be);
     let mut amount = amount;
+    let weak = super::setup::weak_level(rec.i32_at(r::HP), rec.i32_at(r::MAX_HP)) > 0;
     if words & 2 != 0 {
         amount *= 3;
-    } else if words & 1 != 0 {
-        amount *= 2;
-    } else if words & 4 != 0 && super::setup::weak_level(rec.i32_at(r::HP), rec.i32_at(r::MAX_HP)) > 0 {
+    } else if words & 1 != 0 || (words & 4 != 0 && weak) {
         amount *= 2;
     }
     let limit = rec.u8_at(0x640);
