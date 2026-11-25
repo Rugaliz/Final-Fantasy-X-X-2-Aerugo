@@ -242,7 +242,7 @@ pub fn critical(
     }
     let roll = draw() as i32;
     let bonus =
-        if class & 8 == 0 { cmd.u8_at(command::CRITICAL_BONUS) } else { attacker.u8_at(r::EQUIPMENT_POWER) };
+        if class & 8 == 0 { cmd.u8_at(command::CRITICAL_BONUS) } else { attacker.u8_at(r::CRITICAL_BONUS) };
     let chance = i32::from(attacker.u8_at(r::LUCK_BOOST)) - i32::from(target.u8_at(r::STATS + 5))
         + i32::from(target.u8_at(r::HIT_BONUS_AGAINST))
         + i32::from(attacker.u8_at(r::STATS + 5))
@@ -487,4 +487,156 @@ pub fn delay_cancelled(
     *marks &= !kind;
     *nullified += 1;
     kinds
+}
+
+/// The element bytes of a record (+0x5da absorbs, +0x5db immune, +0x5dc resists, +0x5dd weak; one bit per
+/// element) as the equipment and the monster stats give them.
+pub mod elements {
+    pub const ABSORB: usize = 0x5da;
+    pub const IMMUNE: usize = 0x5db;
+    pub const RESIST: usize = 0x5dc;
+    pub const WEAK: usize = 0x5dd;
+}
+
+/// 0078a360: the attack's elements against the target: every weak element (bits 0–6) ×1.5 in turn, element 7
+/// weak ×1.5 at once; with none weak, one neutral element leaves the damage; else one resisted halves, else one
+/// it is immune to zeroes, else one it absorbs turns it round.
+pub fn element_damage(target: &[u8], attack: u8, damage: i32) -> i32 {
+    if attack == 0 {
+        return damage;
+    }
+    let (absorb, immune, resist, weak) = (
+        target.u8_at(elements::ABSORB),
+        target.u8_at(elements::IMMUNE),
+        target.u8_at(elements::RESIST),
+        target.u8_at(elements::WEAK),
+    );
+    let mut damage = damage;
+    let mut found = false;
+    for bit in (0..7).map(|k| 1u8 << k) {
+        if attack & bit != 0 && weak & bit != 0 {
+            damage = damage * 3 / 2;
+            found = true;
+        }
+    }
+    if attack & 0x80 != 0 && weak & 0x80 != 0 {
+        return damage * 3 / 2;
+    }
+    if found {
+        return damage;
+    }
+    let low_where = |f: &dyn Fn(u8) -> bool| (0..7).map(|k| 1u8 << k).any(|bit| attack & bit != 0 && f(bit));
+    // Neutral: an element it neither resists, nor is immune to, nor absorbs.
+    if low_where(&|bit| immune & bit == 0 && resist & bit == 0 && absorb & bit == 0) {
+        return damage;
+    }
+    let top_neutral = attack & 0x80 != 0 && immune & 0x80 == 0 && resist & 0x80 == 0 && absorb & 0x80 == 0;
+    if top_neutral {
+        return damage;
+    }
+    if low_where(&|bit| resist & bit != 0 && immune & bit == 0 && absorb & bit == 0)
+        || (attack & 0x80 != 0 && resist & 0x80 != 0 && immune & 0x80 == 0 && absorb & 0x80 == 0)
+    {
+        return damage / 2;
+    }
+    if low_where(&|bit| immune & bit != 0 && absorb & bit == 0) {
+        damage = 0;
+        if attack & 0x80 != 0 && immune & 0x80 != 0 && absorb & 0x80 == 0 {
+            return 0;
+        }
+        return damage;
+    }
+    if attack & 0x80 != 0 && immune & 0x80 != 0 && absorb & 0x80 == 0 {
+        return 0;
+    }
+    if low_where(&|bit| absorb & bit != 0) || (attack & 0x80 != 0 && absorb & 0x80 != 0) {
+        return -damage;
+    }
+    damage
+}
+
+/// 0078bfb0: the hit record's element guards (+0xe fire 1, +0xf bit 4, +0x10 bit 2, +0xd bit 8): when every
+/// element of the attack (of these four) has a guard left, each is used once (below 0xfe) and the hit is
+/// nullified.
+pub fn element_guards(attack: u8, hit: &mut [u8]) -> bool {
+    let (mut wanted, mut held) = (0, 0);
+    let mut used = Vec::new();
+    for (bit, at) in [(1u8, 0xe), (4, 0xf), (2, 0x10), (8, 0xd)] {
+        if attack & bit != 0 {
+            wanted += 1;
+            let n = hit.u8_at(at);
+            if n != 0 {
+                held += 1;
+                used.push((at, n));
+            }
+        }
+    }
+    if held == 0 || held < wanted {
+        return false;
+    }
+    for (at, n) in used {
+        if n < 0xfe {
+            hit.set_u8(at, n - 1);
+        }
+    }
+    true
+}
+
+/// 0078c1d0: whether the target guards the attack: 2 it always evades a physical one (ability word bit 4), 1
+/// it takes it in place (bit 3 physical, bit 5 magical). Not for commands with +0x1a bits 2–3, an attacker
+/// whose +0xdf1 is set, itself, or with the scripts' guard switch off (DAT ca12, 7119).
+pub fn guard_kind(
+    attacker_slot: usize,
+    attacker: &[u8],
+    target_slot: usize,
+    target: &[u8],
+    cmd: &[u8],
+    guards_on: bool,
+) -> u8 {
+    if cmd.u8_at(0x1a) & 0xc != 0 || attacker.u8_at(0xdf1) != 0 || attacker_slot == target_slot || !guards_on
+    {
+        return 0;
+    }
+    let words = target.u16_at(r::ABILITY_WORDS);
+    match class(cmd) {
+        1 if words & 0x10 != 0 => 2,
+        1 if words & 8 != 0 => 1,
+        2 if words & 0x20 != 0 => 1,
+        _ => 0,
+    }
+}
+
+/// 0078c0f0: a physical hit takes off the hit record's +0x14 bit 8 when the target lacks +0x62b bit 0
+/// (counted), and a set +7 (1–0xfe) is cleared with +0x50f set (counted).
+pub fn physical_marks(target: &mut [u8], cmd: &[u8], counts: &mut [i32; 4], hit: &mut [u8]) {
+    if class(cmd) != 1 {
+        return;
+    }
+    let marks = hit.u16_at(0x14);
+    if marks & 0x100 != 0 && target.u8_at(0x62b) & 1 == 0 {
+        hit.set_u16(0x14, marks & !0x100);
+        counts[1] += 1;
+    }
+    if hit.u8_at(7).wrapping_sub(1) < 0xfe {
+        target.set_u8(0x50f, 1);
+        hit.set_u8(7, 0);
+        counts[2] += 1;
+    }
+}
+
+/// 0078c580: command 0x311f with +0x5ca set (cleared) takes the damage ×1.5; ability word bit 6 does for
+/// commands whose +0x17 is 1 or 2. Returns whether the ability applied.
+pub fn command_boost(attacker: &mut [u8], cmd: &[u8], command_id: u32, damage: &mut i32) -> bool {
+    if command_id == 0x311f {
+        if attacker.u8_at(0x5ca) != 0 {
+            attacker.set_u8(0x5ca, 0);
+            *damage = *damage * 3 / 2;
+        }
+        return false;
+    }
+    if attacker.u8_at(r::ABILITY_WORDS) & 0x40 != 0 && matches!(cmd.u8_at(0x17), 1 | 2) {
+        *damage = *damage * 3 / 2;
+        return true;
+    }
+    false
 }

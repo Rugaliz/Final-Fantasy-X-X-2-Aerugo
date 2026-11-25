@@ -31,6 +31,9 @@ pub struct Commands {
     pub from_scripts: CommandRecord,
     /// A character waits for the player's command (the menu, 89bb10).
     pub awaiting_input: Option<u8>,
+    /// The kind of the action request running (DAT 1136a68: 0 a command, 1 a counter, 2 others; none
+    /// outside one): the scripts' command natives only fill the record while it is set.
+    pub action_kind: Option<u8>,
     /// What 7928d0 last found: 0 the battle goes on, 1 the party is gone, 3 none of it on the field, 4 / 2 the
     /// monsters are gone.
     pub outcome: u8,
@@ -38,7 +41,13 @@ pub struct Commands {
 
 impl Default for Commands {
     fn default() -> Self {
-        Commands { cue: Vec::new(), from_scripts: [0; COMMAND_SIZE], awaiting_input: None, outcome: 0 }
+        Commands {
+            cue: Vec::new(),
+            from_scripts: [0; COMMAND_SIZE],
+            awaiting_input: None,
+            action_kind: None,
+            outcome: 0,
+        }
     }
 }
 
@@ -100,6 +109,7 @@ pub fn outcome(b: &Battle) -> u8 {
 /// MsActionRequest: run a combatant's action entry at once (a character's from the battle's script, space
 /// slot + 0x29; an aeon with `aeon_space` from 0x25–0x28; a monster's from its own script, space 0x3d). Returns
 /// whether a script ran it. What the scripts put in the command record is handled by the caller.
+#[allow(clippy::too_many_arguments)]
 pub fn action_request(
     scripts: &mut BattleScripts,
     b: &mut Battle,
@@ -108,9 +118,16 @@ pub fn action_request(
     by: u8,
     entry: usize,
     aeon_space: bool,
+    kind: Option<u8>,
 ) -> bool {
     if by != 0xff {
         b.records.get_mut(usize::from(slot)).set_u8(r::LAST_ATTACKER, by);
+    }
+    // 7acb00: the command record starts over for this slot while the request runs.
+    b.commands.action_kind = kind;
+    if kind.is_some() {
+        b.commands.from_scripts = [0; COMMAND_SIZE];
+        b.commands.from_scripts[command::SLOT] = slot;
     }
     log::trace!("battle action {entry} for slot {slot:#x}: 7acb00 and 7979d0 are not run");
     let worker = if r::is_monster_slot(usize::from(slot)) {
@@ -141,13 +158,15 @@ pub fn action_request(
             ),
         }
     };
-    match worker {
+    let ran = match worker {
         Some(w) => {
             scripts::run_now(scripts, b, globals, w);
             true
         }
         None => false,
-    }
+    };
+    b.commands.action_kind = None;
+    ran
 }
 
 /// MsSetBtlCommand: a command joins the command cue.
@@ -199,9 +218,9 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
         }
         if b.records.get(usize::from(slot)).u8_at(r::TURN_STARTED) == 0 {
             b.records.get_mut(usize::from(slot)).set_u8(r::TURN_STARTED, 1);
-            action_request(scripts, b, globals, slot, 0xff, action::TURN_START, false);
+            action_request(scripts, b, globals, slot, 0xff, action::TURN_START, false, Some(2));
             if is_aeon(b, slot) {
-                action_request(scripts, b, globals, slot, 0xff, action::AEON_TURN_START, true);
+                action_request(scripts, b, globals, slot, 0xff, action::AEON_TURN_START, true, Some(2));
             }
         }
         b.turns.input_cue[0].started = true;
@@ -249,13 +268,21 @@ pub fn player_command(b: &mut Battle, command: u16, targets: u32) {
     record.set_u16(8, command);
     record.set_u16(10, 0xff);
     record.set_u32(0x10, targets);
+    // One command in the record.
+    record[command::SET] = 1;
     let kind = b.turns.input_cue.first().map_or(0, |e| e.kind);
     queue_command(b, &record, kind);
 }
 
 /// MsBtlReadManage, so far: the head command runs its action scripts (the command entry) and ends the turn; the
 /// command's effect (MsCalcMagic, MsParseCommand, MsCalcCommand) is not ported.
-pub fn run(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+pub fn run(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    random: &mut crate::field::rng_streams::RngStreams,
+    percents: &[[u8; 4]],
+) {
     let Some(head) = b.commands.cue.first().copied() else { return };
     let slot = head[command::SLOT];
     let rec = b.records.get(usize::from(slot));
@@ -266,23 +293,57 @@ pub fn run(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 
     let entry = if head[command::KIND] == 0 { action::COMMAND } else { action::COUNTER };
     b.globals.actor = slot;
     b.globals.chosen = slot;
-    action_request(scripts, b, globals, slot, 0xff, entry, true);
+    action_request(scripts, b, globals, slot, 0xff, entry, true, Some(head[command::KIND]));
+    let mut record = head;
     let filled = b.commands.from_scripts;
     if filled[command::SET] != 0 {
-        log::trace!("battle: slot {slot:#x}'s scripts chose command {:#06x}", filled.u16_at(8));
+        // MsActionRequest's copy: what the scripts chose replaces the queued command.
+        let keep_state = record[command::STATE];
+        record = filled;
+        record[command::STATE] = keep_state;
     }
-    if !b.globals.command_reported {
-        b.globals.command_reported = true;
-        log::error!(
-            "GAP: battle command effects (MsCalcMagic, MsParseCommand, MsCalcCommand, damage) are not ported"
-        );
+    let index = usize::from(record[2]);
+    if let Some(tables) = b.tables.clone()
+        && record[command::SET] != 0
+        && super::hits::can_pay(&tables, b, &record, index)
+    {
+        let targets = record.u32_at(0x10 + index * 0x10);
+        b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, targets);
+        log::trace!("battle: MsActionTarget (the targets' display) is not run");
+        if super::hits::parse_targets(&tables, b, &mut record, index) {
+            let kept = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
+            b.records.get_mut(usize::from(slot)).set_u32(r::OTHER_TARGETS, kept);
+            let mut ctx = super::hits::Context {
+                tables: &tables,
+                random,
+                debug: Default::default(),
+                guards_on: b.globals.guards_on,
+                paid_gil: 0,
+                percents,
+            };
+            if super::hits::calculate(&mut ctx, b, &mut record, index) {
+                if !b.globals.command_reported {
+                    b.globals.command_reported = true;
+                    log::error!(
+                        "GAP: battle hits land when the command's scripts end (the motion hit signals, MsCallChrSignal, are not ported)"
+                    );
+                }
+                let targets = record.u32_at(0x10 + index * 0x10);
+                for t in 0..r::FULL_SLOTS {
+                    if targets >> t & 1 != 0 {
+                        while super::hits::apply_next_hit(b, usize::from(slot), index as u8, t) {}
+                    }
+                }
+            }
+        }
     }
+    b.commands.outcome = outcome(b);
     b.commands.cue.remove(0);
     let rec = b.records.get_mut(usize::from(slot));
     let n = rec.u8_at(r::IN_COMMAND_CUE).saturating_sub(1);
     rec.set_u8(r::IN_COMMAND_CUE, n);
     end_turn(b, slot);
-    action_request(scripts, b, globals, slot, 0xff, action::TURN_END, false);
+    action_request(scripts, b, globals, slot, 0xff, action::TURN_END, false, Some(0));
 }
 
 /// MsDeleteInputCue for the slot's turn: out of the input cue, and its next wait: the command's rank
@@ -316,6 +377,56 @@ pub fn end_turn(b: &mut Battle, slot: u8) {
         let cost = r::clamp(wait, 0, 0xff) as u8;
         let v = rec.u8_at(r::CTB).wrapping_add(cost);
         rec.set_u8(r::CTB, v);
-        log::trace!("battle: MsCheckStatusAfterAction and 0078e5a0 for slot {slot:#x} are not run");
+        log::trace!("battle: MsCheckStatusAfterAction for slot {slot:#x} is not run");
+        // 0078e5a0: the command's MP and overdrive are paid.
+        let mp = r::clamp(rec.i32_at(r::MP) - i32::from(rec.u8_at(0x6cc)), 0, 9999);
+        rec.set_i32(r::MP, mp);
+        let od = r::clamp(
+            i32::from(rec.u8_at(r::OVERDRIVE)) - i32::from(rec.u8_at(0x6cd)),
+            0,
+            i32::from(rec.u8_at(r::OVERDRIVE_MAX)),
+        );
+        rec.set_u8(r::OVERDRIVE, od as u8);
+        if rec.u8_at(0x6cd) != 0 {
+            log::trace!("battle: MsUseChrMpLimit and MsLimitTidusLearn are not run");
+        }
+        rec.set_u16(0x6cc, 0);
     }
+}
+
+/// 7ac9c0: an action script names the command (`id`) and its targets: the targets standing (or fallen, with
+/// the command's +0x1a bit 6) are kept; with any, the command is added to the record and the record's targets
+/// set (btl_set_targets).
+pub fn script_command(b: &mut Battle, slot: u8, id: u16, targets: u32) -> bool {
+    let Some(tables) = b.tables.clone() else { return false };
+    let record = &mut b.commands.from_scripts;
+    if b.commands.action_kind.is_none() || record[command::SLOT] != slot || record[command::SET] >= 4 {
+        return false;
+    }
+    let n = usize::from(record[command::SET]);
+    record.set_u16(8 + n * 0x10, id);
+    record.set_u16(10 + n * 0x10, 0);
+    let ids = [id as u8, (id >> 8) as u8, 0, 0];
+    let Some((cmd, _)) = super::hits::command_record(&tables, &ids) else { return false };
+    let any_state = cmd.u16_at(0x1a) >> 6 & 1 != 0;
+    let mut kept = 0u32;
+    for s in 0..r::FULL_SLOTS {
+        if targets >> s & 1 == 0 {
+            continue;
+        }
+        let rec = b.records.get(s);
+        if (rec.u8_at(r::DEATH_STATE) == 0 && rec.u8_at(r::ACTIVE) != 0)
+            || (rec.u8_at(r::DEATH_STATE) != 0 && any_state)
+        {
+            kept |= 1 << s;
+        }
+    }
+    let record = &mut b.commands.from_scripts;
+    record.set_u32(0x10 + n * 0x10, kept);
+    if kept == 0 {
+        return false;
+    }
+    b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, kept);
+    b.commands.from_scripts[command::SET] += 1;
+    true
 }

@@ -23,6 +23,7 @@
 
 pub mod commands;
 pub mod damage;
+pub mod hits;
 pub mod natives;
 pub mod records;
 pub mod scripts;

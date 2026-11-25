@@ -85,7 +85,7 @@ pub const STAT_COUNT: usize = 8;
 pub const FLAGS: usize = 0x5b8;
 /// The weapon's damage kind (+0x5c1) and critical bonus (+0x5c7).
 pub const WEAPON_FORMULA: usize = 0x5c1;
-pub const WEAPON_CRITICAL: usize = 0x5c7;
+pub const WEAPON_POWER: usize = 0x5c7;
 /// The record's own slot as the kernel sees it (+0x5c2; a monster's from its stats +0x76) and its copy number
 /// (+0x5c3).
 pub const KERNEL_SLOT: usize = 0x5c2;
@@ -97,7 +97,7 @@ pub const START_HP: usize = 0x6e4;
 pub const START_MP: usize = 0x6e8;
 /// What the equipment's auto-abilities add up to (+0x5d8: the weapon's power bonus; +0x5d9..+0x5dd the
 /// abilities' bits; +0x5de 0x19 and +0x5f7 0xd sums; +0x604 a word).
-pub const EQUIPMENT_POWER: usize = 0x5d8;
+pub const CRITICAL_BONUS: usize = 0x5d8;
 pub const ABILITY_BITS: usize = 0x5d9;
 pub const ABILITY_SUMS: usize = 0x5de;
 pub const ABILITY_SUMS_COUNT: usize = 0x19;

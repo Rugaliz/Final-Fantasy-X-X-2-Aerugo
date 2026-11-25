@@ -2921,7 +2921,14 @@ impl Event {
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle);
                 crate::battle::commands::choose(scripts, battle, globals);
-                crate::battle::commands::run(scripts, battle, globals);
+                let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
+                crate::battle::commands::run(
+                    scripts,
+                    battle,
+                    globals,
+                    &mut self.state.rng_streams,
+                    &percents,
+                );
             }
             return;
         }
@@ -3111,6 +3118,12 @@ impl Event {
     /// The running battle's records once set up.
     pub fn battle_state(&self) -> Option<&crate::battle::Battle> {
         self.state.battle_state.as_deref()
+    }
+
+    /// How the battle stands (7928d0): 0 it goes on, 1 the party is gone, 3 none of it on the field, 4 / 2
+    /// the monsters are gone.
+    pub fn battle_outcome(&self) -> u8 {
+        self.state.battle_state.as_ref().map_or(0, |b| b.commands.outcome)
     }
 
     /// The character waiting for the player's command, if any.

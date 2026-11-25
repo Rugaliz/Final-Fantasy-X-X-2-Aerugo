@@ -423,7 +423,7 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
     rec.set_u8(r::ARMOUR, s(save_record::ARMOUR));
     let worn = [rec.u8_at(r::WEAPON), rec.u8_at(r::ARMOUR)].map(|e| equipment(save, u32::from(e)));
     rec.set_u8(r::WEAPON_FORMULA, 1);
-    rec.set_u8(r::WEAPON_CRITICAL, 0x10);
+    rec.set_u8(r::WEAPON_POWER, 0x10);
     rec[0x5d8..0x604].fill(0);
     rec.set_u16(0x604, 0);
     rec.set_u8(r::AUTO_STATUS2_ON, 0);
@@ -435,10 +435,10 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
         let Some(e) = e else { continue };
         if i == 0 {
             rec.set_u8(r::WEAPON_FORMULA, e.u8_at(8));
-            rec.set_u8(r::WEAPON_CRITICAL, e.u8_at(9));
+            rec.set_u8(r::WEAPON_POWER, e.u8_at(9));
         }
-        let power = rec.u8_at(r::EQUIPMENT_POWER).wrapping_add(e.u8_at(10));
-        rec.set_u8(r::EQUIPMENT_POWER, power);
+        let power = rec.u8_at(r::CRITICAL_BONUS).wrapping_add(e.u8_at(10));
+        rec.set_u8(r::CRITICAL_BONUS, power);
         for k in 0..4 {
             let ability = u32::from(e.u16_at(0xe + 2 * k));
             if ability == 0 || ability == 0xff {

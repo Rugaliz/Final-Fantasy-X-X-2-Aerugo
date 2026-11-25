@@ -26,6 +26,10 @@ pub struct BattleGlobals {
     /// znkd09_00: once slot 0x14's stat 0x57 is set to 4, its HP is set to 100 whenever a script sets it (DAT
     /// 1136ac0, the remaster's own rule).
     pub tanker_hp_rule: bool,
+    /// The scripts' guard switch (DAT ca12; 1 at the start).
+    pub guards_on: bool,
+    /// Monsters fallen in this battle (DAT c9eb).
+    pub monsters_fallen: u8,
     /// The command choice's GAP has been reported.
     pub choice_reported: bool,
     /// The command effects' GAP has been reported.
@@ -44,6 +48,8 @@ impl Default for BattleGlobals {
             unread_script_flag: false,
             tanker_hp_rule: false,
             choice_reported: false,
+            monsters_fallen: 0,
+            guards_on: true,
             command_reported: false,
             reported: Default::default(),
         }
@@ -592,6 +598,32 @@ pub fn register(n: &mut Natives<Battle>) {
                 log::error!("GAP: battle 7055 (the model's body collision, msSetChrBodyHit) is not ported");
             }
             Value::Int(0)
+        }),
+    );
+    // 700b(target, command): the acting record's command, when it can act (MsAutoCommandStatusCheck).
+    n.register(
+        0x700B,
+        call(|b, c| {
+            let command = c.stack.pop_int() as u16;
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Int(0);
+            }
+            let rec = b.records.get(usize::from(slot));
+            let status = rec.u16_at(r::STATUS);
+            let can_act = rec.u8_at(r::FALLING) == 0
+                && status & 0x300 == 0
+                && rec.u8_at(r::STATUS_COUNTERS) == 0
+                && rec.u16_at(r::STATUS2) >> 8 & 1 == 0
+                && (rec.u8_at(0x5cb) != 0 || status & 0x400 == 0)
+                && status & 0x800 == 0;
+            if !can_act {
+                return Value::Int(0);
+            }
+            let targets = select(b, slot, target, false, true);
+            super::commands::script_command(b, slot, command, targets);
+            Value::Int(1)
         }),
     );
     // 703b(target, command, on): the command flag on every slot the target names; returns how many.
