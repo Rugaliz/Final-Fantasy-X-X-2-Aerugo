@@ -33,6 +33,10 @@ pub struct BattleGlobals {
     pub special_camera_on: bool,
     /// The last record to fall (DAT c9e3, MsSetDeath; 70ae).
     pub last_fallen: u8,
+    /// A voice the scripts played turns target 5 to 0 for 7110 / 7111 (DAT 11363bc).
+    pub voice_rule: bool,
+    /// The battle menu on (7070 / 7071).
+    pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
     pub guards_on: bool,
     /// Monsters fallen in this battle (DAT c9eb).
@@ -58,6 +62,8 @@ impl Default for BattleGlobals {
             monsters_fallen: 0,
             guards_on: true,
             event_running: 0,
+            voice_rule: false,
+            menu_on: true,
             special_camera_on: true,
             last_fallen: 0,
             command_reported: false,
@@ -527,6 +533,22 @@ pub fn near_angle(from: f32, to: f32) -> f32 {
     }
 }
 
+/// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
+fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {
+    let slot = own_slot(b, c);
+    let mut target = c.stack.pop_int();
+    if b.globals.voice_rule && target == 5 {
+        target = 0;
+    }
+    let m = select(b, slot, target, false, true);
+    let first = (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0).map_or(-1, |s| s as i32);
+    log::trace!(
+        "battle: model of slot {first} {} (834770) not applied",
+        if shown { "shown" } else { "hidden" }
+    );
+    Value::Int(first)
+}
+
 fn call(f: fn(&mut Battle, &mut NativeCall<'_>) -> Value) -> Native<Battle> {
     Native { init: None, wait: None, result: Some(f) }
 }
@@ -660,6 +682,159 @@ pub fn register(n: &mut Natives<Battle>) {
     );
     // 70ae: the last record to fall.
     n.register(0x70AE, call(|b, _| Value::Int(i32::from(b.globals.last_fallen as i8))));
+    // 703e: wait until the battle is idle: no record on the field running a command or motion (+0x508,
+    // +0x432, +0xdfb) and none in the battle falling or acting (+0x436, +0xdf0).
+    n.register(
+        0x703E,
+        Native {
+            init: None,
+            wait: Some(|b, _| {
+                for s in 0..r::FULL_SLOTS {
+                    let rec = b.records.get(s);
+                    let busy_on_field = rec.u8_at(r::ACTIVE) != 0
+                        && (rec.u8_at(0x508) != 0 || rec.u8_at(0x432) != 0 || rec.u8_at(0xdfb) != 0);
+                    let busy = rec.u8_at(r::IN_BATTLE) != 0
+                        && (rec.u8_at(0x436) != 0 || rec.u8_at(r::COMMAND_RUNNING) != 0);
+                    if busy_on_field || busy {
+                        return 0;
+                    }
+                }
+                aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+            }),
+            result: None,
+        },
+    );
+    // 703f(space + 1, entry): a battle event (797bc0 on space − 1, or 0); requested when the frame next can
+    // (the original asks at once and may run it now).
+    n.register(
+        0x703F,
+        Native {
+            init: Some(|b, c| {
+                let entry = c.stack.pop_int();
+                let space = c.stack.pop_int();
+                let space = if space - 1 < 0 { 0 } else { space - 1 };
+                b.pending_events.push((space as usize, entry as usize, false));
+            }),
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
+            result: None,
+        },
+    );
+    // 7042(window, text, x, y, flags): a battle message (kept for the host; the window itself is not drawn).
+    n.register(
+        0x7042,
+        call(|b, c| {
+            let flags = c.stack.pop_int();
+            let y = c.stack.pop_int();
+            let x = c.stack.pop_int();
+            let text = c.stack.pop_int();
+            let window = c.stack.pop_int();
+            b.messages.retain(|m| m.0 != window);
+            b.messages.push((window, text, x, y, flags));
+            log::error!("GAP: battle message windows (7042, 89b140) are not drawn");
+            Value::Int(0)
+        }),
+    );
+    // 7043(window): wait for the message window (it closes at once: no input yet).
+    n.register(
+        0x7043,
+        Native {
+            init: Some(|_, c| {
+                c.scratch[0] = c.stack.pop_int();
+            }),
+            wait: Some(|b, c| {
+                let window = c.scratch[0];
+                b.messages.retain(|m| m.0 != window);
+                aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+            }),
+            result: None,
+        },
+    );
+    // 7044(window): close the message window.
+    n.register(
+        0x7044,
+        call(|b, c| {
+            let window = c.stack.pop_int();
+            b.messages.retain(|m| m.0 != window);
+            Value::Int(0)
+        }),
+    );
+    // 7064(voice) / 7065: a battle voice played / stopped (the sound front end is not ported: done at once).
+    n.register(
+        0x7064,
+        Native {
+            init: Some(|b, c| {
+                let voice = c.stack.pop_int();
+                c.scratch[0] = voice;
+                b.globals.voice_rule = voice == 0x41fe_f504;
+                log::error!("GAP: battle voices (7064) do not play");
+            }),
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
+            result: None,
+        },
+    );
+    n.register(
+        0x7065,
+        Native {
+            init: None,
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
+            result: None,
+        },
+    );
+    // 7068: wait while a sound stream or a system message runs (none here).
+    n.register(0x7068, Native { init: None, wait: Some(|_, _| aerugo_script::vm::WAIT_DONE), result: None });
+    // 7070 / 7071: the battle menu on / off (89bc60; the menu is the host's).
+    n.register(
+        0x7070,
+        call(|b, _| {
+            b.globals.menu_on = true;
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x7071,
+        call(|b, _| {
+            b.globals.menu_on = false;
+            Value::Int(0)
+        }),
+    );
+    // 70de: the save's flags word (+0x3d0c) bit 9.
+    n.register(
+        0x70DE,
+        call(|_, c| {
+            let save = &c.memory.global[0];
+            Value::Int((save.u32_at(0x3d0c) >> 9 & 1) as i32)
+        }),
+    );
+    // 7102(who, at): `who`'s record looks at `at` (+0x439 set, +0x438 the slot or 0xff); returns it.
+    n.register(
+        0x7102,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            let at = c.stack.pop_int();
+            let who = c.stack.pop_int();
+            let first = |b: &Battle, t: i32| {
+                let m = select(b, slot, t, false, true);
+                (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0).map_or(-1, |s| s as i32)
+            };
+            let who = first(b, who);
+            let at = first(b, at);
+            let rec = b.records.get_mut(who.max(0) as usize);
+            rec.set_u8(0x439, 1);
+            if at < 0 {
+                rec.set_u8(0x438, 0xff);
+                return Value::Int(0xff);
+            }
+            rec.set_u8(0x438, at as u8);
+            Value::Int(at)
+        }),
+    );
+    // 7110 / 7111(target): the target's model shown / hidden (the model part is not ported); returns its slot.
+    for (id, shown) in [(0x7110u16, true), (0x7111, false)] {
+        n.register(
+            id,
+            call(if shown { |b, c| model_visible(b, c, true) } else { |b, c| model_visible(b, c, false) }),
+        );
+    }
     // 7022(who): who strikes first.
     n.register(
         0x7022,

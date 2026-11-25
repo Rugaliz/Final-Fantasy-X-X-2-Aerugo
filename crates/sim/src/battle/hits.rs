@@ -639,6 +639,10 @@ fn set_death(b: &mut Battle, slot: usize) {
         }
         rec.set_u8(0x3f4, 1);
     }
+    // The fall motion would clear +0x436 when it ends; with no motions it ends at once.
+    if kind != 1 && kind != 6 {
+        b.records.get_mut(slot).set_u8(0x436, 0);
+    }
     log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
 }
 

@@ -201,11 +201,18 @@ pub fn queue_command(b: &mut Battle, record: &CommandRecord, kind: u8) {
 /// 792a90: the command choice for the head of the input cue.
 pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
     // The battle events natives asked for (703c): the battle's script runs them on system_01's worker.
-    for (space, entry) in std::mem::take(&mut b.pending_events) {
-        let targets = [(Target::BattleScript(1), space, entry)];
-        if scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets).is_none() {
+    for (space, entry, own) in std::mem::take(&mut b.pending_events) {
+        let asked = if own {
+            let targets = [(Target::BattleScript(1), space, entry)];
+            scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets)
+        } else {
+            scripts::request(scripts, b, space, None, entry)
+        };
+        if asked.is_none() {
             log::trace!("battle event {space:#x}/{entry:#x}: no script has it");
-            b.globals.event_running = 0;
+            if own {
+                b.globals.event_running = 0;
+            }
         }
     }
     loop {
@@ -486,6 +493,6 @@ pub fn battle_event(b: &mut Battle, n: i32) -> bool {
         return false;
     }
     let space = if n < 8 { 0x3e } else { 0x3f };
-    b.pending_events.push((space, n as usize));
+    b.pending_events.push((space, n as usize, true));
     true
 }
