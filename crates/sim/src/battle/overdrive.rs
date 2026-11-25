@@ -78,7 +78,7 @@ pub fn charge(b: &mut Battle, slot: usize, amount: u32) -> u32 {
 /// 0–6 standing, or any with `anyway`): the save's count goes down; at 0 for a mode not learned, a mode is
 /// learned (DAT c02b, the message, set). Returns whether one was.
 pub fn count_mode(b: &mut Battle, save: &mut [u8], slot: usize, mode: u32, anyway: bool) -> bool {
-    if b.globals.mode_counts_off || slot >= 7 || mode >= 0x11 {
+    if b.globals.battle_kind != 0 || slot >= 7 || mode >= 0x11 {
         return false;
     }
     let rec = b.records.get(slot);

@@ -21,6 +21,7 @@
 //!
 //! The records: [`records`].
 
+pub mod command_lists;
 pub mod commands;
 pub mod damage;
 pub mod end;
@@ -198,6 +199,16 @@ pub struct Combatant {
     pub wait: u8,
 }
 
+/// A battle menu entry as the host shows it: the id, its name, and for an entry whose window has its own
+/// list (MsGetSaveWindow), the window and that list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuEntry {
+    pub id: u16,
+    pub name: String,
+    pub window: Option<u8>,
+    pub list: Vec<(u16, String)>,
+}
+
 /// A battle.
 #[derive(Debug, Clone)]
 pub struct Battle {
@@ -226,6 +237,8 @@ pub struct Battle {
     pub finished: Option<u8>,
     /// Battle messages shown (window, text index into the battle's text file, x, y, flags; 7042) until closed.
     pub messages: Vec<(i32, i32, i32, i32, i32)>,
+    /// The battle menus' lists (DAT 2310cd8).
+    pub command_lists: command_lists::CommandLists,
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's
     /// order: 703f), requested when the frame next can.
     pub pending_events: Vec<(usize, usize, bool)>,

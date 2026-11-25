@@ -43,8 +43,11 @@ pub struct BattleGlobals {
     pub guards_on: bool,
     /// Monsters fallen in this battle (DAT c9eb).
     pub monsters_fallen: u8,
-    /// The battle counts no overdrive modes (DAT c9e5; not set up yet).
-    pub mode_counts_off: bool,
+    /// The battle's kind (DAT c9e5; 0 at the start, 7113 sets 1, 7114 sets 2): any but 0 counts no overdrive
+    /// modes; 2 also leaves the 0x3002 command flag on, the battle count alone and some item uses.
+    pub battle_kind: u8,
+    /// The character who stepped back for an aeon (DAT c9e9, MsExchangeChr; 0xff none).
+    pub summoner: u8,
     /// An overdrive mode was learned this battle (DAT c02b).
     pub mode_learned: bool,
     /// The command choice's GAP has been reported.
@@ -65,7 +68,8 @@ impl Default for BattleGlobals {
             unread_script_flag: false,
             tanker_hp_rule: false,
             choice_reported: false,
-            mode_counts_off: false,
+            battle_kind: 0,
+            summoner: 0xff,
             mode_learned: false,
             monsters_fallen: 0,
             guards_on: true,
@@ -1047,6 +1051,84 @@ pub fn register(n: &mut Natives<Battle>) {
         0x70B8,
         call(|b, c| {
             b.globals.second_command_on = c.stack.pop_int() != 0;
+            Value::Int(0)
+        }),
+    );
+    // 7037(target, command): add a command to the overdrive menus of those the target picks, at the second
+    // place (7ac840 with position 1).
+    n.register(
+        0x7037,
+        call(|b, c| {
+            let command = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let own = own_slot(b, c);
+            super::command_lists::add_overdrive_command(b, own, command as u16, target, 1);
+            Value::Int(0)
+        }),
+    );
+    // 7038(target, command): take a command the scripts added out of those menus (MsActDelCom).
+    n.register(
+        0x7038,
+        call(|b, c| {
+            let command = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let own = own_slot(b, c);
+            super::command_lists::remove_overdrive_command(b, own, command as u16, target);
+            Value::Int(0)
+        }),
+    );
+    // 70f1: empty the worker's own top menu.
+    n.register(
+        0x70F1,
+        call(|b, c| {
+            let own = own_slot(b, c);
+            if own == 0xff {
+                log::error!(
+                    "GAP: 70f1 from a worker with no combatant writes past the lists in the original"
+                );
+            } else {
+                let top = super::command_lists::TOP;
+                for i in 0..top.len {
+                    b.command_lists.set(usize::from(own), top, i, super::command_lists::EMPTY);
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 70f2(command): the command into the first empty entry of the worker's own top menu.
+    n.register(
+        0x70F2,
+        call(|b, c| {
+            let command = c.stack.pop_int() as u16;
+            let own = own_slot(b, c);
+            if own == 0xff {
+                log::error!(
+                    "GAP: 70f2 from a worker with no combatant writes past the lists in the original"
+                );
+            } else {
+                let top = super::command_lists::TOP;
+                let slot = usize::from(own);
+                if let Some(i) =
+                    (0..top.len).find(|&i| b.command_lists.get(slot, top, i) == super::command_lists::EMPTY)
+                {
+                    b.command_lists.set(slot, top, i, command);
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7113 / 7114: the battle's kind.
+    n.register(
+        0x7113,
+        call(|b, _| {
+            b.globals.battle_kind = 1;
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x7114,
+        call(|b, _| {
+            b.globals.battle_kind = 2;
             Value::Int(0)
         }),
     );

@@ -105,6 +105,8 @@ pub struct FieldView {
     game: bool,
     /// The pause menu is open (game screen).
     pause_menu: bool,
+    /// The battle command picked in the stand-in battle menu, waiting for its target.
+    battle_pick: Option<(u16, String)>,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -266,6 +268,7 @@ impl FieldView {
         FieldView {
             files: None,
             session: None,
+            battle_pick: None,
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -770,7 +773,8 @@ impl FieldView {
             self.menu_window(ui, mode);
         }
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
-        // while a character waits for a command, offers Attack on each standing monster.
+        // while a character waits for a command, offers its menus (the command lists) and then every combatant
+        // as the target (the command's own targeting rules are the sim's).
         if let Some(s) = &mut self.session
             && let Some(b) = s.event.running_battle()
         {
@@ -784,6 +788,8 @@ impl FieldView {
             let waiting = s.event.battle_awaits_command();
             let mut chosen: Option<u16> = None;
             let mut skip = false;
+            let mut back = false;
+            let mut pick = self.battle_pick.take();
             egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
                 ui.label(format!(
                     "{} battle {name} (group {}, formation {}).",
@@ -800,18 +806,69 @@ impl FieldView {
                 if let Some(slot) = waiting {
                     let who =
                         roster.iter().find(|c| usize::from(slot) == c.slot).map_or("?", |c| c.name.as_str());
-                    ui.label(format!("{who}: Attack"));
-                    for c in roster.iter().filter(|c| c.slot >= 0x14 && c.hp > 0) {
-                        if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
-                            chosen = Some(c.slot as u16);
+                    match &pick {
+                        None => {
+                            ui.label(format!("{who}:"));
+                            for (group, entries) in s.event.battle_menus(usize::from(slot)) {
+                                if entries.is_empty() {
+                                    continue;
+                                }
+                                ui.label(group);
+                                for e in entries {
+                                    match e.window {
+                                        Some(_) if !e.list.is_empty() => {
+                                            ui.collapsing(format!("{} ({:#06x})", e.name, e.id), |ui| {
+                                                for (id, name) in &e.list {
+                                                    if ui.button(format!("{name} ({id:#06x})")).clicked() {
+                                                        pick = Some((*id, name.clone()));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        Some(w) if own_list_window(w) => {
+                                            ui.add_enabled(
+                                                false,
+                                                egui::Button::new(format!("{} (empty)", e.name)),
+                                            );
+                                        }
+                                        Some(w) => {
+                                            ui.add_enabled(
+                                                false,
+                                                egui::Button::new(format!(
+                                                    "{} (window {w:#x} not ported)",
+                                                    e.name
+                                                )),
+                                            );
+                                        }
+                                        None => {
+                                            if ui.button(format!("{} ({:#06x})", e.name, e.id)).clicked() {
+                                                pick = Some((e.id, e.name.clone()));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some((_, name)) => {
+                            ui.label(format!("{who}: {name}, on whom?"));
+                            for c in &roster {
+                                if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
+                                    chosen = Some(c.slot as u16);
+                                }
+                            }
+                            back = ui.button("Back").clicked();
                         }
                     }
                 }
                 skip = ui.button("End the battle (host)").clicked();
             });
-            if let Some(target) = chosen {
-                s.event.battle_command(0x3000, 1 << target);
+            if back {
+                pick = None;
             }
+            if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
+                s.event.battle_command(command, 1 << target);
+            }
+            self.battle_pick = pick;
             if skip || s.event.battle_finished().is_some() {
                 s.event.finish_battle();
             }
@@ -1726,4 +1783,9 @@ fn read_prebg_quads(vfs: &Vfs, path: &str) -> Vec<PreBgQuad> {
         out.push(PreBgQuad { scene, layer, z, rect: [x0, y0, x1, y1], uv: [tl, br], texture });
     }
     out
+}
+
+/// A window kind that shows one of the slot's own lists (so an entry without one is empty, not unported).
+fn own_list_window(window: u8) -> bool {
+    aerugo_sim::battle::command_lists::window_list(window).is_some()
 }

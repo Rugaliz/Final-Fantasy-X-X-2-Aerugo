@@ -264,6 +264,13 @@ pub const DAMAGE_IMAGE: usize = 0x6f4;
 pub const MODES_COUNTED: usize = 0x6f0;
 /// On the battlefield (+0xdc8).
 pub const ACTIVE: usize = 0xdc8;
+/// Counted with those on the battlefield where the lists look (+0xdca, stat 0x127).
+pub const COUNTS_AS_ACTIVE: usize = 0xdca;
+/// Commands the scripts added to the overdrive menu (7037 / 7038): how many (+0x6cb, four at most), the
+/// commands (+0x71a, u16 each) and where each went (+0x722).
+pub const ADDED_COUNT: usize = 0x6cb;
+pub const ADDED_COMMANDS: usize = 0x71a;
+pub const ADDED_POSITIONS: usize = 0x722;
 /// The record's death state (+0xdcc: 2 fallen; MsCheckDeathMotion).
 pub const DEATH_STATE: usize = 0xdcc;
 /// A monster's file read order (+0xdf5) and the first byte of its file's chunk 1 (+0xdf6).

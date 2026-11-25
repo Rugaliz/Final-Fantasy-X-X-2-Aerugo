@@ -3152,6 +3152,67 @@ impl Event {
         v
     }
 
+    /// A combatant's battle menus (the command lists): the top menu, the overdrive menu and the side menu. An
+    /// entry whose kind (kernel +0x16 bits 3 / 4: the submenu entries, Item, Switch, Weapon, Armor…) opens a
+    /// window (+0x17) carries that window's list when it is one of the slot's own (MsGetSaveWindow).
+    pub fn battle_menus(&self, slot: usize) -> Vec<(&'static str, Vec<crate::battle::MenuEntry>)> {
+        use crate::battle::command_lists::{self as lists, List};
+        use crate::battle::records::Fields;
+        let (Some(b), Some(tables)) = (self.battle_state(), self.state.battle_tables.as_ref()) else {
+            return Vec::new();
+        };
+        let save = &self.vm.memory.global[0];
+        let charset = self.state.items.as_ref().map(|t| &t.charset);
+        let variant = save.get(crate::items::offset::TEXT_VARIANT).is_some_and(|&v| v & 8 != 0);
+        let text = |t: &aerugo_formats::KernelTable, id: u32| -> String {
+            let (Some(rec), Some(c)) = (t.record(id), charset) else { return String::new() };
+            t.text(&rec, 0).map(|raw| aerugo_formats::text::decode_display(raw, c)).unwrap_or_default()
+        };
+        let name = |id: u16| -> String {
+            let n = u32::from(id & 0xfff);
+            match id >> 12 {
+                2 => text(&tables.items, n),
+                3 => text(&tables.command, n),
+                4 => text(&tables.monster_magic1, n),
+                6 => text(&tables.monster_magic2, n),
+                5 => {
+                    let at = crate::items::offset::EQUIPMENT
+                        + usize::from(id & 0xfff) * crate::items::EQUIPMENT_SIZE;
+                    match (self.state.items.as_ref(), save.get(at..at + crate::items::EQUIPMENT_SIZE)) {
+                        (Some(t), Some(e)) => t.equipment_name(e.u16_at(0), e[4], variant),
+                        _ => String::new(),
+                    }
+                }
+                _ => String::new(),
+            }
+        };
+        let entries = |list: List| -> Vec<crate::battle::MenuEntry> {
+            b.command_lists
+                .commands(slot, list)
+                .into_iter()
+                .map(|id| {
+                    let k = (id >> 12 == 3)
+                        .then(|| crate::battle::kernel_record(&tables.command, u32::from(id & 0xfff)))
+                        .flatten();
+                    let window =
+                        k.and_then(|k| (k.bytes.u8_at(0x16) & 0x18 != 0).then(|| k.bytes.u8_at(0x17)));
+                    let list = window
+                        .and_then(lists::window_list)
+                        .map(|l| {
+                            b.command_lists.commands(slot, l).into_iter().map(|e| (e, name(e))).collect()
+                        })
+                        .unwrap_or_default();
+                    crate::battle::MenuEntry { id, name: name(id), window, list }
+                })
+                .collect()
+        };
+        vec![
+            ("Top", entries(lists::TOP)),
+            ("Overdrive", entries(lists::OVERDRIVE_MENU)),
+            ("Side", entries(lists::SIDE_MENU)),
+        ]
+    }
+
     /// Who fights in the set-up battle (the front line, then the formation's monsters).
     pub fn battle_roster(&self) -> Vec<crate::battle::Combatant> {
         use crate::battle::records::{self as r, Fields};

@@ -17,7 +17,7 @@ use crate::field::FileTable;
 use crate::field::rng_streams::RngStreams;
 
 /// Save offsets the set-up reads.
-mod save {
+pub(crate) mod save {
     /// The party's slots: three in the front line, then the rest (save +0x3d58).
     pub const PARTY: usize = 0x3d58;
     /// The reserve order the battle copies (save +0x3d5b, 20 bytes).
@@ -38,7 +38,7 @@ mod save {
 }
 
 /// A character record's fields (from the record's start).
-mod save_record {
+pub(crate) mod save_record {
     pub const ITEM_14: usize = 0x14;
     pub const HP: usize = 0x1c;
     pub const MP: usize = 0x20;
@@ -100,9 +100,10 @@ pub fn start(
         hit_log: Vec::new(),
         pending_events: Vec::new(),
         messages: Vec::new(),
+        command_lists: Default::default(),
     };
     b.area_id = b.encounter.area_id;
-    log::error!("GAP: battle set-up: the command lists (MsSetRamChrAbility) and the weapons are not ported");
+    log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");
     set_records(&mut b, inputs.tables, save);
     // Read step 10, then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);
@@ -172,7 +173,8 @@ fn set_records(b: &mut Battle, tables: &BattleTables, save: &mut [u8]) {
         rec.set_u8(0xdd5, 1);
         rec.set_u16(r::CHARACTER, slot as u16);
         set_models(rec, save);
-        init_character(&mut b.records, slot, tables, save, special);
+        init_character(&mut b.records, slot, tables, save);
+        finish_character(b, tables, save, slot, special);
         log::trace!("battle slot {slot:#x}: the weapon models are not set (MsGetSaveWeaponModel)");
     }
     for slot in 0..r::FULL_SLOTS {
@@ -332,7 +334,7 @@ fn mark_met(save: &mut [u8], id: u16) {
 }
 
 /// btl_chr_init for a character or aeon: the parameter block from the ply_rom record and the save record.
-fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, save: &[u8], special: bool) {
+fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, save: &[u8]) {
     let rom = kernel_record(&tables.ply_rom, slot as u32).map(|k| k.bytes.to_vec()).unwrap_or_default();
     let base = save::RECORDS + slot * save::RECORD_SIZE;
     let s = |o: usize| save.u8_at(base + o);
@@ -383,17 +385,17 @@ fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, sav
         rec.set_u32(0x690 + 4 * i, 0);
     }
     super::overdrive::damage_image(rec);
-    // MsSetRamChrAbility: the learned commands.
-    for i in 0..6 {
-        rec.set_u16(r::LEARNED + 2 * i, save.u16_at(base + save_record::LEARNED + 2 * i));
+}
+
+/// btl_chr_init's character end after the record itself: the command lists (MsSetRamChrAbility, 79ca80), the
+/// 0x3002 command flag in a special battle or one of kind 2, then the shared end.
+fn finish_character(b: &mut Battle, tables: &BattleTables, save: &[u8], slot: usize, special: bool) {
+    super::command_lists::set_up(b, tables, save, slot);
+    super::command_lists::set_up_equipment(&mut b.command_lists, save, slot);
+    if special || b.globals.battle_kind == 2 {
+        super::natives::set_command_flag(b, slot, 0x3002, true);
     }
-    for i in 0..16 {
-        rec.set_u16(r::SHARED_LEARNED + 2 * i, save.u16_at(save::SHARED_COMMANDS + 2 * i));
-    }
-    if special {
-        log::error!("GAP: btl_set_cmd_flag(slot, 0x3002) for the formation's flag is not ported");
-    }
-    finish_record(rec, special);
+    finish_record(b.records.get_mut(slot), special);
 }
 
 /// The end every btl_chr_init shares: the eternal-life bit, the weak state, the auto-statuses and the
@@ -887,22 +889,27 @@ fn first_turn_order(records: &mut Records, tables: &BattleTables, random: &mut R
 /// btl_chr_init for a monster: the parameter block from the monster file's stats.
 fn init_monster(b: &mut Battle, slot: usize, special: bool) {
     b.records.get_mut(slot)[r::PARAMS..r::PARAMS + r::PARAMS_SIZE].fill(0);
+    let mut stats = None;
     if let Some(file) = b.monster_file(slot) {
-        let stats = file.chunk(monster_chunk::STATS).to_vec();
+        let s = file.chunk(monster_chunk::STATS).to_vec();
         let rewards = file.chunk(monster_chunk::REWARDS).to_vec();
-        monster_params(b.records.get_mut(slot), &stats);
+        monster_params(b.records.get_mut(slot), &s);
         if rewards.len() >= r::REWARD_SIZE {
             b.records.reward_mut(slot).copy_from_slice(&rewards[..r::REWARD_SIZE]);
         }
+        stats = Some(s);
     }
     let rec = b.records.get_mut(slot);
     rec.set_f32(0x70c, 1.0);
     rec.set_u16(0x712, 0xff);
     super::overdrive::damage_image(rec);
-    log::trace!(
-        "battle slot {slot:#x}: the monster's command list (stats +0x50, sixteen words) is not set up"
-    );
-    finish_record(rec, special);
+    match &stats {
+        Some(stats) => super::command_lists::set_up_monster(&mut b.command_lists, stats, slot),
+        None => {
+            log::error!("GAP: battle slot {slot:#x} has no monster file: its menu (stats +0x50) is not set")
+        }
+    }
+    finish_record(b.records.get_mut(slot), special);
 }
 
 /// btl_chr_init's monster block: the parameters from the monster file's stats chunk.
