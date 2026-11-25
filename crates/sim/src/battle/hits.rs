@@ -611,9 +611,35 @@ pub fn falls(b: &mut Battle, attacker: usize, target: usize, random: &mut RngStr
         super::end::monster_rewards(b, attacker, target, status2, random);
     }
     log::error!(
-        "GAP: battle falling: the save's kill counts, captures, overkill, the clear of statuses and the fall motion (78c740) are not ported"
+        "GAP: battle falling: the save's kill counts, captures, the clear of statuses and the fall motion (78c740) are not ported"
     );
+    set_death(b, target);
     true
+}
+
+/// MsSetDeath, the record part: a record just fallen (death state 1) whose turn is not queued shows it falls
+/// (+0x436), is the last fallen; kinds 1 and 6 (+0x449) end at once (MsDeathTerminate: +0x3f4, +0x436 off
+/// unless +0x3f7). The motions and the look (MsStoneProcess) are not ported.
+fn set_death(b: &mut Battle, slot: usize) {
+    let rec = b.records.get(slot);
+    let queued = rec.u8_at(r::IN_CUE) != 0 || rec.u8_at(r::IN_COMMAND_CUE) != 0;
+    let flags = rec.u8_at(0xf5e);
+    let may = flags & 4 == 0 && flags & 2 == 0 && !(rec.u8_at(0x3f9) != 0 && rec.u8_at(0x508) != 0);
+    if rec.u8_at(r::DEATH_STATE) != 1 || !may || queued {
+        return;
+    }
+    b.globals.last_fallen = slot as u8;
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(0x436, 1);
+    rec.set_u8(0x438, 0xff);
+    let kind = rec.u8_at(0x449);
+    if (kind == 1 && rec.u8_at(r::ESCAPED) == 0) || kind == 6 {
+        if rec.u8_at(0x3f7) == 0 {
+            rec.set_u8(0x436, 0);
+        }
+        rec.set_u8(0x3f4, 1);
+    }
+    log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
 }
 
 /// MsCheckUseCommand: the MP a command costs the record (+0x25; none with +0x6ce): halved (rounded up) with

@@ -26,6 +26,13 @@ pub struct BattleGlobals {
     /// znkd09_00: once slot 0x14's stat 0x57 is set to 4, its HP is set to 100 whenever a script sets it (DAT
     /// 1136ac0, the remaster's own rule).
     pub tanker_hp_rule: bool,
+    /// A battle event the scripts run (DAT a8e4: 2 from 703c, 1 from 7097; 703d ends it): the turn order,
+    /// the command choice and the end wait for it.
+    pub event_running: u8,
+    /// The battle's special camera on (DAT c9fc; 1 at the start, 70a0).
+    pub special_camera_on: bool,
+    /// The last record to fall (DAT c9e3, MsSetDeath; 70ae).
+    pub last_fallen: u8,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
     pub guards_on: bool,
     /// Monsters fallen in this battle (DAT c9eb).
@@ -50,6 +57,9 @@ impl Default for BattleGlobals {
             choice_reported: false,
             monsters_fallen: 0,
             guards_on: true,
+            event_running: 0,
+            special_camera_on: true,
+            last_fallen: 0,
             command_reported: false,
             reported: Default::default(),
         }
@@ -611,6 +621,45 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(i32::from(picked))
         }),
     );
+    // 7015: a debug print (nothing else).
+    n.register(0x7015, call(|_, _| Value::Int(0)));
+    // 703c(n): a battle event from the battle's script (space 0x3e for n < 8, 0x3f for 8–0x17) while none
+    // runs; the call ends at once (its wait is done).
+    n.register(
+        0x703C,
+        Native {
+            init: Some(|b, c| {
+                let n = c.stack.pop_int();
+                if b.globals.event_running == 0 {
+                    b.globals.event_running = 2;
+                    if !super::commands::battle_event(b, n) {
+                        b.globals.event_running = 0;
+                    }
+                }
+            }),
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
+            result: None,
+        },
+    );
+    // 703d: the battle event is over.
+    n.register(
+        0x703D,
+        call(|b, _| {
+            b.globals.event_running = 0;
+            Value::Int(0)
+        }),
+    );
+    // 70a0(on): the special camera's switch; returns the one before.
+    n.register(
+        0x70A0,
+        call(|b, c| {
+            let before = i32::from(b.globals.special_camera_on);
+            b.globals.special_camera_on = c.stack.pop_int() & 1 != 0;
+            Value::Int(before)
+        }),
+    );
+    // 70ae: the last record to fall.
+    n.register(0x70AE, call(|b, _| Value::Int(i32::from(b.globals.last_fallen as i8))));
     // 7022(who): who strikes first.
     n.register(
         0x7022,

@@ -223,6 +223,8 @@ pub struct Battle {
     pub spoils: end::Spoils,
     /// The battle is over (7928d0's result) and written back.
     pub finished: Option<u8>,
+    /// Battle events the natives asked for (space, entry), requested when the frame next can.
+    pub pending_events: Vec<(usize, usize)>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The random streams while the battle's frame runs (the field's, swapped in; the natives draw from them).

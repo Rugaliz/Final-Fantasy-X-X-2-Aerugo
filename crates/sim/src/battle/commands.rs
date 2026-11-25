@@ -200,6 +200,14 @@ pub fn queue_command(b: &mut Battle, record: &CommandRecord, kind: u8) {
 
 /// 792a90: the command choice for the head of the input cue.
 pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    // The battle events natives asked for (703c): the battle's script runs them on system_01's worker.
+    for (space, entry) in std::mem::take(&mut b.pending_events) {
+        let targets = [(Target::BattleScript(1), space, entry)];
+        if scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets).is_none() {
+            log::trace!("battle event {space:#x}/{entry:#x}: no script has it");
+            b.globals.event_running = 0;
+        }
+    }
     loop {
         let Some(&head) = b.turns.input_cue.first() else { return };
         if head.started {
@@ -222,6 +230,9 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             if is_aeon(b, slot) {
                 action_request(scripts, b, globals, slot, 0xff, action::AEON_TURN_START, true, Some(2));
             }
+        }
+        if b.globals.event_running != 0 {
+            return;
         }
         b.turns.input_cue[0].started = true;
         let rec = b.records.get_mut(usize::from(slot));
@@ -451,7 +462,7 @@ fn end_entry(outcome: u8) -> Option<usize> {
 /// entry runs, then the battle is written back and paid out (the waits for sounds, motions, the fades and the
 /// end screen are not modelled).
 pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
-    if b.finished.is_some() || !b.commands.cue.is_empty() {
+    if b.finished.is_some() || !b.commands.cue.is_empty() || b.globals.event_running != 0 {
         return;
     }
     b.commands.outcome = outcome(b);
@@ -465,4 +476,16 @@ pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
     }
     let result = super::end::finish(b, &mut globals[0]);
     b.finished = Some(result);
+}
+
+/// 7981e0 for 703c: request the battle event entry `n` from the battle's script (space 0x3e below 8, 0x3f for
+/// 8–0x17; the latter from system_01 too when 7986a0 says so, not ported). The request is queued in the
+/// machine (the scripts' battle events run on their own levels); returns whether a script has it.
+pub fn battle_event(b: &mut Battle, n: i32) -> bool {
+    if !(0..0x18).contains(&n) {
+        return false;
+    }
+    let space = if n < 8 { 0x3e } else { 0x3f };
+    b.pending_events.push((space, n as usize));
+    true
 }

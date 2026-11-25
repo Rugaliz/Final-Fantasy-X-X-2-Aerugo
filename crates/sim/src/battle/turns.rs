@@ -71,7 +71,8 @@ fn waits(rec: &[u8]) -> bool {
 
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
 pub fn frame(b: &mut Battle) -> Option<u8> {
-    if b.turns.held || !b.turns.input_cue.is_empty() {
+    // 791190: nothing while a battle event runs (and the other holds the frame keeps).
+    if b.globals.event_running != 0 || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;
     }
     // The ready (DAT 11333c0): the records whose wait is over and that take turns. (The original holds
