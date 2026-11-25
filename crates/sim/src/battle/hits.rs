@@ -516,6 +516,7 @@ pub fn apply_next_hit(
     index: u8,
     target: usize,
     random: &mut RngStreams,
+    save: &mut [u8],
 ) -> bool {
     let mut left = false;
     let mut b_log = Vec::new();
@@ -528,6 +529,11 @@ pub fn apply_next_hit(
         let (applied, total) = (rec.u8_at(buffer), rec.u8_at(buffer + 1));
         if applied < total {
             let hit = buffer + FIRST_HIT + usize::from(applied) * HIT_SIZE;
+            let (hp, plain, counted) = {
+                let rec = b.records.get(target);
+                (rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x1c), rec.u8_at(buffer + 6) != 0)
+            };
+            super::overdrive::on_hit(b, save, attacker, target, hp, plain, counted);
             let rec = b.records.get_mut(target);
             rec.set_u8(r::LAST_ATTACKER, attacker as u8);
             let kinds = rec.u16_at(hit + 0x18);
@@ -572,14 +578,20 @@ pub fn apply_next_hit(
     }
     b.hit_log.extend(b_log);
     if !left {
-        falls(b, attacker, target, random);
+        falls(b, attacker, target, random, save);
     }
     left
 }
 
 /// 78c740 as far as ported: a record in the battle at 0 HP (or with status word 2 bit 8) that has not fallen
 /// falls: the death state, the knocked-out bit, its killer, the monsters' kill count.
-pub fn falls(b: &mut Battle, attacker: usize, target: usize, random: &mut RngStreams) -> bool {
+pub fn falls(
+    b: &mut Battle,
+    attacker: usize,
+    target: usize,
+    random: &mut RngStreams,
+    save: &mut [u8],
+) -> bool {
     let rec = b.records.get(target);
     let kind = if rec.u16_at(r::STATUS2) >> 8 & 1 != 0 {
         2
@@ -613,6 +625,7 @@ pub fn falls(b: &mut Battle, attacker: usize, target: usize, random: &mut RngStr
     log::error!(
         "GAP: battle falling: the save's kill counts, captures, the clear of statuses and the fall motion (78c740) are not ported"
     );
+    super::overdrive::on_kill(b, save, attacker, target);
     set_death(b, target);
     true
 }

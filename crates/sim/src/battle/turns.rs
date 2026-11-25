@@ -70,7 +70,7 @@ fn waits(rec: &[u8]) -> bool {
 }
 
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
-pub fn frame(b: &mut Battle) -> Option<u8> {
+pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     // 791190: nothing while a battle event runs (and the other holds the frame keeps).
     if b.globals.event_running != 0 || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;
@@ -105,7 +105,7 @@ pub fn frame(b: &mut Battle) -> Option<u8> {
     }
     let slot = ready[0];
     if join_input_cue(b, slot, 0, 1, 0) {
-        log::trace!("battle turn: slot {slot:#x}'s turn-start overdrive charges (7b13c0) are not ported");
+        super::overdrive::on_turn(b, save, usize::from(slot));
         b.turns.history.push(slot);
         return Some(slot);
     }

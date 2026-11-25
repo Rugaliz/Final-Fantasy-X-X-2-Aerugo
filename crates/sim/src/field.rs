@@ -2920,7 +2920,7 @@ impl Event {
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // 790c10: the turn order (790fb0), the command choice (792a90), the command run (MsBtlReadManage).
                 let globals = &mut self.vm.memory.global;
-                crate::battle::turns::frame(battle);
+                crate::battle::turns::frame(battle, &mut globals[0]);
                 crate::battle::commands::choose(scripts, battle, globals);
                 let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
                 let mut random = std::mem::take(&mut battle.random);

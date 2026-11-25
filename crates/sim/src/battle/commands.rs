@@ -349,7 +349,14 @@ pub fn run(
                 let targets = record.u32_at(0x10 + index * 0x10);
                 for t in 0..r::FULL_SLOTS {
                     if targets >> t & 1 != 0 {
-                        while super::hits::apply_next_hit(b, usize::from(slot), index as u8, t, random) {}
+                        while super::hits::apply_next_hit(
+                            b,
+                            usize::from(slot),
+                            index as u8,
+                            t,
+                            random,
+                            &mut globals[0],
+                        ) {}
                     }
                 }
             }

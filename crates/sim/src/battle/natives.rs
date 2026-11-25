@@ -43,6 +43,10 @@ pub struct BattleGlobals {
     pub guards_on: bool,
     /// Monsters fallen in this battle (DAT c9eb).
     pub monsters_fallen: u8,
+    /// The battle counts no overdrive modes (DAT c9e5; not set up yet).
+    pub mode_counts_off: bool,
+    /// An overdrive mode was learned this battle (DAT c02b).
+    pub mode_learned: bool,
     /// The command choice's GAP has been reported.
     pub choice_reported: bool,
     /// The command effects' GAP has been reported.
@@ -61,6 +65,8 @@ impl Default for BattleGlobals {
             unread_script_flag: false,
             tanker_hp_rule: false,
             choice_reported: false,
+            mode_counts_off: false,
+            mode_learned: false,
             monsters_fallen: 0,
             guards_on: true,
             event_running: 0,
@@ -421,7 +427,11 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
                 log::trace!("battle slot {s:#x}: the display update (79eff0) is not run");
             }
             stat::WEAK_STATE => rec.set_u8(r::WEAK_STATE, value as u8),
-            // Defence to agility, and accuracy (strength also redoes the damage image, not ported).
+            stat::STRENGTH => {
+                rec.set_u8(r::STATS, at_least_one);
+                super::overdrive::damage_image(rec);
+            }
+            // Defence to agility, and accuracy.
             0xa..=0xe | stat::ACCURACY => {
                 rec.set_u8(r::STATS + (stat - stat::STRENGTH) as usize, at_least_one)
             }

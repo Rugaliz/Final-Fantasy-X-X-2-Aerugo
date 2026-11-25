@@ -259,6 +259,9 @@ pub const HIT_BONUS_AGAINST: usize = 0x663;
 pub const TIMED_BONUS_ON: usize = 0xd26;
 pub const TIMED_BONUS_GAINED: usize = 0xd2c;
 pub const TIMED_BONUS_BASE: usize = 0xd30;
+/// The damage image (+0x6f4, MsSetChrImageDamageAttack) and the overdrive modes counted this battle (+0x6f0).
+pub const DAMAGE_IMAGE: usize = 0x6f4;
+pub const MODES_COUNTED: usize = 0x6f0;
 /// On the battlefield (+0xdc8).
 pub const ACTIVE: usize = 0xdc8;
 /// The record's death state (+0xdcc: 2 fallen; MsCheckDeathMotion).

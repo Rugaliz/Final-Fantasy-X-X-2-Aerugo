@@ -26,6 +26,7 @@ pub mod damage;
 pub mod end;
 pub mod hits;
 pub mod natives;
+pub mod overdrive;
 pub mod records;
 pub mod scripts;
 pub mod setup;

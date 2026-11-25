@@ -102,9 +102,7 @@ pub fn start(
         messages: Vec::new(),
     };
     b.area_id = b.encounter.area_id;
-    log::error!(
-        "GAP: battle set-up: the damage image (MsSetChrImageDamageAttack), the command lists (MsSetRamChrAbility) and the weapons are not ported"
-    );
+    log::error!("GAP: battle set-up: the command lists (MsSetRamChrAbility) and the weapons are not ported");
     set_records(&mut b, inputs.tables, save);
     // Read step 10, then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);
@@ -384,6 +382,7 @@ fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, sav
     for i in 0..11 {
         rec.set_u32(0x690 + 4 * i, 0);
     }
+    super::overdrive::damage_image(rec);
     // MsSetRamChrAbility: the learned commands.
     for i in 0..6 {
         rec.set_u16(r::LEARNED + 2 * i, save.u16_at(base + save_record::LEARNED + 2 * i));
@@ -899,6 +898,7 @@ fn init_monster(b: &mut Battle, slot: usize, special: bool) {
     let rec = b.records.get_mut(slot);
     rec.set_f32(0x70c, 1.0);
     rec.set_u16(0x712, 0xff);
+    super::overdrive::damage_image(rec);
     log::trace!(
         "battle slot {slot:#x}: the monster's command list (stats +0x50, sixteen words) is not set up"
     );
