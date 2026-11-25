@@ -106,14 +106,14 @@ pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u
 }
 
 /// MsBtlGetTerm: only characters who acted and stand keep their AP.
-fn settle(b: &mut Battle) {
+fn settle(b: &mut Battle, save: &mut [u8]) {
     for slot in 0..r::PARTY_SLOTS {
         let rec = b.records.get(slot);
         if !b.spoils.acted[slot] || rec.u8_at(r::DEATH_STATE) != 0 || rec.u8_at(r::FALLING) != 0 {
             b.spoils.ap[slot] = b.spoils.ap_start[slot];
         }
         if b.spoils.appeared[slot] {
-            log::trace!("battle: the save's battle count for slot {slot:#x} (MsSaveAddInfoData) is not kept");
+            super::hits::save_add_info(b, save, slot, 0);
         }
     }
 }
@@ -192,7 +192,7 @@ pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i
 /// end screen itself is not shown). Returns the battle's result for the host (7928d0's).
 pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
     super::overdrive::on_victory(b, save);
-    settle(b);
+    settle(b, save);
     write_back(b, save);
     if b.commands.outcome == 4 || b.commands.outcome == 2 {
         crate::items::add_gil(save, b.spoils.gil);
@@ -208,8 +208,6 @@ pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
         }
         log::error!("GAP: the battle's end screen (the spoils window, 8ba390) is not shown");
     }
-    if b.commands.outcome == 1 || b.commands.outcome == 3 {
-        log::error!("GAP: the party fell: the game over (AtelJumpGameOver) is not ported");
-    }
+    // The field decides on a game over from the result (Event::finish_battle, AtelBattleEndCallback).
     b.commands.outcome
 }

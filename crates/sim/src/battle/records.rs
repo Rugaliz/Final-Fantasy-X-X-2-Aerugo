@@ -243,6 +243,8 @@ pub const TICKS: usize = 0x6d2;
 pub const IN_COMMAND_CUE: usize = 0xde7;
 pub const TURN_STARTED: usize = 0xdf7;
 pub const INPUT_INDEX: usize = 0xde4;
+/// The record's command running now, its index in the command cue (+0xde5, 0xff none).
+pub const COMMAND_INDEX: usize = 0xde5;
 pub const FORMATION_MONSTER: usize = 0xdf3;
 pub const COUNTS: usize = 0xdd2;
 pub const APPEARING: usize = 0x433;

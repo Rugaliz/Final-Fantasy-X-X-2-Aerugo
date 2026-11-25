@@ -107,6 +107,8 @@ pub struct FieldView {
     pause_menu: bool,
     /// The battle command picked in the stand-in battle menu, waiting for its target.
     battle_pick: Option<([u16; 2], String)>,
+    /// A lost battle ended the game (the stand-in for the game-over screen is shown).
+    game_over: bool,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -269,6 +271,7 @@ impl FieldView {
             files: None,
             session: None,
             battle_pick: None,
+            game_over: false,
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -871,7 +874,21 @@ impl FieldView {
             self.battle_pick = pick;
             if skip || s.event.battle_finished().is_some() {
                 s.event.finish_battle();
+                if s.event.take_game_over() {
+                    self.game_over = true;
+                }
             }
+        }
+        // AtelJumpGameOver: the event ends; this window stands in for the game-over screen (not ported) and its
+        // return to the title.
+        if self.game_over {
+            egui::Window::new("Game over").collapsible(false).show(ui.ctx(), |ui| {
+                ui.label("The party has fallen.");
+                if ui.button("Back to the launcher").clicked() {
+                    self.game_over = false;
+                    self.quit = true;
+                }
+            });
         }
         self.handle_jump(vfs);
         if !self.game {

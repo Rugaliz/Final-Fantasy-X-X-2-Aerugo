@@ -34,7 +34,7 @@ pub fn damage_image(rec: &mut [u8]) {
 /// ability word 2 bit 1, ×2 with bit 0 (or bit 2 while weak), ×1.5 / ×2 with limit flags 0x20 / 0x40, none
 /// with status word 2 bit 6, ×2 with its bit 7; ability word 2 bit 3 turns the charge into AP instead (not
 /// ported). Returns the charge.
-pub fn charge(b: &mut Battle, slot: usize, amount: u32) -> u32 {
+pub fn charge(b: &mut Battle, save: &mut [u8], slot: usize, amount: u32) -> u32 {
     let rec = b.records.get(slot);
     if rec.u16_at(r::STATUS2) & 0x400 != 0 || rec.u8_at(r::DEATH_STATE) != 0 || rec.u8_at(r::FALLING) != 0 {
         return amount;
@@ -68,9 +68,7 @@ pub fn charge(b: &mut Battle, slot: usize, amount: u32) -> u32 {
     let after = r::clamp(i32::from(before) + gain as i32, 0, i32::from(max)) as u8;
     rec.set_u8(r::OVERDRIVE, after);
     if before < after && after == max {
-        log::trace!(
-            "battle: slot {slot:#x}'s overdrive full (the save's count, MsSaveAddInfoData, not kept)"
-        );
+        super::hits::save_add_info(b, save, slot, 3);
     }
     gain
 }
@@ -112,7 +110,7 @@ pub fn count_mode(b: &mut Battle, save: &mut [u8], slot: usize, mode: u32, anywa
 fn mode_event(b: &mut Battle, save: &mut [u8], slot: usize, mode: u8, anyway: bool, amount: u32) {
     count_mode(b, save, slot, u32::from(mode), anyway);
     if b.records.get(slot).u8_at(r::OVERDRIVE_MODE) == mode {
-        charge(b, slot, amount);
+        charge(b, save, slot, amount);
     }
 }
 
@@ -130,7 +128,7 @@ pub fn on_hit(
     let t_monster = r::is_monster_slot(target);
     let t_max = b.records.get(target).u32_at(r::MAX_HP).max(1);
     if b.records.get(target).u8_at(r::OVERDRIVE_MODE) == 0x13 && hp >= 0 && a_monster && !t_monster {
-        charge(b, target, (plain as u32).wrapping_mul(0x12) / t_max + 1);
+        charge(b, save, target, (plain as u32).wrapping_mul(0x12) / t_max + 1);
     }
     if hp < 1 {
         if hp < 0 && !a_monster && !t_monster && attacker != target {
@@ -139,7 +137,7 @@ pub fn on_hit(
                 let t = b.records.get(target);
                 let missing = t.u32_at(r::MAX_HP) as i32 - t.i32_at(r::HP);
                 let healed = if -missing != hp && missing <= -hp { missing } else { -hp };
-                charge(b, attacker, ((healed << 4) as u32) / t_max + 1);
+                charge(b, save, attacker, ((healed << 4) as u32) / t_max + 1);
             }
         }
     } else if a_monster {
@@ -157,10 +155,10 @@ pub fn on_hit(
         let mode = b.records.get(attacker).u8_at(r::OVERDRIVE_MODE);
         if image != 0 {
             if mode == 0 {
-                charge(b, attacker, ((hp * 10 / image + 1) as u32).min(0x10));
+                charge(b, save, attacker, ((hp * 10 / image + 1) as u32).min(0x10));
             }
             if mode == 0x13 {
-                charge(b, attacker, (((hp << 4) / image) / 10 + 1) as u32);
+                charge(b, save, attacker, (((hp << 4) / image) / 10 + 1) as u32);
             }
         } else if mode == 0 || mode == 0x13 {
             log::error!("GAP: overdrive charge for damage dealt with no damage image (+0x6f4 is 0)");
@@ -210,7 +208,7 @@ pub fn on_kill(b: &mut Battle, save: &mut [u8], attacker: usize, target: usize) 
             count_mode(b, save, attacker, 9, false);
         }
         if b.records.get(attacker).u8_at(r::OVERDRIVE_MODE) == 9 && ((image * 3) as u32) < t_max as u32 {
-            charge(b, attacker, 0x14);
+            charge(b, save, attacker, 0x14);
         }
     }
 }

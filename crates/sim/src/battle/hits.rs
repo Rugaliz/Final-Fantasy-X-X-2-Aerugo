@@ -805,7 +805,7 @@ pub fn apply_next_hit(
             if reacted {
                 // The target's reaction (its action entry 3, by the attacker).
                 b.records.get_mut(target).set_u8(0x6dd, 0);
-                b.reactions.push((target as u8, attacker as u8));
+                b.reactions.push((target as u8, attacker as u8, super::commands::action::COUNTER, 1));
             }
             // The buffer is done (7ac600 frees it).
             b.records.get_mut(target).set_u8(buffer + 2, 0xff);
@@ -818,8 +818,10 @@ pub fn apply_next_hit(
     left
 }
 
-/// 78c740 as far as ported: a record in the battle at 0 HP (or with status word 2 bit 8) that has not fallen
-/// falls: the death state, the knocked-out bit, its killer, the monsters' kill count.
+/// 78c740: a record in the battle at 0 HP (or with status word 2 bit 8) that has not fallen falls: its look and
+/// killer, the save's kill and death counts, a monster's killed bit and rewards, its statuses cleared, its
+/// queued turns and commands but the current one dropped, its death action (entry 4) asked for, the overdrive
+/// kill modes, MsSetDeath.
 pub fn falls(
     b: &mut Battle,
     attacker: usize,
@@ -839,6 +841,7 @@ pub fn falls(
         return false;
     }
     let status2 = rec.u16_at(r::STATUS2);
+    let special = b.special();
     let rec = b.records.get_mut(target);
     let mut look = rec.u8_at(0x701);
     if look == 0 && kind == 2 {
@@ -847,22 +850,106 @@ pub fn falls(
     rec.set_u8(0x702, kind);
     rec.set_u8(0x700, look);
     rec.set_u8(0xdee, attacker as u8);
-    rec.set_u8(r::DEATH_STATE, 1);
-    let status = rec.u16_at(r::STATUS) | r::STATUS_KO;
-    rec.set_u16(r::STATUS, status);
+    if rec.u8_at(r::ESCAPED) != 0 && rec.u8_at(r::FALLING) != 0 {
+        rec.set_u8(0xdcf, 1);
+    }
+    b.records.get_mut(attacker).set_u8(0x6dd, 0);
     if r::is_monster_slot(target) {
+        let rec = b.records.get_mut(target);
+        // 790be0: the monster's killed bit (save +0x444c).
+        let id = usize::from(rec.u16_at(r::CHARACTER) & 0xfff);
+        let at = MONSTERS_KILLED + (id >> 4) * 2;
+        let v = save.u16_at(at) | 1 << (id & 0xf);
+        save.set_u16(at, v);
+        if rec.u8_at(0xdd0) != 0 {
+            log::error!("GAP: battle captures (FullCaptureMonster) are not ported");
+        }
+        let v = rec.u8_at(0xdd0);
+        rec.set_u8(0xdd1, v);
         b.globals.monsters_fallen = b.globals.monsters_fallen.wrapping_add(1);
+        save_add_info(b, save, attacker, 1);
+        let rec = b.records.get_mut(target);
         if rec.i32_at(0xf60) < 1 {
             rec.set_u8(0xf5f, 1);
+            log::trace!("battle: the overkill's number (MsNumberRegist 5) is not shown");
         }
+    } else {
+        b.records.get_mut(target).set_u8(0xdd0, 0);
+    }
+    save_add_info(b, save, target, 2);
+    b.records.get_mut(target).set_u8(r::DEATH_STATE, 1);
+    // 78d4e0: whoever it held under status bit 10 (+0x5c4) is let go.
+    for s in 0..r::FULL_SLOTS {
+        let o = b.records.get_mut(s);
+        if o.u16_at(r::STATUS) & 0x400 != 0 && usize::from(o.u8_at(0x5c4)) == target {
+            let v = o.u16_at(r::STATUS) & 0xfbff;
+            o.set_u16(r::STATUS, v);
+        }
+    }
+    super::turn_status::link_ends(b, target);
+    clear_status(b.records.get_mut(target), 0);
+    let rec = b.records.get_mut(target);
+    if rec.u8_at(r::ROM_FLAGS) >> 2 & 1 != 0 {
+        rec.set_u8(r::OVERDRIVE, 0);
+    }
+    let status = rec.u16_at(r::STATUS) | r::STATUS_KO;
+    rec.set_u16(r::STATUS, status);
+    if rec.u8_at(0x6d0) != 0 {
+        // MsActChangeCommand: its current command runs no further commands.
+        let current = usize::from(rec.u8_at(r::COMMAND_INDEX));
+        if let Some(c) = b.commands.cue.get_mut(current) {
+            c[3] = c[2].wrapping_add(1);
+        }
+    }
+    super::commands::drop_inputs(b, target as u8);
+    super::commands::drop_commands(b, target as u8);
+    let rec = b.records.get_mut(target);
+    if rec.u8_at(0x3f5) != 0 {
+        rec.set_u8(r::ACTIVE, 0);
+    }
+    b.reactions.push((target as u8, attacker as u8, super::commands::action::FALLEN, 1));
+    // 7990d0 (only a monster has a rewards record, +0xf88).
+    if r::is_monster_slot(target) {
         super::end::monster_rewards(b, attacker, target, status2, random);
     }
-    log::error!(
-        "GAP: battle falling: the save's kill counts, captures, the clear of statuses and the fall motion (78c740) are not ported"
-    );
+    if kind == 1 {
+        if status2 & 0x200 != 0 {
+            log::error!("GAP: battle Auto-Life (7b2740's command 0x311f) is not ported");
+        } else {
+            b.records.get_mut(target).set_u8(0x5ca, 0);
+            log::trace!("battle: Auto-Phoenix (MsAutoPhenixProcess) is not ported");
+        }
+    }
     super::overdrive::on_kill(b, save, attacker, target);
     set_death(b, target);
+    super::setup::weak_state(b.records.get_mut(target), special);
     true
+}
+
+/// Save image: the monsters killed (one bit each by number).
+const MONSTERS_KILLED: usize = 0x444c;
+
+/// MsSaveAddInfoData: a character's or aeon's count in its save record (0 battles +0x50, 1 kills +0x54, 2
+/// falls +0x58, 3 overdrives +0x5c), not in a battle of kind 2.
+pub fn save_add_info(b: &Battle, save: &mut [u8], slot: usize, kind: usize) {
+    if slot >= r::PARTY_SLOTS || b.globals.battle_kind == 2 {
+        return;
+    }
+    let at = super::setup::save::RECORDS + slot * super::setup::save::RECORD_SIZE + 0x50 + 4 * kind;
+    let v = r::clamp(save.i32_at(at).wrapping_add(1), 0, 999_999_999);
+    save.set_i32(at, v);
+}
+
+/// MsClearStatus: every status, counter, second-word status and boost off, the limit flags 0 (their maximums
+/// back), the knocked-out bit set to `ko`.
+pub fn clear_status(rec: &mut [u8], ko: u16) {
+    rec.set_u16(r::STATUS, 0);
+    rec[r::STATUS_COUNTERS..r::STATUS_COUNTERS + 13].fill(0);
+    rec.set_u16(r::STATUS2, 0);
+    rec[r::BOOST_PHYSICAL..r::BOOST_PHYSICAL + 6].fill(0);
+    super::turn_status::limit_flags(rec, Some(0));
+    let v = rec.u16_at(r::STATUS) ^ ((rec.u16_at(r::STATUS) ^ ko) & 1);
+    rec.set_u16(r::STATUS, v);
 }
 
 /// MsSetDeath, the record part: a record just fallen (death state 1) whose turn is not queued shows it falls

@@ -1071,6 +1071,8 @@ pub struct FieldState {
     pub battle: Option<(crate::encounter::Battle, bool)>,
     /// The running battle once the host has read its files ([`Event::set_up_battle`]).
     pub battle_state: Option<Box<crate::battle::Battle>>,
+    /// A battle was lost where losing is not allowed: the game over (AtelJumpGameOver) is due.
+    pub game_over: bool,
     /// The kernel tables battles read.
     pub battle_tables: Option<Arc<crate::battle::BattleTables>>,
     /// The running battle's script machine.
@@ -3254,10 +3256,32 @@ impl Event {
 
     /// End the running battle (won); scripts go on with the next tick.
     pub fn finish_battle(&mut self) {
+        // AtelBattleEndCallback: the result into save +0xd0; a lost battle (1) is the game over unless the
+        // return mode (014a) lets the party lose (bit 9); the mode goes back to 0x10001.
+        if let Some(result) = self.battle_finished() {
+            if let Some(v) = self.vm.memory.global[0].get_mut(0xd0) {
+                *v = result;
+            }
+            let mode = self.state.workers.sys.battle_return_params[0];
+            if result == 1 && mode & 0x200 == 0 {
+                self.state.game_over = true;
+                log::info!("battle lost: the game over");
+            } else if mode & 0xff > 1 {
+                log::error!(
+                    "GAP: the battle's return mode {mode:#x} (a movie or scene after it) is not ported"
+                );
+            }
+            self.state.workers.sys.battle_return_params[0] = 0x10001;
+        }
         self.state.battle = None;
         self.state.battle_state = None;
         self.state.battle_scripts = None;
         self.state.encounter_counters = Default::default();
+    }
+
+    /// Whether a lost battle asked for the game over (taken once).
+    pub fn take_game_over(&mut self) -> bool {
+        std::mem::take(&mut self.state.game_over)
     }
 
     /// The menu the scripts are waiting on (its mode), once open.

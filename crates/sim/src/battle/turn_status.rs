@@ -255,7 +255,7 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
 }
 
 /// 78e410: a record under status bit 11 (linked to +0x5c6) leaves it, and MsDefenseStartProcess unlinks both.
-fn link_ends(b: &mut Battle, slot: usize) {
+pub(crate) fn link_ends(b: &mut Battle, slot: usize) {
     if b.records.get(slot).u16_at(r::STATUS) & 0x800 == 0 {
         return;
     }
@@ -349,7 +349,7 @@ pub fn after_action(b: &mut Battle, slot: usize) {
 }
 
 /// MsPoisonProcess: when `slot`'s command ends and it is the poisoned record (DAT c9e4), it loses +0x5ba% of
-/// its maximum HP (its action 8 runs) and may fall. The mark is cleared either way.
+/// its maximum HP (its action 8 is asked for) and may fall. The mark is cleared either way.
 pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [u8]) -> bool {
     let special = b.special();
     b.records.get_mut(slot).set_u8(0xdf8, 0);
@@ -361,6 +361,7 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
             (u32::from(rec.u8_at(r::POISON_PERCENT)).wrapping_mul(rec.u32_at(r::MAX_HP)) / 100) as i32;
         rec.set_u8(0x41c, 1);
         change_hp(b, slot, amount);
+        b.reactions.push((slot as u8, slot as u8, super::commands::action::POISONED, 1));
         let rec = b.records.get_mut(slot);
         super::setup::weak_state(rec, special);
         check_auto_status(rec);

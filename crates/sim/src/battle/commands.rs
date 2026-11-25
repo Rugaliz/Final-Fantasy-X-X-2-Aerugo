@@ -58,10 +58,22 @@ pub mod action {
     pub const TURN_START: usize = 1;
     pub const COUNTER: usize = 3;
     pub const TURN_END: usize = 6;
+    /// Fallen (78c740).
+    pub const FALLEN: usize = 4;
     /// Poison bit (MsPoisonProcess).
     pub const POISONED: usize = 8;
     /// An aeon's turn start.
     pub const AEON_TURN_START: usize = 0xc;
+}
+
+/// The action requests the record steps left (MsSetDamage's reactions, 78c740's falls, the turn ends of
+/// dropped inputs), in order.
+pub fn run_reactions(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    while !b.reactions.is_empty() {
+        for (slot, by, entry, kind) in std::mem::take(&mut b.reactions) {
+            action_request(scripts, b, globals, slot, by, entry, false, Some(kind));
+        }
+    }
 }
 
 /// The battle event entry each turn starts with (797bc0 space 0).
@@ -232,6 +244,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
         let mut random = std::mem::take(&mut b.random);
         super::turn_status::before_action(b, usize::from(slot), &mut random, &mut globals[0]);
         b.random = random;
+        run_reactions(scripts, b, globals);
         b.commands.outcome = outcome(b);
         if b.records.get(usize::from(slot)).u8_at(r::DEATH_STATE) != 0 || b.commands.outcome != 0 {
             end_turn(b, slot, false);
@@ -321,6 +334,8 @@ pub fn run(
     let entry = if head[command::KIND] == 0 { action::COMMAND } else { action::COUNTER };
     b.globals.actor = slot;
     b.globals.chosen = slot;
+    // MsBtlReadManage: the head is the record's command now.
+    b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_INDEX, 0);
     action_request(scripts, b, globals, slot, 0xff, entry, true, Some(head[command::KIND]));
     let mut record = head;
     let filled = b.commands.from_scripts;
@@ -395,24 +410,64 @@ pub fn run(
     let rec = b.records.get_mut(usize::from(slot));
     let n = rec.u8_at(r::IN_COMMAND_CUE).saturating_sub(1);
     rec.set_u8(r::IN_COMMAND_CUE, n);
+    rec.set_u8(r::COMMAND_INDEX, 0xff);
     // The hits' reactions (MsSetDamage's requests: each target's entry 3, by the attacker).
-    for (target, by) in std::mem::take(&mut b.reactions) {
-        action_request(scripts, b, globals, target, by, action::COUNTER, false, Some(1));
-    }
+    run_reactions(scripts, b, globals);
     // 78d980: the command's end: MsDeleteInputCue (marking poison), then MsPoisonProcess.
     end_turn(b, slot, true);
     action_request(scripts, b, globals, slot, 0xff, action::TURN_END, false, Some(0));
     // (run's caller holds the battle's streams in `random`.)
-    let bites = super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
-    if bites {
-        action_request(scripts, b, globals, slot, slot, action::POISONED, false, Some(1));
+    super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
+    run_reactions(scripts, b, globals);
+}
+
+/// MsDeleteInputCue for the slot's turn: its first input-cue entry (see [`delete_input`]).
+pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
+    let Some(at) = b.turns.input_cue.iter().position(|e| e.slot == slot) else { return };
+    delete_input(b, slot, at, poison_mark, false);
+}
+
+/// 7b20b0: a fallen record's input-cue entries go, from the last, all but its current one.
+pub fn drop_inputs(b: &mut Battle, slot: u8) {
+    for at in (0..b.turns.input_cue.len()).rev() {
+        if delete_input(b, slot, at, false, true) {
+            b.reactions.push((slot, 0xff, action::TURN_END, 0));
+        }
     }
 }
 
-/// MsDeleteInputCue for the slot's turn: out of the input cue, and its next wait: the command's rank
-/// (+0xde8) × its turn ticks, halved and doubled by its status counters.
-pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
-    let Some(at) = b.turns.input_cue.iter().position(|e| e.slot == slot) else { return };
+/// 7b0830 / 7b0860: a fallen record's command-cue entries go, from the last, all but its current one; each
+/// clears +0x6de, +0x717 and +0x446.
+pub fn drop_commands(b: &mut Battle, slot: u8) {
+    for at in (0..b.commands.cue.len()).rev() {
+        if b.commands.cue[at][command::SLOT] != slot {
+            continue;
+        }
+        let rec = b.records.get_mut(usize::from(slot));
+        if usize::from(rec.u8_at(r::COMMAND_INDEX)) == at {
+            continue;
+        }
+        let n = rec.u8_at(r::IN_COMMAND_CUE).wrapping_sub(1);
+        rec.set_u8(r::IN_COMMAND_CUE, n);
+        rec.set_u8(0x6de, 0);
+        rec.set_u8(0x717, 0);
+        rec.set_u8(0x446, 0);
+        b.commands.cue.remove(at);
+    }
+}
+
+/// MsDeleteInputCue: the input-cue entry `at` if it is the slot's (with `keep_current`, not its current one,
+/// +0xde4): out of the cue, the statuses after an input, and for a turn (kind 0) its next wait (the command's
+/// rank, +0xde8, × its turn ticks, halved and doubled by its status counters), the statuses after its action,
+/// the command's MP and overdrive paid, and with `poison_mark` a poisoned record marked. (The turn-end action,
+/// entry 6, is requested by the caller.)
+pub fn delete_input(b: &mut Battle, slot: u8, at: usize, poison_mark: bool, keep_current: bool) -> bool {
+    if b.turns.input_cue.get(at).is_none_or(|e| e.slot != slot) {
+        return false;
+    }
+    if keep_current && usize::from(b.records.get(usize::from(slot)).u8_at(r::INPUT_INDEX)) == at {
+        return false;
+    }
     let entry = b.turns.input_cue.remove(at);
     // 7af800 (the threat's places, DAT c9fb: not set by anything ported), MsCheckStatusAfterInput, 7afb60.
     super::turn_status::after_input(b);
@@ -428,7 +483,7 @@ pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
     let rec = b.records.get_mut(usize::from(slot));
     let n = rec.u8_at(r::IN_CUE).saturating_sub(1);
     rec.set_u8(r::IN_CUE, n);
-    if rec.u8_at(r::INPUT_INDEX) == 0 {
+    if usize::from(rec.u8_at(r::INPUT_INDEX)) == at {
         rec.set_u8(r::INPUT_INDEX, 0xff);
     }
     if entry.kind == 0 {
@@ -468,6 +523,7 @@ pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
             b.globals.poisoned = slot;
         }
     }
+    true
 }
 
 /// 7ac9c0: an action script names the command (`id`) and its targets: the targets standing (or fallen, with

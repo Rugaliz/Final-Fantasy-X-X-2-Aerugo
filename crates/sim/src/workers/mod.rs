@@ -384,7 +384,9 @@ pub struct System {
     /// translated).
     pub al_bhed_letters: i32,
     /// Main-menu commands held off (018a sets a bit, 018b clears it); the main command window offers command
-    /// 0x40 only while bit 6 is clear. And the three values 014a keeps.
+    /// 0x40 only while bit 6 is clear. And the three values 014a keeps (DAT 1326b48 / b50 / b54): the battle's
+    /// return mode (low byte what follows: 2 a movie, 3 / 4 a scene; bit 9 the party may lose; bit 14 no camera
+    /// change) and its two values.
     pub menu_commands_off: u32,
     pub battle_return_params: [i32; 3],
     /// The worker each body slot names (0158).
@@ -438,7 +440,8 @@ impl Default for System {
             members_without_event_credit: 0,
             al_bhed_letters: 0,
             menu_commands_off: 0,
-            battle_return_params: [0; 3],
+            // AtelEventSetUp: 0, 0, 0, then the mode 0x10001.
+            battle_return_params: [0x10001, 0, 0],
             body_slots: [0; 16],
             frames: 0,
             development_environment: 0,

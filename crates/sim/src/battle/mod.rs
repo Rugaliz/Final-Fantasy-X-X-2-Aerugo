@@ -251,8 +251,9 @@ pub struct Battle {
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's
     /// order: 703f), requested when the frame next can.
     pub pending_events: Vec<(usize, usize, bool)>,
-    /// Hit reactions to request (target, attacker: MsSetDamage's MsActionRequest entry 3).
-    pub reactions: Vec<(u8, u8)>,
+    /// Action requests the record steps make (the record, by whom, the action entry: MsSetDamage's 3, 78c740's
+    /// 4, MsDeleteInputCue's 6; the request's kind), run when the frame next can.
+    pub reactions: Vec<(u8, u8, usize, u8)>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The random streams while the battle's frame runs (the field's, swapped in; the natives draw from them).
