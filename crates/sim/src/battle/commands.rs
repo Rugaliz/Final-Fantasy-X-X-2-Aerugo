@@ -369,6 +369,9 @@ pub fn run(
                 special: b.special(),
                 language_type: b.language_type,
                 save: &mut globals[0],
+                drained: [0; 3],
+                landed: 0,
+                target_misses: 0,
             };
             let calculated = super::hits::calculate(&mut ctx, b, &mut record, index);
             happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0
@@ -380,17 +383,24 @@ pub fn run(
                         "GAP: battle hits land when the command's scripts end (the motion hit signals, MsCallChrSignal, are not ported)"
                     );
                 }
-                let targets = record.u32_at(0x10 + index * 0x10);
-                for t in 0..r::FULL_SLOTS {
-                    if targets >> t & 1 != 0 {
-                        while super::hits::apply_next_hit(
+                // 78d980 until no hit is left: MsSetDamage on every slot (target −5), one hit of each buffer
+                // the command filled at a time (the drain's on the attacker too).
+                loop {
+                    let mut left = 0;
+                    for t in 0..r::FULL_SLOTS {
+                        if super::hits::apply_next_hit(
                             b,
                             usize::from(slot),
                             index as u8,
                             t,
                             random,
                             &mut globals[0],
-                        ) {}
+                        ) {
+                            left += 1;
+                        }
+                    }
+                    if left == 0 {
+                        break;
                     }
                 }
             }

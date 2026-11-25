@@ -95,112 +95,455 @@ pub struct Context<'a> {
     pub special: bool,
     /// The game's language type (Bribe's one exception reads it).
     pub language_type: Option<u32>,
-    /// The save image (the affection 7845e0 keeps).
+    /// The save image (the affection 7845e0 keeps, what Steal takes).
     pub save: &'a mut [u8],
+    /// The command's results so far, negated (what a drain gives back; MsCalcCommand's local_54).
+    pub drained: [i32; 3],
+    /// Hits that got past the roll (local_7c), and the current target's misses (local_68).
+    pub landed: i32,
+    pub target_misses: i32,
 }
 
 fn percents_of(ctx: &Context<'_>, slot: usize) -> [u8; 4] {
     ctx.percents.get(slot).copied().unwrap_or([0; 4])
 }
 
-/// MsCalcCommand for the record's command `index`: its rank, the hit list (78ba70: +0x2b hits for each target,
-/// cover), then a damage buffer on every target filled hit by hit. Returns whether it ran.
+/// MsCalcCommand for the record's command `index`: its rank, a drain buffer on the attacker (flag +0x1c bit 8),
+/// the hit list (78ba70), then a damage buffer on every target reached, filled hit by hit, with what Steal
+/// (78b760) and the gil theft (78b920) take; the drain's own hit last (MsCalcDrainResult). The record's +0x14
+/// gets the targets that reflected, the attacker's +0x6db the hits. Returns whether it ran.
 pub fn calculate(ctx: &mut Context<'_>, b: &mut Battle, record: &mut [u8], index: usize) -> bool {
     let attacker = usize::from(record.u8_at(0));
     let at = index * 0x10;
     let ids: Vec<u8> = record[8 + at..12 + at].to_vec();
-    let Some((cmd, id)) = command_record(ctx.tables, &ids) else { return false };
-    b.records.get_mut(attacker).set_u16(0xf5c, id as u16);
+    let found = command_record(ctx.tables, &ids);
+    if let Some((_, id)) = &found {
+        b.records.get_mut(attacker).set_u16(0xf5c, *id as u16);
+    }
     let rank = command_rank(ctx.tables, b, record);
     b.records.get_mut(attacker).set_u8(r::TURN_MARK, rank);
-    if usize::from(record.u8_at(3)) <= index {
-        return false;
-    }
-    if cmd.u32_at(damage::command::FLAGS) & 0x100 != 0 {
-        log::error!("GAP: battle draining commands (MsCalcDrainResult) are not ported");
-    }
-    if cmd.u32_at(damage::command::FLAGS) & 0x8000 != 0 {
-        log::error!("GAP: battle random-target commands (btl_filter_by_stat in 78ba70) are not ported");
-    }
-    // 78ba70: hits per target, physical cover.
+    let mut total = 0i32;
+    let ran = match found {
+        Some((cmd, id)) if index < usize::from(record.u8_at(3)) => {
+            calculate_command(ctx, b, record, index, attacker, &cmd, id, &mut total);
+            true
+        }
+        _ => false,
+    };
+    b.records.get_mut(attacker).set_u8(0x6db, total as u8);
+    ran
+}
+
+#[allow(clippy::too_many_arguments)]
+fn calculate_command(
+    ctx: &mut Context<'_>,
+    b: &mut Battle,
+    record: &mut [u8],
+    index: usize,
+    attacker: usize,
+    cmd: &[u8],
+    id: u32,
+    total: &mut i32,
+) {
+    let at = index * 0x10;
+    let flags = cmd.u32_at(damage::command::FLAGS);
+    ctx.drained = [0; 3];
+    ctx.landed = 0;
+    let drain = if flags & 0x100 != 0 {
+        let rec = b.records.get_mut(attacker);
+        free_buffer(rec).inspect(|&d| {
+            rec.set_u8(d + 2, attacker as u8);
+            rec.set_u8(d + 3, index as u8);
+        })
+    } else {
+        None
+    };
     let mut targets = record.u32_at(0x10 + at);
-    let hits_each = cmd.u8_at(0x2b);
-    let mut hits = [0u8; r::FULL_SLOTS];
-    let mut total = record.i32_at(0x14 + at);
-    for (s, h) in hits.iter_mut().enumerate() {
-        if targets >> s & 1 != 0 {
-            *h = hits_each;
-            total += i32::from(hits_each);
-        }
-    }
-    if cmd.u8_at(damage::command::CLASS) & 3 == 1 && cmd.u8_at(0x1a) & 0xc == 0 {
-        let mut covered = 0u32;
-        for s in 0..r::FULL_SLOTS {
-            if targets >> s & 1 == 0 {
-                continue;
-            }
-            let to = if s == attacker { s } else { cover(b, attacker, s) };
-            covered |= 1 << to;
-            if to != s {
-                hits[to] += hits[s];
-                hits[s] = 0;
-                let rec = b.records.get_mut(to);
-                rec.set_u8(0x6d3, attacker as u8);
-                rec.set_u8(0x6d4, s as u8);
-                b.records.get_mut(s).set_u8(0x6dd, 0);
-            }
-        }
-        targets = covered;
-    }
-    let mut hit_targets = 0u32;
-    if cmd.u32_at(damage::command::FLAGS) >> 7 & 1 != 0 {
-        for s in 0..r::FULL_SLOTS {
-            let rec = b.records.get(s);
-            if targets >> s & 1 != 0
-                && (rec.u8_at(r::STATUS_COUNTERS + 5) != 0 || rec.u8_at(0x62c) & 0x20 != 0)
-            {
-                log::error!("GAP: battle reflection (78ba70) is not ported");
-            }
-        }
-    }
-    for s in 0..r::FULL_SLOTS {
-        if targets >> s & 1 != 0 {
-            hit_targets |= 1 << s;
-            b.records.get_mut(s).set_u8(r::LAST_ATTACKER, attacker as u8);
-        }
-    }
-    b.globals.command_targets = hit_targets;
-    record.set_u32(0x10 + at, hit_targets);
-    record.set_i32(0x14 + at, total);
-    for (target, &count) in hits.iter().enumerate() {
-        if hit_targets >> target & 1 == 0 {
+    let (reached, hits, reflected) = hit_list(ctx, b, attacker, cmd, id, &mut targets, total);
+    record.set_u32(0x10 + at, targets);
+    record.set_u32(0x14 + at, reflected);
+    let mut last_target = None;
+    let mut self_hits = 0;
+    for target in 0..r::FULL_SLOTS {
+        if reached[target] == 0 {
             continue;
         }
+        if drain.is_some() && target == attacker {
+            self_hits += 1;
+            continue;
+        }
+        last_target = Some(target);
         let Some(buffer) = free_buffer(b.records.get_mut(target)) else { continue };
         let keep = b.records.get(target).u32_at(r::OVERKILL_OR_BASE);
         b.records.get_mut(target).set_u32(0xf60, keep);
-        calculate_target(ctx, b, attacker, target, &cmd, id, buffer, count);
+        ctx.target_misses = 0;
+        calculate_target(ctx, b, attacker, target, cmd, id, buffer, hits[target]);
+        let misses = ctx.target_misses;
         let rec = b.records.get_mut(target);
         rec.set_u8(buffer + 0x14, cmd.u8_at(0x58));
         rec.set_u8(buffer + 2, attacker as u8);
         rec.set_u8(buffer + 3, index as u8);
-        if cmd.u32_at(damage::command::FLAGS) & 0x200_0000 != 0 && rec.u8_at(r::FALLING) == 0 {
+        if flags & 0x200_0000 != 0 && rec.u8_at(r::FALLING) == 0 {
             let v = rec.u8_at(buffer + 4) | 1;
             rec.set_u8(buffer + 4, v);
         }
         if cmd.u8_at(0x1f) & 1 != 0 {
             rec.set_u8(buffer + 6, 1);
         }
-        if cmd.u32_at(damage::command::FLAGS) & 0x200 != 0 || cmd.u8_at(0x21) & 1 != 0 {
-            log::error!("GAP: battle steal / item commands (78b760, 78b920) are not ported");
+        if flags & 0x200 == 0 {
+            rec[buffer + 7..buffer + 0xc].fill(0);
+        } else {
+            steal(ctx, b, attacker, target, buffer, misses);
         }
+        let rec = b.records.get_mut(target);
+        if cmd.u8_at(0x21) & 1 == 0 {
+            rec.set_u8(buffer + 0xc, 0);
+            rec.set_u32(buffer + 0x10, 0);
+        } else {
+            take_gil(ctx, b, target, buffer, misses);
+        }
+        // A weapon command of an attacker with ability word 3 bit 2 marks the target for a capture.
+        let capture = flags & 0x4_0000 != 0
+            && b.records.get(attacker).u8_at(0x6c0) & 4 != 0
+            && b.globals.battle_kind == 0;
+        b.records.get_mut(target).set_u8(0xdd0, u8::from(capture));
     }
-    true
+    let Some(d) = drain else { return };
+    if ctx.landed == 0 {
+        if self_hits != 0 {
+            drain_result(b, attacker, cmd, d, ctx.drained, true);
+        } else {
+            b.records.get_mut(attacker).set_u8(d + 2, 0xff);
+            b.records.get_mut(attacker).set_u8(d + 3, 0);
+        }
+    } else {
+        drain_result(b, attacker, cmd, d, ctx.drained, false);
+    }
+    if id == 0x3020
+        && let Some(t) = last_target
+    {
+        let rec = b.records.get_mut(attacker);
+        let v = rec.u8_at(d + 4) | 2;
+        rec.set_u8(d + 4, v);
+        rec.set_u8(d + 0x17, t as u8);
+    }
 }
 
-/// MsGetChrStatInfo: an ally covering the target (status word 2 bits 0x3000; the highest HP, doubled with
-/// 0x2000).
-fn cover(b: &Battle, attacker: usize, target: usize) -> usize {
+/// 78ba70: who the command reaches and with how many hits: +0x2b hits on each target (with flag +0x1c bit 15
+/// that many drawn among them, stream 5); a physical hit an ally covers (MsGetChrStatInfo) goes to the cover;
+/// with flag bit 7 a target under Reflect (+0x60d, or auto +0x62c bit 5) sends its hits on: to one of the
+/// attacker's own side's opponents drawn (stream 6) when on the attacker's side, else back to the attacker.
+/// Returns the times each slot is reached, its hits, and the targets that reflected; `targets` becomes the
+/// slots reached and `total` gains the hits.
+fn hit_list(
+    ctx: &mut Context<'_>,
+    b: &mut Battle,
+    attacker: usize,
+    cmd: &[u8],
+    id: u32,
+    targets: &mut u32,
+    total: &mut i32,
+) -> ([u8; r::FULL_SLOTS], [u8; r::FULL_SLOTS], u32) {
+    let flags = cmd.u32_at(damage::command::FLAGS);
+    let mut reached = [0u8; r::FULL_SLOTS];
+    let mut hits = [0u8; r::FULL_SLOTS];
+    let each = cmd.u8_at(0x2b);
+    let mut mask = *targets;
+    if flags & 0x8000 == 0 {
+        for (s, h) in hits.iter_mut().enumerate() {
+            if mask >> s & 1 != 0 {
+                *h = each;
+                *total += i32::from(each);
+            }
+        }
+    } else {
+        for _ in 0..each {
+            let (_, pick) = super::natives::filter_by_stat(
+                b,
+                attacker as u8,
+                mask as i32,
+                0x5c,
+                5,
+                0,
+                true,
+                true,
+                Some(&mut *ctx.random),
+            );
+            if pick != 0xff {
+                hits[usize::from(pick)] += 1;
+            }
+        }
+        *total += i32::from(each);
+    }
+    if cmd.u8_at(damage::command::CLASS) & 3 == 1 && cmd.u8_at(0x1a) & 0xc == 0 {
+        let mut covered = 0u32;
+        for s in 0..r::FULL_SLOTS {
+            if mask >> s & 1 == 0 {
+                continue;
+            }
+            let to = if s == attacker { s } else { cover(b, ctx.save, attacker, s) };
+            covered |= 1 << to;
+            if to != s {
+                log::trace!("battle: the cover's places (DAT c9fb, MsDefensePosOff) are not modelled");
+                let rec = b.records.get_mut(to);
+                rec.set_u8(0x6d3, attacker as u8);
+                rec.set_u8(0x6d4, s as u8);
+                hits[to] = hits[to].wrapping_add(hits[s]);
+                hits[s] = 0;
+                b.records.get_mut(s).set_u8(0x6dd, 0);
+                if to == 0 && s < 8 && r::is_monster_slot(attacker) {
+                    affection(ctx.save, s, 1);
+                }
+            }
+        }
+        mask = covered;
+    }
+    let a_monster = r::is_monster_slot(attacker);
+    let (mut reflected, mut final_targets) = (0u32, 0u32);
+    for s in 0..r::FULL_SLOTS {
+        if mask >> s & 1 == 0 {
+            continue;
+        }
+        let mut to = s as u8;
+        let rec = b.records.get(s);
+        if flags >> 7 & 1 != 0 && (rec.u8_at(0x60d) != 0 || rec.u8_at(r::AUTO_COUNTERS) & 0x20 != 0) {
+            reflected |= 1 << s;
+            let t_monster = r::is_monster_slot(s);
+            if a_monster == t_monster {
+                let side = if t_monster { -0xe } else { -0xf };
+                let others = command_targets(b, attacker, side, cmd, id);
+                let (_, pick) = super::natives::filter_by_stat(
+                    b,
+                    attacker as u8,
+                    others as i32,
+                    0x5c,
+                    6,
+                    0,
+                    true,
+                    true,
+                    Some(&mut *ctx.random),
+                );
+                to = pick;
+                if pick != 0xff {
+                    hits[usize::from(pick)] = hits[usize::from(pick)].wrapping_add(hits[s]);
+                }
+            } else {
+                to = attacker as u8;
+                hits[attacker] = hits[attacker].wrapping_add(hits[s]);
+            }
+            hits[s] = 0;
+        }
+        if to != 0xff {
+            let to = usize::from(to);
+            reached[to] += 1;
+            final_targets |= 1 << to;
+            b.records.get_mut(to).set_u8(r::LAST_ATTACKER, attacker as u8);
+        }
+    }
+    b.globals.command_targets = final_targets;
+    *targets = final_targets;
+    (reached, hits, reflected)
+}
+
+/// MsGetCommandTarget2: of `target` (an expression), those the command can reach: targetable (+0xdd9), in the
+/// air or on the ground as the command allows (+0x1a bits 10 / 11; one held by another command, +0xdde, not),
+/// within its reach (+0x4ff), and standing unless the command takes the fallen (+0x1a bit 6).
+fn command_targets(b: &Battle, attacker: usize, target: i32, cmd: &[u8], id: u32) -> u32 {
+    let mut mask = super::natives::select(b, attacker as u8, target, false, true);
+    let reach = {
+        let f = cmd.u16_at(0x1a);
+        if f & 0x200 != 0 && matches!(attacker, 4 | 8 | 0xd) { 3 } else { f >> 7 & 3 }
+    };
+    for s in 0..r::FULL_SLOTS {
+        if mask >> s & 1 == 0 {
+            continue;
+        }
+        let rec = b.records.get(s);
+        let targetable = rec.u8_at(r::TARGETABLE) as i8 != 0;
+        let air = {
+            let kind = rec.u8_at(0xddd) as i8;
+            if kind != 0 && rec.u16_at(0xdde) != 0xff && u32::from(rec.u16_at(0xdde)) != id {
+                2
+            } else {
+                kind
+            }
+        };
+        let mut excluded = match air {
+            0 => cmd.u16_at(0x1a) & 0x400 == 0,
+            1 => cmd.u16_at(0x1a) & 0x800 == 0,
+            k => k == 2,
+        } || !targetable;
+        if i32::from(reach) < i32::from(rec.u8_at(0x4ff) as i8) && attacker != s {
+            excluded = true;
+        }
+        if (rec.u8_at(r::DEATH_STATE) != 0 && cmd.u8_at(0x1a) & 0x40 == 0) || excluded {
+            mask &= !(1 << s);
+        }
+    }
+    mask
+}
+
+/// 7845e0: a character's affection (save +0x2c, a u32 each; characters 1–7) changes by `delta` while it stays
+/// below 0xfffffff; returns it.
+fn affection(save: &mut [u8], who: usize, delta: i32) -> u32 {
+    if (who as u32).wrapping_sub(1) >= 7 {
+        return 0;
+    }
+    let at = AFFECTION + 4 * who;
+    let v = save.u32_at(at).wrapping_add(delta as u32);
+    if v < 0xfff_ffff {
+        save.set_u32(at, v);
+        return v;
+    }
+    v
+}
+
+/// 78b760: Steal: the target's rewards record (a monster's) gives its item (+0x24, rare +0x26) with the chance
+/// +0xa of 255 (stream 10; none when +0x28 is 0 or in a battle of kind 2), the chance then halved; the rare one
+/// with 32 (ability word 2 bit 7: 128, bit 8: 256) of 256 (stream 11). The buffer keeps +7 = 1, +8 the amount
+/// (0xffff for nothing left), +0xa the item; the item goes into the inventory. Not after a miss.
+fn steal(ctx: &mut Context<'_>, b: &mut Battle, attacker: usize, target: usize, buffer: usize, misses: i32) {
+    if !r::is_monster_slot(target) {
+        return;
+    }
+    let rw = target * r::REWARD_SIZE;
+    let chance = u32::from(b.records.rewards[rw + 10]);
+    let has = chance != 0
+        && b.records.rewards[rw + 0x28] != 0
+        && b.records.rewards.u16_at(rw + 0x24) & 0xf000 == 0x2000;
+    let (chance, none) = if has && b.globals.battle_kind != 2 { (chance, 0xffffu16) } else { (0, 0) };
+    {
+        let rec = b.records.get_mut(target);
+        rec.set_u16(buffer + 8, none);
+        rec.set_u8(buffer + 7, 1);
+        rec.set_u16(buffer + 10, 0);
+    }
+    let roll = ctx.random.next(10) as i32;
+    let words = b.records.get(attacker).u16_at(0x6be);
+    let rare_chance = if words & 0x100 != 0 {
+        0x100
+    } else if words as u8 & 0x80 != 0 {
+        0x80
+    } else {
+        0x20
+    };
+    if (roll % 0xff < chance as i32 || ctx.debug.never_miss) && misses == 0 {
+        let v = ((u32::from(b.records.rewards[rw + 10]) * 0x32) / 100) as u8;
+        b.records.rewards[rw + 10] = v.max(1);
+        let pick = ctx.random.next(11);
+        let rare = usize::from(
+            (pick & 0xff) < rare_chance
+                && b.records.rewards[rw + 0x29] != 0
+                && b.records.rewards.u16_at(rw + 0x26) & 0xf000 == 0x2000,
+        );
+        let mut amount = u16::from(b.records.rewards[rw + 0x28 + rare]);
+        let mut item = b.records.rewards.u16_at(rw + 0x24 + rare * 2);
+        if ctx.language_type.unwrap_or(0) == 0xb && item == 0x2065 {
+            b.records.rewards.set_u16(rw + 0x24 + rare * 2, 0x206d);
+            b.records.rewards[rw + 0x28 + rare] = 2;
+            item = 0x206d;
+            amount = 2;
+        }
+        let rec = b.records.get_mut(target);
+        rec.set_u16(buffer + 8, amount);
+        rec.set_u16(buffer + 10, item);
+        if rec.u8_at(0xdeb) != 0xff {
+            let v = rec.u8_at(0xdeb) + 1;
+            rec.set_u8(0xdeb, v);
+        }
+        if rec.u8_at(r::LAST_ATTACKER) == 6 {
+            log::trace!("battle: Rikku's steal count for the achievement (DAT 1130840) is not kept");
+        }
+        crate::items::add_item(ctx.save, item, i32::from(amount as i16));
+        log::trace!("battle: the Item and Use lists after a steal (7906a0) are rebuilt at the next change");
+    }
+}
+
+/// 78b920: the gil theft: the target's rewards (+0x113, of 255 at most +0x712 of 255, stream 10) give
+/// (rng % 101 + 100) · +0x113 · 100 / 200 · +0x712 / 255 gil, the chance then halved; none in a battle of kind 2
+/// (+0x10 = −1). Not after a miss.
+fn take_gil(ctx: &mut Context<'_>, b: &mut Battle, target: usize, buffer: usize, misses: i32) {
+    if !r::is_monster_slot(target) {
+        return;
+    }
+    let rw = target * r::REWARD_SIZE;
+    let base = u32::from(b.records.rewards[rw + 0x113]);
+    b.records.get_mut(target).set_u8(buffer + 0xc, 1);
+    if base == 0 || b.globals.battle_kind == 2 {
+        b.records.get_mut(target).set_i32(buffer + 0x10, -1);
+        return;
+    }
+    b.records.get_mut(target).set_i32(buffer + 0x10, 0);
+    let chance = b.records.get(target).u16_at(0x712) as i16;
+    let roll = ctx.random.next(10) as i32;
+    if (roll % 0xff < i32::from(chance) || ctx.debug.never_miss) && misses == 0 {
+        let r2 = ctx.random.next(10) as i32;
+        let gil = ((((r2 % 0x65 + 100) as u32).wrapping_mul(base).wrapping_mul(100) as i32 / 200)
+            * i32::from(chance))
+            / 0xff;
+        let rec = b.records.get_mut(target);
+        rec.set_i32(buffer + 0x10, gil);
+        let next = (i32::from(chance) * 0x32 / 100).max(1);
+        rec.set_u16(0x712, next as u16);
+    }
+}
+
+/// MsCalcDrainResult: the drain buffer's hit (fewer than 16): what the targets lost comes back to the attacker
+/// (the summed results, negative), with the command's kinds (none when only the attacker was reached).
+fn drain_result(b: &mut Battle, attacker: usize, cmd: &[u8], d: usize, drained: [i32; 3], only_self: bool) {
+    let rec = b.records.get(attacker);
+    let n = rec.u8_at(d + 1);
+    if n >= 0x10 {
+        return;
+    }
+    let kinds = if only_self { 0 } else { u32::from(cmd.u8_at(0x23)) };
+    let mut hit_counts = [0i32; 2];
+    let counts = super::status::Counts::default();
+    let code = super::status::result_code(
+        attacker,
+        attacker,
+        rec,
+        0,
+        false,
+        0,
+        0,
+        &drained,
+        &counts,
+        0,
+        rec.u8_at(r::STATUS_COUNTERS),
+        kinds,
+        &mut hit_counts,
+    );
+    let rec = b.records.get_mut(attacker);
+    let v = rec.u8_at(d + 4) | 4;
+    rec.set_u8(d + 4, v);
+    let hit = d + FIRST_HIT + usize::from(n) * HIT_SIZE;
+    rec.set_u8(d + 1, n + 1);
+    rec.set_u8(hit, code);
+    rec.set_u16(hit + 0x18, kinds as u16);
+    rec.set_u8(hit + 2, kinds as u8);
+    let outcome =
+        if hit_counts[1] == 0 && hit_counts[0] != 0 { 2 } else { u8::from(kinds == 0 && hit_counts[1] != 0) };
+    rec.set_u8(hit + 1, outcome);
+    for (k, v) in drained.iter().enumerate() {
+        rec.set_i32(hit + 0x20 + 4 * k, *v);
+    }
+    // 78dae0 with no hit before: the statuses from the record.
+    let status = rec.u16_at(r::STATUS);
+    rec.set_u16(hit + 0x14, status);
+    for i in 0..0xd {
+        let v = rec.u8_at(r::STATUS_COUNTERS + i);
+        rec.set_u8(hit + 7 + i, v);
+    }
+    let v = rec.u16_at(r::STATUS2);
+    rec.set_u16(hit + 0x16, v);
+    let v = rec.u8_at(0x640);
+    rec.set_u8(hit + 6, v);
+}
+
+/// MsGetChrStatInfo: an ally covering the target (status word 2 bits 0x3000, able to act: MsAutoCommandStatusCheck):
+/// the highest HP (doubled with 0x2000; with Tidus on either end, half the affection added).
+fn cover(b: &Battle, save: &mut [u8], attacker: usize, target: usize) -> usize {
     let (first, end) =
         if r::is_monster_slot(target) { (r::FIRST_MONSTER, 0x1c) } else { (0, r::PARTY_SLOTS) };
     let mut best: Option<(i32, usize)> = None;
@@ -209,19 +552,40 @@ fn cover(b: &Battle, attacker: usize, target: usize) -> usize {
         if s == attacker || s == target || rec.u8_at(r::ACTIVE) == 0 {
             continue;
         }
-        if rec.u16_at(r::STATUS2) & 0x3000 == 0 || rec.u8_at(r::DEATH_STATE) != 0 {
+        if rec.u16_at(r::STATUS2) & 0x3000 == 0
+            || rec.u8_at(r::DEATH_STATE) != 0
+            || !can_act(rec, true, true, true)
+        {
             continue;
         }
-        log::error!("GAP: battle cover by slot {s:#x} (MsAutoCommandStatusCheck, 7845e0) is not ported");
         let mut hp = rec.i32_at(r::HP);
         if rec.u16_at(r::STATUS2) & 0x2000 != 0 {
             hp *= 2;
+        }
+        if target == 0 {
+            hp += affection(save, s, 0) as i32 / 2;
+        }
+        if s == 0 {
+            hp += affection(save, target, 0) as i32 / 2;
         }
         if best.is_none_or(|(h, _)| hp > h) {
             best = Some((hp, s));
         }
     }
     best.map_or(target, |(_, s)| s)
+}
+
+/// MsAutoCommandStatusCheck: a record that can act on its own: not falling, none of status bits 8–9, not
+/// asleep (+0x608), not +0x617 bit 0; with `on_field` on the field, `free` not bit 10, `steady` not bit 11.
+pub fn can_act(rec: &[u8], on_field: bool, free: bool, steady: bool) -> bool {
+    let status = rec.u16_at(r::STATUS);
+    rec.u8_at(r::FALLING) == 0
+        && status & 0x300 == 0
+        && rec.u8_at(r::STATUS_COUNTERS) == 0
+        && rec.u8_at(0x617) & 1 == 0
+        && (!on_field || rec.u8_at(r::ACTIVE) != 0)
+        && (!free || status & 0x400 == 0)
+        && (!steady || status & 0x800 == 0)
 }
 
 /// 789740: the target's HP / MP / CTB at the calculation, then `hits` hits after the buffer's.
@@ -275,15 +639,8 @@ fn calculate_target(
     let falls = rec.i32_at(r::HP) - sum <= 0;
     rec.set_u8(0xdec, u8::from(falls));
     if attacker == 0 && target < 8 && sum != 0 {
-        // 7845e0: Tidus healing a party member raises its affection (save +0x2c, a u32 each), hurting it lowers it.
-        let delta: u32 = if sum < 0 { 1 } else { u32::MAX };
-        if (target as u32).wrapping_sub(1) < 7 {
-            let at = AFFECTION + 4 * target;
-            let v = ctx.save.u32_at(at).wrapping_add(delta);
-            if v < 0xfff_ffff {
-                ctx.save.set_u32(at, v);
-            }
-        }
+        // Tidus healing a party member raises its affection, hurting it lowers it.
+        affection(ctx.save, target, if sum < 0 { 1 } else { -1 });
     }
     // The last hit's status changes (+0x16) and the hits filled (+1).
     let rec = b.records.get_mut(target);
@@ -369,15 +726,18 @@ fn calculate_hit(
             )
         };
         if roll == 1 {
+            ctx.target_misses += 1;
             hit_kind = 1;
             code = if attacker != target || cmd.u8_at(damage::command::CLASS) & 3 == 2 { 1 } else { 0x11 };
             missed = 1;
         } else if roll == 2 {
             // A command only for the fallen on one who has not: nothing (and no counter).
+            ctx.target_misses += 1;
             code = 0;
             missed = 1;
             counter_check = false;
         } else {
+            ctx.landed += 1;
             asked = u32::from(cmd.u8_at(0x23));
             marks = asked;
             let piercing = hit_bytes.u8_at(0x14);
@@ -652,6 +1012,7 @@ fn calculate_hit(
     rec[hit..hit + HIT_SIZE].copy_from_slice(&hit_bytes);
     for (k, value) in results.iter().enumerate() {
         let v = (*value).clamp(-cap, cap);
+        ctx.drained[k] = ctx.drained[k].wrapping_sub(v);
         rec.set_i32(hit + 0x20 + 4 * k, v);
         let total = rec.i32_at(0xd34 + 4 * k).wrapping_add(v);
         rec.set_i32(0xd34 + 4 * k, total);
