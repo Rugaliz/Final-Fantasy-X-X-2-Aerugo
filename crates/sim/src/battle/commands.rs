@@ -452,10 +452,10 @@ pub fn end_turn(b: &mut Battle, slot: u8, poison_mark: bool) {
     delete_input(b, slot, at, poison_mark, false);
 }
 
-/// 7b20b0: a fallen record's input-cue entries go, from the last, all but its current one.
-pub fn drop_inputs(b: &mut Battle, slot: u8) {
+/// 7b20b0: a record's input-cue entries go, from the last (with `keep_current`, all but its current one).
+pub fn drop_inputs(b: &mut Battle, slot: u8, keep_current: bool) {
     for at in (0..b.turns.input_cue.len()).rev() {
-        if delete_input(b, slot, at, false, true) {
+        if delete_input(b, slot, at, false, keep_current) {
             b.reactions.push((slot, 0xff, action::TURN_END, 0));
         }
     }
@@ -610,6 +610,23 @@ pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
     b.commands.outcome = outcome(b);
     if b.commands.outcome == 0 {
         return;
+    }
+    // MsVoiceStanby state 2: with an aeon out, the party gone means the aeon is: it returns and the battle goes
+    // on (DAT ca11, set by 7118, keeps it from returning).
+    if b.globals.called_aeon != 0 && !b.globals.aeon_stays && matches!(b.commands.outcome, 1 | 3) {
+        let aeon = match b.globals.called_aeon {
+            0x10 | 0x11 => 0xf,
+            a => a,
+        };
+        if b.records.get(usize::from(aeon)).u8_at(0x702) == 1 {
+            log::error!(
+                "GAP: battle a fallen aeon's dismissal command (7ae1a0 with 2: 0x3100) is not ported"
+            );
+        } else {
+            super::party::return_summon(b, false);
+            log::trace!("battle: MsCommandReturnChrStatusAll(0)'s motion resets are not modelled");
+            return;
+        }
     }
     if let Some(entry) = end_entry(b.commands.outcome)
         && let Some(w) = scripts::request(scripts, b, 0, None, entry)

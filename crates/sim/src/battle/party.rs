@@ -75,6 +75,7 @@ pub fn command_effect(
                 rec.set_u16(r::EQUIP_NEW, second & 0xfff);
             }
         }
+        0x3117 | 0x3118 => summon(b, slot as u8, second as u8),
         0x3018 => {
             b.globals.positions_wait = true;
             let rec = b.records.get_mut(slot);
@@ -148,19 +149,29 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
                 }
             }
             super::turn_status::link_ends(b, o);
-            super::commands::drop_inputs(b, out);
+            super::commands::drop_inputs(b, out, true);
             let rec = b.records.get_mut(o);
             if mode < 1 {
                 let v = rec.u8_at(0x4fd).wrapping_add(3);
                 rec.set_u8(0x4fd, v);
                 rec.set_u8(0x436, 0);
             } else {
+                // An aeon called: the summoner steps back, facing the aeon.
                 rec.set_u8(0xdcb, 1);
                 rec.set_u8(0x1a, 1);
+                b.globals.called_aeon = into;
                 b.globals.summoner = out;
-                log::error!(
-                    "GAP: battle aeon calls (MsExchangeChr's summon branch: c9e8, places) are not ported"
-                );
+                if into != 0xff {
+                    let a = b.records.get(usize::from(into)).to_vec();
+                    let rec = b.records.get_mut(o);
+                    rec.set_u8(0x4fc, a.u8_at(0x4fc));
+                    rec.set_u8(0x4fd, 0xc);
+                    rec.set_u8(0x4fe, into);
+                    let k = (a.u8_at(0x511) as i8) as isize;
+                    let at = (0x514 + 4 * k).max(0) as usize;
+                    rec.set_u32(0x518, a.u32_at(at));
+                }
+                log::trace!("battle: the summoner's facing (MsSetDirThetaMode, 7968e0) is not modelled");
             }
             log::trace!("battle: the exchange's motions (7ab360, 7ac650) are not played");
         }
@@ -203,6 +214,7 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
                 rec.set_u8(0x3d, 1);
             }
         } else {
+            // 7b06e0 (DAT ca03: an aeon keeps its own overdrive for later) is set by nothing ported.
             rec.set_u8(0x1e, 0);
             rec.set_u8(0x43d, 4);
         }
@@ -230,9 +242,9 @@ pub fn command_end(b: &mut Battle, slot: usize) {
             log::trace!("battle: MsBtlChrFree's model release is not modelled");
         }
         after::RAISED => b.globals.positions_wait = true,
-        1..=3 => {
-            log::error!("GAP: battle aeon returns (MsReturnSummon, MsSetChrPosAfterSummon) are not ported")
-        }
+        2 => return_summon(b, false),
+        3 => return_summon(b, true),
+        1 => log::error!("GAP: battle aeon places after a call (MsSetChrPosAfterSummon) are not ported"),
         _ => {}
     }
     let rec = b.records.get_mut(slot);
@@ -244,4 +256,112 @@ pub fn command_end(b: &mut Battle, slot: usize) {
         // MsEffectFree.
         rec.set_u8(r::EFFECT_STATE, 0);
     }
+}
+
+/// 7adf90: `summoner` calls `aeon`: who was on the field is kept (+0xdc9) and the party as it is (to return
+/// to), the rest of the front line leaves, then the aeon (the Magus Sisters all three) comes in for the
+/// summoner (MsExchangeChr's summon branch); the monsters face it (MsDefenseEndProcess).
+pub fn summon(b: &mut Battle, summoner: u8, aeon: u8) {
+    b.globals.aeon_out = true;
+    for s in 0..r::PARTY_SLOTS {
+        let rec = b.records.get_mut(s);
+        let v = rec.u8_at(r::ACTIVE);
+        rec.set_u8(0xdc9, v);
+    }
+    let mut reserve = [0xffu8; 0x11];
+    reserve.copy_from_slice(&b.reserve_order[..0x11]);
+    b.called_from = (b.front_line, reserve);
+    for i in 0..7 {
+        let s = b.front_line[i];
+        if s != summoner && s != 0xff {
+            exchange(b, s, 0xff, 0, false);
+        }
+    }
+    b.records.get_mut(usize::from(aeon)).set_u8(0x6d1, summoner);
+    if (0xf..=0x11).contains(&aeon) {
+        exchange(b, summoner, aeon, 1, false);
+        for s in 0xf..0x12u8 {
+            if s != aeon {
+                b.records.get_mut(usize::from(s)).set_u8(0x6d1, summoner);
+                exchange(b, 0xff, s, 1, false);
+            }
+        }
+    } else {
+        exchange(b, summoner, aeon, 1, false);
+    }
+    defense_end(b);
+    log::error!(
+        "GAP: battle the aeon's entrance command (7ae1a0: 0x3100, its kernel record patched) is not ported"
+    );
+}
+
+/// MsReturnSummon: the aeons go (their overdrives back from the call, MsUseChrMpLimit; with `raise` a fallen
+/// one stands first; off the field, their inputs dropped, freed), the party as it was comes back (7aeec0,
+/// 7adf10: the summoner to its place, the others too), the monsters face again.
+pub fn return_summon(b: &mut Battle, raise: bool) {
+    if b.globals.called_aeon == 0 {
+        return;
+    }
+    let special = b.special();
+    for i in 0..7 {
+        let s = b.front_line[i];
+        if s == 0xff {
+            continue;
+        }
+        let rec = b.records.get_mut(usize::from(s));
+        if rec.u8_at(0x5bf) != 0 {
+            rec.set_u8(0x5bf, 0);
+            let v = rec.u8_at(0x5be);
+            rec.set_u8(r::OVERDRIVE, v);
+        }
+        if raise && rec.i32_at(r::HP) < 1 {
+            super::turn_status::relife(rec, false, special);
+        }
+        // 7ae0a0.
+        b.records.get_mut(usize::from(s)).set_u8(r::ACTIVE, 0);
+        super::commands::drop_inputs(b, s, false);
+        if b.globals.poisoned == s {
+            b.globals.poisoned = 0xff;
+        }
+        super::natives::set_visible(b, usize::from(s), 1, 0);
+    }
+    if b.globals.aeon_out {
+        b.globals.aeon_out = false;
+        let (front, reserve) = b.called_from;
+        b.front_line = front;
+        b.reserve_order[..0x11].copy_from_slice(&reserve);
+    }
+    let summoner = b.globals.summoner;
+    for i in 0..7 {
+        let s = b.front_line[i];
+        if s == 0xff {
+            continue;
+        }
+        let rec = b.records.get_mut(usize::from(s));
+        for (to, from) in [(0x4fc, 0x500), (0x4fd, 0x501), (0x4fe, 0x502)] {
+            let v = rec.u8_at(from);
+            rec.set_u8(to, v);
+        }
+        exchange(b, 0xff, s, if s != summoner { -1 } else { 0 }, false);
+    }
+    defense_end(b);
+    b.globals.positions_wait = true;
+    b.globals.called_aeon = 0;
+    b.globals.summoner = 0xff;
+}
+
+/// MsDefenseEndProcess: the monsters on the field, standing, face the party again (+0x41c).
+fn defense_end(b: &mut Battle) {
+    for s in r::FIRST_MONSTER..0x1c {
+        let rec = b.records.get_mut(s);
+        if rec.u8_at(r::IN_BATTLE) != 0
+            && rec.u8_at(r::ESCAPED) == 0
+            && (rec.u8_at(r::ACTIVE) != 0 || rec.u8_at(r::COUNTS_AS_ACTIVE) != 0)
+            && rec.u8_at(r::DEATH_STATE) == 0
+            && rec.u8_at(0x512) == 0
+        {
+            rec.set_u8(0x41c, 1);
+        }
+    }
+    log::trace!("battle: MsDefenseEndProcess's facing and motions are not modelled");
 }

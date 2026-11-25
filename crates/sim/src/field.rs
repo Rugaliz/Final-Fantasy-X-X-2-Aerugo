@@ -3218,6 +3218,25 @@ impl Event {
                         Some(0x11) => Some(b.item_lists.usable.clone()),
                         // MsGetBattleList(10): who can be switched in (by slot).
                         Some(10) => Some(lists::switch_list(b).into_iter().map(u16::from).collect()),
+                        // MsGetSaveWindow 5: the aeons in the battle (slot numbers; the Magus Sisters one
+                        // entry, 0x30ff, ending the list).
+                        Some(5) => {
+                            let mut v = Vec::new();
+                            for s in 0..crate::battle::records::PARTY_SLOTS {
+                                let rec = b.records.get(s);
+                                if rec.u8_at(crate::battle::records::IN_BATTLE) == 0
+                                    || rec.u8_at(crate::battle::records::ROM_FLAGS) >> 2 & 1 == 0
+                                {
+                                    continue;
+                                }
+                                if rec.u8_at(crate::battle::records::ROM_FLAGS) >> 3 & 1 != 0 {
+                                    v.push(0x30ff);
+                                    break;
+                                }
+                                v.push(s as u16);
+                            }
+                            Some(v)
+                        }
                         w => w.and_then(lists::window_list).map(|l| b.command_lists.commands(slot, l)),
                     };
                     let listed = ids.is_some();
@@ -3226,7 +3245,7 @@ impl Event {
                         .into_iter()
                         .filter(|&e| e != lists::EMPTY)
                         .map(|e| match (window, e >> 12) {
-                            (Some(10), _) => (e, record_name(usize::from(e))),
+                            (Some(10), _) | (Some(5), 0) => (e, record_name(usize::from(e))),
                             (_, 2) => (e, format!("{} ×{}", name(e), crate::items::item_count(save, e))),
                             _ => (e, name(e)),
                         })

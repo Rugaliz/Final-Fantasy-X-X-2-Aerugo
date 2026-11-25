@@ -1262,7 +1262,7 @@ pub fn falls(
             c[3] = c[2].wrapping_add(1);
         }
     }
-    super::commands::drop_inputs(b, target as u8);
+    super::commands::drop_inputs(b, target as u8, true);
     super::commands::drop_commands(b, target as u8);
     let rec = b.records.get_mut(target);
     if rec.u8_at(0x3f5) != 0 {

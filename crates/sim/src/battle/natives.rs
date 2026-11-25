@@ -48,6 +48,12 @@ pub struct BattleGlobals {
     pub battle_kind: u8,
     /// The character who stepped back for an aeon (DAT c9e9, MsExchangeChr; 0xff none).
     pub summoner: u8,
+    /// An aeon is out (DAT c9e7, 7adf90; the party as it was kept in [`super::Battle::called_from`]) and which
+    /// (DAT c9e8, 0 none).
+    pub aeon_out: bool,
+    pub called_aeon: u8,
+    /// An aeon whose party falls does not return (DAT ca11, 7118).
+    pub aeon_stays: bool,
     /// The battle's escape rule (DAT c9ff, 70a6): 1 escapes fail, 2 they always work, else a roll.
     pub escape_rule: u8,
     /// The commands wait for the records' places to settle (DAT c9f5; 792170 with no motions settles at once).
@@ -80,6 +86,9 @@ impl Default for BattleGlobals {
             summoner: 0xff,
             poisoned: 0xff,
             escape_rule: 0,
+            aeon_out: false,
+            called_aeon: 0,
+            aeon_stays: false,
             positions_wait: false,
             first_monster_hit: false,
             mode_learned: false,
@@ -1168,6 +1177,14 @@ pub fn register(n: &mut Natives<Battle>) {
                     b.command_lists.set(slot, top, i, command);
                 }
             }
+            Value::Int(0)
+        }),
+    );
+    // 7118(on): an aeon stays when its party falls.
+    n.register(
+        0x7118,
+        call(|b, c| {
+            b.globals.aeon_stays = c.stack.pop_int() as u8 != 0;
             Value::Int(0)
         }),
     );
