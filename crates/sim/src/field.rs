@@ -3267,8 +3267,11 @@ impl Event {
                 self.state.game_over = true;
                 log::info!("battle lost: the game over");
             } else if mode & 0xff > 1 {
+                // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the field
+                // waiting on 8633e0(b) bit 0).
+                let [_, a, b] = self.state.workers.sys.battle_return_params;
                 log::error!(
-                    "GAP: the battle's return mode {mode:#x} (a movie or scene after it) is not ported"
+                    "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
                 );
             }
             self.state.workers.sys.battle_return_params[0] = 0x10001;
