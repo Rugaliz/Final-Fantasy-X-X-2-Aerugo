@@ -326,7 +326,7 @@ fn full_record_defaults(rec: &mut [u8], slot: usize, special: bool) {
 }
 
 /// MsGetSavePlyJoin: whether a character or aeon has joined (the save record's party bits, bit 0).
-fn save_joined(save: &[u8], slot: usize) -> bool {
+pub(crate) fn save_joined(save: &[u8], slot: usize) -> bool {
     save.u8_at(save::RECORDS + slot * save::RECORD_SIZE + save_record::PARTY_FLAGS) & 1 != 0
 }
 

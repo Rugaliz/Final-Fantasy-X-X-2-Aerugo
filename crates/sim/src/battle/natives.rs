@@ -50,6 +50,13 @@ pub struct BattleGlobals {
     /// The scene's focus switch (Sg_EnFocus, DAT 130076c): MsScreenFocusResetAll turns it off.
     pub scene_focus: bool,
     /// Battle frames since the last command's end (DAT c900: MsBattleProcess counts, MsMagicEffectEnd clears;
+    /// The switches native 707d sets by its first argument (1 DAT a8f9, 2 a8f8 and a8f9, 3 a8fa, 4 a901, 5 a90c,
+    /// 6..9 a908..a90b, 12 a8f8, 13 a90d, 14 a90e, …): index by that argument.
+    pub script_switches: [bool; 0x20],
+    /// A visibility part 3 changed (DAT c9fe, 7967a0): 795c70 clears it and runs 7967c0(1).
+    pub visibility_refresh_owed: bool,
+    /// A counter the scripts add to through stat 0x111 (DAT 1130834, kept in 0..255).
+    pub stat_counter: i32,
     /// 70f0 reads).
     pub command_frames: i32,
     /// A script keeps the end camera for the battle's end (DAT ca13, 711b): MsMagicEffectEnd then runs it even
@@ -174,6 +181,9 @@ impl Default for BattleGlobals {
             camera_end_owed: false,
             scene_focus: false,
             command_frames: 0,
+            script_switches: [false; 0x20],
+            stat_counter: 0,
+            visibility_refresh_owed: false,
             end_camera_kept: false,
             end_camera_deferred: false,
             hit_looks: 0,
@@ -327,11 +337,54 @@ pub fn select(b: &Battle, slot: u8, target: i32, with_absent_all: bool, with_abs
 /// btl_get_chr_stat over the slots `target` names: averages for values, counts for yes/no stats. Returns the
 /// value the scripts get.
 pub fn get_stat(b: &mut Battle, slot: u8, stat: i32, target: i32) -> i32 {
-    get_stat_counted(b, slot, stat, target).1
+    get_stat_counted(b, slot, stat, target, None).1
+}
+
+/// [`get_stat`] with the save image at hand (stat 0x14d reads it).
+pub fn get_stat_saved(b: &mut Battle, slot: u8, stat: i32, target: i32, save: &[u8]) -> i32 {
+    get_stat_counted(b, slot, stat, target, Some(save)).1
+}
+
+/// The record's monster rewards record (+0xf88: a monster's file chunk; none for the party or without a file).
+fn rewards_of(b: &Battle, s: usize) -> Option<&[u8]> {
+    (r::is_monster_slot(s) && b.monster_file(s).is_some())
+        .then(|| &b.records.rewards[s * r::REWARD_SIZE..(s + 1) * r::REWARD_SIZE])
+}
+
+/// MsSetChrHeight (7950f0): the body's height (chr +0x4f0) × the record's height scale (+0x3a4); 0 without one.
+pub fn chr_height(b: &Battle, s: usize) -> f32 {
+    b.bodies.get(s).map_or(0.0, |body| {
+        (f64::from(body.chr.f32(0x4f0)) * f64::from(b.records.get(s).f32_at(0x3a4))) as f32
+    })
+}
+
+/// MsGetChrCamHeight (794a30): chr +0x4f4 × +0x3a4; 794a70: the camera width chr +0x4ec × +0x3a8.
+fn chr_cam_height(b: &Battle, s: usize) -> f32 {
+    b.bodies.get(s).map_or(0.0, |body| {
+        (f64::from(body.chr.f32(0x4f4)) * f64::from(b.records.get(s).f32_at(0x3a4))) as f32
+    })
+}
+fn chr_cam_width(b: &Battle, s: usize) -> f32 {
+    b.bodies.get(s).map_or(0.0, |body| {
+        (f64::from(body.chr.f32(0x4ec)) * f64::from(b.records.get(s).f32_at(0x3a8))) as f32
+    })
+}
+
+/// 78cce0: not weak (MsCalcWeakLevel 0), not knocked out, not falling.
+fn steady(b: &Battle, s: usize) -> bool {
+    let rec = b.records.get(s);
+    super::setup::weak_level(rec.i32_at(r::HP), rec.i32_at(r::MAX_HP)) == 0
+        && !out_of_play(b, s)
+        && falling(b, s) == 0
+}
+
+/// 00795800's value: +0xdce (signed).
+fn falling(b: &Battle, s: usize) -> i32 {
+    if has_record(s) { i32::from(b.records.get(s).u8_at(r::FALLING) as i8) } else { 0 }
 }
 
 /// btl_get_chr_stat with its return: (how many averaged values, or the sum when none; the value).
-pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i32, i32) {
+pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32, save: Option<&[u8]>) -> (i32, i32) {
     let slots = select(b, slot, target, false, true);
     let (mut sum, mut averaged) = (0i32, 0i32);
     for s in (0..r::FULL_SLOTS).filter(|&s| slots >> s & 1 != 0) {
@@ -445,11 +498,340 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i3
                     rec.u8_at(r::ACTIVE) != 0 && !hidden(b, s) && rec.u16_at(r::STATUS2) >> 8 & 1 == 0,
                 )
             }
-            _ => {
-                if b.globals.reported.insert((false, stat)) {
-                    log::error!("GAP: battle stat {stat:#x} (read) is not ported");
+            // btl_get_chr_stat's other cases (7b2dc0).
+            0x57 => {
+                if let Some(body) = b.bodies.get(s) {
+                    sum = sum.wrapping_add(body.chr.i32(0x408));
                 }
             }
+            0x78 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x447) & 2)),
+            0x81 | 0x83 | 0x8a..=0x8d | 0x10a | 0x13a..=0x149 => {
+                if let Some(w) = rewards_of(b, s) {
+                    let v = match stat {
+                        0x81 => i32::from(w.u16_at(0x24)),
+                        0x83 => i32::from(w.u16_at(0x26)),
+                        0x8a => i32::from(w.u8_at(8)),
+                        0x8b => i32::from(w.u8_at(9)),
+                        0x8c => i32::from(w.u8_at(0xb)),
+                        0x8d => i32::from(w.u8_at(0xa)),
+                        0x10a => i32::from(w.u16_at(6)),
+                        0x13a..=0x13d => i32::from(w.u16_at(0xc + (stat - 0x13a) as usize * 2)),
+                        0x13e..=0x141 => i32::from(w.u16_at(0x18 + (stat - 0x13e) as usize * 2)),
+                        0x142..=0x145 => i32::from(w.u8_at(0x14 + (stat - 0x142) as usize)),
+                        _ => i32::from(w.u8_at(0x20 + (stat - 0x146) as usize)),
+                    };
+                    sum = sum.wrapping_add(v);
+                }
+            }
+            0x82 => {
+                if let Some(w) = rewards_of(b, s) {
+                    sum = sum.wrapping_add(i32::from(w.u8_at(0x28)));
+                }
+            }
+            0x84 => {
+                if let Some(w) = rewards_of(b, s) {
+                    sum = sum.wrapping_add(i32::from(w.u8_at(0x29)));
+                }
+            }
+            0xa7 => sum = sum.wrapping_add(rec.i32_at(0xd38)),
+            0xa8 => sum = sum.wrapping_add(rec.i32_at(0xd3c)),
+            0xae => sum = sum.wrapping_add(i32::from(rec.u8_at(0x17) as i8) ^ 1),
+            0xdd => sum = sum.wrapping_add(i32::from(steady(b, s))),
+            0xf2 => sum += i32::from(out_of_play(b, s)),
+            0xf3 => {
+                if out_of_play(b, s) || falling(b, s) == 1 {
+                    sum += 1;
+                }
+            }
+            0xf4 => sum += i32::from(super::moves::away_from_place(b, s, rec.u8_at(r::GRAVITY_MODE))),
+            0xfe => {
+                let status = rec.u16_at(r::STATUS);
+                if rec.u8_at(r::ACTIVE) != 0
+                    && !out_of_play(b, s)
+                    && falling(b, s) == 0
+                    && rec.u8_at(r::STATUS_COUNTERS) == 0
+                    && rec.u8_at(r::STATUS_COUNTERS + 1) == 0
+                    && status & 0x300 == 0
+                    && steady(b, s)
+                {
+                    sum += 1;
+                }
+            }
+            0xff => sum = sum.wrapping_add(i32::from(super::hits::can_act(rec, false, false, true))),
+            0x105 => sum = sum.wrapping_add((f64::from(rec.f32_at(0x4e8)) * 100.0).trunc() as i64 as i32),
+            0x10c => sum = sum.wrapping_add(rec.i32_at(0x5a4)),
+            0x10e => {
+                sum =
+                    sum.wrapping_add((f64::from(chr_cam_width(b, s)).trunc() as i64 as i32).wrapping_mul(100))
+            }
+            0x10f => {
+                sum = sum
+                    .wrapping_add((f64::from(chr_cam_height(b, s)).trunc() as i64 as i32).wrapping_mul(100))
+            }
+            0x110 => {
+                sum = sum.wrapping_add((f64::from(chr_height(b, s)).trunc() as i64 as i32).wrapping_mul(100))
+            }
+            0x111 => sum = sum.wrapping_add(b.globals.stat_counter),
+            0x112 => sum = sum.wrapping_add(b.globals.paid_gil),
+            0x113 => {
+                if let Some(w) = rewards_of(b, s)
+                    && sum < i32::from(w.u8_at(0x112))
+                {
+                    sum = i32::from(w.u8_at(0x112));
+                }
+            }
+            0x11a => {
+                let skip = (!(0xf..=0x11).contains(&s))
+                    || (rec.u8_at(r::OVERDRIVE) < rec.u8_at(r::OVERDRIVE_MAX)
+                        && !b.globals.script_switches[5])
+                    || rec.u8_at(r::DEATH_STATE) != 0
+                    || rec.u16_at(r::STATUS2) & 0x400 != 0;
+                if !skip && super::hits::can_act(rec, true, true, true) {
+                    sum += 1;
+                }
+            }
+            0x11b => sum += i32::from(rec.u32_at(r::MAX_HP) <= rec.u32_at(r::HP)),
+            0x11c => sum += i32::from(rec.u32_at(r::MAX_HP + 4) <= rec.u32_at(r::HP + 4)),
+            0x11d => {
+                if rec.u8_at(0x60e) != 0
+                    && rec.u8_at(0x60f) != 0
+                    && rec.u8_at(0x610) != 0
+                    && rec.u8_at(0x611) != 0
+                {
+                    sum += 1;
+                }
+            }
+            0x11e..=0x120 => {
+                let first = [0x60b, 0x60c, 0x613][(stat - 0x11e) as usize];
+                if rec.u8_at(first) != 0 || rec.u8_at(0x60d) != 0 {
+                    sum += 1;
+                }
+            }
+            0x128 => {
+                sum = sum.wrapping_add((f64::from(rec.f32_at(0x4ec)).trunc() as i64 as i32).wrapping_mul(100))
+            }
+            0x12a => sum += i32::from(!super::places::targets_apart(b, s)),
+            0x12b..=0x12d => {
+                if let Some(w) = rewards_of(b, s) {
+                    sum = i32::from(w.u16_at([2, 4, 0][(stat - 0x12b) as usize]));
+                }
+            }
+            0x14d => match save {
+                Some(save) => sum = sum.wrapping_add(i32::from(super::setup::save_joined(save, s))),
+                None => log::error!("GAP: battle stat 0x14d (MsGetSavePlyJoin) read without the save image"),
+            },
+            0x159 => sum = sum.wrapping_add(i32::from(rec.u16_at(0xdde))),
+            0x1e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x4ff) as i8)),
+            0x1f => {
+                averaged += 1;
+                sum = sum.wrapping_add(i32::from(rec.u8_at(0x504) as i8));
+            }
+            0x20 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) & 1),
+            0x21 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 1 & 1),
+            0x22 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 2 & 1),
+            0x23 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 3 & 1),
+            0x24 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 4 & 1),
+            0x2c => sum = sum.wrapping_add(i32::from(rec.u16_at(0x606)) >> 11 & 1),
+            0x3a => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) & 1),
+            0x3b => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 1 & 1),
+            0x3c => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 2 & 1),
+            0x3d => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 3 & 1),
+            0x3e => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 4 & 1),
+            0x3f => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 7 & 1),
+            0x42 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 6 & 1),
+            0x43 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 5 & 1),
+            0x44 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 9 & 1),
+            0x45 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 10 & 1),
+            0x46 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 11 & 1),
+            0x47 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 12 & 1),
+            0x4a => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6bc)) >> 13 & 1),
+            0x4c => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6be)) >> 15),
+            0x4d => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6c0)) & 1),
+            0x4e => sum = sum.wrapping_add(i32::from(rec.u16_at(0x6c0)) >> 1 & 1),
+            0x4f => {
+                averaged += 1;
+                sum = sum.wrapping_add(i32::from(rec.u8_at(0x3f5)));
+            }
+            0x55 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x509) as i8)),
+            0x56 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x50b) as i8)),
+            0x58 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x24) as i8)),
+            0x59 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x422) as i8)),
+            0x5a => sum = sum.wrapping_add(i32::from(rec.u8_at(0x416))),
+            0x5d => sum = sum.wrapping_add(i32::from(rec.u8_at(0x412))),
+            0x5e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x43e))),
+            0x5f => sum = sum.wrapping_add(i32::from(rec.u8_at(0x508) as i8)),
+            0x60 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x50d) as i8)),
+            0x61 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x50e) as i8)),
+            0x62 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5da)) & 1),
+            0x63 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5da)) >> 1 & 1),
+            0x64 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5da)) >> 2 & 1),
+            0x65 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5da)) >> 3 & 1),
+            0x66 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5da)) >> 4 & 1),
+            0x67 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5db)) & 1),
+            0x68 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5db)) >> 1 & 1),
+            0x69 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5db)) >> 2 & 1),
+            0x6a => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5db)) >> 3 & 1),
+            0x6b => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5db)) >> 4 & 1),
+            0x6c => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dc)) & 1),
+            0x6d => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dc)) >> 1 & 1),
+            0x6e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dc)) >> 2 & 1),
+            0x6f => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dc)) >> 3 & 1),
+            0x70 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dc)) >> 4 & 1),
+            0x71 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dd)) & 1),
+            0x72 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dd)) >> 1 & 1),
+            0x73 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dd)) >> 2 & 1),
+            0x74 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dd)) >> 3 & 1),
+            0x75 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5dd)) >> 4 & 1),
+            0x76 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x426))),
+            0x77 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x447)) & 1),
+            0x79 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdeb))),
+            0x7a => sum = sum.wrapping_add(i32::from(rec.u8_at(0x448) as i8)),
+            0x7b => sum = sum.wrapping_add(i32::from(rec.u8_at(0x40a))),
+            0x7c => {
+                averaged += 1;
+                sum = sum.wrapping_add(i32::from(rec.u8_at(0x40c)));
+            }
+            0x7d => sum = sum.wrapping_add(i32::from(rec.u8_at(0x41e))),
+            0x7e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x41f))),
+            0x7f | 0x14c => sum = sum.wrapping_add(i32::from(rec.u8_at(0x2d) as i8)),
+            0x80 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xe0c))),
+            0x86 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x43d) as i8)),
+            0x87 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdf9) as i8)),
+            0x88 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x719))),
+            0x89 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x718))),
+            0x8e => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdd2) as i8)),
+            0x8f => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) & 1),
+            0x90 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 1 & 1),
+            0x91 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 2 & 1),
+            0x92 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 3 & 1),
+            0x93 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 4 & 1),
+            0x94 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 5 & 1),
+            0x95 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 6 & 1),
+            0x96 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 7 & 1),
+            0x97 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x617)) & 1),
+            0x98 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 9 & 1),
+            0x99 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 10 & 1),
+            0x9a => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 11 & 1),
+            0x9b => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 12 & 1),
+            0x9c => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 13 & 1),
+            0x9d => sum = sum.wrapping_add(i32::from(rec.u16_at(0x616)) >> 14 & 1),
+            0x9f => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5c9))),
+            0xa0 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5c8))),
+            0xa1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x44e) as i8)),
+            0xa4 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x41b))),
+            0xa5 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x433) as i8)),
+            0xa9 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x423))),
+            0xaa => sum = sum.wrapping_add(i32::from(rec.u8_at(0xe0e))),
+            0xab => sum = sum.wrapping_add(i32::from(rec.u8_at(0x425))),
+            0xac => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdd3) as i8)),
+            0xad => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdcd) as i8)),
+            0xaf => sum = sum.wrapping_add(i32::from(rec.u8_at(0x641))),
+            0xb0 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x642))),
+            0xb1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x643))),
+            0xb2 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x644))),
+            0xb3 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x645))),
+            0xb4 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x646))),
+            0xb5 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x647))),
+            0xb6 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x648))),
+            0xb7 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x649))),
+            0xb8 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64a))),
+            0xb9 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64b))),
+            0xba => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64c))),
+            0xbb => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64d))),
+            0xbc => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64e))),
+            0xbd => sum = sum.wrapping_add(i32::from(rec.u8_at(0x64f))),
+            0xbe => sum = sum.wrapping_add(i32::from(rec.u8_at(0x650))),
+            0xbf => sum = sum.wrapping_add(i32::from(rec.u8_at(0x651))),
+            0xc0 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x652))),
+            0xc1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x653))),
+            0xc2 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x654))),
+            0xc3 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x655))),
+            0xc4 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x656))),
+            0xc5 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x657))),
+            0xc6 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x658))),
+            0xc7 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x659))),
+            0xc8 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) & 1),
+            0xc9 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 1 & 1),
+            0xca => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 2 & 1),
+            0xcb => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 3 & 1),
+            0xcc => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 4 & 1),
+            0xcd => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 5 & 1),
+            0xce => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 6 & 1),
+            0xcf => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 7 & 1),
+            0xd0 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 9 & 1),
+            0xd1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x65b)) & 1),
+            0xd2 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 10 & 1),
+            0xd3 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 11 & 1),
+            0xd4 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 12 & 1),
+            0xd5 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 13 & 1),
+            0xd6 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x65a)) >> 14 & 1),
+            0xd7 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdd8) as i8)),
+            0xd8 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x19) as i8)),
+            0xd9 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x1b) as i8)),
+            0xde => sum = sum.wrapping_add(i32::from(rec.u8_at(0x23))),
+            0xe0 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x446))),
+            0xe1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdda) as i8)),
+            0xe2 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xe10))),
+            0xe3 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xe11))),
+            0xe9 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x424))),
+            0xea => sum = sum.wrapping_add(i32::from(rec.u8_at(0x4bb))),
+            0xeb => sum = sum.wrapping_add(i32::from(rec.u8_at(0xf74))),
+            0xec => sum = sum.wrapping_add(i32::from(rec.u8_at(0xf75))),
+            0xed => sum = sum.wrapping_add(i32::from(rec.u8_at(0x18) as i8)),
+            0xee => sum = sum.wrapping_add(i32::from(rec.u8_at(0x21) as i8)),
+            0xef => sum = sum.wrapping_add(i32::from(rec.u8_at(0x22) as i8)),
+            0xf0 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b9)) & 1),
+            0xf1 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x26) as i8)),
+            0xf5 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x43c) as i8)),
+            0xf6 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6db))),
+            0xfa => sum = sum.wrapping_add(i32::from(rec.u8_at(0x44b) as i8)),
+            0xfb => sum = sum.wrapping_add(i32::from(rec.u16_at(0x400))),
+            0xfc => sum = sum.wrapping_add(i32::from(rec.u8_at(0x405))),
+            0xfd => sum = sum.wrapping_add(i32::from(rec.u8_at(0x4b4))),
+            0x100 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5cb))),
+            0x102 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6ce))),
+            0x103 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5c3))),
+            0x104 => sum = sum.wrapping_add(i32::from(rec.u16_at(0xe1a) as i16)),
+            0x106 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6d1))),
+            0x107 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 7 & 1),
+            0x108 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 6 & 1),
+            0x109 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 5 & 1),
+            0x10b => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 9 & 1),
+            0x10d => sum = sum.wrapping_add(i32::from(rec.u8_at(0x409))),
+            0x114 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6df))),
+            0x115 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6e0))),
+            0x116 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x40d))),
+            0x117 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6e1))),
+            0x121 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x44f))),
+            0x122 => sum = sum.wrapping_add(i32::from(rec.u16_at(0x5b8)) >> 10 & 1),
+            0x123 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x40e))),
+            0x126 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x700))),
+            0x127 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdca) as i8)),
+            0x129 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x3f8))),
+            0x12e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b0))),
+            0x12f => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b1))),
+            0x130 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b2))),
+            0x131 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b3))),
+            0x132 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b4))),
+            0x133 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b5))),
+            0x134 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b6))),
+            0x135 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x5b7))),
+            0x136 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6cc))),
+            0x137 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6cd))),
+            0x138 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6cf))),
+            0x139 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x6d0))),
+            0x14a => sum = sum.wrapping_add(i32::from(rec.u8_at(0x3f9))),
+            0x14e => sum = sum.wrapping_add(i32::from(rec.u8_at(0x3b))),
+            0x14f => sum = sum.wrapping_add(i32::from(rec.u8_at(0x437))),
+            0x150 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x1c) as i8)),
+            0x151 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xddb) as i8)),
+            0x152 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x442))),
+            0x153 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x39) as i8)),
+            0x154 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x3fb))),
+            0x156 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdd1) as i8)),
+            0x157 => sum = sum.wrapping_add(i32::from(rec.u8_at(0x506) as i8)),
+            0x158 => sum = sum.wrapping_add(i32::from(rec.u8_at(0xdd5) as i8)),
+            _ => {}
         }
     }
     if averaged > 0 { (averaged, sum / averaged) } else { (sum, sum) }
@@ -479,7 +861,7 @@ pub fn filter_by_stat(
         if mask >> s & 1 == 0 {
             continue;
         }
-        let (counted, value) = get_stat_counted(b, slot, stat, s as i32);
+        let (counted, value) = get_stat_counted(b, slot, stat, s as i32, None);
         last = count;
         if (counted == 0) != invert {
             continue;
@@ -521,11 +903,17 @@ pub fn filter_by_stat(
     (kept, chosen)
 }
 
-/// btl_set_chr_stat on the slots `target` names; returns how many records took it.
-pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) -> i32 {
-    if stat == 0x88 {
-        log::error!("GAP: battle stat 0x88's sins07_07 target rule (7a8970) is not ported");
-    }
+/// btl_set_chr_stat (7b4b70) on the slots `target` names; returns how many records took it (a stat with no case
+/// counts too). After each record's write: the status display (79eff0) when a status changed, the weak state and
+/// the auto-statuses again (78d7f0, MsCheckAutoStatus; 2: also 78c740's fall) when the HP or the knocked-out bit
+/// did, the parameters again (MsResetAutoStatus, MsSetRamChrParam, MsSetAutoStatus) when a base stat did.
+pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, save: &mut [u8]) -> i32 {
+    // sins07_07: stat 0x88 of command 0x60ee goes to the target −5 (7a8970's rule).
+    let target = if stat == 0x88 && b.globals.command_id == 0x60ee && b.encounter.name.contains("sins07_07") {
+        -5
+    } else {
+        target
+    };
     let mut value = value;
     if !b.encounter.name.contains("znkd09_00") {
         b.globals.tanker_hp_rule = false;
@@ -535,106 +923,1524 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
         value = 100;
     }
     let special = b.special();
+    // The clamps and the low bit are taken once (0x14b changes the value for the records after, not these).
     let at_least_one = clamp(value, 1, 0xff) as u8;
     let byte = clamp(value, 0, 0xff) as u8;
     let percent = clamp(value, 1, 100) as u8;
+    let bit = (value & 1) as u8;
     let slots = select(b, slot, target, false, true);
     let mut taken = 0;
-    for s in (0..r::FULL_SLOTS).filter(|&s| slots >> s & 1 != 0) {
-        let rec = b.records.get_mut(s);
-        let status = rec.u16_at(r::STATUS);
+    for s in 0..r::FULL_SLOTS {
+        if slots >> s & 1 == 0 {
+            continue;
+        }
+        let (mut display, mut auto, mut params) = (false, 0u8, false);
         match stat {
-            stat::HP => {
+            0 => {
+                auto = 1;
+                let rec = b.records.get_mut(s);
                 rec.set_i32(r::HP, value);
-                if status & r::STATUS_KO != 0 && value > 0 {
-                    rec.set_u16(r::STATUS, status & !r::STATUS_KO);
+                let st = rec.u16_at(r::STATUS);
+                if st & 1 != 0 && value > 0 {
+                    rec.set_u16(r::STATUS, st & 0xfffe);
                 }
-                // The tail: the weak state again (7af260, the display's part, is not ported).
-                super::setup::weak_state(rec, special);
             }
-            stat::MP => rec.set_i32(r::MP, value),
-            stat::MAX_HP => rec.set_i32(r::MAX_HP, value),
-            stat::MAX_MP => rec.set_i32(r::MAX_MP, value),
-            5..=7 => {
-                let bit = [8u16, 4, 2][(stat - 5) as usize];
-                let on = (value as u16).wrapping_mul(bit) & bit;
-                rec.set_u16(r::STATUS, status & !bit | on);
-                log::trace!("battle slot {s:#x}: the display update (79eff0) is not run");
+            4 => {
+                let rec = b.records.get_mut(s);
+                let st = rec.u16_at(r::STATUS);
+                rec.set_u16(r::STATUS, st & !1 | value as u16 & 1);
+                auto = 1;
+                if super::turn_status::alive_change(b.records.get_mut(s), special) {
+                    super::turn_status::relife_body(b, s);
+                }
+                display = true;
             }
-            stat::WEAK_STATE => rec.set_u8(r::WEAK_STATE, value as u8),
-            stat::STRENGTH => {
+            9 => {
+                let rec = b.records.get_mut(s);
                 rec.set_u8(r::STATS, at_least_one);
                 super::overdrive::damage_image(rec);
             }
-            // Defence to agility, and accuracy.
-            0xa..=0xe | stat::ACCURACY => {
-                rec.set_u8(r::STATS + (stat - stat::STRENGTH) as usize, at_least_one)
+            0x29..=0x2c => {
+                let k = (stat - 0x21) as u16;
+                let rec = b.records.get_mut(s);
+                let v = rec.u16_at(r::STATUS) & !(1 << k) | u16::from(bit) << k;
+                rec.set_u16(r::STATUS, v);
+                display = true;
             }
-            stat::EVASION => rec.set_u8(r::STATS + 6, byte),
-            stat::POISON_PERCENT => rec.set_u8(r::POISON_PERCENT, byte),
-            stat::OVERDRIVE_MODE => rec.set_u8(r::OVERDRIVE_MODE, percent),
-            stat::OVERDRIVE => rec.set_u8(r::OVERDRIVE, percent),
-            stat::OVERDRIVE_MAX => rec.set_u8(r::OVERDRIVE_MAX, percent),
-            stat::ROM_FLAG0 => {
-                let v = rec.u8_at(r::ROM_FLAGS) & !1 | value as u8 & 1;
-                rec.set_u8(r::ROM_FLAGS, v);
+            0x37 => {
+                let rec = b.records.get_mut(s);
+                let before = rec.u8_at(0x612);
+                rec.set_u8(0x612, value as u8);
+                display = true;
+                if value != 0 && before == 0 {
+                    rec.set_u8(0x6d2, 0);
+                }
             }
-            0x1f => rec.set_u8(0x504, value as u8 & 7),
-            0x3b => {
-                let v = rec.u16_at(r::ABILITY_WORDS);
-                rec.set_u16(r::ABILITY_WORDS, v & !2 | (value as u16 & 1) << 1);
+            0x4c => {
+                let rec = b.records.get_mut(s);
+                let v = rec.u16_at(0x6be) & 0x7fff | u16::from(bit) << 15;
+                rec.set_u16(0x6be, v);
             }
-            stat::DEATH_LOOK => {
-                rec.set_u8(r::DEATH_LOOK, value as u8);
-                rec.set_u8(r::DEATH_LOOK_KEPT, value as u8);
+            0x54 => set_visible(b, s, 0, bit),
+            0x57 => {
+                b.records.get_mut(s).set_i32(0xe2c, value);
+                if let Some(body) = b.bodies.get_mut(s) {
+                    body.chr.set_i32(0x408, value);
+                }
             }
-            0x51 => rec.set_u8(r::TAKES_TURNS, value as u8 & 1),
-            0x52 => rec.set_u8(r::TARGETABLE, value as u8 & 1),
-            0x53 => rec.set_u8(0xdd7, value as u8 & 1),
-            stat::ATTACK_NORMAL_FRAME => rec.set_u8(r::ATTACK_NORMAL_FRAME, value as u8),
-            0x7d => rec.set_u8(0x41e, value as u8 & 1),
-            0x7e => rec.set_u8(0x41f, value as u8 & 1),
-            stat::MODEL_KIND => rec.set_u8(r::MODEL_KIND, value as u8),
-            stat::CURSOR_POINT => rec.set_u8(r::CURSOR_POINT, value as u8),
-            stat::MOVE_FLAGS => rec.set_i32(r::MOVE_FLAGS, value),
-            stat::DIRECTION_RETURN => rec.set_u8(r::DIRECTION_RETURN, value as u8),
-            stat::DIRECTION_FIXED => rec.set_u8(r::DIRECTION_FIXED, value as u8),
-            stat::ROUND_FRAME => rec.set_u16(r::ROUND_FRAME, value as u16),
-            stat::ROUND_RETURN_FRAME => rec.set_u16(r::ROUND_RETURN_FRAME, value as u16),
-            stat::IDLE2_CHANCE => rec.set_u8(r::IDLE2_CHANCE, value as u8),
-            stat::ATTACK_INC_SPEED => rec.set_u8(r::ATTACK_INC_SPEED, value as u8),
-            stat::ATTACK_DEC_SPEED => rec.set_u8(r::ATTACK_DEC_SPEED, value as u8),
-            stat::CTB => rec.set_u8(r::CTB, value as u8),
-            stat::BLEND_TYPE => rec.set_u8(r::BLEND_TYPE, value as u8),
-            stat::SCRIPT_BIT => rec.set_u8(r::SCRIPT_BIT, value as u8 & 1),
-            stat::ATTACK_NEAR_FRAME => rec.set_u8(r::ATTACK_NEAR_FRAME, value as u8),
-            stat::ATTACK_MOTION_FRAME => rec.set_u8(r::ATTACK_MOTION_FRAME, value as u8),
-            0x54 => {
-                set_visible(b, s, 0, value as u8 & 1);
+            0x59 | 0x5a => {
+                let first = select_first(b, s as u8, value);
+                b.records.get_mut(s).set_u8(if stat == 0x59 { 0x422 } else { 0x416 }, first as u8);
             }
-            0x56 => {
+            0x61 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x50e, bit);
+                rec.set_u8(0x50f, 0);
+            }
+            0x77 | 0x78 => {
+                let m = if stat == 0x77 { 1 } else { 2 };
+                let rec = b.records.get_mut(s);
+                let v = if bit == 0 { rec.u8_at(0x447) & !m } else { rec.u8_at(0x447) | m };
+                rec.set_u8(0x447, v);
+            }
+            0x7f => super::bodies::set_body_hit(b, s, 0, i32::from(bit)),
+            0x81..=0x84 | 0x8a..=0x8d | 0x10a | 0x113 | 0x12b..=0x12d | 0x13a..=0x149 => {
+                if r::is_monster_slot(s) && b.monster_file(s).is_some() {
+                    let w = b.records.reward_mut(s);
+                    match stat {
+                        0x81 => w.set_u16(0x24, value as u16),
+                        0x82 => w.set_u8(0x28, value as u8),
+                        0x83 => w.set_u16(0x26, value as u16),
+                        0x84 => w.set_u8(0x29, value as u8),
+                        0x8a => w.set_u8(8, value as u8),
+                        0x8b => w.set_u8(9, value as u8),
+                        0x8c => w.set_u8(0xb, value as u8),
+                        0x8d => w.set_u8(0xa, value as u8),
+                        0x10a => w.set_u16(6, value as u16),
+                        0x113 => w.set_u8(0x112, value as u8),
+                        0x12b => w.set_u16(2, value as u16),
+                        0x12c => w.set_u16(4, value as u16),
+                        0x12d => w.set_u16(0, value as u16),
+                        0x13a..=0x13d => w.set_u16(0xc + (stat - 0x13a) as usize * 2, value as u16),
+                        0x13e..=0x141 => w.set_u16(0x18 + (stat - 0x13e) as usize * 2, value as u16),
+                        0x142..=0x145 => w.set_u8(0x14 + (stat - 0x142) as usize, value as u8),
+                        _ => w.set_u8(0x20 + (stat - 0x146) as usize, value as u8),
+                    }
+                }
+            }
+            0x97 => {
+                let rec = b.records.get_mut(s);
+                let v = rec.u16_at(r::STATUS2) & !0x100 | u16::from(bit) << 8;
+                rec.set_u16(r::STATUS2, v);
+                // 7891b0: back up (MsRelife with its states), or with +0x617 bit 0 escaped.
+                if rec.u8_at(0x617) & 1 == 0 {
+                    super::turn_status::relife(b.records.get_mut(s), true, special);
+                } else {
+                    super::party::set_escaped(b, s, true);
+                }
+            }
+            0xae => set_visible(b, s, 1, bit ^ 1),
+            0xd8 => {
+                b.globals.visibility_refresh_owed = true;
+                set_visible(b, s, 3, bit);
+            }
+            0xed => set_visible(b, s, 2, bit),
+            0xf1 => super::bodies::set_shadow_part_all(b, s, 0, value as u8),
+            0xf2 => {
+                if bit != 0 {
+                    auto = 2;
+                    b.records.get_mut(s).set_i32(r::HP, 0);
+                }
+            }
+            0xfb => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x404, bit);
+                rec.set_u16(0x402, 0x100);
+            }
+            0x105 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x44d, 1);
+                rec.set_f32(0x4e8, (f64::from(value as f32) / 100.0) as f32);
+            }
+            0x10e..=0x110 => {
+                let (at, scale) = match stat {
+                    0x10e => (0x4ec, 0x3a8),
+                    0x10f => (0x4f4, 0x3a4),
+                    _ => (0x4f0, 0x3a4),
+                };
+                let k = f64::from(b.records.get(s).f32_at(scale));
+                if let Some(body) = b.bodies.get_mut(s) {
+                    // Ch_SetThicknessBtlCam / Ch_SetCamHeight / Ch_SetFixHeight.
+                    body.chr.set_f32(at, ((f64::from(value as f32) / 100.0) as f32 as f64 / k) as f32);
+                }
+            }
+            0x111 => b.globals.stat_counter = clamp(b.globals.stat_counter.wrapping_add(value), 0, 0xff),
+            0x112 => b.globals.paid_gil = value,
+            0x117 => {
+                let rec = b.records.get_mut(s);
+                let v = clamp(i32::from(rec.u8_at(0x6e1)).wrapping_add(value), 0, 100);
+                rec.set_u8(0x6e1, v as u8);
+            }
+            0x118 => {
+                let rec = b.records.get_mut(s);
+                let v = clamp(
+                    i32::from(rec.u8_at(r::OVERDRIVE)).wrapping_add(value),
+                    0,
+                    i32::from(rec.u8_at(r::OVERDRIVE_MAX)),
+                );
+                rec.set_u8(r::OVERDRIVE, v as u8);
+            }
+            0x124 | 0x125 => {
+                let rec = b.records.get_mut(s);
+                let f = rec.i32_at(r::MOVE_FLAGS);
+                rec.set_i32(r::MOVE_FLAGS, if stat == 0x124 { f & !value } else { f | value });
+            }
+            0x128 => b.records.get_mut(s).set_f32(0x4ec, (f64::from(value as f32) / 100.0) as f32),
+            0x14b => {
+                if bit != 0 {
+                    let rec = b.records.get_mut(s);
+                    let m = rec.u8_at(0x415);
+                    // The value becomes the move's kind for the records after this one too.
+                    value = i32::from(m & 0x7f);
+                    if value != 7 && value != 0x10 && (m as i8) >= 0 {
+                        // msMoveReset.
+                        rec.set_u8(0x415, 0);
+                        rec.set_u16(0x417, 0);
+                    }
+                }
+            }
+            0x14c => {
+                let on =
+                    if bit == 0 && b.records.get(s).u8_at(r::DEATH_STATE) == 0 { 1 } else { i32::from(bit) };
+                super::bodies::set_body_hit(b, s, 3, on);
+            }
+            0x14d => {
+                log::error!(
+                    "GAP: battle stat 0x14d (write: a party member joins or leaves the save, 7869b0) is not ported"
+                );
+            }
+            0x14e => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x3b, bit);
+                // MsSetEternalRelife.
+                if rec.u8_at(0x3b) != 0 {
+                    let v = rec.u16_at(r::STATUS2) | 0x200;
+                    rec.set_u16(r::STATUS2, v);
+                }
+            }
+            0x159 => b.records.get_mut(s).set_u16(0xdde, value as u16),
+            0x1 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0x5d4, value);
+            }
+            0x2 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0x594, value);
+            }
+            0x3 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0x598, value);
+            }
+            0x5 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x8 | ((value as u16) << 3) & 0x8;
+                    rec.set_u16(0x606, v);
+                }
+                display = true;
+            }
+            0x6 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x4 | ((value as u16) << 2) & 0x4;
+                    rec.set_u16(0x606, v);
+                }
+                display = true;
+            }
+            0x7 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x2 | ((value as u16) << 1) & 0x2;
+                    rec.set_u16(0x606, v);
+                }
+                display = true;
+            }
+            0x8 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x63d, value as u8);
+            }
+            0xa => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5a9, at_least_one);
+            }
+            0xb => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5aa, at_least_one);
+            }
+            0xc => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5ab, at_least_one);
+            }
+            0xd => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5ac, at_least_one);
+            }
+            0xe => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5ad, at_least_one);
+            }
+            0xf => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5ae, byte);
+            }
+            0x10 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5af, at_least_one);
+            }
+            0x11 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5ba, byte);
+            }
+            0x12 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5bb, percent);
+            }
+            0x13 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5bc, percent);
+            }
+            0x14 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5bd, percent);
+            }
+            0x15 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdc8, bit);
+            }
+            0x16 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x590) & !0x1 | (value as u8) & 0x1;
+                    rec.set_u8(0x590, v);
+                }
+            }
+            0x17 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x590) & !0x2 | ((value as u8) << 1) & 0x2;
+                    rec.set_u8(0x590, v);
+                }
+            }
+            0x18 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x590) & !0x4 | ((value as u8) << 2) & 0x4;
+                    rec.set_u8(0x590, v);
+                }
+            }
+            0x1a => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x505, bit);
+            }
+            0x1b => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdec, bit);
+            }
+            0x1c => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4fc, value as u8);
+                rec.set_u8(0x509, value as u8);
+                rec.set_u8(0x500, value as u8);
+            }
+            0x55 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x509, value as u8);
+                rec.set_u8(0x500, value as u8);
+            }
+            0x1d => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4fe, value as u8);
                 rec.set_u8(0x50b, value as u8);
                 rec.set_u8(0x502, value as u8);
             }
-            0x103 => rec.set_u8(r::COPY_NUMBER, value as u8),
-            0xa2 => rec.set_u8(0x41c, value as u8),
-            0xe5 => rec.set_u8(r::MOTION_VARIANT, value as u8),
-            // 0x7f / 0x14c: body hit parts 0 and 3 (0x14c off only while the record is on the field, +0xdcc);
-            // 0xf1: shadow part 0 (7962d0).
-            0x7f => super::bodies::set_body_hit(b, s, 0, value & 1),
-            0x14c => {
-                let on = if value & 1 == 0 && rec.u8_at(0xdcc) == 0 { 1 } else { value & 1 };
-                super::bodies::set_body_hit(b, s, 3, on);
+            0x56 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x50b, value as u8);
+                rec.set_u8(0x502, value as u8);
             }
-            0xf1 => super::bodies::set_shadow_part_all(b, s, 0, value as u8),
-            _ => {
-                if b.globals.reported.insert((true, stat)) {
-                    log::error!("GAP: battle stat {stat:#x} (write) is not ported");
+            0x1e => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4ff, value as u8);
+            }
+            0x1f => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x504, value as u8 & 7);
+            }
+            0x20 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x1 | (bit as u16) & 0x1;
+                    rec.set_u16(0x5b8, v);
                 }
-                continue;
             }
+            0x21 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x2 | ((bit as u16) << 1) & 0x2;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x22 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x4 | ((bit as u16) << 2) & 0x4;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x23 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x8 | ((bit as u16) << 3) & 0x8;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x24 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x10 | ((bit as u16) << 4) & 0x10;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x25 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x10 | ((bit as u16) << 4) & 0x10;
+                    rec.set_u16(0x606, v);
+                }
+            }
+            0x26 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x20 | ((bit as u16) << 5) & 0x20;
+                    rec.set_u16(0x606, v);
+                }
+            }
+            0x27 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x40 | ((bit as u16) << 6) & 0x40;
+                    rec.set_u16(0x606, v);
+                }
+            }
+            0x28 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x606) & !0x80 | ((bit as u16) << 7) & 0x80;
+                    rec.set_u16(0x606, v);
+                }
+            }
+            0x2d => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x608, value as u8);
+            }
+            0x2e => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x609, value as u8);
+            }
+            0x2f => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60a, value as u8);
+            }
+            0x30 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60b, value as u8);
+            }
+            0x31 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60c, value as u8);
+            }
+            0x32 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60d, value as u8);
+            }
+            0x33 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60e, value as u8);
+            }
+            0x34 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x60f, value as u8);
+            }
+            0x35 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x610, value as u8);
+            }
+            0x36 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x611, value as u8);
+            }
+            0x38 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x613, value as u8);
+            }
+            0x39 => {
+                let rec = b.records.get_mut(s);
+                display = true;
+                rec.set_u8(0x614, value as u8);
+            }
+            0x3a => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x1 | (bit as u16) & 0x1;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x3b => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x2 | ((bit as u16) << 1) & 0x2;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x3c => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x4 | ((bit as u16) << 2) & 0x4;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x3d => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x8 | ((bit as u16) << 3) & 0x8;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x3e => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x10 | ((bit as u16) << 4) & 0x10;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x3f => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x80 | ((bit as u16) << 7) & 0x80;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x42 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x40 | ((bit as u16) << 6) & 0x40;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x43 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x20 | ((bit as u16) << 5) & 0x20;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x44 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x200 | ((bit as u16) << 9) & 0x200;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x45 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x400 | ((bit as u16) << 10) & 0x400;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x46 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x800 | ((bit as u16) << 11) & 0x800;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x47 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x1000 | ((bit as u16) << 12) & 0x1000;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x4a => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6bc) & !0x2000 | ((bit as u16) << 13) & 0x2000;
+                    rec.set_u16(0x6bc, v);
+                }
+            }
+            0x4d => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6c0) & !0x1 | (bit as u16) & 0x1;
+                    rec.set_u16(0x6c0, v);
+                }
+            }
+            0x4e => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x6c0) & !0x2 | ((bit as u16) << 1) & 0x2;
+                    rec.set_u16(0x6c0, v);
+                }
+            }
+            0x4f => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x3f5, value as u8);
+                rec.set_u8(0x3f6, value as u8);
+            }
+            0x50 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xddd, bit);
+            }
+            0x51 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd6, bit);
+            }
+            0x52 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd9, bit);
+            }
+            0x53 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd7, bit);
+            }
+            0x58 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x24, bit);
+            }
+            0x5b => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x420, value as u8);
+            }
+            0x5d => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x412, bit);
+            }
+            0x5e => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x43e, bit);
+            }
+            0x5f => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x508, bit);
+            }
+            0x60 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x50d, bit);
+            }
+            0x62 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5da) & !0x1 | bit & 0x1;
+                    rec.set_u8(0x5da, v);
+                }
+            }
+            0x63 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5da) & !0x2 | (bit << 1) & 0x2;
+                    rec.set_u8(0x5da, v);
+                }
+            }
+            0x64 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5da) & !0x4 | (bit << 2) & 0x4;
+                    rec.set_u8(0x5da, v);
+                }
+            }
+            0x65 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5da) & !0x8 | (bit << 3) & 0x8;
+                    rec.set_u8(0x5da, v);
+                }
+            }
+            0x66 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5da) & !0x10 | (bit << 4) & 0x10;
+                    rec.set_u8(0x5da, v);
+                }
+            }
+            0x67 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5db) & !0x1 | bit & 0x1;
+                    rec.set_u8(0x5db, v);
+                }
+            }
+            0x68 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5db) & !0x2 | (bit << 1) & 0x2;
+                    rec.set_u8(0x5db, v);
+                }
+            }
+            0x69 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5db) & !0x4 | (bit << 2) & 0x4;
+                    rec.set_u8(0x5db, v);
+                }
+            }
+            0x6a => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5db) & !0x8 | (bit << 3) & 0x8;
+                    rec.set_u8(0x5db, v);
+                }
+            }
+            0x6b => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5db) & !0x10 | (bit << 4) & 0x10;
+                    rec.set_u8(0x5db, v);
+                }
+            }
+            0x6c => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dc) & !0x1 | bit & 0x1;
+                    rec.set_u8(0x5dc, v);
+                }
+            }
+            0x6d => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dc) & !0x2 | (bit << 1) & 0x2;
+                    rec.set_u8(0x5dc, v);
+                }
+            }
+            0x6e => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dc) & !0x4 | (bit << 2) & 0x4;
+                    rec.set_u8(0x5dc, v);
+                }
+            }
+            0x6f => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dc) & !0x8 | (bit << 3) & 0x8;
+                    rec.set_u8(0x5dc, v);
+                }
+            }
+            0x70 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dc) & !0x10 | (bit << 4) & 0x10;
+                    rec.set_u8(0x5dc, v);
+                }
+            }
+            0x71 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dd) & !0x1 | bit & 0x1;
+                    rec.set_u8(0x5dd, v);
+                }
+            }
+            0x72 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dd) & !0x2 | (bit << 1) & 0x2;
+                    rec.set_u8(0x5dd, v);
+                }
+            }
+            0x73 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dd) & !0x4 | (bit << 2) & 0x4;
+                    rec.set_u8(0x5dd, v);
+                }
+            }
+            0x74 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dd) & !0x8 | (bit << 3) & 0x8;
+                    rec.set_u8(0x5dd, v);
+                }
+            }
+            0x75 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u8_at(0x5dd) & !0x10 | (bit << 4) & 0x10;
+                    rec.set_u8(0x5dd, v);
+                }
+            }
+            0x76 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x426, bit);
+            }
+            0x79 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdeb, value as u8);
+            }
+            0x7a => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x448, bit);
+            }
+            0x7b => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x40a, bit);
+            }
+            0x7c => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x40c, value as u8);
+            }
+            0x7d => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41e, bit);
+            }
+            0x7e => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41f, bit);
+            }
+            0x80 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xe0c, value as u8);
+            }
+            0x85 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x451, value as u8);
+            }
+            0x86 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x43d, value as u8);
+            }
+            0x87 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdf9, value as u8);
+            }
+            0x88 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x719, bit);
+            }
+            0x89 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x718, bit);
+            }
+            0x8e => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd2, bit);
+            }
+            0x8f => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x1 | (bit as u16) & 0x1;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x90 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x2 | ((bit as u16) << 1) & 0x2;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x91 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x4 | ((bit as u16) << 2) & 0x4;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x92 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x8 | ((bit as u16) << 3) & 0x8;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x93 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x10 | ((bit as u16) << 4) & 0x10;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x94 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x20 | ((bit as u16) << 5) & 0x20;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x95 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x40 | ((bit as u16) << 6) & 0x40;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x96 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x80 | ((bit as u16) << 7) & 0x80;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x98 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x200 | ((bit as u16) << 9) & 0x200;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x99 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x400 | ((bit as u16) << 10) & 0x400;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x9a => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x800 | ((bit as u16) << 11) & 0x800;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x9b => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x1000 | ((bit as u16) << 12) & 0x1000;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x9c => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x2000 | ((bit as u16) << 13) & 0x2000;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x9d => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x616) & !0x4000 | ((bit as u16) << 14) & 0x4000;
+                    rec.set_u16(0x616, v);
+                }
+            }
+            0x9e => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0x4ac, value);
+            }
+            0x9f => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5c9, value as u8);
+            }
+            0xa0 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5c8, value as u8);
+            }
+            0xa1 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x44e, value as u8);
+            }
+            0xa2 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41c, value as u8);
+            }
+            0xa3 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41d, value as u8);
+            }
+            0xa4 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x41b, value as u8);
+            }
+            0xa5 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x433, value as u8);
+            }
+            0xa6 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0xd34, value);
+            }
+            0xa7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0xd38, value);
+            }
+            0xa8 => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0xd3c, value);
+            }
+            0xa9 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x423, value as u8);
+            }
+            0xaa => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xe0e, value as u8);
+            }
+            0xab => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x425, value as u8);
+            }
+            0xac => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd3, bit);
+            }
+            0xad => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdcd, bit);
+            }
+            0xb0 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x642, value as u8);
+            }
+            0xb1 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x643, value as u8);
+            }
+            0xb2 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x644, value as u8);
+            }
+            0xb3 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x645, value as u8);
+            }
+            0xb4 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x646, value as u8);
+            }
+            0xb5 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x647, value as u8);
+            }
+            0xb6 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x648, value as u8);
+            }
+            0xb7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x649, value as u8);
+            }
+            0xb8 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64a, value as u8);
+            }
+            0xb9 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64b, value as u8);
+            }
+            0xba => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64c, value as u8);
+            }
+            0xbb => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64d, value as u8);
+            }
+            0xbc => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64e, value as u8);
+            }
+            0xbd => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x64f, value as u8);
+            }
+            0xbe => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x650, value as u8);
+            }
+            0xbf => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x651, value as u8);
+            }
+            0xc0 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x652, value as u8);
+            }
+            0xc1 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x653, value as u8);
+            }
+            0xc2 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x654, value as u8);
+            }
+            0xc3 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x655, value as u8);
+            }
+            0xc4 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x656, value as u8);
+            }
+            0xc5 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x657, value as u8);
+            }
+            0xc6 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x658, value as u8);
+            }
+            0xc7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x659, value as u8);
+            }
+            0xc8 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x1 | (bit as u16) & 0x1;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xc9 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x2 | ((bit as u16) << 1) & 0x2;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xca => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x4 | ((bit as u16) << 2) & 0x4;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xcb => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x8 | ((bit as u16) << 3) & 0x8;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xcc => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x10 | ((bit as u16) << 4) & 0x10;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xcd => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x20 | ((bit as u16) << 5) & 0x20;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xce => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x40 | ((bit as u16) << 6) & 0x40;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xcf => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x80 | ((bit as u16) << 7) & 0x80;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd0 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x200 | ((bit as u16) << 9) & 0x200;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd1 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x100 | ((bit as u16) << 8) & 0x100;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd2 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x400 | ((bit as u16) << 10) & 0x400;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd3 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x800 | ((bit as u16) << 11) & 0x800;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd4 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x1000 | ((bit as u16) << 12) & 0x1000;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd5 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x2000 | ((bit as u16) << 13) & 0x2000;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd6 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x65a) & !0x4000 | ((bit as u16) << 14) & 0x4000;
+                    rec.set_u16(0x65a, v);
+                }
+            }
+            0xd7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd8, bit);
+            }
+            0xd9 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x1b, bit);
+            }
+            0xda => {
+                let rec = b.records.get_mut(s);
+                rec.set_u16(0x4b0, value as u16);
+            }
+            0xdb => {
+                let rec = b.records.get_mut(s);
+                rec.set_u16(0x4b2, value as u16);
+            }
+            0xdc => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x43b, value as u8);
+            }
+            0xde => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x23, bit);
+            }
+            0xe0 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x446, value as u8);
+            }
+            0xe1 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdda, bit);
+            }
+            0xe2 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xe10, value as u8);
+            }
+            0xe3 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xe11, value as u8);
+            }
+            0xe4 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4b8, value as u8);
+            }
+            0xe5 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x408, value as u8);
+            }
+            0xe6 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4b9, value as u8);
+            }
+            0xe7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4ba, value as u8);
+            }
+            0xe8 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x65c, value as u8);
+            }
+            0xe9 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x424, value as u8);
+            }
+            0xea => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4bb, value as u8);
+            }
+            0xeb => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xf74, value as u8);
+            }
+            0xec => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xf75, value as u8);
+            }
+            0xee => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x21, bit);
+            }
+            0xef => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x22, bit);
+            }
+            0xf0 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x100 | ((value as u16) << 8) & 0x100;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0xf5 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x43c, value as u8);
+            }
+            0xf6 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6db, value as u8);
+            }
+            0xf7 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x44a, value as u8);
+            }
+            0xfa => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x44b, value as u8);
+            }
+            0xfc => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x405, bit);
+            }
+            0xfd => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x4b4, bit);
+            }
+            0x100 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5cb, bit);
+            }
+            0x101 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5c4, value as u8);
+            }
+            0x102 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6ce, bit);
+            }
+            0x103 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x5c3, value as u8);
+            }
+            0x104 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u16(0xe1a, value as u16);
+            }
+            0x106 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6d1, value as u8);
+            }
+            0x107 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x80 | ((bit as u16) << 7) & 0x80;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x108 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x40 | ((bit as u16) << 6) & 0x40;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x109 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x20 | ((bit as u16) << 5) & 0x20;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x10b => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x200 | ((bit as u16) << 9) & 0x200;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x10c => {
+                let rec = b.records.get_mut(s);
+                rec.set_i32(0x5a4, value);
+            }
+            0x10d => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x409, value as u8);
+            }
+            0x114 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6df, value as u8);
+            }
+            0x115 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6e0, value as u8);
+            }
+            0x116 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x40d, value as u8);
+            }
+            0x121 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x44f, value as u8);
+            }
+            0x122 => {
+                let rec = b.records.get_mut(s);
+                {
+                    let v = rec.u16_at(0x5b8) & !0x400 | ((bit as u16) << 10) & 0x400;
+                    rec.set_u16(0x5b8, v);
+                }
+            }
+            0x123 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x40e, value as u8);
+            }
+            0x126 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x700, value as u8);
+            }
+            0x127 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdca, bit);
+            }
+            0x129 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x3f8, bit);
+            }
+            0x12e => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b0, value as u8);
+            }
+            0x12f => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b1, value as u8);
+            }
+            0x130 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b2, value as u8);
+            }
+            0x131 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b3, value as u8);
+            }
+            0x132 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b4, value as u8);
+            }
+            0x133 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b5, value as u8);
+            }
+            0x134 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b6, value as u8);
+            }
+            0x135 => {
+                let rec = b.records.get_mut(s);
+                params = true;
+                rec.set_u8(0x5b7, value as u8);
+            }
+            0x136 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6cc, value as u8);
+            }
+            0x137 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6cd, value as u8);
+            }
+            0x138 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6cf, bit);
+            }
+            0x139 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x6d0, bit);
+            }
+            0x14a => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x3f9, bit);
+            }
+            0x14f => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x437, bit);
+            }
+            0x150 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x1c, bit);
+            }
+            0x151 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xddb, bit);
+            }
+            0x152 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x442, value as u8);
+            }
+            0x153 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x39, value as u8);
+            }
+            0x154 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x3fb, value as u8);
+            }
+            0x157 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0x506, bit);
+            }
+            0x158 => {
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xdd5, bit);
+            }
+            _ => {}
         }
         taken += 1;
+        if display {
+            super::display::status_display(b, s);
+        }
+        if auto != 0 {
+            super::setup::weak_state(b.records.get_mut(s), special);
+            super::turn_status::check_auto_status_shown(b, s);
+            if auto == 2 {
+                let mut random = std::mem::take(&mut b.random);
+                super::hits::falls(b, s, s, &mut random, save);
+                b.random = random;
+            }
+        }
+        if params {
+            super::turn_status::reset_auto_status(b.records.get_mut(s));
+            match b.tables.clone() {
+                Some(tables) if s < 0x12 => {
+                    super::setup::reset_params(b.records.get_mut(s), save, s, &tables)
+                }
+                _ => log::error!(
+                    "GAP: battle MsSetRamChrParam for slot {s:#x} without the tables or a party slot"
+                ),
+            }
+            super::setup::set_auto_status(b.records.get_mut(s));
+        }
     }
     taken
 }
@@ -1948,7 +3754,7 @@ pub fn register(n: &mut Natives<Battle>) {
             let stat = c.stack.pop_int();
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
-            Value::Int(set_stat(b, slot, stat, target, value))
+            Value::Int(set_stat(b, slot, stat, target, value, &mut c.memory.global[0]))
         }),
     );
     // 7010(targets, stat, _, mode): the worker's targets: of `targets` the standing (stat 4) and targetable (0x52)
@@ -2417,7 +4223,7 @@ pub fn register(n: &mut Natives<Battle>) {
             let value = c.stack.pop_int();
             let stat = c.stack.pop_int();
             let slot = own_slot(b, c);
-            set_stat(b, slot, stat, target::SELF, value);
+            set_stat(b, slot, stat, target::SELF, value, &mut c.memory.global[0]);
             Value::Int(0)
         }),
     );
