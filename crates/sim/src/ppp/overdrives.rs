@@ -12,7 +12,7 @@
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
 //! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396), Tornado
-//! (magic_0397), Spiral Cut (magic_0390).
+//! (magic_0397), Spiral Cut (magic_0390), Slice & Dice (magic_0391).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -27,6 +27,7 @@ pub enum Overdrive {
     BanishingBlade,
     Tornado,
     SpiralCut,
+    SliceDice,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -81,6 +82,9 @@ pub enum Handler {
     SpiralLeap,
     LeapStep,
     SpiralStrike,
+    /// Slice & Dice (magic_0391).
+    SliceStart,
+    SliceRun,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -146,6 +150,10 @@ impl Overdrive {
             (Overdrive::SpiralCut, 0x1000_1be0) => LeapStep,
             (Overdrive::SpiralCut, 0x1000_1ef0) => SpiralStrike,
             (Overdrive::SpiralCut, 0x1000_2100) => AfterImageOff,
+            (Overdrive::SliceDice, 0x1000_1680) => AfterImageOn,
+            (Overdrive::SliceDice, 0x1000_2a20) => SliceStart,
+            (Overdrive::SliceDice, 0x1000_3990) => SliceRun,
+            (Overdrive::SliceDice, 0x1000_31a0) => AfterImageOff,
             _ => return None,
         })
     }
@@ -221,6 +229,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_9740, table: 0x1000_80a0, work: 0x100c_2b80, work_size: 0x4_0000 },
+        ),
+        391 => (
+            OverdriveLayout { kind: Overdrive::SliceDice, script: 0x1000_a240, dim_scale: 0 },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
         ),
         397 => (
             OverdriveLayout { kind: Overdrive::Tornado, script: 0x1000_96f0, dim_scale: 0x1000_82b8 },
@@ -331,6 +355,43 @@ pub struct OverdriveState {
     /// Spiral Cut: the leap's arc height (+0xc64) and the gravity mode kept over it (+0xc74).
     pub arc: f32,
     pub gravity: i32,
+    /// Slice & Dice's runner.
+    pub slice: Slice,
+}
+
+/// Slice & Dice's runner (its block +0x280 of the driver's): the battle's own path (+0xba8: its index in the
+/// battles listed, −2 by the first target's id at +0xbac, −1 none), the circle it keeps inside (+0xbb0, radius
+/// +0xb88) and the alternation of the listed paths' ends (+0xbb4), the state (+0xba4), the runs made and to make
+/// (+0xb90 / +0xb94, one per hit) and the targets in hit order (+0xbbc), the frames left and in all (+0xb98 /
+/// +0xb9c), the turn's frames (+0xba0), the side it passes on (+0xb8c), and its points: where the run started
+/// (+0xa20), where it ends (+0x9d0), the point beside the target (+0x9e0, kept at +0x9f0), the step (+0xa00, 3.5
+/// along the aim), the curve's ends (+0xa30 / +0xa40); the facing it had (+0x9a4) and the aim (+0x9b4, the turn
+/// toward +0x9c4).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Slice {
+    pub battle: i32,
+    pub by_id: i32,
+    pub radius: f32,
+    pub keep_in: bool,
+    pub alternate: i32,
+    pub state: i32,
+    pub run: i32,
+    pub runs: i32,
+    pub order: Vec<u8>,
+    pub frames: i32,
+    pub total: i32,
+    pub turn: i32,
+    pub side: bool,
+    pub base: [f32; 4],
+    pub dest: [f32; 4],
+    pub point: [f32; 4],
+    pub near: [f32; 4],
+    pub step: [f32; 4],
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    pub facing: f32,
+    pub aim: f32,
+    pub turn_to: f32,
 }
 
 /// A target the Tornado lifts (its 0xac-byte entry at +0x1e90): its place (+0x70; y rising by the velocity,
@@ -430,6 +491,7 @@ impl OverdriveState {
             lifting: false,
             arc: 0.0,
             gravity: 0,
+            slice: Slice::default(),
         }
     }
 }
@@ -561,6 +623,17 @@ impl Effect {
                 t.frame.tasks.add(1, Job::Timeline);
                 t.frame.tasks.add(2, Job::OverdriveParts);
             }
+            // 10003d10: the group's programs patched (10003e40), 100013c0 (the battle's path, the circle, the
+            // targets' push weight −1), the timeline task (10001310), the sprite pool (10005a70, kind 0), the parts
+            // task (10001380).
+            Overdrive::SliceDice => {
+                self.slice_patch_programs();
+                self.slice_set_up(t, &mut od, api);
+                t.frame.tasks.add(1, Job::Timeline);
+                od.sprites = Some(super::timeline::SpritePool::new());
+                t.frame.tasks.add(0, Job::Sprites);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
             Overdrive::BanishingBlade => {
                 od.blades.clear();
                 t.frame.tasks.add(1, Job::Timeline);
@@ -584,9 +657,22 @@ impl Effect {
             if ended && motions {
                 od.ended = true;
                 let lit = matches!(od.layout.kind, Overdrive::DragonFang | Overdrive::SpiralCut);
+                let own_end = matches!(od.layout.kind, Overdrive::SpiralCut | Overdrive::SliceDice);
+                if od.layout.kind == Overdrive::SliceDice {
+                    // 10001310's end: the targets' push weight back (10001630 with 1), the sprites given back
+                    // (10006140).
+                    if let Some(api) = h.api.as_deref_mut() {
+                        for &s in &t.frame.targets.slots {
+                            api.set_weight(s, 1);
+                        }
+                    }
+                    if let Some(pool) = od.sprites.as_ref() {
+                        self.release_sprite_pool(pool);
+                    }
+                }
                 if let Some(api) = h.api.as_deref_mut() {
-                    // Spiral Cut's end (10001530) has no pause to lift.
-                    if od.layout.kind != Overdrive::SpiralCut {
+                    // Spiral Cut's and Slice & Dice's ends (10001530, 10001310) have no pause to lift.
+                    if !own_end {
                         api.set_effect_pause(false);
                     }
                     if lit {
@@ -617,16 +703,25 @@ impl Effect {
     /// The parts task (Dragon Fang 100041b0): unless paused, the part list's step; with none left and the
     /// timeline over, the effect is done.
     pub(super) fn overdrive_parts(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
+        // Spiral Cut's and Slice & Dice's parts tasks (100013f0, 10001380) have no pause test.
         let paused = h.api.as_deref().is_some_and(|a| a.effect_pause());
-        if paused {
+        if paused && !matches!(kind, Some(Overdrive::SpiralCut | Overdrive::SliceDice)) {
             return TaskEnd::Keep;
         }
+        // Slice & Dice's also waits for its sprites (101fd9c4).
+        let sprites_left = kind == Some(Overdrive::SliceDice)
+            && t.overdrive
+                .as_ref()
+                .and_then(|od| od.sprites.as_ref())
+                .is_some_and(|p| p.sprites.iter().any(|s| s.live));
         let aim = t.overdrive.as_ref().map_or(0.0, |od| od.aim);
         let mut frame = std::mem::take(&mut t.frame);
         let none =
             self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
         t.frame = frame;
         if none
+            && !sprites_left
             && t.overdrive.as_ref().is_some_and(|od| od.ended)
             && let Some(api) = h.api.as_deref_mut()
         {
@@ -1136,6 +1231,8 @@ impl Effect {
             Handler::SpiralLeap => self.spiral_leap(t, od, h),
             Handler::LeapStep => self.spiral_leap_step(t, od, h),
             Handler::SpiralStrike => self.spiral_strike(t, od, h),
+            Handler::SliceStart => self.slice_start(t, od, h),
+            Handler::SliceRun => self.slice_run(t, od, h),
             Handler::Blades => {
                 // 10007d50: with the limit four blades (10005740) and the light back from 0.6 (red 0.7) to 1.0
                 // over 30 after 110; else three (10006eb0).
@@ -2394,6 +2491,509 @@ impl Effect {
         }
         self.add_light(t, 0.5, 1.0, 0x1e, 0x23);
     }
+
+    /// 10003e40: the particle group's programs patched once at the set-up — in every record, a program of kind
+    /// 0x3420 (low 14 bits of its word +0x10) whose data byte +4 is 'H' becomes 'D'.
+    fn slice_patch_programs(&mut self) {
+        let group = self.group;
+        let count = self.space.u16(group + 10);
+        let list = self.space.u32(group + 0x18);
+        for k in 0..u32::from(count) {
+            let rec = self.space.u32(list + k * 4);
+            if rec == 0 {
+                continue;
+            }
+            let n = self.space.u16(rec + 6) as i16;
+            for e in 0..n.max(0) as u32 {
+                let off = self.space.u16(rec + 0x10 + e * 8) as i16 as i32 as u32;
+                let at = rec.wrapping_add(off);
+                let data = self.space.u32(rec.wrapping_add(off).wrapping_add(4)).wrapping_add(at);
+                if self.space.u32(at + 0x10) & 0x3fff == 0x3420 && self.space.u8(data + 4) == b'H' {
+                    self.space.set_u8(data + 4, b'D');
+                }
+            }
+        }
+    }
+
+    /// 100013c0's battle part: the battle's own path (its label in the list at 1000a024), else the circle: radius
+    /// 100 (50 in the battles at 1000a08c), a path by the first target's id (1000a268), kept inside unless the
+    /// attacker starts beyond it; none of it in battle 0x2050000; the targets' push weight −1 (10001630).
+    fn slice_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        api: &mut dyn super::sdk::EffectApi,
+    ) {
+        let label = api.battle_label();
+        let find = |e: &Effect, list: u32, v: u32| -> i32 {
+            let mut at = list;
+            let mut i = 0;
+            loop {
+                let w = e.space.u32(at);
+                if w == u32::MAX {
+                    return -1;
+                }
+                if w == v {
+                    return i;
+                }
+                at += 4;
+                i += 1;
+            }
+        };
+        let s = &mut od.slice;
+        *s = Slice::default();
+        s.battle = find(self, 0x1000_a024, label);
+        let mut radius = 100.0;
+        if s.battle == -1 && label != 0x0205_0000 {
+            if find(self, 0x1000_a08c, label) != -1 {
+                radius = 50.0;
+            }
+            let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+            let by = find(self, 0x1000_a268, api.chr_id(first));
+            if by != -1 {
+                s.battle = -2;
+                s.by_id = by;
+            }
+            s.keep_in = true;
+        }
+        s.radius = radius;
+        let c = api.battle_centre();
+        if xz_dist(c, od.place) > s.radius {
+            s.keep_in = false;
+        }
+        s.alternate = 0;
+        for &slot in &t.frame.targets.slots {
+            api.set_weight(slot, -1);
+        }
+    }
+
+    /// Slice & Dice's start (10002a20): the hits spread over the targets in order (100042e0), one run each; the
+    /// battle's own path starts at state 3; with none, every body hit part 2 on (0x9c4); the move flags cleared
+    /// (0x9c8 0), the attacker's on (0x870).
+    fn slice_start(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let order = self.spread_hits(t, h);
+        let s = &mut od.slice;
+        s.runs = order.len() as i32;
+        s.order = order;
+        s.run = 0;
+        s.state = 0;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        if s.battle != -1 {
+            s.state = 3;
+        } else {
+            api.body_hit_all(1);
+        }
+        api.move_flags(0);
+        api.set_move_flag(t.frame.targets.attacker, 1);
+    }
+
+    /// The attacker's motion sequence started over list `list` (the effect motions; the attacker's own).
+    fn slice_motions(t: &Toolkit, od: &mut OverdriveState, list: u32) {
+        od.motions = MotionSeq {
+            list,
+            target: -1,
+            slot: t.frame.targets.attacker,
+            handle: t.frame.targets.attacker_handle,
+            at: -1,
+            done: false,
+            wait: 1,
+            count: 0,
+            mode: 0,
+        };
+    }
+
+    /// Slice & Dice's runs (10003990, the timeline's callback): 0 a run set up (10003630) → 1 running to the
+    /// target (10002ab0) until within 30 of the point beside it or out of frames → the slash (100031d0) → 2 the
+    /// curve on (10002de0): at its end the next run, or after the last the effect motion let go (10004840) and the
+    /// timeline on; at 23 frames left a sound at the attacker and a 10-frame turn to the next aim. The battle's
+    /// own path first runs 3 → 4 (to its end) → its slash (100034c0) → 2. Each frame a turn under way goes on.
+    fn slice_run(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        match od.slice.state {
+            0 => {
+                self.slice_run_set_up(t, od, h);
+                od.slice.run += 1;
+                od.slice.state = 1;
+            }
+            1 | 4 => {
+                let done = self.slice_run_step(t, od, h);
+                let at =
+                    h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(t.frame.targets.attacker_handle));
+                let to = if od.slice.state == 1 { od.slice.near } else { od.slice.dest };
+                let d = xz_dist([at[0], at[1], at[2], 1.0], to);
+                if 30.0 <= d && !done {
+                } else {
+                    if od.slice.state == 1 {
+                        self.slice_slash(t, od, h);
+                    } else {
+                        self.slice_path_slash(t, od, h);
+                    }
+                    od.slice.state = 2;
+                }
+            }
+            2 => {
+                if self.slice_curve_step(t, od, h) {
+                    if od.slice.run < od.slice.runs {
+                        od.slice.state = 0;
+                    } else {
+                        if od.motions.mode == 0
+                            && let Some(api) = h.api.as_deref_mut()
+                        {
+                            api.end_motion(od.motions.slot, 0);
+                        }
+                        od.motions.done = true;
+                        od.script.state = ScriptState::Running;
+                    }
+                } else if od.slice.frames == 0x17 {
+                    let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, 0);
+                    if let Some(api) = h.api.as_deref_mut() {
+                        let at = api.chr_position(t.frame.targets.attacker_handle);
+                        api.sound_play(record, [at[0], at[1], at[2], 1.0], 0x100);
+                    }
+                    od.slice.turn_to = od.slice.aim;
+                    od.slice.turn = 10;
+                }
+            }
+            3 => {
+                self.slice_run_set_up(t, od, h);
+                od.slice.state = 4;
+            }
+            _ => {}
+        }
+        let s = &mut od.slice;
+        if s.turn > 0 {
+            s.turn -= 1;
+            let a = s.facing;
+            let b = unwrap_near(a, s.turn_to);
+            let k = s.turn as f32 / 10.0;
+            let v = wrap((1.0 - k) * b + k * a);
+            let out = wrap(4.712_389 - v);
+            if let Some(api) = h.api.as_deref_mut() {
+                api.set_chr_facing(t.frame.targets.attacker_handle, out);
+            }
+        }
+    }
+
+    /// A run's set-up (10003630): the first run from the attacker's place picks its path (10002050), the turn
+    /// toward it (6 frames), the alternation on, the run motions (1000a6e0); every run's frames are its distance to
+    /// the run's end over 3.5 (at most 300) + 1, it starts here, steps 3.5 along the aim, its curve from here to
+    /// the point beside the target.
+    fn slice_run_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let handle = t.frame.targets.attacker_handle;
+        if od.slice.run == 0 {
+            let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+            od.slice.base = [at[0], at[1], at[2], 1.0];
+            self.slice_path(t, od, h);
+            od.slice.turn_to = od.slice.aim;
+            od.slice.turn = 6;
+            od.slice.alternate = 1;
+            Self::slice_motions(t, od, 0x1000_a6e0);
+        }
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+        let here = [at[0], at[1], at[2], 1.0];
+        let s = &mut od.slice;
+        let n = ((xz_dist(here, s.dest) / 3.5) as i32).min(300);
+        s.total = n + 1;
+        s.frames = n + 1;
+        s.near = s.point;
+        s.from = here;
+        s.to = s.near;
+        s.base = s.dest;
+        let d = turned_by(s.aim, [0.0, 0.0, -3.5, 1.0]);
+        s.step = [d[0], d[1], d[2], 1.0];
+    }
+
+    /// A run's frame (10002ab0): while frames are left the attacker steps on (x and z), unless that leaves the
+    /// circle (within 2 of its edge); true once its frames are out.
+    fn slice_run_step(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
+        let s = &mut od.slice;
+        if s.total == 0 || s.frames < 1 {
+            return true;
+        }
+        let Some(api) = h.api.as_deref_mut() else { return false };
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let p = [s.step[0] + at[0], at[1], s.step[2] + at[2], 1.0];
+        let blocked = s.keep_in && s.radius - 2.0 <= xz_dist(api.battle_centre(), p);
+        if !blocked {
+            api.set_place(t.frame.targets.attacker, p);
+        }
+        s.frames -= 1;
+        false
+    }
+
+    /// The slash (100031d0): the next run's path (10002050); the slash motions by the side and the turn's way
+    /// (1000a218 / 1000a200, 1000a074 / 1000a05c); part 1 (scale (1 + VU ±0.2) × 0.35, 3 frames on) at the run's
+    /// target's point 0x10, turned to the facing, landing that target's hits on its first frame, with its sounds
+    /// (1000a168); the vibration stream (entry 1); the curve from here back to the run's end over 36 frames.
+    fn slice_slash(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let side = od.slice.side;
+        self.slice_path(t, od, h);
+        let a = od.slice.facing;
+        let b = unwrap_near(a, od.slice.aim);
+        let list = match (side, b < a) {
+            (false, true) => 0x1000_a200,
+            (false, false) => 0x1000_a218,
+            (true, true) => 0x1000_a05c,
+            (true, false) => 0x1000_a074,
+        };
+        Self::slice_motions(t, od, list);
+        let mut dummy = super::Part::default();
+        let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.2)) as f32;
+        let scale = (r + self.file_f32(0x1000_9264)) * self.file_f32(0x1000_9254);
+        let i = (od.slice.run - 1).max(0) as usize;
+        let ti = od.slice.order.get(i).copied().unwrap_or(0);
+        // An empty list reads its end mark (0xff): the slash lands on nothing.
+        let slot = t.frame.targets.slots.get(usize::from(ti)).copied().unwrap_or(0xff);
+        let handle = t.frame.targets.handle(i32::from(ti));
+        log::trace!(
+            "effect {}: slash {} of {} on slot {slot:#x} (side {}, aim {})",
+            self.magic,
+            od.slice.run,
+            od.slice.runs,
+            od.slice.side,
+            od.slice.aim
+        );
+        let mut p = self.start_sdk_part(h, 1, scale, 0, Some(Callback::TargetHits));
+        p.delay = 3;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        p.offset = api.chr_point(handle, 0x10);
+        p.offset[3] = 1.0;
+        p.turn[1] = od.slice.facing;
+        p.value = u32::from(slot);
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_a168, ..SoundSeq::default() });
+        p.sounds = Some(t.frame.sounds.len() - 1);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
+        let Some(api) = h.api.as_deref_mut() else { return };
+        api.vibration(7, 0, table);
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let s = &mut od.slice;
+        s.from = [at[0], at[1], at[2], 1.0];
+        s.to = s.base;
+        s.total = 0x24;
+        s.frames = 0x24;
+    }
+
+    /// The battle's own path's slash (100034c0): the next path (10002050); the motions by the turn's way
+    /// (1000a6f4 / 1000a230); the curve from here back to the run's end over 26 frames (no part of its own).
+    fn slice_path_slash(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        self.slice_path(t, od, h);
+        let a = od.slice.facing;
+        let b = unwrap_near(a, od.slice.aim);
+        Self::slice_motions(t, od, if b < a { 0x1000_a230 } else { 0x1000_a6f4 });
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(t.frame.targets.attacker_handle));
+        let s = &mut od.slice;
+        s.from = [at[0], at[1], at[2], 1.0];
+        s.to = s.base;
+        s.total = 0x1a;
+        s.frames = 0x1a;
+    }
+
+    /// The curve's frame (10002de0): its frames down; the attacker along the curve (1.1, 0.8, 0.4) from its start to
+    /// its end (all three axes) unless that leaves the circle; dust at its feet over the last 20 frames
+    /// (10002bf0); true once its frames are out.
+    fn slice_curve_step(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
+        let s = &mut od.slice;
+        if s.frames > 0 {
+            s.frames -= 1;
+        }
+        let k = s.frames as f32 / s.total as f32;
+        let w = [1.1, 0.8, 0.4];
+        let p = [
+            curve(k, s.from[0], s.to[0], w),
+            curve(k, s.from[1], s.to[1], w),
+            curve(k, s.from[2], s.to[2], w),
+            1.0,
+        ];
+        let (keep, radius) = (s.keep_in, s.radius);
+        let left = s.frames;
+        if let Some(api) = h.api.as_deref_mut() {
+            let blocked = keep && radius - 2.0 <= xz_dist(api.battle_centre(), p);
+            if !blocked {
+                api.set_place(t.frame.targets.attacker, p);
+            }
+        }
+        if left < 0x14 {
+            self.slice_dust(t, od, h);
+        }
+        left <= 0
+    }
+
+    /// 10002bf0: a puff at the attacker's feet (its ground less 2, scattered within ±5 by the VU random),
+    /// drifting up, 32 frames.
+    fn slice_dust(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let shape = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
+        let Some(api) = h.api.as_deref() else { return };
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let ground = api.chr_ground(t.frame.targets.attacker_handle) - 2.0;
+        let Some(mut pool) = od.sprites.take() else { return };
+        if let Some(i) = pool.take() {
+            let mut dummy = super::Part::default();
+            let v = self.run_part(h, false, &mut dummy, |r, _| {
+                let x = r.vu_sym(5.0) as f32;
+                let z = r.vu_sym(5.0) as f32;
+                let vx = r.vu_sym(0.25) as f32;
+                let vy = -(r.vu_unit(0.25) as f32);
+                let vz = r.vu_sym(0.25) as f32;
+                let a = r.vu_sym(std::f32::consts::PI) as f32;
+                let sc = ((r.vu_sym(0.2) as f32) + 1.0) * 0.4;
+                [x, z, vx, vy, vz, a, sc]
+            });
+            let s = &mut pool.sprites[i];
+            s.shape = shape;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.animating = true;
+            s.position = [at[0] + v[0], ground, at[2] + v[1], 1.0];
+            s.velocity = [v[2], v[3], v[4]];
+            s.angle = v[5];
+            s.acceleration = [0.0, 0.01, 0.0];
+            s.damping = 1.0;
+            s.life = 0x20;
+            s.fade_frames = 0;
+            s.scale = v[6];
+        }
+        od.sprites = Some(pool);
+    }
+
+    /// The path of the next run (10002050): toward the run's target (the last one once all are run) from where the
+    /// run starts. Which side it passes: by the next target's aim (20° apart: the side it lies on), at the first
+    /// run a coin from the master generator. The point beside the target: its reach + 7 across the aim; kept in
+    /// the circle by trying the other side, then the near side (and 10 further in near the edge), then the edge
+    /// on the line to it (and 10 on). A point not moved so: the run's end is 32 short of it along the new aim, kept
+    /// in the circle the same way. The facing now and the aim kept.
+    fn slice_path(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if od.slice.battle != -1 {
+            self.slice_own_path(t, od, h);
+            return;
+        }
+        let s = &od.slice;
+        let i = s.run;
+        let index = |k: i32| -> u8 { s.order.get(k.max(0) as usize).copied().unwrap_or(0) };
+        let ti = if i < s.runs { index(i) } else { index(i - 1) };
+        let base = s.base;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let pos = |api: &dyn super::sdk::EffectApi, k: u8| -> [f32; 4] {
+            let p = api.chr_position(t.frame.targets.handle(i32::from(k)));
+            [p[0], p[1], p[2], 1.0]
+        };
+        let tp = pos(api, ti);
+        let aim_to = |p: [f32; 4]| turned(((p[2] - base[2]) as f64).atan2((p[0] - base[0]) as f64) as f32);
+        let aim = aim_to(tp);
+        let mut side = od.slice.side;
+        if i + 1 < od.slice.runs && index(i + 1) != ti {
+            let a2 = unwrap_near(aim, aim_to(pos(api, index(i + 1))));
+            side = if 0.349_065_87 <= (a2 - aim).abs() { aim <= a2 } else { a2 < aim };
+        } else if i == 0 {
+            side = api.effect_random() as u8 & 1 == 0;
+        }
+        let first_slot = t.frame.targets.slots.get(usize::from(ti)).copied().unwrap_or(0xff);
+        let reach = api.reach(first_slot);
+        let across = |sd: bool| if sd { -(reach + 7.0) } else { reach + 7.0 };
+        let add = |p: [f32; 4], a: f32, v: [f32; 3]| -> [f32; 4] {
+            let d = turned_by(a, [v[0], v[1], v[2], 1.0]);
+            [p[0] + d[0], p[1] + d[1], p[2] + d[2], 1.0]
+        };
+        let c = api.battle_centre();
+        let (keep, radius) = (od.slice.keep_in, od.slice.radius);
+        let mut p = add(tp, aim, [across(side), 0.0, 0.0]);
+        let mut fixed = false;
+        if keep && xz_dist(c, p) > radius {
+            p = add(tp, aim, [across(!side), 0.0, 0.0]);
+            if xz_dist(c, p) <= radius {
+                side = !side;
+            } else {
+                p = add(tp, aim, [0.0, 0.0, reach + 7.0]);
+                let d = xz_dist(c, p);
+                if d <= radius {
+                    if radius - 10.0 < d {
+                        p = add(p, aim, [0.0, 0.0, 10.0]);
+                    }
+                } else {
+                    match circle_edge(base, p, c, radius) {
+                        Some(e) => {
+                            p[0] = e[0];
+                            p[2] = e[2];
+                        }
+                        None => log::error!(
+                            "GAP: effect {}: a run's point has no edge on its circle (the original reads stale \
+                             stack values)",
+                            self.magic
+                        ),
+                    }
+                    p = add(p, aim, [0.0, 0.0, 10.0]);
+                }
+                fixed = true;
+            }
+        }
+        let mut new_aim = aim;
+        let mut dest = p;
+        if !fixed {
+            new_aim = aim_to(p);
+            dest = add(p, new_aim, [0.0, 0.0, -32.0]);
+            if keep {
+                let d = xz_dist(c, dest);
+                if d > radius {
+                    match circle_edge(base, dest, c, radius) {
+                        Some(e) => {
+                            dest[0] = e[0];
+                            dest[2] = e[2];
+                        }
+                        None => log::error!(
+                            "GAP: effect {}: a run's end has no edge on its circle (the original reads stale \
+                             stack values)",
+                            self.magic
+                        ),
+                    }
+                    dest = add(dest, new_aim, [0.0, 0.0, 10.0]);
+                } else if radius - 10.0 < d {
+                    dest = add(dest, new_aim, [0.0, 0.0, 10.0]);
+                }
+            }
+        }
+        let facing = turned(api.chr_facing(t.frame.targets.attacker_handle));
+        let s = &mut od.slice;
+        s.side = side;
+        s.point = p;
+        s.dest = dest;
+        s.facing = facing;
+        s.aim = new_aim;
+    }
+
+    /// The battle's own path (10001a30): its two ends from the list at 1000a098 (x, z pairs), or for a path by the
+    /// target's id from 1000a1c0 turned by the first target's facing about its place; the run's end the first or
+    /// (alternating, odd runs) the second, the point beside the middle of the two, the aim toward the end, the
+    /// side by the first target's aim.
+    fn slice_own_path(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let handle0 = t.frame.targets.handle(0);
+        let ends: [f32; 4] = if od.slice.battle == -2 {
+            let at = 0x1000_a1c0 + od.slice.by_id as u32 * 0x10;
+            let f = turned(api.chr_facing(handle0));
+            let tp = api.chr_position(handle0);
+            let a = turned_by(f, [self.file_f32(at), 0.0, self.file_f32(at + 4), 1.0]);
+            let b = turned_by(f, [self.file_f32(at + 8), 0.0, self.file_f32(at + 0xc), 1.0]);
+            [tp[0] + a[0], tp[2] + a[2], tp[0] + b[0], tp[2] + b[2]]
+        } else {
+            let at = 0x1000_a098 + od.slice.battle as u32 * 0x10;
+            std::array::from_fn(|k| self.file_f32(at + 4 * k as u32))
+        };
+        let s = &od.slice;
+        let (x, z) = if s.alternate == 0 || s.run & 1 != 0 { (ends[0], ends[1]) } else { (ends[2], ends[3]) };
+        let base = s.base;
+        let aim = turned(((z - base[2]) as f64).atan2((x - base[0]) as f64) as f32);
+        let point = [(ends[2] - ends[0]) * 0.5 + ends[0], base[1], (ends[3] - ends[1]) * 0.5 + ends[1], 1.0];
+        let facing = turned(api.chr_facing(t.frame.targets.attacker_handle));
+        let tp = api.chr_position(handle0);
+        let a2 = unwrap_near(aim, turned(((tp[2] - base[2]) as f64).atan2((tp[0] - base[0]) as f64) as f32));
+        let s = &mut od.slice;
+        s.point = point;
+        s.dest = [x, base[1], z, 1.0];
+        s.facing = facing;
+        s.aim = aim;
+        s.side = a2 < aim;
+    }
 }
 
 /// A point along a path (10003810): component `c` of `points` (`n` of them) at `t` — between the point at
@@ -2418,4 +3018,64 @@ fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
         p1 += ((at(j) + p0) * 0.5 - p1) / d;
     }
     if f == 0.0 { p0 } else { (p1 - p0) / (1.0 / f) + p0 }
+}
+
+/// The distance on the ground between two points (z² + x², in double for the root).
+fn xz_dist(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+    ((dz * dz + dx * dx) as f64).sqrt() as f32
+}
+
+/// `b` taken round to the side of `a` it is nearer: with `a` ≥ 0 a negative `b` more than π below it gains 2π;
+/// with `a` < 0 a positive `b` more than π above it becomes −π − (π − b).
+fn unwrap_near(a: f32, b: f32) -> f32 {
+    use std::f32::consts::PI;
+    if 0.0 <= a {
+        if b < 0.0 && PI < a - b {
+            return b + PI + PI;
+        }
+    } else if 0.0 < b && PI < b - a {
+        return -PI - (PI - b);
+    }
+    b
+}
+
+/// 100016c0: where the line from `from` to `to` meets the circle about `c` of radius `r` (x and z, y 0), the
+/// crossing on the way from `from` toward `to`; none when the line misses it.
+fn circle_edge(from: [f32; 4], to: [f32; 4], c: [f32; 4], r: f32) -> Option<[f32; 4]> {
+    let dz = to[2] - from[2];
+    let dx = from[0] - to[0];
+    let k = (to[0] * from[2] - from[0] * to[2]) + c[2] * dx + c[0] * dz;
+    let a = dz * dz + dx * dx;
+    let kz = k * dz;
+    let kx = k * dx;
+    let d1 = kz * kz - (k * k - dx * dx * r * r) * a;
+    let d2 = kx * kx - (k * k - dz * dz * r * r) * a;
+    if d1 < 0.0 || d2 < 0.0 {
+        return None;
+    }
+    let (x1, x2, z1, z2);
+    if dx.abs() < dz.abs() {
+        let s = f64::from(d2).sqrt();
+        let za = ((s - f64::from(kx)) / f64::from(a)) as f32;
+        let zb = ((f64::from(-kx) - s) / f64::from(a)) as f32;
+        z1 = za;
+        z2 = zb;
+        x1 = -((za * dx + k) / dz);
+        x2 = -((zb * dx + k) / dz);
+    } else {
+        let s = f64::from(d1).sqrt();
+        let xa = ((s - f64::from(kz)) / f64::from(a)) as f32;
+        let xb = ((f64::from(-kz) - s) / f64::from(a)) as f32;
+        x1 = xa;
+        x2 = xb;
+        z1 = -((xa * dz + k) / dx);
+        z2 = -((xb * dz + k) / dx);
+    }
+    let (ex, ez) = (c[0] + x1, c[2] + z1);
+    if (ex - from[0]) * (to[0] - from[0]) < 0.0 || (ez - from[2]) * (to[2] - from[2]) < 0.0 {
+        Some([c[0] + x2, 0.0, c[2] + z2, 1.0])
+    } else {
+        Some([ex, 0.0, ez, 1.0])
+    }
 }

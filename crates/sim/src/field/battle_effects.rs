@@ -359,6 +359,45 @@ impl EffectApi for BattleEngine<'_> {
         }
         i32::from(old)
     }
+    fn set_weight(&mut self, slot: u8, mode: i32) {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return;
+        }
+        let w = match mode {
+            m if m >= 1 => self.b.records.get(s).f32_at(r::WEIGHT),
+            0 => 0.0,
+            _ => -1.0,
+        };
+        if let Some(body) = self.b.bodies.get_mut(s) {
+            body.chr.set_f32(crate::chr::PUSH_WEIGHT, w);
+        }
+    }
+    fn body_hit_all(&mut self, on: i32) {
+        for s in 0..r::FULL_SLOTS {
+            crate::battle::bodies::set_body_hit(self.b, s, 2, on);
+        }
+    }
+    fn move_flags(&mut self, flag: u8) {
+        for s in 0..r::FULL_SLOTS {
+            let rec = self.b.records.get_mut(s);
+            rec.set_u8(0x412, flag);
+            rec.set_u8(0x404, 0);
+            if flag != 0 {
+                crate::battle::bodies::set_body_hit(self.b, s, 2, 0);
+            }
+        }
+        log::trace!("battle: the bodies' specular (MsSetChrSpecular) is not drawn");
+    }
+    fn set_move_flag(&mut self, slot: u8, flag: u8) {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS {
+            self.b.records.get_mut(s).set_u8(0x412, flag);
+        }
+    }
+    fn battle_centre(&self) -> [f32; 4] {
+        self.b.globals.map_centre.map_or_else(|| self.st.ps_fog.map_centre(), |c| c.map(f32::from_bits))
+    }
     fn motion_running(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(r::MOTION_RUNNING) != 0

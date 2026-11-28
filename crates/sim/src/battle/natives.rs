@@ -46,6 +46,8 @@ pub struct BattleGlobals {
     /// The party stepped out of an effect's way (DAT ca10: 7b7e20 and 710a set it, MsMagicEffectEnd's summon end
     /// clears it; 710b waits on it).
     pub party_away: bool,
+    /// The battle's own map centre (DAT 112a8d0, with DAT c9fd; native 70a5), else the map's (as float bits).
+    pub map_centre: Option<[u32; 4]>,
     /// The battle menu on (7070 / 7071).
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
@@ -132,6 +134,7 @@ impl Default for BattleGlobals {
             menu_on: true,
             menu_target_mode: 0,
             party_away: false,
+            map_centre: None,
             special_camera_on: true,
             last_fallen: 0,
             reported: Default::default(),
@@ -296,6 +299,8 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i3
                 sum = sum.wrapping_add(rec.i32_at([r::HP, r::MP, r::MAX_HP, r::MAX_MP][stat as usize]));
             }
             stat::NOT_FALLEN => sum += i32::from(!out_of_play(b, s)),
+            // 0x5c: one for each slot (a pick among them all alike).
+            0x5c => sum += 1,
             5 => sum += i32::from(has_record(s) && rec.u16_at(r::STATUS) >> 3 & 1 != 0),
             6 => sum += i32::from(hidden(b, s)),
             7 => sum += i32::from(has_record(s) && rec.u16_at(r::STATUS) >> 1 & 1 != 0),
@@ -1824,6 +1829,17 @@ pub fn register(n: &mut Natives<Battle>) {
         0x703D,
         call(|b, _| {
             b.globals.event_running = 0;
+            Value::Int(0)
+        }),
+    );
+    // 70a5(x, y, z): the battle's map centre (w 1).
+    n.register(
+        0x70A5,
+        call(|b, c| {
+            let z = c.stack.pop_float();
+            let y = c.stack.pop_float();
+            let x = c.stack.pop_float();
+            b.globals.map_centre = Some([x.to_bits(), y.to_bits(), z.to_bits(), 1.0f32.to_bits()]);
             Value::Int(0)
         }),
     );

@@ -136,6 +136,16 @@ pub trait EffectApi: std::fmt::Debug {
     fn motion_running(&self, slot: u8) -> bool;
     /// 0x868 (796070): the slot's gravity mode (+0x34, its body's height mode +0x182); the old one.
     fn set_gravity(&mut self, slot: u8, mode: i32) -> i32;
+    /// 0x878 (7968e0): the slot's body's push weight (Ch_SetWeight): its record's (+0x4dc) for a mode above 0,
+    /// 0 for 0, −1 below.
+    fn set_weight(&mut self, slot: u8, mode: i32);
+    /// 0x9c4 (795da0): body hit part 2 of every record; 0x9c8 (788e90): every record's move flag (+0x412) and
+    /// +0x404 cleared, the specular off, body hit part 2 off with a flag; 0x870 MsSetChrMoveFlag (+0x412).
+    fn body_hit_all(&mut self, on: i32);
+    fn move_flags(&mut self, flag: u8);
+    fn set_move_flag(&mut self, slot: u8, flag: u8);
+    /// 0x490 (782ae0): the battle's centre (native 70a5's, else MsGetMapCenter).
+    fn battle_centre(&self) -> [f32; 4];
     /// 0x480 MsGetBattleList(kind).
     fn battle_list(&self, kind: u32) -> Vec<u8>;
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).

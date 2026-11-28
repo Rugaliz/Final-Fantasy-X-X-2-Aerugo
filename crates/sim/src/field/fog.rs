@@ -20,13 +20,16 @@ pub struct PsFog {
     pub near: f32,
     pub far: f32,
     pub back: [u8; 4],
-    /// The distance scale (32.0 at boot; each field frame sets 10.0).
+    /// The distance scale (32.0 at boot; each field frame sets 10.0, on x, y and z).
     pub scale: f32,
+    /// The map centre (chunk 4 body +0x30; MsGetMapCenter gives it times the scale on x, y and z, and w by the
+    /// fourth scale word, which nothing sets: 0).
+    pub centre: [f32; 4],
 }
 
 impl Default for PsFog {
     fn default() -> Self {
-        PsFog { rgba: [0; 4], limit: 0.0, near: 0.0, far: 0.0, back: [0; 4], scale: 10.0 }
+        PsFog { rgba: [0; 4], limit: 0.0, near: 0.0, far: 0.0, back: [0; 4], scale: 10.0, centre: [0.0; 4] }
     }
 }
 
@@ -56,6 +59,7 @@ impl PsFog {
                     limit: f32_at(d + 0x10)?,
                     near: f32_at(d + 0x14)?,
                     far: f32_at(d + 0x18)?,
+                    centre: [f32_at(d + 0x30)?, f32_at(d + 0x34)?, f32_at(d + 0x38)?, f32_at(d + 0x3c)?],
                     ..PsFog::default()
                 });
             }
@@ -65,6 +69,12 @@ impl PsFog {
             at += 0x40 + size;
         }
         None
+    }
+
+    /// MsGetMapCenter: the centre times the scale (x, y, z; w times 0).
+    pub fn map_centre(&self) -> [f32; 4] {
+        let c = self.centre;
+        [c[0] * self.scale, c[1] * self.scale, c[2] * self.scale, c[3] * 0.0]
     }
 
     /// The distance factor (scale · 0.03125 · 32).
