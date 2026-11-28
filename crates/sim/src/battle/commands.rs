@@ -46,6 +46,8 @@ pub struct Commands {
     pub overdrive_result: Option<(i32, f32, f32)>,
     /// The overdrive input window's own state while it is open (the battle menu's).
     pub limit_window: Option<super::limit_windows::Window>,
+    /// Copycat failed for the command running (MsBtlReadManage's local_18: nothing to copy, or its items gone).
+    pub copy_failed: bool,
 }
 
 impl Default for Commands {
@@ -60,6 +62,7 @@ impl Default for Commands {
             overdrive_window: None,
             overdrive_result: None,
             limit_window: None,
+            copy_failed: false,
         }
     }
 }
@@ -287,8 +290,9 @@ pub fn insert_command(
 }
 
 /// 792d60: queue a command for its slot (or drop the slot's turn when the cue is full).
-pub fn queue_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, kind: u8) {
+pub fn queue_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, gil: i32, kind: u8) {
     let slot = record[command::SLOT];
+    b.globals.paid_gil = gil;
     if usize::from(slot) < r::FULL_SLOTS && kind <= 1 && !set_command(b, save, slot, record, kind) {
         end_turn(b, Some(save), slot, false);
     }
@@ -331,6 +335,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             end_turn(b, Some(&mut globals[0]), slot, false);
             continue;
         }
+        b.globals.paid_gil = 0;
         b.globals.chosen = slot;
         if scripts::request(scripts, b, 0, Some(usize::from(slot)), TURN_EVENT).is_none() {
             log::trace!("battle: no script has the turn event for slot {slot:#x}");
@@ -358,7 +363,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             log::error!("GAP: battle auto-command (799cd0) is not ported");
         } else if counter != 0 {
             // Under the first status counter the record queues an empty command its scripts fill.
-            queue_command(b, &mut globals[0], &record, head.kind);
+            queue_command(b, &mut globals[0], &record, 0, head.kind);
         } else if status & 0x400 != 0 {
             log::error!("GAP: battle command under status bit 10 (MsGetComInfo) is not ported");
         } else if status & 0x300 != 0 {
@@ -366,7 +371,7 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
         } else if monster {
             // 792120: a formation monster's command comes from its action scripts when it runs (slot 0xe's
             // random rule does not apply to monster slots).
-            queue_command(b, &mut globals[0], &record, head.kind);
+            queue_command(b, &mut globals[0], &record, 0, head.kind);
         } else {
             if slot == 0xe {
                 log::error!("GAP: battle slot 0xe's random command rule (792120, stream 0x11) is not ported");
@@ -383,7 +388,7 @@ fn is_aeon(b: &Battle, slot: u8) -> bool {
 }
 
 /// The player's command for the character waiting (what the menu returns): `command` with `targets`.
-pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], targets: u32) {
+pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], targets: u32, gil: i32) {
     let Some(slot) = b.commands.awaiting_input.take() else { return };
     let mut record: CommandRecord = [0; COMMAND_SIZE];
     record[command::SLOT] = slot;
@@ -393,7 +398,7 @@ pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], target
     // One command in the record.
     record[command::SET] = 1;
     let kind = b.turns.input_cue.first().map_or(0, |e| e.kind);
-    queue_command(b, save, &record, kind);
+    queue_command(b, save, &record, gil, kind);
 }
 
 /// MsBtlReadManage, then MsMagicEffectEnd: the head command runs its action scripts, is paid for, targets and
@@ -439,6 +444,41 @@ pub fn run(
     if rec.u8_at(r::APPEARING) != 0 || rec.u8_at(r::COMMAND_HELD) != 0 {
         return;
     }
+    let mut head = head;
+    // MsBtlReadManage's Mix states: 4 once the record is free (+0x508, +0x436) its motion and the Mix event
+    // (0x46), then 5 the mix itself (7b0520).
+    if head[command::STATE] == 4 {
+        let rec = b.records.get_mut(usize::from(slot));
+        if rec.u8_at(0x508) != 0 || rec.u8_at(0x436) != 0 {
+            return;
+        }
+        rec.set_u32(r::TARGETS, 0);
+        rec.set_u8(0x435, 1);
+        log::trace!("battle: the Mix motion (7ab360 0x1d) is not played");
+        if scripts::request(scripts, b, 0, Some(usize::from(slot)), 0x46).is_none() {
+            log::trace!("battle: no script has the Mix event (0x46) for slot {slot:#x}");
+        }
+        head[command::STATE] = 5;
+        b.commands.cue[0] = head;
+    }
+    if head[command::STATE] == 5 {
+        let waits = super::party::mix(b, &mut globals[0], slot, &mut head, random);
+        b.commands.cue[0] = head;
+        if waits {
+            return;
+        }
+    } else if super::party::mix_begins(b, slot, &mut head) {
+        b.commands.cue[0] = head;
+        return;
+    }
+    // 791170: Lulu waits while +0x4b6 is set.
+    if slot == 5 && b.records.get(5).u8_at(0x4b6) != 0 {
+        return;
+    }
+    // MsSetChrMimic: Copycat.
+    let mimic_failed = super::party::copycat(b, &mut globals[0], slot, &mut head, random);
+    b.commands.copy_failed = mimic_failed;
+    b.commands.cue[0] = head;
     b.commands.from_scripts = [0; COMMAND_SIZE];
     let entry = if head[command::KIND] == 0 { action::COMMAND } else { action::COUNTER };
     b.globals.actor = slot;
@@ -463,6 +503,7 @@ pub fn run(
     let mut calculated = false;
     let mut window = None;
     if let Some(tables) = b.tables.clone()
+        && !mimic_failed
         && record[command::SET] != 0
         && super::hits::can_pay(&tables, b, &record, index)
     {
@@ -477,7 +518,7 @@ pub fn run(
                 random,
                 debug: Default::default(),
                 guards_on: b.globals.guards_on,
-                paid_gil: 0,
+                paid_gil: b.globals.paid_gil,
                 percents,
                 special: b.special(),
                 language_type: b.language_type,
@@ -490,6 +531,11 @@ pub fn run(
             happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0
                 || record.u32_at(0x10 + index * 0x10) != 0;
             if happened {
+                // MsPayGIL: the gil paid comes off what is held (when there is that much).
+                let gil = globals[0].i32_at(crate::items::offset::GIL);
+                if gil - b.globals.paid_gil >= 0 {
+                    globals[0].set_i32(crate::items::offset::GIL, gil - b.globals.paid_gil);
+                }
                 // MsInsertCommandCue (before the effect plays and its hits land): the party's special
                 // commands' own effects.
                 let at = index * 0x10;
@@ -570,9 +616,13 @@ fn finish(
         }
     }
     if !happened {
-        // MsUseItem: the items come back.
-        super::inventory::use_items(b, &mut globals[0], slot, &record, 1);
-        log::trace!("battle: the command did not happen (its messages, 0x3017 / 0x300e, are not shown)");
+        if !b.commands.copy_failed {
+            // MsUseItem: the items come back.
+            super::inventory::use_items(b, &mut globals[0], slot, &record, 1);
+            log::trace!("battle: the command did not happen (its messages, 0x3017 / 0x300e, are not shown)");
+        } else {
+            log::trace!("battle: Copycat had nothing to copy (message 0x3016 not shown)");
+        }
     }
     // MsInsertCommandCue: a character that ran a command shares the AP.
     if usize::from(slot) < 8 {
@@ -654,6 +704,7 @@ pub fn delete_input(
         return false;
     }
     let entry = b.turns.input_cue.remove(at);
+    b.globals.paid_gil = 0;
     // 7af800 (the threat's places, DAT c9fb: not set by anything ported), MsCheckStatusAfterInput, 7afb60.
     super::turn_status::after_input(b);
     super::turn_status::turn_gains(b.records.get_mut(usize::from(slot)));

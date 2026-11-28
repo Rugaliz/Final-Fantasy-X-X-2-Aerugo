@@ -599,3 +599,233 @@ pub fn auto_potion(b: &mut Battle, save: &mut [u8], slot: u8, attacker: u8) {
     };
     auto_item(b, save, slot, slot, attacker, item, k + 0x20);
 }
+
+/// Any command id's record (79a4b0 for the ids that have one: items, commands, the monsters' magic).
+fn any_command(b: &Battle, id: u32) -> Option<Vec<u8>> {
+    let t = b.tables.as_ref()?;
+    super::hits::command_record(t, &[id as u8, (id >> 8) as u8, 0xff, 0]).map(|(c, _)| c)
+}
+
+/// 799610: whether every target the command had is still on the field and targetable, standing (or the command
+/// takes the fallen, +0x1a bit 6). (Inverted as the original returns it: true when one is not.)
+fn targets_gone(b: &Battle, targets: u32, cmd: &[u8]) -> bool {
+    let (mut n, mut ok) = (0, 0);
+    for s in 0..r::FULL_SLOTS {
+        if targets >> s & 1 == 0 {
+            continue;
+        }
+        n += 1;
+        let rec = b.records.get(s);
+        if rec.u8_at(r::ACTIVE) != 0
+            && rec.u8_at(r::TARGETABLE) != 0
+            && (rec.u8_at(r::DEATH_STATE) == 0 || cmd.u16_at(0x1a) >> 6 & 1 != 0)
+        {
+            ok += 1;
+        }
+    }
+    n < 1 || ok < n
+}
+
+/// 7995c0: whether the first target is on the user's side (true with none).
+fn own_side(slot: u8, targets: u32) -> bool {
+    (0..r::FULL_SLOTS)
+        .find(|&s| targets >> s & 1 != 0)
+        .is_none_or(|s| r::is_monster_slot(s) == r::is_monster_slot(usize::from(slot)))
+}
+
+/// MsGetCommandTarget: one group (+0x504 & 7) of `targets` drawn (stream 5), all of it.
+fn random_group(b: &Battle, targets: u32, random: &mut RngStreams) -> u32 {
+    let group = |s: usize| if s < r::FULL_SLOTS { b.records.get(s).u8_at(0x504) & 7 } else { 0 };
+    let mut counts = [0u8; 8];
+    for s in 0..r::FULL_SLOTS {
+        if targets >> s & 1 != 0 {
+            counts[usize::from(group(s))] += 1;
+        }
+    }
+    let n = counts.iter().filter(|&&c| c != 0).count() as i32;
+    if n == 0 {
+        return 0;
+    }
+    let pick = random.next(5) as i32 % n;
+    let mut seen = 0;
+    let Some(g) = (0..8).find(|&g| {
+        if counts[g] != 0 {
+            seen += 1;
+            pick < seen
+        } else {
+            false
+        }
+    }) else {
+        return 0;
+    };
+    (0..r::FULL_SLOTS)
+        .filter(|&s| targets >> s & 1 != 0 && usize::from(group(s)) == g)
+        .fold(0, |m, s| m | 1 << s)
+}
+
+/// 7996d0: new targets for a command (`own`: on the user's side; `None` the command's +0x1a bit 1 decides): those
+/// it can reach there (MsGetCommandTarget2), then by +0x1a bits 2–3: 0 one drawn (stream 4), 1 a group, 3 the
+/// user itself, 2 all of them.
+fn retarget(b: &mut Battle, slot: u8, id: u32, own: Option<bool>, random: &mut RngStreams) -> u32 {
+    let Some(cmd) = any_command(b, id) else { return 0 };
+    let own = own.unwrap_or(!cmd.u8_at(0x1a) >> 1 & 1 != 0);
+    let monster = r::is_monster_slot(usize::from(slot));
+    let side = i32::from(if monster { !own } else { own }) - 0xf;
+    let mask = super::hits::reachable(b, usize::from(slot), side, &cmd, id);
+    match cmd.u16_at(0x1a) >> 2 & 3 {
+        0 => {
+            if mask == 0 {
+                return 0;
+            }
+            let (_, pick) =
+                super::natives::filter_by_stat(b, slot, mask as i32, 0x5c, 4, 0, true, true, Some(random));
+            1 << (pick & 0x1f)
+        }
+        1 => random_group(b, mask, random),
+        3 => 1 << (slot & 0x1f),
+        _ => mask,
+    }
+}
+
+/// MsSetChrMimic (a character's turn, not an added command): Copycat (0x3028) runs the last copyable command
+/// again (DAT be38) with its gil (be94, at most what is held): its items taken (none left: it fails), each
+/// command's targets kept, or again if they are gone (the user alone for a self-only one, +0x1a bits 2–3);
+/// +0x6de marks the copy. A copyable command (+0x1c bit 28) is kept for it. Returns whether it failed.
+pub fn copycat(
+    b: &mut Battle,
+    save: &mut [u8],
+    slot: u8,
+    record: &mut [u8; 0x48],
+    random: &mut RngStreams,
+) -> bool {
+    if record[1] != 0 || record[2] != 0 || slot > 7 {
+        return false;
+    }
+    let mut keep = false;
+    let mut failed = false;
+    for k in 0..2 {
+        let id = u32::from(record.u16_at(8 + 2 * k));
+        if id == 0x3028 {
+            keep = true;
+            *record = b.globals.copied_command;
+            record[0] = slot;
+            let none = record[3] == 0;
+            failed = none;
+            if super::inventory::use_items(b, save, slot, record, -1) == 0 {
+                if !none {
+                    for n in 0..usize::from(record[3]) {
+                        let at = 8 + 0x10 * n;
+                        let mut targets = record.u32_at(at + 8);
+                        let ids = [record[at], record[at + 1], record[at + 2], record[at + 3]];
+                        let Some((cmd, cid)) =
+                            b.tables.as_ref().and_then(|t| super::hits::command_record(t, &ids))
+                        else {
+                            continue;
+                        };
+                        if cmd.u8_at(0x1a) & 0xc == 0xc {
+                            targets = 1 << slot;
+                        }
+                        if targets_gone(b, targets, &cmd) {
+                            let own = own_side(slot, targets);
+                            targets = retarget(b, slot, cid, Some(own), random);
+                        }
+                        record.set_u32(at + 8, targets);
+                    }
+                    b.records.get_mut(usize::from(slot)).set_u8(0x6de, 1);
+                    let held = save.i32_at(crate::items::offset::GIL);
+                    b.globals.paid_gil = b.globals.copied_gil.min(held);
+                }
+            } else {
+                failed = true;
+            }
+            break;
+        }
+        if id != 0xff
+            && let Some(c) = any_command(b, id)
+        {
+            keep |= c.u32_at(0x1c) >> 28 & 1 != 0;
+        }
+    }
+    if keep {
+        b.globals.copied_command = *record;
+        b.globals.copied_gil = b.globals.paid_gil;
+    }
+    failed
+}
+
+/// MsCheckRikkuLimit: a Mix (0x311e) waits for its table (prepare.bin, read at once here) and goes to the
+/// Mix states (the cue entry's +4 = 4; +0xdfd, +0x5c0).
+pub fn mix_begins(b: &mut Battle, slot: u8, record: &mut [u8; 0x48]) -> bool {
+    let at = 8 + 0x10 * usize::from(record[2]);
+    let ids = [record[at], record[at + 1], record[at + 2], record[at + 3]];
+    let Some((_, id)) = b.tables.as_ref().and_then(|t| super::hits::command_record(t, &ids)) else {
+        return false;
+    };
+    if id != 0x311e {
+        return false;
+    }
+    record[4] = 4;
+    let rec = b.records.get_mut(usize::from(slot));
+    rec.set_u8(0x5c0, 1);
+    // The table's read (7b0500 clears +0xdfd when it is in): the tables are in already.
+    rec.set_u8(0xdfd, 0);
+    log::trace!("battle: the Mix's facing (msSetEndDir) is not modelled");
+    true
+}
+
+/// 7b0520: the Mix once its table is in: the two items chosen (the record's ids but 0xff / 0x311e / 0x3001)
+/// are used up and give prepare.bin's result (by the larger item number, at the smaller); one item alone is used
+/// as itself. The record becomes that one command with new targets; a mix that found targets is learned
+/// (MsSetSaveCommand). Waits (true) while the table loads, until +0x435 clears once mixed, or with no targets.
+pub fn mix(
+    b: &mut Battle,
+    save: &mut [u8],
+    slot: u8,
+    record: &mut [u8; 0x48],
+    random: &mut RngStreams,
+) -> bool {
+    let rec = b.records.get(usize::from(slot));
+    if rec.u8_at(0xdfd) != 0 {
+        return true;
+    }
+    if rec.u8_at(0x717) != 0 {
+        return rec.u8_at(0x435) != 0;
+    }
+    let mut items = Vec::new();
+    for n in 0..usize::from(record[3]) {
+        for k in 0..2 {
+            let id = record.u16_at(8 + 0x10 * n + 2 * k);
+            if id != 0xff && id != 0x311e && id != 0x3001 && items.len() < 2 {
+                items.push(id);
+            }
+        }
+    }
+    let result = if items.len() > 1 {
+        for &i in &items {
+            super::inventory::save_item_use(b, save, i, -1);
+        }
+        let (a, c) = (u32::from(items[0] & 0xfff), u32::from(items[1] & 0xfff));
+        let (big, small) = if c < a { (a, c) } else { (c, a) };
+        b.tables
+            .as_ref()
+            .and_then(|t| super::kernel_record(&t.prepare, big).map(|k| k.bytes.u16_at(small as usize * 2)))
+            .unwrap_or(0)
+    } else {
+        let only = items.first().copied().unwrap_or(0xff);
+        super::inventory::save_item_use(b, save, only, -1);
+        only
+    };
+    record[3] = 1;
+    record.set_u16(8, result);
+    record.set_u16(10, 0xff);
+    let targets = retarget(b, slot, u32::from(result), None, random);
+    record.set_u32(0x10, targets);
+    if targets != 0 && items.len() > 1 {
+        crate::stats::set_command(save, usize::from(slot), u32::from(result), true);
+        if let Some(t) = b.tables.clone() {
+            super::command_lists::set_up(b, &t, save, usize::from(slot));
+        }
+    }
+    b.records.get_mut(usize::from(slot)).set_u8(0x717, 1);
+    targets == 0
+}

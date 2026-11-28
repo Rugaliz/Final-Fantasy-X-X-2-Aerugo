@@ -74,8 +74,22 @@ pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u
         let rec = b.records.get(slot);
         factor = ap_up(rec, &mut b.spoils.ap[slot], u32::from(ap), factor);
     }
+    let lang_b = b.language_type == Some(0xb);
     if b.records.get(monster).u8_at(0x701) == 2 {
-        log::error!("GAP: battle bribe spoils (7990d0's bribe branch) are not ported");
+        // Bribed: its bribe item (+0x2a) in an amount by the gil's chance (+0x708): (rewards +0x2c ·
+        // √chance / 16 · (rng % 11 + 20) / 25 + rng & 1, the killer's damage stream), 1 to 99.
+        let stream = super::setup::damage_stream(&b.records, killer);
+        let r1 = (random.next(stream) as i32 % 0xb + 0x14) as f32;
+        let root = f64::from(b.records.get(monster).i32_at(0x708)).sqrt() as f32;
+        let x = f64::from(root) * f64::from(rewards.u8_at(0x2c)) * 0.0625 * f64::from(r1) / 25.0;
+        let r2 = (random.next(stream) & 1) as f32;
+        let mut amount = r::clamp((f64::from(r2) + x) as f32 as i32, 1, 99);
+        let mut item = rewards.u16_at(0x2a);
+        if lang_b && item == 0x2065 {
+            item = 0x2048;
+            amount = 4;
+        }
+        add_item(&mut b.spoils, item, amount);
     } else {
         b.spoils.gil = r::clamp(factor * gil + b.spoils.gil, 0, 999_999_999);
         for k in 0..2 {
@@ -95,6 +109,11 @@ pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u
                 s if s & 0x20 != 0 => 0x2049,
                 _ => id,
             };
+            let mut amount = amount;
+            if lang_b && id == 0x2065 {
+                id = 0x2032;
+                amount = if overkilled { 8 } else { 4 };
+            }
             add_item(&mut b.spoils, id, amount);
         }
     }

@@ -311,7 +311,7 @@ fn hit_list(
             let t_monster = r::is_monster_slot(s);
             if a_monster == t_monster {
                 let side = if t_monster { -0xe } else { -0xf };
-                let others = command_targets(b, attacker, side, cmd, id);
+                let others = reachable(b, attacker, side, cmd, id);
                 let (_, pick) = super::natives::filter_by_stat(
                     b,
                     attacker as u8,
@@ -348,7 +348,7 @@ fn hit_list(
 /// MsGetCommandTarget2: of `target` (an expression), those the command can reach: targetable (+0xdd9), in the
 /// air or on the ground as the command allows (+0x1a bits 10 / 11; one held by another command, +0xdde, not),
 /// within its reach (+0x4ff), and standing unless the command takes the fallen (+0x1a bit 6).
-fn command_targets(b: &Battle, attacker: usize, target: i32, cmd: &[u8], id: u32) -> u32 {
+pub(crate) fn reachable(b: &Battle, attacker: usize, target: i32, cmd: &[u8], id: u32) -> u32 {
     let mut mask = super::natives::select(b, attacker as u8, target, false, true);
     let reach = {
         let f = cmd.u16_at(0x1a);

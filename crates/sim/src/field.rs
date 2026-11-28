@@ -3193,8 +3193,13 @@ impl Event {
     /// The player's command for the waiting character (what the battle menu returns).
     /// `command` is the menu entry and what its window chose (0xff for an entry with none).
     pub fn battle_command(&mut self, command: [u16; 2], targets: u32) {
+        self.battle_command_with_gil(command, targets, 0);
+    }
+
+    /// The same with the gil the menu asked for (Bribe, Spare Change: 792d60's amount).
+    pub fn battle_command_with_gil(&mut self, command: [u16; 2], targets: u32, gil: i32) {
         if let Some(b) = self.state.battle_state.as_mut() {
-            crate::battle::commands::player_command(b, &mut self.vm.memory.global[0], command, targets);
+            crate::battle::commands::player_command(b, &mut self.vm.memory.global[0], command, targets, gil);
         }
     }
 

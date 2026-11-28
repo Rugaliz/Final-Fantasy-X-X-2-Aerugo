@@ -132,6 +132,8 @@ pub struct BattleTables {
     pub monster_magic2: KernelTable,
     /// monster1–3.
     pub monsters: [KernelTable; 3],
+    /// prepare (kernel file 0x20, the Mix table: by the larger item's number, a u16 result per smaller one).
+    pub prepare: KernelTable,
     /// ctb_base (kernel file 0xb, not localized): by agility − 1, +0 the ticks of a turn, +1 the range of the
     /// first turn's random head start.
     pub ctb_base: KernelTable,
@@ -151,6 +153,8 @@ impl BattleTables {
             monster_magic1: table("monmagic1")?,
             monster_magic2: table("monmagic2")?,
             monsters: [table("monster1")?, table("monster2")?, table("monster3")?],
+            prepare: KernelTable::parse(vfs.read("ffx_ps2/ffx/master/jppc/battle/kernel/prepare.bin").ok()?)
+                .ok()?,
             ctb_base: KernelTable::parse(
                 vfs.read("ffx_ps2/ffx/master/jppc/battle/kernel/ctb_base.bin").ok()?,
             )

@@ -56,6 +56,11 @@ pub struct BattleGlobals {
     pub aeon_entering: bool,
     /// An aeon whose party falls does not return (DAT ca11, 7118).
     pub aeon_stays: bool,
+    /// The gil the command pays (DAT be90: the menu's amount, 792d60; 0 at each turn's head and turn end), and
+    /// the last command a character ran that Copycat can copy (DAT be38) with its gil (be94).
+    pub paid_gil: i32,
+    pub copied_command: [u8; 0x48],
+    pub copied_gil: i32,
     /// The battle's escape rule (DAT c9ff, 70a6): 1 escapes fail, 2 they always work, else a roll.
     pub escape_rule: u8,
     /// The commands wait for the records' places to settle (DAT c9f5; 792170 with no motions settles at once).
@@ -90,6 +95,9 @@ impl Default for BattleGlobals {
             summoner: 0xff,
             poisoned: 0xff,
             escape_rule: 0,
+            paid_gil: 0,
+            copied_command: [0; 0x48],
+            copied_gil: 0,
             aeon_out: false,
             called_aeon: 0,
             aeon_stays: false,

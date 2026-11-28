@@ -112,6 +112,8 @@ pub struct FieldView {
     /// The buttons pressed since the last tick while an overdrive window is open (its pad word: the menu's
     /// triangle T, square Q, L1 Z, R1 C besides confirm, cancel and the d-pad).
     window_pad: u32,
+    /// The gil typed for Bribe or Spare Change.
+    battle_gil: i32,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -276,6 +278,7 @@ impl FieldView {
             battle_pick: None,
             game_over: false,
             window_pad: 0,
+            battle_gil: 0,
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -880,8 +883,12 @@ impl FieldView {
                                 }
                             }
                         }
-                        Some((_, name)) => {
+                        Some((ids, name)) => {
                             ui.label(format!("{who}: {name}, on whom?"));
+                            // Bribe and Spare Change ask for the gil to pay (the menu's amount).
+                            if ids.contains(&0x302a) || ids.contains(&0x3024) {
+                                ui.add(egui::DragValue::new(&mut self.battle_gil).speed(10).prefix("gil "));
+                            }
                             for c in &roster {
                                 if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
                                     chosen = Some(c.slot as u16);
@@ -902,7 +909,7 @@ impl FieldView {
                 pick = None;
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
-                s.event.battle_command(command, 1 << target);
+                s.event.battle_command_with_gil(command, 1 << target, std::mem::take(&mut self.battle_gil));
             }
             self.battle_pick = pick;
             if skip || s.event.battle_finished().is_some() {
