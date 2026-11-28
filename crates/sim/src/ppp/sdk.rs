@@ -222,6 +222,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn move_reset(&mut self, slot: u8);
     /// MsGetChrBtlPosHeight: the record's battle height (+0x534) when it keeps one, else 0.
     fn home_height(&self, slot: u8) -> f32;
+    /// A byte of the body's character record (Ch_GetFieldMode +0x185, 82abd0 +0x180, ...); 0 without one.
+    fn chr_u8(&self, handle: u32, at: u32) -> u8;
     /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
     fn chr_step(&self, handle: u32) -> [f32; 3];
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).

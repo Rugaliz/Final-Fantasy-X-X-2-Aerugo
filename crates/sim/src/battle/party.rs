@@ -240,6 +240,7 @@ pub fn command_end(b: &mut Battle, slot: usize) {
         }
         after::SWITCHED_OUT => {
             super::natives::set_visible(b, slot, 1, 0);
+            b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
             log::trace!("battle: MsBtlChrFree's model release is not modelled");
         }
         after::RAISED => b.globals.positions_wait = true,

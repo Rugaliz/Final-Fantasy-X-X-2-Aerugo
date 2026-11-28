@@ -286,7 +286,19 @@ pub fn et_boot(g: &mut FieldState) {
     let tex = vfs.read("ffx_ps2/ffx/yonishi_data/dat_et/bat_eff/et_tex.bin");
     match (ffx, tex) {
         (Ok(ffx), Ok(tex)) => g.et.eternal_boot(&ffx, &tex),
-        _ => log::error!("ET: et_ffx.bin / et_tex.bin are not in the game's files (op_init_ffx)"),
+        _ => {
+            log::error!("ET: et_ffx.bin / et_tex.bin are not in the game's files (op_init_ffx)");
+            return;
+        }
+    }
+    let battle = crate::field::FieldState::file_table(vfs)
+        .and_then(|t| t.path(0xd, 7))
+        .and_then(|p| vfs.read(&p).ok());
+    match battle {
+        Some(data) => g.et.eternal_battle_file(&data),
+        None => log::error!(
+            "ET: the battle's ET file (CD set 0xd, file 7) is not in the game's files (MsEtEffectRead)"
+        ),
     }
 }
 

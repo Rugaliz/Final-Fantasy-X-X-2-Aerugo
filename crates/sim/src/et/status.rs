@@ -312,7 +312,28 @@ impl Machine {
 
     /// MsResetBindEffect (7fbcd0) / 7fbef0: the entry's flags 0..1 off (reset only) and the objects owning
     /// its four bind effects' binds or'd with `flags` on +0xb0 (0x4000 for the reset).
-    pub fn status_bind_flags(&mut self, m: &mut crate::ppp::Space, chr: u32, flags: u16, reset: bool) {
+    pub fn status_bind_flags(&mut self, chr: u32, flags: u16, reset: bool) {
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let Some(mut e) = self.eternal.take() else { return };
+        let m = &mut e.space;
+        if reset {
+            let f = self.status.flags(i);
+            self.status.set_flags(i, f & 0xfffc);
+        }
+        for k in 0..4 {
+            if let Some(b) = self.bind_index(BIND_EFFECT + k * 0x100 + i as u32) {
+                let owner = self.bind_owners[b];
+                if owner != 0 {
+                    let v = m.u16(owner + 0xb0);
+                    m.set_u16(owner + 0xb0, v | flags);
+                }
+            }
+        }
+        self.eternal = Some(e);
+    }
+
+    /// 7fbef0 (opcode 52 5) on the space at hand (the bind effects' objects live in instance 0's).
+    pub fn status_bind_flags_in(&mut self, m: &mut crate::ppp::Space, chr: u32, flags: u16, reset: bool) {
         let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
         if reset {
             let f = self.status.flags(i);
@@ -329,6 +350,46 @@ impl Machine {
         }
     }
 
+    /// 7fbb90: the entry's flags 0..1 off and its four bind effects ended (op_et_astatus_effect_off); with
+    /// instance 0 running, on its space `m` and hooks.
+    pub fn bind_effects_off_of(
+        &mut self,
+        chr: u32,
+        inside: Option<(&mut crate::ppp::Space, &mut dyn super::Hooks)>,
+    ) {
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let f = self.status.flags(i);
+        self.status.set_flags(i, f & 0xfffc);
+        match inside {
+            Some((m, hooks)) => {
+                for k in 0..4 {
+                    self.astatus_off_in(m, hooks, BIND_EFFECT + k * 0x100 + i as u32);
+                }
+            }
+            None => {
+                for k in 0..4 {
+                    self.astatus_off(BIND_EFFECT + k * 0x100 + i as u32);
+                }
+            }
+        }
+    }
+
+    /// 7ff090: the bodies' shadow switch (DAT 011a0063; DAT ccb9d0 its opposite): every body index's mask bit 1
+    /// off (on) or on (off), for the first 0xd0 entries.
+    pub fn shadow_switch_set(&mut self, on: bool) {
+        self.shadow_switch = on;
+        for i in 0..0xd0 {
+            let index = usize::from(self.status.index(i));
+            if self.status.chr(i) != 0 && index < ENTRIES {
+                if on {
+                    self.part_masks[index] &= 0xfd;
+                } else {
+                    self.part_masks[index] |= 2;
+                }
+            }
+        }
+    }
+
     /// MsEffectSendSignal (7fbdf0): the four bind effects' binds' flag words or'd with `bits`.
     pub fn status_signal(&mut self, chr: u32, bits: u32) {
         let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
@@ -336,6 +397,286 @@ impl Machine {
             if let Some(b) = self.bind_index(BIND_EFFECT + k * 0x100 + i as u32) {
                 self.binds[b].word_c |= bits;
             }
+        }
+    }
+}
+
+/// The calls the battle makes into the ET (queued by the battle code, done before the ET's frame with the engine
+/// at hand).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EtCall {
+    /// Ch_Allocate → op_et_monster_init(chr, model): the slot's new body, with its model's own ET data.
+    MonsterInit { slot: u8, model: u16, effect: Option<std::sync::Arc<Vec<u8>>> },
+    /// thunk 7fe200 (MsBtlChrRegist): the battle's bodies into the ET body table, the indices remapped.
+    BattleBodies,
+    /// 7fb290: the slot's body's four bind effects on.
+    BindEffectsOn(u8),
+    /// op_et_bindeff2 (MsBtlReadPlayerProcess, party slots): et_ffx.bin's bind effect on the slot's body.
+    FfxBindEffect(u8),
+    /// 788e60: the slot's body's bind effects reset (its effect level 0 first).
+    ResetBindEffect(u8),
+    /// 79e4f0 MsEffectSendSignal(slot's body, bits).
+    Signal(u8, u32),
+    /// MsPauseChrEffect(slot, on): its bind effects drawn (on) or not.
+    Pause(u8, bool),
+    /// op_et_bindeff(file, n, thread, id): a bind effect from the battle's ET file (DAT 0112a95c) or a slot's
+    /// body's own ET data (its record's +0x4c).
+    BindEffect { file: EtFile, n: u32, thread: u32, id: u32 },
+    /// 7083 → op_et_weapon_afterimage: the slot's body's after-image (its id into the record's +0xea8).
+    WeaponAfterImage(u8),
+}
+
+/// Which ET file a battle bind effect comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EtFile {
+    Battle,
+    Body(u8),
+}
+
+/// MsSetWeaponEffectAttribute (788df0): a battle bind effect's id: the counter, the kind and the slot
+/// (counter << 16 | kind << 8 | slot, the top nibble off).
+pub fn effect_attribute(counter: u16, kind: u8, slot: u8) -> u32 {
+    (u32::from(counter) << 16 | u32::from(kind) << 8 | u32::from(slot)) & 0x0fff_ffff
+}
+
+impl Machine {
+    /// op_et_weapon_afterimage (7fc9b0): an after-image of the body: from its weapon's ET data (DAT 0119fea0 by
+    /// body index; none kept: the battle has no weapon models) else its own, id (0x300000 + the weapon's
+    /// counter (DAT 0119fef8)) · 0x100 + the entry, thread 9 of its kind-1 entry 0. 0 without an entry.
+    pub fn weapon_afterimage(&mut self, chr: u32) -> u32 {
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return 0 };
+        let file = self.status.file(i);
+        let counter = &mut self.weapon_counters[0];
+        let id = ((u32::from(*counter) + 0x30_0000) << 8) + i as u32;
+        *counter = counter.wrapping_add(1);
+        self.unit_from_file(file, 0, 9, id, None);
+        id
+    }
+}
+
+impl Machine {
+    /// The address of a model's own ET data in instance 0's space (copied in on first use; the block's +0x124).
+    pub fn chr_file(&mut self, model: u16, data: &[u8]) -> u32 {
+        if let Some(&(_, at)) = self.chr_files.iter().find(|(m, _)| *m == model) {
+            return at;
+        }
+        let Some(e) = self.eternal.as_mut() else { return 0 };
+        let at = super::eternal::CHR_FILES + self.chr_files.len() as u32 * 0x10_0000;
+        e.space.regions.push(crate::ppp::Region { base: at, bytes: data.to_vec() });
+        self.chr_files.push((model, at));
+        at
+    }
+
+    /// op_et_monster_init (7fc780): the body's status entry (unless it has one) and, when the table has an empty
+    /// index left, the body's effect level 1; its own ET data, once among the eight loaded (DAT 0119fed0): its
+    /// OEF2 set up and its main script started in instance 0. Returns whether the effect level is set.
+    pub fn monster_init(&mut self, chr: u32, model: u32, file: u32) -> bool {
+        if chr != 0 && self.status.find(chr) >= 0 {
+            return false;
+        }
+        let e = self.status_entry(chr, model, file, true);
+        let Ok(e) = usize::try_from(e) else { return false };
+        if !(0..ENTRIES).any(|i| self.status.index(i) == 0xffff) {
+            return false;
+        }
+        let file = self.status.file(e);
+        if file != 0
+            && !self.monster_files.contains(&file)
+            && let Some(k) = self.monster_files.iter().position(|&f| f == 0)
+        {
+            self.monster_files[k] = file;
+            if let Some(et) = self.eternal.as_mut() {
+                crate::ppp::relocate::oef2_set(&mut et.space, file);
+            }
+            self.unit_from_file(file, 0, 0, u32::MAX, None);
+        }
+        true
+    }
+
+    /// 7fe450: the index map of the bodies the table knows (an entry's old index → the body's place in the body
+    /// table now); how many moved.
+    fn index_map(&self) -> (Vec<u16>, i32) {
+        let mut map = vec![0xffffu16; ENTRIES];
+        let mut moved = 0;
+        for i in 0..ENTRIES {
+            let chr = self.status.chr(i);
+            if chr == 0 {
+                continue;
+            }
+            if let Some(u) = self.chrs.iter().position(|&c| c == chr) {
+                let old = self.status.index(i);
+                if old != u as u16 {
+                    moved += 1;
+                }
+                if let Some(slot) = map.get_mut(usize::from(old)) {
+                    *slot = u as u16;
+                } else {
+                    log::error!(
+                        "ET: status entry {i}'s index {old:#x} is outside the map (7fe450 writes past it)"
+                    );
+                }
+            }
+        }
+        (map, moved)
+    }
+
+    /// thunk 7fe200: the body table's first 0x20 the battle's bodies (`handles`), those taken out of the rest;
+    /// then the remaps.
+    pub fn battle_bodies(&mut self, handles: &[u32; 0x20]) {
+        self.chrs[..0x20].copy_from_slice(handles);
+        for &h in handles.iter().filter(|&&h| h != 0) {
+            if let Some(j) = (0x20..ENTRIES).find(|&j| self.chrs[j] == h) {
+                self.chrs[j] = 0;
+            }
+        }
+        self.remap_indices();
+    }
+
+    /// opus_change_chrhd_battle_to_ffx (7fe1a0): the battle's bodies back among the rest (each into the first free
+    /// place from 0x20), then the remaps.
+    pub fn battle_bodies_out(&mut self) {
+        for k in 0..0x20 {
+            let h = self.chrs[k];
+            if h != 0 {
+                self.chrs[k] = 0;
+                if let Some(j) = (0x20..ENTRIES).find(|&j| self.chrs[j] == 0) {
+                    self.chrs[j] = h;
+                }
+            }
+        }
+        self.remap_indices();
+    }
+
+    /// The remaps after the body table changed: 7fe340 (instance 0's objects' bodies), 7fe280 (the binds' targets
+    /// and casters), 7fe0f0 (the masks by entry and the entries' indices), each by 7fe450's map.
+    fn remap_indices(&mut self) {
+        let (map, moved) = self.index_map();
+        if moved != 0
+            && let Some(e) = self.eternal.as_mut()
+        {
+            let m = &mut e.space;
+            let head = super::eternal::HEADER;
+            let objects = m.u32(head + super::header::OBJECTS);
+            for list in [super::header::RUN_LIST, super::header::DRAW_LIST, super::header::LIST_C] {
+                let l = m.u32(head + list);
+                for k in 0..0x200u32 {
+                    let i = m.u16(l + k * 2) as i16;
+                    if i < 0 {
+                        break;
+                    }
+                    let o = i as u32 * 0x100 + objects;
+                    let b = m.u8(o + super::object::TARGET);
+                    let v = map.get(usize::from(b)).copied().unwrap_or(0xffff).min(0xff);
+                    m.set_u8(o + super::object::TARGET, v as u8);
+                }
+            }
+        }
+        let (map, moved) = self.index_map();
+        if moved != 0 {
+            let remap = |b: u8| map.get(usize::from(b)).map_or(0xff, |&v| v as u8);
+            for b in self.binds.iter_mut().filter(|b| b.id != u32::MAX) {
+                for t in b.targets.iter_mut().take(usize::from(b.count)) {
+                    *t = remap(*t);
+                }
+                if b.active != 0 {
+                    b.caster = remap(b.caster);
+                }
+            }
+        }
+        let (map, moved) = self.index_map();
+        if moved != 0 {
+            let kept = self.status.kept_masks.clone();
+            let masks = self.part_masks.clone();
+            for i in 0..ENTRIES {
+                if self.status.chr(i) == 0 {
+                    continue;
+                }
+                let old = usize::from(self.status.index(i));
+                if let (Some(&m), Some(&k)) = (masks.get(old), kept.get(old)) {
+                    self.part_masks[i] = m;
+                    self.status.kept_masks[i] = k;
+                }
+                let new = map.get(old).copied().unwrap_or(0xffff);
+                self.status.set_u16(i, 0xe, new);
+            }
+        }
+    }
+
+    /// 7fb290 (and 7fb940 for every body): unless the bind effects are all off (DAT 011a0065), the body's four
+    /// bind effects (op_et_bindeff on its own ET data, entries 4..7 of its kind-1 entry 0) once its data is
+    /// loaded; the entry's flags bit 0 on, bit 1 off.
+    pub fn bind_effects_on(&mut self, chr: u32) {
+        self.bind_effects_on_in(chr, None);
+    }
+
+    /// [`Machine::bind_effects_on`], on instance 0's space when it runs.
+    pub fn bind_effects_on_in(&mut self, chr: u32, mut inside: Option<&mut crate::ppp::Space>) {
+        if self.bind_effects_off || chr == 0 {
+            return;
+        }
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let file = self.status.file(i);
+        if self.status.flags(i) & 1 != 0 || file == 0 || !self.monster_files.contains(&file) {
+            return;
+        }
+        for k in 0..4u32 {
+            let id = BIND_EFFECT + k * 0x100 + i as u32;
+            match inside.as_deref_mut() {
+                Some(m) => {
+                    self.unit_from_file_in(m, file, 0, 4 + k, id, None);
+                    self.last_bind_effect = id;
+                }
+                None => self.bind_effect(file, 0, 4 + k, id),
+            }
+        }
+        let f = self.status.flags(i);
+        self.status.set_flags(i, f & 0xfffd | 1);
+    }
+
+    /// op_et_bindeff (7fc2e0) with the debug switch off: 7fd7f0(file, n, thread, id); DAT c48d78 = id.
+    pub fn bind_effect(&mut self, file: u32, n: u32, thread: u32, id: u32) {
+        if self.debug {
+            log::error!("GAP: ET op_et_bindeff's debug-switch files (DAT 023215c0..) are not ported");
+        }
+        self.unit_from_file(file, n, thread, id, None);
+        self.last_bind_effect = id;
+    }
+
+    /// op_et_bindeff2 (7fb360): unless the bind effects are all off, et_ffx.bin in instance 0's file slots and,
+    /// once a bind of 0x50001800 + the body's entry is made, its thread 0x18 started; the entry's flag 0x10, then
+    /// 7fb830 (0x100 off), 7fb470 (0x200 on), 7fb890.
+    pub fn ffx_bind_effect(&mut self, chr: u32, model: u16) {
+        if self.bind_effects_off || self.ffx == 0 || chr == 0 {
+            return;
+        }
+        let Some(e) = self.eternal.as_mut() else { return };
+        let head = super::eternal::HEADER;
+        let at = |k: u32| head + super::header::FILES + k * 4;
+        let ffx = self.ffx;
+        let m = &mut e.space;
+        let slot = match (0..16).find(|&k| m.u32(at(k)) == ffx) {
+            Some(k) => k,
+            None => match (0..16).find(|&k| m.u32(at(k)) == 0) {
+                Some(k) => {
+                    m.set_u32(at(k), ffx);
+                    k
+                }
+                None => return,
+            },
+        };
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let id = FFX_EFFECT + i as u32;
+        if self.bind_index(id).is_some_and(|b| b > 0) {
+            return;
+        }
+        let b = self.bind(id, slot as u8, true, None);
+        if b > 0 {
+            self.unit_from_file(ffx, 0, 0x18, id, None);
+            let f = self.status.flags(i);
+            self.status.set_flags(i, f | 0x10);
+            self.status_set(chr, 0, 0xfeff);
+            self.status_held(chr, model, true);
+            self.status_set(chr, 0x1000, 0xffff);
         }
     }
 }

@@ -23,6 +23,8 @@ pub struct ModelData {
     pub joints: usize,
     pub lists: Option<[Vec<u32>; 4]>,
     pub relations: Vec<Arc<Relation>>,
+    /// The model's own ET data (the block's +0x124), none without one.
+    pub effect: Option<Arc<Vec<u8>>>,
 }
 
 /// A record's character object.
@@ -182,6 +184,12 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     let new = b.bodies.get(slot).is_none();
     if new {
         let player = Player::new(data.joints);
+        // Ch_Allocate → op_et_monster_init(chr, model): the body's ET status entry (and its own ET data).
+        b.et_calls.push(crate::et::status::EtCall::MonsterInit {
+            slot: slot as u8,
+            model,
+            effect: data.effect.clone(),
+        });
         let chr = crate::chr::Chr::allocate(model, data.block);
         b.bodies.slots[slot] = Some(Body { model, chr, data, player });
     }
@@ -227,9 +235,17 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
         let v = rec.u8_at(0x423) | 1;
         rec.set_u8(0x423, v);
     }
+    // +0x4c: the body's ET data (opus_get_chr_status_index) once; the battle's bodies into the ET body table
+    // (7fe200); a waiting show (+0x1e) turns the body's bind effects on (7fb290).
+    if rec.u32_at(0x4c) == 0 {
+        let has = b.bodies.get(slot).is_some_and(|body| body.data.effect.is_some());
+        b.records.get_mut(slot).set_u32(0x4c, u32::from(has));
+    }
+    b.et_calls.push(crate::et::status::EtCall::BattleBodies);
+    let rec = b.records.get_mut(slot);
     if rec.u8_at(0x1e) != 0 {
         rec.set_u8(0x1f, 1);
-        log::trace!("battle: slot {slot:#x}'s model show (7fb290) is not applied");
+        b.et_calls.push(crate::et::status::EtCall::BindEffectsOn(slot as u8));
     }
     super::natives::set_visible(b, slot, 1, u8::from(shown));
     if !b.bodies.speed_table_reported {
@@ -709,10 +725,10 @@ pub fn read_player(
     rec.set_f32(0x40, 1.0);
     rec.set_u8(0xdfc, 0);
     rec.set_i32(0x6fc, -1);
-    if s < 8 {
-        log::trace!("battle: the character's bound effects (op_et_bindeff2) are not ported");
-    }
     read_process(scripts, b, globals, slot, if kind != 2 { body } else { None });
+    if s < 8 {
+        b.et_calls.push(crate::et::status::EtCall::FfxBindEffect(slot));
+    }
     let mut stance = 0x31;
     match kind {
         6 => {

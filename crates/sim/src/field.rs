@@ -1039,6 +1039,8 @@ pub struct FieldState {
     pub motion_groups: motion_engine::Groups,
     /// Each model's PS2 joint count and joint relations to other characters' motions (`.chr` data).
     pub model_joints: std::collections::HashMap<u16, usize>,
+    /// The models' own ET data (the character data's +0x60 section, version 0xb on; the block's +0x120 / +0x124).
+    pub model_effects: std::collections::HashMap<u16, Option<std::sync::Arc<Vec<u8>>>>,
     pub model_relations: std::collections::HashMap<u16, Vec<std::sync::Arc<motion_engine::Relation>>>,
     /// The alternative motion clock (native 4022).
     pub alt_clock: bool,
@@ -1615,6 +1617,7 @@ impl FieldState {
         self.model_motion_scales.insert(m, chr.as_deref().and_then(chr_motion_scale));
         self.model_rigs.insert(m, chr.as_deref().and_then(chr_rig).map(std::sync::Arc::new));
         self.model_joints.insert(m, chr.as_deref().and_then(chr_joints).unwrap_or(0));
+        self.model_effects.insert(m, chr.as_deref().and_then(chr_effect).map(std::sync::Arc::new));
         self.model_relations.insert(
             m,
             chr.as_deref()
@@ -2053,6 +2056,17 @@ pub fn chr_block(d: &[u8]) -> Option<crate::chr::Block> {
         scale: f(0x1c)?,
         thickness: f(0x10)?,
     })
+}
+
+/// The character data's own ET section (825ee0: the header's +0x60 from version 0xb on; 825760 copies the rest
+/// of the file from there as "[name]EffectData").
+pub fn chr_effect(d: &[u8]) -> Option<Vec<u8>> {
+    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if u32_at(4)? < 0xb {
+        return None;
+    }
+    let off = u32_at(0x60)? as usize;
+    (off != 0).then(|| d.get(off..).map(<[u8]>::to_vec)).flatten()
 }
 
 pub fn chr_radius(d: &[u8]) -> Option<f32> {
@@ -3431,6 +3445,7 @@ impl Event {
             joints: self.state.model_joints.get(&model).copied().unwrap_or(0),
             lists: self.state.model_motion_lists.get(&model).cloned().flatten(),
             relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
+            effect: self.state.model_effects.get(&model).cloned().flatten(),
         }
     }
 

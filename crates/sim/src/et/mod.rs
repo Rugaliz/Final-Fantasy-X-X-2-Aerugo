@@ -220,10 +220,21 @@ pub struct Machine {
     pub overlay_mode: u16,
     /// Instance 0 (op_init_ffx's), with its own address space; none before the boot.
     pub eternal: Option<Box<eternal::Eternal>>,
-    /// DAT 0119fe98: et_ffx.bin's place in instance 0's space.
+    /// DAT 0119fe98: et_ffx.bin's place in instance 0's space; DAT 0119fe90: the battle's ET file's.
     pub ffx: u32,
-    /// DAT 012a12f8: the object 7fd7f0 made last.
+    pub battle_file: u32,
+    /// DAT 012a12f8: the object 7fd7f0 made last; DAT c48d78: the bind id op_et_bindeff started last.
     pub last_unit: u32,
+    pub last_bind_effect: u32,
+    /// DAT 0119fed0: the bodies' own ET data loaded (eight); the models' data in instance 0's space.
+    pub monster_files: [u32; 8],
+    pub chr_files: Vec<(u16, u32)>,
+    /// DAT 011a0065: every body's bind effects off (7fbc20 / 7fb940).
+    pub bind_effects_off: bool,
+    /// Instance 0 runs (its space lent to the host).
+    pub inside_eternal: bool,
+    /// DAT 0119fef8: the weapons' after-image counters (four).
+    pub weapon_counters: [u8; 4],
     /// The ET's frame finals (op_func_final_set lists 0 / 0x20 / 0x40 / 0x60 at DAT 011a0960 / 011a09e0, 32 each):
     /// the instance whose third list runs (hook +0x74: opu_main_host(slot, 2)) once after the draw.
     pub finals: [Vec<u16>; 4],
@@ -233,12 +244,12 @@ pub struct Machine {
 
 impl Default for Machine {
     fn default() -> Self {
-        let mut binds = vec![Bind::default(); 256];
+        let mut binds = vec![Bind::default(); 0x200];
         binds[0].id = u32::MAX;
         Machine {
             instances: [0; 16],
             binds,
-            bind_owners: vec![0; 256],
+            bind_owners: vec![0; 0x200],
             depth: 0,
             debug: false,
             trace: std::env::var_os("AERUGO_ET_TRACE").is_some(),
@@ -259,7 +270,14 @@ impl Default for Machine {
             overlay_mode: 0,
             eternal: None,
             ffx: 0,
+            battle_file: 0,
             last_unit: 0,
+            last_bind_effect: 0,
+            monster_files: [0; 8],
+            chr_files: Vec::new(),
+            bind_effects_off: false,
+            weapon_counters: [0; 4],
+            inside_eternal: false,
             finals: Default::default(),
             packet_reset: false,
         }
@@ -373,7 +391,7 @@ impl Machine {
         if id == u32::MAX {
             return 0;
         }
-        let Some(i) = (1..256).find(|&i| self.binds[i].id == u32::MAX) else { return -1 };
+        let Some(i) = (1..0x200).find(|&i| self.binds[i].id == u32::MAX) else { return -1 };
         let status_target = |me: &Machine| -> u8 {
             let e = me.status_of_bind(id);
             match usize::try_from(e) {

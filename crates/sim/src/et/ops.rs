@@ -459,17 +459,22 @@ pub fn run(
         // to id −2 (0 / 0x4000, MsStatusEffectClear).
         0x55 => match word & 0xf000 {
             0 => {
-                log::error!(
-                    "GAP: ET opcode 55 0: an object from the ET body file (7fd7f0, DAT 0119fe90) is not ported"
-                );
+                // 7fd7f0(DAT 0119fe90, s16, s16, −2): an instance-0 object of the battle's ET file.
+                let (file, n, t) = (machine.battle_file, s16(m, pc, 2) as u32, s16(m, pc, 4) as u32);
+                if machine.inside_eternal {
+                    machine.unit_from_file_in(m, file, n, t, u32::MAX - 1, api.as_deref_mut());
+                } else {
+                    machine.unit_from_file(file, n, t, u32::MAX - 1, api.as_deref_mut());
+                }
                 pc + 6
             }
+            // 1 / 2: the flags of the object bound to −2 (made in instance 0 by 55 0).
             0x1000 => {
-                bind_flags(machine, m, u32::MAX - 1, 0);
+                bind_flags_eternal(machine, m, u32::MAX - 1, 0);
                 pc + 4
             }
             0x2000 => {
-                bind_flags(machine, m, u32::MAX - 1, 0x4000);
+                bind_flags_eternal(machine, m, u32::MAX - 1, 0x4000);
                 pc + 2
             }
             _ => pc,
@@ -542,7 +547,22 @@ pub fn run(
         }
         // 6d: the body's ET status (DAT 012a22d4 +3 bit 0) set / cleared.
         0x6d => {
-            log::error!("GAP: ET opcode 6d: the bodies' ET status table (DAT 012a22c0) is not ported");
+            let h = machine.chr(m.u8(obj + object::TARGET), api);
+            let i = machine.status.find(h);
+            match (usize::try_from(i), word & 0xf000) {
+                (Ok(i), 0) => {
+                    let v = machine.status.u8(i, 0x17) | 1;
+                    machine.status.set_u8(i, 0x17, v);
+                }
+                (Ok(i), 0x1000) => {
+                    let v = machine.status.u8(i, 0x17) & 0xfe;
+                    machine.status.set_u8(i, 0x17, v);
+                }
+                (Err(_), 0 | 0x1000) => {
+                    log::error!("ET: opcode 6d on a body with no status entry writes before the table")
+                }
+                _ => return Some(pc),
+            }
             pc + 4
         }
         // 73: accelerations that stop the velocities in u16 frames (bits 12..15 the four; 0x200 the second set).
@@ -1196,11 +1216,18 @@ pub fn run(
                     if same == (word & 0x800 != 0) { pc + 8 } else { jump(m, 6) }
                 }
                 0x7000 | 0x8000 => {
-                    log::error!(
-                        "GAP: ET opcode a1 {:x}: the bodies' ET status table (DAT 012a22c4) is not ported",
-                        word >> 12
-                    );
-                    pc + 6
+                    let h = machine.chr(slot, api);
+                    let id = match usize::try_from(machine.status.find(h)) {
+                        Ok(i) => machine.status.id(i) as i32,
+                        Err(_) => {
+                            log::error!(
+                                "ET: opcode a1 {:x} on a body with no status entry reads before the table",
+                                word >> 12
+                            );
+                            0
+                        }
+                    };
+                    if (id == s16(m, pc, 2)) == (word & 0xf000 == 0x7000) { jump(m, 4) } else { pc + 6 }
                 }
                 0x9000 => {
                     let away = rec(0x508) != 0;
@@ -1289,17 +1316,46 @@ pub fn run(
                     }
                 }
                 0x3000 => {
-                    log::error!(
-                        "GAP: ET opcode a2 3: the bodies' field modes in the ET status table are not ported"
-                    );
+                    let h = machine.chr(slot, api);
+                    let (attached, mode) =
+                        api.as_deref().map_or((0, 0), |a| (a.chr_u8(h, 0x180), a.chr_u8(h, 0x185)));
+                    if attached == 0
+                        && let Ok(i) = usize::try_from(machine.status.find(h))
+                    {
+                        let stored = machine.status.u8(i, 0x16);
+                        if mode != stored {
+                            return Some(match mode {
+                                2 => {
+                                    machine.status.set_u8(i, 0x16, 2);
+                                    if stored == 0 { rel(pc, s16(m, pc, 2)) } else { pc }
+                                }
+                                0 => {
+                                    machine.status.set_u8(i, 0x16, 0);
+                                    if stored == 2 { rel(pc, s16(m, pc, 4)) } else { pc }
+                                }
+                                _ => {
+                                    machine.status.set_u8(i, 0x16, 0);
+                                    pc + 6
+                                }
+                            });
+                        }
+                    }
                     pc + 6
                 }
-                0x4000 | 0x6000 => {
-                    log::error!(
-                        "GAP: ET opcode a2 {:x}: the bodies' ET status table (DAT 012a22c4) is not ported",
-                        word >> 12
-                    );
-                    pc + 4
+                0x4000 => {
+                    let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                    let hit = b.targets[..usize::from(b.count).min(8)].iter().any(|&t| {
+                        let h = machine.chr(t, api);
+                        usize::try_from(machine.status.find(h))
+                            .is_ok_and(|i| matches!(machine.status.id(i), 0x10b2..=0x10b4 | 0x1121..=0x1123))
+                    });
+                    if hit { jump(m) } else { pc + 4 }
+                }
+                0x6000 => {
+                    let h = machine.chr(slot, api);
+                    let stone = usize::try_from(machine.status.find(h))
+                        .is_ok_and(|i| machine.status.u8(i, 0x17) & 1 != 0);
+                    if stone { jump(m) } else { pc + 4 }
                 }
                 0x5000 => {
                     log::error!(
@@ -1454,21 +1510,84 @@ pub fn run(
                     let bit = if m.u16(pc + 2) == 0x13 { 1 } else { 2 };
                     if machine.overlay_flags & bit != 0 { rel(pc, s16(m, pc, 4)) } else { pc + 6 }
                 }
-                k @ (4 | 6..=0xb) => {
-                    log::error!(
-                        "GAP: ET opcode 52 {k}: the bodies' bind effects (op_et_bindeff, 7fb290..) are not ported"
-                    );
+                4 => {
+                    // ctx = (0, the turn's y, 0, 0); 7fca80 does nothing.
+                    let y = m.u32(obj + 0x34);
+                    for k in 0..4 {
+                        m.set_u32(ctx + k * 4, 0);
+                    }
+                    m.set_u32(ctx + 4, y);
                     pc + 4
                 }
                 5 => {
-                    log::error!("GAP: ET opcode 52 5: the bodies' bind effects (7fbef0) are not ported");
+                    let h = machine.chr(m.u8(obj + object::TARGET), api);
+                    let v = m.u16(pc + 4);
+                    if machine.inside_eternal {
+                        machine.status_bind_flags_in(m, h, v, false);
+                    } else {
+                        machine.status_bind_flags(h, v, false);
+                    }
                     pc + 6
                 }
-                k @ 0xd..=0x12 => {
+                k @ 6..=0xb => {
+                    let h = machine.chr(m.u8(obj + object::TARGET), api);
+                    match k {
+                        6 => {
+                            machine.status_mask(h, 4, 1, false);
+                        }
+                        7 => {
+                            machine.status_mask(h, 4, 1, true);
+                        }
+                        8 => {
+                            if machine.inside_eternal {
+                                machine.bind_effects_off_of(h, Some((m, hooks)));
+                            } else {
+                                machine.bind_effects_off_of(h, None);
+                            }
+                        }
+                        9 => {
+                            if machine.inside_eternal {
+                                machine.bind_effects_on_in(h, Some(m));
+                            } else {
+                                machine.bind_effects_on(h);
+                            }
+                        }
+                        0xa => {
+                            machine.status_keep(h, true);
+                        }
+                        _ => {
+                            machine.status_keep(h, false);
+                        }
+                    }
+                    pc + 4
+                }
+                0xd => {
                     log::error!(
-                        "GAP: ET opcode 52 {k:#x}: the bodies' ET status table (DAT 012a22cc) is not ported"
+                        "GAP: ET opcode 52 0xd: the weapons' ET data (DAT 0119fea0 / 0119fefc) is not kept"
                     );
                     pc + 6
+                }
+                k @ 0xe..=0x12 => {
+                    let bit: u16 = match k {
+                        0xe => 0x100,
+                        0xf => 0x200,
+                        0x10 => 0x2000,
+                        0x11 => 0x1000,
+                        _ => 0x800,
+                    };
+                    let h = machine.chr(m.u8(obj + object::TARGET), api);
+                    let attached = api.as_deref().map_or(0, |a| a.chr_u8(h, 0x180));
+                    let i = machine.status.find(h);
+                    match usize::try_from(i) {
+                        Ok(i) if attached == 0 => {
+                            if (bit | 0x4020) & (machine.status.flags(i) | machine.overlay_mode) != 0 {
+                                rel(pc, s16(m, pc, 4))
+                            } else {
+                                pc + 6
+                            }
+                        }
+                        _ => rel(pc, s16(m, pc, 4)),
+                    }
                 }
                 _ => pc,
             }
@@ -1506,10 +1625,7 @@ pub fn run(
             }
             0x1000 | 0x2000 => {
                 let on = word & 0xf000 == 0x1000;
-                machine.shadow_switch = on;
-                log::error!(
-                    "GAP: ET opcode 29: the bodies' part masks bit 1 (7ff090 over DAT 012a22cc) are not ported"
-                );
+                machine.shadow_switch_set(on);
                 pc + 2
             }
             0x4000 => {
@@ -1762,9 +1878,10 @@ pub fn run(
                 pc + 4
             }
             0x3000 => {
-                log::error!(
-                    "GAP: ET opcode b0 3: the bodies' ET status by chr number (opus_get_chr_status_index_by_chrno) is not ported"
-                );
+                if machine.status_by_id(s16(m, pc, 2) as u32) < 0 {
+                    m.set_u8(ctx + frame::YIELD, 1);
+                    return Some(pc);
+                }
                 pc + 4
             }
             0x8000 => {
@@ -2421,9 +2538,10 @@ pub fn run(
                     pc + 4
                 }
                 5 => {
-                    log::error!(
-                        "GAP: ET opcode 64 5: a body by its chr number (opus_get_chr_status_index_by_chrno) is not ported"
-                    );
+                    if let Ok(i) = usize::try_from(machine.status_by_id(s16(m, pc, 2) as u32)) {
+                        let v = machine.status.index(i) as u8;
+                        m.set_u8(obj + object::TARGET, v);
+                    }
                     pc + 4
                 }
                 6 => {
@@ -3486,6 +3604,16 @@ fn bind_flags(machine: &Machine, m: &mut Space, id: u32, v: u16) {
         let owner = machine.bind_owners[b];
         let f = m.u16(owner + 0xb0);
         m.set_u16(owner + 0xb0, f | v);
+    }
+}
+
+/// [`bind_flags`] for a bind owned in instance 0: on the space at hand while it runs, else on its own.
+fn bind_flags_eternal(machine: &mut Machine, m: &mut Space, id: u32, v: u16) {
+    if machine.inside_eternal {
+        bind_flags(machine, m, id, v);
+    } else if let Some(mut e) = machine.eternal.take() {
+        bind_flags(machine, &mut e.space, id, v);
+        machine.eternal = Some(e);
     }
 }
 

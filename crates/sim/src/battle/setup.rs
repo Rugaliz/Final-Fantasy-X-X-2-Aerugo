@@ -113,6 +113,7 @@ pub fn start(
         effect_wait: false,
         effect_pause: false,
         field_calls: Vec::new(),
+        et_calls: Vec::new(),
         request_tables: None,
         monster_numbers: [0; 3],
         pending_events: Vec::new(),

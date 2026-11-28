@@ -1690,10 +1690,14 @@ fn set_death(b: &mut Battle, slot: usize) {
     rec.set_u8(0x438, 0xff);
     let kind = rec.u8_at(0x449);
     if (kind == 1 && rec.u8_at(r::ESCAPED) == 0) || kind == 6 {
+        // MsDeathTerminate: +0x436 off unless +0x3f7, +0x3f4; the display update (79eff0); the bind effects reset
+        // (788e60).
         if rec.u8_at(0x3f7) == 0 {
             rec.set_u8(0x436, 0);
         }
         rec.set_u8(0x3f4, 1);
+        log::trace!("battle: slot {slot:#x}'s display update (79eff0) at its death end is not run");
+        b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
     }
     // The fall motion would clear +0x436 when it ends; with no motions it ends at once.
     if kind != 1 && kind != 6 {

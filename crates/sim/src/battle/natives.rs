@@ -805,6 +805,55 @@ fn call(f: fn(&mut Battle, &mut NativeCall<'_>) -> Value) -> Native<Battle> {
     Native { init: None, wait: None, result: Some(f) }
 }
 
+/// MsMagicEffectStart (79e8c0) on `slot`: −1, or 0 when the record has none to start.
+pub fn magic_effect_start(b: &mut Battle, slot: u8, n: i32) -> i32 {
+    let s = usize::from(slot);
+    let special = b.special();
+    let rec = b.records.get(s);
+    if rec.u32_at(0xea0) != 0 || rec.u8_at(0xe0f) == 0 {
+        return -1;
+    }
+    let kind = if n == 0 {
+        if !special && rec.u8_at(0x505) == 0 {
+            if rec.u8_at(0x5c0) != 0 { 0x34 } else { u32::from(rec.u8_at(0xe10)) }
+        } else if rec.u8_at(0x5c0) != 0 {
+            0x35
+        } else {
+            u32::from(rec.u8_at(0xe11))
+        }
+    } else if special || rec.u8_at(0x505) != 0 {
+        0x21
+    } else {
+        0x20
+    };
+    if kind == 0 {
+        return -1;
+    }
+    let (sound, other) = match kind {
+        0x1e | 0x1f | 0x37 | 0x38 => (0x19u16, None),
+        0x20 | 0x21 => (0x1a, Some(usize::from(b.globals.called_aeon))),
+        0x34 | 0x35 => (0x3e, None),
+        _ => (0, None),
+    };
+    log::trace!("battle: slot {slot:#x}'s magic start sound {sound:#x} (MsRegSEplay) is not played");
+    let rec = b.records.get_mut(s);
+    let counter = rec.u16_at(0xe24);
+    let id = crate::et::status::effect_attribute(counter, 5, slot);
+    rec.set_u16(0xe24, counter.wrapping_add(1));
+    rec.set_u16(0xf76, sound);
+    if let Some(o) = other {
+        b.records.get_mut(o).set_u16(0xf76, sound);
+    }
+    b.et_calls.push(crate::et::status::EtCall::BindEffect {
+        file: crate::et::status::EtFile::Battle,
+        n: 0,
+        thread: kind,
+        id,
+    });
+    b.records.get_mut(s).set_u32(0xea0, id);
+    -1
+}
+
 /// 7947f0: the first slot a target expression names (−1 none).
 pub fn select_first(b: &Battle, slot: u8, target: i32) -> i32 {
     let m = select(b, slot, target, false, true);
@@ -1275,28 +1324,86 @@ pub fn register(n: &mut Natives<Battle>) {
             }),
         );
     }
-    // 7040(n) / 7082(a, b) / 7083(n, _) / 70ef(target, signal): the effect script machine's character effects
-    // (MsMagicEffectStart, MsSetChrEffect, the weapon after-image, MsEffectSendSignal) — not ported; 0.
-    for (id, pops, what) in [
-        (0x7040u16, 1, "MsMagicEffectStart"),
-        (0x7082, 2, "MsSetChrEffect"),
-        (0x7083, 2, "the weapon after-image (op_et_weapon_afterimage)"),
-        (0x70ef, 2, "MsEffectSendSignal"),
-    ] {
-        let f: fn(&mut Battle, &mut NativeCall<'_>) -> Value = match pops {
-            1 => |_, c| {
-                c.stack.pop_int();
-                Value::Int(0)
-            },
-            _ => |_, c| {
-                c.stack.pop_int();
-                c.stack.pop_int();
-                Value::Int(0)
-            },
-        };
-        log::trace!("battle native {id:04x}: {what} is the effect script machine's (not ported)");
-        n.register(id, call(f));
-    }
+    // 7040(n): MsMagicEffectStart on the worker's slot (none for 0xff): a magic start effect of the battle's ET
+    // file unless one runs (+0xea0) or the record takes none (+0xe0f 0): kind 0x34 / 0x35 with +0x5c0, else
+    // +0xe10 / +0xe11 by the formation's special flag or +0x505 (none at 0); n ≠ 0 kinds 0x20 / 0x21; its sound
+    // (0x19, 0x1a also on the called aeon, 0x3e) into +0xf76, the id (counter +0xe24, kind 5) into +0xea0.
+    n.register(
+        0x7040,
+        call(|b, c| {
+            let n = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Int(0);
+            }
+            Value::Int(magic_effect_start(b, slot, n))
+        }),
+    );
+    // 7082(a, b): MsSetChrEffect(slot, b, 1, a, 1): a bind effect of the body's own ET data (thread a of kind-1
+    // entry b), its id from the counter +0xe22 (kind 1). DAT 112a917 (a menu switch) is taken as 0.
+    n.register(
+        0x7082,
+        call(|b, c| {
+            let a = c.stack.pop_int();
+            let e = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                let rec = b.records.get_mut(usize::from(slot));
+                let counter = rec.u16_at(0xe22);
+                rec.set_u16(0xe22, counter.wrapping_add(1));
+                let id = crate::et::status::effect_attribute(counter, 1, slot);
+                b.et_calls.push(crate::et::status::EtCall::BindEffect {
+                    file: crate::et::status::EtFile::Body(slot),
+                    n: e as u32,
+                    thread: a as u32,
+                    id,
+                });
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7083(n, _): with n > 0, +0xe15 and no after-image yet (+0xea8), the body's after-image
+    // (op_et_weapon_afterimage).
+    n.register(
+        0x7083,
+        call(|b, c| {
+            let n = c.stack.pop_int();
+            c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                let rec = b.records.get(usize::from(slot));
+                if n > 0 && rec.u8_at(0xe15) != 0 && rec.u32_at(0xea8) == 0 {
+                    b.et_calls.push(crate::et::status::EtCall::WeaponAfterImage(slot));
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 705e: the worker's slot's bind effects reset (788e60).
+    n.register(
+        0x705e,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot));
+            }
+            Value::Int(0)
+        }),
+    );
+    // 70ef(target, signal): MsEffectSendSignal to the first slot the target names.
+    n.register(
+        0x70ef,
+        call(|b, c| {
+            let bits = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            if first >= 0 {
+                b.et_calls.push(crate::et::status::EtCall::Signal(first as u8, bits as u32));
+            }
+            Value::Int(0)
+        }),
+    );
     // 706e(target, voice): MsSetVoice for each slot named; waits while any is still being set. Voices are
     // not played: no wait.
     n.register(

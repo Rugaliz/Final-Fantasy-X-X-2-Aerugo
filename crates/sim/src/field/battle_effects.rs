@@ -454,6 +454,9 @@ impl EffectApi for BattleEngine<'_> {
             || rec.u8_at(0x50d) != 0;
         if keeps { rec.f32_at(0x534) } else { 0.0 }
     }
+    fn chr_u8(&self, handle: u32, at: u32) -> u8 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |body| body.chr.u8(at))
+    }
     fn chr_step(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         let c = &body.chr;
@@ -663,11 +666,79 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
     e.st.effects.vu = vu;
 }
 
+/// The ET calls the battle made (its bodies' status entries, the body table, the bind effects), in order.
+fn et_calls(e: &mut BattleEngine) {
+    use crate::et::status::{EtCall, EtFile};
+    for call in std::mem::take(&mut e.b.et_calls) {
+        let handle = |e: &BattleEngine, slot: u8| e.chr_handle(slot);
+        match call {
+            EtCall::MonsterInit { slot, model, effect } => {
+                let h = handle(e, slot);
+                let file = effect.map_or(0, |d| e.st.et.chr_file(model, &d));
+                if e.st.et.monster_init(h, u32::from(model), file) {
+                    e.set_chr_effect_level(h, 1);
+                }
+            }
+            EtCall::BattleBodies => {
+                let handles: [u32; 0x20] = std::array::from_fn(|s| e.chr_handle(s as u8));
+                e.st.et.battle_bodies(&handles);
+            }
+            EtCall::BindEffectsOn(slot) => {
+                let h = handle(e, slot);
+                e.st.et.bind_effects_on(h);
+            }
+            EtCall::FfxBindEffect(slot) => {
+                let h = handle(e, slot);
+                let model = e.b.bodies.get(usize::from(slot)).map_or(0, |b| b.model);
+                e.st.et.ffx_bind_effect(h, model);
+            }
+            EtCall::ResetBindEffect(slot) => {
+                let h = handle(e, slot);
+                if h != 0 {
+                    e.b.records.get_mut(usize::from(slot)).set_u8(0x1f, 0);
+                    e.set_chr_effect_level(h, 0);
+                    e.st.et.status_bind_flags(h, 0x4000, true);
+                }
+            }
+            EtCall::Signal(slot, bits) => {
+                let h = handle(e, slot);
+                if h != 0 {
+                    e.st.et.status_signal(h, bits);
+                }
+            }
+            EtCall::BindEffect { file, n, thread, id } => {
+                let f = match file {
+                    EtFile::Battle => e.st.et.battle_file,
+                    EtFile::Body(slot) => {
+                        let h = handle(e, slot);
+                        usize::try_from(e.st.et.status.find(h)).map_or(0, |i| e.st.et.status.file(i))
+                    }
+                };
+                e.st.et.bind_effect(f, n, thread, id);
+            }
+            EtCall::WeaponAfterImage(slot) => {
+                let h = handle(e, slot);
+                let id = e.st.et.weapon_afterimage(h);
+                if id != 0 {
+                    e.b.records.get_mut(usize::from(slot)).set_u32(0xea8, id);
+                }
+            }
+            EtCall::Pause(slot, on) => {
+                let h = handle(e, slot);
+                if h != 0 && e.b.records.get(usize::from(slot)).u32_at(0x4c) != 0 {
+                    e.st.et.status_mask(h, 4, 1, !on);
+                }
+            }
+        }
+    }
+}
+
 /// The program calls the battle made (the starts and stops), then op_effect_run_after(`phase`): every record's
 /// program at state 4 or 5 runs (or draws).
 pub fn programs(e: &mut BattleEngine, phase: Phase) {
-    // The ET base table's run / draw (800610 / 800670): instance 0 first.
+    // The ET base table's run / draw (800610 / 800670): instance 0 first, after the ET calls the battle made.
     crate::field::effects::et_boot(e.st);
+    et_calls(e);
     {
         let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
         let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
