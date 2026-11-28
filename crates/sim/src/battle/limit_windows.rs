@@ -1,0 +1,600 @@
+//! The overdrive input windows (the battle menu's, ticked every menu frame by 89ae20): Tidus's timing bar
+//! (TOBtlCtrlTidusLimitWindow), Auron's button sequence (890f70) and Lulu's stick rotations
+//! (TOBtlCtrlLuluLimitWindow), with their shared time limit (891ac0). Opened by TOBtlOpenLuluLimitWindow; each
+//! ends with 7b0470 (the count, the time left and the total). The windows' menu scenes ("btidu", "bauro",
+//! "blulu", "bgood"…) are taken as played at once, their sounds as played; drawing is the host's.
+
+use super::Battle;
+use super::records::{self as r, Fields};
+
+/// What the window reads of the pad in one menu frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindowInput {
+    /// The buttons pressed this frame (the menu pad word, DAT 25d09d4: 0x10 triangle, 0x20 circle, 0x40 cross,
+    /// 0x80 square, 4 L1, 8 R1, 0x1000 up, 0x2000 right, 0x4000 down, 0x8000 left).
+    pub pressed: u32,
+    /// The right stick, 0..255 (0x80 at rest; y 0 up), and whether a pad with sticks is there (638e30).
+    pub stick: [u8; 2],
+    pub analog: bool,
+    /// The clock in seconds (graphicGetTime).
+    pub now: f32,
+}
+
+/// The shared time limit (DAT 133f77c: 0 off, 1 set, 2 running; f788 frames, f78c the total, f790 left, f794
+/// the hundredths shown).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timer {
+    pub mode: u8,
+    pub frames: f32,
+    pub total: f32,
+    pub left: f32,
+    pub shown: f32,
+}
+
+impl Timer {
+    fn set(&mut self, total: f32) {
+        self.total = total;
+        self.mode = 1;
+        self.left = total;
+        self.shown = total;
+    }
+}
+
+/// Which window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Tidus,
+    Auron,
+    Lulu,
+}
+
+/// An open window (the original's statics, from DAT 133d6f2 on).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub kind: Kind,
+    pub state: u16,
+    pub timer: Timer,
+    /// Tidus / Auron: succeeded (d6f3 / d6f2).
+    pub succeeded: bool,
+    /// Tidus's bar: its start x (d736, 446 of 1920), y (d738), width (d73a, 1032), the zone (d73c..d73e, its
+    /// width d740), the cursor (d742) and its speed (d744).
+    pub bar_start: i16,
+    pub bar_y: i16,
+    pub bar_width: i16,
+    pub zone: (i16, i16),
+    pub zone_width: i16,
+    pub cursor: i16,
+    pub speed: i16,
+    /// Auron's sequence (d704, a5ca60), its length (d700) and how far it is entered (d6fc).
+    pub sequence: Vec<u16>,
+    pub entered: usize,
+    /// Lulu: the spells reached (d71f, 1..16), the rotations toward the next (d71e), the gauge (d71c, rising 3
+    /// a frame toward spells · d70e/16), the thresholds (f798), the directions entered (d721.., d731 of them),
+    /// the left / right presses (c928 / c92c), the clock now and at the last reset (c920 / c924), the stick
+    /// read (c930 / c58ef0).
+    pub spells: u8,
+    pub rotations: u8,
+    pub gauge: u16,
+    pub gauge_unit: i16,
+    pub thresholds: [u8; 16],
+    pub directions: [u8; 13],
+    pub direction_count: i8,
+    pub keys: [bool; 2],
+    pub clock: (f32, f32),
+    pub analog: bool,
+    /// The pad as the last menu frame left it (the pad history's previous entry): the pressed word, the stick.
+    pub pressed_before: u32,
+    pub stick_before: [u8; 2],
+}
+
+/// Swordplay's time limit by technique (c86bf0), the cursor speed (a5cb80) and the zone width (a5cb30).
+const TIDUS_SPEEDS: [i16; 4] = [0xb, 0xc, 0xd, 0xe];
+const TIDUS_ZONES: [i16; 4] = [0x18, 0x14, 0x14, 0x12];
+/// Fury's time limit (a5cb10).
+const LULU_TIME: f32 = 4.0;
+
+/// graphicUiRemapX2 / Y2: 1920 × 1080 layout into the menu's 512 × 416.
+fn remap_x(v: f32) -> i16 {
+    (v * 512.0 / 1920.0) as i16
+}
+fn remap_y(v: f32) -> i16 {
+    (v * 416.0 / 1080.0) as i16
+}
+
+impl Window {
+    fn new(kind: Kind) -> Window {
+        Window {
+            kind,
+            state: 0,
+            timer: Timer::default(),
+            succeeded: false,
+            bar_start: 0,
+            bar_y: 0,
+            bar_width: 0,
+            zone: (0, 0),
+            zone_width: 0,
+            cursor: 0,
+            speed: 0,
+            sequence: Vec::new(),
+            entered: 0,
+            spells: 0,
+            rotations: 0,
+            gauge: 0,
+            gauge_unit: 0,
+            thresholds: [0; 16],
+            directions: [0; 13],
+            direction_count: 0,
+            keys: [false; 2],
+            clock: (0.0, 0.0),
+            analog: false,
+            pressed_before: 0,
+            stick_before: [0x80; 2],
+        }
+    }
+}
+
+/// The technique index the tables use by its input kind (898ca0 / 898ad0).
+fn technique(kind: u8) -> usize {
+    match kind & 0xf0 {
+        0x30 => 1,
+        0x40 => 2,
+        0x50 => 3,
+        _ => 0,
+    }
+}
+
+/// TOBtlOpenLuluLimitWindow's windows: Tidus (slot 0: TOBtlInitTidusLimitWindow, 898ca0), Auron (2: 897970,
+/// 898ad0), Lulu (5: 897f70, 898bf0 with the command's Fury index and her magic, +0x5aa). Others open none.
+pub fn open(b: &mut Battle, slot: u8, kind: u8) {
+    let id = b.records.get(usize::from(slot)).u16_at(0xf5c);
+    let w = match slot {
+        0 => {
+            let mut w = Window::new(Kind::Tidus);
+            w.bar_start = remap_x(446.0);
+            w.bar_y = remap_y(511.0);
+            w.bar_width = remap_x(1032.0);
+            let t = technique(kind);
+            w.timer.set(crate::traced_tables::TIDUS_TIMES[t]);
+            w.speed = TIDUS_SPEEDS[t];
+            w.cursor = w.bar_start;
+            w.zone_width = TIDUS_ZONES[t];
+            let half = w.zone_width / 2;
+            w.zone = (w.bar_width / 2 - half + w.bar_start, half + w.bar_width / 2 + w.bar_start);
+            w.state = 1;
+            w
+        }
+        2 => {
+            let mut w = Window::new(Kind::Auron);
+            let t = technique(kind);
+            w.timer.set(crate::traced_tables::BUSHIDO_TIMES[t]);
+            w.sequence = crate::traced_tables::BUSHIDO_SEQUENCES[t]
+                .iter()
+                .copied()
+                .take_while(|&c| c != 0xffff)
+                .collect();
+            w.state = 1;
+            w
+        }
+        5 => {
+            let mut w = Window::new(Kind::Lulu);
+            w.gauge_unit = 0xc0;
+            w.timer.set(LULU_TIME);
+            let magic = b.records.get(5).u8_at(r::STATS + 2);
+            w.thresholds = fury_thresholds(u32::from(id).wrapping_sub(0x3078), magic);
+            w.rotations = w.thresholds[0];
+            w.gauge = 3;
+            w.spells = 1;
+            w.state = 1;
+            w
+        }
+        _ => return,
+    };
+    b.commands.limit_window = Some(w);
+}
+
+/// NkzSetLuluLimitTbl / TOBtlSetLuluLimitTbl: the rotations each further spell needs, by the Fury (the
+/// command's index from 0x3078) and Lulu's magic, as running sums of the table's digits.
+fn fury_thresholds(fury: u32, magic: u8) -> [u8; 16] {
+    let m = u32::from(magic);
+    let tail = |m: u32| {
+        if m < 200 {
+            "1111122222222222"
+        } else if m < 0xff {
+            "1111111122222222"
+        } else {
+            "1111111111111111"
+        }
+    };
+    let s = match fury {
+        0..=3 => {
+            if m < 0x23 {
+                "1122333344444444"
+            } else if m < 0x3c {
+                "1111222222233333"
+            } else if m < 100 {
+                "1111122222222222"
+            } else if m < 200 {
+                "1111111122222222"
+            } else if m < 0xff {
+                "1111111111111222"
+            } else {
+                "1111111111111111"
+            }
+        }
+        4..=7 => {
+            if m < 0x19 {
+                "1123444444445555"
+            } else if m < 0x2d {
+                "1122333344444444"
+            } else if m < 0x5a {
+                "1111222222233333"
+            } else {
+                tail(m)
+            }
+        }
+        8..=0xe => {
+            if m < 0x28 {
+                "1123444444445555"
+            } else if m < 0x4b {
+                "1122333344444444"
+            } else if m < 100 {
+                "1111222222233333"
+            } else if m < 200 {
+                "1111122222222222"
+            } else {
+                "1111111122222222"
+            }
+        }
+        0xf | 0x10 => {
+            if m < 0x1e {
+                "1123334444445555"
+            } else if m < 0x32 {
+                "1122333344444444"
+            } else if m < 100 {
+                "1111222222233333"
+            } else {
+                tail(m)
+            }
+        }
+        0x11 => {
+            if m < 0x32 {
+                "1346666666666666"
+            } else if m < 0x4b {
+                "1245555555555555"
+            } else if m < 100 {
+                "1244445555555555"
+            } else if m < 0xff {
+                "1233334444555555"
+            } else {
+                "1122333344445555"
+            }
+        }
+        0x12 => {
+            if m < 0x28 {
+                "1357777777777777"
+            } else if m < 0x4b {
+                "1356666666666666"
+            } else if m < 0x96 {
+                "1346666666666666"
+            } else if m < 0xff {
+                "1345566666666666"
+            } else {
+                "1344555666666666"
+            }
+        }
+        _ => return [0; 16],
+    };
+    let mut t = [0u8; 16];
+    for (i, c) in s.bytes().enumerate() {
+        let d = c.wrapping_sub(b'0');
+        t[i] = if i == 0 { d } else { t[i - 1].wrapping_add(d) };
+    }
+    t
+}
+
+/// One menu frame of the open window: the time limit (891ac0), then the window's own step; its end gives the
+/// result to the battle (7b0470) and closes it.
+pub fn frame(b: &mut Battle, input: &WindowInput) {
+    let Some(mut w) = b.commands.limit_window.take() else { return };
+    let pal = matches!(b.language_type, Some(2..=5) | Some(18));
+    tick_timer(&mut w.timer, pal, &mut b.random);
+    let result = match w.kind {
+        Kind::Tidus => tidus(&mut w, input),
+        Kind::Auron => auron(&mut w, input),
+        Kind::Lulu => lulu(&mut w, input),
+    };
+    w.pressed_before = input.pressed;
+    w.stick_before = input.stick;
+    match result {
+        Some((count, gained, base)) => super::overdrive::window_result(b, count, gained, base),
+        None => b.commands.limit_window = Some(w),
+    }
+}
+
+/// 891ac0: while running, the frames count up and the time left is the total less frames / 30 (25 in the
+/// European languages, DAT 1865f00); the hundredths shown come from the master generator.
+fn tick_timer(t: &mut Timer, pal: bool, random: &mut crate::field::rng_streams::RngStreams) {
+    if t.mode != 2 {
+        return;
+    }
+    t.frames += 1.0;
+    let rate = if pal { 25.0 } else { 30.0 };
+    t.left = t.total - t.frames / rate;
+    if t.left <= 0.0 {
+        t.left = 0.0;
+        t.shown = 0.0;
+        return;
+    }
+    // The hundredths shown jitter from the master generator (the draw kept; the figure is the display's).
+    random.next_master();
+    t.shown = t.left;
+}
+
+/// TOBtlStartLimitTimer (the timer sound 0x8000004e not played).
+fn start_timer(t: &mut Timer) {
+    if t.mode != 2 {
+        t.mode = 2;
+    }
+}
+
+/// 89aba0 / 89ab20.
+fn stop_timer(t: &mut Timer) {
+    t.mode = 1;
+}
+
+/// TOBtlCtrlTidusLimitWindow: the cursor runs back and forth along the bar; circle (this frame or the last)
+/// with the cursor in the zone succeeds, elsewhere sends the cursor back to the start; the time out fails.
+fn tidus(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+    match w.state {
+        1 => {
+            w.succeeded = false;
+            w.state = 2;
+        }
+        // The scene "btidu" plays.
+        2 => w.state = 3,
+        3 => {
+            w.timer.mode = 1;
+            w.state = 4;
+        }
+        4 => {
+            start_timer(&mut w.timer);
+            let pressed = (w.pressed_before | input.pressed) & 0x20 != 0;
+            if w.timer.left <= 0.0 {
+                w.state = 7;
+                return None;
+            }
+            let step = if !pressed {
+                w.speed
+            } else {
+                if w.zone.0 <= w.cursor && w.cursor <= w.zone.1 {
+                    w.state = 5;
+                    return None;
+                }
+                w.speed = w.speed.abs();
+                w.cursor = w.bar_start;
+                w.speed
+            };
+            w.cursor = w.cursor.wrapping_add(step);
+            if i32::from(w.bar_width) + i32::from(w.bar_start) < i32::from(w.cursor) {
+                w.cursor = (w.bar_width + w.bar_start) * 2 - w.cursor;
+                w.speed = -w.speed;
+            }
+            if w.cursor < w.bar_start {
+                w.cursor = w.bar_start * 2 - w.cursor;
+                w.speed = -w.speed;
+            }
+        }
+        5 => {
+            stop_timer(&mut w.timer);
+            w.succeeded = true;
+            w.state = 6;
+        }
+        // The scene "bgood" plays.
+        6 | 8 => w.state = 9,
+        7 => {
+            stop_timer(&mut w.timer);
+            w.succeeded = false;
+            w.state = 8;
+        }
+        9 => w.state = 10,
+        10 => {
+            w.state = 0;
+            return Some((i32::from(w.succeeded), w.timer.left, w.timer.total));
+        }
+        _ => {}
+    }
+    None
+}
+
+/// 890f70: Auron's buttons in their order before the time runs out; a wrong one starts it over.
+fn auron(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+    match w.state {
+        1 => {
+            w.succeeded = false;
+            w.state = 2;
+        }
+        // The scenes "bauro", then "bauro2".
+        2 => w.state = 3,
+        3 => {
+            w.timer.mode = 1;
+            w.state = 4;
+        }
+        4 => {
+            start_timer(&mut w.timer);
+            if w.timer.left <= 0.0 {
+                w.state = 7;
+                return None;
+            }
+            let pad = input.pressed as u16;
+            if pad != 0 {
+                if w.sequence.get(w.entered) == Some(&pad) {
+                    w.entered += 1;
+                } else {
+                    w.entered = 0;
+                }
+                if w.sequence.len() <= w.entered {
+                    w.state = 5;
+                }
+            }
+        }
+        5 => {
+            stop_timer(&mut w.timer);
+            w.succeeded = true;
+            w.state = 6;
+        }
+        6 | 8 => w.state = 9,
+        7 => {
+            stop_timer(&mut w.timer);
+            w.succeeded = false;
+            w.state = 8;
+        }
+        9 => w.state = 10,
+        10 => {
+            w.state = 0;
+            return Some((i32::from(w.succeeded), w.timer.left, w.timer.total));
+        }
+        _ => {}
+    }
+    None
+}
+
+/// The diagonal the stick points to (4 up-right, 5 down-right, 6 down-left, 7 up-left; none between).
+fn diagonal(x: u8, y: u8) -> Option<u8> {
+    match (x >= 0xa0, x < 0x60, y >= 0xa0, y < 0x60) {
+        (true, _, _, true) => Some(4),
+        (true, _, true, _) => Some(5),
+        (_, true, true, _) => Some(6),
+        (_, true, _, true) => Some(7),
+        _ => None,
+    }
+}
+
+impl Window {
+    /// One more rotation (or left-right pair): toward the next spell, up to 16.
+    fn rotate(&mut self, halved: bool) {
+        if self.spells < 0x10 {
+            self.rotations = self.rotations.wrapping_add(1);
+            let need = self.thresholds[usize::from(self.spells)];
+            let done = if halved { (self.rotations.wrapping_add(1)) / 2 } else { self.rotations };
+            if need <= done {
+                self.spells += 1;
+            }
+        } else {
+            self.spells = 0x10;
+        }
+    }
+
+    /// The gauge climbs 3 a frame toward the spells' mark.
+    fn gauge_step(&mut self) {
+        let unit = (i32::from(self.gauge_unit) + ((i32::from(self.gauge_unit) >> 31) & 0xf)) >> 4;
+        let mark = i32::from(self.spells) * unit;
+        if i32::from(self.gauge) < mark {
+            self.gauge += 3;
+        } else {
+            self.gauge = (i32::from(self.spells) * unit) as u16;
+        }
+    }
+}
+
+/// TOBtlCtrlLuluLimitWindow: each full turn of the right stick through the four diagonals (either way) counts
+/// a rotation; without sticks, a left then right press counts half of one (reset after half a second without a
+/// diagonal); the rotations reach the spells by Lulu's thresholds until the time runs out.
+fn lulu(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+    w.clock.0 = input.now;
+    if w.clock.1 == 0.0 {
+        w.clock.1 = input.now;
+    }
+    let elapsed = w.clock.0 - w.clock.1;
+    match w.state {
+        1 => w.state = 2,
+        // The scenes "blulu", then "blulu2".
+        2 => w.state = 3,
+        3 => {
+            start_timer(&mut w.timer);
+            w.analog = input.analog;
+            w.state = 4;
+        }
+        4 => {
+            if w.timer.left <= 0.0 {
+                w.state = 6;
+                return None;
+            }
+            let mut last = 0xffu8;
+            let mut pairs = false;
+            for pass in 0..2 {
+                // Pass 0 the stick of the last frame, pass 1 this frame's; without sticks the left / right
+                // presses (645eb0: left alone, or right alone).
+                let (x, y) = if w.analog {
+                    if pass == 0 {
+                        (w.stick_before[0], w.stick_before[1])
+                    } else {
+                        (input.stick[0], input.stick[1])
+                    }
+                } else {
+                    let left = input.pressed & 0x8000 != 0;
+                    let right = input.pressed & 0x2000 != 0;
+                    if left && !right {
+                        w.keys[0] = true;
+                    } else if right && !left {
+                        w.keys[1] = true;
+                    }
+                    (0x80, 0x80)
+                };
+                let d = diagonal(x, y);
+                if let Some(d) = d {
+                    last = d;
+                }
+                if d.is_none() && elapsed > 0.5001 {
+                    w.keys = [false; 2];
+                    w.clock.1 = w.clock.0;
+                } else if w.keys[0] && w.keys[1] {
+                    w.keys = [false; 2];
+                    w.rotate(true);
+                    w.gauge_step();
+                    pairs = true;
+                    break;
+                }
+                if last != 0xff {
+                    if w.direction_count == 0 {
+                        w.directions[0] = last;
+                        w.direction_count = 1;
+                    } else if w.directions[(w.direction_count - 1) as usize] != last
+                        && (w.direction_count as usize) < w.directions.len()
+                    {
+                        w.directions[w.direction_count as usize] = last;
+                        w.direction_count += 1;
+                    }
+                }
+            }
+            let _ = pairs;
+            if w.direction_count > 4 {
+                let h = w.directions;
+                let next = |d: u8, cw: bool| match (cw, d) {
+                    (true, 7) => 4,
+                    (true, d) => d + 1,
+                    (false, 4) => 7,
+                    (false, d) => d - 1,
+                };
+                let turned = |cw: bool| (0..4).all(|i| h[i + 1] == next(h[i], cw));
+                if turned(true) || turned(false) {
+                    log::trace!("battle: Fury's rotation (the scene \"bgoodl\")");
+                    w.rotate(false);
+                }
+                w.directions.copy_within(4..13, 0);
+                w.direction_count = 0;
+            }
+            w.gauge_step();
+        }
+        6 => {
+            w.clock.1 = 0.0;
+            w.keys = [false; 2];
+            stop_timer(&mut w.timer);
+            // NkzGetLuluLimitTime clears the time before 7b0470 reads it.
+            w.timer = Timer::default();
+            w.state = 7;
+            return Some((i32::from(w.spells), 0.0, 0.0));
+        }
+        _ => {}
+    }
+    None
+}

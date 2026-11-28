@@ -252,6 +252,12 @@ pub fn on_turn(b: &mut Battle, save: &mut [u8], slot: usize) {
 pub fn open_window(b: &mut Battle, slot: u8, kind: u8) {
     b.records.get_mut(usize::from(slot)).set_u16(0xd24, 1);
     b.commands.overdrive_window = Some((slot, kind));
+    super::limit_windows::open(b, slot, kind);
+    if b.commands.limit_window.is_none() {
+        log::error!(
+            "GAP: battle slot {slot:#x} opened an overdrive window none of the three answers (7b0470 never comes)"
+        );
+    }
     log::trace!("battle: DAT ca07 and the window's camera (MsAtelRequestMagicCamera 0x87) are not modelled");
 }
 
@@ -268,7 +274,9 @@ pub fn window_result(b: &mut Battle, count: i32, gained: f32, base: f32) {
     rec.set_u32(r::TIMED_BONUS_BASE, base.to_bits());
     rec.set_i32(0xd28, count);
     b.commands.overdrive_window = None;
+    b.commands.limit_window = None;
     b.commands.overdrive_result = Some((count, gained, base));
+    log::info!("battle: slot {slot:#x}'s overdrive window gave {count} ({gained:.2} of {base:.2} s left)");
     log::trace!("battle: the result's camera (MsAtelRequestMagicCamera 0x88) is not modelled");
 }
 

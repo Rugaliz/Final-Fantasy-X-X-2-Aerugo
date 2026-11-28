@@ -109,8 +109,9 @@ pub struct FieldView {
     battle_pick: Option<([u16; 2], String)>,
     /// A lost battle ended the game (the stand-in for the game-over screen is shown).
     game_over: bool,
-    /// The result typed for an overdrive's input window (count, gained, base).
-    overdrive_input: (i32, f32, f32),
+    /// The buttons pressed since the last tick while an overdrive window is open (its pad word: the menu's
+    /// triangle T, square Q, L1 Z, R1 C besides confirm, cancel and the d-pad).
+    window_pad: u32,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -274,7 +275,7 @@ impl FieldView {
             session: None,
             battle_pick: None,
             game_over: false,
-            overdrive_input: (0, 0.0, 1.0),
+            window_pad: 0,
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -726,6 +727,28 @@ impl FieldView {
             }
             w
         });
+        if self.session.as_ref().is_some_and(|s| s.event.battle_limit_window().is_some()) {
+            self.window_pad |= ui.input(|i| {
+                let mut w = 0u32;
+                for (keys, bit) in [
+                    (&[egui::Key::Enter, egui::Key::Space][..], 0x20u32),
+                    (&[egui::Key::Backspace][..], 0x40),
+                    (&[egui::Key::Q][..], 0x80),
+                    (&[egui::Key::T][..], 0x10),
+                    (&[egui::Key::Z][..], 0x4),
+                    (&[egui::Key::C][..], 0x8),
+                    (&[egui::Key::W, egui::Key::ArrowUp][..], 0x1000),
+                    (&[egui::Key::D, egui::Key::ArrowRight][..], 0x2000),
+                    (&[egui::Key::S, egui::Key::ArrowDown][..], 0x4000),
+                    (&[egui::Key::A, egui::Key::ArrowLeft][..], 0x8000),
+                ] {
+                    if keys.iter().any(|&k| i.key_pressed(k)) {
+                        w |= bit;
+                    }
+                }
+                w
+            });
+        }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event.state.movie.as_ref().is_some_and(|m| m.playing));
         if self.game && escape && !movie_playing {
@@ -763,8 +786,10 @@ impl FieldView {
                 alt: std::mem::take(&mut self.alt),
                 stick_pressed,
                 walk,
-                pad: 0,
+                pad: std::mem::take(&mut self.window_pad),
                 held: if self.pause_menu { 0 } else { held },
+                right_stick: [0.0, 0.0],
+                analog: false,
             };
             self.tick(input, vfs);
         }
@@ -795,8 +820,6 @@ impl FieldView {
             let mut chosen: Option<u16> = None;
             let mut skip = false;
             let mut back = false;
-            let mut give = false;
-            let overdrive = s.event.battle_overdrive_window();
             let mut pick = self.battle_pick.take();
             egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
                 ui.label(format!(
@@ -868,23 +891,13 @@ impl FieldView {
                         }
                     }
                 }
-                // The technique's input window (891101 / 892020 / 892544) is not ported: this asks for its result.
-                if let Some((slot, kind)) = overdrive {
+                // The overdrive input window (the sim's; drawn here plainly, its menu scenes are not).
+                if let Some(w) = s.event.battle_limit_window() {
                     ui.separator();
-                    ui.label(format!(
-                        "Overdrive input for slot {slot:#04x} (kind {kind:#04x}; the window is not ported):"
-                    ));
-                    ui.add(egui::DragValue::new(&mut self.overdrive_input.0).prefix("count "));
-                    ui.add(egui::DragValue::new(&mut self.overdrive_input.1).speed(0.1).prefix("gained "));
-                    ui.add(egui::DragValue::new(&mut self.overdrive_input.2).speed(0.1).prefix("base "));
-                    give = ui.button("Give the result").clicked();
+                    limit_window_ui(ui, w);
                 }
                 skip = ui.button("End the battle (host)").clicked();
             });
-            if give {
-                let (n, g, base) = self.overdrive_input;
-                s.event.battle_overdrive_result(n, g, base);
-            }
             if back {
                 pick = None;
             }
@@ -1820,4 +1833,55 @@ fn read_prebg_quads(vfs: &Vfs, path: &str) -> Vec<PreBgQuad> {
         out.push(PreBgQuad { scene, layer, z, rect: [x0, y0, x1, y1], uv: [tl, br], texture });
     }
     out
+}
+
+/// A plain drawing of the battle's overdrive input window: Tidus's bar with its zone and cursor, Auron's
+/// buttons, Lulu's spells; the time left.
+fn limit_window_ui(ui: &mut egui::Ui, w: &aerugo_sim::battle::limit_windows::Window) {
+    use aerugo_sim::battle::limit_windows::Kind;
+    ui.label(format!("Time left {:.2} s", w.timer.shown));
+    match w.kind {
+        Kind::Tidus => {
+            ui.label("Swordplay: press confirm with the cursor in the zone.");
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(300.0, 24.0), egui::Sense::hover());
+            let scale = rect.width() / f32::from(w.bar_width.max(1));
+            let x = |v: i16| rect.left() + f32::from(v - w.bar_start) * scale;
+            let p = ui.painter();
+            p.rect_filled(rect, 0.0, egui::Color32::from_gray(40));
+            let zone = egui::Rect::from_x_y_ranges(x(w.zone.0)..=x(w.zone.1), rect.y_range());
+            p.rect_filled(zone, 0.0, egui::Color32::from_rgb(60, 160, 60));
+            let c = x(w.cursor);
+            p.line_segment(
+                [egui::pos2(c, rect.top()), egui::pos2(c, rect.bottom())],
+                (2.0, egui::Color32::WHITE),
+            );
+        }
+        Kind::Auron => {
+            let name = |b: u16| match b {
+                0x10 => "Triangle",
+                0x20 => "Circle",
+                0x40 => "Cross",
+                0x80 => "Square",
+                0x4 => "L1",
+                0x8 => "R1",
+                0x1000 => "Up",
+                0x2000 => "Right",
+                0x4000 => "Down",
+                0x8000 => "Left",
+                _ => "?",
+            };
+            ui.label("Bushido: enter the buttons in order.");
+            ui.horizontal_wrapped(|ui| {
+                for (k, &b) in w.sequence.iter().enumerate() {
+                    let t = egui::RichText::new(name(b));
+                    ui.label(if k < w.entered { t.strong().color(egui::Color32::GREEN) } else { t });
+                }
+            });
+        }
+        Kind::Lulu => {
+            ui.label("Fury: turn the right stick (or press left, then right) for more spells.");
+            ui.label(format!("Spells {}", w.spells));
+            ui.add(egui::ProgressBar::new(f32::from(w.gauge) / 192.0));
+        }
+    }
 }

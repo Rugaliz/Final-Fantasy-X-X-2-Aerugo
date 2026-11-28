@@ -27,6 +27,8 @@ const XOR: [u16; 68] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RngStreams {
     pub state: [u32; 68],
+    /// The master generator after the seeding (DAT c42200, 7989a0), which a few draws still use.
+    pub master: u32,
 }
 
 impl Default for RngStreams {
@@ -47,7 +49,15 @@ impl RngStreams {
             master & 0x7FFF_FFFF
         };
         draw();
-        RngStreams { state: std::array::from_fn(|_| draw()) }
+        let state = std::array::from_fn(|_| draw());
+        RngStreams { state, master }
+    }
+
+    /// 7989a0: the master generator's next value.
+    pub fn next_master(&mut self) -> u32 {
+        let v = self.master.wrapping_mul(0x5D58_8B65).wrapping_add(0x3C35);
+        self.master = (((v as i32) >> 16) as u32).wrapping_add(v << 16);
+        self.master & 0x7FFF_FFFF
     }
 
     /// The next value of stream `i`.

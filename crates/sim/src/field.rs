@@ -633,6 +633,10 @@ pub struct Input {
     pub held: u32,
     /// Cancel held: the player walks instead of running.
     pub walk: bool,
+    /// The right stick, −1..1 (x right, y forward), and whether a pad with sticks is there (Lulu's Fury window
+    /// reads it; without one it takes left / right presses).
+    pub right_stick: [f32; 2],
+    pub analog: bool,
 }
 
 /// A value moving linearly to a target over a number of ticks (the original's interpolated character values).
@@ -2912,6 +2916,7 @@ impl Event {
         // A battle starts at the start of the next frame and holds the field's scripts until the host ends it
         // (the original runs the battle's own script meanwhile; one field worker keeps going for the first four
         // frames, which is not modelled).
+        let window_pad = (pad_word_of(&self.state.input), self.state.input);
         if let Some((_, started)) = &mut self.state.battle {
             *started = true;
             // The battle's scripts run (the rest of the battle's frame is not ported yet).
@@ -2928,6 +2933,19 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
+                // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
+                if battle.commands.limit_window.is_some() {
+                    let i = window_pad.1;
+                    let byte = |v: f32| (128.0 + v.clamp(-1.0, 1.0) * 127.0) as u8;
+                    let input = crate::battle::limit_windows::WindowInput {
+                        pressed: window_pad.0,
+                        stick: [byte(i.right_stick[0]), byte(-i.right_stick[1])],
+                        analog: i.analog,
+                        now: self.tick as f32 / 30.0,
+                    };
+                    crate::battle::limit_windows::frame(battle, &input);
+                }
                 if let Some(t) = self.state.stat_tables.clone() {
                     for chr in std::mem::take(&mut battle.save_param_requests) {
                         crate::stats::set_save_param(&t, &mut globals[0], &mut self.state.stats, chr);
@@ -3144,12 +3162,18 @@ impl Event {
     }
 
     /// An overdrive's input window open (the slot and the technique's input kind, kernel +0x58): the command
-    /// waits for [`Event::battle_overdrive_result`].
+    /// waits for its result (the window itself runs in the battle's frame on the pad; see
+    /// [`Event::battle_limit_window`]).
     pub fn battle_overdrive_window(&self) -> Option<(u8, u8)> {
         self.state.battle_state.as_ref().and_then(|b| b.commands.overdrive_window)
     }
 
-    /// The overdrive window's result (7b0470): the count (0 failed; Fury's spells cast), and the timed bonus's
+    /// The open overdrive window's state (for drawing it).
+    pub fn battle_limit_window(&self) -> Option<&crate::battle::limit_windows::Window> {
+        self.state.battle_state.as_ref().and_then(|b| b.commands.limit_window.as_ref())
+    }
+
+    /// The overdrive window's result given directly, closing the window (7b0470): the count (0 failed; Fury's spells cast), and the timed bonus's
     /// gained and base values.
     pub fn battle_overdrive_result(&mut self, count: i32, gained: f32, base: f32) {
         if let Some(b) = self.state.battle_state.as_mut() {
@@ -4438,10 +4462,14 @@ fn register_menus(n: &mut Natives<FieldState>) {
 
 /// The pad word the scripts read this tick.
 fn pad_word(g: &FieldState) -> u32 {
-    if g.input.pad != 0 {
-        return g.input.pad;
+    pad_word_of(&g.input)
+}
+
+/// The pad word of one tick's input.
+pub(crate) fn pad_word_of(i: &Input) -> u32 {
+    if i.pad != 0 {
+        return i.pad;
     }
-    let i = &g.input;
     let mut w = 0;
     w |= if i.confirm { 0x20 } else { 0 };
     w |= if i.cancel { 0x40 } else { 0 };

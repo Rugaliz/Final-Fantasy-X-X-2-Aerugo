@@ -44,6 +44,8 @@ pub struct Commands {
     /// host gave (7b0470: the count, the gained and base values of the timed bonus).
     pub overdrive_window: Option<(u8, u8)>,
     pub overdrive_result: Option<(i32, f32, f32)>,
+    /// The overdrive input window's own state while it is open (the battle menu's).
+    pub limit_window: Option<super::limit_windows::Window>,
 }
 
 impl Default for Commands {
@@ -57,6 +59,7 @@ impl Default for Commands {
             paused: None,
             overdrive_window: None,
             overdrive_result: None,
+            limit_window: None,
         }
     }
 }
