@@ -61,6 +61,20 @@ impl EffectApi for BattleEngine<'_> {
     fn target_list(&mut self, slot: u8) -> Vec<u8> {
         crate::battle::effects::target_list(self.b, slot)
     }
+    fn target_random_list(&mut self, slot: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        for t in self.target_list(slot) {
+            let n = self.damage_info(slot, t)[0];
+            for _ in 0..n.max(0) {
+                if out.len() < 0x40 {
+                    out.push(t);
+                } else {
+                    log::error!("battle: MsGetTargetRandomList over 0x40 entries (MsBattleError)");
+                }
+            }
+        }
+        out
+    }
     fn chr_handle(&self, slot: u8) -> u32 {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS && self.b.bodies.get(s).is_some() { s as u32 + 1 } else { 0 }
@@ -368,6 +382,14 @@ impl EffectApi for BattleEngine<'_> {
         let (code, _, _, left) =
             crate::battle::hits::damage_result(self.b, usize::from(attacker), usize::from(target));
         (code, left)
+    }
+    fn set_chr_motion_speed(&mut self, handle: u32, v: u16) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u16(0x750, v);
+            gap_once(
+                "a body's +0x750 motion speed (Ch_SetMotionSpeed) is kept but not read by the motion player",
+            );
+        }
     }
     fn chr_step(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };

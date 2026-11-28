@@ -195,6 +195,9 @@ pub struct Machine {
     pub magic: u32,
     /// DAT 011a006e: the overlay's flags opcode 52 tests (cleared at the start, 7ff960).
     pub overlay_flags: u8,
+    /// DAT 011a0063 (and its opposite DAT ccb9d0 the renderer reads): the bodies' shadow switch (7ff090; 1 at
+    /// the start).
+    pub shadow_switch: bool,
 }
 
 impl Default for Machine {
@@ -218,6 +221,7 @@ impl Default for Machine {
             texture_variant: 0,
             magic: u32::MAX,
             overlay_flags: 0,
+            shadow_switch: true,
         }
     }
 }
@@ -335,13 +339,25 @@ impl Machine {
         }
         let slot = id as u8;
         let kind = if (id >> 8) as u8 == 2 { api.effect_number() } else { u32::MAX };
-        if kind.wrapping_sub(0x88) < 8 {
-            log::error!("GAP: ET bind {id:#x}: the random target list (MsGetTargetRandomList) is not ported");
-        }
-        let list = api.target_list(slot);
+        // MsGetTargetRandomList (no shuffle) for effect numbers 0x88..0x8f: each target as many times as its hits.
+        let list =
+            if kind.wrapping_sub(0x88) < 8 { api.target_random_list(slot) } else { api.target_list(slot) };
         b.count = list.len() as u8;
         for (k, &t) in list.iter().take(8).enumerate() {
             b.targets[k] = t;
+        }
+        // The copy runs on past the eight targets: over the caster (written after), the file slot and +0x1d.
+        if let Some(&v) = list.get(12) {
+            b.file = v;
+        }
+        if let Some(&v) = list.get(13) {
+            b.byte_1d = v;
+        }
+        if list.len() > 16 {
+            log::error!(
+                "ET: bind {id:#x}: {} targets overrun the bind table's next entry (7feba0)",
+                list.len()
+            );
         }
         b.caster = slot;
         b.active = 1;

@@ -28,6 +28,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_done(&mut self, id: u32);
     /// 0x368 MsGetTargetList(slot): the attacker's targets in the order the battle lists them.
     fn target_list(&mut self, slot: u8) -> Vec<u8>;
+    /// MsGetTargetRandomList(slot, list, 0): the targets, each once per hit it takes (MsGetDamageInfo), up to 0x40.
+    fn target_random_list(&mut self, slot: u8) -> Vec<u8>;
     /// 0x35c MsGetChrHandle(slot): a handle for the slot's character (0: none).
     fn chr_handle(&self, slot: u8) -> u32;
     /// 0x418 Sg_GetPlayerPos(handle).
@@ -192,6 +194,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_number(&self) -> u32;
     /// MsGetDamageResult(attacker, target): the result code of the next hit, and how many buffers still hold hits.
     fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32);
+    /// Ch_SetMotionSpeed(handle, v): the body's +0x750.
+    fn set_chr_motion_speed(&mut self, handle: u32, v: u16);
     /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
     fn chr_step(&self, handle: u32) -> [f32; 3];
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).

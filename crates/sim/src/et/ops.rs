@@ -1479,6 +1479,276 @@ pub fn run(
                 _ => pc,
             }
         }
+        // ope_anm (24 / 25): the object an OEF2 kind-4 shape (kind 1, +0xe0; +0xe4 its frames at +0x10, +0xe8 its
+        // first frame, +0xec 0x0200ffff, +0xf0 0x200, +0xf2 0x100), +0xc0 0x480080, +0xa8 / +0xa9 the word's
+        // bits 13 / 9, +0xaa the opcode's low bit, drawn.
+        0x24 | 0x25 => {
+            let file = m.u32(ctx + frame::HEADER + header::FILES + u32::from(m.u8(obj + object::FILE)) * 4);
+            let shape = oef2_get(m, file, 4, u32::from(m.u16(pc + 2)));
+            m.set_u8(obj + 0xbb, 1);
+            m.set_u32(obj + 0xe0, shape);
+            m.set_u32(obj + 0xc0, 0x48_0080);
+            m.set_u32(obj + 0xc4, 0);
+            m.set_u32(obj + 0xf2, 0x100);
+            m.set_u8(obj + 0xa8, ((word as i16) >> 13) as u8 & 7);
+            m.set_u8(obj + 0xa9, ((word as i16) >> 9) as u8 & 7);
+            m.set_u8(obj + 0xaa, op - 0x24);
+            draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+            m.set_u32(obj + 0xe4, shape + 0x10);
+            m.set_u32(obj + 0xe8, rel(shape, s16(m, shape, 0x10)));
+            m.set_u16(obj + 0xf0, 0x200);
+            m.set_u32(obj + 0xec, 0x0200_ffff);
+            pc + 4
+        }
+        // 29 (8088c0): 0 a texture loaded at once; 1 / 2 the bodies' shadow switch (7ff090); 4 a body's texture
+        // from OEF2 kind 9; 5 its texture animation off.
+        0x29 => match word & 0xf000 {
+            0 => {
+                log::trace!(
+                    "ET: texture {} loaded at once (op_oef2_texture_load): the renderer's",
+                    m.u16(pc + 2)
+                );
+                pc + 4
+            }
+            0x1000 | 0x2000 => {
+                let on = word & 0xf000 == 0x1000;
+                machine.shadow_switch = on;
+                log::error!(
+                    "GAP: ET opcode 29: the bodies' part masks bit 1 (7ff090 over DAT 012a22cc) are not ported"
+                );
+                pc + 2
+            }
+            0x4000 => {
+                log::error!(
+                    "GAP: ET opcode 29 4: a body's texture from the file (83cd50, summon textures) is not ported"
+                );
+                pc + 6
+            }
+            0x5000 => {
+                log::trace!("ET: a body's texture animation off (Ch_TextureAnimSetEnable): the renderer's");
+                pc + 2
+            }
+            _ => pc,
+        },
+        // 36 (819c90): the scaled place between two objects by a field / 4096 (0: field +0x30 + 4·s16, objects u16,
+        // u16; 1: objects u16, u16, the field at u8 and a height at u8 / 16).
+        0x36 => {
+            let head = ctx + frame::HEADER;
+            let (a, b, t, up) = match word & 0xf000 {
+                0 => {
+                    let a = no_get(machine, m, head, obj, m.u16(pc + 4));
+                    let b = no_get(machine, m, head, obj, m.u16(pc + 6));
+                    (a, b, m.f32(rel(obj + 0x30, s16(m, pc, 2) * 4)), 0.0f32)
+                }
+                0x1000 => {
+                    let a = no_get(machine, m, head, obj, m.u16(pc + 2));
+                    let b = no_get(machine, m, head, obj, m.u16(pc + 4));
+                    let t = m.f32(obj + u32::from(m.u8(pc + 6)));
+                    let h = m.u8(pc + 7);
+                    (a, b, t, if h == 0 { 0.0 } else { m.f32(obj + u32::from(h)) * 0.0625 })
+                }
+                _ => return Some(pc),
+            };
+            let k = f64::from(0.000_244_140_62f32) * f64::from(t);
+            let from: [f32; 3] = std::array::from_fn(|i| m.f32(a + 0x90 + i as u32 * 4));
+            let to: [f32; 3] = std::array::from_fn(|i| m.f32(b + 0x90 + i as u32 * 4));
+            let d: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+            m.set_f32(obj + 0x90, (k * f64::from(d[0]) + f64::from(from[0])) as f32);
+            m.set_f32(obj + 0x98, (k * f64::from(d[2]) + f64::from(from[2])) as f32);
+            m.set_f32(obj + 0x94, (f64::from(up) + f64::from(from[1]) + k * f64::from(d[1])) as f32);
+            pc + 8
+        }
+        // 37 (81afa0): fields cleared: 0 the turn and place, 1 the place's xyz, 2 the turn's xyz (each then the
+        // kind's step), 4 the velocities and accelerations, 5 / 6 the second / first velocity and acceleration xyz.
+        0x37 => {
+            let zero = |m: &mut Space, at: &[u32]| {
+                for &a in at {
+                    m.set_u32(obj + a, 0);
+                }
+            };
+            let step = match word & 0xf000 {
+                0 => {
+                    zero(m, &[0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x48, 0x4c]);
+                    true
+                }
+                0x1000 => {
+                    zero(m, &[0x40, 0x44, 0x48]);
+                    true
+                }
+                0x2000 => {
+                    zero(m, &[0x30, 0x34, 0x38]);
+                    true
+                }
+                0x4000 => {
+                    for k in 0..16 {
+                        m.set_u32(obj + 0x50 + k * 4, 0);
+                    }
+                    false
+                }
+                0x5000 => {
+                    zero(m, &[0x60, 0x64, 0x68, 0x80, 0x84, 0x88]);
+                    false
+                }
+                0x6000 => {
+                    zero(m, &[0x50, 0x54, 0x58, 0x70, 0x74, 0x78]);
+                    false
+                }
+                _ => false,
+            };
+            if step {
+                kind_step(machine, m, ctx, obj, pc);
+            }
+            pc + 2
+        }
+        // opu_motion_etc (41): 0 the body's motion speed (+0x750); 1 / 2 its effect motion ended (MsEffectEndMotion
+        // 0, or by the table c48e28[u16]).
+        0x41 => {
+            let slot = m.u8(obj + object::TARGET);
+            match word & 0xf000 {
+                0 => {
+                    let h = machine.chr(slot, api);
+                    if let Some(a) = api.as_deref_mut() {
+                        a.set_chr_motion_speed(h, m.u16(pc + 2));
+                    }
+                    pc + 4
+                }
+                0x1000 => {
+                    if let Some(a) = api.as_deref_mut() {
+                        a.end_motion(slot, 0);
+                    }
+                    pc + 2
+                }
+                0x2000 => {
+                    let how = END_MOTIONS.get(usize::from(m.u16(pc + 2))).copied().unwrap_or_else(|| {
+                        log::error!("ET: opcode 41 2 reads past the end-motion table (c48e28)");
+                        0
+                    });
+                    if let Some(a) = api.as_deref_mut() {
+                        a.end_motion(slot, how);
+                    }
+                    pc + 4
+                }
+                _ => pc,
+            }
+        }
+        // opu_mdmap (54): the map model drawn by the effect (908420 / a69300): the renderer's.
+        0x54 => match word & 0xf000 {
+            0 | 0x1000 => {
+                log::trace!("ET: the map model draw (opu_mdmap) is the renderer's");
+                pc + 2
+            }
+            _ => pc,
+        },
+        // opu_damage_motion (56): the damage motion 5 (0) / 6 (1) of the bind's first target, or (bit 11) the body.
+        0x56 => {
+            let motion = match word & 0xf000 {
+                0 => 5,
+                0x1000 => 6,
+                _ => {
+                    log::error!(
+                        "ET: opcode 56 {:x}: the original passes the context's address as the motion",
+                        word >> 12
+                    );
+                    ctx as i32
+                }
+            };
+            let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+            let t = if word & 0x800 == 0 { b.targets[0] } else { m.u8(obj + object::TARGET) };
+            if let Some(a) = api.as_deref_mut() {
+                a.damage_motion(t, motion, 1);
+            }
+            pc + 2
+        }
+        // 5a (81b4d0): the object's kind (u8) and its two objects (+0xa0 / +0xa2); kinds 8 / 9 take their place from
+        // the scaled place × 16, kind 11 its start (+0xa4, +0x44, +0x48) from the scaled place.
+        0x5a => {
+            let kind = m.u8(pc + 2);
+            m.set_u8(obj + object::KIND, kind);
+            let (a, b) = (m.u16(pc + 4), m.u16(pc + 6));
+            m.set_u16(obj + 0xa0, a);
+            m.set_u16(obj + 0xa2, b);
+            if kind == 8 || kind == 9 {
+                for k in 0..3 {
+                    let v = m.f32(obj + 0x90 + k * 4);
+                    m.set_f32(obj + 0x40 + k * 4, v * 16.0);
+                }
+            } else if kind == 0xb {
+                let (x, y, z) = (m.u32(obj + 0x90), m.u32(obj + 0x94), m.u32(obj + 0x98));
+                m.set_u32(obj + 0xa4, x);
+                m.set_u32(obj + 0x44, y);
+                m.set_u32(obj + 0x48, z);
+            }
+            pc + 8
+        }
+        // opu_rgba_en (38): the body's colours: 0 its colour (or with bit 11 / header +0xc0 1 its status colour)
+        // from the place field × 255, 1 / 2 / 5 its brightness by s16 / a field / 128 (within 0..1.99), 3 the
+        // status colour, 4 the object's colour (+0xc8) from the body's shade, 6 the background's. The bodies' colour
+        // state is the renderer's and the status table is not ported: loud, the operands kept.
+        0x38 => match word & 0xf000 {
+            0 | 0x3000 | 0x4000 | 0x6000 => {
+                log::error!(
+                    "GAP: ET opcode 38 {:x}: the bodies' colours (opus_chara_rgba_set, the ET status table, Ch_DrawCalcShade) are not ported",
+                    word >> 12
+                );
+                pc + 2
+            }
+            0x1000 | 0x2000 | 0x5000 => {
+                log::error!("GAP: ET opcode 38 {:x}: a body's brightness (82ae30) is not ported", word >> 12);
+                pc + 6
+            }
+            _ => pc,
+        },
+        // 5d (80af70): 0 one object per bind target (list word >> 12 & 3, thread 0 at pc + s16), each on its target,
+        // ids from the header's counter rounded up to 0x10 (+0x10 after); 4 one object (as 32) with id s16 + this +0x1a.
+        0x5d => match word & 0xc000 {
+            0 => {
+                let head = ctx + frame::HEADER;
+                let mut base = m.u16(head + 2).wrapping_add(0x10) & 0xfff0;
+                if base > 0xff7f {
+                    base = 0x8000;
+                }
+                let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                for k in 0..u32::from(b.count) {
+                    let new = if m.u16(ctx + 0x212) == 0 {
+                        let list = u32::from(word >> 12) & 3;
+                        let index = new_object(m, head, list);
+                        if index < 0 {
+                            log::error!("ET: no free object for opcode 5d (801700 gives −1)");
+                        }
+                        let new = (index as i32 as u32)
+                            .wrapping_mul(0x100)
+                            .wrapping_add(m.u32(head + header::OBJECTS));
+                        clear_object(m, new);
+                        copy_object(m, head, new, obj);
+                        let count = m.u16(head + 2);
+                        m.set_u16(new + 0x1a, count);
+                        let next = count.wrapping_add(1);
+                        m.set_u16(head + 2, if next > 0xffef { 0x8000 } else { next });
+                        m.set_u32(new + object::THREADS, rel(pc, s16(m, pc, 2)));
+                        new
+                    } else {
+                        ctx
+                    };
+                    m.set_u32(ctx, new);
+                    let t = b.targets.get(k as usize).copied().unwrap_or_else(|| {
+                        log::error!("ET: opcode 5d: target {k} past the bind's eight");
+                        0
+                    });
+                    m.set_u8(new + object::TARGET, t);
+                    m.set_u16(new + 0x1a, (k as u16).wrapping_add(base));
+                }
+                m.set_u16(head + 2, base.wrapping_add(0x10));
+                pc + 4
+            }
+            0x4000 => {
+                run(machine, m, ctx, pc, 0x32, api, hooks);
+                let new = m.u32(ctx);
+                let v = m.u16(pc + 4).wrapping_add(m.u16(obj + 0x1a));
+                m.set_u16(new + 0x1a, v);
+                pc + 6
+            }
+            _ => pc,
+        },
         // 32 (80ae30): a new object (in list word >> 12 & 3) from this one, its thread 0 at pc + s16; the frame's
         // first word keeps it (the next opcodes' "last object").
         0x32 => {
@@ -2066,6 +2336,9 @@ fn texture_variant(v: &mut u32, magic: u32, a: u16, b: i16) {
         _ => {}
     }
 }
+
+/// MsEffectEndMotion's modes by index (DAT c48e28; opcode 41 2).
+const END_MOTIONS: [i32; 7] = [1, 2, 0, 5, 4, 3, 0];
 
 /// The vector fields the vector opcodes address (DAT c49388): +0x30 turn, +0x40 place, +0x50 / +0x60 velocities,
 /// +0x70 / +0x80 accelerations; the last two entries 0.
