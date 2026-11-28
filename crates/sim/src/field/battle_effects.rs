@@ -357,6 +357,33 @@ impl EffectApi for BattleEngine<'_> {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS { self.b.records.get(s).u8_at(0x3f4) } else { 0 }
     }
+    fn record_u8(&self, slot: u8, at: usize) -> u8 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u8_at(at) } else { 0 }
+    }
+    fn effect_number(&self) -> u32 {
+        self.b.commands.effect_id
+    }
+    fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32) {
+        let (code, _, _, left) =
+            crate::battle::hits::damage_result(self.b, usize::from(attacker), usize::from(target));
+        (code, left)
+    }
+    fn water_height(&self) -> f32 {
+        gap_once("the battle's water surface (Sg_GetSuimen, DAT 013009d8) is not kept");
+        0.0
+    }
+    fn battle_facing(&self, slot: u8) -> f32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { crate::battle::places::battle_facing(self.b.records.get(s)) } else { 0.0 }
+    }
+    fn formation_special(&self) -> bool {
+        self.b.special()
+    }
+    fn chosen(&self, slot: u8) -> bool {
+        let s = usize::from(slot);
+        s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0xdda) != 0
+    }
     fn set_hold_switch(&mut self, on: bool) {
         gap_once("the battle's DAT 112c9d6 switch (788b20) has no reader ported");
         log::trace!("battle: DAT 112c9d6 = {on}");

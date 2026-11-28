@@ -170,8 +170,6 @@ pub struct Machine {
     pub depth: u32,
     /// The ET debug switch (DAT 2322790): off in the game.
     pub debug: bool,
-    /// The current command's kind (DAT 112c8e8, read by 787bf0 for battle ids).
-    pub command_kind: u32,
     /// Print every opcode run (AERUGO_ET_TRACE, a development switch).
     pub trace: bool,
     /// DAT 012a8100: the bodies by index (0xf0); in the battle the first 0x20 are the battle's (7fe200:
@@ -195,6 +193,8 @@ pub struct Machine {
     pub texture_variant: u32,
     /// The magic file the machine runs (DAT c64ca0; −1 none).
     pub magic: u32,
+    /// DAT 011a006e: the overlay's flags opcode 52 tests (cleared at the start, 7ff960).
+    pub overlay_flags: u8,
 }
 
 impl Default for Machine {
@@ -207,7 +207,6 @@ impl Default for Machine {
             bind_owners: vec![0; 256],
             depth: 0,
             debug: false,
-            command_kind: 0,
             trace: std::env::var_os("AERUGO_ET_TRACE").is_some(),
             chrs: vec![0; 0xf0],
             latch: 0,
@@ -218,6 +217,7 @@ impl Default for Machine {
             tex_queue: std::collections::VecDeque::new(),
             texture_variant: 0,
             magic: u32::MAX,
+            overlay_flags: 0,
         }
     }
 }
@@ -228,6 +228,34 @@ impl Machine {
         if !m.regions.iter().any(|r| r.base == FRAMES) {
             m.regions
                 .push(crate::ppp::Region { base: FRAMES, bytes: vec![0; (FRAME * FRAME_DEPTH) as usize] });
+        }
+    }
+
+    /// 7fe6c0: instance 1's lists ended (every entry −1), then, for bind `bind` owned by one of its objects, the
+    /// binds of its id freed and its effect done (btl_on_event_done).
+    pub fn end_lists(&mut self, m: &mut Space, bind: i32, api: &mut Option<&mut (dyn EffectApi + '_)>) {
+        let inst = self.instances[1];
+        if inst != 0 {
+            let n = u32::from(m.u16(inst + header::COUNT) >> 3) * 8;
+            for list in [header::RUN_LIST, header::DRAW_LIST, header::LIST_C, header::LIST_D] {
+                let at = m.u32(inst + list);
+                for k in 0..n {
+                    m.set_u16(at + k * 2, 0xffff);
+                }
+            }
+        }
+        if bind < 0 {
+            log::error!("GAP: ET 7fe6c0 with no bind (the search for instance 1's bind) is not ported");
+            return;
+        }
+        let Some(&owner) = self.bind_owners.get(bind as usize) else { return };
+        let objects = if inst != 0 { m.u32(inst + header::OBJECTS) } else { 0 };
+        if objects <= owner && owner <= objects.wrapping_add(0x4000_0000) && inst != 0 {
+            let id = self.binds[bind as usize].id;
+            self.free_binds(id);
+            if let Some(a) = api.as_deref_mut() {
+                a.effect_done(id);
+            }
         }
     }
 
@@ -306,7 +334,7 @@ impl Machine {
             return i as i32;
         }
         let slot = id as u8;
-        let kind = if (id >> 8) as u8 == 2 { self.command_kind } else { u32::MAX };
+        let kind = if (id >> 8) as u8 == 2 { api.effect_number() } else { u32::MAX };
         if kind.wrapping_sub(0x88) < 8 {
             log::error!("GAP: ET bind {id:#x}: the random target list (MsGetTargetRandomList) is not ported");
         }

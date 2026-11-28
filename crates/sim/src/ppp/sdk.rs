@@ -186,6 +186,20 @@ pub trait EffectApi: std::fmt::Debug {
     fn motion_done(&self, slot: u8) -> u8;
     /// 788b20: the battle's DAT 112c9d6 switch.
     fn set_hold_switch(&mut self, on: bool);
+    /// btl_get_chr(slot)[at]: a byte of the slot's battle record (0 for a slot not in the battle).
+    fn record_u8(&self, slot: u8, at: usize) -> u8;
+    /// 787be0: the effect number the battle read last (DAT 112c8e8).
+    fn effect_number(&self) -> u32;
+    /// MsGetDamageResult(attacker, target): the result code of the next hit, and how many buffers still hold hits.
+    fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32);
+    /// Sg_GetSuimen: the water surface's height (DAT 013009d8).
+    fn water_height(&self) -> f32;
+    /// 7948a0: the record's battle facing (+0x514 by its +0x511).
+    fn battle_facing(&self, slot: u8) -> f32;
+    /// 7821e0: the formation's special flag (DAT 112c9ce).
+    fn formation_special(&self) -> bool;
+    /// 787c10: the record's +0xdda (a target the command chose).
+    fn chosen(&self, slot: u8) -> bool;
 }
 
 /// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).

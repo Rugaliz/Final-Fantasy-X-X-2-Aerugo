@@ -61,7 +61,8 @@ pub fn run(
             m.set_u8(ctx + frame::YIELD, 1);
             m.set_u16(ctx + frame::OBJECT_INDEX, 0);
             m.set_u16(ctx + frame::POSITION, 0);
-            log::error!("GAP: ET 7fe6c0 (the end of every list of instance 1) is not ported");
+            let bind = m.u16(obj + object::BIND);
+            machine.end_lists(m, i32::from(bind), api);
             return None;
         }
         // 02: jump.
@@ -211,7 +212,11 @@ pub fn run(
                 _ => return Some(pc),
             };
             if let Some(a) = api.as_deref_mut() {
-                a.set_damage_all(bind.id as u8, i32::from(target), (u32::from(word) & 0x800) >> 10);
+                let left =
+                    a.set_damage_all(bind.id as u8, i32::from(target), (u32::from(word) & 0x800) >> 10);
+                if machine.trace {
+                    eprintln!("ET hit: bind {:#x} on {target:#x} ({} targets): {left}", bind.id, bind.count);
+                }
             }
             pc + 2
         }
@@ -799,6 +804,682 @@ pub fn run(
                 0xc000 => {
                     log::error!("GAP: ET opcode 2b c (8863f0 / 886b40) is not ported");
                     pc + 4
+                }
+                _ => pc,
+            }
+        }
+        // MsGetChrPos (5f): the object's place (+0x40, × 16; +0x90 its sixteenth) from its body: 0 its place, 1 its
+        // root bone's x / z at its place's height less half its height (battle, not raised), 2 / 5 the centre of
+        // the bind's targets (5: those chosen), 3 its battle place, 4 its place, raised by half its height when
+        // raised (not slot 0), 6 / 7 its option point 0x10 / 0x11, 8 the centre of the battle's list 0x10.
+        0x5f => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+            let place = |a: &Option<&mut (dyn EffectApi + '_)>, h: u32| -> [f32; 4] {
+                match (a, h) {
+                    (Some(a), h) if h != 0 => {
+                        let p = a.chr_position(h);
+                        [p[0], p[1], p[2], 0.0]
+                    }
+                    _ => [0.0; 4],
+                }
+            };
+            let height = |a: &Option<&mut (dyn EffectApi + '_)>| -> f32 {
+                if !battle {
+                    log::error!("GAP: ET a field body's height (MsGetChrHeight) is not ported");
+                    return 0.0;
+                }
+                a.as_deref().map_or(0.0, |a| a.chr_height(slot))
+            };
+            let raised = |a: &Option<&mut (dyn EffectApi + '_)>| {
+                battle && a.as_deref().is_some_and(|a| a.height_mode(slot) != 0 || a.formation_special())
+            };
+            let centre = |a: &Option<&mut (dyn EffectApi + '_)>, slots: &[u8]| -> [f32; 4] {
+                let (mut x, mut y, mut z, mut n) = (0.0f32, 0.0f32, 0.0f32, 0);
+                for &t in slots {
+                    let p = place(a, machine.chr(t, a));
+                    n += 1;
+                    x += p[0];
+                    y += p[1];
+                    z += p[2];
+                }
+                let f = n as f32;
+                [x / f, y / f, z / f, 0.0]
+            };
+            let mut p = [0.0f32; 4];
+            let mut scale = true;
+            match word & 0xf000 {
+                0 => p = place(api, handle),
+                0x1000 => {
+                    let h = height(api);
+                    p = place(api, handle);
+                    if battle && !raised(api) {
+                        p[1] -= (f64::from(h) * 0.5) as f32;
+                    }
+                    let bone = api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, 3));
+                    p[0] = bone[0];
+                    p[2] = bone[2];
+                    for k in 0..3 {
+                        m.set_f32(obj + 0x40 + k * 4, p[k as usize] * 16.0);
+                    }
+                    scale = false;
+                }
+                0x2000 | 0x5000 => {
+                    let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                    let chosen = word & 0xf000 == 0x5000;
+                    let slots: Vec<u8> = b.targets[..usize::from(b.count).min(8)]
+                        .iter()
+                        .copied()
+                        .filter(|&t| !chosen || api.as_deref().is_some_and(|a| a.chosen(t)))
+                        .collect();
+                    p = centre(api, &slots);
+                }
+                0x3000 => p = api.as_deref().map_or([0.0; 4], |a| a.home_place(slot)),
+                0x4000 => {
+                    p = place(api, handle);
+                    let h = height(api);
+                    // 800b40 is handed the slot where the battle flag goes: slot 0 is never raised.
+                    if slot != 0
+                        && api.as_deref().is_some_and(|a| a.height_mode(slot) != 0 || a.formation_special())
+                    {
+                        p[1] += (f64::from(h) * 0.5) as f32;
+                    }
+                }
+                0x6000 | 0x7000 => {
+                    let point = if word & 0x1000 != 0 { 0x11 } else { 0x10 };
+                    p = api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, point));
+                }
+                0x8000 => {
+                    let list = api.as_deref().map_or(Vec::new(), |a| a.battle_list(0x10));
+                    p = centre(api, &list);
+                }
+                _ => scale = false,
+            }
+            if scale {
+                for k in 0..3 {
+                    m.set_f32(obj + 0x40 + k * 4, p[k as usize] * 16.0);
+                }
+            }
+            for k in 0..3 {
+                let v = m.f32(obj + 0x40 + k * 4);
+                m.set_f32(obj + 0x90 + k * 4, v * 0.0625);
+            }
+            pc + 2
+        }
+        // 0a..0f (818410) / d6..db (819fd0) / e0 (818a30): a vector field of the object (+0x30, +0x40, .., +0x80 by
+        // the opcode; e0 by the word's bits 9..11) set or added from s16 operands × the table's scale / 4096, one per
+        // bit 12..15 set; bit 9 (not e0) goes on into the object's kind.
+        0x0a..=0x0f | 0xd6..=0xdb | 0xe0 => {
+            let (index, add, table) = match op {
+                0x0a..=0x0f => (u32::from(op - 0x0a), false, &SET_SCALES),
+                0xe0 => ((u32::from(word) >> 9) & 7, false, &E0_SCALES),
+                _ => (u32::from(op - 0xd6), true, &SET_SCALES),
+            };
+            let field = obj + u32::from(VECTOR_FIELDS[index as usize]);
+            let scale = table[index as usize];
+            let mut vals: [f32; 4] = std::array::from_fn(|k| {
+                (scale[k].wrapping_mul(s16(m, pc, 2 + 2 * k as u32)) as f32) * 0.000_244_140_62
+            });
+            let mut at = pc + 2;
+            for k in 0..4u32 {
+                if word & (0x1000 << k) != 0 {
+                    let v = if add { m.f32(field + k * 4) + vals[0] } else { vals[0] };
+                    m.set_f32(field + k * 4, v);
+                    vals.rotate_left(1);
+                    at += 2;
+                }
+            }
+            if op != 0xe0 && word & 0x200 != 0 {
+                return kind_step(m, obj, at);
+            }
+            at
+        }
+        // 12..17 (81a4a0): a vector field added to by random amounts: four vector-unit draws in (−1, 1) × s16 × the
+        // scale / 4096, one per bit 12..15 (bit 11: the first draw's amount on every axis set); bit 9 goes on into
+        // the object's kind.
+        0x12..=0x17 => {
+            let index = usize::from(op - 0x12);
+            let field = obj + u32::from(VECTOR_FIELDS[index]);
+            let scale = SET_SCALES[index];
+            let vu = hooks.vu();
+            let mut l = if vu.on {
+                let s = vu.seed;
+                f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
+            } else {
+                1.0
+            };
+            vu.on = true;
+            let mut draws = [0f32; 4];
+            for (k, d) in draws.iter_mut().enumerate() {
+                *d = l * 2.0 - 3.0;
+                let next = l - 1.887_241_4;
+                if k < 3 {
+                    let s = next.to_bits();
+                    l = f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1);
+                } else {
+                    vu.seed = next.to_bits();
+                }
+            }
+            let amounts: [f32; 4] = std::array::from_fn(|k| {
+                let a = i32::from(scale[k] as i16).wrapping_mul(s16(m, pc, 2 + 2 * k as u32));
+                (f64::from(draws[k]) * f64::from(a as f32) * 0.000_244_140_62) as f32
+            });
+            let base: [f32; 4] = std::array::from_fn(|k| m.f32(field + k as u32 * 4));
+            let mut queue = amounts;
+            let mut at = pc + 2;
+            let mut adds = [0f32; 4];
+            if word & 0x1000 != 0 {
+                adds[0] = queue[0];
+                queue.rotate_left(1);
+                at = pc + 4;
+            }
+            for (k, bit) in [(1, 0x2000), (2, 0x4000)] {
+                if word & bit != 0 {
+                    adds[k] = queue[0];
+                    queue.rotate_left(1);
+                    at += 2;
+                }
+            }
+            if word & 0x8000 != 0 {
+                adds[3] = queue[0];
+                at += 2;
+            }
+            if word & 0x800 == 0 {
+                for k in 0..4 {
+                    m.set_f32(field + k as u32 * 4, base[k] + adds[k]);
+                }
+            } else {
+                log::error!("GAP: ET opcode {op:#x} with bit 11 (one draw on every axis) is not ported");
+            }
+            if word & 0x200 != 0 {
+                return kind_step(m, obj, at);
+            }
+            at
+        }
+        // opu_r_en (72): angles from the body's facing (its turn, 2048 / π, as 0x400 − that, 4096 a turn): 0 the
+        // object's turn (0, a, 0), 1 its +0x48, 2 its +0x34, 3 the caster turned to the body (795eb0), 4 the angle
+        // (and bit 11 the distance) to the centre of the bind's targets into the fields at u8 / u8, 5 the angle
+        // into the field at u16, 6 the record's battle facing likewise.
+        0x72 => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            if handle != 0
+                && let Some(a) = api.as_deref()
+            {
+                m.set_f32(ctx, ch_get_rot(a.chr_facing(handle)));
+            }
+            let angle = |f: f32| -> f32 {
+                let v = (f64::from(f) * 2048.0 / 3.141_592_025_756_836) as f32;
+                ((0x400 - ftol(v)) & 0xfff) as f32
+            };
+            let r = angle(m.f32(ctx));
+            match word & 0xf000 {
+                0 => {
+                    m.set_f32(obj + 0x30, 0.0);
+                    m.set_f32(obj + 0x34, r);
+                    m.set_f32(obj + 0x38, 0.0);
+                    pc + 2
+                }
+                0x1000 => {
+                    m.set_f32(obj + 0x48, r);
+                    pc + 2
+                }
+                0x2000 => {
+                    m.set_f32(obj + 0x34, r);
+                    pc + 2
+                }
+                0x3000 => {
+                    let caster = machine.binds[usize::from(m.u16(obj + object::BIND))].caster;
+                    if let Some(a) = api.as_deref_mut() {
+                        a.turn(caster, 2, 0, slot, 0, 0);
+                    }
+                    pc + 2
+                }
+                0x4000 => {
+                    let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                    let mut c = [0f32; 3];
+                    let n = usize::from(b.count).min(8);
+                    for &t in &b.targets[..n] {
+                        let h = machine.chr(t, api);
+                        let p = match api.as_deref() {
+                            Some(a) if h != 0 => a.chr_position(h),
+                            _ => [0.0; 3],
+                        };
+                        for k in 0..3 {
+                            c[k] += p[k];
+                        }
+                    }
+                    let f = n as f32;
+                    let (cx, cz) = (c[0] / f, c[2] / f);
+                    let dz = m.f32(obj + 0x98) - cz;
+                    let dx = m.f32(obj + 0x90) - cx;
+                    let len = (f64::from(dz) * f64::from(dz) + f64::from(dx) * f64::from(dx)).sqrt() as f32;
+                    let a = f64::from(dz).atan2(f64::from(dx)) as f32;
+                    let a = (f64::from(a) * 2048.0 / 3.141_592_025_756_836) as f32;
+                    let a = (-f64::from(a) - 1024.0) as f32;
+                    let d = (ftol(a) & 0xfff) as f32;
+                    m.set_f32(obj + u32::from(m.u8(pc + 2)), d);
+                    if word & 0x800 != 0 {
+                        m.set_f32(obj + u32::from(m.u8(pc + 3)), len);
+                    }
+                    pc + 4
+                }
+                0x5000 => {
+                    m.set_f32(obj + u32::from(m.u16(pc + 2)), r);
+                    pc + 4
+                }
+                0x6000 => {
+                    let f = api.as_deref().map_or(0.0, |a| a.battle_facing(slot));
+                    m.set_f32(obj + u32::from(m.u16(pc + 2)), angle(f));
+                    pc + 4
+                }
+                _ => pc,
+            }
+        }
+        // ope_anmm (8f): 0 the object a ring of u16 after-image entries (kind 9: the op heap's block at +0xbc and
+        // +0xa8, 0x50 each after a 0x20 head of its count, next, +0xc4, +0xc6, +0xc8), drawn; 1 / 2 (this object
+        // or object u16) a new entry: its script at pc + s16, the object's index, its velocities and the place (bit
+        // 15: the scaled place × 16).
+        0x8f => {
+            let head = ctx + frame::HEADER;
+            match word & 0x7000 {
+                0 => {
+                    m.set_u8(obj + 0xbb, 9);
+                    let n = m.u16(pc + 2);
+                    let heap = m.u32(head + 0xa8);
+                    let rec = op_malloc(m, heap, u32::from(n) * 0x50 + 0x70);
+                    m.set_u32(obj + 0xbc, rec);
+                    m.set_u16(rec, n);
+                    m.set_u16(rec + 2, 0);
+                    let (a, b, c) = (m.u16(obj + 0xc4), m.u16(obj + 0xc6), m.u32(obj + 0xc8));
+                    m.set_u16(rec + 4, a);
+                    m.set_u16(rec + 6, b);
+                    m.set_u32(rec + 8, c);
+                    m.set_u32(obj + 0xa8, rec);
+                    for k in 0..u32::from(n) {
+                        m.set_u32(rec + 0x20 + k * 0x50, 0);
+                    }
+                    draw_on(m, head, m.u16(ctx + frame::OBJECT_INDEX));
+                    pc + 4
+                }
+                0x1000 | 0x2000 => {
+                    let (target, len) = if word & 0x7000 == 0x1000 {
+                        (obj, 4)
+                    } else {
+                        (no_get(machine, m, head, obj, m.u16(pc + 4)), 6)
+                    };
+                    if m.u16(ctx + 0x212) != 0 {
+                        return Some(pc + len);
+                    }
+                    if m.u8(target + 0xbb) != 9 {
+                        log::error!("ET: anmm should never be NULL in original PS2 version.");
+                        return Some(pc + len);
+                    }
+                    let rec = m.u32(target + 0xa8);
+                    let n = m.u16(rec);
+                    let next = m.u16(rec + 2);
+                    let i = u32::from(next % n);
+                    m.set_u16(rec + 2, next.wrapping_add(1));
+                    let e = rec + 0x20 + i * 0x50;
+                    m.set_u32(e, rel(pc, s16(m, pc, 2)));
+                    m.set_u32(e + 4, 0);
+                    m.set_u32(e + 8, 0);
+                    m.set_u32(e + 0xc, 0);
+                    m.set_u8(e + 9, 1);
+                    for k in 0..4 {
+                        m.set_u32(e + 0x4c + k * 4, 0);
+                    }
+                    let index = (obj.wrapping_sub(m.u32(head + header::OBJECTS)) as i32 / 0x100) as u16;
+                    m.set_u16(e + 0x4c, index);
+                    for k in 0..4 {
+                        let v = m.u32(obj + 0x60 + k * 4);
+                        m.set_u32(e + 0x20 + k * 4, v);
+                        let v = m.u32(obj + 0x80 + k * 4);
+                        m.set_u32(e + 0x30 + k * 4, v);
+                    }
+                    if word & 0x8000 == 0 {
+                        for k in 0..4 {
+                            let v = m.u32(obj + 0x40 + k * 4);
+                            m.set_u32(e + 0x10 + k * 4, v);
+                        }
+                    } else {
+                        for k in 0..3 {
+                            let v = m.f32(obj + 0x90 + k * 4);
+                            m.set_f32(e + 0x10 + k * 4, v * 16.0);
+                        }
+                    }
+                    m.set_u32(e + 0x3c, 0);
+                    pc + len
+                }
+                _ => pc,
+            }
+        }
+        // opu_jump_etc (a1): jumps by the battle: 0 a random index of 0x100 below s16 (else jump s16), 1 / 2 the
+        // effect number is s16, 3 / 4 the body's record +0x41e (or out) / +0x41f, 5 DAT 018ded30 / 6 the battle's
+        // label against the u32 (bit 11 not), 7 / 8 the body's ET status, 9 the body away from its place (bit 11
+        // not), a the debug switch's, b the body's step under 0.4 / within 0.4..1.2 / at 1.2 or more, c its point 1
+        // at or over the water, d the part mask (bit 11 not), e the body is the caster, f the debug switch off.
+        0xa1 => {
+            let slot = m.u8(obj + object::TARGET);
+            let battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+            let rec = |at: usize| api.as_deref().map_or(0, |a| a.record_u8(slot, at));
+            let jump = |m: &Space, at: u32| rel(pc, s16(m, pc, at));
+            match word & 0xf000 {
+                0 => {
+                    let r = en_index(hooks.vu(), 0x100);
+                    if s16(m, pc, 2) <= r { pc + 6 } else { jump(m, 4) }
+                }
+                0x1000 | 0x2000 => {
+                    let v = api.as_deref().map_or(0, |a| a.effect_number()) as i32;
+                    if v == s16(m, pc, 2) { jump(m, 4) } else { pc + 6 }
+                }
+                0x3000 => {
+                    if battle && (rec(0x41e) != 0 || rec(0xdce) != 0) {
+                        jump(m, 2)
+                    } else {
+                        pc + 4
+                    }
+                }
+                0x4000 => {
+                    if battle && rec(0x41f) != 0 {
+                        jump(m, 2)
+                    } else {
+                        pc + 4
+                    }
+                }
+                0x5000 | 0x6000 => {
+                    let v = if word & 0xf000 == 0x5000 {
+                        log::error!("GAP: ET opcode a1 5: DAT 018ded30 (908f40) is not kept");
+                        0
+                    } else if battle {
+                        api.as_deref().map_or(0, |a| a.battle_label())
+                    } else {
+                        0
+                    };
+                    let x = m.u32(pc + 2);
+                    let same = v == x;
+                    if same == (word & 0x800 != 0) { pc + 8 } else { jump(m, 6) }
+                }
+                0x7000 | 0x8000 => {
+                    log::error!(
+                        "GAP: ET opcode a1 {:x}: the bodies' ET status table (DAT 012a22c4) is not ported",
+                        word >> 12
+                    );
+                    pc + 6
+                }
+                0x9000 => {
+                    let away = rec(0x508) != 0;
+                    if away == (word & 0x800 != 0) { jump(m, 2) } else { pc + 4 }
+                }
+                0xa000 => pc + 2,
+                0xb000 => {
+                    let h = machine.chr(slot, api);
+                    let step = if h != 0 {
+                        log::error!(
+                            "GAP: ET opcode a1 b: a body's step (834000: +0x1c − +0xc) is not kept in battle"
+                        );
+                        [0.0f32; 3]
+                    } else {
+                        [0.0; 3]
+                    };
+                    let sq = f64::from(step[2] * step[2] + step[1] * step[1]) + f64::from(step[0] * step[0]);
+                    log::error!("GAP: ET opcode a1 b: the vector unit's I register (DAT c0a004) is not kept");
+                    let len = sq.sqrt() as f32;
+                    m.set_f32(ctx + 0x10, len);
+                    match word & 0xf00 {
+                        0 => {
+                            if len < 0.4 {
+                                jump(m, 2)
+                            } else {
+                                pc + 4
+                            }
+                        }
+                        0x200 => {
+                            if (0.4..1.2).contains(&len) {
+                                jump(m, 2)
+                            } else {
+                                pc + 4
+                            }
+                        }
+                        0x400 => {
+                            if len >= 1.2 {
+                                jump(m, 2)
+                            } else {
+                                pc + 4
+                            }
+                        }
+                        _ => pc,
+                    }
+                }
+                0xc000 => {
+                    let h = machine.chr(slot, api);
+                    let (water, y) =
+                        api.as_deref().map_or((0.0, 0.0), |a| (a.water_height(), a.chr_point(h, 1)[1]));
+                    if water <= y { jump(m, 2) } else { pc + 4 }
+                }
+                0xd000 => {
+                    let masked = m.u8(obj + 0xb3) & machine.part_masks[usize::from(slot)] != 0;
+                    if masked == (word & 0x800 == 0) { jump(m, 2) } else { pc + 4 }
+                }
+                0xe000 => {
+                    let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                    if b.caster == slot { jump(m, 2) } else { pc + 4 }
+                }
+                0xf000 => {
+                    if machine.debug == (word & 0x800 == 0) {
+                        jump(m, 2)
+                    } else {
+                        pc + 4
+                    }
+                }
+                _ => pc,
+            }
+        }
+        // opu_jump_etc2 (a2): 0 the body raised (bit 11 not), 1 the bind's next hit on the body is result 1, 2 the
+        // body is a party slot (under 8), 3 / 4 / 6 the bodies' ET status, 5 the memory free.
+        0xa2 => {
+            let slot = m.u8(obj + object::TARGET);
+            let jump = |m: &Space| rel(pc, s16(m, pc, 2));
+            match word & 0xf000 {
+                0 => {
+                    let raised = api.as_deref().is_some_and(|a| a.height_mode(slot) != 0);
+                    if raised == (word & 0x800 == 0) { jump(m) } else { pc + 4 }
+                }
+                0x1000 => {
+                    let id = machine.binds[usize::from(m.u16(obj + object::BIND))].id as u8;
+                    let (code, left) = api.as_deref().map_or((0, 0), |a| a.damage_result(id, slot));
+                    m.set_u32(ctx, left);
+                    if code == 1 { jump(m) } else { pc + 4 }
+                }
+                0x2000 => {
+                    if slot < 8 {
+                        jump(m)
+                    } else {
+                        pc + 4
+                    }
+                }
+                0x3000 => {
+                    log::error!(
+                        "GAP: ET opcode a2 3: the bodies' field modes in the ET status table are not ported"
+                    );
+                    pc + 6
+                }
+                0x4000 | 0x6000 => {
+                    log::error!(
+                        "GAP: ET opcode a2 {:x}: the bodies' ET status table (DAT 012a22c4) is not ported",
+                        word >> 12
+                    );
+                    pc + 4
+                }
+                0x5000 => {
+                    log::error!(
+                        "GAP: ET opcode a2 5: the heaps' largest free blocks (83bff0) are not modelled: taken as ample"
+                    );
+                    pc + 4
+                }
+                _ => pc,
+            }
+        }
+        // opu_v_en_bone (98 / 99): the object's place (+0x40, its sixteenth at +0x90) from the body's bones,
+        // elements and option points by word >> 12 (99: the vertex forms). The battle's bodies keep no element or
+        // bone matrices yet: those modes are loud gaps that keep the operands and the random draws.
+        0x98 | 0x99 => {
+            let vertex = word & 1 != 0;
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let operand = m.u16(pc + 2);
+            let bone_gap = |what: &str| {
+                log::error!(
+                    "GAP: ET opcode {op:#x} {:x}: {what} of the battle's bodies are not computed",
+                    word >> 12
+                )
+            };
+            let set_place = |m: &mut Space, p: [f32; 3]| {
+                for k in 0..3 {
+                    m.set_f32(obj + 0x40 + k * 4, p[k as usize] * 16.0);
+                }
+            };
+            let point = |a: &Option<&mut (dyn EffectApi + '_)>, n: u32| -> Option<[f32; 3]> {
+                let a = a.as_deref()?;
+                if n & 0x8000 != 0 {
+                    let p = a.chr_point(handle, n & 0x7fff);
+                    Some([p[0], p[1], p[2]])
+                } else {
+                    a.element_place(handle, n)
+                }
+            };
+            let next = match word >> 12 {
+                0 | 10 => {
+                    let n = if word >> 12 == 10 {
+                        (ftol(m.f32(rel(obj, i32::from(operand as i16)))) & 0xffff) as u32
+                    } else {
+                        u32::from(operand)
+                    };
+                    if vertex || word >> 12 == 10 {
+                        match point(api, n) {
+                            Some(p) => set_place(m, p),
+                            None => bone_gap("the element places"),
+                        }
+                    } else {
+                        bone_gap("the element base matrices (Ch_ElemGetBaseMatrix)");
+                    }
+                    pc + 4
+                }
+                2 => {
+                    if vertex {
+                        let p = api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, u32::from(operand)));
+                        set_place(m, [p[0], p[1], p[2]]);
+                    }
+                    pc + 4
+                }
+                1 | 4 | 5 | 8 | 9 => {
+                    bone_gap("the bone matrices (opus_get_bone_matrix, Ch_GetRootGlobalMatrix)");
+                    if word >> 12 == 8 {
+                        let f = m.u8(obj + object::MOTION_FLAGS) | 4;
+                        m.set_u8(obj + object::MOTION_FLAGS, f);
+                        return Some(pc + 6);
+                    }
+                    match word >> 12 {
+                        5 => pc + 10,
+                        9 => pc + 8,
+                        _ => pc + 4,
+                    }
+                }
+                3 => {
+                    bone_gap("the element counts and bone matrices");
+                    let _ = en_index(hooks.vu(), 0);
+                    pc + 2
+                }
+                6 => {
+                    bone_gap("the element counts and places");
+                    let _ = en_index(hooks.vu(), 0);
+                    if machine.magic == 0x12e {
+                        log::error!(
+                            "GAP: ET opcode {op:#x} 6: magic 0x12e's second draw for model 0x1153 needs the element count"
+                        );
+                    }
+                    pc + 6
+                }
+                7 => {
+                    let list = rel(pc, i32::from(operand as i16));
+                    let n = m.u16(list) as i16;
+                    let mut k = en_index(hooks.vu(), i32::from(n)) as i16;
+                    if n <= k {
+                        k = n - 1;
+                    }
+                    if vertex {
+                        let e = u32::from(m.u16(list + 2 + (k as i32 as u32) * 2));
+                        match api.as_deref().and_then(|a| a.element_place(handle, e)) {
+                            Some(p) => set_place(m, p),
+                            None => bone_gap("the element places"),
+                        }
+                    }
+                    pc + 4
+                }
+                _ => {
+                    log::error!(
+                        "GAP: ET opcode {op:#x} {:x}: the record's place (796ea0) is not ported",
+                        word >> 12
+                    );
+                    let v = m.f32(obj + 0x44);
+                    m.set_f32(obj + 0x44, v - 256.0);
+                    pc
+                }
+            };
+            for k in 0..3 {
+                let v = m.f32(obj + 0x40 + k * 4);
+                m.set_f32(obj + 0x90 + k * 4, v * 0.0625);
+            }
+            next
+        }
+        // MsSetBindEffectAll (52): the header's +0x3a count up (1, to 0xfa) / down (2) / over 9 (3, jump); 0xc the
+        // object's +0xb3 0x7f; 0x13 / 0x14 the overlay's flags (DAT 011a006e); the rest the bodies' bind effects.
+        0x52 => {
+            let at = ctx + frame::HEADER + 0x3a;
+            match m.u16(pc + 2) {
+                1 => {
+                    let v = m.u8(at).wrapping_add(1);
+                    m.set_u8(at, if v > 0xf9 { 0xfa } else { v });
+                    pc + 4
+                }
+                2 => {
+                    let v = m.u8(at);
+                    if v != 0 {
+                        m.set_u8(at, v - 1);
+                    }
+                    pc + 4
+                }
+                3 => {
+                    if m.u8(at) > 9 {
+                        rel(pc, s16(m, pc, 4))
+                    } else {
+                        pc + 6
+                    }
+                }
+                0xc => {
+                    m.set_u8(obj + 0xb3, 0x7f);
+                    pc + 4
+                }
+                0x13 | 0x14 => {
+                    let bit = if m.u16(pc + 2) == 0x13 { 1 } else { 2 };
+                    if machine.overlay_flags & bit != 0 { rel(pc, s16(m, pc, 4)) } else { pc + 6 }
+                }
+                k @ (4 | 6..=0xb) => {
+                    log::error!(
+                        "GAP: ET opcode 52 {k}: the bodies' bind effects (op_et_bindeff, 7fb290..) are not ported"
+                    );
+                    pc + 4
+                }
+                5 => {
+                    log::error!("GAP: ET opcode 52 5: the bodies' bind effects (7fbef0) are not ported");
+                    pc + 6
+                }
+                k @ 0xd..=0x12 => {
+                    log::error!(
+                        "GAP: ET opcode 52 {k:#x}: the bodies' ET status table (DAT 012a22cc) is not ported"
+                    );
+                    pc + 6
                 }
                 _ => pc,
             }
@@ -1391,6 +2072,45 @@ fn texture_variant(v: &mut u32, magic: u32, a: u16, b: i16) {
     }
 }
 
+/// The vector fields the vector opcodes address (DAT c49388): +0x30 turn, +0x40 place, +0x50 / +0x60 velocities,
+/// +0x70 / +0x80 accelerations; the last two entries 0.
+const VECTOR_FIELDS: [u16; 8] = [0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0, 0];
+/// Their scales (DAT c49398): 4096 for the turn and place, 16 for the velocities, 1 for the accelerations.
+const SET_SCALES: [[i32; 4]; 8] = [[4096; 4], [4096; 4], [16; 4], [16; 4], [1; 4], [1; 4], [0; 4], [0; 4]];
+/// Opcode e0's scales (DAT c493f8); its last two rows are the next table's words, as the original reads them.
+const E0_SCALES: [[i32; 4]; 8] = [
+    [0x10_0000; 4],
+    [0x10_0000; 4],
+    [4096; 4],
+    [4096; 4],
+    [256; 4],
+    [256; 4],
+    [19_874_176, 19_876_224, 19_875_200, 19_876_288],
+    [19_876_352, 19_876_352, 0, 0],
+];
+
+/// The object's kind step (table c492c8) a vector opcode goes on into, with the pc after its operands.
+fn kind_step(m: &mut Space, obj: u32, pc: u32) -> Option<u32> {
+    let kind = m.u8(obj + object::KIND);
+    log::error!("GAP: ET object kind {kind}'s opcode step (table c492c8) is not ported");
+    let _ = m;
+    Some(pc)
+}
+
+/// Ch_GetRot (82ba70): an angle into (−π, π] (π as the engine's 3.141592025756836), a turn at a time.
+fn ch_get_rot(a: f32) -> f32 {
+    const PI: f64 = 3.141_592_025_756_836;
+    const TURN: f64 = 6.283_184_051_513_672;
+    let mut a = a;
+    while f64::from(a) > PI {
+        a = (f64::from(a) - TURN) as f32;
+    }
+    while f64::from(a) < -PI {
+        a = (f64::from(a) + TURN) as f32;
+    }
+    a
+}
+
 /// __ftol2: a float to a whole number, toward zero (0x80000000 when out of range).
 fn ftol(v: f32) -> i32 {
     if v.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&v) { i32::MIN } else { v as i32 }
@@ -1553,7 +2273,6 @@ fn op_heap(m: &mut Space, base: u32, size: u32) -> u32 {
 
 /// op_malloc (7ff780): `n` bytes (rounded to 0x10) of the op heap ending at `end`, in the first gap after the
 /// head that holds them; a free table entry takes it. Overflowing the heap is the original's crash (loud).
-#[expect(dead_code, reason = "the allocating opcodes come with the object kinds")]
 pub fn op_malloc(m: &mut Space, end: u32, n: u32) -> u32 {
     let size = (n + 0xf) & 0x0fff_fff0;
     let entry = |k: u32| end.wrapping_sub(k * 0x10);
