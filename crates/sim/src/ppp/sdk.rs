@@ -134,6 +134,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn step_out(&mut self, slot: u8);
     fn step_in(&mut self, slot: u8);
     fn motion_running(&self, slot: u8) -> bool;
+    /// 0x868 (796070): the slot's gravity mode (+0x34, its body's height mode +0x182); the old one.
+    fn set_gravity(&mut self, slot: u8, mode: i32) -> i32;
     /// 0x480 MsGetBattleList(kind).
     fn battle_list(&self, kind: u32) -> Vec<u8>;
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).

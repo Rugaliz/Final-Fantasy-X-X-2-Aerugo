@@ -347,6 +347,18 @@ impl EffectApi for BattleEngine<'_> {
         log::trace!("battle: the display updates (79eff0, 79ed40) are not run");
         crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x32, true, 0, 1);
     }
+    fn set_gravity(&mut self, slot: u8, mode: i32) -> i32 {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return 1;
+        }
+        let old = self.b.records.get(s).u8_at(r::GRAVITY_MODE) as i8;
+        self.b.records.get_mut(s).set_u8(r::GRAVITY_MODE, mode as u8);
+        if let Some(body) = self.b.bodies.get_mut(s) {
+            body.chr.set_u8(crate::chr::HEIGHT_MODE, mode as u8);
+        }
+        i32::from(old)
+    }
     fn motion_running(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(r::MOTION_RUNNING) != 0

@@ -91,6 +91,8 @@ pub enum Callback {
     TornadoFollow,
     FollowTarget,
     TargetHitsRumble,
+    /// Spiral Cut: once, the part at the attacker's element 3 by its matrix (100015f0).
+    ElementOnce,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -378,6 +380,14 @@ impl Effect {
             Callback::GlowFadeStart => {
                 f.parts[i].each_frame = Some(Callback::GlowFade);
                 f.parts[i].value = 0x1e;
+            }
+            Callback::ElementOnce => {
+                log::error!(
+                    "GAP: effect {}: the attacker's element 3 place and matrix (0x3b4 / 0x3b0) a part takes are not \
+                     computed in battle",
+                    self.magic
+                );
+                f.parts[i].each_frame = None;
             }
             Callback::TornadoFollow | Callback::FollowTarget | Callback::TargetHitsRumble => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);

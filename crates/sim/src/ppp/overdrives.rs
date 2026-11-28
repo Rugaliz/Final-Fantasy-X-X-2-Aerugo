@@ -11,7 +11,8 @@
 //!   (op_func_final_set kind 0x20, run after the draw);
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
-//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396), Tornado (magic_0397).
+//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396), Tornado
+//! (magic_0397), Spiral Cut (magic_0390).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -25,6 +26,7 @@ pub enum Overdrive {
     ShootingStar,
     BanishingBlade,
     Tornado,
+    SpiralCut,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -75,6 +77,10 @@ pub enum Handler {
     Drop,
     PartyIn,
     PartyBack,
+    /// Spiral Cut (magic_0390).
+    SpiralLeap,
+    LeapStep,
+    SpiralStrike,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -135,6 +141,11 @@ impl Overdrive {
             (Overdrive::Tornado, 0x1000_58d0) => Drop,
             (Overdrive::Tornado, 0x1000_6450) => PartyIn,
             (Overdrive::Tornado, 0x1000_64b0) => PartyBack,
+            (Overdrive::SpiralCut, 0x1000_15b0) => AfterImageOn,
+            (Overdrive::SpiralCut, 0x1000_1750) => SpiralLeap,
+            (Overdrive::SpiralCut, 0x1000_1be0) => LeapStep,
+            (Overdrive::SpiralCut, 0x1000_1ef0) => SpiralStrike,
+            (Overdrive::SpiralCut, 0x1000_2100) => AfterImageOff,
             _ => return None,
         })
     }
@@ -194,6 +205,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_cd90, table: 0x1000_b170, work: 0x100e_05c0, work_size: 0x4_0000 },
+        ),
+        390 => (
+            OverdriveLayout { kind: Overdrive::SpiralCut, script: 0x1000_86e0, dim_scale: 0x1000_7308 },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0x1000_803c,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_9740, table: 0x1000_80a0, work: 0x100c_2b80, work_size: 0x4_0000 },
         ),
         397 => (
             OverdriveLayout { kind: Overdrive::Tornado, script: 0x1000_96f0, dim_scale: 0x1000_82b8 },
@@ -301,6 +328,9 @@ pub struct OverdriveState {
     pub burst_part: Option<usize>,
     pub lifts: Vec<Lift>,
     pub lifting: bool,
+    /// Spiral Cut: the leap's arc height (+0xc64) and the gravity mode kept over it (+0xc74).
+    pub arc: f32,
+    pub gravity: i32,
 }
 
 /// A target the Tornado lifts (its 0xac-byte entry at +0x1e90): its place (+0x70; y rising by the velocity,
@@ -398,6 +428,8 @@ impl OverdriveState {
             burst_part: None,
             lifts: Vec::new(),
             lifting: false,
+            arc: 0.0,
+            gravity: 0,
         }
     }
 }
@@ -468,6 +500,22 @@ impl Effect {
                 t.frame.tasks.add(1, Job::Timeline);
                 t.frame.tasks.add(2, Job::OverdriveParts);
             }
+            // 10001430 / 10002130: the limit read now (MsGetDamageLimit), the attacker's sounds following it
+            // (10003fe0, kind 0); the timeline task (100013b0), the parts task (100013f0); the fog limit kept.
+            Overdrive::SpiralCut => {
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                od.limit = api.damage_limit(t.id as u8, first) != 0;
+                t.frame.sounds.push(SoundSeq {
+                    file: self.layout.oef2,
+                    events: t.layout.own_sounds,
+                    ..SoundSeq::default()
+                });
+                let n = t.frame.sounds.len() - 1;
+                t.frame.tasks.add(0, Job::FollowSounds(n));
+                t.frame.tasks.add(1, Job::Timeline);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+                t.kept.fog_limit = api.fog_limit();
+            }
             // 100048e0: the leap lands short of the first target by its reach + 10 along the facing; the sprite
             // pool and its task (kind 0) between the timeline and parts tasks.
             Overdrive::ShootingStar => {
@@ -535,15 +583,19 @@ impl Effect {
             let motions = self.step_motions(t, &mut od, h);
             if ended && motions {
                 od.ended = true;
+                let lit = matches!(od.layout.kind, Overdrive::DragonFang | Overdrive::SpiralCut);
                 if let Some(api) = h.api.as_deref_mut() {
-                    api.set_effect_pause(false);
-                    if od.layout.kind == Overdrive::DragonFang {
+                    // Spiral Cut's end (10001530) has no pause to lift.
+                    if od.layout.kind != Overdrive::SpiralCut {
+                        api.set_effect_pause(false);
+                    }
+                    if lit {
                         api.set_light_colour([1.0; 3]);
                         api.set_fog_limit(t.kept.fog_limit);
                         api.set_fog_limit(t.kept.fog_limit);
                     }
                 }
-                if od.layout.kind == Overdrive::DragonFang {
+                if lit {
                     t.light_level = 1.0;
                 }
                 if od.layout.kind == Overdrive::ShootingStar
@@ -1081,6 +1133,9 @@ impl Effect {
                 }
             }
             Handler::Drop => self.tornado_drop_start(t, od, h),
+            Handler::SpiralLeap => self.spiral_leap(t, od, h),
+            Handler::LeapStep => self.spiral_leap_step(t, od, h),
+            Handler::SpiralStrike => self.spiral_strike(t, od, h),
             Handler::Blades => {
                 // 10007d50: with the limit four blades (10005740) and the light back from 0.6 (red 0.7) to 1.0
                 // over 30 after 110; else three (10006eb0).
@@ -2231,6 +2286,113 @@ impl Effect {
             log::trace!("battle: slot {:#x} falls at {:?} (the effect's own matrix)", l.slot, l.at);
         }
         TaskEnd::Keep
+    }
+
+    /// Spiral Cut's leap (10001750): it lands at the first target's place on its ground, short of it by the
+    /// target's reach + 10 along the attacker's facing, over 50 frames; four parts (record 2, scale (1 + VU ±0.2)
+    /// × 0.075, 28, 30, 32 and 34 frames on) placed once on the attacker's element 3 (mode 2); the attacker's
+    /// gravity off (kept); the arc 0 within 100 of the landing, 30 from 200, between them in proportion; the light
+    /// from 1.0 to 0.5 over 20.
+    fn spiral_leap(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+        let handle = t.frame.targets.handle(0);
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let at = api.chr_position(handle);
+        let ground = api.chr_ground(handle);
+        let facing = turned(api.chr_facing(t.frame.targets.attacker_handle));
+        let away = api.reach(first) + 10.0;
+        let d = turned_by(facing, [0.0, 0.0, away, 1.0]);
+        od.dest = [at[0] + d[0], ground + d[1], at[2] + d[2], 1.0];
+        od.count = 0x32;
+        for n in 0..4 {
+            let mut dummy = super::Part::default();
+            let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.2)) as f32;
+            let scale = (r + 1.0) * self.file_f32(0x1000_7310);
+            let mut p = self.start_sdk_part(h, 2, scale, 0, None::<Callback>);
+            p.delay = 0x1c + 2 * n;
+            p.each_frame = Some(Callback::ElementOnce);
+            p.mode = 2;
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+        }
+        let Some(api) = h.api.as_deref_mut() else { return };
+        od.gravity = api.set_gravity(t.frame.targets.attacker, 0);
+        let here = api.chr_position(t.frame.targets.attacker_handle);
+        let (dx, dz) = (here[0] - od.dest[0], here[2] - od.dest[2]);
+        let dist = ((dz * dz + dx * dx) as f64).sqrt() as f32;
+        od.arc = if dist <= 100.0 {
+            0.0
+        } else if 200.0 <= dist {
+            30.0
+        } else {
+            let k = (dist - 100.0) / 100.0;
+            (1.0 - k) * 0.0 + k * 30.0
+        };
+        self.add_light(t, 1.0, 0.5, 0x14, 0);
+    }
+
+    /// Spiral Cut's leap frame (10001be0, every frame): its frames left down by the frame's ticks; x and z along
+    /// the curve (0.9, 0.65, 0.3) from the attacker's place to the landing, y its place's lifted over the last 23
+    /// frames by the arc.
+    fn spiral_leap_step(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if od.count > 0 {
+            od.count -= i32::from(h.ticking);
+        }
+        if od.count < 0 {
+            od.count = 0;
+        }
+        let k = od.count as f32 / 50.0;
+        let w = [0.9, 0.65, 0.3];
+        let x = curve(k, od.place[0], od.dest[0], w);
+        let z = curve(k, od.place[2], od.dest[2], w);
+        let mut y = od.place[1];
+        if od.count < 0x17 {
+            let k = od.count as f32 / 23.0;
+            let r = 1.0 - k;
+            y += r * k * 2.0 * od.arc + r * r * 0.0 + k * k * 0.0;
+        }
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_place(t.frame.targets.attacker, [x, y, z, 1.0]);
+        }
+    }
+
+    /// Spiral Cut's strike (10001ef0): part 4 (part 0 with the limit; scale 0.15) at the first target's point
+    /// 0x10 on its ground (the attacker's height in battle 0x18b0046) 0.5 up, turned to the facing, every hit
+    /// landing on its frame 2; its sounds (10008020, the limit's 1000876c); a white fade 0x80 → 0 over 20; the
+    /// attacker's gravity back; the light from 0.5 to 1.0 over 30 after 35.
+    fn spiral_strike(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let (record, events) = if od.limit { (0, 0x1000_876c) } else { (4, 0x1000_8020) };
+        let scale = self.file_f32(0x1000_7314);
+        let mut p = self.start_sdk_part(h, record, scale, 2, Some(Callback::AllHits));
+        let handle = t.frame.targets.handle(0);
+        let Some(api) = h.api.as_deref_mut() else { return };
+        p.offset = api.chr_point(handle, 0x10);
+        let ground = api.chr_ground(handle);
+        p.offset[3] = 1.0;
+        p.turn[1] = od.facing;
+        let y = if api.battle_label() == 0x018b_0046 { od.place[1] } else { ground };
+        p.offset[1] = y - 0.5;
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events, ..SoundSeq::default() });
+        p.sounds = Some(t.frame.sounds.len() - 1);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.fades.push(Fade {
+            from: [0x80; 4],
+            to: [0x80, 0x80, 0x80, 0],
+            delay: 0,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        let n = od.fades.len() - 1;
+        t.frame.tasks.add(0, Job::Fade(n));
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_gravity(t.frame.targets.attacker, od.gravity);
+        }
+        self.add_light(t, 0.5, 1.0, 0x1e, 0x23);
     }
 }
 
