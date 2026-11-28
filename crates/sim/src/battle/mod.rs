@@ -22,9 +22,11 @@
 //! The records: [`records`].
 
 pub mod bodies;
+pub mod camera;
 pub mod command_lists;
 pub mod commands;
 pub mod damage;
+pub mod effects;
 pub mod end;
 pub mod hits;
 pub mod inventory;
@@ -271,6 +273,12 @@ pub struct Battle {
     pub reactions: Vec<(u8, u8, usize, u8)>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
+    /// The camera island while the battle's frame runs (the field's, swapped in), the machine workers' camera
+    /// handles, the battle control's camera worker (system_01's header +0x18) and the magic file playing.
+    pub cam: crate::event_camera::CamMem,
+    pub cam_slots: Vec<u32>,
+    pub camera_worker: u16,
+    pub magic_file: Option<i32>,
     /// The battle file's place table (chunk 3; MsBtlGetPos also writes it).
     pub places: Vec<u8>,
     /// The records' bodies and the motion groups they play from.

@@ -44,6 +44,7 @@ impl World for Battle {}
 pub fn natives() -> Natives<Battle> {
     let mut n = Natives::new(Game::Ffx);
     super::natives::register(&mut n);
+    crate::field::cam_natives::register(&mut n);
     n
 }
 
@@ -228,6 +229,11 @@ pub fn request(
     }
     targets.push((Target::BattleScript(0), space, entry));
     request_exe(scripts, b, Target::BattleScript(0), space, &targets)
+}
+
+/// The battle control's camera worker (system_01's script header +0x18; FUN_0086b5d0).
+pub fn camera_worker(scripts: &BattleScripts) -> u16 {
+    script_of(&scripts.system, battle_chunk::SCRIPT).ok().and_then(|s| s.header_u16(0x18)).unwrap_or(0xffff)
 }
 
 /// Run a worker's new request at once (a request made with mode 1), with the save image swapped in.

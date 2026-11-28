@@ -345,6 +345,15 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i3
                 sum = sum.wrapping_add(flags as i32);
             }
             0xa2 => sum += i32::from(rec.u8_at(0x41c)),
+            0xa3 => sum += i32::from(rec.u8_at(0x41d)),
+            // +0x4b2 in frames at the motion speed (+0x400).
+            0xdb => {
+                let (v, speed) = (u64::from(rec.u16_at(0x4b2)), u64::from(rec.u16_at(r::MOTION_SPEED)));
+                sum = sum.wrapping_add((v << 8).checked_div(speed).unwrap_or(v) as i32);
+            }
+            0xe4 => sum += i32::from(rec.u8_at(0x4b8) as i8),
+            stat::ATTACK_INC_SPEED => sum += i32::from(rec.u8_at(r::ATTACK_INC_SPEED)),
+            stat::ATTACK_DEC_SPEED => sum += i32::from(rec.u8_at(r::ATTACK_DEC_SPEED)),
             0xe5 => sum += i32::from(rec.u8_at(r::MOTION_VARIANT)),
             0xf8 => {
                 sum += i32::from(

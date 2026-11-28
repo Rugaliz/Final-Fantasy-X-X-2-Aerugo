@@ -37,9 +37,6 @@ pub struct Commands {
     /// What 7928d0 last found: 0 the battle goes on, 1 the party is gone, 3 none of it on the field, 4 / 2 the
     /// monsters are gone.
     pub outcome: u8,
-    /// A command held between its calculation and its hits while an overdrive's input window is open
-    /// (7afc90 → 7b0470): the record and whether it happened.
-    pub paused: Option<(CommandRecord, bool)>,
     /// The overdrive input window open (the slot, the technique's input kind, its +0x58), and the result the
     /// host gave (7b0470: the count, the gained and base values of the timed bonus).
     pub overdrive_window: Option<(u8, u8)>,
@@ -48,6 +45,11 @@ pub struct Commands {
     pub limit_window: Option<super::limit_windows::Window>,
     /// The command whose effect plays (MsMagicEffectEnd waits for it): the record and whether it happened.
     pub effect: Option<(CommandRecord, bool)>,
+    /// The effect the command plays (DAT c8ec, MsEffectRead), whether an effect program's own overdrive window
+    /// has been stood in for, and the window's screen fade (DAT ca07).
+    pub effect_id: u32,
+    pub program_window: bool,
+    pub window_fade: u8,
     /// Copycat failed for the command running (MsBtlReadManage's local_18: nothing to copy, or its items gone).
     pub copy_failed: bool,
 }
@@ -60,12 +62,14 @@ impl Default for Commands {
             awaiting_input: None,
             action_kind: None,
             outcome: 0,
-            paused: None,
             overdrive_window: None,
             overdrive_result: None,
             limit_window: None,
             copy_failed: false,
             effect: None,
+            effect_id: 0,
+            program_window: false,
+            window_fade: 0,
         }
     }
 }
@@ -418,33 +422,6 @@ pub fn run(
         effect_end(scripts, b, globals, random);
         return;
     }
-    if let Some(paused) = b.commands.paused.take() {
-        if b.commands.overdrive_window.is_some() {
-            b.commands.paused = Some(paused);
-            return;
-        }
-        let (record, happened) = paused;
-        let slot = record[command::SLOT];
-        if let (Some(result), Some(tables)) = (b.commands.overdrive_result.take(), b.tables.clone()) {
-            let mut ctx = super::hits::Context {
-                tables: &tables,
-                random,
-                debug: Default::default(),
-                guards_on: b.globals.guards_on,
-                paid_gil: 0,
-                percents,
-                special: b.special(),
-                language_type: b.language_type,
-                save: &mut globals[0],
-                drained: [0; 3],
-                landed: 0,
-                target_misses: 0,
-            };
-            super::overdrive::limit_set(&mut ctx, b, slot, result);
-        }
-        b.commands.effect = Some((record, happened));
-        return;
-    }
     let Some(head) = b.commands.cue.first().copied() else { return };
     let slot = head[command::SLOT];
     let rec = b.records.get(usize::from(slot));
@@ -520,7 +497,6 @@ pub fn run(
     // Whether the command happened (MsBtlReadManage's local_10): paid, its targets kept, and after the
     // calculation either no targets were asked for or some remain.
     let mut happened = false;
-    let mut window = None;
     if let Some(tables) = b.tables.clone()
         && !mimic_failed
         && record[command::SET] != 0
@@ -567,40 +543,11 @@ pub fn run(
                     command_motion(scripts, b, globals, slot, &cmd, id);
                     std::mem::swap(&mut b.random, random);
                 }
-                // MsEffectStart's first state: an aeon's entrance trades the party lists back as it plays
-                // (7ade10); a return marks DAT ca14 (its wait in MsMagicEffectEnd, 792ee0, is not modelled).
-                match b.records.get(usize::from(slot)).u8_at(r::AFTER_COMMAND) {
-                    1 if b.globals.aeon_entering => {
-                        b.globals.aeon_entering = false;
-                        super::party::swap_party(b);
-                    }
-                    2 | 3 => log::trace!("battle: DAT ca14 (the return's wait) is not modelled"),
-                    _ => {}
-                }
-                // 7afc90: Tidus's and Lulu's techniques open their input window as the effect plays; Auron's and
-                // Blitz Ace's effect programs open it themselves (effect API slot 0x9d8).
-                let id = u32::from(b.records.get(usize::from(slot)).u16_at(r::COMMAND_ID));
-                if let Some(c) = super::kernel_record(&tables.command, id & 0xfff)
-                    && id >> 12 == 3
-                {
-                    let kind = c.bytes.u8_at(0x58);
-                    let effects = [c.bytes.u16_at(0x10), c.bytes.u16_at(0x12)];
-                    if matches!(kind, 0x20 | 0x25 | 0x30 | 0x40)
-                        || effects.iter().any(|e| crate::traced_tables::WINDOW_EFFECTS.contains(e))
-                    {
-                        window = Some(kind);
-                    }
-                }
             }
         }
     }
     // The cue's entry is the record the calculation kept (its targets).
     b.commands.cue[0] = record;
-    if let Some(kind) = window {
-        super::overdrive::open_window(b, slot, kind);
-        b.commands.paused = Some((record, happened));
-        return;
-    }
     b.commands.effect = Some((record, happened));
 }
 
@@ -736,6 +683,10 @@ fn command_motion(
 ) {
     let s = usize::from(slot);
     let kind = cmd.u8_at(0x15);
+    let effect = super::effects::effect_of(b, &globals[0], s, id, cmd);
+    if effect_motions(b, s, kind) {
+        super::effects::read(b, s, effect);
+    }
     // (action entry 7, timer, pay now, motion, +0x3fa)
     let (action, timer, pay, mut motion, own_motion) = match kind {
         1 | 0x1e => {
@@ -797,7 +748,89 @@ fn command_motion(
     if scripts::request(scripts, b, 0, Some(s), 0x3d).is_none() {
         log::trace!("battle: no script has event 0x3d for slot {slot:#x}");
     }
-    log::trace!("battle: the command's camera (MsAtelRequestMagicCamera) is not requested");
+    // The command's camera (local_14): the attack's entry by slot (0x1d +, aeons 0x7b +, monsters 0x31; with 0x1a),
+    // 0x40 / 0x41 for kinds 0xe / 0xf, the special commands' own.
+    let attack_entry = if r::is_monster_slot(s) {
+        0x31
+    } else if s > 0xe {
+        s as u32 + 0x7b
+    } else {
+        s as u32 + 0x1d
+    };
+    let camera = match kind {
+        1 | 0x1e if b.records.get(s).u32_at(0x4ac) & 0x10 == 0 => Some((attack_entry, 0x1a)),
+        0xe => Some((0x40, 0xffff)),
+        0xf => Some((0x41, 0xffff)),
+        0 => match id {
+            0x3002 => Some((0x36, 0xffff)),
+            0x3003 | 0x3018 => Some((0x35, 0xffff)),
+            0x3056 | 0x3057 | 0x30ff | 0x3117 | 0x3118 => Some((0xffff, 0xffff)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((entry, entry2)) = camera {
+        let id = b.records.get(s).u16_at(r::COMMAND_ID);
+        super::camera::request_magic_camera(scripts, b, globals, 0, slot, u32::from(id), entry, entry2);
+    }
+}
+
+/// MsInsertCommandCue's effect motions by the motion kind (+0x15): the first and second motions (+0xe00 /
+/// +0xe01, none 0xff) and the events (+0xe04 / +0xe06 / +0xe08 / +0xe0a, none 0xffff), from the record's kind of
+/// numbers (a character's, an aeon's, a monster's; an aeon's entrance after the command's +0xe04 none, +0xe06
+/// 0x89). Returns whether the kind reads its effect (MsEffectRead).
+fn effect_motions(b: &mut Battle, s: usize, kind: u8) -> bool {
+    let monster = r::is_monster_slot(s);
+    let (mut l18, mut l1c, l34_2, l34_1, l40, l44): (u16, u16, u16, u16, u16, u16) = if monster {
+        (0x2c, 0x2d, 0x85, 0x86, 0x2e, 0x2f)
+    } else if is_aeon(b, s as u8) {
+        (0x78, 0x79, 0x7a, 0x7b, 0x32, 0x33)
+    } else {
+        (0x1b, 0x34, 0x3b, 0x3c, 0x32, 0x33)
+    };
+    let rec = b.records.get_mut(s);
+    if rec.u8_at(r::AFTER_COMMAND) == 1 {
+        l18 = 0xffff;
+        l1c = 0x89;
+    }
+    for i in 0..4 {
+        rec.set_u8(0xe00 + i, 0xff);
+        rec.set_u16(0xe04 + 2 * i, 0xffff);
+    }
+    let (first, second, e04, e06): (Option<u8>, Option<u8>, u16, Option<u16>) = match kind {
+        2 => (Some(6), Some(7), l40, Some(l44)),
+        3 => (Some(4), Some(5), l18, Some(l1c)),
+        4 => (Some(0xa), Some(0xb), l34_2, Some(l34_1)),
+        5..=8 => (Some(kind + 0xe), None, u16::from(kind) + 0x32, None),
+        9..=0xd => (Some(kind + 0x14), Some(kind + 0x19), l18, Some(l1c)),
+        0x10 => (Some(0x2a), Some(0x2b), l18, Some(l1c)),
+        0x11 => (None, None, l18, Some(l1c)),
+        0x12..=0x15 => (Some(kind + 5), None, u16::from(kind) + 0x6c, None),
+        0x16 => {
+            rec.set_u8(0xdfc, 1);
+            (Some(0x4b), Some(0x2b), l18, Some(l1c))
+        }
+        0x17 => (Some(0x0a), Some(0x02), l34_2, Some(l34_1)),
+        0x18 => (Some(0x0a), Some(0x42), l34_2, Some(l34_1)),
+        0x19..=0x1b => (Some(kind + 0x2b), Some(kind + 0x2e), l18, Some(l1c)),
+        0x1c => (None, Some(0x22), l40, Some(l44)),
+        0x1d => (Some(0x4c), Some(0x4d), l18, Some(l1c)),
+        _ => return false,
+    };
+    if let Some(m) = first {
+        rec.set_u8(0xe00, m);
+    }
+    if let Some(m) = second {
+        rec.set_u8(0xe01, m);
+    }
+    rec.set_u16(0xe04, e04);
+    match e06 {
+        Some(v) => {
+            rec.set_u16(0xe06, v);
+            true
+        }
+        None => false,
+    }
 }
 
 /// MsInsertCommandCue's special commands (motion kind 0) by id: (action entry 7, timer, pay now, motion, +0x3fa).

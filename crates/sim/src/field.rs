@@ -2925,6 +2925,7 @@ impl Event {
                 (self.state.battle_scripts.as_mut(), self.state.battle_state.as_mut())
             {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
+                std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // 7972e0's end: the motion upkeep (7aa160).
                 crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
@@ -2940,9 +2941,12 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
-                // MsMoveChr, MsMotionPosCheckAll.
+                // MsMoveChr, MsMotionPosCheckAll, MsEffectStart.
                 crate::battle::moves::move_all(battle);
                 crate::battle::moves::place_checks(battle);
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::effects::step(scripts, battle, globals, &mut random, &percents);
+                battle.random = random;
                 // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
                 // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
                 if battle.commands.limit_window.is_some() {
@@ -2962,7 +2966,11 @@ impl Event {
                     }
                 }
                 crate::battle::commands::end_check(scripts, battle, globals);
+                // The camera's frame step on the battle, then what the renderer draws from.
+                crate::battle::camera::frame(battle);
+                std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
+                self.state.cam_publish();
             }
             return;
         }
@@ -3139,9 +3147,12 @@ impl Event {
         let mut scripts = crate::battle::scripts::BattleScripts::new(system);
         scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
+        battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
+        std::mem::swap(&mut battle.cam, &mut self.state.cam);
         let globals = &mut self.vm.memory.global;
         crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
         self.battle_read_steps(&mut scripts, &mut battle);
+        std::mem::swap(&mut battle.cam, &mut self.state.cam);
         self.state.battle_state = Some(Box::new(battle));
         self.state.battle_scripts = Some(Box::new(scripts));
         Ok(())

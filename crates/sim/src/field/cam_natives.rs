@@ -93,35 +93,108 @@ impl FieldState {
     }
 }
 
+/// What the camera natives work on: the camera island, the workers' kept handles, the header's camera worker,
+/// the magic file playing (for the remaster's camera fixes) and the camera system's view of the world (a field's
+/// workers, or a battle's characters).
+pub trait CamHost {
+    fn cam(&mut self) -> &mut CamMem;
+    fn cam_slot(&self, w: usize) -> u32;
+    fn set_cam_slot(&mut self, w: usize, h: u32);
+    fn camera_worker(&self) -> u16;
+    fn magic_file(&self) -> Option<i32>;
+    fn with_env(
+        &mut self,
+        current: i32,
+        f: &mut dyn FnMut(&mut CamMem, &mut dyn crate::event_camera::CamEnv),
+    );
+    /// The eye's moves stopped (6016): magic effect 0x92 counts them.
+    fn eye_stopped(&mut self) {}
+    /// Magic effect 0x92's coin (6080), taken once it is set.
+    fn take_coin(&mut self) -> bool {
+        false
+    }
+    /// A draw from a random stream.
+    fn draw(&mut self, stream: usize) -> u32;
+    /// The screen's blur (607d).
+    fn blur(&mut self, v: i16);
+}
+
+impl CamHost for FieldState {
+    fn cam(&mut self) -> &mut CamMem {
+        &mut self.cam
+    }
+    fn cam_slot(&self, w: usize) -> u32 {
+        self.cam_slots.get(w).copied().unwrap_or(0)
+    }
+    fn set_cam_slot(&mut self, w: usize, h: u32) {
+        if let Some(s) = self.cam_slots.get_mut(w) {
+            *s = h;
+        }
+    }
+    fn camera_worker(&self) -> u16 {
+        self.camera_worker
+    }
+    fn magic_file(&self) -> Option<i32> {
+        (self.magic.slot != -1).then_some(self.magic.file)
+    }
+    fn with_env(
+        &mut self,
+        current: i32,
+        f: &mut dyn FnMut(&mut CamMem, &mut dyn crate::event_camera::CamEnv),
+    ) {
+        let (cam, mut world) = self.cam_world(current);
+        f(cam, &mut world);
+    }
+    fn take_coin(&mut self) -> bool {
+        if self.magic.file != 0x92 || !self.magic.coin {
+            return false;
+        }
+        self.magic.coin = false;
+        true
+    }
+    fn draw(&mut self, stream: usize) -> u32 {
+        self.rng_streams.next(stream)
+    }
+    fn blur(&mut self, v: i16) {
+        self.screen.blur(v);
+    }
+    /// Magic effect 0x92 once its effect starts the count: the second stop sets the coin 6080 then forces.
+    fn eye_stopped(&mut self) {
+        if self.magic.file == 0x92 && self.magic.stop_count >= 0 {
+            self.magic.stop_count += 1;
+            if self.magic.stop_count == 2 {
+                self.magic.coin = true;
+                self.magic.stop_count = -1;
+            }
+        }
+    }
+}
+
 /// Worker `w`'s camera handle (kept, or taken now: kind 1 for the header's camera worker, else 3; record 0).
-fn worker_handle(g: &mut FieldState, w: usize) -> u32 {
-    let kept = g.cam_slots.get(w).copied().unwrap_or(0);
+fn worker_handle<H: CamHost>(g: &mut H, w: usize) -> u32 {
+    let kept = g.cam_slot(w);
     if kept != 0 {
         return kept;
     }
-    let which = u32::from(w as u16 == g.camera_worker);
-    let h = g.cam.get_handle(5, which, 0);
-    if let Some(s) = g.cam_slots.get_mut(w) {
-        *s = h;
-    }
+    let which = u32::from(w as u16 == g.camera_worker());
+    let h = g.cam().get_handle(5, which, 0);
+    g.set_cam_slot(w, h);
     h
 }
 
 /// The calling worker's handle.
-fn handle(g: &mut FieldState, c: &NativeCall) -> u32 {
+fn handle<H: CamHost>(g: &mut H, c: &NativeCall) -> u32 {
     worker_handle(g, c.worker)
 }
 
 /// The calling worker's handle for character cameras: kept, or a new one of kind 5.
-fn chr_handle(g: &mut FieldState, c: &NativeCall) -> u32 {
-    let kept = g.cam_slots.get(c.worker).copied().unwrap_or(0);
+fn chr_handle<H: CamHost>(g: &mut H, c: &NativeCall) -> u32 {
+    let kept = g.cam_slot(c.worker);
     if kept != 0 {
         return kept;
     }
-    let h = g.cam.get_handle(5, 2, 0);
-    if let Some(s) = g.cam_slots.get_mut(c.worker) {
-        *s = h;
-    }
+    let h = g.cam().get_handle(5, 2, 0);
+    g.set_cam_slot(c.worker, h);
     h
 }
 
@@ -136,7 +209,7 @@ fn store(c: &mut NativeCall, addr: i32, v: f32) {
 
 /// The id of the script table at a variable address, copied into the island's table map (a count, then up to
 /// 0x30-byte records from +0x10).
-fn table(g: &mut FieldState, c: &NativeCall, addr: i32) -> u32 {
+fn table<H: CamHost>(g: &mut H, c: &NativeCall, addr: i32) -> u32 {
     let place = decode_address(addr);
     let bytes: Option<&[u8]> = match place {
         Place::Registers(..) => None,
@@ -147,21 +220,21 @@ fn table(g: &mut FieldState, c: &NativeCall, addr: i32) -> u32 {
         let n =
             b.get(0..4).map_or(0, |v| i32::from_le_bytes(v.try_into().unwrap())).clamp(0, 0x1000) as usize;
         let len = (0x10 + 0x30 * n).min(b.len());
-        g.cam.tables.insert(id, b[..len].to_vec());
+        g.cam().tables.insert(id, b[..len].to_vec());
     }
     id
 }
 
 /// A path argument: 0 and 1 the recorded buffers of the focus and the eye (their header count set; none with
 /// fewer than three points), any other value a script table's address.
-fn path(g: &mut FieldState, c: &NativeCall, v: i32) -> Option<u32> {
+fn path<H: CamHost>(g: &mut H, c: &NativeCall, v: i32) -> Option<u32> {
     if v == 0 || v == 1 {
-        let n = g.cam.i32(PATH_COUNTS + v as u32 * 4);
+        let n = g.cam().i32(PATH_COUNTS + v as u32 * 4);
         if n < 3 {
             return None;
         }
         let at = PATH_BUFFERS + v as u32 * 0x210;
-        g.cam.set_i32(at, n);
+        g.cam().set_i32(at, n);
         Some(at)
     } else {
         Some(table(g, c, v))
@@ -169,44 +242,44 @@ fn path(g: &mut FieldState, c: &NativeCall, v: i32) -> Option<u32> {
 }
 
 /// Move frames (`by_angles`, `mode`) for a side.
-fn move_frames(g: &mut FieldState, c: &mut NativeCall, side: u32, by_angles: u8, mode: i16) -> Value {
+fn move_frames<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, by_angles: u8, mode: i16) -> Value {
     let h = handle(g, c);
     let frames = c.stack.pop_int() as i16;
-    g.cam.set_move_frames(h, side, by_angles, frames, mode);
+    g.cam().set_move_frames(h, side, by_angles, frames, mode);
     Value::Int(0)
 }
 
 /// Move time profile for a side.
-fn move_time(g: &mut FieldState, c: &mut NativeCall, side: u32, by_angles: u8) -> Value {
+fn move_time<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, by_angles: u8) -> Value {
     let h = handle(g, c);
     let lead = c.stack.pop_int() as i16;
     let decel = c.stack.pop_int() as i16;
     let steady = c.stack.pop_int() as i16;
     let accel = c.stack.pop_int() as i16;
-    g.cam.set_move_time(h, side, by_angles, [accel, steady, decel, lead]);
+    g.cam().set_move_time(h, side, by_angles, [accel, steady, decel, lead]);
     Value::Int(0)
 }
 
 /// A side's place: x, y, z.
-fn set_place(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+fn set_place<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
     let h = handle(g, c);
     let z = c.stack.pop_float();
     let y = c.stack.pop_float();
     let x = c.stack.pop_float();
     // The handler's scene fixes (map, story value and battle conditions) need values only a battle or particular
     // maps set; outside them they do nothing.
-    g.cam.set_vec(h, side, [x, y, z, 0.0]);
+    g.cam().set_vec(h, side, [x, y, z, 0.0]);
     Value::Int(0)
 }
 
 /// A side's place read into three variables (`real`: the view point with its shake, else the output).
-fn get_place(g: &mut FieldState, c: &mut NativeCall, side: u32, real: bool) -> Value {
+fn get_place<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, real: bool) -> Value {
     let za = c.stack.pop_int();
     let ya = c.stack.pop_int();
     let xa = c.stack.pop_int();
     let h = handle(g, c);
     let at = CamMem::side(h, side) + if real { 0x10 } else { 0x20 };
-    let v = g.cam.vec3(at);
+    let v = g.cam().vec3(at);
     store(c, xa, v[0]);
     store(c, ya, v[1]);
     store(c, za, v[2]);
@@ -214,15 +287,15 @@ fn get_place(g: &mut FieldState, c: &mut NativeCall, side: u32, real: bool) -> V
 }
 
 /// A side at a heading, pitch (degrees) and distance around the other (`add`: added to what it has).
-fn set_polar(g: &mut FieldState, c: &mut NativeCall, side: u32, add: bool) -> Value {
+fn set_polar<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, add: bool) -> Value {
     let h = handle(g, c);
     let dist = c.stack.pop_float();
     let pitch = rad(c.stack.pop_float());
     let yaw = rad(c.stack.pop_float());
     if add {
-        g.cam.add_polar(h, side, [yaw, pitch, dist]);
+        g.cam().add_polar(h, side, [yaw, pitch, dist]);
     } else {
-        g.cam.set_polar(h, side, [yaw, pitch, dist]);
+        g.cam().set_polar(h, side, [yaw, pitch, dist]);
     }
     Value::Int(0)
 }
@@ -230,7 +303,7 @@ fn set_polar(g: &mut FieldState, c: &mut NativeCall, side: u32, add: bool) -> Va
 /// Measured placements: `variant` < 0 a heading from the anchor to a ground point (x, z) at a pitch; 0 / 1 to a
 /// point (x, y, z) at the measured pitch, the distance set (0) or less the measured one (1). Each adds the
 /// measured distance over its divisor.
-fn set_hypot(g: &mut FieldState, c: &mut NativeCall, side: u32, variant: i32) -> Value {
+fn set_hypot<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, variant: i32) -> Value {
     let h = handle(g, c);
     let f1 = c.stack.pop_float();
     let f2 = c.stack.pop_float();
@@ -239,74 +312,74 @@ fn set_hypot(g: &mut FieldState, c: &mut NativeCall, side: u32, variant: i32) ->
     let f5 = c.stack.pop_float();
     let f6 = c.stack.pop_float();
     if variant < 0 {
-        g.cam.set_hypot_ground(h, side, [f6, f5], rad(f4), f3, f2, f1);
+        g.cam().set_hypot_ground(h, side, [f6, f5], rad(f4), f3, f2, f1);
     } else {
-        g.cam.set_hypot_point(h, side, variant != 0, [f6, f5, f4], f3, f2, f1);
+        g.cam().set_hypot_point(h, side, variant != 0, [f6, f5, f4], f3, f2, f1);
     }
     Value::Int(0)
 }
 
 /// Limit lines from (x0, z0) to (x1, z1) keeping `k` past them (`flag` 0: soft, 1: linear).
-fn limit_line(g: &mut FieldState, c: &mut NativeCall, side: u32, flag: i32) -> Value {
+fn limit_line<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, flag: i32) -> Value {
     let h = handle(g, c);
     let k = c.stack.pop_float();
     let z1 = c.stack.pop_float();
     let x1 = c.stack.pop_float();
     let z0 = c.stack.pop_float();
     let x0 = c.stack.pop_float();
-    g.cam.add_limit_line(h, side, flag, [x0, z0, x1, z1], k);
+    g.cam().add_limit_line(h, side, flag, [x0, z0, x1, z1], k);
     Value::Int(0)
 }
 
 /// Height limits (`linear` 0: soft, 1: linear).
-fn limit_height(g: &mut FieldState, c: &mut NativeCall, side: u32, linear: i32) -> Value {
+fn limit_height<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, linear: i32) -> Value {
     let h = handle(g, c);
     let k = c.stack.pop_float();
     let max = c.stack.pop_float();
     let min = c.stack.pop_float();
-    g.cam.add_limit_height(h, side, linear != 0, min, max, k);
+    g.cam().add_limit_height(h, side, linear != 0, min, max, k);
     Value::Int(0)
 }
 
 /// Shake a side (`mode` 1–8).
-fn shake(g: &mut FieldState, c: &mut NativeCall, side: u32, mode: u8) -> Value {
+fn shake<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, mode: u8) -> Value {
     let h = handle(g, c);
     let jitter = c.stack.pop_int() as u8;
     let amp = c.stack.pop_int() as u16;
     let frames = c.stack.pop_int() as i16;
     let step = c.stack.pop_float();
     let mask = c.stack.pop_int() as u32;
-    g.cam.shake(h, side, mask, mode, step, frames, amp, jitter);
+    g.cam().shake(h, side, mask, mode, step, frames, amp, jitter);
     int(h)
 }
 
 /// Shake a screen slot (`mode` 1–6).
-fn screen_shake(g: &mut FieldState, c: &mut NativeCall, mode: u8) -> Value {
+fn screen_shake<H: CamHost>(g: &mut H, c: &mut NativeCall, mode: u8) -> Value {
     let jitter = c.stack.pop_int() as u8;
     let amp = c.stack.pop_int() as u16;
     let frames = c.stack.pop_int() as i16;
     let step = c.stack.pop_float();
     let mask = c.stack.pop_int() as u32;
     let screen = c.stack.pop_int() as u32;
-    g.cam.screen_shake(screen, mask, mode, step, frames, amp, jitter);
+    g.cam().screen_shake(screen, mask, mode, step, frames, amp, jitter);
     Value::Int(0)
 }
 
 /// Follow a path: (path, start, step, mode).
-fn follow_path(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+fn follow_path<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
     let h = handle(g, c);
     let mode = c.stack.pop_int() as u8;
     let step = c.stack.pop_float();
     let start = c.stack.pop_float();
     let p = c.stack.pop_int();
     if let Some(id) = path(g, c, p) {
-        g.cam.follow_path(h, side, id, start, step, mode);
+        g.cam().follow_path(h, side, id, start, step, mode);
     }
     int(h)
 }
 
 /// Attach a side to characters (`variant` 0–4; 0 with a height share only).
-fn attach(g: &mut FieldState, c: &mut NativeCall, side: u32, variant: u32) -> Value {
+fn attach<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, variant: u32) -> Value {
     let h = chr_handle(g, c);
     let (share, yaw, pitch, size);
     if variant == 0 {
@@ -321,11 +394,13 @@ fn attach(g: &mut FieldState, c: &mut NativeCall, side: u32, variant: u32) -> Va
     let b = c.stack.pop_int();
     let a = c.stack.pop_int();
     let (mut share, mut size) = (share, size);
-    if variant != 0 && g.magic.slot != -1 {
+    if variant != 0
+        && let Some(file) = g.magic_file()
+    {
         // The remaster's fixes for two magic effects' cameras (others need a battle's script).
         let off = |v: f32, k: f64| ((v as f64 - k) as i32).wrapping_abs() as f32 as f64;
         const NEAR: f64 = 9.999_999_747_378_752e-5;
-        match g.magic.file {
+        match file {
             0x2C1 if off(size, 30.489_999_771_118_164) < NEAR || off(size, 29.489_999_771_118_164) < NEAR => {
                 size = (size as f64 - 3.5) as f32;
             }
@@ -335,24 +410,20 @@ fn attach(g: &mut FieldState, c: &mut NativeCall, side: u32, variant: u32) -> Va
             _ => {}
         }
     }
-    let env = CamWorld {
-        actors: &g.actors,
-        streams: &mut g.rng_streams,
-        current: c.worker as i32,
-        chr_count: g.chr_worker_count,
-    };
-    g.cam.attach_chr(&env, h, side, variant, a, b, share, rad(yaw), rad(pitch), size);
+    g.with_env(c.worker as i32, &mut |cam, env| {
+        cam.attach_chr(env, h, side, variant, a, b, share, rad(yaw), rad(pitch), size)
+    });
     Value::Int(0)
 }
 
-pub fn register(n: &mut Natives<FieldState>) {
+pub fn register<H: CamHost + 'static>(n: &mut Natives<H>) {
     // Suspend / resume the camera of the worker given.
     n.register(
         0x6000,
         Native::result(|g, c| {
             let w = c.stack.pop_int().max(0) as usize;
             let h = worker_handle(g, w);
-            g.cam.set_suspended(h, 1);
+            g.cam().set_suspended(h, 1);
             int(h)
         }),
     );
@@ -361,7 +432,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let w = c.stack.pop_int().max(0) as usize;
             let h = worker_handle(g, w);
-            g.cam.set_suspended(h, 0);
+            g.cam().set_suspended(h, 0);
             int(h)
         }),
     );
@@ -382,18 +453,14 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(0x6025, Native::result(|g, c| set_hypot(g, c, 0, 0)));
     n.register(0x6026, Native::result(|g, c| set_hypot(g, c, 0, 1)));
     // Follow up to two workers: (worker a, worker b, height offset).
-    fn act(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn act<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let y = c.stack.pop_float();
         let b = c.stack.pop_int() as i16;
         let a = c.stack.pop_int() as i16;
-        let env = CamWorld {
-            actors: &g.actors,
-            streams: &mut g.rng_streams,
-            current: c.worker as i32,
-            chr_count: g.chr_worker_count,
-        };
-        g.cam.set_act_workers(&env, h, side, a, b, [0.0, y, 0.0, 0.0]);
+        g.with_env(c.worker as i32, &mut |cam, env| {
+            cam.set_act_workers(env, h, side, a, b, [0.0, y, 0.0, 0.0])
+        });
         Value::Int(0)
     }
     n.register(0x6009, Native::result(|g, c| act(g, c, 1)));
@@ -406,10 +473,10 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(0x600D, Native::result(|g, c| limit_height(g, c, 1, 1)));
     n.register(0x602A, Native::result(|g, c| limit_height(g, c, 0, 0)));
     n.register(0x602B, Native::result(|g, c| limit_height(g, c, 0, 1)));
-    fn held(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn held<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let v = c.stack.pop_int();
-        g.cam.set_limits_held(h, side, (v & 1) as u8);
+        g.cam().set_limits_held(h, side, (v & 1) as u8);
         int(h)
     }
     n.register(0x600E, Native::result(|g, c| held(g, c, 1)));
@@ -418,7 +485,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x600F,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.clear_limits(h, 1);
+            g.cam().clear_limits(h, 1);
             int(h)
         }),
     );
@@ -426,7 +493,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x602D,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.clear_limits(h, 0);
+            g.cam().clear_limits(h, 0);
             int(h)
         }),
     );
@@ -448,14 +515,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6016,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.move_stop(h, 1);
-            if g.magic.file == 0x92 && g.magic.stop_count >= 0 {
-                g.magic.stop_count += 1;
-                if g.magic.stop_count == 2 {
-                    g.magic.coin = true;
-                    g.magic.stop_count = -1;
-                }
-            }
+            g.cam().move_stop(h, 1);
+            g.eye_stopped();
             int(h)
         }),
     );
@@ -463,29 +524,29 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6034,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.move_stop(h, 0);
+            g.cam().move_stop(h, 0);
             int(h)
         }),
     );
     // Easing divisors (x, y, z, roll).
-    fn ease(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn ease<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let r = c.stack.pop_float();
         let z = c.stack.pop_float();
         let y = c.stack.pop_float();
         let x = c.stack.pop_float();
-        g.cam.set_easing(h, side, [x, y, z, r]);
+        g.cam().set_easing(h, side, [x, y, z, r]);
         Value::Int(0)
     }
     n.register(0x6017, Native::result(|g, c| ease(g, c, 1)));
     n.register(0x6035, Native::result(|g, c| ease(g, c, 0)));
     // Acceleration limit: (start speed, cap, speed).
-    fn accel(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn accel<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let speed = c.stack.pop_float();
         let cap = c.stack.pop_float();
         let start = c.stack.pop_float();
-        g.cam.set_accel(h, side, start, cap, speed);
+        g.cam().set_accel(h, side, start, cap, speed);
         Value::Int(0)
     }
     n.register(0x6018, Native::result(|g, c| accel(g, c, 1)));
@@ -494,7 +555,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6019,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.clear_accel(h, 1);
+            g.cam().clear_accel(h, 1);
             int(h)
         }),
     );
@@ -502,7 +563,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6037,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.clear_accel(h, 0);
+            g.cam().clear_accel(h, 0);
             int(h)
         }),
     );
@@ -513,7 +574,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             init: None,
             wait: Some(|g, c| {
                 let h = handle(g, c);
-                if g.cam.is_moving(h, 1) != 0 { 0 } else { 5 }
+                if g.cam().is_moving(h, 1) != 0 { 0 } else { 5 }
             }),
             result: None,
         },
@@ -524,7 +585,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             init: None,
             wait: Some(|g, c| {
                 let h = handle(g, c);
-                if g.cam.is_moving(h, 0) != 0 { 0 } else { 5 }
+                if g.cam().is_moving(h, 0) != 0 { 0 } else { 5 }
             }),
             result: None,
         },
@@ -533,19 +594,19 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x601B,
         Native::result(|g, c| {
             let h = handle(g, c);
-            Value::Int(g.cam.is_moving(h, 1) as i32)
+            Value::Int(g.cam().is_moving(h, 1) as i32)
         }),
     );
     n.register(
         0x6039,
         Native::result(|g, c| {
             let h = handle(g, c);
-            Value::Int(g.cam.is_moving(h, 0) as i32)
+            Value::Int(g.cam().is_moving(h, 0) as i32)
         }),
     );
     // Eye tables: (table, heading) for 601c / 601e; (table, x, z, heading offset) for 601d / 601f (heading
     // measured to the point). 601c / 601d square the distances.
-    fn point_table(g: &mut FieldState, c: &mut NativeCall, side: u32, squared: u8, around: bool) -> Value {
+    fn point_table<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, squared: u8, around: bool) -> Value {
         let h = handle(g, c);
         let (yaw, x, z);
         if around {
@@ -559,9 +620,9 @@ pub fn register(n: &mut Natives<FieldState>) {
         let t = c.stack.pop_int();
         let id = table(g, c, t);
         if around {
-            g.cam.set_point_table_around(h, side, squared, id, yaw, x, z);
+            g.cam().set_point_table_around(h, side, squared, id, yaw, x, z);
         } else {
-            g.cam.set_point_table(h, side, squared, id, yaw);
+            g.cam().set_point_table(h, side, squared, id, yaw);
         }
         int(h)
     }
@@ -574,7 +635,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let h = handle(g, c);
             let r = rad(c.stack.pop_float());
-            g.cam.set_roll(h, r);
+            g.cam().set_roll(h, r);
             int(h)
         }),
     );
@@ -583,24 +644,18 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let h = handle(g, c);
             let d = c.stack.pop_float();
-            g.cam.set_screen_distance(h, d);
+            g.cam().set_screen_distance(h, d);
             int(h)
         }),
     );
     // The eye's or focus's heading from the workers' facing: (heading, pitch, distance, unused).
-    fn act2(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn act2<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let _ = c.stack.pop_float();
         let dist = c.stack.pop_float();
         let pitch = rad(c.stack.pop_float());
         let yaw = rad(c.stack.pop_float());
-        let env = CamWorld {
-            actors: &g.actors,
-            streams: &mut g.rng_streams,
-            current: c.worker as i32,
-            chr_count: g.chr_worker_count,
-        };
-        g.cam.set_act_facing(&env, h, side, yaw, pitch, dist);
+        g.with_env(c.worker as i32, &mut |cam, env| cam.set_act_facing(env, h, side, yaw, pitch, dist));
         Value::Int(0)
     }
     n.register(0x603C, Native::result(|g, c| act2(g, c, 1)));
@@ -614,10 +669,10 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(0x604C, Native::result(|g, c| attach(g, c, 1, 3)));
     n.register(0x604D, Native::result(|g, c| attach(g, c, 1, 4)));
     // The moves a set skips (the mask complemented).
-    fn skip(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn skip<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
         let v = c.stack.pop_int();
-        g.cam.set_skip_mask(h, side, (v ^ 0xFFFF) as u8);
+        g.cam().set_skip_mask(h, side, (v ^ 0xFFFF) as u8);
         int(h)
     }
     n.register(0x6042, Native::result(|g, c| skip(g, c, 0)));
@@ -628,7 +683,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6048,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.spline_clear(h, 1);
+            g.cam().spline_clear(h, 1);
             int(h)
         }),
     );
@@ -636,7 +691,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x604A,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.spline_clear(h, 0);
+            g.cam().spline_clear(h, 0);
             int(h)
         }),
     );
@@ -644,7 +699,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6049,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.spline_record(h, 1);
+            g.cam().spline_record(h, 1);
             int(h)
         }),
     );
@@ -652,7 +707,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x604B,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.spline_record(h, 0);
+            g.cam().spline_record(h, 0);
             int(h)
         }),
     );
@@ -666,8 +721,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             let y = c.stack.pop_int();
             let x = c.stack.pop_int();
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_set_on(s, 1);
-            g.cam.screen_set_rect_a(s, [x, y, w, hgt], extra as u32);
+            g.cam().screen_set_on(s, 1);
+            g.cam().screen_set_rect_a(s, [x, y, w, hgt], extra as u32);
             Value::Int(0)
         }),
     );
@@ -675,7 +730,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x604F,
         Native::result(|g, c| {
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_set_on_record(s, 0, s as u8);
+            g.cam().screen_set_on_record(s, 0, s as u8);
             Value::Int(0)
         }),
     );
@@ -687,34 +742,34 @@ pub fn register(n: &mut Natives<FieldState>) {
             let y = c.stack.pop_int();
             let x = c.stack.pop_int();
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_set_rect_b(s, [x, y, w, hgt]);
+            g.cam().screen_set_rect_b(s, [x, y, w, hgt]);
             Value::Int(0)
         }),
     );
-    fn follow(g: &mut FieldState, c: &mut NativeCall, k: i32) -> Value {
+    fn follow<H: CamHost>(g: &mut H, c: &mut NativeCall, k: i32) -> Value {
         let v = c.stack.pop_int() as u8;
         let s = c.stack.pop_int() as u32;
-        g.cam.screen_set_follow(s, k, v);
+        g.cam().screen_set_follow(s, k, v);
         Value::Int(0)
     }
     n.register(0x6051, Native::result(|g, c| follow(g, c, 1)));
     n.register(0x6052, Native::result(|g, c| follow(g, c, 0)));
-    fn rect_frames(g: &mut FieldState, c: &mut NativeCall, k: u32, mode: i16) -> Value {
+    fn rect_frames<H: CamHost>(g: &mut H, c: &mut NativeCall, k: u32, mode: i16) -> Value {
         let frames = c.stack.pop_int() as i16;
         let s = c.stack.pop_int() as u32;
-        g.cam.screen_move_frames(s, k, frames, mode);
+        g.cam().screen_move_frames(s, k, frames, mode);
         Value::Int(0)
     }
     n.register(0x6053, Native::result(|g, c| rect_frames(g, c, 0, 1)));
     n.register(0x6054, Native::result(|g, c| rect_frames(g, c, 0, 3)));
     n.register(0x6056, Native::result(|g, c| rect_frames(g, c, 1, 1)));
     n.register(0x6057, Native::result(|g, c| rect_frames(g, c, 1, 3)));
-    fn rect_profile(g: &mut FieldState, c: &mut NativeCall, k: u32) -> Value {
+    fn rect_profile<H: CamHost>(g: &mut H, c: &mut NativeCall, k: u32) -> Value {
         let d = c.stack.pop_int() as i16;
         let st = c.stack.pop_int() as i16;
         let a = c.stack.pop_int() as i16;
         let s = c.stack.pop_int() as u32;
-        g.cam.screen_move_profile(s, k, a, st, d);
+        g.cam().screen_move_profile(s, k, a, st, d);
         Value::Int(0)
     }
     n.register(0x6055, Native::result(|g, c| rect_profile(g, c, 0)));
@@ -724,7 +779,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let r = c.stack.pop_int() as u8;
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_set_record(s, r);
+            g.cam().screen_set_record(s, r);
             Value::Int(0)
         }),
     );
@@ -732,7 +787,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6079,
         Native::result(|g, c| {
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_move_stop(s, 0);
+            g.cam().screen_move_stop(s, 0);
             Value::Int(0)
         }),
     );
@@ -740,7 +795,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x607A,
         Native::result(|g, c| {
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_move_stop(s, 1);
+            g.cam().screen_move_stop(s, 1);
             Value::Int(0)
         }),
     );
@@ -748,14 +803,14 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x607B,
         Native::waiting(
             |_, c| c.scratch[0] = c.stack.pop_int(),
-            |g, c| if g.cam.screen_moving(c.scratch[0] as u32, 0) != 0 { 0 } else { 5 },
+            |g, c| if g.cam().screen_moving(c.scratch[0] as u32, 0) != 0 { 0 } else { 5 },
         ),
     );
     n.register(
         0x607C,
         Native::waiting(
             |_, c| c.scratch[0] = c.stack.pop_int(),
-            |g, c| if g.cam.screen_moving(c.scratch[0] as u32, 1) != 0 { 0 } else { 5 },
+            |g, c| if g.cam().screen_moving(c.scratch[0] as u32, 1) != 0 { 0 } else { 5 },
         ),
     );
     // Rails for the focus: (path, mode) at k 0; (path, k, mode); the eye on a path at the focus's rail place.
@@ -766,7 +821,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let p = c.stack.pop_int();
             if let Some(id) = path(g, c, p) {
                 let h = handle(g, c);
-                g.cam.add_rail(h, 0, id, 0.0, mode);
+                g.cam().add_rail(h, 0, id, 0.0, mode);
             }
             Value::Int(0)
         }),
@@ -779,7 +834,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let p = c.stack.pop_int();
             if let Some(id) = path(g, c, p) {
                 let h = handle(g, c);
-                g.cam.add_rail(h, 0, id, k, mode);
+                g.cam().add_rail(h, 0, id, k, mode);
             }
             Value::Int(0)
         }),
@@ -791,7 +846,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let p = c.stack.pop_int();
             if let Some(id) = path(g, c, p) {
                 let h = handle(g, c);
-                g.cam.set_eye_rail_path(h, 1, id, mode);
+                g.cam().set_eye_rail_path(h, 1, id, mode);
             }
             Value::Int(0)
         }),
@@ -820,9 +875,9 @@ pub fn register(n: &mut Natives<FieldState>) {
     for (id, mode) in [(0x605E, 1), (0x6068, 2), (0x606B, 3), (0x606E, 4), (0x6071, 5), (0x6074, 6)] {
         n.register(id, screen_shake_native(mode));
     }
-    fn shake_stop(g: &mut FieldState, c: &mut NativeCall, side: u32) -> Value {
+    fn shake_stop<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
         let h = handle(g, c);
-        g.cam.shake_clear(h, side);
+        g.cam().shake_clear(h, side);
         Value::Int(0)
     }
     n.register(0x605F, Native::result(|g, c| shake_stop(g, c, 0)));
@@ -831,7 +886,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6061,
         Native::result(|g, c| {
             let s = c.stack.pop_int() as u32;
-            g.cam.screen_shake_clear(s);
+            g.cam().screen_shake_clear(s);
             Value::Int(0)
         }),
     );
@@ -841,7 +896,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             init: None,
             wait: Some(|g, c| {
                 let h = handle(g, c);
-                if g.cam.shaking(h, 0) { 0 } else { 5 }
+                if g.cam().shaking(h, 0) { 0 } else { 5 }
             }),
             result: None,
         },
@@ -852,7 +907,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             init: None,
             wait: Some(|g, c| {
                 let h = handle(g, c);
-                if g.cam.shaking(h, 1) { 0 } else { 5 }
+                if g.cam().shaking(h, 1) { 0 } else { 5 }
             }),
             result: None,
         },
@@ -861,7 +916,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6064,
         Native::waiting(
             |_, c| c.scratch[0] = c.stack.pop_int(),
-            |g, c| if g.cam.screen_shaking(c.scratch[0] as u32) { 0 } else { 5 },
+            |g, c| if g.cam().screen_shaking(c.scratch[0] as u32) { 0 } else { 5 },
         ),
     );
     n.register(
@@ -875,8 +930,9 @@ pub fn register(n: &mut Natives<FieldState>) {
             let steps = c.stack.pop_int() as u8;
             let mask = c.stack.pop_int() as u32;
             let s = c.stack.pop_int() as u32;
-            let (cam, mut world) = g.cam_world(c.worker as i32);
-            cam.screen_shake_spring(&mut world, s, mask, 9, steps, frames, speed, spread, pull, fade);
+            g.with_env(c.worker as i32, &mut |cam, world| {
+                cam.screen_shake_spring(world, s, mask, 9, steps, frames, speed, spread, pull, fade);
+            });
             Value::Int(0)
         }),
     );
@@ -886,7 +942,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let h = handle(g, c);
             let v = c.stack.pop_int();
-            g.cam.set_priority_adjust(h, v as i8);
+            g.cam().set_priority_adjust(h, v as i8);
             int(h)
         }),
     );
@@ -894,8 +950,8 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x6076,
         Native::result(|g, _| {
-            g.cam.free_chr_cameras();
-            g.cam.screens_reset_d0();
+            g.cam().free_chr_cameras();
+            g.cam().screens_reset_d0();
             Value::Int(0)
         }),
     );
@@ -903,17 +959,26 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x6077,
         Native::result(|g, _| {
-            let r = g.cam.f32(g.cam.screen_record + 0xc90);
+            let r = {
+                let cam = g.cam();
+                cam.f32(cam.screen_record + 0xc90)
+            };
             let r = crate::camera_move::angle_near(0.0, r);
             Value::Float((r as f64 * 180.0 / 3.141_592_741_012_573_2) as f32)
         }),
     );
-    n.register(0x6078, Native::result(|g, _| Value::Float(g.cam.f32(g.cam.screen_record + 0xc9c))));
+    n.register(
+        0x6078,
+        Native::result(|g, _| {
+            let cam = g.cam();
+            Value::Float(cam.f32(cam.screen_record + 0xc9c))
+        }),
+    );
     n.register(
         0x6087,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.reset(h, 0);
+            g.cam().reset(h, 0);
             int(h)
         }),
     );
@@ -921,7 +986,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x6088,
         Native::result(|g, c| {
             let h = handle(g, c);
-            g.cam.reset(h, 1);
+            g.cam().reset(h, 1);
             int(h)
         }),
     );
@@ -932,11 +997,11 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             let stream = ((v & 1) + 0xe) as usize;
-            if g.magic.file != 0x92 || !g.magic.coin {
-                return Value::Int(g.rng_streams.next(stream) as i32);
+            let coin = g.take_coin();
+            let r = g.draw(stream);
+            if !coin {
+                return Value::Int(r as i32);
             }
-            g.magic.coin = false;
-            let r = g.rng_streams.next(stream);
             Value::Int(if r & 1 != 0 { 2 } else { 0 })
         }),
     );
@@ -947,8 +1012,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let h = handle(g, c);
             let v = c.stack.pop_int();
-            if g.cam.is_active_handle(h) {
-                g.screen.blur(v as i16);
+            if g.cam().is_active_handle(h) {
+                g.blur(v as i16);
             }
             int(h)
         }),
@@ -958,7 +1023,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let h = handle(g, c);
             let v = c.stack.pop_int();
-            g.cam.set_sub_value(h, v);
+            g.cam().set_sub_value(h, v);
             int(h)
         }),
     );
@@ -968,13 +1033,13 @@ pub fn register(n: &mut Natives<FieldState>) {
             let h = handle(g, c);
             let v = c.stack.pop_int();
             let which = c.stack.pop_int() as u32;
-            g.cam.set_sub_side_value(h, which, v as u32);
+            g.cam().set_sub_side_value(h, which, v as u32);
             int(h)
         }),
     );
 }
 
-fn shake_native(side: u32, mode: u8) -> Native<FieldState> {
+fn shake_native<H: CamHost>(side: u32, mode: u8) -> Native<H> {
     macro_rules! s {
         ($side:expr, $mode:expr) => {
             Native::result(|g, c| shake(g, c, $side, $mode))
@@ -1000,7 +1065,7 @@ fn shake_native(side: u32, mode: u8) -> Native<FieldState> {
     }
 }
 
-fn screen_shake_native(mode: u8) -> Native<FieldState> {
+fn screen_shake_native<H: CamHost>(mode: u8) -> Native<H> {
     match mode {
         1 => Native::result(|g, c| screen_shake(g, c, 1)),
         2 => Native::result(|g, c| screen_shake(g, c, 2)),
