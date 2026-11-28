@@ -168,6 +168,80 @@ impl EffectApi for BattleEngine<'_> {
         // SndIsSepPlay: with no sound playing, none follows its place.
         false
     }
+    fn chr_facing(&self, handle: u32) -> f32 {
+        handle_slot(handle)
+            .and_then(|s| self.b.bodies.get(s))
+            .map_or(0.0, |body| body.chr.f32(crate::chr::FACING))
+    }
+    fn height_mode(&self, slot: u8) -> i32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { i32::from(self.b.records.get(s).u8_at(0x505) as i8) } else { 0 }
+    }
+    fn effect_motion(&mut self, slot: u8, motion: u32) -> i32 {
+        crate::battle::bodies::effect_motion(self.b, slot, motion)
+    }
+    fn end_motion(&mut self, slot: u8, how: i32) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            crate::battle::effects::end_motion(self.scripts, self.b, self.globals, usize::from(slot), how);
+        }
+    }
+    fn second_motion(&mut self, id: u32) {
+        crate::battle::effects::effect_second_motion(self.scripts, self.b, self.globals, id);
+    }
+    fn motion_check(&self, slot: u8) -> i32 {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return -1;
+        }
+        let rec = self.b.records.get(s);
+        match self.b.bodies.get(s) {
+            Some(body) if rec.u16_at(r::MOTION_SPEED) != 0 && body.player.playing => 0,
+            _ => -1,
+        }
+    }
+    fn cloth_reset(&mut self, _handle: u32) {
+        log::trace!("battle: a body's cloth reset (Ch_ClothReset) has no cloth to reset");
+    }
+    fn damage_limit(&self, attacker: u8, target: u8) -> i32 {
+        crate::battle::effects::damage_limit(self.b, attacker, target)
+    }
+    fn open_limit_window(&mut self, id: u32) {
+        crate::battle::effects::open_limit_window(self.b, id);
+    }
+    fn limit_sync(&self, slot: u8) -> i32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0xd24) != 0 { -1 } else { 0 }
+    }
+    fn set_effect_pause(&mut self, on: bool) {
+        self.b.effect_pause = on;
+    }
+    fn effect_pause(&self) -> bool {
+        self.b.effect_pause
+    }
+    fn set_menu_dim(&mut self, v: i32) {
+        log::trace!("battle: DAT c59f38 = {v} (8ab570) is not read by anything ported");
+    }
+    fn blur_effect(&mut self, v: i32) {
+        log::trace!("battle: the blur effect switch {v} (BlurEffectEx) is not drawn");
+    }
+    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
+        if rgba[3] != 0.0 {
+            gap_once("the effects' screen fades (ScreenFadeDelegations) are not drawn");
+        }
+        log::trace!("battle: screen fade {rgba:?} blend {blend:#x}");
+    }
+    fn vibration(&mut self, channel: i32, n: u32, _table: u32) {
+        gap_once("the effects' pad vibration streams (875fb0, TkSetVibrateStream) are not played");
+        log::trace!("battle: vibration stream {channel} entry {n}");
+    }
+    fn after_image(&mut self, _handle: u32) -> u32 {
+        gap_once("the weapon after-image (op_et_weapon_afterimage, the effect script machine) is not ported");
+        0
+    }
+    fn after_image_off(&mut self, _h: u32) {}
+    fn effect_random(&mut self) -> u32 {
+        self.st.rng_streams.next_master()
+    }
 }
 
 /// The effect file `magic`'s program, when its driver is ported.

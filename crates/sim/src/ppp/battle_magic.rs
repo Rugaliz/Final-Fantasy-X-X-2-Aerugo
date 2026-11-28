@@ -24,6 +24,8 @@ use super::sdk::{EffectApi, Frame, SoundSeq, Targets, TaskEnd};
 pub enum Kind {
     Demi,
     Potion,
+    /// An overdrive's timeline driver ([`super::overdrives`]).
+    Overdrive,
 }
 
 /// Where a toolkit driver keeps what its code reads from the file: the lists of character ids (−1 ended) and
@@ -55,6 +57,11 @@ pub enum Job {
     Ending,
     /// A light ramp (its record).
     Light(usize),
+    /// An overdrive's timeline task, its parts task, a shake ramp, a screen fade ramp.
+    Timeline,
+    OverdriveParts,
+    Shake(usize),
+    Fade(usize),
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -104,6 +111,8 @@ pub struct Toolkit {
     pub shake: [u32; 2],
     /// The light level the light ramps last set (a global of the file that nothing ported reads).
     pub light_level: f32,
+    /// An overdrive's state beside the toolkit's.
+    pub overdrive: Option<Box<super::overdrives::OverdriveState>>,
 }
 
 impl Toolkit {
@@ -118,6 +127,7 @@ impl Toolkit {
             lights: Vec::new(),
             shake: [0, 0],
             light_level: 1.0,
+            overdrive: None,
         }
     }
 }
@@ -156,12 +166,15 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             },
             Layout { oef2: 0x1000_82a0, table: 0x1000_5080, work: 0x1004_a560, work_size: 0x4_0000 },
         ),
-        _ => return None,
+        _ => {
+            let (_, t, l) = super::overdrives::layout(magic)?;
+            (t, l)
+        }
     })
 }
 
 /// Whether `id` is in the file's id list at `list` (ended by −1).
-fn listed(e: &Effect, list: u32, id: u32) -> bool {
+pub(super) fn listed(e: &Effect, list: u32, id: u32) -> bool {
     let mut at = list;
     loop {
         let v = e.space.u32(at);
@@ -252,6 +265,8 @@ impl Effect {
         if t.set_up {
             self.run_tasks(t, h, 0);
             self.run_tasks(t, h, 2);
+            // op_func_final_set kind 0x20: the frame-final callbacks (after the draw).
+            self.overdrive_finals(t, h);
             return;
         }
         let Some(api) = h.api.as_deref_mut() else { return };
@@ -266,6 +281,7 @@ impl Effect {
             match t.layout.kind {
                 Kind::Demi => self.demi_set_up(t, h),
                 Kind::Potion => self.potion_set_up(t, h),
+                Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
         }
@@ -298,6 +314,10 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::Light(n) => e.light_step(t, h, n),
+                Job::Timeline => e.overdrive_timeline(t, h),
+                Job::OverdriveParts => e.overdrive_parts(t, h),
+                Job::Shake(n) => e.shake_step(t, h, n),
+                Job::Fade(n) => e.fade_step(t, h, n),
             }
         });
         // Tasks the jobs added go after the ones that were there.
@@ -307,7 +327,13 @@ impl Effect {
     }
 
     /// A part's callback.
-    fn toolkit_callback(&mut self, f: &mut Frame<Job, Callback>, h: &mut Host, i: usize, c: Callback) {
+    pub(super) fn toolkit_callback(
+        &mut self,
+        f: &mut Frame<Job, Callback>,
+        h: &mut Host,
+        i: usize,
+        c: Callback,
+    ) {
         let Some(api) = h.api.as_deref_mut() else { return };
         match c {
             Callback::DemiHits => {
@@ -349,7 +375,7 @@ impl Effect {
     }
 
     /// A light ramp (10001b90): from `from` to `to` (each at least 0.01) over `frames` after `delay`.
-    fn add_light(&mut self, t: &mut Toolkit, from: f32, to: f32, frames: i32, delay: i32) {
+    pub(super) fn add_light(&mut self, t: &mut Toolkit, from: f32, to: f32, frames: i32, delay: i32) {
         let from = if from <= 0.0 { 0.01 } else { from };
         let to = if to <= 0.0 { 0.01 } else { to };
         t.lights.push(Light {

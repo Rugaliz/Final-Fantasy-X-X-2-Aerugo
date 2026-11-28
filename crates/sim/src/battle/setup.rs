@@ -111,6 +111,7 @@ pub fn start(
         program_out: None,
         waited_effect: 0,
         effect_wait: false,
+        effect_pause: false,
         monster_numbers: [0; 3],
         pending_events: Vec::new(),
         messages: Vec::new(),

@@ -297,6 +297,8 @@ pub struct Battle {
     /// DAT a8f0 / c9d7 (787740): the effect handle the battle waits on, and whether it waits.
     pub waited_effect: u32,
     pub effect_wait: bool,
+    /// DAT 12fbbbb: the effect pause an overdrive's window sets (the characters' animation holds, Ch_Anim).
+    pub effect_pause: bool,
 }
 
 impl Battle {

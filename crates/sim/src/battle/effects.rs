@@ -292,6 +292,62 @@ pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &
     }
 }
 
+/// 787c30: the effect's second motion for a battle character's id (+0xe01 unless none, with +0x41b held at 1
+/// meanwhile; +0x405 cleared and its effect motion let go first).
+pub fn effect_second_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    id: u32,
+) {
+    let Some(slot) = effect_slot(id) else { return };
+    let rec = b.records.get_mut(slot);
+    let second = rec.u8_at(0xe01);
+    rec.set_u8(0x405, 0);
+    reset_motion_disable(rec);
+    if second != 0xff {
+        let kept = b.records.get(slot).u8_at(0x41b);
+        b.records.get_mut(slot).set_u8(0x41b, 1);
+        super::bodies::request_motion(scripts, b, globals, slot as u8, i32::from(second), true, 0, 1);
+        b.records.get_mut(slot).set_u8(0x41b, kept);
+    }
+}
+
+/// MsGetDamageLimit(attacker, target): the byte +0x12 past the target's hit buffer (+0x777) that holds the
+/// attacker's current command (0 when none does).
+pub fn damage_limit(b: &Battle, attacker: u8, target: u8) -> i32 {
+    let t = usize::from(target);
+    if usize::from(attacker) >= r::FULL_SLOTS || t >= r::FULL_SLOTS {
+        return 0;
+    }
+    let index = super::commands::chr_command(b, attacker)[2];
+    let rec = b.records.get(t);
+    for k in 0..2 {
+        let at = 0x777 + k * 0x2d8;
+        if rec.u8_at(at - 1) == attacker && rec.u8_at(at) == index {
+            return i32::from(rec.u8_at(at + 0x12) as i8);
+        }
+    }
+    0
+}
+
+/// TOBtlOpenLuluLimitWindow(id) as an effect program calls it: the record's technique window (by the command's
+/// +0x58) opens.
+pub fn open_limit_window(b: &mut Battle, id: u32) {
+    let slot = (id & 0xff) as usize;
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    let cid = u32::from(b.records.get(slot).u16_at(r::COMMAND_ID));
+    let kind = b
+        .tables
+        .as_ref()
+        .and_then(|t| super::kernel_record(&t.command, cid & 0xfff).map(|c| c.bytes.u8_at(0x58)))
+        .unwrap_or(0);
+    b.commands.program_window = true;
+    super::overdrive::open_window(b, slot as u8, kind);
+}
+
 /// MsGetTargetList(slot): the record's targets (+0xdc0, or its changed command's) in the front line's order
 /// first, then by slot; kept at +0xd40 (0xff after the last).
 pub fn target_list(b: &mut Battle, slot: u8) -> Vec<u8> {
@@ -521,8 +577,8 @@ fn window_or_start(b: &mut Battle, slot: usize) -> u8 {
     }
 }
 
-/// MsMenuLimitSet with the window's result.
-fn set_result(
+/// MsMenuLimitSet with the window's result (7b0470 calls it as the window closes).
+pub fn set_result(
     b: &mut Battle,
     globals: &mut [Vec<u8>; 2],
     random: &mut crate::field::rng_streams::RngStreams,

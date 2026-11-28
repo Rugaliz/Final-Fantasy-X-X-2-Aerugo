@@ -2962,7 +2962,16 @@ impl Event {
                         analog: i.analog,
                         now: self.tick as f32 / 30.0,
                     };
+                    let owner = battle.commands.overdrive_window.map(|(slot, _)| slot);
                     crate::battle::limit_windows::frame(battle, &input);
+                    // 7b0470: the window's result goes to MsMenuLimitSet as it closes.
+                    if battle.commands.overdrive_result.is_some()
+                        && let Some(slot) = owner
+                    {
+                        let mut random = std::mem::take(&mut battle.random);
+                        crate::battle::effects::set_result(battle, globals, &mut random, &percents, slot);
+                        battle.random = random;
+                    }
                 }
                 if let Some(t) = self.state.stat_tables.clone() {
                     for chr in std::mem::take(&mut battle.save_param_requests) {

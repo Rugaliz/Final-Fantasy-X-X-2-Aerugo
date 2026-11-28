@@ -266,6 +266,60 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     1
 }
 
+/// MsEffectSetMotion(slot, motion): an effect program's motion for the record (none without a body, while it is
+/// not shown (+0x38) or is out (+0xdce)): +0x44f / +0x50d / +0x40a / +0x448 / +0x429 cleared, held in the effect
+/// motion (+0x3f3) with a motion running (+0x432); its own speed the base one unless it has one (MsEffectSetSpeed);
+/// the motion (bit 15: without a blend; the speed table's blend is not read, 0) as +0x3f0. Returns the motion's
+/// length (+0x434 when under 1).
+pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
+    let s = usize::from(slot);
+    if s >= r::FULL_SLOTS || b.bodies.get(s).is_none() {
+        return 0;
+    }
+    let rec = b.records.get(s);
+    if rec.u8_at(0x38) == 0 || rec.u8_at(0xdce) != 0 {
+        return 0;
+    }
+    let number = motion & 0xffff_7fff;
+    let rec = b.records.get_mut(s);
+    rec.set_u8(0x44f, 0);
+    rec.set_u8(0x3f3, 1);
+    rec.set_u8(0x50d, 0);
+    rec.set_u8(r::MOTION_RUNNING, 1);
+    rec.set_u8(0x40a, 0);
+    rec.set_u8(0x448, 0);
+    rec.set_u8(0x429, 0);
+    if rec.u8_at(r::USES_OWN_MOTION_SPEED) == 0 {
+        let base = rec.u16_at(r::MOTION_SPEED_BASE);
+        rec.set_u16(r::OWN_MOTION_SPEED, base);
+        rec.set_u8(r::USES_OWN_MOTION_SPEED, 1);
+        motion_speed(b, s);
+    }
+    let set = b.records.get(s).u8_at(r::MOTION_SET) as i8;
+    let blends = b.records.get(s).u32_at(0x4ac) & 0x80 == 0;
+    let groups = &b.bodies.groups;
+    let Some(body) = b.bodies.slots.get_mut(s).and_then(Option::as_mut) else { return 0 };
+    body.player.stop();
+    if let Some(id) = motion_id(&body.data, set, number as i32) {
+        body.player.set_motion(groups, body.model, &body.data.relations, id);
+    }
+    if motion & 0x8000 == 0 && blends {
+        body.player.next_blend = 1;
+    }
+    if motion & 0x8000 != 0 {
+        body.player.next_blend = 1;
+    }
+    log::trace!("battle: an effect motion's blend (MsMotionSpeedSetNormal, the speed table) is 0");
+    body.player.blend = 0;
+    body.player.unblend();
+    let length = body.player.sequence_length();
+    let rec = b.records.get_mut(s);
+    rec.set_u8(r::MOTION_NUMBER, number as u8);
+    rec.set_u8(0x434, u8::from(length < 1));
+    log::trace!("battle: slot {s:#x} plays effect motion {motion:#x}: length {length}");
+    length
+}
+
 /// 7008: whether the record's motion wait is over (5) or goes on (0): held motions keep it waiting; it ends once
 /// the body stops playing, or at once while the motion's length is not known.
 pub fn motion_wait(b: &Battle, slot: u8) -> u32 {
@@ -515,6 +569,10 @@ pub fn read_monster(
 /// (Ch_MotEvent): 5 the record's motion signal (7b74d0); sounds (1), the callback (2) and the texture
 /// animations (3) are not ported.
 pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8]) {
+    // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
+    if b.effect_pause {
+        return;
+    }
     let mut fired = Vec::new();
     for (slot, body) in b.bodies.slots.iter_mut().enumerate() {
         let Some(body) = body else { continue };

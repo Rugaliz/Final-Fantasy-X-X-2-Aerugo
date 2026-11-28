@@ -69,6 +69,41 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_on(&mut self, record: u32, a: i32, b: i32);
     fn sound_play(&mut self, record: u32, place: [f32; 4], volume: i32);
     fn sound_move(&mut self, record: u32, place: [f32; 4], volume: i32) -> bool;
+    /// 0x534 (82ace0): the character's facing.
+    fn chr_facing(&self, handle: u32) -> f32;
+    /// 0x858 (794f70): the slot's height mode (record +0x505, signed).
+    fn height_mode(&self, slot: u8) -> i32;
+    /// 0x390 MsEffectSetMotion(slot, motion): the record plays an effect motion; its length.
+    fn effect_motion(&mut self, slot: u8, motion: u32) -> i32;
+    /// 0x354 MsEffectEndMotion(slot, how).
+    fn end_motion(&mut self, slot: u8, how: i32);
+    /// 0x844 (787c30): the effect's second motion for the id's record.
+    fn second_motion(&mut self, id: u32);
+    /// 0x66c (787840): 0 while the slot's body plays its motion, else −1.
+    fn motion_check(&self, slot: u8) -> i32;
+    /// 0xc Ch_ClothReset(handle).
+    fn cloth_reset(&mut self, handle: u32);
+    /// 0x9b8 MsGetDamageLimit(attacker, target).
+    fn damage_limit(&self, attacker: u8, target: u8) -> i32;
+    /// 0x9d8 TOBtlOpenLuluLimitWindow(id) / 0x9d4 MsEffectLimitSync(slot).
+    fn open_limit_window(&mut self, id: u32);
+    fn limit_sync(&self, slot: u8) -> i32;
+    /// 0x9d0 / 0x8c4: the effect pause (DAT 12fbbbb; the characters' animation holds while it is set).
+    fn set_effect_pause(&mut self, on: bool);
+    fn effect_pause(&self) -> bool;
+    /// 0xc88 (8ab570): DAT c59f38.
+    fn set_menu_dim(&mut self, v: i32);
+    /// 0xcd4 (639110): the blur effect's switch.
+    fn blur_effect(&mut self, v: i32);
+    /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
+    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32);
+    /// 0x4c8 (875fb0): pad vibration stream `channel` from entry `n` of a table (OEF2 kind 9).
+    fn vibration(&mut self, channel: i32, n: u32, table: u32);
+    /// 0x9bc op_et_weapon_afterimage(handle) / 0x9c0 MsResetAfterImage(handle).
+    fn after_image(&mut self, handle: u32) -> u32;
+    fn after_image_off(&mut self, h: u32);
+    /// 0x510 (7989a0): the random streams' master generator (DAT c42200).
+    fn effect_random(&mut self) -> u32;
 }
 
 /// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).

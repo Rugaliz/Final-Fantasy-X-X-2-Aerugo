@@ -10,6 +10,7 @@
 
 pub mod battle_magic;
 pub mod driver;
+pub mod overdrives;
 pub mod programs;
 pub mod relocate;
 pub mod sdk;

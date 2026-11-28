@@ -291,7 +291,12 @@ impl Effect {
             },
             screen_shake: None,
             toolkit: match shape {
-                Shape::Toolkit(t) => Some(Box::new(super::battle_magic::Toolkit::new(t))),
+                Shape::Toolkit(t) => {
+                    let mut k = super::battle_magic::Toolkit::new(t);
+                    k.overdrive = super::overdrives::layout(magic)
+                        .map(|(o, _, _)| Box::new(super::overdrives::OverdriveState::new(o)));
+                    Some(Box::new(k))
+                }
                 _ => None,
             },
         })
