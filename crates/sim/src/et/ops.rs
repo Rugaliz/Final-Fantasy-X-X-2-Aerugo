@@ -2929,11 +2929,88 @@ pub fn run(
                 }
                 _ => p,
             };
+            // The kind step's own pc is not taken (the original returns the next one).
             if word & 0x200 != 0 {
                 let kind = m.u8(target + object::KIND);
-                return kind_step_as(machine, m, ctx, obj, kind, next);
+                kind_step_as(machine, m, ctx, obj, kind, next)?;
             }
             next
+        }
+        // a9 / ad (80c6a0): arithmetic on floats by byte offsets: without 0x800 dst[byte 4] = s16(2) op
+        // src[byte 5], with it dst[byte 2] = dst[byte 3] op src[byte 4]; 0 +, 1 −, 2 ×, 3 ÷ (0 by 0); src and
+        // dst the object, or with 0x400 src the numbered one (its number first) and dst it too (a9) or the
+        // object (ad); with 0x200 dst's kind step on the object after.
+        0xa9 | 0xad => {
+            let (src, dst, p) = if word & 0x400 == 0 {
+                (obj, obj, pc)
+            } else {
+                let other = no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 2));
+                (other, if op == 0xa9 { other } else { obj }, pc + 2)
+            };
+            let (a, b, at) = if word & 0x800 == 0 {
+                (m.f32(src + u32::from(m.u8(p + 5))), s16(m, p, 2) as f32, m.u8(p + 4))
+            } else {
+                (m.f32(dst + u32::from(m.u8(p + 3))), m.f32(src + u32::from(m.u8(p + 4))), m.u8(p + 2))
+            };
+            let r = match word & 0xf000 {
+                0 => Some(b + a),
+                0x1000 => Some(a - b),
+                0x2000 => Some(b * a),
+                0x3000 => Some(if b == 0.0 { 0.0 } else { a / b }),
+                _ => None,
+            };
+            if let Some(r) = r {
+                m.set_f32(dst + u32::from(at), r);
+            }
+            if word & 0x200 != 0 {
+                let kind = m.u8(dst + object::KIND);
+                kind_step_as(machine, m, ctx, obj, kind, p + 6)?;
+            }
+            p + 6
+        }
+        // a4 (80c7c0): compare floats and go on when it holds, else jump by s16(pc+2) (with 0x200: wait here):
+        // a = s16(6) and b = the field at u16(4), or with 0x800 a = byte 5's and b = byte 4's; of the object or
+        // with 0x400 the numbered one (its number at pc+4, the operands two on). 0 a = b, 1 a ≠ b, 2 a < b, 3 a ≤
+        // b, 4 a > b, 5 a ≥ b (going on; NaN fails 0, 2, 3 and holds 1, 4, 5).
+        0xa4 => {
+            let (other, q) = if word & 0x400 == 0 {
+                (obj, pc)
+            } else {
+                (no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 4)), pc + 2)
+            };
+            let (a, b, len) = if word & 0x800 == 0 {
+                (s16(m, q, 6) as f32, m.f32(other + u32::from(m.u16(q + 4))), 8)
+            } else {
+                (m.f32(other + u32::from(m.u8(q + 5))), m.f32(other + u32::from(m.u8(q + 4))), 6)
+            };
+            let on = match word & 0xf000 {
+                0 => a == b,
+                0x1000 => a != b,
+                0x2000 => a < b,
+                0x3000 => a <= b,
+                0x4000 => {
+                    !matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))
+                }
+                0x5000 => a.partial_cmp(&b) != Some(std::cmp::Ordering::Less),
+                _ => false,
+            };
+            if on {
+                q + len
+            } else if word & 0x200 == 0 {
+                rel(pc, s16(m, pc, 2))
+            } else {
+                m.set_u8(ctx + frame::YIELD, 1);
+                pc
+            }
+        }
+        // opu_file (df), 0: the body's textures and palettes written to the debug host (host0:, which the game
+        // cannot open): nothing; others stay.
+        0xdf => {
+            if m.u16(pc + 2) != 0 {
+                return Some(pc);
+            }
+            log::trace!("ET: opcode df (the debug host's texture dump) writes nothing");
+            pc + 10
         }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
