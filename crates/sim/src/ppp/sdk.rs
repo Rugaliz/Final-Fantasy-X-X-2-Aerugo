@@ -69,6 +69,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_on(&mut self, record: u32, a: i32, b: i32);
     fn sound_play(&mut self, record: u32, place: [f32; 4], volume: i32);
     fn sound_move(&mut self, record: u32, place: [f32; 4], volume: i32) -> bool;
+    /// op_oef2_sep_free_all(mask): the effect sound banks of `mask` let go; TkSndReportStatus: a bank still
+    /// loading; op_oef2_stream_cue(record, n); op_oef2_se_fade_out(record, frames).
+    fn sounds_free(&mut self, mask: u32);
+    fn sounds_loading(&self) -> bool;
+    fn sound_stream(&mut self, record: u32, n: i32);
+    fn sound_fade(&mut self, record: u32, frames: i32);
     /// 0x534 (82ace0): the character's facing.
     fn chr_facing(&self, handle: u32) -> f32;
     /// 0x858 (794f70): the slot's height mode (record +0x505, signed).
@@ -156,6 +162,30 @@ pub trait EffectApi: std::fmt::Debug {
     fn battle_list(&self, kind: u32) -> Vec<u8>;
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).
     fn hide_effect(&mut self, handle: u32, hide: bool);
+    /// Ch_EffectGetEffectLevel / Ch_EffectSetEffectLevel: a body's effect level (+0x408).
+    fn chr_effect_level(&self, handle: u32) -> u32;
+    fn set_chr_effect_level(&mut self, handle: u32, level: u32);
+    /// MsGetChrMotionSignal(slot): the motion signals the record's scripts sent (+0x39c).
+    fn motion_signals(&self, slot: u8) -> u32;
+    /// Ch_GetWaitMotion(handle): the body plays a motion a script set (+0x736).
+    fn wait_motion(&self, handle: u32) -> i32;
+    /// 7878a0: 0 while the slot's body plays a motion a script set (its speed set, no motion starting), else −1.
+    fn wait_motion_check(&mut self, slot: u8) -> i32;
+    /// MsGetSummonerNum(slot): the record's summoner (+0x6d1).
+    fn summoner(&self, slot: u8) -> u8;
+    /// Sg_EnableDrawMap / Chr / Menu / Gui together.
+    fn enable_draw(&mut self, on: bool);
+    /// MsSetChrHeight(slot): the body's height (its model's +0x4f0 × the record's y scale +0x3a4); 0 without one.
+    fn chr_height(&self, slot: u8) -> f32;
+    /// MsVectorLen(slot): the body's width (+0x4e4 × the record's z scale +0x3a8); 0 without one.
+    fn chr_width(&self, slot: u8) -> f32;
+    /// AtelSetEffectFlag / AtelGetEffectFlag: the engine's event bits ([1326b70]).
+    fn set_event_bit(&mut self, bit: u8);
+    fn event_bit(&self, bit: u8) -> bool;
+    /// 795a60: the record's +0x3f4 byte (its motion ended); 0 for a slot not in the battle.
+    fn motion_done(&self, slot: u8) -> u8;
+    /// 788b20: the battle's DAT 112c9d6 switch.
+    fn set_hold_switch(&mut self, on: bool);
 }
 
 /// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).

@@ -168,6 +168,19 @@ impl EffectApi for BattleEngine<'_> {
         // SndIsSepPlay: with no sound playing, none follows its place.
         false
     }
+    fn sounds_free(&mut self, _mask: u32) {
+        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    }
+    fn sounds_loading(&self) -> bool {
+        // TkSndReportStatus: with no bank loading, none is busy.
+        false
+    }
+    fn sound_stream(&mut self, _record: u32, _n: i32) {
+        gap_once("the effect files' sound streams (op_oef2_stream_cue) are not played");
+    }
+    fn sound_fade(&mut self, _record: u32, _frames: i32) {
+        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    }
     fn chr_facing(&self, handle: u32) -> f32 {
         handle_slot(handle)
             .and_then(|s| self.b.bodies.get(s))
@@ -282,6 +295,71 @@ impl EffectApi for BattleEngine<'_> {
         log::trace!(
             "battle: a body's effect hide {hide} (Ch_SetHideEffect, handle {handle:#x}) is not drawn"
         );
+    }
+    fn chr_effect_level(&self, handle: u32) -> u32 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |body| body.chr.u32(0x408))
+    }
+    fn set_chr_effect_level(&mut self, handle: u32, level: u32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u32(0x408, level);
+        }
+    }
+    fn motion_signals(&self, slot: u8) -> u32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u32_at(r::MOTION_SIGNALS) } else { 0 }
+    }
+    fn wait_motion(&self, handle: u32) -> i32 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |body| i32::from(body.chr.i8(0x736)))
+    }
+    fn wait_motion_check(&mut self, slot: u8) -> i32 {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return -1;
+        }
+        let waiting = self.b.bodies.get(s).is_some_and(|body| body.chr.i8(0x736) != 0);
+        let rec = self.b.records.get(s);
+        if self.b.bodies.get(s).is_some()
+            && rec.u16_at(r::MOTION_SPEED) != 0
+            && waiting
+            && rec.u8_at(r::MOTION_STARTING) == 0
+        {
+            gap_once("7878a0's note of the waiting slot and its motion (DAT 112ca08 / 112ca09) is not kept");
+            return 0;
+        }
+        -1
+    }
+    fn summoner(&self, slot: u8) -> u8 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u8_at(0x6d1) } else { 0 }
+    }
+    fn enable_draw(&mut self, on: bool) {
+        gap_once("the scene's draw switches (Sg_EnableDrawMap / Chr / Menu / Gui) are not ported");
+        log::trace!("battle: the scene's draws on {on}");
+    }
+    fn chr_height(&self, slot: u8) -> f32 {
+        let s = usize::from(slot);
+        match self.b.bodies.get(s) {
+            Some(body) if s < r::FULL_SLOTS => body.chr.f32(0x4f0) * self.b.records.get(s).f32_at(0x3a4),
+            _ => 0.0,
+        }
+    }
+    fn chr_width(&self, slot: u8) -> f32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { crate::battle::places::width(self.b, s) } else { 0.0 }
+    }
+    fn set_event_bit(&mut self, bit: u8) {
+        self.st.engine.event_bits |= 1 << (bit & 31);
+    }
+    fn event_bit(&self, bit: u8) -> bool {
+        self.st.engine.event_bits & 1 << (bit & 31) != 0
+    }
+    fn motion_done(&self, slot: u8) -> u8 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u8_at(0x3f4) } else { 0 }
+    }
+    fn set_hold_switch(&mut self, on: bool) {
+        gap_once("the battle's DAT 112c9d6 switch (788b20) has no reader ported");
+        log::trace!("battle: DAT 112c9d6 = {on}");
     }
     fn hold_body(&mut self, slot: u8, held: bool) {
         gap_once(

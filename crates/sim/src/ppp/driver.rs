@@ -31,12 +31,18 @@ pub enum Shape {
     /// A battle effect built on the effect toolkit (see [`super::battle_magic`]).
     Toolkit(super::battle_magic::ToolkitLayout),
     /// A battle effect that is an ET script (driver group c13c7631cb): the overlay table the instance takes.
-    EtOverlay { overlay: u32 },
+    EtOverlay {
+        overlay: u32,
+    },
 }
 
 /// The ET overlay's work buffer in the effect's address space (0xc8c(0xfa000, 0x10)).
 pub const ET_WORK: u32 = 0x7e00_0000;
 const ET_WORK_SIZE: u32 = 0xf_a000;
+/// The overlay's 0x40 particle part records (DLL 100b6f50.., 0x80 bytes each; +0x1e the index): the ET's
+/// objects keep one's address (+0xbc) and write its placement (+0x40 .. +0x78).
+pub const ET_PARTS: u32 = 0x7d00_0000;
+const ET_PART_COUNT: u32 = 0x40;
 
 /// The driver and data layout of magic file `magic`, when its shape is ported.
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
@@ -200,11 +206,161 @@ pub struct Effect {
     pub et: Option<Box<EtOverlay>>,
 }
 
-/// An ET overlay's state: the machine and the instance's header (0 before the start).
-#[derive(Debug, Clone, PartialEq, Default)]
+/// An ET overlay's state: the machine and the instance's header (0 before the start), and the overlay's
+/// particle parts: their keys (DAT 100b9280: file << 16 | the object's +0x1a; 0 free), the groups bound by
+/// OEF2 index (DAT 100b9040) and the copy hook +0x4c keeps (DAT 100b9180).
+#[derive(Debug, Clone, PartialEq)]
 pub struct EtOverlay {
     pub machine: crate::et::Machine,
     pub instance: u32,
+    pub parts: Vec<Part>,
+    pub keys: [u32; 0x40],
+    pub groups: [u32; 0x40],
+    pub saved: [u32; 0x40],
+}
+
+impl Default for EtOverlay {
+    fn default() -> Self {
+        EtOverlay {
+            machine: crate::et::Machine::default(),
+            instance: 0,
+            parts: vec![Part::default(); ET_PART_COUNT as usize],
+            keys: [0; 0x40],
+            groups: [0; 0x40],
+            saved: [0; 0x40],
+        }
+    }
+}
+
+/// The overlay's hooks over an effect (its space lent to the machine) and the frame's host.
+struct EtHooks<'e, 'h, 'a> {
+    effect: &'e mut Effect,
+    host: &'h mut Host<'a>,
+    parts: &'e mut Vec<Part>,
+    keys: &'e mut [u32; 0x40],
+    groups: &'e mut [u32; 0x40],
+}
+
+impl EtHooks<'_, '_, '_> {
+    /// The environment's lists from the object's group (+0xd0's +0x14 / +0x18 / +0x1c, DAT 100b9160..).
+    fn lists(&mut self, m: &Space, obj: u32) {
+        let group = m.u32(obj + 0xd0);
+        self.effect.env.lists = [m.u32(group + 0x14), m.u32(group + 0x18), m.u32(group + 0x1c)];
+    }
+
+    /// Run `f` on part `i` in the particle runtime over `m` (the overlay's own flag up), under `mats` when given.
+    fn with_part<T>(
+        &mut self,
+        m: &mut Space,
+        i: usize,
+        mats: Option<&crate::et::PartMatrices>,
+        f: impl FnOnce(&mut Run, &mut Part) -> T,
+    ) -> T {
+        let mut part = std::mem::take(&mut self.parts[i]);
+        let e = &mut *self.effect;
+        if let Some(x) = mats {
+            (e.world, e.frame, e.camera, e.view) = (x.world, x.frame, x.camera, x.view);
+        }
+        let screen = mats.map_or(self.host.screen, |x| x.screen);
+        let out = e.run_part_on(m, self.host, true, screen, &mut part, f);
+        self.parts[i] = part;
+        out
+    }
+}
+
+impl crate::et::Hooks for EtHooks<'_, '_, '_> {
+    fn bind_group(&mut self, m: &mut Space, obj: u32) {
+        self.lists(m, obj);
+        let group = m.u32(obj + 0xd0);
+        let file = self.effect.layout.oef2;
+        let count = u32::from(m.u16(file + 0x50));
+        let Some(i) = (0..count).find(|&i| relocate::oef2_particle(m, file, i) == group) else { return };
+        if self.groups[i as usize] == 0 {
+            self.groups[i as usize] = group;
+            // 0xb1c (_pppInitData) with the own flag up: the group bound to its program table.
+            relocate::bind(m, group, self.effect.layout.table);
+        }
+    }
+
+    fn start_part(&mut self, m: &mut Space, obj: u32) {
+        self.lists(m, obj);
+        let key = u32::from(m.u8(obj + crate::et::object::FILE)) << 16 | u32::from(m.u16(obj + 0x1a));
+        let i = match self.keys.iter().position(|&k| k == key) {
+            Some(i) => {
+                self.with_part(m, i, None, |r, p| p.free(r));
+                i
+            }
+            None => match self.keys.iter().position(|&k| k == 0) {
+                Some(i) => i,
+                None => {
+                    log::error!(
+                        "ET: every overlay part is in use: the original frees and overwrites past the 0x40"
+                    );
+                    return;
+                }
+            },
+        };
+        self.keys[i] = key;
+        let rec = ET_PARTS + i as u32 * 0x80;
+        m.set_u32(obj + 0xbc, rec);
+        let group = m.u32(obj + 0xd0);
+        let record = m.u32(m.u32(group + 0x10) + u32::from(m.u8(obj + 0xd4)) * 4);
+        // 100023f0: _pppStartPart(record, 0x1000, the group's part, 1) with the own flag up.
+        let part = self.with_part(m, i, None, |r, _| Part::start(r, 0x1000, record));
+        self.parts[i] = part;
+        m.set_u32(rec + 0x70, 0x1000_1000);
+        m.set_u32(rec + 0x74, 0x1000_1000);
+        m.set_u32(rec + 0x78, 0);
+    }
+
+    fn run_part(&mut self, m: &mut Space, obj: u32, mats: &crate::et::PartMatrices) -> bool {
+        let rec = m.u32(obj + 0xbc);
+        self.lists(m, obj);
+        let i = usize::from(m.u16(rec + 0x1e));
+        {
+            let p = &mut self.parts[i];
+            for k in 0..12 {
+                p.place[k] = m.f32(rec + 0x40 + k as u32 * 4);
+            }
+            for k in 0..4 {
+                p.colour[k] = m.u16(rec + 0x70 + k as u32 * 2);
+            }
+            p.word = m.u32(rec + 0x78);
+        }
+        // 0xb20 (712250) with the own flag up; a finished part's key freed and the part with it (0xb24).
+        let done = self.with_part(m, i, Some(mats), |r, p| p.update(r, 0x30));
+        if done {
+            self.keys[i] = 0;
+            self.with_part(m, i, None, |r, p| p.free(r));
+        }
+        done
+    }
+
+    fn kill_part(&mut self, m: &mut Space, obj: u32) {
+        let rec = m.u32(obj + 0xbc);
+        if m.u8(obj + 0xbb) != 3 || rec == 0 {
+            return;
+        }
+        let i = usize::from(m.u16(rec + 0x1e));
+        self.with_part(m, i, None, |r, p| p.free(r));
+        self.keys[i] = 0;
+        m.set_u8(obj + 0xbb, 0);
+        m.set_u32(obj + 0xbc, 0);
+    }
+
+    fn vu(&mut self) -> &mut VuRand {
+        self.host.vu
+    }
+
+    fn init_env(&mut self, m: &mut Space, header: u32) {
+        if self.effect.env.lists[0] != 0 {
+            return;
+        }
+        // 0xb18 (7169d0 → pppInitEnv): the pool over the instance's particle memory.
+        let (base, size) = (m.u32(header + 0xa0), m.u32(header + 0xa4));
+        self.effect.env.pool = super::Pool::init(m, base, size);
+        log::trace!("ET: the environment's +0x14 cleared; the debug switch's 0xb48 is off");
+    }
 }
 
 /// A program name with the static lifetime programs carry (each distinct name kept once).
@@ -272,6 +428,12 @@ impl Effect {
         space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
         if matches!(shape, Shape::EtOverlay { .. }) {
             space.regions.push(super::Region { base: ET_WORK, bytes: vec![0; ET_WORK_SIZE as usize] });
+            space
+                .regions
+                .push(super::Region { base: ET_PARTS, bytes: vec![0; (ET_PART_COUNT * 0x80) as usize] });
+            for i in 0..ET_PART_COUNT {
+                space.set_u16(ET_PARTS + i * 0x80 + 0x1e, i as u16);
+            }
         }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
@@ -356,8 +518,25 @@ impl Effect {
         part: &mut Part,
         f: impl FnOnce(&mut Run, &mut Part) -> T,
     ) -> T {
+        let mut space = std::mem::take(&mut self.space);
+        let screen = h.screen;
+        let out = self.run_part_on(&mut space, h, own, screen, part, f);
+        self.space = space;
+        out
+    }
+
+    /// [`Effect::run_part`] over a space lent out of the effect (the ET machine's), with `screen`.
+    fn run_part_on<T>(
+        &mut self,
+        m: &mut Space,
+        h: &mut Host,
+        own: bool,
+        screen: Mat,
+        part: &mut Part,
+        f: impl FnOnce(&mut Run, &mut Part) -> T,
+    ) -> T {
         let mut r = Run {
-            m: &mut self.space,
+            m,
             env: &mut self.env,
             table_va: self.layout.table,
             table: &self.table,
@@ -373,7 +552,7 @@ impl Effect {
             camera: self.camera,
             frame: self.frame,
             world: self.world,
-            screen: h.screen,
+            screen,
             camera_pos: [0.0; 4],
             ref_index: 0,
             part_draining: false,
@@ -433,7 +612,7 @@ impl Effect {
             // 10001110: the instance's run list (opu_main_host(1, 0)); its packet pointers (+0x54 / +0x58) are the
             // renderer's.
             if et.instance != 0 {
-                et.machine.host(&mut self.space, 1, 0, h.api.as_deref_mut());
+                self.et_host(&mut et, h, 0);
             }
             self.et = Some(et);
             return Signals::default();
@@ -475,7 +654,10 @@ impl Effect {
             // (opu_main_host(1, 1)), the draw (opp_main(1)).
             self.render.clear();
             if et.instance != 0 {
-                et.machine.host(&mut self.space, 1, 1, h.api.as_deref_mut());
+                et.machine.tex_step();
+                et.machine.view = h.view;
+                et.machine.screen = h.screen;
+                self.et_host(&mut et, h, 1);
                 log::error!("GAP: ET opp_main (80bd50, the instance's draw) is not ported");
             }
             self.et = Some(et);
@@ -514,6 +696,17 @@ impl Effect {
         s
     }
 
+    /// opu_main_host(1, phase) over the overlay's instance, its hooks on this effect.
+    fn et_host(&mut self, et: &mut EtOverlay, h: &mut Host, phase: u8) {
+        let mut space = std::mem::take(&mut self.space);
+        let mut api = h.api.take();
+        let EtOverlay { machine, parts, keys, groups, .. } = et;
+        let mut hooks = EtHooks { effect: self, host: h, parts, keys, groups };
+        machine.host(&mut space, 1, phase, api.as_deref_mut(), &mut hooks);
+        h.api = api;
+        self.space = space;
+    }
+
     /// A battle effect's start (the overlay's first entry, with the effect's id): the toolkit drivers' start.
     pub fn start(&mut self, h: &mut Host, id: u32) {
         if let Some(mut et) = self.et.take() {
@@ -536,6 +729,7 @@ impl Effect {
             self.space.set_u32(inst + crate::et::header::TABLE, overlay);
             self.space.set_u32(inst + 0xc, inst + 0x2_1200);
             log::trace!("effect {}: 0xb40(0x3400, 0x800) and the file's own tables' clearing", self.magic);
+            et.machine.magic = self.magic;
             et.instance = inst;
             self.et = Some(et);
             return;

@@ -11,6 +11,67 @@ mod ops;
 use crate::ppp::Space;
 use crate::ppp::sdk::EffectApi;
 
+use crate::chr::elements::{IDENTITY, Mat};
+
+/// The matrices a particle part runs under (opu_part_run): the world (its parent's matrix, [0230ff60]), the
+/// frame (the part's placement, pppSetMatrix, [0230ffa0]), the camera and the view (world · frame, [0230ff20] /
+/// [0230fe20]) and the screen ([0230fe60]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartMatrices {
+    pub world: Mat,
+    pub frame: Mat,
+    pub camera: Mat,
+    pub view: Mat,
+    pub screen: Mat,
+}
+
+/// The instance table's entries (header +0x50 → +0x40..): the overlay's own hooks, which tie the machine's
+/// objects to the particle runtime.
+pub trait Hooks {
+    /// +0x40 (10001730): the object's particle group (+0xd0) bound to its program table, once per group.
+    fn bind_group(&mut self, m: &mut Space, obj: u32);
+    /// +0x44 (10001280): a particle part for the object (keyed by its file and +0x1a; +0xbc the part's record),
+    /// started from the group's part list entry +0xd4.
+    fn start_part(&mut self, m: &mut Space, obj: u32);
+    /// +0x48 (100013b0): the object's part stepped under `mats`; a finished part is freed. True when finished.
+    fn run_part(&mut self, m: &mut Space, obj: u32, mats: &PartMatrices) -> bool;
+    /// +0x54 (10001560): the object's part freed (kind 3 with a part).
+    fn kill_part(&mut self, m: &mut Space, obj: u32);
+    /// +0x60 (10001630): the particle environment over the instance's pool (header +0xa0, size +0xa4), unless
+    /// a group's lists are set.
+    fn init_env(&mut self, m: &mut Space, header: u32);
+    /// The engine's vector-unit random generator (the host's).
+    fn vu(&mut self) -> &mut crate::ppp::VuRand;
+}
+
+/// No hooks (an instance without an overlay table): each call is a loud gap.
+#[derive(Debug, Default)]
+pub struct NoHooks {
+    pub vu: crate::ppp::VuRand,
+}
+
+impl Hooks for NoHooks {
+    fn bind_group(&mut self, _: &mut Space, _: u32) {
+        log::error!("GAP: ET hook +0x40 (group bind) without an overlay");
+    }
+    fn start_part(&mut self, _: &mut Space, _: u32) {
+        log::error!("GAP: ET hook +0x44 (part start) without an overlay");
+    }
+    fn run_part(&mut self, _: &mut Space, _: u32, _: &PartMatrices) -> bool {
+        log::error!("GAP: ET hook +0x48 (part run) without an overlay");
+        true
+    }
+    fn kill_part(&mut self, _: &mut Space, _: u32) {
+        log::error!("GAP: ET hook +0x54 (part kill) without an overlay");
+    }
+    fn init_env(&mut self, _: &mut Space, _: u32) {
+        log::error!("GAP: ET hook +0x60 (environment) without an overlay");
+    }
+    fn vu(&mut self) -> &mut crate::ppp::VuRand {
+        &mut self.vu
+    }
+}
+
 /// Where the context frames live in the effect's address space.
 pub const FRAMES: u32 = 0x7f00_0000;
 /// The frames' depth (the scratch stack the host and the handlers allocate from).
@@ -111,6 +172,29 @@ pub struct Machine {
     pub debug: bool,
     /// The current command's kind (DAT 112c8e8, read by 787bf0 for battle ids).
     pub command_kind: u32,
+    /// Print every opcode run (AERUGO_ET_TRACE, a development switch).
+    pub trace: bool,
+    /// DAT 012a8100: the bodies by index (0xf0); in the battle the first 0x20 are the battle's (7fe200:
+    /// MsGetChrHandle of each slot), so those come from the battle; the rest are the field's actors (opcode 64).
+    pub chrs: Vec<u32>,
+    /// DAT 011a0061: opcode c0's latch (set 1, cleared 2, waited on 3).
+    pub latch: u8,
+    /// DAT 113fcd0 / 113fd10: the view and screen matrices the draw entry sets (7c0070 / 7bba50); every
+    /// context frame starts with them (+0x280 / +0x2c0).
+    pub view: Mat,
+    pub screen: Mat,
+    /// DAT 012a84c0: the bodies' part masks (a part whose object's +0xb3 shares a bit with its body's draws
+    /// without colour).
+    pub part_masks: Vec<u8>,
+    /// DAT c48cc0: the place opcode 3d 2 marks.
+    pub mark: [f32; 3],
+    /// The texture cue (DAT 011a01a0.. ring of 0x40): the queued uploads' masks and sizes, oldest first; the
+    /// draw entry's 7e4720 takes up to 1 MiB of them a frame.
+    pub tex_queue: std::collections::VecDeque<(u32, u32)>,
+    /// DAT ccb9d4: the remaster's texture variant the cue picks for some magics (the renderer reads it).
+    pub texture_variant: u32,
+    /// The magic file the machine runs (DAT c64ca0; −1 none).
+    pub magic: u32,
 }
 
 impl Default for Machine {
@@ -124,6 +208,16 @@ impl Default for Machine {
             depth: 0,
             debug: false,
             command_kind: 0,
+            trace: std::env::var_os("AERUGO_ET_TRACE").is_some(),
+            chrs: vec![0; 0xf0],
+            latch: 0,
+            view: IDENTITY,
+            screen: IDENTITY,
+            part_masks: vec![0; 0x100],
+            mark: [0.0; 3],
+            tex_queue: std::collections::VecDeque::new(),
+            texture_variant: 0,
+            magic: u32::MAX,
         }
     }
 }
@@ -134,6 +228,48 @@ impl Machine {
         if !m.regions.iter().any(|r| r.base == FRAMES) {
             m.regions
                 .push(crate::ppp::Region { base: FRAMES, bytes: vec![0; (FRAME * FRAME_DEPTH) as usize] });
+        }
+    }
+
+    /// 7e4720 (in 800670, before the effects' draws): the texture cue's uploads, oldest first, until 1 MiB is
+    /// sent (the renderer loads the textures themselves).
+    pub fn tex_step(&mut self) {
+        let mut sent = 0u32;
+        let mut n = 0;
+        let count = self.tex_queue.len();
+        while n < count {
+            sent = sent.wrapping_add(self.tex_queue[n].1);
+            n += 1;
+            if sent >= 0x10_0000 {
+                break;
+            }
+        }
+        self.tex_queue.drain(..n);
+    }
+
+    /// op_oef2_tex_clut_cue_multi (7e46d0): a queued upload shares a bit with `mask`.
+    pub fn tex_busy(&self, mask: u32) -> bool {
+        self.tex_queue.iter().any(|&(k, _)| k & mask != 0)
+    }
+
+    /// 7fe920: every bind of `id` freed (−1, no owner, one target of its own, flags and file cleared).
+    pub fn free_binds(&mut self, id: u32) {
+        if id == u32::MAX {
+            return;
+        }
+        for (b, owner) in self.binds.iter_mut().zip(self.bind_owners.iter_mut()) {
+            if b.id == id {
+                *b = Bind { id: u32::MAX, count: 1, active: 1, file: 0xff, ..Bind::default() };
+                *owner = 0;
+            }
+        }
+    }
+
+    /// DAT 012a8100[index]: the body there (a battle slot's handle in the battle).
+    pub fn chr(&self, index: u8, api: &Option<&mut (dyn EffectApi + '_)>) -> u32 {
+        match api {
+            Some(api) if index < 0x20 => api.chr_handle(index),
+            _ => self.chrs.get(usize::from(index)).copied().unwrap_or(0),
         }
     }
 
@@ -264,7 +400,14 @@ impl Machine {
 
     /// opu_main_host (80cc00, effect API 0xb30): instance `slot`'s objects of the run list (phase 0) or the draw
     /// list (phase 1) run their threads, then (first pass) their motion and kind.
-    pub fn host(&mut self, m: &mut Space, slot: u16, phase: u8, mut api: Option<&mut (dyn EffectApi + '_)>) {
+    pub fn host(
+        &mut self,
+        m: &mut Space,
+        slot: u16,
+        phase: u8,
+        mut api: Option<&mut (dyn EffectApi + '_)>,
+        hooks: &mut dyn Hooks,
+    ) {
         Self::ensure_frames(m);
         let inst = self.instances[usize::from(slot) & 0xf];
         if inst == 0 {
@@ -279,7 +422,10 @@ impl Machine {
             let v = m.u8(inst + k);
             m.set_u8(ctx + frame::HEADER + k, v);
         }
-        log::trace!("ET: the view matrices (DAT 113fcd0 / 113fd10) of the context are not filled");
+        for k in 0..16 {
+            m.set_f32(ctx + frame::VIEW + k * 4, self.view[k as usize]);
+            m.set_f32(ctx + frame::VIEW2 + k * 4, self.screen[k as usize]);
+        }
         m.set_u8(ctx + frame::PHASE, phase);
         let list = m.u32(ctx + frame::HEADER + header::RUN_LIST + u32::from(phase) * 4);
         m.set_u32(ctx + frame::LIST, list);
@@ -355,8 +501,11 @@ impl Machine {
                     }
                     let word = if pc == 0 { 0 } else { m.u16(pc) };
                     m.set_u16(ctx + frame::WORD, word);
+                    if self.trace {
+                        eprintln!("ET {phase} obj {index} t{t} {pc:#010x}: {word:04x}");
+                    }
                     let next = if word & 0x100 == 0 {
-                        ops::run(self, m, ctx, pc, word as u8, &mut api)
+                        ops::run(self, m, ctx, pc, word as u8, &mut api, hooks)
                     } else {
                         log::error!(
                             "GAP: ET opcode {:#x} of the instance's own table (header +0x50 → +0x7c) is not ported",
