@@ -180,6 +180,12 @@ impl EffectApi for BattleEngine<'_> {
     fn set_fog_limit(&mut self, v: f32) {
         self.st.fog.limit = v;
     }
+    fn scene_render(&mut self, op: crate::ppp::sdk::SceneRender) {
+        gap_once(
+            "the effects' scene render state (opcode 90: colour scale, sky, map colours, clut effect) is not drawn",
+        );
+        log::trace!("battle: scene render {op:?}");
+    }
     fn set_light_colour(&mut self, c: [f32; 3]) {
         self.st.chr_light_colour = c;
         if c != [1.0; 3] {
@@ -600,6 +606,16 @@ impl EffectApi for BattleEngine<'_> {
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
         body.frame.as_ref().map(|f| f.world)
+    }
+    fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let c = &mut body.chr;
+        for (k, at) in [(0usize, 0xbc), (1, 0xc0), (2, 0xc4)] {
+            c.set_f32(at, rgb[k]);
+        }
+        c.set_f32(0x334, rgb[0]);
+        c.set_f32(0x340, rgb[1]);
+        c.set_f32(0x34c, rgb[2]);
     }
     fn chr_model(&self, handle: u32) -> u32 {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |b| u32::from(b.model))

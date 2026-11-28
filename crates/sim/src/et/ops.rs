@@ -1877,11 +1877,43 @@ pub fn run(
         // status colour, 4 the object's colour (+0xc8) from the body's shade, 6 the background's. The bodies' colour
         // state is the renderer's and the status table is not ported: loud, the operands kept.
         0x38 => match word & 0xf000 {
-            0 | 0x3000 | 0x4000 | 0x6000 => {
+            // 3 the status colour (+0x18), 0 (instance 0 without bit 11) the status shade (+0x10): the object's
+            // colour cut to 0..255, whole, packed; then the body's shade effect from both (80aa00).
+            0x3000 | 0
+                if word & 0xf000 == 0x3000 || (word & 0x800 == 0 && m.u16(ctx + frame::HEADER) != 1) =>
+            {
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                let rgba = colour_bytes(m, obj + 0x40);
+                match usize::try_from(machine.status.find(handle)) {
+                    Ok(i) => {
+                        let at = if word & 0xf000 == 0x3000 { 0x18 } else { 0x10 };
+                        machine.status.set_u32(i, at, u32::from_le_bytes(rgba));
+                        let (c, c2) = (machine.status.u32(i, 0x10), machine.status.u32(i, 0x18));
+                        let shade: [f32; 3] = std::array::from_fn(|k| {
+                            ((((c >> (8 * k)) & 0xff) * ((c2 >> (8 * k)) & 0xff)) as f32) * 6.103_515_6e-5
+                        });
+                        if let Some(a) = api.as_deref_mut() {
+                            a.set_shade_effect(handle, shade);
+                        }
+                    }
+                    Err(_) => log::error!(
+                        "GAP: ET opcode 38: a body with no status entry (the original writes entry −1)"
+                    ),
+                }
+                pc + 2
+            }
+            0 => {
                 log::error!(
-                    "GAP: ET opcode 38 {:x}: the bodies' colours (opus_chara_rgba_set, the ET status table, Ch_DrawCalcShade) are not ported",
-                    word >> 12
+                    "GAP: ET opcode 38 0 (an effect instance's or bit 11): the body's colour (opus_chara_rgba_set 80a560) is not ported"
                 );
+                pc + 2
+            }
+            0x4000 | 0x6000 => {
+                if word & 0xf000 == 0x4000 {
+                    log::error!(
+                        "GAP: ET opcode 38 4: the body's drawn shade (Ch_DrawCalcShade, its model alpha) is not ported"
+                    );
+                }
                 pc + 2
             }
             0x1000 | 0x2000 | 0x5000 => {
@@ -3159,6 +3191,64 @@ pub fn run(
                 _ => pc,
             }
         }
+        // opu_rgba_map (90): the scene's render state (see SceneRender); every sub-op goes on two, the unknown
+        // ones set the colour scale and stay.
+        0x90 => {
+            use crate::ppp::sdk::SceneRender as S;
+            let sub = word & 0xf000;
+            let f = |m: &Space, at: u32| m.f32(obj + at);
+            let scale: [f32; 4] = std::array::from_fn(|k| {
+                let v = (f64::from(f(m, 0x40 + 4 * k as u32)) * 0.0078125) as f32;
+                let v = if v < 0.0 { 0.0 } else { v };
+                if 1.0 < v { 1.0 } else { v }
+            });
+            let clut = |m: &Space| {
+                let c: [f32; 3] =
+                    std::array::from_fn(|k| (f64::from(f(m, 0x40 + 4 * k as u32)) * 0.00390625) as f32);
+                let p: [f32; 3] = std::array::from_fn(|k| {
+                    ((f64::from(f(m, 0x30 + 4 * k as u32)) * 0.0625) as f32 as f64 * 0.00390625) as f32
+                });
+                (c, p)
+            };
+            let (op, next) = match sub {
+                0 => (S::ColourScale(scale), pc + 2),
+                0x1000 => (S::MapColourFree, pc + 2),
+                0x2000 => (S::Bright, pc + 2),
+                0x3000 => (S::Dark, pc + 2),
+                0x4000 => (S::Scissor, pc + 2),
+                0x5000 => (S::Sky, pc + 2),
+                0x6000 => (S::Background, pc + 2),
+                0x7000 => (S::DrawMask(true), pc + 2),
+                0x8000 => (S::DrawMask(false), pc + 2),
+                0x9000 => {
+                    let (c, p) = clut(m);
+                    (S::Clut(c, p), pc + 2)
+                }
+                0xa000 => (S::ClutOff, pc + 2),
+                0xb000 => {
+                    let (c, p) = clut(m);
+                    (S::ClutKeep(c, p), pc + 2)
+                }
+                _ => (S::ColourScale(scale), pc),
+            };
+            if let S::ColourScale(c) = op
+                && let Some(a) = api.as_deref_mut()
+            {
+                a.set_light_colour([c[0], c[1], c[2]]);
+            }
+            if sub == 0x4000 {
+                log::error!(
+                    "GAP: ET opcode 90 4: the scissor's four values (the x87 operands lost) are not read"
+                );
+            }
+            match api.as_deref_mut() {
+                Some(a) => a.scene_render(op),
+                None => log::error!(
+                    "GAP: ET opcode 90 outside the battle (the field's scene render state) is not ported"
+                ),
+            }
+            next
+        }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -3172,6 +3262,16 @@ pub fn run(
 const EFFECT_CAMERA: u32 = 0x35c;
 const EYE: u32 = 0;
 const FOCUS: u32 = 0x10;
+
+/// A colour from four floats as the original packs it: each cut to 255 (NaN to 255), then to at least 0, whole.
+fn colour_bytes(m: &Space, at: u32) -> [u8; 4] {
+    std::array::from_fn(|k| {
+        let v = m.f32(at + 4 * k as u32);
+        let v = if v < 255.0 { v } else { 255.0 };
+        let v = if 0.0 < v { v } else { 0.0 };
+        ftol(v) as u8
+    })
+}
 
 /// 16 floats at `at` as a matrix / a matrix put there.
 fn get_mat(m: &Space, at: u32) -> Mat {

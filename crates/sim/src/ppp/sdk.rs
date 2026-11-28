@@ -17,6 +17,35 @@ use super::{Part, relocate};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_x, rot_y, rot_z};
 
 /// The engine calls an effect driver makes, by what they do (the effect API's slots in the comments).
+/// What opcode 90 asks of the remaster's renderer (yiRenderEnable, graphicSkyBoxSetVisibility, yiSetColorScale,
+/// opus_background_rgba_set 80a4d0, 80a470 / 80a4b0, opus_map_rgba_free 80ac00, TODrawScissorXY2 90a1d0,
+/// yiSetDrawMask, yiEnableCluteffect / yiSetCluteffectParamYIQ, 643b10 / 643b30 / 908400 / 908440 / 6449c0).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SceneRender {
+    /// 0 / the rest: render bit 4 on, the colour scale (the object's colour / 128 cut to 0..1).
+    ColourScale([f32; 4]),
+    /// 1: the map colours freed.
+    MapColourFree,
+    /// 2: sky 4, render bit 1, scale 1, 80a4b0, 80a470(1, 1, 1).
+    Bright,
+    /// 3: render bit 4, sky 1, scale 0, the background colour, 80a470(0, 0, 0).
+    Dark,
+    /// 4: render bit 0x100 and a scissor.
+    Scissor,
+    /// 5: sky 0x100.
+    Sky,
+    /// 6: the background colour.
+    Background,
+    /// 7 / 8: draw mask bit 2 on / off.
+    DrawMask(bool),
+    /// 9: the clut effect (YIQ) from the colour / 256 and the place / 16, on (643b10(1), 643b30(.., 0)).
+    Clut([f32; 3], [f32; 3]),
+    /// 10: 908440, 643b10(0).
+    ClutOff,
+    /// 11: 908400, 908440, 643b30(.., 1).
+    ClutKeep([f32; 3], [f32; 3]),
+}
+
 pub trait EffectApi: std::fmt::Debug {
     /// 0x384 (7fce10): the effect system is busy (the battle's effect commands hold it).
     fn busy(&self) -> bool;
@@ -59,6 +88,9 @@ pub trait EffectApi: std::fmt::Debug {
     /// 0xc58 / 0xc44: the remaster's fog limit.
     fn fog_limit(&self) -> f32;
     fn set_fog_limit(&mut self, v: f32);
+    /// Opcode 90 (opu_rgba_map)'s scene render state for the remaster's renderer (colour scale, render and sky
+    /// switches, the map and background colours, the draw mask, the clut effect).
+    fn scene_render(&mut self, op: SceneRender);
     /// 0xe94 (643670): the scene's character light colour.
     fn set_light_colour(&mut self, c: [f32; 3]);
     /// 0x87c (82bee0): the motion blur.
@@ -167,6 +199,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat>;
     /// opus_chara_root_m_get (833f80): the body's world matrix (+0x1d0); none before its first batch.
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
+    /// Ch_SetShadeColEffect (82b6e0): the body's shade effect colour (chr +0xbc.. and +0x334 / +0x340 / +0x34c).
+    fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]);
     /// Ch_GetId: the body's model id.
     fn chr_model(&self, handle: u32) -> u32;
     /// Ch_GetNbElem (8303f0): the body's element count.
