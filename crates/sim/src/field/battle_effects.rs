@@ -40,6 +40,16 @@ impl std::fmt::Debug for BattleEngine<'_> {
     }
 }
 
+/// Ch_ElemGetMatrix (8342c0): the element is one the body's motion relation lists (any below the count without
+/// one).
+fn body_listed(body: &crate::battle::bodies::Body, e: usize) -> bool {
+    let n = body.frame.as_ref().map_or(0, |f| f.elems.len());
+    match body.player.relation() {
+        Some(r) => r.map.iter().take(n).any(|&m| usize::from(m) == e),
+        None => e < n,
+    }
+}
+
 /// A handle names a slot's body (slot + 1; 0 none).
 fn handle_slot(h: u32) -> Option<usize> {
     let s = h.checked_sub(1)? as usize;
@@ -565,9 +575,47 @@ impl EffectApi for BattleEngine<'_> {
             self.b.records.get_mut(s).set_u8(0x40f, on);
         }
     }
-    fn element_place(&self, _handle: u32, _element: u32) -> Option<[f32; 3]> {
-        gap_once("the bodies' element matrices (833d10, 833c30) are not computed in battle");
-        None
+    fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]> {
+        // Ch_ElemGetPos (833d10) without a vector: the place of the world matrix times the element's (past the
+        // last element the world's own).
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let f = body.frame.as_ref()?;
+        let e = element as usize;
+        let m = crate::chr::elements::element_matrix(&f.world, &f.elems, e, body_listed(body, e))
+            .unwrap_or(f.world);
+        Some([m[12], m[13], m[14]])
+    }
+    fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let f = body.frame.as_ref()?;
+        let e = element as usize;
+        let mut m = *f.elems.get(e)?;
+        if body_listed(body, e) {
+            for t in &mut m[12..15] {
+                *t = (f64::from(*t) * 1000.0) as f32;
+            }
+        }
+        Some(m)
+    }
+    fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        body.frame.as_ref().map(|f| f.world)
+    }
+    fn chr_model(&self, handle: u32) -> u32 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |b| u32::from(b.model))
+    }
+    fn element_count(&self, handle: u32) -> u32 {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0 };
+        self.st.model_rigs.get(&body.model).cloned().flatten().map_or(0, |r| r.bones.len() as u32)
+    }
+    fn data_scale(&self, handle: u32) -> f32 {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 1.0 };
+        self.st.model_optpos.get(&body.model).cloned().flatten().map_or(1.0, |o| o.size)
+    }
+    fn option_element(&self, handle: u32, point: u32) -> Option<(i32, [f32; 4])> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let o = self.st.model_optpos.get(&body.model).cloned().flatten()?;
+        o.element(point).map(|(e, off, _)| (e, off))
     }
     fn step_out(&mut self, slot: u8) {
         // 7b7e20: once, the party stepped away (DAT ca10), the record's kind + 3 (+0x4fd, kept in +0x50a), not

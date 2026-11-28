@@ -35,6 +35,10 @@ pub struct Body {
     pub chr: crate::chr::Chr,
     pub data: ModelData,
     pub player: Player,
+    /// The element values the batch keeps (with the model they came from) and its last frame: the element and
+    /// world matrices and the option points.
+    pub joints: Option<(u16, Vec<crate::chr::elements::Joint>)>,
+    pub frame: Option<crate::field::ChrFrame>,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -191,7 +195,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             effect: data.effect.clone(),
         });
         let chr = crate::chr::Chr::allocate(model, data.block);
-        b.bodies.slots[slot] = Some(Body { model, chr, data, player });
+        b.bodies.slots[slot] = Some(Body { model, chr, data, player, joints: None, frame: None });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
         body.chr.set_u32(0x18c, slot as u32);
@@ -822,7 +826,7 @@ pub fn read_monster(
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
 /// (Ch_MotEvent): 5 the record's motion signal (7b74d0); sounds (1), the callback (2) and the texture
 /// animations (3) are not ported.
-pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8]) {
+pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &mut dyn FnMut(&mut Bodies)) {
     // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
     if b.effect_pause {
         return;
@@ -837,6 +841,8 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8]) {
             fired.push((slot, e));
         }
     }
+    // The character engine's element batch (after the motions, before their events).
+    batch(&mut b.bodies);
     for (slot, e) in fired {
         match e.kind {
             5 => {

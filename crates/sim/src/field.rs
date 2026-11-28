@@ -67,6 +67,177 @@ pub struct ChrFrame {
     pub points: [[f32; 4]; 0x16],
 }
 
+/// One body for the element batch: its model, character record (none: only the element values start), element
+/// values (kept per body with the model they came from), motion player, draw offset and last frame.
+pub(crate) struct BatchBody<'a> {
+    pub model: u16,
+    pub chr: Option<&'a mut crate::chr::Chr>,
+    pub joints: &'a mut Option<(u16, Vec<crate::chr::elements::Joint>)>,
+    pub player: Option<&'a motion_engine::Player>,
+    pub draw_offset: [f32; 3],
+    pub last: Option<ChrFrame>,
+}
+
+/// What the element batch reads of the world: the models' rigs, option points and motion scales, the camera's
+/// focus (the neck's mode 1), the other bodies' last frames with their models (by character index: the neck's
+/// mode 2 target and a hung body's parent) and whether a character index has a record.
+pub(crate) struct BatchWorld<'a> {
+    pub rigs: &'a std::collections::HashMap<u16, Option<std::sync::Arc<ChrRig>>>,
+    pub optpos: &'a std::collections::HashMap<u16, Option<std::sync::Arc<OptPos>>>,
+    pub scales: &'a std::collections::HashMap<u16, Option<f32>>,
+    pub focus: Option<[f32; 3]>,
+    pub frame_of: &'a dyn Fn(usize) -> Option<(ChrFrame, Option<u16>)>,
+    pub chr_at: &'a dyn Fn(usize) -> bool,
+}
+
+/// One body's part of the element batch (the character engine's, for the field's and the battle's bodies
+/// alike): the motion's values into the elements, the blink, the neck and, with +0x194 & 0x3000000, the element
+/// matrices, the tilt step, the world matrix, the option points and the shadow centre. Returns the blink's face
+/// frame and the new frame (none: the last one stays).
+pub(crate) fn batch_body(
+    body: BatchBody<'_>,
+    world: &BatchWorld<'_>,
+    crt_rand: &mut face::CrtRand,
+) -> (Option<i32>, Option<ChrFrame>) {
+    use crate::chr::elements as el;
+    let BatchBody { model, mut chr, joints: chr_joints, player, draw_offset, last } = body;
+    let rig = world.rigs.get(&model).cloned().flatten();
+    let opt = world.optpos.get(&model).cloned().flatten();
+    let (size, motion_unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
+    let mscale = world.scales.get(&model).copied().flatten().unwrap_or(0.001);
+    // The element values: the model's own when the body (or its model) is new.
+    let fresh = !matches!(&*chr_joints, Some((m, _)) if *m == model);
+    if fresh {
+        let joints = rig.as_ref().map_or_else(Vec::new, |r| {
+            r.bones
+                .iter()
+                .map(|b| el::Joint { rotation: b.rotation, translation: b.translation, scale: b.scale })
+                .collect()
+        });
+        // At allocation (the model at rest).
+        let parents: Vec<Option<usize>> =
+            rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
+        let elem9 = opt.as_ref().and_then(|o| o.element(9)).map(|e| e.0).filter(|&e| e != 0);
+        if let Some(ch) = chr.as_deref_mut() {
+            el::neck_init(ch, &parents, &joints, elem9.and_then(|e| usize::try_from(e).ok()));
+        }
+        *chr_joints = Some((model, joints));
+    }
+    // The blink (its rand calls whether or not the model has an eyelid element).
+    let eye = opt.as_ref().and_then(|o| o.element(0xd)).map(|e| e.0).filter(|&e| e != 0);
+    let eye_block = opt.as_ref().map_or((0, 2, 1, [0.0; 3]), |o| o.eye_block(model));
+    let mut face_frame = None;
+    if let Some(ch) = chr.as_deref_mut()
+        && let Some((_, joints)) = chr_joints.as_mut()
+    {
+        // The element values for the channels the motion moved this frame (it runs before the batch).
+        if let Some(p) = player {
+            for (j, v) in p.pose_dirty().into_iter().enumerate() {
+                if let (Some((v, d)), Some(joint)) = (v, joints.get_mut(j)) {
+                    el::apply_channels(joint, v, d, mscale);
+                }
+            }
+        }
+        face_frame = el::blink(ch, crt_rand, joints, eye, eye_block);
+    }
+    // The neck, from the option points of the last batch.
+    let elem9 = opt.as_ref().and_then(|o| o.element(9)).map(|e| e.0).filter(|&e| e != 0);
+    let mut neck = None;
+    if let Some(e9) = elem9.and_then(|e| usize::try_from(e).ok()) {
+        let pts = last.as_ref().map_or([[0.0; 4]; 0x16], |f| f.points);
+        let body = last.as_ref().map_or([0.0; 3], |f| [f.world[12], f.world[13], f.world[14]]);
+        let p = |k: usize| (pts[k][3] != 0.0).then(|| el::point(&pts, k, body));
+        let ch = chr.as_deref();
+        let mode = ch.map_or(0, |c| c.i8(0x40d));
+        let target = match mode {
+            1 => world.focus.map(|f| [f[0], f[1], f[2], 1.0]),
+            2 => ch.map(|c| c.u32(0x4c0)).filter(|&t| t != 0).and_then(|t| {
+                let t = t as usize - 1;
+                if !(world.chr_at)(t) {
+                    return None;
+                }
+                let (f, _) = (world.frame_of)(t)?;
+                Some(el::point(&f.points, 9, [f.world[12], f.world[13], f.world[14]]))
+            }),
+            3 => ch.map(|c| [c.f32(0x4c0), c.f32(0x4c4), c.f32(0x4c8), c.f32(0x4cc)]),
+            _ => None,
+        };
+        let inp = el::NeckInput {
+            turn_point_a: p(0x13),
+            turn_point_b: p(0x14),
+            head_point: el::point(&pts, 9, body),
+            target,
+            side: opt.as_ref().map_or(0, |o| o.eye_block(model).0),
+        };
+        if let Some(ch) = chr.as_deref_mut() {
+            neck = el::neck(ch, &inp).map(|(m, wt)| (e9, m, wt));
+        }
+    }
+    let Some(ch) = chr else { return (face_frame, None) };
+    if ch.u32(crate::chr::FLAGS) & 0x0300_0000 == 0 {
+        return (face_frame, None);
+    }
+    let parents: Vec<Option<usize>> =
+        rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
+    let joints = chr_joints.as_ref().map_or(&[][..], |(_, j)| &j[..]);
+    let elems = el::element_matrices_with(&parents, joints, neck);
+    let (scale, facing) = ([ch.f32(0x5c), ch.f32(0x60), ch.f32(0x64)], ch.f32(crate::chr::FACING));
+    let (hung, elem, off, hang_scale) = (
+        ch.u32(crate::chr::PARENT),
+        ch.i32(0x1a0),
+        [ch.f32(0x1a4), ch.f32(0x1a8), ch.f32(0x1ac), ch.f32(0x1b0)],
+        ch.f32(0x1b4),
+    );
+    let pos = ch.pos();
+    let mut tilt = None;
+    if ch.f32(0x160) != 0.0 {
+        let t = tilt_step(ch.f32(0x15c), ch.f32(0x160), ch.f32(0x164));
+        ch.set_f32(0x15c, t);
+        tilt = Some(t);
+    }
+    let dr = draw_offset;
+    let place = [dr[0] + pos[0], dr[1] + pos[1], dr[2] + pos[2]];
+    let parent = (hung != 0).then(|| hung as usize - 1).and_then(|p| {
+        let (f, pm) = (world.frame_of)(p)?;
+        let pm = pm?;
+        let parent_size = world.optpos.get(&pm).cloned().flatten().map_or(1.0, |o| o.size);
+        let pe = usize::try_from(elem).ok().and_then(|e| f.elems.get(e)).copied().unwrap_or(el::IDENTITY);
+        Some(el::hung_world(&f.world, &pe, parent_size, hang_scale, off))
+    });
+    let wm = parent.unwrap_or_else(|| el::body_world(size, motion_unit, scale, tilt, facing, place));
+    let entries = opt.as_ref().map_or(&[][..], |o| &o.entries[..]);
+    let points = el::option_points(&wm, &elems, entries, size, motion_unit);
+    // The shadow centre (+0x694..+0x6a0, the old one kept at +0x684): between the feet (points 7 and 8: their
+    // mean x and z, the higher y) and point 1, in x and z; the feet's height.
+    let body = [wm[12], wm[13], wm[14]];
+    let p1 = el::point(&points, 1, body);
+    let p7 = el::point(&points, 7, body);
+    let p8 = el::point(&points, 8, body);
+    let feet = [(p7[0] + p8[0]) * 0.5, if p7[1] <= p8[1] { p8[1] } else { p7[1] }, (p7[2] + p8[2]) * 0.5];
+    let centre = [(feet[0] + p1[0]) * 0.5, feet[1], (feet[2] + p1[2]) * 0.5, p7[3]];
+    let p0 = el::point(&points, 0, body);
+    for k in 0..4u32 {
+        let old = ch.f32(0x694 + k * 4);
+        ch.set_f32(0x684 + k * 4, old);
+        ch.set_f32(0x694 + k * 4, centre[k as usize]);
+    }
+    // Point 0 (its height less +0x4f4) at +0x6b4; the centre at point 1's height at +0x6a4; the head-to-feet span
+    // +0x510 and the body's height above the feet +0x514; the centre lowered by 0.8 of the span at +0x6c4.
+    for (k, v) in [p0[0], p0[1] - ch.f32(0x4f4), p0[2], p0[3]].into_iter().enumerate() {
+        ch.set_f32(0x6b4 + k as u32 * 4, v);
+    }
+    for (k, v) in [centre[0], p1[1], centre[2], p1[3]].into_iter().enumerate() {
+        ch.set_f32(0x6a4 + k as u32 * 4, v);
+    }
+    let span = (ch.f32(0x6a8) - ch.f32(0x698)).abs();
+    ch.set_f32(0x510, span);
+    ch.set_f32(0x514, (ch.f32(0x10) - ch.f32(0x698)).abs());
+    for (k, v) in [centre[0], feet[1] - span * 0.8, centre[2], p7[3]].into_iter().enumerate() {
+        ch.set_f32(0x6c4 + k as u32 * 4, v);
+    }
+    (face_frame, Some(ChrFrame { world: wm, elems, points }))
+}
+
 /// The body's X turn one step toward the target (by at most `speed`), wrapped.
 fn tilt_step(a: f32, target: f32, speed: f32) -> f32 {
     let f = crate::chr::wrap(a - target);
@@ -1403,153 +1574,42 @@ impl FieldState {
 
     /// One body's part of the batch (see chr_elements).
     fn chr_batch(&mut self, w: usize) {
-        use crate::chr::elements as el;
         let Some(model) = self.actors[w].model else {
             self.chr_frames[w] = None;
             return;
         };
-        let rig = self.model_rigs.get(&model).cloned().flatten();
-        let opt = self.model_optpos.get(&model).cloned().flatten();
-        let (size, motion_unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
-        let mscale = self.model_motion_scales.get(&model).copied().flatten().unwrap_or(0.001);
-        // The element values: the model's own when the body (or its model) is new.
-        let fresh = !matches!(&self.chr_joints[w], Some((m, _)) if *m == model);
-        if fresh {
-            let joints = rig.as_ref().map_or_else(Vec::new, |r| {
-                r.bones
-                    .iter()
-                    .map(|b| el::Joint { rotation: b.rotation, translation: b.translation, scale: b.scale })
-                    .collect()
-            });
-            // At allocation (the model at rest).
-            let parents: Vec<Option<usize>> =
-                rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
-            let elem9 = opt.as_ref().and_then(|o| o.element(9)).map(|e| e.0).filter(|&e| e != 0);
-            if let Some(ch) = self.chrs[w].as_mut() {
-                el::neck_init(ch, &parents, &joints, elem9.and_then(|e| usize::try_from(e).ok()));
-            }
-            self.chr_joints[w] = Some((model, joints));
-        }
-        // The blink (its rand calls whether or not the model has an eyelid element).
-        let eye = opt.as_ref().and_then(|o| o.element(0xd)).map(|e| e.0).filter(|&e| e != 0);
-        let eye_block = opt.as_ref().map_or((0, 2, 1, [0.0; 3]), |o| o.eye_block(model));
-        let mut face_frame = None;
-        if let Some(ch) = self.chrs[w].as_mut()
-            && let Some((_, joints)) = self.chr_joints[w].as_mut()
-        {
-            // The element values for the channels the motion moved this frame (it runs before the batch).
-            if let Some(p) = &self.actors[w].player {
-                for (j, v) in p.pose_dirty().into_iter().enumerate() {
-                    if let (Some((v, d)), Some(joint)) = (v, joints.get_mut(j)) {
-                        el::apply_channels(joint, v, d, mscale);
-                    }
-                }
-            }
-            face_frame = el::blink(ch, &mut self.crt_rand, joints, eye, eye_block);
-        }
+        let mut ch = self.chrs[w].take();
+        let mut joints = self.chr_joints[w].take();
+        let frames = &self.chr_frames;
+        let actors = &self.actors;
+        let world = BatchWorld {
+            rigs: &self.model_rigs,
+            optpos: &self.model_optpos,
+            scales: &self.model_motion_scales,
+            focus: self.camera.focus,
+            frame_of: &|t: usize| {
+                let f = frames.get(t).cloned().flatten()?;
+                Some((f, actors.get(t).and_then(|a| a.model)))
+            },
+            chr_at: &|t: usize| if t == w { true } else { self.chrs.get(t).is_some_and(Option::is_some) },
+        };
+        let body = BatchBody {
+            model,
+            chr: ch.as_mut(),
+            joints: &mut joints,
+            player: self.actors[w].player.as_ref(),
+            draw_offset: self.actors[w].draw_offset,
+            last: self.chr_frames[w].clone(),
+        };
+        let (face_frame, frame) = batch_body(body, &world, &mut self.crt_rand);
+        self.chrs[w] = ch;
+        self.chr_joints[w] = joints;
         if let (Some(f), Some((_, face))) = (face_frame, self.actors[w].face.as_mut()) {
             face.blink_frame(f);
         }
-        // The neck, from the option points of the last batch.
-        let elem9 = opt.as_ref().and_then(|o| o.element(9)).map(|e| e.0).filter(|&e| e != 0);
-        let mut neck = None;
-        if let Some(e9) = elem9.and_then(|e| usize::try_from(e).ok()) {
-            let last = self.chr_frames[w].clone();
-            let pts = last.as_ref().map_or([[0.0; 4]; 0x16], |f| f.points);
-            let body = last.as_ref().map_or([0.0; 3], |f| [f.world[12], f.world[13], f.world[14]]);
-            let p = |k: usize| (pts[k][3] != 0.0).then(|| el::point(&pts, k, body));
-            let ch = self.chrs[w].as_ref();
-            let mode = ch.map_or(0, |c| c.i8(0x40d));
-            let target = match mode {
-                1 => self.camera.focus.map(|f| [f[0], f[1], f[2], 1.0]),
-                2 => ch.map(|c| c.u32(0x4c0)).filter(|&t| t != 0).and_then(|t| {
-                    let t = t as usize - 1;
-                    self.chrs.get(t).and_then(Option::as_ref)?;
-                    let f = self.chr_frames.get(t).cloned().flatten()?;
-                    Some(el::point(&f.points, 9, [f.world[12], f.world[13], f.world[14]]))
-                }),
-                3 => ch.map(|c| [c.f32(0x4c0), c.f32(0x4c4), c.f32(0x4c8), c.f32(0x4cc)]),
-                _ => None,
-            };
-            let inp = el::NeckInput {
-                turn_point_a: p(0x13),
-                turn_point_b: p(0x14),
-                head_point: el::point(&pts, 9, body),
-                target,
-                side: opt.as_ref().map_or(0, |o| o.eye_block(model).0),
-            };
-            if let Some(ch) = self.chrs[w].as_mut() {
-                neck = el::neck(ch, &inp).map(|(m, wt)| (e9, m, wt));
-            }
+        if let Some(f) = frame {
+            self.chr_frames[w] = Some(f);
         }
-        let Some(ch) = self.chrs[w].as_ref() else { return };
-        if ch.u32(crate::chr::FLAGS) & 0x0300_0000 == 0 {
-            return;
-        }
-        let parents: Vec<Option<usize>> =
-            rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
-        let joints = self.chr_joints[w].as_ref().map_or(&[][..], |(_, j)| &j[..]);
-        let elems = el::element_matrices_with(&parents, joints, neck);
-        let (scale, facing) = ([ch.f32(0x5c), ch.f32(0x60), ch.f32(0x64)], ch.f32(crate::chr::FACING));
-        let (hung, elem, off, hang_scale) = (
-            ch.u32(crate::chr::PARENT),
-            ch.i32(0x1a0),
-            [ch.f32(0x1a4), ch.f32(0x1a8), ch.f32(0x1ac), ch.f32(0x1b0)],
-            ch.f32(0x1b4),
-        );
-        let pos = ch.pos();
-        let mut tilt = None;
-        if ch.f32(0x160) != 0.0 {
-            let t = tilt_step(ch.f32(0x15c), ch.f32(0x160), ch.f32(0x164));
-            if let Some(ch) = self.chrs[w].as_mut() {
-                ch.set_f32(0x15c, t);
-            }
-            tilt = Some(t);
-        }
-        let dr = self.actors[w].draw_offset;
-        let place = [dr[0] + pos[0], dr[1] + pos[1], dr[2] + pos[2]];
-        let parent = (hung != 0).then(|| hung as usize - 1).and_then(|p| {
-            let f = self.chr_frames.get(p).cloned().flatten()?;
-            let pm = self.actors.get(p).and_then(|a| a.model)?;
-            let parent_size = self.model_optpos.get(&pm).cloned().flatten().map_or(1.0, |o| o.size);
-            let pe = usize::try_from(elem).ok().and_then(|e| f.elems.get(e)).copied().unwrap_or(el::IDENTITY);
-            Some(el::hung_world(&f.world, &pe, parent_size, hang_scale, off))
-        });
-        let world = parent.unwrap_or_else(|| el::body_world(size, motion_unit, scale, tilt, facing, place));
-        let entries = opt.as_ref().map_or(&[][..], |o| &o.entries[..]);
-        let points = el::option_points(&world, &elems, entries, size, motion_unit);
-        // The shadow centre (+0x694..+0x6a0, the old one kept at +0x684): between the feet (points 7 and 8: their
-        // mean x and z, the higher y) and point 1, in x and z; the feet's height.
-        let body = [world[12], world[13], world[14]];
-        let p1 = el::point(&points, 1, body);
-        let p7 = el::point(&points, 7, body);
-        let p8 = el::point(&points, 8, body);
-        let feet = [(p7[0] + p8[0]) * 0.5, if p7[1] <= p8[1] { p8[1] } else { p7[1] }, (p7[2] + p8[2]) * 0.5];
-        let centre = [(feet[0] + p1[0]) * 0.5, feet[1], (feet[2] + p1[2]) * 0.5, p7[3]];
-        let p0 = el::point(&points, 0, body);
-        if let Some(ch) = self.chrs[w].as_mut() {
-            for k in 0..4u32 {
-                let old = ch.f32(0x694 + k * 4);
-                ch.set_f32(0x684 + k * 4, old);
-                ch.set_f32(0x694 + k * 4, centre[k as usize]);
-            }
-            // Point 0 (its height less +0x4f4) at +0x6b4; the centre at point 1's height at +0x6a4; the head-to-feet
-            // span +0x510 and the body's height above the feet +0x514; the centre lowered by 0.8 of the span at
-            // +0x6c4.
-            for (k, v) in [p0[0], p0[1] - ch.f32(0x4f4), p0[2], p0[3]].into_iter().enumerate() {
-                ch.set_f32(0x6b4 + k as u32 * 4, v);
-            }
-            for (k, v) in [centre[0], p1[1], centre[2], p1[3]].into_iter().enumerate() {
-                ch.set_f32(0x6a4 + k as u32 * 4, v);
-            }
-            let span = (ch.f32(0x6a8) - ch.f32(0x698)).abs();
-            ch.set_f32(0x510, span);
-            ch.set_f32(0x514, (ch.f32(0x10) - ch.f32(0x698)).abs());
-            for (k, v) in [centre[0], feet[1] - span * 0.8, centre[2], p7[3]].into_iter().enumerate() {
-                ch.set_f32(0x6c4 + k as u32 * 4, v);
-            }
-        }
-        self.chr_frames[w] = Some(ChrFrame { world, elems, points });
     }
 
     /// The events the motions reached this frame: face patterns (kind 3: the id's high byte is the request kind,
@@ -2576,6 +2636,63 @@ impl FieldState {
     }
 }
 
+/// The element batch over the battle's bodies (handles are slot + 1: a neck's target and a hung body's parent are
+/// other battle bodies), in slot order: first those standing on their own, then the hung ones; a held body
+/// (+0x180 set, +0x181 clear) is skipped.
+fn battle_bodies_batch(
+    bodies: &mut crate::battle::bodies::Bodies,
+    rigs: &std::collections::HashMap<u16, Option<std::sync::Arc<ChrRig>>>,
+    optpos: &std::collections::HashMap<u16, Option<std::sync::Arc<OptPos>>>,
+    scales: &std::collections::HashMap<u16, Option<f32>>,
+    focus: Option<[f32; 3]>,
+    crt: &mut face::CrtRand,
+) {
+    let n = bodies.slots.len();
+    for pass in 0..2 {
+        for s in 0..n {
+            let Some(body) = bodies.slots[s].as_ref() else { continue };
+            if (body.chr.u32(crate::chr::PARENT) != 0) != (pass == 1) {
+                continue;
+            }
+            if body.chr.u8(0x180) != 0 && body.chr.u8(0x181) == 0 {
+                continue;
+            }
+            let frames: Vec<Option<(ChrFrame, Option<u16>)>> = bodies
+                .slots
+                .iter()
+                .map(|b| b.as_ref().and_then(|b| b.frame.clone().map(|f| (f, Some(b.model)))))
+                .collect();
+            let present: Vec<bool> = bodies.slots.iter().map(Option::is_some).collect();
+            let Some(body) = bodies.slots[s].as_mut() else { continue };
+            let world = BatchWorld {
+                rigs,
+                optpos,
+                scales,
+                focus,
+                frame_of: &|t: usize| frames.get(t).cloned().flatten(),
+                chr_at: &|t: usize| present.get(t).copied().unwrap_or(false),
+            };
+            let last = body.frame.clone();
+            let model = body.model;
+            let b = BatchBody {
+                model,
+                chr: Some(&mut body.chr),
+                joints: &mut body.joints,
+                player: Some(&body.player),
+                draw_offset: [0.0; 3],
+                last,
+            };
+            let (face_frame, frame) = batch_body(b, &world, crt);
+            if face_frame.is_some() {
+                log::trace!("battle: slot {s:#x}'s blink frame (the battle's bodies have no face players)");
+            }
+            if let Some(f) = frame {
+                body.frame = Some(f);
+            }
+        }
+    }
+}
+
 /// Ch_Anim over the battle's bodies (the character engine runs every body; the field's own hold still while a
 /// battle runs): none while an effect's pause holds it (8205e0). For each body in use and not held (+0x180 &= 0x13;
 /// 0 or +0x181): the engine's motion pick (none for the battle's motion types), the running flag (+0x194 bit
@@ -3080,7 +3197,19 @@ impl Event {
                     &remap,
                 );
                 let mut random = std::mem::take(&mut battle.random);
-                crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0]);
+                let (rigs, optpos, scales, crt) = (
+                    &self.state.model_rigs,
+                    &self.state.model_optpos,
+                    &self.state.model_motion_scales,
+                    &mut self.state.crt_rand,
+                );
+                let focus = self.state.camera.focus;
+                crate::battle::bodies::frame(
+                    battle,
+                    &mut random,
+                    &mut self.vm.memory.global[0],
+                    &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt),
+                );
                 battle.random = random;
                 // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
                 // choice (792a90), the command run (MsBtlReadManage).

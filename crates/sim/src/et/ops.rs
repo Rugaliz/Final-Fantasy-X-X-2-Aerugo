@@ -744,14 +744,17 @@ pub fn run(
                 (false, false) => mul(&view, &local),
                 (true, false) => local,
                 (false, true) => {
-                    log::error!(
-                        "GAP: ET opcode ff: the root global matrix (Ch_GetRootGlobalMatrix) is not ported"
-                    );
+                    // Only the translation through the view (7e79a0).
+                    let t = point_through(&view, [local[12], local[13], local[14]]);
+                    local[12..16].copy_from_slice(&t);
                     local
                 }
                 (true, true) => {
-                    log::error!("GAP: ET opcode ff: the 3 × 3 product (op_mul_m33) is not ported");
-                    local
+                    // op_mul_m33 under the view, the translation kept; it also into +0xf0.
+                    for k in 0..4u32 {
+                        m.set_f32(obj + 0xf0 + k * 4, local[12 + k as usize]);
+                    }
+                    mul_m33(&view, &local)
                 }
             };
             for (k, v) in out.iter().enumerate() {
@@ -1407,7 +1410,14 @@ pub fn run(
                             None => bone_gap("the element places"),
                         }
                     } else {
-                        bone_gap("the element base matrices (Ch_ElemGetBaseMatrix)");
+                        // The element's base matrix into the frame; the place its translation × 0.016.
+                        match api.as_deref().and_then(|a| a.element_base(handle, n)) {
+                            Some(b) => {
+                                put_mat(m, ctx, &b);
+                                xyz_scale(m, obj + 0x40, ctx + 0x30, 0.016);
+                            }
+                            None => bone_gap("the element base matrices (Ch_ElemGetBaseMatrix)"),
+                        }
                     }
                     pc + 4
                 }
@@ -1418,31 +1428,103 @@ pub fn run(
                     }
                     pc + 4
                 }
-                1 | 4 | 5 | 8 | 9 => {
+                1 | 4 | 5 => {
+                    // The bone (4: its number the object's float at +0x30 + 4·operand) and a point on it (1 / 4:
+                    // the object's +0x30, 5: the next three s16) scaled by 10 / the body's size; the place the
+                    // point through the frame's matrix (vertex: the root's times the bone's) × 0.016 (vertex: 16).
+                    let sub = word >> 12;
+                    let bone = if sub == 4 {
+                        (ftol(m.f32(obj + 0x30 + u32::from(operand) * 4)) & 0xffff) as u32
+                    } else {
+                        u32::from(operand)
+                    };
+                    let a = api.as_deref();
+                    let scale = a.map_or(1.0, |a| a.data_scale(handle));
+                    let k = (10.0 / f64::from(scale)) as f32;
+                    let ok = a.is_some_and(|a| a.chr_root(handle).is_some());
+                    if !ok {
+                        bone_gap("the bone matrices (no body, or none batched yet)");
+                    } else {
+                        let a = a.unwrap();
+                        let v = if sub == 5 {
+                            for i in 0..3 {
+                                m.set_f32(ctx + 0xc0 + i * 4, s16(m, pc, 4 + i * 2) as f32);
+                            }
+                            xyz_scale(m, ctx + 0xc0, ctx + 0xc0, k);
+                            ctx + 0xc0
+                        } else {
+                            ctx + 0x80
+                        };
+                        if vertex {
+                            put_mat(m, ctx, &root_matrix(a, handle));
+                        }
+                        bone_matrix(m, ctx + 0x40, a, handle, bone);
+                        if vertex {
+                            let r = mul(&get_mat(m, ctx), &get_mat(m, ctx + 0x40));
+                            put_mat(m, ctx, &r);
+                        }
+                        if sub != 5 {
+                            xyz_scale(m, ctx + 0x80, obj + 0x30, k);
+                        }
+                        apply_point(m, ctx + 0x40, ctx, v);
+                        xyz_scale(m, obj + 0x40, ctx + 0x40, if vertex { 16.0 } else { 0.016 });
+                    }
+                    if sub == 5 { pc + 10 } else { pc + 4 }
+                }
+                8 | 9 => {
                     bone_gap("the bone matrices (opus_get_bone_matrix, Ch_GetRootGlobalMatrix)");
                     if word >> 12 == 8 {
                         let f = m.u8(obj + object::MOTION_FLAGS) | 4;
                         m.set_u8(obj + object::MOTION_FLAGS, f);
                         return Some(pc + 6);
                     }
-                    match word >> 12 {
-                        5 => pc + 10,
-                        9 => pc + 8,
-                        _ => pc + 4,
-                    }
+                    pc + 8
                 }
                 3 => {
-                    bone_gap("the element counts and bone matrices");
-                    let _ = en_index(hooks.vu(), 0);
+                    // A random element past the first four (opus_en_index), at most the last; vertex: its bone's
+                    // translation through the root matrix as the place × 16.
+                    let n = api.as_deref().map_or(0, |a| a.element_count(handle)) as i32 - 1;
+                    let mut e = if n >= 4 { (en_index(hooks.vu(), n - 4) + 4) & 0xffff } else { n & 0xffff };
+                    if e > n {
+                        e = n & 0xffff;
+                    }
+                    if vertex {
+                        match api.as_deref().filter(|a| a.chr_root(handle).is_some()) {
+                            Some(a) => {
+                                put_mat(m, ctx, &root_matrix(a, handle));
+                                bone_matrix(m, ctx + 0x40, a, handle, e as u32);
+                                apply_point(m, ctx, ctx, ctx + 0x70);
+                                xyz_scale(m, obj + 0x40, ctx, 16.0);
+                            }
+                            None => bone_gap("the bone matrices (no body, or none batched yet)"),
+                        }
+                    }
                     pc + 2
                 }
                 6 => {
-                    bone_gap("the element counts and places");
-                    let _ = en_index(hooks.vu(), 0);
-                    if machine.magic == 0x12e {
-                        log::error!(
-                            "GAP: ET opcode {op:#x} 6: magic 0x12e's second draw for model 0x1153 needs the element count"
-                        );
+                    // A random element between the operand and s16(pc+4) (at most the last; magic 0x12e on model
+                    // 0x1153 draws again past 0x4b for some); vertex: its place × 16.
+                    let a = api.as_deref();
+                    let last = a.map_or(0, |a| a.element_count(handle)) as i32 - 1;
+                    let hi = last.min(s16(m, pc, 4));
+                    let lo = i32::from(operand as i16);
+                    let r = en_index(hooks.vu(), hi - lo);
+                    let mut e = (r + lo) & 0xffff;
+                    let first = (r + lo) as u16;
+                    if machine.magic == 0x12e
+                        && a.is_some_and(|a| a.chr_model(handle) == 0x1153)
+                        && ((3 < first && first < 0x15) || first.wrapping_sub(0x1a) < 0x2f)
+                    {
+                        e = (en_index(hooks.vu(), hi - 0x4b) + 0x4b) & 0xffff;
+                    }
+                    if last < e {
+                        e = last & 0xffff;
+                    }
+                    if vertex {
+                        match a.and_then(|a| a.element_place(handle, e as u32)) {
+                            Some(p) => set_place(m, p),
+                            None => bone_gap("the element places"),
+                        }
                     }
                     pc + 6
                 }
@@ -3012,6 +3094,71 @@ pub fn run(
             log::trace!("ET: opcode df (the debug host's texture dump) writes nothing");
             pc + 10
         }
+        // opu_matrix_etc (8a): the object's matrix (+0xc0) and the body it is on (its target): 1 the body's bone
+        // matrix (opus_get_bone_matrix, its vector after); 2 +0xf0 its scaled place through it; 3 it under the
+        // view; 4 its scaled place added to the translation (op_trans_m); 5 the body's root matrix times the
+        // bone's; 8 the root times it.
+        0x8a => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let sub = word & 0xf000;
+            match sub {
+                0x2000 => {
+                    apply_point(m, obj + 0xf0, obj + 0xc0, obj + object::SCALED);
+                    pc + 2
+                }
+                0x3000 => {
+                    let r = mul(&get_mat(m, obj + 0xc0), &get_mat(m, ctx + frame::VIEW));
+                    put_mat(m, obj + 0xc0, &r);
+                    pc + 2
+                }
+                0x4000 => {
+                    for k in 0..3u32 {
+                        let v = m.f32(obj + 0xf0 + k * 4) + m.f32(obj + object::SCALED + k * 4);
+                        m.set_f32(obj + 0xf0 + k * 4, v);
+                    }
+                    pc + 2
+                }
+                0x1000 | 0x5000 | 0x8000 => {
+                    let Some(a) = api.as_deref().filter(|a| a.chr_root(handle).is_some()) else {
+                        log::error!(
+                            "GAP: ET opcode 8a {:x}: the body has no matrices (none, or none batched yet)",
+                            sub >> 12
+                        );
+                        return Some(if sub == 0x8000 { pc + 2 } else { pc + 4 });
+                    };
+                    match sub {
+                        0x1000 => {
+                            bone_matrix(m, obj + 0xc0, a, handle, u32::from(m.u16(pc + 2)));
+                            pc + 4
+                        }
+                        0x5000 => {
+                            put_mat(m, ctx, &root_matrix(a, handle));
+                            bone_matrix(m, ctx + 0x40, a, handle, u32::from(m.u16(pc + 2)));
+                            let r = mul(&get_mat(m, ctx), &get_mat(m, ctx + 0x40));
+                            put_mat(m, obj + 0xc0, &r);
+                            pc + 4
+                        }
+                        _ => {
+                            let root = root_matrix(a, handle);
+                            put_mat(m, ctx, &root);
+                            let r = mul(&root, &get_mat(m, obj + 0xc0));
+                            put_mat(m, obj + 0xc0, &r);
+                            pc + 2
+                        }
+                    }
+                }
+                0 | 0x6000 | 0x7000 => {
+                    log::error!(
+                        "GAP: ET opcode 8a {:x} (the part matrix / the body's origin matrix Ch_SetOrgMatrix / the turn) \
+                         is not ported",
+                        sub >> 12
+                    );
+                    if sub == 0 { pc + 4 } else { pc + 2 }
+                }
+                _ => pc,
+            }
+        }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -3025,6 +3172,92 @@ pub fn run(
 const EFFECT_CAMERA: u32 = 0x35c;
 const EYE: u32 = 0;
 const FOCUS: u32 = 0x10;
+
+/// 16 floats at `at` as a matrix / a matrix put there.
+fn get_mat(m: &Space, at: u32) -> Mat {
+    std::array::from_fn(|i| m.f32(at + 4 * i as u32))
+}
+fn put_mat(m: &mut Space, at: u32, v: &Mat) {
+    for (i, x) in v.iter().enumerate() {
+        m.set_f32(at + 4 * i as u32, *x);
+    }
+}
+
+/// 7e79a0 on values: the matrix applied to the point (w 1), each lane's three products summed (z, y, x) and
+/// stored, then the translation added.
+fn point_through(mx: &Mat, p: [f32; 3]) -> [f32; 4] {
+    let p = p.map(f64::from);
+    std::array::from_fn(|i| {
+        let s =
+            ((p[2] * f64::from(mx[8 + i]) + p[1] * f64::from(mx[4 + i])) + p[0] * f64::from(mx[i])) as f32;
+        (f64::from(mx[12 + i]) + f64::from(s)) as f32
+    })
+}
+
+/// op_mul_m33 (7e8b00)(a, b): the first three columns `a`'s three times `b`'s (their x, y, z), each lane summed in
+/// the original's order (the third column's first two products stored first); the fourth `b`'s.
+fn mul_m33(a: &Mat, b: &Mat) -> Mat {
+    let a = a.map(f64::from);
+    let bd = b.map(f64::from);
+    let mut out = *b;
+    for i in 0..4 {
+        let c0 = match i {
+            0 => (bd[1] * a[4] + bd[0] * a[0]) + a[8] * bd[2],
+            1 => (a[5] * bd[1] + a[1] * bd[0]) + bd[2] * a[9],
+            2 => (a[10] * bd[2] + a[6] * bd[1]) + a[2] * bd[0],
+            _ => (bd[0] * a[3] + a[7] * bd[1]) + a[11] * bd[2],
+        };
+        out[i] = c0 as f32;
+        out[4 + i] = ((bd[6] * a[8 + i] + bd[5] * a[4 + i]) + bd[4] * a[i]) as f32;
+        let t = if i == 3 { bd[8] * a[3] + bd[9] * a[7] } else { bd[9] * a[4 + i] + bd[8] * a[i] } as f32;
+        out[8 + i] = (f64::from(t) + bd[10] * a[8 + i]) as f32;
+    }
+    out
+}
+
+/// 7e79a0 (Ch_GetRootGlobalMatrix): `out` = the matrix at `mat` applied to the point at `v` (w 1): each lane the
+/// three products summed (z, y, x) and stored, then the translation added.
+fn apply_point(m: &mut Space, out: u32, mat: u32, v: u32) {
+    let mx = get_mat(m, mat);
+    let r = point_through(&mx, [m.f32(v), m.f32(v + 4), m.f32(v + 8)]);
+    for (i, x) in r.iter().enumerate() {
+        m.set_f32(out + 4 * i as u32, *x);
+    }
+}
+
+/// 805400: the body's origin matrix (Ch_GetOrgMatrix, +0x10c) when it has one, else its root matrix (+0x1d0). The
+/// origin matrices (set by 8a 6) are not kept: the root.
+fn root_matrix(a: &(dyn EffectApi + '_), handle: u32) -> Mat {
+    a.chr_root(handle).unwrap_or(IDENTITY)
+}
+
+/// opus_get_bone_matrix (805430)(out, body, bone): bone < 0x8000: the element's base matrix and a zero vector
+/// after it (out + 0x40); with 0x8000 option point (bone & 0xff)'s element's base matrix with its translation the
+/// point's offset through it (the vector after it kept).
+fn bone_matrix(m: &mut Space, out: u32, a: &(dyn EffectApi + '_), handle: u32, bone: u32) {
+    if bone & 0x8000 == 0 {
+        let b = a.element_base(handle, bone).unwrap_or_else(|| {
+            log::error!("GAP: ET bone {bone:#x}: no element matrix (past the body's last element)");
+            IDENTITY
+        });
+        put_mat(m, out, &b);
+        for i in 0..4 {
+            m.set_f32(out + 0x40 + i * 4, 0.0);
+        }
+    } else {
+        let (e, off) = a.option_element(handle, bone & 0xff).unwrap_or((0, [0.0, 0.0, 0.0, 1.0]));
+        let b = a.element_base(handle, e as u32).unwrap_or(IDENTITY);
+        put_mat(m, out, &b);
+        let s: [f32; 4] = std::array::from_fn(|i| {
+            let t = ((f64::from(off[2]) * f64::from(b[8 + i]) + f64::from(off[1]) * f64::from(b[4 + i]))
+                + f64::from(off[0]) * f64::from(b[i])) as f32;
+            (f64::from(b[12 + i]) + f64::from(t)) as f32
+        });
+        for (i, x) in s.iter().enumerate() {
+            m.set_f32(out + 0x30 + 4 * i as u32, *x);
+        }
+    }
+}
 
 /// Four floats at `at`.
 fn vec4(m: &Space, at: u32) -> [f32; 4] {

@@ -162,6 +162,19 @@ pub trait EffectApi: std::fmt::Debug {
     /// 0x3b4 (833d10): the place of element `element` of the character's body (its matrix times the element's);
     /// none while the battle bodies' element matrices are not computed.
     fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]>;
+    /// Ch_ElemGetBaseMatrix (833b80): element `element`'s matrix in the body's model space (a listed element's
+    /// translation × 1000, Ch_ElemGetMatrix); none past the last element or before the body's first batch.
+    fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat>;
+    /// opus_chara_root_m_get (833f80): the body's world matrix (+0x1d0); none before its first batch.
+    fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
+    /// Ch_GetId: the body's model id.
+    fn chr_model(&self, handle: u32) -> u32;
+    /// Ch_GetNbElem (8303f0): the body's element count.
+    fn element_count(&self, handle: u32) -> u32;
+    /// Ch_GetDataScale (82ab60): the body's model size (its info block's +0x30).
+    fn data_scale(&self, handle: u32) -> f32;
+    /// Ch_OptposGetElement: option point `point`'s element and offset (x, y, z, 1).
+    fn option_element(&self, handle: u32, point: u32) -> Option<(i32, [f32; 4])>;
     /// 0x9f0 (7b7e20) / 0x9ec MsEffectChrMotionIn: a party member steps out of the effect's way and back; 0x9f4
     /// (7b7e80) whether its motion script still runs (+0x432).
     fn step_out(&mut self, slot: u8);
