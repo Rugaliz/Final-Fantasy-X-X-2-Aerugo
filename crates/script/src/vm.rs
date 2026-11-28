@@ -138,6 +138,9 @@ pub struct Context {
     pub a: i32,
     pub x: i32,
     pub f: f32,
+    /// The code the level runs in (script, descriptor): the space of the request that started it (context
+    /// +0x3c..+0x40, from the request's +0x10..+0x14), put back on the worker when the level resumes (862c60).
+    pub space: (usize, usize),
 }
 
 /// A request queued on a worker.
@@ -176,6 +179,8 @@ pub struct Worker {
     /// The group's script the worker comes from, and its descriptor there.
     pub script: usize,
     pub descriptor: usize,
+    /// The worker's own space (+0x168..+0x16c): what a request without another space runs in.
+    pub home: (usize, usize),
     pub kind: u8,
     pub active: bool,
     /// Runs at all (scripts turn other workers off and on); a worker turned off still takes requests.
@@ -399,7 +404,7 @@ impl Vm {
             .enumerate()
             .map(|(i, &(si, d))| {
                 let w = &scripts[si].workers[d];
-                let mut contexts = vec![Context::default(); 9];
+                let mut contexts = vec![Context { space: (si, d), ..Context::default() }; 9];
                 // Entry 0 (setup) runs at level 7 (the highest a two-level worker has is 1); level 0 holds entry 1,
                 // which runs once setup ends.
                 let start = if matches!(w.kind, 5 | 6) { 1 } else { INIT_LEVEL };
@@ -411,6 +416,7 @@ impl Vm {
                     index: i,
                     script: si,
                     descriptor: d,
+                    home: (si, d),
                     kind: w.kind,
                     active: runs,
                     enabled: true,
@@ -728,12 +734,17 @@ impl Vm {
             && threshold < i32::from(head.level)
         {
             if head.running {
-                self.workers[w].level = head.level;
+                // AtelInitBasicWork's resume: the level's context puts its space back (862c60).
+                let worker = &mut self.workers[w];
+                worker.level = head.level;
+                let li = worker.level_index(head.level);
+                (worker.script, worker.descriptor) = worker.contexts[li].space;
             } else {
-                if let Some((sc, d)) = head.code {
-                    self.workers[w].script = usize::from(sc);
-                    self.workers[w].descriptor = usize::from(d);
-                }
+                // 8690a0: the request's space (the worker's own unless the request names one) becomes the
+                // level's.
+                let space =
+                    head.code.map_or(self.workers[w].home, |(sc, d)| (usize::from(sc), usize::from(d)));
+                (self.workers[w].script, self.workers[w].descriptor) = space;
                 let pc = self.descriptor(w).entries.get(usize::from(head.entry)).copied().unwrap_or(0);
                 self.level_starts.push((w, head.level));
                 let worker = &mut self.workers[w];
@@ -744,6 +755,7 @@ impl Vm {
                 ctx.depth = 0;
                 ctx.calling = false;
                 ctx.pc = pc;
+                ctx.space = space;
                 if let Some(r) = worker.queue.first_mut() {
                     r.running = true;
                 }
@@ -880,7 +892,11 @@ impl Vm {
             if !run && self.workers[w].stack.is_empty() {
                 return;
             }
-            match self.step(w, host) {
+            let step = self.step(w, host);
+            for f in std::mem::take(&mut self.workers[w].stack.faults) {
+                self.fault(w, f);
+            }
+            match step {
                 // An END finishes the worker's turn, whatever the stack still holds.
                 Ok(_) if std::mem::take(&mut self.turn_over) => return,
                 Ok(keep) => run = keep.unwrap_or(run),
@@ -888,10 +904,6 @@ impl Vm {
                     self.fault(w, f);
                     return;
                 }
-            }
-            let faults = std::mem::take(&mut self.workers[w].stack.faults);
-            for f in faults {
-                self.fault(w, f);
             }
         }
     }

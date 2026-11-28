@@ -1914,8 +1914,15 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(i32::from(picked))
         }),
     );
-    // 7015: a debug print (nothing else).
-    n.register(0x7015, call(|_, _| Value::Int(0)));
+    // 7015(v): a debug print of its argument (7a4910 pops it, 86df00); nothing else.
+    n.register(
+        0x7015,
+        call(|_, c| {
+            let v = c.stack.pop_int();
+            log::trace!("battle: script print {v}");
+            Value::Int(0)
+        }),
+    );
     // 703c(n): a battle event from the battle's script (space 0x3e for n < 8, 0x3f for 8–0x17) while none
     // runs; the call ends at once (its wait is done).
     n.register(
