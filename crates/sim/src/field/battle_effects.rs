@@ -369,6 +369,13 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::hits::damage_result(self.b, usize::from(attacker), usize::from(target));
         (code, left)
     }
+    fn chr_step(&self, handle: u32) -> [f32; 3] {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
+        let c = &body.chr;
+        std::array::from_fn(|k| {
+            c.f32(crate::chr::PREV + k as u32 * 4) - c.f32(crate::chr::POS + k as u32 * 4)
+        })
+    }
     fn water_height(&self) -> f32 {
         gap_once("the battle's water surface (Sg_GetSuimen, DAT 013009d8) is not kept");
         0.0

@@ -192,6 +192,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_number(&self) -> u32;
     /// MsGetDamageResult(attacker, target): the result code of the next hit, and how many buffers still hold hits.
     fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32);
+    /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
+    fn chr_step(&self, handle: u32) -> [f32; 3];
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).
     fn water_height(&self) -> f32;
     /// 7948a0: the record's battle facing (+0x514 by its +0x511).

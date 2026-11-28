@@ -6,7 +6,7 @@
 //! instances in the work buffers the drivers hand it, and the host's context frames (0x400 bytes each, the
 //! engine's scratch stack) in a region of their own, so the handlers read the same offsets the original does.
 
-mod ops;
+pub mod ops;
 
 use crate::ppp::Space;
 use crate::ppp::sdk::EffectApi;
@@ -564,7 +564,12 @@ impl Machine {
             }
             if !second || stopped {
                 let held = m.u32(ctx + frame::HEADER + 0xc0) != 0;
-                Self::motion(m, obj, held);
+                if Self::motion(m, obj, held) {
+                    let kind = m.u8(obj + object::KIND);
+                    if kind != 0 && kind < 0xc {
+                        ops::kind_step(self, m, ctx, obj, 0);
+                    }
+                }
             }
             let p = m.u16(ctx + frame::POSITION);
             m.set_u16(ctx + frame::POSITION, p.wrapping_add(1));
@@ -573,9 +578,9 @@ impl Machine {
     }
 
     /// The host's motion step of an object: its place takes its velocity, which takes its acceleration (unless
-    /// +0xb2 bit 2, or the instance holds its objects, header +0xc0), its scaled place (unless bit 4) and its
-    /// kind's step.
-    fn motion(m: &mut Space, obj: u32, held: bool) {
+    /// +0xb2 bit 2, or the instance holds its objects, header +0xc0), then (unless bit 4) its scaled place; true
+    /// when its kind's step follows.
+    fn motion(m: &mut Space, obj: u32, held: bool) -> bool {
         let flags = m.u8(obj + object::MOTION_FLAGS);
         let mut place = [0f32; 8];
         for (k, v) in place.iter_mut().enumerate() {
@@ -593,14 +598,12 @@ impl Machine {
                 m.set_f32(obj + object::PLACE + k as u32 * 4, place[k]);
             }
         }
-        if flags & 4 == 0 {
-            for k in 0..4 {
-                m.set_f32(obj + object::SCALED + k as u32 * 4, 0.0625 * place[4 + k]);
-            }
-            let kind = m.u8(obj + object::KIND);
-            if kind != 0 && kind < 0xc {
-                log::error!("GAP: ET object kind {kind} (table c492c8) is not ported");
-            }
+        if flags & 4 != 0 {
+            return false;
         }
+        for k in 0..4 {
+            m.set_f32(obj + object::SCALED + k as u32 * 4, 0.0625 * place[4 + k]);
+        }
+        true
     }
 }

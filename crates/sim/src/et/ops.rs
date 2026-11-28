@@ -931,7 +931,7 @@ pub fn run(
                 }
             }
             if op != 0xe0 && word & 0x200 != 0 {
-                return kind_step(m, obj, at);
+                return kind_step(machine, m, ctx, obj, at);
             }
             at
         }
@@ -993,7 +993,7 @@ pub fn run(
                 log::error!("GAP: ET opcode {op:#x} with bit 11 (one draw on every axis) is not ported");
             }
             if word & 0x200 != 0 {
-                return kind_step(m, obj, at);
+                return kind_step(machine, m, ctx, obj, at);
             }
             at
         }
@@ -1214,18 +1214,13 @@ pub fn run(
                 }
                 0xa000 => pc + 2,
                 0xb000 => {
+                    // 834000: the body's step (its previous place less its place); its length plus the vector
+                    // unit's vf00.x (0).
                     let h = machine.chr(slot, api);
-                    let step = if h != 0 {
-                        log::error!(
-                            "GAP: ET opcode a1 b: a body's step (834000: +0x1c − +0xc) is not kept in battle"
-                        );
-                        [0.0f32; 3]
-                    } else {
-                        [0.0; 3]
-                    };
-                    let sq = f64::from(step[2] * step[2] + step[1] * step[1]) + f64::from(step[0] * step[0]);
-                    log::error!("GAP: ET opcode a1 b: the vector unit's I register (DAT c0a004) is not kept");
-                    let len = sq.sqrt() as f32;
+                    let step = api.as_deref().map_or([0.0; 3], |a| a.chr_step(h));
+                    let (y2, z2) = (step[1] * step[1], step[2] * step[2]);
+                    let sq = (f64::from(z2) + f64::from(y2) + f64::from(step[0]) * f64::from(step[0])) as f32;
+                    let len = (f64::from(sq).sqrt() as f32) + 0.0;
                     m.set_f32(ctx + 0x10, len);
                     match word & 0xf00 {
                         0 => {
@@ -2089,11 +2084,112 @@ const E0_SCALES: [[i32; 4]; 8] = [
     [19_876_352, 19_876_352, 0, 0],
 ];
 
-/// The object's kind step (table c492c8) a vector opcode goes on into, with the pc after its operands.
-fn kind_step(m: &mut Space, obj: u32, pc: u32) -> Option<u32> {
+/// The object's kind step (table c492c8 by +0xba): its scaled place (+0x90) from its place (+0x40) by its kind
+/// (0 the sixteenth; 3 / 5 / 7 around object +0xa0 at the angle +0x48 (4096 a turn), radius +0x40 and height +0x44
+/// (5: its own height; 7 also flags +0xb0 bit 13 while the radius reaches past +0x30 + the distance from +0xa0 to
+/// +0xa2); 4 through the turn +0x30 at object +0xa0; 6 / 11 between objects +0xa0 and +0xa2 (11: from (+0xa4,
+/// +0x44, +0x48)) by +0x40 / 256; 8 / 9 around its own place by the fields the bytes +0xa0..+0xa2 name; 10 along
+/// a spline). Returns the pc a vector opcode goes on at (kind 10: none, its thread ends).
+pub fn kind_step(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, pc: u32) -> Option<u32> {
     let kind = m.u8(obj + object::KIND);
-    log::error!("GAP: ET object kind {kind}'s opcode step (table c492c8) is not ported");
-    let _ = m;
+    let head = ctx + frame::HEADER;
+    let f = |m: &Space, o: u32, at: u32| f64::from(m.f32(o + at));
+    let store = |m: &mut Space, at: u32, v: f64| m.set_f32(obj + at, v as f32);
+    let sin_cos_of = |m: &Space, at: u32| -> (f64, f64) {
+        let i = ftol(m.f32(at));
+        let t = crate::traced_tables::sine();
+        (f64::from(t[(i & 0xfff) as usize]), f64::from(t[((i & 0xfff) + 0x400) as usize & 0xfff]))
+    };
+    match kind {
+        0 => {
+            for k in 0..4 {
+                let v = m.f32(obj + 0x40 + k * 4);
+                m.set_f32(obj + 0x90 + k * 4, v * 0.0625);
+            }
+        }
+        3 | 5 | 7 => {
+            let t = no_get(machine, m, head, obj, m.u16(obj + 0xa0));
+            let (s, c) = sin_cos_of(m, obj + 0x48);
+            let r = f(m, obj, 0x40);
+            store(m, 0x90, f(m, t, 0x90) + s * r * 0.0625);
+            store(m, 0x98, c * r * 0.0625 + f(m, t, 0x98));
+            let y =
+                if kind == 5 { f(m, obj, 0x44) * 0.0625 } else { f(m, obj, 0x44) * 0.0625 + f(m, t, 0x94) };
+            store(m, 0x94, y);
+            if kind == 7 {
+                let t2 = no_get(machine, m, head, obj, m.u16(obj + 0xa2));
+                let dx = m.f32(t2 + 0x90) - m.f32(t + 0x90);
+                let dz = m.f32(t2 + 0x98) - m.f32(t + 0x98);
+                let d = ((f64::from(dz) * f64::from(dz) + f64::from(dx) * f64::from(dx)) as f32).abs();
+                let d = f64::from(d).sqrt() as f32;
+                let reach = (f(m, obj, 0x30) * 0.0625 + f64::from(d)) as f32;
+                let radius = (f(m, obj, 0x40) * 0.0625) as f32;
+                let flags = m.u16(obj + 0xb0);
+                m.set_u16(obj + 0xb0, if radius < reach { flags & 0xdfff } else { flags | 0x2000 });
+            }
+        }
+        8 | 9 => {
+            let field = |m: &Space, at: u32| -> f64 {
+                let b = m.u8(obj + at) as i8;
+                f(m, obj, b as i32 as u32)
+            };
+            let angle_at = obj.wrapping_add(m.u8(obj + 0xa0) as i8 as i32 as u32);
+            let r = field(m, 0xa1);
+            let h = if m.u8(obj + 0xa2) == 0 { 0.0 } else { field(m, 0xa2) };
+            let (s, c) = sin_cos_of(m, angle_at);
+            let (a, b, up) = if kind == 8 { (0x90, 0x98, 0x94) } else { (0x94, 0x90, 0x98) };
+            let (pa, pb, pu) = if kind == 8 { (0x40, 0x48, 0x44) } else { (0x44, 0x40, 0x48) };
+            store(m, a, (f(m, obj, pa) + r * s) * 0.0625);
+            store(m, b, (r * c + f(m, obj, pb)) * 0.0625);
+            store(m, up, (f(m, obj, pu) + h) * 0.0625);
+        }
+        6 | 11 => {
+            let (from, to) = if kind == 6 {
+                let a = no_get(machine, m, head, obj, m.u16(obj + 0xa0));
+                let b = no_get(machine, m, head, obj, m.u16(obj + 0xa2));
+                (
+                    [m.f32(a + 0x90), m.f32(a + 0x94), m.f32(a + 0x98)],
+                    [m.f32(b + 0x90), m.f32(b + 0x94), m.f32(b + 0x98)],
+                )
+            } else {
+                let b = no_get(machine, m, head, obj, m.u16(obj + 0xa0));
+                (
+                    [m.f32(obj + 0xa4), m.f32(obj + 0x44), m.f32(obj + 0x48)],
+                    [m.f32(b + 0x90), m.f32(b + 0x94), m.f32(b + 0x98)],
+                )
+            };
+            let t = f(m, obj, 0x40) * 0.003_906_25;
+            for k in 0..3 {
+                let d = to[k] - from[k];
+                store(m, 0x90 + k as u32 * 4, t * f64::from(d) + f64::from(from[k]));
+            }
+        }
+        4 => {
+            let t = no_get(machine, m, head, obj, m.u16(obj + 0xa0));
+            let mut mat = IDENTITY;
+            for (axis, k) in [(b'z', 2), (b'y', 1), (b'x', 0)] {
+                mat = turn(&mat, axis, m.f32(obj + 0x30 + k * 4));
+            }
+            for k in 0..3 {
+                mat[12 + k] += m.f32(t + 0x90 + k as u32 * 4);
+            }
+            let v: [f32; 3] = std::array::from_fn(|k| m.f32(obj + 0x40 + k as u32 * 4) * 0.0625);
+            for r in 0..3 {
+                let p = (f64::from(v[2]) * f64::from(mat[8 + r])
+                    + f64::from(v[1]) * f64::from(mat[4 + r])
+                    + f64::from(v[0]) * f64::from(mat[r])) as f32;
+                store(m, 0x90 + r as u32 * 4, f64::from(mat[12 + r]) + f64::from(p));
+            }
+        }
+        10 => {
+            log::error!(
+                "GAP: ET object kind 10 (opf_spl_gw: the spline path, op_spline_draw_path3) is not ported"
+            );
+            return None;
+        }
+        1 | 2 => log::error!("ET: object kind {kind} has no step (the original calls a null entry)"),
+        _ => {}
+    }
     Some(pc)
 }
 
