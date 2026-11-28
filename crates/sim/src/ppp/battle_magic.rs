@@ -62,6 +62,10 @@ pub enum Job {
     OverdriveParts,
     Shake(usize),
     Fade(usize),
+    /// Shooting Star's thrown target, its sprite pool, a sound sequence following the attacker.
+    Flight,
+    Sprites,
+    FollowSounds(usize),
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -318,6 +322,9 @@ impl Effect {
                 Job::OverdriveParts => e.overdrive_parts(t, h),
                 Job::Shake(n) => e.shake_step(t, h, n),
                 Job::Fade(n) => e.fade_step(t, h, n),
+                Job::Flight => e.flight_step(t, h),
+                Job::Sprites => e.sprites_step(t, h),
+                Job::FollowSounds(n) => e.follow_sounds(t, h, n),
             }
         });
         // Tasks the jobs added go after the ones that were there.

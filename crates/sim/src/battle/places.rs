@@ -231,6 +231,7 @@ pub fn reset_body_place(b: &mut Battle, slot: usize, p: Vec4) {
 /// 82b1b0 / MsSetBtlPosReset: the body faces `f` (+0x158, 0 when not finite: Ch_SetRot) and heads that way
 /// (+0x168).
 pub fn set_facing(b: &mut Battle, slot: usize, f: f32) {
+    log::trace!("battle: slot {slot:#x} faces {f}");
     let Some(body) = b.bodies.get_mut(slot) else { return };
     body.chr.set_f32(crate::chr::FACING, if f.is_finite() { f } else { 0.0 });
     body.chr.set_f32(crate::chr::HEADING, f);

@@ -348,6 +348,42 @@ pub fn open_limit_window(b: &mut Battle, id: u32) {
     super::overdrive::open_window(b, slot as u8, kind);
 }
 
+/// MsGetBattleList(kind): 9 the party on the field (the front line's first, then the others in slot order, the
+/// character who stepped back for an aeon too), 0xb the monsters on the field, 0x10 both. Present: in the battle
+/// (+0x10), not escaped (+0xdcd), active or counted so (+0xdc8 / +0xdca). Other kinds are not ported (empty).
+pub fn battle_list(b: &Battle, kind: u32) -> Vec<u8> {
+    let present = |s: usize| {
+        let rec = b.records.get(s);
+        rec.u8_at(r::IN_BATTLE) != 0
+            && rec.u8_at(r::ESCAPED) == 0
+            && (rec.u8_at(r::ACTIVE) != 0 || rec.u8_at(r::COUNTS_AS_ACTIVE) != 0)
+    };
+    let mut list = Vec::new();
+    if matches!(kind, 9 | 0x10) {
+        for &f in &b.front_line {
+            if f != 0xff && present(usize::from(f)) {
+                list.push(f);
+            }
+        }
+        for s in 0..0x12u8 {
+            if (present(usize::from(s)) || b.globals.summoner == s) && !list.contains(&s) {
+                list.push(s);
+            }
+        }
+    }
+    if matches!(kind, 0xb | 0x10) {
+        for m in 0..8u8 {
+            if present(usize::from(m) + 0x14) {
+                list.push(m + 0x14);
+            }
+        }
+    }
+    if !matches!(kind, 9 | 0xb | 0x10) {
+        log::error!("GAP: battle MsGetBattleList kind {kind:#x} is not ported");
+    }
+    list
+}
+
 /// MsGetTargetList(slot): the record's targets (+0xdc0, or its changed command's) in the front line's order
 /// first, then by slot; kept at +0xd40 (0xff after the last).
 pub fn target_list(b: &mut Battle, slot: u8) -> Vec<u8> {

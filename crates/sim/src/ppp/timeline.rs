@@ -121,14 +121,14 @@ pub struct SpritePool {
 }
 
 impl SpritePool {
-    fn new() -> SpritePool {
+    pub(super) fn new() -> SpritePool {
         SpritePool { sprites: vec![Sprite::default(); SPRITE_POOL], ..SpritePool::default() }
     }
 
     /// A free sprite (searching on from the cursor, round past the end at most once), reset: no growth or
     /// fade, grow-to 1, colours 0x80 grey, no delay or flags. Coming round past the end keeps every sprite's
     /// shape first.
-    fn take(&mut self) -> Option<usize> {
+    pub(super) fn take(&mut self) -> Option<usize> {
         let n = self.sprites.len();
         let mut cursor = self.cursor;
         for _ in 0..n {
@@ -603,6 +603,11 @@ impl Effect {
     /// count, goes; a life count runs down to its end.
     fn update_sprites(&mut self, t: &mut Timeline, h: &mut Host) {
         let Some(pool) = t.sprites.as_mut() else { return };
+        self.update_sprite_pool(pool, h);
+    }
+
+    /// The sprite pool's frame (the update and draw every pool file shares).
+    pub(super) fn update_sprite_pool(&mut self, pool: &mut SpritePool, h: &Host) {
         let mut draws = Vec::new();
         for (i, s) in pool.sprites.iter_mut().enumerate() {
             if !s.live {
@@ -695,6 +700,11 @@ impl Effect {
     /// The end: every sprite's entry given back (the sprites' shapes now and as kept at each round of the pool).
     fn release_sprites(&mut self, t: &Timeline) {
         let Some(pool) = t.sprites.as_ref() else { return };
+        self.release_sprite_pool(pool);
+    }
+
+    /// Every sprite's entry given back (InitVFXRenderDataShp for the shapes now and as kept at each round).
+    pub(super) fn release_sprite_pool(&mut self, pool: &SpritePool) {
         let now = pool.sprites.iter().map(|s| s.shape).collect::<Vec<_>>();
         for shapes in std::iter::once(&now).chain(&pool.rounds) {
             for (i, &shape) in shapes.iter().enumerate() {

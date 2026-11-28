@@ -13,6 +13,8 @@ use super::records::{self as r, Fields, clamp};
 /// Battle state the natives read and write beside the records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BattleGlobals {
+    /// A hit was reflected in this command (DAT c9fa; 78ba70 sets it, MsMagicEffectEnd clears it).
+    pub reflected: bool,
     /// The combatant acting now (DAT c9e0, 0xff none).
     pub actor: u8,
     /// The chosen command's targets (DAT c8c8, one bit per slot).
@@ -97,6 +99,7 @@ impl Default for BattleGlobals {
             choice_reported: false,
             battle_kind: 0,
             summoner: 0xff,
+            reflected: false,
             poisoned: 0xff,
             settle_frames: 0,
             command_id: 0,
@@ -344,6 +347,11 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i3
             0xa2 => sum += i32::from(rec.u8_at(0x41c)),
             0xa3 => sum += i32::from(rec.u8_at(0x41d)),
             // +0x4b2 in frames at the motion speed (+0x400).
+            // 0xda / 0xdb: the ROUND / Return frames (+0x4b0 / +0x4b2) at the motion speed.
+            0xda => {
+                let (v, speed) = (u64::from(rec.u16_at(0x4b0)), u64::from(rec.u16_at(r::MOTION_SPEED)));
+                sum = sum.wrapping_add((v << 8).checked_div(speed).unwrap_or(v) as i32);
+            }
             0xdb => {
                 let (v, speed) = (u64::from(rec.u16_at(0x4b2)), u64::from(rec.u16_at(r::MOTION_SPEED)));
                 sum = sum.wrapping_add((v << 8).checked_div(speed).unwrap_or(v) as i32);
@@ -738,8 +746,148 @@ fn call(f: fn(&mut Battle, &mut NativeCall<'_>) -> Value) -> Native<Battle> {
     Native { init: None, wait: None, result: Some(f) }
 }
 
+/// 7947f0: the first slot a target expression names (−1 none).
+pub fn select_first(b: &Battle, slot: u8, target: i32) -> i32 {
+    let m = select(b, slot, target, false, true);
+    (0..r::FULL_SLOTS as i32).find(|&s| m >> s & 1 != 0).unwrap_or(-1)
+}
+
 /// Register the battle natives ported so far.
 pub fn register(n: &mut Natives<Battle>) {
+    // 701e(a, b): how many slots both target expressions name (a remaster rule for magic 0x92 on three maps
+    // clears DAT 12fb7e0 when none; that flag is not kept here).
+    n.register(
+        0x701e,
+        call(|b, c| {
+            let second = c.stack.pop_int();
+            let first = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let (m1, m2) = (select(b, slot, first, false, true), select(b, slot, second, false, true));
+            let n = (m1 & m2 & 0x7fff_ffff).count_ones() as i32;
+            if b.magic_file == Some(0x92) && n == 0 {
+                log::trace!("battle: 701e's remaster rule for magic 0x92 (DAT 12fb7e0) is not kept");
+            }
+            Value::Int(n)
+        }),
+    );
+    // 7021(target): the first slot's monster id (+0xe), −1 none.
+    n.register(
+        0x7021,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            Value::Int(if first < 0 { -1 } else { i32::from(b.records.get(first as usize).u16_at(0xe)) })
+        }),
+    );
+    // 7096: whether a hit was reflected (DAT c9fa).
+    n.register(0x7096, call(|b, _| Value::Int(i32::from(b.globals.reflected))));
+    // 70b5: the worker's record's set motion speed forgotten (+0x400 = 0xffff).
+    n.register(
+        0x70b5,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                b.records.get_mut(usize::from(slot)).set_u16(r::MOTION_SPEED, 0xffff);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 708f(n): 7a8720(slot, n, 1): the body's facing against its battle facing (MsMoveSpline, MsNearRag twice)
+    // as a whole number mod n.
+    n.register(
+        0x708f,
+        call(|b, c| {
+            let n = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff || n == 0 {
+                return Value::Int(0);
+            }
+            let s = usize::from(slot);
+            let f = super::places::facing(b, s).unwrap_or(0.0);
+            let near = super::places::near(0.0, f);
+            let d = super::places::near(near, super::places::battle_facing(b.records.get(s)));
+            Value::Int((d as i64 % i64::from(n)) as i32)
+        }),
+    );
+    // 7094(a, b, flags): MsSetChrTransparentVisible(slot, b, a, flags, +0x423): with +0x423 bit 0, the shade
+    // alpha +0x40 = a, +0x423 cleared, shown (MsSetChrVisibleAppear 1); the shades themselves are not drawn.
+    n.register(
+        0x7094,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            let flags = c.stack.pop_int();
+            let a = c.stack.pop_float();
+            let _b = c.stack.pop_float();
+            if slot != 0xff && b.bodies.get(usize::from(slot)).is_some() {
+                let s = usize::from(slot);
+                if b.records.get(s).u8_at(0x423) & 1 != 0 {
+                    b.records.get_mut(s).set_f32(0x40, a);
+                    b.records.get_mut(s).set_u8(0x423, 0);
+                    set_visible(b, s, 1, 1);
+                    log::trace!("battle: slot {s:#x}'s transparency {a} (flags {flags}) is not drawn");
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7080(on): Auron's model parts swapped (TkChPatchAuron on slot 2's body; not drawn).
+    n.register(
+        0x7080,
+        call(|_, c| {
+            let on = c.stack.pop_int();
+            log::trace!("battle: Auron's model parts {on} (TkChPatchAuron) are not drawn");
+            Value::Int(0)
+        }),
+    );
+    // 707b(target, sound) / 70c9(target, sound): a battle sound on the first slot (MsChrSEplay3; 70c9 unless
+    // +0x613; 707b's sound 9 only once per frame list, MsChrSEplay). Sounds are not played; 0.
+    for id in [0x707bu16, 0x70c9] {
+        n.register(
+            id,
+            call(|b, c| {
+                let sound = c.stack.pop_int();
+                let target = c.stack.pop_int();
+                let slot = own_slot(b, c);
+                let first = select_first(b, slot, target);
+                log::trace!("battle: sound {sound:#x} on slot {first} (MsChrSEplay3) is not played");
+                Value::Int(0)
+            }),
+        );
+    }
+    // 7040(n) / 7082(a, b) / 7083(n, _) / 70ef(target, signal): the effect script machine's character effects
+    // (MsMagicEffectStart, MsSetChrEffect, the weapon after-image, MsEffectSendSignal) — not ported; 0.
+    for (id, pops, what) in [
+        (0x7040u16, 1, "MsMagicEffectStart"),
+        (0x7082, 2, "MsSetChrEffect"),
+        (0x7083, 2, "the weapon after-image (op_et_weapon_afterimage)"),
+        (0x70ef, 2, "MsEffectSendSignal"),
+    ] {
+        let f: fn(&mut Battle, &mut NativeCall<'_>) -> Value = match pops {
+            1 => |_, c| {
+                c.stack.pop_int();
+                Value::Int(0)
+            },
+            _ => |_, c| {
+                c.stack.pop_int();
+                c.stack.pop_int();
+                Value::Int(0)
+            },
+        };
+        log::trace!("battle native {id:04x}: {what} is the effect script machine's (not ported)");
+        n.register(id, call(f));
+    }
+    // 706e(target, voice): MsSetVoice for each slot named; waits while any is still being set. Voices are
+    // not played: no wait.
+    n.register(
+        0x706e,
+        call(|_, c| {
+            c.stack.pop_int();
+            c.stack.pop_int();
+            log::error!("GAP: battle voices (706e, MsSetVoice) are not played");
+            Value::Int(0)
+        }),
+    );
     // 7001(on): a bit the battle keeps (unread).
     n.register(
         0x7001,

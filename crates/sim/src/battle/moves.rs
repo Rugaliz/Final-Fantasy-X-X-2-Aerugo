@@ -274,6 +274,9 @@ pub fn turn(b: &mut Battle, slot: usize, mode: u8, delay: u8, other: u8, frames:
         let (to, _, _) = dir_target(b, slot, [0.0; 4]);
         let to = places::near(facing, to);
         b.records.get_mut(slot).set_f32(0x494, to - facing);
+        log::trace!(
+            "battle: slot {slot:#x} turns (mode {mode}) from {facing} toward {to} over {frames}+{slow}"
+        );
     }
 }
 
@@ -437,6 +440,7 @@ pub fn motion_process(b: &mut Battle, slot: usize) {
         if pointed {
             let from = b.records.get(slot).f32_at(0x490);
             let f = turn_step(direct, to, from, frames, slow, frames, total, total - left);
+            log::trace!("battle: slot {slot:#x}'s turn frame: facing {f} (toward {to})");
             places::set_facing(b, slot, f);
         }
     }

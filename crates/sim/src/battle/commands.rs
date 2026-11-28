@@ -628,6 +628,7 @@ fn finish(
     }
     super::party::command_end(b, usize::from(slot));
     super::effects::return_status_all(scripts, b, globals);
+    b.globals.reflected = false;
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
     rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);

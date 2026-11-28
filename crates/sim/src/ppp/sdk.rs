@@ -104,6 +104,24 @@ pub trait EffectApi: std::fmt::Debug {
     fn after_image_off(&mut self, h: u32);
     /// 0x510 (7989a0): the random streams' master generator (DAT c42200).
     fn effect_random(&mut self) -> u32;
+    /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
+    fn set_place(&mut self, slot: u8, p: [f32; 4]);
+    /// 0x84c MsGetChrBtlPos: the slot's battle place.
+    fn home_place(&self, slot: u8) -> [f32; 4];
+    /// 0x3ec MsVectorLen(slot): the record's width × its scale (+0x4e4 · +0x3a8; 0 without a body).
+    fn reach(&self, slot: u8) -> f32;
+    /// 0x3b8 MsSetChrVisibleAppear / 0x4a0 MsSetMonVisible: a part (1 / 2) of the slot's shown state (797080).
+    fn set_visible(&mut self, slot: u8, part: usize, on: u8);
+    /// 0x49c (7962d0): the slot's body hits (Ch_EnBodyHit).
+    fn body_hits(&mut self, slot: u8, on: u8);
+    /// 0x874 MsWeaponRead(slot, a, b): the slot's (and its weapons') shade alpha.
+    fn shade(&mut self, slot: u8, a: i32, b: i32);
+    /// 100014e0 (0x364 / 0x348 / 0x34c): the slot's body held by the effect's own matrix.
+    fn hold_body(&mut self, slot: u8, held: bool);
+    /// 0x480 MsGetBattleList(kind).
+    fn battle_list(&self, kind: u32) -> Vec<u8>;
+    /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).
+    fn hide_effect(&mut self, handle: u32, hide: bool);
 }
 
 /// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).
@@ -172,6 +190,8 @@ impl<J: Copy> Tasks<J> {
 /// A part in the part list: the particle part and how the driver places and times it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SdkPart<C> {
+    /// Where the part lies in the driver's data (what scripts name it by; 0 when none needs it).
+    pub addr: u32,
     pub part: Part,
     /// +0x80: the matrix placement mode 2 uses as it is.
     pub matrix: Mat,
@@ -207,6 +227,7 @@ impl<C> SdkPart<C> {
     /// the offset and origin at the zero point (w 1), the colour 1.0 each.
     pub fn new(part: Part, callback_frame: i32, at_frame: Option<C>) -> SdkPart<C> {
         SdkPart {
+            addr: 0,
             part,
             matrix: IDENTITY,
             turn: [0.0; 3],

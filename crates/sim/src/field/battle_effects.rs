@@ -242,6 +242,53 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }
+    fn set_place(&mut self, slot: u8, p: [f32; 4]) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            crate::battle::places::set_body_place(self.b, usize::from(slot), p);
+        }
+    }
+    fn home_place(&self, slot: u8) -> [f32; 4] {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { crate::battle::places::battle_place(self.b, s) } else { [0.0; 4] }
+    }
+    fn reach(&self, slot: u8) -> f32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS && self.b.bodies.get(s).is_some() {
+            let rec = self.b.records.get(s);
+            rec.f32_at(0x4e4) * rec.f32_at(0x3a8)
+        } else {
+            0.0
+        }
+    }
+    fn set_visible(&mut self, slot: u8, part: usize, on: u8) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            crate::battle::natives::set_visible(self.b, usize::from(slot), part, on);
+        }
+    }
+    fn body_hits(&mut self, slot: u8, on: u8) {
+        log::trace!("battle slot {slot:#x}: the body hits {on} (7962d0, Ch_EnBodyHit) are not modelled");
+    }
+    fn shade(&mut self, slot: u8, a: i32, _b: i32) {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS {
+            self.b.records.get_mut(s).set_i32(0x40, a);
+            log::trace!("battle slot {slot:#x}: the shade alpha {a} (chr_set_shade_a) is not drawn");
+        }
+    }
+    fn battle_list(&self, kind: u32) -> Vec<u8> {
+        crate::battle::effects::battle_list(self.b, kind)
+    }
+    fn hide_effect(&mut self, handle: u32, hide: bool) {
+        log::trace!(
+            "battle: a body's effect hide {hide} (Ch_SetHideEffect, handle {handle:#x}) is not drawn"
+        );
+    }
+    fn hold_body(&mut self, slot: u8, held: bool) {
+        gap_once(
+            "an effect holding a body in its own matrix (opus_chara_root_m_get, 100014e0) is not ported",
+        );
+        log::trace!("battle slot {slot:#x}: held by the effect {held}");
+    }
 }
 
 /// The effect file `magic`'s program, when its driver is ported.

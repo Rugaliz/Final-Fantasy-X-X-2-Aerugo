@@ -11,7 +11,7 @@
 //!   (op_func_final_set kind 0x20, run after the draw);
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
-//! Ported: Dragon Fang (magic_0395).
+//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -22,6 +22,7 @@ use super::timeline::{Script, ScriptState};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overdrive {
     DragonFang,
+    ShootingStar,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -29,6 +30,8 @@ pub enum Overdrive {
 pub struct OverdriveLayout {
     pub kind: Overdrive,
     pub script: u32,
+    /// The window dim's alpha scale (a float of the file).
+    pub dim_scale: u32,
 }
 
 /// The file's own functions its script names (op 7 runs one, op 8 hands it the frames, op 9 sets it as the
@@ -44,6 +47,11 @@ pub enum Handler {
     Rumble,
     Strikes,
     AfterImageOff,
+    /// Shooting Star (magic_0394).
+    Approach,
+    Leap,
+    Strike,
+    Return,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -66,6 +74,15 @@ impl Overdrive {
             (Overdrive::DragonFang, 0x1000_4110) => Rumble,
             (Overdrive::DragonFang, 0x1000_4380) => Strikes,
             (Overdrive::DragonFang, 0x1000_4920) => AfterImageOff,
+            (Overdrive::ShootingStar, 0x1000_4b10) => AfterImageOn,
+            (Overdrive::ShootingStar, 0x1000_4b80) => Approach,
+            (Overdrive::ShootingStar, 0x1000_46b0) => WindowArm,
+            (Overdrive::ShootingStar, 0x1000_46f0) => WindowWait,
+            (Overdrive::ShootingStar, 0x1000_47a0) => WindowEnd,
+            (Overdrive::ShootingStar, 0x1000_50d0) => Leap,
+            (Overdrive::ShootingStar, 0x1000_5640) => Strike,
+            (Overdrive::ShootingStar, 0x1000_5ad0) => Return,
+            (Overdrive::ShootingStar, 0x1000_4b50) => AfterImageOff,
             _ => return None,
         })
     }
@@ -79,7 +96,7 @@ pub fn layout(
     use super::driver::Layout;
     Some(match magic {
         395 => (
-            OverdriveLayout { kind: Overdrive::DragonFang, script: 0x1000_86a8 },
+            OverdriveLayout { kind: Overdrive::DragonFang, script: 0x1000_86a8, dim_scale: 0x1000_729c },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -93,6 +110,22 @@ pub fn layout(
                 light_high: 0x1000_72b0,
             },
             Layout { oef2: 0x1000_9430, table: 0x1000_81a8, work: 0x100d_3b50, work_size: 0x4_0000 },
+        ),
+        394 => (
+            OverdriveLayout { kind: Overdrive::ShootingStar, script: 0x1000_9598, dim_scale: 0x1000_8230 },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0x1000_8248,
+                sounds: 0x1000_9638,
+                own_sounds: 0x1000_9170,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_ab60, table: 0x1000_91b0, work: 0x1008_7350, work_size: 0x4_0000 },
         ),
         _ => return None,
     })
@@ -162,6 +195,25 @@ pub struct OverdriveState {
     pub counter: i32,
     pub paused: bool,
     pub limit: bool,
+    /// Shooting Star: where the leap lands (+0xb40), where it starts and returns to (+0xb50), the curve's frame
+    /// count (+0xc88), the thrown target's flight, the dust sprites.
+    pub dest: [f32; 4],
+    pub home: [f32; 4],
+    pub count: i32,
+    pub flight: Flight,
+    pub sprites: Option<super::timeline::SpritePool>,
+}
+
+/// A thrown target's flight (Shooting Star 100053e0): its place, velocity and acceleration, its turns (X and Y
+/// spin on), the frames left.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Flight {
+    pub slot: u8,
+    pub place: [f32; 4],
+    pub velocity: [f32; 4],
+    pub acceleration: [f32; 4],
+    pub turn: [f32; 3],
+    pub frames: i32,
 }
 
 impl OverdriveState {
@@ -181,8 +233,46 @@ impl OverdriveState {
             counter: 0,
             paused: false,
             limit: false,
+            dest: [0.0; 4],
+            home: [0.0; 4],
+            count: 0,
+            flight: Flight::default(),
+            sprites: None,
         }
     }
+}
+
+/// A turn wrapped into ±π.
+fn wrap(v: f32) -> f32 {
+    if v > std::f32::consts::PI {
+        v - 6.283_185_5
+    } else if v < -std::f32::consts::PI {
+        v + 6.283_185_5
+    } else {
+        v
+    }
+}
+
+/// `v` turned about Y by `facing` (the matrix the files build: unit, rot X 0, rot Y).
+fn turned_by(facing: f32, v: [f32; 4]) -> [f32; 4] {
+    use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
+    let m = rot_y(&rot_x(&IDENTITY, 0.0), facing);
+    apply4(&m, v)
+}
+
+/// The leap and return curves (a quartic from `from` toward `to`, the curve's weights k1 and k2 on the middle
+/// terms and k3 on the fourth): r·t·r²·4·d·k0 + r⁴·d + t²·r²·4·d·k1 + t²·r·t·4·d·k2 + from.
+fn curve(t: f32, from: f32, to: f32, k: [f32; 3]) -> f32 {
+    let r = 1.0 - t;
+    let d = to - from;
+    let rr = r * r;
+    let tt = t * t;
+    r * t * rr * 4.0 * d * k[0]
+        + rr * rr * d
+        + tt * rr * 4.0 * d * k[1]
+        + tt * r * t * 4.0 * d * k[2]
+        + tt * tt * 0.0
+        + from
 }
 
 /// 4.712389 − a facing, wrapped into ±π.
@@ -212,9 +302,26 @@ impl Effect {
         od.motions.done = true;
         od.script = Script { pc: od.layout.script, ..Script::default() };
         api.display_set(4);
-        t.kept.fog_limit = api.fog_limit();
-        t.frame.tasks.add(1, Job::Timeline);
-        t.frame.tasks.add(2, Job::OverdriveParts);
+        match od.layout.kind {
+            Overdrive::DragonFang => {
+                t.kept.fog_limit = api.fog_limit();
+                t.frame.tasks.add(1, Job::Timeline);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
+            // 100048e0: the leap lands short of the first target by its reach + 10 along the facing; the sprite
+            // pool and its task (kind 0) between the timeline and parts tasks.
+            Overdrive::ShootingStar => {
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                let at = api.chr_position(t.frame.targets.handle(0));
+                let away = api.reach(first) + 10.0;
+                let back = turned_by(od.facing, [0.0, 0.0, away, 1.0]);
+                od.dest = [at[0] + back[0], at[1] + back[1], at[2] + back[2], 1.0];
+                t.frame.tasks.add(1, Job::Timeline);
+                od.sprites = Some(super::timeline::SpritePool::new());
+                t.frame.tasks.add(0, Job::Sprites);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
+        }
         t.overdrive = Some(od);
     }
 
@@ -231,11 +338,18 @@ impl Effect {
                 od.ended = true;
                 if let Some(api) = h.api.as_deref_mut() {
                     api.set_effect_pause(false);
-                    api.set_light_colour([1.0; 3]);
-                    api.set_fog_limit(t.kept.fog_limit);
-                    api.set_fog_limit(t.kept.fog_limit);
+                    if od.layout.kind == Overdrive::DragonFang {
+                        api.set_light_colour([1.0; 3]);
+                        api.set_fog_limit(t.kept.fog_limit);
+                        api.set_fog_limit(t.kept.fog_limit);
+                    }
                 }
-                t.light_level = 1.0;
+                if od.layout.kind == Overdrive::DragonFang {
+                    t.light_level = 1.0;
+                }
+                if let Some(pool) = od.sprites.as_ref() {
+                    self.release_sprite_pool(pool);
+                }
                 out = TaskEnd::Free;
             }
         }
@@ -398,6 +512,99 @@ impl Effect {
                 };
                 pc + 0xc
             }
+            // 17: a part freed and out of the list (the part at +8, with the instance at +4).
+            17 => {
+                let addr = word(self, 2);
+                if let Some(i) = t.frame.parts.iter().position(|p| p.addr == addr && p.flags & 0x8000 != 0) {
+                    let mut part = t.frame.parts[i].part;
+                    self.run_part(h, false, &mut part, |r, part| part.free(r));
+                    t.frame.parts[i].part = part;
+                    t.frame.parts[i].flags &= 0x7fff;
+                    t.frame.order.retain(|&k| k != i);
+                } else {
+                    log::error!("GAP: effect {} timeline opcode 17: no part at {addr:#x}", self.magic);
+                }
+                pc + 0xc
+            }
+            // 18: a part held (arg 1) or let go.
+            18 => {
+                let addr = word(self, 1);
+                if let Some(p) = t.frame.parts.iter_mut().find(|p| p.addr == addr) {
+                    if arg as i16 == 1 { p.flags |= 1 } else { p.flags &= !1 }
+                } else {
+                    log::error!("GAP: effect {} timeline opcode 18: no part at {addr:#x}", self.magic);
+                }
+                pc + 8
+            }
+            // 19 / 20: one target's (arg; −1 the attacker) shown state (MsSetMonVisible) or effect hide.
+            19 | 20 => {
+                let target = i32::from(arg as i16);
+                let v = word(self, 1);
+                let f = &t.frame.targets;
+                let slot = if target == -1 {
+                    f.attacker
+                } else {
+                    f.slots.get(target as usize).copied().unwrap_or(0xff)
+                };
+                let handle = f.handle(target);
+                if let Some(api) = h.api.as_deref_mut() {
+                    if op == 19 && slot < 0x20 {
+                        api.set_visible(slot, 2, v as u8);
+                    } else if op == 19 {
+                        api.hide_effect(handle, v == 0);
+                    } else {
+                        api.hide_effect(handle, v != 0);
+                    }
+                }
+                pc + 8
+            }
+            // 21: every target's shown state; 22: the other side's (the monsters for a character, else the party).
+            21 | 22 => {
+                let v = word(self, 1);
+                let f = &t.frame.targets;
+                if let Some(api) = h.api.as_deref_mut() {
+                    if op == 21 {
+                        for (i, &slot) in f.slots.iter().enumerate() {
+                            if slot < 0x20 {
+                                api.set_visible(slot, 2, v as u8);
+                            } else {
+                                api.hide_effect(f.handle(i as i32), v == 0);
+                            }
+                        }
+                    } else {
+                        let monster = (0x14..0x1c).contains(&f.attacker);
+                        for s in api.battle_list(if monster { 9 } else { 0xb }) {
+                            api.set_visible(s, 2, v as u8);
+                        }
+                    }
+                }
+                pc + 8
+            }
+            // 49: a file function's test; true → jump.
+            49 => {
+                let f = word(self, 1);
+                if self.overdrive_test(t, od, h, f) { word(self, 2) } else { pc + 0xc }
+            }
+            // 50: a pad vibration stream (entry +8 of the OEF2 kind-9 table `arg` of the file at +4).
+            50 => {
+                let table =
+                    super::relocate::oef2_entry(&self.space, word(self, 1), 9, u32::from(arg as i16 as u16));
+                let n = word(self, 2);
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.vibration(7, n, table);
+                }
+                pc + 0xc
+            }
+            // 51: the party's shown state (battle list 9).
+            51 => {
+                let v = word(self, 1);
+                if let Some(api) = h.api.as_deref_mut() {
+                    for s in api.battle_list(9) {
+                        api.set_visible(s, 2, v as u8);
+                    }
+                }
+                pc + 8
+            }
             // 35: a sound on (the file's OEF2 kind-6 entry `arg`, its two values).
             35 => {
                 let record =
@@ -516,6 +723,12 @@ impl Effect {
         true
     }
 
+    /// A test function of the file (opcode 49).
+    fn overdrive_test(&mut self, _t: &mut Toolkit, _od: &mut OverdriveState, _h: &mut Host, f: u32) -> bool {
+        log::error!("GAP: effect {} test function {f:#x} (timeline opcode 49) is not ported", self.magic);
+        false
+    }
+
     /// A function of the file its script names.
     fn overdrive_function(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, f: u32) {
         let Some(handler) = od.layout.kind.handler(f) else {
@@ -562,7 +775,261 @@ impl Effect {
                 }
             }
             Handler::Strikes => self.dragon_fang_strikes(t, od, h),
+            Handler::Approach => self.shooting_star_approach(t, od, h),
+            Handler::Leap => self.shooting_star_leap(t, od, h),
+            Handler::Strike => self.shooting_star_strike(t, od, h),
+            Handler::Return => self.shooting_star_return(t, od, h),
         }
+    }
+
+    /// Shooting Star's approach (10004b80, a callback): the attacker steps 3 along its facing each frame; once
+    /// within 30 (on the ground) of the landing the curve starts (+0xb50, 21 frames), its sounds follow it, and the
+    /// timeline goes on.
+    fn shooting_star_approach(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let slot = t.frame.targets.attacker;
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let step = turned_by(od.facing, [0.0, 0.0, -3.0, 1.0]);
+        let p = [at[0] + step[0], at[1] + step[1], at[2] + step[2], 1.0];
+        api.set_place(slot, p);
+        let (dx, dz) = (p[0] - od.dest[0], p[2] - od.dest[2]);
+        log::trace!("battle: Shooting Star's approach at {p:?} toward {:?} (facing {})", od.dest, od.facing);
+        if ((dz * dz + dx * dx) as f64).sqrt() < 30.0 {
+            od.home = p;
+            od.count = 0x15;
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: t.layout.own_sounds,
+                ..SoundSeq::default()
+            });
+            let n = t.frame.sounds.len() - 1;
+            t.frame.tasks.add(0, Job::FollowSounds(n));
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// Shooting Star's leap (100050d0, a callback): 21 frames along the curve from +0xb50 to the landing; dust
+    /// from frame 15 on; then the timeline goes on.
+    fn shooting_star_leap(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if od.count > 0 {
+            od.count -= 1;
+        }
+        let k = od.count as f32 / 21.0;
+        let w = [1.0, 1.2, 0.5];
+        let p = [
+            curve(k, od.home[0], od.dest[0], w),
+            curve(k, od.home[1], od.dest[1], w),
+            curve(k, od.home[2], od.dest[2], w),
+            1.0,
+        ];
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_place(t.frame.targets.attacker, p);
+        }
+        if od.count < 0xf {
+            self.shooting_star_dust(t, od, h);
+        }
+        if od.count < 1 {
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// Shooting Star's dust (10004d60): two puffs and a ring sprite at the attacker's feet (its ground less 2),
+    /// scattered within ±5 by the VU random.
+    fn shooting_star_dust(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let ground = api.chr_ground(t.frame.targets.attacker_handle) - 2.0;
+        let puff = self.space.u32(self.env.lists[1] + 0x10);
+        let ring = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
+        let Some(mut pool) = od.sprites.take() else { return };
+        let mut dummy = super::Part::default();
+        for n in 0..3 {
+            let Some(i) = pool.take() else { break };
+            let (big, shape) = if n < 2 { (false, puff) } else { (true, ring) };
+            let v = self.run_part(h, false, &mut dummy, |r, _| {
+                let x = r.vu_sym(5.0) as f32;
+                let z = r.vu_sym(5.0) as f32;
+                if big {
+                    let vx = r.vu_sym(1.0) as f32;
+                    let vy = -((r.vu_unit(0.5) as f32) + 1.0);
+                    let vz = r.vu_sym(1.0) as f32;
+                    let a = r.vu_sym(std::f32::consts::PI) as f32;
+                    let sc = ((r.vu_unit(0.2) as f32) + 1.0) * 0.012;
+                    [x, z, vx, vy, vz, a, sc]
+                } else {
+                    let vx = r.vu_sym(0.25) as f32;
+                    let vy = -(r.vu_unit(0.25) as f32);
+                    let vz = r.vu_sym(0.25) as f32;
+                    let a = r.vu_sym(std::f32::consts::PI) as f32;
+                    let sc = ((r.vu_sym(0.2) as f32) + 1.0) * 0.4;
+                    [x, z, vx, vy, vz, a, sc]
+                }
+            });
+            let s = &mut pool.sprites[i];
+            s.shape = shape;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.animating = true;
+            s.position = [at[0] + v[0], ground, at[2] + v[1], 1.0];
+            s.velocity = [v[2], v[3], v[4]];
+            s.angle = v[5];
+            s.spin = 0.0;
+            s.acceleration = [0.0, if big { 0.1 } else { 0.01 }, 0.0];
+            s.damping = 1.0;
+            s.scale = v[6];
+            if big {
+                s.life = 20;
+                s.fade_frames = 20;
+            } else {
+                s.life = 32;
+                s.fade_frames = 16;
+                s.faded = -1;
+            }
+            s.colour_to[3] = 0;
+        }
+        od.sprites = Some(pool);
+    }
+
+    /// Shooting Star's strike (10005640): its part (record 0, scale 0.35) at the landing 10 below the attacker's
+    /// height, origin 8 ahead, turned 0.2513 about X and the attacker's facing + π; every hit lands at once
+    /// (78d980 with −5); with the limit the first target is thrown (shown, held by the effect, spinning away from
+    /// the facing for 65 frames: [`Flight`]); a white fade; the curve back to the attacker's battle place (14
+    /// frames); the vibration stream (entry 1 or 2).
+    fn shooting_star_strike(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let scale = self.file_f32(t.layout.scale);
+        let mut p = self.start_sdk_part(h, 0, scale, 0, None::<Callback>);
+        p.offset = od.dest;
+        p.offset[1] = od.place[1] - 10.0;
+        p.origin[2] = 8.0;
+        p.turn[0] = f32::from_bits(0x3e80_adfd);
+        p.turn[1] = wrap(od.facing + std::f32::consts::PI);
+        t.frame.sounds.push(SoundSeq {
+            file: self.layout.oef2,
+            events: t.layout.sounds,
+            ..SoundSeq::default()
+        });
+        p.sounds = Some(t.frame.sounds.len() - 1);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        let Some(api) = h.api.as_deref_mut() else { return };
+        api.set_damage_all(t.frame.targets.attacker, -5, 0);
+        if od.limit {
+            let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+            let handle = t.frame.targets.handle(0);
+            api.set_visible(first, 1, 1);
+            api.hold_body(first, true);
+            let at = api.chr_position(handle);
+            let turn = turned(api.chr_facing(handle));
+            let mut v = [0.0, -4.0, 0.0, 0.0];
+            let push = turned_by(od.facing, [0.0, 0.0, -10.0, 1.0]);
+            for i in 0..4 {
+                v[i] += push[i];
+            }
+            v[3] = 1.0;
+            od.flight = Flight {
+                slot: first,
+                place: [at[0], at[1], at[2], 1.0],
+                velocity: v,
+                acceleration: [v[0] * 0.015, 0.1, v[2] * 0.015, 0.0],
+                turn: [0.0, turn, 0.0],
+                frames: 0x41,
+            };
+            api.body_hits(first, 0);
+            t.frame.tasks.add(1, Job::Flight);
+        }
+        od.fades.push(Fade {
+            from: [0x80; 4],
+            to: [0x80, 0x80, 0x80, 0],
+            delay: 0,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        let n = od.fades.len() - 1;
+        t.frame.tasks.add(0, Job::Fade(n));
+        let Some(api) = h.api.as_deref_mut() else { return };
+        od.home = api.home_place(t.frame.targets.attacker);
+        od.count = 0xe;
+        let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
+        api.vibration(7, if od.limit { 1 } else { 2 }, table);
+    }
+
+    /// Shooting Star's return (10005ad0, a callback): 14 frames along the curve from the landing back to the
+    /// battle place; then the timeline goes on.
+    fn shooting_star_return(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if od.count > 0 {
+            od.count -= 1;
+        }
+        let k = od.count as f32 / 14.0;
+        let w = [1.05, 0.5, 0.1];
+        let p = [
+            curve(k, od.dest[0], od.home[0], w),
+            curve(k, od.dest[1], od.home[1], w),
+            curve(k, od.dest[2], od.home[2], w),
+            1.0,
+        ];
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_place(t.frame.targets.attacker, p);
+        }
+        if od.count < 1 {
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// The thrown target's flight (100053e0, kind 1): its X turn + 0.0314 and Y turn + 0.0628 a frame (wrapped),
+    /// the velocity takes the acceleration and the place the velocity; at 10 frames left its shade fades
+    /// (MsWeaponRead 0, 10); at the end it is hidden (MsSetChrVisibleAppear 0) and the task goes.
+    pub(super) fn flight_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        let f = &mut od.flight;
+        f.turn[0] = wrap(f.turn[0] + 0.031_415_93);
+        f.turn[1] = wrap(f.turn[1] + 0.062_831_86);
+        for i in 0..3 {
+            f.velocity[i] += f.acceleration[i];
+            f.place[i] += f.velocity[i];
+        }
+        log::trace!(
+            "battle: the thrown target's matrix (scale, turns, place {:?}) is the effect's own",
+            f.place
+        );
+        f.frames -= 1;
+        let Some(api) = h.api.as_deref_mut() else { return TaskEnd::Keep };
+        if f.frames == 10 {
+            api.shade(f.slot, 0, 10);
+        }
+        if f.frames < 1 {
+            api.set_visible(f.slot, 1, 0);
+            return TaskEnd::Free;
+        }
+        TaskEnd::Keep
+    }
+
+    /// The sprite pool's task (kind 0): unless paused, every sprite's frame.
+    pub(super) fn sprites_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        if h.api.as_deref().is_some_and(|a| a.effect_pause()) {
+            return TaskEnd::Keep;
+        }
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        let Some(mut pool) = od.sprites.take() else { return TaskEnd::Keep };
+        self.update_sprite_pool(&mut pool, h);
+        if let Some(od) = t.overdrive.as_mut() {
+            od.sprites = Some(pool);
+        }
+        TaskEnd::Keep
+    }
+
+    /// A sound sequence that follows the attacker (100035f0, kind 0): its place each frame, its step; when it has
+    /// ended the task goes.
+    pub(super) fn follow_sounds(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(t.frame.targets.attacker_handle));
+        let mut seq = std::mem::take(&mut t.frame.sounds[n]);
+        seq.place = [at[0], at[1], at[2], 1.0];
+        self.step_sounds(&mut seq, h);
+        let done = seq.flags & 0x4000 != 0;
+        t.frame.sounds[n] = seq;
+        if done { TaskEnd::Free } else { TaskEnd::Keep }
     }
 
     /// Dragon Fang's window (10004000, the timeline's callback): ten frames on, the technique's window opens;
@@ -610,7 +1077,7 @@ impl Effect {
                     }
                     api.blur_effect(1);
                     let alpha = ((10 - od.counter) << 6) / 10;
-                    api.screen_fade([0.0, 0.0, 0.0, alpha as f32 * self.file_f32(0x1000_729c)], 0x44);
+                    api.screen_fade([0.0, 0.0, 0.0, alpha as f32 * self.file_f32(od.layout.dim_scale)], 0x44);
                     api.set_menu_dim(((10 - od.counter) << 7) / 10);
                 }
             }

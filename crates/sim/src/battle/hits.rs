@@ -308,6 +308,7 @@ fn hit_list(
         let rec = b.records.get(s);
         if flags >> 7 & 1 != 0 && (rec.u8_at(0x60d) != 0 || rec.u8_at(r::AUTO_COUNTERS) & 0x20 != 0) {
             reflected |= 1 << s;
+            b.globals.reflected = true;
             let t_monster = r::is_monster_slot(s);
             if a_monster == t_monster {
                 let side = if t_monster { -0xe } else { -0xf };
