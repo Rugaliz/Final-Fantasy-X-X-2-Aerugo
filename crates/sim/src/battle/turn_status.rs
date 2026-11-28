@@ -109,8 +109,17 @@ pub fn check_auto_status(rec: &mut [u8]) -> bool {
     }
     reset_auto_status(rec);
     super::setup::set_auto_status(rec);
-    log::trace!("battle: the auto-status change's display (79eff0) is not shown");
     true
+}
+
+/// MsCheckAutoStatus (7af260): [`check_auto_status`], then the record's status display (79eff0) when they were
+/// put again.
+pub fn check_auto_status_shown(b: &mut Battle, slot: usize) -> bool {
+    let again = check_auto_status(b.records.get_mut(slot));
+    if again {
+        super::display::status_display(b, slot);
+    }
+    again
 }
 
 /// MsRelife: a fallen record stands again (HP at least 1, the knocked-out bit and the death state cleared, a
@@ -223,7 +232,7 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
                     change_hp(b, s, -gain);
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
-                    check_auto_status(o);
+                    check_auto_status_shown(b, s);
                     log::trace!(
                         "battle: the regeneration's number and motion (MsCheckSetMotion) are not shown"
                     );
@@ -232,19 +241,19 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
                     change_hp(b, s, gain);
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
-                    check_auto_status(o);
+                    check_auto_status_shown(b, s);
                     super::hits::falls(b, s, s, random, save);
                 }
             }
             b.records.get_mut(s).set_u8(r::TICKS, 0);
         }
-        let rec = b.records.get_mut(slot);
         for (j, status) in COUNTER_STATUSES.iter().enumerate() {
+            let rec = b.records.get_mut(slot);
             let v = rec.u8_at(r::STATUS_COUNTERS + j).wrapping_sub(1);
             if v < 0xfd && status[3] & 1 != 0 {
                 rec.set_u8(r::STATUS_COUNTERS + j, v);
                 if status[3] & 2 != 0 {
-                    log::trace!("battle: the countdown's display (MsStatusEffect) is not shown");
+                    super::display::status_effect(b, slot, *status, v != 0);
                 }
             }
         }
@@ -307,7 +316,7 @@ pub fn after_input(b: &mut Battle) {
             let v = rec.u8_at(0x509 + k);
             rec.set_u8(0x4fc + k, v);
         }
-        check_auto_status(rec);
+        check_auto_status_shown(b, s);
     }
 }
 
@@ -337,14 +346,16 @@ pub fn after_action(b: &mut Battle, slot: usize) {
     }
     let before = [rec.u8_at(0x608), rec.u8_at(0x609), rec.u8_at(0x60a)];
     for (j, status) in COUNTER_STATUSES.iter().enumerate() {
+        let rec = b.records.get_mut(slot);
         let v = rec.u8_at(r::STATUS_COUNTERS + j).wrapping_sub(1);
         if v < 0xfd && status[3] & 4 != 0 {
             rec.set_u8(r::STATUS_COUNTERS + j, v);
             if status[3] & 8 != 0 && rec.u8_at(0xdcb) == 0 {
-                log::trace!("battle: the countdown's display (MsStatusEffect) is not shown");
+                super::display::status_effect(b, slot, *status, v != 0);
             }
         }
     }
+    let rec = b.records.get_mut(slot);
     if before[0] != 0 && rec.u8_at(0x608) == 0 {
         rec.set_u16(0x50e, 1);
         rec.set_u8(0x433, 1);
@@ -372,8 +383,8 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
         b.reactions.push((slot as u8, slot as u8, super::commands::action::POISONED, 1));
         let rec = b.records.get_mut(slot);
         super::setup::weak_state(rec, special);
-        check_auto_status(rec);
-        rec.set_u8(r::LAST_ATTACKER, slot as u8);
+        check_auto_status_shown(b, slot);
+        b.records.get_mut(slot).set_u8(r::LAST_ATTACKER, slot as u8);
         super::hits::falls(b, slot, slot, random, save);
     }
     b.globals.poisoned = 0xff;

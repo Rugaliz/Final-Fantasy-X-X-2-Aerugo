@@ -66,19 +66,26 @@ impl FieldState {
         let r = u32::from(self.cam.u8(SCREENS + 0xc1)).min(2);
         let rec = RECORDS + r * RECORD;
         let open = (0..4).any(|sub| self.cam.u32(rec + 0xc68 + sub * 8) != 0);
-        if !open {
+        if !open && !self.cam.effect_view {
             return;
         }
-        self.camera.position = Some(self.cam.vec3(CamMem::side(r, 1) + 0x10));
-        self.camera.focus = Some(self.cam.vec3(CamMem::side(r, 0) + 0x10));
-        self.camera.roll = self.cam.f32(rec + 0xc90);
+        // 7bc3d1: while an effect shows its own view (7bbb10), the view is built from its eye, focus, up and
+        // roll; the record's distance already took the effect's (7bea24).
+        let (eye, focus, up, roll) = if self.cam.effect_view {
+            self.cam.effect_view_vectors()
+        } else {
+            (
+                self.cam.vec4(CamMem::side(r, 1) + 0x10),
+                self.cam.vec4(CamMem::side(r, 0) + 0x10),
+                self.cam.vec4(rec),
+                self.cam.f32(rec + 0xc90),
+            )
+        };
+        self.camera.position = Some([eye[0], eye[1], eye[2]]);
+        self.camera.focus = Some([focus[0], focus[1], focus[2]]);
+        self.camera.roll = roll;
         self.camera.screen_distance = self.cam.f32(rec + 0xc9c);
-        self.cam_view = Some(crate::event_camera::view::view_matrix(
-            self.cam.vec4(CamMem::side(r, 1) + 0x10),
-            self.cam.vec4(CamMem::side(r, 0) + 0x10),
-            self.cam.vec4(rec),
-            self.cam.f32(rec + 0xc90),
-        ));
+        self.cam_view = Some(crate::event_camera::view::view_matrix(eye, focus, up, roll));
         let cam = &self.cam;
         self.cam_screen = Some(crate::event_camera::view::screen_matrix(|o| cam.f32(SCREENS + o)));
     }

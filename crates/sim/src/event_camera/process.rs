@@ -31,10 +31,6 @@ pub trait CamEnv {
     fn battle_override(&self) -> bool {
         false
     }
-    /// The battle's screen distance override.
-    fn distance_override(&self) -> Option<f32> {
-        None
-    }
     /// The battle's character selection for a selector (a mask of battle characters); fields have no battle
     /// characters, so the battle supplies this.
     fn battle_select(&self, _selector: i32) -> u32 {
@@ -602,7 +598,9 @@ impl CamMem {
         let roll = self.f32(rec + 0xc94);
         self.set_f32(rec + 0xc90, roll);
         self.set_f32(rec + 0xcd4 + sub * 0x30, roll);
-        if let Some(v) = env.distance_override() {
+        // 7bea24: the effect view's distance, else the battle's.
+        if self.effect_view {
+            let v = self.effect_distance;
             self.set_f32(rec + 0xca0, v);
         } else if env.battle_override() {
             let v = self.f32(BATTLE_DISTANCE);

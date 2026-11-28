@@ -26,6 +26,7 @@ pub mod camera;
 pub mod command_lists;
 pub mod commands;
 pub mod damage;
+pub mod display;
 pub mod effects;
 pub mod end;
 pub mod hits;

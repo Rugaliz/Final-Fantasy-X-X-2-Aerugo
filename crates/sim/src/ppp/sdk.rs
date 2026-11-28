@@ -65,6 +65,31 @@ pub trait EffectApi: std::fmt::Debug {
     fn blur(&mut self, v: i32);
     /// 0x3e8 (7bc0c0): the screen's shake offsets.
     fn screen_offset(&mut self, x: u32, y: u32);
+    /// op_flash_path3 (7eaad0)(rgba, mode, arg): a screen flash (the remaster's 644d40 and the packet); with magic
+    /// 0x182 the colour is scaled by the mode byte (bit 5: the arg's) / 128.
+    fn screen_flash(&mut self, rgba: [u8; 4], mode: u8, arg: u8);
+    /// MagicFile_GetMagicId (9da3b0): the magic file playing (−1 none).
+    fn magic_id(&self) -> i32;
+    /// ET opcode 39 1: the effect camera taken: the special camera paused (MsBattleSpecialCameraPause(1)), effect
+    /// camera 0 (7877d0(4, 0, 7)) with both sides' moves stopped (cam_move_stop); its handle.
+    fn effect_camera_open(&mut self) -> u32;
+    /// ET opcode 39 2: the effect camera let go: with a handle, the special camera unpaused and, when no battle
+    /// runs (MsBattleGetStatus), MsEffectCameraEnd(0).
+    fn effect_camera_close(&mut self, handle: u32);
+    /// cam_set_vec (7bf940): a handle's side fixed at a point.
+    fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]);
+    /// cam_set_roll (7bfa80).
+    fn camera_set_roll(&mut self, handle: u32, roll: f32);
+    /// cam_set_scr_dpt (7bfbd0).
+    fn camera_set_distance(&mut self, handle: u32, distance: f32);
+    /// MsCameraGetPosNow (7bd470): a side's output of the record shown.
+    fn camera_shown(&self, side: u32) -> [f32; 3];
+    /// 7bd510: the shown record's screen distance (+0xc9c).
+    fn camera_distance(&self) -> f32;
+    /// 7bbb10(focus, eye, distance, roll): the effect's own view on.
+    fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32);
+    /// 7bbb00: the effect's own view off.
+    fn effect_view_off(&mut self);
     /// The effect file's sounds: 0x374 cue them (entries `from`..=`to`), 0x370 one on (record, a, b), 0x624 one
     /// that follows a place (record, place, volume), 0x660 move it (whether it still plays).
     fn sounds_cue(&mut self, file: u32, from: u32, to: u32);

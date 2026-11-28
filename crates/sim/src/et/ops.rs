@@ -2809,11 +2809,251 @@ pub fn run(
             }
             pc + 4
         }
+        // 4d (ope_flash): +0xa8 the operand; 0 the object a flash drawer (kind 4), drawn; 1 a screen flash of its
+        // colour (+0x40.., each cut to 0..255, whole); 2 that flash at the frame's end (op_func_final_set 81c2a0).
+        0x4d => {
+            m.set_u16(obj + 0xa8, m.u16(pc + 2));
+            match word & 0xf000 {
+                0 => {
+                    m.set_u8(obj + 0xbb, 4);
+                    draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+                }
+                0x1000 => {
+                    let rgba: [u8; 4] = std::array::from_fn(|i| {
+                        ftol(m.f32(obj + 0x40 + 4 * i as u32).clamp(0.0, 255.0)) as u8
+                    });
+                    match api.as_deref_mut() {
+                        Some(a) => a.screen_flash(rgba, m.u8(pc + 2), m.u8(pc + 3)),
+                        None => log::error!(
+                            "GAP: ET opcode 4d 1 outside the battle (the field's flash) is not ported"
+                        ),
+                    }
+                }
+                0x2000 => log::error!(
+                    "GAP: ET opcode 4d 2: the frame-end flash (op_func_final_set 81c2a0) is not ported"
+                ),
+                _ => {}
+            }
+            pc + 4
+        }
+        // 39 (opu_debug_check): the effect camera by the word's top nibble.
+        0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
             log::error!("GAP: ET opcode {op:#04x} (word {word:#06x}) is not ported");
             return None;
         }
     })
+}
+
+/// The frame's effect camera handle (+0x35c) and its two points: the eye at +0, the focus at +0x10.
+const EFFECT_CAMERA: u32 = 0x35c;
+const EYE: u32 = 0;
+const FOCUS: u32 = 0x10;
+
+/// Four floats at `at`.
+fn vec4(m: &Space, at: u32) -> [f32; 4] {
+    std::array::from_fn(|i| m.f32(at + 4 * i as u32))
+}
+
+/// __ftol2 on a wide value: toward zero, the low word of the 64-bit result.
+fn ftol_wide(x: f64) -> i32 {
+    x.trunc() as i64 as i32
+}
+
+/// op_xyz_scale (7ea850): `dst`'s x, y, z = `src`'s × k (w kept).
+fn xyz_scale(m: &mut Space, dst: u32, src: u32, k: f32) {
+    for i in 0..3 {
+        let v = m.f32(src + 4 * i) * k;
+        m.set_f32(dst + 4 * i, v);
+    }
+}
+
+/// A camera roll from the object's whole angle (4096 a turn): v · π / 2048 as the original rounds it.
+fn camera_roll(v: f32) -> f32 {
+    (f64::from(v) * 3.141592025756836 * 0.00048828125) as f32
+}
+
+/// A screen distance from the object's: v + 1024.
+fn camera_distance(v: f32) -> f32 {
+    (f64::from(v) + 1024.0) as f32
+}
+
+/// The frame's eye (the object's scaled place) and focus (the numbered object's scaled place, or with 0 the
+/// object's place / 16); the numbered object.
+fn eye_and_focus(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, n: u16) -> Option<u32> {
+    xyz_scale(m, ctx + EYE, obj + object::SCALED, 1.0);
+    if n == 0 {
+        xyz_scale(m, ctx + FOCUS, obj + object::PLACE, 0.0625);
+        None
+    } else {
+        let found = no_get(machine, m, ctx + frame::HEADER, obj, n);
+        xyz_scale(m, ctx + FOCUS, found + object::SCALED, 1.0);
+        Some(found)
+    }
+}
+
+/// opu_debug_check (8157a0), opcode 39: 0 the effect camera at the eye and focus (with the remaster's fixes for
+/// some magic and formations), its roll (+0x4c) and screen distance (+0x3c); 1 taken, 2 let go; 3 the screen's
+/// shake offsets from the scaled place; 4 / 5 the eye's / focus's output (MsCameraGetPosNow) as the scaled place
+/// and × 16 the velocity; 6 screen distance and roll from the operands; 7 the effect's own view at the eye and
+/// focus, 8 off; 9 the camera limit on (0x1000 + the operand) and applied, 10 off.
+fn effect_camera(
+    machine: &mut Machine,
+    m: &mut Space,
+    ctx: u32,
+    pc: u32,
+    word: u16,
+    api: &mut Option<&mut (dyn EffectApi + '_)>,
+) -> Option<u32> {
+    let obj = m.u32(ctx + frame::OBJECT);
+    let h = m.u32(ctx + EFFECT_CAMERA);
+    let n = m.u16(pc + 2);
+    let sub = word >> 12;
+    let Some(a) = api.as_deref_mut() else {
+        log::error!("GAP: ET opcode 39 {sub} outside the battle (the field's effect camera) is not ported");
+        return None;
+    };
+    match sub {
+        0 => {
+            let magic = a.magic_id();
+            let label = a.battle_label();
+            let found = eye_and_focus(machine, m, ctx, obj, n);
+            remaster_camera_fix(m, ctx, obj, found, magic, label);
+            let eye = vec4(m, ctx + EYE);
+            let focus = vec4(m, ctx + FOCUS);
+            a.camera_set_vec(h, 1, eye);
+            a.camera_set_vec(h, 0, focus);
+            a.camera_set_roll(h, camera_roll(m.f32(obj + 0x4c)));
+            a.camera_set_distance(h, camera_distance(m.f32(obj + 0x3c)));
+        }
+        1 => {
+            let h = a.effect_camera_open();
+            m.set_u32(ctx + EFFECT_CAMERA, h);
+        }
+        2 => {
+            a.effect_camera_close(h);
+            m.set_u32(ctx + EFFECT_CAMERA, 0);
+        }
+        3 => a.screen_offset(m.u32(obj + object::SCALED), m.u32(obj + object::SCALED + 4)),
+        4 | 5 => {
+            let v = a.camera_shown(u32::from(sub == 4));
+            for (i, x) in v.into_iter().enumerate() {
+                m.set_f32(obj + object::SCALED + 4 * i as u32, x);
+            }
+            xyz_scale(m, obj + 0x40, obj + object::SCALED, 16.0);
+        }
+        6 => {
+            let roll = s16(m, pc, 4);
+            a.camera_set_distance(h, camera_distance(n as i16 as f32));
+            a.camera_set_roll(h, camera_roll(roll as f32));
+            return Some(pc + 6);
+        }
+        7 => {
+            eye_and_focus(machine, m, ctx, obj, n);
+            let (focus, eye) = (vec4(m, ctx + FOCUS), vec4(m, ctx + EYE));
+            a.effect_view(focus, eye, camera_distance(m.f32(obj + 0x3c)), camera_roll(m.f32(obj + 0x4c)));
+        }
+        8 => a.effect_view_off(),
+        9 => {
+            machine.camera_limit = n.wrapping_add(0x1000) as i16;
+            camera_limit(machine, m, ctx, a);
+        }
+        10 => machine.camera_limit = 0,
+        _ => {}
+    }
+    Some(pc + 4)
+}
+
+/// Opcode 39 0's fixes the remaster added (by the magic playing and the battle's label): for magic 0x253 / 0x94 the
+/// eye moves toward the focus (a share by the formation, or a set nudge), for 0x132 in 0x610000 the eye stays at
+/// or below −85, for 0xaa a screen distance of 400 when the places match.
+fn remaster_camera_fix(m: &mut Space, ctx: u32, obj: u32, found: Option<u32>, magic: i32, label: u32) {
+    let f = |m: &Space, at: u32| f64::from(m.f32(ctx + at));
+    // The eye a share k of the way to the focus, each axis rounded.
+    let lerp = |m: &mut Space, k: f64| {
+        for i in 0..3 {
+            let (e, t) = (f(m, EYE + 4 * i), f(m, FOCUS + 4 * i));
+            m.set_f32(ctx + EYE + 4 * i, ((t - e) * k + e) as f32);
+        }
+    };
+    if magic == 0x253 || magic == 0x94 {
+        if ftol_wide(f(m, EYE + 4) * 10.0) == -0xcd {
+            m.set_f32(ctx + EYE, (f(m, EYE) + 9.0) as f32);
+            m.set_f32(ctx + EYE + 8, (f(m, EYE + 8) + 3.0) as f32);
+        }
+        if label == 0x0161_0014 {
+            if ftol_wide(f(m, EYE)) <= 0xc
+                && ftol_wide(f(m, EYE + 4)) <= 0x49
+                && ftol_wide(f(m, FOCUS + 8) * 100.0) == -0x103f
+            {
+                lerp(m, 0.30000001192092896);
+                let y = (f(m, FOCUS + 4) - f(m, EYE + 4)) * 0.3199999928474426 + f(m, FOCUS + 4);
+                m.set_f32(ctx + FOCUS + 4, y as f32);
+            }
+        } else if label == 0x0238_0000 || label == 0x0105_0032 {
+            lerp(m, 0.25);
+            if ftol_wide(f(m, EYE + 4)) == -0x12 {
+                lerp(m, 0.20000000298023224);
+            }
+        } else {
+            let marked = m.f32(ctx + EYE + 4) == -20.5 && f(m, FOCUS + 4) == -13.0;
+            let k = if label & 0xffff_0000 == 0x00f5_0000 && marked {
+                0.3499999940395355
+            } else if label == 0x014c_0000 && marked {
+                0.4000000059604645
+            } else {
+                0.25
+            };
+            lerp(m, k);
+        }
+    }
+    if magic == 0x132 {
+        if label == 0x0061_0000 && -85.0 < m.f32(ctx + EYE + 4) {
+            m.set_f32(ctx + EYE + 4, -85.0);
+        }
+    } else if magic == 0xaa && m.f32(obj + object::SCALED + 4) == -11.0 {
+        match found {
+            Some(o) => {
+                if m.f32(o + object::SCALED + 4) == -17.0 && m.f32(obj + 0x3c) == 0.0 {
+                    m.set_f32(obj + 0x3c, 400.0);
+                }
+            }
+            // The original reads a null object here (it would fault).
+            None => {
+                log::error!("GAP: ET opcode 39 0 for magic 0xaa without a numbered object reads no object")
+            }
+        }
+    }
+}
+
+/// opus_camera_limit (817590): with the limit on, where the line from the shown eye toward the focus leaves a
+/// circle of 120 about the battle's centre, the effect camera's eye goes there (at the eye's height) and its
+/// screen distance drops by (limit − 0x1000) · that distance / 256. (The original passes the focus's y where the
+/// line's last z belongs; kept. Its debug flash, DAT 2322790, is off in the game.)
+fn camera_limit(machine: &Machine, m: &mut Space, ctx: u32, a: &mut (dyn EffectApi + '_)) {
+    if machine.camera_limit == 0 {
+        return;
+    }
+    let c = a.battle_centre();
+    let eye = a.camera_shown(1);
+    let focus = a.camera_shown(0);
+    let d0 = a.camera_distance();
+    // The stack words 7e8fd0 does not write for two crossings are unknown: 0 here.
+    let mut pt = [0.0f32; 4];
+    let mut pt2 = [0.0f32; 4];
+    if super::plane::line_circle_point(
+        c[0], c[2], 120.0, eye[0], eye[2], focus[0], focus[1], &mut pt, &mut pt2,
+    ) == 0
+    {
+        return;
+    }
+    let h = m.u32(ctx + EFFECT_CAMERA);
+    pt[1] = eye[1];
+    let len = super::plane::length([eye[0], eye[1], eye[2], 0.0], pt);
+    let k =
+        (f64::from((i32::from(machine.camera_limit) - 0x1000) as f32) * f64::from(len) * 0.00390625) as f32;
+    a.camera_set_vec(h, 1, pt);
+    a.camera_set_distance(h, (f64::from(d0) - f64::from(k)) as f32);
 }
 
 /// op_rot_m_x / op_apply_m_w1 / op_rot_m_z (7e9580 / 7e9670 / 7e9760): `m` turned about an axis by `angle`

@@ -3082,7 +3082,9 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0]);
                 battle.random = random;
-                // 790c10: the turn order (790fb0), the command choice (792a90), the command run (MsBtlReadManage).
+                // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
+                // choice (792a90), the command run (MsBtlReadManage).
+                battle.globals.command_frames += 1;
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle, &mut globals[0]);
                 crate::battle::commands::choose(scripts, battle, globals);
@@ -3431,6 +3433,7 @@ impl Event {
                 b: &mut battle,
                 scripts: &mut scripts,
                 globals: &mut self.vm.memory.global,
+                battle_holds_cam: phase == battle_effects::Phase::Run,
             };
             battle_effects::programs(&mut e, phase);
         }

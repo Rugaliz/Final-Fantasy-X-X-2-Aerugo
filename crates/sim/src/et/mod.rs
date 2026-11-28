@@ -8,6 +8,7 @@
 
 pub mod eternal;
 pub mod ops;
+pub mod plane;
 pub mod status;
 
 use crate::ppp::Space;
@@ -44,6 +45,10 @@ pub trait Hooks {
     fn init_env(&mut self, m: &mut Space, header: u32);
     /// The engine's vector-unit random generator (the host's).
     fn vu(&mut self) -> &mut crate::ppp::VuRand;
+    /// +0x7c: the instance has its own opcode table (the words with bit 0x100); instance 0's is none.
+    fn own_ops(&self) -> bool {
+        true
+    }
 }
 
 /// No hooks (an instance without an overlay table): each call is a loud gap.
@@ -233,6 +238,8 @@ pub struct Machine {
     pub bind_effects_off: bool,
     /// Instance 0 runs (its space lent to the host).
     pub inside_eternal: bool,
+    /// DAT 011a006c: the effect camera's limit (opcode 39 9: 0x1000 + its operand, 10 clears it).
+    pub camera_limit: i16,
     /// DAT 0119fef8: the weapons' after-image counters (four).
     pub weapon_counters: [u8; 4],
     /// The ET's frame finals (op_func_final_set lists 0 / 0x20 / 0x40 / 0x60 at DAT 011a0960 / 011a09e0, 32 each):
@@ -278,6 +285,7 @@ impl Default for Machine {
             bind_effects_off: false,
             weapon_counters: [0; 4],
             inside_eternal: false,
+            camera_limit: 0,
             finals: Default::default(),
             packet_reset: false,
         }
@@ -648,6 +656,12 @@ impl Machine {
                     }
                     let next = if word & 0x100 == 0 {
                         ops::run(self, m, ctx, pc, word as u8, &mut api, hooks)
+                    } else if !hooks.own_ops() {
+                        // 80d59a: no table: the remaster skips the call ("Virtuos: skipping overlay function ptr
+                        // call") and the thread stays on the word this frame.
+                        // The yield byte stays 0, so the wait below gains 0xff: 255 frames before it tries again.
+                        log::trace!("ET: opcode word {word:#06x} with no instance table: skipped");
+                        break;
                     } else {
                         log::error!(
                             "GAP: ET opcode {:#x} of the instance's own table (header +0x50 → +0x7c) is not ported",

@@ -143,9 +143,25 @@ pub fn motion_level(b: &Battle, id: u32) -> i32 {
     }
 }
 
-/// btl_on_event_done(id): a battle character's effect at state 5 ends (6; at any other state MsBattleError);
-/// the other kinds' ends are not ported. The wait on the handle ends when it is the one waited on.
+/// btl_on_event_done / MsEffectTerminate (788920)(id): an effect bound to `id` ended, by its kind: 2 a battle
+/// character's effect at state 5 ends (6; at any other state MsBattleError), 4 a fall's look lets the record go
+/// (+0x436, +0x3f7, both set), 7 / 8 a normal / hit look counted back (+0xe12 / +0xe13), 9 the reflection look
+/// (+0xea4 when it is that one), 10 the encounter effect (DAT c024), 0xe a hit's status look (DAT c8f8), 0xf a
+/// kind-0xf fall (DAT ca0c counted back, +0xe17 on, then as 4), 0x80 the event effect (state 6). The battle's
+/// wait on an effect (DAT c9d7) ends when it waits on this one (a8f0).
 pub fn done(b: &mut Battle, id: u32) {
+    let slot = (id & 0xff) as usize;
+    if slot >= r::FULL_SLOTS && matches!(id >> 8 & 0xff, 4 | 7 | 8 | 9 | 0xf) {
+        log::error!("battle: MsEffectTerminate({id:#x}) names no record");
+        return;
+    }
+    let let_go = |b: &mut Battle| {
+        let rec = b.records.get(slot);
+        if rec.u8_at(0x3f7) == 0 || rec.u8_at(0x436) == 0 {
+            return false;
+        }
+        true
+    };
     match id >> 8 & 0xff {
         2 => {
             let Some(slot) = effect_slot(id) else { return };
@@ -159,9 +175,41 @@ pub fn done(b: &mut Battle, id: u32) {
                 );
             }
         }
-        k => log::error!("GAP: battle btl_on_event_done kind {k:#x} is not ported"),
+        4 => {
+            if let_go(b) {
+                let rec = b.records.get_mut(slot);
+                rec.set_u8(0x436, 0);
+                rec.set_u8(0x3f7, 0);
+            }
+        }
+        7 | 8 => {
+            let at = if id >> 8 & 0xff == 7 { 0xe12 } else { 0xe13 };
+            let rec = b.records.get_mut(slot);
+            let c = rec.u8_at(at);
+            if c != 0 {
+                rec.set_u8(at, c - 1);
+            }
+        }
+        9 => {
+            if b.records.get(slot).u32_at(0xea4) == id {
+                b.records.get_mut(slot).set_u32(0xea4, 0);
+            }
+        }
+        10 => b.globals.encounter_effect = 0,
+        0xe => b.globals.hit_looks = b.globals.hit_looks.saturating_sub(1),
+        0xf => {
+            if let_go(b) {
+                b.globals.fall_looks = b.globals.fall_looks.saturating_sub(1);
+                let rec = b.records.get_mut(slot);
+                rec.set_u8(0xe17, 1);
+                rec.set_u8(0x436, 0);
+                rec.set_u8(0x3f7, 0);
+            }
+        }
+        0x80 => b.globals.event_effect_state = 6,
+        _ => {}
     }
-    if b.effect_wait && b.waited_effect != id {
+    if b.effect_wait && b.waited_effect == id {
         b.effect_wait = false;
     }
 }
@@ -676,7 +724,7 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
                 super::bodies::set_body_hit(b, t, 2, 0);
             }
         }
-        log::trace!("battle: the prayer effect's read (79e830) is not ported");
+        super::display::magic_start_release(b, s);
         b.program_calls.push(ProgramCall::Start(s, id));
         return;
     }

@@ -37,6 +37,34 @@ pub struct BattleGlobals {
     pub event_running: u8,
     /// The battle's special camera on (DAT c9fc; 1 at the start, 70a0).
     pub special_camera_on: bool,
+    /// MsBattleSpecialCameraPause: the special camera paused (DAT a8e7), whether the value before the first
+    /// pause is kept (a8e8) and that value (a8e9; 79dd90 puts it back).
+    pub special_camera_paused: u8,
+    pub pause_kept: bool,
+    pub pause_before: u8,
+    /// The effect cameras' handles (DAT 112c22c, 8; 7877d0 opens them, MsEffectCameraEnd frees them).
+    pub effect_cameras: [u32; 8],
+    /// A command started and its end's camera event (797bc0 entry 0x1c) is still owed (DAT c023; MsBtlReadManage
+    /// sets it, MsMagicEffectEnd or MsEffectCameraEnd(0) runs it).
+    pub camera_end_owed: bool,
+    /// The scene's focus switch (Sg_EnFocus, DAT 130076c): MsScreenFocusResetAll turns it off.
+    pub scene_focus: bool,
+    /// Battle frames since the last command's end (DAT c900: MsBattleProcess counts, MsMagicEffectEnd clears;
+    /// 70f0 reads).
+    pub command_frames: i32,
+    /// A script keeps the end camera for the battle's end (DAT ca13, 711b): MsMagicEffectEnd then runs it even
+    /// when the battle is over.
+    pub end_camera_kept: bool,
+    /// The end camera waits for the command cue to empty (DAT ca16): the next MsBtlReadManage asks for it.
+    pub end_camera_deferred: bool,
+    /// The hits' status looks on (DAT c8f8: 79ebe0 counts, MsEffectTerminate counts back; 791690 waits on it).
+    pub hit_looks: u32,
+    /// The encounter effect's id (DAT c024, MsEtEffectEncount; MsEffectTerminate of kind 10 clears it).
+    pub encounter_effect: u32,
+    /// The kind-0xf falls' looks still on (DAT ca0c; 7a1c00 counts, MsEffectTerminate counts back).
+    pub fall_looks: u8,
+    /// The event effect's state (DAT 1133364; MsEffectTerminate of kind 0x80 sets 6).
+    pub event_effect_state: u8,
     /// The last record to fall (DAT c9e3, MsSetDeath; 70ae).
     pub last_fallen: u8,
     /// A voice the scripts played turns target 5 to 0 for 7110 / 7111 (DAT 11363bc).
@@ -139,6 +167,19 @@ impl Default for BattleGlobals {
             map_centre: None,
             camera_buf: [0; 16],
             special_camera_on: true,
+            special_camera_paused: 0,
+            pause_kept: false,
+            pause_before: 0,
+            effect_cameras: [0; 8],
+            camera_end_owed: false,
+            scene_focus: false,
+            command_frames: 0,
+            end_camera_kept: false,
+            end_camera_deferred: false,
+            hit_looks: 0,
+            encounter_effect: 0,
+            fall_looks: 0,
+            event_effect_state: 0,
             last_fallen: 0,
             reported: Default::default(),
         }
@@ -854,6 +895,25 @@ pub fn magic_effect_start(b: &mut Battle, slot: u8, n: i32) -> i32 {
     -1
 }
 
+/// 70e5 / 70e6: a normal (`HIT` false) or hit look on the first slot the target names.
+fn reg_look<const HIT: bool>(b: &mut Battle, c: &mut NativeCall<'_>) -> Value {
+    let thread = c.stack.pop_int() as u32;
+    let n = c.stack.pop_int() as u32;
+    let target = c.stack.pop_int();
+    let slot = own_slot(b, c);
+    let first = select_first(b, slot, target);
+    if first < 0 {
+        log::error!("battle: 70e5 / 70e6 target {target} names no record (the original reads none)");
+        return Value::Int(0);
+    }
+    if HIT {
+        super::display::reg_hit(b, first as u8, n, thread);
+    } else {
+        super::display::reg_nom(b, first as u8, n, thread);
+    }
+    Value::Int(0)
+}
+
 /// 7947f0: the first slot a target expression names (−1 none).
 pub fn select_first(b: &Battle, slot: u8, target: i32) -> i32 {
     let m = select(b, slot, target, false, true);
@@ -1261,7 +1321,7 @@ pub fn register(n: &mut Natives<Battle>) {
         }),
     );
     // 702f(off): the record no longer away (+0x508); its status effects and weapon effect attributes cleared
-    // (79f110 / MsResetWeaponEffectAttribute: those effects are not drawn); with a body and no +0xdce its idle
+    // (79f110 / MsResetWeaponEffectAttribute: those looks ended); with a body and no +0xdce its idle
     // motion at once (82b080, 837d00 with ms_motion_trans 1); hidden (MsSetChrVisibleAppear 0); with `off` off
     // the field (+0xdc8 0).
     n.register(
@@ -1272,9 +1332,8 @@ pub fn register(n: &mut Natives<Battle>) {
             if slot != 0xff {
                 let s = usize::from(slot);
                 b.records.get_mut(s).set_u8(0x508, 0);
-                log::trace!(
-                    "battle: slot {s:#x}'s status and weapon effects (MsStatusEffectClear) are not drawn"
-                );
+                super::display::clear_status_looks(b, s);
+                super::display::clear_weapon_looks(b, s);
                 if b.bodies.get(s).is_some() && b.records.get(s).u8_at(0xdce) == 0 {
                     super::bodies::set_motion_now(b, s, 1);
                 }
@@ -1914,6 +1973,52 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(i32::from(picked))
         }),
     );
+    // 7060: the worker's record's status display (79eff0).
+    n.register(
+        0x7060,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                super::display::status_display(b, usize::from(slot));
+            }
+            Value::Int(0)
+        }),
+    );
+    // 70e5(target, n, thread) / 70e6(target, n, thread): a normal / hit look of the battle's ET file on the first
+    // slot the target names (MsSetRegNomEffect / MsSetRegHitEffect).
+    for (id, hit) in [(0x70E5u16, false), (0x70E6, true)] {
+        n.register(
+            id,
+            Native {
+                init: None,
+                wait: None,
+                result: Some(if hit { reg_look::<true> } else { reg_look::<false> }),
+            },
+        );
+    }
+    // 7090(v): a critical's look on the worker's record (MsEtCriticalEffect; v unused).
+    n.register(
+        0x7090,
+        call(|b, c| {
+            let _ = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                super::display::critical(b, slot);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 70f0: the battle frames since the last command's end (DAT c900) as a float.
+    n.register(0x70F0, Native::result(|b, _| Value::Float(b.globals.command_frames as f32)));
+    // 711b(on): the end camera kept for the battle's end (DAT ca13 = on & 1); returns it.
+    n.register(
+        0x711B,
+        call(|b, c| {
+            let on = c.stack.pop_int() & 1;
+            b.globals.end_camera_kept = on != 0;
+            Value::Int(on)
+        }),
+    );
     // 7015(v): a debug print of its argument (7a4910 pops it, 86df00); nothing else.
     n.register(
         0x7015,
@@ -2433,7 +2538,8 @@ pub fn register(n: &mut Natives<Battle>) {
             super::setup::reset_params(rec, &save, s, &tables);
             super::setup::weak_state(rec, special);
             super::setup::set_auto_status(rec);
-            log::trace!("battle: 7079's display updates (79eff0, 79ed40) are not run");
+            super::display::status_display(b, s);
+            super::display::weapon_looks(b, slot);
             Value::Int(0)
         }),
     );

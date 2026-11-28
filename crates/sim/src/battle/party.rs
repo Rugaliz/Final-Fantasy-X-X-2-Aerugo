@@ -75,7 +75,11 @@ pub fn command_effect(
                 rec.set_u16(r::EQUIP_NEW, second & 0xfff);
             }
         }
-        0x3117 | 0x3118 => summon(b, save, slot as u8, second as u8),
+        0x3117 | 0x3118 => {
+            // A summon owes no end camera (DAT c023).
+            b.globals.camera_end_owed = false;
+            summon(b, save, slot as u8, second as u8);
+        }
         0x3018 => {
             b.globals.positions_wait = true;
             let rec = b.records.get_mut(slot);

@@ -236,3 +236,58 @@ pub fn request_magic_camera(
         None => false,
     }
 }
+
+/// MsBattleSpecialCameraPause(v) (79ddb0): the special camera paused or not; the value before the first pause is
+/// kept for 79dd90.
+pub fn special_camera_pause(b: &mut Battle, v: u8) {
+    let g = &mut b.globals;
+    if !g.pause_kept {
+        g.pause_kept = true;
+        g.pause_before = g.special_camera_paused;
+    }
+    g.special_camera_paused = v;
+}
+
+/// 79dd90: the special camera's pause back to the value kept before the first pause.
+pub fn special_camera_resume(b: &mut Battle) {
+    let g = &mut b.globals;
+    if g.pause_kept {
+        g.pause_kept = false;
+        g.special_camera_paused = g.pause_before;
+    }
+}
+
+/// 7877d0(owner, n, kind): effect camera `n` (< 8): its kept handle, else MsCameraGet(owner, n, kind) kept.
+pub fn effect_camera(b: &mut Battle, cam: &mut CamMem, owner: u32, n: u32, kind: u32) -> u32 {
+    let Some(&kept) = b.globals.effect_cameras.get(n as usize) else { return 0 };
+    if kept != 0 {
+        return kept;
+    }
+    let h = cam.camera_get(owner, n, kind);
+    b.globals.effect_cameras[n as usize] = h;
+    h
+}
+
+/// MsEffectCameraEnd(keep) (787760): every effect camera freed (MsCameraFree). Without `keep`, in a battle whose
+/// command still owes its end camera, that is owed no more and battle event 0x1c is asked for (797bc0(0, 0, 0x1c)):
+/// returns whether to ask. (Its only caller without `keep`, ET opcode 39 2, calls it when no battle runs.)
+pub fn effect_camera_end(b: &mut Battle, cam: &mut CamMem, keep: bool, in_battle: bool) -> bool {
+    for h in &mut b.globals.effect_cameras {
+        if *h != 0 {
+            cam.free_handle(*h);
+            *h = 0;
+        }
+    }
+    if !keep && in_battle && b.globals.camera_end_owed {
+        b.globals.camera_end_owed = false;
+        return true;
+    }
+    false
+}
+
+/// MsScreenFocusResetAll (7bbda0): every screen slot's kept value (+0xd0) back to −1, the scene's focus off
+/// (Sg_EnFocus(0)).
+pub fn screen_focus_reset_all(b: &mut Battle, cam: &mut CamMem) {
+    cam.screens_reset_d0();
+    b.globals.scene_focus = false;
+}

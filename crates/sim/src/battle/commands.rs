@@ -476,6 +476,13 @@ pub fn run(
     let entry = if head[command::KIND] == 0 { action::COMMAND } else { action::COUNTER };
     b.globals.actor = slot;
     b.globals.chosen = slot;
+    // MsBtlReadManage: an end camera put off until the cue emptied is asked for now (797bc0(0, slot, 0x1c)).
+    if b.globals.end_camera_deferred {
+        if scripts::request(scripts, b, 0, Some(usize::from(slot)), END_CAMERA).is_none() {
+            log::trace!("battle: no script has the end camera event for slot {slot:#x}");
+        }
+        b.globals.end_camera_deferred = false;
+    }
     // MsBtlReadManage: the head is the record's command now; its turn ends at its hits (+0xde9); +0xdf1 the
     // cue kind (1 a counter).
     let rec = b.records.get_mut(usize::from(slot));
@@ -483,6 +490,8 @@ pub fn run(
     rec.set_u8(r::TURN_ENDS_AT_HITS, 1);
     rec.set_u8(r::CUE_KIND, head[command::KIND]);
     rec.set_u8(r::COMMAND_RUNNING, 2);
+    // The command's end owes its camera event (DAT c023).
+    b.globals.camera_end_owed = true;
     // 793ef0: every record's motion signals clear.
     for t in 0..r::FULL_SLOTS {
         b.records.get_mut(t).set_u32(r::MOTION_SIGNALS, 0);
@@ -604,6 +613,12 @@ fn finish(
     ) != 0
     {}
     super::effects::free(b, usize::from(slot));
+    // MsMagicEffectEnd's camera: the effect cameras freed (MsEffectCameraEnd(1)), every screen's focus reset
+    // (MsScreenFocusResetAll; DAT a927 is a debug menu's switch, off).
+    let mut cam = std::mem::take(&mut b.cam);
+    super::camera::effect_camera_end(b, &mut cam, true, true);
+    super::camera::screen_focus_reset_all(b, &mut cam);
+    b.cam = cam;
     let command = chr_command(b, slot);
     if command[3] <= command[2].wrapping_add(1) {
         super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
@@ -635,8 +650,14 @@ fn finish(
     if let Some(s) = super::party::equipment_change(b, &mut globals[0], usize::from(slot)) {
         b.save_param_requests.push(s);
     }
+    // A summon's return (+0xdea 2) lets the end camera run with the battle over (MsMagicEffectEnd's local_8).
+    let summon_returned = b.records.get(usize::from(slot)).u8_at(r::AFTER_COMMAND) == 2;
     super::party::command_end(b, usize::from(slot));
+    // 79e830: the record's magic start look lets go.
+    super::display::magic_start_release(b, slot);
     super::effects::return_status_all(scripts, b, globals);
+    // 79dd90: the special camera's pause as it was.
+    super::camera::special_camera_resume(b);
     b.globals.reflected = false;
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
@@ -646,6 +667,29 @@ fn finish(
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
     std::mem::swap(&mut b.random, random);
+    end_camera(scripts, b, slot, summon_returned);
+}
+
+/// The battle event a command's end shows its camera with (797bc0 space 0).
+const END_CAMERA: usize = 0x1c;
+
+/// MsMagicEffectEnd's end camera: a command that owes one (DAT c023) gets it unless the battle is over with no
+/// input waiting, no summon returning and none kept (ca13); the frame count starts over. While commands still wait
+/// in the cue (and none is kept) it is put off to the next command's start (ca16).
+fn end_camera(scripts: &mut BattleScripts, b: &mut Battle, slot: u8, summon_returned: bool) {
+    let kept = b.globals.end_camera_kept;
+    if b.globals.camera_end_owed
+        && (outcome(b) == 0 || !b.turns.input_cue.is_empty() || summon_returned || kept)
+    {
+        b.globals.command_frames = 0;
+        b.globals.camera_end_owed = false;
+        if !b.commands.cue.is_empty() && !kept {
+            b.globals.end_camera_deferred = true;
+        } else if scripts::request(scripts, b, 0, Some(usize::from(slot)), END_CAMERA).is_none() {
+            log::trace!("battle: no script has the end camera event for slot {slot:#x}");
+        }
+    }
+    b.globals.end_camera_kept = false;
 }
 
 /// The record's own copy of the command it runs (+0x72c: MsBtlReadManage copies it before MsInsertCommandCue,

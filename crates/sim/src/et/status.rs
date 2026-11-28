@@ -424,6 +424,11 @@ pub enum EtCall {
     BindEffect { file: EtFile, n: u32, thread: u32, id: u32 },
     /// 7083 → op_et_weapon_afterimage: the slot's body's after-image (its id into the record's +0xea8).
     WeaponAfterImage(u8),
+    /// The object owning the first bind of the id gets the flags on +0xb0: 0x4000 MsStatusEffectClear (7fc450,
+    /// the look ends), 0x1000 7fc920 (op_et_prayeff_send_read_through: a magic start look lets go).
+    BindFlags(u32, u16),
+    /// 7faed0(the slot's body, look): its status-look object shows the look bits.
+    StatusLook { slot: u8, look: u32 },
 }
 
 /// Which ET file a battle bind effect comes from.
@@ -640,6 +645,69 @@ impl Machine {
         }
         self.unit_from_file(file, n, thread, id, None);
         self.last_bind_effect = id;
+    }
+
+    /// MsStatusEffectClear (7fc450, 0x4000) / 7fc920 (0x1000): the object owning the first bind of `id` gets
+    /// `flags` on +0xb0.
+    pub fn bind_owner_flags(&mut self, id: u32, flags: u16) {
+        let Some(k) = self.bind_index(id) else { return };
+        let owner = self.bind_owners[k];
+        let Some(mut e) = self.eternal.take() else { return };
+        let v = e.space.u16(owner + 0xb0);
+        e.space.set_u16(owner + 0xb0, v | flags);
+        self.eternal = Some(e);
+    }
+
+    /// 7faed0(chr, look): the body's status-look object (bind 0x60004000 + its entry; made from the battle's ET
+    /// file's thread 0x40 when none is bound): its flags (+0xb0) from the look bits (bit 0 → 2, 2 → 1, 5 → 4, 1 →
+    /// 8) and, unless the look it would show is already on (+0xb0's low four bits, or bit 3 for the second), its
+    /// threads restarted at the first (or with flag 8 the second) entry the thread's first two words point to.
+    pub fn status_look(&mut self, chr: u32, look: u32) {
+        if chr == 0 {
+            return;
+        }
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let id = STATUS_LOOK + i as u32;
+        let obj = match self.bind_index(id) {
+            Some(k) if k > 0 => self.bind_owners[k],
+            _ => {
+                self.unit_from_file(self.battle_file, 0, 0x40, id, None);
+                self.last_unit
+            }
+        };
+        let mut flags = if look & 1 != 0 { 2u16 } else { 0 };
+        if look & 4 != 0 {
+            flags |= 1;
+        }
+        if look & 0x20 != 0 {
+            flags |= 4;
+        }
+        if look & 2 != 0 {
+            flags |= 8;
+        }
+        let file = self.battle_file;
+        let Some(mut e) = self.eternal.take() else { return };
+        let m = &mut e.space;
+        // MsGetChrTop(file, 0, 0x40): the thread's code.
+        let t = super::ops::oef2_get(m, file, 1, 0) + 0x40 * 4;
+        let top = t.wrapping_add(m.u32(t));
+        let held = m.u16(obj + 0xb0);
+        let at = if flags & 8 == 0 {
+            (held & 0xf == 0).then_some(top)
+        } else {
+            (held & 8 == 0).then_some(top + 2)
+        };
+        if let Some(at) = at {
+            for k in 0..4 {
+                m.set_u32(obj + 4 * k, 0);
+            }
+            // (DAT c8b500, an offset the original adds here and then clears, is 0.)
+            m.set_u32(obj + 0x10, 0);
+            let rel = m.u16(at) as i16 as i32;
+            m.set_u32(obj, at.wrapping_add(rel as u32));
+        }
+        m.set_u16(obj + 0xb0, flags);
+        self.eternal = Some(e);
     }
 
     /// op_et_bindeff2 (7fb360): unless the bind effects are all off, et_ffx.bin in instance 0's file slots and,

@@ -169,6 +169,10 @@ impl EternalHooks<'_, '_, '_> {
 }
 
 impl Hooks for EternalHooks<'_, '_, '_> {
+    /// c48d90 +0x7c is null.
+    fn own_ops(&self) -> bool {
+        false
+    }
     fn bind_group(&mut self, m: &mut Space, obj: u32) {
         // op_part_fp_init (800700).
         let group = m.u32(obj + 0xd0);

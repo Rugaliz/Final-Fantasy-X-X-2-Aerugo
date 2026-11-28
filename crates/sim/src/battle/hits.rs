@@ -1179,7 +1179,11 @@ pub fn set_damage(
                 motion_hit = Some(hit);
             }
             if flags & damage_flags::NO_SOUND == 0 {
-                log::trace!("battle: the hit's look and sound (79eff0, 79ee20) are not shown");
+                // The target's status display (79eff0), then the hit's status looks by the statuses it gave
+                // (79ee20, the hit's +0x18).
+                super::display::status_display(b, target);
+                let given = u32::from(b.records.get(target).u16_at(hit + 0x18));
+                super::display::hit_status_looks(b, target as u8, given);
             }
         }
         let rec = b.records.get(target);
@@ -1429,7 +1433,13 @@ pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngS
             }
             if left != 0 && flags & 7 != 0 && rec.u8_at(r::SHOWS_HIT_LOOK) != 0 && rec.u8_at(r::HIT_LOOK) != 0
             {
-                log::trace!("battle: the hit's look (MsSetHitEffect, MsEtCriticalEffect) is not shown");
+                // A critical's look (MsEtCriticalEffect), then the hit look of the body's own ET data
+                // (MsSetHitEffect).
+                let look = u32::from(rec.u8_at(r::HIT_LOOK));
+                if flags & 0x100 != 0 {
+                    super::display::critical(b, slot as u8);
+                }
+                super::display::hit_effect(b, slot as u8, 0, look);
             }
             if signal == 0 {
                 if mode == 1 {
@@ -1675,7 +1685,8 @@ pub fn clear_status(rec: &mut [u8], ko: u16) {
 
 /// MsSetDeath, the record part: a record just fallen (death state 1) whose turn is not queued shows it falls
 /// (+0x436), is the last fallen; kinds 1 and 6 (+0x449) end at once (MsDeathTerminate: +0x3f4, +0x436 off
-/// unless +0x3f7). The motions and the look (MsStoneProcess) are not ported.
+/// unless +0x3f7), kind 6 with its fall's look (MsStoneProcess by +0x3f5); the others not escaped show the look
+/// (2 when +0xdd0, else by +0x3f5). The motions are not ported.
 fn set_death(b: &mut Battle, slot: usize) {
     let rec = b.records.get(slot);
     let queued = rec.u8_at(r::IN_CUE) != 0 || rec.u8_at(r::IN_COMMAND_CUE) != 0;
@@ -1689,6 +1700,14 @@ fn set_death(b: &mut Battle, slot: usize) {
     rec.set_u8(0x436, 1);
     rec.set_u8(0x438, 0xff);
     let kind = rec.u8_at(0x449);
+    let fall = u32::from(rec.u8_at(0x3f5));
+    if kind == 6 {
+        super::display::stone(b, slot as u8, fall);
+    } else if kind != 1 && b.records.get(slot).u8_at(r::ESCAPED) == 0 {
+        let look = if b.records.get(slot).u8_at(0xdd0) != 0 { 2 } else { fall };
+        super::display::stone(b, slot as u8, look);
+    }
+    let rec = b.records.get_mut(slot);
     if (kind == 1 && rec.u8_at(r::ESCAPED) == 0) || kind == 6 {
         // MsDeathTerminate: +0x436 off unless +0x3f7, +0x3f4; the display update (79eff0); the bind effects reset
         // (788e60).
@@ -1696,7 +1715,7 @@ fn set_death(b: &mut Battle, slot: usize) {
             rec.set_u8(0x436, 0);
         }
         rec.set_u8(0x3f4, 1);
-        log::trace!("battle: slot {slot:#x}'s display update (79eff0) at its death end is not run");
+        super::display::status_display(b, slot);
         b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
     }
     // The fall motion would clear +0x436 when it ends; with no motions it ends at once.

@@ -19,6 +19,19 @@ pub struct BattleEngine<'a> {
     pub b: &'a mut Battle,
     pub scripts: &'a mut BattleScripts,
     pub globals: &'a mut [Vec<u8>; 2],
+    /// The battle holds the camera island (its frame runs: op_effect_run_after(0)); else the field has it back
+    /// (the draw phase).
+    pub battle_holds_cam: bool,
+}
+
+impl BattleEngine<'_> {
+    /// The camera island where it is now.
+    fn cam(&mut self) -> &mut crate::event_camera::CamMem {
+        if self.battle_holds_cam { &mut self.b.cam } else { &mut self.st.cam }
+    }
+    fn cam_ref(&self) -> &crate::event_camera::CamMem {
+        if self.battle_holds_cam { &self.b.cam } else { &self.st.cam }
+    }
 }
 
 impl std::fmt::Debug for BattleEngine<'_> {
@@ -167,7 +180,53 @@ impl EffectApi for BattleEngine<'_> {
         self.st.screen.blur(v as i16);
     }
     fn screen_offset(&mut self, x: u32, y: u32) {
-        self.st.cam.set_screen_shake([x, y]);
+        self.cam().set_screen_shake([x, y]);
+    }
+    fn screen_flash(&mut self, rgba: [u8; 4], mode: u8, arg: u8) {
+        gap_once("the effects' screen flashes (op_flash_path3, 644d40) are not drawn");
+        log::trace!("battle: screen flash {rgba:?} mode {mode:#x} {arg:#x}");
+    }
+    fn magic_id(&self) -> i32 {
+        self.b.magic_file.unwrap_or(-1)
+    }
+    fn effect_camera_open(&mut self) -> u32 {
+        // MsSetMouseCamera (an empty function in this build), then the pause and the camera.
+        crate::battle::camera::special_camera_pause(self.b, 1);
+        let mut cam = std::mem::take(self.cam());
+        let h = crate::battle::camera::effect_camera(self.b, &mut cam, 4, 0, 7);
+        cam.move_stop(h, 0);
+        cam.move_stop(h, 1);
+        *self.cam() = cam;
+        h
+    }
+    fn effect_camera_close(&mut self, handle: u32) {
+        // MsSetMouseCamera only with the debug flag (DAT 2322790), off in the game.
+        if handle != 0 {
+            crate::battle::camera::special_camera_pause(self.b, 0);
+            // MsBattleGetStatus: a battle runs while its effects do, so MsEffectCameraEnd(0) is not called here.
+        }
+    }
+    fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
+        self.cam().set_vec(handle, side, v);
+    }
+    fn camera_set_roll(&mut self, handle: u32, roll: f32) {
+        self.cam().set_roll(handle, roll);
+    }
+    fn camera_set_distance(&mut self, handle: u32, distance: f32) {
+        self.cam().set_screen_distance(handle, distance);
+    }
+    fn camera_shown(&self, side: u32) -> [f32; 3] {
+        self.cam_ref().shown_output(side)
+    }
+    fn camera_distance(&self) -> f32 {
+        let cam = self.cam_ref();
+        cam.f32(cam.screen_record + 0xc9c)
+    }
+    fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32) {
+        self.cam().effect_view_set(Some(focus), Some(eye), distance, roll);
+    }
+    fn effect_view_off(&mut self) {
+        self.cam().effect_view_off();
     }
     fn sounds_cue(&mut self, _file: u32, _from: u32, _to: u32) {
         gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
@@ -715,6 +774,11 @@ fn et_calls(e: &mut BattleEngine) {
                     }
                 };
                 e.st.et.bind_effect(f, n, thread, id);
+            }
+            EtCall::BindFlags(id, flags) => e.st.et.bind_owner_flags(id, flags),
+            EtCall::StatusLook { slot, look } => {
+                let h = handle(e, slot);
+                e.st.et.status_look(h, look);
             }
             EtCall::WeaponAfterImage(slot) => {
                 let h = handle(e, slot);

@@ -20,6 +20,7 @@
 //!   roll channel, +0xd88 screen distance channel.
 
 pub mod btl;
+pub mod effect;
 pub mod handles;
 pub mod natives;
 pub mod polar;
@@ -57,6 +58,12 @@ pub const SCREEN: u32 = 0x1c0;
 /// The screen distance a battle override sets, and the battle's two override targets.
 pub const BATTLE_DISTANCE: u32 = 0x32c0;
 pub const BATTLE_TARGETS: u32 = 0x32c4;
+/// The effect view (7bbb10): its roll, eye, focus and up (DAT 1136fc4 / fc8 / fd8 / fe8), used in place of the
+/// shown record's sides while [`CamMem::effect_view`] is on.
+pub const EFFECT_ROLL: u32 = 0x464;
+pub const EFFECT_EYE: u32 = 0x468;
+pub const EFFECT_FOCUS: u32 = 0x478;
+pub const EFFECT_UP: u32 = 0x488;
 /// Ids of script tables (paths, eye tables) a filter names: the tag plus the table's place in its script.
 pub const TABLE: u32 = 0x8000_0000;
 
@@ -77,6 +84,10 @@ pub struct CamMem {
     pub screen_record: u32,
     /// The screen slot stepped last (its offset in the island), whose shake offsets effects set.
     pub screen_slot: u32,
+    /// The effect view is on (DAT 231142c): the view is built from the island's effect eye and focus.
+    pub effect_view: bool,
+    /// The effect view's screen distance (DAT 2311428).
+    pub effect_distance: f32,
 }
 
 impl std::fmt::Debug for CamMem {
@@ -95,6 +106,8 @@ impl Default for CamMem {
             rail_len: 0.0,
             screen_record: RECORDS,
             screen_slot: SCREENS,
+            effect_view: false,
+            effect_distance: 1024.0,
         };
         m.init();
         m
@@ -185,6 +198,9 @@ impl CamMem {
                 }
             }
         }
+        self.screen_record = RECORDS;
+        self.screen_slot = SCREENS;
+        self.effect_view_reset();
         self.set_u32(PATH_COUNTS, 0);
         self.set_u32(PATH_COUNTS + 4, 0);
         for a in (HANDLES_K1..HANDLES_K7 + 12).step_by(4) {
