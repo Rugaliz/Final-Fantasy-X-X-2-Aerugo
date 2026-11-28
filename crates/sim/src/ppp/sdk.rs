@@ -118,6 +118,22 @@ pub trait EffectApi: std::fmt::Debug {
     fn shade(&mut self, slot: u8, a: i32, b: i32);
     /// 100014e0 (0x364 / 0x348 / 0x34c): the slot's body held by the effect's own matrix.
     fn hold_body(&mut self, slot: u8, held: bool);
+    /// 0x88 (82b520): the character's facing set (+0x158; 0 when it is not a rotation).
+    fn set_chr_facing(&mut self, handle: u32, f: f32);
+    /// 0x820 (782970, native 7024): the battle's label (area id << 16 | formation).
+    fn battle_label(&self) -> u32;
+    /// 0x850 (794d70): the slot's record keeps its body in place (+0x41f, stat 0x7e).
+    fn fixed_body(&self, slot: u8) -> bool;
+    /// 0x840 MsChrSEfoot: the slot's footstep sounds (+0x40f).
+    fn set_footsteps(&mut self, slot: u8, on: u8);
+    /// 0x3b4 (833d10): the place of element `element` of the character's body (its matrix times the element's);
+    /// none while the battle bodies' element matrices are not computed.
+    fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]>;
+    /// 0x9f0 (7b7e20) / 0x9ec MsEffectChrMotionIn: a party member steps out of the effect's way and back; 0x9f4
+    /// (7b7e80) whether its motion script still runs (+0x432).
+    fn step_out(&mut self, slot: u8);
+    fn step_in(&mut self, slot: u8);
+    fn motion_running(&self, slot: u8) -> bool;
     /// 0x480 MsGetBattleList(kind).
     fn battle_list(&self, kind: u32) -> Vec<u8>;
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).

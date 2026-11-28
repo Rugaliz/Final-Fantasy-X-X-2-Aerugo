@@ -43,6 +43,9 @@ pub struct BattleGlobals {
     pub voice_rule: bool,
     /// A mode the battle menu's targeting reads (DAT c9cd, 89d390; 7099).
     pub menu_target_mode: u8,
+    /// The party stepped out of an effect's way (DAT ca10: 7b7e20 and 710a set it, MsMagicEffectEnd's summon end
+    /// clears it; 710b waits on it).
+    pub party_away: bool,
     /// The battle menu on (7070 / 7071).
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
@@ -128,6 +131,7 @@ impl Default for BattleGlobals {
             voice_rule: false,
             menu_on: true,
             menu_target_mode: 0,
+            party_away: false,
             special_camera_on: true,
             last_fallen: 0,
             reported: Default::default(),
@@ -701,6 +705,27 @@ pub fn near_angle(from: f32, to: f32) -> f32 {
     }
 }
 
+/// MsSetChrTransparentVisible(slot, from, to, frames, flags): with a body and flags bit 0, the shade alpha
+/// (+0x40) `to`, +0x423 cleared, shown (MsSetChrVisibleAppear 1), and so the records it carries (+0x43f, with
+/// +0x440); the shades' ramp from `from` over `frames` (chr_set_shade_a, the weapons' too) is not drawn.
+pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, frames: i32, flags: u32) -> bool {
+    if slot >= r::FULL_SLOTS || b.bodies.get(slot).is_none() || flags & 1 == 0 {
+        return false;
+    }
+    b.records.get_mut(slot).set_f32(0x40, to);
+    b.records.get_mut(slot).set_u8(0x423, 0);
+    set_visible(b, slot, 1, 1);
+    log::trace!("battle: slot {slot:#x}'s shade from {from} to {to} over {frames} is not drawn");
+    if b.records.get(slot).u8_at(0x440) != 0 {
+        for s in 0..r::FULL_SLOTS {
+            if usize::from(b.records.get(s).u8_at(0x43f)) == slot {
+                transparent_visible(b, s, from, to, frames, flags);
+            }
+        }
+    }
+    true
+}
+
 /// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
 /// 797080: one of a record's four visibility parts (+0x16 + `part`) set; it shows (+0x15) only with all four
 /// (one waiting to, +0x36, then also marks +0x1f; 7fb290 on its model). The record it carries (+0x13) and those that follow it
@@ -1152,6 +1177,46 @@ pub fn register(n: &mut Natives<Battle>) {
                     set_visible(b, s, 1, 1);
                     log::trace!("battle: slot {s:#x}'s transparency {a} (flags {flags}) is not drawn");
                 }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 702f(off): the record no longer away (+0x508); its status effects and weapon effect attributes cleared
+    // (79f110 / MsResetWeaponEffectAttribute: those effects are not drawn); with a body and no +0xdce its idle
+    // motion at once (82b080, 837d00 with ms_motion_trans 1); hidden (MsSetChrVisibleAppear 0); with `off` off
+    // the field (+0xdc8 0).
+    n.register(
+        0x702f,
+        call(|b, c| {
+            let off = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                let s = usize::from(slot);
+                b.records.get_mut(s).set_u8(0x508, 0);
+                log::trace!(
+                    "battle: slot {s:#x}'s status and weapon effects (MsStatusEffectClear) are not drawn"
+                );
+                if b.bodies.get(s).is_some() && b.records.get(s).u8_at(0xdce) == 0 {
+                    super::bodies::set_motion_now(b, s, 1);
+                }
+                set_visible(b, s, 1, 0);
+                if off != 0 {
+                    b.records.get_mut(s).set_u8(r::ACTIVE, 0);
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7036(from, to, frames): MsSetChrTransparentVisible(slot, from, to, frames, 1).
+    n.register(
+        0x7036,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            let frames = c.stack.pop_int();
+            let to = c.stack.pop_float();
+            let from = c.stack.pop_float();
+            if slot != 0xff {
+                transparent_visible(b, usize::from(slot), from, to, frames, 1);
             }
             Value::Int(0)
         }),

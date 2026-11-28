@@ -289,6 +289,82 @@ impl EffectApi for BattleEngine<'_> {
         );
         log::trace!("battle slot {slot:#x}: held by the effect {held}");
     }
+    fn set_chr_facing(&mut self, handle: u32, f: f32) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        body.chr.set_f32(crate::chr::FACING, if f.is_finite() { f } else { 0.0 });
+    }
+    fn battle_label(&self) -> u32 {
+        u32::from(self.b.area_id) << 16 | u32::from(self.b.encounter.battle.formation_id)
+    }
+    fn fixed_body(&self, slot: u8) -> bool {
+        let s = usize::from(slot);
+        s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0x41f) != 0
+    }
+    fn set_footsteps(&mut self, slot: u8, on: u8) {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS {
+            self.b.records.get_mut(s).set_u8(0x40f, on);
+        }
+    }
+    fn element_place(&self, _handle: u32, _element: u32) -> Option<[f32; 3]> {
+        gap_once("the bodies' element matrices (833d10, 833c30) are not computed in battle");
+        None
+    }
+    fn step_out(&mut self, slot: u8) {
+        // 7b7e20: once, the party stepped away (DAT ca10), the record's kind + 3 (+0x4fd, kept in +0x50a), not
+        // falling (+0x436), its motion script 0x12 with a wait.
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS || self.b.records.get(s).u8_at(0xdff) != 0 {
+            return;
+        }
+        self.b.globals.party_away = true;
+        let rec = self.b.records.get_mut(s);
+        let kind = rec.u8_at(r::KIND).wrapping_add(3);
+        rec.set_u8(r::KIND, kind);
+        rec.set_u8(0xdff, 1);
+        rec.set_u8(0x50a, kind);
+        rec.set_u8(0x436, 0);
+        crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x12, true, 0, 1);
+    }
+    fn step_in(&mut self, slot: u8) {
+        // MsEffectChrMotionIn: once stepped out, the kind back (+0x4fd − 3, kept in +0x50a), +0x3f0 0xff, +0x41c
+        // 1, the move flag off, the body reset at its escaping place (MsGetChrEscapePos: the place table's
+        // point of the record's set, kind + 3 and index), its motion script 0x32 with a wait.
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS || self.b.records.get(s).u8_at(0xdff) == 0 {
+            return;
+        }
+        let rec = self.b.records.get_mut(s);
+        let kind = rec.u8_at(r::KIND).wrapping_sub(3);
+        rec.set_u8(r::KIND, kind);
+        rec.set_u8(0xdff, 0);
+        rec.set_u8(0x50a, kind);
+        rec.set_u8(0x3f0, 0xff);
+        rec.set_u8(0x41c, 1);
+        rec.set_u8(0x412, 0);
+        let rec = self.b.records.get(s);
+        let (set, kind, index) = (rec.u8_at(0x4fc) as i8, rec.u8_at(r::KIND) as i8, rec.u8_at(0x4fe) as i8);
+        let p = crate::battle::places::table_place(
+            self.b,
+            Some(s),
+            i32::from(set),
+            i32::from(kind) + 3,
+            i32::from(index),
+        )
+        .unwrap_or_else(|| {
+            log::error!(
+                "GAP: battle slot {s:#x}'s escaping place ({set}, {kind} + 3, {index}) is not in the table"
+            );
+            [0.0; 4]
+        });
+        crate::battle::places::reset_body_place(self.b, s, p);
+        log::trace!("battle: the display updates (79eff0, 79ed40) are not run");
+        crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x32, true, 0, 1);
+    }
+    fn motion_running(&self, slot: u8) -> bool {
+        let s = usize::from(slot);
+        s < r::FULL_SLOTS && self.b.records.get(s).u8_at(r::MOTION_RUNNING) != 0
+    }
 }
 
 /// The effect file `magic`'s program, when its driver is ported.

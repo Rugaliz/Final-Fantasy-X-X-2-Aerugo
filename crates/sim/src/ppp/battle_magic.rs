@@ -68,6 +68,9 @@ pub enum Job {
     FollowSounds(usize),
     /// Banishing Blade: a blade's flight along its path and its trail (its record).
     BladeTrail(usize),
+    /// Tornado: the lifted targets' spin (10004c50) and their drop (10005480).
+    Lift,
+    Drop,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -82,6 +85,12 @@ pub enum Callback {
     WeaponFollow,
     GlowFadeStart,
     GlowFade,
+    /// Tornado: the gathering wind on the attacker's weapon element, then drifting away (10004660); a part
+    /// following its target's point 0x10 (10005800, the target's index in `value`); the part's target's hits with
+    /// a rumble (10005870).
+    TornadoFollow,
+    FollowTarget,
+    TargetHitsRumble,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -333,6 +342,8 @@ impl Effect {
                 Job::Sprites => e.sprites_step(t, h),
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
                 Job::BladeTrail(n) => e.blade_trail(t, h, n),
+                Job::Lift => e.tornado_lift(t, h),
+                Job::Drop => e.tornado_drop(t, h),
             }
         });
         // Tasks the jobs added go after the ones that were there.
@@ -367,6 +378,9 @@ impl Effect {
             Callback::GlowFadeStart => {
                 f.parts[i].each_frame = Some(Callback::GlowFade);
                 f.parts[i].value = 0x1e;
+            }
+            Callback::TornadoFollow | Callback::FollowTarget | Callback::TargetHitsRumble => {
+                log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {
                 let p = &mut f.parts[i];

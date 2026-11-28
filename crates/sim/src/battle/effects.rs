@@ -378,8 +378,17 @@ pub fn battle_list(b: &Battle, kind: u32) -> Vec<u8> {
             }
         }
     }
-    if !matches!(kind, 9 | 0xb | 0x10) {
-        log::error!("GAP: battle MsGetBattleList kind {kind:#x} is not ported");
+    match kind {
+        9 | 0xb | 0x10 => {}
+        // 8: every party slot in the battle.
+        8 => list.extend((0..0x12u8).filter(|&s| b.records.get(usize::from(s)).u8_at(r::IN_BATTLE) != 0)),
+        // 0x13: the monsters with a character (+0xe not −1) that can be targeted (+0xdd9).
+        0x13 => list.extend((0..8u8).map(|m| m + 0x14).filter(|&s| {
+            let rec = b.records.get(usize::from(s));
+            rec.u16_at(r::CHARACTER) != 0xffff && rec.u8_at(r::TARGETABLE) != 0
+        })),
+        6 | 7 | 0xc..=0xf | 0x11 | 0x12 => {}
+        _ => log::error!("GAP: battle MsGetBattleList kind {kind:#x} is not ported"),
     }
     list
 }

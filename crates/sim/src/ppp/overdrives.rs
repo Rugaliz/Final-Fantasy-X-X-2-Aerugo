@@ -11,7 +11,7 @@
 //!   (op_func_final_set kind 0x20, run after the draw);
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
-//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396).
+//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396), Tornado (magic_0397).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -24,6 +24,7 @@ pub enum Overdrive {
     DragonFang,
     ShootingStar,
     BanishingBlade,
+    Tornado,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -60,6 +61,20 @@ pub enum Handler {
     Slash,
     Blades,
     FinishSound,
+    /// Tornado (magic_0397).
+    PartyOut,
+    Gather,
+    TurnToTarget,
+    Whirl,
+    WhirlCurve,
+    Lift,
+    NoLimit,
+    LimitBurst,
+    LimitFlash,
+    LimitEnd,
+    Drop,
+    PartyIn,
+    PartyBack,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -102,6 +117,24 @@ impl Overdrive {
             (Overdrive::BanishingBlade, 0x1000_7d50) => Blades,
             (Overdrive::BanishingBlade, 0x1000_4e20) => FinishSound,
             (Overdrive::BanishingBlade, 0x1000_4d60) => AfterImageOff,
+            (Overdrive::Tornado, 0x1000_44f0) => AfterImageOn,
+            (Overdrive::Tornado, 0x1000_63f0) => PartyOut,
+            (Overdrive::Tornado, 0x1000_4790) => Gather,
+            (Overdrive::Tornado, 0x1000_4560) => TurnToTarget,
+            (Overdrive::Tornado, 0x1000_4530) => AfterImageOff,
+            (Overdrive::Tornado, 0x1000_4830) => Whirl,
+            (Overdrive::Tornado, 0x1000_4a80) => WhirlCurve,
+            (Overdrive::Tornado, 0x1000_5020) => Lift,
+            (Overdrive::Tornado, 0x1000_4100) => WindowArm,
+            (Overdrive::Tornado, 0x1000_4140) => WindowWait,
+            (Overdrive::Tornado, 0x1000_41f0) => WindowEnd,
+            (Overdrive::Tornado, 0x1000_63e0) => NoLimit,
+            (Overdrive::Tornado, 0x1000_6070) => LimitBurst,
+            (Overdrive::Tornado, 0x1000_6240) => LimitFlash,
+            (Overdrive::Tornado, 0x1000_6390) => LimitEnd,
+            (Overdrive::Tornado, 0x1000_58d0) => Drop,
+            (Overdrive::Tornado, 0x1000_6450) => PartyIn,
+            (Overdrive::Tornado, 0x1000_64b0) => PartyBack,
             _ => return None,
         })
     }
@@ -161,6 +194,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_cd90, table: 0x1000_b170, work: 0x100e_05c0, work_size: 0x4_0000 },
+        ),
+        397 => (
+            OverdriveLayout { kind: Overdrive::Tornado, script: 0x1000_96f0, dim_scale: 0x1000_82b8 },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_b670, table: 0x1000_91a0, work: 0x1010_1c50, work_size: 0x4_0000 },
         ),
         _ => return None,
     })
@@ -239,6 +288,41 @@ pub struct OverdriveState {
     pub sprites: Option<super::timeline::SpritePool>,
     /// Banishing Blade's blades.
     pub blades: Vec<Blade>,
+    /// Tornado: where it whirls (+0x1900: the first target's point 0x10 in the battles listed at 10009130, else
+    /// the monsters' centre; at the attacker's height), the facing toward it (+0x23f8), the attacker's turn's
+    /// frames left (+0x23fc, 16), the whirl's start and frames left (+0x1910, +0x2400), its part and the limit's
+    /// burst part, the lifted targets and whether their spin goes on.
+    pub centre: [f32; 4],
+    pub aim: f32,
+    pub turn_count: i32,
+    pub whirl_from: [f32; 4],
+    pub whirl_count: i32,
+    pub whirl_part: Option<usize>,
+    pub burst_part: Option<usize>,
+    pub lifts: Vec<Lift>,
+    pub lifting: bool,
+}
+
+/// A target the Tornado lifts (its 0xac-byte entry at +0x1e90): its place (+0x70; y rising by the velocity,
+/// +0x44, which the acceleration, +0x54, changes), its turns (+0x60) and scales (+0x80), where it is around the
+/// centre (+0x90) and how fast that turns (+0x94, by +0x98 a frame, at least −0.1257), the radius from and to
+/// (+0x9c, +0xa0) over the frames left (+0xa4, of 500), the frames before it moves (+0xa8), and its matrix's
+/// place (+0x30) the effect holds the body by.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Lift {
+    pub slot: u8,
+    pub place: [f32; 4],
+    pub velocity: f32,
+    pub acceleration: f32,
+    pub turn: [f32; 3],
+    pub scale: [f32; 3],
+    pub around: f32,
+    pub spin: f32,
+    pub spin_step: f32,
+    pub radius: (f32, f32),
+    pub count: i32,
+    pub delay: i32,
+    pub at: [f32; 4],
 }
 
 /// A Banishing Blade blade (its 0x540-byte block): its part, its path (seven points at +0x488, the last
@@ -305,6 +389,15 @@ impl OverdriveState {
             flight: Flight::default(),
             sprites: None,
             blades: Vec::new(),
+            centre: [0.0; 4],
+            aim: 0.0,
+            turn_count: 0,
+            whirl_from: [0.0; 4],
+            whirl_count: 0,
+            whirl_part: None,
+            burst_part: None,
+            lifts: Vec::new(),
+            lifting: false,
         }
     }
 }
@@ -390,6 +483,36 @@ impl Effect {
             }
             // 10007da0: the timeline task (10004af0), the sprite pool and its task (10003250, kind 0), the parts
             // task (10004b70).
+            // 10006530 / 10004300: the whirl's centre and the facing toward it; the timeline task (10004250) and
+            // the parts task.
+            Overdrive::Tornado => {
+                let centre = if super::battle_magic::listed(self, 0x1000_9130, api.battle_label()) {
+                    let handle = t.frame.targets.handle(0);
+                    let mut c = api.chr_point(handle, 0x10);
+                    c[3] = 1.0;
+                    c
+                } else {
+                    // 10001120: the centre of battle list 0x13's bodies.
+                    let list = api.battle_list(0x13);
+                    let mut sum = [0.0f32; 3];
+                    for &s in &list {
+                        let at = api.chr_position(api.chr_handle(s));
+                        sum = [at[0] + sum[0], at[1] + sum[1], at[2] + sum[2]];
+                    }
+                    let n = list.len() as f32;
+                    [sum[0] / n, sum[1] / n, sum[2] / n, 1.0]
+                };
+                od.centre = [centre[0], od.place[1], centre[2], centre[3]];
+                let a = ((od.centre[2] - od.place[2]) as f64).atan2((od.centre[0] - od.place[0]) as f64);
+                od.aim = turned(a as f32);
+                od.turn_count = 0x10;
+                od.lifts.clear();
+                od.lifting = false;
+                od.whirl_part = None;
+                od.burst_part = None;
+                t.frame.tasks.add(1, Job::Timeline);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
             Overdrive::BanishingBlade => {
                 od.blades.clear();
                 t.frame.tasks.add(1, Job::Timeline);
@@ -446,8 +569,10 @@ impl Effect {
         if paused {
             return TaskEnd::Keep;
         }
+        let aim = t.overdrive.as_ref().map_or(0.0, |od| od.aim);
         let mut frame = std::mem::take(&mut t.frame);
-        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+        let none =
+            self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
         t.frame = frame;
         if none
             && t.overdrive.as_ref().is_some_and(|od| od.ended)
@@ -806,9 +931,18 @@ impl Effect {
     }
 
     /// A test function of the file (opcode 49).
-    fn overdrive_test(&mut self, _t: &mut Toolkit, _od: &mut OverdriveState, _h: &mut Host, f: u32) -> bool {
-        log::error!("GAP: effect {} test function {f:#x} (timeline opcode 49) is not ported", self.magic);
-        false
+    fn overdrive_test(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host, f: u32) -> bool {
+        match od.layout.kind.handler(f) {
+            // 100063e0: the technique's limit was not reached.
+            Some(Handler::NoLimit) => !od.limit,
+            _ => {
+                log::error!(
+                    "GAP: effect {} test function {f:#x} (timeline opcode 49) is not ported",
+                    self.magic
+                );
+                false
+            }
+        }
     }
 
     /// A function of the file its script names.
@@ -880,6 +1014,73 @@ impl Effect {
             Handler::Flash => self.banishing_blade_flash(t, od, h),
             Handler::Glow => self.banishing_blade_glow(t, od, h),
             Handler::Slash => self.banishing_blade_slash(t, od, h),
+            Handler::PartyOut | Handler::PartyIn => {
+                // 100063f0 / 10006450: every party member but the attacker steps out of the way (7b7e20) / back
+                // (MsEffectChrMotionIn).
+                let Some(api) = h.api.as_deref_mut() else { return };
+                for s in api.battle_list(9) {
+                    if s != t.frame.targets.attacker {
+                        if handler == Handler::PartyOut {
+                            api.step_out(s);
+                        } else {
+                            api.step_in(s);
+                        }
+                    }
+                }
+            }
+            Handler::PartyBack => {
+                // 100064b0 (the timeline's callback): once none of them runs its motion script, the timeline
+                // goes on.
+                let Some(api) = h.api.as_deref_mut() else { return };
+                let busy = api
+                    .battle_list(9)
+                    .into_iter()
+                    .any(|s| s != t.frame.targets.attacker && api.motion_running(s));
+                if !busy {
+                    od.script.state = ScriptState::Running;
+                }
+            }
+            Handler::Gather => self.tornado_gather(t, od, h),
+            Handler::TurnToTarget => self.tornado_turn(t, od, h),
+            Handler::Whirl => self.tornado_whirl(t, od, h),
+            Handler::WhirlCurve => {
+                // 10004a80 (every frame): the whirl's x and z along the curve from its start to the centre over
+                // its 120 frames.
+                if od.whirl_count > 0 {
+                    od.whirl_count -= 1;
+                }
+                let k = od.whirl_count as f32 / 120.0;
+                let w = [0.99, 0.9, 0.5];
+                if let Some(p) = od.whirl_part.and_then(|i| t.frame.parts.get_mut(i)) {
+                    p.offset[0] = curve(k, od.whirl_from[0], od.centre[0], w);
+                    p.offset[2] = curve(k, od.whirl_from[2], od.centre[2], w);
+                }
+            }
+            Handler::Lift => self.tornado_lift_start(t, od, h),
+            Handler::NoLimit => {
+                log::error!("GAP: effect {}: test function {f:#x} called as a function", self.magic);
+            }
+            Handler::LimitBurst => self.tornado_burst(t, od, h),
+            Handler::LimitFlash => {
+                // 10006240: white in over 30 (held a frame), then out over 60 after 31.
+                for (from, to, delay, frames, hold) in [
+                    ([0, 0, 0, 0], [0xff, 0xff, 0xff, 0x80], 0, 0x1e, 1),
+                    ([0xff, 0xff, 0xff, 0x80], [0; 4], 0x1f, 0x3c, 0),
+                ] {
+                    od.fades.push(Fade { from, to, delay, left: frames, frames, hold, blend: 0x48 });
+                    let n = od.fades.len() - 1;
+                    t.frame.tasks.add(0, Job::Fade(n));
+                }
+            }
+            Handler::LimitEnd => {
+                // 10006390: the burst's part freed.
+                if let Some(i) = od.burst_part.take() {
+                    let mut frame = std::mem::take(&mut t.frame);
+                    self.free_sdk_part(&mut frame, h, i);
+                    t.frame = frame;
+                }
+            }
+            Handler::Drop => self.tornado_drop_start(t, od, h),
             Handler::Blades => {
                 // 10007d50: with the limit four blades (10005740) and the light back from 0.6 (red 0.7) to 1.0
                 // over 30 after 110; else three (10006eb0).
@@ -1674,6 +1875,362 @@ impl Effect {
             return TaskEnd::Keep;
         }
         TaskEnd::Free
+    }
+
+    /// An overdrive part's callback: the Tornado's own (they read the facing toward the centre, `aim`), else the
+    /// toolkit's.
+    pub(super) fn overdrive_callback(
+        &mut self,
+        f: &mut super::sdk::Frame<Job, Callback>,
+        h: &mut Host,
+        i: usize,
+        c: Callback,
+        aim: f32,
+    ) {
+        match c {
+            // 10004660: for its first 192 frames on the attacker's element 1 (x and z), then 1.5 a frame away
+            // along the facing.
+            Callback::TornadoFollow => {
+                let p = &mut f.parts[i];
+                if p.frames < 0xc0 {
+                    let handle = f.targets.attacker_handle;
+                    if let Some(at) = h.api.as_deref().and_then(|a| a.element_place(handle, 1)) {
+                        p.offset[0] = at[0];
+                        p.offset[2] = at[2];
+                    }
+                } else {
+                    let d = turned_by(aim, [0.0, 0.0, -1.5, 1.0]);
+                    for (o, v) in p.offset.iter_mut().zip(d).take(3) {
+                        *o += v;
+                    }
+                    p.offset[3] = 1.0;
+                }
+            }
+            // 10005800: at its target's point 0x10.
+            Callback::FollowTarget => {
+                let handle = f.targets.handle(f.parts[i].value as i32);
+                if let Some(api) = h.api.as_deref() {
+                    let mut at = api.chr_point(handle, 0x10);
+                    at[3] = 1.0;
+                    f.parts[i].offset = at;
+                }
+            }
+            // 10005870: the part's target's hits land; the vibration stream (entry 3).
+            Callback::TargetHitsRumble => {
+                let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
+                    api.vibration(7, 3, table);
+                }
+            }
+            _ => self.toolkit_callback(f, h, i, c),
+        }
+    }
+
+    /// Tornado's gathering (10004790): part 0 (scale 0.04) at the attacker's place 0.5 up, turned toward the
+    /// centre, gathering on the weapon; the light from 1.0 to 0.5 over 40.
+    fn tornado_gather(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let scale = self.file_f32(0x1000_82c4);
+        let mut p = self.start_sdk_part(h, 0, scale, 0, None::<Callback>);
+        p.offset = od.place;
+        p.offset[1] -= 0.5;
+        p.turn[1] = od.aim;
+        p.each_frame = Some(Callback::TornadoFollow);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.whirl_part = Some(k);
+        self.add_light(t, 1.0, 0.5, 0x28, 0);
+    }
+
+    /// Tornado's turn toward the centre (10004560, every frame): over 16 frames from the attacker's facing to
+    /// the one toward the centre, the short way round.
+    fn tornado_turn(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        use std::f32::consts::PI;
+        if od.turn_count > 0 {
+            od.turn_count -= 1;
+        }
+        let a = od.facing;
+        let mut b = od.aim;
+        if 0.0 > a {
+            if b > 0.0 && b - a > PI {
+                b = -PI - (PI - b);
+            }
+        } else if 0.0 > b && a - b > PI {
+            b = b + PI + PI;
+        }
+        let k = od.turn_count as f32 * 0.0625;
+        let v = wrap((1.0 - k) * b + a * k);
+        let out = wrap(4.712_389 - v);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_chr_facing(t.frame.targets.attacker_handle, out);
+        }
+    }
+
+    /// Tornado's whirl (10004830): its part 130 beyond the centre along the facing (the curve's start), no longer
+    /// on the weapon, 120 frames to the centre; the attacker 105 beyond.
+    fn tornado_whirl(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let d = turned_by(od.aim, [0.0, 0.0, 130.0, 1.0]);
+        let at = [od.centre[0] + d[0], od.centre[1] + d[1], od.centre[2] + d[2], 1.0];
+        if let Some(p) = od.whirl_part.and_then(|i| t.frame.parts.get_mut(i)) {
+            p.offset = at;
+            p.each_frame = None;
+        }
+        od.whirl_from = at;
+        od.whirl_count = 0x78;
+        let d = turned_by(od.aim, [0.0, 0.0, 105.0, 1.0]);
+        let p = [od.centre[0] + d[0], od.centre[1] + d[1], od.centre[2] + d[2], 1.0];
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_place(t.frame.targets.attacker, p);
+        }
+    }
+
+    /// Tornado's lift (10005020): every target rises from its place (its height above the ground + 300, a little
+    /// random, over 499: the rate) around the centre from its distance to 80 over 500 frames, turning faster; the
+    /// ones not fixed in place are held by the effect, their body hits and footsteps off. The spin's task (kind 1).
+    fn tornado_lift_start(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.lifts.clear();
+        for (i, &slot) in t.frame.targets.slots.clone().iter().enumerate() {
+            let handle = t.frame.targets.handle(i as i32);
+            let Some(api) = h.api.as_deref() else { return };
+            let at = api.chr_position(handle);
+            let ground = api.chr_ground(handle);
+            let facing = api.chr_facing(handle);
+            let mut dummy = super::Part::default();
+            let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(5.0)) as f32;
+            let rate = (at[1] - ground + r + 300.0) / 499.0;
+            let (dx, dz) = (at[0] - od.centre[0], at[2] - od.centre[2]);
+            let dist = ((0.0f32 + dx * dx + dz * dz) as f64).sqrt() as f32;
+            let around = turned(((at[2] - od.centre[2]) as f64).atan2((at[0] - od.centre[0]) as f64) as f32);
+            od.lifts.push(Lift {
+                slot,
+                place: [0.0, at[1], 0.0, 0.0],
+                velocity: rate * -2.0,
+                acceleration: (rate * 2.0) / 499.0,
+                turn: [0.0, turned(facing), 0.0],
+                scale: [1.0; 3],
+                around,
+                spin: 0.0,
+                spin_step: f32::from_bits(0xbbcd_e32f),
+                radius: (dist, 80.0),
+                count: 500,
+                delay: 0,
+                at: [0.0; 4],
+            });
+            let Some(api) = h.api.as_deref_mut() else { return };
+            if !api.fixed_body(slot) {
+                api.hold_body(slot, true);
+                api.body_hits(slot, 0);
+                api.set_footsteps(slot, 0);
+            }
+        }
+        od.lifting = true;
+        t.frame.tasks.add(1, Job::Lift);
+    }
+
+    /// The lifted targets' spin (10004c50, kind 1, not while paused): each, past its delay, rises (while frames
+    /// are left: the radius eases to its end, the spin quickens) and tumbles (its X turn on by 0.0157 and a VU
+    /// random up to it, its Y turn back by 0.0942 and one up to ±0.0157); its matrix at its place around the
+    /// centre.
+    pub(super) fn tornado_lift(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        if !t.overdrive.as_ref().is_some_and(|od| od.lifting) {
+            return TaskEnd::Free;
+        }
+        if h.api.as_deref().is_some_and(|a| a.effect_pause()) {
+            return TaskEnd::Keep;
+        }
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
+        for n in 0..od.lifts.len() {
+            let l = &mut od.lifts[n];
+            if l.delay >= 1 {
+                l.delay -= 1;
+                continue;
+            }
+            let radius = if l.count < 1 {
+                l.radius.1
+            } else {
+                let k = l.count as f32 / 500.0;
+                let r = (1.0 - k) * l.radius.1 + l.radius.0 * k;
+                let v = l.velocity;
+                l.velocity = l.acceleration + v;
+                l.place[1] += l.acceleration + v;
+                l.count -= 1;
+                l.spin += l.spin_step;
+                if l.spin < -0.125_663_71 {
+                    l.spin = -0.125_663_71;
+                }
+                l.around = wrap(l.around + l.spin);
+                r
+            };
+            let mut dummy = super::Part::default();
+            let a = self.run_part(h, false, &mut dummy, |r, _| r.vu_unit(0.015_707_96)) as f32;
+            let b = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.015_707_96)) as f32;
+            let l = &mut od.lifts[n];
+            l.turn[0] = wrap(l.turn[0] + a + 0.015_707_964);
+            l.turn[1] = wrap(-(b + 0.094_247_78) + l.turn[1]);
+            let d = turned_by(l.around, [0.0, 0.0, -radius, 0.0]);
+            l.at = [od.centre[0] + d[0], l.place[1], od.centre[2] + d[2], od.centre[3]];
+            log::trace!("battle: slot {:#x} lifted at {:?} (the effect's own matrix)", l.slot, l.at);
+        }
+        t.overdrive = Some(od);
+        TaskEnd::Keep
+    }
+
+    /// Tornado's burst with the limit (10006070): the whirl's part freed; parts 1 and 3 (scale 0.04) at the
+    /// centre 0.5 up, turned toward it, the second landing every hit on its first frame; a white fade from 0x80
+    /// over 30.
+    fn tornado_burst(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if let Some(i) = od.whirl_part.take() {
+            let mut frame = std::mem::take(&mut t.frame);
+            self.free_sdk_part(&mut frame, h, i);
+            t.frame = frame;
+        }
+        let scale = self.file_f32(0x1000_82c4);
+        for (record, hits) in [(1, None), (3, Some(Callback::AllHits))] {
+            let mut p = self.start_sdk_part(h, record, scale, 0, hits);
+            p.offset = od.centre;
+            p.offset[1] -= 0.5;
+            p.turn[1] = od.aim;
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            if record == 3 {
+                od.burst_part = Some(k);
+            }
+        }
+        od.fades.push(Fade {
+            from: [0xff, 0xff, 0xff, 0x80],
+            to: [0xff, 0xff, 0xff, 0],
+            delay: 0,
+            left: 0x1e,
+            frames: 0x1e,
+            hold: 0,
+            blend: 0x48,
+        });
+        let n = od.fades.len() - 1;
+        t.frame.tasks.add(0, Job::Fade(n));
+    }
+
+    /// Tornado's drop (100058d0): the spin's task goes; each target falls from 200 above where it was lifted to
+    /// its ground over 30 frames, 20 + rand() % 11 frames on, tumbling. Those not fixed in place land with part 2
+    /// (scale 0.3, 28 frames after that) landing their hits with a rumble and its sounds, with the limit part 4
+    /// on them 20 frames on, and a shake; their body hits back on (−1). The fixed ones' hits land with part 4 at
+    /// their point 0x10 (frame 20; scale 0.3 with the limit, else 0). The drop's task (kind 1); the light from
+    /// 0.5 to 1.0 over 20 after 30.
+    fn tornado_drop_start(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.lifting = false;
+        let scale = self.file_f32(0x1000_82d0);
+        for i in 0..od.lifts.len() {
+            let handle = t.frame.targets.handle(i as i32);
+            let Some(api) = h.api.as_deref() else { return };
+            let at = api.chr_position(handle);
+            let ground = api.chr_ground(handle);
+            let point = api.chr_point(handle, 0x10);
+            let slot = od.lifts[i].slot;
+            let mut dummy = super::Part::default();
+            let tx = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(std::f32::consts::PI)) as f32;
+            let ty = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(std::f32::consts::PI)) as f32;
+            let r = h.crt.rand() % 0xb;
+            let l = &mut od.lifts[i];
+            l.place = [at[0], l.place[1] - 200.0, at[2], l.place[3]];
+            l.turn = [tx, ty, 0.0];
+            l.scale = [1.0; 3];
+            l.at = [l.place[0], l.place[1], l.place[2], l.at[3]];
+            l.radius = (0.0, 0.0);
+            l.velocity = -((l.place[1] - ground) / 30.0);
+            l.acceleration = 0.0;
+            l.count = 30;
+            l.delay = r + 0x14;
+            let fixed = h.api.as_deref().is_some_and(|a| a.fixed_body(slot));
+            if !fixed {
+                let mut p = self.start_sdk_part(h, 2, scale, 0, Some(Callback::TargetHitsRumble));
+                p.delay = r + 0x30;
+                p.offset = [at[0], ground - 1.0, at[2], 1.0];
+                p.turn[1] = od.aim;
+                p.value = u32::from(slot);
+                t.frame.sounds.push(SoundSeq {
+                    file: self.layout.oef2,
+                    events: 0x1000_9140,
+                    ..SoundSeq::default()
+                });
+                p.sounds = Some(t.frame.sounds.len() - 1);
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+                if od.limit {
+                    let mut p = self.start_sdk_part(h, 4, scale, 0, None::<Callback>);
+                    p.delay = 0x14;
+                    p.turn[1] = od.aim;
+                    p.each_frame = Some(Callback::FollowTarget);
+                    p.value = i as u32;
+                    t.frame.parts.push(p);
+                    let k = t.frame.parts.len() - 1;
+                    t.frame.list_part(k);
+                }
+                od.shakes.push(Shake {
+                    x: [2.0, 1.0, 0.0],
+                    y: [2.0, 1.0, 0.0],
+                    t: 0.0,
+                    step: f32::from_bits(0x3d88_8889),
+                    delay: r + 0x32,
+                    frames: 0xf,
+                    flags: 3,
+                });
+                let n = od.shakes.len() - 1;
+                t.frame.tasks.add(1, Job::Shake(n));
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.body_hits(slot, 0xff);
+                }
+            } else {
+                let s = if od.limit { scale } else { 0.0 };
+                let mut p = self.start_sdk_part(h, 4, s, 0x14, Some(Callback::TargetHitsRumble));
+                p.offset = [point[0], point[1], point[2], 1.0];
+                p.turn[1] = od.aim;
+                p.value = u32::from(slot);
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+        }
+        t.frame.tasks.add(1, Job::Drop);
+        self.add_light(t, 0.5, 1.0, 0x14, 0x1e);
+    }
+
+    /// The drop's frame (10005480, kind 1): each target past its delay falls while frames are left, tumbling
+    /// (its X turn on by π/10, its Y turn back by π/10); on the last frame the effect lets its body go and its
+    /// footsteps come back.
+    pub(super) fn tornado_drop(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        let tenth = std::f32::consts::PI / 10.0;
+        for l in &mut od.lifts {
+            if l.delay >= 1 {
+                l.delay -= 1;
+                continue;
+            }
+            if l.count < 1 {
+                continue;
+            }
+            let v = l.velocity;
+            l.velocity = l.acceleration + v;
+            l.place[1] = l.place[1] + l.acceleration + v;
+            l.count -= 1;
+            l.spin += l.spin_step;
+            if l.spin < -0.125_663_71 {
+                l.spin = -0.125_663_71;
+            }
+            l.around = wrap(l.spin + l.around);
+            if l.count == 0
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                api.hold_body(l.slot, false);
+                api.set_footsteps(l.slot, 1);
+            }
+            l.turn[0] = wrap(l.turn[0] + tenth);
+            l.turn[1] = wrap(l.turn[1] - tenth);
+            l.at = [l.place[0], l.place[1], l.place[2], l.at[3]];
+            log::trace!("battle: slot {:#x} falls at {:?} (the effect's own matrix)", l.slot, l.at);
+        }
+        TaskEnd::Keep
     }
 }
 

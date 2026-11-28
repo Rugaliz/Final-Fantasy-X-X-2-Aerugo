@@ -208,6 +208,22 @@ pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
     speed
 }
 
+/// 82b080 then 837d00 (native 702f): the body's motion stopped (+0x730 1, +0x736 0, +0x728 0) and motion
+/// `number` (as the record plays it) set at once, without the record's motion bookkeeping.
+pub fn set_motion_now(b: &mut Battle, slot: usize, number: i32) {
+    let rec = b.records.get(slot);
+    let translated = motion_number(rec, number);
+    let set = rec.u8_at(r::MOTION_SET) as i8;
+    let groups = &b.bodies.groups;
+    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return };
+    body.chr.set_u32(0x730, 1);
+    body.chr.set_u8(0x736, 0);
+    body.chr.set_u16(0x728, 0);
+    if let Some(id) = motion_id(&body.data, set, translated) {
+        body.player.set_motion(groups, body.model, &body.data.relations, id);
+    }
+}
+
 /// atel_btl_play_motion (7007): the record plays its motion `number` (bit 15: without a blend) unless its
 /// motions are held. Returns the motion's length in frames at its speed (×256), or 1.
 pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
