@@ -398,6 +398,17 @@ impl EffectApi for BattleEngine<'_> {
     fn battle_centre(&self) -> [f32; 4] {
         self.b.globals.map_centre.map_or_else(|| self.st.ps_fog.map_centre(), |c| c.map(f32::from_bits))
     }
+    fn set_camera_buf(&mut self, i: u32, v: i32) {
+        if let Some(w) = self.b.globals.camera_buf.get_mut(i as usize) {
+            *w = v;
+        }
+    }
+    fn turn(&mut self, slot: u8, mode: u8, delay: u8, other: u8, frames: i32, slow: i32) {
+        crate::battle::moves::turn(self.b, usize::from(slot), mode, delay, other, frames, slow);
+    }
+    fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32) {
+        log::trace!("battle: the damage motion {motion} ({flag}) of slot {slot:#x} (78ca20) is not played");
+    }
     fn motion_running(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(r::MOTION_RUNNING) != 0

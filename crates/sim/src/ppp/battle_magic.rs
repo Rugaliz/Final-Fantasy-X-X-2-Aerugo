@@ -71,6 +71,9 @@ pub enum Job {
     /// Tornado: the lifted targets' spin (10004c50) and their drop (10005480).
     Lift,
     Drop,
+    /// Energy Rain: the beams (100025e0) and the targets' bounce (10003180).
+    RainBeams,
+    RainBounce,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -239,6 +242,9 @@ impl Effect {
             fog_limit: api.fog_limit(),
         };
         t.light_level = 1.0;
+        // An overdrive's own start work (Energy Rain's path, 10004100).
+        self.overdrive_start(t, h);
+        let Some(api) = h.api.as_deref_mut() else { return };
         log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
         api.sounds_cue(self.layout.oef2, 0, 1000);
         if t.layout.kind == Kind::Demi {
@@ -346,6 +352,8 @@ impl Effect {
                 Job::BladeTrail(n) => e.blade_trail(t, h, n),
                 Job::Lift => e.tornado_lift(t, h),
                 Job::Drop => e.tornado_drop(t, h),
+                Job::RainBeams => e.rain_beams_step(t, h),
+                Job::RainBounce => e.rain_bounce_step(t, h),
             }
         });
         // Tasks the jobs added go after the ones that were there.
@@ -372,8 +380,8 @@ impl Effect {
             }
             Callback::WeaponFollow => {
                 log::error!(
-                    "GAP: effect {}: the attacker's weapon element matrix (0x36c / 0x3b0, its point 0xe) the \
-                     glow follows is not computed in battle",
+                    "GAP: effect {}: the attacker's weapon element matrix (0x36c / 0x3b0) a part follows is not \
+                     computed in battle",
                     self.magic
                 );
             }

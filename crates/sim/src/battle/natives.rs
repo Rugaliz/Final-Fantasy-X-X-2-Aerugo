@@ -48,6 +48,8 @@ pub struct BattleGlobals {
     pub party_away: bool,
     /// The battle's own map centre (DAT 112a8d0, with DAT c9fd; native 70a5), else the map's (as float bits).
     pub map_centre: Option<[u32; 4]>,
+    /// The effect camera's buffer (DAT 1136b18, 16 words; effect API 0x82c writes it, 70c6 reads it).
+    pub camera_buf: [i32; 16],
     /// The battle menu on (7070 / 7071).
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
@@ -135,6 +137,7 @@ impl Default for BattleGlobals {
             menu_target_mode: 0,
             party_away: false,
             map_centre: None,
+            camera_buf: [0; 16],
             special_camera_on: true,
             last_fallen: 0,
             reported: Default::default(),
@@ -1830,6 +1833,16 @@ pub fn register(n: &mut Natives<Battle>) {
         call(|b, _| {
             b.globals.event_running = 0;
             Value::Int(0)
+        }),
+    );
+    // 70c6(i): word `i` of the effect camera's buffer (MsEffectGetCameraBuf; 0 past 16).
+    n.register(
+        0x70C6,
+        call(|b, c| {
+            let i = c.stack.pop_int();
+            Value::Int(
+                usize::try_from(i).ok().and_then(|i| b.globals.camera_buf.get(i).copied()).unwrap_or(0),
+            )
         }),
     );
     // 70a5(x, y, z): the battle's map centre (w 1).

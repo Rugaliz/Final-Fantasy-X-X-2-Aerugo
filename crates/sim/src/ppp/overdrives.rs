@@ -12,7 +12,7 @@
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
 //! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396), Tornado
-//! (magic_0397), Spiral Cut (magic_0390), Slice & Dice (magic_0391).
+//! (magic_0397), Spiral Cut (magic_0390), Slice & Dice (magic_0391), Energy Rain (magic_0392).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -28,6 +28,7 @@ pub enum Overdrive {
     Tornado,
     SpiralCut,
     SliceDice,
+    EnergyRain,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -85,6 +86,14 @@ pub enum Handler {
     /// Slice & Dice (magic_0391).
     SliceStart,
     SliceRun,
+    /// Energy Rain (magic_0392).
+    RainRise,
+    RainRun,
+    RainJump,
+    RainAir,
+    RainFlash,
+    RainBeams,
+    RainFinale,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -154,6 +163,14 @@ impl Overdrive {
             (Overdrive::SliceDice, 0x1000_2a20) => SliceStart,
             (Overdrive::SliceDice, 0x1000_3990) => SliceRun,
             (Overdrive::SliceDice, 0x1000_31a0) => AfterImageOff,
+            (Overdrive::EnergyRain, 0x1000_1e10) => AfterImageOn,
+            (Overdrive::EnergyRain, 0x1000_1e50) => RainRise,
+            (Overdrive::EnergyRain, 0x1000_3c30) => RainRun,
+            (Overdrive::EnergyRain, 0x1000_3a40) => RainJump,
+            (Overdrive::EnergyRain, 0x1000_21d0) => RainAir,
+            (Overdrive::EnergyRain, 0x1000_2530) => RainFlash,
+            (Overdrive::EnergyRain, 0x1000_2950) => RainBeams,
+            (Overdrive::EnergyRain, 0x1000_3400) => RainFinale,
             _ => return None,
         })
     }
@@ -245,6 +262,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
+        ),
+        392 => (
+            OverdriveLayout { kind: Overdrive::EnergyRain, script: 0x1000_a7f0, dim_scale: 0 },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_c940, table: 0x1000_a028, work: 0x100d_6a90, work_size: 0x4_0000 },
         ),
         397 => (
             OverdriveLayout { kind: Overdrive::Tornado, script: 0x1000_96f0, dim_scale: 0x1000_82b8 },
@@ -357,6 +390,63 @@ pub struct OverdriveState {
     pub gravity: i32,
     /// Slice & Dice's runner.
     pub slice: Slice,
+    /// Energy Rain's path, beams and bounces.
+    pub rain: Rain,
+}
+
+/// Energy Rain's path (its driver block): the battle's own entry (+0x539c), the target it starts from (+0x537c)
+/// and the aim to it (+0x5378); the attacker's place (+0xf70), the run's end (+0xf80), the jump's end (+0xf90),
+/// the air point (+0xfa0) and the targets' centre (+0xfc0); the jump's step (+0xfd0), the pitch and turn toward the
+/// centre (+0xfb0 / +0xfb4); the frames left and in all of the run, the jump and the rise (+0x5380.., +0x5388,
+/// +0x538c..); where the held attacker is (+0xf60) and its turn (+0xf54); the beams and the bounces.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rain {
+    pub battle: i32,
+    pub target: i32,
+    pub aim: f32,
+    pub place: [f32; 4],
+    pub run_to: [f32; 4],
+    pub jump_to: [f32; 4],
+    pub air_to: [f32; 4],
+    pub centre: [f32; 4],
+    pub step: [f32; 4],
+    pub pitch: f32,
+    pub air_turn: f32,
+    pub run: (i32, i32),
+    pub jump: i32,
+    pub air: (i32, i32),
+    pub held: [f32; 4],
+    pub held_turn: f32,
+    pub beams: Vec<Beam>,
+    pub bounces: Vec<Bounce>,
+}
+
+/// An Energy Rain beam (0x3a0 bytes at +0x1200): its curve's start, bend and end, its frames left and in all,
+/// the trail's length.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Beam {
+    pub start: [f32; 4],
+    pub mid: [f32; 4],
+    pub end: [f32; 4],
+    pub frames: i32,
+    pub total: i32,
+    pub trail: i32,
+}
+
+/// A target Energy Rain bounces (0xe0 bytes at +0x4c10): its slot, frames left and in all, whether it moves (not
+/// fixed in place), its rise (+0x34 from its place), velocity and lift, its tumble's turns.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Bounce {
+    pub slot: u8,
+    pub frames: i32,
+    pub total: i32,
+    pub free: bool,
+    pub height: f32,
+    pub velocity: f32,
+    pub lift: f32,
+    pub spin: f32,
+    pub pitch: f32,
+    pub roll: f32,
 }
 
 /// Slice & Dice's runner (its block +0x280 of the driver's): the battle's own path (+0xba8: its index in the
@@ -492,6 +582,7 @@ impl OverdriveState {
             arc: 0.0,
             gravity: 0,
             slice: Slice::default(),
+            rain: Rain::default(),
         }
     }
 }
@@ -626,8 +717,26 @@ impl Effect {
             // 10003d10: the group's programs patched (10003e40), 100013c0 (the battle's path, the circle, the
             // targets' push weight −1), the timeline task (10001310), the sprite pool (10005a70, kind 0), the parts
             // task (10001380).
+            // 10003d60: the group's programs patched (10004070, kind 0x3520), the limit read now, the attacker's
+            // turn toward its target (0x864: mode 2 over 10, slowing 4), the timeline task (100013c0), the parts
+            // task (10001460).
+            Overdrive::EnergyRain => {
+                self.patch_programs(0x3520);
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                od.limit = api.damage_limit(t.id as u8, first) != 0;
+                let slot = t
+                    .frame
+                    .targets
+                    .slots
+                    .get(od.rain.target as usize)
+                    .copied()
+                    .unwrap_or(t.frame.targets.attacker);
+                api.turn(t.frame.targets.attacker, 2, 0, slot, 10, 4);
+                t.frame.tasks.add(1, Job::Timeline);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
             Overdrive::SliceDice => {
-                self.slice_patch_programs();
+                self.patch_programs(0x3420);
                 self.slice_set_up(t, &mut od, api);
                 t.frame.tasks.add(1, Job::Timeline);
                 od.sprites = Some(super::timeline::SpritePool::new());
@@ -657,7 +766,17 @@ impl Effect {
             if ended && motions {
                 od.ended = true;
                 let lit = matches!(od.layout.kind, Overdrive::DragonFang | Overdrive::SpiralCut);
-                let own_end = matches!(od.layout.kind, Overdrive::SpiralCut | Overdrive::SliceDice);
+                let own_end = matches!(
+                    od.layout.kind,
+                    Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain
+                );
+                if od.layout.kind == Overdrive::EnergyRain {
+                    // 100014a0: the attacker let go; the beams' shapes given back (10004830).
+                    if let Some(api) = h.api.as_deref_mut() {
+                        api.hold_body(t.frame.targets.attacker, false);
+                    }
+                    log::trace!("effect {}: the beams' trail shapes are released", self.magic);
+                }
                 if od.layout.kind == Overdrive::SliceDice {
                     // 10001310's end: the targets' push weight back (10001630 with 1), the sprites given back
                     // (10006140).
@@ -706,7 +825,9 @@ impl Effect {
         let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
         // Spiral Cut's and Slice & Dice's parts tasks (100013f0, 10001380) have no pause test.
         let paused = h.api.as_deref().is_some_and(|a| a.effect_pause());
-        if paused && !matches!(kind, Some(Overdrive::SpiralCut | Overdrive::SliceDice)) {
+        if paused
+            && !matches!(kind, Some(Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain))
+        {
             return TaskEnd::Keep;
         }
         // Slice & Dice's also waits for its sprites (101fd9c4).
@@ -1231,6 +1352,26 @@ impl Effect {
             Handler::SpiralLeap => self.spiral_leap(t, od, h),
             Handler::LeapStep => self.spiral_leap_step(t, od, h),
             Handler::SpiralStrike => self.spiral_strike(t, od, h),
+            Handler::RainRise => self.rain_rise(t, od, h),
+            Handler::RainRun => self.rain_run(t, od),
+            Handler::RainJump => self.rain_jump(t, od, h),
+            Handler::RainAir => self.rain_air(t, od, h),
+            Handler::RainFlash => {
+                // 10002530: a white fade from 0x80 over 30 after 24.
+                od.fades.push(Fade {
+                    from: [0xff, 0xff, 0xff, 0x80],
+                    to: [0xff, 0xff, 0xff, 0],
+                    delay: 0x18,
+                    left: 0x1e,
+                    frames: 0x1e,
+                    hold: 0,
+                    blend: 0x48,
+                });
+                let n = od.fades.len() - 1;
+                t.frame.tasks.add(0, Job::Fade(n));
+            }
+            Handler::RainBeams => self.rain_beams(t, od, h),
+            Handler::RainFinale => self.rain_finale(t, od, h),
             Handler::SliceStart => self.slice_start(t, od, h),
             Handler::SliceRun => self.slice_run(t, od, h),
             Handler::Blades => {
@@ -2492,9 +2633,10 @@ impl Effect {
         self.add_light(t, 0.5, 1.0, 0x1e, 0x23);
     }
 
-    /// 10003e40: the particle group's programs patched once at the set-up — in every record, a program of kind
-    /// 0x3420 (low 14 bits of its word +0x10) whose data byte +4 is 'H' becomes 'D'.
-    fn slice_patch_programs(&mut self) {
+    /// The particle group's programs patched once at the set-up (Slice & Dice 10003e40 with kind 0x3420, Energy
+    /// Rain 10004070 with 0x3520): in every record, a program of `kind` (low 14 bits of its word +0x10) whose data
+    /// byte +4 is 'H' becomes 'D'.
+    fn patch_programs(&mut self, kind: u32) {
         let group = self.group;
         let count = self.space.u16(group + 10);
         let list = self.space.u32(group + 0x18);
@@ -2508,7 +2650,7 @@ impl Effect {
                 let off = self.space.u16(rec + 0x10 + e * 8) as i16 as i32 as u32;
                 let at = rec.wrapping_add(off);
                 let data = self.space.u32(rec.wrapping_add(off).wrapping_add(4)).wrapping_add(at);
-                if self.space.u32(at + 0x10) & 0x3fff == 0x3420 && self.space.u8(data + 4) == b'H' {
+                if self.space.u32(at + 0x10) & 0x3fff == kind && self.space.u8(data + 4) == b'H' {
                     self.space.set_u8(data + 4, b'D');
                 }
             }
@@ -2993,6 +3135,422 @@ impl Effect {
         s.facing = facing;
         s.aim = aim;
         s.side = a2 < aim;
+    }
+
+    /// An overdrive's own work in the start entry: Energy Rain's path (10004100).
+    pub(super) fn overdrive_start(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::EnergyRain {
+            self.rain_path(t, &mut od, h);
+        }
+        t.overdrive = Some(od);
+    }
+
+    /// Energy Rain's path (10004100, at the start): from the attacker's place, toward the target nearest it
+    /// (3D, 10001540): the run to its reach + 20 before it at the attacker's height (frames: the distance over 3,
+    /// at least 9; 10001730), the jump to its point 1 lifted 5 (half the distance, 9..15 frames; 10001920), the
+    /// rise to 80 above (30 in the battles listed at 1000a8c8) its reach + 50 before it (half the distance, at least
+    /// 35 frames), turned to the targets' centre (on the first target's ground; the attacker's height in battle
+    /// 0x18b0046; 10001aa0); the camera buffer: the target, the three frame counts (0x82c).
+    fn rain_path(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let label_list = 0x1000_a8c8;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let place = [at[0], at[1], at[2], 1.0];
+        let label = api.battle_label();
+        let mut battle = -1;
+        let mut k = 0u32;
+        loop {
+            let v = self.space.u32(label_list + 4 * k);
+            if v == u32::MAX {
+                break;
+            }
+            if v == label {
+                battle = k as i32;
+                break;
+            }
+            k += 1;
+        }
+        let pos = |api: &dyn super::sdk::EffectApi, i: i32| -> [f32; 4] {
+            let p = api.chr_position(t.frame.targets.handle(i));
+            [p[0], p[1], p[2], 1.0]
+        };
+        let (mut target, mut best) = (0i32, 10000.0f32);
+        for i in 0..t.frame.targets.slots.len() as i32 {
+            let p = pos(api, i);
+            let (dx, dy, dz) = (place[0] - p[0], place[1] - p[1], place[2] - p[2]);
+            let d = ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32;
+            if d < best {
+                target = i;
+                best = d;
+            }
+        }
+        let tp = pos(api, target);
+        let aim = turned(((tp[2] - at[2]) as f64).atan2((tp[0] - at[0]) as f64) as f32);
+        let slot = t.frame.targets.slots.get(target as usize).copied().unwrap_or(0xff);
+        let reach = api.reach(slot);
+        // 10001730.
+        let d = turned_by(aim, [0.0, 0.0, reach + 20.0, 1.0]);
+        let run_to = [tp[0] + d[0], place[1], tp[2] + d[2], 1.0];
+        let (dx, dz) = (place[0] - run_to[0], place[2] - run_to[2]);
+        let dist = ((0.0f32 + dx * dx + dz * dz) as f64).sqrt() as f32;
+        let run = ((dist / 3.0) as i32).max(9);
+        // 10001920.
+        let mut jump_to = api.chr_point(t.frame.targets.handle(target), 1);
+        jump_to[3] = 1.0;
+        jump_to[1] += 5.0;
+        let (dx, dy, dz) = (run_to[0] - jump_to[0], run_to[1] - jump_to[1], run_to[2] - jump_to[2]);
+        let dist = ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32;
+        let jump = ((dist * 0.5) as i32).clamp(9, 0xf);
+        let n = 1.0 / jump as f32;
+        let step =
+            [n * (jump_to[0] - run_to[0]), n * (jump_to[1] - run_to[1]), (jump_to[2] - run_to[2]) * n, 0.0];
+        // 10001aa0.
+        let rise = if battle != -1 { -30.0 } else { -80.0 };
+        let d = turned_by(aim, [0.0, rise, reach + 50.0, 1.0]);
+        let air_to = [tp[0] + d[0], place[1] + d[1], tp[2] + d[2], 1.0];
+        let (dx, dy, dz) = (jump_to[0] - air_to[0], jump_to[1] - air_to[1], jump_to[2] - air_to[2]);
+        let dist = ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32;
+        let air = ((dist * 0.5) as i32).max(0x23);
+        let n = t.frame.targets.slots.len() as f32;
+        let mut sum = [0.0f32; 3];
+        for i in 0..t.frame.targets.slots.len() as i32 {
+            let p = pos(api, i);
+            sum = [p[0] + sum[0], p[1] + sum[1], p[2] + sum[2]];
+        }
+        let mut centre = [sum[0] / n, sum[1] / n, sum[2] / n, 1.0];
+        centre[1] = if label == 0x018b_0046 { place[1] } else { api.chr_ground(t.frame.targets.handle(0)) };
+        let (cx, cz) = (centre[0] - air_to[0], centre[2] - air_to[2]);
+        let level = ((cz * cz + cx * cx) as f64).sqrt();
+        let pitch = (f64::from(centre[1] - air_to[1])).atan2(level) as f32;
+        let air_turn = turned((cz as f64).atan2(cx as f64) as f32);
+        api.set_camera_buf(0, i32::from(slot));
+        api.set_camera_buf(1, run);
+        api.set_camera_buf(2, jump);
+        api.set_camera_buf(3, air);
+        od.rain = Rain {
+            battle,
+            target,
+            aim,
+            place,
+            run_to,
+            jump_to,
+            air_to,
+            centre,
+            step,
+            pitch,
+            air_turn,
+            run: (run, run),
+            jump,
+            air: (air, air),
+            held: place,
+            held_turn: 0.0,
+            beams: Vec::new(),
+            bounces: Vec::new(),
+        };
+    }
+
+    /// Energy Rain's rise (10001e50): part 7 (scale 0.15) at the attacker 0.5 up, turned to the aim; the attacker
+    /// held by the effect (0x348) at its place (+0xd10, turned by the aim).
+    fn rain_rise(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let scale = self.file_f32(0x1000_9374);
+        let mut p = self.start_sdk_part(h, 7, scale, 0, None::<Callback>);
+        p.offset = od.rain.place;
+        p.offset[1] -= 0.5;
+        p.turn[1] = od.rain.aim;
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.rain.held_turn = od.rain.aim;
+        od.rain.held = od.rain.place;
+        if let Some(api) = h.api.as_deref_mut() {
+            api.hold_body(t.frame.targets.attacker, true);
+        }
+    }
+
+    /// Energy Rain's run (10003c30, the timeline's callback): over its frames the held place from the attacker's
+    /// place to the run's end (x, z); at 8 left the motions 1000a740; then the timeline on.
+    fn rain_run(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+        let r = &mut od.rain;
+        if r.run.0 > 0 {
+            r.run.0 -= 1;
+        }
+        let k = r.run.0 as f32 / r.run.1 as f32;
+        r.held[0] = r.run_to[0] * (1.0 - k) + r.place[0] * k;
+        r.held[2] = r.run_to[2] * (1.0 - k) + r.place[2] * k;
+        let (left, done) = (r.run.0, r.run.0 < 1);
+        if left == 8 {
+            Self::slice_motions(t, od, 0x1000_a740);
+        }
+        if done {
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// Energy Rain's jump (10003a40, the timeline's callback): the held place steps on; at 8 left the motions
+    /// 1000a7b8; at 1 part 6 (scale 0.25) at the jump's end, turned to the aim, its origin (0, −4, −6), the target's
+    /// damage motion (0xd); at the end the held place is the jump's end and the timeline on.
+    fn rain_jump(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let r = &mut od.rain;
+        if r.jump > 0 {
+            r.jump -= 1;
+        }
+        for k in 0..3 {
+            r.held[k] += r.step[k];
+        }
+        let left = r.jump;
+        if left == 8 {
+            Self::slice_motions(t, od, 0x1000_a7b8);
+        }
+        if left == 1 {
+            let scale = self.file_f32(0x1000_9378);
+            let mut p = self.start_sdk_part(h, 6, scale, 0, None::<Callback>);
+            p.offset = od.rain.jump_to;
+            p.turn[1] = od.rain.aim;
+            p.origin[1] = -4.0;
+            p.origin[2] = -6.0;
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            let slot = t
+                .frame
+                .targets
+                .slots
+                .get(od.rain.target as usize)
+                .copied()
+                .unwrap_or(t.frame.targets.attacker);
+            if let Some(api) = h.api.as_deref_mut() {
+                api.damage_motion(slot, 0xd, 1);
+            }
+        }
+        if left < 1 {
+            od.rain.held = od.rain.jump_to;
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// Energy Rain's rise into the air (100021d0, the timeline's callback): the held place along the curve (1.01,
+    /// 1.5, 1.0) from the jump's end to the air point, its turn toward the air turn; at 10 left the charge
+    /// (10002120: part 4 (scale 0.09) on the weapon's element 0, turned to the aim, its sounds 1000a7c8; the light
+    /// from 1.0 to 0.5 over 50); at the end the held place is the air point and the timeline on.
+    fn rain_air(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let r = &mut od.rain;
+        if r.air.0 > 0 {
+            r.air.0 -= 1;
+        }
+        let k = r.air.0 as f32 / r.air.1 as f32;
+        let w = [1.01, 1.5, 1.0];
+        for c in 0..3 {
+            r.held[c] = curve(k, r.jump_to[c], r.air_to[c], w);
+        }
+        let b = unwrap_near(r.held_turn, r.air_turn);
+        r.held_turn = wrap(r.held_turn * k + (1.0 - k) * b);
+        log::trace!("effect {}: the held attacker's matrix (10004da0) is the effect's own", self.magic);
+        let left = r.air.0;
+        if left == 10 {
+            let scale = self.file_f32(0x1000_936c);
+            let mut p = self.start_sdk_part(h, 4, scale, 0, None::<Callback>);
+            p.turn[1] = od.rain.aim;
+            p.each_frame = Some(Callback::WeaponFollow);
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: 0x1000_a7c8,
+                ..SoundSeq::default()
+            });
+            p.sounds = Some(t.frame.sounds.len() - 1);
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            self.add_light(t, 1.0, 0.5, 0x32, 0);
+        }
+        if left < 1 {
+            od.rain.held = od.rain.air_to;
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// Energy Rain's beams (10002950): sixteen from 8 before the held place (10 up) toward the targets' centre,
+    /// each ending at a point ±50 along a turn ±π about the aim (flattened by half), bent through a point a tenth
+    /// of the way on and up to 100 out along a random roll; 20 + rand() % 6 frames each (100025e0, kind 0); the
+    /// light from 0.5 to 0.5 (red 0.6) over 20 after 45.
+    fn rain_beams(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        use crate::chr::elements::{IDENTITY, apply4, mul, rot_x, rot_y, rot_z};
+        let r = &od.rain;
+        let d = turned_by(r.air_turn, [0.0, 0.0, -8.0, 1.0]);
+        let start = [r.held[0] + d[0], (r.held[1] + d[1]) - 10.0, r.held[2] + d[2], 1.0];
+        // The flattening matrix: z scaled by half (+0x28 of the unit matrix), turned to the air turn.
+        let flat = rot_y(
+            &{
+                let mut m = IDENTITY;
+                m[10] = 0.5;
+                m
+            },
+            r.air_turn,
+        );
+        let mut beams = Vec::with_capacity(16);
+        for _ in 0..16 {
+            let mut dummy = super::Part::default();
+            let along = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(50.0)) as f32;
+            let spin = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(std::f32::consts::PI)) as f32;
+            let m = mul(&flat, &rot_y(&IDENTITY, spin));
+            let o = apply4(&m, [0.0, 0.0, along, 1.0]);
+            let end = [r.centre[0] + o[0], r.centre[1] + o[1], r.centre[2] + o[2], 1.0];
+            let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+            let mut mid = [start[0] + dx * 0.1, start[1] + dy * 0.1, start[2] + dz * 0.1, 1.0];
+            let level = ((dz * dz + dx * dx) as f64).sqrt();
+            let pitch = (f64::from(dy)).atan2(level) as f32;
+            let yaw = turned((dz as f64).atan2(dx as f64) as f32);
+            let roll = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(std::f32::consts::PI)) as f32;
+            let m = rot_y(&rot_x(&rot_z(&IDENTITY, roll), pitch), yaw);
+            let out = self.run_part(h, false, &mut dummy, |r, _| r.vu_unit(100.0)) as f32;
+            let o = apply4(&m, [0.0, out, 0.0, 1.0]);
+            for c in 0..3 {
+                mid[c] += o[c];
+            }
+            let frames = h.crt.rand() % 6 + 0x14;
+            beams.push(Beam { start, mid, end, frames, total: frames, trail: 0x32 });
+        }
+        od.rain.beams = beams;
+        t.frame.tasks.add(0, Job::RainBeams);
+        self.add_light(t, 0.5, 0.5, 0x14, 0x2d);
+        if let Some(l) = t.lights.last_mut() {
+            l.to[0] = 0.6;
+        }
+        log::error!(
+            "GAP: effect {}: the beams' trail shapes (InitVFXRenderDataShp) are not drawn",
+            self.magic
+        );
+    }
+
+    /// The beams' frame (100025e0, kind 0): each along its curve (a cubic from its start through its bend to its
+    /// end) while frames are left, at its end part 1 (scale (1 + VU ±0.5) × 0.3) there, turned to the air turn,
+    /// 0.5 up; after it the trail halves a frame.
+    pub(super) fn rain_beams_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
+        let turn = od.rain.air_turn;
+        for n in 0..od.rain.beams.len() {
+            let b = &mut od.rain.beams[n];
+            if b.frames < 1 {
+                if b.trail > 0 {
+                    b.trail /= 2;
+                }
+                continue;
+            }
+            b.frames -= 1;
+            let end = b.end;
+            if b.frames == 0 {
+                let mut dummy = super::Part::default();
+                let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.5)) as f32;
+                let scale = (r + self.file_f32(0x1000_9384)) * self.file_f32(0x1000_937c);
+                let mut p = self.start_sdk_part(h, 1, scale, 0, None::<Callback>);
+                p.turn[1] = turn;
+                p.offset = end;
+                p.offset[1] -= 0.5;
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+        }
+        t.overdrive = Some(od);
+        TaskEnd::Keep
+    }
+
+    /// Energy Rain's finale (10003400): part 10 (the limit's part 3; scale 0.3) at the targets' centre 0.5 up,
+    /// turned to the air turn, with its sounds (1000a748 / 1000a760); a white fade 0x80 → 0 over 20; a shake
+    /// (x 0.2, y 3 → 1.5, 50 frames); every target held by the effect for 45 + rand() % 6 frames (4 for one fixed in
+    /// place) while it bounces up and tumbles (10003180), its hits landing as it is let go; the light from 0.5
+    /// (red 0.6) to 1.0 over 30 after 50; the after-image off.
+    fn rain_finale(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let (record, events) = if od.limit { (3, 0x1000_a760) } else { (10, 0x1000_a748) };
+        let scale = self.file_f32(0x1000_937c);
+        let mut p = self.start_sdk_part(h, record, scale, 0, None::<Callback>);
+        p.turn[1] = od.rain.air_turn;
+        p.offset = od.rain.centre;
+        p.offset[1] -= 0.5;
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events, ..SoundSeq::default() });
+        p.sounds = Some(t.frame.sounds.len() - 1);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.fades.push(Fade {
+            from: [0x80; 4],
+            to: [0x80, 0x80, 0x80, 0],
+            delay: 0,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        let n = od.fades.len() - 1;
+        t.frame.tasks.add(0, Job::Fade(n));
+        od.shakes.push(Shake {
+            x: [0.0, 0.2, 0.0],
+            y: [3.0, 1.5, 0.0],
+            t: 0.0,
+            step: f32::from_bits(0x3ca3_d70a),
+            delay: 0,
+            frames: 0x32,
+            flags: 3,
+        });
+        let s = od.shakes.len() - 1;
+        t.frame.tasks.add(1, Job::Shake(s));
+        od.rain.bounces.clear();
+        for (i, &slot) in t.frame.targets.slots.clone().iter().enumerate() {
+            let Some(api) = h.api.as_deref_mut() else { return };
+            api.hold_body(slot, true);
+            let frames = h.crt.rand() % 6 + 0x2d;
+            let Some(api) = h.api.as_deref_mut() else { return };
+            let free = !api.fixed_body(slot);
+            let mut b = Bounce { slot, frames, total: frames, free, ..Bounce::default() };
+            if free {
+                b.velocity = -4.0;
+                b.lift = -4.0 / (frames as f32 * -0.5);
+                b.spin = if h.crt.rand() & 1 == 0 { 6.283_185_5 } else { -6.283_185_5 };
+                let mut dummy = super::Part::default();
+                b.pitch = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.314_159_3)) as f32;
+                b.roll = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(1.570_796_4)) as f32;
+                log::trace!(
+                    "effect {}: target {i}'s tumble test (reach, 0x5b0 height) is visual",
+                    self.magic
+                );
+            } else {
+                b.frames = 4;
+            }
+            od.rain.bounces.push(b);
+        }
+        t.frame.tasks.add(1, Job::RainBounce);
+        self.add_light(t, 0.5, 1.0, 0x1e, 0x32);
+        if let Some(l) = t.lights.last_mut() {
+            l.from[0] = 0.6;
+        }
+        if let Some(api) = h.api.as_deref_mut() {
+            api.after_image_off(od.after_image);
+        }
+        od.after_image = u32::MAX;
+    }
+
+    /// The targets' bounce (10003180, kind 1): each target's frames down (a free one rising by its velocity, its
+    /// tumble easing in: the effect's own matrix); at its end let go (10004ce0) and the attacker's hits on it land.
+    pub(super) fn rain_bounce_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        for b in &mut od.rain.bounces {
+            if b.frames < 1 {
+                continue;
+            }
+            b.frames -= 1;
+            if b.free {
+                b.velocity += b.lift;
+                b.height += b.velocity;
+                log::trace!("battle: slot {:#x} bounces {} (the effect's own matrix)", b.slot, b.height);
+            }
+            if b.frames == 0
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                api.hold_body(b.slot, false);
+                api.set_damage_all(t.frame.targets.attacker, i32::from(b.slot), 0);
+            }
+        }
+        TaskEnd::Keep
     }
 }
 

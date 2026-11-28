@@ -146,6 +146,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_move_flag(&mut self, slot: u8, flag: u8);
     /// 0x490 (782ae0): the battle's centre (native 70a5's, else MsGetMapCenter).
     fn battle_centre(&self) -> [f32; 4];
+    /// 0x82c (7b7f30): word `i` of the effect camera's buffer (DAT 1136b18).
+    fn set_camera_buf(&mut self, i: u32, v: i32);
+    /// 0x864 (795eb0): the slot's facing turn (moves::turn).
+    fn turn(&mut self, slot: u8, mode: u8, delay: u8, other: u8, frames: i32, slow: i32);
+    /// 0x610 (78ca20): the slot's damage motion.
+    fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32);
     /// 0x480 MsGetBattleList(kind).
     fn battle_list(&self, kind: u32) -> Vec<u8>;
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).
