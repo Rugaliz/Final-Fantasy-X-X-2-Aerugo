@@ -109,6 +109,8 @@ pub struct FieldView {
     battle_pick: Option<([u16; 2], String)>,
     /// A lost battle ended the game (the stand-in for the game-over screen is shown).
     game_over: bool,
+    /// The result typed for an overdrive's input window (count, gained, base).
+    overdrive_input: (i32, f32, f32),
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -272,6 +274,7 @@ impl FieldView {
             session: None,
             battle_pick: None,
             game_over: false,
+            overdrive_input: (0, 0.0, 1.0),
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -792,6 +795,8 @@ impl FieldView {
             let mut chosen: Option<u16> = None;
             let mut skip = false;
             let mut back = false;
+            let mut give = false;
+            let overdrive = s.event.battle_overdrive_window();
             let mut pick = self.battle_pick.take();
             egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
                 ui.label(format!(
@@ -863,8 +868,23 @@ impl FieldView {
                         }
                     }
                 }
+                // The technique's input window (891101 / 892020 / 892544) is not ported: this asks for its result.
+                if let Some((slot, kind)) = overdrive {
+                    ui.separator();
+                    ui.label(format!(
+                        "Overdrive input for slot {slot:#04x} (kind {kind:#04x}; the window is not ported):"
+                    ));
+                    ui.add(egui::DragValue::new(&mut self.overdrive_input.0).prefix("count "));
+                    ui.add(egui::DragValue::new(&mut self.overdrive_input.1).speed(0.1).prefix("gained "));
+                    ui.add(egui::DragValue::new(&mut self.overdrive_input.2).speed(0.1).prefix("base "));
+                    give = ui.button("Give the result").clicked();
+                }
                 skip = ui.button("End the battle (host)").clicked();
             });
+            if give {
+                let (n, g, base) = self.overdrive_input;
+                s.event.battle_overdrive_result(n, g, base);
+            }
             if back {
                 pick = None;
             }

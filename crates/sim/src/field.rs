@@ -3143,6 +3143,29 @@ impl Event {
         self.state.battle_state.as_ref().and_then(|b| b.commands.awaiting_input)
     }
 
+    /// An overdrive's input window open (the slot and the technique's input kind, kernel +0x58): the command
+    /// waits for [`Event::battle_overdrive_result`].
+    pub fn battle_overdrive_window(&self) -> Option<(u8, u8)> {
+        self.state.battle_state.as_ref().and_then(|b| b.commands.overdrive_window)
+    }
+
+    /// The overdrive window's result (7b0470): the count (0 failed; Fury's spells cast), and the timed bonus's
+    /// gained and base values.
+    pub fn battle_overdrive_result(&mut self, count: i32, gained: f32, base: f32) {
+        if let Some(b) = self.state.battle_state.as_mut() {
+            crate::battle::overdrive::window_result(b, count, gained, base);
+        }
+    }
+
+    /// Whether a record's overdrive gauge is full.
+    pub fn battle_overdrive_full(&self, slot: usize) -> bool {
+        use crate::battle::records::{self as r, Fields};
+        self.battle_state().is_some_and(|b| {
+            let rec = b.records.get(slot);
+            rec.u8_at(r::OVERDRIVE_MAX) != 0 && rec.u8_at(r::OVERDRIVE) >= rec.u8_at(r::OVERDRIVE_MAX)
+        })
+    }
+
     /// The player's command for the waiting character (what the battle menu returns).
     /// `command` is the menu entry and what its window chose (0xff for an entry with none).
     pub fn battle_command(&mut self, command: [u16; 2], targets: u32) {

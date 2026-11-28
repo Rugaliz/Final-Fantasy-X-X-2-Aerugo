@@ -75,7 +75,7 @@ pub fn command_effect(
                 rec.set_u16(r::EQUIP_NEW, second & 0xfff);
             }
         }
-        0x3117 | 0x3118 => summon(b, slot as u8, second as u8),
+        0x3117 | 0x3118 => summon(b, save, slot as u8, second as u8),
         0x3018 => {
             b.globals.positions_wait = true;
             let rec = b.records.get_mut(slot);
@@ -244,7 +244,10 @@ pub fn command_end(b: &mut Battle, slot: usize) {
         after::RAISED => b.globals.positions_wait = true,
         2 => return_summon(b, false),
         3 => return_summon(b, true),
-        1 => log::error!("GAP: battle aeon places after a call (MsSetChrPosAfterSummon) are not ported"),
+        1 => {
+            b.globals.aeon_entering = false;
+            positions_after_summon(b);
+        }
         _ => {}
     }
     let rec = b.records.get_mut(slot);
@@ -261,7 +264,7 @@ pub fn command_end(b: &mut Battle, slot: usize) {
 /// 7adf90: `summoner` calls `aeon`: who was on the field is kept (+0xdc9) and the party as it is (to return
 /// to), the rest of the front line leaves, then the aeon (the Magus Sisters all three) comes in for the
 /// summoner (MsExchangeChr's summon branch); the monsters face it (MsDefenseEndProcess).
-pub fn summon(b: &mut Battle, summoner: u8, aeon: u8) {
+pub fn summon(b: &mut Battle, save: &mut [u8], summoner: u8, aeon: u8) {
     b.globals.aeon_out = true;
     for s in 0..r::PARTY_SLOTS {
         let rec = b.records.get_mut(s);
@@ -290,9 +293,7 @@ pub fn summon(b: &mut Battle, summoner: u8, aeon: u8) {
         exchange(b, summoner, aeon, 1, false);
     }
     defense_end(b);
-    log::error!(
-        "GAP: battle the aeon's entrance command (7ae1a0: 0x3100, its kernel record patched) is not ported"
-    );
+    entrance(b, save, aeon, summoner, 0);
 }
 
 /// MsReturnSummon: the aeons go (their overdrives back from the call, MsUseChrMpLimit; with `raise` a fallen
@@ -364,4 +365,104 @@ fn defense_end(b: &mut Battle) {
         }
     }
     log::trace!("battle: MsDefenseEndProcess's facing and motions are not modelled");
+}
+
+/// 7af060: an aeon's effect for its entrance (`mode` 0: the first one, or once it has come before (its Summon
+/// Aeon command, 0x3100, learned) the other, unless the save's short-summon option, save +0x3d0c bit 11), its
+/// return with a raise (1) or its dismissal (2); with the music bit and what the command's end does (1, 3, 2).
+fn entrance_effect(save: &[u8], aeon: usize, mode: u8) -> (u16, u8, u8) {
+    let Some(e) = crate::traced_tables::AEON_ENTRANCES.get(aeon.wrapping_sub(8)) else { return (0, 0, 0) };
+    let at = |k: usize| (u16::from_le_bytes([e[4 * k], e[4 * k + 1]]), e[4 * k + 2]);
+    match mode {
+        0 => {
+            let short = save.u32_at(SAVE_OPTIONS) & 0x800 != 0;
+            let k = if !short && crate::stats::has_command(save, aeon, 0x3100) { 1 } else { 0 };
+            let (v, m) = at(k);
+            (v, m, 1)
+        }
+        1 => {
+            let (v, m) = at(2);
+            (v, m, 3)
+        }
+        _ => {
+            let (v, m) = at(3);
+            (v, m, 2)
+        }
+    }
+}
+
+/// The save's option bits (+0x3d0c).
+const SAVE_OPTIONS: usize = 0x3d0c;
+
+/// 7ae1a0: the aeon's entrance (`mode` 0), return with a raise (1) or dismissal (2), as its command 0x3100 on
+/// `by`: the kernel record patched (its effect +0x10 / +0x12, the fallen as targets +0x1a bit 6, +0x1c bit 27
+/// and the music bit 30, its motion +0x15: 0x11, 2, 0x16), an input right after `by`'s (started) and the
+/// command after `by`'s current one, its end kind in +6; the entrance swaps the party lists while it plays
+/// (7ade10).
+pub fn entrance(b: &mut Battle, save: &mut [u8], aeon: u8, by: u8, mode: u8) {
+    let (effect, music, end_kind) = entrance_effect(save, usize::from(aeon), mode);
+    b.records.get_mut(usize::from(aeon)).set_u8(0xdf2, 0);
+    if let Some(t) = b.tables.as_mut()
+        && let Some(k) = std::sync::Arc::make_mut(t).command.record_bytes_mut(0x100)
+    {
+        let v = k.u16_at(0x1a) | 0x40;
+        k.set_u16(0x1a, v);
+        let f = k.u32_at(0x1c);
+        let f = ((u32::from(music) << 30 ^ f) & 0x4000_0000 ^ f) | 0x800_0000;
+        k.set_u32(0x1c, f);
+        k.set_u16(0x10, effect);
+        k.set_u16(0x12, effect);
+        k.set_u8(0x15, [0x11, 2, 0x16][usize::from(mode.min(2))]);
+    }
+    let mut priority = 0u8;
+    if mode == 0 {
+        swap_party(b);
+        b.globals.aeon_entering = true;
+    } else if mode == 2 && b.records.get(usize::from(aeon)).u8_at(0x3f9) != 0 {
+        priority = 0x40;
+    }
+    let mut record = [0u8; super::commands::COMMAND_SIZE];
+    record[3] = 1;
+    record.set_u16(8, 0x3100);
+    record.set_u32(0x10, 1 << (by & 0x1f));
+    super::turns::insert_input(b, aeon, priority, 0, 1, by, true);
+    super::commands::insert_command(b, save, aeon, &record, end_kind, priority, 1, 0, by);
+}
+
+/// 7ade10: the front line, the reserve order and who is on the field (+0xdc8 / +0xdc9) traded with the ones
+/// kept at the call.
+pub fn swap_party(b: &mut Battle) {
+    let (front, reserve) = b.called_from;
+    let mut kept = [0xffu8; 0x11];
+    kept.copy_from_slice(&b.reserve_order[..0x11]);
+    b.called_from = (b.front_line, kept);
+    b.front_line = front;
+    b.reserve_order[..0x11].copy_from_slice(&reserve);
+    for s in 0..r::PARTY_SLOTS {
+        let rec = b.records.get_mut(s);
+        let (a, k) = (rec.u8_at(r::ACTIVE), rec.u8_at(0xdc9));
+        rec.set_u8(r::ACTIVE, k);
+        rec.set_u8(0xdc9, a);
+    }
+}
+
+/// MsSetChrPosAfterSummon (the entrance's end, +0xdea 1): the front line's waiting states cleared and shown
+/// again, the summoner (DAT c9e9) set back (+0x4fd = 0xd). The places and motions are not modelled.
+fn positions_after_summon(b: &mut Battle) {
+    for i in 0..7 {
+        let s = b.front_line[i];
+        if s == 0xff {
+            continue;
+        }
+        let rec = b.records.get_mut(usize::from(s));
+        for at in [0x508, 0x6df, 0x42e, 0x415] {
+            rec.set_u8(at, 0);
+        }
+        super::natives::set_visible(b, usize::from(s), 1, 1);
+    }
+    let summoner = b.globals.summoner;
+    if usize::from(summoner) < r::FULL_SLOTS {
+        b.records.get_mut(usize::from(summoner)).set_u8(0x4fd, 0xd);
+    }
+    log::trace!("battle: MsSetChrPosAfterSummon's places, facing and motions are not modelled");
 }

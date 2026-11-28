@@ -77,6 +77,7 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         b.globals.positions_wait = false;
         log::trace!("battle: 795c40's places are not modelled");
     }
+    super::overdrive::learning(b, save);
     // 791190: nothing while a battle event runs (and the other holds the frame keeps).
     if b.globals.event_running != 0 || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;

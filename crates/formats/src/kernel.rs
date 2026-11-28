@@ -195,6 +195,14 @@ impl KernelTable {
         Some(Record { id, segment: si, bytes: &self.data[start..start + s.record_size] })
     }
 
+    /// A record's bytes to change (the game patches a few kernel records in memory).
+    pub fn record_bytes_mut(&mut self, id: u32) -> Option<&mut [u8]> {
+        let s = self.segments.iter().find(|s| (s.first_id..=s.last_id).contains(&id))?;
+        let start = s.data_offset + (id - s.first_id) as usize * s.record_size;
+        let size = s.record_size;
+        self.data.get_mut(start..start + size)
+    }
+
     /// Bytes of the string a text field points at (without its NUL).
     pub fn text(&self, record: &Record<'_>, field_offset: usize) -> Option<&[u8]> {
         let pool = self.segments[record.segment].text_pool?;

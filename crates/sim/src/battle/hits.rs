@@ -590,7 +590,7 @@ pub fn can_act(rec: &[u8], on_field: bool, free: bool, steady: bool) -> bool {
 
 /// 789740: the target's HP / MP / CTB at the calculation, then `hits` hits after the buffer's.
 #[allow(clippy::too_many_arguments)]
-fn calculate_target(
+pub(crate) fn calculate_target(
     ctx: &mut Context<'_>,
     b: &mut Battle,
     attacker: usize,

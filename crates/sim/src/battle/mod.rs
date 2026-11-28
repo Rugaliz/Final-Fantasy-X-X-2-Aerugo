@@ -121,7 +121,7 @@ pub mod formation {
 }
 
 /// The kernel tables a battle reads.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BattleTables {
     pub command: KernelTable,
     pub ply_rom: KernelTable,

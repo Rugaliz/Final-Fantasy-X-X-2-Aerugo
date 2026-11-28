@@ -52,6 +52,8 @@ pub struct BattleGlobals {
     /// (DAT c9e8, 0 none).
     pub aeon_out: bool,
     pub called_aeon: u8,
+    /// An aeon's entrance plays (the party lists traded, 7ade10, until its effect starts).
+    pub aeon_entering: bool,
     /// An aeon whose party falls does not return (DAT ca11, 7118).
     pub aeon_stays: bool,
     /// The battle's escape rule (DAT c9ff, 70a6): 1 escapes fail, 2 they always work, else a roll.
@@ -62,8 +64,10 @@ pub struct BattleGlobals {
     pub poisoned: u8,
     /// Battle 0x159/0: slot 0x14 has been hit, so slot 0x15 cannot fall (DAT c421ec, kept by 78e230).
     pub first_monster_hit: bool,
-    /// An overdrive mode was learned this battle (DAT c02b).
+    /// Something was learned to announce (DAT c02b: an overdrive mode's count reached, or Tidus's technique,
+    /// DAT c94a, 0 none).
     pub mode_learned: bool,
+    pub learned_command: u16,
     /// The command choice's GAP has been reported.
     pub choice_reported: bool,
     /// The command effects' GAP has been reported.
@@ -89,9 +93,11 @@ impl Default for BattleGlobals {
             aeon_out: false,
             called_aeon: 0,
             aeon_stays: false,
+            aeon_entering: false,
             positions_wait: false,
             first_monster_hit: false,
             mode_learned: false,
+            learned_command: 0,
             monsters_fallen: 0,
             guards_on: true,
             event_running: 0,
