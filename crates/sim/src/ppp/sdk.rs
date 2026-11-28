@@ -362,6 +362,18 @@ impl Effect {
         SdkPart::new(part, callback_frame, at_frame)
     }
 
+    /// A part taken out of the part list when it is in it (10003a70) and freed (0xb24), no longer live. False
+    /// when it was not listed.
+    pub fn free_sdk_part<J, C>(&mut self, f: &mut Frame<J, C>, h: &mut Host, i: usize) -> bool {
+        let Some(k) = f.order.iter().position(|&x| x == i) else { return false };
+        f.order.remove(k);
+        let mut part = f.parts[i].part;
+        self.run_part(h, false, &mut part, |r, part| part.free(r));
+        f.parts[i].part = part;
+        f.parts[i].flags &= 0x7fff;
+        true
+    }
+
     /// The parts task's step (10002230 / 10001cf0): every live part not held, once its delay has run out, runs
     /// its every-frame callback, then (on its callback frame) its one-frame callback; is placed (the frame from
     /// its placement mode, its rows scaled by the part's scale, at its offset plus its turned origin; the camera

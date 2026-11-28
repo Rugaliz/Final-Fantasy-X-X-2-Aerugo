@@ -66,15 +66,22 @@ pub enum Job {
     Flight,
     Sprites,
     FollowSounds(usize),
+    /// Banishing Blade: a blade's flight along its path and its trail (its record).
+    BladeTrail(usize),
 }
 
 /// The callbacks a toolkit driver gives its parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callback {
-    /// Demi: the hits on every target land (78d980 with −5).
-    DemiHits,
+    /// Every target's hits land (78d980 with −5): Demi's, Banishing Blade's hitting blade (100042c0).
+    AllHits,
     /// Potion: the part's target's hits land.
     TargetHits,
+    /// Banishing Blade's glow: the weapon's element matrix every frame (10004f90); at its frame 155 the colour
+    /// fade starts (10005150) and runs 30 frames (10005100).
+    WeaponFollow,
+    GlowFadeStart,
+    GlowFade,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -325,6 +332,7 @@ impl Effect {
                 Job::Flight => e.flight_step(t, h),
                 Job::Sprites => e.sprites_step(t, h),
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
+                Job::BladeTrail(n) => e.blade_trail(t, h, n),
             }
         });
         // Tasks the jobs added go after the ones that were there.
@@ -343,11 +351,31 @@ impl Effect {
     ) {
         let Some(api) = h.api.as_deref_mut() else { return };
         match c {
-            Callback::DemiHits => {
+            Callback::AllHits => {
                 api.set_damage_all(f.targets.attacker, -5, 0);
             }
             Callback::TargetHits => {
                 api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
+            }
+            Callback::WeaponFollow => {
+                log::error!(
+                    "GAP: effect {}: the attacker's weapon element matrix (0x36c / 0x3b0, its point 0xe) the \
+                     glow follows is not computed in battle",
+                    self.magic
+                );
+            }
+            Callback::GlowFadeStart => {
+                f.parts[i].each_frame = Some(Callback::GlowFade);
+                f.parts[i].value = 0x1e;
+            }
+            Callback::GlowFade => {
+                let p = &mut f.parts[i];
+                p.value = p.value.wrapping_sub(1);
+                let c = ((p.value as i32 * 0x1000) / 0x1e) as u16;
+                p.part.colour = [c; 4];
+                if p.value == 0 {
+                    p.each_frame = None;
+                }
             }
         }
     }
@@ -437,7 +465,7 @@ impl Effect {
             lay.sounds
         };
         let scale = self.file_f32(lay.scale);
-        let mut a = self.start_sdk_part(h, 0, scale, 0x1e, Some(Callback::DemiHits));
+        let mut a = self.start_sdk_part(h, 0, scale, 0x1e, Some(Callback::AllHits));
         a.offset[..3].copy_from_slice(&[place[0], y, place[2]]);
         t.frame.sounds.push(self.sdk_sound(events));
         a.sounds = Some(t.frame.sounds.len() - 1);

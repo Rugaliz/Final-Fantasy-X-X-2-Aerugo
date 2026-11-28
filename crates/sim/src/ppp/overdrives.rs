@@ -11,7 +11,7 @@
 //!   (op_func_final_set kind 0x20, run after the draw);
 //! - the effect pause (DAT 12fbbbb) while the overdrive's input window is up.
 //!
-//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394).
+//! Ported: Dragon Fang (magic_0395), Shooting Star (magic_0394), Banishing Blade (magic_0396).
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -23,6 +23,7 @@ use super::timeline::{Script, ScriptState};
 pub enum Overdrive {
     DragonFang,
     ShootingStar,
+    BanishingBlade,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -52,6 +53,13 @@ pub enum Handler {
     Leap,
     Strike,
     Return,
+    /// Banishing Blade (magic_0396).
+    Charge,
+    Flash,
+    Glow,
+    Slash,
+    Blades,
+    FinishSound,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -83,6 +91,17 @@ impl Overdrive {
             (Overdrive::ShootingStar, 0x1000_5640) => Strike,
             (Overdrive::ShootingStar, 0x1000_5ad0) => Return,
             (Overdrive::ShootingStar, 0x1000_4b50) => AfterImageOff,
+            (Overdrive::BanishingBlade, 0x1000_4d20) => AfterImageOn,
+            (Overdrive::BanishingBlade, 0x1000_49a0) => WindowArm,
+            (Overdrive::BanishingBlade, 0x1000_49e0) => WindowWait,
+            (Overdrive::BanishingBlade, 0x1000_4a90) => WindowEnd,
+            (Overdrive::BanishingBlade, 0x1000_4d90) => Charge,
+            (Overdrive::BanishingBlade, 0x1000_4e60) => Flash,
+            (Overdrive::BanishingBlade, 0x1000_5170) => Glow,
+            (Overdrive::BanishingBlade, 0x1000_5200) => Slash,
+            (Overdrive::BanishingBlade, 0x1000_7d50) => Blades,
+            (Overdrive::BanishingBlade, 0x1000_4e20) => FinishSound,
+            (Overdrive::BanishingBlade, 0x1000_4d60) => AfterImageOff,
             _ => return None,
         })
     }
@@ -126,6 +145,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_ab60, table: 0x1000_91b0, work: 0x1008_7350, work_size: 0x4_0000 },
+        ),
+        396 => (
+            OverdriveLayout { kind: Overdrive::BanishingBlade, script: 0x1000_b788, dim_scale: 0x1000_a2fc },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_cd90, table: 0x1000_b170, work: 0x100e_05c0, work_size: 0x4_0000 },
         ),
         _ => return None,
     })
@@ -202,6 +237,37 @@ pub struct OverdriveState {
     pub count: i32,
     pub flight: Flight,
     pub sprites: Option<super::timeline::SpritePool>,
+    /// Banishing Blade's blades.
+    pub blades: Vec<Blade>,
+}
+
+/// A Banishing Blade blade (its 0x540-byte block): its part, its path (seven points at +0x488, the last
+/// repeated), the frames before it flies (+0x528) and the flight's frames left (+0x52c, 50; −1 once a trailing
+/// blade has struck), how it ends (+0x530: 0 / 1 / 2 the strike's record 4 / 5 / 3; 2 trails), whether its
+/// strike lands the hits (+0x534), the trail's length (+0x484, 64, two less a frame after the strike).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Blade {
+    pub part: usize,
+    pub points: [[f32; 4]; 8],
+    pub delay: i32,
+    pub count: i32,
+    pub mode: i32,
+    pub hits: bool,
+    pub trail: i32,
+}
+
+/// A blade as 10005740 / 10006eb0 set it up: its record and scale, its start beside the attacker (x, z before
+/// the turn), its end's offset across from the first target (x), the bend of its path (x across, the second and
+/// third points' rise), how it ends and whether it lands the hits.
+struct BladePlan {
+    record: u32,
+    scale: u32,
+    start: (f32, f32),
+    across: f32,
+    bend: f32,
+    rise: (f32, f32),
+    mode: i32,
+    hits: bool,
 }
 
 /// A thrown target's flight (Shooting Star 100053e0): its place, velocity and acceleration, its turns (X and Y
@@ -238,6 +304,7 @@ impl OverdriveState {
             count: 0,
             flight: Flight::default(),
             sprites: None,
+            blades: Vec::new(),
         }
     }
 }
@@ -321,6 +388,15 @@ impl Effect {
                 t.frame.tasks.add(0, Job::Sprites);
                 t.frame.tasks.add(2, Job::OverdriveParts);
             }
+            // 10007da0: the timeline task (10004af0), the sprite pool and its task (10003250, kind 0), the parts
+            // task (10004b70).
+            Overdrive::BanishingBlade => {
+                od.blades.clear();
+                t.frame.tasks.add(1, Job::Timeline);
+                od.sprites = Some(super::timeline::SpritePool::new());
+                t.frame.tasks.add(0, Job::Sprites);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
         }
         t.overdrive = Some(od);
     }
@@ -347,8 +423,14 @@ impl Effect {
                 if od.layout.kind == Overdrive::DragonFang {
                     t.light_level = 1.0;
                 }
-                if let Some(pool) = od.sprites.as_ref() {
+                if od.layout.kind == Overdrive::ShootingStar
+                    && let Some(pool) = od.sprites.as_ref()
+                {
                     self.release_sprite_pool(pool);
+                }
+                if od.layout.kind == Overdrive::BanishingBlade {
+                    // 10004c80: the four trail shapes' entries given back (InitVFXRenderDataShp × 0x40).
+                    log::trace!("effect {}: its trail shapes are released", self.magic);
                 }
                 out = TaskEnd::Free;
             }
@@ -779,6 +861,37 @@ impl Effect {
             Handler::Leap => self.shooting_star_leap(t, od, h),
             Handler::Strike => self.shooting_star_strike(t, od, h),
             Handler::Return => self.shooting_star_return(t, od, h),
+            Handler::Charge => {
+                // 10004d90: the vibration stream (entry 1 with the limit, else 2), a sound (entry 3 / 1).
+                let Some(api) = h.api.as_deref_mut() else { return };
+                let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
+                api.vibration(7, if od.limit { 1 } else { 2 }, table);
+                let n = if od.limit { 3 } else { 1 };
+                let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, n);
+                api.sound_on(record, 0x40, 0x100);
+            }
+            Handler::FinishSound => {
+                // 10004e20: a sound (entry 4 with the limit, else 2).
+                let Some(api) = h.api.as_deref_mut() else { return };
+                let n = if od.limit { 4 } else { 2 };
+                let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, n);
+                api.sound_on(record, 0x40, 0x100);
+            }
+            Handler::Flash => self.banishing_blade_flash(t, od, h),
+            Handler::Glow => self.banishing_blade_glow(t, od, h),
+            Handler::Slash => self.banishing_blade_slash(t, od, h),
+            Handler::Blades => {
+                // 10007d50: with the limit four blades (10005740) and the light back from 0.6 (red 0.7) to 1.0
+                // over 30 after 110; else three (10006eb0).
+                let limit = od.limit;
+                self.banishing_blades(t, od, h, limit);
+                if od.limit {
+                    self.add_light(t, 0.6, 1.0, 0x1e, 0x6e);
+                    if let Some(l) = t.lights.last_mut() {
+                        l.from[0] = 0.7;
+                    }
+                }
+            }
         }
     }
 
@@ -1328,4 +1441,262 @@ impl Effect {
         }
         TaskEnd::Keep
     }
+
+    /// Banishing Blade's flash (10004e60, with the limit only): part 6 (scale 0.2) at the attacker's place 14.8
+    /// up, its origin (0.5, 0, −4.8), turned −0.4713 about X and the facing + 0.3456 about Y, with its sounds.
+    fn banishing_blade_flash(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if !od.limit {
+            return;
+        }
+        let scale = self.file_f32(0x1000_a318);
+        let mut p = self.start_sdk_part(h, 6, scale, 0, None::<Callback>);
+        p.offset = od.place;
+        p.offset[1] -= self.file_f32(0x1000_a36c);
+        p.origin[0] = 0.5;
+        p.origin[2] = f32::from_bits(0xc099_999a);
+        p.turn[0] = f32::from_bits(0xbef1_463b);
+        p.turn[1] = wrap(od.facing + self.file_f32(0x1000_a324));
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_b844, ..SoundSeq::default() });
+        p.sounds = Some(t.frame.sounds.len() - 1);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+    }
+
+    /// Banishing Blade's glow (10005170): with the limit the light from 1.0 to 0.7 over 40 and part 8, else
+    /// part 7 (scale 0.02) on the weapon (placed by its matrix, mode 2), turned to the facing; at its frame 155
+    /// its colour fades out over 30.
+    fn banishing_blade_glow(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let index = if od.limit {
+            self.add_light(t, 1.0, 0.7, 0x28, 0);
+            8
+        } else {
+            7
+        };
+        let scale = self.file_f32(0x1000_a30c);
+        let mut p = self.start_sdk_part(h, index, scale, 0x9b, Some(Callback::GlowFadeStart));
+        p.turn[1] = od.facing;
+        p.each_frame = Some(Callback::WeaponFollow);
+        p.mode = 2;
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+    }
+
+    /// Banishing Blade's slash (10005200): part 9 (scale 0.08) at the attacker's place 0.5 up, its origin 20
+    /// ahead, turned to the facing − π/10; a red fade (0x80, 0x40, 0x40) from alpha 0x80 to 0 over 20; with the
+    /// limit the light from 0.7 to 0.6 (red 0.7) over 40.
+    fn banishing_blade_slash(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let scale = self.file_f32(0x1000_a314);
+        let mut p = self.start_sdk_part(h, 9, scale, 0, None::<Callback>);
+        p.offset = od.place;
+        p.offset[1] -= 0.5;
+        p.origin[2] = -20.0;
+        p.turn[1] = wrap(od.facing - self.file_f32(0x1000_a320));
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.fades.push(Fade {
+            from: [0x80, 0x40, 0x40, 0x80],
+            to: [0x80, 0x40, 0x40, 0x00],
+            delay: 0,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        let n = od.fades.len() - 1;
+        t.frame.tasks.add(0, Job::Fade(n));
+        if od.limit {
+            self.add_light(t, 0.7, 0.6, 0x28, 0);
+            if let Some(l) = t.lights.last_mut() {
+                l.to[0] = 0.7;
+            }
+        }
+    }
+
+    /// Banishing Blade's blades (10005740 with the limit: four, 5 frames apart; 10006eb0 without: three, 6
+    /// apart). Each starts beside the attacker (its start turned by the facing − π/10, 1 down) and flies a path
+    /// of seven points to the first target's point 0x10 (3 up, its end across by the turned offset): the start,
+    /// the start at the attacker's height less 18, the quarter, half and three-quarter points from there to the
+    /// end (the first two bent across and raised), the end three times. Its trail task (kind 0) flies it.
+    fn banishing_blades(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, limit: bool) {
+        let plan = |record, scale, start, across, bend, rise, mode, hits| BladePlan {
+            record,
+            scale,
+            start,
+            across,
+            bend,
+            rise,
+            mode,
+            hits,
+        };
+        let (plans, apart) = if limit {
+            (
+                vec![
+                    plan(1, 0x1000_a308, (0.0, -20.0), 3.0, 10.0, (30.0, 10.0), 0, true),
+                    plan(2, 0x1000_a308, (0.0, -20.0), -3.0, -10.0, (30.0, 10.0), 1, false),
+                    plan(0, 0x1000_a300, (2.0, -18.0), 3.0, 20.0, (10.0, 5.0), 2, false),
+                    plan(0, 0x1000_a300, (-2.0, -18.0), -3.0, -20.0, (10.0, 5.0), 2, false),
+                ],
+                5,
+            )
+        } else {
+            (
+                vec![
+                    plan(0, 0x1000_a300, (0.0, -20.0), 0.0, 0.0, (30.0, 10.0), 2, true),
+                    plan(0, 0x1000_a300, (2.0, -18.0), 3.0, 20.0, (10.0, 5.0), 2, false),
+                    plan(0, 0x1000_a300, (-2.0, -18.0), -3.0, -20.0, (10.0, 5.0), 2, false),
+                ],
+                6,
+            )
+        };
+        let f = wrap(od.facing - self.file_f32(0x1000_a320));
+        let handle = t.frame.targets.handle(0);
+        let Some(point) = h.api.as_deref().map(|a| a.chr_point(handle, 0x10)) else { return };
+        for (n, b) in plans.iter().enumerate() {
+            let scale = self.file_f32(b.scale);
+            let mut p = self.start_sdk_part(h, b.record, scale, 0, None::<Callback>);
+            p.turn[1] = od.facing;
+            let o = turned_by(f, [b.start.0, 0.0, b.start.1, 1.0]);
+            let start = [od.place[0] + o[0], od.place[1] + o[1] + 1.0, od.place[2] + o[2], 1.0];
+            p.offset = start;
+            let low = [start[0], od.place[1] - 18.0, start[2], 1.0];
+            let o = turned_by(f, [b.across, 0.0, 0.0, 1.0]);
+            let end = [point[0] + o[0], point[1] - 3.0 + o[1], point[2] + o[2], 1.0];
+            let d = turned_by(f, [b.bend, 0.0, 0.0, 1.0]);
+            let along = |k: f32| -> [f32; 4] {
+                std::array::from_fn(|i| if i == 3 { end[3] } else { (end[i] - low[i]) * k + low[i] })
+            };
+            let mut q1 = along(0.25);
+            q1[1] -= b.rise.0;
+            q1[0] += d[0];
+            q1[2] += d[2];
+            let mut q2 = along(0.5);
+            q2[1] -= b.rise.1;
+            q2[0] += d[0];
+            q2[2] += d[2];
+            let q3 = along(0.75);
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            if b.mode == 2 {
+                log::error!(
+                    "GAP: effect {}: a blade's trail shape (its 32 points, InitVFXRenderDataShp) is not drawn",
+                    self.magic
+                );
+            }
+            od.blades.push(Blade {
+                part: k,
+                points: [start, low, q1, q2, q3, end, end, end],
+                delay: apart * n as i32,
+                count: 50,
+                mode: b.mode,
+                hits: b.hits,
+                trail: if b.mode == 2 { 64 } else { 0 },
+            });
+            let i = od.blades.len() - 1;
+            t.frame.tasks.add(0, Job::BladeTrail(i));
+        }
+    }
+
+    /// A blade's frame (10005380, kind 0): after its delay its frames left count down and it flies along its
+    /// path at the eased point t = 8·r³k + 6·r⁴ + 6·k²r² + 16·k³r (k the frames left over 50, r = 1 − k; 0 at
+    /// the start, 6 at the end). At the end it is freed and its strike starts in its place (record 4 / 5 / 3 by
+    /// its ending, scale 0.05, turned as it was; the hitting blade's lands every hit on its first frame). A
+    /// trailing blade's task then shortens its trail two a frame until it is gone; the others' goes at once.
+    pub(super) fn blade_trail(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        let b = &mut od.blades[n];
+        if b.delay > 0 {
+            b.delay -= 1;
+            return TaskEnd::Keep;
+        }
+        if b.count > 0 {
+            b.count -= 1;
+        }
+        let b = *b;
+        if b.count < 0 {
+            if b.trail > 1 {
+                if let Some(od) = t.overdrive.as_mut() {
+                    od.blades[n].trail -= 2;
+                }
+                return TaskEnd::Keep;
+            }
+            return TaskEnd::Free;
+        }
+        let k = b.count as f32 / 50.0;
+        let r = 1.0 - k;
+        let (rr, kk) = (r * r, k * k);
+        let at = r * k * rr * 4.0 * 2.0
+            + rr * rr * 6.0
+            + kk * rr * 4.0 * 1.5
+            + kk * r * k * 4.0 * 4.0
+            + kk * kk * 0.0;
+        let pos: [f32; 3] = std::array::from_fn(|c| path_point(&b.points, c, 7, at));
+        let part = &mut t.frame.parts[b.part];
+        if b.mode == 2 {
+            let dx = part.offset[0] - pos[0];
+            let dy = part.offset[1] - pos[1];
+            let dz = part.offset[2] - pos[2];
+            if ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32 > 0.0 {
+                log::error!(
+                    "GAP: effect {}: a blade's turn along its path (10003910) is not computed",
+                    self.magic
+                );
+            }
+        }
+        part.offset[..3].copy_from_slice(&pos);
+        if b.count != 0 {
+            return TaskEnd::Keep;
+        }
+        let turn = part.turn[1];
+        let w = part.offset[3];
+        let mut frame = std::mem::take(&mut t.frame);
+        self.free_sdk_part(&mut frame, h, b.part);
+        t.frame = frame;
+        let record = match b.mode {
+            0 => 4,
+            1 => 5,
+            _ => 3,
+        };
+        let scale = self.file_f32(0x1000_a310);
+        let mut p = self.start_sdk_part(h, record, scale, 0, b.hits.then_some(Callback::AllHits));
+        p.turn[1] = turn;
+        p.offset = [pos[0], pos[1], pos[2], w];
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        if b.mode == 2 {
+            if let Some(od) = t.overdrive.as_mut() {
+                od.blades[n].count = -1;
+            }
+            return TaskEnd::Keep;
+        }
+        TaskEnd::Free
+    }
+}
+
+/// A point along a path (10003810): component `c` of `points` (`n` of them) at `t` — between the point at
+/// trunc(t) and the next (the last stays), the nearer end pulled toward the middle of its neighbours by
+/// (0.5 − f) / 1.51 (or (f − 0.499999) / 1.51 past the middle; the first point's no pull), then the straight
+/// point at the fraction f.
+fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
+    let i = t as i32;
+    let at = |k: i32| points[k as usize][c];
+    let n = n as i32;
+    let mut p0 = at(i);
+    let mut p1 = if i == n - 1 { p0 } else { at(i + 1) };
+    let f = t - i as f32;
+    if 0.5 > f {
+        if i != 0 {
+            let d = 1.51 / (0.5 - f);
+            p0 = ((at(i - 1) + p1) * 0.5 - p0) / d + p0;
+        }
+    } else {
+        let j = if i < n - 2 { i + 2 } else { n - 1 };
+        let d = 1.51 / (f - 0.499_999);
+        p1 += ((at(j) + p0) * 0.5 - p1) / d;
+    }
+    if f == 0.0 { p0 } else { (p1 - p0) / (1.0 / f) + p0 }
 }
