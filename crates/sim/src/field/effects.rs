@@ -189,6 +189,7 @@ fn with_driver<T>(
     let mut paused = g.particle_pause != 0;
     let mut vu = g.effects.vu;
     let mut crt = g.crt_rand;
+    let mut et = std::mem::take(&mut g.et);
     let out = {
         let field: &FieldState = g;
         let mut h = crate::ppp::driver::Host {
@@ -204,9 +205,11 @@ fn with_driver<T>(
             map_id: field.map_id,
             bodies: field,
             api: None,
+            et: Some(&mut et),
         };
         f(&mut e, &mut h)
     };
+    g.et = et;
     g.crt_rand = crt;
     if paused {
         g.particle_pause = 1;
@@ -273,7 +276,59 @@ pub fn frame_start(g: &mut FieldState) {
 
 /// After the scripts: the running effect's run (its ready signal: state 4 → 5; without a driver, on the first
 /// run), then the loader's process (a freed effect goes).
+/// op_init_ffx's files (once the game's files are mounted): instance 0 of the ET machine made over et_ffx.bin.
+pub fn et_boot(g: &mut FieldState) {
+    if g.et.eternal.is_some() {
+        return;
+    }
+    let Some(vfs) = g.vfs.as_ref() else { return };
+    let ffx = vfs.read("ffx_ps2/ffx/yonishi_data/dat_et/et_ffx.bin");
+    let tex = vfs.read("ffx_ps2/ffx/yonishi_data/dat_et/bat_eff/et_tex.bin");
+    match (ffx, tex) {
+        (Ok(ffx), Ok(tex)) => g.et.eternal_boot(&ffx, &tex),
+        _ => log::error!("ET: et_ffx.bin / et_tex.bin are not in the game's files (op_init_ffx)"),
+    }
+}
+
+/// op_effect_run_after's first step (the ET base table's run 800610 / draw 800670): instance 0's frame.
+pub fn et_frame(
+    g: &mut FieldState,
+    draw: bool,
+    api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+    view: crate::chr::elements::Mat,
+    screen: crate::chr::elements::Mat,
+) {
+    let mut et = std::mem::take(&mut g.et);
+    let mut paused = g.particle_pause != 0;
+    let mut vu = g.effects.vu;
+    let mut crt = g.crt_rand;
+    {
+        let mut host = crate::et::eternal::EternalHost {
+            paused: &mut paused,
+            vu: &mut vu,
+            crt: &mut crt,
+            view,
+            screen,
+            map_id: g.map_id,
+            event: u32::from(g.scene.unwrap_or(0)),
+        };
+        et.eternal_frame(draw, &mut host, api);
+    }
+    g.effects.vu = vu;
+    g.crt_rand = crt;
+    if paused {
+        g.particle_pause = 1;
+    }
+    g.et = et;
+}
+
 pub fn frame_after_scripts(g: &mut FieldState) {
+    et_boot(g);
+    let (view, screen) = (
+        g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
+        g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
+    );
+    et_frame(g, false, None, view, screen);
     if matches!(g.effects.state, 4 | 5) {
         let ready = match with_driver(g, |e, h| e.run(h)) {
             Some(s) => s.ready,
@@ -310,16 +365,51 @@ fn effect_free(g: &mut FieldState) {
 /// The draw phase: the running effect's draw (its frame callback runs the particles; the end it reports frees
 /// the effect: state 6).
 pub fn frame_draw(g: &mut FieldState) {
-    if !matches!(g.effects.state, 4 | 5) {
+    let (view, screen) = (
+        g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
+        g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
+    );
+    et_frame(g, true, None, view, screen);
+    let running = matches!(g.effects.state, 4 | 5);
+    if running {
+        // A timeline effect sends its ready call from its draw entry.
+        let signals = with_driver(g, |e, h| e.draw(h));
+        if signals.is_some_and(|s| s.ready) && g.effects.state == 4 {
+            g.effects.state = 5;
+        }
+        if signals.is_some_and(|s| s.done) {
+            g.effects.state = 6;
+        }
+    }
+    // 7ec470 after op_effect_run_after(1): the ET's frame finals.
+    for inst in g.et.take_finals() {
+        if inst == 0 {
+            log::trace!("ET: instance 0's frame final in the field runs with no battle");
+            let mut et = std::mem::take(&mut g.et);
+            let mut paused = g.particle_pause != 0;
+            let mut vu = g.effects.vu;
+            let mut crt = g.crt_rand;
+            {
+                let mut host = crate::et::eternal::EternalHost {
+                    paused: &mut paused,
+                    vu: &mut vu,
+                    crt: &mut crt,
+                    view,
+                    screen,
+                    map_id: g.map_id,
+                    event: u32::from(g.scene.unwrap_or(0)),
+                };
+                et.eternal_final(&mut host, None);
+            }
+            g.effects.vu = vu;
+            g.crt_rand = crt;
+            g.et = et;
+        } else {
+            with_driver(g, |e, h| e.et_final(h));
+        }
+    }
+    if !running {
         return;
-    }
-    // A timeline effect sends its ready call from its draw entry.
-    let signals = with_driver(g, |e, h| e.draw(h));
-    if signals.is_some_and(|s| s.ready) && g.effects.state == 4 {
-        g.effects.state = 5;
-    }
-    if signals.is_some_and(|s| s.done) {
-        g.effects.state = 6;
     }
     if let Some(e) = &g.effects.effect {
         let scene = vfx_scene(g, e.magic, None);

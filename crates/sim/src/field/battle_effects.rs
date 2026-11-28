@@ -636,6 +636,7 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
     let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
     let event = u32::from(e.st.scene.unwrap_or(0));
     let map_id = e.st.map_id;
+    let mut et = std::mem::take(&mut e.st.et);
     {
         let mut h = Host {
             ticking: true,
@@ -650,9 +651,11 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
             map_id,
             bodies: &NoBodies,
             api: Some(e),
+            et: Some(&mut et),
         };
         f(program, &mut h);
     }
+    e.st.et = et;
     e.st.crt_rand = crt;
     if paused {
         e.st.particle_pause = 1;
@@ -663,6 +666,35 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
 /// The program calls the battle made (the starts and stops), then op_effect_run_after(`phase`): every record's
 /// program at state 4 or 5 runs (or draws).
 pub fn programs(e: &mut BattleEngine, phase: Phase) {
+    // The ET base table's run / draw (800610 / 800670): instance 0 first.
+    crate::field::effects::et_boot(e.st);
+    {
+        let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+        let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
+        let mut et = std::mem::take(&mut e.st.et);
+        let mut paused = e.st.particle_pause != 0;
+        let mut vu = e.st.effects.vu;
+        let mut crt = e.st.crt_rand;
+        let (map_id, event) = (e.st.map_id, u32::from(e.st.scene.unwrap_or(0)));
+        {
+            let mut host = crate::et::eternal::EternalHost {
+                paused: &mut paused,
+                vu: &mut vu,
+                crt: &mut crt,
+                view,
+                screen,
+                map_id,
+                event,
+            };
+            et.eternal_frame(matches!(phase, Phase::Draw), &mut host, Some(e));
+        }
+        e.st.effects.vu = vu;
+        e.st.crt_rand = crt;
+        if paused {
+            e.st.particle_pause = 1;
+        }
+        e.st.et = et;
+    }
     for call in std::mem::take(&mut e.b.program_calls) {
         match call {
             crate::battle::effects::ProgramCall::Start(slot, id) => {
@@ -698,5 +730,44 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
         });
         e.b.program_out = None;
         e.b.programs[slot] = Some(p);
+    }
+    if matches!(phase, Phase::Draw) {
+        // 7ec470 after op_effect_run_after(1): the ET's frame finals.
+        for inst in e.st.et.take_finals() {
+            if inst == 0 {
+                let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+                let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
+                let mut et = std::mem::take(&mut e.st.et);
+                let mut paused = e.st.particle_pause != 0;
+                let mut vu = e.st.effects.vu;
+                let mut crt = e.st.crt_rand;
+                let (map_id, event) = (e.st.map_id, u32::from(e.st.scene.unwrap_or(0)));
+                {
+                    let mut host = crate::et::eternal::EternalHost {
+                        paused: &mut paused,
+                        vu: &mut vu,
+                        crt: &mut crt,
+                        view,
+                        screen,
+                        map_id,
+                        event,
+                    };
+                    et.eternal_final(&mut host, Some(e));
+                }
+                e.st.effects.vu = vu;
+                e.st.crt_rand = crt;
+                e.st.et = et;
+                continue;
+            }
+            for slot in 0..r::FULL_SLOTS {
+                let Some(mut p) = e.b.programs[slot].take() else { continue };
+                if p.et_running() {
+                    e.b.program_out = Some(slot);
+                    with_engine(e, &mut p, |p, h| p.et_final(h));
+                    e.b.program_out = None;
+                }
+                e.b.programs[slot] = Some(p);
+            }
+        }
     }
 }

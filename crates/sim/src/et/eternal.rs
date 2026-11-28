@@ -1,0 +1,449 @@
+//! Instance 0, the "eternal" ET instance (mag_eternal): made at boot (Sg_MainInit → op_init_ffx), it runs
+//! et_ffx.bin's main script and the bind effects the bodies' status table starts, every frame from the main
+//! loop's op_effect_run_after (800610 in the run phase, 800670 in the draw phase), in the field and in the
+//! battle. Its hooks are the engine's own (table c48d90), its particle parts bind to the engine's program
+//! table (c3a508).
+//!
+//! Its address space keeps the original's places: the header at 0x22da070 (0x200 objects), the op heap at
+//! 0x113fe10 (0x60000), the part records at 0x12ea070 (0x100 × 0x80; keys 0x12e9c70), the particle pool at
+//! 0x2343520 (0x80000), the zero script at 0x12e9654; et_ffx.bin and et_tex.bin at Aerugo's own bases.
+
+use super::{Hooks, Machine, PartMatrices, header};
+use crate::ppp::{Env, Part, Pool, Program, Region, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate};
+
+pub const HEADER: u32 = 0x022d_a070;
+const WORK_SIZE: u32 = 0x2_1200;
+pub const HEAP: u32 = 0x0113_fe10;
+const HEAP_SIZE: u32 = 0x6_0000;
+pub const PARTS: u32 = 0x012e_a070;
+const PART_COUNT: u32 = 0x100;
+pub const POOL: u32 = 0x0234_3520;
+const POOL_SIZE: u32 = 0x8_0000;
+/// The script and file the instance is made with (zeros in the original's data, DAT 012e9654 / 012e9660).
+const ZERO: u32 = 0x012e_9650;
+pub const ET_FFX: u32 = 0x6100_0000;
+pub const ET_TEX: u32 = 0x6200_0000;
+/// The engine's particle program table (Aerugo's key for it, as the map effects use).
+const ENGINE_TABLE: u32 = 0x6000_0000;
+/// The instance's hook table (header +0x50: c48d90 in the original).
+pub const HOOKS: u32 = 0x00c4_8d90;
+
+/// Instance 0's state beside the machine's globals.
+#[derive(Debug, Clone)]
+pub struct Eternal {
+    pub space: Space,
+    pub env: Env,
+    pub parts: Vec<Part>,
+    /// DAT 012e9c70: the parts' keys (file slot << 16 | the object's +0x1a; 0 free).
+    pub keys: Vec<u32>,
+    pub table: Vec<Program>,
+    pub missing: Vec<&'static str>,
+}
+
+impl PartialEq for Eternal {
+    fn eq(&self, o: &Eternal) -> bool {
+        let names = |e: &Eternal| e.table.iter().map(|p| p.name).collect::<Vec<_>>();
+        self.space == o.space
+            && self.env == o.env
+            && self.parts == o.parts
+            && self.keys == o.keys
+            && names(self) == names(o)
+            && self.missing == o.missing
+    }
+}
+
+impl Eternal {
+    /// The space with et_ffx.bin and et_tex.bin loaded (op_init_ffx's reads).
+    fn new(ffx: &[u8], tex: &[u8]) -> Eternal {
+        let mut space = Space::default();
+        space.regions.push(Region { base: ET_FFX, bytes: ffx.to_vec() });
+        space.regions.push(Region { base: ET_TEX, bytes: tex.to_vec() });
+        space.regions.push(Region { base: HEADER, bytes: vec![0; WORK_SIZE as usize] });
+        space.regions.push(Region { base: HEAP, bytes: vec![0; HEAP_SIZE as usize] });
+        space.regions.push(Region { base: PARTS, bytes: vec![0; (PART_COUNT * 0x80) as usize] });
+        space.regions.push(Region { base: POOL, bytes: vec![0; POOL_SIZE as usize] });
+        space.regions.push(Region { base: ZERO, bytes: vec![0; 0x20] });
+        space.regions.push(Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
+        let mut missing = Vec::new();
+        let table = crate::traced_tables::ENGINE_PROGRAMS
+            .iter()
+            .map(|&n| {
+                crate::ppp::programs::by_name(n).unwrap_or_else(|| {
+                    missing.push(n);
+                    Program { name: n, ..Program::default() }
+                })
+            })
+            .collect();
+        Eternal {
+            space,
+            env: Env::default(),
+            parts: vec![Part::default(); PART_COUNT as usize],
+            keys: vec![0; PART_COUNT as usize],
+            table,
+            missing,
+        }
+    }
+}
+
+/// The host's pieces the instance's hooks run particle parts with.
+#[derive(Debug)]
+pub struct EternalHost<'a> {
+    pub paused: &'a mut bool,
+    pub vu: &'a mut VuRand,
+    pub crt: &'a mut crate::field::face::CrtRand,
+    pub view: crate::chr::elements::Mat,
+    pub screen: crate::chr::elements::Mat,
+    pub map_id: u32,
+    pub event: u32,
+}
+
+/// Instance 0's hooks (table c48d90): +0x40 nothing (8006f0), +0x44 op_part_fp_init (the group bound to the
+/// engine's programs unless its lists are addresses already), +0x48 op_part_init (a part started: 0x100 records),
+/// +0x54 every part freed (800970), +0x60 none (a null entry: the original would crash).
+struct EternalHooks<'e, 'h, 'a> {
+    parts: &'e mut Vec<Part>,
+    keys: &'e mut Vec<u32>,
+    env: &'e mut Env,
+    table: &'e [Program],
+    host: &'h mut EternalHost<'a>,
+}
+
+impl EternalHooks<'_, '_, '_> {
+    fn lists(&mut self, m: &Space, obj: u32) {
+        let group = m.u32(obj + 0xd0);
+        self.env.lists = [m.u32(group + 0x14), m.u32(group + 0x18), m.u32(group + 0x1c)];
+    }
+
+    fn with_part<T>(
+        &mut self,
+        m: &mut Space,
+        i: usize,
+        mats: Option<&PartMatrices>,
+        f: impl FnOnce(&mut Run, &mut Part) -> T,
+    ) -> T {
+        let id = crate::chr::elements::IDENTITY;
+        let (world, frame, camera, view, screen) = match mats {
+            Some(x) => (x.world, x.frame, x.camera, x.view, x.screen),
+            None => (self.host.view, id, id, id, self.host.screen),
+        };
+        let mut part = std::mem::take(&mut self.parts[i]);
+        let mut r = Run {
+            m,
+            env: self.env,
+            table_va: ENGINE_TABLE,
+            table: self.table,
+            paused: *self.host.paused,
+            vu: self.host.vu,
+            crt: self.host.crt,
+            objects: 0,
+            slots: 0,
+            part_scale: [1.0; 4],
+            part_colour: [0x1000; 4],
+            part_word: 0,
+            view,
+            camera,
+            frame,
+            world,
+            screen,
+            camera_pos: [0.0; 4],
+            ref_index: 0,
+            part_draining: false,
+            map_id: self.host.map_id,
+            vertex_ap_slow: false,
+            vertex_lc_extend: false,
+            magic: u32::MAX,
+            scene: Scene { event: self.host.event, own_magic: false, map_part: None, map_part_id: 0 },
+            render: Vec::new(),
+        };
+        let out = f(&mut r, &mut part);
+        if !r.render.is_empty() {
+            log::trace!("ET instance 0: {} render requests of its parts are the renderer's", r.render.len());
+        }
+        self.parts[i] = part;
+        out
+    }
+}
+
+impl Hooks for EternalHooks<'_, '_, '_> {
+    fn bind_group(&mut self, _: &mut Space, _: u32) {}
+
+    fn start_part(&mut self, m: &mut Space, obj: u32) {
+        let group = m.u32(obj + 0xd0);
+        if m.u8(group) == 0 {
+            return;
+        }
+        self.lists(m, obj);
+        // op_part_init_check: lists already addresses (≥ 0x100000) are bound.
+        if m.u32(group + 0x14) < 0x10_0000 {
+            relocate::bind(m, group, ENGINE_TABLE);
+        }
+    }
+
+    fn run_part(&mut self, m: &mut Space, obj: u32, _: &PartMatrices) -> bool {
+        // op_part_init (800770) at this entry: a part started for the object, 0 returned.
+        self.lists(m, obj);
+        let key = u32::from(m.u8(obj + super::object::FILE)) << 16 | u32::from(m.u16(obj + 0x1a));
+        let found = self.keys.iter().position(|&k| k == key);
+        let i = match found {
+            Some(i) => {
+                self.with_part(m, i, None, |r, p| p.free(r));
+                i
+            }
+            None => match self.keys.iter().position(|&k| k == 0) {
+                Some(i) => i,
+                None => {
+                    log::error!(
+                        "ET instance 0: every part is in use: the original frees and overwrites past the 0x100"
+                    );
+                    return false;
+                }
+            },
+        };
+        self.keys[i] = key;
+        let rec = PARTS + i as u32 * 0x80;
+        m.set_u32(obj + 0xbc, rec);
+        let group = m.u32(obj + 0xd0);
+        if m.u8(group) == 0 {
+            log::error!("ET instance 0: op_part_init on a group whose first byte is 0 (dbg_printf)");
+            return false;
+        }
+        let record = m.u32(m.u32(group + 0x10) + u32::from(m.u8(obj + 0xd4)) * 4);
+        let part = self.with_part(m, i, None, |r, _| Part::start(r, 0x1000, record));
+        self.parts[i] = part;
+        m.set_u32(rec + 0x70, 0x1000_1000);
+        m.set_u32(rec + 0x74, 0x1000_1000);
+        m.set_u32(rec + 0x78, 0);
+        false
+    }
+
+    fn kill_part(&mut self, m: &mut Space, _: u32) {
+        // 800970: every part with a key freed.
+        for i in 0..PART_COUNT as usize {
+            if self.keys[i] != 0 {
+                self.keys[i] = 0;
+                self.with_part(m, i, None, |r, p| p.free(r));
+            }
+        }
+    }
+
+    fn init_env(&mut self, _: &mut Space, _: u32) {
+        log::error!("ET instance 0: hook +0x60 is a null entry (the original would crash)");
+    }
+
+    fn vu(&mut self) -> &mut VuRand {
+        self.host.vu
+    }
+}
+
+impl Machine {
+    /// op_init_ffx (7ff360) at boot: the instance over its static work (opu_unit_free_by_id: 0x200 objects, the
+    /// op heap, the packets, object 0 off), its hooks and parts (op_effect_init: the pool over 0x80000), then
+    /// et_ffx.bin's OEF2 set up and its main script started (7fc620 → 7fd7f0(file, 0, 0, −1)).
+    pub fn eternal_boot(&mut self, ffx: &[u8], tex: &[u8]) {
+        if self.eternal.is_some() {
+            return;
+        }
+        let mut e = Box::new(Eternal::new(ffx, tex));
+        let m = &mut e.space;
+        Machine::ensure_frames(m);
+        // 7ff960's start values.
+        self.overlay_mode = self.overlay_mode & 0xcbff | 0x800;
+        self.shadow_switch = true;
+        // opu_unit_free_by_id.
+        let head = self.create(m, 0, ZERO + 4, ZERO + 0x10, HEADER, 0x200, u32::MAX, None);
+        let heap_end = super::ops::op_heap(m, HEAP, HEAP_SIZE);
+        m.set_u32(head + 0xa8, heap_end);
+        m.set_u32(head + 0x58, 0);
+        m.set_u32(head + 0x28, 0x1f0_0000);
+        m.set_u32(head + 0x2c, 0x1f0_0000);
+        super::ops::prog_off(m, &mut super::NoHooks::default(), head, 0);
+        let run = m.u32(head + header::RUN_LIST);
+        m.set_u32(run, 0);
+        m.set_u16(head + 0x38, 0);
+        // op_effect_init.
+        m.set_u32(head + header::TABLE, HOOKS);
+        for i in 0..PART_COUNT {
+            m.set_u16(PARTS + i * 0x80 + 0x1e, i as u16);
+        }
+        e.env.pool = Pool::init(&mut e.space, POOL, POOL_SIZE);
+        // 7fc620 on et_ffx.bin.
+        relocate::oef2_set(&mut e.space, ET_FFX);
+        self.ffx = ET_FFX;
+        self.eternal = Some(e);
+        self.unit_from_file(ET_FFX, 0, 0, u32::MAX, None);
+        log::trace!("ET: et_tex.bin is loaded at {ET_TEX:#x} (its textures are the renderer's)");
+    }
+
+    /// 7fd7f0: an object of instance 0 from kind-1 entry `n` of `file`'s OEF2 (thread 0 at its `thread`th
+    /// offset), the file in the instance's file slots, bound to `id`, on the bind's first target (or caster),
+    /// +0xb3 0x7f for the status ids; its +0x1a the header's counter (id −1) or the first free of thread·0x100 +
+    /// 0x10 + 0x10·k. Returns slot << 16 | +0x1a, −1 none.
+    pub fn unit_from_file(
+        &mut self,
+        file: u32,
+        n: u32,
+        thread: u32,
+        id: u32,
+        api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+    ) -> i32 {
+        if file == 0 {
+            return -1;
+        }
+        let Some(mut e) = self.eternal.take() else {
+            log::error!("ET: an instance-0 object before the instance is made (op_init_ffx)");
+            return -1;
+        };
+        let m = &mut e.space;
+        let head = HEADER;
+        let at = |k: u32| head + header::FILES + k * 4;
+        let slot =
+            match (0..16).find(|&k| m.u32(at(k)) == file).or_else(|| (0..16).find(|&k| m.u32(at(k)) == 0)) {
+                Some(k) => {
+                    m.set_u32(at(k), file);
+                    k
+                }
+                None => {
+                    self.eternal = Some(e);
+                    return -1;
+                }
+            };
+        let index = super::ops::new_object(m, head, 0);
+        let obj = (index as i32 as u32).wrapping_mul(0x100).wrapping_add(m.u32(head + header::OBJECTS));
+        super::ops::clear_object(m, obj);
+        self.last_unit = obj;
+        m.set_u8(obj + super::object::FILE, slot as u8);
+        let entry = super::ops::oef2_get(m, file, 1, n);
+        let t = entry + thread * 4;
+        m.set_u32(obj + super::object::THREADS, t.wrapping_add(m.u32(t)));
+        self.eternal = Some(e);
+        let b = self.bind(id, slot as u8, true, api);
+        let mut e = self.eternal.take().unwrap();
+        let m = &mut e.space;
+        m.set_u16(obj + super::object::BIND, b as u16);
+        if let Ok(bi) = usize::try_from(b) {
+            self.bind_owners[bi] = obj;
+            let bind = self.binds[bi];
+            if id & 0x7000_0000 != 0 || id & 0xff00 == 0x300 {
+                m.set_u8(obj + 0xb3, 0x7f);
+            }
+            let first = if bind.targets[0] == 0xff { bind.caster } else { bind.targets[0] };
+            m.set_u8(obj + super::object::TARGET, first);
+        }
+        let result;
+        if (id as i32) < 0 {
+            // 800df0: the header's counter up (past −0x11 back to −0x8000).
+            let c = (m.u16(head + 2) as i16).wrapping_add(1);
+            let c = if c > -0x11 { i16::MIN } else { c };
+            m.set_u16(head + 2, c as u16);
+            m.set_u16(obj + 0x1a, c as u16);
+            result = (slot << 16 | u32::from(c as u16)) as i32;
+        } else {
+            let mut v = (thread * 0x100 + 0x10) as u16;
+            let objects = m.u32(head + header::OBJECTS);
+            let taken = |m: &Space, list: u32, v: u16| -> bool {
+                let l = m.u32(head + list);
+                (0..0x200u32).map(|k| m.u16(l + k * 2) as i16).take_while(|&i| i >= 0).any(|i| {
+                    let o = i as u32 * 0x100 + objects;
+                    m.u16(o + 0x1a) == v && u32::from(m.u8(o + super::object::FILE)) == slot
+                })
+            };
+            while taken(m, header::RUN_LIST, v) || taken(m, header::DRAW_LIST, v) {
+                v = v.wrapping_add(0x10);
+            }
+            m.set_u16(obj + 0x1a, v);
+            result = (slot << 16 | u32::from(v)) as i32;
+        }
+        self.eternal = Some(e);
+        result
+    }
+
+    /// op_et_astatus_effect_off (7fde30): the binds of `id` freed and instance 0's objects on that bind (the
+    /// first bind of the id) taken out of the run, draw and third lists.
+    pub fn astatus_off(&mut self, id: u32) {
+        let Some(b) = self.bind_index(id) else { return };
+        self.free_binds(id);
+        let Some(mut e) = self.eternal.take() else { return };
+        let Eternal { space, parts, keys, env, table, .. } = &mut *e;
+        let mut paused = false;
+        let mut vu = VuRand::default();
+        let mut crt = crate::field::face::CrtRand::default();
+        let mut host = EternalHost {
+            paused: &mut paused,
+            vu: &mut vu,
+            crt: &mut crt,
+            view: self.view,
+            screen: self.screen,
+            map_id: 0,
+            event: 0,
+        };
+        let mut hooks = EternalHooks { parts, keys, env, table, host: &mut host };
+        for list in [header::RUN_LIST, header::DRAW_LIST, header::LIST_C] {
+            let objects = space.u32(HEADER + header::OBJECTS);
+            let mut k = 0u32;
+            loop {
+                let l = space.u32(HEADER + list);
+                let i = space.u16(l + k * 2) as i16;
+                if i < 0 {
+                    break;
+                }
+                let o = i as u32 * 0x100 + objects;
+                if usize::from(space.u16(o + super::object::BIND)) == b {
+                    super::ops::prog_off(space, &mut hooks, HEADER, i as u16);
+                    super::ops::draw_off(space, HEADER, i as u16);
+                    log::trace!("ET: instance 0 object {i}'s map ids (yonExtMapDeleteId) are the renderer's");
+                    continue;
+                }
+                k += 1;
+            }
+        }
+        self.eternal = Some(e);
+    }
+
+    /// Instance 0's frame final (hook +0x74, 800a30): its third list (opu_main_host(0, 2)).
+    pub fn eternal_final(
+        &mut self,
+        host: &mut EternalHost,
+        api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+    ) {
+        let Some(mut e) = self.eternal.take() else { return };
+        {
+            let Eternal { space, parts, keys, env, table, .. } = &mut *e;
+            let mut hooks = EternalHooks { parts, keys, env, table, host };
+            self.host(space, 0, 2, api, &mut hooks);
+        }
+        self.eternal = Some(e);
+    }
+
+    /// op_effect_run_after's instance-0 step: the run phase (800610: opu_main_host(0, 0)) or the draw phase
+    /// (800670: the texture cue's uploads, the sound cue (800170), the view and screen matrices, opu_main_host(0,
+    /// 1), opp_main(0)).
+    pub fn eternal_frame(
+        &mut self,
+        draw: bool,
+        host: &mut EternalHost,
+        api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+    ) {
+        let Some(mut e) = self.eternal.take() else { return };
+        if draw {
+            self.tex_step();
+            log::trace!(
+                "ET: the overlay texture reloads (7e4e80) and the sound cue (800170) are the renderer's and sound's"
+            );
+            self.view = host.view;
+            self.screen = host.screen;
+        }
+        {
+            let Eternal { space, parts, keys, env, table, .. } = &mut *e;
+            let packets = space.u32(HEADER + 0x58);
+            if packets != 0 {
+                space.set_u32(HEADER + 0x54, packets);
+            }
+            let mut hooks = EternalHooks { parts, keys, env, table, host };
+            self.host(space, 0, u8::from(draw), api, &mut hooks);
+        }
+        if draw {
+            log::trace!("ET: opp_main(0), instance 0's draw, is the renderer's (not ported)");
+        }
+        self.eternal = Some(e);
+    }
+}

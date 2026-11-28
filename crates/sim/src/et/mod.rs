@@ -6,7 +6,9 @@
 //! instances in the work buffers the drivers hand it, and the host's context frames (0x400 bytes each, the
 //! engine's scratch stack) in a region of their own, so the handlers read the same offsets the original does.
 
+pub mod eternal;
 pub mod ops;
+pub mod status;
 
 use crate::ppp::Space;
 use crate::ppp::sdk::EffectApi;
@@ -153,8 +155,18 @@ pub struct Bind {
 }
 
 impl Default for Bind {
+    /// A free entry (7fef70 / 7fe920): id −1, one target (0) of its own, file slot 0xff.
     fn default() -> Self {
-        Bind { id: u32::MAX, count: 0, active: 0, word_c: 0, targets: [0; 8], caster: 0, file: 0, byte_1d: 0 }
+        Bind {
+            id: u32::MAX,
+            count: 1,
+            active: 1,
+            word_c: 0,
+            targets: [0; 8],
+            caster: 0,
+            file: 0xff,
+            byte_1d: 0,
+        }
     }
 }
 
@@ -200,6 +212,23 @@ pub struct Machine {
     pub shadow_switch: bool,
     /// DAT 011a006b: the flag opcode b0 9 waits for (cleared at the start).
     pub flag_6b: u8,
+    /// The bodies' ET status table (DAT 012a22c0) and their kept masks (DAT 012a85b0).
+    pub status: status::StatusTable,
+    /// DAT 00ccb248: the remaster's flag word 7fb470 / 7fb4c0 change (bit 0).
+    pub remaster_flags: u32,
+    /// DAT 011a0080: the overlay's mode word (0x800 at the start; 7fb690 clears it).
+    pub overlay_mode: u16,
+    /// Instance 0 (op_init_ffx's), with its own address space; none before the boot.
+    pub eternal: Option<Box<eternal::Eternal>>,
+    /// DAT 0119fe98: et_ffx.bin's place in instance 0's space.
+    pub ffx: u32,
+    /// DAT 012a12f8: the object 7fd7f0 made last.
+    pub last_unit: u32,
+    /// The ET's frame finals (op_func_final_set lists 0 / 0x20 / 0x40 / 0x60 at DAT 011a0960 / 011a09e0, 32 each):
+    /// the instance whose third list runs (hook +0x74: opu_main_host(slot, 2)) once after the draw.
+    pub finals: [Vec<u16>; 4],
+    /// DAT 011a0067: op_wot_triger's packet reset (7ec470 rebuilds the packet lists when set).
+    pub packet_reset: bool,
 }
 
 impl Default for Machine {
@@ -225,6 +254,14 @@ impl Default for Machine {
             overlay_flags: 0,
             shadow_switch: true,
             flag_6b: 0,
+            status: status::StatusTable::default(),
+            remaster_flags: 0,
+            overlay_mode: 0,
+            eternal: None,
+            ffx: 0,
+            last_unit: 0,
+            finals: Default::default(),
+            packet_reset: false,
         }
     }
 }
@@ -287,6 +324,22 @@ impl Machine {
         self.tex_queue.iter().any(|&(k, _)| k & mask != 0)
     }
 
+    /// op_func_final_set (7eb500) of an instance's hook +0x74 with a count of 1 into list `list` (32 entries).
+    pub fn final_set(&mut self, list: u32, slot: u16) {
+        let l = &mut self.finals[(list >> 5) as usize & 3];
+        if l.len() < 0x20 {
+            l.push(slot);
+        } else {
+            log::error!("ET: frame final list {list:#x} full (op_func_final_set gives −1)");
+        }
+    }
+
+    /// 7ec470's ET part (after op_effect_run_after(1)): the finals of lists 0, 0x20, 0x40, 0x60 in order, each run
+    /// once (its count of 1 used up). Returns the instance slots to run phase 2 for.
+    pub fn take_finals(&mut self) -> Vec<u16> {
+        self.finals.iter_mut().flat_map(std::mem::take).collect()
+    }
+
     /// 7fe920: every bind of `id` freed (−1, no owner, one target of its own, flags and file cleared).
     pub fn free_binds(&mut self, id: u32) {
         if id == u32::MAX {
@@ -321,10 +374,33 @@ impl Machine {
             return 0;
         }
         let Some(i) = (1..256).find(|&i| self.binds[i].id == u32::MAX) else { return -1 };
+        let status_target = |me: &Machine| -> u8 {
+            let e = me.status_of_bind(id);
+            match usize::try_from(e) {
+                Ok(e) if e < status::ENTRIES => me.status.index(e) as u8,
+                _ => {
+                    log::error!(
+                        "ET: bind {id:#x} names no status entry: the original reads before the table"
+                    );
+                    0
+                }
+            }
+        };
+        let in_battle = api.is_some();
+        let target = if in_battle && (id as i32) >= 0 && id & 0xf000_0000 != 0 || !in_battle {
+            Some(status_target(self))
+        } else {
+            None
+        };
         let b = &mut self.binds[i];
-        *b = Bind { id, file, ..Bind::default() };
+        *b = Bind { id, file, word_c: 0, byte_1d: 0, ..Bind::default() };
         let Some(api) = api else {
-            log::error!("GAP: ET bind {id:#x} outside the battle (MsBattleGetStatus 0) is not ported");
+            // Outside the battle: one target, the status entry's body.
+            let t = target.unwrap_or(0);
+            b.count = 1;
+            b.active = 1;
+            b.targets[0] = t;
+            b.caster = t;
             return i as i32;
         };
         if (id as i32) < 0 {
@@ -334,10 +410,11 @@ impl Machine {
             b.caster = 0;
             return i as i32;
         }
-        if id & 0xf000_0000 != 0 {
-            log::error!("GAP: ET bind {id:#x} of a body effect (DAT 012a22cc) is not ported");
+        if let Some(t) = target {
             b.count = 1;
             b.active = 1;
+            b.targets[0] = t;
+            b.caster = t;
             return i as i32;
         }
         let slot = id as u8;

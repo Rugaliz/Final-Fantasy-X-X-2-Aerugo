@@ -2199,6 +2199,84 @@ pub fn run(
                 _ => pc,
             }
         }
+        // opu_unit_etc (80): 0 jump by object u16 (another that runs, or object 0 with id 0 for u16 0) else on;
+        // 1 this object moved from the run list to the draw list (prog_off, then into list 1; the thread goes on
+        // from there next frame); 2 this object's index into object u16's field s16; 3 a thread (u16 & 3) of the
+        // object a field names set to pc + s16 (keeping its bit 31), its wait 1; 4 the instance's third list run
+        // once as a frame final (op_func_final_set of hook +0x74 in list 0 / 0x20 / 0x40 / 0x60); 5 the overlay's
+        // packet reset (op_wot_triger, DAT 011a0067).
+        0x80 => {
+            let head = ctx + frame::HEADER;
+            match word & 0xf000 {
+                0 => {
+                    let id = m.u16(pc + 2);
+                    let t = no_get(machine, m, head, obj, id);
+                    let jump = if t == m.u32(head + header::OBJECTS) {
+                        id == 0 && obj != t && m.u16(t + 0x1a) == 0
+                    } else {
+                        obj != t
+                    };
+                    if jump { rel(pc, s16(m, pc, 4)) } else { pc + 6 }
+                }
+                0x1000 => {
+                    let objects = m.u32(head + header::OBJECTS);
+                    let me = (obj.wrapping_sub(objects) >> 8) as u16;
+                    let list = m.u32(head + header::RUN_LIST);
+                    let listed = (0..0x200u32)
+                        .map(|k| m.u16(list + k * 2) as i16)
+                        .take_while(|&i| i >= 0)
+                        .any(|i| i as u16 == me);
+                    if listed {
+                        prog_off(m, hooks, head, me);
+                        add_to_list(m, head, me, 1);
+                        log::trace!("ET: object {me}'s map ids (yonExtMapDeleteId) are the renderer's");
+                        let p = m.u16(ctx + frame::POSITION);
+                        m.set_u16(ctx + frame::POSITION, p.wrapping_sub(1));
+                        m.set_u16(ctx + frame::THREAD, 0);
+                        m.set_u8(ctx + frame::YIELD, 1);
+                    }
+                    pc + 2
+                }
+                0x2000 => {
+                    let t = no_get(machine, m, head, obj, m.u16(pc + 2));
+                    let index = m.u16(ctx + frame::OBJECT_INDEX);
+                    m.set_u16(rel(t, s16(m, pc, 4)), index);
+                    pc + 6
+                }
+                0x3000 => {
+                    let index = m.u16(rel(obj, s16(m, pc, 2))) as i16;
+                    if index != 0 {
+                        let t = u32::from(m.u16(pc + 4) & 3);
+                        let o = (index as i32 as u32)
+                            .wrapping_mul(0x100)
+                            .wrapping_add(m.u32(head + header::OBJECTS));
+                        let keep = m.u32(o + t * 4) & 0x8000_0000;
+                        m.set_u32(o + t * 4, keep.wrapping_add(rel(pc, s16(m, pc, 6))));
+                        m.set_u8(o + object::WAITS + t, 1);
+                    }
+                    pc + 8
+                }
+                0x4000 => {
+                    let list = match s16(m, pc, 2) {
+                        0 => Some(0),
+                        1 => Some(0x20),
+                        2 => Some(0x40),
+                        3 => Some(0x60),
+                        _ => None,
+                    };
+                    if let Some(list) = list {
+                        let slot = m.u16(head + header::SLOT);
+                        machine.final_set(list, slot);
+                    }
+                    pc + 4
+                }
+                0x5000 => {
+                    machine.packet_reset = word & 0x800 != 0;
+                    pc + 2
+                }
+                _ => pc,
+            }
+        }
         // 32 (80ae30): a new object (in list word >> 12 & 3) from this one, its thread 0 at pc + s16; the frame's
         // first word keeps it (the next opcodes' "last object").
         0x32 => {
@@ -3053,7 +3131,7 @@ fn parent_matrix(machine: &Machine, m: &Space, ctx: u32, obj: u32) -> u32 {
 
 /// op_oef2_a_get (7e3810): an OEF2 directory's entry `n` of kind `kind` (2 / 3 / 6 records, else the address
 /// in its table).
-fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
+pub(super) fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
     let n = n & 0xff;
     match kind {
         2 => {
@@ -3099,7 +3177,7 @@ fn group_sub(m: &Space, group: u32, n: i32) -> u32 {
 /// 7ff2d0: an op heap over `size` bytes at `base` (zeroed); its block table grows down from the end: entry k at
 /// end − k × 0x10 {start, end, s16 prev, s16 next}, entry 1 the head {base, base}; end − 6 the first, end − 4
 /// the highest entry, end − 2 the count. Returns the end.
-fn op_heap(m: &mut Space, base: u32, size: u32) -> u32 {
+pub(super) fn op_heap(m: &mut Space, base: u32, size: u32) -> u32 {
     if size == 0 {
         return 0;
     }
@@ -3193,7 +3271,7 @@ pub fn op_free(m: &mut Space, end: u32, p: u32) {
 
 /// 801700: a free object (its thread 0 empty, below the count less one) into the first free entry of list
 /// `list`; the header's +0x38 counts it. −1 when none.
-fn new_object(m: &mut Space, head: u32, list: u32) -> i16 {
+pub(super) fn new_object(m: &mut Space, head: u32, list: u32) -> i16 {
     let n = u32::from(m.u16(head + header::COUNT).wrapping_sub(1));
     let entries = m.u32(head + header::RUN_LIST + list * 4);
     let objects = m.u32(head + header::OBJECTS);
@@ -3223,7 +3301,7 @@ pub fn clear_object(m: &mut Space, obj: u32) {
 
 /// 800eb0: a new object takes its parent's place (+0x30..+0x4f), scaled place (+0x90..), file, bind, body, kind
 /// and +0xb3; +0x1c the parent's index.
-fn copy_object(m: &mut Space, head: u32, new: u32, parent: u32) {
+pub(super) fn copy_object(m: &mut Space, head: u32, new: u32, parent: u32) {
     for at in (0x30..0x50).chain(0x90..0xa0).step_by(4) {
         let v = m.u32(parent + at);
         m.set_u32(new + at, v);
@@ -3241,7 +3319,7 @@ fn copy_object(m: &mut Space, head: u32, new: u32, parent: u32) {
 /// opus_prog_off (8014c0): object `index` out of the draw, run or third list; its threads cleared, its kind's
 /// memory (+0xbc) let go (kind 3 by the overlay's part kill, else the op heap's block; the remaster's render
 /// data releases are the renderer's), the header's live count one less.
-fn prog_off(m: &mut Space, hooks: &mut dyn Hooks, head: u32, index: u16) {
+pub(super) fn prog_off(m: &mut Space, hooks: &mut dyn Hooks, head: u32, index: u16) {
     let found = [header::DRAW_LIST, header::RUN_LIST, header::LIST_C].into_iter().find_map(|list| {
         let mut at = m.u32(head + list);
         loop {
@@ -3287,7 +3365,7 @@ fn prog_off(m: &mut Space, hooks: &mut dyn Hooks, head: u32, index: u16) {
 /// opus_no_get (801060): the object a script names: a positive id (or 0xb001..0xcfff: relative to this one's +0x1a,
 /// or 0xfeXX: the bind owner's with the low nibble) by +0x1a and file in the draw, run, third lists (else object
 /// 0); 0xff00 itself; 0xffff its parent; else so many parents up (object 0 when that one has ended).
-fn no_get(machine: &Machine, m: &Space, head: u32, obj: u32, id: u16) -> u32 {
+pub(super) fn no_get(machine: &Machine, m: &Space, head: u32, obj: u32, id: u16) -> u32 {
     let objects = m.u32(head + header::OBJECTS);
     let mut id = id;
     let mut o = obj;
@@ -3334,8 +3412,22 @@ fn find_object(m: &Space, head: u32, obj: u32, id: u16) -> u32 {
     objects
 }
 
+/// 801780: object `index` into the first free entry of list `list` (the header's live count one more).
+fn add_to_list(m: &mut Space, head: u32, index: u16, list: u32) {
+    let n = u32::from(m.u16(head + header::COUNT).wrapping_sub(1));
+    let l = m.u32(head + header::RUN_LIST + list * 4);
+    for k in 0..n {
+        if (m.u16(l + k * 2) as i16) < 0 {
+            m.set_u16(l + k * 2, index);
+            let c = m.u16(head + 0x38);
+            m.set_u16(head + 0x38, c.wrapping_add(1));
+            return;
+        }
+    }
+}
+
 /// opus_draw_off (800d10): object `index` out of the fourth list.
-fn draw_off(m: &mut Space, head: u32, index: u16) {
+pub(super) fn draw_off(m: &mut Space, head: u32, index: u16) {
     let mut at = m.u32(head + header::LIST_D);
     loop {
         let i = m.u16(at) as i16;

@@ -132,6 +132,8 @@ pub struct Host<'a> {
     pub bodies: &'a dyn Bodies,
     /// The engine calls the effect toolkit's drivers make (the battle's; none in the field yet).
     pub api: Option<&'a mut dyn super::sdk::EffectApi>,
+    /// The engine's ET machine (its globals and instance table), lent for the frame.
+    pub et: Option<&'a mut crate::et::Machine>,
 }
 
 /// What a driver reads of the characters' bodies.
@@ -206,12 +208,11 @@ pub struct Effect {
     pub et: Option<Box<EtOverlay>>,
 }
 
-/// An ET overlay's state: the machine and the instance's header (0 before the start), and the overlay's
+/// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
 /// particle parts: their keys (DAT 100b9280: file << 16 | the object's +0x1a; 0 free), the groups bound by
 /// OEF2 index (DAT 100b9040) and the copy hook +0x4c keeps (DAT 100b9180).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EtOverlay {
-    pub machine: crate::et::Machine,
     pub instance: u32,
     pub parts: Vec<Part>,
     pub keys: [u32; 0x40],
@@ -222,7 +223,6 @@ pub struct EtOverlay {
 impl Default for EtOverlay {
     fn default() -> Self {
         EtOverlay {
-            machine: crate::et::Machine::default(),
             instance: 0,
             parts: vec![Part::default(); ET_PART_COUNT as usize],
             keys: [0; 0x40],
@@ -654,9 +654,8 @@ impl Effect {
             // (opu_main_host(1, 1)), the draw (opp_main(1)).
             self.render.clear();
             if et.instance != 0 {
-                et.machine.tex_step();
-                et.machine.view = h.view;
-                et.machine.screen = h.screen;
+                // The texture cue's uploads and the view / screen matrices are instance 0's draw step's (800670,
+                // before the effects' draws).
                 self.et_host(&mut et, h, 1);
                 log::error!("GAP: ET opp_main (80bd50, the instance's draw) is not ported");
             }
@@ -696,14 +695,34 @@ impl Effect {
         s
     }
 
+    /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
+    pub fn et_final(&mut self, h: &mut Host) {
+        if let Some(mut et) = self.et.take() {
+            if et.instance != 0 {
+                self.et_host(&mut et, h, 2);
+            }
+            self.et = Some(et);
+        }
+    }
+
+    /// Whether this effect runs an ET instance.
+    pub fn et_running(&self) -> bool {
+        self.et.as_ref().is_some_and(|e| e.instance != 0)
+    }
+
     /// opu_main_host(1, phase) over the overlay's instance, its hooks on this effect.
     fn et_host(&mut self, et: &mut EtOverlay, h: &mut Host, phase: u8) {
+        let Some(machine) = h.et.take() else {
+            log::error!("effect {}: an ET overlay runs without the engine's ET machine", self.magic);
+            return;
+        };
         let mut space = std::mem::take(&mut self.space);
         let mut api = h.api.take();
-        let EtOverlay { machine, parts, keys, groups, .. } = et;
+        let EtOverlay { parts, keys, groups, .. } = et;
         let mut hooks = EtHooks { effect: self, host: h, parts, keys, groups };
         machine.host(&mut space, 1, phase, api.as_deref_mut(), &mut hooks);
         h.api = api;
+        h.et = Some(machine);
         self.space = space;
     }
 
@@ -716,7 +735,12 @@ impl Effect {
             log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
             let data = relocate::oef2_entry(&self.space, self.layout.oef2, 1, 0);
             let Shape::EtOverlay { overlay } = self.shape else { return };
-            let inst = et.machine.create(
+            let Some(machine) = h.et.as_deref_mut() else {
+                log::error!("effect {}: an ET overlay starts without the engine's ET machine", self.magic);
+                self.et = Some(et);
+                return;
+            };
+            let inst = machine.create(
                 &mut self.space,
                 1,
                 data,
@@ -729,7 +753,7 @@ impl Effect {
             self.space.set_u32(inst + crate::et::header::TABLE, overlay);
             self.space.set_u32(inst + 0xc, inst + 0x2_1200);
             log::trace!("effect {}: 0xb40(0x3400, 0x800) and the file's own tables' clearing", self.magic);
-            et.machine.magic = self.magic;
+            machine.magic = self.magic;
             et.instance = inst;
             self.et = Some(et);
             return;
@@ -745,7 +769,9 @@ impl Effect {
         if let Some(et) = self.et.as_mut() {
             // 100010d0: the work freed (0xc90).
             et.instance = 0;
-            et.machine.instances = [0; 16];
+            if let Some(machine) = h.et.as_deref_mut() {
+                machine.instances[1] = 0;
+            }
             return;
         }
         if let Some(mut t) = self.toolkit.take() {
