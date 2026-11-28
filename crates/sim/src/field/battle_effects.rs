@@ -400,6 +400,60 @@ impl EffectApi for BattleEngine<'_> {
         let table = (c.u32(0x828) >> 9 & 3) as usize;
         u32::from(self.st.engine.id_effects.get(self.st.engine.id_set * 4 + table).copied().unwrap_or(0))
     }
+    fn face(&mut self, slot: u8, f: f32) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            crate::battle::places::set_facing(self.b, usize::from(slot), f);
+        }
+    }
+    fn timed_move(
+        &mut self,
+        slot: u8,
+        kind: u8,
+        other: u8,
+        start: f32,
+        frames: i32,
+        speed_up: i32,
+        slow_down: i32,
+        short: f32,
+        extra: f32,
+        lower: f32,
+        rise: f32,
+    ) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            crate::battle::moves::set_move(
+                self.b,
+                usize::from(slot),
+                kind,
+                other,
+                start,
+                frames,
+                speed_up,
+                slow_down,
+                short,
+                extra,
+                lower,
+                rise,
+            );
+        }
+    }
+    fn move_reset(&mut self, slot: u8) {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS {
+            let rec = self.b.records.get_mut(s);
+            rec.set_u8(0x415, 0);
+            rec.set_u16(0x417, 0);
+        }
+    }
+    fn home_height(&self, slot: u8) -> f32 {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return 0.0;
+        }
+        let rec = self.b.records.get(s);
+        let keeps = (rec.u8_at(0x608) == 0 && (rec.u8_at(0xdcc) == 0 || rec.u8_at(0xde7) != 0))
+            || rec.u8_at(0x50d) != 0;
+        if keeps { rec.f32_at(0x534) } else { 0.0 }
+    }
     fn chr_step(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         let c = &body.chr;

@@ -1954,6 +1954,251 @@ pub fn run(
             }
             pc + 6
         }
+        // 61 (819940): vector components copied from object u16 (the vector at +0x30 + 16·(u16 & 7), bits 12..15),
+        // and with bit 4 its scaled place's x / y / z by bits 12..14.
+        0x61 => {
+            let t = no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 4));
+            let w = m.u16(pc + 2);
+            let at = 0x30 + u32::from(w & 7) * 0x10;
+            for k in 0..4 {
+                if w & (0x1000 << k) != 0 {
+                    let v = m.u32(t + at + k * 4);
+                    m.set_u32(obj + at + k * 4, v);
+                }
+            }
+            if w & 0x10 != 0 {
+                for k in 0..3 {
+                    if w & (0x1000 << k) != 0 {
+                        let v = m.u32(t + 0x90 + k * 4);
+                        m.set_u32(obj + 0x90 + k * 4, v);
+                    }
+                }
+            }
+            pc + 6
+        }
+        // opu_gw_etc (af): the field at u8: 0 the bind's target count, 1 plus a VU draw × s16 / 256, 2 the hits of
+        // the bind's command on the body, 3 a random entry of the s16 table at pc + s16, 4 clamped to s16..s16.
+        0xaf => {
+            let f = obj + u32::from(m.u8(pc + 2));
+            let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+            match word & 0xf000 {
+                0 => {
+                    m.set_f32(f, f32::from(b.count));
+                    pc + 4
+                }
+                0x1000 => {
+                    let r = op_random(hooks.vu(), s16(m, pc, 4) as f32 * 0.003_906_25);
+                    let v = m.f32(f) + r;
+                    m.set_f32(f, v);
+                    pc + 6
+                }
+                0x2000 => {
+                    let n = api
+                        .as_deref()
+                        .map_or(0, |a| a.damage_info(b.id as u8, m.u8(obj + object::TARGET))[0]);
+                    m.set_f32(f, n as f32);
+                    pc + 4
+                }
+                0x3000 => {
+                    let table = rel(pc, s16(m, pc, 4));
+                    let n = m.u16(table) as i16;
+                    let mut k = en_index(hooks.vu(), i32::from(n)) as i16;
+                    if n <= k {
+                        k = n - 1;
+                    }
+                    let v = m.u16(table + 2 + (k as i32 as u32) * 2) as i16;
+                    m.set_f32(f, f32::from(v));
+                    pc + 6
+                }
+                0x4000 => {
+                    let lo = f32::from(m.u16(pc + 4) as i16);
+                    let hi = f32::from(m.u16(pc + 6) as i16);
+                    let v = m.f32(f);
+                    let v = if v < lo { lo } else { v };
+                    m.set_f32(f, if v <= hi { v } else { hi });
+                    pc + 8
+                }
+                _ => pc,
+            }
+        }
+        // opu_v_en_move (48): the body moved by the effect: 0 to the scaled place, 2 facing the turn's y (as an
+        // angle), 3 / 4 its move flag on / off (bit 11: the caster's), 5 back to its battle place and facing, 6 / 7
+        // the caster's timed move to the first target / itself (frames s16 or, bit 11, a field; short s16 / 16), 8 /
+        // 9 the caster's turn to the first target, a the body's x / z (MsSetChrPos), b the bind's move reset.
+        0x48 => {
+            let slot = m.u8(obj + object::TARGET);
+            let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+            let frames = |m: &Space| {
+                if word & 0x800 != 0 { ftol(m.f32(rel(obj, s16(m, pc, 2)))) } else { s16(m, pc, 2) }
+            };
+            let battle = api.is_some();
+            let Some(a) = api.as_deref_mut() else {
+                log::error!(
+                    "GAP: ET opcode 48 outside the battle (the field bodies, Ch_SetPos3 / 82b1b0) is not ported"
+                );
+                return Some(pc + 2);
+            };
+            let _ = battle;
+            match word & 0xf000 {
+                0 => {
+                    let p = [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98), m.f32(obj + 0x9c)];
+                    a.set_place(slot, p);
+                    pc + 2
+                }
+                0x2000 => {
+                    let y = m.f32(obj + 0x34);
+                    // MsSetChrDirF (81b230): the engine's π (the double at b582f0) / 2048.
+                    let f = (f64::from(((0x400 - ftol(y)) & 0xfff) as f32)
+                        * 3.141_592_025_756_836
+                        * 0.000_488_281_25) as f32;
+                    a.face(slot, f);
+                    pc + 2
+                }
+                0x3000 | 0x4000 => {
+                    let s = if word & 0x800 == 0 { slot } else { b.caster };
+                    a.set_move_flag(s, u8::from(word & 0xf000 == 0x3000));
+                    pc + 2
+                }
+                0x5000 => {
+                    let p = a.home_place(slot);
+                    m.set_f32(ctx, p[0]);
+                    a.set_place(slot, p);
+                    let f = a.battle_facing(slot);
+                    a.face(slot, f);
+                    pc + 2
+                }
+                0x6000 | 0x7000 => {
+                    let n = frames(m);
+                    let short = s16(m, pc, 4) as f32 * 0.0625;
+                    let (kind, other) =
+                        if word & 0xf000 == 0x6000 { (2, b.targets[0]) } else { (1, b.caster) };
+                    a.timed_move(b.caster, kind, other, 0.0, n, 0, 0, short, 1.0, 0.0, 0.0);
+                    pc + 6
+                }
+                0x8000 | 0x9000 => {
+                    let n = frames(m);
+                    let mode = if word & 0xf000 == 0x8000 { 2 } else { 1 };
+                    a.turn(b.caster, mode, 0, b.targets[0], 0, n);
+                    pc + 4
+                }
+                0xa000 => {
+                    log::error!("GAP: ET opcode 48 a: a body's x / z (MsSetChrPos) is not ported");
+                    pc + 2
+                }
+                0xb000 => {
+                    a.move_reset(b.id as u8);
+                    pc + 2
+                }
+                _ => pc,
+            }
+        }
+        // opu_v_etc (8c): 0 / 6 the battle's centre (its height / its place), 1 a turn field from u16 × the body's
+        // height / 16, 2 the kind's step, 3 a turned offset added to fields, 4 the body's battle height, 5 the
+        // velocity back to the trail's last point × 16, 7 the water's height, 8 jump unless the first target is
+        // nearer than s16 / 16.
+        0x8c => {
+            let slot = m.u8(obj + object::TARGET);
+            match word & 0xf000 {
+                0 => {
+                    let c = api.as_deref().map_or([0.0; 4], |a| a.battle_centre());
+                    m.set_f32(obj + 0x44, c[1] * 16.0);
+                    m.set_f32(obj + 0x94, c[1]);
+                    pc + 2
+                }
+                0x1000 => {
+                    let h = if m.u8(ctx + frame::IN_BATTLE) != 0 {
+                        api.as_deref().map_or(0.0, |a| a.chr_height(slot))
+                    } else {
+                        log::error!("GAP: ET opcode 8c 1: a field body's height is not ported");
+                        0.0
+                    };
+                    let at = rel(obj + 0x30, s16(m, pc, 2) * 4);
+                    m.set_f32(at, (f64::from(m.u16(pc + 4)) * f64::from(h) * 0.0625) as f32);
+                    pc + 6
+                }
+                0x2000 => {
+                    kind_step(machine, m, ctx, obj, pc);
+                    pc + 2
+                }
+                0x3000 => {
+                    let field = |m: &Space, at: u32| rel(obj, i32::from(m.u8(pc + at) as i8));
+                    let turn_v = [m.f32(field(m, 10)), m.f32(field(m, 11)), m.f32(field(m, 12))];
+                    let mut mat = IDENTITY;
+                    let order = s16(m, pc, 2);
+                    let steps: &[(u8, usize)] = match order {
+                        0 => &[(b'z', 2), (b'y', 1), (b'x', 0)],
+                        1 => &[(b'z', 2), (b'x', 0), (b'y', 1)],
+                        2 => &[(b'y', 1), (b'z', 2), (b'x', 0)],
+                        3 => &[(b'y', 1), (b'x', 0), (b'z', 2)],
+                        4 => &[(b'x', 0), (b'z', 2), (b'y', 1)],
+                        5 => &[(b'x', 0), (b'y', 1), (b'z', 2)],
+                        _ => &[],
+                    };
+                    for &(axis, k) in steps {
+                        mat = turn(&mat, axis, turn_v[k]);
+                    }
+                    let v = [s16(m, pc, 4) as f32, s16(m, pc, 6) as f32, s16(m, pc, 8) as f32];
+                    for r in 0..3 {
+                        let p = (f64::from(v[2]) * f64::from(mat[8 + r])
+                            + f64::from(v[1]) * f64::from(mat[4 + r])
+                            + f64::from(v[0]) * f64::from(mat[r])) as f32;
+                        let o = p + mat[12 + r];
+                        let at = field(m, 13 + r as u32);
+                        let cur = m.f32(at);
+                        m.set_f32(at, o + cur);
+                    }
+                    for k in 0..3 {
+                        let v = m.f32(obj + 0x40 + k * 4);
+                        m.set_f32(obj + 0x90 + k * 4, v * 0.0625);
+                    }
+                    pc + 16
+                }
+                0x4000 => {
+                    let h = api.as_deref().map_or(0.0, |a| a.home_height(slot));
+                    m.set_f32(obj + 0x44, h * 16.0);
+                    m.set_f32(obj + 0x94, h);
+                    pc + 2
+                }
+                0x5000 => {
+                    let rec = m.u32(obj + 0xbc);
+                    let count = u32::from(m.u16(rec + 4));
+                    let next = u32::from(m.u16(rec + 6));
+                    let p = rec + ((next.wrapping_sub(1) as i32 % count as i32 + 1) as u32) * 0x10;
+                    for k in 0..3 {
+                        let d = m.f32(obj + 0x90 + k * 4) - m.f32(p + k * 4);
+                        m.set_f32(obj + 0x60 + k * 4, 16.0 * d);
+                    }
+                    pc + 4
+                }
+                0x6000 => {
+                    let c = api.as_deref().map_or([0.0; 4], |a| a.battle_centre());
+                    for (k, &v) in c.iter().enumerate().take(3) {
+                        m.set_f32(obj + 0x90 + k as u32 * 4, v);
+                        m.set_f32(obj + 0x40 + k as u32 * 4, v * 16.0);
+                    }
+                    pc + 2
+                }
+                0x7000 => {
+                    let w = api.as_deref().map_or(0.0, |a| a.water_height());
+                    m.set_f32(obj + 0x94, w);
+                    m.set_f32(obj + 0x44, w * 16.0);
+                    pc + 2
+                }
+                0x8000 => {
+                    let b = machine.binds[usize::from(m.u16(obj + object::BIND))];
+                    let h = machine.chr(b.targets[0], api);
+                    let p = match api.as_deref() {
+                        Some(a) if h != 0 => a.chr_position(h),
+                        _ => [0.0; 3],
+                    };
+                    let d = |k: usize| f64::from(p[k] - m.f32(obj + 0x90 + k as u32 * 4));
+                    let len = (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt() as f32;
+                    let r = s16(m, pc, 2) as f32 * 0.0625;
+                    if r <= len { rel(pc, s16(m, pc, 4)) } else { pc + 6 }
+                }
+                _ => pc,
+            }
+        }
         // 32 (80ae30): a new object (in list word >> 12 & 3) from this one, its thread 0 at pc + s16; the frame's
         // first word keeps it (the next opcodes' "last object").
         0x32 => {

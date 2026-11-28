@@ -199,6 +199,29 @@ pub trait EffectApi: std::fmt::Debug {
     /// 83d7e0: the body's effect index (mode 2 bodies: 8 | not +0x194 bit 29; else the engine's character ID effect
     /// byte of its table, +0x828 bits 9..10, in the current set).
     fn chr_effect_index(&self, handle: u32) -> u32;
+    /// MsSetBtlPosReset(slot, f): the slot's body faces `f` and heads that way.
+    fn face(&mut self, slot: u8, f: f32);
+    /// 7ab540: a timed move of the slot (kind, other, start, frames, speed-up / slow-down 128ths, short, extra,
+    /// lower, rise).
+    #[allow(clippy::too_many_arguments)]
+    fn timed_move(
+        &mut self,
+        slot: u8,
+        kind: u8,
+        other: u8,
+        start: f32,
+        frames: i32,
+        speed_up: i32,
+        slow_down: i32,
+        short: f32,
+        extra: f32,
+        lower: f32,
+        rise: f32,
+    );
+    /// msMoveReset (7aaff0 on the record): +0x415 and +0x417 cleared.
+    fn move_reset(&mut self, slot: u8);
+    /// MsGetChrBtlPosHeight: the record's battle height (+0x534) when it keeps one, else 0.
+    fn home_height(&self, slot: u8) -> f32;
     /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
     fn chr_step(&self, handle: u32) -> [f32; 3];
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).
