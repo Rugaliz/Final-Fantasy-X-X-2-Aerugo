@@ -250,6 +250,8 @@ pub struct Battle {
     pub messages: Vec<(i32, i32, i32, i32, i32)>,
     /// The game's language type (graphicGetCurrentLanguageType +4), which a few battle rules read.
     pub language_type: Option<u32>,
+    /// The item and equipment tables (an equipment drop's name and model).
+    pub item_tables: Option<Arc<crate::items::ItemTables>>,
     /// The Item and Use lists (DAT c6b6 / c796).
     pub item_lists: inventory::ItemLists,
     /// The battle menus' lists (DAT 2310cd8).

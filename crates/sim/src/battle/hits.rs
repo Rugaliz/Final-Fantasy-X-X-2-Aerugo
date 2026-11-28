@@ -1226,8 +1226,11 @@ pub fn falls(
         let v = save.u16_at(at) | 1 << (id & 0xf);
         save.set_u16(at, v);
         if rec.u8_at(0xdd0) != 0 {
-            log::error!("GAP: battle captures (FullCaptureMonster) are not ported");
+            let index = rec.u16_at(0x6d6);
+            let caught = super::end::capture(save, index);
+            b.records.get_mut(target).set_u8(0xdd0, u8::from(caught));
         }
+        let rec = b.records.get_mut(target);
         let v = rec.u8_at(0xdd0);
         rec.set_u8(0xdd1, v);
         b.globals.monsters_fallen = b.globals.monsters_fallen.wrapping_add(1);
@@ -1274,7 +1277,7 @@ pub fn falls(
     b.reactions.push((target as u8, attacker as u8, super::commands::action::FALLEN, 1));
     // 7990d0 (only a monster has a rewards record, +0xf88).
     if r::is_monster_slot(target) {
-        super::end::monster_rewards(b, attacker, target, status2, random);
+        super::end::monster_rewards(b, attacker, target, status2, random, save);
     }
     if kind == 1 {
         // 7b2910: Auto-Life (second word bit 9 as it fell) raises it with 0x311f, else Auto-Phoenix may.

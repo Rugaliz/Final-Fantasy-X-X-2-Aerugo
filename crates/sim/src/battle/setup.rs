@@ -103,6 +103,7 @@ pub fn start(
         command_lists: Default::default(),
         item_lists: Default::default(),
         language_type: None,
+        item_tables: None,
         reactions: Vec::new(),
         save_param_requests: Vec::new(),
         called_from: ([0xff; 7], [0xff; 0x11]),

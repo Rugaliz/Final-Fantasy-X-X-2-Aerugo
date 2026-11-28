@@ -3120,6 +3120,7 @@ impl Event {
         let mut battle = crate::battle::setup::start(&inputs, encounter, save, &mut self.state.rng_streams)?;
         battle.tables = Some(tables.clone());
         battle.language_type = self.state.language_type;
+        battle.item_tables = self.state.items.clone();
         // system_01 (battle file 1) and the machine; its set-up pass, then the entries the read steps ask for
         // (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).
         let path = files.path(crate::battle::BATTLE_SET, 1).ok_or("system_01 is not in the file table")?;

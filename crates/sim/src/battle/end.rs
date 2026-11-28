@@ -23,6 +23,8 @@ pub struct Spoils {
     pub gil: i32,
     /// Up to eight item stacks (+0xd4 ids, +0xe4 amounts, 99 at most).
     pub items: Vec<(u16, u8)>,
+    /// Up to eight pieces of equipment dropped (+0xd2 count, +0xfe records of 0x16; ids 0x7000 + n at +0xee).
+    pub equipment: Vec<[u8; 0x16]>,
 }
 
 /// 798ac0: an item joins the spoils.
@@ -63,7 +65,14 @@ fn ap_up(rec: &[u8], ap: &mut i32, base: u32, gil_factor: i32) -> i32 {
 }
 
 /// 7990d0: a fallen monster's rewards into the spoils. `status2` is its second status word as it fell.
-pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u16, random: &mut RngStreams) {
+pub fn monster_rewards(
+    b: &mut Battle,
+    killer: usize,
+    monster: usize,
+    status2: u16,
+    random: &mut RngStreams,
+    save: &[u8],
+) {
     let rewards = b.records.rewards[monster * r::REWARD_SIZE..(monster + 1) * r::REWARD_SIZE].to_vec();
     let overkilled = b.records.get(monster).u8_at(0xf5f) != 0;
     let (ap, items_at, amounts_at) =
@@ -119,10 +128,113 @@ pub fn monster_rewards(b: &mut Battle, killer: usize, monster: usize, status2: u
     }
     let equipment_chance = i32::from(rewards.u8_at(0xb));
     if (random.next(10) as i32) % 0xff < equipment_chance {
-        log::error!("GAP: battle equipment drops (MsGetItem) are not ported");
+        equipment_drop(b, killer, &rewards, random, save);
     }
-    let _ = killer;
 }
+
+/// MsGetItem: a piece of equipment from the monster's rewards into the spoils (eight at most, 798bd0): for a
+/// character who has joined (save record +0x2c bit 4), the killer counting three more times (Tidus when the
+/// killer is no character), a weapon or armour (stream 0xc), +8..+0xa from the rewards' +0x2e / +0x30 / +0x2f,
+/// (+0x2d ± 4) / 4 slots (1–4), the owner's and kind's ability table (+0x32 + (kind + owner · 2) · 0x10): its
+/// first ability, then (+0x31 ± 4) / 8 draws (stream 0xd) of the other seven, one per ability group (a_ability
+/// +0x69); named by its abilities (MsWeaponNameNum) with the owner's model.
+fn equipment_drop(b: &mut Battle, killer: usize, rewards: &[u8], random: &mut RngStreams, save: &[u8]) {
+    if b.spoils.equipment.len() >= 8 {
+        return;
+    }
+    let joined = |c: usize| {
+        save.u8_at(super::setup::save::RECORDS + c * super::setup::save::RECORD_SIZE + 0x2c) >> 4 & 1 != 0
+    };
+    let mut weight = (0..7).filter(|&c| joined(c)).count() as i32;
+    let fallback = if killer < 7 {
+        weight += 3;
+        killer as u8
+    } else {
+        0
+    };
+    let roll = random.next(0xc) as i32 % weight.max(1);
+    let mut seen = 0;
+    let owner = (0..7u8)
+        .find(|&c| {
+            joined(usize::from(c)) && {
+                seen += 1;
+                roll < seen
+            }
+        })
+        .unwrap_or(fallback);
+    let mut e = [0u8; 0x16];
+    e[2] = 1;
+    e[4] = owner;
+    e[5] = (random.next(0xc) & 1) as u8;
+    e[6] = 0xff;
+    e[8] = rewards.u8_at(0x2e);
+    e[9] = rewards.u8_at(0x30);
+    e[10] = rewards.u8_at(0x2f);
+    let r1 = random.next(0xc);
+    let r2 = random.next(0xc);
+    let s = i32::from(rewards.u8_at(0x2d)) + ((r1 & 7) as i32 - 4);
+    let slots = r::clamp((s + ((s >> 31) & 3)) >> 2, 1, 4) as u8;
+    e[0xb] = slots;
+    let a = i32::from(rewards.u8_at(0x31)) + ((r2 & 7) as i32 - 4);
+    let mut draws = (a + ((a >> 31) & 7)) >> 3;
+    let table = 0x32 + (usize::from(e[5]) + usize::from(owner) * 2) * 0x10;
+    let entry = |k: usize| rewards.u16_at(table + 2 * k);
+    let mut abilities: Vec<u16> = Vec::new();
+    if slots != 0 && entry(0) != 0 {
+        abilities.push(entry(0));
+    }
+    let group = |id: u16| {
+        b.tables
+            .as_ref()
+            .and_then(|t| {
+                super::kernel_record(&t.abilities, u32::from(id) & 0xfff).map(|k| k.bytes.u8_at(0x69))
+            })
+            .unwrap_or(0xff)
+    };
+    while draws > 0 {
+        if usize::from(e[0xb]) <= abilities.len() {
+            break;
+        }
+        let pick = entry(random.next(0xd) as usize % 7 + 1);
+        if pick != 0 && !abilities.iter().any(|&h| group(h) == group(pick)) {
+            abilities.push(pick);
+        }
+        draws -= 1;
+    }
+    for k in 0..4 {
+        let id = abilities.get(k).copied().unwrap_or(0xff);
+        e[0xe + 2 * k..0x10 + 2 * k].copy_from_slice(&id.to_le_bytes());
+    }
+    let name = crate::items::equipment_name_id(&e);
+    e[0..2].copy_from_slice(&name.to_le_bytes());
+    match b.item_tables.as_ref() {
+        Some(t) => {
+            let model = t.equipment_model(name, owner);
+            e[0xc..0xe].copy_from_slice(&model.to_le_bytes());
+        }
+        None => log::error!("GAP: battle equipment drop without the item tables (its model, equip_name)"),
+    }
+    b.spoils.equipment.push(e);
+}
+
+/// FullCaptureMonster: a capture weapon's kill of a monster that has an arena number (+0x6d6, 0xff none) counts
+/// one more of it (save +0x420c, up to 10) unless ten are held; whether it did (its messages 0x300a / 0x300b /
+/// 0x300c are not shown).
+pub fn capture(save: &mut [u8], index: u16) -> bool {
+    if index == 0xff {
+        return false;
+    }
+    let at = CAPTURES + usize::from(index & 0xfff);
+    let n = save.u8_at(at);
+    if n >= 10 {
+        return false;
+    }
+    save.set_u8(at, (i32::from(n) + 1).min(10) as u8);
+    true
+}
+
+/// The monsters captured, a count each (save +0x420c).
+const CAPTURES: usize = 0x420c;
 
 /// MsBtlGetTerm: only characters who acted and stand keep their AP.
 fn settle(b: &mut Battle, save: &mut [u8]) {
@@ -223,6 +335,21 @@ pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
                 if b.spoils.ap[slot] > 0 {
                     gain_ap(&tables, save, slot, b.spoils.ap[slot]);
                 }
+            }
+        }
+        // TkBtlEndInit: the equipment joins the save when there is room for all of it (else the end screen's
+        // discarding, not ported).
+        let used = (0..crate::items::EQUIPMENT_SLOTS)
+            .filter(|&i| {
+                save.u8_at(crate::items::offset::EQUIPMENT + i * crate::items::EQUIPMENT_SIZE + 2) != 0
+            })
+            .count();
+        let free = crate::items::EQUIPMENT_SLOTS - used;
+        if free < b.spoils.equipment.len() {
+            log::error!("GAP: the battle's end screen asks to discard equipment (no room): not ported");
+        } else {
+            for e in &b.spoils.equipment {
+                crate::items::add_equipment(save, e);
             }
         }
         log::error!("GAP: the battle's end screen (the spoils window, 8ba390) is not shown");
