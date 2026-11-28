@@ -257,7 +257,7 @@ fn full_record_defaults(rec: &mut [u8], slot: usize, special: bool) {
     rec.set_u8(r::CURSOR_POINT, 1);
     rec.set_u16(0xde4, 0xffff);
     rec.set_u8(0x3f1, 0x10);
-    rec.set_u16(0xe0e, 0x108);
+    rec.set_u16(r::HIT_LOOK, 0x108);
     rec.set_u32(0xe2c, 1);
     rec.set_u8(0xe15, 1);
     // 0079e890: the hit sound pair (characters 0x1f1e, monsters 0x3837).
@@ -628,7 +628,7 @@ pub(crate) fn weak_state(rec: &mut [u8], special: bool) {
 /// MsSetChrWeak, with the command queues empty (as they are while the battle is set up): neither bit 1 nor bit
 /// 2 of +0xf5e, and not an aeon (+0x3f9) with +0x508 set.
 fn may_weaken(rec: &[u8]) -> bool {
-    let flags = rec.u8_at(0xf5e);
+    let flags = rec.u8_at(r::DAMAGE_FLAGS);
     let ok = flags & 4 == 0 && flags & 2 == 0;
     ok && !(rec.u8_at(0x3f9) != 0 && rec.u8_at(0x508) != 0)
 }

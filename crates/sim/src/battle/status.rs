@@ -152,7 +152,7 @@ pub fn inflict(
                         let guarded = t.u16_at(r::AUTO_STATUSES) & 0xf00 != 0;
                         if bit & 1 != 0 {
                             // Knocked out; two commands mark how (+0x701: 3 / 4).
-                            match a.u16_at(0xf5c) {
+                            match a.u16_at(r::COMMAND_ID) {
                                 0x30e2 => t.set_u8(0x701, 3),
                                 0x3120 => t.set_u8(0x701, 4),
                                 _ => {}

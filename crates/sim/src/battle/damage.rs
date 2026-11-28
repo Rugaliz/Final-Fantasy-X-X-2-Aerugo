@@ -288,7 +288,8 @@ pub fn halved_by_hit(cmd: &[u8], marks: &mut u32, kind: &mut u32, hit: &[u8], da
 
 /// 0078c0b0: status bit 9 on an attacker using its first command takes the damage ×1.5.
 pub fn first_command_boost(attacker: &[u8], damage: i32) -> i32 {
-    if attacker.u16_at(r::STATUS) & 0x200 != 0 && attacker.u16_at(0xf5c) == attacker.u16_at(r::FIRST_COMMAND)
+    if attacker.u16_at(r::STATUS) & 0x200 != 0
+        && attacker.u16_at(r::COMMAND_ID) == attacker.u16_at(r::FIRST_COMMAND)
     {
         damage * 3 / 2
     } else {
@@ -596,7 +597,10 @@ pub fn guard_kind(
     cmd: &[u8],
     guards_on: bool,
 ) -> u8 {
-    if cmd.u8_at(0x1a) & 0xc != 0 || attacker.u8_at(0xdf1) != 0 || attacker_slot == target_slot || !guards_on
+    if cmd.u8_at(0x1a) & 0xc != 0
+        || attacker.u8_at(r::CUE_KIND) != 0
+        || attacker_slot == target_slot
+        || !guards_on
     {
         return 0;
     }

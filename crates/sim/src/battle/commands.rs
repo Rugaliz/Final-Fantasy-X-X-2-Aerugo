@@ -487,9 +487,9 @@ pub fn run(
     // cue kind (1 a counter).
     let rec = b.records.get_mut(usize::from(slot));
     rec.set_u8(r::COMMAND_INDEX, 0);
-    rec.set_u8(0xde9, 1);
-    rec.set_u8(0xdf1, head[command::KIND]);
-    // FUN_00793ef0: every record's motion signals clear.
+    rec.set_u8(r::TURN_ENDS_AT_HITS, 1);
+    rec.set_u8(r::CUE_KIND, head[command::KIND]);
+    // 793ef0: every record's motion signals clear.
     for t in 0..r::FULL_SLOTS {
         b.records.get_mut(t).set_u32(r::MOTION_SIGNALS, 0);
     }
@@ -567,7 +567,7 @@ pub fn run(
                 }
                 // 7afc90: Tidus's and Lulu's techniques open their input window as the effect plays; Auron's and
                 // Blitz Ace's effect programs open it themselves (effect API slot 0x9d8).
-                let id = u32::from(b.records.get(usize::from(slot)).u16_at(0xf5c));
+                let id = u32::from(b.records.get(usize::from(slot)).u16_at(r::COMMAND_ID));
                 if let Some(c) = super::kernel_record(&tables.command, id & 0xfff)
                     && id >> 12 == 3
                 {
@@ -694,17 +694,17 @@ pub mod hit_mode {
 fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
     let flags = cmd.u32_at(0x1c);
     let rec = b.records.get_mut(usize::from(slot));
-    rec.set_u16(0xe1a, 0xffff);
-    rec.set_u16(0xf5c, id as u16);
-    rec.set_u8(0xe16, 1);
-    rec.set_u8(0xe19, 1);
-    let n = r::clamp(i32::from(rec.u8_at(0x6df)) + 1, 1, 0xff);
-    rec.set_u8(0x6df, n as u8);
+    rec.set_u16(r::HIT_SOUND, 0xffff);
+    rec.set_u16(r::COMMAND_ID, id as u16);
+    rec.set_u8(r::SHOWS_HIT_LOOK, 1);
+    rec.set_u8(r::PLAYS_HIT_SOUND, 1);
+    let n = r::clamp(i32::from(rec.u8_at(r::COMMANDS_RUN)) + 1, 1, 0xff);
+    rec.set_u8(r::COMMANDS_RUN, n as u8);
     rec.set_u8(0x44a, 0);
     rec.set_u8(0xe14, (cmd.u16_at(0x1a) >> 14 & 1) as u8);
     log::trace!("battle: +0x451 (7ae120) is not set");
     if flags & 0x40_0000 != 0 {
-        rec.set_u8(0x6ca, 1);
+        rec.set_u8(r::FALLS_AT_COMMAND, 1);
     }
     if flags & 0x400_0000 == 0 {
         rec.set_u8(0xe0f, 0);
@@ -716,7 +716,7 @@ fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
         0x17 | 0x18 => (hit_mode::OWN_EFFECT, false),
         _ => (hit_mode::NONE, true),
     };
-    rec.set_u8(0x446, mode);
+    rec.set_u8(r::HIT_MODE, mode);
     rec.set_u8(0x413, u8::from(own));
     if mode == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0) {
         log::trace!("battle: the command's motions (+0xe00) are not chosen");
@@ -753,7 +753,7 @@ pub fn drop_commands(b: &mut Battle, slot: u8) {
         rec.set_u8(r::IN_COMMAND_CUE, n);
         rec.set_u8(0x6de, 0);
         rec.set_u8(0x717, 0);
-        rec.set_u8(0x446, 0);
+        rec.set_u8(r::HIT_MODE, 0);
         b.commands.cue.remove(at);
     }
 }

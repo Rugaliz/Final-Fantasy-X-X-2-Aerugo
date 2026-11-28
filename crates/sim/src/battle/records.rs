@@ -201,6 +201,36 @@ pub const WEAK_STATE: usize = 0x63d;
 pub const WEAK_LEVEL: usize = 0x63e;
 /// The record's command flags (one bit per command 0x3nnn, btl_set_cmd_flag).
 pub const COMMAND_FLAGS: usize = 0x690;
+/// How the command running takes its hits (MsInsertCommandCue; commands::hit_mode).
+pub const HIT_MODE: usize = 0x446;
+/// Marked to counter the hit it takes (78d8d0).
+pub const COUNTER_MARK: usize = 0x6dc;
+/// The hit signals (0) its scripts sent this motion (7b74d0; a motion start clears it).
+pub const HIT_SIGNALS: usize = 0x429;
+/// In a damage motion (MsDamageSetMotion; signal 2 ends it).
+pub const IN_DAMAGE_MOTION: usize = 0x425;
+/// A part of another slot's model: its motion signals go to the slot in +0x14.
+pub const IS_PART: usize = 0x12;
+/// The turn ends when its command's last hit lands (78d980; set at every command start).
+pub const TURN_ENDS_AT_HITS: usize = 0xde9;
+/// The cue kind of the command running (0 a command, 1 a counter).
+pub const CUE_KIND: usize = 0xdf1;
+/// Falls once its own command's hits are over (command flag bit 22).
+pub const FALLS_AT_COMMAND: usize = 0x6ca;
+/// Commands it has run in the battle (up to 255).
+pub const COMMANDS_RUN: usize = 0x6df;
+/// The id of the command running.
+pub const COMMAND_ID: usize = 0xf5c;
+/// The last hit's MsSetDamage flags (low seven bits; hits::damage_flags).
+pub const DAMAGE_FLAGS: usize = 0xf5e;
+/// The hit sound its command plays at the signals (0xffff: by the result).
+pub const HIT_SOUND: usize = 0xe1a;
+/// Its command's hit sound plays at the signals (signal 9 ends it).
+pub const PLAYS_HIT_SOUND: usize = 0xe19;
+/// Its command's hit look shows at the signals (signal 9 ends it).
+pub const SHOWS_HIT_LOOK: usize = 0xe16;
+/// The hit look its command shows (MsSetHitEffect).
+pub const HIT_LOOK: usize = 0xe0e;
 /// The motion signals the record's scripts sent (+0x39c, one bit each; 7b74d0).
 pub const MOTION_SIGNALS: usize = 0x39c;
 /// The targets the record's command chose (btl_set_targets) and a second target set the scripts name (-0x1a).

@@ -146,7 +146,7 @@ fn technique(kind: u8) -> usize {
 /// TOBtlOpenLuluLimitWindow's windows: Tidus (slot 0: TOBtlInitTidusLimitWindow, 898ca0), Auron (2: 897970,
 /// 898ad0), Lulu (5: 897f70, 898bf0 with the command's Fury index and her magic, +0x5aa). Others open none.
 pub fn open(b: &mut Battle, slot: u8, kind: u8) {
-    let id = b.records.get(usize::from(slot)).u16_at(0xf5c);
+    let id = b.records.get(usize::from(slot)).u16_at(r::COMMAND_ID);
     let w = match slot {
         0 => {
             let mut w = Window::new(Kind::Tidus);

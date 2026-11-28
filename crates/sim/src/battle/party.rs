@@ -251,10 +251,10 @@ pub fn command_end(b: &mut Battle, slot: usize) {
         _ => {}
     }
     let rec = b.records.get_mut(slot);
-    rec.set_u16(0xde9, 0);
-    rec.set_u8(0xf5e, 0);
+    rec.set_u16(r::TURN_ENDS_AT_HITS, 0);
+    rec.set_u8(r::DAMAGE_FLAGS, 0);
     rec.set_u8(0xe0f, 1);
-    rec.set_u16(0xe1a, 0xffff);
+    rec.set_u16(r::HIT_SOUND, 0xffff);
     if rec.u8_at(r::EFFECT_STATE) != 0 {
         // MsEffectFree.
         rec.set_u8(r::EFFECT_STATE, 0);

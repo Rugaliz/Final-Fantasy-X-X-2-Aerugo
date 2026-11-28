@@ -297,7 +297,7 @@ pub fn limit_set(
     let attacker = usize::from(slot);
     let Some(head) = b.commands.cue.first().copied() else { return 0 };
     let index = head[2];
-    let id = u32::from(b.records.get(attacker).u16_at(0xf5c));
+    let id = u32::from(b.records.get(attacker).u16_at(r::COMMAND_ID));
     let command = |id: u32| super::hits::command_record(ctx.tables, &[id as u8, (id >> 8) as u8, 0xff, 0]);
     let Some((mut cmd, _)) = command(id) else { return 0 };
     let kind = cmd.u8_at(0x58);
