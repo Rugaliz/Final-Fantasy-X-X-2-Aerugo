@@ -505,21 +505,19 @@ pub fn run(
                     2 | 3 => log::trace!("battle: DAT ca14 (the return's wait) is not modelled"),
                     _ => {}
                 }
-                // 7afc90: Tidus's and Lulu's techniques open their input window as the effect plays.
+                // 7afc90: Tidus's and Lulu's techniques open their input window as the effect plays; Auron's and
+                // Blitz Ace's effect programs open it themselves (effect API slot 0x9d8).
                 let id = u32::from(b.records.get(usize::from(slot)).u16_at(0xf5c));
                 if let Some(c) = super::kernel_record(&tables.command, id & 0xfff)
                     && id >> 12 == 3
-                    && matches!(c.bytes.u8_at(0x58), 0x20 | 0x25 | 0x30 | 0x40)
                 {
-                    window = Some(c.bytes.u8_at(0x58));
-                } else if let Some(c) = super::kernel_record(&tables.command, id & 0xfff)
-                    && id >> 12 == 3
-                    && matches!(c.bytes.u8_at(0x58), 0x22 | 0x32 | 0x42 | 0x52 | 0x50)
-                {
-                    log::error!(
-                        "GAP: battle technique {id:#06x}'s input (Bushido / Blitz Ace, kind {:#04x}: not 7afc90's window) is not ported",
-                        c.bytes.u8_at(0x58)
-                    );
+                    let kind = c.bytes.u8_at(0x58);
+                    let effects = [c.bytes.u16_at(0x10), c.bytes.u16_at(0x12)];
+                    if matches!(kind, 0x20 | 0x25 | 0x30 | 0x40)
+                        || effects.iter().any(|e| crate::traced_tables::WINDOW_EFFECTS.contains(e))
+                    {
+                        window = Some(kind);
+                    }
                 }
             }
         }

@@ -733,6 +733,9 @@ pub const AEON_ENTRANCES: [[u8; 16]; 10] = [
 pub const TIDUS_TECHNIQUES: [u16; 4] = [0x3060, 0x3061, 0x3062, 0x3063];
 pub const TIDUS_TECHNIQUE_USES: [u32; 4] = [0, 10, 30, 80];
 
+/// The effects whose programs open the actor's overdrive input window (effect API slot 0x9d8).
+pub const WINDOW_EFFECTS: [u16; 6] = [393, 394, 395, 396, 397, 450];
+
 #[rustfmt::skip]
 pub const ENGINE_PROGRAMS: [&str; 418] = [
     "pppAccele", "pppAngAccele", "pppSclAccele", "pppColAccele",

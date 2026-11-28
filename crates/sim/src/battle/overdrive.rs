@@ -246,9 +246,9 @@ pub fn on_turn(b: &mut Battle, save: &mut [u8], slot: usize) {
     log::trace!("battle: 7b13c0's other turn-start checks are not ported");
 }
 
-/// 7afc90 / TOBtlOpenLuluLimitWindow: the technique's input window opens (+0xd24 = 1; Tidus's, Auron's or
-/// Lulu's); the command waits for the host's result (the window itself, 891101 / 892020 / 892544, is the
-/// host's).
+/// TOBtlOpenLuluLimitWindow (from 7afc90 for Tidus's and Lulu's techniques, from the effect programs of
+/// Auron's and Blitz Ace): the technique's input window opens (+0xd24 = 1; Tidus's, Auron's or Lulu's window);
+/// the command waits for the host's result (the windows themselves, 890f70 / 891b80 / 892320, are the host's).
 pub fn open_window(b: &mut Battle, slot: u8, kind: u8) {
     b.records.get_mut(usize::from(slot)).set_u16(0xd24, 1);
     b.commands.overdrive_window = Some((slot, kind));
