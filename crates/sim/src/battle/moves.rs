@@ -338,7 +338,7 @@ fn dir_target(b: &mut Battle, slot: usize, point: Vec4) -> (f32, bool, bool) {
 
 /// MsGetChrRoundTheta: the angle nearest the facing (+0x490), the other way round when the turn kept (+0x494)
 /// is over 2π/3 and the new one past −2π/3 (and the reverse).
-fn round_theta(rec: &[u8], angle: f32) -> f32 {
+pub(crate) fn round_theta(rec: &[u8], angle: f32) -> f32 {
     let from = rec.f32_at(0x490);
     let a = places::near(from, angle);
     let d = a - from;

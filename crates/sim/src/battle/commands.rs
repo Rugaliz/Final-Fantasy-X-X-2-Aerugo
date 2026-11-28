@@ -104,6 +104,11 @@ const TURN_EVENT: usize = 0x3e;
 
 /// 7928d0: whether the battle goes on.
 pub fn outcome(b: &Battle) -> u8 {
+    let own = own_outcome(b);
+    if b.globals.end_result != 0 { b.globals.end_result } else { own }
+}
+
+fn own_outcome(b: &Battle) -> u8 {
     let (mut standing, mut on_field) = (0, 0);
     for &slot in &b.front_line {
         if slot == 0xff {
@@ -321,6 +326,10 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
                 b.globals.event_running = 0;
             }
         }
+    }
+    // 792a90 runs only while the battle runs (a8e0 1), not once a script ended it.
+    if b.globals.ending {
+        return;
     }
     loop {
         let Some(&head) = b.turns.input_cue.first() else { return };

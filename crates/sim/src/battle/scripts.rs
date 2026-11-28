@@ -161,10 +161,21 @@ fn target_table<'a>(
     b: &'a Battle,
     t: Target,
 ) -> Option<(&'a [u8], usize, usize)> {
+    let control = scripts.machine.as_ref().and_then(|m| m.control_start(1));
+    target_table_in(scripts.system.chunk(battle_chunk::HEAD), control, b, t)
+}
+
+/// [`target_table`] with system_01's table and the monster control's first worker given.
+fn target_table_in<'a>(
+    system: &'a [u8],
+    monster_control: Option<usize>,
+    b: &'a Battle,
+    t: Target,
+) -> Option<(&'a [u8], usize, usize)> {
     match t {
-        Target::BattleScript(0) => Some((scripts.system.chunk(battle_chunk::HEAD), 0, 0)),
+        Target::BattleScript(0) => Some((system, 0, 0)),
         Target::BattleScript(1) => {
-            let base = usize::from(scripts.system.chunk(battle_chunk::HEAD).u8_at(0));
+            let base = usize::from(system.u8_at(0));
             Some((b.file.chunk(battle_chunk::HEAD), 1, base))
         }
         Target::BattleScript(_) => None,
@@ -173,7 +184,7 @@ fn target_table<'a>(
                 return None;
             }
             let file = b.monster_file(slot)?;
-            let control = scripts.machine.as_ref()?.control_start(1)?;
+            let control = monster_control?;
             let base = control
                 + (0..slot).map(|s| usize::from(b.records.get(s).u8_at(r::MONSTER_HEAD))).sum::<usize>();
             Some((
@@ -208,6 +219,52 @@ pub fn request_exe(
             "battle request: worker {worker} space {space:#x} -> {t:?} space {t_space:#x} entry {entry:#x} (script {script} \
              worker {descriptor} entry {run}){}",
             if queued { "" } else { " refused" }
+        );
+        return Some(worker);
+    }
+    None
+}
+
+/// What a native needs to make a request: system_01's chunk-1 table and the monster control's first worker
+/// (kept by the battle once its machine is made).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestTables {
+    pub system: Vec<u8>,
+    pub monster_control: Option<usize>,
+}
+
+/// The tables for natives' requests.
+pub fn request_tables(scripts: &BattleScripts) -> RequestTables {
+    RequestTables {
+        system: scripts.system.chunk(battle_chunk::HEAD).to_vec(),
+        monster_control: scripts.machine.as_ref().and_then(|m| m.control_start(1)),
+    }
+}
+
+/// MsAtelRequestExe from a native: the request goes to the machine as the native returns (it cannot run at
+/// once from inside the machine: the worker asked runs it at its next turn). Returns the worker asked.
+pub fn request_from_native(
+    b: &Battle,
+    effects: &mut Vec<aerugo_script::vm::Effect>,
+    owner: Target,
+    space: usize,
+    targets: &[(Target, usize, usize)],
+) -> Option<usize> {
+    let t = b.request_tables.as_ref()?;
+    let (table, _, base) = target_table_in(&t.system, t.monster_control, b, owner)?;
+    let (local, _) = exec_space(table, space, 0)?;
+    let worker = base + usize::from(local);
+    for &(tg, t_space, entry) in targets {
+        let Some((table, script, _)) = target_table_in(&t.system, t.monster_control, b, tg) else { continue };
+        let Some((descriptor, Some(run))) = exec_space(table, t_space, entry) else { continue };
+        effects.push(aerugo_script::vm::Effect::Request {
+            worker,
+            level: REQUEST_LEVEL,
+            entry: run,
+            code: (script, usize::from(descriptor)),
+        });
+        log::trace!(
+            "battle request (native): worker {worker} space {space:#x} -> {tg:?} space {t_space:#x} entry {entry:#x}"
         );
         return Some(worker);
     }

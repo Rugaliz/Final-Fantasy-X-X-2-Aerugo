@@ -78,6 +78,10 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         log::trace!("battle: 795c40's places are not modelled");
     }
     super::overdrive::learning(b, save);
+    // 790fb0 runs only while the battle runs (a8e0 1).
+    if b.globals.ending {
+        return None;
+    }
     // 790c10: the settle wait counts down.
     b.globals.settle_frames = b.globals.settle_frames.saturating_sub(1);
     // 791190: nothing while a battle event runs or the settle wait counts (and the other holds the frame keeps).

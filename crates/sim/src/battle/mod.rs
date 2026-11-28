@@ -225,6 +225,17 @@ pub struct MenuEntry {
     pub list: Vec<(u16, String)>,
 }
 
+/// A field native the battle's scripts call on the stage's map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldCall {
+    /// 800d(id, v): the map effects' flag 0x10 (v 0 sets it).
+    MapEffectFlag(i32, i32),
+    /// 8000(group, on): a map group shown or hidden.
+    MapGroup(i32, i32),
+    /// 0189(page): the walk mesh page switch.
+    PageSwitch(i32),
+}
+
 /// A battle.
 #[derive(Debug, Clone)]
 pub struct Battle {
@@ -297,6 +308,10 @@ pub struct Battle {
     /// DAT a8f0 / c9d7 (787740): the effect handle the battle waits on, and whether it waits.
     pub waited_effect: u32,
     pub effect_wait: bool,
+    /// What natives need to make requests (set once the machine is made).
+    pub request_tables: Option<scripts::RequestTables>,
+    /// The field calls the battle's scripts made (the stage's map), done by the field after the scripts.
+    pub field_calls: Vec<FieldCall>,
     /// DAT 12fbbbb: the effect pause an overdrive's window sets (the characters' animation holds, Ch_Anim).
     pub effect_pause: bool,
 }

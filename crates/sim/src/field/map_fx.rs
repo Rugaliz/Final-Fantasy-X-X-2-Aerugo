@@ -430,14 +430,19 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             let id = c.stack.pop_int();
-            if v == 0 {
-                g.map_effects.each(id, |e| e.flags |= FLAG_10);
-                return Value::Int(0);
-            }
-            g.map_effects.each(id, |e| e.flags &= !FLAG_10);
-            Value::Int(v)
+            set_flag_10(g, id, v == 0);
+            Value::Int(if v == 0 { 0 } else { v })
         }),
     );
+}
+
+/// 800d: the map effects of `id` take flag 0x10 (729570) or lose it (7295b0).
+pub(crate) fn set_flag_10(g: &mut FieldState, id: i32, on: bool) {
+    if on {
+        g.map_effects.each(id, |e| e.flags |= FLAG_10);
+    } else {
+        g.map_effects.each(id, |e| e.flags &= !FLAG_10);
+    }
 }
 
 #[cfg(test)]

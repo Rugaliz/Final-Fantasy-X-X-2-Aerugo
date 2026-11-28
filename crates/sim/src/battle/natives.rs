@@ -15,6 +15,10 @@ use super::records::{self as r, Fields, clamp};
 pub struct BattleGlobals {
     /// A hit was reflected in this command (DAT c9fa; 78ba70 sets it, MsMagicEffectEnd clears it).
     pub reflected: bool,
+    /// The battle's end result a script set (DAT c9f1, 7034; 7928d0 gives it over its own), and the battle's
+    /// state moved from running to ending by it (DAT a8e0 1 → 2: no new turns or commands).
+    pub end_result: u8,
+    pub ending: bool,
     /// The combatant acting now (DAT c9e0, 0xff none).
     pub actor: u8,
     /// The chosen command's targets (DAT c8c8, one bit per slot).
@@ -100,6 +104,8 @@ impl Default for BattleGlobals {
             battle_kind: 0,
             summoner: 0xff,
             reflected: false,
+            end_result: 0,
+            ending: false,
             poisoned: 0xff,
             settle_frames: 0,
             command_id: 0,
@@ -778,6 +784,325 @@ pub fn register(n: &mut Natives<Battle>) {
             let slot = own_slot(b, c);
             let first = select_first(b, slot, target);
             Value::Int(if first < 0 { -1 } else { i32::from(b.records.get(first as usize).u16_at(0xe)) })
+        }),
+    );
+    // 700d(kind, n): MsGetDirDivide: the turn from the body's facing to the move point of `kind` (7a9ac0) as a
+    // whole number, ((1 − it) mod 2n) / 2 (none past the point: 0); with +0x44e set a negative n gives nothing.
+    n.register(
+        0x700d,
+        call(|b, c| {
+            let n = c.stack.pop_int();
+            let kind = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Int(0);
+            }
+            let s = usize::from(slot);
+            let n = if b.records.get(s).u8_at(0x44e) == 0 {
+                n.abs()
+            } else if n < 0 {
+                return Value::Int(0);
+            } else {
+                n
+            };
+            let here = super::places::body_place(b, s);
+            let (point, _) = super::places::move_point(b, s, kind as u8);
+            let facing = super::places::near(0.0, super::places::facing(b, s).unwrap_or(0.0));
+            let d = if super::places::distance(point, here) != 0.0 {
+                let (to, _, _) = super::places::polar(point, Some(here));
+                super::places::near(facing, to) - facing
+            } else {
+                0.0
+            };
+            if n == 0 {
+                return Value::Int(0);
+            }
+            Value::Int(((1 - d as i32) % (n * 2)) / 2)
+        }),
+    );
+    // 701d: the record's +0x420.
+    n.register(0x701d, call(|b, c| own_byte(b, c, 0x420)));
+    // 702e(kind): how far the body is from the move point of `kind`, less the point's own distance (7a9a40).
+    n.register(
+        0x702e,
+        call(|b, c| {
+            let kind = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Float(0.0);
+            }
+            let s = usize::from(slot);
+            let (point, away) = super::places::move_point(b, s, kind as u8);
+            let here = super::places::body_place(b, s);
+            Value::Float(super::places::length(super::places::sub(here, point)) - away)
+        }),
+    );
+    // 7031: the record's motion script runs (+0x432).
+    n.register(
+        0x7031,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                b.records.get_mut(usize::from(slot)).set_u8(r::MOTION_RUNNING, 1);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7034(result): the battle ends with `result` (DAT c9f1; a running battle starts ending, a8e0 2).
+    n.register(
+        0x7034,
+        call(|b, c| {
+            b.globals.end_result = c.stack.pop_int() as u8;
+            b.globals.ending = true;
+            Value::Int(0)
+        }),
+    );
+    // 704a(target): how many of the slots named are on the move (+0x415).
+    n.register(
+        0x704a,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let m = select(b, slot, target, false, true);
+            Value::Int(
+                (0..r::FULL_SLOTS).filter(|&s| m >> s & 1 != 0 && b.records.get(s).u8_at(0x415) != 0).count()
+                    as i32,
+            )
+        }),
+    );
+    // 704c(target): wait until none of the slots named runs a motion script (+0x432).
+    n.register(
+        0x704c,
+        Native {
+            init: Some(|b, c| {
+                let target = c.stack.pop_int();
+                let slot = own_slot(b, c);
+                let m = select(b, slot, target, false, true);
+                c.scratch[0] = m as i32;
+            }),
+            wait: Some(|b, c| {
+                let m = c.scratch[0] as u32;
+                let busy = (0..r::FULL_SLOTS)
+                    .any(|s| m >> s & 1 != 0 && b.records.get(s).u8_at(r::MOTION_RUNNING) != 0);
+                if busy { 0 } else { 5 }
+            }),
+            result: None,
+        },
+    );
+    // 707f(target): the first slot named back at its battle place and facing (7ab2a0).
+    n.register(
+        0x707f,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            if first >= 0 {
+                let s = first as usize;
+                let f = super::places::battle_facing(b.records.get(s));
+                super::places::set_facing(b, s, f);
+                let p = super::places::battle_place(b, s);
+                super::places::reset_body_place(b, s, p);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7087(target, sound, frames): a sound's fade on the first slot (MsChrSEfade; not played).
+    n.register(
+        0x7087,
+        call(|b, c| {
+            let frames = c.stack.pop_int();
+            let sound = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            log::trace!("battle: the fade of sound {sound:#x} on slot {first} over {frames} (MsChrSEfade) is not played");
+            Value::Int(0)
+        }),
+    );
+    // 70a1(target): the first slot's place: a monster's +0xc, a party member's −6 − its front-line index; 0xff.
+    n.register(
+        0x70a1,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            if first < 0 {
+                return Value::Int(0xff);
+            }
+            let s = first as usize;
+            if r::is_monster_slot(s) {
+                return Value::Int(i32::from(b.records.get(s).u8_at(0xc)));
+            }
+            // DAT c895.. as 0x12 bytes: the front line, the line kept as an aeon was called (c89c), the reserve.
+            let order =
+                b.front_line.iter().chain(b.called_from.0.iter()).chain(b.reserve_order.iter()).take(0x12);
+            match order.enumerate().find(|&(_, &f)| usize::from(f) == s) {
+                Some((i, _)) => Value::Int(-(i as i32) - 6),
+                None => Value::Int(0xff),
+            }
+        }),
+    );
+    // 70e2(target, v): the first slot's body flag 4 (83d040; the texture animation's, not drawn).
+    n.register(
+        0x70e2,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            log::trace!("battle: slot {first}'s body flag 4 = {v} (83d040) is not drawn");
+            Value::Int(0)
+        }),
+    );
+    // 800d(id, v) / 8000(group, on) / 0189(page): the field's map effects' flag, map group and walk mesh page,
+    // as the battle stage's (done by the field after the battle's scripts).
+    n.register(
+        0x800d,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let id = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::MapEffectFlag(id, v));
+            Value::Int(if v == 0 { 0 } else { v })
+        }),
+    );
+    n.register(
+        0x8000,
+        call(|b, c| {
+            let on = c.stack.pop_int();
+            let group = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::MapGroup(group, on));
+            Value::Int(group)
+        }),
+    );
+    n.register(
+        0x0189,
+        call(|b, c| {
+            let page = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::PageSwitch(page));
+            Value::Int(0)
+        }),
+    );
+    // 0002(slot, record, _): the worker becomes a camera: for slot < 4 with no handle yet, a camera handle
+    // (kind 5, slot — 1 for slot 0 on the camera worker —, record). Its binding and worker flags (bind kind 2,
+    // flags2 bit 4, flags bits 13–14) are the battle machine's worker record's, not kept here. Returns 0.
+    n.register(
+        0x0002,
+        call(|b, c| {
+            c.stack.pop_int();
+            let record = c.stack.pop_int();
+            let slot = c.stack.pop_int();
+            let w = c.worker;
+            use crate::field::cam_natives::CamHost;
+            if (slot as u32) < 4 && b.cam_slot(w) == 0 {
+                let s = if slot == 0 && w as u16 == b.camera_worker { 1 } else { slot as u32 };
+                let h = b.cam.get_handle(5, s, record as u32);
+                b.set_cam_slot(w, h);
+            }
+            log::trace!(
+                "battle: 0002's worker binding and flags for worker {w} are the machine's (not kept)"
+            );
+            Value::Int(0)
+        }),
+    );
+    // 704b(target, motion, wait): each slot named runs its motion script (7ab360 mode 1, with the wait); when
+    // one of them is this worker it yields (7a8700: 1, else 5).
+    n.register(
+        0x704b,
+        Native {
+            init: Some(|b, c| {
+                let wait = c.stack.pop_int();
+                let motion = c.stack.pop_int();
+                let target = c.stack.pop_int();
+                let slot = own_slot(b, c);
+                let m = select(b, slot, target, false, true);
+                let mut own = false;
+                for s in (0..r::FULL_SLOTS).filter(|&s| m >> s & 1 != 0) {
+                    own |= super::bodies::request_motion_native(
+                        b,
+                        c.effects,
+                        c.worker,
+                        s as u8,
+                        motion,
+                        wait != 0,
+                        0,
+                        1,
+                    );
+                }
+                c.scratch[0] = i32::from(own);
+            }),
+            wait: Some(|_, c| if c.scratch[0] == 0 { 5 } else { 1 }),
+            result: None,
+        },
+    );
+    // 7050(target): MsBtlReadPlayerModelProcess: each party member named is set up again (btl_chr_init, its
+    // +0x5c2 / +0x5c3 kept), stands again (MsRelife), its turn length the CTB count × 3 (+0x65c / +0x65d), its
+    // shades and hide reset (not drawn), then its motion script 0x27 (mode 1); yields like 704b.
+    n.register(
+        0x7050,
+        Native {
+            init: Some(|b, c| {
+                let target = c.stack.pop_int();
+                let slot = own_slot(b, c);
+                let m = select(b, slot, target, false, true);
+                let special = b.special();
+                let mut own = false;
+                let Some(tables) = b.tables.clone() else { return };
+                for s in (0..r::FULL_SLOTS).filter(|&s| m >> s & 1 != 0) {
+                    let (k2, k3) = (b.records.get(s).u8_at(0x5c2), b.records.get(s).u8_at(0x5c3));
+                    if r::is_monster_slot(s) {
+                        log::error!("GAP: battle 7050 for a monster slot (btl_chr_init's monster set-up) is not ported");
+                        continue;
+                    }
+                    let save = c.memory.global[0].clone();
+                    super::setup::init_character(&mut b.records, s, &tables, &save);
+                    super::setup::finish_character(b, &tables, &save, s, special);
+                    let rec = b.records.get_mut(s);
+                    rec.set_u8(0x5c2, k2);
+                    rec.set_u8(0x5c3, k3);
+                    super::turn_status::relife(rec, true, special);
+                    rec.set_u8(0x43e, 0);
+                    let ticks = super::setup::ctb_record(&tables, rec.u8_at(r::AGILITY)).u8_at(0);
+                    let rec = b.records.get_mut(s);
+                    rec.set_u8(0x65d, ticks.wrapping_mul(3));
+                    rec.set_u8(0x65c, ticks.wrapping_mul(3));
+                    log::trace!("battle: slot {s:#x}'s shades and hide reset after its reload are not drawn");
+                    own |= super::bodies::request_motion_native(b, c.effects, c.worker, s as u8, 0x27, false, 0, 1);
+                }
+                c.scratch[0] = i32::from(own);
+            }),
+            wait: Some(|_, c| if c.scratch[0] == 0 { 5 } else { 1 }),
+            result: None,
+        },
+    );
+    // 7107(n): the turn from the record's kept facing (+0x490) back to its battle facing (MsGetChrRoundTheta) as
+    // a share of π, times n (x87, __ftol2).
+    n.register(
+        0x7107,
+        call(|b, c| {
+            let n = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot == 0xff {
+                return Value::Int(0);
+            }
+            let rec = b.records.get(usize::from(slot));
+            let to = super::moves::round_theta(rec, super::places::battle_facing(rec));
+            let d = (f64::from(to) - f64::from(rec.f32_at(0x490))) / 3.141_592_741_012_573_2;
+            let v = (d * f64::from(n as f32)) as f32;
+            Value::Int(v as i32)
+        }),
+    );
+    // 7108(frames, slow): with +0x41d, the facing turn back to the battle facing after a frame (795eb0 mode 1,
+    // delay 1).
+    n.register(
+        0x7108,
+        call(|b, c| {
+            let slow = c.stack.pop_int();
+            let frames = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            if has_record(slot) && b.records.get(slot).u8_at(0x41d) != 0 {
+                super::moves::turn(b, slot, 1, 1, 0xff, frames, slow);
+            }
+            Value::Int(0)
         }),
     );
     // 7096: whether a hit was reflected (DAT c9fa).

@@ -358,6 +358,9 @@ pub enum Effect {
     /// The requests above `level` that have not started are dropped (a
     /// requester waiting for the start is answered first); running ones stay.
     SkipQueued(usize, u8),
+    /// A native's request (a battle's MsAtelRequestExe): the worker's queue cleared above level 0 and its
+    /// running entry ended, then a request at `level` for `entry` of other code (script, descriptor).
+    Request { worker: usize, level: u8, entry: u16, code: (usize, usize) },
 }
 
 impl Vm {
@@ -1188,6 +1191,10 @@ impl Vm {
                             if let Some(t) = self.workers.get_mut(t) {
                                 t.enabled = on;
                             }
+                        }
+                        Effect::Request { worker, level, entry, code } => {
+                            self.clear_requests(worker, 0);
+                            self.request_in(worker, level, entry, code);
                         }
                         Effect::SkipQueued(t, level) => {
                             let Some(wk) = self.workers.get(t) else { continue };

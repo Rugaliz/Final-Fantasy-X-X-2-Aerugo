@@ -112,6 +112,8 @@ pub fn start(
         waited_effect: 0,
         effect_wait: false,
         effect_pause: false,
+        field_calls: Vec::new(),
+        request_tables: None,
         monster_numbers: [0; 3],
         pending_events: Vec::new(),
         messages: Vec::new(),
@@ -365,7 +367,7 @@ fn mark_met(save: &mut [u8], id: u16) {
 }
 
 /// btl_chr_init for a character or aeon: the parameter block from the ply_rom record and the save record.
-fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, save: &[u8]) {
+pub(crate) fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, save: &[u8]) {
     let rom = kernel_record(&tables.ply_rom, slot as u32).map(|k| k.bytes.to_vec()).unwrap_or_default();
     let base = save::RECORDS + slot * save::RECORD_SIZE;
     let s = |o: usize| save.u8_at(base + o);
@@ -420,7 +422,13 @@ fn init_character(records: &mut Records, slot: usize, tables: &BattleTables, sav
 
 /// btl_chr_init's character end after the record itself: the command lists (MsSetRamChrAbility, 79ca80), the
 /// 0x3002 command flag in a special battle or one of kind 2, then the shared end.
-fn finish_character(b: &mut Battle, tables: &BattleTables, save: &[u8], slot: usize, special: bool) {
+pub(crate) fn finish_character(
+    b: &mut Battle,
+    tables: &BattleTables,
+    save: &[u8],
+    slot: usize,
+    special: bool,
+) {
     super::command_lists::set_up(b, tables, save, slot);
     super::command_lists::set_up_equipment(&mut b.command_lists, save, slot);
     if special || b.globals.battle_kind == 2 {
@@ -852,7 +860,7 @@ fn first_attack(records: &Records, save: &[u8], random: &mut RngStreams, chance:
 }
 
 /// MsGetRomCTBcount and the ctb_base record (agility clamped to 1–255, record agility − 1).
-fn ctb_record(tables: &BattleTables, agility: u8) -> &[u8] {
+pub(crate) fn ctb_record(tables: &BattleTables, agility: u8) -> &[u8] {
     let index = clamp(i32::from(agility), 1, 0xff) - 1;
     kernel_record(&tables.ctb_base, index as u32).map_or(&[], |k| k.bytes)
 }

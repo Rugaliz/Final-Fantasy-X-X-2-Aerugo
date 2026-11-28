@@ -1155,6 +1155,29 @@ impl World for FieldState {
 }
 
 impl FieldState {
+    /// A field native the battle's scripts called on the stage's map (800d, 8000, 0189).
+    pub(crate) fn battle_field_call(&mut self, call: crate::battle::FieldCall) {
+        use crate::battle::FieldCall;
+        match call {
+            FieldCall::MapEffectFlag(id, v) => map_fx::set_flag_10(self, id, v == 0),
+            FieldCall::MapGroup(group, mut on) => {
+                if self.scene == Some(0x188) && group == 14 {
+                    on = 1;
+                }
+                let bit = 1u32 << (group as u32 & 31);
+                if on == 0 {
+                    self.hidden_map_groups |= bit;
+                } else {
+                    self.hidden_map_groups &= !bit;
+                }
+            }
+            FieldCall::PageSwitch(page) => {
+                self.page_switch.0 = 2;
+                self.page_switch.2 = page as i8;
+            }
+        }
+    }
+
     /// The world matrix of element `e` of worker `w`'s body (an element the motion relation lists, or any
     /// without one, takes its translation × 1000; past the last element the body's own). None without a body.
     pub(crate) fn body_element_matrix(&self, w: usize, e: i32) -> Option<crate::chr::elements::Mat> {
@@ -2981,6 +3004,16 @@ impl Event {
                 crate::battle::commands::end_check(scripts, battle, globals);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
+            // The field natives the battle's scripts called on the stage's map.
+            let calls = self
+                .state
+                .battle_state
+                .as_mut()
+                .map(|b| std::mem::take(&mut b.field_calls))
+                .unwrap_or_default();
+            for call in calls {
+                self.state.battle_field_call(call);
+            }
             // op_effect_run_after(0): the records' effect programs run; then the camera's frame step on the
             // battle (MsCameraProcess) and what the renderer draws from; then the programs' draw
             // (op_effect_run_after(1), the draw phase).
@@ -3167,6 +3200,7 @@ impl Event {
         let system = crate::battle::ChunkFile::parse(system).ok_or("system_01 is not a chunk file")?;
         let mut scripts = crate::battle::scripts::BattleScripts::new(system);
         scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
+        battle.request_tables = Some(crate::battle::scripts::request_tables(&scripts));
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
         battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);

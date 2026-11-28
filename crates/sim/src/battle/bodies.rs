@@ -424,6 +424,84 @@ pub fn request_motion(
     }
 }
 
+/// 7ab360 from a native (`caller` the native's worker): the same request, made as the native returns (the
+/// machine cannot run it at once from inside: with mode 1 it runs at the worker's next turn). Returns whether the
+/// worker asked is the caller itself (the native then yields).
+#[allow(clippy::too_many_arguments)]
+pub fn request_motion_native(
+    b: &mut Battle,
+    effects: &mut Vec<aerugo_script::vm::Effect>,
+    caller: usize,
+    slot: u8,
+    motion: i32,
+    wait: bool,
+    command_wait: u8,
+    mode: u8,
+) -> bool {
+    let s = usize::from(slot);
+    if motion < 0 || s >= r::FULL_SLOTS {
+        return false;
+    }
+    let rec = b.records.get_mut(s);
+    let (kept_50d, kept_448) = (rec.u8_at(0x50d), rec.u8_at(0x448));
+    let v = rec.u8_at(0x3fa);
+    rec.set_u8(0x3fb, v);
+    rec.set_u8(0x50d, 0);
+    rec.set_u8(0x448, 0);
+    rec.set_u8(r::HIT_SIGNALS, 0);
+    if rec.u8_at(0x414) != 0 {
+        rec.set_u32(r::MOTION_SIGNALS, 0xffff_ffff);
+    }
+    if wait {
+        rec.set_u8(r::COMMAND_MOTION, command_wait);
+        rec.set_u8(r::MOTION_RUNNING, 1);
+    }
+    let targets = motion_targets(b, s, motion as usize);
+    let asked = scripts::request_from_native(b, effects, Target::BattleScript(0), s + 5, &targets);
+    match asked {
+        Some(worker) => {
+            if mode & 3 == 1 {
+                log::trace!("battle: a native's motion request with mode 1 runs at the worker's next turn");
+            }
+            if !wait {
+                b.records.get_mut(s).set_u8(r::MOTION_RUNNING, 0);
+            }
+            worker == caller
+        }
+        None => {
+            let rec = b.records.get_mut(s);
+            rec.set_u8(0x448, kept_448);
+            rec.set_u8(0x50d, kept_50d);
+            if wait {
+                rec.set_u8(r::COMMAND_MOTION, 0);
+                terminate_motion(rec);
+            }
+            false
+        }
+    }
+}
+
+/// The scripts 7ab360 looks in for a record's motion script, in order.
+fn motion_targets(b: &Battle, s: usize, entry: usize) -> Vec<(Target, usize, usize)> {
+    let own = s + 5;
+    if r::is_monster_slot(s) {
+        let shared = if b.records.get(s).u8_at(0x39) == 1 { 4 } else { 3 };
+        vec![
+            (Target::Monster(s), 0x40, entry),
+            (Target::BattleScript(1), shared, entry),
+            (Target::Monster(s), 4, entry),
+            (Target::BattleScript(0), shared, entry),
+        ]
+    } else {
+        vec![
+            (Target::BattleScript(1), own, entry),
+            (Target::BattleScript(1), 3, entry),
+            (Target::BattleScript(0), own, entry),
+            (Target::BattleScript(0), 3, entry),
+        ]
+    }
+}
+
 /// MsEffectResetMotionDisable: an effect's hold on the record's motions ends (+0xf5e bit 1, +0x3f2 / +0x3f3 =
 /// 0xff / 0, +0xdf2, MsTerminateMotion).
 fn reset_motion_disable(rec: &mut [u8]) {
