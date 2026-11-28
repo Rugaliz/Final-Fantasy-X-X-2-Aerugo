@@ -21,7 +21,7 @@ pub fn run(
     ctx: u32,
     pc: u32,
     op: u8,
-    api: &mut Option<&mut dyn EffectApi>,
+    api: &mut Option<&mut (dyn EffectApi + '_)>,
 ) -> Option<u32> {
     let _ = &api;
     let word = m.u16(ctx + frame::WORD);

@@ -30,7 +30,13 @@ pub enum Shape {
     Timeline(super::timeline::TimelineLayout),
     /// A battle effect built on the effect toolkit (see [`super::battle_magic`]).
     Toolkit(super::battle_magic::ToolkitLayout),
+    /// A battle effect that is an ET script (driver group c13c7631cb): the overlay table the instance takes.
+    EtOverlay { overlay: u32 },
 }
+
+/// The ET overlay's work buffer in the effect's address space (0xc8c(0xfa000, 0x10)).
+pub const ET_WORK: u32 = 0x7e00_0000;
+const ET_WORK_SIZE: u32 = 0xf_a000;
 
 /// The driver and data layout of magic file `magic`, when its shape is ported.
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
@@ -80,6 +86,17 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Layout { oef2: 0x1000_6ea0, table: 0x1000_6170, work: 0x100c_f750, work_size: 0x4_0000 },
         ),
         _ => {
+            if let Some(&(_, oef2, overlay, table)) =
+                super::et_layouts::ET_OVERLAYS.iter().find(|e| e.0 == magic)
+            {
+                // The ET machine is not complete: an ET overlay runs only when asked for (AERUGO_ET), else the
+                // effect plays without its program (the loud gap of the battle's effect states).
+                std::env::var_os("AERUGO_ET")?;
+                return Some((
+                    Shape::EtOverlay { overlay },
+                    Layout { oef2, table, work: ET_WORK, work_size: ET_WORK_SIZE },
+                ));
+            }
             let (t, l) = super::battle_magic::layout(magic)?;
             (Shape::Toolkit(t), l)
         }
@@ -179,6 +196,15 @@ pub struct Effect {
     pub screen_shake: Option<[u32; 2]>,
     /// A toolkit driver's state.
     pub toolkit: Option<Box<super::battle_magic::Toolkit>>,
+    /// An ET overlay's machine and instance.
+    pub et: Option<Box<EtOverlay>>,
+}
+
+/// An ET overlay's state: the machine and the instance's header (0 before the start).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EtOverlay {
+    pub machine: crate::et::Machine,
+    pub instance: u32,
 }
 
 /// A program name with the static lifetime programs carry (each distinct name kept once).
@@ -244,6 +270,9 @@ impl Effect {
             space.regions.push(super::Region { base: dll.rdata_va, bytes: dll.rdata.clone() });
         }
         space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
+        if matches!(shape, Shape::EtOverlay { .. }) {
+            space.regions.push(super::Region { base: ET_WORK, bytes: vec![0; ET_WORK_SIZE as usize] });
+        }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
         let table = names
@@ -257,9 +286,17 @@ impl Effect {
             })
             .collect();
         relocate::oef2_set(&mut space, layout.oef2);
-        let group = relocate::oef2_particle(&mut space, layout.oef2, 0);
-        relocate::bind(&mut space, group, layout.table);
-        let lists = [space.u32(group + 0x14), space.u32(group + 0x18), space.u32(group + 0x1c)];
+        // An ET overlay's groups are bound by its script (0xb1c), not at the load.
+        let et_shape = matches!(shape, Shape::EtOverlay { .. });
+        let group = if et_shape { 0 } else { relocate::oef2_particle(&mut space, layout.oef2, 0) };
+        if !et_shape {
+            relocate::bind(&mut space, group, layout.table);
+        }
+        let lists = if et_shape {
+            [0; 3]
+        } else {
+            [space.u32(group + 0x14), space.u32(group + 0x18), space.u32(group + 0x1c)]
+        };
         let env = Env::new(&mut space, group, lists, layout.work, layout.work_size);
         Some(Effect {
             magic,
@@ -287,7 +324,7 @@ impl Effect {
             render: Vec::new(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
-                Shape::LoopingPart | Shape::Toolkit(_) => None,
+                Shape::LoopingPart | Shape::Toolkit(_) | Shape::EtOverlay { .. } => None,
             },
             screen_shake: None,
             toolkit: match shape {
@@ -299,6 +336,7 @@ impl Effect {
                 }
                 _ => None,
             },
+            et: et_shape.then(|| Box::new(EtOverlay::default())),
         })
     }
 
@@ -391,6 +429,15 @@ impl Effect {
     /// The run (after the scripts, while the loader runs the effect): on a ticking frame, once the effect
     /// system is free, the ready call; ready once it is answered.
     pub fn run(&mut self, h: &mut Host) -> Signals {
+        if let Some(mut et) = self.et.take() {
+            // 10001110: the instance's run list (opu_main_host(1, 0)); its packet pointers (+0x54 / +0x58) are the
+            // renderer's.
+            if et.instance != 0 {
+                et.machine.host(&mut self.space, 1, 0, h.api.as_deref_mut());
+            }
+            self.et = Some(et);
+            return Signals::default();
+        }
         if let Some(mut t) = self.toolkit.take() {
             self.toolkit_run(&mut t, h);
             self.toolkit = Some(t);
@@ -423,6 +470,17 @@ impl Effect {
     /// event bit 0 turns the callback on (once); bit 1 turns it off, ends the timeline and reports the effect
     /// done.
     pub fn draw(&mut self, h: &mut Host) -> Signals {
+        if let Some(mut et) = self.et.take() {
+            // 10001190: the view matrices (7c0070 / 7bba50 on DAT 113fcd0 / 113fd10), the draw list
+            // (opu_main_host(1, 1)), the draw (opp_main(1)).
+            self.render.clear();
+            if et.instance != 0 {
+                et.machine.host(&mut self.space, 1, 1, h.api.as_deref_mut());
+                log::error!("GAP: ET opp_main (80bd50, the instance's draw) is not ported");
+            }
+            self.et = Some(et);
+            return Signals::default();
+        }
         if let Some(mut t) = self.toolkit.take() {
             self.render.clear();
             self.toolkit_draw(&mut t, h);
@@ -458,6 +516,30 @@ impl Effect {
 
     /// A battle effect's start (the overlay's first entry, with the effect's id): the toolkit drivers' start.
     pub fn start(&mut self, h: &mut Host, id: u32) {
+        if let Some(mut et) = self.et.take() {
+            // 10001690: the work buffer, the file's OEF2 (the ET debug switch's other file is never taken), its
+            // textures (0xb38), the instance from its kind-1 entry; 10001000: 0xb40(0x3400, 0x800), the overlay
+            // table to the instance (+0x50), the file's own tables cleared, +0xc = work + 0x21200.
+            log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
+            let data = relocate::oef2_entry(&self.space, self.layout.oef2, 1, 0);
+            let Shape::EtOverlay { overlay } = self.shape else { return };
+            let inst = et.machine.create(
+                &mut self.space,
+                1,
+                data,
+                self.layout.oef2,
+                ET_WORK,
+                0x200,
+                id,
+                h.api.as_deref_mut(),
+            );
+            self.space.set_u32(inst + crate::et::header::TABLE, overlay);
+            self.space.set_u32(inst + 0xc, inst + 0x2_1200);
+            log::trace!("effect {}: 0xb40(0x3400, 0x800) and the file's own tables' clearing", self.magic);
+            et.instance = inst;
+            self.et = Some(et);
+            return;
+        }
         if let Some(mut t) = self.toolkit.take() {
             self.toolkit_start(&mut t, h, id);
             self.toolkit = Some(t);
@@ -466,6 +548,12 @@ impl Effect {
 
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
     pub fn stop(&mut self, h: &mut Host) {
+        if let Some(et) = self.et.as_mut() {
+            // 100010d0: the work freed (0xc90).
+            et.instance = 0;
+            et.machine.instances = [0; 16];
+            return;
+        }
         if let Some(mut t) = self.toolkit.take() {
             self.toolkit_stop(&mut t, h);
             self.toolkit = Some(t);

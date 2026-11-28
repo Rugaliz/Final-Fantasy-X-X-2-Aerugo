@@ -139,7 +139,7 @@ impl Machine {
 
     /// 7feba0: the bind slot for `id`: the one serving it, else (with `add`) a free one set up from the battle
     /// (the targets — MsGetTargetRandomList for command kinds 0x88..0x8f — and the caster); 0 for id −1; −1 none.
-    pub fn bind(&mut self, id: u32, file: u8, add: bool, api: Option<&mut dyn EffectApi>) -> i32 {
+    pub fn bind(&mut self, id: u32, file: u8, add: bool, api: Option<&mut (dyn EffectApi + '_)>) -> i32 {
         if let Some(i) = self.binds.iter().position(|b| b.id == id) {
             return i as i32;
         }
@@ -196,7 +196,7 @@ impl Machine {
         work: u32,
         count: u16,
         id: u32,
-        api: Option<&mut dyn EffectApi>,
+        api: Option<&mut (dyn EffectApi + '_)>,
     ) -> u32 {
         self.instances[usize::from(slot) & 0xf] = work;
         for k in 0..0x100 {
@@ -264,7 +264,7 @@ impl Machine {
 
     /// opu_main_host (80cc00, effect API 0xb30): instance `slot`'s objects of the run list (phase 0) or the draw
     /// list (phase 1) run their threads, then (first pass) their motion and kind.
-    pub fn host(&mut self, m: &mut Space, slot: u16, phase: u8, mut api: Option<&mut dyn EffectApi>) {
+    pub fn host(&mut self, m: &mut Space, slot: u16, phase: u8, mut api: Option<&mut (dyn EffectApi + '_)>) {
         Self::ensure_frames(m);
         let inst = self.instances[usize::from(slot) & 0xf];
         if inst == 0 {
