@@ -2,14 +2,25 @@
 //! file (state 1); state 1 runs the record's action entry 7 and motion entry 9 and its first effect motion
 //! (+0xe00), state 2 waits for that motion's script (MsTerminateMotion → 3), state 3 waits for the targets to
 //! stand and the file to be in, then opens an overdrive's input window (7afc90 → 0xc, MsEffectLimitSync waits for
-//! it) or goes on (0xb); state 0xb starts the effect program, or without one its second motion (+0xe01, 788f90)
-//! and ends (6). MsMagicEffectEnd waits for 0 or 6.
+//! it) or goes on (0xb); state 0xb starts the effect program (4), or without one its second motion (+0xe01,
+//! 788f90) and ends (6). The program signals MsEffectReady (4 → 5: 788f90), state 5 steps the reflections
+//! (789030) and raises the motion level the program waits on, and the program's end (btl_on_event_done) is 6.
+//! MsMagicEffectEnd waits for 0 or 6 and frees the program (MsEffectFree).
 //!
-//! No effect program (magic_NNNN) is ported for battle: every effect plays as one whose file gave none, a loud GAP.
+//! The programs run with the engine (the host): the battle queues the file loads and the programs' starts and
+//! stops ([`ProgramCall`]), and the host runs them, then each program's run and draw (op_effect_run_after).
 
 use super::Battle;
 use super::records::{self as r, Fields};
 use super::scripts::BattleScripts;
+
+/// A program call the battle made for the host: a program's start with its id (MsEffectStart's state 0xb), a
+/// program's stop (MsEffectFree; the program is handed over).
+#[derive(Debug, Clone)]
+pub enum ProgramCall {
+    Start(u8, u32),
+    Stop(Box<crate::ppp::driver::Effect>),
+}
 
 /// MsEffectStart's states (+0xdfb).
 pub mod state {
@@ -17,6 +28,7 @@ pub mod state {
     pub const MOTION: u8 = 2;
     pub const READY: u8 = 3;
     pub const PROGRAM: u8 = 4;
+    pub const SIGNALLED: u8 = 5;
     pub const DONE: u8 = 6;
     pub const START: u8 = 0xb;
     pub const WINDOW: u8 = 0xc;
@@ -51,26 +63,294 @@ fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
     save.u16_at(at) >> (id & 0xf) & 1 != 0
 }
 
-/// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: +0xdfe /
-/// +0xe0d cleared, state 1, the file read. No battle effect program is ported, so the file gives none (+0xdfd
-/// 0, no program), as a read that failed would.
+/// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: the
+/// battle's camera state reset (MsAtelCamInit, not modelled), +0xdfe / +0xe0d cleared, state 1, the magic file
+/// read (+0xdfd 1 while it loads, at the loader's next tick: [`file_loaded`]). Another effect running is
+/// MsBattleError.
 pub fn read(b: &mut Battle, slot: usize, effect: u32) {
     let rec = b.records.get_mut(slot);
     if rec.u8_at(r::EFFECT_STATE) != 0 {
+        log::error!("battle: MsEffectRead for slot {slot:#x} while its effect runs (MsBattleError)");
         return;
     }
     log::trace!("battle: the stone check (MsStoneEffectCheck) before an effect is not ported");
     rec.set_u8(0xdfe, 0);
     rec.set_u8(0xe0d, 0);
     rec.set_u8(r::EFFECT_STATE, state::READ);
-    log::error!(
-        "GAP: battle effect {effect} (magic_{effect:04}): its program is not ported, so it plays without one"
-    );
-    let rec = b.records.get_mut(slot);
-    rec.set_u8(0xdfd, 0);
-    b.magic_file = None;
+    let magic = if effect == 0x2c7 { 0x296 } else { effect };
+    rec.set_u8(0xdfd, 1);
+    b.programs[slot] = None;
+    b.effect_loads.push((slot as u8, magic));
+    b.magic_file = Some(magic as i32);
     b.commands.effect_id = effect;
     b.commands.program_window = false;
+}
+
+/// The loader's tick for a file asked for (788110): the record's program (+0xf8c) is the file's, when its
+/// driver is ported (else a loud GAP: the effect plays as one with no program), and the read is done (+0xdfd 0).
+pub fn file_loaded(b: &mut Battle, slot: u8, magic: u32, program: Option<Box<crate::ppp::driver::Effect>>) {
+    let slot = usize::from(slot);
+    if program.is_none() {
+        log::error!(
+            "GAP: battle effect {magic} (magic_{magic:04}): its program is not ported, so it plays without one"
+        );
+    }
+    b.programs[slot] = program;
+    b.records.get_mut(slot).set_u8(0xdfd, 0);
+}
+
+/// The record has a program (+0xf8c; one the host is running counts).
+pub fn has_program(b: &Battle, slot: usize) -> bool {
+    b.programs.get(slot).is_some_and(Option::is_some) || b.program_out == Some(slot)
+}
+
+/// MsSetWeaponEffectAttribute(count, kind, slot): an effect's id (count << 16 | kind << 8 | slot, 28 bits).
+pub fn effect_attribute(count: u16, kind: u8, slot: u8) -> u32 {
+    (u32::from(count) << 16 | u32::from(kind) << 8 | u32::from(slot)) & 0x0fff_ffff
+}
+
+/// The record an effect id names when it is a battle character's (kind 2).
+fn effect_slot(id: u32) -> Option<usize> {
+    let slot = (id & 0xff) as usize;
+    (id >> 8 & 0xff == 2 && slot < r::FULL_SLOTS).then_some(slot)
+}
+
+/// MsEffectReady(id, n): a battle character's program at state 4 is ready: 788f90 (its second motion, with the
+/// motion's wait when the command is on others, `n` for its own), the handle waited on (787740), state 5.
+pub fn ready(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], id: u32, n: i32) {
+    match id >> 8 & 0xff {
+        2 => {
+            let Some(slot) = effect_slot(id) else { return };
+            if b.records.get(slot).u8_at(r::EFFECT_STATE) == state::PROGRAM {
+                let own = b.records.get(slot).u8_at(0x413) == 0;
+                second_motion(scripts, b, globals, slot, own, n, 0);
+                b.waited_effect = id;
+                b.effect_wait = false;
+                b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::SIGNALLED);
+            }
+        }
+        0x80 => log::error!("GAP: battle an event effect's MsEffectReady (0x80) in battle is not ported"),
+        _ => {}
+    }
+}
+
+/// MsEffectMotionLevel(id): a character's (kinds 2, 4, 7) +0xe0d; 1 for an event effect.
+pub fn motion_level(b: &Battle, id: u32) -> i32 {
+    match id >> 8 & 0xff {
+        2 | 4 | 7 => b.records.get((id & 0xff) as usize % r::FULL_SLOTS).u8_at(0xe0d) as i8 as i32,
+        0x80 => 1,
+        _ => 0,
+    }
+}
+
+/// btl_on_event_done(id): a battle character's effect at state 5 ends (6; at any other state MsBattleError);
+/// the other kinds' ends are not ported. The wait on the handle ends when it is the one waited on.
+pub fn done(b: &mut Battle, id: u32) {
+    match id >> 8 & 0xff {
+        2 => {
+            let Some(slot) = effect_slot(id) else { return };
+            let rec = b.records.get_mut(slot);
+            if rec.u8_at(r::EFFECT_STATE) == state::SIGNALLED {
+                rec.set_u8(r::EFFECT_STATE, state::DONE);
+            } else {
+                log::error!(
+                    "battle: btl_on_event_done({id:#x}) at effect state {:#x} (MsBattleError)",
+                    rec.u8_at(r::EFFECT_STATE)
+                );
+            }
+        }
+        k => log::error!("GAP: battle btl_on_event_done kind {k:#x} is not ported"),
+    }
+    if b.effect_wait && b.waited_effect != id {
+        b.effect_wait = false;
+    }
+}
+
+/// MsEffectFree(slot): an effect at state 6: the effect's slot and id forgotten (DAT c9e1, c8ec), the camera
+/// requests of a magic camera (+0xdfe 2) cancelled (not ported), its program stopped and freed (the stop runs
+/// with the engine), state 0.
+pub fn free(b: &mut Battle, slot: usize) {
+    if slot >= r::FULL_SLOTS || b.records.get(slot).u8_at(r::EFFECT_STATE) != state::DONE {
+        return;
+    }
+    let rec = b.records.get_mut(slot);
+    if rec.u8_at(0xdfe) == 2 {
+        log::error!("GAP: battle the magic camera's requests (MsAtelRequestCancel) are not cancelled");
+        rec.set_u8(0xdfe, 0);
+    }
+    if let Some(p) = b.programs[slot].take() {
+        log::trace!("battle: the effect's sound stream stop (SndStopBattleStream) has nothing playing");
+        b.program_calls.push(ProgramCall::Stop(p));
+        b.magic_file = None;
+    }
+    b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
+}
+
+/// MsEffectResetMotionDisable: a record held in its effect motion (+0x3f3) lets it go (+0xf5e bit 1, +0x3f2 /
+/// +0x3f3 none, +0xdf2) and its motion script ends. Whether it was held.
+fn reset_motion_disable(rec: &mut [u8]) -> bool {
+    if rec.u8_at(0x3f3) == 0 {
+        return false;
+    }
+    let f = rec.u8_at(r::DAMAGE_FLAGS) & 0xfd;
+    rec.set_u8(r::DAMAGE_FLAGS, f);
+    rec.set_u16(0x3f2, 0xff);
+    rec.set_u8(0xdf2, 0);
+    super::bodies::terminate_motion(rec);
+    true
+}
+
+/// MsEffectEndMotion(slot, how): a record held in its effect motion is let go: its move flag off (unless `how`
+/// is 3); 1 / 6 set +0x449 and clear +0x41c; 4 (+0x44f: 1 for a summoner, else 2; not ported) and 0 / 3 / 5 (+0x44f 3) end
+/// in motion 0 — 8 while it falls (+0x436); +0x450 cleared and its weak state recomputed.
+pub fn end_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: usize,
+    how: i32,
+) {
+    if !reset_motion_disable(b.records.get_mut(slot)) {
+        return;
+    }
+    let special = b.special();
+    let rec = b.records.get_mut(slot);
+    if how != 3 {
+        rec.set_u8(0x412, 0);
+    }
+    let mut ends = match how {
+        1 | 6 => {
+            rec.set_u8(0x449, how as u8);
+            rec.set_u8(0x41c, 0);
+            false
+        }
+        4 => {
+            log::error!("GAP: battle MsEffectEndMotion 4's summoner check (MsGetRamChrSummon) is not ported");
+            true
+        }
+        0 | 3 => true,
+        5 => {
+            rec.set_u8(0x44f, 3);
+            true
+        }
+        _ => false,
+    };
+    let mut motion = 0;
+    if rec.u8_at(0x436) != 0 {
+        ends = true;
+        motion = 8;
+    }
+    rec.set_u8(0x450, 0);
+    super::setup::weak_state(rec, special);
+    if ends {
+        super::bodies::request_motion(scripts, b, globals, slot as u8, motion, false, 0, 1);
+    }
+}
+
+/// MsCommandReturnChrStatusAll(−1) (MsMagicEffectEnd): every record back as it was before a command — +0x30 set,
+/// +0x28 none; for the full records the head target dropped (7b1f10), its effect motion let go
+/// (MsEffectEndMotion 0), +0x510 cleared, +0x719 / +0x40f set, the move flags (+0x411 / +0x412), +0x425, +0x414 and
+/// +0x404 / +0x405 cleared, shown again (797080 kind 2); a present record not stone-still checks its place.
+pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    for s in 0..r::SLOTS {
+        let rec = b.records.get_mut(s);
+        rec.set_u8(0x30, 1);
+        rec.set_u8(0x28, 0xff);
+        if s >= r::FULL_SLOTS {
+            continue;
+        }
+        if rec.u8_at(0x438) != 0xff {
+            rec.set_u8(0x438, 0xff);
+            let present = rec.u8_at(0xdce) != 0;
+            rec.set_u8(0x439, u8::from(!present));
+            if present {
+                log::trace!("battle: the head target's reset (msResetHeadTarget) is not modelled");
+            }
+        }
+        end_motion(scripts, b, globals, s, 0);
+        let rec = b.records.get_mut(s);
+        rec.set_u8(0x510, 0);
+        rec.set_u8(0x719, 1);
+        rec.set_u16(0x411, 0);
+        rec.set_u8(0x40f, 1);
+        rec.set_u8(0x425, 0);
+        rec.set_u8(0x414, 0);
+        rec.set_u16(0x404, 0);
+        log::trace!(
+            "battle: the bodies' normals, origin matrix and specular (Ch_SetCalcNorm, MsSetChrSpecular) are not modelled"
+        );
+        super::natives::set_visible(b, s, 2, 1);
+        let rec = b.records.get(s);
+        if rec.u8_at(0xdce) != 0 && rec.u8_at(0xdcf) == 0 && !b.globals.aeon_out {
+            let mode = rec.u8_at(r::GRAVITY_MODE);
+            if super::moves::away_from_place(b, s, mode) {
+                log::error!(
+                    "GAP: battle a record away from its place after a command (MsStoneMove) is not moved back"
+                );
+            }
+        }
+    }
+}
+
+/// MsGetTargetList(slot): the record's targets (+0xdc0, or its changed command's) in the front line's order
+/// first, then by slot; kept at +0xd40 (0xff after the last).
+pub fn target_list(b: &mut Battle, slot: u8) -> Vec<u8> {
+    let s = usize::from(slot);
+    if s >= r::FULL_SLOTS {
+        return Vec::new();
+    }
+    let at = b.records.get(s).u8_at(r::COMMAND_INDEX);
+    let mask = if at == 0xff {
+        b.records.get(s).u32_at(r::TARGETS)
+    } else {
+        let c = b.commands.cue.get(usize::from(at)).copied().unwrap_or([0; 0x48]);
+        let i = (usize::from(c[2]) + 1) * 0x10;
+        c.get(i..i + 4).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+    };
+    let mut list = Vec::new();
+    let mut seen = 0u32;
+    for &f in &b.front_line {
+        if f != 0xff && mask >> (f & 0x1f) & 1 != 0 {
+            list.push(f);
+            seen |= 1 << (f & 0x1f);
+        }
+    }
+    for t in 0..r::FULL_SLOTS as u8 {
+        if mask >> t & 1 != 0 && seen >> t & 1 == 0 {
+            list.push(t);
+        }
+    }
+    let rec = b.records.get_mut(s);
+    for i in 0..0x1f {
+        rec.set_u8(0xd40 + i, list.get(i).copied().unwrap_or(0xff));
+    }
+    list
+}
+
+/// MsGetDamageInfo(attacker, target): over the target's two hit buffers (+0x774, 0x2d8 each) that hold the
+/// attacker's current command's hits, the number of hits and the sums of their +0x37 / +0x3b / +0x3f words.
+pub fn damage_info(b: &Battle, attacker: u8, target: u8) -> [i32; 4] {
+    let t = usize::from(target);
+    if usize::from(attacker) >= r::FULL_SLOTS || t >= r::FULL_SLOTS {
+        return [0; 4];
+    }
+    let index = super::commands::chr_command(b, attacker)[2];
+    let rec = b.records.get(t);
+    let mut out = [0i32; 4];
+    for k in 0..2 {
+        let at = 0x775 + k * 0x2d8;
+        if rec.u8_at(at + 1) == attacker && rec.u8_at(at + 2) == index {
+            let (from, to) = (usize::from(rec.u8_at(at - 1)), usize::from(rec.u8_at(at)));
+            out[0] += to as i32 - from as i32;
+            for e in from..to {
+                let w = at + e * 0x2c + 0x3b;
+                out[1] += rec.i32_at(w - 4);
+                out[2] += rec.i32_at(w);
+                out[3] += rec.i32_at(w + 4);
+            }
+        }
+    }
+    out
 }
 
 /// 78d7f0 with level 0 given: the weak level kept (+0x63e), the weak state shown 0 (+0x63d).
@@ -153,7 +433,8 @@ fn step_one(
                 }
             }
             state::START => start(scripts, b, globals, slot),
-            0x5 | 0x7 | 0xe | 0xf => {
+            state::SIGNALLED => reflections(scripts, b, globals, slot),
+            0x7 | 0xe | 0xf => {
                 let st = b.records.get(slot).u8_at(r::EFFECT_STATE);
                 log::error!("GAP: battle effect state {st:#x} (MsEffectStart) is not ported");
             }
@@ -266,12 +547,37 @@ fn set_result(
     super::overdrive::limit_set(&mut ctx, b, slot, result);
 }
 
-/// State 0xb without an effect program (788f90): 7ac600, the second effect motion (+0xe01; 0x33 for a command on
-/// others with +0x413 0), 789030's reflect, +0x414 when +0x413 is clear, the command's camera again with +0xe14
-/// (788f30), then state 6. An effect program whose own call opens an overdrive window (effect API 0x9d8, the
-/// effects in WINDOW_EFFECTS) is stood for by opening it here, since the program does not run.
+/// State 0xb. With a program: state 4, the effect's slot kept (DAT c9e1), its id (MsSetWeaponEffectAttribute
+/// with the record's count +0xe1c, kind 2), every record's +0x412 the command's +0x413 (788e90), the program
+/// started with the id (op_ovl_effect's first entry, run by the host) and the effect running flag (DAT 12fbbb8).
+/// Without one: 788f90 (the second motion, with the motion's own wait when the command is on others) and state
+/// 6. An effect with no program whose program would open an overdrive window itself (effect API 0x9d8, the
+/// effects in WINDOW_EFFECTS) is stood for by opening it here.
 fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], slot: usize) {
     let s = slot as u8;
+    if has_program(b, slot) {
+        let rec = b.records.get_mut(slot);
+        rec.set_u8(r::EFFECT_STATE, state::PROGRAM);
+        log::trace!("battle: DAT a8fd / a8fc (kept around an effect program) are not modelled");
+        let count = rec.u16_at(0xe1c);
+        let id = effect_attribute(count, 2, s);
+        rec.set_u16(0xe1c, count.wrapping_add(1));
+        let own = rec.u8_at(0x413);
+        for t in 0..r::FULL_SLOTS {
+            let o = b.records.get_mut(t);
+            o.set_u8(0x412, own);
+            o.set_u8(0x404, 0);
+        }
+        log::trace!("battle: the specular off and the body hits (788e90) are not modelled");
+        if own != 0 {
+            log::error!(
+                "GAP: battle the body hits off at an effect's start (msSetChrBodyHit) are not ported"
+            );
+        }
+        log::trace!("battle: the prayer effect's read (79e830) is not ported");
+        b.program_calls.push(ProgramCall::Start(s, id));
+        return;
+    }
     if b.commands.overdrive_window.is_some() {
         return;
     }
@@ -294,36 +600,109 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
         b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::WINDOW);
         return;
     }
+    let own = b.records.get(slot).u8_at(0x413) != 0;
+    second_motion(scripts, b, globals, slot, false, i32::from(own), 0);
+    b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::DONE);
+}
+
+/// 788f90(record, wait, own, +0x405): 7ac600 (the place indices back), +0x405, the second effect motion (+0xe01
+/// when `own` is 1, unless none; else 0x33) with `wait` as the motion's command wait, the reflections step
+/// (789030), +0x414 for a command on others, the command's camera again with +0xe14 (788f30), the effect's
+/// sound fade (7a00d0, not played).
+fn second_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: usize,
+    wait: bool,
+    own: i32,
+    flag: u8,
+) {
+    let s = slot as u8;
     let rec = b.records.get_mut(slot);
     for i in 0..3 {
         let v = rec.u8_at(0x509 + i);
         rec.set_u8(0x4fc + i, v);
     }
-    let own = rec.u8_at(0x413) != 0;
     let second = rec.u8_at(0xe01);
-    rec.set_u8(0x405, 0);
-    let motion = if own { (second != 0xff).then_some(second) } else { Some(0x33) };
+    rec.set_u8(0x405, flag);
+    let motion = if own == 1 { (second != 0xff).then_some(second) } else { Some(0x33) };
     if let Some(m) = motion {
-        super::bodies::request_motion(scripts, b, globals, s, i32::from(m), true, 0, 1);
+        super::bodies::request_motion(scripts, b, globals, s, i32::from(m), true, u8::from(wait), 1);
     }
-    log::trace!("battle: 789030's reflect step is not ported");
+    reflections(scripts, b, globals, slot);
     let rec = b.records.get_mut(slot);
-    if !own {
+    if rec.u8_at(0x413) == 0 {
         rec.set_u8(0x414, 1);
     }
     if rec.u8_at(0xe14) != 0 {
+        effect_camera(scripts, b, globals, slot);
+    }
+    log::trace!("battle: the effect's sound fade (7a00d0) is not played");
+}
+
+/// 788f30: with a program, the command's camera with its second entries (+0xe06 / +0xe0a; +0xdfe its result);
+/// then the battle waits on the effect (787740).
+fn effect_camera(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], slot: usize) {
+    if has_program(b, slot) {
+        let rec = b.records.get(slot);
         let (id, e06, e0a) = (rec.u16_at(r::COMMAND_ID), rec.u16_at(0xe06), rec.u16_at(0xe0a));
-        super::camera::request_magic_camera(
+        let asked = super::camera::request_magic_camera(
             scripts,
             b,
             globals,
             0,
-            s,
+            slot as u8,
             u32::from(id),
             u32::from(e06),
             u32::from(e0a),
         );
+        b.records.get_mut(slot).set_u8(0xdfe, u8::from(asked));
     }
-    log::trace!("battle: the effect's sound fade (7a00d0) is not played");
-    b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::DONE);
+    b.effect_wait = true;
+}
+
+/// 789030: until the motion level is up (+0xe0d), once the command's motion lets it (+0x432 clear or +0x429
+/// set): with no reflected targets (the current target entry's +0x14) the level goes up and, without +0xe14, the
+/// command's camera comes (788f30); with some, the first pass reflects them (+5 of the command 1), the second
+/// waits until none of them has a reflection effect (+0xea4) left (+5 2), then the level goes up the same way.
+fn reflections(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], slot: usize) {
+    let rec = b.records.get(slot);
+    if rec.u8_at(0xe0d) != 0 {
+        return;
+    }
+    if rec.u8_at(0x432) != 0 && rec.u8_at(0x429) == 0 {
+        return;
+    }
+    let command = super::commands::chr_command(b, slot as u8);
+    let i = usize::from(command[2]) * 0x10 + 0x14;
+    let reflected = command.get(i..i + 4).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+    let level_up = |scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]| {
+        b.records.get_mut(slot).set_u8(0xe0d, 1);
+        if b.records.get(slot).u8_at(0xe14) == 0 {
+            effect_camera(scripts, b, globals, slot);
+        }
+    };
+    if reflected == 0 {
+        level_up(scripts, b, globals);
+        return;
+    }
+    match command[5] {
+        0 => {
+            log::error!(
+                "GAP: battle the reflections (7b1f10, MsLimitTypeStatusCheck, MsStatusEffectReflect) are not ported"
+            );
+            super::commands::set_chr_command_byte(b, slot as u8, 5, 1);
+        }
+        1 => {
+            let left = (0..r::FULL_SLOTS)
+                .filter(|&t| reflected >> t & 1 != 0 && b.records.get(t).u32_at(0xea4) != 0)
+                .count();
+            if left == 0 {
+                super::commands::set_chr_command_byte(b, slot as u8, 5, 2);
+                level_up(scripts, b, globals);
+            }
+        }
+        _ => {}
+    }
 }

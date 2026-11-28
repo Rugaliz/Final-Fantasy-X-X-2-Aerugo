@@ -14,6 +14,7 @@ use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 use aerugo_script::{Natives, Phase, RequestMode, Vm};
 use aerugo_vfs::{Language, Vfs};
 
+pub mod battle_effects;
 pub mod cam_natives;
 pub mod chr_cache;
 pub mod collision;
@@ -931,6 +932,8 @@ pub struct FieldState {
     pub ps_fog: fog::PsFog,
     pub hd_scene: Option<fog::HdScene>,
     pub background: Option<[f32; 3]>,
+    /// The scene's character light colour an effect sets (643670; 0 until one does).
+    pub chr_light_colour: [f32; 3],
     /// Achievements the scripts unlocked (025b).
     pub achievements: Vec<i32>,
     /// The movie 01b0 asked the remaster to preload (number, mode & 0x80).
@@ -2920,7 +2923,8 @@ impl Event {
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         if let Some((_, started)) = &mut self.state.battle {
             *started = true;
-            // The battle's scripts run (the rest of the battle's frame is not ported yet).
+            // The effect loader's tick: the effect files the battle asked for come in.
+            self.battle_effect_loads();
             if let (Some(scripts), Some(battle)) =
                 (self.state.battle_scripts.as_mut(), self.state.battle_state.as_mut())
             {
@@ -2966,12 +2970,20 @@ impl Event {
                     }
                 }
                 crate::battle::commands::end_check(scripts, battle, globals);
-                // The camera's frame step on the battle, then what the renderer draws from.
+                std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
+            }
+            // op_effect_run_after(0): the records' effect programs run; then the camera's frame step on the
+            // battle (MsCameraProcess) and what the renderer draws from; then the programs' draw
+            // (op_effect_run_after(1), the draw phase).
+            self.battle_programs(battle_effects::Phase::Run);
+            if let Some(battle) = self.state.battle_state.as_mut() {
+                std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 crate::battle::camera::frame(battle);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            self.battle_programs(battle_effects::Phase::Draw);
             return;
         }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
@@ -3225,6 +3237,42 @@ impl Event {
     }
 
     /// chr_data_read for the battle: the model's joints, motion lists and joint relations.
+    /// The effect loader's tick for the battle: each effect file asked for is read and its program made (when
+    /// its driver is ported).
+    fn battle_effect_loads(&mut self) {
+        let loads =
+            self.state.battle_state.as_mut().map(|b| std::mem::take(&mut b.effect_loads)).unwrap_or_default();
+        for (slot, magic) in loads {
+            let program = battle_effects::load(&self.state, magic);
+            if let Some(b) = self.state.battle_state.as_mut() {
+                crate::battle::effects::file_loaded(b, slot, magic, program);
+            }
+        }
+    }
+
+    /// The battle's program calls and op_effect_run_after(`phase`), with the engine around them.
+    fn battle_programs(&mut self, phase: battle_effects::Phase) {
+        if self.state.battle_state.is_none() || self.state.battle_scripts.is_none() {
+            return;
+        }
+        let (Some(mut battle), Some(mut scripts)) =
+            (self.state.battle_state.take(), self.state.battle_scripts.take())
+        else {
+            return;
+        };
+        {
+            let mut e = battle_effects::BattleEngine {
+                st: &mut self.state,
+                b: &mut battle,
+                scripts: &mut scripts,
+                globals: &mut self.vm.memory.global,
+            };
+            battle_effects::programs(&mut e, phase);
+        }
+        self.state.battle_state = Some(battle);
+        self.state.battle_scripts = Some(scripts);
+    }
+
     fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
         self.state.model_data(model);
         crate::battle::bodies::ModelData {

@@ -28,6 +28,8 @@ pub enum Shape {
     LoopingPart,
     /// A timeline script that starts parts (see [`super::timeline`]).
     Timeline(super::timeline::TimelineLayout),
+    /// A battle effect built on the effect toolkit (see [`super::battle_magic`]).
+    Toolkit(super::battle_magic::ToolkitLayout),
 }
 
 /// The driver and data layout of magic file `magic`, when its shape is ported.
@@ -77,7 +79,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             }),
             Layout { oef2: 0x1000_6ea0, table: 0x1000_6170, work: 0x100c_f750, work_size: 0x4_0000 },
         ),
-        _ => return None,
+        _ => {
+            let (t, l) = super::battle_magic::layout(magic)?;
+            (Shape::Toolkit(t), l)
+        }
     })
 }
 
@@ -102,6 +107,8 @@ pub struct Host<'a> {
     pub map_id: u32,
     /// The characters' bodies (what drivers that place things on a character read).
     pub bodies: &'a dyn Bodies,
+    /// The engine calls the effect toolkit's drivers make (the battle's; none in the field yet).
+    pub api: Option<&'a mut dyn super::sdk::EffectApi>,
 }
 
 /// What a driver reads of the characters' bodies.
@@ -170,6 +177,8 @@ pub struct Effect {
     /// A timeline effect's driver state, and the screen shake offsets its last run set.
     pub timeline: Option<Box<super::timeline::Timeline>>,
     pub screen_shake: Option<[u32; 2]>,
+    /// A toolkit driver's state.
+    pub toolkit: Option<Box<super::battle_magic::Toolkit>>,
 }
 
 /// A program name with the static lifetime programs carry (each distinct name kept once).
@@ -205,6 +214,7 @@ impl PartialEq for Effect {
             && self.render == o.render
             && self.timeline == o.timeline
             && self.screen_shake == o.screen_shake
+            && self.toolkit == o.toolkit
     }
 }
 
@@ -230,6 +240,9 @@ impl Effect {
         let (shape, layout) = driver(magic)?;
         let mut space = Space::default();
         space.regions.push(super::Region { base: dll.va, bytes: dll.bytes.clone() });
+        if !dll.rdata.is_empty() {
+            space.regions.push(super::Region { base: dll.rdata_va, bytes: dll.rdata.clone() });
+        }
         space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
@@ -274,9 +287,13 @@ impl Effect {
             render: Vec::new(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
-                Shape::LoopingPart => None,
+                Shape::LoopingPart | Shape::Toolkit(_) => None,
             },
             screen_shake: None,
+            toolkit: match shape {
+                Shape::Toolkit(t) => Some(Box::new(super::battle_magic::Toolkit::new(t))),
+                _ => None,
+            },
         })
     }
 
@@ -369,6 +386,11 @@ impl Effect {
     /// The run (after the scripts, while the loader runs the effect): on a ticking frame, once the effect
     /// system is free, the ready call; ready once it is answered.
     pub fn run(&mut self, h: &mut Host) -> Signals {
+        if let Some(mut t) = self.toolkit.take() {
+            self.toolkit_run(&mut t, h);
+            self.toolkit = Some(t);
+            return Signals::default();
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             let (s, out) = self.timeline_run(h);
             self.screen_shake = out.shake;
@@ -396,6 +418,12 @@ impl Effect {
     /// event bit 0 turns the callback on (once); bit 1 turns it off, ends the timeline and reports the effect
     /// done.
     pub fn draw(&mut self, h: &mut Host) -> Signals {
+        if let Some(mut t) = self.toolkit.take() {
+            self.render.clear();
+            self.toolkit_draw(&mut t, h);
+            self.toolkit = Some(t);
+            return Signals::default();
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             self.render.clear();
             return self.timeline_draw(h);
@@ -421,6 +449,22 @@ impl Effect {
             self.callback(h);
         }
         s
+    }
+
+    /// A battle effect's start (the overlay's first entry, with the effect's id): the toolkit drivers' start.
+    pub fn start(&mut self, h: &mut Host, id: u32) {
+        if let Some(mut t) = self.toolkit.take() {
+            self.toolkit_start(&mut t, h, id);
+            self.toolkit = Some(t);
+        }
+    }
+
+    /// A battle effect's stop (the overlay's second entry, MsEffectFree).
+    pub fn stop(&mut self, h: &mut Host) {
+        if let Some(mut t) = self.toolkit.take() {
+            self.toolkit_stop(&mut t, h);
+            self.toolkit = Some(t);
+        }
     }
 
     fn end_timeline(&mut self, h: &mut Host) {

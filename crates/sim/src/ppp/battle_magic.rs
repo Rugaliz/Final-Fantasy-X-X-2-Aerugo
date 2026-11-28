@@ -1,0 +1,451 @@
+//! Battle effect drivers built on the effect toolkit ([`super::sdk`]).
+//!
+//! Every one of them has the same life:
+//! - start (overlay entry 0, from MsEffectStart's state 0xb with the effect's id): the targets read, the scene's
+//!   colour multipliers, colour offsets, background colour and fog limit kept, the file's textures and sounds
+//!   sent;
+//! - draw (entry 4) until it is set up: once the effect system is free, MsEffectReady once, then the set-up when
+//!   MsEffectMotionLevel answers (the battle's state 5 step) — and from then on the run and draw entries are the
+//!   task passes (run: kind 1 between the screen offsets' reset and their hand-over; draw: kinds 0 and 2);
+//! - the parts task (kind 0) steps the part list; when no part is left it waits three frames and reports the
+//!   effect done (btl_on_event_done);
+//! - stop (entry 1, MsEffectFree): the kept display state back, the light colour and the fog limit back to 1,
+//!   the motion blur and the screen offsets off.
+//!
+//! Ported: Demi (magic_0102: two parts on the targets' centre, the hits at frame 30 of the first, the scene
+//! brightened and back) and the Potion (magic_0108: one part per target, 15 frames apart, each target's hits at
+//! its part's frame 10).
+
+use super::driver::{Effect, Host};
+use super::sdk::{EffectApi, Frame, SoundSeq, Targets, TaskEnd};
+
+/// The toolkit drivers ported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Demi,
+    Potion,
+}
+
+/// Where a toolkit driver keeps what its code reads from the file: the lists of character ids (−1 ended) and
+/// the sound event lists, and its constants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolkitLayout {
+    pub kind: Kind,
+    /// MsEffectReady's second argument.
+    pub ready_arg: i32,
+    /// The parts' scale.
+    pub scale: u32,
+    /// The sound events of the parts (Demi: the second list is for the attackers in `own_ids`).
+    pub sounds: u32,
+    pub own_sounds: u32,
+    /// Demi: the target ids placed at their option point (else at their ground less `ground_drop`), the
+    /// attacker ids with their own sounds; the two light ramps' levels.
+    pub point_ids: u32,
+    pub own_ids: u32,
+    pub ground_drop: u32,
+    pub light_low: u32,
+    pub light_high: u32,
+}
+
+/// The jobs of a toolkit driver's tasks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Job {
+    /// The parts task; then the three frames before the end.
+    Parts,
+    Ending,
+    /// A light ramp (its record).
+    Light(usize),
+}
+
+/// The callbacks a toolkit driver gives its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callback {
+    /// Demi: the hits on every target land (78d980 with −5).
+    DemiHits,
+    /// Potion: the part's target's hits land.
+    TargetHits,
+}
+
+/// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
+/// colour multipliers, the light colour and the fog limit follow it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    /// The colour offsets' ramp (bytes +0x20 / +0x24), when `offsets` is set (+0x34).
+    pub offsets_from: [u8; 4],
+    pub offsets_to: [u8; 4],
+    pub offsets: bool,
+    pub delay: i32,
+    pub left: i32,
+    pub frames: i32,
+}
+
+/// What the driver keeps of the scene at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Kept {
+    pub colour_mul: [f32; 4],
+    pub colour_add: [i32; 4],
+    pub back: [i32; 4],
+    pub fog_limit: f32,
+}
+
+/// A toolkit driver's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toolkit {
+    pub layout: ToolkitLayout,
+    pub id: u32,
+    pub kept: Kept,
+    pub ready_sent: bool,
+    pub set_up: bool,
+    pub frame: Frame<Job, Callback>,
+    pub lights: Vec<Light>,
+    /// The screen shake offsets the run pass hands over (no job of the ported files sets them).
+    pub shake: [u32; 2],
+    /// The light level the light ramps last set (a global of the file that nothing ported reads).
+    pub light_level: f32,
+}
+
+impl Toolkit {
+    pub fn new(layout: ToolkitLayout) -> Toolkit {
+        Toolkit {
+            layout,
+            id: 0,
+            kept: Kept::default(),
+            ready_sent: false,
+            set_up: false,
+            frame: Frame::default(),
+            lights: Vec::new(),
+            shake: [0, 0],
+            light_level: 1.0,
+        }
+    }
+}
+
+/// The toolkit driver and its layout for magic file `magic`, when ported.
+pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
+    use super::driver::Layout;
+    Some(match magic {
+        102 => (
+            ToolkitLayout {
+                kind: Kind::Demi,
+                ready_arg: 1,
+                scale: 0x1000_430c,
+                sounds: 0x1000_5034,
+                own_sounds: 0x1000_5700,
+                point_ids: 0x1000_5024,
+                own_ids: 0x1000_5724,
+                ground_drop: 0x1000_4318,
+                light_low: 0x1000_4310,
+                light_high: 0x1000_4314,
+            },
+            Layout { oef2: 0x1000_6bd0, table: 0x1000_5098, work: 0x1009_f010, work_size: 0x4_0000 },
+        ),
+        108 => (
+            ToolkitLayout {
+                kind: Kind::Potion,
+                ready_arg: 1,
+                scale: 0x1000_420c,
+                sounds: 0x1000_5068,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_82a0, table: 0x1000_5080, work: 0x1004_a560, work_size: 0x4_0000 },
+        ),
+        _ => return None,
+    })
+}
+
+/// Whether `id` is in the file's id list at `list` (ended by −1).
+fn listed(e: &Effect, list: u32, id: u32) -> bool {
+    let mut at = list;
+    loop {
+        let v = e.space.u32(at);
+        if v == u32::MAX {
+            return false;
+        }
+        if v == id {
+            return true;
+        }
+        at += 4;
+    }
+}
+
+/// The light colour the ramp's level gives (10001000): each component at least 0.01; the light colour set, the
+/// fog limit the kept one times the first.
+fn set_light(t: &mut Toolkit, api: &mut dyn EffectApi, mut c: [f32; 4]) {
+    for v in &mut c {
+        if *v <= 0.0 {
+            *v = 0.01;
+        }
+    }
+    api.set_light_colour([c[0], c[1], c[2]]);
+    t.light_level = c[0];
+    api.set_fog_limit(c[0] * t.kept.fog_limit);
+}
+
+impl Effect {
+    /// The overlay's start entry with the effect's id.
+    pub(super) fn toolkit_start(&mut self, t: &mut Toolkit, h: &mut Host, id: u32) {
+        let Some(api) = h.api.as_deref_mut() else {
+            log::error!("GAP: effect {}: a battle effect's driver runs without the battle", self.magic);
+            return;
+        };
+        t.id = id;
+        t.frame.targets = Targets::read(api, id);
+        t.kept = Kept {
+            colour_mul: api.colour_mul(),
+            colour_add: api.colour_add(),
+            back: api.back_colour(),
+            fog_limit: api.fog_limit(),
+        };
+        t.light_level = 1.0;
+        log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
+        api.sounds_cue(self.layout.oef2, 0, 1000);
+        if t.layout.kind == Kind::Demi {
+            log::error!("GAP: effect {}: its sound stream (op_oef2_stream_cue) is not played", self.magic);
+        }
+        t.ready_sent = false;
+        t.set_up = false;
+    }
+
+    /// The overlay's stop entry (MsEffectFree).
+    pub(super) fn toolkit_stop(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        api.set_colour_mul(t.kept.colour_mul);
+        api.set_colour_add(t.kept.colour_add);
+        api.set_back_colour(t.kept.back);
+        api.display_clear(4);
+        api.set_light_colour([1.0; 3]);
+        t.light_level = 1.0;
+        api.set_fog_limit(t.kept.fog_limit);
+        api.set_fog_limit(t.kept.fog_limit);
+        api.blur(0);
+        api.screen_offset(0, 0);
+        if t.layout.kind == Kind::Demi {
+            log::trace!(
+                "effect {}: its sound stream's stop (TkSndReportStatus) has nothing playing",
+                self.magic
+            );
+        }
+    }
+
+    /// The run entry: nothing before the set-up; after it the kind-1 tasks between the shake offsets' reset and
+    /// their hand-over to the screen.
+    pub(super) fn toolkit_run(&mut self, t: &mut Toolkit, h: &mut Host) {
+        if !t.set_up {
+            return;
+        }
+        t.shake = [0, 0];
+        self.run_tasks(t, h, 1);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.screen_offset(t.shake[0], t.shake[1]);
+        }
+    }
+
+    /// The draw entry: before the set-up the ready sequence; after it the kind-0 and kind-2 tasks.
+    pub(super) fn toolkit_draw(&mut self, t: &mut Toolkit, h: &mut Host) {
+        if t.set_up {
+            self.run_tasks(t, h, 0);
+            self.run_tasks(t, h, 2);
+            return;
+        }
+        let Some(api) = h.api.as_deref_mut() else { return };
+        if api.busy() {
+            return;
+        }
+        if !t.ready_sent {
+            api.effect_ready(t.id, t.layout.ready_arg);
+            t.ready_sent = true;
+        }
+        if api.motion_level(t.id) > 0 {
+            match t.layout.kind {
+                Kind::Demi => self.demi_set_up(t, h),
+                Kind::Potion => self.potion_set_up(t, h),
+            }
+            t.set_up = true;
+        }
+    }
+
+    fn run_tasks(&mut self, t: &mut Toolkit, h: &mut Host, kind: u8) {
+        let mut tasks = std::mem::take(&mut t.frame.tasks);
+        tasks.run(kind, &mut (&mut *self, &mut *t, &mut *h), |(e, t, h), tasks, i| {
+            let task = &mut tasks.list[i];
+            match task.job {
+                Job::Parts => {
+                    let mut frame = std::mem::take(&mut t.frame);
+                    let none =
+                        e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+                    t.frame = frame;
+                    if none {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::Ending => {
+                    if task.count < 1 {
+                        if let Some(api) = h.api.as_deref_mut() {
+                            api.effect_done(t.id);
+                        }
+                    } else {
+                        task.count -= 1;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::Light(n) => e.light_step(t, h, n),
+            }
+        });
+        // Tasks the jobs added go after the ones that were there.
+        let added = std::mem::take(&mut t.frame.tasks);
+        tasks.list.extend(added.list);
+        t.frame.tasks = tasks;
+    }
+
+    /// A part's callback.
+    fn toolkit_callback(&mut self, f: &mut Frame<Job, Callback>, h: &mut Host, i: usize, c: Callback) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        match c {
+            Callback::DemiHits => {
+                api.set_damage_all(f.targets.attacker, -5, 0);
+            }
+            Callback::TargetHits => {
+                api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
+            }
+        }
+    }
+
+    /// A light ramp's frame (10001c50): its delay counts down by the frame's ticks; then its frames left do, the
+    /// level is the ramp's point between `from` (all frames left) and `to` (none): the scene's colour
+    /// multipliers, the light colour and the fog limit; the colour offsets ramp too when it has them. At the end
+    /// the task goes.
+    fn light_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let ticks = i32::from(h.ticking);
+        let Some(api) = h.api.as_deref_mut() else { return TaskEnd::Keep };
+        let l = &mut t.lights[n];
+        if l.delay > 0 {
+            l.delay -= ticks;
+            return TaskEnd::Keep;
+        }
+        l.left = (l.left - ticks).max(0);
+        let k = l.left as f32 / l.frames as f32;
+        let r = 1.0 - k;
+        let c: [f32; 4] = std::array::from_fn(|i| l.to[i] * r + l.from[i] * k);
+        let l = *l;
+        api.set_colour_mul(c);
+        set_light(t, api, c);
+        if l.offsets {
+            let span = l.frames - l.left;
+            let c: [i32; 4] = std::array::from_fn(|i| {
+                (span * i32::from(l.offsets_to[i]) + i32::from(l.offsets_from[i]) * l.left) / l.frames
+            });
+            api.set_colour_add(c);
+        }
+        if l.left < 1 { TaskEnd::Free } else { TaskEnd::Keep }
+    }
+
+    /// A light ramp (10001b90): from `from` to `to` (each at least 0.01) over `frames` after `delay`.
+    fn add_light(&mut self, t: &mut Toolkit, from: f32, to: f32, frames: i32, delay: i32) {
+        let from = if from <= 0.0 { 0.01 } else { from };
+        let to = if to <= 0.0 { 0.01 } else { to };
+        t.lights.push(Light {
+            from: [from, from, from, 1.0],
+            to: [to, to, to, 1.0],
+            offsets_from: [0; 4],
+            offsets_to: [0; 4],
+            offsets: false,
+            delay,
+            left: frames,
+            frames,
+        });
+        let n = t.lights.len() - 1;
+        t.frame.tasks.add(1, Job::Light(n));
+    }
+
+    /// A part's sound sequence over the file's event list `events`. (The particle group's bind and the
+    /// instance over the work buffer, 10001fa0 / 10001a60, are the load's.)
+    fn sdk_sound(&self, events: u32) -> SoundSeq {
+        SoundSeq { file: self.layout.oef2, events, ..SoundSeq::default() }
+    }
+
+    /// Demi's set-up (10001460): both parts at the targets' centre — the first target's option point 0x11 for
+    /// the characters the file lists, else the centre at the first target's ground less 40 — the first part's
+    /// frame 30 landing the hits; the sounds of the attackers the file lists are their own; the scene brightened
+    /// over 8 frames and back over 16 after 80; the colour transform on; the parts task.
+    fn demi_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let f = &t.frame;
+        let mut centre = [0.0f32; 3];
+        for i in 0..f.targets.slots.len() {
+            let p = api.chr_position(f.targets.handle(i as i32));
+            for k in 0..3 {
+                centre[k] += p[k];
+            }
+        }
+        let n = f.targets.slots.len() as f32;
+        let mut place = [centre[0] / n, centre[1] / n, centre[2] / n];
+        let first = f.targets.slots.first().copied().unwrap_or(0xff);
+        let lay = t.layout;
+        let y = if listed(self, lay.point_ids, api.chr_id(first)) {
+            let handle = f.targets.handle(0);
+            let p = api.chr_point(handle, 0x11);
+            place = [p[0], p[1], p[2]];
+            p[1]
+        } else {
+            api.chr_ground(f.targets.handle(0)) - self.file_f32(lay.ground_drop)
+        };
+        let events = if listed(self, lay.own_ids, api.chr_id(f.targets.attacker)) {
+            lay.own_sounds
+        } else {
+            lay.sounds
+        };
+        let scale = self.file_f32(lay.scale);
+        let mut a = self.start_sdk_part(h, 0, scale, 0x1e, Some(Callback::DemiHits));
+        a.offset[..3].copy_from_slice(&[place[0], y, place[2]]);
+        t.frame.sounds.push(self.sdk_sound(events));
+        a.sounds = Some(t.frame.sounds.len() - 1);
+        let mut b = self.start_sdk_part(h, 1, scale, 0, None);
+        b.offset[..3].copy_from_slice(&[place[0], y, place[2]]);
+        t.frame.parts.push(a);
+        t.frame.list_part(0);
+        t.frame.parts.push(b);
+        t.frame.list_part(1);
+        let (low, high) = (self.file_f32(lay.light_low), self.file_f32(lay.light_high));
+        self.add_light(t, low, high, 8, 0);
+        self.add_light(t, high, low, 0x10, 0x50);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// The Potion's set-up (10001370): a part per target (the group's first record), 15 frames apart, at the
+    /// target's option point 0x11, its frame 10 landing that target's hits, each with its sound events; the parts
+    /// task.
+    fn potion_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let lay = t.layout;
+        let scale = self.file_f32(lay.scale);
+        for i in 0..t.frame.targets.slots.len() {
+            let mut p = self.start_sdk_part(h, 0, scale, 10, Some(Callback::TargetHits));
+            p.delay = 15 * i as i32;
+            let handle = t.frame.targets.handle(i as i32);
+            if let Some(api) = h.api.as_deref_mut() {
+                let at = api.chr_position(handle);
+                p.offset[..3].copy_from_slice(&at);
+                p.offset = api.chr_point(handle, 0x11);
+            }
+            p.offset[3] = 1.0;
+            p.value = u32::from(t.frame.targets.slots[i]);
+            t.frame.sounds.push(self.sdk_sound(lay.sounds));
+            p.sounds = Some(t.frame.sounds.len() - 1);
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+}

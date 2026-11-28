@@ -203,6 +203,7 @@ fn with_driver<T>(
             event: u32::from(field.scene.unwrap_or(0)),
             map_id: field.map_id,
             bodies: field,
+            api: None,
         };
         f(&mut e, &mut h)
     };

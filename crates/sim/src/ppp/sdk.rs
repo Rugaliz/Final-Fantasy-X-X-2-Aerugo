@@ -1,0 +1,470 @@
+//! The frame most effect files are built on (the effect toolkit their drivers share), and the engine calls those
+//! drivers make.
+//!
+//! - The task list: a pool of 0x100 tasks, each with a kind and the job it runs. The run entry and the draw entry
+//!   each run the tasks of some kinds, in the order they were made (a task made during a pass runs in it too).
+//! - The part list: the particle parts in flight, in the order they started (a pool of 0x3ff list nodes). Each
+//!   frame the parts task places and steps every live part (see [`Effect::update_sdk_parts`]).
+//! - The sound sequences a part may carry: a list of events in the effect file (0 a sound on, 2 a sound that
+//!   follows the part, 3 a wait, 5 the end).
+//! - The targets: the attacker and its targets (MsGetTargetList), their character handles and what each one is
+//!   hit by (MsGetDamageInfo).
+//!
+//! The engine calls are [`EffectApi`]'s; the battle and the field each answer the ones they have.
+
+use super::driver::{Effect, Host};
+use super::{Part, relocate};
+use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_x, rot_y, rot_z};
+
+/// The engine calls an effect driver makes, by what they do (the effect API's slots in the comments).
+pub trait EffectApi: std::fmt::Debug {
+    /// 0x384 (7fce10): the effect system is busy (the battle's effect commands hold it).
+    fn busy(&self) -> bool;
+    /// 0x388 MsEffectReady(id, n).
+    fn effect_ready(&mut self, id: u32, n: i32);
+    /// 0x38c MsEffectMotionLevel(id).
+    fn motion_level(&self, id: u32) -> i32;
+    /// 0x358 btl_on_event_done(id).
+    fn effect_done(&mut self, id: u32);
+    /// 0x368 MsGetTargetList(slot): the attacker's targets in the order the battle lists them.
+    fn target_list(&mut self, slot: u8) -> Vec<u8>;
+    /// 0x35c MsGetChrHandle(slot): a handle for the slot's character (0: none).
+    fn chr_handle(&self, slot: u8) -> u32;
+    /// 0x418 Sg_GetPlayerPos(handle).
+    fn chr_position(&self, handle: u32) -> [f32; 3];
+    /// 0x430 (8354f0): the character's option point `point`.
+    fn chr_point(&self, handle: u32, point: u32) -> [f32; 4];
+    /// 0x30 MsGetChrGround(handle).
+    fn chr_ground(&self, handle: u32) -> f32;
+    /// 0x618 (795610): the slot's character id (record +4).
+    fn chr_id(&self, slot: u8) -> u32;
+    /// 0x48c MsGetDamageInfo(attacker, target): (hits, and the three sums).
+    fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4];
+    /// 0x3bc (78d980): the hits of the attacker's command on `target` land.
+    fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32;
+    /// 0x8b0 / 0x584: the scene's colour multipliers.
+    fn colour_mul(&self) -> [f32; 4];
+    fn set_colour_mul(&mut self, c: [f32; 4]);
+    /// 0x8ac / 0x634: the colour offsets as 0–255 values (offset + 128).
+    fn colour_add(&self) -> [i32; 4];
+    fn set_colour_add(&mut self, c: [i32; 4]);
+    /// 0x52c / 0x530: the background colour bytes (as the display flags transform them) / set.
+    fn back_colour(&self) -> [i32; 4];
+    fn set_back_colour(&mut self, c: [i32; 4]);
+    /// 0x42c / 0x43c: the display flags cleared / set.
+    fn display_clear(&mut self, bits: u32);
+    fn display_set(&mut self, bits: u32);
+    /// 0xc58 / 0xc44: the remaster's fog limit.
+    fn fog_limit(&self) -> f32;
+    fn set_fog_limit(&mut self, v: f32);
+    /// 0xe94 (643670): the scene's character light colour.
+    fn set_light_colour(&mut self, c: [f32; 3]);
+    /// 0x87c (82bee0): the motion blur.
+    fn blur(&mut self, v: i32);
+    /// 0x3e8 (7bc0c0): the screen's shake offsets.
+    fn screen_offset(&mut self, x: u32, y: u32);
+    /// The effect file's sounds: 0x374 cue them (entries `from`..=`to`), 0x370 one on (record, a, b), 0x624 one
+    /// that follows a place (record, place, volume), 0x660 move it (whether it still plays).
+    fn sounds_cue(&mut self, file: u32, from: u32, to: u32);
+    fn sound_on(&mut self, record: u32, a: i32, b: i32);
+    fn sound_play(&mut self, record: u32, place: [f32; 4], volume: i32);
+    fn sound_move(&mut self, record: u32, place: [f32; 4], volume: i32) -> bool;
+}
+
+/// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Task<J> {
+    pub kind: u8,
+    pub job: J,
+    pub count: i32,
+}
+
+/// The task list (a pool of 0x100).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tasks<J> {
+    pub list: Vec<Task<J>>,
+}
+
+impl<J> Default for Tasks<J> {
+    fn default() -> Self {
+        Tasks { list: Vec::new() }
+    }
+}
+
+/// What a task's job asks of the list after it ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskEnd {
+    Keep,
+    Free,
+}
+
+impl<J: Copy> Tasks<J> {
+    const POOL: usize = 0x100;
+
+    /// A new task at the end of the list (none when the pool is used up).
+    pub fn add(&mut self, kind: u8, job: J) -> Option<usize> {
+        if self.list.len() >= Self::POOL {
+            log::error!("effect: the task pool (0x100) is used up");
+            return None;
+        }
+        self.list.push(Task { kind, job, count: 0 });
+        Some(self.list.len() - 1)
+    }
+
+    /// Run the tasks of `kind` in order with `f` (it may change the task, free it, or add tasks); how many ran.
+    pub fn run<S>(
+        &mut self,
+        kind: u8,
+        state: &mut S,
+        mut f: impl FnMut(&mut S, &mut Tasks<J>, usize) -> TaskEnd,
+    ) -> u32 {
+        let mut ran = 0;
+        let mut i = 0;
+        while i < self.list.len() {
+            if self.list[i].kind == kind {
+                ran += 1;
+                if f(state, self, i) == TaskEnd::Free {
+                    self.list.remove(i);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        ran
+    }
+}
+
+/// A part in the part list: the particle part and how the driver places and times it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SdkPart<C> {
+    pub part: Part,
+    /// +0x80: the matrix placement mode 2 uses as it is.
+    pub matrix: Mat,
+    /// +0xc0 / +0xc4 / +0xc8: the turns about X, Y and Z.
+    pub turn: [f32; 3],
+    /// +0xd0: the place added to the turned origin; +0xe0: the point the turns move.
+    pub offset: [f32; 4],
+    pub origin: [f32; 4],
+    /// +0xf0: the colour the driver hands the programs.
+    pub colour: [f32; 4],
+    /// +0x100 / +0x11c: the callback run on one frame; +0x104: the callback run every frame.
+    pub at_frame: Option<C>,
+    pub callback_frame: i32,
+    pub each_frame: Option<C>,
+    /// +0x108: the target matrix handed to the engine; +0x10c: the per-object functions (none in the files
+    /// ported).
+    pub target_matrix: u32,
+    pub object_functions: u32,
+    /// +0x110: the sound sequence that follows the part.
+    pub sounds: Option<usize>,
+    /// +0x114 frames before it starts, +0x118 frames run, +0x120 the driver's value.
+    pub delay: i32,
+    pub frames: i32,
+    pub value: u32,
+    /// +0x124: 0x8000 live, 1 held, 0x4000 stopping; +0x126 the placement mode (1: one turn by the three
+    /// angles, 2: the matrix, else Z, X then Y).
+    pub flags: u16,
+    pub mode: u8,
+}
+
+impl<C> SdkPart<C> {
+    /// The part's set-up as the toolkit's part reset leaves it (10002030): live, no callbacks, nothing turned,
+    /// the offset and origin at the zero point (w 1), the colour 1.0 each.
+    pub fn new(part: Part, callback_frame: i32, at_frame: Option<C>) -> SdkPart<C> {
+        SdkPart {
+            part,
+            matrix: IDENTITY,
+            turn: [0.0; 3],
+            offset: [0.0, 0.0, 0.0, 1.0],
+            origin: [0.0, 0.0, 0.0, 1.0],
+            colour: [1.0; 4],
+            at_frame,
+            callback_frame,
+            each_frame: None,
+            target_matrix: 0,
+            object_functions: 0,
+            sounds: None,
+            delay: 0,
+            frames: 0,
+            value: 0,
+            flags: 0x8000,
+            mode: 0,
+        }
+    }
+}
+
+/// A sound sequence: the place its sounds follow, the sounds playing, the effect file and the event list, the
+/// next event, the wait, and the flags (0x8000 ended, 0x4000 ended with nothing playing).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SoundSeq {
+    pub place: [f32; 4],
+    pub playing: Vec<u32>,
+    pub file: u32,
+    pub events: u32,
+    pub at: u32,
+    pub wait: i32,
+    pub flags: u16,
+}
+
+/// The attacker and its targets as the driver keeps them (10001750 / 10001a90): the slots, their handles, and
+/// per target the hits it takes (MsGetDamageInfo; the per-target sums 79aa50 gives are kept by the files but
+/// never read, so they are not taken).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Targets {
+    pub attacker: u8,
+    pub attacker_handle: u32,
+    pub slots: Vec<u8>,
+    pub handles: [u32; 0x20],
+    pub hits: Vec<[i32; 4]>,
+    pub total_hits: i32,
+}
+
+impl Targets {
+    /// The set-up from the effect's id (its low byte is the attacker's slot).
+    pub fn read(api: &mut dyn EffectApi, id: u32) -> Targets {
+        let attacker = id as u8;
+        let mut t = Targets { attacker, attacker_handle: api.chr_handle(attacker), ..Targets::default() };
+        t.slots = api.target_list(attacker);
+        for &s in &t.slots {
+            if let Some(h) = t.handles.get_mut(usize::from(s)) {
+                *h = api.chr_handle(s);
+            }
+            let info = api.damage_info(attacker, s);
+            t.total_hits += info[0];
+            t.hits.push(info);
+        }
+        t
+    }
+
+    /// The handle of target `i` (`i` = −1: the attacker's).
+    pub fn handle(&self, i: i32) -> u32 {
+        if i == -1 {
+            return self.attacker_handle;
+        }
+        let s = self.slots.get(i as usize).copied().unwrap_or(0xff);
+        self.handles.get(usize::from(s)).copied().unwrap_or(0)
+    }
+}
+
+/// The SDK state an effect driver built on the toolkit keeps: its tasks, parts (an arena; `order` is the part
+/// list), sound sequences and targets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame<J, C> {
+    pub tasks: Tasks<J>,
+    pub parts: Vec<SdkPart<C>>,
+    pub order: Vec<usize>,
+    pub sounds: Vec<SoundSeq>,
+    pub targets: Targets,
+}
+
+impl<J, C> Default for Frame<J, C> {
+    fn default() -> Self {
+        Frame {
+            tasks: Tasks::default(),
+            parts: Vec::new(),
+            order: Vec::new(),
+            sounds: Vec::new(),
+            targets: Targets::default(),
+        }
+    }
+}
+
+/// The part list's node pool.
+const PART_NODES: usize = 0x3ff;
+
+impl<J, C> Frame<J, C> {
+    /// Put part `i` at the end of the part list (10002140's tail; dropped when the node pool is used up).
+    pub fn list_part(&mut self, i: usize) {
+        if self.order.len() >= PART_NODES {
+            log::error!("effect: the part list's node pool (0x3ff) is used up");
+            return;
+        }
+        self.order.push(i);
+    }
+}
+
+impl Effect {
+    /// Start part record `index` of the particle group's list (0xeb4 on the group's +0x10, then the part start
+    /// with the step 0x1000 a frame) as a toolkit part (10002140 / 10001c00): placed at the zero point (w 1),
+    /// unturned, scaled by `scale` on all four.
+    pub fn start_sdk_part<C>(
+        &mut self,
+        h: &mut Host,
+        index: u32,
+        scale: f32,
+        callback_frame: i32,
+        at_frame: Option<C>,
+    ) -> SdkPart<C> {
+        let group = self.group;
+        let mut part = Part::default();
+        self.run_part(h, false, &mut part, |r, part| {
+            let list = r.m.u32(group + 0x10);
+            let record = r.m.u32(list + index * 4);
+            *part = Part::start(r, 0x1000, record);
+        });
+        part.place = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, scale, scale, scale, scale];
+        SdkPart::new(part, callback_frame, at_frame)
+    }
+
+    /// The parts task's step (10002230 / 10001cf0): every live part not held, once its delay has run out, runs
+    /// its every-frame callback, then (on its callback frame) its one-frame callback; is placed (the frame from
+    /// its placement mode, its rows scaled by the part's scale, at its offset plus its turned origin; the camera
+    /// and the view: world · frame), stepped with the effect's own flag up (a finished or stopping part is freed
+    /// and leaves the list), its sound sequence moved to its place and stepped, and its frame count goes on.
+    /// True when no live part was in the list. `callback` runs a part's callback (the driver's).
+    pub fn update_sdk_parts<J, C: Copy>(
+        &mut self,
+        f: &mut Frame<J, C>,
+        h: &mut Host,
+        mut callback: impl FnMut(&mut Effect, &mut Frame<J, C>, &mut Host, usize, C),
+    ) -> bool {
+        self.world = h.view;
+        let mut live = 0;
+        let mut k = 0;
+        while k < f.order.len() {
+            let i = f.order[k];
+            if f.parts[i].flags & 0x8000 == 0 {
+                k += 1;
+                continue;
+            }
+            live += 1;
+            if f.parts[i].flags & 1 != 0 {
+                k += 1;
+                continue;
+            }
+            if f.parts[i].delay != 0 {
+                f.parts[i].delay -= 1;
+                k += 1;
+                continue;
+            }
+            if let Some(c) = f.parts[i].each_frame {
+                callback(self, f, h, i, c);
+            }
+            if let Some(c) = f.parts[i].at_frame
+                && f.parts[i].callback_frame == f.parts[i].frames
+            {
+                callback(self, f, h, i, c);
+            }
+            let p = &f.parts[i];
+            let mut m: Mat = match p.mode {
+                1 => {
+                    log::error!(
+                        "GAP: effect {}: placement mode 1 (FFXSamp0RotMatrix) is not ported",
+                        self.magic
+                    );
+                    IDENTITY
+                }
+                2 => {
+                    let mut m = p.matrix;
+                    m[12..16].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
+                    m
+                }
+                _ => rot_y(&rot_x(&rot_z(&IDENTITY, p.turn[2]), p.turn[0]), p.turn[1]),
+            };
+            let at = apply4(&m, p.origin);
+            for (row, s) in [(0usize, 8usize), (4, 9), (8, 10)] {
+                for c in 0..3 {
+                    m[row + c] *= p.part.place[s];
+                }
+            }
+            let place = [p.offset[0] + at[0], p.offset[1] + at[1], p.offset[2] + at[2], m[15]];
+            m[12] = place[0];
+            m[13] = place[1];
+            m[14] = place[2];
+            if p.target_matrix != 0 {
+                log::error!("GAP: effect {}: a part's target matrix (+0x108) is not ported", self.magic);
+            }
+            let mut part = p.part;
+            part.place[0] = place[0];
+            part.place[1] = place[1];
+            part.place[2] = place[2];
+            self.frame = m;
+            self.camera = mul(&self.world, &self.frame);
+            self.view = self.camera;
+            let stopping = f.parts[i].flags & 0x4000 != 0;
+            let done = if stopping {
+                f.parts[i].flags &= !0x4000;
+                true
+            } else {
+                let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
+                if !done && f.parts[i].object_functions != 0 {
+                    log::error!(
+                        "GAP: effect {}: a part's object functions (pppCallUsrFunc) are not ported",
+                        self.magic
+                    );
+                }
+                done
+            };
+            let mut removed = false;
+            if done {
+                self.run_part(h, false, &mut part, |r, part| part.free(r));
+                f.parts[i].flags &= 0x7fff;
+                f.order.remove(k);
+                removed = true;
+            }
+            f.parts[i].part = part;
+            if let Some(s) = f.parts[i].sounds {
+                f.sounds[s].place = [place[0], place[1], place[2], place[3]];
+                self.step_sounds(&mut f.sounds[s], h);
+            }
+            f.parts[i].frames += 1;
+            if !removed {
+                k += 1;
+            }
+        }
+        live == 0
+    }
+
+    /// A sound sequence's frame (100018d0): its wait counts down; every sound playing follows its place until
+    /// it stops; with the wait over, events run until a wait or the end.
+    pub fn step_sounds(&mut self, s: &mut SoundSeq, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        if s.wait > 0 {
+            s.wait -= 1;
+        }
+        let mut n = 0;
+        while n < s.playing.len() {
+            let ev = s.playing[n];
+            let record = relocate::oef2_entry(&self.space, s.file, 6, self.space.u32(ev + 4));
+            if !api.sound_move(record, s.place, i32::from(self.space.u16(ev + 0xa) as i16)) {
+                s.playing.remove(n);
+            } else {
+                n += 1;
+            }
+        }
+        if s.wait == 0 {
+            loop {
+                let ev = s.events + s.at * 0xc;
+                s.at += 1;
+                let record = |e: &Effect| relocate::oef2_entry(&e.space, s.file, 6, e.space.u32(ev + 4));
+                let a = i32::from(self.space.u16(ev + 8) as i16);
+                let b = i32::from(self.space.u16(ev + 0xa) as i16);
+                match self.space.u32(ev) {
+                    0 => api.sound_on(record(self), a, b),
+                    2 => {
+                        s.playing.push(ev);
+                        api.sound_play(record(self), s.place, b);
+                    }
+                    3 => {
+                        s.wait = self.space.u32(ev + 4) as i32;
+                        break;
+                    }
+                    5 => {
+                        s.at -= 1;
+                        s.flags |= 0x8000;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if s.flags & 0x8000 != 0 && s.playing.is_empty() {
+            s.flags |= 0x4000;
+        }
+    }
+
+    /// A float of the effect file's read-only data or data.
+    pub fn file_f32(&self, at: u32) -> f32 {
+        self.space.f32(at)
+    }
+}

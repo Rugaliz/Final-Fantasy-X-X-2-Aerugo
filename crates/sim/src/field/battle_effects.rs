@@ -1,0 +1,260 @@
+//! The engine the battle's effect programs run on (op_effect_run_after and the program calls), and the effect
+//! file loads.
+//!
+//! The battle records' programs run after the battle's frame (the run, kind 0) and in the draw phase (the draw,
+//! kind 1), each for a record whose effect is at state 4 or 5. Their engine calls answer from the battle (the
+//! records, the bodies, the hits) and from the field's display state (the colour transform, the background, the
+//! fog, the motion blur, the screen offsets).
+
+use super::FieldState;
+use crate::battle::Battle;
+use crate::battle::records::{self as r, Fields};
+use crate::battle::scripts::BattleScripts;
+use crate::ppp::driver::{Effect, Host, NoBodies};
+use crate::ppp::sdk::EffectApi;
+
+/// The battle's side of the engine for a program call.
+pub struct BattleEngine<'a> {
+    pub st: &'a mut FieldState,
+    pub b: &'a mut Battle,
+    pub scripts: &'a mut BattleScripts,
+    pub globals: &'a mut [Vec<u8>; 2],
+}
+
+impl std::fmt::Debug for BattleEngine<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BattleEngine")
+    }
+}
+
+/// A handle names a slot's body (slot + 1; 0 none).
+fn handle_slot(h: u32) -> Option<usize> {
+    let s = h.checked_sub(1)? as usize;
+    (s < r::FULL_SLOTS).then_some(s)
+}
+
+/// Report a gap once per kind.
+fn gap_once(what: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&what) {
+        seen.push(what);
+        log::error!("GAP: battle effects: {what}");
+    }
+}
+
+impl EffectApi for BattleEngine<'_> {
+    fn busy(&self) -> bool {
+        // 7fce10: the effect busy byte (DAT 11a0061) only the effect script machine's battle commands set; that
+        // machine is not ported.
+        false
+    }
+    fn effect_ready(&mut self, id: u32, n: i32) {
+        crate::battle::effects::ready(self.scripts, self.b, self.globals, id, n);
+    }
+    fn motion_level(&self, id: u32) -> i32 {
+        crate::battle::effects::motion_level(self.b, id)
+    }
+    fn effect_done(&mut self, id: u32) {
+        crate::battle::effects::done(self.b, id);
+    }
+    fn target_list(&mut self, slot: u8) -> Vec<u8> {
+        crate::battle::effects::target_list(self.b, slot)
+    }
+    fn chr_handle(&self, slot: u8) -> u32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS && self.b.bodies.get(s).is_some() { s as u32 + 1 } else { 0 }
+    }
+    fn chr_position(&self, handle: u32) -> [f32; 3] {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or([0.0; 3], |body| body.chr.pos())
+    }
+    fn chr_point(&self, handle: u32, point: u32) -> [f32; 4] {
+        // 8354f0 over the body's record: the option point when any of it is set, else the body's place (+0x200)
+        // when point 0 has no w, else point 0.
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 4] };
+        gap_once("the bodies' option points (+0x524..) and draw place (+0x200) are not computed in battle");
+        let c = &body.chr;
+        let at = 0x524 + point * 0x10;
+        let p = [c.f32(at), c.f32(at + 4), c.f32(at + 8), c.f32(at + 0xc)];
+        if p.iter().any(|&v| v != 0.0) {
+            return p;
+        }
+        if c.f32(0x530) == 0.0 {
+            return [c.f32(0x200), c.f32(0x204), c.f32(0x208), 1.0];
+        }
+        [c.f32(0x524), c.f32(0x528), c.f32(0x52c), c.f32(0x530)]
+    }
+    fn chr_ground(&self, handle: u32) -> f32 {
+        handle_slot(handle)
+            .and_then(|s| self.b.bodies.get(s))
+            .map_or(0.0, |body| body.chr.f32(crate::chr::GROUND))
+    }
+    fn chr_id(&self, slot: u8) -> u32 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u32_at(4) } else { 0 }
+    }
+    fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4] {
+        crate::battle::effects::damage_info(self.b, attacker, target)
+    }
+    fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32 {
+        crate::battle::hits::set_damage_all(
+            self.b,
+            attacker,
+            target,
+            flags,
+            &mut self.st.rng_streams,
+            &mut self.globals[0],
+        )
+    }
+    fn colour_mul(&self) -> [f32; 4] {
+        self.st.globals.colour_mul
+    }
+    fn set_colour_mul(&mut self, c: [f32; 4]) {
+        self.st.globals.colour_mul = c;
+    }
+    fn colour_add(&self) -> [i32; 4] {
+        // 908660: each offset + 128.0 (double), __ftol2.
+        self.st.globals.colour_add.map(|v| (f64::from(v) + 128.0) as i32)
+    }
+    fn set_colour_add(&mut self, c: [i32; 4]) {
+        self.st.globals.colour_add = c.map(|v| (v - 0x80) as f32);
+    }
+    fn back_colour(&self) -> [i32; 4] {
+        super::fog::back(self.st)
+    }
+    fn set_back_colour(&mut self, c: [i32; 4]) {
+        // 90a040: the bytes, and the remaster's background (r, g, b / 255) unless magic 0x2c2 is loaded.
+        self.st.ps_fog.back = c.map(|v| v as u8);
+        if self.b.magic_file != Some(0x2c2) {
+            let h = self.st.hd_scene.get_or_insert_with(super::fog::HdScene::default);
+            h.back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+            self.st.background = Some(h.back);
+        }
+    }
+    fn display_clear(&mut self, bits: u32) {
+        self.st.map_display &= !bits;
+    }
+    fn display_set(&mut self, bits: u32) {
+        self.st.map_display |= bits;
+    }
+    fn fog_limit(&self) -> f32 {
+        self.st.fog.limit
+    }
+    fn set_fog_limit(&mut self, v: f32) {
+        self.st.fog.limit = v;
+    }
+    fn set_light_colour(&mut self, c: [f32; 3]) {
+        self.st.chr_light_colour = c;
+        if c != [1.0; 3] {
+            gap_once("the character light colour (643670) is kept but the renderer does not apply it");
+        }
+    }
+    fn blur(&mut self, v: i32) {
+        self.st.screen.blur(v as i16);
+    }
+    fn screen_offset(&mut self, x: u32, y: u32) {
+        self.st.cam.set_screen_shake([x, y]);
+    }
+    fn sounds_cue(&mut self, _file: u32, _from: u32, _to: u32) {
+        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    }
+    fn sound_on(&mut self, _record: u32, _a: i32, _b: i32) {
+        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    }
+    fn sound_play(&mut self, _record: u32, _place: [f32; 4], _volume: i32) {
+        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    }
+    fn sound_move(&mut self, _record: u32, _place: [f32; 4], _volume: i32) -> bool {
+        // SndIsSepPlay: with no sound playing, none follows its place.
+        false
+    }
+}
+
+/// The effect file `magic`'s program, when its driver is ported.
+pub fn load(st: &FieldState, magic: u32) -> Option<Box<Effect>> {
+    crate::ppp::driver::driver(magic)?;
+    let file = st.vfs.as_ref()?.read(&format!("FFX/magic_{magic:04}.dll")).ok()?;
+    let dll = aerugo_formats::magic::DllData::read(&file)?;
+    Effect::load(magic, &dll).map(Box::new)
+}
+
+/// When a program call runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Run,
+    Draw,
+}
+
+/// Run `f` on a program with the engine around it.
+fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut Effect, &mut Host)) {
+    let mut paused = e.st.particle_pause != 0;
+    let mut vu = e.st.effects.vu;
+    let mut crt = e.st.crt_rand;
+    let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+    let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
+    let event = u32::from(e.st.scene.unwrap_or(0));
+    let map_id = e.st.map_id;
+    {
+        let mut h = Host {
+            ticking: true,
+            busy: false,
+            event_bits: 0,
+            view,
+            screen,
+            paused: &mut paused,
+            vu: &mut vu,
+            crt: &mut crt,
+            event,
+            map_id,
+            bodies: &NoBodies,
+            api: Some(e),
+        };
+        f(program, &mut h);
+    }
+    e.st.crt_rand = crt;
+    if paused {
+        e.st.particle_pause = 1;
+    }
+    e.st.effects.vu = vu;
+}
+
+/// The program calls the battle made (the starts and stops), then op_effect_run_after(`phase`): every record's
+/// program at state 4 or 5 runs (or draws).
+pub fn programs(e: &mut BattleEngine, phase: Phase) {
+    for call in std::mem::take(&mut e.b.program_calls) {
+        match call {
+            crate::battle::effects::ProgramCall::Start(slot, id) => {
+                let Some(mut p) = e.b.programs[usize::from(slot)].take() else { continue };
+                e.b.program_out = Some(usize::from(slot));
+                with_engine(e, &mut p, |p, h| p.start(h, id));
+                e.b.program_out = None;
+                e.b.programs[usize::from(slot)] = Some(p);
+                log::trace!(
+                    "battle: slot {slot:#x}'s effect program {} starts ({id:#x})",
+                    e.b.commands.effect_id
+                );
+            }
+            crate::battle::effects::ProgramCall::Stop(mut p) => with_engine(e, &mut p, |p, h| p.stop(h)),
+        }
+    }
+    for slot in 0..r::FULL_SLOTS {
+        let st = e.b.records.get(slot).u8_at(r::EFFECT_STATE);
+        if st != 4 && st != 5 {
+            continue;
+        }
+        log::trace!(
+            "battle: slot {slot:#x}'s effect program {phase:?} at state {st} level {}",
+            e.b.records.get(slot).u8_at(0xe0d)
+        );
+        let Some(mut p) = e.b.programs[slot].take() else { continue };
+        e.b.program_out = Some(slot);
+        with_engine(e, &mut p, |p, h| {
+            match phase {
+                Phase::Run => p.run(h),
+                Phase::Draw => p.draw(h),
+            };
+        });
+        e.b.program_out = None;
+        e.b.programs[slot] = Some(p);
+    }
+}

@@ -287,6 +287,16 @@ pub struct Battle {
     pub monster_numbers: [u8; 3],
     /// The random streams while the battle's frame runs (the field's, swapped in; the natives draw from them).
     pub random: crate::field::rng_streams::RngStreams,
+    /// The records' effect programs (+0xf8c), the effect files asked for (slot, magic file; loaded at the
+    /// loader's next tick), and the program calls the battle made for the host to run with the engine.
+    pub programs: Vec<Option<Box<crate::ppp::driver::Effect>>>,
+    pub effect_loads: Vec<(u8, u32)>,
+    pub program_calls: Vec<effects::ProgramCall>,
+    /// The slot whose program the host holds while it runs (it still counts as the record's).
+    pub program_out: Option<usize>,
+    /// DAT a8f0 / c9d7 (787740): the effect handle the battle waits on, and whether it waits.
+    pub waited_effect: u32,
+    pub effect_wait: bool,
 }
 
 impl Battle {

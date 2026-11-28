@@ -584,14 +584,7 @@ fn finish(
     let slot = record[command::SLOT];
     // MsMagicEffectEnd once the effect is over: the hits still held land (78d980 on every slot, letting the
     // buffers go) until none is left; the last one ends the turn (78d980's end: MsDeleteInputCue marking poison,
-    // entry 6), then MsPoisonProcess at the record's last command.
-    if !b.globals.command_reported {
-        b.globals.command_reported = true;
-        log::error!(
-            "GAP: battle effect programs (MsEffectRead, MsEffectStart) and the command cameras do not play: \
-             the hits they would release land at the effect's end"
-        );
-    }
+    // entry 6), then MsPoisonProcess at the record's last command. Then MsEffectFree.
     while super::hits::set_damage_all(
         b,
         slot,
@@ -601,6 +594,7 @@ fn finish(
         &mut globals[0],
     ) != 0
     {}
+    super::effects::free(b, usize::from(slot));
     let command = chr_command(b, slot);
     if command[3] <= command[2].wrapping_add(1) {
         super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
@@ -633,6 +627,7 @@ fn finish(
         b.save_param_requests.push(s);
     }
     super::party::command_end(b, usize::from(slot));
+    super::effects::return_status_all(scripts, b, globals);
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
     rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
@@ -657,6 +652,17 @@ pub fn chr_command(b: &Battle, slot: u8) -> CommandRecord {
         return own;
     }
     b.commands.cue.get(usize::from(at)).copied().unwrap_or([0; COMMAND_SIZE])
+}
+
+/// A byte of the record's current command (in the cue, or its own copy).
+pub fn set_chr_command_byte(b: &mut Battle, slot: u8, at: usize, v: u8) {
+    let rec = b.records.get_mut(usize::from(slot));
+    let i = rec.u8_at(r::COMMAND_INDEX);
+    if i == 0xff {
+        rec[OWN_COMMAND + at] = v;
+    } else if let Some(c) = b.commands.cue.get_mut(usize::from(i)) {
+        c[at] = v;
+    }
 }
 
 /// How a command's hits come (+0x446, MsInsertCommandCue by the kernel record's motion kind +0x15): 1 at the
@@ -712,9 +718,6 @@ fn command_motion(
         }
         _ => special_motion(b, s, id),
     };
-    if matches!(kind, 2..=4 | 9..=0x11 | 0x16..=0x1d) && !matches!(kind, 0xe | 0xf) {
-        log::error!("GAP: battle the command's effect (MsEffectRead, magic file) does not load or play");
-    }
     if matches!(id, 0x3025 | 0x3026) {
         log::error!("GAP: battle 0x3025 / 0x3026's motion entries (7a07b0 0xe / 0xd) are not run");
     }

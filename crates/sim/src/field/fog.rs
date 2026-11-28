@@ -143,7 +143,7 @@ fn colour(g: &FieldState) -> [i32; 4] {
 }
 
 /// The background colour bytes (transformed with the display flags' bits 0 and 2).
-fn back(g: &FieldState) -> [i32; 4] {
+pub(crate) fn back(g: &FieldState) -> [i32; 4] {
     let f = &g.ps_fog;
     let (mul, add) = (g.globals.colour_mul, g.globals.colour_add);
     if g.map_display & 1 == 0 || g.map_display & 4 == 0 {

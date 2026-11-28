@@ -81,8 +81,6 @@ pub struct BattleGlobals {
     pub learned_command: u16,
     /// The command choice's GAP has been reported.
     pub choice_reported: bool,
-    /// The command effects' GAP has been reported.
-    pub command_reported: bool,
     /// Stat ids already reported as not ported.
     pub reported: std::collections::BTreeSet<(bool, i32)>,
 }
@@ -123,7 +121,6 @@ impl Default for BattleGlobals {
             menu_target_mode: 0,
             special_camera_on: true,
             last_fallen: 0,
-            command_reported: false,
             reported: Default::default(),
         }
     }
