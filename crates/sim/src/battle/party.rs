@@ -466,3 +466,136 @@ fn positions_after_summon(b: &mut Battle) {
     }
     log::trace!("battle: MsSetChrPosAfterSummon's places, facing and motions are not modelled");
 }
+
+/// MsCheckCommandCue2: no command of the slot with this priority (`priority` & 0xf0, +7) is queued.
+fn no_queued(b: &Battle, slot: u8, priority: u8) -> bool {
+    !b.commands.cue.iter().any(|c| c[0] == slot && c[7] & 0xf0 == priority & 0xf0)
+}
+
+/// MsInsertBtlCommand: a command that cuts in: its input after `after`'s (7b2300, started) and the command
+/// after `after`'s current one (7b0a30, `priority` in +7, `kind` in +1); without room the input goes again.
+pub fn insert_battle_command(
+    b: &mut Battle,
+    save: &mut [u8],
+    record: &[u8; 0x48],
+    priority: u8,
+    kind: u8,
+    after: u8,
+) {
+    let slot = record[0];
+    if usize::from(slot) >= r::FULL_SLOTS || kind > 1 {
+        return;
+    }
+    if super::turns::insert_input(b, slot, priority, 0, kind, after, true)
+        && !super::commands::insert_command(b, save, slot, record, 0, priority, kind, 0, after)
+    {
+        let current = b.records.get(usize::from(slot)).u8_at(r::INPUT_INDEX);
+        super::commands::delete_input(b, Some(save), slot, usize::from(current), false, false);
+    }
+}
+
+/// 7b26d0: `user` uses `item` (Item, 0x3001) on `target`, cutting in after `after`.
+fn auto_item(b: &mut Battle, save: &mut [u8], user: u8, target: u8, after: u8, item: u16, priority: u8) {
+    let mut record = [0u8; 0x48];
+    record[0] = user;
+    record[3] = 1;
+    record.set_u16(8, 0x3001);
+    record.set_u16(10, item);
+    record.set_u32(0x10, 1 << (target & 0x1f));
+    insert_battle_command(b, save, &record, priority, 1, after);
+}
+
+/// 7b2740 for Auto-Life: the fallen record's command 0x311f on itself, cutting in after its killer.
+pub fn auto_life(b: &mut Battle, save: &mut [u8], slot: u8, killer: u8) {
+    let mut record = [0u8; 0x48];
+    record[0] = slot;
+    record[3] = 1;
+    record.set_u16(8, 0x311f);
+    record.set_u16(10, 0xff);
+    record.set_u32(0x10, 1 << (slot & 0x1f));
+    insert_battle_command(b, save, &record, 0x40, 1, killer);
+}
+
+/// MsAutoPhenixProcess: a fallen character (with a Phoenix Down held) or monster is raised by the first of
+/// its side standing, able to act, with Auto-Phoenix (ability word bit 12), using a Phoenix Down (0x2006).
+pub fn auto_phoenix(b: &mut Battle, save: &mut [u8], fallen: u8, killer: u8) -> bool {
+    let (first, end) = if r::is_monster_slot(usize::from(fallen)) {
+        (r::FIRST_MONSTER, 0x1c)
+    } else {
+        if crate::items::item_count(save, 0x2006) < 1 {
+            return false;
+        }
+        (0, 0x14)
+    };
+    let Some(user) = (first..end).find(|&s| {
+        let rec = b.records.get(s);
+        rec.u8_at(r::DEATH_STATE) == 0
+            && rec.u16_at(r::ABILITY_WORDS) & 0x1000 != 0
+            && super::hits::can_act(rec, true, true, true)
+    }) else {
+        return false;
+    };
+    auto_item(b, save, user as u8, fallen, killer, 0x2006, 0x30);
+    true
+}
+
+/// MsAutoCureProcess (Auto-Med, ability word bit 11): statuses the hit newly set (poison 8, zombie 2, the
+/// counters +0x60a and +0x609), not auto ones, are cured by the record itself if it can act: two or more with
+/// a Remedy (0x200f), else Antidote (0x200a), Holy Water (0x200e), Eye Drops (0x200c), Echo Screen (0x200d), or
+/// a Remedy for any of them; none queued yet with priority 0x10.
+pub fn auto_med(b: &mut Battle, save: &mut [u8], slot: u8, attacker: u8, before: (u16, u8, u8)) {
+    if !no_queued(b, slot, 0x10) {
+        return;
+    }
+    let rec = b.records.get(usize::from(slot));
+    let (status, auto, auto_counters) =
+        (rec.u16_at(r::STATUS), rec.u8_at(r::AUTO_STATUSES), rec.u8_at(r::AUTO_COUNTERS));
+    let poison = status & 8 != 0 && before.0 >> 3 & 1 == 0 && auto & 8 == 0;
+    let zombie = status & 2 != 0 && before.0 >> 1 & 1 == 0 && auto & 2 == 0;
+    let dark = rec.u8_at(0x60a) != 0 && before.1 == 0 && auto_counters & 4 == 0;
+    let silence = rec.u8_at(0x609) != 0 && before.2 == 0 && auto_counters & 2 == 0;
+    let n = [poison, zombie, dark, silence].iter().filter(|&&v| v).count();
+    if n == 0 || !super::hits::can_act(rec, true, true, true) {
+        return;
+    }
+    let held = |id: u16| crate::items::item_count(save, id) >= 1;
+    let (item, k) = if n >= 2 && held(0x200f) {
+        (0x200f, 5)
+    } else if poison && held(0x200a) {
+        (0x200a, 1)
+    } else if zombie && held(0x200e) {
+        (0x200e, 2)
+    } else if dark && held(0x200c) {
+        (0x200c, 3)
+    } else if silence && held(0x200d) {
+        (0x200d, 4)
+    } else if held(0x200f) {
+        (0x200f, 5)
+    } else {
+        return;
+    };
+    auto_item(b, save, slot, slot, attacker, item, k + 0x10);
+}
+
+/// MsAutoPotionProcess (Auto-Potion, ability word bit 10, after HP damage): at half its maximum HP or below, a
+/// record that can act drinks a Potion, else a Hi-Potion, else an X-Potion; none queued yet with priority 0x20.
+pub fn auto_potion(b: &mut Battle, save: &mut [u8], slot: u8, attacker: u8) {
+    let rec = b.records.get(usize::from(slot));
+    if rec.u32_at(r::MAX_HP) >> 1 < rec.u32_at(r::HP) {
+        return;
+    }
+    if !no_queued(b, slot, 0x20) || !super::hits::can_act(rec, true, true, true) {
+        return;
+    }
+    let held = |id: u16| crate::items::item_count(save, id) >= 1;
+    let (item, k) = if held(0x2000) {
+        (0x2000, 1)
+    } else if held(0x2001) {
+        (0x2001, 2)
+    } else if held(0x2002) {
+        (0x2002, 3)
+    } else {
+        return;
+    };
+    auto_item(b, save, slot, slot, attacker, item, k + 0x20);
+}

@@ -1117,6 +1117,7 @@ pub fn apply_next_hit(
             let rec = b.records.get_mut(target);
             let (before, regen_before, second_before) =
                 (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS + 0xa), rec.u8_at(0x617));
+            let counters_before = (rec.u8_at(0x60a), rec.u8_at(0x609));
             let status = rec.u16_at(hit + 0x14);
             rec.set_u16(r::STATUS, status);
             for i in 0..0xd {
@@ -1145,13 +1146,15 @@ pub fn apply_next_hit(
             if (now ^ before) >> 11 & 1 != 0 {
                 super::turn_status::defense_ends(b, target);
             }
+            let words = b.records.get(target).u16_at(r::ABILITY_WORDS);
+            if words & 0x800 != 0 {
+                let was = (before, counters_before.0, counters_before.1);
+                super::party::auto_med(b, save, target as u8, attacker as u8, was);
+            }
+            if hp_lost > 0 && words & 0x400 != 0 {
+                super::party::auto_potion(b, save, target as u8, attacker as u8);
+            }
             let rec = b.records.get_mut(target);
-            if rec.u16_at(r::ABILITY_WORDS) & 0x800 != 0 {
-                log::error!("GAP: battle Auto-Med (MsAutoCureProcess) is not ported");
-            }
-            if hp_lost > 0 && rec.u16_at(r::ABILITY_WORDS) & 0x400 != 0 {
-                log::error!("GAP: battle Auto-Potion (MsAutoPotionProcess) is not ported");
-            }
             super::setup::weak_state(rec, special);
             rec.set_u8(buffer, applied + 1);
             reacted = true;
@@ -1274,11 +1277,12 @@ pub fn falls(
         super::end::monster_rewards(b, attacker, target, status2, random);
     }
     if kind == 1 {
+        // 7b2910: Auto-Life (second word bit 9 as it fell) raises it with 0x311f, else Auto-Phoenix may.
         if status2 & 0x200 != 0 {
-            log::error!("GAP: battle Auto-Life (7b2740's command 0x311f) is not ported");
+            super::party::auto_life(b, save, target as u8, attacker as u8);
         } else {
             b.records.get_mut(target).set_u8(0x5ca, 0);
-            log::trace!("battle: Auto-Phoenix (MsAutoPhenixProcess) is not ported");
+            super::party::auto_phoenix(b, save, target as u8, attacker as u8);
         }
     }
     super::overdrive::on_kill(b, save, attacker, target);
