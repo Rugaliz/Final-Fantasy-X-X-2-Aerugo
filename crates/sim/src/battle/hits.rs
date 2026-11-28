@@ -1062,122 +1062,468 @@ fn calculate_hit(
     (hp, counts.set[4])
 }
 
-/// MsSetDamage, the HP part: the next hit of every buffer the attacker's command filled is applied (HP, then
-/// the status words it carries), the falling flag follows status bit 2, and the target falls at 0 HP
-/// (78c740). Returns whether hits are left.
-pub fn apply_next_hit(
+/// MsSetDamage's flags (its fifth argument; the target keeps the low seven bits in +0xf5e).
+pub mod damage_flags {
+    /// The hits wait: nothing is applied (the stolen item's and gil's messages neither).
+    pub const HELD: u32 = 8;
+    /// The target's damage motion is not picked.
+    pub const NO_MOTION: u32 = 2;
+    /// The hit's sound is not played.
+    pub const NO_SOUND: u32 = 0x10;
+    /// The damage motion of results 5, 6 and 8 is drawn (stream 9).
+    pub const DRAWN_MOTION: u32 = 0x20;
+    /// A finished buffer is let go (its attacker 0xff) instead of the motion's reset (7ac600): the effect's end.
+    pub const RELEASE: u32 = 0x400;
+}
+
+/// MsGivePay: gil goes off what the party holds when there is that much (MsSetGIL keeps it in 0..=999 999 999).
+/// A negative amount is gil gained. Returns whether it was paid.
+pub fn pay_gil(save: &mut [u8], amount: i32) -> bool {
+    let gil = save.i32_at(crate::items::offset::GIL);
+    let paid = gil.wrapping_sub(amount) >= 0;
+    let v = if paid { gil.wrapping_sub(amount) } else { gil };
+    save.set_i32(crate::items::offset::GIL, v.clamp(0, crate::items::MAX_GIL));
+    paid
+}
+
+/// MsSetDamage: the next hit of each buffer of `target` that `attacker`'s command (`index`) filled. Unless
+/// `flags` holds it: the stolen item's and gil's messages (the gil is gained), the overdrive given (Entrust)
+/// and the Ronso Rage learned, then the hit itself (7b0d50, the HP / MP / CTB results, MsLimitTypeStatusCheck,
+/// the statuses and their changes, Auto-Med / Auto-Potion, the weak state), a counterattack (78d8d0). A buffer
+/// done asks for the target's reaction (entry 3, by the attacker) once, then is reset (7ac600) or let go. A
+/// target out of hits may fall (78c740); else its damage motion is picked. Returns bit 0 hits left, bit 1 a hit
+/// applied.
+#[allow(clippy::too_many_arguments)]
+pub fn set_damage(
     b: &mut Battle,
     attacker: usize,
     index: u8,
     target: usize,
+    flags: u32,
     random: &mut RngStreams,
     save: &mut [u8],
-) -> bool {
-    let mut left = false;
-    let mut b_log = Vec::new();
-    let mut reacted = false;
+) -> u32 {
+    let mut result = 0;
+    let mut motion_hit = None;
     for k in 0..2 {
         let buffer = BUFFERS + k * BUFFER_SIZE;
         let rec = b.records.get(target);
         if usize::from(rec.u8_at(buffer + 2)) != attacker || rec.u8_at(buffer + 3) != index {
             continue;
         }
-        let (applied, total) = (rec.u8_at(buffer), rec.u8_at(buffer + 1));
+        let rec = b.records.get_mut(target);
+        rec.set_u8(0xf5e, (flags & 0x7f) as u8);
+        rec.set_u8(r::LAST_ATTACKER, attacker as u8);
+        if flags & damage_flags::HELD == 0 {
+            if rec.u8_at(buffer + 7) != 0 {
+                rec.set_u8(buffer + 7, 0);
+                log::trace!("battle: the stolen item's message (79cfd0 4) is not shown");
+                if rec.u16_at(buffer + 8) as i16 > 0 {
+                    log::trace!("battle: the steal's look and sound (79ed00, 0x41) are not shown");
+                }
+                let v = rec.u8_at(buffer + 5) | 1;
+                rec.set_u8(buffer + 5, v);
+            }
+            let rec = b.records.get_mut(target);
+            if rec.u8_at(buffer + 0xc) != 0 {
+                rec.set_u8(buffer + 0xc, 0);
+                let gil = rec.i32_at(buffer + 0x10);
+                log::trace!("battle: the gil's message (79cfd0 8) is not shown");
+                if gil > 0 {
+                    pay_gil(save, -gil);
+                    log::trace!("battle: the gil's look and sound (79ed20, 0x41) are not shown");
+                }
+                let rec = b.records.get_mut(target);
+                let v = rec.u8_at(buffer + 5) | 1;
+                rec.set_u8(buffer + 5, v);
+            }
+        }
+        let given = b.records.get(target).u8_at(buffer + 4);
+        if given != 0 {
+            if given & 1 != 0 {
+                // Entrust: the attacker's overdrive goes to the target (up to its maximum).
+                let charge = b.records.get(attacker).u8_at(r::OVERDRIVE);
+                b.records.get_mut(attacker).set_u8(r::OVERDRIVE, 0);
+                let rec = b.records.get_mut(target);
+                let v = r::clamp(
+                    i32::from(rec.u8_at(r::OVERDRIVE)) + i32::from(charge),
+                    0,
+                    i32::from(rec.u8_at(r::OVERDRIVE_MAX)),
+                );
+                rec.set_u8(r::OVERDRIVE, v as u8);
+            }
+            if given & 2 != 0 {
+                ronso_rage(b, save, target, usize::from(b.records.get(target).u8_at(buffer + 0x17)));
+            }
+            b.records.get_mut(target).set_u8(buffer + 4, 0);
+        }
+        let (applied, total) = {
+            let rec = b.records.get(target);
+            (rec.u8_at(buffer), rec.u8_at(buffer + 1))
+        };
         if applied < total {
             let hit = buffer + FIRST_HIT + usize::from(applied) * HIT_SIZE;
-            let (hp, plain, counted) = {
-                let rec = b.records.get(target);
-                (rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x1c), rec.u8_at(buffer + 6) != 0)
-            };
-            super::overdrive::on_hit(b, save, attacker, target, hp, plain, counted);
-            b.records.get_mut(target).set_u8(r::LAST_ATTACKER, attacker as u8);
-            let kinds = b.records.get(target).u16_at(hit + 0x18);
-            let mut hp_lost = 0;
-            if kinds & 1 != 0 {
-                let dmg = b.records.get(target).i32_at(hit + 0x20);
-                b_log.push((attacker as u8, target as u8, dmg));
-                super::turn_status::change_hp(b, target, dmg);
-                let rec = b.records.get_mut(target);
-                let kept = rec.i32_at(0xf60) - dmg;
-                rec.set_i32(0xf60, kept);
-                hp_lost += dmg;
+            if flags & damage_flags::HELD == 0 {
+                result |= 2;
+                apply_hit(b, attacker, target, buffer, hit, save);
+            }
+            if b.records.get(target).u8_at(0x6dc) != 0 {
+                counterattack(b, save, attacker, target);
             }
             let rec = b.records.get_mut(target);
-            if kinds & 2 != 0 {
-                let v = rec.i32_at(hit + 0x24);
-                super::turn_status::change_mp(rec, v);
+            if flags & damage_flags::NO_MOTION == 0 && (rec.u8_at(hit) != 1 || rec.u8_at(buffer + 5) & 4 == 0)
+            {
+                let v = rec.u8_at(buffer + 5) | 4;
+                rec.set_u8(buffer + 5, v);
+                motion_hit = Some(hit);
             }
-            if kinds & 4 != 0 {
-                let w = r::clamp(i32::from(rec.u8_at(r::CTB)) + rec.i32_at(hit + 0x28), 0, 0xff);
-                rec.set_u8(r::CTB, w as u8);
+            if flags & damage_flags::NO_SOUND == 0 {
+                log::trace!("battle: the hit's look and sound (79eff0, 79ee20) are not shown");
             }
-            let (class80, hit_kind) = (rec.u8_at(hit + 4), rec.u8_at(hit + 3));
-            super::overdrive::on_status(b, save, attacker, target, class80, hit_kind);
-            let special = b.special();
-            let rec = b.records.get_mut(target);
-            let (before, regen_before, second_before) =
-                (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS + 0xa), rec.u8_at(0x617));
-            let counters_before = (rec.u8_at(0x60a), rec.u8_at(0x609));
-            let status = rec.u16_at(hit + 0x14);
-            rec.set_u16(r::STATUS, status);
-            for i in 0..0xd {
-                let v = rec.u8_at(hit + 7 + i);
-                rec.set_u8(r::STATUS_COUNTERS + i, v);
-            }
-            let v = rec.u16_at(hit + 0x16);
-            rec.set_u16(r::STATUS2, v);
-            let flags = rec.u8_at(hit + 6);
-            super::turn_status::limit_flags(rec, Some(flags));
-            if rec.u8_at(r::STATUS_COUNTERS + 0xa) != 0 && regen_before == 0 {
-                rec.set_u8(r::TICKS, 0);
-            }
-            let falling = (rec.u16_at(r::STATUS) >> 2 & 1) as u8;
-            rec.set_u8(r::FALLING, falling);
-            let now = rec.u16_at(r::STATUS);
-            if (now ^ before) & 1 != 0 {
-                super::turn_status::alive_change(rec, special);
-            }
-            if (now ^ before) >> 2 & 1 != 0 {
-                log::error!("GAP: battle petrification's change (78e150) is not ported");
-            }
-            if (rec.u8_at(0x617) ^ second_before) & 1 != 0 {
-                log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
-            }
-            if (now ^ before) >> 11 & 1 != 0 {
-                super::turn_status::defense_ends(b, target);
-            }
-            let words = b.records.get(target).u16_at(r::ABILITY_WORDS);
-            if words & 0x800 != 0 {
-                let was = (before, counters_before.0, counters_before.1);
-                super::party::auto_med(b, save, target as u8, attacker as u8, was);
-            }
-            if hp_lost > 0 && words & 0x400 != 0 {
-                super::party::auto_potion(b, save, target as u8, attacker as u8);
-            }
-            let rec = b.records.get_mut(target);
-            super::setup::weak_state(rec, special);
-            rec.set_u8(buffer, applied + 1);
-            reacted = true;
-            log::trace!(
-                "battle: the hit's numbers, sounds and motions (MsNumberRegist, 79eff0, 78ca20) are not shown"
-            );
         }
         let rec = b.records.get(target);
         if rec.u8_at(buffer) < rec.u8_at(buffer + 1) {
-            left = true;
+            result |= 1;
         } else {
-            if reacted {
-                // The target's reaction (its action entry 3, by the attacker).
-                b.records.get_mut(target).set_u8(0x6dd, 0);
+            let done = rec.u8_at(buffer + 5);
+            if done & 1 != 0 && done & 2 == 0 {
+                let rec = b.records.get_mut(target);
+                rec.set_u8(0x6dd, 0);
+                rec.set_u8(buffer + 5, done | 2);
+                // MsActionRequest: the target's reaction (its entry 3, by the attacker).
                 b.reactions.push((target as u8, attacker as u8, super::commands::action::COUNTER, 1));
             }
-            // The buffer is done (7ac600 frees it).
-            b.records.get_mut(target).set_u8(buffer + 2, 0xff);
+            let rec = b.records.get_mut(target);
+            if flags & damage_flags::RELEASE == 0 {
+                // 7ac600: the motion's kept values back.
+                for i in 0..3 {
+                    let v = rec.u8_at(0x509 + i);
+                    rec.set_u8(0x4fc + i, v);
+                }
+            } else {
+                rec.set_u8(buffer + 2, 0xff);
+            }
         }
     }
-    b.hit_log.extend(b_log);
-    if !left {
-        falls(b, attacker, target, random, save);
+    if result & 1 == 0 && falls(b, attacker, target, random, save) {
+        return result;
+    }
+    let Some(hit) = motion_hit else { return result };
+    let mut motion = i32::from(b.records.get(target).u8_at(hit) as i8);
+    if flags & damage_flags::DRAWN_MOTION != 0 {
+        match motion {
+            5 | 8 => motion = (random.next(9) & 3) as i32 + 0xd,
+            6 => motion = (random.next(9) & 1) as i32 + 0xf,
+            _ => {}
+        }
+    }
+    log::trace!("battle: the damage motion {motion} of slot {target:#x} (78ca20) is not played");
+    result
+}
+
+/// MsSetDamage's hit: 7b0d50, the HP / MP / CTB results, MsLimitTypeStatusCheck, the statuses after it and
+/// what their changes start, Auto-Med and Auto-Potion, the weak state (78d7f0); the buffer counts it.
+fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit: usize, save: &mut [u8]) {
+    let (hp, plain, counted) = {
+        let rec = b.records.get(target);
+        (rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x1c), rec.u8_at(buffer + 6) != 0)
+    };
+    log::trace!("battle: the hit's numbers (MsNumberRegist) are not shown");
+    super::overdrive::on_hit(b, save, attacker, target, hp, plain, counted);
+    let kinds = b.records.get(target).u16_at(hit + 0x18);
+    let mut hp_lost = 0;
+    if kinds & 1 != 0 {
+        b.hit_log.push((attacker as u8, target as u8, hp));
+        super::turn_status::change_hp(b, target, hp);
+        let rec = b.records.get_mut(target);
+        let kept = rec.i32_at(0xf60) - hp;
+        rec.set_i32(0xf60, kept);
+        hp_lost += hp;
+    }
+    let rec = b.records.get_mut(target);
+    if kinds & 2 != 0 {
+        let v = rec.i32_at(hit + 0x24);
+        super::turn_status::change_mp(rec, v);
+    }
+    if kinds & 4 != 0 {
+        let w = r::clamp(i32::from(rec.u8_at(r::CTB)) + rec.i32_at(hit + 0x28), 0, 0xff);
+        rec.set_u8(r::CTB, w as u8);
+    }
+    let (class80, hit_kind) = (rec.u8_at(hit + 4), rec.u8_at(hit + 3));
+    super::overdrive::on_status(b, save, attacker, target, class80, hit_kind);
+    let special = b.special();
+    let rec = b.records.get_mut(target);
+    let (before, regen_before, second_before) =
+        (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS + 0xa), rec.u8_at(0x617));
+    let counters_before = (rec.u8_at(0x60a), rec.u8_at(0x609));
+    let status = rec.u16_at(hit + 0x14);
+    rec.set_u16(r::STATUS, status);
+    for i in 0..0xd {
+        let v = rec.u8_at(hit + 7 + i);
+        rec.set_u8(r::STATUS_COUNTERS + i, v);
+    }
+    let v = rec.u16_at(hit + 0x16);
+    rec.set_u16(r::STATUS2, v);
+    let limit = rec.u8_at(hit + 6);
+    super::turn_status::limit_flags(rec, Some(limit));
+    if rec.u8_at(r::STATUS_COUNTERS + 0xa) != 0 && regen_before == 0 {
+        rec.set_u8(r::TICKS, 0);
+    }
+    let falling = (rec.u16_at(r::STATUS) >> 2 & 1) as u8;
+    rec.set_u8(r::FALLING, falling);
+    let now = rec.u16_at(r::STATUS);
+    if (now ^ before) & 1 != 0 {
+        super::turn_status::alive_change(rec, special);
+    }
+    if (now ^ before) >> 2 & 1 != 0 {
+        log::error!("GAP: battle petrification's change (78e150) is not ported");
+    }
+    if (rec.u8_at(0x617) ^ second_before) & 1 != 0 {
+        log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
+    }
+    if (now ^ before) >> 11 & 1 != 0 {
+        super::turn_status::defense_ends(b, target);
+    }
+    let rec = b.records.get_mut(target);
+    let v = rec.u8_at(buffer + 5) | 1;
+    rec.set_u8(buffer + 5, v);
+    let words = rec.u16_at(r::ABILITY_WORDS);
+    if words & 0x800 != 0 {
+        let was = (before, counters_before.0, counters_before.1);
+        super::party::auto_med(b, save, target as u8, attacker as u8, was);
+    }
+    if hp_lost > 0 && words & 0x400 != 0 {
+        super::party::auto_potion(b, save, target as u8, attacker as u8);
+    }
+    let rec = b.records.get_mut(target);
+    super::setup::weak_state(rec, special);
+    let n = rec.u8_at(buffer) + 1;
+    rec.set_u8(buffer, n);
+}
+
+/// MsSetDamage's Ronso Rage: Kimahri (slot 3) hit by his own Lancet on `source` learns the command its monster
+/// record teaches (+6) if he has not yet (MsSetSaveCommand), its message cued, and his overdrive fills.
+fn ronso_rage(b: &mut Battle, save: &mut [u8], slot: usize, source: usize) {
+    if slot != 3 || !r::is_monster_slot(source) || b.monster_file(source).is_none() {
+        return;
+    }
+    let command = u32::from(b.records.rewards.u16_at(source * r::REWARD_SIZE + 6));
+    if command == 0 || crate::stats::has_command(save, 3, command) {
+        return;
+    }
+    crate::stats::set_command(save, 3, command, true);
+    if let Some(t) = b.tables.clone() {
+        super::command_lists::set_up(b, &t, save, 3);
+    }
+    log::trace!("battle: the Ronso Rage learned's message (79cfd0 6) is not shown");
+    let rec = b.records.get_mut(3);
+    let full = rec.u8_at(r::OVERDRIVE_MAX);
+    rec.set_u8(r::OVERDRIVE, full);
+    log::trace!("battle: the all-Ronso-Rages achievement (0x19) is not kept");
+}
+
+/// 78d8d0: a target marked to counter (+0x6dc) that can act cuts in with its counter command (+0x6c6) on the
+/// attacker (the attacker's +0x6dd: its hits come from its motion, +0x446 = 1); the mark goes.
+fn counterattack(b: &mut Battle, save: &mut [u8], attacker: usize, target: usize) {
+    if can_act(b.records.get(target), true, true, true) {
+        let motion = b.records.get(attacker).u8_at(0x446) == 1;
+        b.records.get_mut(attacker).set_u8(0x6dd, u8::from(motion));
+        let mut record = [0u8; 0x48];
+        record[0] = target as u8;
+        record.set_u16(8, b.records.get(target).u16_at(0x6c6));
+        record.set_u16(10, 0xff);
+        record.set_u32(0x10, 1 << (attacker & 0x1f));
+        record[3] = 1;
+        super::party::insert_battle_command(b, save, &record, 0, 1, attacker as u8);
+    }
+    b.records.get_mut(target).set_u8(0x6dc, 0);
+}
+
+/// 78ee80: whether `target` still has hits of `attacker`'s command `index` to take.
+pub fn hits_left(b: &Battle, attacker: usize, index: u8, target: usize) -> bool {
+    let rec = b.records.get(target);
+    (0..2).any(|k| {
+        let buffer = BUFFERS + k * BUFFER_SIZE;
+        usize::from(rec.u8_at(buffer + 2)) == attacker
+            && rec.u8_at(buffer + 3) == index
+            && rec.u8_at(buffer) < rec.u8_at(buffer + 1)
+    })
+}
+
+/// MsGetDamageResult: the next hit (or the last) of `attacker`'s current command on `target`: its result
+/// code (+0), its status flags (+0x1a) and +2, and how many of the two buffers still have hits.
+pub fn damage_result(b: &Battle, attacker: usize, target: usize) -> (i32, u32, u32, u32) {
+    let (mut code, mut kinds, mut second, mut left) = (0, 0, 0, 0);
+    if attacker >= r::FULL_SLOTS || target >= r::FULL_SLOTS {
+        return (code, kinds, second, left);
+    }
+    let index = super::commands::chr_command(b, attacker as u8)[2];
+    let rec = b.records.get(target);
+    for k in 0..2 {
+        let buffer = BUFFERS + k * BUFFER_SIZE;
+        if usize::from(rec.u8_at(buffer + 2)) != attacker || rec.u8_at(buffer + 3) != index {
+            continue;
+        }
+        let (applied, total) = (rec.u8_at(buffer), rec.u8_at(buffer + 1));
+        let n = if applied < total {
+            if k == 0 {
+                left = 1;
+            } else {
+                left += 1;
+            }
+            applied
+        } else {
+            if k == 0 {
+                left = 0;
+            }
+            total.wrapping_sub(1)
+        };
+        let hit = buffer + FIRST_HIT + usize::from(n) * HIT_SIZE;
+        kinds = u32::from(rec.u16_at(hit + 0x1a));
+        code = i32::from(rec.u8_at(hit) as i8);
+        second = u32::from(rec.u8_at(hit + 2));
+    }
+    (code, kinds, second, left)
+}
+
+/// 7b74d0: a motion signal `signal` the scripts send for `slot` (a part's go to the slot +0x14 names, with
+/// +0x12 set): its bit in the record's signals (+0x39c); 0 (counted in +0x429) and 9 MsCallChrSignal, 1
+/// MsGetChrMotionInfo, 2 the targets' damage motion ends (7b7650), 3–8 their damage motions (7b77c0). Each acts
+/// only while the record's command takes its hits from its motion (+0x446 1, or 4).
+pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngStreams, save: &mut [u8]) {
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    let mut slot = slot;
+    if b.records.get(slot).u8_at(0x12) != 0 {
+        slot = usize::from(b.records.get(slot).u8_at(r::FILE_SLOT));
+        if slot >= r::FULL_SLOTS {
+            return;
+        }
+    }
+    let rec = b.records.get_mut(slot);
+    let v = rec.u32_at(r::MOTION_SIGNALS) | 1 << (signal & 0x1f);
+    rec.set_u32(r::MOTION_SIGNALS, v);
+    let mode = rec.u8_at(0x446);
+    let from_motion = mode == 1 || mode == 4;
+    let first = |b: &Battle| {
+        let m = super::natives::select(b, slot as u8, -0x10, false, true);
+        (0..r::FULL_SLOTS).find(|&t| m >> t & 1 != 0).unwrap_or(0xff)
+    };
+    match signal {
+        0 | 9 => {
+            if signal == 0 {
+                let n = rec.u8_at(0x429).wrapping_add(1);
+                rec.set_u8(0x429, n);
+            }
+            // MsCallChrSignal.
+            if !from_motion {
+                return;
+            }
+            let (code, flags, _, left) = damage_result(b, slot, first(b));
+            let rec = b.records.get(slot);
+            if left != 0 && !matches!(code, 0 | 1 | 0x11) && rec.u8_at(0xe19) != 0 {
+                log::trace!("battle: the hit's sound (MsChrSEplay3) is not played");
+            }
+            if left != 0 && flags & 7 != 0 && rec.u8_at(0xe16) != 0 && rec.u8_at(0xe0e) != 0 {
+                log::trace!("battle: the hit's look (MsSetHitEffect, MsEtCriticalEffect) is not shown");
+            }
+            if signal == 0 {
+                if mode == 1 {
+                    set_damage_all(b, slot as u8, -5, 0, random, save);
+                }
+            } else {
+                let rec = b.records.get_mut(slot);
+                rec.set_u8(0xe19, 0);
+                rec.set_u8(0xe16, 0);
+            }
+        }
+        1 => {
+            // MsGetChrMotionInfo: a miss lands (held) at this signal; else the targets' bodies collide again.
+            if !from_motion {
+                return;
+            }
+            let (code, _, _, left) = damage_result(b, slot, first(b));
+            if left != 0 && (code == 1 || code == 0x11) {
+                log::trace!("battle: the miss's sound (MsChrSEplay3) is not played");
+                set_damage_all(b, slot as u8, -5, !2, random, save);
+            } else {
+                log::trace!("battle: the targets' body collision (MsSetChrMoveFlagAll) is not ported");
+            }
+        }
+        2 => {
+            // 7b7650 → MsActAddCom: every slot's damage motion is over (+0x425).
+            if from_motion {
+                let m = super::natives::select(b, slot as u8, -5, true, true);
+                for t in (0..r::FULL_SLOTS).filter(|&t| m >> t & 1 != 0) {
+                    b.records.get_mut(t).set_u8(0x425, 0);
+                }
+            }
+        }
+        // 7b77c0: a hit that is not a miss shows the targets' damage motion (MsSetDamageMotion).
+        3..=8 if from_motion => {
+            let (code, _, _, _) = damage_result(b, slot, first(b));
+            if code < 0 || (code > 1 && code != 0x11) {
+                let motion = [5, 6, 0xd, 0xe, 0xf, 0x10][(signal - 3) as usize];
+                log::trace!(
+                    "battle: the targets' damage motion {motion:#x} (MsSetDamageMotion) is not played"
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 78d980: `attacker`'s current command lands its next hit on the slots `target` names (MsSetDamage with
+/// `flags`). With none left anywhere while it is at its last command, a command that ends the turn at its
+/// hits (+0xde9, with its input +0xde4) ends it: a record that falls at its own command (+0x6ca) falls, then
+/// MsDeleteInputCue. Returns how many slots still have hits.
+pub fn set_damage_all(
+    b: &mut Battle,
+    attacker: u8,
+    target: i32,
+    flags: u32,
+    random: &mut RngStreams,
+    save: &mut [u8],
+) -> i32 {
+    let slot = usize::from(attacker);
+    if slot >= r::FULL_SLOTS {
+        return 0;
+    }
+    let command = super::commands::chr_command(b, attacker);
+    let index = command[2];
+    let slots = super::natives::select(b, attacker, target, true, true);
+    let mut left = 0;
+    for t in 0..r::FULL_SLOTS {
+        let more = if slots >> t & 1 == 0 {
+            hits_left(b, slot, index, t)
+        } else {
+            set_damage(b, slot, index, t, flags, random, save) & 1 != 0
+        };
+        left += i32::from(more);
+    }
+    let rec = b.records.get(slot);
+    if left == 0
+        && rec.u8_at(0xde9) != 0
+        && rec.u8_at(r::INPUT_INDEX) != 0xff
+        && command[3] <= index.wrapping_add(1)
+    {
+        log::trace!("battle: the turn-end sound (MsRegSEplay 0x3a) is not played");
+        if rec.u8_at(0x6ca) != 0 {
+            let rec = b.records.get_mut(slot);
+            let v = rec.u8_at(0xf5e) | 4;
+            rec.set_u8(0xf5e, v);
+            let v = rec.u16_at(r::STATUS2) | 0x100;
+            rec.set_u16(r::STATUS2, v);
+            rec.set_i32(r::HP, 0);
+            log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
+            falls(b, slot, slot, random, save);
+            b.records.get_mut(slot).set_u8(0x6ca, 0);
+        }
+        b.records.get_mut(slot).set_u8(0xde9, 0);
+        b.globals.settle_frames = 6;
+        let at = usize::from(b.records.get(slot).u8_at(r::INPUT_INDEX));
+        super::commands::delete_input(b, Some(save), attacker, at, true, false);
     }
     left
 }

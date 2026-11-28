@@ -67,6 +67,8 @@ pub struct BattleGlobals {
     pub positions_wait: bool,
     /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
     pub poisoned: u8,
+    /// Frames the turn order waits after a turn ended at its hits (DAT c9d0: 6 from 78d980, one off a frame).
+    pub settle_frames: u8,
     /// Battle 0x159/0: slot 0x14 has been hit, so slot 0x15 cannot fall (DAT c421ec, kept by 78e230).
     pub first_monster_hit: bool,
     /// Something was learned to announce (DAT c02b: an overdrive mode's count reached, or Tidus's technique,
@@ -94,6 +96,7 @@ impl Default for BattleGlobals {
             battle_kind: 0,
             summoner: 0xff,
             poisoned: 0xff,
+            settle_frames: 0,
             escape_rule: 0,
             paid_gil: 0,
             copied_command: [0; 0x48],
@@ -217,6 +220,10 @@ pub fn select(b: &Battle, slot: u8, target: i32, with_absent_all: bool, with_abs
             present(b, s) && u32::from(b.records.get(s).u16_at(r::CHARACTER)) == target as u32
         });
     }
+    // (A worker with no record names nothing through its own record.)
+    if !has_record(slot) && matches!(target, -0x1a | -0x16 | -0x11 | -0x10) {
+        return 0;
+    }
     match target {
         -0x1a => b.records.get(slot).u32_at(r::OTHER_TARGETS),
         -0x19 => {
@@ -237,15 +244,18 @@ pub fn select(b: &Battle, slot: u8, target: i32, with_absent_all: bool, with_abs
         -0xc..=-6 => one(usize::from(b.front_line.get((-target - 6) as usize).copied().unwrap_or(0xff))),
         -5 => mask_where(|s| present(b, s) || with_absent_all),
         -4 => mask_where(|s| b.globals.command_targets >> s & 1 != 0 && (present(b, s) || with_absent_lists)),
+        // The acting record's current command (MsGetChrCommand): -3 its targets, -2 the actor itself.
         -3 | -2 => {
-            let acting = b.globals.actor != 0xff
-                && b.records.get(usize::from(b.globals.actor)).u8_at(r::COMMAND_RUNNING) != 0;
-            if acting {
-                log::error!(
-                    "GAP: target expression {target} (the acting command's record, 7b09b0) is not ported"
-                );
+            let actor = b.globals.actor;
+            if actor == 0xff || b.records.get(usize::from(actor)).u8_at(r::COMMAND_RUNNING) == 0 {
+                return 0;
             }
-            0
+            if target == -2 {
+                return 1 << (actor & 0x1f);
+            }
+            let command = super::commands::chr_command(b, actor);
+            let targets = command.u32_at(0x10 + usize::from(command[2]) * 0x10);
+            mask_where(|s| targets >> s & 1 != 0 && (present(b, s) || with_absent_lists))
         }
         t => one(t as usize),
     }
@@ -654,6 +664,37 @@ pub fn register(n: &mut Natives<Battle>) {
         0x7001,
         call(|b, c| {
             b.globals.unread_script_flag = c.stack.pop_int() & 1 != 0;
+            Value::Int(0)
+        }),
+    );
+    // 709e(target, signal, _): the first slot the target names sends its motion signal (7b74d0).
+    n.register(
+        0x709E,
+        call(|b, c| {
+            let _ = c.stack.pop_int();
+            let signal = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let m = select(b, slot, target, false, true);
+            if let Some(first) = (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0) {
+                let mut random = std::mem::take(&mut b.random);
+                super::hits::motion_signal(b, first, signal, &mut random, &mut c.memory.global[0]);
+                b.random = random;
+            }
+            Value::Int(0)
+        }),
+    );
+    // 700e(target): the worker's record's command lands its next hit on the target's slots (78d980).
+    n.register(
+        0x700E,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                let mut random = std::mem::take(&mut b.random);
+                super::hits::set_damage_all(b, slot, target, 0, &mut random, &mut c.memory.global[0]);
+                b.random = random;
+            }
             Value::Int(0)
         }),
     );

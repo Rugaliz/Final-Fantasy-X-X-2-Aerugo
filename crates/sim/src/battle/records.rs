@@ -201,6 +201,8 @@ pub const WEAK_STATE: usize = 0x63d;
 pub const WEAK_LEVEL: usize = 0x63e;
 /// The record's command flags (one bit per command 0x3nnn, btl_set_cmd_flag).
 pub const COMMAND_FLAGS: usize = 0x690;
+/// The motion signals the record's scripts sent (+0x39c, one bit each; 7b74d0).
+pub const MOTION_SIGNALS: usize = 0x39c;
 /// The targets the record's command chose (btl_set_targets) and a second target set the scripts name (-0x1a).
 pub const TARGETS: usize = 0xdc0;
 pub const OTHER_TARGETS: usize = 0xdc4;
