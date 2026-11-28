@@ -617,6 +617,81 @@ impl EffectApi for BattleEngine<'_> {
         c.set_f32(0x340, rgb[1]);
         c.set_f32(0x34c, rgb[2]);
     }
+    fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.org = m;
+        }
+    }
+    fn chr_org(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).and_then(|b| b.org)
+    }
+    fn set_chr_clip(&mut self, handle: u32, on: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            let f = body.chr.u32(crate::chr::FLAGS);
+            body.chr.set_u32(crate::chr::FLAGS, f & !0x800 | u32::from(on) << 11);
+        }
+    }
+    fn chr_scale(&self, handle: u32, slot: u8, in_battle: bool) -> [f32; 3] {
+        if in_battle && slot < 0x20 {
+            // 795720: the record's scale for a record slot (MsBtlChrNumCheck: ≤ 0x1e); else the values stay as they
+            // were (0 here).
+            let s = usize::from(slot);
+            if s <= 0x1e {
+                let rec = self.b.records.get(s);
+                return [rec.f32_at(0x3a0), rec.f32_at(0x3a4), rec.f32_at(0x3a8)];
+            }
+            return [0.0; 3];
+        }
+        handle_slot(handle)
+            .and_then(|s| self.b.bodies.get(s))
+            .map_or([0.0; 3], |b| [b.chr.f32(0x5c), b.chr.f32(0x60), b.chr.f32(0x64)])
+    }
+    fn set_chr_rgba(&mut self, handle: u32, rgba: [f32; 4]) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let c = &mut body.chr;
+        let [mut r, mut g, mut b, a] = rgba;
+        // 82b5d0: the largest of the three (later ones on ties and NaN) at most 1.3.
+        let m1 = if g >= r || g.is_nan() || r.is_nan() { g } else { r };
+        let big = if b < m1 { m1 } else { b };
+        if big > 1.3 {
+            let k = (1.2999999523162842f64 / f64::from(big)) as f32;
+            r = (f64::from(r) * f64::from(k)) as f32;
+            g = (f64::from(g) * f64::from(k)) as f32;
+            b = (f64::from(b) * f64::from(k)) as f32;
+        }
+        for (at, v) in [(0x330, r), (0x33c, g), (0x348, b), (0x354, a)] {
+            c.set_f32(at, v);
+            c.set_f32(at + 4, v);
+            c.set_u32(at + 8, 0);
+        }
+        gap_once("the bodies' shade colours (the render instance's colour, 63d050) are not drawn");
+    }
+    fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return false };
+        let Ok(p) = usize::try_from(part) else { return false };
+        if p >= body.data.parts {
+            return false;
+        }
+        if body.part_alpha.len() < body.data.parts {
+            body.part_alpha.resize(body.data.parts, None);
+        }
+        body.part_alpha[p] = Some(alpha);
+        true
+    }
+    fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let c = &body.chr;
+        let d = |at: u32| f64::from(c.f32(at));
+        // DAT c496ea (a debug toggle, on): the shade ID counts.
+        let f = (d(0x36c) * d(0x360)) as f32 as f64;
+        let rgb = [
+            (d(0xbc) * f * d(0x330)) as f32,
+            (d(0x33c) * f * d(0xc0)) as f32,
+            (f * d(0x348) * d(0xc4)) as f32,
+        ];
+        let part = body.part_alpha.first().copied().flatten()?;
+        Some((rgb, (f64::from(part) * d(0x354)) as f32))
+    }
     fn chr_model(&self, handle: u32) -> u32 {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |b| u32::from(b.model))
     }

@@ -96,11 +96,9 @@ fn chr_info(b: &Battle, slot: usize, what: u32, _id: i32, near: f32) -> Option<p
             one(places::near(near, v))
         }
         9 => {
-            if body.is_some() {
-                log::error!(
-                    "GAP: battle the model's origin matrix (Ch_GetOrgMatrix) is not kept: the camera place is the \
-                     body's"
-                );
+            // MsGetChrCameraPos: an effect's origin matrix gives the place (its translation) outright.
+            if let Some(o) = body.and_then(|b| b.org) {
+                return Some([o[12], o[13], o[14], 1.0]);
             }
             let mut p = places::body_place(b, slot);
             if rec.u8_at(0x505) != 0 {

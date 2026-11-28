@@ -25,6 +25,8 @@ pub struct ModelData {
     pub relations: Vec<Arc<Relation>>,
     /// The model's own ET data (the block's +0x124), none without one.
     pub effect: Option<Arc<Vec<u8>>>,
+    /// The model's part count (its header +6: the parts Ch_ModelSetAlpha addresses).
+    pub parts: usize,
 }
 
 /// A record's character object.
@@ -39,6 +41,10 @@ pub struct Body {
     /// world matrices and the option points.
     pub joints: Option<(u16, Vec<crate::chr::elements::Joint>)>,
     pub frame: Option<crate::field::ChrFrame>,
+    /// The origin matrix an effect object gives the body (Ch_SetOrgMatrix), as last read: its world matrix.
+    pub org: Option<crate::chr::elements::Mat>,
+    /// The parts' alphas Ch_ModelSetAlpha set (the part table's +0x14), by part; none: as the model left it.
+    pub part_alpha: Vec<Option<f32>>,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -195,7 +201,16 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             effect: data.effect.clone(),
         });
         let chr = crate::chr::Chr::allocate(model, data.block);
-        b.bodies.slots[slot] = Some(Body { model, chr, data, player, joints: None, frame: None });
+        b.bodies.slots[slot] = Some(Body {
+            model,
+            chr,
+            data,
+            player,
+            joints: None,
+            frame: None,
+            org: None,
+            part_alpha: Vec::new(),
+        });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
         body.chr.set_u32(0x18c, slot as u32);

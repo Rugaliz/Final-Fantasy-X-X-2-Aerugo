@@ -238,6 +238,9 @@ pub struct Machine {
     pub bind_effects_off: bool,
     /// Instance 0 runs (its space lent to the host).
     pub inside_eternal: bool,
+    /// Ch_SetOrgMatrix's links: a body (its handle) whose origin matrix (chr +0x10c) is an object's +0xc0 in an
+    /// instance (slot, address); refreshed into the body after the instance's run.
+    pub orgs: Vec<(u32, u16, u32)>,
     /// DAT 011a006c: the effect camera's limit (opcode 39 9: 0x1000 + its operand, 10 clears it).
     pub camera_limit: i16,
     /// DAT 0119fef8: the weapons' after-image counters (four).
@@ -286,6 +289,7 @@ impl Default for Machine {
             weapon_counters: [0; 4],
             inside_eternal: false,
             camera_limit: 0,
+            orgs: Vec::new(),
             finals: Default::default(),
             packet_reset: false,
         }
@@ -703,6 +707,48 @@ impl Machine {
             m.set_u16(ctx + frame::POSITION, p.wrapping_add(1));
         }
         self.depth -= 1;
+        // The bodies whose origin matrix lies in this instance read it as it now is (the original's pointer).
+        if let Some(a) = api {
+            for &(h, _, at) in self.orgs.iter().filter(|o| o.1 == slot) {
+                let mat: crate::chr::elements::Mat = std::array::from_fn(|i| m.f32(at + 4 * i as u32));
+                a.set_org(h, Some(mat));
+            }
+        }
+    }
+
+    /// Ch_SetOrgMatrix (82b3e0): the body's origin matrix the object's at `at` in instance `slot` (none: off), its
+    /// value taken at once.
+    pub fn set_org(
+        &mut self,
+        m: &Space,
+        api: &mut Option<&mut (dyn EffectApi + '_)>,
+        h: u32,
+        link: Option<(u16, u32)>,
+    ) {
+        self.orgs.retain(|o| o.0 != h);
+        let value = link.map(|(s, at)| {
+            self.orgs.push((h, s, at));
+            std::array::from_fn(|i| m.f32(at + 4 * i as u32))
+        });
+        if let Some(a) = api.as_deref_mut() {
+            a.set_org(h, value);
+        }
+    }
+
+    /// 805400's origin half: the body's origin matrix as it is now (read live when it lies in the instance
+    /// running), none without one.
+    pub fn org(
+        &self,
+        m: &Space,
+        slot: u16,
+        h: u32,
+        a: &(dyn EffectApi + '_),
+    ) -> Option<crate::chr::elements::Mat> {
+        let &(_, s, at) = self.orgs.iter().find(|o| o.0 == h)?;
+        if s == slot {
+            return Some(std::array::from_fn(|i| m.f32(at + 4 * i as u32)));
+        }
+        a.chr_org(h)
     }
 
     /// The host's motion step of an object: its place takes its velocity, which takes its acceleration (unless

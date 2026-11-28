@@ -76,6 +76,8 @@ pub(crate) struct BatchBody<'a> {
     pub player: Option<&'a motion_engine::Player>,
     pub draw_offset: [f32; 3],
     pub last: Option<ChrFrame>,
+    /// The origin matrix an effect gives the body (Ch_SetOrgMatrix, chr +0x10c): its world matrix unless hung.
+    pub org: Option<crate::chr::elements::Mat>,
 }
 
 /// What the element batch reads of the world: the models' rigs, option points and motion scales, the camera's
@@ -100,7 +102,7 @@ pub(crate) fn batch_body(
     crt_rand: &mut face::CrtRand,
 ) -> (Option<i32>, Option<ChrFrame>) {
     use crate::chr::elements as el;
-    let BatchBody { model, mut chr, joints: chr_joints, player, draw_offset, last } = body;
+    let BatchBody { model, mut chr, joints: chr_joints, player, draw_offset, last, org } = body;
     let rig = world.rigs.get(&model).cloned().flatten();
     let opt = world.optpos.get(&model).cloned().flatten();
     let (size, motion_unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
@@ -204,7 +206,8 @@ pub(crate) fn batch_body(
         let pe = usize::try_from(elem).ok().and_then(|e| f.elems.get(e)).copied().unwrap_or(el::IDENTITY);
         Some(el::hung_world(&f.world, &pe, parent_size, hang_scale, off))
     });
-    let wm = parent.unwrap_or_else(|| el::body_world(size, motion_unit, scale, tilt, facing, place));
+    // Ch_CalcElement: hung on a parent, else the origin matrix (+0x10c), else its own.
+    let wm = parent.or(org).unwrap_or_else(|| el::body_world(size, motion_unit, scale, tilt, facing, place));
     let entries = opt.as_ref().map_or(&[][..], |o| &o.entries[..]);
     let points = el::option_points(&wm, &elems, entries, size, motion_unit);
     // The shadow centre (+0x694..+0x6a0, the old one kept at +0x684): between the feet (points 7 and 8: their
@@ -1222,6 +1225,8 @@ pub struct FieldState {
     /// Each model's motion translation scale (`.chr` data).
     pub model_motion_scales: std::collections::HashMap<u16, Option<f32>>,
     /// Models' PS2 bones and parts (from their `.chr` data).
+    /// The models' part counts (header +6).
+    pub model_parts: std::collections::HashMap<u16, usize>,
     pub model_rigs: std::collections::HashMap<u16, Option<std::sync::Arc<ChrRig>>>,
     /// Collision radii of models by id (None: no character data).
     pub model_radii: std::collections::HashMap<u16, Option<f32>>,
@@ -1600,6 +1605,7 @@ impl FieldState {
             player: self.actors[w].player.as_ref(),
             draw_offset: self.actors[w].draw_offset,
             last: self.chr_frames[w].clone(),
+            org: None,
         };
         let (face_frame, frame) = batch_body(body, &world, &mut self.crt_rand);
         self.chrs[w] = ch;
@@ -1677,6 +1683,7 @@ impl FieldState {
         self.model_motion_scales.insert(m, chr.as_deref().and_then(chr_motion_scale));
         self.model_rigs.insert(m, chr.as_deref().and_then(chr_rig).map(std::sync::Arc::new));
         self.model_joints.insert(m, chr.as_deref().and_then(chr_joints).unwrap_or(0));
+        self.model_parts.insert(m, chr.as_deref().and_then(chr_parts).unwrap_or(0));
         self.model_effects.insert(m, chr.as_deref().and_then(chr_effect).map(std::sync::Arc::new));
         self.model_relations.insert(
             m,
@@ -2223,6 +2230,12 @@ pub fn chr_rig(d: &[u8]) -> Option<ChrRig> {
 }
 
 /// A character's PS2 model joint count from its `.chr` data (the model block at the offset at 0x10, count at +10).
+/// The model's part count (its header +6).
+pub fn chr_parts(d: &[u8]) -> Option<usize> {
+    let model = d.get(0x10..0x14).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
+    d.get(model + 6..model + 8).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+}
+
 pub fn chr_joints(d: &[u8]) -> Option<usize> {
     let model = d.get(0x10..0x14).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
     d.get(model + 10..model + 12).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
@@ -2681,6 +2694,7 @@ fn battle_bodies_batch(
                 player: Some(&body.player),
                 draw_offset: [0.0; 3],
                 last,
+                org: body.org,
             };
             let (face_frame, frame) = batch_body(b, &world, crt);
             if face_frame.is_some() {
@@ -3578,6 +3592,7 @@ impl Event {
             lists: self.state.model_motion_lists.get(&model).cloned().flatten(),
             relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
             effect: self.state.model_effects.get(&model).cloned().flatten(),
+            parts: self.state.model_parts.get(&model).copied().unwrap_or(0),
         }
     }
 

@@ -152,9 +152,12 @@ impl Chr {
         c.set_f32(0xbc, 1.0);
         c.set_f32(0xc0, 1.0);
         c.set_f32(0xc4, 1.0);
-        c.set_f32(0x334, 1.0);
-        c.set_f32(0x340, 1.0);
-        c.set_f32(0x34c, 1.0);
+        // Ch_SetShade(1), Ch_SetShadeCol(1, 1, 1) (current and target), Ch_SetShadeColEffect(1, 1, 1), Ch_SetShadeID(1)
+        // and Ch_SetTransparent(1), none moving (82b990: current, target, frames).
+        for at in [0x360, 0x330, 0x33c, 0x348, 0x36c, 0x354] {
+            c.set_f32(at, 1.0);
+            c.set_f32(at + 4, 1.0);
+        }
         c.set_u16(0x750, 0x100);
         c.set_f32(0x174, (50.0f64 * 100.0) as f32);
         c.set_f32(PUSH_WEIGHT, 1.0);

@@ -1456,7 +1456,7 @@ pub fn run(
                             ctx + 0x80
                         };
                         if vertex {
-                            put_mat(m, ctx, &root_matrix(a, handle));
+                            put_mat(m, ctx, &root_matrix(machine, m, ctx, a, handle));
                         }
                         bone_matrix(m, ctx + 0x40, a, handle, bone);
                         if vertex {
@@ -1491,7 +1491,7 @@ pub fn run(
                     if vertex {
                         match api.as_deref().filter(|a| a.chr_root(handle).is_some()) {
                             Some(a) => {
-                                put_mat(m, ctx, &root_matrix(a, handle));
+                                put_mat(m, ctx, &root_matrix(machine, m, ctx, a, handle));
                                 bone_matrix(m, ctx + 0x40, a, handle, e as u32);
                                 apply_point(m, ctx, ctx, ctx + 0x70);
                                 xyz_scale(m, obj + 0x40, ctx, 16.0);
@@ -1902,22 +1902,52 @@ pub fn run(
                 }
                 pc + 2
             }
+            // 0 of an effect instance or with bit 11: the body's colour (opus_chara_rgba_set: the packed colour's bytes
+            // / 128) unless magic 0x143.
             0 => {
-                log::error!(
-                    "GAP: ET opcode 38 0 (an effect instance's or bit 11): the body's colour (opus_chara_rgba_set 80a560) is not ported"
-                );
-                pc + 2
-            }
-            0x4000 | 0x6000 => {
-                if word & 0xf000 == 0x4000 {
-                    log::error!(
-                        "GAP: ET opcode 38 4: the body's drawn shade (Ch_DrawCalcShade, its model alpha) is not ported"
-                    );
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                let rgba = colour_bytes(m, obj + 0x40);
+                if let Some(a) = api.as_deref_mut()
+                    && a.magic_id() != 0x143
+                {
+                    a.set_chr_rgba(handle, rgba.map(|b| f32::from(b) * 0.0078125));
                 }
                 pc + 2
             }
+            // 4: the object's colour (+0xc8) from the body's drawn shade × 256 and part 0's alpha, packed.
+            0x4000 => {
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                match api.as_deref().and_then(|a| a.drawn_shade(handle)) {
+                    Some((rgb, alpha)) => {
+                        for (k, v) in rgb.iter().enumerate() {
+                            m.set_f32(ctx + 4 * k as u32, v * 256.0);
+                        }
+                        m.set_f32(ctx + 0xc, alpha);
+                        let c = colour_bytes(m, ctx);
+                        m.set_u32(obj + 0xc8, u32::from_le_bytes(c));
+                    }
+                    None => log::error!(
+                        "GAP: ET opcode 38 4: the body's part 0 alpha (its model's part table) was never set"
+                    ),
+                }
+                pc + 2
+            }
+            0x6000 => pc + 2,
+            // 1 / 2 / 5: a part's alpha (82ae30): part s16(pc+2) (5: the object's float there), alpha s16(pc+4) (2 /
+            // 5: the object's float there) / 128, cut to 0..1.99.
             0x1000 | 0x2000 | 0x5000 => {
-                log::error!("GAP: ET opcode 38 {:x}: a body's brightness (82ae30) is not ported", word >> 12);
+                let sub = word & 0xf000;
+                let part = if sub == 0x5000 { ftol(m.f32(rel(obj, s16(m, pc, 2)))) } else { s16(m, pc, 2) };
+                let v = if sub == 0x1000 { s16(m, pc, 4) as f32 } else { m.f32(rel(obj, s16(m, pc, 4))) };
+                let v = v * 0.0078125;
+                let v = if v < 0.0 { 0.0 } else { v };
+                let v = if 1.99 < v { 1.99 } else { v };
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                if let Some(a) = api.as_deref_mut()
+                    && !a.set_part_alpha(handle, part, v)
+                {
+                    log::error!("ET: Ch_ModelSetAlpha part {part} over the model's parts (VIRTUOS ERROR)");
+                }
                 pc + 6
             }
             _ => pc,
@@ -3165,14 +3195,14 @@ pub fn run(
                             pc + 4
                         }
                         0x5000 => {
-                            put_mat(m, ctx, &root_matrix(a, handle));
+                            put_mat(m, ctx, &root_matrix(machine, m, ctx, a, handle));
                             bone_matrix(m, ctx + 0x40, a, handle, u32::from(m.u16(pc + 2)));
                             let r = mul(&get_mat(m, ctx), &get_mat(m, ctx + 0x40));
                             put_mat(m, obj + 0xc0, &r);
                             pc + 4
                         }
                         _ => {
-                            let root = root_matrix(a, handle);
+                            let root = root_matrix(machine, m, ctx, a, handle);
                             put_mat(m, ctx, &root);
                             let r = mul(&root, &get_mat(m, obj + 0xc0));
                             put_mat(m, obj + 0xc0, &r);
@@ -3180,13 +3210,30 @@ pub fn run(
                         }
                     }
                 }
-                0 | 0x6000 | 0x7000 => {
+                // 6 (8053a0): the body's origin matrix the object's (+0xc0), clipping off.
+                0x6000 => {
+                    if handle != 0 {
+                        let inst = m.u16(ctx + frame::HEADER + header::SLOT);
+                        machine.set_org(m, api, handle, Some((inst, obj + 0xc0)));
+                        if let Some(a) = api.as_deref_mut() {
+                            a.set_chr_clip(handle, false);
+                        }
+                    }
+                    pc + 2
+                }
+                // 7: the object's matrix times its angles' turn (op_rot_m on a unit matrix).
+                0x7000 => {
+                    let t = rot_m(&IDENTITY, angles3(m, obj + 0x30));
+                    put_mat(m, ctx, &t);
+                    let r = mul(&get_mat(m, obj + 0xc0), &t);
+                    put_mat(m, obj + 0xc0, &r);
+                    pc + 2
+                }
+                0 => {
                     log::error!(
-                        "GAP: ET opcode 8a {:x} (the part matrix / the body's origin matrix Ch_SetOrgMatrix / the turn) \
-                         is not ported",
-                        sub >> 12
+                        "GAP: ET opcode 8a 0 (the parent's rigid inverse 705db0, the part matrix) is not ported"
                     );
-                    if sub == 0 { pc + 4 } else { pc + 2 }
+                    pc + 4
                 }
                 _ => pc,
             }
@@ -3249,6 +3296,155 @@ pub fn run(
             }
             next
         }
+        // opu_motion_local (1a): the body follows the object: its origin matrix (Ch_SetOrgMatrix) the object's +0xc0 made
+        // from the body's scale (opus_rt_m_chara by +0x3c) turned by the angles (+0x30) and moved to the scaled
+        // place (4: turned only), with 0x800 under the parent's matrix (2 / 5: that, as 0 / 4); 1 off; 6 as 0 with the
+        // place set back by half of option point 1's offset (unless the body's height mode or the formation's special
+        // flag); 7 a scale from +0x3c / +0x4c alone.
+        0x1a => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let in_battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+            let inst = m.u16(ctx + frame::HEADER + header::SLOT);
+            let mut word = word;
+            let mut parent = (word & 0x800 != 0).then(|| parent_matrix(machine, m, ctx, obj));
+            let sub = word & 0xf000;
+            if sub == 0x2000 || sub == 0x5000 {
+                parent = Some(parent_matrix(machine, m, ctx, obj));
+                word = if sub == 0x2000 { 0x800 } else { 0x4800 };
+                m.set_u16(ctx + frame::WORD, word);
+            }
+            let Some(a) = api.as_deref() else {
+                log::error!("GAP: ET opcode 1a outside the battle (the field's bodies) is not ported");
+                return Some(pc + 2);
+            };
+            let angles = angles3(m, obj + 0x30);
+            let place = [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98)];
+            let result = match sub {
+                0 | 0x2000 | 0x4000 | 0x5000 => {
+                    let sc = chara_scale(a, handle, slot, m.f32(obj + 0x3c), in_battle);
+                    Some(if word & 0x4000 == 0 { rt_m(&sc, angles, place) } else { rot_m(&sc, angles) })
+                }
+                0x1000 => {
+                    if handle != 0 {
+                        machine.set_org(m, api, handle, None);
+                        if let Some(a) = api.as_deref_mut() {
+                            a.set_chr_clip(handle, true);
+                        }
+                    }
+                    return Some(pc + 2);
+                }
+                0x6000 => {
+                    let sc = chara_scale(a, handle, slot, m.f32(obj + 0x3c), in_battle);
+                    put_mat(m, ctx + 0x100, &sc);
+                    let mut f = rt_m(&sc, angles, place);
+                    if let Some(p) = parent {
+                        f = mul(&get_mat(m, p), &f);
+                    }
+                    let (e, off) = a.option_element(handle, 1).unwrap_or((0, [0.0, 0.0, 0.0, 1.0]));
+                    let base = a.element_base(handle, e as u32).unwrap_or(IDENTITY);
+                    put_mat(m, ctx + 0x80, &base);
+                    let pt = point_through(&base, [off[0], off[1], off[2]]);
+                    for (k, v) in pt.iter().enumerate() {
+                        m.set_f32(ctx + 0xb0 + 4 * k as u32, *v);
+                    }
+                    // 800b40: kept when the body's height mode is set or the formation is special.
+                    let kept = a.height_mode(slot) != 0 || a.formation_special();
+                    if !kept {
+                        let p5 = point_through(&sc, [pt[0], pt[1], pt[2]]);
+                        let p4 = point_through(&f, [pt[0], pt[1], pt[2]]);
+                        let d = |x: f32| f64::from(x);
+                        f[12] = (d(f[12]) - (d(p4[0]) - d(f[12])) * 0.5) as f32;
+                        f[14] = (d(f[14]) - (d(p4[2]) - d(f[14])) * 0.5) as f32;
+                        f[13] = (d(p5[1]) * 0.5 + (d(f[13]) - (d(p4[1]) - d(f[13])) * 0.5)) as f32;
+                        for k in 0..4u32 {
+                            m.set_f32(ctx + 0x50 + k * 4, p5[k as usize]);
+                            m.set_f32(ctx + 0x40 + k * 4, p4[k as usize]);
+                        }
+                    }
+                    put_mat(m, obj + 0xc0, &f);
+                    put_mat(m, ctx, &f);
+                    if handle != 0 {
+                        machine.set_org(m, api, handle, Some((inst, obj + 0xc0)));
+                        if let Some(a) = api.as_deref_mut() {
+                            a.set_chr_clip(handle, false);
+                        }
+                    }
+                    return Some(pc + 2);
+                }
+                0x7000 => {
+                    let k = |at: u32| (f64::from(m.f32(obj + at)) * 0.00390625 * 0.001) as f32;
+                    let (sx, sy) = (k(0x3c), k(0x4c));
+                    let mut sc = IDENTITY;
+                    sc[0] = sx;
+                    sc[5] = sy;
+                    sc[10] = sx;
+                    for (i, v) in [sx, sy, sx].into_iter().enumerate() {
+                        m.set_f32(ctx + 0x40 + 4 * i as u32, v);
+                    }
+                    Some(rt_m(&sc, angles, place))
+                }
+                _ => None,
+            };
+            let Some(f) = result else { return Some(pc) };
+            put_mat(m, ctx, &f);
+            let out = match parent.filter(|_| word & 0x800 != 0) {
+                Some(p) => mul(&get_mat(m, p), &f),
+                None => f,
+            };
+            put_mat(m, obj + 0xc0, &out);
+            if handle != 0 {
+                machine.set_org(m, api, handle, Some((inst, obj + 0xc0)));
+                if let Some(a) = api.as_deref_mut() {
+                    a.set_chr_clip(handle, false);
+                }
+            }
+            pc + 2
+        }
+        // opu_matrix_bone (aa): the object's matrix (+0xc0) on a bone of the body: its origin or root matrix times
+        // the bone's (0: s16 operand, 1: the object's float at byte(pc+2)), times a 1000-scale turned by the angles
+        // and moved to the place × 1000, the three axes normalised, under the view.
+        0xaa => {
+            let sub = word & 0xf000;
+            let bone = match sub {
+                0 => s16(m, pc, 2) as u32,
+                0x1000 => ftol(m.f32(obj + u32::from(m.u8(pc + 2)))) as u32,
+                _ => return Some(pc),
+            };
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let Some(a) = api.as_deref() else {
+                log::error!("GAP: ET opcode aa outside the battle (the field's bodies) is not ported");
+                return Some(pc + 4);
+            };
+            put_mat(m, ctx, &root_matrix(machine, m, ctx, a, handle));
+            bone_matrix(m, ctx + 0x40, a, handle, bone);
+            let mut f = mul(&get_mat(m, ctx), &get_mat(m, ctx + 0x40));
+            let mut big = IDENTITY;
+            for i in [0, 5, 10] {
+                big[i] = 999.999_94;
+            }
+            let at: [f32; 3] = std::array::from_fn(|k| m.f32(obj + 0x90 + 4 * k as u32) * 999.999_94);
+            let big = rt_m(&big, angles3(m, obj + 0x30), at);
+            f = mul(&f, &big);
+            // The three axes to unit length (the length's sqrt plus vf00.x, 1 / that); each column's w the VU
+            // temporary's (0 here).
+            for c in 0..3 {
+                let v = [f[c * 4], f[c * 4 + 1], f[c * 4 + 2]];
+                let sq = ((f64::from(v[2] * v[2]) + f64::from(v[1] * v[1])) as f32 as f64
+                    + f64::from(v[0]) * f64::from(v[0])) as f32;
+                let len = (f64::from(sq).sqrt() as f32) + 0.0;
+                let inv = 1.0 / len;
+                f[c * 4] = inv * v[0];
+                f[c * 4 + 1] = v[1] * inv;
+                f[c * 4 + 2] = inv * v[2];
+                f[c * 4 + 3] = 0.0;
+            }
+            put_mat(m, ctx, &f);
+            let out = mul(&get_mat(m, ctx + frame::VIEW), &f);
+            put_mat(m, obj + 0xc0, &out);
+            pc + 4
+        }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -3262,6 +3458,38 @@ pub fn run(
 const EFFECT_CAMERA: u32 = 0x35c;
 const EYE: u32 = 0;
 const FOCUS: u32 = 0x10;
+
+/// Three floats (an object's angles, 4096 a turn).
+fn angles3(m: &Space, at: u32) -> [f32; 3] {
+    [m.f32(at), m.f32(at + 4), m.f32(at + 8)]
+}
+
+/// op_rot_m (7e9530): `m` turned about z, then y, then x by the angles.
+fn rot_m(mx: &Mat, a: [f32; 3]) -> Mat {
+    turn(&turn(&turn(mx, b'z', a[2]), b'y', a[1]), b'x', a[0])
+}
+
+/// op_rt_m (7e9850): op_rot_m, then the translation moved by `t`.
+fn rt_m(mx: &Mat, a: [f32; 3], t: [f32; 3]) -> Mat {
+    let mut r = rot_m(mx, a);
+    for k in 0..3 {
+        r[12 + k] += t[k];
+    }
+    r
+}
+
+/// opus_rt_m_chara (8062c0) without turn or move: the body's scale (in a battle the record slot's) × its model
+/// size × f / 256000 on the diagonal (opus_local_get).
+fn chara_scale(a: &(dyn EffectApi + '_), handle: u32, slot: u8, f: f32, in_battle: bool) -> Mat {
+    let s = a.chr_scale(handle, slot, in_battle);
+    let k = (f64::from(a.data_scale(handle)) * f64::from(f) * 0.0010000000474974513 * 0.00390625) as f32;
+    let mut out = [0.0; 16];
+    out[0] = s[0] * k;
+    out[5] = s[1] * k;
+    out[10] = s[2] * k;
+    out[15] = 1.0;
+    out
+}
 
 /// A colour from four floats as the original packs it: each cut to 255 (NaN to 255), then to at least 0, whole.
 fn colour_bytes(m: &Space, at: u32) -> [u8; 4] {
@@ -3325,10 +3553,10 @@ fn apply_point(m: &mut Space, out: u32, mat: u32, v: u32) {
     }
 }
 
-/// 805400: the body's origin matrix (Ch_GetOrgMatrix, +0x10c) when it has one, else its root matrix (+0x1d0). The
-/// origin matrices (set by 8a 6) are not kept: the root.
-fn root_matrix(a: &(dyn EffectApi + '_), handle: u32) -> Mat {
-    a.chr_root(handle).unwrap_or(IDENTITY)
+/// 805400: the body's origin matrix (Ch_GetOrgMatrix, +0x10c) when it has one, else its root matrix (+0x1d0).
+fn root_matrix(machine: &Machine, m: &Space, ctx: u32, a: &(dyn EffectApi + '_), handle: u32) -> Mat {
+    let slot = m.u16(ctx + frame::HEADER + header::SLOT);
+    machine.org(m, slot, handle, a).or_else(|| a.chr_root(handle)).unwrap_or(IDENTITY)
 }
 
 /// opus_get_bone_matrix (805430)(out, body, bone): bone < 0x8000: the element's base matrix and a zero vector

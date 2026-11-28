@@ -201,6 +201,21 @@ pub trait EffectApi: std::fmt::Debug {
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
     /// Ch_SetShadeColEffect (82b6e0): the body's shade effect colour (chr +0xbc.. and +0x334 / +0x340 / +0x34c).
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]);
+    /// The body's origin matrix (Ch_SetOrgMatrix's, chr +0x10c) as the effect machine last read it; none: off.
+    fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>);
+    fn chr_org(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
+    /// Ch_EnClip (82aa30): the body's clip flag (+0x194 bit 11).
+    fn set_chr_clip(&mut self, handle: u32, on: bool);
+    /// opus_rt_m_chara's scale: in a battle a record slot's (+0x3a0..), else the body's (chr +0x5c..).
+    fn chr_scale(&self, handle: u32, slot: u8, in_battle: bool) -> [f32; 3];
+    /// opus_chara_rgba_set (80a560): the body's shade colour (Ch_SetShadeCol, cut so the largest is at most 1.3)
+    /// and alpha (Ch_SetTransparent), at once.
+    fn set_chr_rgba(&mut self, handle: u32, rgba: [f32; 4]);
+    /// Ch_ModelSetAlpha (82ae30): a part's alpha; false past the model's part count ("VIRTUOS ERROR").
+    fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool;
+    /// Ch_DrawCalcShade (82eaf0) and Ch_DrawGetModelAlpha(0) (82eba0): the body's drawn shade and part 0's alpha
+    /// times its transparency; none without a body, or with part 0's alpha never set.
+    fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)>;
     /// Ch_GetId: the body's model id.
     fn chr_model(&self, handle: u32) -> u32;
     /// Ch_GetNbElem (8303f0): the body's element count.
