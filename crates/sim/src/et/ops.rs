@@ -2836,6 +2836,105 @@ pub fn run(
             }
             pc + 4
         }
+        // 44 (ope_draw): 0 a drawer of kind byte(pc+2) with +0xa8 / +0xaa the next words, drawn; 1 / 3 bits of
+        // +0xc0 on / off; 2 a drawer of kind byte(pc+2) whose list (+0xa8) follows (s16(pc+4) words), drawn;
+        // 4 not drawn (kind 0).
+        0x44 => match word & 0xf000 {
+            0 => {
+                m.set_u8(obj + 0xbb, m.u8(pc + 2));
+                m.set_u16(obj + 0xa8, m.u16(pc + 4));
+                m.set_u16(obj + 0xaa, m.u16(pc + 6));
+                draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+                pc + 8
+            }
+            0x1000 => {
+                let v = m.u16(obj + 0xc0) | m.u16(pc + 2);
+                m.set_u16(obj + 0xc0, v);
+                pc + 4
+            }
+            0x2000 => {
+                m.set_u8(obj + 0xbb, m.u8(pc + 2));
+                m.set_u32(obj + 0xa8, pc + 6);
+                draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+                pc + 6 + u32::from((s16(m, pc, 4) * 2) as u16)
+            }
+            0x3000 => {
+                let v = m.u16(obj + 0xc0) & !m.u16(pc + 2);
+                m.set_u16(obj + 0xc0, v);
+                pc + 4
+            }
+            0x4000 => {
+                m.set_u8(obj + 0xbb, 0);
+                draw_off(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+                pc + 2
+            }
+            _ => pc,
+        },
+        // 6e (818110), 0 / 1: jump by s16(pc+6) when the object's angle at byte(pc+2) lies within its angle at
+        // byte(pc+3) ± s16(pc+4) (7e7f60, 4096ths), else on.
+        0x6e => match word & 0xf000 {
+            0 | 0x1000 => {
+                let a = m.f32(obj + u32::from(m.u8(pc + 2)));
+                let c = f64::from(m.f32(obj + u32::from(m.u8(pc + 3))));
+                let r = f64::from(s16(m, pc, 4) as f32);
+                let hi = (r + c) as f32;
+                let lo = (c - r) as f32;
+                if super::plane::angle_between(a, lo, hi) { rel(pc, s16(m, pc, 6)) } else { pc + 8 }
+            }
+            _ => pc,
+        },
+        // 9c (80c940): fields of the object (or with 0x400 the numbered one, its number first) by the word's byte
+        // offsets lo / hi: 0 hi·lo as one s16 offset set to the next s16 as a float; 1 lo ← hi; 2 lo and hi
+        // swapped; 3 the object's lo ← the other's hi; 4 the other's hi ← the object's lo; 5 the other's lo ← −the
+        // object's lo; with 0x200 the other's kind step after.
+        0x9c => {
+            let (target, p) = if word & 0x400 == 0 {
+                (obj, pc)
+            } else {
+                (no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 2)), pc + 2)
+            };
+            let w = m.u16(p + 2);
+            let (lo, hi) = (u32::from(w & 0xff), u32::from(w >> 8));
+            let next = match word & 0xf000 {
+                0 => {
+                    let v = s16(m, p, 4) as f32;
+                    m.set_f32(rel(target, i32::from(w as i16)), v);
+                    p + 6
+                }
+                0x1000 => {
+                    let v = m.u32(target + hi);
+                    m.set_u32(target + lo, v);
+                    p + 4
+                }
+                0x2000 => {
+                    let (a, b) = (m.u32(target + lo), m.u32(target + hi));
+                    m.set_u32(target + lo, b);
+                    m.set_u32(target + hi, a);
+                    p + 4
+                }
+                0x3000 => {
+                    let v = m.u32(target + hi);
+                    m.set_u32(obj + lo, v);
+                    p + 4
+                }
+                0x4000 => {
+                    let v = m.u32(obj + lo);
+                    m.set_u32(target + hi, v);
+                    p + 4
+                }
+                0x5000 => {
+                    let v = -m.f32(obj + lo);
+                    m.set_f32(target + lo, v);
+                    p + 4
+                }
+                _ => p,
+            };
+            if word & 0x200 != 0 {
+                let kind = m.u8(target + object::KIND);
+                return kind_step_as(machine, m, ctx, obj, kind, next);
+            }
+            next
+        }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -3250,7 +3349,11 @@ const E0_SCALES: [[i32; 4]; 8] = [
 /// +0x44, +0x48)) by +0x40 / 256; 8 / 9 around its own place by the fields the bytes +0xa0..+0xa2 name; 10 along
 /// a spline). Returns the pc a vector opcode goes on at (kind 10: none, its thread ends).
 pub fn kind_step(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, pc: u32) -> Option<u32> {
-    let kind = m.u8(obj + object::KIND);
+    kind_step_as(machine, m, ctx, obj, m.u8(obj + object::KIND), pc)
+}
+
+/// The step of kind `kind` (table c492c8) on the frame's object `obj` (9c takes the kind from another object).
+pub fn kind_step_as(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, kind: u8, pc: u32) -> Option<u32> {
     let head = ctx + frame::HEADER;
     let f = |m: &Space, o: u32, at: u32| f64::from(m.f32(o + at));
     let store = |m: &mut Space, at: u32, v: f64| m.set_f32(obj + at, v as f32);
