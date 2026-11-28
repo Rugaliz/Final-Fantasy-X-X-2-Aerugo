@@ -1273,9 +1273,10 @@ fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit:
     let falling = (rec.u16_at(r::STATUS) >> 2 & 1) as u8;
     rec.set_u8(r::FALLING, falling);
     let now = rec.u16_at(r::STATUS);
-    if (now ^ before) & 1 != 0 {
-        super::turn_status::alive_change(rec, special);
+    if (now ^ before) & 1 != 0 && super::turn_status::alive_change(rec, special) {
+        super::turn_status::relife_body(b, target);
     }
+    let rec = b.records.get_mut(target);
     if (now ^ before) >> 2 & 1 != 0 {
         log::error!("GAP: battle petrification's change (78e150) is not ported");
     }
@@ -1450,7 +1451,11 @@ pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngS
                 log::trace!("battle: the miss's sound (MsChrSEplay3) is not played");
                 set_damage_all(b, slot as u8, -5, !2, random, save);
             } else {
-                log::trace!("battle: the targets' body collision (MsSetChrMoveFlagAll) is not ported");
+                // MsSetChrMoveFlagAll(+0xdc0): body hit part 2 off for every target.
+                let mask = b.records.get(slot).u32_at(0xdc0);
+                for t in (0..r::FULL_SLOTS).filter(|&t| mask >> t & 1 != 0) {
+                    super::bodies::set_body_hit(b, t, 2, 0);
+                }
             }
         }
         2 => {

@@ -570,9 +570,14 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
             0x103 => rec.set_u8(r::COPY_NUMBER, value as u8),
             0xa2 => rec.set_u8(0x41c, value as u8),
             0xe5 => rec.set_u8(r::MOTION_VARIANT, value as u8),
-            0xf1 => {
-                log::trace!("battle slot {s:#x}: the model's body hit (7962d0, Ch_EnBodyHit) is not modelled")
+            // 0x7f / 0x14c: body hit parts 0 and 3 (0x14c off only while the record is on the field, +0xdcc);
+            // 0xf1: shadow part 0 (7962d0).
+            0x7f => super::bodies::set_body_hit(b, s, 0, value & 1),
+            0x14c => {
+                let on = if value & 1 == 0 && rec.u8_at(0xdcc) == 0 { 1 } else { value & 1 };
+                super::bodies::set_body_hit(b, s, 3, on);
             }
+            0xf1 => super::bodies::set_shadow_part_all(b, s, 0, value as u8),
             _ => {
                 if b.globals.reported.insert((true, stat)) {
                     log::error!("GAP: battle stat {stat:#x} (write) is not ported");
@@ -732,18 +737,33 @@ pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, fram
 /// (+0x43f, with +0x440) follow. The models' own hiding, map ids and body hits are not modelled.
 pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     let slot = slot & 0xff;
+    let has_body = b.bodies.get(slot).is_some();
     let rec = b.records.get_mut(slot);
     rec.set_u8(0x16 + part, on);
     let shown = (0..4).all(|k| rec.u8_at(0x16 + k) != 0);
     rec.set_u8(r::SHOWN, u8::from(shown));
-    if shown && rec.u8_at(r::SHOW_PENDING) != 0 {
+    let pending = shown && rec.u8_at(r::SHOW_PENDING) != 0;
+    if pending && has_body {
         rec.set_u8(r::SHOW_PENDING, 0);
         rec.set_u8(0x1f, 1);
     }
-    log::trace!(
-        "battle slot {slot:#x}: the model {} (Ch_SetHideBattle) is not applied",
-        if shown { "shown" } else { "hidden" }
-    );
+    // With a body: hidden, it leaves the walk mesh, its normals off and no shadow (part 1); shown, the record's
+    // map id (+0x32), normals (+0x33) and shadow; body hit part 1 follows. A show pending on a record with no
+    // body skips this.
+    if has_body {
+        log::trace!(
+            "battle slot {slot:#x}: the model {} (Ch_SetHideBattle) is not applied",
+            if shown { "shown" } else { "hidden" }
+        );
+        let (map, norm) = (rec.u8_at(r::MAP_ID) as i8, rec.u8_at(0x33) as i8);
+        if let Some(body) = b.bodies.get_mut(slot) {
+            super::bodies::set_map_id(&mut body.chr, if shown { i32::from(map) } else { 0 });
+            super::bodies::set_calc_norm(&mut body.chr, if shown { i32::from(norm) } else { 0 });
+        }
+        super::bodies::set_shadow_part(b, slot, 1, if shown { 0xff } else { 0 });
+        super::bodies::set_body_hit(b, slot, 1, i32::from(shown));
+    }
+    let rec = b.records.get(slot);
     let carried = rec.u8_at(0x13);
     let leads = rec.u8_at(0x440) != 0;
     if carried != 0xff {
@@ -1085,6 +1105,8 @@ pub fn register(n: &mut Natives<Battle>) {
                     rec.set_u8(0x5c2, k2);
                     rec.set_u8(0x5c3, k3);
                     super::turn_status::relife(rec, true, special);
+                    super::turn_status::relife_body(b, s);
+                    let rec = b.records.get_mut(s);
                     rec.set_u8(0x43e, 0);
                     let ticks = super::setup::ctb_record(&tables, rec.u8_at(r::AGILITY)).u8_at(0);
                     let rec = b.records.get_mut(s);
@@ -2080,18 +2102,19 @@ pub fn register(n: &mut Natives<Battle>) {
             let on = c.stack.pop_int() & 1;
             let slot = own_slot(b, c);
             if slot != 0xff {
-                b.records.get_mut(usize::from(slot)).set_u8(r::MODEL_SWITCH, on as u8);
+                b.records.get_mut(usize::from(slot)).set_u8(r::MAP_ID, on as u8);
             }
             Value::Int(0)
         }),
     );
-    // 7055(on): the model's body collision (msSetChrBodyHit, on the model: not ported).
+    // 7055(on): body hit part 0 of the worker's record (msSetChrBodyHit).
     n.register(
         0x7055,
         call(|b, c| {
-            let _on = c.stack.pop_int() & 1;
-            if own_slot(b, c) != 0xff {
-                log::error!("GAP: battle 7055 (the model's body collision, msSetChrBodyHit) is not ported");
+            let on = c.stack.pop_int() & 1;
+            let slot = own_slot(b, c);
+            if slot != 0xff {
+                super::bodies::set_body_hit(b, usize::from(slot), 0, on);
             }
             Value::Int(0)
         }),

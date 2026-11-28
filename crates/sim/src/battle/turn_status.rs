@@ -142,7 +142,7 @@ pub fn relife(rec: &mut [u8], states: bool, special: bool) {
     rec.set_u8(0x3f4, 0);
     rec.set_u8(0xdec, 0);
     rec.set_u8(0xf5f, 0);
-    log::trace!("battle: MsRelife's model steps (weight, body hit, appearing, DAT c90c) are not run");
+    log::trace!("battle: MsRelife's model steps (weight, appearing, DAT c90c) are not run");
     if states {
         rec.set_u8(0x43e, 1);
         super::setup::weak_state(rec, special);
@@ -152,13 +152,21 @@ pub fn relife(rec: &mut [u8], states: bool, special: bool) {
 }
 
 /// MsAliveProcess: the knocked-out bit changed: cleared, the record stands (MsRelife); set, its HP is 0.
-pub fn alive_change(rec: &mut [u8], special: bool) {
+/// Whether it stood (its body hit part 3 then goes back on: [`relife_body`]).
+pub fn alive_change(rec: &mut [u8], special: bool) -> bool {
     if rec.u8_at(r::STATUS) & 1 == 0 {
         relife(rec, true, special);
         log::trace!("battle: the raise motion (7a07b0) is not played");
+        true
     } else {
         rec.set_i32(r::HP, 0);
+        false
     }
+}
+
+/// MsRelife's body step: body hit part 3 on (msSetChrBodyHit).
+pub fn relife_body(b: &mut Battle, slot: usize) {
+    super::bodies::set_body_hit(b, slot, 3, 1);
 }
 
 /// Whether a record regenerates now (+0x612 set, on the field, its gain not 0).

@@ -54,10 +54,127 @@ impl Bodies {
     }
 }
 
+/// msSetChrBodyHit: part `part` (< 4) of the record's body hit set to `on` (unchanged when negative); the body
+/// hit is on (+0x2d) only with all four parts on, and the body takes it (Ch_DisableBodyHit: +0x194 bit 0x100
+/// while off: the collision push leaves it out).
+pub fn set_body_hit(b: &mut Battle, slot: usize, part: usize, on: i32) {
+    if slot >= r::SLOTS {
+        return;
+    }
+    let rec = b.records.get_mut(slot);
+    if on >= 0 && part < 4 {
+        rec.set_u8(0x2e + part, on as u8);
+    }
+    let all = (0..4).all(|k| rec.u8_at(0x2e + k) != 0);
+    rec.set_u8(0x2d, u8::from(all));
+    if let Some(body) = b.bodies.get_mut(slot) {
+        let f = body.chr.u32(crate::chr::FLAGS);
+        body.chr.set_u32(crate::chr::FLAGS, if all { f & !0x100 } else { f | 0x100 });
+    }
+}
+
+/// Ch_EnBodyHit on a record: part `part` (< 3) of its shadow mode set (+0x26..); the first part not negative
+/// (stopping at one that is 0) picks (+0x25) which of +0x2a.. is the mode (+0x29), and the body takes it
+/// (Ch_SetShadowMode, +0x183).
+pub fn set_shadow_part(b: &mut Battle, slot: usize, part: usize, v: u8) {
+    if slot >= r::SLOTS {
+        return;
+    }
+    let rec = b.records.get_mut(slot);
+    if part < 3 {
+        rec.set_u8(0x26 + part, v);
+    }
+    let mut pick = 0u8;
+    for k in 0..3 {
+        let p = rec.u8_at(0x26 + k) as i8;
+        if p >= 0 {
+            pick = p as u8;
+            if p == 0 {
+                break;
+            }
+        }
+    }
+    rec.set_u8(0x25, pick);
+    let mode = rec.u8_at(0x2a + usize::from(pick));
+    rec.set_u8(0x29, mode);
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_u8(0x183, mode);
+    }
+}
+
+/// 7962d0: a slot's shadow part set (Ch_EnBodyHit on its record and its weapons') and so for the records it
+/// carries (+0x43f, with +0x440). The weapons' records are not modelled.
+pub fn set_shadow_part_all(b: &mut Battle, slot: usize, part: usize, v: u8) {
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    set_shadow_part(b, slot, part, v);
+    if b.records.get(slot).u8_at(0x440) != 0 {
+        for s in 0..r::FULL_SLOTS {
+            if usize::from(b.records.get(s).u8_at(0x43f)) == slot {
+                set_shadow_part_all(b, s, part, v);
+            }
+        }
+    }
+}
+
+/// Ch_EnMapID: the body follows the walk mesh (+0x194 bit 0x80 clear, bit 0x40000 set) with bit 0 of `on`, else
+/// not (bit 0x80 set, 0x40000 clear, the ground normal (0, −1, 0)).
+pub fn set_map_id(chr: &mut crate::chr::Chr, on: i32) {
+    let f = chr.u32(crate::chr::FLAGS);
+    if on & 1 != 0 {
+        chr.set_u32(crate::chr::FLAGS, (f & !0x80) | 0x4_0000);
+    } else {
+        chr.set_u32(crate::chr::FLAGS, (f | 0x80) & !0x4_0000);
+        chr.set_f32(0x7c, 0.0);
+        chr.set_f32(0x80, -1.0);
+        chr.set_f32(0x84, 0.0);
+    }
+}
+
+/// Ch_SetCalcNorm: +0x194 bit 0.
+pub fn set_calc_norm(chr: &mut crate::chr::Chr, on: i32) {
+    let f = chr.u32(crate::chr::FLAGS);
+    chr.set_u32(crate::chr::FLAGS, (f & !1) | (on as u32 & 1));
+}
+
+/// 796f70: a battle body's engine set-up from its record — no offset (+0x6c..), its hide calc (+0x181 = +0x37),
+/// its motion type and field mode (+0x186 / +0x185 = +0x20), the walk mesh (Ch_EnMapID +0x32), its height mode
+/// (Ch_SetGravMode, +0x182 = +0x34), its normals (Ch_SetCalcNorm +0x33), no clip (+0x194 bit 0x800 off), the clip
+/// distance 5000 (+0x174 ×100), body hit part 2 on, shadow part 2 none.
+fn body_setup(b: &mut Battle, slot: usize) {
+    let rec = b.records.get(slot);
+    let (hide, motion, map, grav, norm) = (
+        rec.u8_at(0x37),
+        rec.u8_at(r::MOTION_SET),
+        rec.u8_at(r::MAP_ID),
+        rec.u8_at(r::GRAVITY_MODE),
+        rec.u8_at(0x33),
+    );
+    let Some(body) = b.bodies.get_mut(slot) else { return };
+    let c = &mut body.chr;
+    for k in 0..3 {
+        c.set_f32(0x6c + k * 4, 0.0);
+    }
+    c.set_u8(0x181, hide);
+    c.set_u8(0x186, motion);
+    c.set_u8(0x185, motion);
+    set_map_id(c, i32::from(map as i8));
+    c.set_u8(crate::chr::HEIGHT_MODE, grav);
+    set_calc_norm(c, i32::from(norm as i8));
+    log::trace!("battle: the character engine's fast mode (Ch_EngineSetFast) does nothing");
+    let f = c.u32(crate::chr::FLAGS);
+    c.set_u32(crate::chr::FLAGS, f & !0x800);
+    c.set_f32(0x174, 5000.0 * 100.0);
+    set_body_hit(b, slot, 2, 1);
+    set_shadow_part(b, slot, 2, 0xff);
+}
+
 /// MsBtlChrRegist: a record without a body gets one for `model` (Ch_Allocate) and its battle slot (+0x18c,
-/// TkChSetBattleChrNum); its height (7ab300); a new body (or one with +0x506) goes to its battle place and starts
-/// over there; the motion speed (+0x400) and its battle facing (+0x514 / +0x518) go to the body. Sizes, weights,
-/// shading, visibility and the motion speed table are not ported.
+/// TkChSetBattleChrNum); its height (7ab300); a new body (or one with +0x506) is put at its battle place
+/// (82b480: all of it, moved, its triangle looked up afresh) and starts over there (MsSetChrPosReset); the motion
+/// speed (+0x400) and its battle facing (+0x514 / +0x518) go to the body, its speed 0 (82b840), the engine
+/// set-up (796f70). Sizes, weights, shading, visibility and the motion speed table are not ported.
 pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     if b.bodies.slots.len() < r::FULL_SLOTS {
         b.bodies.slots.resize(r::FULL_SLOTS, None);
@@ -74,7 +191,10 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     height(b, slot);
     if new || b.records.get(slot).u8_at(0x506) != 0 {
         let p = super::places::battle_place(b, slot);
-        super::places::reset_body_place(b, slot, p);
+        if let Some(body) = b.bodies.get_mut(slot) {
+            body.chr.set_pos([p[0], p[1], p[2]]);
+        }
+        super::places::reset_body(b, slot);
     }
     // 82ad90: the thickness from the model block unless a script set it (+0x44c).
     if b.records.get(slot).u8_at(r::MODEL_PARAMETER_SET) == 0 {
@@ -88,7 +208,30 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     }
     let facing = super::places::battle_facing(b.records.get(slot));
     super::places::set_facing(b, slot, facing);
-    log::trace!("battle: slot {slot:#x}'s size, weight, shading and look (MsBtlChrRegist) are not set");
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_f32(crate::chr::SPEED, 0.0);
+    }
+    body_setup(b, slot);
+    log::trace!("battle: slot {slot:#x}'s size, weight and shading (MsBtlChrRegist) are not set");
+    // Its look: +0x43d bit 0 keeps it hidden and fading in (+0x423 bit 0), bit 2 hidden; a new body with bit 3
+    // hidden and fading in; a waiting show (+0x1e) marks +0x1f; shown or not (MsSetChrVisibleAppear).
+    let rec = b.records.get_mut(slot);
+    let look = rec.u8_at(0x43d);
+    let mut shown = look & 1 == 0 && look & 4 == 0;
+    if look & 1 != 0 {
+        let v = rec.u8_at(0x423) | 1;
+        rec.set_u8(0x423, v);
+    }
+    if new && look & 8 != 0 {
+        shown = false;
+        let v = rec.u8_at(0x423) | 1;
+        rec.set_u8(0x423, v);
+    }
+    if rec.u8_at(0x1e) != 0 {
+        rec.set_u8(0x1f, 1);
+        log::trace!("battle: slot {slot:#x}'s model show (7fb290) is not applied");
+    }
+    super::natives::set_visible(b, slot, 1, u8::from(shown));
     if !b.bodies.speed_table_reported {
         b.bodies.speed_table_reported = true;
         log::error!(
@@ -577,14 +720,15 @@ pub fn read_player(
             rec.set_u16(r::MOTION_SPEED, 0xffff);
             rec.set_u8(r::MOTION_NUMBER, 0xff);
             rec.set_u8(0x41c, 1);
-            log::trace!("battle: the escaping place (MsGetChrEscapePos) is not set");
+            let p = super::places::escape_place(b, s);
+            super::places::reset_body_place(b, s, p);
             stance = 0x32;
         }
         8 => {
             b.records.get_mut(s).set_u8(r::MOTION_NUMBER, 0xff);
-            log::trace!(
-                "battle: the body collision and the battle place (msSetChrBodyHit, MsGetChrBtlPos) are not set"
-            );
+            set_body_hit(b, s, 2, 0);
+            let p = super::places::battle_place(b, s);
+            super::places::reset_body_place(b, s, p);
             stance = 0;
         }
         10 => {

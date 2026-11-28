@@ -669,11 +669,12 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
             o.set_u8(0x412, own);
             o.set_u8(0x404, 0);
         }
-        log::trace!("battle: the specular off and the body hits (788e90) are not modelled");
+        // 788e90: the specular off (MsSetChrSpecular, not drawn); with the move flag, body hit part 2 off.
+        log::trace!("battle: the bodies' specular (MsSetChrSpecular) is not drawn");
         if own != 0 {
-            log::error!(
-                "GAP: battle the body hits off at an effect's start (msSetChrBodyHit) are not ported"
-            );
+            for t in 0..r::FULL_SLOTS {
+                super::bodies::set_body_hit(b, t, 2, 0);
+            }
         }
         log::trace!("battle: the prayer effect's read (79e830) is not ported");
         b.program_calls.push(ProgramCall::Start(s, id));

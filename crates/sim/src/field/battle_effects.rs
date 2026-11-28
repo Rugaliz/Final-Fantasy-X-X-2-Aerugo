@@ -266,7 +266,7 @@ impl EffectApi for BattleEngine<'_> {
         }
     }
     fn body_hits(&mut self, slot: u8, on: u8) {
-        log::trace!("battle slot {slot:#x}: the body hits {on} (7962d0, Ch_EnBodyHit) are not modelled");
+        crate::battle::bodies::set_shadow_part_all(self.b, usize::from(slot), 2, on);
     }
     fn shade(&mut self, slot: u8, a: i32, _b: i32) {
         let s = usize::from(slot);
@@ -342,21 +342,7 @@ impl EffectApi for BattleEngine<'_> {
         rec.set_u8(0x3f0, 0xff);
         rec.set_u8(0x41c, 1);
         rec.set_u8(0x412, 0);
-        let rec = self.b.records.get(s);
-        let (set, kind, index) = (rec.u8_at(0x4fc) as i8, rec.u8_at(r::KIND) as i8, rec.u8_at(0x4fe) as i8);
-        let p = crate::battle::places::table_place(
-            self.b,
-            Some(s),
-            i32::from(set),
-            i32::from(kind) + 3,
-            i32::from(index),
-        )
-        .unwrap_or_else(|| {
-            log::error!(
-                "GAP: battle slot {s:#x}'s escaping place ({set}, {kind} + 3, {index}) is not in the table"
-            );
-            [0.0; 4]
-        });
+        let p = crate::battle::places::escape_place(self.b, s);
         crate::battle::places::reset_body_place(self.b, s, p);
         log::trace!("battle: the display updates (79eff0, 79ed40) are not run");
         crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x32, true, 0, 1);

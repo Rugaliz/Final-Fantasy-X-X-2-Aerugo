@@ -2527,9 +2527,13 @@ impl FieldState {
         self.user_control = was_on;
     }
 
-    /// A new walk mesh: every body in use looks its triangle up again.
+    /// A new walk mesh: every body in use looks its triangle up again (the battle's bodies too).
     fn forget_triangles(&mut self) {
-        for c in self.chrs.iter_mut().flatten() {
+        let battle = self
+            .battle_state
+            .iter_mut()
+            .flat_map(|b| b.bodies.slots.iter_mut().flatten().map(|b| &mut b.chr));
+        for c in self.chrs.iter_mut().flatten().chain(battle) {
             if c.u8(2) != 0 {
                 c.set_u16(0x824, 0xffff);
             }
@@ -2553,6 +2557,93 @@ impl FieldState {
             self.forget_triangles();
         }
         self.page_switch.0 = 0;
+    }
+}
+
+/// Ch_Anim over the battle's bodies (the character engine runs every body; the field's own hold still while a
+/// battle runs): none while an effect's pause holds it (8205e0). For each body in use and not held (+0x180 &= 0x13;
+/// 0 or +0x181): the engine's motion pick (none for the battle's motion types), the running flag (+0x194 bit
+/// 0x20000: run threshold +0x170 < speed +0x154), the velocity from the speed along the heading (+0x168, flag
+/// 0x2000000), the previous place. Then the body pass (ground step, collision push); then the height modes: the
+/// under-water flag (bit 0x20000000: water level < y − 8.5); mode 0 kept above its ground (+0x16c) unless off the
+/// walk mesh (bit 0x80), mode 1 on it; +0x504 0.
+fn battle_bodies_step(
+    battle: &mut crate::battle::Battle,
+    walk_mesh: Option<&walk_mesh::WalkMesh>,
+    water_level: f32,
+    event: u16,
+    remap: &[u32; 64],
+) {
+    use crate::chr::{FLAGS, GROUND, HEIGHT_MODE, SPEED};
+    if battle.effect_pause {
+        return;
+    }
+    let mut chrs: Vec<Option<crate::chr::Chr>> =
+        battle.bodies.slots.iter().map(|s| s.as_ref().map(|body| body.chr.clone())).collect();
+    let eligible = |ch: &crate::chr::Chr| ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0);
+    for ch in chrs.iter_mut().flatten() {
+        if ch.u8(2) == 0 {
+            continue;
+        }
+        let held = ch.u8(0x180) & 0x13;
+        ch.set_u8(0x180, held);
+        if !eligible(ch) {
+            continue;
+        }
+        if ch.u32(FLAGS) & 0x40 == 0 {
+            match ch.u8(0x186) {
+                0 => log::error!("GAP: battle a body's engine motion pick (chr_motion_update) is not ported"),
+                2 => log::error!("GAP: battle a body's water motion pick (Ch_CalcMain) is not ported"),
+                _ => {}
+            }
+        }
+        let speed = ch.f32(SPEED);
+        let running = ch.f32(0x170) < speed;
+        let f = ch.u32(FLAGS);
+        ch.set_u32(FLAGS, if running { f | 0x2_0000 } else { f & !0x2_0000 });
+        if speed == 0.0 {
+            ch.set_f32(0x4c, 0.0);
+            ch.set_f32(0x54, 0.0);
+        } else {
+            let v = (f64::from(speed) * 0.05 * 30.0 * f64::from(FRAME_TIME)) as f32;
+            let h = f64::from(ch.f32(crate::chr::HEADING));
+            ch.set_f32(0x4c, (h.cos() as f32) * v);
+            ch.set_u32(FLAGS, ch.u32(FLAGS) | 0x200_0000);
+            ch.set_f32(0x54, (h.sin() as f32) * v);
+        }
+        for k in 0..4u32 {
+            let v = ch.u32(0xc + k * 4);
+            ch.set_u32(0x1c + k * 4, v);
+        }
+    }
+    let players = vec![false; chrs.len()];
+    let bumped = body_pass(&mut chrs, walk_mesh, event, &players, remap);
+    if !bumped.is_empty() {
+        log::trace!("battle: the bodies {bumped:?} bumped (8764a0) have no field worker");
+    }
+    for ch in chrs.iter_mut().flatten().filter(|ch| eligible(ch)) {
+        let y = ch.f32(0x10);
+        let f = ch.u32(FLAGS);
+        ch.set_u32(FLAGS, if water_level < y - 8.5 { f | 0x2000_0000 } else { f & !0x2000_0000 });
+        match ch.u8(HEIGHT_MODE) {
+            0 => {
+                ch.set_f32(0x504, 0.0);
+                if ch.u32(FLAGS) & 0x80 == 0 && ch.f32(GROUND) < y {
+                    ch.set_f32(0x10, ch.f32(GROUND));
+                }
+            }
+            1 => {
+                ch.set_f32(0x10, ch.f32(GROUND));
+                ch.set_f32(0x504, 0.0);
+            }
+            2 => log::error!("GAP: battle a body's water height mode (2) is not ported"),
+            _ => {}
+        }
+    }
+    for (slot, ch) in battle.bodies.slots.iter_mut().zip(chrs) {
+        if let (Some(body), Some(ch)) = (slot.as_mut(), ch) {
+            body.chr = ch;
+        }
     }
 }
 
@@ -2948,6 +3039,8 @@ impl Event {
             *started = true;
             // The effect loader's tick: the effect files the battle asked for come in.
             self.battle_effect_loads();
+            // The event step's page switch (872bd0 runs in a battle too, before the scripts).
+            self.state.apply_page_switch();
             if let (Some(scripts), Some(battle)) =
                 (self.state.battle_scripts.as_mut(), self.state.battle_state.as_mut())
             {
@@ -2956,7 +3049,20 @@ impl Event {
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // 7972e0's end: the motion upkeep (7aa160).
                 crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
-                // The character engine's step: the bodies' motions play on and fire their events.
+                // The character engine's step (Ch_Anim): the bodies' engine passes (velocity, ground, push,
+                // height), then their motions play on and fire their events.
+                let event = self.state.scene.unwrap_or(0);
+                let mut remap = [0u32; 64];
+                for (k, v) in self.state.engine.id_vars.iter().take(64).enumerate() {
+                    remap[k] = *v as u32;
+                }
+                battle_bodies_step(
+                    battle,
+                    self.state.walk_mesh.as_ref(),
+                    self.state.water_level,
+                    event,
+                    &remap,
+                );
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0]);
                 battle.random = random;

@@ -292,8 +292,9 @@ pub const HOME_DIRECTION: usize = 0x518;
 pub const DIRECTION_SET: usize = 0x512;
 /// The model's gravity mode (+0x34, given to Ch_SetGravMode).
 pub const GRAVITY_MODE: usize = 0x34;
-/// A model switch the record's weapons copy with +0x2b, +0x2e and +0x34 (MsBtlWeaponRegist).
-pub const MODEL_SWITCH: usize = 0x32;
+/// The body follows the walk mesh (+0x32, 1 at the start; Ch_EnMapID while shown; the weapons copy it with
+/// +0x2b, +0x2e and +0x34, MsBtlWeaponRegist).
+pub const MAP_ID: usize = 0x32;
 /// The model's scale (+0x3a0..+0x3a8, 1.0 at the start; 7028 also gives it to the model, 0082b560 mode 7).
 pub const SCALE: usize = 0x3a0;
 /// Times the record is in the input cue (+0xde6), the turn mark a finished wait leaves (+0xde8 = 3), whether

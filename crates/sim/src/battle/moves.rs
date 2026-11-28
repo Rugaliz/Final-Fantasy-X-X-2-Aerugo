@@ -667,11 +667,12 @@ pub fn motion_upkeep(
                 rec.set_u8(0x427, n);
                 if n > 3 {
                     rec.set_u8(0x427, 0);
-                    log::trace!("battle: the body collision (msSetChrBodyHit) is not ported");
+                    super::bodies::set_body_hit(b, slot, 2, 0);
                 }
             } else {
                 rec.set_u8(0x427, 0);
             }
+            let rec = b.records.get_mut(slot);
             rec.set_u8(0x428, 0);
             super::bodies::request_motion(scripts, b, globals, slot as u8, 0, false, 0, 1);
         }

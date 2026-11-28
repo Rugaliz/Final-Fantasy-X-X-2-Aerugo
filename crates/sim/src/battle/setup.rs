@@ -310,7 +310,7 @@ fn full_record_defaults(rec: &mut [u8], slot: usize, special: bool) {
     rec.set_u16(r::IDLE2_CHANCE, 0x2004);
     rec.set_f32(r::ATTACK_START_DISTANCE, 40.0);
     rec.set_u8(r::ATTACK_DEC_SPEED, 0x20);
-    rec.set_u8(r::MODEL_SWITCH, 1);
+    rec.set_u8(r::MAP_ID, 1);
     rec.set_u32(r::ATTACK_OFFSET, 0);
     rec.set_u8(r::HEIGHT_MODE, 1);
     rec.set_u32(r::ATTACK_HEIGHT, 0);

@@ -210,6 +210,7 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             if mode < 0 {
                 rec.set_u8(0xdcb, 0);
                 rec.set_u8(0x1a, 0);
+                super::bodies::set_body_hit(b, i, 3, 1);
             } else {
                 rec.set_u8(0x3d, 1);
             }
@@ -317,6 +318,7 @@ pub fn return_summon(b: &mut Battle, raise: bool) {
         }
         if raise && rec.i32_at(r::HP) < 1 {
             super::turn_status::relife(rec, false, special);
+            super::turn_status::relife_body(b, usize::from(s));
         }
         // 7ae0a0.
         b.records.get_mut(usize::from(s)).set_u8(r::ACTIVE, 0);
@@ -462,6 +464,7 @@ fn positions_after_summon(b: &mut Battle) {
     }
     let summoner = b.globals.summoner;
     if usize::from(summoner) < r::FULL_SLOTS {
+        super::bodies::set_body_hit(b, usize::from(summoner), 3, 0);
         b.records.get_mut(usize::from(summoner)).set_u8(0x4fd, 0xd);
     }
     log::trace!("battle: MsSetChrPosAfterSummon's places, facing and motions are not modelled");

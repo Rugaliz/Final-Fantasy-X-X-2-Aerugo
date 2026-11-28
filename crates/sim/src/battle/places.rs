@@ -177,6 +177,10 @@ pub fn battle_place(b: &Battle, slot: usize) -> Vec4 {
             [0.0; 4]
         });
     let rec = b.records.get(slot);
+    log::trace!(
+        "battle: slot {slot:#x}'s table place ({set}, {kind}, {index}) {p:?}, height {}",
+        rec.f32_at(r::HEIGHT)
+    );
     if (rec.u8_at(r::STATUS_COUNTERS) == 0 && (rec.u8_at(r::DEATH_STATE) == 0 || rec.u8_at(0xde7) != 0))
         || rec.u8_at(0x50d) != 0
     {
@@ -188,6 +192,19 @@ pub fn battle_place(b: &Battle, slot: usize) -> Vec4 {
         p[1] = y;
     }
     p
+}
+
+/// MsGetChrEscapePos: the place table's point of the record's set, kind + 3 and index (no height); none when
+/// the table has none (loud).
+pub fn escape_place(b: &Battle, slot: usize) -> Vec4 {
+    let rec = b.records.get(slot);
+    let (set, kind, index) = (rec.u8_at(0x4fc) as i8, rec.u8_at(r::KIND) as i8, rec.u8_at(0x4fe) as i8);
+    table_place(b, Some(slot), i32::from(set), i32::from(kind) + 3, i32::from(index)).unwrap_or_else(|| {
+        log::error!(
+            "GAP: battle slot {slot:#x}'s escaping place ({set}, {kind} + 3, {index}) is not in the table"
+        );
+        [0.0; 4]
+    })
 }
 
 /// 796ea0: the record's body's place (one carried by another, +0x43f, is not ported); without a body its battle
@@ -219,6 +236,11 @@ pub fn set_body_place(b: &mut Battle, slot: usize, p: Vec4) {
 /// MsSetChrPosReset (796220): the body goes to `p` and starts over there (835730: +0x194 bit 4 unless bit 0).
 pub fn reset_body_place(b: &mut Battle, slot: usize, p: Vec4) {
     set_body_place(b, slot, p);
+    reset_body(b, slot);
+}
+
+/// 835730: the body starts over where it is (+0x194 bit 4 unless bit 0).
+pub fn reset_body(b: &mut Battle, slot: usize) {
     if let Some(body) = b.bodies.get_mut(slot) {
         let f = body.chr.u32(crate::chr::FLAGS);
         if f & 1 == 0 {
