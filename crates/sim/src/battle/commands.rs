@@ -46,6 +46,8 @@ pub struct Commands {
     pub overdrive_result: Option<(i32, f32, f32)>,
     /// The overdrive input window's own state while it is open (the battle menu's).
     pub limit_window: Option<super::limit_windows::Window>,
+    /// The command whose effect plays (MsMagicEffectEnd waits for it): the record and whether it happened.
+    pub effect: Option<(CommandRecord, bool)>,
     /// Copycat failed for the command running (MsBtlReadManage's local_18: nothing to copy, or its items gone).
     pub copy_failed: bool,
 }
@@ -63,6 +65,7 @@ impl Default for Commands {
             overdrive_result: None,
             limit_window: None,
             copy_failed: false,
+            effect: None,
         }
     }
 }
@@ -411,6 +414,10 @@ pub fn run(
     random: &mut crate::field::rng_streams::RngStreams,
     percents: &[[u8; 4]],
 ) {
+    if b.commands.effect.is_some() {
+        effect_end(scripts, b, globals, random);
+        return;
+    }
     if let Some(paused) = b.commands.paused.take() {
         if b.commands.overdrive_window.is_some() {
             b.commands.paused = Some(paused);
@@ -435,7 +442,7 @@ pub fn run(
             };
             super::overdrive::limit_set(&mut ctx, b, slot, result);
         }
-        finish(scripts, b, globals, random, record, happened);
+        b.commands.effect = Some((record, happened));
         return;
     }
     let Some(head) = b.commands.cue.first().copied() else { return };
@@ -489,6 +496,7 @@ pub fn run(
     rec.set_u8(r::COMMAND_INDEX, 0);
     rec.set_u8(r::TURN_ENDS_AT_HITS, 1);
     rec.set_u8(r::CUE_KIND, head[command::KIND]);
+    rec.set_u8(r::COMMAND_RUNNING, 2);
     // 793ef0: every record's motion signals clear.
     for t in 0..r::FULL_SLOTS {
         b.records.get_mut(t).set_u32(r::MOTION_SIGNALS, 0);
@@ -542,6 +550,7 @@ pub fn run(
             happened = b.records.get(usize::from(slot)).u32_at(r::TARGETS) == 0
                 || record.u32_at(0x10 + index * 0x10) != 0;
             if happened {
+                b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_RUNNING, 3);
                 // MsPayGIL: the gil paid comes off what is held (when there is that much).
                 super::hits::pay_gil(&mut globals[0], b.globals.paid_gil);
                 // MsInsertCommandCue (before the effect plays and its hits land): the record's own copy of the
@@ -554,6 +563,9 @@ pub fn run(
                     command_start(b, slot, &cmd, id);
                     let second = record.u16_at(10 + at);
                     super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
+                    std::mem::swap(&mut b.random, random);
+                    command_motion(scripts, b, globals, slot, &cmd, id);
+                    std::mem::swap(&mut b.random, random);
                 }
                 // MsEffectStart's first state: an aeon's entrance trades the party lists back as it plays
                 // (7ade10); a return marks DAT ca14 (its wait in MsMagicEffectEnd, 792ee0, is not modelled).
@@ -589,6 +601,25 @@ pub fn run(
         b.commands.paused = Some((record, happened));
         return;
     }
+    b.commands.effect = Some((record, happened));
+}
+
+/// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
+/// state 0 or 6 (+0xdfb). The message timer (DAT c9d1), the return's wait (DAT ca14) and the poisoned record's
+/// hold (DAT c9d3) are not modelled. Then its rest ([`finish`]).
+fn effect_end(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    random: &mut crate::field::rng_streams::RngStreams,
+) {
+    let Some((record, happened)) = b.commands.effect else { return };
+    let rec = b.records.get(usize::from(record[command::SLOT]));
+    let state = rec.u8_at(r::EFFECT_STATE);
+    if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) {
+        return;
+    }
+    b.commands.effect = None;
     finish(scripts, b, globals, random, record, happened);
 }
 
@@ -610,8 +641,8 @@ fn finish(
     if !b.globals.command_reported {
         b.globals.command_reported = true;
         log::error!(
-            "GAP: battle effects do not play (MsEffectStart, the motions, the camera scripts and effect programs \
-             that release the hits as they play), so every hit lands at the effect's end"
+            "GAP: battle effect programs (MsEffectRead, MsEffectStart) and the command cameras do not play: \
+             the hits they would release land at the effect's end"
         );
     }
     while super::hits::set_damage_all(
@@ -655,8 +686,10 @@ fn finish(
         b.save_param_requests.push(s);
     }
     super::party::command_end(b, usize::from(slot));
-    // MsMagicEffectEnd's end: the record's own copy of the command is cleared.
-    b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
+    // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
+    let rec = b.records.get_mut(usize::from(slot));
+    rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
+    rec.set_u8(r::COMMAND_RUNNING, 0);
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
     std::mem::swap(&mut b.random, random);
@@ -687,12 +720,139 @@ pub mod hit_mode {
     pub const OWN_EFFECT: u8 = 3;
 }
 
+/// MsInsertCommandCue's motion part by the command's motion kind (+0x15): the action entry 7 and 7ac600 for the
+/// kinds without an effect of their own, the costs paid at once (0078e5a0) for those that pay them now, the
+/// command's motion (7ab360 with its wait: 2 for an attack, 0x50 for kind 0x1e, 0x28 / 0x29 for 0xe / 0xf),
+/// then the battle event 0x3d. The effects (MsEffectRead), the special commands' motions, the message timer
+/// (78fea0), the camera (MsAtelRequestMagicCamera) and MsResetChrPos are not ported.
+fn command_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: u8,
+    cmd: &[u8],
+    id: u32,
+) {
+    let s = usize::from(slot);
+    let kind = cmd.u8_at(0x15);
+    // (action entry 7, timer, pay now, motion, +0x3fa)
+    let (action, timer, pay, mut motion, own_motion) = match kind {
+        1 | 0x1e => {
+            near_target(b, s);
+            if b.records.get(s).u32_at(0x4ac) & 0x10 == 0 {
+                (true, true, true, if kind == 0x1e { 0x50 } else { 2 }, u8::from(kind == 0x1e))
+            } else {
+                log::error!("GAP: battle the motion-effect state 0xf (7ab500, MsEffectStart) is not ported");
+                (false, false, true, -1, u8::from(kind == 0x1e))
+            }
+        }
+        0xe => (true, true, true, 0x28, 0),
+        0xf => (true, true, true, 0x29, 0),
+        2 | 0x1c => (false, false, true, -1, 0),
+        3 | 4 | 9..=0xd | 0x10 | 0x11 | 0x16 | 0x19..=0x1b | 0x1d => (false, false, false, -1, 0),
+        0x17 | 0x18 => {
+            near_target(b, s);
+            (false, false, false, -1, 0)
+        }
+        5..=8 | 0x12..=0x15 => {
+            log::error!("GAP: battle the title-window effect state 7 (7ab520, MsEffectStart) is not ported");
+            (false, false, true, -1, 0)
+        }
+        _ => special_motion(b, s, id),
+    };
+    if matches!(kind, 2..=4 | 9..=0x11 | 0x16..=0x1d) && !matches!(kind, 0xe | 0xf) {
+        log::error!("GAP: battle the command's effect (MsEffectRead, magic file) does not load or play");
+    }
+    if matches!(id, 0x3025 | 0x3026) {
+        log::error!("GAP: battle 0x3025 / 0x3026's motion entries (7a07b0 0xe / 0xd) are not run");
+    }
+    let rec = b.records.get_mut(s);
+    if rec.u8_at(r::HIT_MODE) == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0)
+    {
+        rec.set_u16(0xe00, 0xffff);
+        motion = -1;
+    }
+    if action {
+        action_request(scripts, b, globals, slot, 0xff, 7, false, Some(2));
+        let rec = b.records.get_mut(s);
+        for i in 0..3 {
+            let v = rec.u8_at(0x509 + i);
+            rec.set_u8(0x4fc + i, v);
+        }
+    }
+    if pay {
+        pay_costs(b, Some(&mut globals[0]), slot);
+    }
+    if timer {
+        log::trace!("battle: the command's message timer (78fea0, TOBtlScanCommandWH) is not set");
+    }
+    b.records.get_mut(s).set_u8(0x3fa, own_motion);
+    if motion >= 0 {
+        b.records.get_mut(s).set_u8(r::MOTION_VARIANT, 0);
+        log::trace!("battle: MsResetChrPos before the command's motion is not ported");
+        super::bodies::request_motion(scripts, b, globals, slot, motion, true, 1, 1);
+    }
+    b.records.get_mut(s).set_u8(0x3fa, 0);
+    if scripts::request(scripts, b, 0, Some(s), 0x3d).is_none() {
+        log::trace!("battle: no script has event 0x3d for slot {slot:#x}");
+    }
+    log::trace!("battle: the command's camera (MsAtelRequestMagicCamera) is not requested");
+}
+
+/// MsInsertCommandCue's special commands (motion kind 0) by id: (action entry 7, timer, pay now, motion, +0x3fa).
+/// Escape's motion is 0x11 when it works (78a780; +0xdea 4), else 0x37. The other motions (+0xe00, 7a07b0) and
+/// the title-window state (7ab520) are not ported.
+fn special_motion(b: &Battle, slot: usize, id: u32) -> (bool, bool, bool, i32, u8) {
+    let gap = |what: &str| log::error!("GAP: battle {id:#x}'s {what} (MsInsertCommandCue) is not ported");
+    match id {
+        0x3002 => {
+            gap("swap motion (7a07b0 0xb) and the newcomer's place");
+            (false, true, true, -1, 0)
+        }
+        0x3003 => {
+            let works = b.records.get(slot).u8_at(r::AFTER_COMMAND) == super::party::after::ESCAPE;
+            (true, true, true, if works { 0x11 } else { 0x37 }, 0)
+        }
+        0x3004 | 0x3005 => {
+            gap("change motions (+0xe00 0x2f2e, +0xe04 0x82)");
+            (false, false, true, -1, 0)
+        }
+        0x3018 => {
+            gap("flee motion (7a07b0 0xf)");
+            (false, true, true, -1, 0)
+        }
+        0x3021 | 0x3022 | 0x3023 | 0x3054 | 0x3055 => {
+            gap("motion (+0xe04) and title-window state (7ab520)");
+            (false, false, true, -1, 0)
+        }
+        0x3056 | 0x3057 => (false, true, true, -1, 0),
+        0x30ff | 0x3117 | 0x3118 => {
+            gap("facing (msSetEndDir)");
+            (false, true, false, -1, 0)
+        }
+        _ => (true, true, true, -1, 0),
+    }
+}
+
+/// 7af230: how near the attack goes (+0x44a): +0x44b, else 7af0f0 by the targets' places (only with +0x4ac bit
+/// 12; the places are not ported).
+fn near_target(b: &mut Battle, slot: usize) {
+    let rec = b.records.get(slot);
+    let mut v = rec.u8_at(0x44b);
+    if v == 0 && rec.u32_at(0x4ac) & 0x1000 != 0 {
+        log::error!("GAP: battle 7af0f0 (the attack's reach by the targets' places) is not ported");
+        v = 0;
+    }
+    b.records.get_mut(slot).set_u8(0x44a, v);
+}
+
 /// MsInsertCommandCue, the record's part (the motions, effect reading, camera and the special commands are
 /// elsewhere or not ported): the command id (+0xf5c), +0xe1a / +0xe16 / +0xe19 (its sound and hit look at the
 /// signals), the commands run (+0x6df), +0x44a, +0xe14 (flags +0x1a bit 14), falling at it (+0x6ca, flag bit
 /// 22), +0xe0f kept with flag bit 26, then how its hits come (+0x446) and +0x413.
 fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
     let flags = cmd.u32_at(0x1c);
+    b.globals.command_id = id;
     let rec = b.records.get_mut(usize::from(slot));
     rec.set_u16(r::HIT_SOUND, 0xffff);
     rec.set_u16(r::COMMAND_ID, id as u16);
@@ -720,6 +880,36 @@ fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
     rec.set_u8(0x413, u8::from(own));
     if mode == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0) {
         log::trace!("battle: the command's motions (+0xe00) are not chosen");
+    }
+}
+
+/// 0078e5a0: the command's MP (+0x6cc) and overdrive (+0x6cd) are paid; an overdrive paid gives an aeon its
+/// own charge back from the call (MsUseChrMpLimit) and counts Tidus's techniques (MsLimitTidusLearn).
+pub fn pay_costs(b: &mut Battle, save: Option<&mut [u8]>, slot: u8) {
+    let rec = b.records.get_mut(usize::from(slot));
+    let mp = r::clamp(rec.i32_at(r::MP) - i32::from(rec.u8_at(0x6cc)), 0, 9999);
+    rec.set_i32(r::MP, mp);
+    let od = r::clamp(
+        i32::from(rec.u8_at(r::OVERDRIVE)) - i32::from(rec.u8_at(0x6cd)),
+        0,
+        i32::from(rec.u8_at(r::OVERDRIVE_MAX)),
+    );
+    rec.set_u8(r::OVERDRIVE, od as u8);
+    let paid_overdrive = rec.u8_at(0x6cd) != 0;
+    if paid_overdrive && rec.u8_at(0x5bf) != 0 {
+        rec.set_u8(0x5bf, 0);
+        let v = rec.u8_at(0x5be);
+        rec.set_u8(r::OVERDRIVE, v);
+    }
+    rec.set_u16(0x6cc, 0);
+    if paid_overdrive {
+        match save {
+            Some(save) => super::overdrive::tidus_learn(b, save, slot),
+            None if slot == 0 => {
+                log::error!("GAP: battle Tidus's overdrive use dropped with its input (no save at hand)")
+            }
+            None => {}
+        }
     }
 }
 
@@ -809,35 +999,7 @@ pub fn delete_input(
         let v = rec.u8_at(r::CTB).wrapping_add(cost);
         rec.set_u8(r::CTB, v);
         super::turn_status::after_action(b, usize::from(slot));
-        let rec = b.records.get_mut(usize::from(slot));
-        // 0078e5a0: the command's MP and overdrive are paid.
-        let mp = r::clamp(rec.i32_at(r::MP) - i32::from(rec.u8_at(0x6cc)), 0, 9999);
-        rec.set_i32(r::MP, mp);
-        let od = r::clamp(
-            i32::from(rec.u8_at(r::OVERDRIVE)) - i32::from(rec.u8_at(0x6cd)),
-            0,
-            i32::from(rec.u8_at(r::OVERDRIVE_MAX)),
-        );
-        rec.set_u8(r::OVERDRIVE, od as u8);
-        let paid_overdrive = rec.u8_at(0x6cd) != 0;
-        if paid_overdrive {
-            // MsUseChrMpLimit: an aeon's own overdrive back from the call.
-            if rec.u8_at(0x5bf) != 0 {
-                rec.set_u8(0x5bf, 0);
-                let v = rec.u8_at(0x5be);
-                rec.set_u8(r::OVERDRIVE, v);
-            }
-        }
-        rec.set_u16(0x6cc, 0);
-        if paid_overdrive {
-            match save {
-                Some(save) => super::overdrive::tidus_learn(b, save, slot),
-                None if slot == 0 => {
-                    log::error!("GAP: battle Tidus's overdrive use dropped with its input (no save at hand)")
-                }
-                None => {}
-            }
-        }
+        pay_costs(b, save, slot);
         let rec = b.records.get_mut(usize::from(slot));
         // A poisoned record on the field, standing, is marked to take its poison as its command ends.
         if poison_mark

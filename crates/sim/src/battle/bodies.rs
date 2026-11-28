@@ -1,0 +1,505 @@
+//! The battle's bodies: each record's character object (MsBtlChrRegist) with its model's motion lists and a
+//! motion player on the character engine's motion groups, the motion scripts the records run (7ab360), the
+//! read processes that start them (MsBtlReadPlayerProcess, MsBtlReadMonsterProcess), the motion natives (7007,
+//! 7008, 7016) and the frame step that fires the motions' events (Ch_MotEvent: event 5 is the motion signal).
+//!
+//! The motion of a number comes from the model's chr data (+4): its lists 5–8 by the record's motion set (DAT
+//! c49784 = 5, 6, 7, 8), each a motion id by number, else list 5's first. The battle model (+8) gives the motion
+//! file, `resident<set>.mgrp`.
+
+use std::sync::Arc;
+
+use super::Battle;
+use super::records::{self as r, Fields};
+use super::scripts::{self, BattleScripts, Target};
+use crate::field::motion_engine::{Groups, Player, Relation};
+use crate::field::rng_streams::RngStreams;
+
+/// What a model's chr data gives the battle: its joints, its motion lists 5–8 and its joint relations.
+#[derive(Debug, Clone, Default)]
+pub struct ModelData {
+    pub joints: usize,
+    pub lists: Option<[Vec<u32>; 4]>,
+    pub relations: Vec<Arc<Relation>>,
+}
+
+/// A record's character object.
+#[derive(Debug, Clone)]
+pub struct Body {
+    pub model: u16,
+    pub data: ModelData,
+    pub player: Player,
+}
+
+/// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
+#[derive(Debug, Clone, Default)]
+pub struct Bodies {
+    pub slots: Vec<Option<Body>>,
+    pub groups: Groups,
+    /// The motion speed table (DAT 112a954, MsSetMotBinAddress) is missing: reported once.
+    speed_table_reported: bool,
+}
+
+impl Bodies {
+    pub fn get(&self, slot: usize) -> Option<&Body> {
+        self.slots.get(slot).and_then(Option::as_ref)
+    }
+
+    pub fn get_mut(&mut self, slot: usize) -> Option<&mut Body> {
+        self.slots.get_mut(slot).and_then(Option::as_mut)
+    }
+}
+
+/// MsBtlChrRegist, the body: a record without one gets one for `model` (Ch_Allocate) with the motion speed
+/// set (+0x400). The places, sizes, weights, shading, visibility and the motion speed table are not ported.
+pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
+    if b.bodies.slots.len() < r::FULL_SLOTS {
+        b.bodies.slots.resize(r::FULL_SLOTS, None);
+    }
+    if b.bodies.get(slot).is_none() {
+        let player = Player::new(data.joints);
+        b.bodies.slots[slot] = Some(Body { model, data, player });
+    }
+    let speed = b.records.get(slot).u16_at(r::MOTION_SPEED) as i16;
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.player.speed = speed;
+    }
+    log::trace!(
+        "battle: slot {slot:#x}'s place, size, weight, shading and look (MsBtlChrRegist) are not set"
+    );
+    if !b.bodies.speed_table_reported {
+        b.bodies.speed_table_reported = true;
+        log::error!(
+            "GAP: battle the motion speed table (DAT 112a954, MsSetMotBinAddress) is not read: motions start \
+             without its blends"
+        );
+    }
+}
+
+/// ms_motion_trans: a motion number as the record plays it: 1 its idle motion (+0x3f1); 2–5, 0xc and 0xd by its
+/// motion variant (+0x408, the second +0x409 for 0xc / 0xd); 6 0x5d; 0x82 0x2a while motion 0x29 plays.
+pub fn motion_number(rec: &[u8], number: i32) -> i32 {
+    let variant = rec.u8_at(r::MOTION_VARIANT);
+    let by = |variant: u8, normal: i32, others: [i32; 4]| match variant {
+        2..=5 => others[usize::from(variant - 2)],
+        _ => normal,
+    };
+    match number {
+        1 => i32::from(rec.u8_at(r::IDLE_MOTION)),
+        2 => match variant {
+            1 => -1,
+            v => by(v, 0x58, [0xb0, 0xb8, 0xc0, 200]),
+        },
+        3 => match variant {
+            1 => 0x5c,
+            v => by(v, 0x59, [0xb1, 0xb9, 0xc1, 0xc9]),
+        },
+        6 => 0x5d,
+        4 => by(variant, 0x5a, [0xb2, 0xba, 0xc2, 0xca]),
+        0xc => by(rec.u8_at(r::MOTION_VARIANT2), 0x5a, [0xb2, 0xba, 0xc2, 0xca]),
+        5 => by(variant, 0x5b, [0xb3, 0xbb, 0xc3, 0xcb]),
+        0xd => by(rec.u8_at(r::MOTION_VARIANT2), 0x5b, [0xb3, 0xbb, 0xc3, 0xcb]),
+        0x82 if rec.u8_at(r::MOTION_NUMBER) == 0x29 => 0x2a,
+        n => n,
+    }
+}
+
+/// 837d00 for a model with motion lists (block +0x70 bit 0): the motion id of `number` in the list of the
+/// motion set, else (set ≠ 0) list 5's first.
+fn motion_id(data: &ModelData, set: i8, number: i32) -> Option<i32> {
+    let Some(lists) = &data.lists else {
+        log::error!(
+            "GAP: battle a model without motion lists (its key tables, block +0x108) plays no motion"
+        );
+        return None;
+    };
+    let Ok(mut set) = usize::try_from(set) else { return None };
+    if set >= lists.len() {
+        log::error!("GAP: battle motion set {set} (DAT c49784 beyond lists 5–8) is not ported");
+        return None;
+    }
+    let mut number = number;
+    loop {
+        let list = &lists[set];
+        if list.is_empty() {
+            return None;
+        }
+        if let Some(&id) = usize::try_from(number).ok().and_then(|n| list.get(n))
+            && id != 0
+        {
+            return Some(id as i32);
+        }
+        if set == 0 {
+            return None;
+        }
+        set = 0;
+        number = 0;
+    }
+}
+
+/// MsCalcMotionSpeed: the motion speed factor in eighths (+0x406): a part's is its owner's; a falling record's
+/// 0; under status bit 11 with no +0x5c6, 0 unless a motion runs or +0x508; 0x10 with +0x613; 4 with +0x614 in
+/// motions 0x10–0x2a; else 8. The speed is the record's own (+0x402 while +0x404 is 1) or the base × the factor;
+/// a change goes to the body (+0x400). Returns the speed.
+pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
+    let rec = b.records.get(slot);
+    let factor = if rec.u8_at(r::IS_PART) != 0 {
+        b.records.get(usize::from(rec.u8_at(r::FILE_SLOT))).u8_at(r::MOTION_SPEED_FACTOR)
+    } else if rec.u8_at(r::FALLING) != 0 {
+        0
+    } else if rec.u16_at(r::STATUS) & 0x800 != 0 && rec.u8_at(0x5c6) == 0xff {
+        if rec.u8_at(r::MOTION_RUNNING) == 0 && rec.u8_at(0x508) == 0 { 0 } else { 8 }
+    } else if rec.u8_at(0x613) != 0 {
+        0x10
+    } else if rec.u8_at(0x614) != 0 && rec.u8_at(r::MOTION_NUMBER).wrapping_sub(0x10) < 0x1b {
+        4
+    } else {
+        8
+    };
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(r::MOTION_SPEED_FACTOR, factor);
+    let speed = if rec.u8_at(r::USES_OWN_MOTION_SPEED) == 1 {
+        rec.u16_at(r::OWN_MOTION_SPEED)
+    } else {
+        ((u32::from(rec.u16_at(r::MOTION_SPEED_BASE)) * u32::from(factor)) >> 3) as u16
+    };
+    let shown = rec.u8_at(r::DISPLAY_READY) != 0;
+    if speed != rec.u16_at(r::MOTION_SPEED)
+        && shown
+        && let Some(body) = b.bodies.get_mut(slot)
+    {
+        log::trace!("battle: the texture animation's pause (83d070) is not ported");
+        body.player.speed = speed as i16;
+        b.records.get_mut(slot).set_u16(r::MOTION_SPEED, speed);
+    }
+    speed
+}
+
+/// atel_btl_play_motion (7007): the record plays its motion `number` (bit 15: without a blend) unless its
+/// motions are held. Returns the motion's length in frames at its speed (×256), or 1.
+pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
+    let slot = usize::from(slot);
+    if slot >= r::FULL_SLOTS {
+        return 1;
+    }
+    b.records.get_mut(slot).set_u8(r::MOTION_STARTING, 1);
+    let rec = b.records.get(slot);
+    if b.bodies.get(slot).is_none() || rec.u8_at(r::DISPLAY_READY) == 0 {
+        log::trace!("battle: slot {slot:#x} motion {number:#x}: no body or not shown");
+        return 1;
+    }
+    let translated = motion_number(rec, number & !0x8000);
+    log::trace!("battle: the effects' held bodies (DAT 1133398, magic 0x1b2 / 0x262) are not checked");
+    if rec.u8_at(r::MOTIONS_HELD) != 0 || translated < 0 {
+        log::trace!("battle: slot {slot:#x} motion {number:#x}: held or none ({translated})");
+        return 1;
+    }
+    let set = rec.u8_at(r::MOTION_SET) as i8;
+    let blends = rec.u32_at(0x4ac) & 0x80 == 0;
+    let groups = &b.bodies.groups;
+    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return 1 };
+    body.player.stop();
+    if let Some(id) = motion_id(&body.data, set, translated) {
+        body.player.set_motion(groups, body.model, &body.data.relations, id);
+    }
+    // Ch_MotionSetNextHokan(0) (a blended start keeps it unless +0x4ac bit 7) and Ch_MotionSetHokan with
+    // MsMotionSpeedSetNormal's blend, 0 without the speed table; bit 15 sets both to 0.
+    if number & 0x8000 != 0 || blends {
+        body.player.next_blend = 1;
+    }
+    body.player.blend = 0;
+    body.player.unblend();
+    let rec = b.records.get_mut(slot);
+    if rec.u8_at(0x405) != 0 {
+        rec.set_u8(0x405, 0);
+        log::trace!("battle: 7aa280 after a motion is not ported");
+    }
+    rec.set_u8(r::MOTION_NUMBER, translated as u8);
+    rec.set_u8(0x40a, flag);
+    motion_speed(b, slot);
+    let length = b.bodies.get(slot).map_or(-1, |body| body.player.sequence_length());
+    log::trace!("battle: slot {slot:#x} plays motion {number:#x} ({translated:#x}): length {length}");
+    if length > 0 {
+        let rec = b.records.get(slot);
+        let speed = if rec.u8_at(r::USES_OWN_MOTION_SPEED) == 1 {
+            u32::from(rec.u16_at(r::OWN_MOTION_SPEED))
+        } else {
+            (u32::from(rec.u16_at(r::MOTION_SPEED_BASE)) * u32::from(rec.u8_at(r::MOTION_SPEED_FACTOR))) >> 3
+        };
+        let frames = if speed != 0 { (length << 8) / speed as i32 } else { length };
+        b.records.get_mut(slot).set_u8(r::MOTION_STARTING, 0);
+        return frames;
+    }
+    1
+}
+
+/// 7008: whether the record's motion wait is over (5) or goes on (0): held motions keep it waiting; it ends once
+/// the body stops playing, or at once while the motion's length is not known.
+pub fn motion_wait(b: &Battle, slot: u8) -> u32 {
+    let slot = usize::from(slot);
+    if slot >= r::FULL_SLOTS {
+        return 5;
+    }
+    let rec = b.records.get(slot);
+    if rec.u8_at(r::MOTIONS_HELD) != 0 {
+        return 0;
+    }
+    match b.bodies.get(slot) {
+        Some(body) if body.player.playing && rec.u8_at(r::MOTION_STARTING) == 0 => 0,
+        _ => 5,
+    }
+}
+
+/// MsTerminateMotion: the record's motion script is over (+0x432 / +0x433, +0x43e, +0x404 cleared; an effect
+/// in state 2 goes on to 3).
+pub fn terminate_motion(rec: &mut [u8]) {
+    rec.set_u16(r::MOTION_RUNNING, 0);
+    rec.set_u8(0x43e, 0);
+    rec.set_u16(r::USES_OWN_MOTION_SPEED, 0);
+    if rec.u8_at(r::EFFECT_STATE) == 2 {
+        rec.set_u8(r::EFFECT_STATE, 3);
+    }
+}
+
+/// 7ab360: the record runs its motion script `motion` (an entry of its space slot + 5, else the shared space 3;
+/// a monster's 0x40 then 4 from its own script, the battle's space 4 (with +0x39 = 1) or 3). With `wait` the
+/// command waits for it (+0xdf2 = `command_wait`, +0x432). Mode 1 runs it at once. Returns whether a script
+/// has it; without one the waits clear again.
+#[allow(clippy::too_many_arguments)]
+pub fn request_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: u8,
+    motion: i32,
+    wait: bool,
+    command_wait: u8,
+    mode: u8,
+) -> bool {
+    let s = usize::from(slot);
+    if motion < 0 || s >= r::FULL_SLOTS {
+        return false;
+    }
+    let rec = b.records.get_mut(s);
+    let (kept_50d, kept_448) = (rec.u8_at(0x50d), rec.u8_at(0x448));
+    let v = rec.u8_at(0x3fa);
+    rec.set_u8(0x3fb, v);
+    rec.set_u8(0x50d, 0);
+    rec.set_u8(0x448, 0);
+    rec.set_u8(r::HIT_SIGNALS, 0);
+    if rec.u8_at(0x414) != 0 {
+        rec.set_u32(r::MOTION_SIGNALS, 0xffff_ffff);
+    }
+    if wait {
+        rec.set_u8(r::COMMAND_MOTION, command_wait);
+        rec.set_u8(r::MOTION_RUNNING, 1);
+    }
+    let entry = motion as usize;
+    let own = s + 5;
+    let targets: Vec<(Target, usize, usize)> = if r::is_monster_slot(s) {
+        let shared = if b.records.get(s).u8_at(0x39) == 1 { 4 } else { 3 };
+        vec![
+            (Target::Monster(s), 0x40, entry),
+            (Target::BattleScript(1), shared, entry),
+            (Target::Monster(s), 4, entry),
+            (Target::BattleScript(0), shared, entry),
+        ]
+    } else {
+        vec![
+            (Target::BattleScript(1), own, entry),
+            (Target::BattleScript(1), 3, entry),
+            (Target::BattleScript(0), own, entry),
+            (Target::BattleScript(0), 3, entry),
+        ]
+    };
+    let asked = scripts::request_exe(scripts, b, Target::BattleScript(0), own, &targets);
+    log::trace!("battle: slot {s:#x} motion script {motion:#x}: worker {asked:?}");
+    match asked {
+        Some(worker) => {
+            if mode & 3 == 1 {
+                scripts::run_now(scripts, b, globals, worker);
+            }
+            if !wait {
+                b.records.get_mut(s).set_u8(r::MOTION_RUNNING, 0);
+            }
+            true
+        }
+        None => {
+            let rec = b.records.get_mut(s);
+            rec.set_u8(0x448, kept_448);
+            rec.set_u8(0x50d, kept_50d);
+            if wait {
+                rec.set_u8(r::COMMAND_MOTION, 0);
+                terminate_motion(rec);
+            }
+            false
+        }
+    }
+}
+
+/// MsEffectResetMotionDisable: an effect's hold on the record's motions ends (+0xf5e bit 1, +0x3f2 / +0x3f3 =
+/// 0xff / 0, +0xdf2, MsTerminateMotion).
+fn reset_motion_disable(rec: &mut [u8]) {
+    if rec.u8_at(r::MOTIONS_HELD) == 0 {
+        return;
+    }
+    let v = rec.u8_at(r::DAMAGE_FLAGS) & 0xfd;
+    rec.set_u8(r::DAMAGE_FLAGS, v);
+    rec.set_u16(0x3f2, 0xff);
+    rec.set_u8(r::COMMAND_MOTION, 0);
+    terminate_motion(rec);
+}
+
+/// The read process's common start (MsBtlReadPlayerProcess / MsBtlReadMonsterProcess): shown (+0x38), the body,
+/// the appear action (entry 5) and motion 0x27.
+fn read_process(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: u8,
+    body: Option<(u16, ModelData)>,
+) {
+    let s = usize::from(slot);
+    b.records.get_mut(s).set_u8(r::DISPLAY_READY, 1);
+    reset_motion_disable(b.records.get_mut(s));
+    if let Some((model, data)) = body {
+        register(b, s, model, data);
+    }
+    super::commands::action_request(scripts, b, globals, slot, 0xff, 5, false, Some(2));
+    request_motion(scripts, b, globals, slot, 0x27, false, 0, 1);
+}
+
+/// MsBtlReadPlayerProcess(slot, `kind`): the character is shown (+0x40 = 1, +0x38), registered unless kind 2
+/// registered it already, appears (entry 5, motion 0x27) and takes its stance (motion 0x31; 0x32 escaping, kind
+/// 6; 0x39 for kind 10; none for kind 8), its weak state set.
+pub fn read_player(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: u8,
+    kind: u8,
+    body: Option<(u16, ModelData)>,
+) {
+    let s = usize::from(slot);
+    let rec = b.records.get_mut(s);
+    rec.set_f32(0x40, 1.0);
+    rec.set_u8(0xdfc, 0);
+    rec.set_i32(0x6fc, -1);
+    if s < 8 {
+        log::trace!("battle: the character's bound effects (op_et_bindeff2) are not ported");
+    }
+    read_process(scripts, b, globals, slot, if kind != 2 { body } else { None });
+    let mut stance = 0x31;
+    match kind {
+        6 => {
+            let rec = b.records.get_mut(s);
+            rec.set_u16(r::MOTION_SPEED, 0xffff);
+            rec.set_u8(r::MOTION_NUMBER, 0xff);
+            rec.set_u8(0x41c, 1);
+            log::trace!("battle: the escaping place (MsGetChrEscapePos) is not set");
+            stance = 0x32;
+        }
+        8 => {
+            b.records.get_mut(s).set_u8(r::MOTION_NUMBER, 0xff);
+            log::trace!(
+                "battle: the body collision and the battle place (msSetChrBodyHit, MsGetChrBtlPos) are not set"
+            );
+            stance = 0;
+        }
+        10 => {
+            let rec = b.records.get_mut(s);
+            rec.set_u8(r::MOTION_NUMBER, 0xff);
+            rec.set_u16(r::MOTION_SPEED, 0xffff);
+            stance = 0x39;
+        }
+        _ => {}
+    }
+    let rec = b.records.get_mut(s);
+    rec.set_u8(0x44f, 0);
+    let special = b.special();
+    super::setup::weak_state(b.records.get_mut(s), special);
+    if b.records.get(s).u8_at(r::FALLING) == 0 {
+        log::error!("GAP: battle MsMotionPosCheck (+0x508 at the stance) is not ported");
+        request_motion(scripts, b, globals, slot, stance, false, 0, 1);
+    } else {
+        b.records.get_mut(s).set_u8(0x508, 0);
+        if kind == 10 {
+            log::trace!("battle: the character's look (MsSetChrVisibleAppear) is not set");
+        }
+    }
+}
+
+/// MsBtlReadMonsterProcess: a monster in the formation and present is shown (+0x38), numbered among its kind
+/// (+0x5c3 by +0x5c2 with +0xdd7), registered, appears (entry 5, motion 0x27) and takes its stance (motion 0;
+/// 0x31 with +0x43d bit 1, its motion number 0xff and +0x433 set).
+pub fn read_monster(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: u8,
+    body: Option<(u16, ModelData)>,
+) {
+    let s = usize::from(slot);
+    let rec = b.records.get(s);
+    if rec.u16_at(r::CHARACTER) == 0xffff || rec.u8_at(r::PRESENT) == 0 {
+        return;
+    }
+    if rec.u8_at(0xdd7) != 0 {
+        let counter = match rec.u8_at(0x5c2) {
+            0x14 => Some(0),
+            0x15 => Some(1),
+            0x16 => Some(2),
+            0x17 => None,
+            _ => Some(3),
+        };
+        let n = match counter {
+            Some(k @ 0..=2) => {
+                let n = b.monster_numbers[k];
+                b.monster_numbers[k] = n.wrapping_add(1);
+                n
+            }
+            Some(_) => 1,
+            None => 0,
+        };
+        b.records.get_mut(s).set_u8(0x5c3, n);
+    }
+    read_process(scripts, b, globals, slot, body);
+    let stance = if b.records.get(s).u8_at(0x43d) & 2 == 0 {
+        log::trace!("battle: the monster's fade-in (MsSetChrTransparentVisible) is not shown");
+        0
+    } else {
+        let rec = b.records.get_mut(s);
+        rec.set_u8(r::MOTION_NUMBER, 0xff);
+        rec.set_u8(0x433, 1);
+        0x31
+    };
+    request_motion(scripts, b, globals, slot, stance, false, 0, 1);
+}
+
+/// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
+/// (Ch_MotEvent): 5 the record's motion signal (7b74d0); sounds (1), the callback (2) and the texture
+/// animations (3) are not ported.
+pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8]) {
+    let mut fired = Vec::new();
+    for (slot, body) in b.bodies.slots.iter_mut().enumerate() {
+        let Some(body) = body else { continue };
+        body.player.frame(None);
+        let mut events = Vec::new();
+        body.player.events(&mut events);
+        for e in events {
+            fired.push((slot, e));
+        }
+    }
+    for (slot, e) in fired {
+        match e.kind {
+            5 => {
+                log::trace!("battle: slot {slot:#x}'s motion signal {:#x}", e.id);
+                super::hits::motion_signal(b, slot, i32::from(e.id as i16), random, save)
+            }
+            1 => log::trace!("battle: motion sound {:#x} of slot {slot:#x} (Ch_Sound) is not played", e.id),
+            2 => log::trace!("battle: the body's motion callback ({:#x}) is not ported", e.id),
+            3 => log::trace!("battle: the body's texture animation {:#x} is not ported", e.id),
+            _ => {}
+        }
+    }
+}

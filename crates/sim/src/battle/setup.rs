@@ -98,6 +98,8 @@ pub fn start(
         finished: None,
         random: Default::default(),
         hit_log: Vec::new(),
+        bodies: Default::default(),
+        monster_numbers: [0; 3],
         pending_events: Vec::new(),
         messages: Vec::new(),
         command_lists: Default::default(),

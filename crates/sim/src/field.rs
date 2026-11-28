@@ -2925,6 +2925,10 @@ impl Event {
             {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
+                // The character engine's step: the bodies' motions play on and fire their events.
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0]);
+                battle.random = random;
                 // 790c10: the turn order (790fb0), the command choice (792a90), the command run (MsBtlReadManage).
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle, &mut globals[0]);
@@ -3131,14 +3135,98 @@ impl Event {
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
         let globals = &mut self.vm.memory.global;
         crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
-        for entry in [0x18, 0x75, 0x76, 0x7c] {
-            if crate::battle::scripts::request(&mut scripts, &battle, 0, None, entry).is_none() {
-                log::trace!("battle entry {entry:#x}: no script has it");
-            }
-        }
+        self.battle_read_steps(&mut scripts, &mut battle);
         self.state.battle_state = Some(Box::new(battle));
         self.state.battle_scripts = Some(Box::new(scripts));
         Ok(())
+    }
+
+    /// MsBattleExe's read steps from 10 (783020) as the read cue (MsBtlReadCueManage) loads at once: step 10's
+    /// event 0x18 and motion 0x3f of the party on the field; step 0xb the party's chr data and bodies (process 1,
+    /// MsBtlChrRegist); step 0xc event 0x75; step 0xe the monsters' chr data and motion files (process 3,
+    /// MsBtlReadMonsterProcess); step 0xf event 0x76; step 0x13 the party's motion files (process 2,
+    /// MsBtlReadPlayerProcess); then event 0x7c. Weapons (MsBtlReadCueRegistWeapon) are not read.
+    fn battle_read_steps(
+        &mut self,
+        scripts: &mut crate::battle::scripts::BattleScripts,
+        battle: &mut crate::battle::Battle,
+    ) {
+        use crate::battle::records::{self as r, Fields};
+        let event =
+            |scripts: &mut crate::battle::scripts::BattleScripts, battle: &crate::battle::Battle, e| {
+                if crate::battle::scripts::request(scripts, battle, 0, None, e).is_none() {
+                    log::trace!("battle entry {e:#x}: no script has it");
+                }
+            };
+        event(scripts, battle, 0x18);
+        for slot in 0..r::PARTY_SLOTS {
+            if battle.records.get(slot).u8_at(r::ACTIVE) != 0 {
+                let globals = &mut self.vm.memory.global;
+                crate::battle::bodies::request_motion(
+                    scripts, battle, globals, slot as u8, 0x3f, false, 0, 1,
+                );
+            } else {
+                log::trace!("battle: slot {slot:#x}'s look (MsSetChrVisibleAppear) is not set");
+            }
+        }
+        // Step 0xb.
+        for slot in 0..r::PARTY_SLOTS {
+            if battle.records.get(slot).u8_at(r::ACTIVE) != 0 {
+                let model = battle.records.get(slot).u32_at(r::MODEL) as u16;
+                let data = self.battle_model_data(model);
+                crate::battle::bodies::register(battle, slot, model, data);
+            }
+        }
+        log::error!(
+            "GAP: battle the weapons' models (MsBtlReadCueRegistWeapon, MsBtlWeaponRegist) are not read"
+        );
+        event(scripts, battle, 0x75);
+        // Step 0xe.
+        battle.monster_numbers = [0; 3];
+        for slot in r::FIRST_MONSTER..r::FIRST_MONSTER + r::MONSTERS {
+            let rec = battle.records.get(slot);
+            if rec.u16_at(r::CHARACTER) == 0xffff || rec.u8_at(r::PRESENT) == 0 {
+                continue;
+            }
+            let (model, motions) = (rec.u32_at(r::MODEL) as u16, rec.u32_at(r::BATTLE_MODEL) as u16);
+            let data = self.battle_model_data(model);
+            self.battle_motion_file(battle, slot, motions);
+            let globals = &mut self.vm.memory.global;
+            crate::battle::bodies::read_monster(scripts, battle, globals, slot as u8, Some((model, data)));
+        }
+        event(scripts, battle, 0x76);
+        // Step 0x13.
+        for slot in 0..r::PARTY_SLOTS {
+            if battle.records.get(slot).u8_at(r::ACTIVE) != 0 {
+                let motions = battle.records.get(slot).u32_at(r::BATTLE_MODEL) as u16;
+                self.battle_motion_file(battle, slot, motions);
+                let globals = &mut self.vm.memory.global;
+                crate::battle::bodies::read_player(scripts, battle, globals, slot as u8, 2, None);
+            }
+        }
+        event(scripts, battle, 0x7c);
+    }
+
+    /// chr_data_read for the battle: the model's joints, motion lists and joint relations.
+    fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
+        self.state.model_data(model);
+        crate::battle::bodies::ModelData {
+            joints: self.state.model_joints.get(&model).copied().unwrap_or(0),
+            lists: self.state.model_motion_lists.get(&model).cloned().flatten(),
+            relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// The read cue's motion file (kind 2): `resident<set>.mgrp` of the battle model, read when the record reads
+    /// its own file (+0x11) and bound (836870); the battle's bodies play from the engine's groups.
+    fn battle_motion_file(&mut self, battle: &mut crate::battle::Battle, slot: usize, model: u16) {
+        use crate::battle::records::{self as r, Fields};
+        let rec = battle.records.get(slot);
+        if model != 0 && rec.u8_at(r::OWN_FILE) != 0 {
+            let set = rec.u8_at(r::MOTION_SET) as i8;
+            self.state.read_motion_file((0, u16::from(set as u8), model));
+        }
+        battle.bodies.groups = self.state.motion_groups.clone();
     }
 
     /// The running battle's records once set up.
@@ -3205,6 +3293,12 @@ impl Event {
     }
 
     /// The natives the battle's scripts called that are not ported yet (id, calls).
+    /// The battle machine's faults (worker, pc, fault).
+    pub fn battle_faults(&self) -> Vec<String> {
+        let Some(s) = &self.state.battle_scripts else { return Vec::new() };
+        s.machine.as_ref().map_or(Vec::new(), |vm| vm.faults.iter().map(|f| format!("{f:?}")).collect())
+    }
+
     pub fn battle_missing_natives(&self) -> Vec<(u16, u32)> {
         let Some(s) = &self.state.battle_scripts else { return Vec::new() };
         let c = &s.natives.coverage;

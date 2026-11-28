@@ -67,6 +67,8 @@ pub struct BattleGlobals {
     pub positions_wait: bool,
     /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
     pub poisoned: u8,
+    /// The id of the command running (DAT c8d8, MsInsertCommandCue).
+    pub command_id: u32,
     /// Frames the turn order waits after a turn ended at its hits (DAT c9d0: 6 from 78d980, one off a frame).
     pub settle_frames: u8,
     /// Battle 0x159/0: slot 0x14 has been hit, so slot 0x15 cannot fall (DAT c421ec, kept by 78e230).
@@ -97,6 +99,7 @@ impl Default for BattleGlobals {
             summoner: 0xff,
             poisoned: 0xff,
             settle_frames: 0,
+            command_id: 0,
             escape_rule: 0,
             paid_gil: 0,
             copied_command: [0; 0x48],
@@ -546,6 +549,41 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
     taken
 }
 
+/// A byte of the worker's own record (0 without one).
+fn own_byte(b: &Battle, c: &NativeCall<'_>, at: usize) -> Value {
+    let slot = usize::from(own_slot(b, c));
+    Value::Int(if has_record(slot) { i32::from(b.records.get(slot).u8_at(at)) } else { 0 })
+}
+
+/// btl_get_chr_fstat (7b2c90): the record's motion distances and speeds, 9 the model parameter; the start
+/// distance, the offset and the model parameter are 10 more when the next hit of its command missed (result 1).
+fn get_float_stat(b: &Battle, slot: u8, stat: i32) -> f32 {
+    let s = usize::from(slot);
+    if !has_record(s) {
+        return 0.0;
+    }
+    let rec = b.records.get(s);
+    let v = match stat {
+        0 => rec.f32_at(r::ATTACK_START_DISTANCE),
+        1 => rec.f32_at(r::ATTACK_OFFSET),
+        2 => return rec.f32_at(r::BACK_JUMP_DISTANCE),
+        3 => return rec.f32_at(r::RUN_SPEED),
+        4 => return rec.f32_at(r::RUN_RETURN_SPEED),
+        5 => return rec.f32_at(r::RUN_FIRST_SPEED),
+        6 => return rec.f32_at(r::RUN_ACCELERATION),
+        7 => return rec.f32_at(r::WEIGHT),
+        8 => return rec.f32_at(r::ATTACK_HEIGHT),
+        9 => rec.f32_at(r::MODEL_PARAMETER),
+        _ => return 0.0,
+    };
+    if stat == 9 {
+        return v;
+    }
+    let m = select(b, slot, -0x10, false, true);
+    let first = (0..r::FULL_SLOTS).find(|&t| m >> t & 1 != 0).unwrap_or(0xff);
+    if super::hits::damage_result(b, s, first).0 == 1 { v + 10.0 } else { v }
+}
+
 /// btl_set_chr_fstat (7b4a90): the record's motion distances and speeds; 9 the model parameter (the model's
 /// own copy is not set, 0082b880).
 fn set_float_stat(b: &mut Battle, slot: u8, stat: i32, v: f32) {
@@ -664,6 +702,190 @@ pub fn register(n: &mut Natives<Battle>) {
         0x7001,
         call(|b, c| {
             b.globals.unread_script_flag = c.stack.pop_int() & 1 != 0;
+            Value::Int(0)
+        }),
+    );
+    // 7007(motion): the worker's record plays the motion (atel_btl_play_motion); its length at its speed.
+    n.register(
+        0x7007,
+        call(|b, c| {
+            let motion = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            Value::Int(super::bodies::play_motion(b, slot, motion, 0))
+        }),
+    );
+    // 7008: wait for the worker's record's motion to end.
+    n.register(
+        0x7008,
+        Native { init: None, wait: Some(|b, c| super::bodies::motion_wait(b, own_slot(b, c))), result: None },
+    );
+    // 7016(v): the worker's record's motion script is over (MsTerminateMotion) unless its motions are held;
+    // +0x3f2 = v.
+    n.register(
+        0x7016,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) && b.records.get(usize::from(slot)).u8_at(r::MOTIONS_HELD) == 0 {
+                let rec = b.records.get_mut(usize::from(slot));
+                super::bodies::terminate_motion(rec);
+                rec.set_u8(0x3f2, v as u8);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7000: the worker's record's command motion is over (+0xdf2).
+    n.register(
+        0x7000,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_MOTION, 0);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 70a3(motion): 7007 with the record taken as shown for the call; a motion whose length is not known holds its
+    // motions (+0x3f3). Returns whether it was shown.
+    n.register(
+        0x70A3,
+        call(|b, c| {
+            let motion = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if !has_record(usize::from(slot)) {
+                return Value::Int(0);
+            }
+            let shown = b.records.get(usize::from(slot)).u8_at(r::DISPLAY_READY);
+            b.records.get_mut(usize::from(slot)).set_u8(r::DISPLAY_READY, 1);
+            super::bodies::play_motion(b, slot, motion, 0);
+            let rec = b.records.get_mut(usize::from(slot));
+            rec.set_u8(r::DISPLAY_READY, shown);
+            if rec.u8_at(r::MOTION_STARTING) != 0 {
+                rec.set_u8(r::MOTIONS_HELD, 1);
+            }
+            Value::Int(i32::from(shown as i8))
+        }),
+    );
+    // 7026(v) / 7027: the record's +0x44f.
+    n.register(
+        0x7026,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                b.records.get_mut(usize::from(slot)).set_u8(0x44f, v as u8);
+            }
+            Value::Int(0)
+        }),
+    );
+    n.register(0x7027, call(|b, c| own_byte(b, c, 0x44f)));
+    // 702a: the record's +0x508 (signed). 7030: its +0x412.
+    n.register(
+        0x702A,
+        call(|b, c| match own_byte(b, c, 0x508) {
+            Value::Int(v) => Value::Int(i32::from(v as u8 as i8)),
+            v => v,
+        }),
+    );
+    n.register(0x7030, call(|b, c| own_byte(b, c, 0x412)));
+    // 705d(_, _): the record is to be shown (+0x36); returns its slot.
+    n.register(
+        0x705D,
+        call(|b, c| {
+            c.stack.pop_int();
+            c.stack.pop_int();
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                b.records.get_mut(usize::from(slot)).set_u8(r::SHOW_PENDING, 1);
+            }
+            Value::Int(i32::from(slot))
+        }),
+    );
+    // 7014: the command running's id (DAT c8d8, MsInsertCommandCue).
+    n.register(0x7014, call(|b, _| Value::Int(b.globals.command_id as i32)));
+    // 70aa(stat) / 70ac(stat): a stat / float stat of the worker's own record.
+    n.register(
+        0x70AA,
+        call(|b, c| {
+            let stat = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            Value::Int(get_stat(b, slot, stat, target::SELF))
+        }),
+    );
+    n.register(
+        0x70AC,
+        call(|b, c| {
+            let stat = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            Value::Float(get_float_stat(b, slot, stat))
+        }),
+    );
+    // 7058(target, motion): 0 when the target's first slot plays that motion, else −1.
+    n.register(
+        0x7058,
+        call(|b, c| {
+            let motion = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let m = select(b, slot, target, false, true);
+            if let Some(t) = (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0) {
+                let rec = b.records.get(t);
+                if i32::from(rec.u8_at(r::MOTION_NUMBER)) == super::bodies::motion_number(rec, motion) {
+                    return Value::Int(0);
+                }
+            }
+            Value::Int(-1)
+        }),
+    );
+    // 702b: −1 while the record's body plays a motion.
+    n.register(
+        0x702B,
+        call(|b, c| {
+            let slot = usize::from(own_slot(b, c));
+            let playing = b.bodies.get(slot).is_some_and(|body| body.player.playing);
+            Value::Int(if playing { -1 } else { 0 })
+        }),
+    );
+    // 7012: the record's motion is over (+0x435; +0x432, or an effect in state 2 goes on to 3).
+    n.register(
+        0x7012,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                let rec = b.records.get_mut(usize::from(slot));
+                rec.set_u8(0x435, 0);
+                if rec.u8_at(r::EFFECT_STATE) == 2 {
+                    rec.set_u8(r::EFFECT_STATE, 3);
+                } else {
+                    rec.set_u8(r::MOTION_RUNNING, 0);
+                }
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7086: the record's command costs are paid now (0078e5a0).
+    n.register(
+        0x7086,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                super::commands::pay_costs(b, Some(&mut c.memory.global[0]), slot);
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7041: nothing (it only looks the worker's record up).
+    n.register(0x7041, call(|_, _| Value::Int(0)));
+    // 702d: msMoveReset (+0x415, +0x417).
+    n.register(
+        0x702D,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if has_record(usize::from(slot)) {
+                let rec = b.records.get_mut(usize::from(slot));
+                rec.set_u8(0x415, 0);
+                rec.set_u16(0x417, 0);
+            }
             Value::Int(0)
         }),
     );

@@ -231,6 +231,31 @@ pub const PLAYS_HIT_SOUND: usize = 0xe19;
 pub const SHOWS_HIT_LOOK: usize = 0xe16;
 /// The hit look its command shows (MsSetHitEffect).
 pub const HIT_LOOK: usize = 0xe0e;
+/// The record's motion set (+0x20): which of its model's motion lists its motions come from (837d00).
+pub const MOTION_SET: usize = 0x20;
+/// The motion number its motion 1 plays (+0x3f1, ms_motion_trans).
+pub const IDLE_MOTION: usize = 0x3f1;
+/// The motion number playing (+0x3f0; 0xff none).
+pub const MOTION_NUMBER: usize = 0x3f0;
+/// The record's motions are held (+0x3f3): 7007 plays none, 7008 keeps waiting.
+pub const MOTIONS_HELD: usize = 0x3f3;
+/// A motion was asked for and its length is not known yet (+0x434, 7007).
+pub const MOTION_STARTING: usize = 0x434;
+/// A motion script runs for the record (+0x432, 7ab360; MsTerminateMotion clears it).
+pub const MOTION_RUNNING: usize = 0x432;
+/// The command's motion is not over (+0xdf2: 7ab360 with a wait; native 7000 clears it).
+pub const COMMAND_MOTION: usize = 0xdf2;
+/// The motion variant (+0x408, ms_motion_trans: 2–5 pick other attack and hurt motions) and the second one for
+/// motions 0xc / 0xd (+0x409).
+pub const MOTION_VARIANT: usize = 0x408;
+pub const MOTION_VARIANT2: usize = 0x409;
+/// Motion speed: the base (+0x3fc), the one set (+0x400), the record's own (+0x402, used while +0x404 is 1)
+/// and the factor in eighths (+0x406, MsCalcMotionSpeed).
+pub const MOTION_SPEED_BASE: usize = 0x3fc;
+pub const MOTION_SPEED: usize = 0x400;
+pub const OWN_MOTION_SPEED: usize = 0x402;
+pub const USES_OWN_MOTION_SPEED: usize = 0x404;
+pub const MOTION_SPEED_FACTOR: usize = 0x406;
 /// The motion signals the record's scripts sent (+0x39c, one bit each; 7b74d0).
 pub const MOTION_SIGNALS: usize = 0x39c;
 /// The targets the record's command chose (btl_set_targets) and a second target set the scripts name (-0x1a).
@@ -412,6 +437,9 @@ pub trait Fields {
     }
     fn set_f32(&mut self, at: usize, v: f32) {
         self.set_u32(at, v.to_bits());
+    }
+    fn f32_at(&self, at: usize) -> f32 {
+        f32::from_bits(self.u32_at(at))
     }
 }
 

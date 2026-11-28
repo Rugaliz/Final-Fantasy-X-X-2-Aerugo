@@ -505,13 +505,31 @@ impl Vm {
 
     /// Queue a request whose entry runs in other code (a battle exec space: `code` = script, descriptor).
     pub fn request_in(&mut self, target: usize, level: u8, entry: u16, code: (usize, usize)) -> bool {
-        if !self.request(None, target, RequestMode::Plain, level, entry) {
+        if !self.request_with(None, target, RequestMode::Plain, level, entry, Refuse::Never) {
             return false;
         }
         if let Some(r) = self.workers[target].queue.iter_mut().find(|r| r.fresh && r.entry == entry) {
             r.code = Some((code.0 as u16, code.1 as u16));
         }
         true
+    }
+
+    /// MsAtelRequestExe's clearing of the worker it asks: AtelSkipReqLevel2(w, `level`, 1) drops the requests
+    /// queued above the level (their wait-start requesters answered), then AtelExecReturn2(w, `level`, 0), for a
+    /// worker above level 0, ends its running entry as an END would (cancelling what is above the level).
+    pub fn clear_requests(&mut self, w: usize, level: u8) {
+        let Some(wk) = self.workers.get(w) else { return };
+        let dropped: Vec<Request> =
+            wk.queue.iter().filter(|r| r.level > level && !r.running).copied().collect();
+        self.workers[w].queue.retain(|r| !dropped.iter().any(|d| d.id == r.id));
+        for r in dropped {
+            if r.mode == RequestMode::WaitStart && r.from.is_some() {
+                self.signal(w, r.from, r.level, r.entry);
+            }
+        }
+        if self.workers[w].level != 0 {
+            self.end_entry(w, Some(level), false);
+        }
     }
 
     /// Arrive by `entrance`: the script's entrance worker is asked (at level 1) to run the entry the entrance
@@ -1078,10 +1096,14 @@ impl Vm {
                     _ => a == 0,
                 };
                 if take {
-                    // Inside a call into another worker, labels are the callee's.
+                    // Inside a call into another worker, labels are the callee's; else those of the code the worker
+                    // runs (a request may run another worker's entry).
                     let ctx = &worker.contexts[li];
-                    let owner = if ctx.depth > 0 { usize::from(ctx.callees[ctx.depth - 1]) } else { w };
-                    let &(os, od) = self.order.get(owner).ok_or(Fault::PcOutOfRange)?;
+                    let (os, od) = if ctx.depth > 0 {
+                        *self.order.get(usize::from(ctx.callees[ctx.depth - 1])).ok_or(Fault::PcOutOfRange)?
+                    } else {
+                        (worker.script, worker.descriptor)
+                    };
                     let labels = &self.scripts[os].workers[od].labels;
                     jump = Some(*labels.get(usize::from(arg)).ok_or(Fault::PcOutOfRange)?);
                 }

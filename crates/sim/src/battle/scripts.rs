@@ -200,7 +200,14 @@ pub fn request_exe(
         let Some((table, script, _)) = target_table(scripts, b, t) else { continue };
         let Some((descriptor, Some(run))) = exec_space(table, t_space, entry) else { continue };
         let vm = scripts.machine.as_mut()?;
-        vm.request_in(worker, REQUEST_LEVEL, run, (script, usize::from(descriptor)));
+        // 871730 / 869350: what the worker had queued and runs gives way.
+        vm.clear_requests(worker, 0);
+        let queued = vm.request_in(worker, REQUEST_LEVEL, run, (script, usize::from(descriptor)));
+        log::trace!(
+            "battle request: worker {worker} space {space:#x} -> {t:?} space {t_space:#x} entry {entry:#x} (script {script} \
+             worker {descriptor} entry {run}){}",
+            if queued { "" } else { " refused" }
+        );
         return Some(worker);
     }
     None
