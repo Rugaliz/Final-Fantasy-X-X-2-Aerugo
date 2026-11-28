@@ -196,6 +196,9 @@ pub trait EffectApi: std::fmt::Debug {
     fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32);
     /// Ch_SetMotionSpeed(handle, v): the body's +0x750.
     fn set_chr_motion_speed(&mut self, handle: u32, v: u16);
+    /// 83d7e0: the body's effect index (mode 2 bodies: 8 | not +0x194 bit 29; else the engine's character ID effect
+    /// byte of its table, +0x828 bits 9..10, in the current set).
+    fn chr_effect_index(&self, handle: u32) -> u32;
     /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
     fn chr_step(&self, handle: u32) -> [f32; 3];
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).

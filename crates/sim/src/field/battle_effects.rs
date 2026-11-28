@@ -391,6 +391,15 @@ impl EffectApi for BattleEngine<'_> {
             );
         }
     }
+    fn chr_effect_index(&self, handle: u32) -> u32 {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0 };
+        let c = &body.chr;
+        if c.u8(0x186) == 2 {
+            return !(c.u32(crate::chr::FLAGS) >> 29) & 1 | 8;
+        }
+        let table = (c.u32(0x828) >> 9 & 3) as usize;
+        u32::from(self.st.engine.id_effects.get(self.st.engine.id_set * 4 + table).copied().unwrap_or(0))
+    }
     fn chr_step(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         let c = &body.chr;

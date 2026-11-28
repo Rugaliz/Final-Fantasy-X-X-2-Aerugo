@@ -198,6 +198,8 @@ pub struct Machine {
     /// DAT 011a0063 (and its opposite DAT ccb9d0 the renderer reads): the bodies' shadow switch (7ff090; 1 at
     /// the start).
     pub shadow_switch: bool,
+    /// DAT 011a006b: the flag opcode b0 9 waits for (cleared at the start).
+    pub flag_6b: u8,
 }
 
 impl Default for Machine {
@@ -222,6 +224,7 @@ impl Default for Machine {
             magic: u32::MAX,
             overlay_flags: 0,
             shadow_switch: true,
+            flag_6b: 0,
         }
     }
 }

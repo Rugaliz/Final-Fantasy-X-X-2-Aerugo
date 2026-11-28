@@ -953,7 +953,7 @@ pub fn run(
             let mut draws = [0f32; 4];
             for (k, d) in draws.iter_mut().enumerate() {
                 *d = l * 2.0 - 3.0;
-                let next = l - 1.887_241_4;
+                let next = (f64::from(l) - VU_STEP) as f32;
                 if k < 3 {
                     let s = next.to_bits();
                     l = f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1);
@@ -1052,13 +1052,7 @@ pub fn run(
                     }
                     let f = n as f32;
                     let (cx, cz) = (c[0] / f, c[2] / f);
-                    let dz = m.f32(obj + 0x98) - cz;
-                    let dx = m.f32(obj + 0x90) - cx;
-                    let len = (f64::from(dz) * f64::from(dz) + f64::from(dx) * f64::from(dx)).sqrt() as f32;
-                    let a = f64::from(dz).atan2(f64::from(dx)) as f32;
-                    let a = (f64::from(a) * 2048.0 / 3.141_592_025_756_836) as f32;
-                    let a = (-f64::from(a) - 1024.0) as f32;
-                    let d = (ftol(a) & 0xfff) as f32;
+                    let (d, len) = deg_get(m.f32(obj + 0x90), m.f32(obj + 0x98), cx, cz);
                     m.set_f32(obj + u32::from(m.u8(pc + 2)), d);
                     if word & 0x800 != 0 {
                         m.set_f32(obj + u32::from(m.u8(pc + 3)), len);
@@ -1749,6 +1743,217 @@ pub fn run(
             }
             _ => pc,
         },
+        // opu_ran_wait (b0): a wait of a random below s16 (0), u8 × the object's random index (1), a field's whole
+        // part (2); wait until the body of chr number s16 has an ET status (3), object u16 ends (8), DAT 011a006b (9).
+        0xb0 => match word & 0xf000 {
+            0 => {
+                let r = en_index(hooks.vu(), s16(m, pc, 2));
+                m.set_u8(ctx + frame::YIELD, r as u8);
+                pc + 4
+            }
+            0x1000 => {
+                let r = irandom_p(machine, m, obj);
+                m.set_u8(ctx + frame::YIELD, m.u8(pc + 2).wrapping_mul(r as u8));
+                pc + 4
+            }
+            0x2000 => {
+                let v = ftol(m.f32(rel(obj, s16(m, pc, 2))));
+                m.set_u8(ctx + frame::YIELD, v as u8);
+                pc + 4
+            }
+            0x3000 => {
+                log::error!(
+                    "GAP: ET opcode b0 3: the bodies' ET status by chr number (opus_get_chr_status_index_by_chrno) is not ported"
+                );
+                pc + 4
+            }
+            0x8000 => {
+                let head = ctx + frame::HEADER;
+                if no_get(machine, m, head, obj, m.u16(pc + 2)) == m.u32(head + header::OBJECTS) {
+                    pc + 4
+                } else {
+                    m.set_u8(ctx + frame::YIELD, 1);
+                    pc
+                }
+            }
+            0x9000 => {
+                if machine.flag_6b != 0 {
+                    pc + 2
+                } else {
+                    m.set_u8(ctx + frame::YIELD, 1);
+                    pc
+                }
+            }
+            _ => pc,
+        },
+        // opu_en_etc (c9): 0 the body's cloth wind from the object's turn (Ch_WindSet / 824c90: one VU draw ×
+        // 10 on its strength), 1 the wind off.
+        0xc9 => match m.u16(pc + 2) {
+            0 => {
+                let r = op_random(hooks.vu(), 10.0);
+                log::trace!("ET: a body's cloth wind (824c90, draw {r}) is the renderer's");
+                pc + 4
+            }
+            1 => {
+                log::trace!("ET: a body's cloth wind off (Ch_WindSet) is the renderer's");
+                pc + 4
+            }
+            _ => pc,
+        },
+        // opu_r_u (ca): the angle (bit 11: + 2048) from object u16 to this one into the field at u8, and (1) the
+        // distance × 16 into the field at u8.
+        0xca => {
+            let t = no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 2));
+            let (a, len) = deg_get(m.f32(obj + 0x90), m.f32(obj + 0x98), m.f32(t + 0x90), m.f32(t + 0x98));
+            m.set_f32(ctx, len);
+            let a = if word & 0x800 != 0 { (f64::from(a) + 2048.0) as f32 } else { a };
+            match word & 0xf000 {
+                0 => {
+                    m.set_f32(obj + u32::from(m.u8(pc + 4)), a);
+                    pc + 6
+                }
+                0x1000 => {
+                    m.set_f32(obj + u32::from(m.u8(pc + 4)), a);
+                    m.set_f32(obj + u32::from(m.u8(pc + 5)), (f64::from(len) * 16.0) as f32);
+                    pc + 6
+                }
+                _ => pc,
+            }
+        }
+        // opu_bind2 (d4): a jump by the body's effect index (83d7e0) through the table at pc + s16.
+        0xd4 => {
+            if word & 0xf000 != 0 {
+                return Some(pc);
+            }
+            let h = machine.chr(m.u8(obj + object::TARGET), api);
+            let i = api.as_deref().map_or(0, |a| a.chr_effect_index(h));
+            if i > 9 {
+                log::error!("ET: opcode d4: effect index {i} over 9 (the original stops: debug_exit_trace)");
+            }
+            let table = rel(pc, s16(m, pc, 2));
+            let at = table + i * 2;
+            rel(at, i32::from(m.u16(at) as i16))
+        }
+        // d5 (814790): (1) the object a drawn list (kind 0xb: +0xa8 u16, +0xac the list at pc + s16).
+        0xd5 => {
+            if word & 0xf000 == 0x1000 {
+                let v = m.u16(pc + 2);
+                m.set_u16(obj + 0xa8, v);
+                m.set_u32(obj + 0xac, rel(pc, s16(m, pc, 4)));
+                m.set_u8(obj + 0xbb, 0xb);
+                draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+            }
+            pc + 6
+        }
+        // opu_fin_type (f2): 0 the angle from object u16 (places +0x40, +0x48) into +0x48 (its distance into +0x40);
+        // 1 kind 0 with the place from the scaled place × 16; both let the place step on (+0xb2 bit 2 off).
+        0xf2 => {
+            let next = match word & 0xf000 {
+                0 => {
+                    let t = no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 2));
+                    let (a, len) =
+                        deg_get(m.f32(obj + 0x40), m.f32(obj + 0x48), m.f32(t + 0x40), m.f32(t + 0x48));
+                    m.set_f32(obj + 0x40, len);
+                    m.set_f32(obj + 0x48, a);
+                    pc + 4
+                }
+                0x1000 => {
+                    m.set_u8(obj + object::KIND, 0);
+                    for k in 0..3 {
+                        let v = m.f32(obj + 0x90 + k * 4);
+                        m.set_f32(obj + 0x40 + k * 4, v * 16.0);
+                    }
+                    pc + 4
+                }
+                _ => pc,
+            };
+            let f = m.u8(obj + object::MOTION_FLAGS) & 0xfb;
+            m.set_u8(obj + object::MOTION_FLAGS, f);
+            next
+        }
+        // opu_ground (8e): jump by the body's ground against the scaled place's height (0: unless under it; 1:
+        // unless over it).
+        0x8e => {
+            let h = machine.chr(m.u8(obj + object::TARGET), api);
+            let g = if h != 0 { api.as_deref().map_or(0.0, |a| a.chr_ground(h)) } else { 0.0 };
+            let y = m.f32(obj + 0x94);
+            match word & 0xf000 {
+                0 => {
+                    if g < y {
+                        pc + 4
+                    } else {
+                        rel(pc, s16(m, pc, 2))
+                    }
+                }
+                0x1000 => {
+                    if g > y || g.is_nan() || y.is_nan() {
+                        pc + 4
+                    } else {
+                        rel(pc, s16(m, pc, 2))
+                    }
+                }
+                _ => pc,
+            }
+        }
+        // 96 (807f90): 0 the object a draw of kind 7 (+0xa8 0), drawn; 1 nothing (80f7e0).
+        0x96 => match word & 0xf000 {
+            0 => {
+                m.set_u8(obj + 0xbb, 7);
+                m.set_u16(obj + 0xa8, 0);
+                draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+                pc + 2
+            }
+            0x1000 => pc + 2,
+            _ => pc,
+        },
+        // 83 (80b460): a new object (as 32) with its turn and place from the eight s16 at pc + s16.
+        0x83 => {
+            if word & 0xf00 != 0 {
+                return Some(pc);
+            }
+            run(machine, m, ctx, pc, 0x32, api, hooks);
+            let new = m.u32(ctx);
+            let t = rel(pc, s16(m, pc, 4));
+            for k in 0..8 {
+                m.set_f32(new + 0x30 + k * 4, f32::from(m.u16(t + k * 2) as i16));
+            }
+            pc + 6
+        }
+        // 88 (816610): a byte (0), u16 (1) or u32 (2) of the object at +0xa8 + s16.
+        0x88 => {
+            let at = rel(obj + 0xa8, s16(m, pc, 2));
+            match word >> 12 {
+                0 => {
+                    let v = m.u16(pc + 4) as u8;
+                    m.set_u8(at, v);
+                    pc + 6
+                }
+                1 => {
+                    let v = m.u16(pc + 4);
+                    m.set_u16(at, v);
+                    pc + 6
+                }
+                2 => {
+                    let v = m.u32(pc + 4);
+                    m.set_u32(at, v);
+                    pc + 8
+                }
+                _ => pc,
+            }
+        }
+        // 92 (8187b0): the scaled place between objects u16 and u16 by +0x40 / 256.
+        0x92 => {
+            let head = ctx + frame::HEADER;
+            let a = no_get(machine, m, head, obj, m.u16(pc + 2));
+            let b = no_get(machine, m, head, obj, m.u16(pc + 4));
+            let t = f64::from(m.f32(obj + 0x40)) * 0.003_906_25;
+            for k in 0..3 {
+                let from = m.f32(a + 0x90 + k * 4);
+                let d = m.f32(b + 0x90 + k * 4) - from;
+                m.set_f32(obj + 0x90 + k * 4, (t * f64::from(d) + f64::from(from)) as f32);
+            }
+            pc + 6
+        }
         // 32 (80ae30): a new object (in list word >> 12 & 3) from this one, its thread 0 at pc + s16; the frame's
         // first word keeps it (the next opcodes' "last object").
         0x32 => {
@@ -2464,6 +2669,33 @@ pub fn kind_step(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, pc: u32) 
         _ => {}
     }
     Some(pc)
+}
+
+/// The vector unit's seed step (the double at b58250: 1.8872414 as a float, widened).
+const VU_STEP: f64 = 1.887_241_363_525_390_6;
+
+/// op_deg_get (7e7ed0): the angle (4096 a turn, −a·2048/π − 1024) from (x2, z2) to (x1, z1), and the distance.
+fn deg_get(x1: f32, z1: f32, x2: f32, z2: f32) -> (f32, f32) {
+    let dz = z1 - z2;
+    let dx = x1 - x2;
+    let len = (f64::from(dz) * f64::from(dz) + f64::from(dx) * f64::from(dx)).sqrt() as f32;
+    let a = f64::from(dz).atan2(f64::from(dx)) as f32;
+    let a = (f64::from(a) * 2048.0 / 3.141_592_025_756_836) as f32;
+    let a = (-f64::from(a) - 1024.0) as f32;
+    ((ftol(a) & 0xfff) as f32, len)
+}
+
+/// op_random (7e6700): a vector-unit draw (2l − 3) · p; the seed becomes 2l − 1.8872414.
+fn op_random(vu: &mut crate::ppp::VuRand, p: f32) -> f32 {
+    let l = if vu.on {
+        let s = vu.seed;
+        f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
+    } else {
+        1.0
+    };
+    vu.on = true;
+    vu.seed = (((f64::from(l) + f64::from(l)) - VU_STEP) as f32).to_bits();
+    ((l + l) - 3.0) * p
 }
 
 /// Ch_GetRot (82ba70): an angle into (−π, π] (π as the engine's 3.141592025756836), a turn at a time.
