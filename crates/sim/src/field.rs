@@ -2023,6 +2023,7 @@ pub fn chr_block(d: &[u8]) -> Option<crate::chr::Block> {
         height: f(0x14)?,
         camera_height: f(8)?,
         scale: f(0x1c)?,
+        thickness: f(0x10)?,
     })
 }
 
@@ -2925,6 +2926,8 @@ impl Event {
             {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
+                // 7972e0's end: the motion upkeep (7aa160).
+                crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
                 // The character engine's step: the bodies' motions play on and fire their events.
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0]);
@@ -2937,6 +2940,9 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                // MsMoveChr, MsMotionPosCheckAll.
+                crate::battle::moves::move_all(battle);
+                crate::battle::moves::place_checks(battle);
                 // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
                 // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
                 if battle.commands.limit_window.is_some() {
@@ -3211,6 +3217,7 @@ impl Event {
     fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
         self.state.model_data(model);
         crate::battle::bodies::ModelData {
+            block: self.state.model_blocks.get(&model).copied().flatten().unwrap_or_default(),
             joints: self.state.model_joints.get(&model).copied().unwrap_or(0),
             lists: self.state.model_motion_lists.get(&model).cloned().flatten(),
             relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),

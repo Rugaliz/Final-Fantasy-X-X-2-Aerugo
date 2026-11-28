@@ -18,6 +18,8 @@ use crate::field::rng_streams::RngStreams;
 /// What a model's chr data gives the battle: its joints, its motion lists 5–8 and its joint relations.
 #[derive(Debug, Clone, Default)]
 pub struct ModelData {
+    /// The model block values a new character record takes.
+    pub block: crate::chr::Block,
     pub joints: usize,
     pub lists: Option<[Vec<u32>; 4]>,
     pub relations: Vec<Arc<Relation>>,
@@ -27,6 +29,8 @@ pub struct ModelData {
 #[derive(Debug, Clone)]
 pub struct Body {
     pub model: u16,
+    /// The character engine's record (Ch_Allocate): its place and facing.
+    pub chr: crate::chr::Chr,
     pub data: ModelData,
     pub player: Player,
 }
@@ -50,29 +54,58 @@ impl Bodies {
     }
 }
 
-/// MsBtlChrRegist, the body: a record without one gets one for `model` (Ch_Allocate) with the motion speed
-/// set (+0x400). The places, sizes, weights, shading, visibility and the motion speed table are not ported.
+/// MsBtlChrRegist: a record without a body gets one for `model` (Ch_Allocate) and its battle slot (+0x18c,
+/// TkChSetBattleChrNum); its height (7ab300); a new body (or one with +0x506) goes to its battle place and starts
+/// over there; the motion speed (+0x400) and its battle facing (+0x514 / +0x518) go to the body. Sizes, weights,
+/// shading, visibility and the motion speed table are not ported.
 pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     if b.bodies.slots.len() < r::FULL_SLOTS {
         b.bodies.slots.resize(r::FULL_SLOTS, None);
     }
-    if b.bodies.get(slot).is_none() {
+    let new = b.bodies.get(slot).is_none();
+    if new {
         let player = Player::new(data.joints);
-        b.bodies.slots[slot] = Some(Body { model, data, player });
+        let chr = crate::chr::Chr::allocate(model, data.block);
+        b.bodies.slots[slot] = Some(Body { model, chr, data, player });
+    }
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_u32(0x18c, slot as u32);
+    }
+    height(b, slot);
+    if new || b.records.get(slot).u8_at(0x506) != 0 {
+        let p = super::places::battle_place(b, slot);
+        super::places::reset_body_place(b, slot, p);
+    }
+    // 82ad90: the thickness from the model block unless a script set it (+0x44c).
+    if b.records.get(slot).u8_at(r::MODEL_PARAMETER_SET) == 0 {
+        let thickness = b.bodies.get(slot).map_or(0.0, |body| body.data.block.thickness);
+        b.records.get_mut(slot).set_f32(r::MODEL_PARAMETER, thickness);
     }
     let speed = b.records.get(slot).u16_at(r::MOTION_SPEED) as i16;
     if let Some(body) = b.bodies.get_mut(slot) {
         body.player.speed = speed;
+        body.chr.set_u16(0x750, speed as u16);
     }
-    log::trace!(
-        "battle: slot {slot:#x}'s place, size, weight, shading and look (MsBtlChrRegist) are not set"
-    );
+    let facing = super::places::battle_facing(b.records.get(slot));
+    super::places::set_facing(b, slot, facing);
+    log::trace!("battle: slot {slot:#x}'s size, weight, shading and look (MsBtlChrRegist) are not set");
     if !b.bodies.speed_table_reported {
         b.bodies.speed_table_reported = true;
         log::error!(
             "GAP: battle the motion speed table (DAT 112a954, MsSetMotBinAddress) is not read: motions start \
              without its blends"
         );
+    }
+}
+
+/// 7ab300: the record's height (+0x534): with +0x50c 0 the battle's base height less half the model's (its
+/// MsSetChrHeight is not ported), with 1 none.
+fn height(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    match rec.u8_at(0x50c) {
+        0 => log::error!("GAP: battle a record's height from its model (MsSetChrHeight) is not ported"),
+        1 => rec.set_u32(r::HEIGHT, 0),
+        _ => {}
     }
 }
 
@@ -419,7 +452,9 @@ pub fn read_player(
     let special = b.special();
     super::setup::weak_state(b.records.get_mut(s), special);
     if b.records.get(s).u8_at(r::FALLING) == 0 {
-        log::error!("GAP: battle MsMotionPosCheck (+0x508 at the stance) is not ported");
+        let mode = b.records.get(s).u8_at(r::GRAVITY_MODE);
+        let away = super::moves::away_from_place(b, s, mode);
+        b.records.get_mut(s).set_u8(0x508, u8::from(away));
         request_motion(scripts, b, globals, slot, stance, false, 0, 1);
     } else {
         b.records.get_mut(s).set_u8(0x508, 0);

@@ -38,12 +38,14 @@ pub struct Block {
     pub height: f32,
     pub camera_height: f32,
     pub scale: f32,
+    /// The body's thickness (block +0x20: the info block's +0x10, 1 without one; 82ad90 reads it).
+    pub thickness: f32,
 }
 
 /// The values a block has without an info block (the model block set-up's defaults).
 impl Default for Block {
     fn default() -> Self {
-        Block { camera_width: 1.0, height: 0.0, camera_height: 8.0, scale: 1.0 }
+        Block { camera_width: 1.0, height: 0.0, camera_height: 8.0, scale: 1.0, thickness: 1.0 }
     }
 }
 

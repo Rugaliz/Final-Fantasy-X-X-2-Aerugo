@@ -80,6 +80,7 @@ pub fn start(
         .ok_or_else(|| format!("battle file {:#x} is not in the file table", encounter.file))?;
     let bytes = inputs.vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
     let file = ChunkFile::parse(bytes).ok_or_else(|| format!("{path}: not a chunk file"))?;
+    let places = file.chunk(battle_chunk::POSITIONS).to_vec();
     let mut b = Battle {
         encounter,
         file,
@@ -99,6 +100,7 @@ pub fn start(
         random: Default::default(),
         hit_log: Vec::new(),
         bodies: Default::default(),
+        places,
         monster_numbers: [0; 3],
         pending_events: Vec::new(),
         messages: Vec::new(),
@@ -115,6 +117,14 @@ pub fn start(
     // MsBattleExe's 7906a0: the Item and Use lists.
     super::inventory::set_up_lists(&mut b, inputs.tables, save);
     set_records(&mut b, inputs.tables, save);
+    // 7ac680: every record keeps its place (+0x4fc..+0x4fe) to come back to (+0x509..+0x50b).
+    for slot in 0..r::FULL_SLOTS {
+        let rec = b.records.get_mut(slot);
+        for k in 0..3 {
+            let v = rec.u8_at(0x4fc + k);
+            rec.set_u8(0x509 + k, v);
+        }
+    }
     // Read step 10, then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);
     for slot in 0..r::PARTY_SLOTS {

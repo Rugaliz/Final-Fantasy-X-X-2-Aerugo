@@ -29,9 +29,11 @@ pub mod end;
 pub mod hits;
 pub mod inventory;
 pub mod limit_windows;
+pub mod moves;
 pub mod natives;
 pub mod overdrive;
 pub mod party;
+pub mod places;
 pub mod records;
 pub mod scripts;
 pub mod setup;
@@ -269,6 +271,8 @@ pub struct Battle {
     pub reactions: Vec<(u8, u8, usize, u8)>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
+    /// The battle file's place table (chunk 3; MsBtlGetPos also writes it).
+    pub places: Vec<u8>,
     /// The records' bodies and the motion groups they play from.
     pub bodies: bodies::Bodies,
     /// The numbers the monsters of the three counted kinds get as they are read (DAT ca84 / ca88 / ca8c, +0x5c3).

@@ -282,7 +282,8 @@ pub const HEIGHT_OFFSET: usize = 0x538;
 /// marks it set).
 pub const MODEL_PARAMETER: usize = 0x4e4;
 pub const MODEL_PARAMETER_SET: usize = 0x44c;
-/// Values only the scripts read and write (no engine reader found): a signed byte (+0x4fc) and a bit (+0x4b4).
+/// The place table's set of the record's battle place (+0x4fc, signed; MsGetChrBtlPos with +0x4fd / +0x4fe), which
+/// the scripts also read and write, and a bit (+0x4b4).
 pub const SCRIPT_VALUE: usize = 0x4fc;
 pub const SCRIPT_BIT: usize = 0x4b4;
 /// The record's facing (+0x514), the facing it returns to (+0x518) and whether a script set them (+0x512).

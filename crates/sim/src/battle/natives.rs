@@ -67,6 +67,8 @@ pub struct BattleGlobals {
     pub positions_wait: bool,
     /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
     pub poisoned: u8,
+    /// The targets of the command whose effect plays (DAT c8d4: MsInsertCommandCue, 0 at its end).
+    pub effect_targets: u32,
     /// The id of the command running (DAT c8d8, MsInsertCommandCue).
     pub command_id: u32,
     /// Frames the turn order waits after a turn ended at its hits (DAT c9d0: 6 from 78d980, one off a frame).
@@ -100,6 +102,7 @@ impl Default for BattleGlobals {
             poisoned: 0xff,
             settle_frames: 0,
             command_id: 0,
+            effect_targets: 0,
             escape_rule: 0,
             paid_gil: 0,
             copied_command: [0; 0x48],
@@ -336,6 +339,13 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32) -> (i3
             stat::STANDING => sum += i32::from(!out_of_play(b, s) && !hidden(b, s)),
             stat::CTB => sum += i32::from(rec.u8_at(r::CTB)),
             0xf7 => sum += i32::from(rec.u8_at(0x44a) as i8),
+            // MsGetMotionType: the move flags, bit 3 with +0x3fb.
+            0x9e | 0x124 | 0x125 => {
+                let flags = rec.u32_at(r::MOVE_FLAGS) | if rec.u8_at(0x3fb) != 0 { 8 } else { 0 };
+                sum = sum.wrapping_add(flags as i32);
+            }
+            0xa2 => sum += i32::from(rec.u8_at(0x41c)),
+            0xe5 => sum += i32::from(rec.u8_at(r::MOTION_VARIANT)),
             0xf8 => {
                 sum += i32::from(
                     rec.u8_at(r::ACTIVE) != 0
@@ -534,6 +544,8 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
                 rec.set_u8(0x502, value as u8);
             }
             0x103 => rec.set_u8(r::COPY_NUMBER, value as u8),
+            0xa2 => rec.set_u8(0x41c, value as u8),
+            0xe5 => rec.set_u8(r::MOTION_VARIANT, value as u8),
             0xf1 => {
                 log::trace!("battle slot {s:#x}: the model's body hit (7962d0, Ch_EnBodyHit) is not modelled")
             }
@@ -547,6 +559,31 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32) ->
         taken += 1;
     }
     taken
+}
+
+/// 7a9150: a timed move of the worker's record (lower, extra, short, slow down, speed up, frames, start, kind
+/// popped from the top); none with no frames.
+fn timed_move(b: &mut Battle, c: &mut NativeCall<'_>, marks: bool) -> Value {
+    let lower = c.stack.pop_float();
+    let extra = c.stack.pop_float();
+    let short = c.stack.pop_float();
+    let slow = c.stack.pop_int();
+    let speed_up = c.stack.pop_int();
+    let frames = c.stack.pop_int();
+    let start = c.stack.pop_float();
+    let kind = c.stack.pop_int();
+    let slot = usize::from(own_slot(b, c));
+    if !has_record(slot) || frames < 1 {
+        return Value::Int(0);
+    }
+    let other = b.records.get(slot).u8_at(0x416);
+    super::moves::set_move(
+        b, slot, kind as u8, other, start, frames, speed_up, slow, short, extra, lower, 0.0,
+    );
+    if marks {
+        b.records.get_mut(slot).set_u8(0x418, 1);
+    }
+    Value::Int(0)
 }
 
 /// A byte of the worker's own record (0 without one).
@@ -887,6 +924,202 @@ pub fn register(n: &mut Natives<Battle>) {
                 rec.set_u16(0x417, 0);
             }
             Value::Int(0)
+        }),
+    );
+    // 702c(kind, first, top, gain, heading share, heading gain, pitch share, pitch gain, facing share): the
+    // worker's record runs to the point of the kind.
+    n.register(
+        0x702C,
+        call(|b, c| {
+            let facing_share = c.stack.pop_float();
+            let pitch_gain = c.stack.pop_float();
+            let pitch_share = c.stack.pop_float();
+            let heading_gain = c.stack.pop_float();
+            let heading_share = c.stack.pop_float();
+            let gain = c.stack.pop_float();
+            let top = c.stack.pop_float();
+            let first = c.stack.pop_float();
+            let kind = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            if has_record(slot) {
+                super::moves::run_to(
+                    b,
+                    slot,
+                    kind as u8,
+                    first,
+                    top,
+                    gain,
+                    pitch_share,
+                    pitch_gain,
+                    heading_share,
+                    heading_gain,
+                    facing_share,
+                );
+            }
+            Value::Int(0)
+        }),
+    );
+    // 7059(kind): how far the worker's record is on the ground from the point of the kind, less how far short it
+    // stops (7a9a40).
+    n.register(
+        0x7059,
+        call(|b, c| {
+            let kind = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            if !has_record(slot) {
+                return Value::Float(0.0);
+            }
+            let (point, short) = super::places::move_point(b, slot, kind as u8);
+            let mut v = super::places::sub(super::places::body_place(b, slot), point);
+            v[1] = 0.0;
+            Value::Float(super::places::length(v) - short)
+        }),
+    );
+    // 700c / 7085(kind, start, frames, speed up, slow down, short, extra, lower): a timed move (7a9150 → 7ab540;
+    // 7085 also marks +0x418).
+    for (id, marks) in [(0x700C, false), (0x7085, true)] {
+        n.register(
+            id,
+            call(if marks { |b, c| timed_move(b, c, true) } else { |b, c| timed_move(b, c, false) }),
+        );
+    }
+    // 7003(frames, slow) / 7006 (with +0x41d) / 7057(mode, _, frames, slow): the worker's record turns its
+    // facing (795eb0: 7003 to its targets, 7006 to its battle facing).
+    n.register(
+        0x7003,
+        call(|b, c| {
+            let slow = c.stack.pop_int();
+            let frames = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            super::moves::turn(b, slot, 2, 0, 0xff, frames, slow);
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x7006,
+        call(|b, c| {
+            let slow = c.stack.pop_int();
+            let frames = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            if has_record(slot) && b.records.get(slot).u8_at(0x41d) != 0 {
+                super::moves::turn(b, slot, 1, 0, 0xff, frames, slow);
+            }
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x7057,
+        call(|b, c| {
+            let slow = c.stack.pop_int();
+            let frames = c.stack.pop_int();
+            c.stack.pop_float();
+            let mode = c.stack.pop_int();
+            let slot = usize::from(own_slot(b, c));
+            super::moves::turn(b, slot, mode as u8, 0, 0xff, frames, slow);
+            Value::Int(0)
+        }),
+    );
+    // 706f(motion): 7007 marking +0x40a.
+    n.register(
+        0x706F,
+        call(|b, c| {
+            let motion = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            Value::Int(super::bodies::play_motion(b, slot, motion, 1))
+        }),
+    );
+    // 707a(target): the result code of the next hit on the target's first slot of its own targets (MsGetDamageResult).
+    n.register(
+        0x707A,
+        call(|b, c| {
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = |m: u32| (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0).unwrap_or(0xff);
+            let t = first(select(b, slot, target, false, true));
+            if t == 0xff {
+                return Value::Int(0);
+            }
+            let u = first(select(b, t as u8, -0x10, false, true));
+            Value::Int(super::hits::damage_result(b, t, u).0)
+        }),
+    );
+    // 7084: the record's after-image (+0xea8, MsResetAfterImage) is not ported.
+    n.register(
+        0x7084,
+        call(|b, c| {
+            let slot = usize::from(own_slot(b, c));
+            if has_record(slot) && b.records.get(slot).u32_at(0xea8) != 0 {
+                log::error!("GAP: battle after-images (MsResetAfterImage) are not ported");
+            }
+            Value::Int(0)
+        }),
+    );
+    // 708e: whether the worker's record is away from its battle place (7aa100 → +0x508); asleep with +0x505 it
+    // checks on the ground within 10.
+    n.register(
+        0x708E,
+        call(|b, c| {
+            let slot = usize::from(own_slot(b, c));
+            if !has_record(slot) {
+                return Value::Int(0);
+            }
+            let rec = b.records.get(slot);
+            let asleep = rec.u8_at(r::STATUS_COUNTERS) != 0 && rec.u8_at(0x505) != 0;
+            let (kept_range, kept_mode) = (rec.f32_at(0x4f0), rec.u8_at(r::GRAVITY_MODE));
+            if asleep {
+                let rec = b.records.get_mut(slot);
+                rec.set_f32(0x4f0, 10.0);
+                rec.set_u8(r::GRAVITY_MODE, 1);
+            }
+            super::moves::place_check(b, slot);
+            if asleep {
+                let rec = b.records.get_mut(slot);
+                rec.set_f32(0x4f0, kept_range);
+                rec.set_u8(r::GRAVITY_MODE, kept_mode);
+            }
+            Value::Int(i32::from(b.records.get(slot).u8_at(0x508) as i8))
+        }),
+    );
+    // 7093: MsCheckDirectionFlag: the record turns back to its facing (+0x41c, +0x41d) when home (+0x508 clear),
+    // no motion running, not +0xde7 and not the poisoned record.
+    n.register(
+        0x7093,
+        call(|b, c| {
+            let slot = own_slot(b, c);
+            if !has_record(usize::from(slot)) {
+                return Value::Int(0);
+            }
+            let rec = b.records.get(usize::from(slot));
+            let turns = rec.u8_at(0x41c) != 0
+                && rec.u8_at(0xde7) == 0
+                && rec.u8_at(0x508) == 0
+                && rec.u8_at(r::MOTION_RUNNING) == 0
+                && rec.u8_at(0x41d) != 0
+                && b.globals.poisoned != slot;
+            Value::Int(i32::from(turns))
+        }),
+    );
+    // 7098: MsCheckDefenseMotion: status word 2 bits 0x2800 or 0x40.
+    n.register(
+        0x7098,
+        call(|b, c| {
+            let slot = usize::from(own_slot(b, c));
+            if !has_record(slot) {
+                return Value::Int(0);
+            }
+            let w = b.records.get(slot).u16_at(r::STATUS2);
+            Value::Int(i32::from(w & 0x2800 != 0 || w & 0x40 != 0))
+        }),
+    );
+    // 7095: the frames the worker's record's move has left (7a9320).
+    n.register(
+        0x7095,
+        call(|b, c| {
+            let slot = usize::from(own_slot(b, c));
+            if !has_record(slot) {
+                return Value::Int(0);
+            }
+            Value::Int(super::moves::frames_left(b, slot))
         }),
     );
     // 709e(target, signal, _): the first slot the target names sends its motion signal (7b74d0).

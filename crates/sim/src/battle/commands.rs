@@ -690,6 +690,7 @@ fn finish(
     let rec = b.records.get_mut(usize::from(slot));
     rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
     rec.set_u8(r::COMMAND_RUNNING, 0);
+    b.globals.effect_targets = 0;
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
     std::mem::swap(&mut b.random, random);
@@ -853,6 +854,7 @@ fn near_target(b: &mut Battle, slot: usize) {
 fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
     let flags = cmd.u32_at(0x1c);
     b.globals.command_id = id;
+    b.globals.effect_targets = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
     let rec = b.records.get_mut(usize::from(slot));
     rec.set_u16(r::HIT_SOUND, 0xffff);
     rec.set_u16(r::COMMAND_ID, id as u16);

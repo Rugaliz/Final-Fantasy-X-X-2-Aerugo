@@ -1,0 +1,675 @@
+//! The battle's moves (the movement part of MsMoveChr): a run to a point (702c, kind | 0x80: speeding up to its
+//! top speed, heading and pitch turning towards the point), a timed move (7ab540: so many frames speeding up,
+//! cruising and slowing, MsGetTargetDist), the facing turns (795eb0, MsSetChrDirTarget, MsCameraMoveCalc) and
+//! the frame step (MsMotionProcess). Then the motion upkeep after the scripts (7aa160).
+//!
+//! Record fields: +0x415 the move's kind (bit 7 a run), +0x416 its other record, +0x452 its frame, +0x454 /
+//! +0x456 / +0x458 its speeding / cruising / slowing frames, +0x45a its frames, +0x45c its start speed, +0x460
+//! the run's speed (+0x464 its top, +0x468 its gain), +0x46c the facing's turn per frame, +0x470 / +0x474 /
+//! +0x478 the heading, its turn and the turn's gain, +0x47c / +0x480 / +0x484 the same for the pitch, +0x488
+//! how far short it stops, +0x490 / +0x494 the facing and its turn, +0x4a0 / +0x4a4 the timed move's covered and
+//! whole distance, +0x42b.. the facing turn.
+
+use super::Battle;
+use super::places::{self, Vec4};
+use super::records::{self as r, Fields};
+
+/// The move's kind (+0x415).
+const KIND: usize = 0x415;
+const FRAME: usize = 0x452;
+const FRAMES: usize = 0x45a;
+
+/// 702c(kind, first speed, top speed, gain, pitch share, pitch gain, heading share, heading gain, facing share):
+/// the record runs to the point of `kind` (7a9ac0) from its body's place: the frames it takes at the first speed
+/// gaining (√(v₀² + 2·gain·d) − v₀) / gain (or d / v₀), the heading and pitch towards the point, a share of
+/// the way turned at once and the rest gained per frame, the facing turned by its share per frame.
+#[allow(clippy::too_many_arguments)]
+pub fn run_to(
+    b: &mut Battle,
+    slot: usize,
+    kind: u8,
+    first: f32,
+    top: f32,
+    gain: f32,
+    pitch_share: f32,
+    pitch_gain: f32,
+    heading_share: f32,
+    heading_gain: f32,
+    facing_share: f32,
+) {
+    let rec = b.records.get_mut(slot);
+    rec.set_f32(0x460, first);
+    rec.set_f32(0x464, top);
+    rec.set_u8(KIND, kind | 0x80);
+    rec.set_f32(0x468, gain);
+    rec.set_u8(0x417, 0);
+    rec.set_f32(0x488, 0.0);
+    rec.set_f32(0x498, 0.0);
+    let here = places::body_place(b, slot);
+    let (point, short) = places::move_point(b, slot, kind);
+    let d = if b.records.get(slot).u8_at(r::GRAVITY_MODE) == 0 {
+        places::distance(here, point)
+    } else {
+        places::ground_distance(here, point)
+    };
+    let d = d - short;
+    let frames_f = if gain == 0.0 {
+        f64::from(d) / f64::from(first)
+    } else {
+        let v = (f64::from(first) * f64::from(first) + 2.0 * f64::from(gain) * f64::from(d)).sqrt() as f32;
+        (f64::from(v) - f64::from(first)) / f64::from(gain)
+    };
+    let frames = frames_f as i32;
+    log::trace!(
+        "battle: slot {slot:#x} runs from {here:?} to {point:?} ({d} away, {short} short): {frames} frames"
+    );
+    let rec = b.records.get_mut(slot);
+    rec.set_u16(FRAME, 0);
+    rec.set_u16(FRAMES, frames as u16);
+    let (heading, pitch, _) = places::polar(point, Some(here));
+    let facing = places::near(0.0, places::facing(b, slot).unwrap_or(0.0));
+    let heading = places::near(facing, heading);
+    let turn = heading - facing;
+    let rec = b.records.get_mut(slot);
+    rec.set_f32(0x494, turn);
+    rec.set_f32(0x490, facing);
+    let fr = frames as f32;
+    let per_frame = if rec.u8_at(r::DIRECTION_FIXED) != 0 {
+        0.0
+    } else {
+        ((f64::from(facing_share) * f64::from(turn.abs())) / f64::from(fr)) as f32
+    };
+    rec.set_f32(0x46c, per_frame);
+    let t = ((f64::from(heading) - f64::from(facing)) * f64::from(heading_share)) as f32;
+    rec.set_f32(0x470, heading - t);
+    let turn_rate =
+        (f64::from(t.abs()) / f64::from(fr) - f64::from(heading_gain) * f64::from(fr) * 0.5) as f32;
+    rec.set_f32(0x474, turn_rate);
+    rec.set_f32(0x478, heading_gain);
+    let pitch = places::near(0.0, pitch);
+    let u = pitch * pitch_share;
+    rec.set_f32(0x47c, pitch - u);
+    let pitch_rate = ((f64::from(u.abs()) * 2.0 - f64::from(pitch_gain) * f64::from(fr) * f64::from(fr))
+        / f64::from((frames * 2) as f32)) as f32;
+    rec.set_f32(0x480, pitch_rate);
+    rec.set_f32(0x484, pitch_gain);
+}
+
+/// 7ab540: a timed move of `kind` to its point over `frames` frames: `speed_up` and `slow_down` 128ths of them
+/// speeding up and slowing down (+0x454 / +0x458, the rest cruising +0x456), starting at `start` (the run's
+/// speed with kind bit 6), stopping `short` short, with `rise` the vertical arc's gain (+0x4a8, +0x419).
+#[allow(clippy::too_many_arguments)]
+pub fn set_move(
+    b: &mut Battle,
+    slot: usize,
+    kind: u8,
+    other: u8,
+    start: f32,
+    frames: i32,
+    speed_up: i32,
+    slow_down: i32,
+    short: f32,
+    extra: f32,
+    lower: f32,
+    rise: f32,
+) {
+    let rec = b.records.get_mut(slot);
+    rec.set_u16(FRAME, 0);
+    rec.set_u8(KIND, kind & 0x3f);
+    let slow = ((frames * slow_down + ((frames * slow_down) >> 31 & 0x7f)) >> 7) as i16;
+    let speed = ((((frames * speed_up) >> 31 & 0x7f) + frames * speed_up) >> 7) as i16;
+    rec.set_u8(0x417, 0);
+    rec.set_u16(0x454, speed as u16);
+    rec.set_u16(0x458, slow as u16);
+    rec.set_u16(0x456, (frames as i16 - slow - speed) as u16);
+    let start = if kind & 0x40 != 0 { rec.f32_at(0x460) } else { start };
+    rec.set_f32(0x45c, start);
+    rec.set_u8(0x416, other);
+    rec.set_f32(0x488, short);
+    rec.set_u16(FRAMES, frames as u16);
+    rec.set_f32(0x48c, extra);
+    rec.set_f32(0x498, lower);
+    let here = places::body_place(b, slot);
+    let rec = b.records.get_mut(slot);
+    for (k, v) in here.iter().take(3).enumerate() {
+        rec.set_f32(0x390 + 4 * k, *v);
+    }
+    rec.set_u8(0x419, if rise == 0.0 { 0 } else { 0xff });
+    rec.set_f32(0x4a8, if rise == 0.0 { 0.0 } else { rise });
+    let kind = b.records.get(slot).u8_at(KIND);
+    let (point, _) = places::move_point(b, slot, kind);
+    let v = places::sub(point, here);
+    let whole = if b.records.get(slot).u8_at(r::GRAVITY_MODE) == 0 {
+        places::length(v)
+    } else {
+        places::ground_length(v)
+    };
+    log::trace!(
+        "battle: slot {slot:#x} timed move kind {kind:#x} from {here:?} to {point:?} ({whole}) in {frames} frames \
+         (up {speed_up}, down {slow_down}, start {start}, short {short})"
+    );
+    let rec = b.records.get_mut(slot);
+    rec.set_f32(0x4a4, whole);
+    rec.set_f32(0x4a0, 0.0);
+}
+
+/// MsGetTargetDist: where a timed move is at frame `frame` on its way to `point` (`short` short of it): the
+/// distance covered speeding up, cruising and slowing (with the start speed +0x45c), along the way from the
+/// body's place; +0x4a0 / +0x4a4 keep the covered and whole distance. None when there is no way left.
+fn timed_place(b: &mut Battle, slot: usize, frame: i32, short: f32, point: Vec4) -> Option<Vec4> {
+    let here = places::body_place(b, slot);
+    let mut v = places::sub(point, here);
+    let rec = b.records.get(slot);
+    let len = if rec.u8_at(r::GRAVITY_MODE) == 0 {
+        places::length(v)
+    } else {
+        v[1] = 0.0;
+        places::ground_length(v)
+    };
+    let (covered, whole) = (rec.f32_at(0x4a0), rec.f32_at(0x4a4));
+    let rest = whole - covered;
+    let left = if rest == 0.0 { 0.0 } else { ((f64::from(len) * f64::from(whole)) / f64::from(rest)) as f32 };
+    let dir = places::scale(places::normal(v), left);
+    let from = places::sub(point, dir);
+    if left == 0.0 {
+        return None;
+    }
+    let (cruise, slow, speed) =
+        (rec.u16_at(0x456) as i32, rec.u16_at(0x458) as i32, rec.u16_at(0x454) as i32);
+    let start = f64::from(rec.f32_at(0x45c));
+    let way = f64::from(left) - f64::from(short);
+    let denom = ((speed + slow + cruise * 2) * speed) as f32;
+    let accel = if denom == 0.0 {
+        0.0
+    } else {
+        (((way * 2.0) - f64::from((slow + (speed + cruise) * 2) as f32) * start) / f64::from(denom)) as f32
+    };
+    let mut gone: f32;
+    let extra: f32;
+    if frame < speed {
+        let f = frame as f32;
+        gone = (f64::from(f) * f64::from(accel) * f64::from(f) * 0.5) as f32;
+        extra = (start * f64::from(f)) as f32;
+    } else {
+        let (top_way, top, brake);
+        if speed == 0 {
+            let mut br = 0.0f32;
+            let t;
+            if slow == 0 {
+                t = if cruise as f32 != 0.0 { (way / f64::from(cruise as f32)) as f32 } else { 0.0 };
+            } else {
+                let n = (-((cruise * 2 + slow) * slow)) as f32;
+                br = if n == 0.0 { 0.0 } else { ((way * 2.0) / f64::from(n)) as f32 };
+                t = -br * slow as f32;
+            }
+            top_way = 0.0f32;
+            top = t;
+            brake = br;
+        } else {
+            let fs = speed as f32;
+            top_way = (f64::from(accel) * f64::from(fs) * f64::from(fs) * 0.5 + start * f64::from(fs)) as f32;
+            top = (f64::from(accel) * f64::from(fs) + start) as f32;
+            brake = if slow as f32 == 0.0 { -0.0 } else { -(top / slow as f32) };
+        }
+        let cruise_way = (cruise as f32) * top;
+        if frame < speed + cruise {
+            let covered_now =
+                (f64::from(top) * f64::from((frame - speed) as f32) + f64::from(top_way)) as f32;
+            return finish_place(b, slot, frame, covered_now, way, left, dir, from);
+        }
+        let f = (frame - (speed + cruise)) as f32;
+        gone = (f64::from(cruise_way) + f64::from(top_way) + f64::from(f) * f64::from(top)) as f32;
+        extra = (f64::from(f) * f64::from(brake) * f64::from(f) * 0.5) as f32;
+    }
+    gone += extra;
+    finish_place(b, slot, frame, gone, way, left, dir, from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_place(
+    b: &mut Battle,
+    slot: usize,
+    frame: i32,
+    gone: f32,
+    way: f64,
+    left: f32,
+    dir: Vec4,
+    from: Vec4,
+) -> Option<Vec4> {
+    let mut gone = gone;
+    if i32::from(b.records.get(slot).u16_at(FRAMES)) <= frame {
+        gone = way as f32;
+    }
+    let step = [
+        ((f64::from(gone) * f64::from(dir[0])) / f64::from(left)) as f32,
+        ((f64::from(dir[1]) * f64::from(gone)) / f64::from(left)) as f32,
+        ((f64::from(gone) * f64::from(dir[2])) / f64::from(left)) as f32,
+        dir[3],
+    ];
+    let rec = b.records.get_mut(slot);
+    rec.set_f32(0x4a0, gone);
+    rec.set_f32(0x4a4, left);
+    Some(places::add(from, step))
+}
+
+/// 795eb0: the record turns its facing (unless fixed, +0x41b): `mode` (+0x42b) names what it faces, over `frames`
+/// frames speeding up and `slow` slowing (+0x42e..+0x430), +0x431 its other record; the turn starts from its
+/// facing (+0x490) and, with `delay` 0, the turn to make is kept (+0x494).
+pub fn turn(b: &mut Battle, slot: usize, mode: u8, delay: u8, other: u8, frames: i32, slow: i32) {
+    if slot >= r::FULL_SLOTS || b.records.get(slot).u8_at(r::DIRECTION_FIXED) != 0 {
+        return;
+    }
+    let slow = if slow + frames * 2 < 1 { 1 } else { slow };
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(0x42b, mode);
+    rec.set_u8(0x42c, delay);
+    rec.set_u8(0x42d, 0);
+    rec.set_u8(0x42e, (frames * 2 + slow) as u8);
+    rec.set_u8(0x431, other);
+    rec.set_u8(0x42f, frames as u8);
+    rec.set_u8(0x430, slow as u8);
+    let facing = places::near(0.0, places::facing(b, slot).unwrap_or(0.0));
+    b.records.get_mut(slot).set_f32(0x490, facing);
+    if delay == 0 {
+        let (to, _, _) = dir_target(b, slot, [0.0; 4]);
+        let to = places::near(facing, to);
+        b.records.get_mut(slot).set_f32(0x494, to - facing);
+    }
+}
+
+/// MsSetChrDirTarget for the facing turn's mode (+0x42b): 1 / 2 (with +0x431 0xff) its battle facing, 3 its
+/// battle place, 4 the record +0x416's place, 5 / 10 the last attacker's (10 turned round), 8 the record +0x431's,
+/// 9 / 2 its targets' (9 turned round; its battle facing when they are only itself), 0xc the model's facing
+/// (+0x4f4), 8 the caller's `point`. Returns the angle, whether it has a point (−1) and whether +0x42c is 0.
+/// Modes 6, 7, 0xb and 0xd are not ported.
+fn dir_target(b: &mut Battle, slot: usize, point: Vec4) -> (f32, bool, bool) {
+    let here = places::body_place(b, slot);
+    let rec = b.records.get(slot);
+    let mut round = 0.0f32;
+    let mut angle = 0.0f32;
+    let mut pointed = true;
+    let of_point = |p: Vec4| places::polar(p, Some(here)).0;
+    match rec.u8_at(0x42b) {
+        1 => angle = places::battle_facing(rec),
+        mode @ (2 | 9) => {
+            if mode == 9 {
+                round = std::f32::consts::PI;
+            }
+            let other = rec.u8_at(0x431);
+            if other == 0xff {
+                if places::targets_apart(b, slot) {
+                    let (p, _, _) = places::target_info(b, slot, 0xc);
+                    angle = of_point(p);
+                } else {
+                    angle = places::battle_facing(rec);
+                }
+            } else if usize::from(other) != slot {
+                angle = of_point(places::body_place(b, usize::from(other)));
+            } else {
+                angle = places::battle_facing(rec);
+            }
+        }
+        3 => angle = of_point(places::battle_place(b, slot)),
+        4 => angle = of_point(places::body_place(b, usize::from(rec.u8_at(0x416)))),
+        mode @ (5 | 10) => {
+            if mode == 10 {
+                round = std::f32::consts::PI;
+            }
+            angle = of_point(places::body_place(b, usize::from(rec.u8_at(r::LAST_ATTACKER))));
+        }
+        8 => angle = of_point(point),
+        0xc => angle = rec.f32_at(0x4f4),
+        0 => pointed = false,
+        m => {
+            log::error!("GAP: battle facing turn mode {m:#x} (MsSetChrDirTarget) is not ported");
+            pointed = false;
+        }
+    }
+    let rec = b.records.get(slot);
+    let direct = rec.u8_at(0x42c) == 0;
+    if !direct {
+        angle = round_theta(rec, angle);
+    }
+    ((f64::from(round) + f64::from(angle)) as f32, pointed, direct)
+}
+
+/// MsGetChrRoundTheta: the angle nearest the facing (+0x490), the other way round when the turn kept (+0x494)
+/// is over 2π/3 and the new one past −2π/3 (and the reverse).
+fn round_theta(rec: &[u8], angle: f32) -> f32 {
+    let from = rec.f32_at(0x490);
+    let a = places::near(from, angle);
+    let d = a - from;
+    let kept = rec.f32_at(0x494);
+    const THIRD: f32 = 2.094_395_2;
+    if d < 0.0 {
+        if THIRD < kept && d < -THIRD {
+            return (f64::from(d) + f64::from(from) + 6.283_185_5) as f32;
+        }
+    } else if kept < -THIRD && THIRD < d {
+        return ((f64::from(d) + f64::from(from)) - 6.283_185_5) as f32;
+    }
+    a
+}
+
+/// MsCameraMoveCalc in mode 2 for the facing turn: frame `at` of `total` from `from` towards `to` (nearest
+/// `from` with `near`): `a` frames speeding up from rest, `b` cruising, `c` slowing (+0x42f, +0x430, +0x42f).
+#[allow(clippy::too_many_arguments)]
+fn turn_step(near: bool, to: f32, from: f32, a: i32, b: i32, c: i32, total: i32, at: i32) -> f32 {
+    if total == 0 {
+        return to;
+    }
+    let to = if near { places::near(from, to) } else { to };
+    let start = 0.0f32;
+    let k = ((a - c / 2) * c + (a / 2 + b) * a) as f32;
+    let accel = if k == 0.0 {
+        0.0
+    } else {
+        ((f64::from(to) - f64::from(from) - f64::from(total as f32) * f64::from(start)) / f64::from(k)) as f32
+    };
+    let gained = accel * a as f32;
+    let top_way =
+        (f64::from(from) + (f64::from(gained) * 0.5 + f64::from(start)) * f64::from(a as f32)) as f32;
+    let top = start + gained;
+    if at < a {
+        let f = at as f32;
+        return (f64::from(f) * (f64::from(accel) * f64::from(f) * 0.5 + f64::from(start)) + f64::from(from))
+            as f32;
+    }
+    if b + a < at {
+        if at < b + a + c {
+            let f = ((at - b) - a) as f32;
+            let part = (f64::from(f) * (f64::from(top) - f64::from(f) * f64::from(accel) * 0.5)) as f32;
+            return (f64::from(part) + f64::from(b as f32) * f64::from(top) + f64::from(top_way)) as f32;
+        }
+        return to;
+    }
+    (f64::from((at - a) as f32) * f64::from(top) + f64::from(top_way)) as f32
+}
+
+/// MsMotionProcess: one frame of the record's move: a run (bit 7) turns its heading and pitch towards the point
+/// (within their turns, gaining), speeds up to its top, steps, turns the facing, and when it overruns its frames
+/// twice over becomes a timed move to the point; a timed move steps to its frame's place (7ab540) and ends at its
+/// frames; the vertical arc (+0x419); then the facing turn (+0x42e). Spline moves (7, 0x10) are not ported.
+pub fn motion_process(b: &mut Battle, slot: usize) {
+    if b.bodies.get(slot).is_none() {
+        return;
+    }
+    let kind = b.records.get(slot).u8_at(KIND);
+    let mut point = [0.0f32; 4];
+    if kind & 0x7f != 0 {
+        match kind & 0x7f {
+            7 | 0x10 => log::error!("GAP: battle spline moves (kinds 7, 0x10) are not ported"),
+            _ => {
+                let (p, short) = places::move_point(b, slot, kind);
+                point = p;
+                if kind & 0x80 == 0 {
+                    let frame = b.records.get(slot).u16_at(FRAME).wrapping_add(1);
+                    b.records.get_mut(slot).set_u16(FRAME, frame);
+                    if let Some(p) = timed_place(b, slot, i32::from(frame), short, point) {
+                        places::set_body_place(b, slot, p);
+                    }
+                    if b.records.get(slot).u16_at(FRAMES) <= frame {
+                        log::trace!(
+                            "battle: slot {slot:#x}'s timed move ends at {:?}",
+                            places::body_place(b, slot)
+                        );
+                        let rec = b.records.get_mut(slot);
+                        rec.set_u8(KIND, 0);
+                        rec.set_u8(0x418, 0);
+                    }
+                } else {
+                    run_step(b, slot, kind, point);
+                }
+                if b.records.get(slot).u8_at(0x419) != 0 {
+                    log::error!("GAP: battle a move's vertical arc (+0x419) is not ported");
+                }
+            }
+        }
+    }
+    let rec = b.records.get(slot);
+    if rec.u8_at(0x42e) != 0 {
+        let (frames, slow) = (i32::from(rec.u8_at(0x42f)), i32::from(rec.u8_at(0x430)));
+        let left = i32::from(rec.u8_at(0x42e));
+        let total = frames * 2 + slow;
+        b.records.get_mut(slot).set_u8(0x42e, (left - 1) as u8);
+        let (to, pointed, direct) = dir_target(b, slot, point);
+        b.records.get_mut(slot).set_f32(0x4f4, to);
+        if pointed {
+            let from = b.records.get(slot).f32_at(0x490);
+            let f = turn_step(direct, to, from, frames, slow, frames, total, total - left);
+            places::set_facing(b, slot, f);
+        }
+    }
+}
+
+/// The run's frame (MsMotionProcess with +0x415 bit 7).
+fn run_step(b: &mut Battle, slot: usize, kind: u8, point: Vec4) {
+    let here = places::body_place(b, slot);
+    let (heading_to, pitch_to, _) = places::polar(point, Some(here));
+    let rec = b.records.get_mut(slot);
+    let speed = rec.f32_at(0x468) + rec.f32_at(0x460);
+    rec.set_f32(0x460, speed);
+    if rec.f32_at(0x464) < speed {
+        let top = rec.f32_at(0x464);
+        rec.set_f32(0x460, top);
+    }
+    let heading_turn = rec.f32_at(0x478) + rec.f32_at(0x474);
+    rec.set_f32(0x474, heading_turn);
+    let heading = rec.f32_at(0x470);
+    let to = places::near(heading, heading_to);
+    let mut d = to - heading;
+    d = d.min(heading_turn).max(-heading_turn);
+    let mut new = d + heading;
+    rec.set_f32(0x470, new);
+    let (frame, frames) = (rec.u16_at(FRAME), rec.u16_at(FRAMES));
+    if frames < frame {
+        let extra = ((f64::from(to - new) * f64::from((frame - frames) as i32 as f32))
+            / f64::from((u32::from(frames) * 4 + 1) as f32)) as f32;
+        new += extra;
+        rec.set_f32(0x470, new);
+    }
+    if rec.u8_at(r::GRAVITY_MODE) == 0 {
+        let gain = rec.f32_at(0x484) + rec.f32_at(0x480);
+        rec.set_f32(0x480, gain);
+        let pitch = rec.f32_at(0x47c);
+        let to = places::near(pitch, pitch_to);
+        let d = (to - pitch).min(gain).max(-gain);
+        rec.set_f32(0x47c, d + pitch);
+    }
+    let rec = b.records.get(slot);
+    let step = places::from_polar(None, rec.f32_at(0x470), rec.f32_at(0x47c), rec.f32_at(0x460));
+    let mut p = places::add(here, step);
+    let facing_turn = rec.f32_at(0x46c);
+    if facing_turn != 0.0 {
+        let facing = rec.f32_at(0x490);
+        let to = places::near(facing, rec.f32_at(0x470));
+        let d = (to - facing).min(facing_turn).max(-facing_turn);
+        let f = d + facing;
+        b.records.get_mut(slot).set_f32(0x490, f);
+        places::set_facing(b, slot, f);
+    }
+    let rec = b.records.get_mut(slot);
+    let frame = rec.u16_at(FRAME).wrapping_add(1);
+    rec.set_u16(FRAME, frame);
+    p[3] = 1.0;
+    places::set_body_place(b, slot, p);
+    let rec = b.records.get(slot);
+    if u32::from(rec.u16_at(FRAMES)) * 2 < u32::from(frame) {
+        let d = if rec.u8_at(r::GRAVITY_MODE) == 0 {
+            places::distance(p, point)
+        } else {
+            places::ground_distance(p, point)
+        };
+        let n = (d as i32) | 1;
+        turn(b, slot, 8, 0, 0, (n + (n >> 31 & 3)) >> 2, 1);
+        let rec = b.records.get(slot);
+        let (other, speed, short, extra, lower, rise) = (
+            rec.u8_at(0x416),
+            rec.f32_at(0x460),
+            rec.f32_at(0x488),
+            rec.f32_at(0x48c),
+            rec.f32_at(0x498),
+            rec.f32_at(0x4a8),
+        );
+        set_move(b, slot, kind & 0x7f, other, speed, n, 0, 0x20, short, extra, lower, rise);
+    }
+}
+
+/// MsMoveChr: every record taking part (or a part) moves (MsMotionProcess); carried bodies (chr_attach) and the
+/// neck's target (+0x439) are not ported.
+pub fn move_all(b: &mut Battle) {
+    for slot in 0..r::FULL_SLOTS {
+        let rec = b.records.get(slot);
+        if rec.u8_at(r::IN_BATTLE) != 0 || rec.u8_at(r::IS_PART) != 0 {
+            if b.bodies.get(slot).is_some() && rec.u8_at(0x43f) != 0xff {
+                log::error!("GAP: battle carried bodies (chr_attach) are not ported");
+            }
+            motion_process(b, slot);
+        }
+        let rec = b.records.get_mut(slot);
+        let neck = rec.u8_at(0x439);
+        if neck != 0 {
+            rec.set_u8(0x439, neck - 1);
+            if neck == 1 {
+                log::trace!("battle: the neck's target (Ch_NeckSetTarget) is not ported");
+            }
+        }
+    }
+}
+
+/// MsCheckBtlPos: whether the record stands clear at its battle place: none acting (+0xdf0), not among the
+/// command's targets (DAT c8d4), no battle event; no other body (+0x2d) nearer on the ground than their widths.
+fn clear_at_place(b: &Battle, slot: usize) -> bool {
+    let rec = b.records.get(slot);
+    if rec.u8_at(r::COMMAND_RUNNING) != 0 {
+        return true;
+    }
+    if b.globals.effect_targets >> (slot & 0x1f) & 1 != 0
+        || (b.globals.event_running != 0 && b.commands.cue.is_empty())
+    {
+        return true;
+    }
+    let own = places::width(b, slot);
+    let place = places::battle_place(b, slot);
+    for other in 0..0x1c {
+        if other == slot || b.bodies.get(other).is_none() || b.records.get(other).u8_at(0x2d) == 0 {
+            continue;
+        }
+        let w = places::width(b, other);
+        let d = places::ground_distance(place, places::body_place(b, other));
+        if d < w + own {
+            return false;
+        }
+    }
+    true
+}
+
+/// MsMotionPosCheck: whether the body is away from its battle place (by at least +0x4f0; on the ground in
+/// gravity mode).
+pub fn away_from_place(b: &Battle, slot: usize, mode: u8) -> bool {
+    let here = places::body_place(b, slot);
+    let place = places::battle_place(b, slot);
+    let d = if mode == 0 { places::distance(here, place) } else { places::ground_distance(here, place) };
+    d >= b.records.get(slot).f32_at(0x4f0)
+}
+
+/// 7aa100: +0x508 whether the record, if it can stand (MsCheckDeathMotion), is away from its battle place.
+pub fn place_check(b: &mut Battle, slot: usize) {
+    let away = can_stand(b, slot) && away_from_place(b, slot, b.records.get(slot).u8_at(r::GRAVITY_MODE));
+    b.records.get_mut(slot).set_u8(0x508, u8::from(away));
+}
+
+/// MsMotionPosCheckAll: 7aa100 for every record.
+pub fn place_checks(b: &mut Battle) {
+    for slot in 0..r::FULL_SLOTS {
+        place_check(b, slot);
+    }
+}
+
+/// 7a9320: the frames the record's move has left: none without one; a run, the distance left (as an integer);
+/// else its frames less its frame.
+pub fn frames_left(b: &Battle, slot: usize) -> i32 {
+    let rec = b.records.get(slot);
+    let kind = rec.u8_at(KIND);
+    if kind & 0x7f == 0 {
+        return 0;
+    }
+    if kind & 0x7f != 7 && kind & 0x80 != 0 {
+        let (point, _) = places::move_point(b, slot, kind);
+        return places::distance(places::body_place(b, slot), point) as i32;
+    }
+    i32::from(rec.u16_at(FRAMES)) - i32::from(rec.u16_at(FRAME))
+}
+
+/// MsCheckDeathMotion: a record not carried, shown, not hiding and not in +0x426 can stand, unless fallen (or
+/// gone without +0xdcb / +0x3f9) with no turn or command still queued.
+fn can_stand(b: &Battle, slot: usize) -> bool {
+    let rec = b.records.get(slot);
+    if rec.u8_at(0x43f) != 0xff {
+        return false;
+    }
+    let gone = rec.u8_at(r::DEATH_STATE) == 2
+        || rec.u8_at(r::FALLING) != 0
+        || (rec.u8_at(r::ACTIVE) == 0 && rec.u8_at(0xdcb) == 0 && rec.u8_at(0x3f9) == 0);
+    if gone {
+        let queued = rec.u8_at(r::IN_CUE) != 0 || rec.u8_at(r::IN_COMMAND_CUE) != 0;
+        if !queued {
+            return false;
+        }
+        let pending = b.turns.input_cue.iter().any(|e| usize::from(e.slot) == slot)
+            || b.commands.cue.iter().any(|c| usize::from(c[0]) == slot);
+        if !pending {
+            return false;
+        }
+    }
+    rec.u8_at(r::DISPLAY_READY) != 0 && rec.u8_at(0x43e) == 0 && rec.u8_at(0x426) == 0
+}
+
+/// 7aa160, after the scripts each frame: every record's motion speed; a record with no motion script running
+/// starts the one queued (+0x3f2), or, idle and not moving with +0x508 set and clear at its place, goes back to
+/// motion 0 (bumping +0x427, the body collision every fourth time while +0x428 < 2); +0x428 counts idle frames
+/// up to 2.
+pub fn motion_upkeep(
+    scripts: &mut super::scripts::BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+) {
+    for slot in 0..r::FULL_SLOTS {
+        if b.bodies.get(slot).is_some() {
+            super::bodies::motion_speed(b, slot);
+        }
+        let rec = b.records.get(slot);
+        let queued = rec.u8_at(0x3f2);
+        if rec.u8_at(r::MOTION_RUNNING) != 0 {
+            continue;
+        }
+        if queued != 0xff {
+            b.records.get_mut(slot).set_u8(0x3f2, 0xff);
+            super::bodies::request_motion(scripts, b, globals, slot as u8, i32::from(queued), false, 0, 1);
+            continue;
+        }
+        if rec.u8_at(0x412) != 0 || rec.u8_at(KIND) != 0 {
+            continue;
+        }
+        let idle = rec.u8_at(0x428);
+        if rec.u8_at(0x508) == 0 {
+            if idle < 2 {
+                b.records.get_mut(slot).set_u8(0x428, idle + 1);
+            }
+        } else if clear_at_place(b, slot) {
+            let rec = b.records.get_mut(slot);
+            if idle < 2 {
+                let n = rec.u8_at(0x427).wrapping_add(1);
+                rec.set_u8(0x427, n);
+                if n > 3 {
+                    rec.set_u8(0x427, 0);
+                    log::trace!("battle: the body collision (msSetChrBodyHit) is not ported");
+                }
+            } else {
+                rec.set_u8(0x427, 0);
+            }
+            rec.set_u8(0x428, 0);
+            super::bodies::request_motion(scripts, b, globals, slot as u8, 0, false, 0, 1);
+        }
+    }
+}
