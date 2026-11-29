@@ -42,7 +42,13 @@ enum CameraMode {
 }
 
 struct Session {
-    event: Event,
+    /// The event, behind a lock: the steps and the windows take it in turn (towards the steps on a thread of
+    /// their own; the draw does not take it: it reads the snapshot and the facts below).
+    event: Arc<std::sync::Mutex<Event>>,
+    /// The scene's fixed facts: the event's path, and its map and layers.
+    path: String,
+    map_model: Option<String>,
+    map_layers: Option<String>,
     /// The newest step's snapshot (made when the draw first asks after a step).
     snapshot: Option<Arc<crate::snapshot::FrameSnapshot>>,
     map: Option<ModelInfo>,
@@ -287,6 +293,13 @@ fn game_of(path: &str) -> Game {
     if path.contains("/ffx2/") { Game::Ffx2 } else { Game::Ffx }
 }
 
+impl Session {
+    /// The event, locked (one lock at a time: a second one in the same statement would wait for ever).
+    fn event(&self) -> std::sync::MutexGuard<'_, Event> {
+        self.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 impl FieldView {
     pub fn new(lang: Language) -> FieldView {
         FieldView {
@@ -393,10 +406,9 @@ impl FieldView {
     fn open(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>, path: &str) {
         // The character engine's motion files carry over: an event change drops all but the shared party file.
         // A game that starts (from the title) or loads reads the party file with its first motion file.
-        let previous =
-            self.session.as_ref().map(|s| (s.event.state.motion_groups.clone(), s.event.path.clone()));
+        let previous = self.session.as_ref().map(|s| (s.event().state.motion_groups.clone(), s.path.clone()));
         // The engine's globals outlive the event.
-        let globals = self.session.as_ref().map(|s| s.event.state.globals.clone());
+        let globals = self.session.as_ref().map(|s| s.event().state.globals.clone());
         // The music and the voice play on across an event change.
         let (music, voices, sfx) = (self.music.take(), self.voices.take(), self.sfx.take());
         // The field renderer goes on to the next scene with its programs (built once, whatever scene uses
@@ -487,7 +499,10 @@ impl FieldView {
             jump_choices: Vec::new(),
             map_cameras,
             prebg,
-            event,
+            path: event.path.clone(),
+            map_model: event.map_model.clone(),
+            map_layers: event.map_layers.clone(),
+            event: Arc::new(std::sync::Mutex::new(event)),
             map,
             layers,
             notes,
@@ -507,20 +522,21 @@ impl FieldView {
 
     fn tick(&mut self, input: Input, vfs: &Vfs) {
         let Some(s) = &mut self.session else { return };
+        let mut event = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // The player is the first party member with a body, until the scripts say otherwise.
-        if s.event.state.player.is_none() && s.event.initialized() {
-            s.event.state.player =
-                s.event.state.actors.iter().position(|a| a.model.is_some_and(|m| m >> 12 == 0));
-            if let (Some(p), Some(pos)) = (s.event.state.player, s.restore_position.take()) {
-                s.event.state.actors[p].pos = pos;
+        if event.state.player.is_none() && event.initialized() {
+            event.state.player =
+                event.state.actors.iter().position(|a| a.model.is_some_and(|m| m >> 12 == 0));
+            if let (Some(p), Some(pos)) = (event.state.player, s.restore_position.take()) {
+                event.state.actors[p].pos = pos;
             }
         }
-        s.event.load_motion_frames(vfs);
-        if let Some(path) = s.event.movie_needing_length() {
-            let ticks = movie_ticks(vfs, path).unwrap_or(0);
-            s.event.set_movie_frames(ticks);
+        event.load_motion_frames(vfs);
+        if let Some(path) = event.movie_needing_length().map(str::to_owned) {
+            let ticks = movie_ticks(vfs, &path).unwrap_or(0);
+            event.set_movie_frames(ticks);
         }
-        s.event.step(input);
+        event.step(input);
     }
 
     /// The title's Load Game screen (game screen): the saved games; loading one goes on from where it was saved,
@@ -589,7 +605,7 @@ impl FieldView {
             }
             self.pending_restore = Some(save);
         } else if back && let Some(s) = &mut self.session {
-            SimCommand::CloseMenu.apply(&mut s.event, None);
+            SimCommand::CloseMenu.apply(&mut s.event(), None);
         }
     }
 
@@ -607,7 +623,8 @@ impl FieldView {
         let Some(s) = &mut self.session else { return };
         let mut close = false;
         egui::Window::new("Menu").collapsible(false).resizable(true).show(ui.ctx(), |ui| {
-            let ev = &mut s.event;
+            let mut event = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ev = &mut *event;
             let tables = ev.state.items.clone();
             let rate = ev.state.shop_rate.unwrap_or(100);
             let image = &mut ev.vm.memory.global[0];
@@ -706,13 +723,13 @@ impl FieldView {
             }
         });
         if close {
-            SimCommand::CloseMenu.apply(&mut s.event, None);
+            SimCommand::CloseMenu.apply(&mut s.event(), None);
         }
     }
 
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
-        let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event).movie);
+        let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
         if want.as_deref() != self.movie.playing_path() {
             match want {
                 Some(path) => self.movie.open(vfs, renderer, audio, path),
@@ -786,7 +803,7 @@ impl FieldView {
         });
         // What the windows read of the game as the frame begins (before its steps).
         let before =
-            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event)).unwrap_or_default();
+            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
         if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some()) {
             self.window_pad |= ui.input(|i| {
                 let mut w = 0u32;
@@ -810,7 +827,7 @@ impl FieldView {
             });
         }
         let movie_playing =
-            self.session.as_ref().is_some_and(|s| s.event.state.movie.as_ref().is_some_and(|m| m.playing));
+            self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
         if self.game && escape && !movie_playing {
             self.pause_menu = !self.pause_menu;
         }
@@ -835,7 +852,7 @@ impl FieldView {
         };
         // The game screen never draws a scene whose scripts have not run yet (the original's first frame of an
         // event runs them before its draw): a scene just opened takes its first step now.
-        let unstepped = self.game && self.session.as_ref().is_some_and(|s| s.event.tick == 0);
+        let unstepped = self.game && self.session.as_ref().is_some_and(|s| s.event().tick == 0);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
         // AERUGO_TURBO=<n>: n steps every drawn frame, whatever the clock says (a scripted run nobody watches;
         // sound and movies no longer keep time with it).
@@ -848,23 +865,24 @@ impl FieldView {
         };
         for _ in 0..steps {
             if let Some(s) = &self.session {
-                self.prev_view = Some(View::of(&s.event.state));
+                self.prev_view = Some(View::of(&s.event().state));
             }
             // AERUGO_INPUT: the scripted buttons of this step, over the keyboard's.
             let scripted = match (&mut self.scripted, &self.session) {
                 (Some(script), Some(s)) => {
+                    let event = s.event();
                     // Where a scripted run stands, every five seconds (for a run nobody watches).
                     if script.step.is_multiple_of(150) {
-                        let st = &s.event.state;
+                        let st = &event.state;
                         log::info!(
                             "scripted run: step {} tick {} control {} movie {:?} menu {:?} battle {} windows {:?} \
                              fades {:?} voice {} talk {}",
                             script.step,
-                            s.event.tick,
+                            event.tick,
                             st.user_control,
                             st.movie.as_ref().map(|m| m.playing),
-                            s.event.open_menu(),
-                            s.event.running_battle().is_some(),
+                            event.open_menu(),
+                            event.running_battle().is_some(),
                             st.windows
                                 .iter()
                                 .enumerate()
@@ -901,7 +919,7 @@ impl FieldView {
                             st.talk.is_some(),
                         );
                     }
-                    script.step(&s.event.state, &s.event.path)
+                    script.step(&event.state, &s.path)
                 }
                 _ => ScriptedStep::default(),
             };
@@ -933,11 +951,12 @@ impl FieldView {
             // The sound layer: the queue's music commands, then its update (30 times a second, as the game's).
             if let Some(s) = &mut self.session {
                 let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
-                let event = u32::from(s.event.state.scene.unwrap_or(0));
-                music.run(vfs, audio, event, &mut s.event.state.sound.cmds);
+                let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let st = &mut locked.state;
+                let event = u32::from(st.scene.unwrap_or(0));
+                music.run(vfs, audio, event, &mut st.sound.cmds);
                 music.tick(audio, event);
                 let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
-                let st = &mut s.event.state;
                 voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
                 voices.tick(audio);
                 let japanese = st.voice.japanese;
@@ -952,12 +971,12 @@ impl FieldView {
             && movie_playing
             && let Some(s) = &mut self.session
         {
-            SimCommand::SkipMovie.apply(&mut s.event, None);
+            SimCommand::SkipMovie.apply(&mut s.event(), None);
         }
         self.sync_movie(vfs, renderer, audio);
         // What the windows read of the game after the frame's steps.
         let mut host =
-            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event)).unwrap_or_default();
+            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
         if let Some(mode) = host.open_menu {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
@@ -966,7 +985,7 @@ impl FieldView {
                 && let Some(s) = &mut self.session
             {
                 log::info!("scripted run: menu {mode:#010x} closed");
-                SimCommand::CloseMenu.apply(&mut s.event, None);
+                SimCommand::CloseMenu.apply(&mut s.event(), None);
             }
         }
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
@@ -977,8 +996,9 @@ impl FieldView {
         if host.battle.as_ref().is_some_and(|b| !b.set_up)
             && let Some(s) = &mut self.session
         {
-            SimCommand::SetUpBattle.apply(&mut s.event, Some(vfs));
-            host = crate::snapshot::HostView::of(&s.event);
+            let mut event = s.event();
+            SimCommand::SetUpBattle.apply(&mut event, Some(vfs));
+            host = crate::snapshot::HostView::of(&event);
         }
         if let Some(s) = &mut self.session
             && let Some(view) = host.battle.as_ref()
@@ -1093,10 +1113,10 @@ impl FieldView {
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
                 let gil = std::mem::take(&mut self.battle_gil);
-                SimCommand::BattleCommand { command, targets: 1 << target, gil }.apply(&mut s.event, None);
+                SimCommand::BattleCommand { command, targets: 1 << target, gil }.apply(&mut s.event(), None);
             }
             self.battle_pick = pick;
-            if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event, None) {
+            if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event(), None) {
                 self.game_over = true;
             }
         }
@@ -1188,8 +1208,11 @@ impl FieldView {
     /// Carry out a map change the scripts asked for when it leads to one event.
     fn handle_jump(&mut self, vfs: &Vfs) {
         let Some(s) = &self.session else { return };
-        let Some((target, entrance)) = s.event.state.jump else { return };
-        let game = s.event.game;
+        let (jump, game) = {
+            let event = s.event();
+            (event.state.jump, event.game)
+        };
+        let Some((target, entrance)) = jump else { return };
         let candidates = self.jump_candidates(vfs, game, target as i16);
         let Some(s) = &mut self.session else { return };
         log::info!("field: map change to {target} entrance {entrance}: {candidates:?}");
@@ -1198,9 +1221,10 @@ impl FieldView {
             self.pending_open = Some(candidates[0].clone());
             // The game goes on in the next event: the save image carries over as the map change left it (the
             // map and entrance moved to the previous ones, the new ones in their place).
-            let mut save = s.event.save();
+            let event = s.event();
+            let mut save = event.save();
             save.position = None;
-            if s.event.state.next_loading_screen {
+            if event.state.next_loading_screen {
                 log::error!("GAP: the remaster's loading screen before the next scene is not shown");
             }
             self.pending_restore = Some(save);
@@ -1211,7 +1235,7 @@ impl FieldView {
             ));
             s.jump_choices = candidates;
         }
-        s.event.state.jump = None;
+        s.event().state.jump = None;
     }
 
     fn info_ui(&mut self, ui: &mut egui::Ui) {
@@ -1238,7 +1262,8 @@ impl FieldView {
             ui.radio_value(&mut self.aspect, AspectMode::Fit, "fit");
         });
         let Some(s) = &mut self.session else { return };
-        let ev = &mut s.event;
+        let mut event = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ev = &mut *event;
         ui.label(format!(
             "{} · tick {} · {} · {} workers · player {:?}",
             ev.name,
@@ -1377,10 +1402,16 @@ impl FieldView {
         // The scene's models are read on worker threads from the moment they are known: the map and its
         // layers, and each body as the scripts bind it (shown or not yet), so that a body's first draw has only
         // its upload left.
-        let frame_snapshot =
-            s.snapshot.get_or_insert_with(|| Arc::new(crate::snapshot::FrameSnapshot::of(&s.event))).clone();
+        let frame_snapshot = match &s.snapshot {
+            Some(snapshot) => snapshot.clone(),
+            None => {
+                let snapshot = Arc::new(crate::snapshot::FrameSnapshot::of(&s.event()));
+                s.snapshot = Some(snapshot.clone());
+                snapshot
+            }
+        };
         let bound = &frame_snapshot.bound_models;
-        let scene_models = s.event.map_model.iter().chain(s.event.map_layers.iter()).chain(bound.iter());
+        let scene_models = s.map_model.iter().chain(s.map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
@@ -1487,7 +1518,7 @@ impl FieldView {
         let cl = crate::assets::character_light(
             &snap.lights,
             settings.as_ref().map(crate::assets::scene_glow),
-            s.event.map_model.as_deref().unwrap_or(""),
+            s.map_model.as_deref().unwrap_or(""),
         );
         let lighting =
             crate::phyre::field::Lighting { lights: cl.lights, ambient: cl.ambient, shade_coeff: cl.shade };
@@ -1580,7 +1611,6 @@ impl FieldView {
         };
         // The map's 2D layers sit where the map does (ten times their file size).
         let layers: Vec<(&str, Mat4)> = s
-            .event
             .map_layers
             .as_deref()
             .filter(|_| self.show_layers && s.layers.is_some())
@@ -1589,7 +1619,7 @@ impl FieldView {
             .collect();
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
-            map: s.event.map_model.as_deref(),
+            map: s.map_model.as_deref(),
             map_poses: &geometry.map_poses,
             texture_animations: geometry.texture_animations.as_ref(),
             models: &layers,
@@ -1619,7 +1649,6 @@ impl FieldView {
             let shapes = &layer2d.shapes;
             if !shapes.is_empty() {
                 let dir = s
-                    .event
                     .path
                     .split_once("/event/")
                     .map(|(_, rest)| rest.rsplit_once('/').map_or(rest, |(d, _)| d))
