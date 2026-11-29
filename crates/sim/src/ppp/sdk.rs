@@ -57,6 +57,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_done(&mut self, id: u32);
     /// 0x368 MsGetTargetList(slot): the attacker's targets in the order the battle lists them.
     fn target_list(&mut self, slot: u8) -> Vec<u8>;
+    /// MsGetTargetSortList(slot, &n, mode): the targets nearest the line between the two sides first.
+    fn target_sort_list(&mut self, slot: u8, mode: i32) -> Vec<u8>;
     /// MsGetTargetRandomList(slot, list, 0): the targets, each once per hit it takes (MsGetDamageInfo), up to 0x40.
     fn target_random_list(&mut self, slot: u8) -> Vec<u8>;
     /// 0x35c MsGetChrHandle(slot): a handle for the slot's character (0: none).

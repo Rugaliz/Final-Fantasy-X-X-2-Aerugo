@@ -13,6 +13,8 @@ pub mod driver;
 pub mod et_layouts;
 pub mod overdrives;
 pub mod programs;
+pub mod rcef;
+pub mod rcef_files;
 pub mod relocate;
 pub mod sdk;
 pub mod timeline;

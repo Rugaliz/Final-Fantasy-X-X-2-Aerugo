@@ -34,6 +34,8 @@ pub enum Shape {
     EtOverlay {
         overlay: u32,
     },
+    /// A battle effect on the rcef framework (driver group 00983bd694, see [`super::rcef`]).
+    Rcef(super::rcef::RcefLayout),
 }
 
 /// The ET overlay's work buffer in the effect's address space (0xc8c(0xfa000, 0x10)).
@@ -102,6 +104,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
                     Shape::EtOverlay { overlay },
                     Layout { oef2, table, work: ET_WORK, work_size: ET_WORK_SIZE },
                 ));
+            }
+            if let Some((r, l)) = super::rcef::layout(magic) {
+                return Some((Shape::Rcef(r), l));
             }
             let (t, l) = super::battle_magic::layout(magic)?;
             (Shape::Toolkit(t), l)
@@ -208,6 +213,8 @@ pub struct Effect {
     pub toolkit: Option<Box<super::battle_magic::Toolkit>>,
     /// An ET overlay's machine and instance.
     pub et: Option<Box<EtOverlay>>,
+    /// An rcef file's framework state.
+    pub rcef: Option<Box<super::rcef::Rcef>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -399,6 +406,7 @@ impl PartialEq for Effect {
             && self.timeline == o.timeline
             && self.screen_shake == o.screen_shake
             && self.toolkit == o.toolkit
+            && self.rcef == o.rcef
     }
 }
 
@@ -437,6 +445,9 @@ impl Effect {
                 space.set_u16(ET_PARTS + i * 0x80 + 0x1e, i as u16);
             }
         }
+        if matches!(shape, Shape::Rcef(_)) {
+            Effect::rcef_regions(&mut space);
+        }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
         let table = names
@@ -450,8 +461,9 @@ impl Effect {
             })
             .collect();
         relocate::oef2_set(&mut space, layout.oef2);
-        // An ET overlay's groups are bound by its script (0xb1c), not at the load.
-        let et_shape = matches!(shape, Shape::EtOverlay { .. });
+        // An ET overlay's groups are bound by its script (0xb1c), an rcef file's at its start (rcefMainInit),
+        // not at the load.
+        let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_));
         let group = if et_shape { 0 } else { relocate::oef2_particle(&mut space, layout.oef2, 0) };
         if !et_shape {
             relocate::bind(&mut space, group, layout.table);
@@ -489,7 +501,7 @@ impl Effect {
             render: Vec::new(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
-                Shape::LoopingPart | Shape::Toolkit(_) | Shape::EtOverlay { .. } => None,
+                Shape::LoopingPart | Shape::Toolkit(_) | Shape::EtOverlay { .. } | Shape::Rcef(_) => None,
             },
             screen_shake: None,
             toolkit: match shape {
@@ -501,7 +513,11 @@ impl Effect {
                 }
                 _ => None,
             },
-            et: et_shape.then(|| Box::new(EtOverlay::default())),
+            et: matches!(shape, Shape::EtOverlay { .. }).then(|| Box::new(EtOverlay::default())),
+            rcef: match shape {
+                Shape::Rcef(r) => Some(Box::new(super::rcef::Rcef::new(r))),
+                _ => None,
+            },
         })
     }
 
@@ -625,6 +641,10 @@ impl Effect {
             self.toolkit = Some(t);
             return Signals::default();
         }
+        if self.rcef.is_some() {
+            // Entries 2 and 3 only set the particle runtime's pool (the effect's own here).
+            return Signals::default();
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             let (s, out) = self.timeline_run(h);
             self.screen_shake = out.shake;
@@ -669,6 +689,12 @@ impl Effect {
             self.render.clear();
             self.toolkit_draw(&mut t, h);
             self.toolkit = Some(t);
+            return Signals::default();
+        }
+        if let Some(mut rc) = self.rcef.take() {
+            // Entry 4: rcefMainProcRunAfter.
+            self.rcef_draw(&mut rc, h);
+            self.rcef = Some(rc);
             return Signals::default();
         }
         if matches!(self.shape, Shape::Timeline(_)) {
@@ -765,6 +791,10 @@ impl Effect {
             self.toolkit_start(&mut t, h, id);
             self.toolkit = Some(t);
         }
+        if let Some(mut rc) = self.rcef.take() {
+            self.rcef_start(&mut rc, h, id);
+            self.rcef = Some(rc);
+        }
     }
 
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
@@ -780,6 +810,10 @@ impl Effect {
         if let Some(mut t) = self.toolkit.take() {
             self.toolkit_stop(&mut t, h);
             self.toolkit = Some(t);
+        }
+        if let Some(mut rc) = self.rcef.take() {
+            self.rcef_stop(&mut rc, h);
+            self.rcef = Some(rc);
         }
     }
 

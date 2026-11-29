@@ -11,6 +11,7 @@
 //! stops ([`ProgramCall`]), and the host runs them, then each program's run and draw (op_effect_run_after).
 
 use super::Battle;
+use super::places::Vec4;
 use super::records::{self as r, Fields};
 use super::scripts::BattleScripts;
 
@@ -561,6 +562,59 @@ pub fn battle_list(b: &Battle, kind: u32) -> Vec<u8> {
         10 => list = super::command_lists::switch_list(b),
         // The other kinds list nothing (the original's default).
         _ => {}
+    }
+    list
+}
+
+/// 7b6f10(mode, a, b, p): the signed distance of `p` from the line through `a` and `b` on the ground (mode 0:
+/// across a − b; else along it), 0 when the two are one point (x87: the sums wide, the line's length and the
+/// constant term kept as floats).
+fn line_distance(mode: i32, a: Vec4, b: Vec4, p: Vec4) -> f32 {
+    let (u, v) = if mode != 0 { (a[2] - b[2], b[0] - a[0]) } else { (a[0] - b[0], a[2] - b[2]) };
+    let d = f64::from;
+    let len = (d(u) * d(u) + d(v) * d(v)).sqrt() as f32;
+    if len == 0.0 {
+        return 0.0;
+    }
+    let c = (d(a[2]) * d(u) - d(a[0]) * d(v)) as f32;
+    (((d(v) * d(p[0]) - d(u) * d(p[2])) + d(c)) / d(len)) as f32
+}
+
+/// MsGetTargetSortList(slot, mode): the record's targets (MsGetTargetList) sorted by their distance (kept at
+/// +0xf68) from the line through the centres of the two sides (795170 kind 1 of btl_select_chrs −14 and −15);
+/// the nearest first (a selection sort, the earlier kept on a tie).
+pub fn target_sort_list(b: &mut Battle, slot: u8, mode: i32) -> Vec<u8> {
+    if !super::natives::has_record(usize::from(slot)) {
+        return Vec::new();
+    }
+    let mut list = target_list(b, slot);
+    let sides = |t: i32| super::natives::select(b, slot, t, false, true);
+    let (a, _) = super::places::average_info(b, 1, sides(-14), 0);
+    let (c, _) = super::places::average_info(b, 1, sides(-15), 0);
+    for &t in &list {
+        let p = super::places::chr_place(b, usize::from(t));
+        let dist = line_distance(mode, a, c, p);
+        b.records.get_mut(usize::from(t)).set_f32(0xf68, dist);
+    }
+    let n = list.len();
+    for i in 0..n.saturating_sub(1) {
+        let mut pick: Option<usize> = None;
+        let mut least = 0.0f32;
+        for (j, &t) in list.iter().enumerate().skip(i) {
+            let v = b.records.get(usize::from(t)).f32_at(0xf68);
+            if pick.is_none() || v < least {
+                least = v;
+                pick = Some(j);
+            }
+        }
+        if let Some(j) = pick {
+            list.swap(i, j);
+        }
+    }
+    // The sort is done in MsGetTargetList's buffer (+0xd40).
+    let rec = b.records.get_mut(usize::from(slot));
+    for (i, &t) in list.iter().enumerate().take(0x1f) {
+        rec.set_u8(0xd40 + i, t);
     }
     list
 }

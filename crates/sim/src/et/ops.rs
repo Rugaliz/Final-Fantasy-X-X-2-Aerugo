@@ -4490,7 +4490,7 @@ fn camera_limit(machine: &Machine, m: &mut Space, ctx: u32, a: &mut (dyn EffectA
 
 /// op_rot_m_x / op_apply_m_w1 / op_rot_m_z (7e9580 / 7e9670 / 7e9760): `m` turned about an axis by `angle`
 /// (the engine's table, 4096 a turn): each column's (y, z), (x, z) or (x, y) pair.
-fn turn(m: &Mat, axis: u8, angle: f32) -> Mat {
+pub fn turn(m: &Mat, axis: u8, angle: f32) -> Mat {
     let t = crate::traced_tables::sine();
     let i = ftol(angle);
     let s = f64::from(t[(i & 0xfff) as usize]);
