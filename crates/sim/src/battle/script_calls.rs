@@ -2548,7 +2548,9 @@ fn register_more(n: &mut Natives<Battle>) {
             let t = select_first(b, slot, target) as u8 as usize;
             let a = select_first(b, slot, by) as u8 as usize;
             let Some(cmd) = super::party::any_command(b, id) else {
-                log::error!("GAP: battle 70d6 with no command record (789bf0 reads none)");
+                log::error!(
+                    "battle: 70d6 with command {id:#x} of no table: the original reads address 0 here"
+                );
                 return int(0);
             };
             let against = match cmd.u8_at(0x23) {

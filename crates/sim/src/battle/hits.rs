@@ -31,7 +31,8 @@ pub fn command_record(tables: &BattleTables, ids: &[u8]) -> Option<(Vec<u8>, u32
             6 => Some(&tables.monster_magic2),
             _ => None,
         };
-        if let Some(rec) = table.and_then(|t| t.record(id & 0xfff)) {
+        // kernel_rec: an id no segment holds reads the table's first record.
+        if let Some(rec) = table.and_then(|t| super::kernel_record(t, id & 0xfff)) {
             let kind = rec.bytes.u8_at(0x16) & 0xf8;
             if !(found.is_some() && (kind == 8 || kind == 0x10)) {
                 found = Some((rec.bytes.to_vec(), id));
