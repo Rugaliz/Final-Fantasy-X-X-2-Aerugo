@@ -1057,6 +1057,25 @@ impl FieldView {
             if back {
                 pick = None;
             }
+            // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
+            // enemy standing.
+            if self.scripted.is_some()
+                && let Some(slot) = waiting
+                && chosen.is_none()
+            {
+                let command = s
+                    .event
+                    .battle_menus(usize::from(slot))
+                    .into_iter()
+                    .flat_map(|(_, entries)| entries)
+                    .find(|e| e.window.is_none());
+                let target = roster.iter().find(|c| c.slot >= 0x14 && c.hp > 0);
+                if let (Some(e), Some(t)) = (command, target) {
+                    log::info!("scripted run: {:#04x} uses {} on {:#04x}", slot, e.name, t.slot);
+                    pick = Some(([e.id, 0xff], e.name.clone()));
+                    chosen = Some(t.slot as u16);
+                }
+            }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
                 s.event.battle_command_with_gil(command, 1 << target, std::mem::take(&mut self.battle_gil));
             }
