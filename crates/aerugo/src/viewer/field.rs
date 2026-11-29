@@ -68,6 +68,8 @@ pub struct FieldView {
     lang: Language,
     /// The graphics clock (the choice cursor sways with it).
     started: std::time::Instant,
+    /// `AERUGO_SHOTS`: the next shot's number.
+    shots: u32,
     clock: FixedTimestep,
     last: Option<Instant>,
     paused: bool,
@@ -282,6 +284,7 @@ impl FieldView {
             error: None,
             lang,
             started: std::time::Instant::now(),
+            shots: 0,
             clock: FixedTimestep::new(30, 4),
             last: None,
             paused: false,
@@ -776,6 +779,10 @@ impl FieldView {
             self.alpha = s.alpha;
             s.ticks
         };
+        // The game screen never draws a scene whose scripts have not run yet (the original's first frame of an
+        // event runs them before its draw): a scene just opened takes its first step now.
+        let unstepped = self.game && self.session.as_ref().is_some_and(|s| s.event.tick == 0);
+        let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
         for _ in 0..steps {
             if let Some(s) = &self.session {
                 self.prev_view = Some(View::of(&s.event.state));
@@ -1479,6 +1486,29 @@ impl FieldView {
                 && let Err(e) = crate::phyre::dump_frame(&frame, &s.phyre.programs.hashes(), &path)
             {
                 log::warn!("frame dump: {e}");
+            }
+            // AERUGO_SHOTS=<dir>;<seconds>: the game frame written to <dir>/<n>.ppm every that many seconds
+            // (for looking at a run with no window shown).
+            if let Ok(spec) = std::env::var("AERUGO_SHOTS")
+                && let Some((dir, every)) = spec.split_once(';')
+                && let Ok(every) = every.parse::<f32>()
+            {
+                let due = (self.started.elapsed().as_secs_f32() / every) as u32;
+                if self.shots <= due {
+                    self.shots = due + 1;
+                    match renderer.render_frame_offscreen(frame.clone(), px) {
+                        Ok(pixels) => {
+                            let name = format!("{dir}/{due:04}.ppm");
+                            let mut data = format!("P6\n{} {}\n255\n", px.0, px.1).into_bytes();
+                            data.extend(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                            let written = std::fs::write(&name, data);
+                            if let Err(e) = written {
+                                log::warn!("{name}: {e}");
+                            }
+                        }
+                        Err(e) => log::warn!("shot: {e:#}"),
+                    }
+                }
             }
             renderer.submit_frame(frame);
         }
