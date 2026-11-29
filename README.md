@@ -38,6 +38,9 @@ Requirements:
 cargo run --release
 ```
 
+The executable is `final_fantasy_x_x-2_aerugo`. `scripts/package.sh` makes a clean release build of it into
+`dist/` (and, given the game folder, copies it there: started from the game folder it finds the game by itself).
+
 In the launcher, **Final Fantasy X** starts a new game from the title screen (or start straight there with
 `cargo run --release -- --new-game`). What works so far is the field: the title, the story scripts, walking,
 talking, treasure, shops, save spheres, movies and map changes through the first chapter (Zanarkand, Baaj

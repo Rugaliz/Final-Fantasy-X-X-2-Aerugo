@@ -4,7 +4,7 @@
 
 | Crate | Role |
 |---|---|
-| `aerugo` | The executable: command line, settings, launcher, application loop |
+| `aerugo` | The executable (`final_fantasy_x_x-2_aerugo`): command line, settings, launcher, application loop |
 | `aerugo-platform` | SDL3 window and events, user directories, frame limiter |
 | `aerugo-vfs` | Finding the game installation, reading the VBF archives, the virtual file system |
 | `aerugo-gfx` | Vulkan: instance, device, swapchain, frame pacing, the games' programs and render states, frame recording, egui drawing |

@@ -6,7 +6,7 @@ use clap::Parser;
 
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "aerugo",
+    name = "final_fantasy_x_x-2_aerugo",
     version,
     about = "Final Fantasy X / X-2 source port (needs your own copy of the game)"
 )]

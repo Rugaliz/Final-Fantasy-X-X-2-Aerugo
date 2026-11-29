@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The executable. ('&' cannot be in the name: rustc rejects it in a binary's name, and shells read it as an
+# operator.)
+[[bin]]
+name = "final_fantasy_x_x-2_aerugo"
+path = "src/main.rs"
+
 [features]
 # Build SDL3 from source and link it statically (Windows, CI).
 sdl-from-source = ["aerugo-platform/sdl-from-source"]
