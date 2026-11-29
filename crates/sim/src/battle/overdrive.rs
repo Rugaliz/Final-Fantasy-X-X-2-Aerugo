@@ -179,7 +179,9 @@ pub fn on_hit(
                 charge(b, save, attacker, (((hp << 4) / image) / 10 + 1) as u32);
             }
         } else if mode == 0 || mode == 0x13 {
-            log::error!("GAP: overdrive charge for damage dealt with no damage image (+0x6f4 is 0)");
+            log::error!(
+                "battle: overdrive charge for damage dealt with no damage image (+0x6f4 0): the original divides by 0 here"
+            );
         }
     }
 }
