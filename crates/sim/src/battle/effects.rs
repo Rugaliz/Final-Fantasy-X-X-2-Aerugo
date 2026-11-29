@@ -613,13 +613,66 @@ fn step_one(
             }
             state::START => start(scripts, b, globals, slot),
             state::SIGNALLED => reflections(scripts, b, globals, slot),
-            0x7 | 0xe | 0xf => {
-                let st = b.records.get(slot).u8_at(r::EFFECT_STATE);
-                log::error!("GAP: battle effect state {st:#x} (MsEffectStart) is not ported");
+            // 7 / 8: once free (787650) the title window opens: 7 ends the effect (state 0, +0x405), 8 goes on
+            // to state 9.
+            st @ (7 | 8) => {
+                if title_free(b, slot) {
+                    let rec = b.records.get_mut(slot);
+                    if st == 7 {
+                        rec.set_u8(r::EFFECT_STATE, 0);
+                        rec.set_u8(0x405, 1);
+                    } else {
+                        rec.set_u8(r::EFFECT_STATE, 9);
+                    }
+                    open_title_window(scripts, b, globals, slot);
+                }
+            }
+            // 0xe: the effect is read again (MsEffectRead of DAT c8ec), state 0.
+            0xe => {
+                b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
+                let effect = b.commands.effect_id;
+                read(b, slot, effect);
+            }
+            // 0xf: once free the title window opens, state 0.
+            0xf if title_free(b, slot) => {
+                b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
+                open_title_window(scripts, b, globals, slot);
             }
             _ => {}
         }
     }
+}
+
+/// 787650: the record is free for its title window: home (+0x508), not falling (+0x436) and its motion (+0x3f0)
+/// none of 0xc, 0xd, 2–5 (as it plays them, ms_motion_trans).
+fn title_free(b: &Battle, slot: usize) -> bool {
+    let rec = b.records.get(slot);
+    if rec.u8_at(0x508) != 0 || rec.u8_at(0x436) != 0 {
+        return false;
+    }
+    let last = i32::from(rec.u8_at(r::MOTION_NUMBER));
+    ![0xc, 0xd, 2, 3, 4, 5].iter().any(|&n| super::bodies::motion_number(rec, n) == last)
+}
+
+/// MsMenuOpenTitleWindow (787d70): action entry 7, the motion's kept values back (7ac600), the title's message
+/// timer (78fea0, the window's: not shown), +0x3f2 none, the first effect motion (+0xe00, with its wait, mode 1)
+/// and the command's camera (MsAtelRequestMagicCamera with +0xf5c, +0xe04, +0xe08).
+fn open_title_window(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], slot: usize) {
+    let s = slot as u8;
+    super::commands::action_request(scripts, b, globals, s, 0xff, 7, false, Some(2));
+    let rec = b.records.get_mut(slot);
+    for i in 0..3 {
+        let v = rec.u8_at(0x509 + i);
+        rec.set_u8(0x4fc + i, v);
+    }
+    log::trace!("battle: the title window's message timer (78fea0) is the window's");
+    rec.set_u8(0x3f2, 0xff);
+    let motion = i32::from(rec.u8_at(0xe00));
+    super::bodies::request_motion(scripts, b, globals, s, motion, true, 1, 1);
+    let rec = b.records.get(slot);
+    let (command, entry, entry2) =
+        (u32::from(rec.u16_at(0xf5c)), u32::from(rec.u16_at(0xe04)), u32::from(rec.u16_at(0xe08)));
+    super::camera::request_magic_camera(scripts, b, globals, 0, s, command, entry, entry2);
 }
 
 /// State 1: an aeon's entrance swaps the party lists back (7ade10), a return marks DAT ca14; once the record is

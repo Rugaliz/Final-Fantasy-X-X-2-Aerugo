@@ -900,6 +900,12 @@ fn command_motion(
 ) {
     let s = usize::from(slot);
     let kind = cmd.u8_at(0x15);
+    // 0x3025 / 0x3026 run the record's motion entry 0xe / 0xd first (7a07b0).
+    match id {
+        0x3025 => super::effects::motion_entry(scripts, b, globals, slot, 0xe),
+        0x3026 => super::effects::motion_entry(scripts, b, globals, slot, 0xd),
+        _ => {}
+    }
     let effect = super::effects::effect_of(b, &globals[0], s, id, cmd);
     if effect_motions(b, s, kind) {
         super::effects::read(b, s, effect);
@@ -911,7 +917,21 @@ fn command_motion(
             if b.records.get(s).u32_at(0x4ac) & 0x10 == 0 {
                 (true, true, true, if kind == 0x1e { 0x50 } else { 2 }, u8::from(kind == 0x1e))
             } else {
-                log::error!("GAP: battle the motion-effect state 0xf (7ab500, MsEffectStart) is not ported");
+                // The attack opens the title window when free (7ab500, state 0xf): its motion (+0xe00: 2, 0x50
+                // for kind 0x1e), its camera entries (+0xe04: slot + 0x1d, + 0x7b past 0xe, 0x31 a monster's;
+                // +0xe08 0x1a).
+                let entry = if r::is_monster_slot(s) {
+                    0x31
+                } else if s > 0xe {
+                    s as u16 + 0x7b
+                } else {
+                    s as u16 + 0x1d
+                };
+                let rec = b.records.get_mut(s);
+                rec.set_u8(0xe00, if kind == 0x1e { 0x50 } else { 2 });
+                rec.set_u16(0xe04, entry);
+                rec.set_u16(0xe08, 0x1a);
+                rec.set_u8(r::EFFECT_STATE, 0xf);
                 (false, false, true, -1, u8::from(kind == 0x1e))
             }
         }
@@ -924,14 +944,21 @@ fn command_motion(
             (false, false, false, -1, 0)
         }
         5..=8 | 0x12..=0x15 => {
-            log::error!("GAP: battle the title-window effect state 7 (7ab520, MsEffectStart) is not ported");
+            // The title window and the end (7ab520, state 7): the motion (+0xe00) and camera entry (+0xe04) by
+            // the kind: 5–8 0x13.. / 0x37.., 0x12–0x15 0x17.. / 0x7e...
+            let (motion, entry) = if kind <= 8 {
+                (0x13 + kind - 5, 0x37 + u16::from(kind - 5))
+            } else {
+                (0x17 + kind - 0x12, 0x7e + u16::from(kind - 0x12))
+            };
+            let rec = b.records.get_mut(s);
+            rec.set_u8(0xe00, motion);
+            rec.set_u16(0xe04, entry);
+            rec.set_u8(r::EFFECT_STATE, 7);
             (false, false, true, -1, 0)
         }
         _ => special_motion(b, s, id),
     };
-    if matches!(id, 0x3025 | 0x3026) {
-        log::error!("GAP: battle 0x3025 / 0x3026's motion entries (7a07b0 0xe / 0xd) are not run");
-    }
     let rec = b.records.get_mut(s);
     if rec.u8_at(r::HIT_MODE) == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0)
     {
