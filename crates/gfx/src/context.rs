@@ -133,6 +133,18 @@ impl Context {
         };
 
         let (surface_fn, surface) = match window {
+            // Measuring on the GPU with no window shown (SDL_VIDEO_DRIVER=offscreen, whose instance extensions
+            // are the surface and the headless surface ones): a headless surface, presented nowhere.
+            Some(_) if std::env::var_os("AERUGO_HEADLESS_SURFACE").is_some() => {
+                let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
+                let headless = ash::ext::headless_surface::Instance::new(&entry, &instance);
+                // SAFETY: valid instance with the headless-surface extension (SDL's offscreen driver asks for it).
+                let surface = unsafe {
+                    headless.create_headless_surface(&vk::HeadlessSurfaceCreateInfoEXT::default(), None)
+                }
+                .context("creating the headless surface")?;
+                (Some(surface_fn), surface)
+            }
             Some((w, _)) => {
                 let surface_fn = ash::khr::surface::Instance::new(&entry, &instance);
                 let display = w.display_handle().map_err(|e| anyhow!("display handle: {e}"))?.as_raw();

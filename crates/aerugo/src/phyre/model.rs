@@ -365,8 +365,21 @@ pub fn object_values(world: Mat4, view: Mat4, projection: Mat4) -> impl Fn(&str)
     }
 }
 
-/// The effect variants a cluster path has, cached (for `has_pass`).
+/// The effect variants a cluster path has, cached (for `has_pass`), and the materials' main passes.
 impl Programs {
+    /// [`main_pass`], read once per effect (a frame's draws ask it for every segment).
+    pub fn main_pass(
+        &mut self,
+        vfs: &Vfs,
+        game: aerugo_formats::Game,
+        material: &Material,
+    ) -> Option<(String, bool)> {
+        self.main_passes
+            .entry((game, material.effect.clone()))
+            .or_insert_with(|| main_pass(vfs, game, material))
+            .clone()
+    }
+
     pub fn has_pass(&mut self, vfs: &Vfs, cluster: &str, pass: &str, shader: usize, index: usize) -> bool {
         let shape = self.shapes.entry(cluster.to_owned()).or_insert_with(|| {
             vfs.read(cluster)

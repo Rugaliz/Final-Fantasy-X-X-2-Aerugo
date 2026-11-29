@@ -65,6 +65,8 @@ pub struct Programs {
     map: HashMap<ProgramKey, Option<Rc<Program>>>,
     /// Per effect cluster: its scene passes and how many shader passes each shader has.
     shapes: HashMap<String, Vec<(String, Vec<usize>)>>,
+    /// Per game and effect id: its main scene pass and whether it is transparent (see [`Programs::main_pass`]).
+    main_passes: HashMap<(aerugo_formats::Game, String), Option<(String, bool)>>,
     /// Problems met (logged once each).
     pub problems: Vec<String>,
     /// What an empty animation slot samples (see [`Programs::empty_texture`]).

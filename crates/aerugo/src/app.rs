@@ -96,6 +96,8 @@ pub struct App {
     settings_path: PathBuf,
     last_save: Instant,
     last_frame: Instant,
+    /// `AERUGO_FRAME_LOG`: each second's frame times (the whole frame, the UI and game step, the render) logged.
+    frame_log: Option<FrameLog>,
     quit: bool,
     cjk_fonts: bool,
     platform: Platform,
@@ -169,6 +171,7 @@ impl App {
             settings_path: opts.settings_path,
             last_save: Instant::now(),
             last_frame: Instant::now(),
+            frame_log: std::env::var_os("AERUGO_FRAME_LOG").map(|_| FrameLog::default()),
             quit: false,
             cjk_fonts: false,
             renderer,
@@ -228,13 +231,16 @@ impl App {
             let mut actions = Vec::new();
             let ui_state = &mut self.ui;
             let renderer = &mut self.renderer;
+            let ui_start = Instant::now();
             let mut frame = self.egui.run(&self.platform.window, &clipboard, |ui| {
                 draw_ui(ui, ui_state, renderer, &info, &mut actions);
             });
+            let ui_time = ui_start.elapsed();
             for action in actions {
                 self.handle_action(action);
             }
 
+            let render_start = Instant::now();
             let presented = self.renderer.render(&FrameInput {
                 clear_color: [0.03, 0.03, 0.04, 1.0],
                 quads: &self.quads,
@@ -247,6 +253,9 @@ impl App {
             // Texture changes were applied by the renderer (or must be dropped with an error); egui requires an
             // explicit acknowledgement either way.
             frame.textures.clear();
+            if let Some(log) = &mut self.frame_log {
+                log.add(elapsed, ui_time, render_start.elapsed());
+            }
             let presented = presented?;
             if !presented && self.platform.drawable_size().0 == 0 {
                 std::thread::sleep(Duration::from_millis(16)); // Minimized
@@ -697,5 +706,37 @@ mod tests {
         assert!(without_untouched_overrides(&current, &launch, &file).window.fullscreen);
         current.window.fullscreen = false;
         assert!(!without_untouched_overrides(&current, &launch, &file).window.fullscreen);
+    }
+}
+
+/// A second's frame times for `AERUGO_FRAME_LOG` (ms: the mean and the worst of each part).
+#[derive(Debug, Default)]
+struct FrameLog {
+    frames: u32,
+    total: [f32; 3],
+    worst: [f32; 3],
+    since: Option<Instant>,
+}
+
+impl FrameLog {
+    fn add(&mut self, frame: Duration, ui: Duration, render: Duration) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let parts = [frame, ui, render].map(|d| d.as_secs_f32() * 1000.0);
+        for (k, v) in parts.into_iter().enumerate() {
+            self.total[k] += v;
+            self.worst[k] = self.worst[k].max(v);
+        }
+        self.frames += 1;
+        if since.elapsed() >= Duration::from_secs(1) {
+            let n = self.frames as f32;
+            let [f, u, r] = self.total.map(|t| t / n);
+            let [fw, uw, rw] = self.worst;
+            log::info!(
+                "frames: {} in {:.2} s; frame {f:.2} ms (worst {fw:.2}), ui and game {u:.2} ({uw:.2}), render {r:.2} ({rw:.2})",
+                self.frames,
+                since.elapsed().as_secs_f32()
+            );
+            *self = Self::default();
+        }
     }
 }

@@ -18,7 +18,7 @@ use glam::{Mat4, Vec3};
 
 use super::Programs;
 use super::Value;
-use super::model::{GameModel, Overrides, main_pass, object_values, segment_draws};
+use super::model::{GameModel, Overrides, object_values, segment_draws};
 use super::scene::{SceneConstants, to_hd};
 use aerugo_formats::mesh::SamplerState;
 use aerugo_sim::field::face::{self, CharFace, FaceLayer};
@@ -453,7 +453,9 @@ impl FieldRenderer {
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
-                    let Some((pass, transparent)) = main_pass(vfs, model.game, material) else { continue };
+                    let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
+                        continue;
+                    };
                     // A material naming a texture animation shows the animation's current swap texture.
                     let id = &material.tex_anim_id;
                     let swap = (!id.is_empty() && !id.contains("Mat_CTA"))
@@ -501,7 +503,9 @@ impl FieldRenderer {
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
-                    let Some((pass, transparent)) = main_pass(vfs, model.game, material) else { continue };
+                    let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
+                        continue;
+                    };
                     let overrides = Overrides::default();
                     let draws = segment_draws(
                         vfs,
@@ -538,7 +542,9 @@ impl FieldRenderer {
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
-                    let Some((pass, transparent)) = main_pass(vfs, model.game, material) else { continue };
+                    let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
+                        continue;
+                    };
                     let bones: Option<Vec<Mat4>> =
                         mesh.skeleton.as_ref().zip(joints.as_ref()).map(|(sk, j)| {
                             sk.palette(j, fseg).iter().map(|m| world * Mat4::from_cols_array(m)).collect()
