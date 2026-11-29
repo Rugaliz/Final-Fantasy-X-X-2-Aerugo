@@ -645,6 +645,37 @@ fn step_one(
     }
 }
 
+/// 7b1aa0 (after-command 8): the record's turn wait (+0x65c) 0; each other member of the front line takes its
+/// targets (+0xdc0), +0x451, +0x5c0, its costs (+0x6cc / +0x6cd) and a wait of the command's rank (+0xde8,
+/// 78d1d0).
+fn share_command(b: &mut Battle, slot: usize) {
+    b.records.get_mut(slot).set_u8(0x65c, 0);
+    let rec = b.records.get(slot);
+    let (targets, k451, k5c0, mp, od, rank) = (
+        rec.u32_at(r::TARGETS),
+        rec.u8_at(0x451),
+        rec.u8_at(0x5c0),
+        rec.u8_at(0x6cc),
+        rec.u8_at(0x6cd),
+        rec.u8_at(0xde8),
+    );
+    let Some(tables) = b.tables.clone() else { return };
+    for k in 0..7 {
+        let other = b.front_line[k];
+        if other == 0xff || usize::from(other) == slot {
+            continue;
+        }
+        let o = b.records.get_mut(usize::from(other));
+        o.set_u32(r::TARGETS, targets);
+        o.set_u8(0x451, k451);
+        o.set_u8(0x5c0, k5c0);
+        o.set_u8(0x6cc, mp);
+        o.set_u8(0x6cd, od);
+        let wait = super::setup::turn_wait(&tables, o, rank);
+        b.records.get_mut(usize::from(other)).set_u8(0x65c, wait);
+    }
+}
+
 /// 787650: the record is free for its title window: home (+0x508), not falling (+0x436) and its motion (+0x3f0)
 /// none of 0xc, 0xd, 2–5 (as it plays them, ms_motion_trans).
 fn title_free(b: &Battle, slot: usize) -> bool {
@@ -688,7 +719,7 @@ fn first_state(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             super::party::swap_party(b);
         }
         2 | 3 => log::trace!("battle: DAT ca14 (the return's wait) is not modelled"),
-        8 => log::error!("GAP: battle the after-command 8 effect (7b1aa0) is not ported"),
+        8 => share_command(b, slot),
         _ => {}
     }
     let rec = b.records.get(slot);
