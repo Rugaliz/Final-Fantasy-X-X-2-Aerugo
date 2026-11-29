@@ -22,6 +22,8 @@ pub mod offset {
     /// 70e9).
     pub const BATTLE_COUNTER: usize = 0x3DA4;
     pub const BATTLE_WORD: usize = 0x3DA8;
+    /// The gil paid with command 0x302a in all (DAT 1130844, MsInsertCommandCue).
+    pub const GIL_PAID: usize = 0x3DB4;
     /// Item ids (u16, 0xff when empty) and counts (u8), 112 slots.
     pub const ITEM_IDS: usize = 0x3ECC;
     pub const ITEM_COUNTS: usize = 0x40CC;

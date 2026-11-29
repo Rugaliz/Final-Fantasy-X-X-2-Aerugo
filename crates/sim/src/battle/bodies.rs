@@ -966,3 +966,19 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
         }
     }
 }
+
+/// 7968e0(slot, mode): the body's push weight (Ch_SetWeight): its record's (+0x4dc) for a mode above 0, 0 for 0,
+/// −1 below; nothing for a slot with no record or body.
+pub fn set_push_weight(b: &mut Battle, slot: usize, mode: i32) {
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    let w = match mode {
+        m if m >= 1 => b.records.get(slot).f32_at(r::WEIGHT),
+        0 => 0.0,
+        _ => -1.0,
+    };
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_f32(crate::chr::PUSH_WEIGHT, w);
+    }
+}

@@ -10,7 +10,8 @@ use crate::traced_tables::COUNTER_STATUSES;
 
 /// 78e230 without the number shown: `amount` off a record's HP (negative heals), within 0 and the maximum.
 /// Two battles keep a monster standing: 0x159/0 slot 0x15 once slot 0x14 has been hit (slot 0x17 ends that),
-/// 0x20/1 slot 0x14. (The debug switches a8f8 / a8f9 that keep either side's HP, and 113338c, are off.)
+/// 0x20/1 slot 0x14; battle 0x209/0 marks its end (DAT 11334c4) when a 24000 / 48000 HP monster falls during
+/// the one command counted by DAT ca15. (The debug switches a8f8 / a8f9 that keep either side's HP, and 113338c, are off.)
 pub fn change_hp(b: &mut Battle, slot: usize, amount: i32) {
     let label = b.label();
     let hp = b.records.get(slot).i32_at(r::HP);
@@ -28,8 +29,12 @@ pub fn change_hp(b: &mut Battle, slot: usize, amount: i32) {
     let rec = b.records.get_mut(slot);
     let max = rec.i32_at(r::MAX_HP);
     rec.set_i32(r::HP, clamp(hp.wrapping_sub(amount), 0, max));
-    if label == 0x209_0000 && (max == 24000 || max == 48000) && rec.i32_at(r::HP) < 1 {
-        log::error!("GAP: battle 0x209/0's end rule (DAT ca15 / 11334c4 in 78e230) is not ported");
+    if label == 0x209_0000
+        && (max == 24000 || max == 48000)
+        && b.globals.end_rule == 1
+        && rec.i32_at(r::HP) < 1
+    {
+        b.globals.end_struck = true;
     }
 }
 

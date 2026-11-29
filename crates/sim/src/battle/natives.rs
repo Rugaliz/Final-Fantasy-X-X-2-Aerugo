@@ -170,8 +170,18 @@ pub struct BattleGlobals {
     pub stone_moves: i8,
     /// The end's voice (DAT c94e, 0x29e at the start; MsVoiceStanby reads it).
     pub end_voice: u16,
-    /// The end rule's count (DAT ca15: MsInsertCommandCue counts, MsMagicEffectEnd clears).
+    /// The end rule's count (DAT ca15: MsInsertCommandCue counts the commands with +0x6d0, MsMagicEffectEnd
+    /// clears).
     pub end_rule: u8,
+    /// Battle 0x209/0's end struck (DAT 11334c4: 78e230 sets it when a 24000 / 48000 HP monster falls while one
+    /// such command runs; MsBtlReadManage then drops the next command's calculation and clears it).
+    pub end_struck: bool,
+    /// The command did not get its calculation (DAT 133d6ec, MsBtlReadManage; the menu reads it).
+    pub command_dropped: bool,
+    /// The music turned down for the command (DAT ca04: its flags bit 30; MsMagicEffectEnd turns it back up).
+    pub music_lowered: bool,
+    /// The command choice held while the command runs (DAT ca05: its flags bit 29; 792a90 does nothing).
+    pub choice_held: bool,
     /// The numbers list (DAT 11363f0, 16; 11363ec the count, 11363ed the next to read).
     pub numbers: [u16; 0x10],
     pub numbers_count: u8,
@@ -285,6 +295,10 @@ impl Default for BattleGlobals {
             stone_moves: 0,
             end_voice: 0x29e,
             end_rule: 0,
+            end_struck: false,
+            command_dropped: false,
+            music_lowered: false,
+            choice_held: false,
             numbers: [0; 0x10],
             numbers_count: 0,
             numbers_read: 0,

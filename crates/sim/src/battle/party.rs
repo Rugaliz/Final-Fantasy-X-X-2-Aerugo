@@ -261,6 +261,11 @@ pub fn command_end(b: &mut Battle, slot: usize) {
     rec.set_u8(r::DAMAGE_FLAGS, 0);
     rec.set_u8(0xe0f, 1);
     rec.set_u16(r::HIT_SOUND, 0xffff);
+    if rec.u32_at(0x4ac) & 0x1_0000 != 0 {
+        // 7968e0(1): the record's push weight back.
+        super::bodies::set_push_weight(b, slot, 1);
+    }
+    let rec = b.records.get_mut(slot);
     if rec.u8_at(r::EFFECT_STATE) != 0 {
         // MsEffectFree.
         rec.set_u8(r::EFFECT_STATE, 0);

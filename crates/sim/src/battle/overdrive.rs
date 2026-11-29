@@ -32,8 +32,8 @@ pub fn damage_image(rec: &mut [u8]) {
 
 /// MsLimitUp: charge a record's overdrive (none while status word 2 bit 10, fallen or falling): ×3 with
 /// ability word 2 bit 1, ×2 with bit 0 (or bit 2 while weak), ×1.5 / ×2 with limit flags 0x20 / 0x40, none
-/// with status word 2 bit 6, ×2 with its bit 7; ability word 2 bit 3 turns the charge into AP instead (not
-/// ported). Returns the charge.
+/// with status word 2 bit 6, ×2 with its bit 7; ability word 2 bit 3 turns the charge into AP instead.
+/// Returns the charge.
 pub fn charge(b: &mut Battle, save: &mut [u8], slot: usize, amount: u32) -> u32 {
     let rec = b.records.get(slot);
     if rec.u16_at(r::STATUS2) & 0x400 != 0 || rec.u8_at(r::DEATH_STATE) != 0 || rec.u8_at(r::FALLING) != 0 {
@@ -60,7 +60,25 @@ pub fn charge(b: &mut Battle, save: &mut [u8], slot: usize, amount: u32) -> u32 
         gain *= 2;
     }
     if words as u8 & 8 != 0 {
-        log::error!("GAP: overdrive charge into AP (ability word 2 bit 3, chr_ap_to_next) is not ported");
+        // The charge as AP instead: the next sphere level's need × the charge / the gauge, × +0x70c (MsApUp into
+        // the spoils, no gil factor); +0x70c then × 0.9.
+        let max = i32::from(rec.u8_at(r::OVERDRIVE_MAX));
+        let next = b.tables.as_deref().map_or(0, |t| super::end::ap_to_next(t, save, slot)) as i32;
+        if b.tables.is_none() {
+            log::error!("GAP: overdrive charge into AP without the kernel tables (ply_rom)");
+        }
+        if max == 0 {
+            log::error!("battle: overdrive charge into AP with no gauge: the original divides by 0 here");
+        } else {
+            let share = (next.wrapping_mul(gain as i32) / max) as f32 * rec.f32_at(0x70c);
+            let ap = share as i32;
+            let rec = b.records.get(slot);
+            super::end::ap_up(rec, &mut b.spoils.ap[slot], ap as u32, 0);
+        }
+        let rec = b.records.get_mut(slot);
+        let k = (f64::from(rec.f32_at(0x70c)) * 0.9) as f32;
+        rec.set_f32(0x70c, k);
+        gain = 0;
     }
     let rec = b.records.get_mut(slot);
     let before = rec.u8_at(r::OVERDRIVE);

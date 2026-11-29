@@ -43,7 +43,7 @@ fn add_item(spoils: &mut Spoils, id: u16, amount: i32) {
 
 /// MsApUp: a record's share of a monster's AP (none escaped; none with ability word 2 bit 6; doubled with
 /// bit 4, tripled with bit 5 while standing on the field). Returns the gil factor (2 with bit 14).
-fn ap_up(rec: &[u8], ap: &mut i32, base: u32, gil_factor: i32) -> i32 {
+pub(super) fn ap_up(rec: &[u8], ap: &mut i32, base: u32, gil_factor: i32) -> i32 {
     if rec.u8_at(r::ESCAPED) != 0 {
         return gil_factor;
     }
@@ -285,6 +285,22 @@ fn write_back(b: &Battle, save: &mut [u8]) {
     save[save::PARTY + 3..save::PARTY + 3 + 20].copy_from_slice(&b.reserve_order);
 }
 
+/// chr_ap_to_next (784e90): the AP a character's next sphere level needs, by its levels (save record +0x3c and
+/// +0x3b) and its ply_rom record's +0x11..+0x13 (+0x14 past level 100).
+pub fn ap_to_next(tables: &super::BattleTables, save: &[u8], slot: usize) -> u32 {
+    let base = save::RECORDS + slot * save::RECORD_SIZE;
+    let rom =
+        super::kernel_record(&tables.ply_rom, slot as u32).map(|k| k.bytes.to_vec()).unwrap_or_default();
+    let level = u32::from(save.u8_at(base + 0x3c)) + u32::from(save.u8_at(base + 0x3b));
+    if level < 0x65 {
+        u32::from(rom.u8_at(0x13)) * (level + 1)
+            + (u32::from(rom.u8_at(0x11)) * level * level * level) / 100
+            + (u32::from(rom.u8_at(0x12)) * level * level) / 10
+    } else {
+        rom.u32_at(0x14)
+    }
+}
+
 /// chr_gain_ap (784610): AP into a character's record (+0x14 total, +0x18 toward the next level), sphere
 /// levels (+0x3b) gained while the level's need (784e90, from ply_rom +0x11..+0x14) is met, up to 99.
 pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i32) {
@@ -294,18 +310,7 @@ pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i
     save.set_i32(base + 0x14, total);
     let mut toward = r::clamp(save.i32_at(base + 0x18).wrapping_add(gain), 0, 999_999_999) as u32;
     save.set_u32(base + 0x18, toward);
-    let need = |save: &[u8]| -> u32 {
-        let rom =
-            super::kernel_record(&tables.ply_rom, slot as u32).map(|k| k.bytes.to_vec()).unwrap_or_default();
-        let level = u32::from(save.u8_at(base + 0x3c)) + u32::from(save.u8_at(base + 0x3b));
-        if level < 0x65 {
-            u32::from(rom.u8_at(0x13)) * (level + 1)
-                + (u32::from(rom.u8_at(0x11)) * level * level * level) / 100
-                + (u32::from(rom.u8_at(0x12)) * level * level) / 10
-        } else {
-            rom.u32_at(0x14)
-        }
-    };
+    let need = |save: &[u8]| ap_to_next(tables, save, slot);
     let mut needed = need(save);
     while needed <= toward {
         if (needed as i32) < 1 || save.u8_at(base + 0x3b) > 0x62 {

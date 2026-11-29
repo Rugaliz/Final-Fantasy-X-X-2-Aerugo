@@ -480,7 +480,11 @@ pub fn average_info(b: &Battle, kind: u32, targets: u32, option: i32) -> (Vec4, 
 /// 796d70: whether the record's targets are others: not none or itself alone, nor (with +0x3f8) more than two
 /// including itself.
 pub fn targets_apart(b: &Battle, slot: usize) -> bool {
-    let targets = chosen_targets(b, b.records.get(slot).u32_at(r::TARGETS));
+    targets_apart_of(b, slot, chosen_targets(b, b.records.get(slot).u32_at(r::TARGETS)))
+}
+
+/// 796d70 itself: whether `targets` are others than the record (see [`targets_apart`]).
+fn targets_apart_of(b: &Battle, slot: usize, targets: u32) -> bool {
     let own = 1u32 << (slot & 0x1f);
     if targets == own || targets == 0 {
         return false;
@@ -489,6 +493,33 @@ pub fn targets_apart(b: &Battle, slot: usize) -> bool {
         return false;
     }
     true
+}
+
+/// 7969f0(slot, targets): the facings toward the command (+0x49c, MsNearRag from 0 of the way + pi): the
+/// record's from its battle place toward its targets' average battle place (787900; its battle facing when they
+/// are not others, 796d70), each other record's from the record toward it when it is a target, else the record's
+/// battle facing.
+pub fn face_command(b: &mut Battle, slot: usize, targets: u32) {
+    let half_turn = f64::from(std::f32::consts::PI);
+    let facing = |b: &Battle, s: usize| if s < r::FULL_SLOTS { battle_facing(b.records.get(s)) } else { 0.0 };
+    let here = battle_place(b, slot);
+    let mut f = facing(b, slot);
+    if targets_apart_of(b, slot, targets) {
+        let (there, _) = average_info(b, 5, chosen_targets(b, targets), 0);
+        f = polar(there, Some(here)).0;
+    }
+    let toward = |f: f32| super::natives::near_angle(0.0, (f64::from(f) + half_turn) as f32);
+    if slot < r::FULL_SLOTS {
+        b.records.get_mut(slot).set_f32(0x49c, toward(f));
+    }
+    for other in (0..r::FULL_SLOTS).filter(|&o| o != slot) {
+        let f = if targets >> other & 1 == 0 {
+            facing(b, slot)
+        } else {
+            polar(here, Some(battle_place(b, other))).0
+        };
+        b.records.get_mut(other).set_f32(0x49c, toward(f));
+    }
 }
 
 /// MsGetTargetInfo: the record's targets' (+0xdc0, 787900) average `kind`, their width (4) and height (3).

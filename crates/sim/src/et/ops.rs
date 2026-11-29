@@ -2795,6 +2795,91 @@ pub fn run(
                 _ => pc,
             }
         }
+        // opu_spl (86): 0 a path through u16 objects (their places +0x40, or with s16 +0x90; listed at pc + s16): an
+        // op heap block at +0xbc of its count, the points (+8) and the chord-length knots with three natural cubic
+        // spline tables (+0xc; 7ea2d0), +7 whether it was the places; 1 the place (+0x40 × 1 or 16, its sixteenth
+        // +0x90) at +0x4c / 256 along the path of object u16 (0 this one); 2 the same and the matrix (+0xc0) the
+        // view times the look from there toward the place +0x6c (else 1e-6) further on; 3 +0xba 10 and the u16s
+        // at +0xa0, +0xa2.
+        0x86 => {
+            let head = ctx + frame::HEADER;
+            match word & 0xf000 {
+                0 => {
+                    let n = m.u16(pc + 2) as i16;
+                    let heap = m.u32(head + 0xa8);
+                    let old = m.u32(obj + 0xbc);
+                    op_free(m, heap, old);
+                    let count = i32::from(n);
+                    let rec = op_malloc(m, heap, (count * 0x20 + 0x10) as u32);
+                    m.set_u32(obj + 0xbc, rec);
+                    m.set_u16(rec, n as u16);
+                    let points = rec + 0x10;
+                    let coeffs = points.wrapping_add((count * 0x10) as u32);
+                    m.set_u32(rec + 0xc, coeffs);
+                    m.set_u32(rec + 8, points);
+                    let list = pc.wrapping_add(m.u16(pc + 4) as i16 as u32);
+                    let scaled = m.u16(pc + 6) != 0;
+                    for k in 0..count.max(0) as u32 {
+                        let o = no_get(machine, m, head, obj, m.u16(list + 2 * k));
+                        let from = if scaled { o + 0x90 } else { o + 0x40 };
+                        for i in 0..3 {
+                            let v = m.u32(from + 4 * i);
+                            m.set_u32(points + k * 0x10 + 4 * i, v);
+                        }
+                    }
+                    spline_tables(m, coeffs, points, count);
+                    m.set_u8(rec + 7, u8::from(!scaled));
+                    pc + 8
+                }
+                k @ (0x1000 | 0x2000) => {
+                    let id = m.u16(pc + 2);
+                    let owner = if id == 0 { obj } else { no_get(machine, m, head, obj, id) };
+                    let rec = m.u32(owner + 0xbc);
+                    let (n, points, coeffs) =
+                        (i32::from(m.u16(rec) as i16), m.u32(rec + 8), m.u32(rec + 0xc));
+                    let at = m.f32(obj + 0x4c);
+                    let out = spline_point(m, (f64::from(at) * 0.00390625) as f32, points, coeffs, n);
+                    for (i, v) in out.into_iter().enumerate() {
+                        m.set_f32(ctx + 4 * i as u32, v);
+                    }
+                    let sixteen = m.u16(pc + 4) != 0;
+                    if k == 0x1000 {
+                        xyz_scale(m, obj + 0x40, ctx, if sixteen { 16.0 } else { 1.0 });
+                        xyz_scale(m, obj + 0x90, obj + 0x40, 0.0625);
+                        return Some(pc + 6);
+                    }
+                    let ahead = m.f32(obj + 0x6c);
+                    let further = if ahead == 0.0 { at + 1e-6 } else { ahead + at };
+                    let next = spline_point(m, (f64::from(further) * 0.00390625) as f32, points, coeffs, n);
+                    for (i, v) in next.into_iter().enumerate() {
+                        m.set_f32(ctx + 0x10 + 4 * i as u32, v);
+                    }
+                    if sixteen {
+                        xyz_scale(m, obj + 0x40, ctx, 16.0);
+                        xyz_scale(m, ctx + 0x10, ctx + 0x10, 16.0);
+                    } else {
+                        xyz_scale(m, obj + 0x40, ctx, 1.0);
+                    }
+                    xyz_scale(m, obj + 0x90, obj + 0x40, 0.0625);
+                    xyz_scale(m, ctx + 0x10, ctx + 0x10, 0.0625);
+                    let from = vec4(m, obj + 0x90);
+                    let to = vec4(m, ctx + 0x10);
+                    let look = two_point_m(from, to);
+                    put_mat(m, ctx + 0x40, &look);
+                    let r = mul(&get_mat(m, ctx + frame::VIEW), &look);
+                    put_mat(m, obj + 0xc0, &r);
+                    pc + 6
+                }
+                0x3000 => {
+                    m.set_u8(obj + 0xba, 10);
+                    let (a, b) = (m.u16(pc + 2), m.u16(pc + 4));
+                    m.set_u16(obj + 0xa0, a);
+                    m.set_u16(obj + 0xa2, b);
+                    pc + 6
+                }
+                _ => pc,
+            }
+        }
         // opu_vran_etc (ac): 0 a random turn (three draws of 4096, op_random) about the object's +0x40 into the
         // context's matrix, the object's +0x30 + 4 · (u16 & 0xf) along its z the place (+0x40, its sixteenth +0x90);
         // 1 the place +0x40 moved by a draw within +0x30..+0x38 into registers 0–2 (its sixteenth +0x90).
@@ -4081,6 +4166,130 @@ fn vec4(m: &Space, at: u32) -> [f32; 4] {
 /// __ftol2 on a wide value: toward zero, the low word of the 64-bit result.
 fn ftol_wide(x: f64) -> i32 {
     x.trunc() as i64 as i32
+}
+
+/// op_2p_m (7e7330)(a, b): the look matrix (op_vector_m) at `a` along b − a (its w 1).
+fn two_point_m(a: [f32; 4], b: [f32; 4]) -> Mat {
+    let way = [b[0] - a[0], b[1] - a[1], b[2] - a[2], 1.0];
+    vector_m([a[0], a[1], a[2]], way)
+}
+
+/// 7ea2d0(coeffs, points, n): the path's knots at `coeffs` (0, then the running sum of the chord lengths between
+/// the points (0x10 apart), over the whole; all 0 for a path of no length) and after them the three axes' tables
+/// (op_spline_xyz_table), n floats each.
+fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
+    let count = n.max(0) as usize;
+    let mut t = vec![0.0f32; count.max(1)];
+    let p = |m: &Space, i: usize, axis: u32| m.f32(points + i as u32 * 0x10 + axis * 4);
+    for i in 1..count {
+        let dx = p(m, i, 0) - p(m, i - 1, 0);
+        let dy = p(m, i, 1) - p(m, i - 1, 1);
+        let dz = p(m, i, 2) - p(m, i - 1, 2);
+        let d = f64::from;
+        let len = (d(dx) * d(dx) + d(dy) * d(dy) + d(dz) * d(dz)).sqrt() as f32;
+        t[i] = (f64::from(len) + f64::from(t[i - 1])) as f32;
+    }
+    if count > 1 {
+        let total = t[count - 1];
+        if total == 0.0 {
+            t[1..].fill(0.0);
+        } else {
+            for v in &mut t[1..count] {
+                *v /= total;
+            }
+        }
+    }
+    for (i, v) in t.iter().take(count).enumerate() {
+        m.set_f32(coeffs + 4 * i as u32, *v);
+    }
+    for axis in 0..3u32 {
+        let y: Vec<f32> = (0..count).map(|i| p(m, i, axis)).collect();
+        let table = spline_xyz_table(&t[..count], &y);
+        let at = coeffs + (axis + 1) * count as u32 * 4;
+        for (i, v) in table.into_iter().enumerate() {
+            m.set_f32(at + 4 * i as u32, v);
+        }
+    }
+}
+
+/// op_spline_xyz_table (7e9f20)(table, knots, values, n): the natural cubic spline's second-derivative table
+/// (both ends 0) by the forward sweep and back substitution, a step of no width (or a 0 pivot) giving 0. (For
+/// fewer than 3 points the original reads its scratch past the steps; those tables are never used, the path being
+/// then a point or a line.)
+fn spline_xyz_table(t: &[f32], y: &[f32]) -> Vec<f32> {
+    let n = t.len();
+    let mut table = vec![0.0f32; n];
+    if n < 3 {
+        return table;
+    }
+    let mut h = vec![0.0f32; n];
+    let mut d = vec![0.0f32; n + 1];
+    for i in 0..n - 1 {
+        h[i] = t[i + 1] - t[i];
+        d[i + 1] = if h[i] == 0.0 { 0.0 } else { (y[i + 1] - y[i]) / h[i] };
+    }
+    table[1] = ((f64::from(d[2]) - f64::from(d[1])) - f64::from(h[0]) * f64::from(table[0])) as f32;
+    d[1] = (t[2] - t[0]) * 2.0;
+    for j in 0..n.saturating_sub(3) {
+        let f = if d[1 + j] != 0.0 { h[1 + j] / d[1 + j] } else { 0.0 };
+        table[2 + j] =
+            ((f64::from(d[3 + j]) - f64::from(d[2 + j])) - f64::from(f) * f64::from(table[1 + j])) as f32;
+        d[2 + j] = (f64::from(t[3 + j] - t[1 + j]) * 2.0 - f64::from(h[1 + j]) * f64::from(f)) as f32;
+    }
+    table[n - 2] = (f64::from(table[n - 2]) - f64::from(h[n - 2]) * f64::from(table[n - 1])) as f32;
+    for i in (1..=n - 2).rev() {
+        table[i] = if h[i] == 0.0 || d[i] == 0.0 {
+            0.0
+        } else {
+            ((f64::from(table[i]) - f64::from(table[i + 1]) * f64::from(h[i])) / f64::from(d[i])) as f32
+        };
+    }
+    table
+}
+
+/// op_spline_draw_path3 (7ea120)(out, s, points, coeffs, n): the path's place at `s` (0 to 1), each axis by
+/// op_spline_xyz over the knots and that axis's table.
+fn spline_point(m: &Space, s: f32, points: u32, coeffs: u32, n: i32) -> [f32; 3] {
+    let count = n.max(0) as usize;
+    let read = |at: u32| (0..count).map(|i| m.f32(at + 4 * i as u32)).collect::<Vec<f32>>();
+    let t = read(coeffs);
+    std::array::from_fn(|axis| {
+        let y: Vec<f32> = (0..count).map(|i| m.f32(points + i as u32 * 0x10 + axis as u32 * 4)).collect();
+        let table = read(coeffs + (axis as u32 + 1) * count as u32 * 4);
+        spline_xyz(s, &y, &t, &table)
+    })
+}
+
+/// op_spline_xyz (7e9e20)(s, values, knots, table, n): one point the value, two the line between them, else the
+/// cubic on the step holding `s` (a binary search of the knots; one of no width its first value).
+fn spline_xyz(s: f32, y: &[f32], t: &[f32], table: &[f32]) -> f32 {
+    let n = y.len();
+    match n {
+        0 => return 0.0,
+        1 => return y[0],
+        2 => return ((f64::from(y[1]) - f64::from(y[0])) * f64::from(s) + f64::from(y[0])) as f32,
+        _ => {}
+    }
+    let (mut lo, mut hi) = (0usize, n - 1);
+    while lo < hi {
+        let mid = (hi + lo) / 2;
+        if t[mid] < s {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let i = lo.saturating_sub(1);
+    let h = t[i + 1] - t[i];
+    let u = s - t[i];
+    if h == 0.0 {
+        return y[i];
+    }
+    let d = f64::from;
+    let (m0, m1) = (d(table[i]), d(table[i + 1]));
+    let (h, u) = (d(h), d(u));
+    ((((d(y[i + 1]) - d(y[i])) / h - (m0 + m0 + m1) * h) + u * (m0 * 3.0 + (u * (m1 - m0)) / h)) * u
+        + d(y[i])) as f32
 }
 
 /// op_xyz_scale (7ea850): `dst`'s x, y, z = `src`'s × k (w kept).

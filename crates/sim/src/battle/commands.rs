@@ -364,8 +364,9 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             }
         }
     }
-    // 792a90 runs only while the battle runs (a8e0 1), not once a script ended it.
-    if b.globals.ending {
+    // 792a90 runs only while the battle runs (a8e0 1), not once a script ended it; it does nothing while the
+    // command running holds the choice (DAT ca05).
+    if b.globals.ending || b.globals.choice_held {
         return;
     }
     loop {
@@ -671,7 +672,11 @@ pub fn run(
         let targets = record.u32_at(0x10 + index * 0x10);
         b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, targets);
         log::trace!("battle: MsActionTarget (the targets' display) is not run");
-        if super::hits::parse_targets(&tables, b, &mut record, index) {
+        // MsParseCommand; a command with none in reach (or after battle 0x209/0's end struck during the one
+        // counted command) gets no calculation (DAT 133d6ec).
+        let parsed = super::hits::parse_targets(&tables, b, &mut record, index);
+        b.globals.command_dropped = !parsed || (b.globals.end_struck && b.globals.end_rule == 1);
+        if !b.globals.command_dropped {
             let kept = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
             b.records.get_mut(usize::from(slot)).set_u32(r::OTHER_TARGETS, kept);
             let mut ctx = super::hits::Context {
@@ -702,7 +707,7 @@ pub fn run(
                 b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE]
                     .copy_from_slice(&record);
                 if let Some((cmd, id)) = super::hits::command_record(&tables, &ids) {
-                    command_start(b, slot, &cmd, id);
+                    command_start(b, &mut globals[0], slot, &cmd, id, &record, index);
                     let second = record.u16_at(10 + at);
                     super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
                     std::mem::swap(&mut b.random, random);
@@ -712,6 +717,7 @@ pub fn run(
             }
         }
     }
+    b.globals.end_struck = false;
     // The cue's entry is the record the calculation kept (its targets).
     b.commands.cue[0] = record;
     b.commands.effect = Some((record, happened));
@@ -816,10 +822,16 @@ fn finish(
     }
     b.globals.reflected = false;
     b.globals.target_display = false;
+    // The music back up (MsMusicVolume 0x7f) and the command choice let go (DAT ca04 / ca05).
+    b.globals.music_lowered = false;
+    b.globals.choice_held = false;
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
     rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
     rec.set_u8(r::COMMAND_RUNNING, 0);
+    // Its last run: +0x6d0 and the count (DAT ca15) cleared.
+    rec.set_u8(0x6d0, 0);
+    b.globals.end_rule = 0;
     b.globals.effect_targets = 0;
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
@@ -1157,10 +1169,19 @@ fn reach_by_places(b: &mut Battle, slot: usize, targets: u32) -> bool {
 /// elsewhere or not ported): the command id (+0xf5c), +0xe1a / +0xe16 / +0xe19 (its sound and hit look at the
 /// signals), the commands run (+0x6df), +0x44a, +0xe14 (flags +0x1a bit 14), falling at it (+0x6ca, flag bit
 /// 22), +0xe0f kept with flag bit 26, then how its hits come (+0x446) and +0x413.
-fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
+fn command_start(
+    b: &mut Battle,
+    save: &mut [u8],
+    slot: u8,
+    cmd: &[u8],
+    id: u32,
+    record: &CommandRecord,
+    index: usize,
+) {
     let flags = cmd.u32_at(0x1c);
     b.globals.command_id = id;
-    b.globals.effect_targets = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
+    b.globals.choice_held = flags >> 29 & 1 != 0;
+    b.globals.music_lowered = flags >> 30 & 1 != 0;
     let rec = b.records.get_mut(usize::from(slot));
     rec.set_u16(r::HIT_SOUND, 0xffff);
     rec.set_u16(r::COMMAND_ID, id as u16);
@@ -1170,7 +1191,40 @@ fn command_start(b: &mut Battle, slot: u8, cmd: &[u8], id: u32) {
     rec.set_u8(r::COMMANDS_RUN, n as u8);
     rec.set_u8(0x44a, 0);
     rec.set_u8(0xe14, (cmd.u16_at(0x1a) >> 14 & 1) as u8);
-    log::trace!("battle: +0x451 (7ae120) is not set");
+    // 7ae120: +0x451 0 for Wakka's or Kimahri's (slots 1 and 5) commands with flags bit 20, 2 with bit 21, else 1.
+    let own_look = match (slot, flags & 0x10_0000 != 0, flags & 0x20_0000 != 0) {
+        (1 | 5, true, _) => 0,
+        (1 | 5, false, true) => 2,
+        _ => 1,
+    };
+    rec.set_u8(0x451, own_look);
+    // The gil paid with command 0x302a in all (its achievement past 99999 is the platform's).
+    if id == 0x302a {
+        let total = save.i32_at(crate::items::offset::GIL_PAID).wrapping_add(b.globals.paid_gil);
+        save.set_i32(crate::items::offset::GIL_PAID, total);
+    }
+    // 7ae0f0: the first entry's command ids name 0x3029 (+0x6d0); each such command counts (DAT ca15).
+    let rec = b.records.get_mut(usize::from(slot));
+    if index == 0 {
+        let names = record.u16_at(8) == 0x3029 || record.u16_at(10) == 0x3029;
+        rec.set_u8(0x6d0, u8::from(names));
+    }
+    if rec.u8_at(0x6d0) != 0 {
+        b.globals.end_rule = b.globals.end_rule.wrapping_add(1);
+    }
+    // 7968e0(−1): a record with +0x4ac bit 16 pushes nothing for the command (push weight −1).
+    if b.records.get(usize::from(slot)).u32_at(0x4ac) & 0x1_0000 != 0 {
+        super::bodies::set_push_weight(b, usize::from(slot), -1);
+    }
+    let rec = b.records.get(usize::from(slot));
+    let targets = if rec.u8_at(r::AFTER_COMMAND) == 1 { 0 } else { rec.u32_at(r::TARGETS) };
+    b.globals.effect_targets = rec.u32_at(r::TARGETS);
+    if b.globals.music_lowered {
+        super::natives::gap_once(b, "the music's volume (MsMusicVolume) is not changed");
+    }
+    // 7969f0: the facings toward the command.
+    super::places::face_command(b, usize::from(slot), targets);
+    let rec = b.records.get_mut(usize::from(slot));
     if flags & 0x40_0000 != 0 {
         rec.set_u8(r::FALLS_AT_COMMAND, 1);
     }
