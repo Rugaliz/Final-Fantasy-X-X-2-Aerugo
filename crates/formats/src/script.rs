@@ -327,6 +327,16 @@ impl Instruction {
     }
 }
 
+/// One line of a script's battle-return table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BattleReturn {
+    /// The battle it answers: the encounter area's id << 16 | the formation.
+    pub label: u32,
+    /// The worker asked (0xffff: none) and the entry it is to run.
+    pub worker: u16,
+    pub entry: u16,
+}
+
 impl Script {
     /// Parse an event script (`EV01`) or a battle chunk container whose first chunk is a script.
     pub fn parse(data: &[u8]) -> Result<Script> {
@@ -424,6 +434,25 @@ impl Script {
                 entry: u16_at(&self.data, at + 6).unwrap_or(0),
                 yaw: f(at + 8),
                 pos: [f(at + 0xC), f(at + 0x10), f(at + 0x14)],
+            })
+            .collect()
+    }
+
+    /// The battle-return table (header +0x24: a count, then one 16-byte record a line: +4 the battle's label,
+    /// +8 the worker, +0xa its entry): what a battle's end asks of the event's workers. Empty without one.
+    pub fn battle_returns(&self) -> Vec<BattleReturn> {
+        let Some(table) = u32_at(&self.data, 0x24).ok().filter(|&t| t != 0).map(|t| t as usize) else {
+            return Vec::new();
+        };
+        let count = u32_at(&self.data, table).unwrap_or(0) as usize;
+        (0..count)
+            .map_while(|i| {
+                let at = table + 16 * i;
+                Some(BattleReturn {
+                    label: u32_at(&self.data, at + 4).ok()?,
+                    worker: u16_at(&self.data, at + 8).ok()?,
+                    entry: u16_at(&self.data, at + 0xa).ok()?,
+                })
             })
             .collect()
     }

@@ -366,6 +366,9 @@ pub enum Effect {
     /// A native's request (a battle's MsAtelRequestExe): the worker's queue cleared above level 0 and its
     /// running entry ended, then a request at `level` for `entry` of other code (script, descriptor).
     Request { worker: usize, level: u8, entry: u16, code: (usize, usize) },
+    /// The engine's own request (no requester, never refused), after which the worker takes its best request
+    /// again (a battle's end asking the event's workers: the request, then AtelInitBasicWork(w, −1)).
+    Ask { worker: usize, level: u8, entry: u16 },
 }
 
 /// A worker of script `si`'s descriptor `d` as machine worker `i`, before its setup is queued.
@@ -711,6 +714,13 @@ impl Vm {
             return false;
         }
         self.request(None, w, RequestMode::Plain, level, entry as u16)
+    }
+
+    /// The engine's own request of a worker (no requester, never refused), after which the worker takes its
+    /// best request again.
+    pub fn ask(&mut self, worker: usize, level: u8, entry: u16) {
+        self.request_with(None, worker, RequestMode::Plain, level, entry, Refuse::Never);
+        self.decode_signal(worker);
     }
 
     /// Queue a request on `target` from `from`. Refused (false) for entry 0, unknown targets, or when the target
@@ -1267,6 +1277,7 @@ impl Vm {
                             self.clear_requests(worker, 0);
                             self.request_in(worker, level, entry, code);
                         }
+                        Effect::Ask { worker, level, entry } => self.ask(worker, level, entry),
                         Effect::SkipQueued(t, level) => {
                             let Some(wk) = self.workers.get(t) else { continue };
                             let dropped: Vec<Request> =

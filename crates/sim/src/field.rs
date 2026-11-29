@@ -1283,6 +1283,10 @@ pub struct FieldState {
     pub summon_variant: i8,
     /// A battle was lost where losing is not allowed: the game over (AtelJumpGameOver) is due.
     pub game_over: bool,
+    /// The field's lights as a battle's start keeps them (op_ffxlight_to_omdlight), for its end to put back.
+    pub lights_before_battle: Option<FieldLights>,
+    /// The event script's battle-return table: what a battle's end asks of the workers.
+    pub battle_returns: Vec<aerugo_formats::script::BattleReturn>,
     /// The kernel tables battles read.
     pub battle_tables: Option<Arc<crate::battle::BattleTables>>,
     /// The running battle's script machine.
@@ -3083,6 +3087,7 @@ impl Event {
             actors,
             entrances: script.entrances(),
             data_areas: script.workers.iter().map(|w| w.data_areas).collect(),
+            battle_returns: script.battle_returns(),
             shared_data: script.shared_data(),
             kinds: script.workers.iter().map(|w| w.kind).collect(),
             cam_slots: vec![0; script.workers.len()],
@@ -3246,6 +3251,10 @@ impl Event {
         // frames, which is not modelled).
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         if let Some((_, started)) = &mut self.state.battle {
+            if !*started {
+                self.state.battle_start_field_side();
+            }
+            let Some((_, started)) = &mut self.state.battle else { return };
             *started = true;
             // The effect loader's tick: the effect files the battle asked for come in.
             self.battle_effect_loads();
@@ -3989,30 +3998,31 @@ impl Event {
 
     /// End the running battle (won); scripts go on with the next tick.
     pub fn finish_battle(&mut self) {
-        // AtelBattleEndCallback: the result into save +0xd0; a lost battle (1) is the game over unless the
-        // return mode (014a) lets the party lose (bit 9); the mode goes back to 0x10001.
         if let Some(result) = self.battle_finished() {
-            if let Some(v) = self.vm.memory.global[0].get_mut(0xd0) {
-                *v = result;
+            let label = self.state.battle.as_ref().and_then(|(b, _)| {
+                let area = self.state.encounters.as_ref()?.areas.get(b.area)?;
+                Some((u32::from(area.id) << 16 | u32::from(b.formation_id), b.scripted))
+            });
+            match label {
+                Some((label, scripted)) => self.battle_end(scripted, label, result),
+                None => {
+                    log::error!("GAP: a battle ended whose area is not in the encounter table: no return")
+                }
             }
-            let mode = self.state.workers.sys.battle_return_params[0];
-            if result == 1 && mode & 0x200 == 0 {
-                self.state.game_over = true;
-                log::info!("battle lost: the game over");
-            } else if mode & 0xff > 1 {
-                // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the field
-                // waiting on 8633e0(b) bit 0).
-                let [_, a, b] = self.state.workers.sys.battle_return_params;
-                log::error!(
-                    "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
-                );
-            }
-            self.state.workers.sys.battle_return_params[0] = 0x10001;
         }
         self.state.battle = None;
         self.state.battle_state = None;
         self.state.battle_scripts = None;
         self.state.encounter_counters = Default::default();
+    }
+
+    /// A battle's end on the field's side (see [`FieldState::battle_end`]); the workers its return table names
+    /// are asked at once.
+    pub fn battle_end(&mut self, scripted: bool, label: u32, result: u8) {
+        let asks = self.state.battle_end(&mut self.vm.memory.global[0], scripted, label, result);
+        for (worker, entry) in asks {
+            self.vm.ask(worker, 8, entry);
+        }
     }
 
     /// Whether a lost battle asked for the game over (taken once).
@@ -4092,6 +4102,96 @@ impl Event {
     /// Ask a worker to run an entry (what talking to or touching an entity does).
     pub fn request(&mut self, worker: usize, level: u8, entry: u16) -> bool {
         self.vm.request(None, worker, RequestMode::Plain, level, entry)
+    }
+}
+
+/// A part of the battle's end not ported, reported once.
+fn battle_end_gap(what: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&what) {
+        seen.push(what);
+        log::error!("GAP: the battle's end: {what} is not ported");
+    }
+}
+
+impl FieldState {
+    /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
+    /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
+    /// for the end. Not ported: the music stopped by its task, the foot sounds' and the render state's keeps
+    /// (fog, colour transform, map lights), the bodies' field and gravity modes, the map effects of the
+    /// workers' bind slots hidden, the map groups' draw state and the map effects' states kept.
+    pub(crate) fn battle_start_field_side(&mut self) {
+        for w in &mut self.workers.list {
+            let flags = w.flags();
+            w.set_u16(crate::workers::FLAGS, flags & !4);
+        }
+        self.lights_before_battle = Some(self.lights);
+    }
+
+    /// AtelBattleEndCallback (861160)(scripted, label, guide map, result), as far as the field keeps its
+    /// state: the field's lights back; the result into save +0xd0; a lost battle (1) is the game over unless
+    /// the return mode (014a) lets the party lose (bit 9); else the script's battle-return table (86e8d0: each
+    /// line with the label, or every line while the save's word +0xe8 is set, asks its worker for its entry at
+    /// level 8, and the worker takes its best request: the (worker, entry) pairs returned, for the machine),
+    /// every worker's engine flag bit 2 on (8630c0); the mode back to 0x10001. Not ported, each reported
+    /// once: the tasks after it (the camera's handles, a movie or event effect by the mode, the music's
+    /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
+    /// sounds' fade-in), the event's sound tables set again (865b80), the menu request 0x40010002 after an
+    /// unscripted battle, and result 6.
+    pub(crate) fn battle_end(
+        &mut self,
+        save: &mut [u8],
+        scripted: bool,
+        label: u32,
+        result: u8,
+    ) -> Vec<(usize, u16)> {
+        let mut asks = Vec::new();
+        if let Some(lights) = self.lights_before_battle.take() {
+            self.lights = lights;
+        }
+        if let Some(v) = save.get_mut(0xd0) {
+            *v = result;
+        }
+        if result == 6 {
+            log::error!(
+                "GAP: a battle's result 6 (the fade and the scene it leaves to, 641e20) is not ported"
+            );
+            return asks;
+        }
+        let mode = self.workers.sys.battle_return_params[0];
+        if result == 1 && mode & 0x200 == 0 {
+            self.game_over = true;
+            log::info!("battle lost: the game over");
+        } else {
+            let every = save.get(0xe8..0xea).is_some_and(|b| b != [0, 0]);
+            for line in &self.battle_returns {
+                if (line.label == label || every) && line.worker != 0xffff {
+                    asks.push((usize::from(line.worker), line.entry));
+                }
+            }
+            for w in &mut self.workers.list {
+                let flags = w.flags();
+                w.set_u16(crate::workers::FLAGS, flags | 4);
+            }
+            battle_end_gap(
+                "the event's sound tables set again (865b80) and the tasks after a battle (camera, music, \
+                 voices, guide map, bodies' effects, background sounds)",
+            );
+            let kind = mode & 0xff;
+            if scripted && (2..=4).contains(&kind) {
+                // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the field
+                // waiting on 8633e0(b) bit 0).
+                let [_, a, b] = self.workers.sys.battle_return_params;
+                log::error!(
+                    "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
+                );
+            } else if !scripted || kind != 1 {
+                battle_end_gap("the menu request 0x40010002 after a battle");
+            }
+        }
+        self.workers.sys.battle_return_params[0] = 0x10001;
+        asks
     }
 }
 

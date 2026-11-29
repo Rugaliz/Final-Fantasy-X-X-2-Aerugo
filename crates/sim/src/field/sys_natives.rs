@@ -3666,6 +3666,21 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         }),
     );
     n.register(0xC052, Native::result(|g, _| Value::Int(i32::from(g.workers.sys.development_mode))));
+    // c024(label, _): a battle's start and end on the field's side with no battle between them
+    // (AtelEventSetUpForBattle, AtelEventRemoveForBattle, then AtelBattleEndCallback(1, label, the map, 0)):
+    // the workers the script's battle-return table names for the label are asked for their entries.
+    n.register(
+        0xC024,
+        Native::result(|g, c| {
+            c.stack.pop_int();
+            let label = c.stack.pop_int() as u32;
+            g.battle_start_field_side();
+            for (worker, entry) in g.battle_end(&mut c.memory.global[0], true, label, 0) {
+                c.effects.push(aerugo_script::vm::Effect::Ask { worker, level: 8, entry });
+            }
+            Value::Int(0)
+        }),
+    );
     // c030: the event system's frame count (frames run since its setup ended); c013: settings bit 3 is set.
     n.register(0xC030, Native::result(|g, _| Value::Int(g.workers.sys.frames)));
     n.register(0xC013, Native::result(|_, c| Value::Int(save_i32(c, 0x3d0c) >> 3 & 1)));
