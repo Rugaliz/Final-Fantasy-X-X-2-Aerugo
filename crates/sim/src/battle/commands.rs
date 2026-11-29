@@ -210,7 +210,6 @@ pub fn action_request(
         b.commands.insert_priority = 0;
         b.commands.insert_always = false;
     }
-    log::trace!("battle action {entry} for slot {slot:#x}: 7acb00 and 7979d0 are not run");
     let worker = if r::is_monster_slot(usize::from(slot)) {
         let t = Target::Monster(usize::from(slot));
         scripts::request_exe(scripts, b, t, 0x3d, &[(t, 0x3d, entry)])
@@ -241,7 +240,7 @@ pub fn action_request(
     };
     let ran = match worker {
         Some(w) => {
-            scripts::run_now(scripts, b, globals, w);
+            scripts::run_until_done(scripts, b, globals, w);
             true
         }
         None => false,
@@ -900,7 +899,7 @@ fn finish(
     super::party::command_end(b, usize::from(slot));
     // 79e830: the record's magic start look lets go.
     super::display::magic_start_release(b, slot);
-    super::effects::return_status_all(scripts, b, globals);
+    super::effects::return_status_all(scripts, b, globals, true);
     // 79dd90: the special camera's pause as it was.
     super::camera::special_camera_resume(b);
     // 788e30: the record's after-image ends (MsResetAfterImage).
@@ -1604,14 +1603,27 @@ pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
             0x10 | 0x11 => 0xf,
             a => a,
         };
+        // 78e0a0: the front line's HP 0 and +0x6d8 one past +0x6d9; 7b2ad0: aeon 0xe asks its action 0xb.
+        for i in 0..7 {
+            let f = b.front_line[i];
+            if f != 0xff {
+                let rec = b.records.get_mut(usize::from(f));
+                rec.set_i32(r::HP, 0);
+                let v = rec.u8_at(0x6d9).wrapping_add(1);
+                rec.set_u8(0x6d8, v);
+            }
+        }
+        if aeon == 0xe {
+            action_request(scripts, b, globals, 0xe, 0xff, 0xb, true, Some(2));
+        }
         if b.records.get(usize::from(aeon)).u8_at(0x702) == 1 {
-            // 78e0a0, 7b2ad0 first (the aeon's motions, not modelled), then its dismissal toward its killer.
+            // Its dismissal toward its killer.
             let killer = b.records.get(usize::from(aeon)).u8_at(0xdee);
             super::party::entrance(b, &mut globals[0], aeon, killer, 2);
             return;
         } else {
             super::party::return_summon(b, false);
-            log::trace!("battle: MsCommandReturnChrStatusAll(0)'s motion resets are not modelled");
+            super::effects::return_status_all(scripts, b, globals, false);
             return;
         }
     }

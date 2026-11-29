@@ -393,6 +393,36 @@ pub fn run_now(scripts: &mut BattleScripts, battle: &mut Battle, globals: &mut [
     std::mem::swap(&mut vm.memory.global, globals);
 }
 
+/// 7979d0: the worker asked runs at once, again while its request level stays above 6 (taking its best request
+/// between runs: 8641c0, AtelDecodeSignal, AtelGetRequestLevel). The original spins on a worker that never
+/// drops; that is reported here after a bound.
+pub fn run_until_done(
+    scripts: &mut BattleScripts,
+    battle: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    worker: usize,
+) {
+    let Some(vm) = scripts.machine.as_mut() else { return };
+    std::mem::swap(&mut vm.memory.global, globals);
+    vm.run_now(worker, &mut scripts.natives.host(battle));
+    let mut spins = 0;
+    loop {
+        vm.decode_signal(worker);
+        if vm.workers.get(worker).is_none_or(|w| w.level <= 6) {
+            break;
+        }
+        spins += 1;
+        if spins > 10_000 {
+            log::error!(
+                "battle: 7979d0: worker {worker} stays above level 6 (the original spins here for good)"
+            );
+            break;
+        }
+        vm.run_worker(worker, &mut scripts.natives.host(battle));
+    }
+    std::mem::swap(&mut vm.memory.global, globals);
+}
+
 /// Run one frame of the machine with the field's global blocks (the save image) swapped in.
 pub fn run_frame(scripts: &mut BattleScripts, battle: &mut Battle, globals: &mut [Vec<u8>; 2]) {
     let Some(vm) = scripts.machine.as_mut() else { return };

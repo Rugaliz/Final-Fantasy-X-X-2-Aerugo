@@ -344,11 +344,17 @@ pub fn end_motion(
     }
 }
 
-/// MsCommandReturnChrStatusAll(−1) (MsMagicEffectEnd): every record back as it was before a command — +0x30 set,
-/// +0x28 none; for the full records the head target dropped (7b1f10), its effect motion let go
-/// (MsEffectEndMotion 0), +0x510 cleared, +0x719 / +0x40f set, the move flags (+0x411 / +0x412), +0x425, +0x414 and
-/// +0x404 / +0x405 cleared, shown again (797080 kind 2); a present record not stone-still checks its place.
-pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+/// MsCommandReturnChrStatusAll(`full` −1, else 0): every record back as it was before a command — +0x30 set,
+/// +0x28 none; with `full`, for the full records the head target dropped (7b1f10), its effect motion let go
+/// (MsEffectEndMotion 0), +0x510 cleared, its body's origin matrix dropped (Ch_SetOrgMatrix 0), +0x719 / +0x40f
+/// set, the move flags (+0x411 / +0x412), +0x425, +0x414 and +0x404 / +0x405 cleared, shown again (797080 kind
+/// 2); either way a falling record not stone-still away from its place (no aeon out) makes a stone move.
+pub fn return_status_all(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    full: bool,
+) {
     for s in 0..r::SLOTS {
         let rec = b.records.get_mut(s);
         rec.set_u8(0x30, 1);
@@ -356,27 +362,9 @@ pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &
         if s >= r::FULL_SLOTS {
             continue;
         }
-        if rec.u8_at(0x438) != 0xff {
-            rec.set_u8(0x438, 0xff);
-            let present = rec.u8_at(0xdce) != 0;
-            rec.set_u8(0x439, u8::from(!present));
-            if present {
-                log::trace!("battle: the head target's reset (msResetHeadTarget) is not modelled");
-            }
+        if full {
+            return_status(scripts, b, globals, s);
         }
-        end_motion(scripts, b, globals, s, 0);
-        let rec = b.records.get_mut(s);
-        rec.set_u8(0x510, 0);
-        rec.set_u8(0x719, 1);
-        rec.set_u16(0x411, 0);
-        rec.set_u8(0x40f, 1);
-        rec.set_u8(0x425, 0);
-        rec.set_u8(0x414, 0);
-        rec.set_u16(0x404, 0);
-        log::trace!(
-            "battle: the bodies' normals, origin matrix and specular (Ch_SetCalcNorm, MsSetChrSpecular) are not modelled"
-        );
-        super::natives::set_visible(b, s, 2, 1);
         let rec = b.records.get(s);
         if rec.u8_at(0xdce) != 0 && rec.u8_at(0xdcf) == 0 && !b.globals.aeon_out {
             let mode = rec.u8_at(r::GRAVITY_MODE);
@@ -388,6 +376,27 @@ pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &
             }
         }
     }
+}
+
+/// MsCommandReturnChrStatusAll's part for one full record with its argument set.
+fn return_status(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2], s: usize) {
+    head_target_reset(b, s);
+    end_motion(scripts, b, globals, s, 0);
+    let rec = b.records.get_mut(s);
+    rec.set_u8(0x510, 0);
+    if let Some(body) = b.bodies.get_mut(s) {
+        body.org = None;
+        log::trace!("battle: the body's normals (Ch_SetCalcNorm) are the renderer's");
+    }
+    let rec = b.records.get_mut(s);
+    rec.set_u8(0x719, 1);
+    rec.set_u16(0x411, 0);
+    rec.set_u8(0x40f, 1);
+    rec.set_u8(0x425, 0);
+    rec.set_u8(0x414, 0);
+    rec.set_u16(0x404, 0);
+    log::trace!("battle: the bodies' specular (MsSetChrSpecular) is the renderer's");
+    super::natives::set_visible(b, s, 2, 1);
 }
 
 /// 787c30: the effect's second motion for a battle character's id (+0xe01 unless none, with +0x41b held at 1
