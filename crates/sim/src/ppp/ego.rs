@@ -231,7 +231,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         _ if file.task != 0
             && (super::ego_files::burst_a_values(magic).is_some()
                 || super::ego_files::burst_b_values(magic).is_some()
-                || super::ego_files::burst_c_values(magic).is_some()) =>
+                || super::ego_files::burst_c_values(magic).is_some()
+                || super::ego_files::burst_d_values(magic).is_some()) =>
         {
             Dll::Task
         }
@@ -984,6 +985,28 @@ impl Ctx<'_, '_, '_> {
         for k in 0..3 {
             self.set_u32(n + 0x2c + 4 * k, 0);
         }
+    }
+
+    /// The angles that turn a character's facing (100065b0 in 0006): x and z 0, y (3π/2 − its facing) in
+    /// 0x10000-a-turn units (a slot's facing by MsMoveSpline 0x964, an actor's by 0x534).
+    pub fn facing_angles(&mut self, chr: u32, out: u32) {
+        self.set_u32(out + 8, 0);
+        self.set_u32(out, 0);
+        let f = if self.u16(chr + 0x90) & 1 == 0 {
+            let slot = self.u32(chr + 0x50) as u8;
+            match self.h.api.as_deref().and_then(|x| x.facing(slot)) {
+                Some(f) => f,
+                None => {
+                    self.gap("0x964 MsMoveSpline: a slot without a body");
+                    0.0
+                }
+            }
+        } else {
+            let h = self.u32(chr + 0x54);
+            self.h.api.as_deref().map_or(0.0, |x| x.chr_facing(h))
+        };
+        let y = (((4.712_389 - f) * 32768.0) / std::f32::consts::PI) as i32;
+        self.set_u32(out + 4, y as u32);
     }
 
     /// EgoVecGdHit (10005f60): the parent's place moved by this velocity; below the ground (+0x34) it bounces
