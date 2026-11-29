@@ -426,17 +426,87 @@ pub fn target_info(b: &Battle, slot: usize, kind: u32) -> (Vec4, f32, f32) {
     (p, w[0], h[0])
 }
 
-/// MsGetMoveTargetDist for a record that stands still (its damage place +0x3c0 while in a damage motion, else
-/// its body's place); moving records' places ahead are not ported.
+/// MsGetMoveTargetDist (7a93e0): where the record will be the frames ahead (DAT 1136424) asked for: in a damage
+/// motion its damage place (+0x3c0); else its body's place, along its spline (kind 7: plus the spline's point at
+/// (frame + ahead) / frames), or toward its move's point (a run: the distance its speeds cover over those frames,
+/// at most what is left; a timed move: where it is at frame + ahead, +0x4a0 / +0x4a4 left as they were).
 pub fn move_target_place(b: &Battle, slot: usize) -> Vec4 {
     let rec = b.records.get(slot);
     if rec.u8_at(r::IN_DAMAGE_MOTION) != 0 {
         return [rec.f32_at(0x3c0), rec.f32_at(0x3c4), rec.f32_at(0x3c8), rec.f32_at(0x3cc)];
     }
-    if rec.u8_at(0x415) & 0x7f != 0 {
-        log::error!("GAP: battle a moving target's place ahead (MsGetMoveTargetDist) is not ported");
+    let mut p = chr_place(b, slot);
+    let kind = rec.u8_at(0x415);
+    let frame = i32::from(rec.u16_at(0x452));
+    let ahead = b.globals.move_ahead.get();
+    if kind & 0x7f == 7 {
+        let frames = f32::from(rec.u16_at(0x45a));
+        let mut at = (frame + ahead) as f32;
+        if frames < at {
+            at = frames;
+        }
+        let t = (f64::from(at.trunc()) / f64::from(frames.trunc())) as f32;
+        let spline = usize::from(rec.u16_at(0x454));
+        if let Some(points) = b.globals.splines.get(spline) {
+            let count = points[0][0].to_bits() as i32;
+            if let Some(q) = super::moves::calc_spline(&points[1..], count, t, true) {
+                p = add(p, q);
+            }
+        }
+        return p;
     }
-    body_place(b, slot)
+    if kind & 0x7f == 0 {
+        return p;
+    }
+    let (point, short) = move_point(b, slot, kind);
+    if !move_point_known(b, slot, kind) {
+        return p;
+    }
+    if kind & 0x80 != 0 {
+        let (mut speed, step, top) = (rec.f32_at(0x460), rec.f32_at(0x468), rec.f32_at(0x464));
+        let mut covered = 0.0f32;
+        for _ in 0..ahead.max(0) {
+            speed += step;
+            if top < speed {
+                speed = top;
+            }
+            covered += speed;
+        }
+        let rest = distance(p, point);
+        if rest < covered {
+            covered = rest;
+        }
+        return add(p, toward_point(point, p, covered));
+    }
+    match super::moves::timed_place_at(b, slot, ahead + frame, short, point) {
+        Some((q, _, _)) => q,
+        None => p,
+    }
+}
+
+/// Whether 7a9ac0 gives a point for the move (its fifth output 0): not for kind 0xc on a record that targets
+/// only itself, nor for the kinds it writes nothing for (7, 0x10).
+fn move_point_known(b: &Battle, slot: usize, kind: u8) -> bool {
+    match kind & 0x7f {
+        7 | 0x10 => false,
+        0xc => 1u32 << (slot & 0x1f) != b.records.get(slot).u32_at(r::TARGETS),
+        _ => true,
+    }
+}
+
+/// MsGetMoveTargetPos (7c45e0)(a, b, len): the vector from `b` to `a` cut to `len`; w is a's.
+fn toward_point(a: Vec4, b: Vec4, len: f32) -> Vec4 {
+    let d = f64::from;
+    let v = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (y2, z2) = ((d(v[1]) * d(v[1])) as f32, (d(v[2]) * d(v[2])) as f32);
+    let sq = (d((d(z2) + d(y2)) as f32) + d(v[0]) * d(v[0])) as f32;
+    let k = if sq.abs() == 0.0 { 0.0 } else { (1.0 / d(sq).sqrt()) as f32 };
+    [
+        (d(len) * d(k) * d(v[0])) as f32,
+        (d(v[1]) * d(k) * d(len)) as f32,
+        (d(len) * d(k) * d(v[2])) as f32,
+        a[3],
+    ]
 }
 
 /// 7a9ac0: the point a move of `kind` goes for, and how far short of it it stops: 1 the battle place, 6 its own
@@ -468,9 +538,14 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
         2 | 0xb | 0xc => {
             let k = if kind & 0x7f == 0xc && !alone { 0xc } else { 1 };
             if k == 0xc {
-                log::trace!(
-                    "battle: the frames ahead of a kind-0xc move (DAT 1136424) only matter for moving targets"
-                );
+                // The frames ahead its targets' places are asked for: +0x40c + 1, less the frames gone (+0x452)
+                // once the move is under way (+0x418).
+                let rec = b.records.get(slot);
+                let mut ahead = i32::from(rec.u8_at(0x40c)) + 1;
+                if rec.u8_at(0x418) != 0 {
+                    ahead -= i32::from(rec.u16_at(0x452));
+                }
+                b.globals.move_ahead.set(ahead);
             }
             let (mut p, w, h) = target_info(b, slot, k);
             if alone {

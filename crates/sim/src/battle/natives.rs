@@ -196,6 +196,9 @@ pub struct BattleGlobals {
     pub event_late: bool,
     /// No joined member has +0x4e bit 1 (DAT a9d7, MsDebugFullMember).
     pub members_free: bool,
+    /// The frames ahead a moving target's place is asked for (DAT 1136424: 7a9ac0 0xc, MsSetChrDirTarget 4;
+    /// MsGetMoveTargetDist reads it).
+    pub move_ahead: std::cell::Cell<i32>,
     /// Gaps already reported once.
     pub gaps: std::collections::BTreeSet<&'static str>,
     /// Stat ids already reported as not ported.
@@ -295,6 +298,7 @@ impl Default for BattleGlobals {
             hold_switch: false,
             event_late: false,
             members_free: false,
+            move_ahead: std::cell::Cell::new(0),
             gaps: Default::default(),
             reported: Default::default(),
         }

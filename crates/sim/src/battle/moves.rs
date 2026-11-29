@@ -157,6 +157,21 @@ pub fn set_move(
 /// distance covered speeding up, cruising and slowing (with the start speed +0x45c), along the way from the
 /// body's place; +0x4a0 / +0x4a4 keep the covered and whole distance. None when there is no way left.
 fn timed_place(b: &mut Battle, slot: usize, frame: i32, short: f32, point: Vec4) -> Option<Vec4> {
+    let (p, gone, left) = timed_place_at(b, slot, frame, short, point)?;
+    let rec = b.records.get_mut(slot);
+    rec.set_f32(0x4a0, gone);
+    rec.set_f32(0x4a4, left);
+    Some(p)
+}
+
+/// [`timed_place`]'s place with the covered and whole distance it would keep (+0x4a0 / +0x4a4).
+pub(super) fn timed_place_at(
+    b: &Battle,
+    slot: usize,
+    frame: i32,
+    short: f32,
+    point: Vec4,
+) -> Option<(Vec4, f32, f32)> {
     let here = places::body_place(b, slot);
     let mut v = places::sub(point, here);
     let rec = b.records.get(slot);
@@ -227,7 +242,7 @@ fn timed_place(b: &mut Battle, slot: usize, frame: i32, short: f32, point: Vec4)
 
 #[allow(clippy::too_many_arguments)]
 fn finish_place(
-    b: &mut Battle,
+    b: &Battle,
     slot: usize,
     frame: i32,
     gone: f32,
@@ -235,7 +250,7 @@ fn finish_place(
     left: f32,
     dir: Vec4,
     from: Vec4,
-) -> Option<Vec4> {
+) -> Option<(Vec4, f32, f32)> {
     let mut gone = gone;
     if i32::from(b.records.get(slot).u16_at(FRAMES)) <= frame {
         gone = way as f32;
@@ -246,10 +261,7 @@ fn finish_place(
         ((f64::from(gone) * f64::from(dir[2])) / f64::from(left)) as f32,
         dir[3],
     ];
-    let rec = b.records.get_mut(slot);
-    rec.set_f32(0x4a0, gone);
-    rec.set_f32(0x4a4, left);
-    Some(places::add(from, step))
+    Some((places::add(from, step), gone, left))
 }
 
 /// 795eb0: the record turns its facing (unless fixed, +0x41b): `mode` (+0x42b) names what it faces, over `frames`
@@ -300,6 +312,7 @@ fn dir_target(b: &mut Battle, slot: usize, point: Vec4) -> (f32, bool, bool) {
             }
             let other = rec.u8_at(0x431);
             if other == 0xff {
+                b.globals.move_ahead.set(4);
                 if places::targets_apart(b, slot) {
                     let (p, _, _) = places::target_info(b, slot, 0xc);
                     angle = of_point(p);
