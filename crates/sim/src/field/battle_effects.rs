@@ -339,6 +339,14 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }
+    fn set_place_xz(&mut self, slot: u8, x: f32, z: f32) {
+        if let Some(body) =
+            self.b.bodies.get_mut(usize::from(slot)).filter(|_| usize::from(slot) < r::FULL_SLOTS)
+        {
+            let y = body.chr.pos()[1];
+            body.chr.set_pos([x, y, z]);
+        }
+    }
     fn set_place(&mut self, slot: u8, p: [f32; 4]) {
         if usize::from(slot) < r::FULL_SLOTS {
             crate::battle::places::set_body_place(self.b, usize::from(slot), p);

@@ -2343,7 +2343,8 @@ pub fn run(
                     pc + 4
                 }
                 0xa000 => {
-                    log::error!("GAP: ET opcode 48 a: a body's x / z (MsSetChrPos) is not ported");
+                    // 7961d0: the body to the object's x / z (+0x90 / +0x98; MsSetChrPos).
+                    a.set_place_xz(slot, m.f32(obj + 0x90), m.f32(obj + 0x98));
                     pc + 2
                 }
                 0xb000 => {
@@ -2571,6 +2572,50 @@ pub fn run(
             pc + 4
         }
         // opu_motion (3f): the locked body's motions.
+        // opf_rel (40): the object's colour (+0xc8, bytes) from four floats by the word's top nibble: 0 / 4 object
+        // u16's +0x40 / +0x30 vector, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with
+        // the s16 as alpha (also into registers 0–3); each cut to 255 (NaN to 255) and to at least 0, whole.
+        0x40 => {
+            let head = ctx + frame::HEADER;
+            let vec_at = |m: &Space, at: u32| [m.f32(at), m.f32(at + 4), m.f32(at + 8), m.f32(at + 12)];
+            let (c, next) = match word >> 12 {
+                0 => (vec_at(m, no_get(machine, m, head, obj, m.u16(pc + 2)) + 0x40), pc + 4),
+                4 => (vec_at(m, no_get(machine, m, head, obj, m.u16(pc + 2)) + 0x30), pc + 4),
+                2 => {
+                    let regs: [i32; 4] = std::array::from_fn(|k| s16(m, pc, 2 + 2 * k as u32));
+                    for (k, v) in regs.iter().enumerate() {
+                        m.set_u32(ctx + 4 * k as u32, *v as u32);
+                    }
+                    (regs.map(|v| v as f32), pc + 10)
+                }
+                3 => (vec_at(m, obj + 0x30), pc + 2),
+                5 => {
+                    let regs = [
+                        i32::from(m.u8(obj + 0xc8)),
+                        i32::from(m.u8(obj + 0xc9)),
+                        i32::from(m.u8(obj + 0xca)),
+                        s16(m, pc, 2),
+                    ];
+                    for (k, v) in regs.iter().enumerate() {
+                        m.set_u32(ctx + 4 * k as u32, *v as u32);
+                    }
+                    (regs.map(|v| v as f32), pc + 4)
+                }
+                k => {
+                    log::error!(
+                        "GAP: ET opcode 40 mode {k} (opf_rel: 1 the register DAT c8b500 names) is not ported"
+                    );
+                    return Some(pc + 4);
+                }
+            };
+            let bytes: [u8; 4] = c.map(|v| {
+                let v = if v < 255.0 { v } else { 255.0 };
+                let v = if 0.0 < v { v } else { 0.0 };
+                ftol(v) as u8
+            });
+            m.set_u32(obj + 0xc8, u32::from_le_bytes(bytes));
+            next
+        }
         0x3f => {
             let slot = m.u8(obj + object::TARGET);
             let handle = machine.chr(slot, api);

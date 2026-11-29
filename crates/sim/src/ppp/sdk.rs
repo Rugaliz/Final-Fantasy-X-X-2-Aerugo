@@ -171,6 +171,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_random(&mut self) -> u32;
     /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
     fn set_place(&mut self, slot: u8, p: [f32; 4]);
+    /// 7961d0: the slot's body's x and z (MsSetChrPos; its height kept).
+    fn set_place_xz(&mut self, slot: u8, x: f32, z: f32) {
+        let _ = (slot, x, z);
+        log::error!("GAP: MsSetChrPos (a body's x / z) has no engine here");
+    }
     /// 0x84c MsGetChrBtlPos: the slot's battle place.
     fn home_place(&self, slot: u8) -> [f32; 4];
     /// 0x3ec MsVectorLen(slot): the record's width × its scale (+0x4e4 · +0x3a8; 0 without a body).
