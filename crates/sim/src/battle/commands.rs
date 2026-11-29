@@ -409,31 +409,142 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
         rec.set_u8(r::TURN_STARTED, 0);
         let mut record: CommandRecord = [0; COMMAND_SIZE];
         record[command::SLOT] = slot;
+        let kind = head.kind;
+        if auto_command(b, &mut globals[0], slot, kind) {
+            return;
+        }
         let rec = b.records.get(usize::from(slot));
-        let (status, counter, monster) =
-            (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS), rec.u8_at(r::FORMATION_MONSTER) != 0);
-        if rec.u16_at(r::STATUS2) & 0x4000 != 0 && rec.u8_at(r::AUTO_COMMAND_DONE) == 0 {
-            log::error!("GAP: battle auto-command (799cd0) is not ported");
-        } else if counter != 0 {
-            // Under the first status counter the record queues an empty command its scripts fill.
-            queue_command(b, &mut globals[0], &record, 0, head.kind);
-        } else if status & 0x400 != 0 {
-            log::error!("GAP: battle command under status bit 10 (MsGetComInfo) is not ported");
-        } else if status & 0x300 != 0 {
-            log::error!("GAP: battle berserk commands (MsSetBerserkCommand) are not ported");
-        } else if monster {
-            // 792120: a formation monster's command comes from its action scripts when it runs (slot 0xe's
-            // random rule does not apply to monster slots).
-            queue_command(b, &mut globals[0], &record, 0, head.kind);
-        } else {
-            if slot == 0xe {
-                log::error!("GAP: battle slot 0xe's random command rule (792120, stream 0x11) is not ported");
+        let (status, counter) = (rec.u16_at(r::STATUS), rec.u8_at(r::STATUS_COUNTERS));
+        let empty = |b: &mut Battle, save: &mut [u8]| {
+            // An empty command the record's scripts fill (792d60), +0x716 cleared.
+            queue_command(b, save, &record, 0, kind);
+            b.records.get_mut(usize::from(slot)).set_u8(r::AUTO_COMMAND_DONE, 0);
+        };
+        if counter != 0 {
+            empty(b, &mut globals[0]);
+            return;
+        }
+        if status & 0x400 != 0 {
+            if command_info(b, &mut globals[0], slot, kind) != 0 {
+                return;
             }
+        } else if status & 0x300 != 0 {
+            let side = if status & 0x200 != 0 { 0 } else { 1 };
+            berserk_command(b, &mut globals[0], slot, kind, side);
+            b.records.get_mut(usize::from(slot)).set_u8(r::AUTO_COMMAND_DONE, 0);
+            return;
+        }
+        // 792120: the record's own scripts choose (+0xdf3, a formation monster), or slot 0xe now and then (a
+        // draw of stream 0x11 below the save's counter / 4); unless DAT a8fa, else the menu (89bb10).
+        if scripts_choose(b, &globals[0], slot) && !b.globals.script_switches[3] {
+            empty(b, &mut globals[0]);
+        } else {
             b.commands.awaiting_input = Some(slot);
         }
-        b.records.get_mut(usize::from(slot)).set_u8(r::AUTO_COMMAND_DONE, 0);
         return;
     }
+}
+
+/// 799cd0: a record under auto-command (status word 2 bit 14, +0x716 clear) counts its wait down (+0x5c8); at
+/// 0 it queues command 0x3120 on itself. Whether it did.
+fn auto_command(b: &mut Battle, save: &mut [u8], slot: u8, kind: u8) -> bool {
+    let rec = b.records.get_mut(usize::from(slot));
+    if rec.u16_at(r::STATUS2) & 0x4000 == 0 || rec.u8_at(r::AUTO_COMMAND_DONE) != 0 {
+        return false;
+    }
+    let wait = rec.u8_at(0x5c8);
+    if wait != 0 {
+        rec.set_u8(0x5c8, wait - 1);
+    }
+    if rec.u8_at(0x5c8) != 0 {
+        return false;
+    }
+    let mut record: CommandRecord = [0; COMMAND_SIZE];
+    record[command::SLOT] = slot;
+    record[command::SET] = 1;
+    record.set_u32(8, 0x00ff_3120);
+    record.set_u32(0x10, 1 << (slot & 0x1f));
+    queue_command(b, save, &record, 0, kind);
+    true
+}
+
+/// The command a status picked (MsGetComInfo, MsSetBerserkCommand): the record's +0x6c6 on `targets`, queued
+/// (792d60); none (0xff, no targets) without a command or targets. −1, or −2 for none.
+fn status_command(b: &mut Battle, save: &mut [u8], slot: u8, kind: u8, id: u16, targets: u32) -> i32 {
+    let (id, targets, ret) = if id == 0 || (targets as i32) < 1 { (0xff, 0, -2) } else { (id, targets, -1) };
+    let mut record: CommandRecord = [0; COMMAND_SIZE];
+    record[command::SLOT] = slot;
+    record[command::SET] = 1;
+    record.set_u16(8, id);
+    record.set_u16(10, 0xff);
+    record.set_u32(0x10, targets);
+    queue_command(b, save, &record, 0, kind);
+    ret
+}
+
+/// MsGetComInfo (799d50): under status bit 10 the record acts on the one it is bound to (+0x5c4) with its
+/// command (+0x6c6): when that one is gone (off the field, fallen or falling) the status ends (0); with +0x5cb
+/// nothing (0); else the targets it can reach on that one's side that include it, cut by the command's target
+/// kind (one: that one; a group: those of its group; all), queued.
+fn command_info(b: &mut Battle, save: &mut [u8], slot: u8, kind: u8) -> i32 {
+    let rec = b.records.get(usize::from(slot));
+    let bound = rec.u8_at(0x5c4);
+    let id = rec.u16_at(0x6c6);
+    let t = b.records.get(usize::from(bound));
+    if t.u8_at(r::ACTIVE) == 0 || t.u8_at(r::DEATH_STATE) != 0 || t.u8_at(r::FALLING) != 0 {
+        let rec = b.records.get_mut(usize::from(slot));
+        let v = rec.u16_at(r::STATUS) & 0xfbff;
+        rec.set_u16(r::STATUS, v);
+        return 0;
+    }
+    if rec.u8_at(0x5cb) != 0 {
+        return 0;
+    }
+    let Some(cmd) = super::party::any_command(b, u32::from(id)) else {
+        return status_command(b, save, slot, kind, id, 0);
+    };
+    let side = -0xe - i32::from(r::is_monster_slot(usize::from(bound)));
+    let reach = super::hits::reachable(b, usize::from(slot), side, &cmd, u32::from(id));
+    let bit = 1u32 << (bound & 0x1f);
+    let targets = if reach & bit == 0 {
+        0
+    } else {
+        match cmd.u16_at(0x1a) >> 2 & 3 {
+            1 => {
+                let g = super::party::chr_group(b, usize::from(bound));
+                (0..r::FULL_SLOTS)
+                    .filter(|&s| reach >> s & 1 != 0 && super::party::chr_group(b, s) == g)
+                    .fold(0, |m, s| m | 1 << s)
+            }
+            2 => reach,
+            _ => bit,
+        }
+    };
+    status_command(b, save, slot, kind, id, targets)
+}
+
+/// MsSetBerserkCommand (799ac0): the record's command (+0x6c6) on new targets of `side` (7996d0: 0 the other
+/// side, 1 its own), queued.
+fn berserk_command(b: &mut Battle, save: &mut [u8], slot: u8, kind: u8, side: u8) {
+    let id = b.records.get(usize::from(slot)).u16_at(0x6c6);
+    let mut random = std::mem::take(&mut b.random);
+    let targets = super::party::retarget(b, slot, u32::from(id), Some(side != 0), &mut random);
+    b.random = random;
+    status_command(b, save, slot, kind, id, targets);
+}
+
+/// 792120: whether the record's own scripts choose its command (+0xdf3), slot 0xe also when a draw of stream
+/// 0x11 falls below a quarter of the save's battle counter (7b2b20).
+fn scripts_choose(b: &mut Battle, save: &[u8], slot: u8) -> bool {
+    let own = b.records.get(usize::from(slot)).u8_at(r::FORMATION_MONSTER) != 0;
+    if slot == 0xe {
+        let roll = (b.random.next(0x11) & 0xff) as i32;
+        let counter = save.u32_at(crate::items::offset::BATTLE_COUNTER) as i32;
+        if roll < (counter + (counter >> 31 & 3)) >> 2 {
+            return true;
+        }
+    }
+    own
 }
 
 fn is_aeon(b: &Battle, slot: u8) -> bool {
