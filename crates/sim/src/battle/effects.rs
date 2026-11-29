@@ -420,7 +420,8 @@ pub fn open_limit_window(b: &mut Battle, id: u32) {
 
 /// MsGetBattleList(kind): 9 the party on the field (the front line's first, then the others in slot order, the
 /// character who stepped back for an aeon too), 0xb the monsters on the field, 0x10 both. Present: in the battle
-/// (+0x10), not escaped (+0xdcd), active or counted so (+0xdc8 / +0xdca). Other kinds are not ported (empty).
+/// (+0x10), not escaped (+0xdcd), active or counted so (+0xdc8 / +0xdca); 5 the aeons in the battle, 8 the party in
+/// it, 10 who can switch in, 0x13 the targetable monsters with a character; the other kinds nothing.
 pub fn battle_list(b: &Battle, kind: u32) -> Vec<u8> {
     let present = |s: usize| {
         let rec = b.records.get(s);
@@ -457,8 +458,15 @@ pub fn battle_list(b: &Battle, kind: u32) -> Vec<u8> {
             let rec = b.records.get(usize::from(s));
             rec.u16_at(r::CHARACTER) != 0xffff && rec.u8_at(r::TARGETABLE) != 0
         })),
-        6 | 7 | 0xc..=0xf | 0x11 | 0x12 => {}
-        _ => log::error!("GAP: battle MsGetBattleList kind {kind:#x} is not ported"),
+        // 5: the aeons in the battle (MsGetRamChrSummon).
+        5 => list.extend((0..0x12u8).filter(|&s| {
+            let rec = b.records.get(usize::from(s));
+            rec.u8_at(r::IN_BATTLE) != 0 && rec.u8_at(r::ROM_FLAGS) >> 2 & 1 != 0
+        })),
+        // 10: who the party can switch in.
+        10 => list = super::command_lists::switch_list(b),
+        // The other kinds list nothing (the original's default).
+        _ => {}
     }
     list
 }
