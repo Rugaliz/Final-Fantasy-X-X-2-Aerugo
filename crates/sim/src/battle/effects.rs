@@ -354,9 +354,10 @@ pub fn return_status_all(scripts: &mut BattleScripts, b: &mut Battle, globals: &
         if rec.u8_at(0xdce) != 0 && rec.u8_at(0xdcf) == 0 && !b.globals.aeon_out {
             let mode = rec.u8_at(r::GRAVITY_MODE);
             if super::moves::away_from_place(b, s, mode) {
-                log::error!(
-                    "GAP: battle a record away from its place after a command (MsStoneMove) is not moved back"
-                );
+                // MsStoneMove (7a2750): one more stone move (DAT ca0d) and its motion script 0x4f (7ab360 with the
+                // wait, mode 1).
+                b.globals.stone_moves = b.globals.stone_moves.wrapping_add(1);
+                super::bodies::request_motion(scripts, b, globals, s as u8, 0x4f, true, 0, 1);
             }
         }
     }
