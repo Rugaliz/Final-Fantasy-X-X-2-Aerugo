@@ -124,11 +124,34 @@ pub trait CamHost {
     fn draw(&mut self, stream: usize) -> u32;
     /// The screen's blur (607d).
     fn blur(&mut self, v: i16);
+    /// Where a variable descriptor (a script's own address argument, as atel_var_addr resolves it) points for
+    /// the calling worker; none when the host does not know its scripts' data areas.
+    fn var_place(&self, _c: &NativeCall, _descriptor: i32) -> Option<Place> {
+        None
+    }
+}
+
+/// The place of a native's address argument: a variable descriptor (its type nibble set; the natives resolve
+/// it with atel_var_addr) or an address the machine pushed.
+fn address<H: CamHost>(g: &H, c: &NativeCall, addr: i32) -> Place {
+    if (addr as u32) >> 28 != 0 {
+        if let Some(p) = g.var_place(c, addr) {
+            return p;
+        }
+        log::error!(
+            "GAP: a camera native's variable descriptor {addr:#x} cannot be resolved here (the scripts' data \
+             areas are not known to this host)"
+        );
+    }
+    decode_address(addr)
 }
 
 impl CamHost for FieldState {
     fn cam(&mut self) -> &mut CamMem {
         &mut self.cam
+    }
+    fn var_place(&self, c: &NativeCall, descriptor: i32) -> Option<Place> {
+        Some(super::shapes::var_place(self, c, descriptor))
     }
     fn cam_slot(&self, w: usize) -> u32 {
         self.cam_slots.get(w).copied().unwrap_or(0)
@@ -210,14 +233,15 @@ fn int(h: u32) -> Value {
 }
 
 /// A float written to the variable at a native's address argument.
-fn store(c: &mut NativeCall, addr: i32, v: f32) {
-    c.memory.write_u32(decode_address(addr), v.to_bits());
+fn store<H: CamHost>(g: &H, c: &mut NativeCall, addr: i32, v: f32) {
+    let place = address(g, c, addr);
+    c.memory.write_u32(place, v.to_bits());
 }
 
 /// The id of the script table at a variable address, copied into the island's table map (a count, then up to
 /// 0x30-byte records from +0x10).
 fn table<H: CamHost>(g: &mut H, c: &NativeCall, addr: i32) -> u32 {
-    let place = decode_address(addr);
+    let place = address(g, c, addr);
     let bytes: Option<&[u8]> = match place {
         Place::Registers(..) => None,
         _ => c.memory.tail(place),
@@ -287,9 +311,9 @@ fn get_place<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, real: bool) -
     let h = handle(g, c);
     let at = CamMem::side(h, side) + if real { 0x10 } else { 0x20 };
     let v = g.cam().vec3(at);
-    store(c, xa, v[0]);
-    store(c, ya, v[1]);
-    store(c, za, v[2]);
+    store(g, c, xa, v[0]);
+    store(g, c, ya, v[1]);
+    store(g, c, za, v[2]);
     Value::Int(0)
 }
 

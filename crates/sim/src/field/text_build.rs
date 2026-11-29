@@ -20,7 +20,13 @@ fn text_at(g: &FieldState, c: &mut NativeCall, addr: u32) -> Vec<u8> {
     if (text_space::MACRODIC..=text_space::EMPTY).contains(&addr) {
         return Vec::new();
     }
-    c.memory.c_string(decode_address(addr as i32), 0x1000)
+    // A script's own address argument is a variable descriptor (its type nibble set).
+    let place = if addr >> 28 != 0 {
+        super::shapes::var_place(g, c, addr as i32)
+    } else {
+        decode_address(addr as i32)
+    };
+    c.memory.c_string(place, 0x1000)
 }
 
 fn write(c: &mut NativeCall, p: Place, bytes: &[u8]) {

@@ -115,6 +115,10 @@ pub struct FieldView {
     map_index: HashMap<Game, HashMap<i16, Vec<String>>>,
     follow_jumps: bool,
     pending_open: Option<String>,
+    /// An FFX event number to open (a remaster save's first word), named once the game's files are at hand.
+    pending_open_number: Option<i32>,
+    /// The engine's file table (event numbers to scripts), read at the first frame.
+    file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
     pending_restore: Option<SaveGame>,
     slot: u32,
@@ -347,6 +351,8 @@ impl FieldView {
             map_index: HashMap::new(),
             follow_jumps: true,
             pending_open: None,
+            pending_open_number: None,
+            file_table: None,
             pending_restore: None,
             slot: 0,
             original_saves: None,
@@ -376,10 +382,9 @@ impl FieldView {
     /// its save image names (word 0), with the image in place.
     pub fn game_from_steam(lang: Language, data: &[u8]) -> Result<FieldView, String> {
         let save = SaveGame::import_steam(Game::Ffx, data).map_err(|e| e.to_string())?;
-        let n = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
-        let path = ffx_event_path(n).ok_or_else(|| format!("event {n} is not in the event table yet"))?;
         let mut v = FieldView::game(lang);
-        v.open_later(path);
+        v.pending_open = None;
+        v.pending_open_number = Some(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])));
         v.pending_restore = Some(save);
         Ok(v)
     }
@@ -531,6 +536,14 @@ impl FieldView {
     }
 
     /// Open an event on the next frame.
+    /// The script of an FFX event number: the engine's file table (once read), else the first chapter's list.
+    fn event_path(&self, n: i32) -> Option<String> {
+        usize::try_from(n)
+            .ok()
+            .and_then(|k| self.file_table.as_ref()?.event_script(k))
+            .or_else(|| ffx_event_path(n))
+    }
+
     pub fn open_later(&mut self, event: String) {
         self.pending_open = Some(event);
     }
@@ -580,7 +593,7 @@ impl FieldView {
                     }
                     for (n, save) in &slots {
                         let event = save.event.clone().or_else(|| {
-                            ffx_event_path(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])))
+                            self.event_path(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])))
                         });
                         let place = event.as_deref().and_then(|e| e.rsplit('/').nth(1)).unwrap_or("?");
                         let label = format!("{n} · {place}");
@@ -598,14 +611,14 @@ impl FieldView {
             });
         if let Some(save) = chosen {
             // A remaster save resumes at the event its image names (+0), as game_from_steam does.
-            let event = save
-                .event
-                .clone()
-                .or_else(|| ffx_event_path(i32::from(u16::from_le_bytes([save.image[0], save.image[1]]))));
-            if let Some(ev) = event {
-                self.pending_open = Some(ev);
+            let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
+            match save.event.clone().or_else(|| self.event_path(number)) {
+                Some(ev) => {
+                    self.pending_open = Some(ev);
+                    self.pending_restore = Some(save);
+                }
+                None => log::error!("load: event {number} of the save is not in the game's file table"),
             }
-            self.pending_restore = Some(save);
         } else if back && let Some(s) = &mut self.session {
             SimCommand::CloseMenu.apply(&mut s.event(), None);
         }
@@ -776,6 +789,19 @@ impl FieldView {
             egui::Panel::left("field-files").resizable(true).default_size(260.0).show(ui, |ui| {
                 picked = files.ui(ui);
             });
+        }
+        if self.file_table.is_none() {
+            self.file_table = aerugo_sim::field::FileTable::load(vfs);
+        }
+        if let Some(n) = self.pending_open_number.take() {
+            match self.event_path(n) {
+                Some(p) => self.pending_open = Some(p),
+                None => {
+                    log::error!("load: event {n} of the save is not in the game's file table");
+                    self.pending_restore = None;
+                    self.pending_open = Some(FFX_TITLE_EVENT.to_owned());
+                }
+            }
         }
         if let Some(p) = picked.or_else(|| self.pending_open.take()) {
             let started = Instant::now();
