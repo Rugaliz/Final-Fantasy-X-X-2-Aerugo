@@ -924,7 +924,7 @@ pub struct EngineValues {
     pub id_effects: [u8; 8],
     pub id_set: usize,
     /// The cloth wind (4036).
-    pub cloth_wind: [f32; 3],
+    pub cloth_wind: Option<[f32; 3]>,
 }
 
 /// The field's three directional lights and its ambient (index 3).
@@ -1048,6 +1048,11 @@ pub struct FieldState {
     pub rcef_main: Vec<u8>,
     /// Each body's matrices from the last batch.
     pub chr_frames: Vec<Option<ChrFrame>>,
+    /// The models' cloth (none for a model without), each body's cloth state (with the model it is for) and
+    /// what its last frame gave the draw.
+    pub model_cloth: std::collections::HashMap<u16, Option<std::sync::Arc<crate::chr::cloth::ClothData>>>,
+    pub cloth: Vec<Option<(u16, crate::chr::cloth::ClothState)>>,
+    pub cloth_draws: Vec<Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>>,
     /// Each body's element values (+0xe4..) and the model they belong to.
     pub chr_joints: Vec<Option<(u16, Vec<crate::chr::elements::Joint>)>>,
     pub chr_globals: crate::chr::Globals,
@@ -1619,6 +1624,63 @@ impl FieldState {
         }
     }
 
+    /// A model's cloth from its files (the PS2 model's data, the `.cdf` beside the remaster's model, that
+    /// model's cloth segments).
+    fn read_cloth(&self, vfs: &Vfs, game: Game, m: u16, chr: &[u8]) -> Option<crate::chr::cloth::ClothData> {
+        crate::chr::cloth::ClothModel::from_chr(chr)?;
+        let path = model_path(game, m)?;
+        // <dir>/mdl/d3d11/<name>.dae.phyre → <dir>/<name>.cdf
+        let (dir, name) = path.rsplit_once("/mdl/d3d11/")?;
+        let cdf = vfs.read(&format!("{dir}/{}.cdf", name.strip_suffix(".dae.phyre")?)).ok();
+        let cluster = vfs.read(&path).ok().and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok());
+        let rig = self.model_rigs.get(&m).cloned().flatten()?;
+        let opt = self.model_optpos.get(&m).cloned().flatten();
+        let (size, unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
+        let joints: Vec<crate::chr::elements::Joint> = rig
+            .bones
+            .iter()
+            .map(|b| crate::chr::elements::Joint {
+                rotation: b.rotation,
+                translation: b.translation,
+                scale: b.scale,
+            })
+            .collect();
+        let parents: Vec<Option<usize>> = rig.bones.iter().map(|b| b.parent).collect();
+        let rest = crate::chr::elements::element_matrices(&parents, &joints);
+        crate::chr::cloth::ClothData::load(m, chr, cdf.as_deref(), cluster.as_ref(), &rest, size, unit)
+    }
+
+    /// The cloth of every body with a frame (after the batch: the draw's set-up and the cloth job).
+    fn cloth_step(&mut self, save: &[u8]) {
+        let n = self.actors.len();
+        self.cloth.resize_with(n, || None);
+        self.cloth_draws.resize(n, None);
+        let env = crate::chr::cloth::Env {
+            scene: u32::from(self.scene.unwrap_or(0)),
+            story: save.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+            battle: false,
+            magic: -1,
+            wind: self.engine.cloth_wind.unwrap_or([f32::from_bits(0x3c23_d70a), 0.0, 0.0]),
+        };
+        for w in 0..n {
+            let data = self.actors[w].model.and_then(|m| self.model_cloth.get(&m).cloned().flatten());
+            let (Some(data), Some(frame), Some(chr)) =
+                (data, self.chr_frames[w].as_ref(), self.chrs.get_mut(w).and_then(Option::as_mut))
+            else {
+                self.cloth[w] = None;
+                self.cloth_draws[w] = None;
+                continue;
+            };
+            if self.cloth[w].as_ref().is_none_or(|(m, _)| *m != data.id) {
+                let state = crate::chr::cloth::ClothState::new(&data.model, Some(&data.triangles));
+                self.cloth[w] = Some((data.id, state));
+            }
+            let Some((_, state)) = self.cloth[w].as_mut() else { continue };
+            let draw = data.frame(state, chr, &frame.world, &frame.elems, &env);
+            self.cloth_draws[w] = Some(std::sync::Arc::new(draw));
+        }
+    }
+
     /// The batch step for every body: first the bodies standing on their own, then the hung ones (so these
     /// take this frame's matrices of what they hang on); a body held (+0x180 set and +0x181 clear) is skipped.
     /// Per body: the motion's values into the elements (only the channels it moved this frame; the element values
@@ -1762,6 +1824,27 @@ impl FieldState {
         self.model_joints.insert(m, chr.as_deref().and_then(chr_joints).unwrap_or(0));
         self.model_parts.insert(m, chr.as_deref().and_then(chr_parts).unwrap_or(0));
         self.model_effects.insert(m, chr.as_deref().and_then(chr_effect).map(std::sync::Arc::new));
+        // A model's cloth is the same in every scene: read (and its remaster segments mapped) once a run.
+        type ClothCache =
+            std::collections::HashMap<(Game, u16), Option<std::sync::Arc<crate::chr::cloth::ClothData>>>;
+        static CLOTH: std::sync::Mutex<Option<ClothCache>> = std::sync::Mutex::new(None);
+        let cached = CLOTH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(Default::default)
+            .get(&(game, m))
+            .cloned();
+        let cloth = cached.unwrap_or_else(|| {
+            let cloth =
+                chr.as_deref().and_then(|d| self.read_cloth(&vfs, game, m, d)).map(std::sync::Arc::new);
+            CLOTH
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(Default::default)
+                .insert((game, m), cloth.clone());
+            cloth
+        });
+        self.model_cloth.insert(m, cloth);
         self.model_relations.insert(
             m,
             chr.as_deref()
@@ -3323,6 +3406,29 @@ impl Event {
                     &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt),
                 );
                 battle.random = random;
+                // The bodies' cloth (the draw's set-up and the cloth job, after the batch).
+                let env = crate::chr::cloth::Env {
+                    scene: u32::from(event),
+                    story: self.vm.memory.global[0]
+                        .get(0xbec..0xbee)
+                        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+                    battle: true,
+                    magic: battle.magic_file.unwrap_or(-1),
+                    wind: self.state.engine.cloth_wind.unwrap_or([f32::from_bits(0x3c23_d70a), 0.0, 0.0]),
+                };
+                for body in battle.bodies.slots.iter_mut().flatten() {
+                    let data = self.state.model_cloth.get(&body.model).cloned().flatten();
+                    let (Some(data), Some(frame)) = (data, body.frame.as_ref()) else {
+                        body.cloth = None;
+                        body.cloth_draw = None;
+                        continue;
+                    };
+                    let state = body.cloth.get_or_insert_with(|| {
+                        crate::chr::cloth::ClothState::new(&data.model, Some(&data.triangles))
+                    });
+                    let draw = data.frame(state, &mut body.chr, &frame.world, &frame.elems, &env);
+                    body.cloth_draw = Some(std::sync::Arc::new(draw));
+                }
                 // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
                 // choice (792a90), the command run (MsBtlReadManage).
                 battle.globals.command_frames += 1;
@@ -3491,6 +3597,7 @@ impl Event {
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
         }
         self.state.update();
+        self.state.cloth_step(&self.vm.memory.global[0]);
         // The running effect's update (the main loop's effect step after the field's process).
         effects::frame_after_scripts(&mut self.state);
         // The map's keyframes play once a frame after the scripts and characters, on a clock of two ticks a frame.
@@ -5819,7 +5926,7 @@ fn register_engine_values(n: &mut Natives<FieldState>) {
             let z = c.stack.pop_float();
             let y = c.stack.pop_float();
             let x = c.stack.pop_float();
-            g.engine.cloth_wind = [x, y, z];
+            g.engine.cloth_wind = Some([x, y, z]);
             Value::Int(0)
         }),
     );

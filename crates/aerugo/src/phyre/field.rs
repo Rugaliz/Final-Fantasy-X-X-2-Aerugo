@@ -82,6 +82,10 @@ pub struct ActorDraw<'a> {
     pub face_layers: &'a [FaceLayer],
     /// What the shadow manager registers for this character when it casts this frame.
     pub caster: Option<CasterSource>,
+    /// The frame of the character's cloth (none: its model has none).
+    pub cloth: Option<&'a aerugo_sim::chr::cloth::ClothDraw>,
+    /// The model's parts hidden (Ch_ModelSetHide), by PS2 part: their segments are not drawn.
+    pub parts_hidden: &'a [bool],
 }
 
 /// A casting character's values for the shadow manager: its body (the grid key), model name and id, the
@@ -564,6 +568,8 @@ impl FieldRenderer {
                 }
             }
         }
+        // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
+        let mut transient: Vec<u8> = Vec::new();
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -578,6 +584,10 @@ impl FieldRenderer {
                 let joints = mesh.skeleton.as_ref().map(|sk| sk.world(&(a.pose)(mesh.source, sk)));
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
+                    let hidden = usize::try_from(fseg.part).ok().and_then(|p| a.parts_hidden.get(p).copied());
+                    if hidden == Some(true) {
+                        continue;
+                    }
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
@@ -596,6 +606,47 @@ impl FieldRenderer {
                     });
                     let mut overrides = Overrides::default();
                     shadow_textures(&mut overrides);
+                    // A cloth segment: its cloth stream (the shaders' COLOR1) is the frame's cloth places, and
+                    // ClothWorld takes them to the world: the body's World × its part's cloth matrix.
+                    let mut cloth_stream = None;
+                    let mut cloth_world = None;
+                    if let Some((part, _)) = fseg.cloth {
+                        let data = a.cloth.and_then(|c| {
+                            let places =
+                                c.segments.iter().find(|s| s.0 == mesh.source && s.1 == seg.source)?;
+                            let matrix = c.parts.get(usize::from(part)).copied().flatten()?;
+                            Some((&places.3, matrix))
+                        });
+                        match data {
+                            Some((places, matrix)) => {
+                                let bytes: Vec<u8> = places
+                                    .iter()
+                                    .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                                    .flat_map(f32::to_le_bytes)
+                                    .collect();
+                                while !transient.len().is_multiple_of(16) {
+                                    transient.push(0);
+                                }
+                                let at = transient.len() as u64;
+                                transient.extend_from_slice(&bytes);
+                                cloth_stream = Some(("Color", at, 16));
+                                cloth_world = Some(a.world * Mat4::from_cols_array(&matrix));
+                            }
+                            // No frame of the cloth yet (a body's first draw): the stream is all zero, which
+                            // leaves every vertex skinned (the original clears the buffers before the cloth's
+                            // first frame, 8314c0). A model whose cloth could not be read was reported then.
+                            None => {
+                                let count = fseg.stream("Color").map_or(0, |c| c.count as usize);
+                                while !transient.len().is_multiple_of(16) {
+                                    transient.push(0);
+                                }
+                                let at = transient.len() as u64;
+                                transient.resize(transient.len() + count * 16, 0);
+                                cloth_stream = Some(("Color", at, 16));
+                            }
+                        }
+                    }
+                    overrides.streams.extend(cloth_stream);
                     if let Some(shown) = shown {
                         for (k, slot) in ANIM_SAMPLERS.into_iter().enumerate() {
                             let path =
@@ -614,6 +665,9 @@ impl FieldRenderer {
                             .or_else(|| filled.and_then(|n| layer_value(name, n)))
                             .or_else(|| character_value(name, a, light, &bones))
                             .or_else(|| shadow_value(name))
+                            .or_else(|| {
+                                (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
+                            })
                     };
                     let draws = segment_draws(
                         vfs,
@@ -647,7 +701,12 @@ impl FieldRenderer {
                             lit(name)
                                 .or_else(|| scene.value(name))
                                 .or_else(|| character_value(name, a, light, &bones))
+                                .or_else(|| {
+                                    (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
+                                })
                         };
+                        let shadow_overrides =
+                            Overrides { streams: cloth_stream.into_iter().collect(), ..Overrides::default() };
                         let inner = (plan.size - 64) as f32;
                         let draws = segment_draws(
                             vfs,
@@ -661,7 +720,7 @@ impl FieldRenderer {
                             &values,
                             anisotropy,
                             [32.0, 32.0, inner, inner, 0.0, 1.0],
-                            &Overrides::default(),
+                            &shadow_overrides,
                             &mut missing,
                         );
                         shadow_draws.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
@@ -721,7 +780,6 @@ impl FieldRenderer {
             ops.splice(at..at, pre);
         }
         // The effects after the scene's transparent draws.
-        let mut transient = Vec::new();
         // The map's own effect textures (its `fp` folder), which the remaster loads with the map.
         let map_effect_textures = objects
             .map

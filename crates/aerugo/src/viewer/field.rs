@@ -1524,7 +1524,7 @@ impl FieldView {
             REPORTED.call_once(|| {
                 log::error!(
                     "GAP: a battle's bodies are drawn at their records' places with their motions' poses: their \
-                     shade and colours, part alphas and hidden parts, shadows and effects are not"
+                     shade and colours, part alphas, shadows and effects are not"
                 );
             });
         }
@@ -1689,7 +1689,7 @@ impl FieldView {
                 k,
                 a.alpha,
                 (a.face.as_deref(), a.face_layers.as_slice()),
-                a.caster.clone(),
+                (a.caster.clone(), a.cloth.clone(), a.parts_hidden.clone()),
             ));
         }
         let poses: Vec<_> = paths
@@ -1711,20 +1711,36 @@ impl FieldView {
         let actors: Vec<crate::phyre::field::ActorDraw<'_>> = paths
             .iter()
             .zip(&poses)
-            .map(|((path, (world, parts, all_skinned), _, rgb, k, alpha, (face, layers), caster), pose)| {
-                crate::phyre::field::ActorDraw {
-                    path,
-                    world: *world,
-                    parts: parts.clone(),
-                    all_skinned: *all_skinned,
+            .map(
+                |(
+                    (
+                        path,
+                        (world, parts, all_skinned),
+                        _,
+                        rgb,
+                        k,
+                        alpha,
+                        (face, layers),
+                        (caster, cloth, hidden),
+                    ),
                     pose,
-                    material: [rgb[0] * k, rgb[1] * k, rgb[2] * k, *alpha],
-                    shade: *rgb,
-                    face: *face,
-                    face_layers: layers,
-                    caster: caster.clone(),
-                }
-            })
+                )| {
+                    crate::phyre::field::ActorDraw {
+                        path,
+                        world: *world,
+                        parts: parts.clone(),
+                        all_skinned: *all_skinned,
+                        pose,
+                        material: [rgb[0] * k, rgb[1] * k, rgb[2] * k, *alpha],
+                        shade: *rgb,
+                        face: *face,
+                        face_layers: layers,
+                        caster: caster.clone(),
+                        cloth: cloth.as_deref(),
+                        parts_hidden: hidden,
+                    }
+                },
+            )
             .collect();
         let msaa = renderer.msaa();
         let (hdao, unsharp, brightness) = renderer.post_settings();

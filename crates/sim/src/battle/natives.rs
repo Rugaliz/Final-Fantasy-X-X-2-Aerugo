@@ -3443,12 +3443,16 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 7080(on): Auron's model parts swapped (TkChPatchAuron on slot 2's body; not drawn).
+    // 7080(on): Auron's model parts swapped (TkChPatchAuron 8720e0 on slot 2's body): on, part 1 hidden and
+    // part 2 shown (the arm in the coat); off, part 1 shown and part 2 hidden.
     n.register(
         0x7080,
-        call(|_, c| {
-            let on = c.stack.pop_int();
-            log::trace!("battle: Auron's model parts {on} (TkChPatchAuron) are not drawn");
+        call(|b, c| {
+            let on = c.stack.pop_int() != 0;
+            if b.bodies.get(2).is_some() {
+                super::script_calls::model_set_hide(b, 2, 1, i32::from(on));
+                super::script_calls::model_set_hide(b, 2, 2, i32::from(!on));
+            }
             Value::Int(0)
         }),
     );

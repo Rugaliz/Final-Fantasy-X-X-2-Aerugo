@@ -180,7 +180,8 @@ impl Chr {
         c.set_f32(0x1b4, 1.0);
         c.set_flag(30, true);
         c.set_flag(22, true);
-        c.set_f32(0x420, 0.0);
+        // 835020(chr, 0): the neck's ease divisor (+0x420) is 6 for 0.
+        c.set_f32(0x420, 6.0);
         let f2 = c.u32(FLAGS2);
         c.set_u32(FLAGS2, f2 | 0x100);
         c.set_f32(0x110, 1.0);
@@ -197,6 +198,7 @@ impl Chr {
             c.set_u32(FLAGS, c.u32(FLAGS) | 0x40);
         }
         c.set_f32(0x4d8, f32::from_bits(0x449a_4000));
+        cloth::allocate(&mut c);
         c
     }
 }

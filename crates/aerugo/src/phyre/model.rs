@@ -274,6 +274,9 @@ fn material_value(m: &Material, name: &str) -> Option<Value> {
 pub struct Overrides {
     pub textures: Vec<(&'static str, Option<ImageRef>)>,
     pub samplers: Vec<(&'static str, SamplerState)>,
+    /// Vertex streams the engine writes each frame (a cloth segment's): the stream's semantic, its data's
+    /// offset in the frame's transient bytes and its stride.
+    pub streams: Vec<(&'static str, u64, u32)>,
 }
 
 /// The draws of one segment in one scene pass of its material's effect (`shader` picks the light count).
@@ -397,6 +400,15 @@ fn draw(
     let mut vertex_buffers = Vec::new();
     for e in &p.inputs {
         if vertex_buffers.iter().any(|v: &VertexBinding| v.slot == e.slot) {
+            continue;
+        }
+        if let Some(&(_, offset, stride)) = overrides.streams.iter().find(|o| o.0 == e.stream) {
+            vertex_buffers.push(VertexBinding {
+                slot: e.slot,
+                buffer: BufferHandle::TRANSIENT,
+                offset,
+                stride,
+            });
             continue;
         }
         let set = fseg.input_set(&e.stream, e.index as u8);

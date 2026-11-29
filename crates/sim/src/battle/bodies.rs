@@ -50,6 +50,9 @@ pub struct Body {
     pub part_alpha: Vec<Option<f32>>,
     /// The parts Ch_ModelSetHide hid (the part table's +0x18 bit 0), by part.
     pub part_hidden: Vec<bool>,
+    /// Its cloth (none: its model has none) and what the last frame of it gave the draw.
+    pub cloth: Option<crate::chr::cloth::ClothState>,
+    pub cloth_draw: Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -294,6 +297,8 @@ pub fn register_weapon(
             org: None,
             part_alpha: Vec::new(),
             part_hidden: Vec::new(),
+            cloth: None,
+            cloth_draw: None,
         });
     }
     let special = weapon_special(slot, k);
@@ -559,6 +564,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             org: None,
             part_alpha: Vec::new(),
             part_hidden: Vec::new(),
+            cloth: None,
+            cloth_draw: None,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {

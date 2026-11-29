@@ -254,6 +254,10 @@ pub struct BodySnapshot {
     /// The remaster's World for it when the character engine gives it one of its own (a body hung on another:
     /// a weapon): used in place of the one from its place and facing.
     pub world: Option<[f32; 16]>,
+    /// The frame of its cloth (none: its model has none).
+    pub cloth: Option<Arc<aerugo_sim::chr::cloth::ClothDraw>>,
+    /// The model's parts hidden (Ch_ModelSetHide), by PS2 part.
+    pub parts_hidden: Vec<bool>,
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it: the engine's matrix in the
@@ -299,6 +303,8 @@ impl BodiesSnapshot {
                 face_layers: a.face_layers.clone(),
                 caster,
                 world: None,
+                cloth: st.cloth_draws.get(w).cloned().flatten(),
+                parts_hidden: a.parts_hidden.clone(),
                 path,
             });
         }
@@ -349,6 +355,8 @@ impl BodiesSnapshot {
                 face_layers: Vec::new(),
                 caster: None,
                 world,
+                cloth: body.cloth_draw.clone(),
+                parts_hidden: body.part_hidden.clone(),
                 path,
             });
         }
