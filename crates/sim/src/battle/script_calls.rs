@@ -917,20 +917,42 @@ pub fn register(n: &mut Natives<Battle>) {
                     b.globals.script_switches[1] = on;
                 }
                 10 => {
-                    log::error!(
-                        "GAP: battle 707d 10 (every character's overdrive full, 784ae0) is not ported"
-                    );
-                    let gil = crate::items::offset::GIL;
-                    c.memory.global[0].set_u32(gil, 999_999_999);
+                    // 784ae0: every save record's +0x3b 0x62; 7849c0: the gil at most.
+                    let save = &mut c.memory.global[0];
+                    for k in 0..0x12 {
+                        save.set_u8(0x55cc + k * 0x94 + 0x3b, 0x62);
+                    }
+                    save.set_u32(crate::items::offset::GIL, 999_999_999);
                 }
-                0xb => log::error!(
-                    "GAP: battle 707d 0xb (the equipment made over, 7abbd0 / 7ab910) is not ported"
-                ),
+                // 0xb: the first character's weapon (save +0x55cc + 0x2d) copied into every free equipment slot
+                // (7ab910: in use +2, +6 0xff).
+                0xb => {
+                    use crate::items::{EQUIPMENT_SIZE, offset};
+                    let save = &mut c.memory.global[0];
+                    let id = usize::from(save.u8_at(0x55cc + 0x2d));
+                    if id != 0xff {
+                        let number = if id > 199 { 0 } else { id };
+                        let at = offset::EQUIPMENT + number * EQUIPMENT_SIZE;
+                        let mut e = [0u8; EQUIPMENT_SIZE];
+                        e.copy_from_slice(&save[at..at + EQUIPMENT_SIZE]);
+                        for k in 0..crate::items::EQUIPMENT_SLOTS {
+                            let slot = offset::EQUIPMENT + k * EQUIPMENT_SIZE;
+                            if save.u8_at(slot + 2) == 0 {
+                                save[slot..slot + EQUIPMENT_SIZE].copy_from_slice(&e);
+                                save.set_u8(slot + 2, 1);
+                                save.set_u8(slot + 6, 0xff);
+                            }
+                        }
+                    }
+                }
                 0x15 => log::error!(
                     "GAP: battle 707d 0x15 (every command learned, MsDebugFullCommand) is not ported"
                 ),
+                // 784b60: the aeons (slots 8–0x11) join the save's party (7869b0(…, 1)).
                 0x16 => {
-                    log::error!("GAP: battle 707d 0x16 (the party joined, 784b60 / 7869b0) is not ported")
+                    for k in 8..0x12u8 {
+                        super::setup::party_join(&mut b.globals, &mut c.memory.global[0], k, 1);
+                    }
                 }
                 0x19 => b.globals.switch_byte = v as u8,
                 _ => {}
