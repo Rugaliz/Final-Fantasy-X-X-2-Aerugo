@@ -245,6 +245,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn chr_model(&self, handle: u32) -> u32;
     /// Ch_GetNbElem (8303f0): the body's element count.
     fn element_count(&self, handle: u32) -> u32;
+    /// 82ad70: the body's radius base (its model block's +0x1c: the character data's info block +4).
+    fn radius_base(&self, handle: u32) -> f32;
     /// Ch_GetDataScale (82ab60): the body's model size (its info block's +0x30).
     fn data_scale(&self, handle: u32) -> f32;
     /// Ch_OptposGetElement: option point `point`'s element and offset (x, y, z, 1).

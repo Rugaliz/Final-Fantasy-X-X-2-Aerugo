@@ -25,6 +25,8 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0534 => m0534(c, f, t),
         Dll::M0193 => m0193(c, f, t),
         Dll::M0378 => m0378(c, f, t),
+        Dll::M0356 => m0356(c, f, t),
+        Dll::M0357 => m0357(c, f, t),
     };
     if done {
         return true;
@@ -1796,6 +1798,221 @@ fn m0378(c: &mut Ctx, f: u32, t: u32) -> bool {
                 c.par(t, 0, 1);
             }
             then_wait(c, t, 0x1000_11a0, 0x1000_1b80);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// 0356 / 0357's flying model: from a random spot of the attacker's point 0 (across its radius, down its
+/// height, its radius ahead) to one of the first target's (half that ahead) over 15 frames (model record 1,
+/// its blend byte 0x42); `next` after `frames` (the file's rand rule).
+fn stream_piece(c: &mut Ctx, t: u32, next: u32, frames: i32) {
+    let a = c.attacker();
+    let u = c.target(0);
+    let r1 = c.rand() as f32 / 32767.0;
+    let r2 = c.rand() as f32 / 32767.0;
+    let ma = c.point_matrix(a, 0);
+    let mu = c.point_matrix(u, 0);
+    let (ha, hu) = (c.point_height(a), c.point_height(u));
+    let (ra, ru) = (c.radius(a), c.radius(u));
+    let p = Ctx::apply(&ma, [ra * r1 * 2.0 - ra, -(ha * r2), ra * -2.0, 1.0]);
+    let q = Ctx::apply(&mu, [ru * r1 * 2.0 - ru, -(hu * r2), -ru, 1.0]);
+    mode_or(c, t, 0x2000);
+    c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+    let k = 0.066_666_67;
+    c.set_vec(t + task::SPEED, [(q[0] - p[0]) * k, (q[1] - p[1]) * k, (q[2] - p[2]) * k, 0.0]);
+    scale(c, t, 0x3c23_d70a);
+    c.model(t, 1);
+    c.e.space.set_u8(t + task::MODEL + 0x18, 0x42);
+    then_count(c, t, next, frames);
+}
+
+/// 0356 / 0357's spark: a sprite at a random spot of the first target's point 0 (half its radius ahead),
+/// facing the camera, its size `base` .. 2 · `base`; ends with its animation.
+fn stream_spark(c: &mut Ctx, t: u32, base: f32, end: u32, wait: u32) {
+    let u = c.target(0);
+    let mu = c.point_matrix(u, 0);
+    let hu = c.point_height(u);
+    let ru = c.radius(u);
+    let x = c.rand() as f32 / 32767.0 * ru * 2.0 - ru;
+    let y = -(c.rand() as f32 / 32767.0 * hu);
+    let v = Ctx::apply(&mu, [x, y, ru * -0.5, 1.0]);
+    let r3 = c.rand();
+    let s = rand_range(c, base, base);
+    mode_or(c, t, 0x4000);
+    c.set_vec(t + task::PLACE, [v[0], v[1], v[2], 0.0]);
+    c.set_vec(t + task::TURN, [0.0, 0.0, r3 as f32 / 32767.0 * 360.0, 0.0]);
+    c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+    c.anime(t, 0);
+    then_wait(c, t, end, wait);
+}
+
+/// magic_0356: the attacker's motions 0xb2, 0xb3 (sound 0; two flying models a frame for 60 frames, half of
+/// them leaving a spark at the target) and 0xb4; the target's damage motion 5 twice, 20 frames apart, then its
+/// hits; the end motion.
+fn m0356(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const COUNT: u32 = 0x1003_5354;
+    const WAIT_MOTION: u32 = 0x1000_2030;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(COUNT, 0);
+            then_wait(c, t, 0x1000_1040, 0x1000_2050);
+        }
+        0x1000_1040 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1090, 0x1000_2070);
+        }
+        0x1000_1090 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb2);
+            then_motion(c, t, 0x1000_10f0, WAIT_MOTION, a);
+        }
+        0x1000_10f0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb3);
+            c.create(0x1000_1770);
+            c.sound(0);
+            c.go_to(t, 0x1000_1160);
+        }
+        0x1000_1160 => {
+            c.create(0x1000_1260);
+            c.create(0x1000_1260);
+            let n = c.u32(COUNT).wrapping_add(1);
+            c.set_u32(COUNT, n);
+            if 0x3b < n as i32 {
+                c.set_next(t, 0x1000_11c0);
+            }
+        }
+        0x1000_11c0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb4);
+            then_motion(c, t, 0x1000_1220, WAIT_MOTION, a);
+        }
+        0x1000_1220 => {
+            c.end_motion();
+            c.set_next(t, 0x1000_1250);
+        }
+        0x1000_1250 => c.end(t),
+        0x1000_1260 => {
+            // A first draw for the piece, the branch's after it (rand % 6 < 3: a spark after 15 frames).
+            let next = |c: &mut Ctx| if c.rand() % 6 < 3 { (0x1000_1550, 0xf) } else { (0x1000_1250, 0x1e) };
+            stream_piece_then(c, t, next);
+        }
+        0x1000_1550 => {
+            c.create(0x1000_1580);
+            c.end(t);
+        }
+        0x1000_1580 => stream_spark(c, t, 0.05, 0x1000_1250, 0x1000_2090),
+        0x1000_1770 => then_count(c, t, 0x1000_17a0, 0xf),
+        0x1000_17a0 | 0x1000_17f0 => {
+            let u = c.target(0);
+            c.damage_motion(u, 5, 1);
+            then_count(c, t, if f == 0x1000_17a0 { 0x1000_17f0 } else { 0x1000_1840 }, 0x14);
+        }
+        0x1000_1840 => {
+            let u = c.target(0);
+            c.hits(u, 0);
+            c.end(t);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// [`stream_piece`] with the next step drawn after the piece's set-up (the files draw the branch's rand last).
+fn stream_piece_then(c: &mut Ctx, t: u32, next: impl Fn(&mut Ctx) -> (u32, i32)) {
+    stream_piece(c, t, 0, 0);
+    let (g, n) = next(c);
+    then_count(c, t, g, n);
+}
+
+/// magic_0357: the attacker's motion 0xb2, 10 frames on sound 1 with a part on its point 0 (5 ahead) until it
+/// ends; 0xb3 (sound 0; four flying models a frame for 180 frames, half leaving a spark) and 0xb4; after 15
+/// frames the target's damage motion 5 every 20 frames, ten times (DLL 100359b8), then its hits.
+fn m0357(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const COUNT: u32 = 0x1003_59b4;
+    const HITS: u32 = 0x1003_59b8;
+    const WAIT_MOTION: u32 = 0x1000_2170;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(COUNT, 0);
+            c.set_u32(HITS, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_21b0);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_21d0);
+        }
+        0x1000_10a0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb2);
+            then_count(c, t, 0x1000_10f0, 10);
+        }
+        0x1000_10f0 => {
+            let a = c.attacker();
+            c.sound(1);
+            c.create(0x1000_18e0);
+            then_motion(c, t, 0x1000_1170, WAIT_MOTION, a);
+        }
+        0x1000_1170 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb3);
+            c.create(0x1000_1830);
+            c.sound(0);
+            c.go_to(t, 0x1000_11e0);
+        }
+        0x1000_11e0 => {
+            for _ in 0..4 {
+                c.create(0x1000_1320);
+            }
+            let n = c.u32(COUNT).wrapping_add(1);
+            c.set_u32(COUNT, n);
+            if 0xb3 < n as i32 {
+                c.set_next(t, 0x1000_1280);
+            }
+        }
+        0x1000_1280 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb4);
+            then_motion(c, t, 0x1000_12e0, WAIT_MOTION, a);
+        }
+        0x1000_12e0 => {
+            c.end_motion();
+            c.set_next(t, 0x1000_1310);
+        }
+        0x1000_1310 => c.end(t),
+        0x1000_1320 => {
+            // An even rand: the piece ends after 30 frames; odd: a spark after 15.
+            let next = |c: &mut Ctx| if c.rand() % 2 == 0 { (0x1000_1310, 0x1e) } else { (0x1000_1610, 0xf) };
+            stream_piece_then(c, t, next);
+        }
+        0x1000_1610 => {
+            c.create(0x1000_1640);
+            c.end(t);
+        }
+        0x1000_1640 => stream_spark(c, t, 0.08, 0x1000_1310, 0x1000_21f0),
+        0x1000_1830 => then_count(c, t, 0x1000_1860, 0xf),
+        0x1000_1860 => {
+            let n = c.u32(HITS).wrapping_add(1);
+            c.set_u32(HITS, n);
+            let u = c.target(0);
+            if (n as i32) < 10 {
+                c.damage_motion(u, 5, 1);
+                then_count(c, t, 0x1000_1860, 0x14);
+                return true;
+            }
+            c.hits(u, 0);
+            c.end(t);
+        }
+        0x1000_18e0 => {
+            let a = c.attacker();
+            c.attach_point(t, a, 0);
+            c.mode(t, 0x10);
+            bits(c, t + task::PLACE, [0, 0, 0xc0a0_0000, 0]);
+            scale(c, t, 0x3ca3_d70a);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1310, 0x1000_2190);
         }
         _ => return false,
     }

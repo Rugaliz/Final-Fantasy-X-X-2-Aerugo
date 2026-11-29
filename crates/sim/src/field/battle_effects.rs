@@ -718,6 +718,16 @@ impl EffectApi for BattleEngine<'_> {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0 };
         self.st.model_rigs.get(&body.model).cloned().flatten().map_or(0, |r| r.bones.len() as u32)
     }
+    fn radius_base(&self, handle: u32) -> f32 {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0.0 };
+        match self.st.model_radii.get(&body.model).copied().flatten() {
+            Some(r) => r,
+            None => {
+                gap_once("a body's radius base (82ad70: the model block's +0x1c) without character data");
+                0.0
+            }
+        }
+    }
     fn data_scale(&self, handle: u32) -> f32 {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 1.0 };
         self.st.model_optpos.get(&body.model).cloned().flatten().map_or(1.0, |o| o.size)

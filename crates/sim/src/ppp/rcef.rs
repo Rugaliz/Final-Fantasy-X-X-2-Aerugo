@@ -169,6 +169,8 @@ pub enum Dll {
     M0534,
     M0193,
     M0378,
+    M0356,
+    M0357,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -199,6 +201,8 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         534 => Dll::M0534,
         193 => Dll::M0193,
         378 => Dll::M0378,
+        356 => Dll::M0356,
+        357 => Dll::M0357,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -551,6 +555,7 @@ impl Ctx<'_, '_, '_> {
 
     /// A run function by its address: the framework's own here, the effect file's its driver's.
     pub fn call(&mut self, f: u32, t: u32) {
+        log::trace!("rcef {}: task {t:#x} runs {f:#x}", self.e.magic);
         match f {
             exe::NOTHING => {}
             exe::WAIT_MOTION => {
@@ -941,6 +946,33 @@ impl Ctx<'_, '_, '_> {
         if let Some(api) = self.h.api.as_deref_mut() {
             api.set_visible(slot as u8, part, on);
         }
+    }
+
+    /// 0x7a0 (92e110): the character's height between its option points 0 and 2 (Ch_OptposGet) × 10.
+    pub fn point_height(&self, chr: u32) -> f32 {
+        let h = self.chr_handle(chr);
+        let Some(api) = self.h.api.as_deref() else { return 0.0 };
+        let (a, b) = (api.chr_point(h, 0), api.chr_point(h, 2));
+        ((d(a[1]) - d(b[1])) * 10.0) as f32
+    }
+
+    /// 0x7a4 (92e3a0): the character's radius base (82ad70: its model block's +0x1c) × 10.
+    pub fn radius(&self, chr: u32) -> f32 {
+        let h = self.chr_handle(chr);
+        let r = self.h.api.as_deref().map_or(0.0, |a| a.radius_base(h));
+        (d(r) * 10.0) as f32
+    }
+
+    /// 0x610 (78ca20): the slot's damage motion.
+    pub fn damage_motion(&mut self, slot: u32, motion: i32, flag: i32) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.damage_motion(slot as u8, motion, flag);
+        }
+    }
+
+    /// 0x394 op_matrix_light4_vector (FFXVu0ApplyMatrix): m · v.
+    pub fn apply(m: &Mat, v: [f32; 4]) -> [f32; 4] {
+        crate::chr::elements::apply4(m, v)
     }
 
     /// 0x7b0 (795840): the slot's record +0x63d (0 for a slot not in the battle).
