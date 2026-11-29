@@ -3012,8 +3012,10 @@ struct Spray {
     frames: u32,
     height: u32,
     places: u32,
+    /// The facing plus and minus the spread; the first sweep goes from plus to minus (0535: minus to plus).
     high: u32,
     low: u32,
+    from_low: bool,
     step: u32,
     done: u32,
     alpha: u32,
@@ -3071,6 +3073,7 @@ const SPRAY_0384: Spray = Spray {
     places: 0x1008_52f8,
     high: 0x1008_52e4,
     low: 0x1008_52e8,
+    from_low: false,
     step: 0x1008_52dc,
     done: 0x1008_52ec,
     alpha: 0x1008_52f0,
@@ -3120,6 +3123,7 @@ const SPRAY_0535: Spray = Spray {
     places: 0x1008_51b0,
     high: 0x1008_51a0,
     low: 0x1008_51a4,
+    from_low: true,
     step: 0x1008_5198,
     done: 0x1008_51a8,
     alpha: 0x1008_51ac,
@@ -3169,6 +3173,7 @@ const SPRAY_0421: Spray = Spray {
     places: 0x1008_5710,
     high: 0x1008_5704,
     low: 0x1008_5700,
+    from_low: false,
     step: 0x1008_56f8,
     done: 0x1008_5708,
     alpha: 0x1008_570c,
@@ -3274,6 +3279,7 @@ fn spray_frame(c: &mut Ctx, r: &Spray, t: u32) {
 fn spray_sweep(c: &mut Ctx, r: &Spray, t: u32, back: bool) {
     let step = c.u32(r.step) as i32;
     let (hi, lo) = (c.f32(r.high), c.f32(r.low));
+    let (hi, lo) = if r.from_low { (lo, hi) } else { (hi, lo) };
     let (from, to) = if back { (lo, hi) } else { (hi, lo) };
     let angle = Ctx::between(from, to, step as f32 / r.div, 1);
     if !back && step == 0 {
