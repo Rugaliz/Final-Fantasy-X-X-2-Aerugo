@@ -305,8 +305,8 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if let Some(v) = burst_j_values(m) {
             return job_burst_h(c, v, false, task, data);
         }
-        if let Some(v) = hits_values(m) {
-            return job_hits(c, v, task, data);
+        if let Some((v, motion)) = hits_values(m) {
+            return job_hits(c, v, motion, task, data);
         }
         if m == 144 {
             return job_0144(c, task, data);
@@ -318,7 +318,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             return job_0333(c, task, data);
         }
     }
-    if let Some(v) = hits_values(m)
+    if let Some((v, _)) = hits_values(m)
         && job == v.sub_job
     {
         return hit_burst_end(c, task, data);
@@ -1723,19 +1723,25 @@ pub struct JobHits {
     /// The colour ramp's target (bits).
     pub dim: u32,
     pub sub_job: u32,
+    /// The spawner's kind (by its shape; 0 unknown) and the burst slots' geometry in the task object (the first
+    /// slot, the stride, the free marker's offset in a slot).
+    pub spawn_kind: u32,
+    pub slot_base: u32,
+    pub slot_stride: u32,
+    pub slot_free: u32,
 }
 
-/// The files of the hit-job shape whose spawner is ported.
-fn hits_spawner_ported(magic: u32) -> bool {
-    matches!(magic, 620 | 676)
+/// The spawner kinds ported.
+fn spawn_kind_ported(kind: u32) -> bool {
+    kind == 1
 }
 
-/// The hit-shaped files' values (those whose spawner is ported).
-pub fn hits_values(magic: u32) -> Option<JobHits> {
-    if !hits_spawner_ported(magic) {
-        return None;
-    }
-    super::ego_layouts::JOBS_HITS.iter().find(|j| j.0 == magic).map(|j| j.1)
+/// The hit-shaped files' values (0620's shape; 0412's: the attacker's motion 0x6a after the last hit, the end
+/// once it is over), those whose spawner is ported.
+pub fn hits_values(magic: u32) -> Option<(JobHits, bool)> {
+    let a = super::ego_layouts::JOBS_HITS.iter().find(|j| j.0 == magic).map(|j| (j.1, false));
+    let b = super::ego_layouts::JOBS_HITS2.iter().find(|j| j.0 == magic).map(|j| (j.1, true));
+    a.or(b).filter(|(v, _)| spawn_kind_ported(v.spawn_kind))
 }
 
 /// The hit job (10006d80 in 0620): the targets and a colour ramp to `dim` (0.1 a frame); each target's hits
@@ -1743,7 +1749,7 @@ pub fn hits_values(magic: u32) -> Option<JobHits> {
 /// burst slots (the task object +0x70 + k·0x310, k the hits left mod 5) when it is free; after the last, 40
 /// frames later the colours back (0.05 a frame, to 1) and the task ends. Its object: +0x18 the state, +0x1c..
 /// the weights, +0x3c the wait, +0x40 the frames, +0x44 the hits left, +0x48.. each target's.
-fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
+fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
     let f = c.eg.layout.file;
     let end = |c: &mut Ctx| {
         let n = c.u32(o + 0x40).wrapping_add(1);
@@ -1786,7 +1792,7 @@ fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
                 }
                 weights(c);
                 for k in 0..6 {
-                    c.set_u32(o + 0x340 + k * 0x310, 0xff);
+                    c.set_u32(o + v.slot_base + v.slot_free + k * v.slot_stride, 0xff);
                 }
                 c.set_u32(o + 0x18, 11);
                 c.set_u32(o + 0x3c, 0);
@@ -1797,8 +1803,8 @@ fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
                 return end(c);
             }
             let k = (c.u32(o + 0x44) as i32).wrapping_rem(5);
-            let slot = o + 0x70 + (k as u32).wrapping_mul(0x310);
-            if c.u32(slot + 0x2d0) != 0xff {
+            let slot = o + v.slot_base + (k as u32).wrapping_mul(v.slot_stride);
+            if c.u32(slot + v.slot_free) != 0xff {
                 return end(c);
             }
             let mut r = random_unit(c) - 0.99;
@@ -1813,13 +1819,19 @@ fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
             }
             let scale = (random_unit(c) - 0.99) * 0.4 + 0.8;
             let chr = v.tgts + 0x1c + pick as u32 * 0x98;
-            match c.eg.layout.magic {
-                620 | 676 => hit_burst_a(c, slot, chr, scale),
-                _ => c.gap("a hit burst's spawner of this file"),
+            match v.spawn_kind {
+                1 => hit_burst_a(c, v, slot, chr, scale),
+                _ => c.gap("a hit burst's spawner of this kind"),
             }
             let left = c.u32(o + 0x44).wrapping_sub(1);
             c.set_u32(o + 0x44, left);
             if left == 0 {
+                if motion {
+                    let attacker = c.u32(f.attacker) as u8;
+                    if let Some(api) = c.h.api.as_deref_mut() {
+                        api.effect_motion(attacker, 0x6a);
+                    }
+                }
                 c.set_u32(o + 0x18, 12);
                 c.set_u32(o + 0x40, 1);
                 return;
@@ -1844,6 +1856,15 @@ fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
             end(c);
         }
         10000 => {
+            if motion {
+                let attacker = c.u32(f.attacker) as u8;
+                if c.h.api.as_deref().map_or(0, |x| x.motion_check(attacker)) == 0 {
+                    return end(c);
+                }
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.end_motion(attacker, 0);
+                }
+            }
             c.item_remove(task);
             end(c);
         }
@@ -1863,9 +1884,9 @@ fn random_unit(c: &mut Ctx) -> f32 {
 /// at the place; the target's hits (0x3bc(attacker, its slot, 0x20)). Slot: +0x20 the part, +0x120 the place,
 /// +0x14c the scale, +0x178 the matrix, +0x2c4 its time, +0x2c8 k, +0x2d0 0 while busy (0xff free), +0x2d4 the
 /// character node, +0x2d8 the sound.
-fn hit_burst_a(c: &mut Ctx, s: u32, chr: u32, k: f32) {
+fn hit_burst_a(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
     let f = c.eg.layout.file;
-    let job = hits_values(c.eg.layout.magic).map_or(0, |v| v.sub_job);
+    let job = v.sub_job;
     c.set_u32(s + 8, s);
     c.set_u32(s + 4, s);
     c.task_add(s, job, s);
