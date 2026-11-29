@@ -27,7 +27,7 @@ use glam::{Mat4, Vec3};
 use super::filelist::FileList;
 use super::maps::{best_camera, camera_view_proj, fit_layers};
 use super::models::{OrbitCamera, game_to_view};
-use super::movies::{MoviePlayer, movie_ticks};
+use super::movies::MoviePlayer;
 use crate::assets::{ModelInfo, read_model_info};
 use aerugo_gfx::aspect::{AspectMode, clip_transform};
 
@@ -88,6 +88,11 @@ pub struct FieldView {
     last_stick: [f32; 2],
     /// The field renderer between two scenes when the next one did not open.
     kept_renderer: Option<crate::phyre::field::FieldRenderer>,
+    /// `AERUGO_SIM_THREAD` on the game screen: the thread that runs the steps (made with the first event), and
+    /// its steps taken in so far.
+    sim_thread: bool,
+    stepper: Option<crate::stepper::Stepper>,
+    seen_steps: u64,
     /// `AERUGO_INPUT`: buttons by step, for runs with nobody at the keyboard.
     scripted: Option<ScriptedInput>,
     /// `AERUGO_TURBO`: steps per drawn frame, and the steps run so far (the shots' clock then).
@@ -322,6 +327,9 @@ impl FieldView {
             cancel: false,
             last_stick: [0.0, 0.0],
             kept_renderer: None,
+            sim_thread: std::env::var_os("AERUGO_SIM_THREAD").is_some(),
+            stepper: None,
+            seen_steps: 0,
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
             turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
             steps_run: 0,
@@ -385,6 +393,10 @@ impl FieldView {
     }
 
     pub fn close(&mut self, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
+        // (The step thread lets go of the event first: it waits for a step in flight to end.)
+        if let Some(stepper) = &self.stepper {
+            stepper.set_event(None, None);
+        }
         self.movie.close(renderer, audio);
         if let Some(mut m) = self.music.take() {
             m.close(audio);
@@ -523,20 +535,7 @@ impl FieldView {
     fn tick(&mut self, input: Input, vfs: &Vfs) {
         let Some(s) = &mut self.session else { return };
         let mut event = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The player is the first party member with a body, until the scripts say otherwise.
-        if event.state.player.is_none() && event.initialized() {
-            event.state.player =
-                event.state.actors.iter().position(|a| a.model.is_some_and(|m| m >> 12 == 0));
-            if let (Some(p), Some(pos)) = (event.state.player, s.restore_position.take()) {
-                event.state.actors[p].pos = pos;
-            }
-        }
-        event.load_motion_frames(vfs);
-        if let Some(path) = event.movie_needing_length().map(str::to_owned) {
-            let ticks = movie_ticks(vfs, &path).unwrap_or(0);
-            event.set_movie_frames(ticks);
-        }
-        event.step(input);
+        crate::stepper::step_event(&mut event, vfs, input, &mut s.restore_position);
     }
 
     /// The title's Load Game screen (game screen): the saved games; loading one goes on from where it was saved,
@@ -727,6 +726,29 @@ impl FieldView {
         }
     }
 
+    /// The sound layers after steps of the game: the queue's commands (music, voice, sound effects), then
+    /// each layer's update once a step (30 times a second, as the game's), and their answer to "does this
+    /// sound play" (sound command 0x3f) for the game.
+    fn sound_step(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, steps: u32) {
+        let Some(s) = &mut self.session else { return };
+        let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
+        let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let st = &mut locked.state;
+        let event = u32::from(st.scene.unwrap_or(0));
+        music.run(vfs, audio, event, &mut st.sound.cmds);
+        let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
+        voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
+        let japanese = st.voice.japanese;
+        let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(vfs, japanese));
+        sfx.run(vfs, audio, &mut st.sound.cmds);
+        for _ in 0..steps {
+            music.tick(audio, event);
+            voices.tick(audio);
+            sfx.tick(audio, 1.0 / 30.0);
+        }
+        st.sound.sfx_playing = sfx.playing();
+    }
+
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
@@ -863,6 +885,11 @@ impl FieldView {
             }
             _ => steps,
         };
+        // The steps on a thread of their own (asked for, on the game screen, and not in a scripted or
+        // fast-forward run): this frame only runs a new scene's first step itself (before its first draw), hands
+        // the thread the buttons and takes in what it has published.
+        let threaded = self.sim_thread && self.game && self.scripted.is_none() && self.turbo.is_none();
+        let steps = if threaded { u32::from(unstepped && !self.paused && !self.pause_menu) } else { steps };
         for _ in 0..steps {
             if let Some(s) = &self.session {
                 self.prev_view = Some(View::of(&s.event().state));
@@ -948,23 +975,47 @@ impl FieldView {
             }
             crate::phyre::slow("a game step", "", started);
             self.steps_run += 1;
-            // The sound layer: the queue's music commands, then its update (30 times a second, as the game's).
-            if let Some(s) = &mut self.session {
-                let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
-                let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let st = &mut locked.state;
-                let event = u32::from(st.scene.unwrap_or(0));
-                music.run(vfs, audio, event, &mut st.sound.cmds);
-                music.tick(audio, event);
-                let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
-                voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
-                voices.tick(audio);
-                let japanese = st.voice.japanese;
-                let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(vfs, japanese));
-                sfx.run(vfs, audio, &mut st.sound.cmds);
-                sfx.tick(audio, 1.0 / 30.0);
-                // The sound layer's answer to "does this sound play" (sound command 0x3f).
-                st.sound.sfx_playing = sfx.playing();
+            self.sound_step(vfs, audio, 1);
+        }
+        if threaded {
+            let stepper = self.stepper.get_or_insert_with(|| crate::stepper::Stepper::new(vfs.clone()));
+            match &mut self.session {
+                Some(s) => {
+                    if !stepper.has_event(&s.event) {
+                        stepper.set_event(Some(s.event.clone()), s.restore_position.take());
+                    }
+                }
+                None => stepper.set_event(None, None),
+            }
+            stepper.set_running(self.session.is_some() && !self.paused && !self.pause_menu);
+            stepper.push_input(crate::stepper::StepInput {
+                stick,
+                walk,
+                held: if self.pause_menu { 0 } else { held },
+                confirm: std::mem::take(&mut self.confirm),
+                cancel: std::mem::take(&mut self.cancel),
+                alt: std::mem::take(&mut self.alt),
+                pad: std::mem::take(&mut self.window_pad),
+            });
+            let (ran, at) = {
+                let p = stepper.published();
+                let ran = p.steps - self.seen_steps;
+                self.seen_steps = p.steps;
+                if ran > 0 {
+                    self.prev_view = p.prev_view.clone();
+                    if let (Some(s), Some(snapshot)) = (&mut self.session, &p.snapshot) {
+                        s.snapshot = Some(snapshot.clone());
+                    }
+                }
+                (ran, p.at)
+            };
+            // The share of the next step's time gone by (the blend between the last two steps).
+            self.alpha = at.map_or(1.0, |at| {
+                (at.elapsed().as_secs_f32() / crate::stepper::Stepper::period().as_secs_f32()).clamp(0.0, 1.0)
+            });
+            if ran > 0 {
+                self.steps_run += ran;
+                self.sound_step(vfs, audio, ran.min(4) as u32);
             }
         }
         if escape

@@ -12,6 +12,7 @@ mod scene;
 mod settings;
 mod sfx_layer;
 mod snapshot;
+mod stepper;
 mod viewer;
 mod voice_layer;
 

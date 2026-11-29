@@ -4,7 +4,7 @@ pub(crate) mod field;
 mod filelist;
 mod maps;
 mod models;
-mod movies;
+pub(crate) mod movies;
 mod scripts;
 mod sounds;
 mod tables;
