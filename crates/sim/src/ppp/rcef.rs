@@ -188,6 +188,7 @@ pub enum Dll {
     M0384,
     M0535,
     M0421,
+    M0312,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -230,6 +231,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         384 => Dll::M0384,
         535 => Dll::M0535,
         421 => Dll::M0421,
+        312 => Dll::M0312,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -1097,6 +1099,63 @@ impl Ctx<'_, '_, '_> {
     }
     pub fn angle_record(&self, i: u32, at: u32) -> f32 {
         self.f32(MAIN + main::ANGLES + i.wrapping_mul(0x24) + at)
+    }
+
+    /// 0x77c (92d9a0): the character's element turned in place by `angles` (radians: × −4096 / 2π, y less a
+    /// quarter turn) about its base point, at the body's place: W(place) · T(base) · E(turn) · T(−base) · 0.001
+    /// (the base the element's base matrix's translation × 0.001).
+    pub fn element_turn(&self, chr: u32, element: u32, angles: [f32; 4]) -> Mat {
+        let h = self.chr_handle(chr);
+        let k = f32::from_bits(0xc422_f983);
+        let a = [angles[0] * k, angles[1] * k - 1024.0, angles[2] * k, angles[3]];
+        let e = turn_move(&IDENTITY, a, [0.0; 4]);
+        let base = self.h.api.as_deref().and_then(|api| api.element_base(h, element)).unwrap_or_else(|| {
+            log::error!("effect {}: rcef: element {element} of {chr:#x} has no base matrix", self.e.magic);
+            IDENTITY
+        });
+        let mk = f32::from_bits(0xba83_126f);
+        let t = [(d(base[12]) * d(mk)) as f32, (d(base[13]) * d(mk)) as f32, (d(base[14]) * d(mk)) as f32];
+        let mut m = IDENTITY;
+        m[12..15].copy_from_slice(&t);
+        let place = self.h.api.as_deref().map_or([0.0; 4], |api| api.home_place_now(chr as u8));
+        let mut w = IDENTITY;
+        w[12..16].copy_from_slice(&place);
+        let mut out = IDENTITY;
+        for i in [0, 5, 10] {
+            out[i] = f32::from_bits(0x3a83_126f);
+        }
+        out = mul(&m, &out);
+        out = mul(&e, &out);
+        m[12] = -m[12];
+        m[13] = -m[13];
+        m[14] = -m[14];
+        out = mul(&m, &out);
+        mul(&w, &out)
+    }
+
+    /// 0x790 rcefSetChrBaseMatrix2(chr, m, 0): the body's origin matrix `m` with its rows' x, y, z scaled by
+    /// the model's size × the body's scale (Ch_GetDataScale, Ch_GetScale).
+    pub fn set_base_matrix(&mut self, chr: u32, m: &Mat) {
+        let h = self.chr_handle(chr);
+        let Some(api) = self.h.api.as_deref_mut() else { return };
+        let size = api.data_scale(h);
+        let sc = api.body_scale(h);
+        let k = [(d(size) * d(sc[0])) as f32, (d(sc[1]) * d(size)) as f32, (d(size) * d(sc[2])) as f32];
+        let mut o = *m;
+        for r in 0..3 {
+            for c in 0..3 {
+                o[r * 4 + c] = (d(o[r * 4 + c]) * d(k[r])) as f32;
+            }
+        }
+        api.set_org(h, Some(o));
+    }
+
+    /// 0x78c (92e730): the body's origin matrix off.
+    pub fn base_matrix_off(&mut self, chr: u32) {
+        let h = self.chr_handle(chr);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_org(h, None);
+        }
     }
 
     /// 0x824 (92e7a0): the target list reversed in place.

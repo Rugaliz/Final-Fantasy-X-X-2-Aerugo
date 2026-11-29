@@ -256,6 +256,13 @@ impl EffectApi for BattleEngine<'_> {
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
     }
+    fn body_scale(&self, handle: u32) -> [f32; 3] {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
+        [body.chr.f32(0x5c), body.chr.f32(0x60), body.chr.f32(0x64)]
+    }
+    fn home_place_now(&self, slot: u8) -> [f32; 4] {
+        crate::battle::places::chr_place(self.b, usize::from(slot))
+    }
     fn facing(&self, slot: u8) -> Option<f32> {
         crate::battle::places::facing(self.b, usize::from(slot))
     }

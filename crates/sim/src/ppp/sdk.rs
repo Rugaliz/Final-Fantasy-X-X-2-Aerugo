@@ -140,6 +140,10 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_fade(&mut self, record: u32, frames: i32);
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
+    /// Ch_GetScale (82ad00, slot 0x38): the body's scale (chr +0x5c..).
+    fn body_scale(&self, handle: u32) -> [f32; 3];
+    /// 7956e0: the slot's body's place (796ea0; zero for a slot with no record).
+    fn home_place_now(&self, slot: u8) -> [f32; 4];
     /// MsMoveSpline (794d20): the slot's body's facing; none without a body.
     fn facing(&self, slot: u8) -> Option<f32>;
     /// 0x534 (82ace0): the character's facing.
