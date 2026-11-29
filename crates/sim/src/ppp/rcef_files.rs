@@ -33,6 +33,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0382 => m0382(c, f, t),
         Dll::M0360 => m0360(c, f, t),
         Dll::M0301 => m0301(c, f, t),
+        Dll::M0415 => m0415(c, f, t),
     };
     if done {
         return true;
@@ -1412,6 +1413,8 @@ struct Bolt {
     hit_fn: u32,
     end_fn: u32,
     par_wait: u32,
+    /// The hit plays sound 1 first (0415).
+    hit_sound: bool,
 }
 
 /// The shot's set-up from `from` (the attacker's element place) to target `i`'s point 6.
@@ -1420,6 +1423,11 @@ fn bolt_shot(c: &mut Ctx, b: &Bolt, t: u32, from: [f32; 4]) {
     let to = c.point_place(target, 6);
     let d: [f32; 4] = std::array::from_fn(|k| to[k] - from[k]);
     let len = super::rcef::length3(d);
+    bolt_shot_with(c, b, t, from, d, len, false);
+}
+
+/// The shot over `d` in `len` / 6 frames (with `vibrate`, 0x828(0, 0) after its sound).
+fn bolt_shot_with(c: &mut Ctx, b: &Bolt, t: u32, from: [f32; 4], d: [f32; 4], len: f32, vibrate: bool) {
     let n = (len / 6.0) as i32;
     let k = 1.0 / n as f32;
     c.set_vec(t + task::PLACE, [from[0], from[1], from[2], 0.0]);
@@ -1427,6 +1435,9 @@ fn bolt_shot(c: &mut Ctx, b: &Bolt, t: u32, from: [f32; 4]) {
     scale(c, t, 0x3e2e_147b);
     set_data_word(c, t, 1, n as u32);
     c.sound(0);
+    if vibrate {
+        c.vibrate(0, 0);
+    }
     c.par(t, 0, 1);
     c.set_next(t, b.step_fn);
 }
@@ -1488,6 +1499,9 @@ fn bolt(c: &mut Ctx, b: &Bolt, f: u32, t: u32) -> bool {
             then_count(c, t, b.end_fn, 6);
         }
         _ if f == b.hit_fn => {
+            if b.hit_sound {
+                c.sound(1);
+            }
             let target = c.target(data_word(c, t, 0));
             c.hits(target, 0);
             c.attach_point(t, target, 6);
@@ -1518,6 +1532,7 @@ fn m0534(c: &mut Ctx, f: u32, t: u32) -> bool {
         hit_fn: 0x1000_1bc0,
         end_fn: 0x1000_1380,
         par_wait: 0x1000_2530,
+        hit_sound: false,
     };
     let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
     match f {
@@ -1604,6 +1619,7 @@ fn m0191(c: &mut Ctx, f: u32, t: u32) -> bool {
         hit_fn: 0x1000_1bb0,
         end_fn: 0x1000_1340,
         par_wait: 0x1000_2520,
+        hit_sound: false,
     };
     match f {
         0x1000_1000 => {
@@ -2892,6 +2908,94 @@ fn m0301(c: &mut Ctx, f: u32, t: u32) -> bool {
             }
         }
         _ => return false,
+    }
+    true
+}
+
+/// magic_0415: the target list reversed (92e7a0); the attacker's motion 0xc0, then 0xc1 with a bolt per target
+/// (40 frames shared between them) from its element 0xb, each a part there, a shot (a vibration with it; in
+/// battle 0x238 / 0 at the target's point 0 and 0.4 as long) and at the target its hits with sound 1; 0xc2
+/// turning back, the end motion.
+fn m0415(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const NEXT: u32 = 0x1007_cf34;
+    const WAIT_MOTION: u32 = 0x1000_24f0;
+    const B: Bolt = Bolt {
+        step_fn: 0x1000_1600,
+        trail_fn: 0x1000_1700,
+        trail_end_fn: 0x1000_1920,
+        spark_fn: 0x1000_1980,
+        spark_end_fn: 0x1000_1b30,
+        hit_fn: 0x1000_1b90,
+        end_fn: 0x1000_1290,
+        par_wait: 0x1000_2510,
+        hit_sound: true,
+    };
+    match f {
+        0x1000_1000 => {
+            c.set_u32(NEXT, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_2530);
+            c.reverse_targets();
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_2550);
+        }
+        0x1000_10a0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xc0);
+            then_motion(c, t, 0x1000_1100, WAIT_MOTION, a);
+        }
+        0x1000_1100 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xc1);
+            c.go_to(t, 0x1000_1140);
+        }
+        0x1000_1140 => {
+            c.create(0x1000_12a0);
+            let n = c.create(0x1000_1390);
+            let i = c.u32(NEXT);
+            set_data_word(c, n, 0, i);
+            c.go_to(t, 0x1000_11a0);
+        }
+        0x1000_11a0 => {
+            let a = c.attacker();
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            let i = c.u32(NEXT).wrapping_add(1);
+            c.set_u32(NEXT, i);
+            if (i as i32) < count {
+                then_count(c, t, 0x1000_1140, (0x28i64 / i64::from(count - 1)) as i32);
+                return true;
+            }
+            c.set_motion(a, 0xc2);
+            c.turn(a, 1, 0, 2, 4);
+            then_motion(c, t, 0x1000_1260, WAIT_MOTION, a);
+        }
+        0x1000_1260 => {
+            c.end_motion();
+            c.set_next(t, 0x1000_1290);
+        }
+        0x1000_12a0 => {
+            let a = c.attacker();
+            c.attach(t, a, 0xb);
+            c.mode(t, 0x10);
+            bits(c, t + task::PLACE, [0, 0xbf80_0000, 0xc020_0000, 0]);
+            bits(c, t + task::TURN, [0; 4]);
+            scale(c, t, 0x3f0c_cccd);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1290, B.par_wait);
+        }
+        0x1000_1390 => {
+            let target = c.target(data_word(c, t, 0));
+            let from = c.element_place(c.attacker(), 0xb);
+            let label = c.h.api.as_deref().map_or(0, |a| a.battle_label());
+            let (point, k) = if label == 0x0238_0000 { (0, Some(0.4f32)) } else { (6, None) };
+            let to = c.point_place(target, point);
+            let d: [f32; 4] = std::array::from_fn(|i| to[i] - from[i]);
+            let len = super::rcef::length3(d);
+            let len = k.map_or(len, |k| len * k);
+            bolt_shot_with(c, &B, t, from, d, len, true);
+        }
+        _ => return bolt(c, &B, f, t),
     }
     true
 }

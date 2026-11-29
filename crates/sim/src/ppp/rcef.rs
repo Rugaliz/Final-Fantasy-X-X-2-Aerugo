@@ -177,6 +177,7 @@ pub enum Dll {
     M0382,
     M0360,
     M0301,
+    M0415,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -215,6 +216,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         382 => Dll::M0382,
         360 => Dll::M0360,
         301 => Dll::M0301,
+        415 => Dll::M0415,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -1019,6 +1021,17 @@ impl Ctx<'_, '_, '_> {
             (d(f) % turn) as f32
         } else {
             f
+        }
+    }
+
+    /// 0x824 (92e7a0): the target list reversed in place.
+    pub fn reverse_targets(&mut self) {
+        let n = self.main(main::TARGET_COUNT) as i32;
+        for i in 0..(n / 2).max(0) as u32 {
+            let j = n as u32 - 1 - i;
+            let (a, b) = (self.target(i), self.target(j));
+            self.set_u32(MAIN + main::TARGETS + 4 * i, b);
+            self.set_u32(MAIN + main::TARGETS + 4 * j, a);
         }
     }
 
