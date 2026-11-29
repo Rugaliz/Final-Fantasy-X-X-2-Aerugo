@@ -1,7 +1,7 @@
 //! The event's 2D shapes (the credits): 128 slots, each showing an animated shape from data in the script's own
 //! memory. 011a turns the shapes on (and names the event's texture list), 011b puts shape data in a slot, 011c
-//! takes a slot off, 011d sets its alpha, 011e its brightness, 011f its position, 0120 its scale (×1/256); 023f
-//! switches the drawing. Slot numbers are clamped to 0–127.
+//! takes a slot off, 011d sets its alpha, 011e its brightness, 011f its position, 0120 its scale (the float × 256
+//! is kept, drawn ×1/256); 023f switches the drawing. Slot numbers are clamped to 0–127.
 //!
 //! Shape data: an i16 frame count at +4, then 8-byte frames from +0x10 (i16 shape offset, i16 duration in 1/256
 //! steps, a flags byte: 0x80 loops). The step runs twice a frame before the scripts: a slot's clock gains 0x100 a
@@ -230,9 +230,10 @@ pub(super) fn var_place(g: &FieldState, c: &NativeCall, desc: i32) -> Place {
     c.memory.place(&var, 0, c.worker, 0, areas, g.shared_data)
 }
 
-/// A float truncated as the original converts it (out of range: 0), kept to 16 bits.
-fn ftol16(f: f32) -> u16 {
-    let v = f64::from(f).trunc();
+/// A float times `by` (in double precision) truncated as the original converts it (out of range: 0), kept to
+/// 16 bits.
+fn ftol16(f: f32, by: f64) -> u16 {
+    let v = (f64::from(f) * by).trunc();
     if v.is_finite() && v.abs() < 9.223_372_036_854_776e18 { v as i64 as u16 } else { 0 }
 }
 
@@ -319,13 +320,14 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(n)
         }),
     );
+    // 0120(slot, x scale, y scale): each float times 256 (as a double), truncated, kept as 16 bits.
     n.register(
         0x0120,
         Native::result(|g, c| {
             let sy = c.stack.pop_float();
             let sx = c.stack.pop_float();
             let n = c.stack.pop_int();
-            g.shapes.slot(n).scale = [ftol16(sx), ftol16(sy)];
+            g.shapes.slot(n).scale = [ftol16(sx, 256.0), ftol16(sy, 256.0)];
             Value::Int(n)
         }),
     );
@@ -367,8 +369,11 @@ mod tests {
 
     #[test]
     fn ftol16_truncates() {
-        assert_eq!(ftol16(128.9), 128);
-        assert_eq!(ftol16(-1.5), 0xffff);
-        assert_eq!(ftol16(f32::NAN), 0);
+        assert_eq!(ftol16(128.9, 1.0), 128);
+        assert_eq!(ftol16(-1.5, 1.0), 0xffff);
+        assert_eq!(ftol16(f32::NAN, 256.0), 0);
+        // The opening's black cover: 128 → 0x8000, drawn 128 times its size.
+        assert_eq!(ftol16(128.0, 256.0), 0x8000);
+        assert_eq!(ftol16(1.0, 256.0), 0x100);
     }
 }
