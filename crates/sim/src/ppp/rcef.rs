@@ -191,6 +191,7 @@ pub enum Dll {
     M0312,
     M0510,
     M0529,
+    M0361,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -236,6 +237,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         312 => Dll::M0312,
         510 => Dll::M0510,
         529 => Dll::M0529,
+        361 => Dll::M0361,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -266,6 +268,7 @@ pub struct Rcef {
     /// The sprite animation draw's gap was reported.
     pub anime_gap: bool,
     pub model_gap: bool,
+    pub palette_gap: bool,
 }
 
 impl Rcef {
@@ -278,6 +281,7 @@ impl Rcef {
             facing: IDENTITY,
             anime_gap: false,
             model_gap: false,
+            palette_gap: false,
         }
     }
 }
@@ -340,6 +344,12 @@ pub fn cross_w(a: [f32; 4], b: [f32; 4], w: f32) -> [f32; 4] {
         (d(b[1]) * d(a[0]) - d(b[0]) * d(a[1])) as f32,
         w,
     ]
+}
+
+/// 92d7e0 (slot 0x7c0): radians to the engine's turn (x, y, z × −4096 / 2π; y a quarter turn less).
+pub fn radians_to_turn(a: [f32; 4]) -> [f32; 4] {
+    let k = f32::from_bits(0xc422_f983);
+    [a[0] * k, a[1] * k - 1024.0, a[2] * k, a[3]]
 }
 
 /// rcMat4fSetScaleVec3f (7e9a30): `m` turned about y, then x, then z by `angles` (4096 a turn), then moved by
@@ -1238,6 +1248,118 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
+    /// 0x7c8 (92d8c0): the element turned by `angles` (as 0x77c) about its base point, not placed:
+    /// E(turn) · T(−base × 0.001) · 0.001.
+    pub fn element_turn_local(&self, chr: u32, element: u32, angles: [f32; 4]) -> Mat {
+        let h = self.chr_handle(chr);
+        let e = turn_move(&IDENTITY, radians_to_turn(angles), [0.0; 4]);
+        let base = self.h.api.as_deref().and_then(|api| api.element_base(h, element)).unwrap_or_else(|| {
+            log::error!("effect {}: rcef: element {element} of {chr:#x} has no base matrix", self.e.magic);
+            IDENTITY
+        });
+        let mk = f32::from_bits(0xba83_126f);
+        let mut x = IDENTITY;
+        for k in 0..3 {
+            x[12 + k] = (d(base[12 + k]) * d(mk)) as f32;
+        }
+        let mut out = IDENTITY;
+        for i in [0, 5, 10] {
+            out[i] = f32::from_bits(0x3a83_126f);
+        }
+        out = mul(&x, &out);
+        mul(&e, &out)
+    }
+
+    /// 0x7dc (92e170): the character's option point 0's z axis (its element matrix × 100), normalised.
+    pub fn facing_axis(&self, chr: u32) -> [f32; 4] {
+        let m = self.point_matrix(chr, 0);
+        normalize([m[8], m[9], m[10], m[11]])
+    }
+
+    /// 0x3b0 (833c30) on a handle: the element's world matrix.
+    pub fn handle_matrix(&self, h: u32, element: u32) -> Mat {
+        let Some(api) = self.h.api.as_deref() else { return IDENTITY };
+        match (api.chr_root(h), api.element_base(h, element)) {
+            (Some(r), Some(e)) => mul(&r, &e),
+            _ => {
+                log::error!(
+                    "effect {}: rcef: element {element} of handle {h:#x} has no matrix yet",
+                    self.e.magic
+                );
+                IDENTITY
+            }
+        }
+    }
+
+    /// 0x790 with an output: the scaled matrix kept at `out` too.
+    pub fn set_base_matrix_to(&mut self, chr: u32, m: &Mat, out: u32) {
+        let h = self.chr_handle(chr);
+        let Some(api) = self.h.api.as_deref_mut() else { return };
+        let size = api.data_scale(h);
+        let sc = api.body_scale(h);
+        let k = [(d(size) * d(sc[0])) as f32, (d(sc[1]) * d(size)) as f32, (d(size) * d(sc[2])) as f32];
+        let mut o = *m;
+        for r in 0..3 {
+            for c in 0..3 {
+                o[r * 4 + c] = (d(o[r * 4 + c]) * d(k[r])) as f32;
+            }
+        }
+        api.set_org(h, Some(o));
+        self.set_mat(out, &o);
+    }
+
+    /// 0x7e4 rcefObjResetMode: the object's mode bits 4..11 cleared.
+    pub fn reset_mode(&mut self, t: u32) {
+        let m = self.u32(t + task::MODE);
+        self.set_u32(t + task::MODE, m & 0xffff_f00f);
+    }
+
+    /// 0x7b4 MsStatusEffectCheck(slot): 1 for status word +0x606 bit 1, 2 for +0xdce, 4 for +0x606 bit 9, 8 for
+    /// +0x613, 0x10 for +0x614, 0x20 for +0x616 bit 10.
+    pub fn status_effect_check(&self, slot: u32) -> u32 {
+        let Some(api) = self.h.api.as_deref() else { return 0 };
+        let b = |at: usize| api.record_u8(slot as u8, at);
+        let w = |at: usize| u16::from(b(at)) | u16::from(b(at + 1)) << 8;
+        let mut v = u32::from(w(0x606) & 2 != 0);
+        if b(0xdce) != 0 {
+            v |= 2;
+        }
+        if w(0x606) & 0x200 != 0 {
+            v |= 4;
+        }
+        if b(0x613) != 0 {
+            v |= 8;
+        }
+        if b(0x614) != 0 {
+            v |= 0x10;
+        }
+        if w(0x616) & 0x400 != 0 {
+            v |= 0x20;
+        }
+        v
+    }
+
+    /// 0x7f0 (92eb70): the slot's weapon shown or hidden (MsGetWeaponHandle, Ch_SetHideEffect).
+    pub fn weapon_shown(&mut self, slot: u32, on: u32) {
+        log::error!(
+            "GAP: effect {}: rcef: slot {slot:#x}'s weapon {} (the weapon models are not read)",
+            self.e.magic,
+            if on == 0 { "hidden" } else { "shown" }
+        );
+    }
+
+    /// 0x7d4 / 0x7cc / 0x7d8: the body's own palette made (Ch_ClutCreate), its colours scaled and offset
+    /// (92dd30), let go (Ch_ClutDispose): the renderer's palettes.
+    pub fn palette(&mut self, what: &str) {
+        if !self.rc.palette_gap {
+            self.rc.palette_gap = true;
+            log::error!(
+                "GAP: effect {}: rcef's body palette effects ({what}) are the renderer's",
+                self.e.magic
+            );
+        }
+    }
+
     /// 0x824 (92e7a0): the target list reversed in place.
     pub fn reverse_targets(&mut self) {
         let n = self.main(main::TARGET_COUNT) as i32;
@@ -1246,6 +1368,18 @@ impl Ctx<'_, '_, '_> {
             let (a, b) = (self.target(i), self.target(j));
             self.set_u32(MAIN + main::TARGETS + 4 * i, b);
             self.set_u32(MAIN + main::TARGETS + 4 * j, a);
+        }
+    }
+
+    /// 0x7c4 (92d810): an angle brought into 0..2π (as 0x774's).
+    pub fn wrap_turn(&self, f: f32) -> f32 {
+        let turn = 6.283_185_482_025_146_5f64;
+        if f < 0.0 {
+            (turn - (-d(f)) % turn) as f32
+        } else if turn < d(f) {
+            (d(f) % turn) as f32
+        } else {
+            f
         }
     }
 

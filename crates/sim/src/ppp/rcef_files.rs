@@ -2,6 +2,7 @@
 //! through an API slot, [`super::rcef_layouts`]) go to the framework's own functions.
 
 use super::rcef::{Ctx, Dll, cross, normalize, slot_function, task, vu0_normalize};
+use crate::chr::elements::IDENTITY;
 
 /// Run function `f` of the effect's file on task `t`; false when the file has no such function ported. A
 /// thunk of the file runs the framework function behind its slot.
@@ -40,6 +41,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0312 => m0312(c, f, t),
         Dll::M0510 => m0510(c, f, t),
         Dll::M0529 => m0529(c, f, t),
+        Dll::M0361 => m0361(c, f, t),
     };
     if done {
         return true;
@@ -4010,6 +4012,294 @@ fn m0529(c: &mut Ctx, f: u32, t: u32) -> bool {
                 c.end(t);
                 c.set_u32(SNAP, 0);
             }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0361: the attacker steps in (move kind 2, by its kind and the target's weak state) with sounds and
+/// parts on its element 0x119, grabs the first target (hung on the element, swung round over its frames;
+/// DLL 100ab3e0 the matrix, 100ab420 the speed, 100ab478 the push, 100ab488 the place), and on its hit (a
+/// count in the grab's data) shades it (a palette effect unless a status shows), throws it down: it bounces
+/// three times (the first lands its hits with flag 2, each leaves a part), then stands at its last place, the
+/// shade fading over 10 frames; the end motions.
+fn m0361(c: &mut Ctx, f: u32, t: u32) -> bool {
+    use super::rcef::radians_to_turn;
+    const KIND: u32 = 0x100a_b3d4;
+    const STATUS: u32 = 0x100a_b3d8;
+    const N: u32 = 0x100a_b3dc;
+    const BASE: u32 = 0x100a_b3e0;
+    const V: u32 = 0x100a_b420;
+    const FALLS: u32 = 0x100a_b430;
+    const GRAB: u32 = 0x100a_b434;
+    const SAVE: u32 = 0x100a_b438;
+    const A: u32 = 0x100a_b478;
+    const P: u32 = 0x100a_b488;
+    const WAIT_MOTION: u32 = 0x1000_3350;
+    const WAIT_PAR: u32 = 0x1000_3370;
+    const WAIT_MOVE: u32 = 0x1000_3410;
+    const END: u32 = 0x1000_1690;
+    // The flown body's matrix: a 0.01 scale turned by (x, the target's heading, 0) at the place, its rows
+    // × 0.1, as the target's origin matrix.
+    let fly = |c: &mut Ctx, u: u32, x: f32| {
+        let mut m = IDENTITY;
+        m[0] = f32::from_bits(0x3c23_d70a);
+        m[5] = m[0];
+        m[10] = m[0];
+        let h = c.heading(u);
+        let ang = radians_to_turn([x, h, 0.0, 0.0]);
+        let p = c.vec(P);
+        let mut b = super::rcef::turn_move(&m, ang, p);
+        for v in b.iter_mut().take(12) {
+            *v *= 0.1;
+        }
+        c.set_mat(BASE, &b);
+        c.set_base_matrix(u, &b);
+    };
+    let add4 = |c: &mut Ctx, to: u32, by: u32| {
+        let (a, b) = (c.vec(to), c.vec(by));
+        c.set_vec(to, std::array::from_fn(|k| a[k] + b[k]));
+    };
+    match f {
+        0x1000_1000 => {
+            let a = c.attacker();
+            let u = c.target(0);
+            let st = c.status_effect_check(u);
+            c.set_u32(STATUS, st);
+            c.set_u32(GRAB, 0);
+            let id = c.h.api.as_deref().map_or(0, |api| api.chr_id(a as u8));
+            c.set_u32(KIND, u32::from(id == 0x1041));
+            let rid = c.main(super::rcef::main::ID);
+            let falls = c.h.api.as_deref().is_some_and(|api| api.damage_status(rid as u8, u as u8).falls);
+            c.set_u32(FALLS, u32::from(falls));
+            c.stream_cue(2, 0);
+            then_wait(c, t, 0x1000_10c0, 0x1000_3390);
+        }
+        0x1000_10c0 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1110, 0x1000_33b0);
+        }
+        0x1000_1110 => {
+            let u = c.target(0);
+            let a = c.attacker();
+            c.set_motion(a, 0x10);
+            let mut short = if 0 < c.record_63d(u) as i32 { 4.0f32 } else { 0.0 };
+            let kind = c.u32(KIND);
+            if kind == 0 || kind == 1 {
+                short += if kind == 0 { 5.0 } else { 9.0 };
+                c.timed_move(a, 2, 0, 0.0, 0x1e, 0x20, 0x20, short, 0.0, 0.0, 0.0);
+            }
+            c.sound(0);
+            then_motion(c, t, 0x1000_1210, WAIT_MOVE, a);
+        }
+        0x1000_1210 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb0);
+            then_count(c, t, 0x1000_1260, 0x19);
+        }
+        0x1000_1260 => {
+            let g = c.create(0x1000_1cb0);
+            c.set_u32(GRAB, g);
+            c.create(0x1000_16a0);
+            then_count(c, t, 0x1000_12d0, 0x14);
+        }
+        0x1000_12d0 => {
+            let a = c.attacker();
+            c.sound_when_loaded(2);
+            then_motion(c, t, 0x1000_1330, WAIT_MOTION, a);
+        }
+        0x1000_1330 | 0x1000_13e0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb1);
+            for g in [0x1000_17f0, 0x1000_18f0, 0x1000_19f0] {
+                c.create(g);
+            }
+            let next = if f == 0x1000_1330 { 0x1000_13e0 } else { 0x1000_1490 };
+            then_motion(c, t, next, WAIT_MOTION, a);
+        }
+        0x1000_1490 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb2);
+            then_count(c, t, 0x1000_14e0, 0x16);
+        }
+        0x1000_14e0 => {
+            let a = c.attacker();
+            c.sound(1);
+            let g = c.u32(GRAB);
+            let hits = data_word(c, g, 0).wrapping_add(1);
+            set_data_word(c, g, 0, hits);
+            c.create(0x1000_1af0);
+            then_motion(c, t, 0x1000_1570, WAIT_MOTION, a);
+        }
+        0x1000_1570 => {
+            let a = c.attacker();
+            c.end_motion();
+            c.timed_move(a, 1, 0, 0.0, 0x1e, 0x20, 0x20, 0.0, 0.0, 0.0, 0.0);
+            then_motion(c, t, 0x1000_1610, WAIT_MOVE, a);
+        }
+        0x1000_1610 => then_wait(c, t, 0x1000_1650, 0x1000_33d0),
+        0x1000_1650 => then_wait(c, t, END, 0x1000_33f0),
+        0x1000_1690 => c.end(t),
+        0x1000_16a0 | 0x1000_1af0 => {
+            let a = c.attacker();
+            c.attach(t, a, 0x119);
+            if f == 0x1000_16a0 {
+                c.mode(t, 0x100);
+            }
+            bits(c, t + task::PLACE, [0x40a0_0000, 0, 0, 0]);
+            bits(c, t + task::TURN, [0, 0, 0xc2b4_0000, 0]);
+            if f == 0x1000_16a0 {
+                scale(c, t, 0x3da3_d70a);
+                c.par(t, 0, 0);
+                then_count(c, t, 0x1000_17a0, 6);
+            } else {
+                scale(c, t, 0x3e19_999a);
+                c.par(t, 0, 2);
+                then_wait(c, t, END, WAIT_PAR);
+            }
+        }
+        0x1000_17a0 => {
+            c.reset_mode(t);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_17f0 | 0x1000_18f0 | 0x1000_19f0 => {
+            let a = c.attacker();
+            c.attach(t, a, 0x119);
+            c.mode(t, 0x100);
+            let z = match f {
+                0x1000_17f0 => 0,
+                0x1000_18f0 => 0x4000_0000,
+                _ => 0xc000_0000,
+            };
+            bits(c, t + task::PLACE, [0x4000_0000, 0, z, 0]);
+            bits(c, t + task::TURN, [0, 0x42b4_0000, 0x4120_0000, 0]);
+            scale(c, t, 0x3e80_0000);
+            c.par(t, 0, 1);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_1be0 => {
+            let u = c.target(0);
+            c.attach_point(t, u, 0);
+            c.mode(t, 0x20);
+            bits(c, t + task::PLACE, [0, 0xbfc0_0000, 0, 0]);
+            scale(c, t, 0x3e19_999a);
+            c.par(t, 0, 3);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_1cb0 => {
+            let a = c.attacker();
+            c.set_u32(N, 0);
+            let p = c.element_place(c.target(0), 0);
+            c.set_vec(P, p);
+            let d = c.facing_axis(a);
+            let v = normalize([d[0], -1.0, d[2], 0.0]);
+            let v = [v[0] * 1.5, v[1] * 1.5, v[2] * 1.5, v[3] * 1.5];
+            c.set_vec(V, v);
+            let w = c.f32(A + 0xc);
+            c.set_vec(A, [v[0] / -6.0, v[1] / -6.0, v[2] / -6.0, w]);
+            c.go_to(t, 0x1000_1df0);
+        }
+        0x1000_1df0 => {
+            let a = c.attacker();
+            let ha = c.chr_handle(a);
+            let u = c.target(0);
+            let e = c.point_element(u, 6);
+            c.set_mat(BASE, &IDENTITY);
+            let n = c.u32(N) as i32;
+            if n < 10 {
+                if 4 < n {
+                    add4(c, V, A);
+                    add4(c, P, V);
+                    fly(c, u, n as f32 * 0.05);
+                }
+            } else {
+                if n == 10 {
+                    c.set_motion(u, 0x49);
+                    c.weapon_shown(u, 0);
+                }
+                let mut m1 = c.handle_matrix(ha, 0x119);
+                for r in 0..3 {
+                    for k in 0..3 {
+                        m1[r * 4 + k] = (f64::from(m1[r * 4 + k]) * 100.0) as f32;
+                    }
+                }
+                let h = c.heading(u);
+                let y = c.wrap_turn(h + 1.570_796_4);
+                let m2 = c.element_turn_local(u, e, [0.0, y, 0.0, 0.0]);
+                let b = crate::chr::elements::mul(&m1, &m2);
+                c.set_mat(BASE, &b);
+                c.set_base_matrix_to(u, &b, SAVE);
+            }
+            c.set_u32(N, (n + 1) as u32);
+            if 0 < data_word(c, t, 0) as i32 {
+                if c.u32(STATUS) == 0 {
+                    c.palette("Ch_ClutCreate, 92dd30 (24, 16, 0, 0) × (1.4, 1.2, 0.1, 1)");
+                }
+                c.set_visible(u, 2, 1);
+                c.weapon_shown(u, 1);
+                let p = c.element_place(u, 0);
+                c.set_vec(P, p);
+                let d = c.facing_axis(a);
+                c.set_vec(V, [d[0] * -2.0, d[1] * -2.0 + 2.0, d[2] * -2.0 * 2.5, d[3] * -2.0]);
+                c.set_vec(A, [0.0, 1.0, d[2] * -2.0 / -20.0, 0.0]);
+                c.set_u32(N, 0);
+                c.set_motion(u, 0x48);
+                c.go_to(t, 0x1000_23b0);
+            }
+        }
+        0x1000_23b0 => {
+            let u = c.target(0);
+            c.set_mat(BASE, &IDENTITY);
+            add4(c, V, A);
+            add4(c, P, V);
+            let (v, p) = (c.vec(V), c.vec(P));
+            if 0.0 <= v[1] && 0.0 <= p[1] {
+                c.set_vec(V, [v[0] * 0.6, -(v[1] * 0.6), v[2] * 0.6, v[3] * 0.6]);
+                let a = c.vec(A);
+                c.set_vec(A, [a[0] * 0.8, a[1] * 0.8, a[2] * 0.8, a[3] * 0.8]);
+                c.set_f32(P + 4, 0.0);
+                if c.u32(N) == 0 {
+                    c.hits(u, 2);
+                }
+                c.create(0x1000_1be0);
+                let n = c.u32(N).wrapping_add(1);
+                c.set_u32(N, n);
+                if 2 < n as i32 {
+                    c.set_u32(N, 0);
+                    then_motion(c, t, 0x1000_2770, WAIT_MOTION, u);
+                }
+            }
+            fly(c, u, 0.0);
+        }
+        0x1000_2770 => {
+            let u = c.target(0);
+            let at = c.vec(BASE + 0x30);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_place(u as u8, at);
+            }
+            c.base_matrix_off(u);
+            c.set_motion(u, 0x4a);
+            c.set_next(t, 0x1000_27d0);
+        }
+        0x1000_27d0 => {
+            let u = c.target(0);
+            if c.u32(STATUS) == 0 {
+                c.palette("92dd30 fading");
+            }
+            let n = c.u32(N).wrapping_add(1) as i32;
+            c.set_u32(N, n as u32);
+            if 10 < n {
+                if c.u32(STATUS) == 0 {
+                    c.palette("Ch_ClutDispose");
+                }
+                then_motion(c, t, 0x1000_2920, WAIT_MOTION, u);
+            }
+        }
+        0x1000_2920 => {
+            let u = c.target(0);
+            c.end_motion_of(u);
+            c.end(t);
         }
         _ => return false,
     }
