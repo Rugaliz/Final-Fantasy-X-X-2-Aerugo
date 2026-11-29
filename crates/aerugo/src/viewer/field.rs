@@ -413,7 +413,10 @@ impl FieldView {
         self.error = None;
         let game = game_of(path);
         let mut event = match Event::load(vfs, game, path, self.lang) {
-            Ok(e) => e,
+            Ok(mut e) => {
+                e.sets_up_battles = true;
+                e
+            }
             Err(e) => {
                 self.error = Some(e);
                 self.kept_renderer = Some(phyre);
@@ -969,7 +972,8 @@ impl FieldView {
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
         // while a character waits for a command, offers its menus (the command lists) and then every combatant
         // as the target (the command's own targeting rules are the sim's).
-        // (A battle not set up yet is set up first; the view is then taken again.)
+        // (The event sets its battles up itself, at the end of the step that starts one. One that is not set
+        // up here was started outside a step: it is set up now and the view taken again.)
         if host.battle.as_ref().is_some_and(|b| !b.set_up)
             && let Some(s) = &mut self.session
         {

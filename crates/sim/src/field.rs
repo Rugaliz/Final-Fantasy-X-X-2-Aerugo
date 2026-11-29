@@ -1925,6 +1925,9 @@ pub struct Event {
     pub map_model: Option<String>,
     pub map_layers: Option<String>,
     pub tick: u64,
+    /// The event sets a battle up itself at the end of the step that starts it (a host that runs the steps
+    /// on a thread of their own); otherwise the host calls [`Event::set_up_battle`] between steps.
+    pub sets_up_battles: bool,
 }
 
 impl std::fmt::Debug for Event {
@@ -3215,6 +3218,7 @@ impl Event {
             map_model,
             map_layers,
             tick: 0,
+            sets_up_battles: false,
         })
     }
 
@@ -3480,6 +3484,14 @@ impl Event {
         if let Some(next) = map_change::frame(&mut self.state, &self.vm.memory.global[0]) {
             self.state.next_loading_screen = next.loading_screen;
             self.state.jump = Some((next.map, next.entrance));
+        }
+        if self.sets_up_battles
+            && self.running_battle().is_some()
+            && self.state.battle_state.is_none()
+            && let Some(vfs) = self.state.vfs.clone()
+            && let Err(e) = self.set_up_battle(&vfs)
+        {
+            log::error!("GAP: battle set-up failed: {e}");
         }
     }
 
