@@ -486,7 +486,14 @@ pub fn frame_draw(g: &mut FieldState) {
     let magic = h.magic;
     let scene = super::effects::vfx_scene(g, magic, Some(0));
     let mut alpha_scale = g.vfx_alpha_scale;
-    rt.shape_entries.draws(&mut g.vfx, &rt.space, &rt.render, &scene, "", &mut alpha_scale);
+    rt.shape_entries.draws(
+        std::sync::Arc::make_mut(&mut g.vfx),
+        &rt.space,
+        &rt.render,
+        &scene,
+        "",
+        &mut alpha_scale,
+    );
     g.vfx_alpha_scale = alpha_scale;
     g.map_runtime = Some(rt);
 }

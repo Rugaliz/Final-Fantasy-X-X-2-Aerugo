@@ -132,7 +132,7 @@ impl Layer2dSnapshot {
 pub struct GeometrySnapshot {
     pub map_poses: Vec<aerugo_sim::field::map_objects::ObjectPose>,
     pub texture_animations: Option<aerugo_sim::field::texture_animation::TextureAnimations>,
-    pub vfx: Vec<(aerugo_sim::ppp::vfx::Mesh, String)>,
+    pub vfx: Arc<Vec<(aerugo_sim::ppp::vfx::Mesh, String)>>,
 }
 
 impl GeometrySnapshot {

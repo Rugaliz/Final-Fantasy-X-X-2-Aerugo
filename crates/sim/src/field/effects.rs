@@ -427,7 +427,14 @@ pub fn frame_draw(g: &mut FieldState) {
         let scene = vfx_scene(g, e.magic, None);
         let dir = format!("ffx_data/gamedata/ps3data/magic/magic_{:04}/tex/d3d11", e.magic);
         let mut alpha_scale = g.vfx_alpha_scale;
-        g.effects.shape_entries.draws(&mut g.vfx, &e.space, &e.render, &scene, &dir, &mut alpha_scale);
+        g.effects.shape_entries.draws(
+            std::sync::Arc::make_mut(&mut g.vfx),
+            &e.space,
+            &e.render,
+            &scene,
+            &dir,
+            &mut alpha_scale,
+        );
         g.vfx_alpha_scale = alpha_scale;
     }
 }

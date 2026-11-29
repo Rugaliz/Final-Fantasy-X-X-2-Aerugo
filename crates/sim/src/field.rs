@@ -1006,7 +1006,7 @@ pub struct FieldState {
     pub cam_screen: Option<[f32; 16]>,
     /// The effect geometry of the frame's draw phase (the event effect's, then the map effects'), with the
     /// folder its textures are in.
-    pub vfx: Vec<(crate::ppp::vfx::Mesh, String)>,
+    pub vfx: std::sync::Arc<Vec<(crate::ppp::vfx::Mesh, String)>>,
     /// The engine's frame-wide effect alpha scale (256 at the frame's start; each model update sets it, the
     /// shape fields drawn after read it).
     pub vfx_alpha_scale: f32,
@@ -3463,7 +3463,8 @@ impl Event {
         }
         // The draw phase: the map's effects (while they are on and the map is shown), then the running effect's
         // draw and its frame callback.
-        self.state.vfx.clear();
+        // (A new list each step: a snapshot of the step before keeps the old one by its handle.)
+        self.state.vfx = Default::default();
         self.state.vfx_alpha_scale = 256.0;
         map_fx::frame_draw(&mut self.state);
         effects::frame_draw(&mut self.state);
