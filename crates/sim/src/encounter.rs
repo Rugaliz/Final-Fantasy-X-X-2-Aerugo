@@ -15,6 +15,9 @@
 /// One encounter group: danger and formations with their weights.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
+    /// The battle's map (the group's word at +1: MsBattleExe keeps it as the map the battle is fought on, and
+    /// loads it when it is not the field's).
+    pub map: u16,
     pub danger: u8,
     /// (formation, weight now): the weight is the pair's high nibble.
     pub formations: Vec<(u8, u8)>,
@@ -61,11 +64,12 @@ impl EncounterTable {
             for _ in 0..count {
                 let n = usize::from(*d.get(g)?);
                 let danger = *d.get(g + 3)?;
+                let map = u16::from_le_bytes([*d.get(g + 1)?, *d.get(g + 2)?]);
                 let formations = (0..n)
                     .map(|k| Some((*d.get(g + 5 + k * 2)?, d.get(g + 6 + k * 2)? & 0xF)))
                     .collect::<Option<Vec<_>>>()?;
                 let seeds = formations.iter().map(|f| f.1).collect();
-                list.push(Group { danger, formations, seeds });
+                list.push(Group { map, danger, formations, seeds });
                 g += 5 + n * 2;
             }
             areas.push(Area { id, name, first_file, groups: list });
@@ -215,7 +219,12 @@ mod tests {
                 id: 0x32,
                 name: "cdsp00".into(),
                 first_file: 0,
-                groups: vec![Group { danger: 60, formations: vec![(0, 1), (1, 3)], seeds: vec![1, 3] }],
+                groups: vec![Group {
+                    map: 0,
+                    danger: 60,
+                    formations: vec![(0, 1), (1, 3)],
+                    seeds: vec![1, 3],
+                }],
             }],
         }
     }

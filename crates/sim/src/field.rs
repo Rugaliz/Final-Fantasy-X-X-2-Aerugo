@@ -1285,6 +1285,9 @@ pub struct FieldState {
     pub game_over: bool,
     /// The field's lights as a battle's start keeps them (op_ffxlight_to_omdlight), for its end to put back.
     pub lights_before_battle: Option<FieldLights>,
+    /// The map the running battle is fought on when it is not the field's (its model and 2D layers), read at
+    /// the battle's set-up (MsBattleExe's step 8: the battle map load).
+    pub battle_map: Option<(String, Option<String>)>,
     /// The callback queue's group 0 (each task with its state word).
     pub callbacks: std::collections::VecDeque<(sound::Callback, u32)>,
     /// The battle's return mode as its end keeps it for the tasks and the results screen (DAT 1326b4c), whether
@@ -3598,6 +3601,20 @@ impl Event {
         let files = FileTable::load(vfs).ok_or("no battle file table")?;
         let encounter =
             crate::battle::Encounter::new(&encounters, b).ok_or("the battle's area is not in the table")?;
+        // Step 8: the battle's map (the encounter group's word) when it is not the field's.
+        let battle_map = encounters
+            .areas
+            .get(b.area)
+            .and_then(|a| a.groups.get(b.group))
+            .map(|g| g.map)
+            .filter(|&m| Some(m) != self.map_number().and_then(|n| u16::try_from(n).ok()));
+        self.state.battle_map = battle_map.and_then(|m| match map_paths_by_number(vfs, &files, m) {
+            (Some(model), layers) => Some((model, layers)),
+            _ => {
+                log::error!("GAP: the battle's map {m} has no HD map in the file table");
+                None
+            }
+        });
         let inputs = crate::battle::setup::Inputs { vfs, files: &files, tables: &tables };
         let save = &mut self.vm.memory.global[0];
         let mut battle = crate::battle::setup::start(&inputs, encounter, save, &mut self.state.rng_streams)?;
@@ -4043,6 +4060,7 @@ impl Event {
         self.state.battle = None;
         self.state.battle_state = None;
         self.state.battle_scripts = None;
+        self.state.battle_map = None;
         self.state.encounter_counters = Default::default();
     }
 

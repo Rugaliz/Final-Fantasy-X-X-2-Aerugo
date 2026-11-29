@@ -33,13 +33,29 @@ pub struct FrameSnapshot {
 
 impl FrameSnapshot {
     pub fn of(event: &Event) -> FrameSnapshot {
+        // A set-up battle shows its own bodies (the field's are not drawn while it runs) and its models are
+        // the ones to read.
+        let battle = event.battle_state();
+        let mut models = bound_models(event);
+        if let Some(b) = battle {
+            models.extend(
+                b.bodies
+                    .slots
+                    .iter()
+                    .flatten()
+                    .filter_map(|body| aerugo_sim::field::model_path(event.game, body.model)),
+            );
+        }
         FrameSnapshot {
             scene: SceneSnapshot::of(event),
-            bodies: BodiesSnapshot::of(event),
+            bodies: match battle {
+                Some(b) => BodiesSnapshot::of_battle(event, b),
+                None => BodiesSnapshot::of(event),
+            },
             geometry: GeometrySnapshot::of(event),
             layer2d: Layer2dSnapshot::of(event),
             view: View::of(&event.state),
-            bound_models: bound_models(event),
+            bound_models: models,
             player_pos: event.state.player.and_then(|p| event.state.actors.get(p)).map(|a| a.pos),
         }
     }
@@ -166,6 +182,8 @@ pub struct SceneSnapshot {
     pub accumulation_blend: Option<f32>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
+    /// The map a running battle is fought on when it is not the field's (its model and 2D layers).
+    pub battle_map: Option<(String, Option<String>)>,
     /// The scene's map id and event number, and the story progress (the save image's u16 at 0xbec).
     pub map_id: u32,
     pub event: u32,
@@ -191,6 +209,7 @@ impl SceneSnapshot {
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
             hidden_map_groups: st.hidden_map_groups,
+            battle_map: st.battle_map.clone(),
             map_id: st.map_id,
             event: u32::from(st.scene.unwrap_or(0)),
             // (Global area 0 is the save image.)
@@ -270,7 +289,46 @@ impl BodiesSnapshot {
         }
         BodiesSnapshot { actors, ground: st.ground.clone() }
     }
+
+    /// The bodies of a running battle (its records' character objects in use, whose records are shown): each at its
+    /// record's place and facing with its motion's pose. Their keys follow the field's workers.
+    pub fn of_battle(event: &Event, battle: &aerugo_sim::battle::Battle) -> BodiesSnapshot {
+        let st = &event.state;
+        let mut actors = Vec::new();
+        for (slot, body) in battle.bodies.slots.iter().enumerate() {
+            let Some(body) = body else { continue };
+            let ch = &body.chr;
+            // (The record's shown byte, +0x38: the read processes set it; the scripts' hide natives clear it.)
+            if ch.u8(2) == 0 || battle.records.get(slot)[0x38] == 0 {
+                continue;
+            }
+            let id = body.model;
+            let Some(path) = aerugo_sim::field::model_path(event.game, id) else { continue };
+            actors.push(BodySnapshot {
+                worker: BATTLE_BODIES + slot,
+                pos: ch.pos(),
+                yaw: ch.f32(0x158),
+                draw_offset: [0.0; 3],
+                pose: Some(body.player.pose()),
+                scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
+                event_motion: false,
+                shade_from_ground: false,
+                shade: 1.0,
+                rgb: [1.0; 3],
+                alpha: 1.0,
+                rig: st.model_rigs.get(&id).cloned().flatten(),
+                face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
+                face_layers: Vec::new(),
+                caster: None,
+                path,
+            });
+        }
+        BodiesSnapshot { actors, ground: None }
+    }
 }
+
+/// The first body key of a battle's records (above every field worker).
+pub const BATTLE_BODIES: usize = 0x1_0000;
 
 /// Ids that never cast a shadow.
 const NO_SHADOW: [u16; 9] = [0x106a, 0x106d, 0x1077, 0x1088, 0x1083, 0x1089, 0x108c, 0x109f, 0x3016];

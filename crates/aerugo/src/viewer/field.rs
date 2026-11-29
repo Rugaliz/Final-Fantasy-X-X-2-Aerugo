@@ -1511,7 +1511,31 @@ impl FieldView {
             }
         };
         let bound = &frame_snapshot.bound_models;
-        let scene_models = s.map_model.iter().chain(s.map_layers.iter()).chain(bound.iter());
+        // A battle fought on another map than the field's draws that map (its scene settings are the field
+        // map's still: reported once).
+        let (map_model, map_layers) = match &frame_snapshot.scene.battle_map {
+            Some((model, layers)) => {
+                static REPORTED: std::sync::Once = std::sync::Once::new();
+                REPORTED.call_once(|| {
+                    log::error!(
+                        "GAP: a battle's own map is drawn with the field map's scene settings (fog, background, \
+                         glow, lights) and without its map effects"
+                    );
+                });
+                (Some(model.clone()), layers.clone())
+            }
+            None => (s.map_model.clone(), s.map_layers.clone()),
+        };
+        if frame_snapshot.bodies.actors.iter().any(|a| a.worker >= crate::snapshot::BATTLE_BODIES) {
+            static REPORTED: std::sync::Once = std::sync::Once::new();
+            REPORTED.call_once(|| {
+                log::error!(
+                    "GAP: a battle's bodies are drawn at their records' places with their motions' poses: their \
+                     shade and colours, part alphas, weapons, shadows and effects are not"
+                );
+            });
+        }
+        let scene_models = map_model.iter().chain(map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
@@ -1630,7 +1654,7 @@ impl FieldView {
         let cl = crate::assets::character_light(
             &snap.lights,
             settings.as_ref().map(crate::assets::scene_glow),
-            s.map_model.as_deref().unwrap_or(""),
+            map_model.as_deref().unwrap_or(""),
         );
         let lighting =
             crate::phyre::field::Lighting { lights: cl.lights, ambient: cl.ambient, shade_coeff: cl.shade };
@@ -1726,8 +1750,7 @@ impl FieldView {
             accumulation_blend: snap.accumulation_blend,
         };
         // The map's 2D layers sit where the map does (ten times their file size).
-        let layers: Vec<(&str, Mat4)> = s
-            .map_layers
+        let layers: Vec<(&str, Mat4)> = map_layers
             .as_deref()
             .filter(|_| self.show_layers && s.layers.is_some())
             .map(|p| (p, Mat4::from_scale(Vec3::splat(10.0))))
@@ -1735,7 +1758,7 @@ impl FieldView {
             .collect();
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
-            map: s.map_model.as_deref().filter(|_| !no_camera),
+            map: map_model.as_deref().filter(|_| !no_camera),
             map_poses: &geometry.map_poses,
             texture_animations: geometry.texture_animations.as_ref(),
             models: if no_camera { &[] } else { &layers },
