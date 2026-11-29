@@ -138,6 +138,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn sounds_loading(&self) -> bool;
     fn sound_stream(&mut self, record: u32, n: i32);
     fn sound_fade(&mut self, record: u32, frames: i32);
+    /// MsMoveSpline (794d20): the slot's body's facing; none without a body.
+    fn facing(&self, slot: u8) -> Option<f32>;
     /// 0x534 (82ace0): the character's facing.
     fn chr_facing(&self, handle: u32) -> f32;
     /// 0x858 (794f70): the slot's height mode (record +0x505, signed).

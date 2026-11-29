@@ -32,6 +32,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0191 => m0191(c, f, t),
         Dll::M0382 => m0382(c, f, t),
         Dll::M0360 => m0360(c, f, t),
+        Dll::M0301 => m0301(c, f, t),
     };
     if done {
         return true;
@@ -2719,4 +2720,178 @@ fn m0360(c: &mut Ctx, f: u32, t: u32) -> bool {
 /// A matrix row.
 fn row4(m: &crate::chr::elements::Mat, i: usize) -> [f32; 4] {
     [m[i * 4], m[i * 4 + 1], m[i * 4 + 2], m[i * 4 + 3]]
+}
+
+/// magic_0301: four landing points before the first and last targets (DLL 100947c0.., 20 back along their
+/// point 0's z axis, half the attacker's 0x18–0x25 span across, each by a random 1..1.4); the attacker turns to
+/// each in turn (0xb0, then 0xb1) and fires a pair of shots from its elements 0x18 and 0x25 that arc there over
+/// 30 frames and leave a part facing the target (the first with sound 1); the targets' hits with flag 8, 23
+/// frames later without; 0xb2, the end motion, the end once alone.
+fn m0301(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const TARGETS: u32 = 0x1009_47b4;
+    const POINTS: u32 = 0x1009_47c0;
+    const WAIT_MOTION: u32 = 0x1000_2d40;
+    const WAIT_PAR: u32 = 0x1000_2d60;
+    const END: u32 = 0x1000_1cb0;
+    let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+    // The last target (ctx +0x19c + count · 4).
+    let last = |c: &Ctx| c.main(super::rcef::main::TARGET_COUNT + 4 * count as u32);
+    // A pair of shots from elements 0x18 and 0x25 (23 out from each), landing at points `k` and `k + 1`.
+    let pair = |c: &mut Ctx, k: u32| {
+        let a = c.attacker();
+        c.sound(0);
+        for (n, element, y) in [(k, 0x18, 0x41b8_0000u32), (k + 1, 0x25, 0xc1b8_0000)] {
+            let shot = c.create(0x1000_1ea0);
+            set_data_word(c, shot, 0, n);
+            let (_, p) = c.element_point(a, element, [0.0, f32::from_bits(y), 0.0, 0.0]);
+            c.set_vec(shot + task::PLACE, [p[0], p[1], p[2], 0.0]);
+        }
+    };
+    match f {
+        0x1000_1000 => {
+            let l = last(c);
+            let a = c.attacker();
+            let u = c.target(0);
+            let e1 = c.element_offset(a, 0x18);
+            let e2 = c.element_offset(a, 0x25);
+            let d: [f32; 4] = std::array::from_fn(|i| e1[i] - e2[i]);
+            let h = super::rcef::length3(d) * 0.5;
+            for (who, at, k) in [(u, TARGETS, 0u32), (l, TARGETS + 4, 2)] {
+                let m = c.point_matrix(who, 0);
+                c.set_u32(at, who);
+                let (r0, r2, r3) = (row4(&m, 0), row4(&m, 2), row4(&m, 3));
+                let g: [f32; 4] = std::array::from_fn(|_| rand_range(c, 0.4, 1.0));
+                let (p, q): ([f32; 4], [f32; 4]) = if k == 0 {
+                    (
+                        std::array::from_fn(|i| (r3[i] + r2[i] * -20.0 * g[3]) - r0[i] * h * g[1]),
+                        std::array::from_fn(|i| (r3[i] + r2[i] * -20.0 * g[2]) + r0[i] * h * g[0]),
+                    )
+                } else {
+                    (
+                        std::array::from_fn(|i| (r3[i] + r2[i] * -20.0 * g[3]) - r0[i] * h * g[1]),
+                        std::array::from_fn(|i| (r2[i] * -20.0 * g[2] + r0[i] * h * g[0]) + r3[i]),
+                    )
+                };
+                c.set_vec(POINTS + k * 0x10, p);
+                c.set_vec(POINTS + (k + 1) * 0x10, q);
+            }
+            then_wait(c, t, 0x1000_16f0, 0x1000_2d80);
+        }
+        0x1000_16f0 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1740, 0x1000_2da0);
+        }
+        0x1000_1740 => {
+            let a = c.attacker();
+            let u = c.target(0);
+            c.turn(a, 2, u as u8, 2, 2);
+            then_count(c, t, 0x1000_17a0, 6);
+        }
+        0x1000_17a0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb0);
+            c.create(0x1000_1cc0);
+            then_count(c, t, 0x1000_1810, 3);
+        }
+        0x1000_1810 => {
+            let a = c.attacker();
+            pair(c, 0);
+            c.create(0x1000_2220);
+            then_motion(c, t, 0x1000_19c0, WAIT_MOTION, a);
+        }
+        0x1000_19c0 => {
+            let a = c.attacker();
+            let l = last(c);
+            c.turn(a, 2, l as u8, 2, 2);
+            c.set_motion(a, 0xb1);
+            then_count(c, t, 0x1000_1a30, 0xc);
+        }
+        0x1000_1a30 => {
+            c.create(0x1000_1cc0);
+            then_count(c, t, 0x1000_1a80, 3);
+        }
+        0x1000_1a80 => {
+            pair(c, 2);
+            then_count(c, t, 0x1000_1c10, 5);
+        }
+        0x1000_1c10 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb2);
+            then_motion(c, t, 0x1000_1c70, WAIT_MOTION, a);
+        }
+        0x1000_1c70 => {
+            c.end_motion();
+            then_wait(c, t, END, 0x1000_2dc0);
+        }
+        0x1000_1cb0 => c.end(t),
+        0x1000_1cc0 => {
+            c.create(0x1000_1d00);
+            c.create(0x1000_1de0);
+            c.end(t);
+        }
+        0x1000_1d00 | 0x1000_1de0 => {
+            let a = c.attacker();
+            let (element, y) = if f == 0x1000_1d00 { (0x18, 0x41b8_0000) } else { (0x25, 0xc1b8_0000) };
+            c.attach(t, a, element);
+            bits(c, t + task::PLACE, [0, y, 0, 0]);
+            if f == 0x1000_1d00 {
+                bits(c, t + task::TURN, [0x4334_0000, 0, 0, 0]);
+            }
+            scale(c, t, 0x3ca3_d70a);
+            c.par(t, 0, 4);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_1ea0 => {
+            let k = data_word(c, t, 0);
+            let to = c.vec(POINTS + k * 0x10);
+            let p = c.vec(t + task::PLACE);
+            let s = 0.033_333_335f32;
+            c.set_vec(
+                t + task::SPEED,
+                [(to[0] - p[0]) * s, (to[1] - p[1]) * s - 9.6, (to[2] - p[2]) * s, 0.0],
+            );
+            bits(c, t + task::PUSH, [0, 0x3f19_999a, 0, 0]);
+            scale(c, t, 0x3d75_c28f);
+            c.par(t, 0, 0);
+            then_count(c, t, 0x1000_1fb0, 0x14);
+        }
+        0x1000_1fb0 => {
+            let k = data_word(c, t, 0);
+            let n = c.create(if k & 1 == 0 { 0x1000_20c0 } else { 0x1000_2190 });
+            let who = c.u32(TARGETS + (k as i32 / 2) as u32 * 4);
+            let h = c.heading(who);
+            let to = c.vec(POINTS + k * 0x10);
+            c.set_vec(n + task::PLACE, [to[0], to[1] - 0.1, to[2], 0.0]);
+            c.set_vec(n + task::TURN, [0.0, (-h - 1.570_796_4) * 57.295_78, 0.0, 0.0]);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_20c0 | 0x1000_2190 => {
+            c.mode(t, 0x40);
+            scale(c, t, 0x3d4c_cccd);
+            c.par(t, 0, 2);
+            if f == 0x1000_20c0 {
+                then_count(c, t, 0x1000_2140, 9);
+            } else {
+                then_wait(c, t, END, WAIT_PAR);
+            }
+        }
+        0x1000_2140 => {
+            c.sound(1);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_2220 => then_count(c, t, 0x1000_2250, 0x1e),
+        0x1000_2250 | 0x1000_22d0 => {
+            for i in 0..count.max(0) as u32 {
+                let target = c.target(i);
+                c.hits(target, if f == 0x1000_2250 { 8 } else { 0 });
+            }
+            if f == 0x1000_2250 {
+                then_count(c, t, 0x1000_22d0, 0x17);
+            } else {
+                c.end(t);
+            }
+        }
+        _ => return false,
+    }
+    true
 }

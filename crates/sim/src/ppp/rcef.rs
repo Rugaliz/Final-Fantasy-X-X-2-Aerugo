@@ -176,6 +176,7 @@ pub enum Dll {
     M0191,
     M0382,
     M0360,
+    M0301,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -213,6 +214,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         191 => Dll::M0191,
         382 => Dll::M0382,
         360 => Dll::M0360,
+        301 => Dll::M0301,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -995,6 +997,28 @@ impl Ctx<'_, '_, '_> {
         let record = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 5, n);
         if let Some(api) = self.h.api.as_deref_mut() {
             api.vibration(7, m, record);
+        }
+    }
+
+    /// 0x770 (92e020): the element's place less option point 0's element's (x, y, z; w the first's), × 10.
+    pub fn element_offset(&self, chr: u32, element: u32) -> [f32; 4] {
+        let base = self.point_element(chr, 0);
+        let a = row(&self.chr_matrix_or_unit(chr, element), 3);
+        let b = row(&self.chr_matrix_or_unit(chr, base), 3);
+        [(a[0] - b[0]) * 10.0, (a[1] - b[1]) * 10.0, (a[2] - b[2]) * 10.0, a[3]]
+    }
+
+    /// 0x774 (92dfd0): the slot's facing (MsMoveSpline; 0 without a body) brought into 0..2π (92d810: a
+    /// negative one 2π less fmod(−f, 2π), one past 2π fmod(f, 2π)).
+    pub fn heading(&self, slot: u32) -> f32 {
+        let f = self.h.api.as_deref().and_then(|a| a.facing(slot as u8)).unwrap_or(0.0);
+        let turn = 6.283_185_482_025_146_5f64;
+        if f < 0.0 {
+            (turn - (-d(f)) % turn) as f32
+        } else if turn < d(f) {
+            (d(f) % turn) as f32
+        } else {
+            f
         }
     }
 
