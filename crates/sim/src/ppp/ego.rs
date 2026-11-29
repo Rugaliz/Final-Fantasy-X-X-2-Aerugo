@@ -307,6 +307,30 @@ fn sin_cos(a: u32) -> (f32, f32) {
     (t[(a >> 4 & 0xfff) as usize], t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize])
 }
 
+/// The heading of a ground direction (10001490 in 0202): from its x and z by the C runtime's atan (double,
+/// rounded to single) in the quadrant of their signs; x = 0: ±π/2 by z (z = 0 too: 2π); z = 0: 0 for x > 0,
+/// else π.
+pub fn heading_of(v: [f32; 4]) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let (x, z) = (v[0], v[2]);
+    let p = x * z;
+    if 0.0 < p {
+        let base = if x > 0.0 { 0.0 } else { -PI };
+        return (f64::from(z / x).atan() as f32) + base;
+    }
+    if p < 0.0 {
+        let base = if z > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 };
+        return base - (f64::from(x / z).atan() as f32);
+    }
+    if x == 0.0 {
+        if z == 0.0 {
+            return std::f32::consts::TAU;
+        }
+        return if z > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 };
+    }
+    if x > 0.0 { 0.0 } else { PI }
+}
+
 /// The rotation builders by a matrix node's order byte (DAT 10009458's table): 0 Z·Y·X, 1 X·Y·Z, 2 Z·X·Y,
 /// 3 X·Z·Y, 4 Y·Z·X, multiplied left to right.
 pub fn turn(order: u8, angles: [u32; 3]) -> Option<Mat> {
@@ -1014,6 +1038,21 @@ impl Ctx<'_, '_, '_> {
         };
         let y = (((4.712_389 - f) * 32768.0) / std::f32::consts::PI) as i32;
         self.set_u32(out + 4, y as u32);
+    }
+
+    /// The angles that turn a character toward a place (10002970 in 0202): x and z 0; a slot's y from the heading
+    /// of (its place − `at`) (3π/2 − heading, in 0x10000-a-turn units); an actor's y untouched.
+    pub fn toward_angles(&mut self, chr: u32, out: u32, at: u32) {
+        self.set_u32(out + 8, 0);
+        self.set_u32(out, 0);
+        if self.u16(chr + 0x90) & 1 == 0 {
+            let slot = self.u32(chr + 0x50) as u8;
+            let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(slot));
+            let d = sub4(self.vec(at), p);
+            let h = heading_of(d);
+            let y = (((4.712_389 - h) * 32768.0) / std::f32::consts::PI) as i32;
+            self.set_u32(out + 4, y as u32);
+        }
     }
 
     /// EgoVecGdHit (10005f60): the parent's place moved by this velocity; below the ground (+0x34) it bounces
