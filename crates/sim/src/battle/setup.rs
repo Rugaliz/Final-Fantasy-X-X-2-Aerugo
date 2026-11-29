@@ -133,6 +133,7 @@ pub fn start(
         item_tables: None,
         reactions: Vec::new(),
         motion_requests: Vec::new(),
+        read_cue: Vec::new(),
         save_param_requests: Vec::new(),
         called_from: ([0xff; 7], [0xff; 0x11]),
     };

@@ -3333,6 +3333,8 @@ impl Event {
             for call in calls {
                 self.state.battle_field_call(call);
             }
+            // MsBtlReadCueManage: the read cue's entries, each read at once.
+            self.battle_read_cue();
             // op_effect_run_after(0): the records' effect programs run; then the camera's frame step on the
             // battle (MsCameraProcess) and what the renderer draws from; then the programs' draw
             // (op_effect_run_after(1), the draw phase).
@@ -3599,6 +3601,66 @@ impl Event {
             }
         }
         event(scripts, battle, 0x7c);
+    }
+
+    /// MsBtlReadCueManage (7ad190) with the reads at once: each entry's read (0 the chr data unless the slot has
+    /// a body; 2 the motion file when the record reads its own; 3 the weapons, not read), then its process.
+    fn battle_read_cue(&mut self) {
+        use crate::battle::records::Fields;
+        let entries =
+            self.state.battle_state.as_mut().map(|b| std::mem::take(&mut b.read_cue)).unwrap_or_default();
+        if entries.is_empty() {
+            return;
+        }
+        let (Some(mut scripts), Some(mut battle)) =
+            (self.state.battle_scripts.take(), self.state.battle_state.take())
+        else {
+            return;
+        };
+        let mut loaded: Option<(u16, crate::battle::bodies::ModelData)> = None;
+        for e in entries {
+            let slot = usize::from(e.slot);
+            match e.kind {
+                0 if battle.bodies.get(slot).is_none() => {
+                    loaded = Some((e.file, self.battle_model_data(e.file)))
+                }
+                2 => self.battle_motion_file(&mut battle, slot, e.file),
+                3 => log::error!("GAP: battle the read cue's weapons (MsCDreadWeapon) are not read"),
+                _ => {}
+            }
+            let globals = &mut self.vm.memory.global;
+            match e.process {
+                1 => {
+                    let model = battle.records.get(slot).u32_at(crate::battle::records::MODEL) as u16;
+                    let data = loaded.take().filter(|(m, _)| *m == model).map(|(_, d)| d);
+                    if let Some(d) = data {
+                        crate::battle::bodies::register(&mut battle, slot, model, d);
+                    }
+                    crate::battle::display::status_display(&mut battle, slot);
+                }
+                2 | 6 | 8 | 10 => {
+                    let body = loaded.take();
+                    crate::battle::bodies::read_player(
+                        &mut scripts,
+                        &mut battle,
+                        globals,
+                        e.slot,
+                        e.process,
+                        body,
+                    );
+                }
+                3 | 7 => {
+                    let body = loaded.take();
+                    crate::battle::bodies::read_monster(&mut scripts, &mut battle, globals, e.slot, body);
+                }
+                4 | 5 => log::error!(
+                    "GAP: battle the read cue's weapon registering (MsBtlWeaponRegist) is not ported"
+                ),
+                _ => {}
+            }
+        }
+        self.state.battle_scripts = Some(scripts);
+        self.state.battle_state = Some(battle);
     }
 
     /// chr_data_read for the battle: the model's joints, motion lists and joint relations.

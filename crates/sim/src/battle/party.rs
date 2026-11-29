@@ -265,7 +265,24 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             rec.set_u8(0x509 + k, v);
         }
     }
-    log::trace!("battle: the newcomer's model (7ad3f0, MsBtlReadCueRegistWeapon) is not loaded");
+    // The newcomer's reads (7ad3f0): its weapons (3), its chr data (0, its model +4) and its motion file (2, +8)
+    // ending in its read process (none returning, 6 switched in, 8 an aeon called, 10 escaped).
+    let process = if b.records.get(i).u8_at(r::ESCAPED) != 0 {
+        10
+    } else if mode < 0 {
+        0
+    } else if mode == 0 {
+        6
+    } else {
+        8
+    };
+    let rec = b.records.get(i);
+    let (model, motions) = (rec.u32_at(r::MODEL) as u16, rec.u32_at(r::BATTLE_MODEL) as u16);
+    for (kind, file, process) in [(3, 0, 0), (0, model, 0), (2, motions, process)] {
+        if b.read_cue.len() < 0x20 {
+            b.read_cue.push(super::ReadCueEntry { kind, slot: into, other: into, file, process });
+        }
+    }
     if out != 0xff && mode >= 0 {
         b.records.get_mut(i).set_u8(0x716, 1);
         super::turns::insert_input(b, into, 0, 1, 0, out, started);

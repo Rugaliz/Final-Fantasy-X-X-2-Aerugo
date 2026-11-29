@@ -253,6 +253,16 @@ pub enum FieldCall {
     RegMotionFree,
 }
 
+/// One read cue entry (7ad3f0's arguments: the kind, the slot, the other slot, the file, the process).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadCueEntry {
+    pub kind: u8,
+    pub slot: u8,
+    pub other: u8,
+    pub file: u16,
+    pub process: u8,
+}
+
 /// A battle.
 #[derive(Debug, Clone)]
 pub struct Battle {
@@ -306,6 +316,11 @@ pub struct Battle {
     /// Motion requests (7ab360: the record, the motion, wait, mode) the hits' damage motions make (78ca20), run
     /// when the frame next can.
     pub motion_requests: Vec<moves::Deferred>,
+    /// The read cue (7ad3f0: DAT 112bea0, 0x20 entries of 0xc): what to read (0 the chr data, 2 the motion file,
+    /// 3 the weapons), for which slot, its file, then the process its read ends with (MsBtlReadCueManage: 1
+    /// 783b90, 2 / 6 / 8 / 10 MsBtlReadPlayerProcess, 3 / 7 MsBtlReadMonsterProcess, 4 / 5 the weapons). The
+    /// field reads them at once after the frame.
+    pub read_cue: Vec<ReadCueEntry>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The camera island while the battle's frame runs (the field's, swapped in), the machine workers' camera
