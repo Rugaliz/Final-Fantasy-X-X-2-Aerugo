@@ -50,20 +50,8 @@ impl CamEnv for BattleWorld<'_> {
         self.current
     }
     fn battle_chr_info(&self, what: u32, mask: u32, id: i32, out: &mut [f32; 4]) -> i32 {
-        let mut n = 0;
-        let mut first: Option<f32> = None;
-        let mut sum = [0.0f32; 4];
-        for s in (0..r::FULL_SLOTS).filter(|&s| mask >> s & 1 != 0) {
-            if let Some(v) = chr_info(self.b, s, what, id, first.unwrap_or(0.0)) {
-                sum = places::add(sum, v);
-                n += 1;
-                first.get_or_insert(sum[0]);
-            }
-        }
-        if n > 0 {
-            let k = n as f32;
-            *out = [sum[0] / k, sum[1] / k, sum[2] / k, sum[3] / k];
-        }
+        let (v, n) = places::average_info(self.b, what, mask, id);
+        *out = v;
         n
     }
     fn rng9(&mut self) -> i32 {
@@ -72,50 +60,6 @@ impl CamEnv for BattleWorld<'_> {
     fn battle_select(&self, selector: i32) -> u32 {
         let slot = self.slot_of(self.current).unwrap_or(0xff) as u8;
         super::natives::select(self.b, slot, selector, false, true)
-    }
-}
-
-/// MsGetChrInfo for the camera: 1 the body's place, 2 its facing, 4 its width, 5 its battle place, 6 its battle
-/// facing pair, 7 its target facing nearest `near` (+0x53c with +0x510, else +0x49c), 9 its camera place, 10 its
-/// camera height (+0x4f4 of its model × +0x3a4), 0xb its camera width (+0x4ec × +0x3a8), 0xc its place ahead.
-fn chr_info(b: &Battle, slot: usize, what: u32, _id: i32, near: f32) -> Option<places::Vec4> {
-    let rec = b.records.get(slot);
-    let one = |v: f32| Some([v, 0.0, 0.0, 0.0]);
-    let body = b.bodies.get(slot);
-    match what {
-        1 => Some(places::body_place(b, slot)),
-        2 => one(places::facing(b, slot).unwrap_or(0.0)),
-        4 => one(places::width(b, slot)),
-        5 => Some(places::battle_place(b, slot)),
-        6 => {
-            let k = 4 * (rec.u8_at(0x511) as i8) as usize;
-            Some([rec.f32_at(r::DIRECTION + k), rec.f32_at(0x524 + k), 0.0, 0.0])
-        }
-        7 => {
-            let v = if rec.u8_at(0x510) == 0 { rec.f32_at(0x49c) } else { rec.f32_at(0x53c) };
-            one(places::near(near, v))
-        }
-        9 => {
-            // MsGetChrCameraPos: an effect's origin matrix gives the place (its translation) outright.
-            if let Some(o) = body.and_then(|b| b.org) {
-                return Some([o[12], o[13], o[14], 1.0]);
-            }
-            let mut p = places::body_place(b, slot);
-            if rec.u8_at(0x505) != 0 {
-                log::error!(
-                    "GAP: battle a record's height (MsSetChrHeight) for its camera place is not ported"
-                );
-            }
-            p[3] = 1.0;
-            Some(p)
-        }
-        10 => one(body.map_or(0.0, |body| body.chr.f32(0x4f4) * rec.f32_at(0x3a4))),
-        0xb => one(body.map_or(0.0, |body| body.chr.f32(0x4ec) * rec.f32_at(0x3a8))),
-        0xc => Some(places::move_target_place(b, slot)),
-        k => {
-            log::error!("GAP: battle camera character info {k} (MsGetChrInfo) is not ported");
-            None
-        }
     }
 }
 

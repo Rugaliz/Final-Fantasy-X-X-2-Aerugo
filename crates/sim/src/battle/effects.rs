@@ -634,9 +634,9 @@ fn first_state(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
     }
 }
 
-/// 7a07b0: the record's motion entry `entry` of space slot + 0x6d (the battle's, then system_01's with
+/// 7a07b0: the record's motion entry `entry` of space slot + 0x6d (the battle's, and system_01's with
 /// 7986a0).
-fn motion_entry(
+pub(super) fn motion_entry(
     scripts: &mut BattleScripts,
     b: &mut Battle,
     globals: &mut [Vec<u8>; 2],
@@ -645,7 +645,10 @@ fn motion_entry(
 ) {
     use super::scripts::Target;
     let space = usize::from(slot) + 0x6d;
-    let targets = [(Target::BattleScript(1), space, entry), (Target::BattleScript(0), space, entry)];
+    let mut targets = vec![(Target::BattleScript(1), space, entry)];
+    if b.system_motions() {
+        targets.push((Target::BattleScript(0), space, entry));
+    }
     if let Some(w) = super::scripts::request_exe(scripts, b, Target::BattleScript(0), space, &targets) {
         super::scripts::run_now(scripts, b, globals, w);
     }

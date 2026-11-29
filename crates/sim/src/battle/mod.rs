@@ -38,6 +38,7 @@ pub mod overdrive;
 pub mod party;
 pub mod places;
 pub mod records;
+pub mod script_calls;
 pub mod scripts;
 pub mod setup;
 pub mod status;
@@ -331,6 +332,16 @@ impl Battle {
     }
 
     /// A monster's file (by the record's [`records::MONSTER_FILE`]).
+    /// A byte of the formation chunk (DAT a9c0; 0 past it).
+    pub fn formation_byte(&self, i: usize) -> u8 {
+        self.file.chunk(battle_chunk::FORMATION).get(i).copied().unwrap_or(0)
+    }
+
+    /// 7986a0: system_01's motion entries run too (the formation's first byte, outside a special formation).
+    pub fn system_motions(&self) -> bool {
+        self.formation_byte(0) != 0 && !self.special()
+    }
+
     pub fn monster_file(&self, slot: usize) -> Option<&ChunkFile> {
         use records::Fields;
         let index = self.records.get(slot).u32_at(records::MONSTER_FILE) as usize;

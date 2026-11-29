@@ -517,7 +517,7 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
 
 /// 007abbd0 for a save slot: the equipment record (0xff none; slots past 199 read slot 0). The battle's own
 /// equipment sets (ids 0x7xxx and 0xbxxx) are not ported.
-fn equipment(save: &[u8], id: u32) -> Option<Vec<u8>> {
+pub(super) fn equipment(save: &[u8], id: u32) -> Option<Vec<u8>> {
     if id == 0xff {
         return None;
     }

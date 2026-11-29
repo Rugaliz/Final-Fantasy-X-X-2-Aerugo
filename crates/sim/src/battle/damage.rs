@@ -11,6 +11,8 @@ pub enum Against {
     Hp,
     Mp,
     Wait,
+    /// Any other value: none of the three (the target's now and most 0).
+    Other,
 }
 
 /// A signed division by 2^n truncating toward zero.
@@ -48,6 +50,7 @@ pub fn formula(
         Against::Hp => (target.i32_at(r::START_HP), target.u32_at(r::MAX_HP) as i32),
         Against::Mp => (target.i32_at(r::START_MP), target.u32_at(r::MAX_MP) as i32),
         Against::Wait => (target.i32_at(r::START_WAIT), i32::from(target.u8_at(r::CTB_TURN))),
+        Against::Other => (0, 0),
     };
     if let Some(c) = command
         && c.u8_at(0x23) & 1 != 0

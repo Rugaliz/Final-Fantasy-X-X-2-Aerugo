@@ -18,6 +18,10 @@ pub mod offset {
     /// Al Bhed primers read (one bit each, 26).
     pub const PRIMERS: usize = 0x3D10;
     pub const GIL: usize = 0x3D48;
+    /// A counter the battle scripts add to (stat 0x111, kept in 0..255) and a word they set and read (70ea /
+    /// 70e9).
+    pub const BATTLE_COUNTER: usize = 0x3DA4;
+    pub const BATTLE_WORD: usize = 0x3DA8;
     /// Item ids (u16, 0xff when empty) and counts (u8), 112 slots.
     pub const ITEM_IDS: usize = 0x3ECC;
     pub const ITEM_COUNTS: usize = 0x40CC;

@@ -268,6 +268,7 @@ fn hit_list(
                 true,
                 true,
                 Some(&mut *ctx.random),
+                None,
             );
             if pick != 0xff {
                 hits[usize::from(pick)] += 1;
@@ -323,6 +324,7 @@ fn hit_list(
                     true,
                     true,
                     Some(&mut *ctx.random),
+                    None,
                 );
                 to = pick;
                 if pick != 0xff {
@@ -1709,20 +1711,25 @@ fn set_death(b: &mut Battle, slot: usize) {
     }
     let rec = b.records.get_mut(slot);
     if (kind == 1 && rec.u8_at(r::ESCAPED) == 0) || kind == 6 {
-        // MsDeathTerminate: +0x436 off unless +0x3f7, +0x3f4; the display update (79eff0); the bind effects reset
-        // (788e60).
-        if rec.u8_at(0x3f7) == 0 {
-            rec.set_u8(0x436, 0);
-        }
-        rec.set_u8(0x3f4, 1);
-        super::display::status_display(b, slot);
-        b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
+        death_terminate(b, slot);
     }
     // The fall motion would clear +0x436 when it ends; with no motions it ends at once.
     if kind != 1 && kind != 6 {
         b.records.get_mut(slot).set_u8(0x436, 0);
     }
     log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
+}
+
+/// MsDeathTerminate (78cca0): the fall ends: +0x436 off unless +0x3f7, +0x3f4 on; the display update (79eff0);
+/// the bind effects reset (788e60).
+pub fn death_terminate(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    if rec.u8_at(0x3f7) == 0 {
+        rec.set_u8(0x436, 0);
+    }
+    rec.set_u8(0x3f4, 1);
+    super::display::status_display(b, slot);
+    b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
 }
 
 /// MsCheckUseCommand: the MP a command costs the record (+0x25; none with +0x6ce): halved (rounded up) with
@@ -1747,6 +1754,28 @@ pub fn mp_cost(rec: &[u8], cmd: &[u8]) -> i32 {
     if rec.u8_at(0x640) & 4 != 0 { 0 } else { ((round + factor * cost) / divisor) as i32 }
 }
 
+/// 78c690(slot, cmd, extra): the MP the command costs the record (MsCheckUseCommand; none, nor `extra`, for a
+/// monster or with the scripts' free switch, DAT a901), or −1 when it cannot use it: an overdrive command (+0x26)
+/// needs a full charge and status word 2 bit 10 clear (unless the switch DAT a90c), a +0x1c bit 0x20000 one no
+/// second status counter, and the cost and `extra` must be held.
+pub fn mp_check(b: &Battle, slot: usize, cmd: &[u8], extra: i32) -> i32 {
+    let rec = b.records.get(slot);
+    let charged = cmd.u8_at(0x26) == 0
+        || (rec.u8_at(r::OVERDRIVE_MAX) <= rec.u8_at(r::OVERDRIVE) && rec.u16_at(r::STATUS2) & 0x400 == 0)
+        || b.globals.script_switches[5];
+    if !charged
+        || (cmd.u32_at(damage::command::FLAGS) & 0x2_0000 != 0 && rec.u8_at(r::STATUS_COUNTERS + 1) != 0)
+    {
+        return -1;
+    }
+    let (mut cost, mut extra) = (mp_cost(rec, cmd), extra);
+    if r::is_monster_slot(slot) || b.globals.script_switches[4] {
+        cost = 0;
+        extra = 0;
+    }
+    if extra.wrapping_add(cost) <= rec.i32_at(r::MP) { cost } else { -1 }
+}
+
 /// MsCalcMagic: whether the record can pay for its command (MP via 78c690, monsters free; the overdrive cost
 /// +0x26 against its charge); keeps the costs at +0x6cc / +0x6cd for the turn's end.
 pub fn can_pay(tables: &BattleTables, b: &mut Battle, record: &[u8], index: usize) -> bool {
@@ -1755,17 +1784,8 @@ pub fn can_pay(tables: &BattleTables, b: &mut Battle, record: &[u8], index: usiz
     let Some((cmd, _)) = command_record(tables, ids) else { return false };
     let rec = b.records.get(slot);
     let od_cost = cmd.u8_at(0x26);
-    // 78c690: an overdrive command needs a full charge (status word 2 bit 10 clear); +0x1c bit 0x20000 not
-    // under the second status counter.
-    let usable = (od_cost == 0
-        || (rec.u8_at(r::OVERDRIVE_MAX) <= rec.u8_at(r::OVERDRIVE) && rec.u16_at(r::STATUS2) & 0x400 == 0))
-        && (cmd.u32_at(damage::command::FLAGS) & 0x2_0000 == 0 || rec.u8_at(r::STATUS_COUNTERS + 1) == 0);
-    let mp = if !usable {
-        -1
-    } else {
-        let cost = if r::is_monster_slot(slot) { 0 } else { mp_cost(rec, &cmd) };
-        if cost <= rec.i32_at(r::MP) { cost } else { -1 }
-    };
+    let _ = rec;
+    let mp = mp_check(b, slot, &cmd, 0);
     let rec = b.records.get_mut(slot);
     rec.set_u8(0x5c0, u8::from(od_cost != 0));
     if mp >= 0 && mp <= rec.i32_at(r::MP) && od_cost <= rec.u8_at(r::OVERDRIVE) {

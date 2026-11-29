@@ -45,6 +45,8 @@ pub struct Body {
     pub org: Option<crate::chr::elements::Mat>,
     /// The parts' alphas Ch_ModelSetAlpha set (the part table's +0x14), by part; none: as the model left it.
     pub part_alpha: Vec<Option<f32>>,
+    /// The parts Ch_ModelSetHide hid (the part table's +0x18 bit 0), by part.
+    pub part_hidden: Vec<bool>,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -210,6 +212,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
+            part_hidden: Vec::new(),
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {

@@ -207,12 +207,16 @@ pub fn escape_place(b: &Battle, slot: usize) -> Vec4 {
     })
 }
 
-/// 796ea0: the record's body's place (one carried by another, +0x43f, is not ported); without a body its battle
-/// place. w is 1.
+/// 796ea0: the record's body's place: a record carried by another (+0x43f) with a body sits at its carrier's
+/// option point +0x441; without a body its battle place. w is 1.
 pub fn body_place(b: &Battle, slot: usize) -> Vec4 {
     let rec = b.records.get(slot);
-    if rec.u8_at(0x43f) != 0xff {
-        log::error!("GAP: battle a carried body's place (Ch_OptposGet on +0x43f) is not ported");
+    let carrier = rec.u8_at(0x43f);
+    if carrier != 0xff && usize::from(carrier) < r::FULL_SLOTS && b.bodies.get(usize::from(carrier)).is_some()
+    {
+        let mut p = option_point(b, usize::from(carrier), usize::from(rec.u8_at(0x441)));
+        p[3] = 1.0;
+        return p;
     }
     let mut p = match b.bodies.get(slot) {
         Some(body) => {
@@ -291,34 +295,106 @@ fn chosen_targets(b: &Battle, targets: u32) -> u32 {
     if n > 1 { marked } else { targets }
 }
 
-/// MsGetChrInfo's values a move reads of a target: 1 its body's place, 4 its width, 0xc its place in the frames
-/// ahead (MsGetMoveTargetDist); the others are not ported.
-fn chr_info(b: &Battle, slot: usize, kind: u32) -> Option<Vec4> {
-    match kind {
-        1 => Some(body_place(b, slot)),
-        4 => Some([width(b, slot), 0.0, 0.0, 0.0]),
-        0xc => Some(move_target_place(b, slot)),
-        3 => {
-            log::error!("GAP: battle a target's height (MsSetChrHeight) is not ported");
-            Some([0.0; 4])
-        }
-        _ => {
-            log::error!("GAP: battle target info {kind} (MsGetChrInfo) is not ported");
-            None
+/// 7956e0: the record's body's place (796ea0), the zero vector for a slot with no record.
+pub fn chr_place(b: &Battle, slot: usize) -> Vec4 {
+    if slot < r::FULL_SLOTS { body_place(b, slot) } else { [0.0; 4] }
+}
+
+/// Ch_OptposGet on a battle body: option point `key` of its last batch (else its draw place, w 1); the zero
+/// vector without a body.
+pub fn option_point(b: &Battle, slot: usize, key: usize) -> Vec4 {
+    let Some(body) = b.bodies.get(slot) else { return [0.0; 4] };
+    match &body.frame {
+        Some(f) => crate::chr::elements::point(&f.points, key, [f.world[12], f.world[13], f.world[14]]),
+        None => {
+            let p = body.chr.pos();
+            [p[0], p[1], p[2], 1.0]
         }
     }
 }
 
-/// 795170: the average of `kind` over the slots of `targets` (each added to a zero vector, then divided by the
-/// count).
-fn average_info(b: &Battle, kind: u32, targets: u32) -> (Vec4, i32) {
+/// The height MsGetChrBottomPos and MsGetChrCameraPos add to a place: half the record's height (MsSetChrHeight)
+/// for a record with +0x505 or in a special formation (DAT c9ce).
+fn raised(b: &Battle, slot: usize, p: &mut Vec4) {
+    if b.records.get(slot).u8_at(0x505) != 0 || b.special() {
+        let h = super::natives::chr_height(b, slot);
+        p[1] = (f64::from(h) * 0.5 + f64::from(p[1])) as f32;
+    }
+}
+
+/// MsGetChrInfo (794060)(slot, kind, option, near): one value of a record, in x or as a point: 1 its body's
+/// place, 2 its facing, 3 its height, 4 its width, 5 its battle place, 6 its battle facing pair, 7 its target
+/// facing nearest `near` (MsGetChrTargetDir), 8 its bottom (MsGetChrBottomPos), 9 its camera place
+/// (MsGetChrCameraPos), 10 its camera height, 0xb its camera width, 0xc its place ahead (MsGetMoveTargetDist),
+/// 0xd its option point `option` less its place. Other kinds give the zero vector and are not counted (false).
+/// (MsGetChrCameraPos's rule for DAT c9dd with +0xdcc 2 is left out: nothing sets c9dd.)
+pub fn chr_info(b: &Battle, slot: usize, kind: u32, option: i32, near_to: f32) -> (Vec4, bool) {
+    let rec = b.records.get(slot);
+    let one = |v: f32| [v, 0.0, 0.0, 0.0];
+    let has = slot < r::FULL_SLOTS;
+    let body = b.bodies.get(slot);
+    let v = match kind {
+        1 => chr_place(b, slot),
+        2 => one(facing(b, slot).unwrap_or(0.0)),
+        3 => one(super::natives::chr_height(b, slot)),
+        4 => one(width(b, slot)),
+        5 => battle_place(b, slot),
+        6 => {
+            let k = 4 * (rec.u8_at(0x511) as i8) as usize;
+            [rec.f32_at(r::DIRECTION + k), rec.f32_at(0x524 + k), 0.0, 0.0]
+        }
+        7 => {
+            let v = match (has, rec.u8_at(0x510)) {
+                (false, _) => 0.0,
+                (true, 0) => rec.f32_at(0x49c),
+                (true, _) => rec.f32_at(0x53c),
+            };
+            one(super::natives::near_angle(near_to, v))
+        }
+        8 if has => {
+            let mut p = body_place(b, slot);
+            raised(b, slot, &mut p);
+            p
+        }
+        9 if has => {
+            if let Some(o) = body.and_then(|b| b.org) {
+                [o[12], o[13], o[14], 1.0]
+            } else {
+                let mut p = body_place(b, slot);
+                raised(b, slot, &mut p);
+                p[3] = 1.0;
+                p
+            }
+        }
+        8 | 9 => [0.0; 4],
+        10 => one(body.map_or(0.0, |body| body.chr.f32(0x4f4) * rec.f32_at(0x3a4))),
+        0xb => one(body.map_or(0.0, |body| body.chr.f32(0x4ec) * rec.f32_at(0x3a8))),
+        0xc => move_target_place(b, slot),
+        0xd => match body {
+            Some(_) => sub(option_point(b, slot, option as usize), chr_place(b, slot)),
+            None => [0.0; 4],
+        },
+        _ => return ([0.0; 4], false),
+    };
+    (v, true)
+}
+
+/// 795170(kind, targets, option): the average of MsGetChrInfo `kind` over the slots of `targets` (each added
+/// to the zero vector; divided by how many it knew), the first slot's x the `near` of the rest; and that count.
+/// Kinds with 0x100 ask a worker instead (MsAtelChrInfo).
+pub fn average_info(b: &Battle, kind: u32, targets: u32, option: i32) -> (Vec4, i32) {
+    if kind & 0x100 != 0 {
+        log::error!("GAP: battle 795170 kind {kind:#x} (MsAtelChrInfo, a worker's own value) is not ported");
+        return ([0.0; 4], 0);
+    }
     let mut sum = [0.0f32; 4];
     let mut n = 0;
+    let mut near_to = None;
     for t in (0..r::FULL_SLOTS).filter(|&t| targets >> t & 1 != 0) {
-        if let Some(v) = chr_info(b, t, kind) {
-            sum = add(sum, v);
-            n += 1;
-        }
+        let (v, known) = chr_info(b, t, kind & 0xff, option, near_to.unwrap_or(0.0));
+        sum = add(sum, v);
+        n += i32::from(known);
+        near_to.get_or_insert(sum[0]);
     }
     if n > 0 {
         let k = n as f32;
@@ -344,9 +420,9 @@ pub fn targets_apart(b: &Battle, slot: usize) -> bool {
 /// MsGetTargetInfo: the record's targets' (+0xdc0, 787900) average `kind`, their width (4) and height (3).
 pub fn target_info(b: &Battle, slot: usize, kind: u32) -> (Vec4, f32, f32) {
     let targets = chosen_targets(b, b.records.get(slot).u32_at(r::TARGETS));
-    let (p, _) = average_info(b, kind, targets);
-    let (w, _) = average_info(b, 4, targets);
-    let (h, _) = average_info(b, 3, targets);
+    let (p, _) = average_info(b, kind, targets, 0);
+    let (w, _) = average_info(b, 4, targets, 0);
+    let (h, _) = average_info(b, 3, targets, 0);
     (p, w[0], h[0])
 }
 

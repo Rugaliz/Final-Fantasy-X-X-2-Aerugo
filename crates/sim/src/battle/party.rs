@@ -609,7 +609,7 @@ pub fn auto_potion(b: &mut Battle, save: &mut [u8], slot: u8, attacker: u8) {
 }
 
 /// Any command id's record (79a4b0 for the ids that have one: items, commands, the monsters' magic).
-fn any_command(b: &Battle, id: u32) -> Option<Vec<u8>> {
+pub(super) fn any_command(b: &Battle, id: u32) -> Option<Vec<u8>> {
     let t = b.tables.as_ref()?;
     super::hits::command_record(t, &[id as u8, (id >> 8) as u8, 0xff, 0]).map(|(c, _)| c)
 }
@@ -639,6 +639,34 @@ fn own_side(slot: u8, targets: u32) -> bool {
     (0..r::FULL_SLOTS)
         .find(|&s| targets >> s & 1 != 0)
         .is_none_or(|s| r::is_monster_slot(s) == r::is_monster_slot(usize::from(slot)))
+}
+
+/// MsGetChrGroup: the record's group (+0x504 & 7; 0 past the records).
+pub(super) fn chr_group(b: &Battle, s: usize) -> u8 {
+    if s < r::FULL_SLOTS { b.records.get(s).u8_at(0x504) & 7 } else { 0 }
+}
+
+/// 799790(slot, id, side): the slots the command can reach (MsGetCommandTarget2) on a side: negative, the
+/// command's own (+0x1a bit 1 clear: the user's); with 0x200 the low byte as the target expression; else 0 the
+/// other side, 1 the user's (swapped for a monster). With 0x100 the user itself is left out.
+pub(super) fn reach_targets(b: &Battle, slot: u8, id: u32, side: i32) -> u32 {
+    let Some(cmd) = any_command(b, id) else { return 0 };
+    let mut side = side;
+    let target = if side < 0 {
+        side = i32::from(!cmd.u8_at(0x1a) >> 1 & 1);
+        None
+    } else if side & 0x200 != 0 {
+        Some(side & 0xff)
+    } else {
+        None
+    };
+    let target = target.unwrap_or_else(|| {
+        let own = side as u8 != 0;
+        let monster = r::is_monster_slot(usize::from(slot));
+        i32::from(if monster { !own } else { own }) - 0xf
+    });
+    let m = super::hits::reachable(b, usize::from(slot), target, &cmd, id);
+    if side >= 0 && side & 0x100 != 0 { m & !(1 << (slot & 0x1f)) } else { m }
 }
 
 /// MsGetCommandTarget: one group (+0x504 & 7) of `targets` drawn (stream 5), all of it.
@@ -674,7 +702,7 @@ fn random_group(b: &Battle, targets: u32, random: &mut RngStreams) -> u32 {
 /// 7996d0: new targets for a command (`own`: on the user's side; `None` the command's +0x1a bit 1 decides): those
 /// it can reach there (MsGetCommandTarget2), then by +0x1a bits 2–3: 0 one drawn (stream 4), 1 a group, 3 the
 /// user itself, 2 all of them.
-fn retarget(b: &mut Battle, slot: u8, id: u32, own: Option<bool>, random: &mut RngStreams) -> u32 {
+pub(super) fn retarget(b: &mut Battle, slot: u8, id: u32, own: Option<bool>, random: &mut RngStreams) -> u32 {
     let Some(cmd) = any_command(b, id) else { return 0 };
     let own = own.unwrap_or(!cmd.u8_at(0x1a) >> 1 & 1 != 0);
     let monster = r::is_monster_slot(usize::from(slot));
@@ -685,8 +713,18 @@ fn retarget(b: &mut Battle, slot: u8, id: u32, own: Option<bool>, random: &mut R
             if mask == 0 {
                 return 0;
             }
-            let (_, pick) =
-                super::natives::filter_by_stat(b, slot, mask as i32, 0x5c, 4, 0, true, true, Some(random));
+            let (_, pick) = super::natives::filter_by_stat(
+                b,
+                slot,
+                mask as i32,
+                0x5c,
+                4,
+                0,
+                true,
+                true,
+                Some(random),
+                None,
+            );
             1 << (pick & 0x1f)
         }
         1 => random_group(b, mask, random),

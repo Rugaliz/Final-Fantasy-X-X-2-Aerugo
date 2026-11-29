@@ -11,7 +11,7 @@ use super::Battle;
 use super::records::{self as r, Fields, clamp};
 
 /// Battle state the natives read and write beside the records.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BattleGlobals {
     /// A hit was reflected in this command (DAT c9fa; 78ba70 sets it, MsMagicEffectEnd clears it).
     pub reflected: bool,
@@ -49,14 +49,12 @@ pub struct BattleGlobals {
     pub camera_end_owed: bool,
     /// The scene's focus switch (Sg_EnFocus, DAT 130076c): MsScreenFocusResetAll turns it off.
     pub scene_focus: bool,
-    /// Battle frames since the last command's end (DAT c900: MsBattleProcess counts, MsMagicEffectEnd clears;
     /// The switches native 707d sets by its first argument (1 DAT a8f9, 2 a8f8 and a8f9, 3 a8fa, 4 a901, 5 a90c,
     /// 6..9 a908..a90b, 12 a8f8, 13 a90d, 14 a90e, …): index by that argument.
     pub script_switches: [bool; 0x20],
     /// A visibility part 3 changed (DAT c9fe, 7967a0): 795c70 clears it and runs 7967c0(1).
     pub visibility_refresh_owed: bool,
-    /// A counter the scripts add to through stat 0x111 (DAT 1130834, kept in 0..255).
-    pub stat_counter: i32,
+    /// Battle frames since the last command's end (DAT c900: MsBattleProcess counts, MsMagicEffectEnd clears;
     /// 70f0 reads).
     pub command_frames: i32,
     /// A script keeps the end camera for the battle's end (DAT ca13, 711b): MsMagicEffectEnd then runs it even
@@ -129,6 +127,71 @@ pub struct BattleGlobals {
     pub learned_command: u16,
     /// The command choice's GAP has been reported.
     pub choice_reported: bool,
+    /// The facing turn's rate MsCalcChrDir reads (DAT bde4: 0.5 at the start, 7004).
+    pub chr_dir_rate: f32,
+    /// The battle's effect switch (DAT a8fc, 7011; MsEffectStart and MsEffectFree keep it).
+    pub effect_switch: u8,
+    /// The record an effect waits on and its motion (DAT ca08 / ca09; MsCheckStartEffect, 7878a0).
+    pub waiting_slot: u8,
+    pub waiting_motion: u8,
+    /// The reels' results (DAT be80, four of four bytes: MsActReCommand; MsSetReelResult writes them).
+    pub reel_results: [[u8; 4]; 4],
+    /// The three move splines (DAT 1136418 counts, 1136428 + n · 0x210 the points from +0x10; MsMoveSplineSet,
+    /// MsMoveSplineRegist).
+    pub spline_counts: [i32; 3],
+    pub splines: [[[f32; 4]; 0x21]; 3],
+    /// The item the command running takes (DAT c948; 7904b0 counts one fewer of it).
+    pub item_in_use: u16,
+    /// A number 7a8ad0's rolls pass for (DAT 1136410: 70fa; 0 none).
+    pub forced_roll: u32,
+    /// The move-away state 7a8f20 clears (DAT 11363c0..11363e4).
+    pub away_state: [u32; 10],
+    /// The shout state (DAT c022; 7081 waits for 1).
+    pub shout_state: u8,
+    /// The record whose command the cue last read (DAT c9e2, MsBtlReadManage; −1 at the start).
+    pub last_read: u8,
+    /// The battle voice's id (DAT c8f0, MsVoiceSetID).
+    pub voice_id: u32,
+    /// The target display switch (DAT c9de: MsSetBtlTarget reads it, MsMagicEffectEnd clears it).
+    pub target_display: bool,
+    /// The battle's hide switch (DAT ca06, 70d8; 788dd0 reads it).
+    pub hide_switch: bool,
+    /// The battle's monster rule (DAT c9dc, 783020).
+    pub monster_rule: u8,
+    /// The battle's frame limit (DAT c8fc, −1 at the start; MsBattleProcess counts it down).
+    pub frame_limit: i32,
+    /// The targets 70ff keeps (DAT c8d0; 7ae2e0 reads them).
+    pub kept_targets: u32,
+    /// The battle config's switch (DAT a905, the config screen's).
+    pub config_switch: u8,
+    /// The command buffer (DAT 1136070 count, 1136074 + n · 6; MsComBufRegist, 8 at most).
+    pub command_buf: Vec<[u16; 3]>,
+    /// The stone moves left (DAT ca0d: MsStoneMove counts up, 710c down).
+    pub stone_moves: i8,
+    /// The end's voice (DAT c94e, 0x29e at the start; MsVoiceStanby reads it).
+    pub end_voice: u16,
+    /// The end rule's count (DAT ca15: MsInsertCommandCue counts, MsMagicEffectEnd clears).
+    pub end_rule: u8,
+    /// The numbers list (DAT 11363f0, 16; 11363ec the count, 11363ed the next to read).
+    pub numbers: [u16; 0x10],
+    pub numbers_count: u8,
+    pub numbers_read: u8,
+    /// 707d 0x19's byte (DAT a923).
+    pub switch_byte: u8,
+    /// The last battle sound asked for (DAT c8e4, MsRegSEplay plays a sound only once in a row).
+    pub last_sound: u32,
+    /// The last shout sound (DAT c8e0, 706c).
+    pub last_shout: u32,
+    /// The special battle's mode (DAT a8e6, 79de60: 1–3; 0 none).
+    pub special_mode: u8,
+    /// The ball spline's target point (DAT 1136ac4, MsSetBallSplineInit).
+    pub ball_target: [f32; 4],
+    /// 70a2's wait (DAT 11363e8).
+    pub reg_motion_wait: bool,
+    /// The battle's script buffer (DAT be98 / be9c, 70e3).
+    pub script_buffer: Option<Vec<u8>>,
+    /// Gaps already reported once.
+    pub gaps: std::collections::BTreeSet<&'static str>,
     /// Stat ids already reported as not ported.
     pub reported: std::collections::BTreeSet<(bool, i32)>,
 }
@@ -182,7 +245,6 @@ impl Default for BattleGlobals {
             scene_focus: false,
             command_frames: 0,
             script_switches: [false; 0x20],
-            stat_counter: 0,
             visibility_refresh_owed: false,
             end_camera_kept: false,
             end_camera_deferred: false,
@@ -191,6 +253,40 @@ impl Default for BattleGlobals {
             fall_looks: 0,
             event_effect_state: 0,
             last_fallen: 0,
+            chr_dir_rate: 0.5,
+            effect_switch: 0,
+            waiting_slot: 0,
+            waiting_motion: 0,
+            reel_results: [[0; 4]; 4],
+            spline_counts: [0; 3],
+            splines: [[[0.0; 4]; 0x21]; 3],
+            item_in_use: 0,
+            forced_roll: 0,
+            away_state: [0; 10],
+            shout_state: 0,
+            last_read: 0xff,
+            voice_id: 0,
+            target_display: false,
+            hide_switch: false,
+            monster_rule: 0,
+            frame_limit: -1,
+            kept_targets: 0,
+            config_switch: 0,
+            command_buf: Vec::new(),
+            stone_moves: 0,
+            end_voice: 0x29e,
+            end_rule: 0,
+            numbers: [0; 0x10],
+            numbers_count: 0,
+            numbers_read: 0,
+            switch_byte: 0,
+            last_sound: 0,
+            last_shout: 0,
+            special_mode: 0,
+            ball_target: [0.0; 4],
+            reg_motion_wait: false,
+            script_buffer: None,
+            gaps: Default::default(),
             reported: Default::default(),
         }
     }
@@ -250,12 +346,12 @@ pub mod stat {
 }
 
 /// The combatant slot a worker stands for (0xff none).
-fn own_slot(b: &Battle, c: &NativeCall<'_>) -> u8 {
+pub(super) fn own_slot(b: &Battle, c: &NativeCall<'_>) -> u8 {
     b.worker_slots.get(c.worker).copied().unwrap_or(0xff)
 }
 
 /// MsBtlChrNumCheck.
-fn has_record(slot: usize) -> bool {
+pub(super) fn has_record(slot: usize) -> bool {
     slot < r::FULL_SLOTS
 }
 
@@ -571,7 +667,14 @@ pub fn get_stat_counted(b: &mut Battle, slot: u8, stat: i32, target: i32, save: 
             0x110 => {
                 sum = sum.wrapping_add((f64::from(chr_height(b, s)).trunc() as i64 as i32).wrapping_mul(100))
             }
-            0x111 => sum = sum.wrapping_add(b.globals.stat_counter),
+            0x111 => match save {
+                Some(save) => {
+                    sum = sum.wrapping_add(save.u32_at(crate::items::offset::BATTLE_COUNTER) as i32)
+                }
+                None => {
+                    log::error!("GAP: battle stat 0x111 (the save's counter) read without the save image")
+                }
+            },
             0x112 => sum = sum.wrapping_add(b.globals.paid_gil),
             0x113 => {
                 if let Some(w) = rewards_of(b, s)
@@ -851,6 +954,7 @@ pub fn filter_by_stat(
     as_bits: bool,
     pick: bool,
     random: Option<&mut crate::field::rng_streams::RngStreams>,
+    save: Option<&[u8]>,
 ) -> (u32, u8) {
     let mask = if as_bits { targets as u32 } else { select(b, slot, targets, false, true) };
     let invert = mode & 0x80 != 0;
@@ -861,7 +965,7 @@ pub fn filter_by_stat(
         if mask >> s & 1 == 0 {
             continue;
         }
-        let (counted, value) = get_stat_counted(b, slot, stat, s as i32, None);
+        let (counted, value) = get_stat_counted(b, slot, stat, s as i32, save);
         last = count;
         if (counted == 0) != invert {
             continue;
@@ -1074,7 +1178,11 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
                     body.chr.set_f32(at, ((f64::from(value as f32) / 100.0) as f32 as f64 / k) as f32);
                 }
             }
-            0x111 => b.globals.stat_counter = clamp(b.globals.stat_counter.wrapping_add(value), 0, 0xff),
+            0x111 => {
+                let at = crate::items::offset::BATTLE_COUNTER;
+                let v = clamp((save.u32_at(at) as i32).wrapping_add(value), 0, 0xff);
+                save.set_u32(at, v as u32);
+            }
             0x112 => b.globals.paid_gil = value,
             0x117 => {
                 let rec = b.records.get_mut(s);
@@ -2448,6 +2556,16 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
 /// 7a9150: a timed move of the worker's record (lower, extra, short, slow down, speed up, frames, start, kind
 /// popped from the top); none with no frames.
 fn timed_move(b: &mut Battle, c: &mut NativeCall<'_>, marks: bool) -> Value {
+    if timed_move_with(b, c, 0.0) && marks {
+        let slot = usize::from(own_slot(b, c));
+        b.records.get_mut(slot).set_u8(0x418, 1);
+    }
+    Value::Int(0)
+}
+
+/// 7a9150(…, last): the timed move's arguments popped (lower, extra, short, slow down, speed up, frames, start,
+/// kind) and the move set with `last` as its final argument; whether it was (a record and frames).
+pub(super) fn timed_move_with(b: &mut Battle, c: &mut NativeCall<'_>, last: f32) -> bool {
     let lower = c.stack.pop_float();
     let extra = c.stack.pop_float();
     let short = c.stack.pop_float();
@@ -2458,16 +2576,54 @@ fn timed_move(b: &mut Battle, c: &mut NativeCall<'_>, marks: bool) -> Value {
     let kind = c.stack.pop_int();
     let slot = usize::from(own_slot(b, c));
     if !has_record(slot) || frames < 1 {
-        return Value::Int(0);
+        return false;
     }
     let other = b.records.get(slot).u8_at(0x416);
     super::moves::set_move(
-        b, slot, kind as u8, other, start, frames, speed_up, slow, short, extra, lower, 0.0,
+        b, slot, kind as u8, other, start, frames, speed_up, slow, short, extra, lower, last,
     );
-    if marks {
-        b.records.get_mut(slot).set_u8(0x418, 1);
+    true
+}
+
+/// 7a9a40(slot, kind): how far the record's body is from the move point of `kind`, less the point's own
+/// distance.
+pub(super) fn move_point_distance(b: &Battle, s: usize, kind: u8) -> f32 {
+    let (point, away) = super::places::move_point(b, s, kind);
+    let here = super::places::body_place(b, s);
+    super::places::length(super::places::sub(here, point)) - away
+}
+
+/// 796070: the record's gravity mode (+0x34; its body's height mode); the old one (1 past the records).
+pub(super) fn set_gravity_mode(b: &mut Battle, s: usize, mode: i32) -> i32 {
+    if s >= r::FULL_SLOTS {
+        return 1;
     }
-    Value::Int(0)
+    let old = b.records.get(s).u8_at(r::GRAVITY_MODE) as i8;
+    b.records.get_mut(s).set_u8(r::GRAVITY_MODE, mode as u8);
+    if let Some(body) = b.bodies.get_mut(s) {
+        body.chr.set_u8(crate::chr::HEIGHT_MODE, mode as u8);
+    }
+    i32::from(old)
+}
+
+/// A gap reported once per battle.
+pub(super) fn gap_once(b: &mut Battle, what: &'static str) {
+    if b.globals.gaps.insert(what) {
+        log::error!("GAP: battle {what}");
+    }
+}
+
+/// MsRegSEplay (7a0100)(slot, sound): a battle sound on the slot (7a0a30 kind 3), not twice in a row (DAT
+/// c8e4); its id with bit 31, 0 for none or a repeat. The sounds are not played.
+pub(super) fn reg_sound(b: &mut Battle, slot: u8, sound: u32) -> u32 {
+    let id = sound | 0x8000_0000;
+    if sound == 0 || b.globals.last_sound == id {
+        return 0;
+    }
+    gap_once(b, "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played");
+    log::trace!("battle: sound {sound:#x} on slot {slot:#x}");
+    b.globals.last_sound = id;
+    id
 }
 
 /// A byte of the worker's own record (0 without one).
@@ -2478,7 +2634,7 @@ fn own_byte(b: &Battle, c: &NativeCall<'_>, at: usize) -> Value {
 
 /// btl_get_chr_fstat (7b2c90): the record's motion distances and speeds, 9 the model parameter; the start
 /// distance, the offset and the model parameter are 10 more when the next hit of its command missed (result 1).
-fn get_float_stat(b: &Battle, slot: u8, stat: i32) -> f32 {
+pub(super) fn get_float_stat(b: &Battle, slot: u8, stat: i32) -> f32 {
     let s = usize::from(slot);
     if !has_record(s) {
         return 0.0;
@@ -2507,7 +2663,7 @@ fn get_float_stat(b: &Battle, slot: u8, stat: i32) -> f32 {
 
 /// btl_set_chr_fstat (7b4a90): the record's motion distances and speeds; 9 the model parameter (the model's
 /// own copy is not set, 0082b880).
-fn set_float_stat(b: &mut Battle, slot: u8, stat: i32, v: f32) {
+pub(super) fn set_float_stat(b: &mut Battle, slot: u8, stat: i32, v: f32) {
     const AT: [usize; 9] = [
         r::ATTACK_START_DISTANCE,
         r::ATTACK_OFFSET,
@@ -2648,7 +2804,7 @@ fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {
     Value::Int(first)
 }
 
-fn call(f: fn(&mut Battle, &mut NativeCall<'_>) -> Value) -> Native<Battle> {
+pub(super) fn call(f: fn(&mut Battle, &mut NativeCall<'_>) -> Value) -> Native<Battle> {
     Native { init: None, wait: None, result: Some(f) }
 }
 
@@ -2728,6 +2884,7 @@ pub fn select_first(b: &Battle, slot: u8, target: i32) -> i32 {
 
 /// Register the battle natives ported so far.
 pub fn register(n: &mut Natives<Battle>) {
+    super::script_calls::register(n);
     // 701e(a, b): how many slots both target expressions name (a remaster rule for magic 0x92 on three maps
     // clears DAT 12fb7e0 when none; that flag is not kept here).
     n.register(
@@ -2800,9 +2957,7 @@ pub fn register(n: &mut Natives<Battle>) {
                 return Value::Float(0.0);
             }
             let s = usize::from(slot);
-            let (point, away) = super::places::move_point(b, s, kind as u8);
-            let here = super::places::body_place(b, s);
-            Value::Float(super::places::length(super::places::sub(here, point)) - away)
+            Value::Float(move_point_distance(b, s, kind as u8))
         }),
     );
     // 7031: the record's motion script runs (+0x432).
@@ -3392,7 +3547,7 @@ pub fn register(n: &mut Natives<Battle>) {
         call(|b, c| {
             let stat = c.stack.pop_int();
             let slot = own_slot(b, c);
-            Value::Int(get_stat(b, slot, stat, target::SELF))
+            Value::Int(get_stat_saved(b, slot, stat, target::SELF, &c.memory.global[0]))
         }),
     );
     n.register(
@@ -3743,7 +3898,7 @@ pub fn register(n: &mut Natives<Battle>) {
             let stat = c.stack.pop_int();
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
-            Value::Int(get_stat(b, slot, stat, target))
+            Value::Int(get_stat_saved(b, slot, stat, target, &c.memory.global[0]))
         }),
     );
     // 7018(target, stat, value).
@@ -3768,10 +3923,12 @@ pub fn register(n: &mut Natives<Battle>) {
             let stat = c.stack.pop_int();
             let targets = c.stack.pop_int();
             let slot = own_slot(b, c);
-            let (m, _) = filter_by_stat(b, slot, targets, stat::NOT_FALLEN, 5, 0, false, false, None);
-            let (m, _) = filter_by_stat(b, slot, m as i32, 0x52, 5, 0, true, false, None);
+            let save = Some(&c.memory.global[0][..]);
+            let (m, _) = filter_by_stat(b, slot, targets, stat::NOT_FALLEN, 5, 0, false, false, None, save);
+            let (m, _) = filter_by_stat(b, slot, m as i32, 0x52, 5, 0, true, false, None, save);
             let mut random = std::mem::take(&mut b.random);
-            let (m, picked) = filter_by_stat(b, slot, m as i32, stat, 4, mode, true, true, Some(&mut random));
+            let (m, picked) =
+                filter_by_stat(b, slot, m as i32, stat, 4, mode, true, true, Some(&mut random), save);
             b.random = random;
             if has_record(usize::from(slot)) {
                 b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, m);
@@ -4191,11 +4348,12 @@ pub fn register(n: &mut Natives<Battle>) {
                 && rec.u16_at(r::STATUS2) >> 8 & 1 == 0
                 && (rec.u8_at(0x5cb) != 0 || status & 0x400 == 0)
                 && status & 0x800 == 0;
-            if !can_act {
+            // (DAT a8fa, 707d's switch 3, stops it.)
+            if !can_act || b.globals.script_switches[3] {
                 return Value::Int(0);
             }
             let targets = select(b, slot, target, false, true);
-            super::commands::script_command(b, slot, command, targets);
+            super::commands::script_command_with(b, slot, command, targets, false, -1);
             Value::Int(1)
         }),
     );

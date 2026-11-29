@@ -50,6 +50,10 @@ pub struct Commands {
     pub effect_id: u32,
     pub program_window: bool,
     pub window_fade: u8,
+    /// What 7ac9c0 asked of the command record the scripts fill: a counter is inserted even when its attacker
+    /// is not a counter's (DAT 1136a6c) and the inserted command's priority (DAT 1136a70; 0 unless asked).
+    pub insert_always: bool,
+    pub insert_priority: u8,
     /// Copycat failed for the command running (MsBtlReadManage's local_18: nothing to copy, or its items gone).
     pub copy_failed: bool,
 }
@@ -66,6 +70,8 @@ impl Default for Commands {
             overdrive_result: None,
             limit_window: None,
             copy_failed: false,
+            insert_always: false,
+            insert_priority: 0,
             effect: None,
             effect_id: 0,
             program_window: false,
@@ -95,7 +101,31 @@ pub fn run_reactions(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut 
     while !b.reactions.is_empty() {
         for (slot, by, entry, kind) in std::mem::take(&mut b.reactions) {
             action_request(scripts, b, globals, slot, by, entry, false, Some(kind));
+            request_tail(b, &mut globals[0], slot, by, kind);
         }
+    }
+}
+
+/// MsActionRequest's end for a request with no record to copy into: what the scripts filled joins the cue (kind
+/// 0, 792d60) or, for a counter (kind 1), cuts in after its attacker (MsInsertBtlCommand with the priority the
+/// scripts gave) when there is none, the scripts asked for it, or the attacker's own command is not a counter
+/// and the record has no counter queued (MsCheckCommandCue).
+fn request_tail(b: &mut Battle, save: &mut [u8], slot: u8, by: u8, kind: u8) {
+    let filled = b.commands.from_scripts;
+    if filled[command::SET] == 0 || kind > 1 {
+        return;
+    }
+    if kind == 0 {
+        queue_command(b, save, &filled, 0, 0);
+        return;
+    }
+    let free = by == 0xff
+        || b.commands.insert_always
+        || (b.records.get(usize::from(by)).u8_at(r::CUE_KIND) == 0
+            && !b.commands.cue.iter().any(|c| c[command::SLOT] == slot && c[command::KIND] == 1));
+    if free {
+        let priority = b.commands.insert_priority;
+        super::party::insert_battle_command(b, save, &filled, priority, 1, by);
     }
 }
 
@@ -170,6 +200,8 @@ pub fn action_request(
     if kind.is_some() {
         b.commands.from_scripts = [0; COMMAND_SIZE];
         b.commands.from_scripts[command::SLOT] = slot;
+        b.commands.insert_priority = 0;
+        b.commands.insert_always = false;
     }
     log::trace!("battle action {entry} for slot {slot:#x}: 7acb00 and 7979d0 are not run");
     let worker = if r::is_monster_slot(usize::from(slot)) {
@@ -207,6 +239,10 @@ pub fn action_request(
         }
         None => false,
     };
+    // MsActionRequest's end: the entries below 9 also run the record's motion entry (7a07b0).
+    if entry < 9 {
+        super::effects::motion_entry(scripts, b, globals, slot, entry);
+    }
     b.commands.action_kind = None;
     ran
 }
@@ -1110,6 +1146,19 @@ pub fn delete_input(
 /// the command's +0x1a bit 6) are kept; with any, the command is added to the record and the record's targets
 /// set (btl_set_targets).
 pub fn script_command(b: &mut Battle, slot: u8, id: u16, targets: u32) -> bool {
+    script_command_with(b, slot, id, targets, false, -1)
+}
+
+/// 7ac9c0 with its last two arguments: with a command found, a priority not negative becomes the inserted
+/// command's (DAT 1136a70), and once targets are kept `always` is kept for the counter's insert (DAT 1136a6c).
+pub fn script_command_with(
+    b: &mut Battle,
+    slot: u8,
+    id: u16,
+    targets: u32,
+    always: bool,
+    priority: i32,
+) -> bool {
     let Some(tables) = b.tables.clone() else { return false };
     let record = &mut b.commands.from_scripts;
     if b.commands.action_kind.is_none() || record[command::SLOT] != slot || record[command::SET] >= 4 {
@@ -1120,6 +1169,9 @@ pub fn script_command(b: &mut Battle, slot: u8, id: u16, targets: u32) -> bool {
     record.set_u16(10 + n * 0x10, 0);
     let ids = [id as u8, (id >> 8) as u8, 0, 0];
     let Some((cmd, _)) = super::hits::command_record(&tables, &ids) else { return false };
+    if priority >= 0 {
+        b.commands.insert_priority = priority as u8;
+    }
     let any_state = cmd.u16_at(0x1a) >> 6 & 1 != 0;
     let mut kept = 0u32;
     for s in 0..r::FULL_SLOTS {
@@ -1140,6 +1192,7 @@ pub fn script_command(b: &mut Battle, slot: u8, id: u16, targets: u32) -> bool {
     }
     b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, kept);
     b.commands.from_scripts[command::SET] += 1;
+    b.commands.insert_always = always;
     true
 }
 
