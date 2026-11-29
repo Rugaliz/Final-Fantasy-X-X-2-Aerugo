@@ -271,7 +271,7 @@ fn reset_motion_disable(rec: &mut [u8]) -> bool {
 }
 
 /// MsEffectEndMotion(slot, how): a record held in its effect motion is let go: its move flag off (unless `how`
-/// is 3); 1 / 6 set +0x449 and clear +0x41c; 4 (+0x44f: 1 for a summoner, else 2; not ported) and 0 / 3 / 5 (+0x44f 3) end
+/// is 3); 1 / 6 set +0x449 and clear +0x41c; 4 (+0x44f: 1 for an aeon, else 2) and 0 / 3 / 5 (+0x44f 3) end
 /// in motion 0 — 8 while it falls (+0x436); +0x450 cleared and its weak state recomputed.
 pub fn end_motion(
     scripts: &mut BattleScripts,
@@ -295,7 +295,9 @@ pub fn end_motion(
             false
         }
         4 => {
-            log::error!("GAP: battle MsEffectEndMotion 4's summoner check (MsGetRamChrSummon) is not ported");
+            // +0x44f: 1 for an aeon (MsGetRamChrSummon: +0x590 bit 2), else 2.
+            let aeon = rec.u8_at(r::ROM_FLAGS) >> 2 & 1 != 0;
+            rec.set_u8(0x44f, if aeon { 1 } else { 2 });
             true
         }
         0 | 3 => true,
