@@ -188,26 +188,49 @@ pub struct EgoFile {
     pub screen: u32,
     pub view: u32,
     pub view_copy: u32,
-    /// The fog limit kept (0xc58) to be put back; the light level last set (four floats).
+    /// The fog limit kept (0xc58) to be put back; the light level last set (four floats); the light blocks the
+    /// colour ramps' set-up sets to 1 (three of four floats; 0: none).
     pub fog: u32,
     pub light: u32,
+    pub lights: [u32; 3],
+    /// The parts' matrix's place, angle and scale nodes.
+    pub parts_place: u32,
+    pub parts_angles: u32,
+    pub parts_scale: u32,
+    /// The targets (the attacker, their count, their slots, their battle places, the attacker's ground; 0 for a
+    /// file that keeps none).
+    pub attacker: u32,
+    pub target_count: u32,
+    pub targets: u32,
+    pub places: u32,
+    pub ground: u32,
+    /// A task file's task and its job (0: not one).
+    pub task: u32,
+    pub job: u32,
 }
+
+/// Where the target lists the engine gives (MsGetTargetList: the record's +0xd40) live: 0x20 bytes a slot.
+pub const TARGET_LISTS: u32 = 0x7e90_0000;
 
 /// The files whose own code is ported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dll {
     /// 0076 Fire.
     Fire,
+    /// A file whose start adds one task (the job its own; 0405's shape).
+    Task,
 }
 
 /// The ported files.
 pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
-    let dll = match magic {
-        76 => Dll::Fire,
-        _ => return None,
-    };
     let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
     let file = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
+    let dll = match magic {
+        76 => Dll::Fire,
+        // A task file whose job is ported.
+        _ if file.task != 0 && super::ego_files::burst_a_values(magic).is_some() => Dll::Task,
+        _ => return None,
+    };
     Some((
         EgoLayout { magic, classes, file, dll },
         super::driver::Layout {
@@ -225,11 +248,13 @@ pub struct Ego {
     pub layout: EgoLayout,
     /// The classes and engine calls reported as gaps (once each).
     pub gaps: Vec<String>,
+    /// The particle group the start bound.
+    pub group: u32,
 }
 
 impl Ego {
     pub fn new(layout: EgoLayout) -> Ego {
-        Ego { layout, gaps: Vec::new() }
+        Ego { layout, gaps: Vec::new(), group: 0 }
     }
 }
 
@@ -521,7 +546,7 @@ impl Ctx<'_, '_, '_> {
             return;
         };
         match class {
-            Class::Node | Class::Vec | Class::IVec | Class::Mat => {
+            Class::Node | Class::Vec | Class::IVec | Class::Mat | Class::Tgts => {
                 self.children_first(w);
             }
             Class::Ctrl => {
@@ -763,9 +788,7 @@ impl Ctx<'_, '_, '_> {
 
     /// A task's job: a function of the file.
     fn call(&mut self, f: u32, task: u32, data: u32) {
-        match self.eg.layout.dll {
-            Dll::Fire => super::ego_files::fire_job(self, f, task, data),
-        }
+        super::ego_files::job(self, f, task, data);
     }
 
     // Matrices.
@@ -1351,7 +1374,114 @@ impl Ctx<'_, '_, '_> {
         self.set_u32(n + 0x2c, flags & !1);
     }
 
+    // Targets.
+
+    /// The engine's target list of `slot` (MsGetTargetList: its slots in the record's +0xd40) at its place, and
+    /// the count.
+    pub fn target_list(&mut self, slot: u8) -> (u32, u32) {
+        let list = self.h.api.as_deref_mut().map_or(Vec::new(), |x| x.target_list(slot));
+        let at = TARGET_LISTS + u32::from(slot & 0x1f) * 0x20;
+        for (k, &t) in list.iter().enumerate().take(0x20) {
+            self.set_u8(at + k as u32, t);
+        }
+        (at, list.len() as u32)
+    }
+
+    /// EgoTgts's construction (10006000 in 0405): `slot`'s targets (+0x4e0 the list, +0x4dc the count), an EgoChr
+    /// for each at +0x1c + i·0x98 under `parent` (+0x4e4 / +0x4ec kept).
+    pub fn tgts_init(&mut self, n: u32, parent: u32, slot: u32, keep: u32, flags: u8) {
+        self.node_init(n, Class::Tgts, parent);
+        self.set_u32(n + 0x4e4, keep);
+        self.set_u8(n + 0x4ec, flags);
+        self.set_u32(n + 0x4e8, slot);
+        let (list, count) = self.target_list(slot as u8);
+        self.set_u32(n + 0x4dc, count);
+        self.set_u32(n + 0x4e0, list);
+        for i in 0..count {
+            let t = u32::from(self.u8(list + i));
+            self.chr_init(n + 0x1c + i * 0x98, parent, t, 0);
+        }
+    }
+
     // Lights.
+
+    /// The light blocks set up (10001b60 in 0405): each block's four floats 1, the fog limit kept (0xc58).
+    fn light_init(&mut self) {
+        let f = self.eg.layout.file;
+        if f.lights.contains(&0) {
+            self.gap("the colour ramps' light blocks (this file keeps none)");
+            return;
+        }
+        for k in 0..4 {
+            for b in f.lights {
+                self.set_f32(b + 4 * k, 1.0);
+            }
+        }
+        let fog = self.h.api.as_deref().map_or(0.0, |x| x.fog_limit());
+        self.set_f32(f.fog, fog);
+    }
+
+    /// EgoBgVal's construction (10001340 in 0405): the light blocks; the background colour kept (+0x8c, 0x52c),
+    /// the scene's second colour kept as floats (+0x7c, 0x8b8), multipliers and offsets 1 and still, the multipliers set
+    /// (0x584), display flag 4 set; eased (flag 1) at 1 a frame, done (+0xa0) 1, the threshold 0.005.
+    pub fn colour_init(&mut self, n: u32, parent: u32) {
+        self.node_init(n, Class::BgVal, parent);
+        self.light_init();
+        let back = self.h.api.as_deref().map_or([0; 4], |x| x.back_colour());
+        for (k, v) in back.iter().enumerate() {
+            self.set_u32(n + 0x8c + 4 * k as u32, *v as u32);
+        }
+        // 0x8b8 (908980): the scene's second colour (DAT 18df140, 0xa74's), kept as floats.
+        self.gap("0x8b8 (908980): the scene's second colour (DAT 18df140) kept by a colour ramp");
+        for k in 0..4 {
+            self.set_f32(n + 0x7c + 4 * k, 0.0);
+        }
+        for k in 0..4 {
+            let at = 4 * k;
+            self.set_f32(n + 0x1c + at, 1.0);
+            self.set_f32(n + 0x2c + at, 1.0);
+            self.set_f32(n + 0x3c + at, 0.0);
+            self.set_f32(n + 0x4c + at, 1.0);
+            self.set_f32(n + 0x5c + at, 1.0);
+            self.set_f32(n + 0x6c + at, 0.0);
+        }
+        let m = self.vec(n + 0x1c);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_colour_mul(m);
+            api.display_set(4);
+        }
+        self.set_u32(n + 0xac, 1);
+        self.set_f32(n + 0xa4, 1.0);
+        self.set_f32(n + 0xa8, f32::from_bits(0x3ba3_d70a));
+        self.set_f32(n + 0xa0, 1.0);
+    }
+
+    /// A colour ramp started (the files' inlined 10006790): by `k` a frame from where it is to its targets.
+    pub fn colour_ramp(&mut self, n: u32, k: f32) {
+        let f = self.u32(n + 0xac) & !1;
+        self.set_u32(n + 0xac, f);
+        self.colour_steps(n, k);
+    }
+
+    /// A colour ramp to its end (the files' inlined 10006870): as [`Ctx::colour_ramp`], ending at `end`.
+    pub fn colour_ramp_end(&mut self, n: u32, k: f32, end: f32) {
+        self.colour_steps(n, k);
+        let f = self.u32(n + 0xac) & !1 | 4;
+        self.set_u32(n + 0xac, f);
+        self.set_f32(n + 0xa4, end);
+    }
+
+    fn colour_steps(&mut self, n: u32, k: f32) {
+        self.set_f32(n + 0x9c, k);
+        self.set_f32(n + 0xa0, 0.0);
+        for c in 0..4 {
+            let at = 4 * c;
+            let a = self.f32(n + 0x2c + at) - self.f32(n + 0x1c + at);
+            self.set_f32(n + 0x3c + at, a);
+            let b = self.f32(n + 0x5c + at) - self.f32(n + 0x4c + at);
+            self.set_f32(n + 0x6c + at, b);
+        }
+    }
 
     /// EgoBgAmb's run (10001190): the ambient value (+0x1c) stepped toward +0x2c (+0x54 0: by +0x3c · +0x4c
     /// while +0x50 < 1, then set; else eased by +0x4c), then the scene's ambient (0xc5c) set from it.
@@ -1514,13 +1644,14 @@ impl Effect {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
             Dll::Fire => super::ego_files::fire_start(&mut c, id),
+            Dll::Task => super::ego_files::task_start(&mut c, id),
         }
     }
 
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire => super::ego_files::fire_run(&mut c),
+            Dll::Fire | Dll::Task => super::ego_files::ready(&mut c, 1),
         }
     }
 
@@ -1528,7 +1659,7 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire => super::ego_files::fire_draw(&mut c),
+            Dll::Fire | Dll::Task => super::ego_files::draw(&mut c),
         }
     }
 }

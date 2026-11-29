@@ -58,6 +58,29 @@ impl Ctx<'_, '_, '_> {
 
     /// The file's OEF2, its particle group (kind 8 entry `group`) bound to the program table with the own flag
     /// up, the environment over the heap; its textures and sounds cued, the stream cue (kind 6 entry `stream`).
+    /// The targets (100062c0): the attacker (788de0: the id's low byte), the target list, each target's battle
+    /// place (w 1), the attacker's ground (0x484); then the parts' matrix.
+    fn targets_init(&mut self, id: u32) {
+        let f = self.eg.layout.file;
+        let attacker = id & 0xff;
+        self.set_u32(f.attacker, attacker);
+        let list = self.h.api.as_deref_mut().map_or(Vec::new(), |x| x.target_list(id as u8));
+        self.set_u32(f.target_count, list.len() as u32);
+        for (i, &t) in list.iter().enumerate() {
+            self.set_u8(f.targets + i as u32, t);
+        }
+        for (i, &t) in list.iter().enumerate() {
+            let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place(t));
+            self.set_vec(f.places + 0x10 * i as u32, [p[0], p[1], p[2], 1.0]);
+        }
+        let g = self.h.api.as_deref().map_or(0.0, |x| match x.chr_handle(attacker as u8) {
+            0 => 0.0,
+            h => x.chr_ground(h),
+        });
+        self.set_f32(f.ground, g);
+        self.parts_mat_init();
+    }
+
     fn file_init(&mut self) -> u32 {
         let f = self.eg.layout.file;
         let (group, stream) = (f.group, f.stream);
@@ -80,6 +103,7 @@ impl Ctx<'_, '_, '_> {
                 api.sound_stream(s, 0);
             }
         }
+        self.eg.group = g;
         g
     }
 
@@ -158,8 +182,9 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The parts' matrix (10006180): an EgoStdMat at (0, 0, 0, 1), no turn, scale 1.
-    fn parts_mat_init(&mut self, place: u32, angles: u32, scale: u32) {
-        let pm = self.eg.layout.file.parts_mat;
+    fn parts_mat_init(&mut self) {
+        let f = self.eg.layout.file;
+        let (pm, place, angles, scale) = (f.parts_mat, f.parts_place, f.parts_angles, f.parts_scale);
         self.vec_init(place, Class::Vec, 0, [0.0, 0.0, 0.0, 1.0]);
         self.node_init(angles, Class::IVec, 0);
         self.set_ints(angles + 0x1c, [0, 0, 0, self.u32(angles + 0x28)]);
@@ -171,16 +196,6 @@ impl Ctx<'_, '_, '_> {
 // Fire (0076).
 
 mod fire {
-    /// The attacker, the targets (their count, their slots, their battle places), the attacker's ground.
-    pub const ATTACKER: u32 = 0x102d_a614;
-    pub const TARGET_COUNT: u32 = 0x102d_a610;
-    pub const TARGETS: u32 = 0x102d_a6a0;
-    pub const PLACES: u32 = 0x102d_a260;
-    pub const GROUND: u32 = 0x102d_a1a0;
-    /// The parts' matrix's place, angles and scale nodes.
-    pub const PARTS_PLACE: u32 = 0x102d_a1e0;
-    pub const PARTS_ANGLES: u32 = 0x102d_a620;
-    pub const PARTS_SCALE: u32 = 0x102d_a220;
     /// The bursts' task (its object: +0x420 + i·0x2c the places, +0x4fc + i·0x2c the scales, +0x5ac + i·0x14c
     /// the matrices, +0x20 + i·0x100 the parts, +0xadc the time, +0xae0 the bursts made).
     pub const TASK: u32 = 0x1005_9590;
@@ -191,39 +206,18 @@ mod fire {
     pub const SOUNDS: [u32; 2] = [0x102d_a5a0, 0x102d_a5d8];
     /// The bursts' times (four floats).
     pub const TIMES: u32 = 0x1000_9594;
-    pub const GROUP: u32 = 0x1005_a134;
 }
 
-/// Fire's start (100069d0): the targets (100062c0), the parts' matrix, the task tag and the roots, the file,
-/// then its set-up (10006800).
+/// Fire's start (100069d0): the targets (100062c0), the task tag and the roots, the file, then its set-up
+/// (10006800).
 pub fn fire_start(c: &mut Ctx, id: u32) {
     let f = c.eg.layout.file;
     c.set_u32(f.id, id);
-    // 100062c0: the attacker (788de0: the id's low byte), the target list, each target's battle place (w 1),
-    // the attacker's ground.
-    let attacker = id & 0xff;
-    c.set_u32(fire::ATTACKER, attacker);
-    let list = c.h.api.as_deref_mut().map_or(Vec::new(), |x| x.target_list(id as u8));
-    c.set_u32(fire::TARGET_COUNT, list.len() as u32);
-    for (i, &t) in list.iter().enumerate() {
-        c.set_u8(fire::TARGETS + i as u32, t);
-    }
-    for (i, &t) in list.iter().enumerate() {
-        let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.home_place(t));
-        let at = fire::PLACES + 0x10 * i as u32;
-        c.set_vec(at, [p[0], p[1], p[2], 1.0]);
-    }
-    let g = c.h.api.as_deref().map_or(0.0, |x| match x.chr_handle(attacker as u8) {
-        0 => 0.0,
-        h => x.chr_ground(h),
-    });
-    c.set_f32(fire::GROUND, g);
-    c.parts_mat_init(fire::PARTS_PLACE, fire::PARTS_ANGLES, fire::PARTS_SCALE);
+    c.targets_init(id);
     c.tag_init();
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
-    let group = c.file_init();
-    c.set_u32(fire::GROUP, group);
+    c.file_init();
     fire_setup(c);
 }
 
@@ -232,7 +226,7 @@ pub fn fire_start(c: &mut Ctx, id: u32) {
 fn fire_setup(c: &mut Ctx) {
     let f = c.eg.layout.file;
     c.task_add(fire::TASK, fire::JOB, fire::TASK);
-    let first = u32::from(c.u8(fire::TARGETS));
+    let first = u32::from(c.u8(f.targets));
     c.chr_init(fire::CHR, f.roots[0], first, 0);
     c.node_init(fire::POINT, Class::Vec, f.roots[0]);
     let h = c.u32(fire::CHR + 0x54);
@@ -248,25 +242,45 @@ fn fire_setup(c: &mut Ctx) {
     c.set_u32(fire::TASK + 0xae0, 0);
 }
 
-/// Fire's ready sequence (10006b90, n 1).
-pub fn fire_run(c: &mut Ctx) {
-    c.ready_run(1);
+/// The ready sequence (10006b90 in Fire, `n` the ready call's).
+pub fn ready(c: &mut Ctx, n: i32) {
+    c.ready_run(n);
 }
 
-/// Fire's draw (10006c50).
-pub fn fire_draw(c: &mut Ctx) {
+/// The draw (10006c50 in Fire).
+pub fn draw(c: &mut Ctx) {
     c.ego_draw_pass();
 }
 
-/// Fire's task jobs.
-pub fn fire_job(c: &mut Ctx, job: u32, task: u32, data: u32) {
-    match job {
-        fire::JOB => fire_bursts(c, task, data),
-        _ => {
-            let what = format!("Fire's task job {job:#x}");
-            c.gap(&what);
-        }
+/// A task file's start (10006d70 in 0405, 21 files): the targets, the task tag and the roots, the file, its
+/// task (its state and times 0).
+pub fn task_start(c: &mut Ctx, id: u32) {
+    let f = c.eg.layout.file;
+    c.set_u32(f.id, id);
+    c.targets_init(id);
+    c.tag_init();
+    c.root_init(f.roots[0], true);
+    c.root_init(f.roots[1], false);
+    c.file_init();
+    c.task_add(f.task, f.job, f.task);
+    c.set_u32(f.task + 0x18, 0);
+    c.set_u32(f.task + 0x20, 0);
+    c.set_u32(f.task + 0x1c, 0);
+}
+
+/// The files' task jobs.
+pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
+    let m = c.eg.layout.magic;
+    if m == 76 && job == fire::JOB {
+        return fire_bursts(c, task, data);
     }
+    if job == c.eg.layout.file.job
+        && let Some(v) = burst_a_values(m)
+    {
+        return job_burst_a(c, v, task, data);
+    }
+    let what = format!("task job {job:#x} is not ported");
+    c.gap(&what);
 }
 
 /// 10006470: every 1/30 second a burst once the time passes its entry (four): its place at the option point
@@ -282,7 +296,7 @@ fn fire_bursts(c: &mut Ctx, task: u32, o: u32) {
         return;
     }
     if 1 < i as i32 {
-        let attacker = c.u32(fire::ATTACKER) as u8;
+        let attacker = c.u32(f.attacker) as u8;
         if let Some(api) = c.h.api.as_deref_mut() {
             api.set_damage_all(attacker, -5, 0);
         }
@@ -306,13 +320,134 @@ fn fire_bursts(c: &mut Ctx, task: u32, o: u32) {
     let s = rf(c.h.api.as_deref_mut().map_or(0, |x| x.effect_random()));
     c.set_vec(scale + 0x1c, [1.0, 1.0, 1.0, (s - 1.0) * 0.6 + 0.9]);
     let m = o + 0x5ac + i * 0x14c;
-    c.std_mat_init(m, f.roots[0], f.parts_mat, place, fire::PARTS_ANGLES, scale);
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
     let part = o + 0x20 + i * 0x100;
-    let group = c.u32(fire::GROUP);
+    let group = c.eg.group;
     c.part_init(part, f.roots[1], m, group, f.env, 0);
     let i = i + 1;
     c.set_u32(o + 0xae0, i);
     if 3 < i {
         c.item_remove(task);
     }
+}
+
+// The burst jobs of 0405's shape (seven files: 0400, 0401, 0404, 0405, 0426, 0427, 0428).
+
+/// One file's values for [`job_burst_a`] (read from its job by re/tools/ego_layouts.py).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobBurstA {
+    /// The targets node, the colour ramp, the bursts' places (+i·0x2c), scales, matrices (+i·0x14c), parts
+    /// (+i·0x100) and sounds (+i·0x38).
+    pub tgts: u32,
+    pub colour: u32,
+    pub places: u32,
+    pub scales: u32,
+    pub mats: u32,
+    pub parts: u32,
+    pub sounds: u32,
+    /// The bursts' scale w (bits).
+    pub scale_w: u32,
+}
+
+/// The burst job (10006960 in 0405): the targets and a colour ramp to half (0.1 a frame); then one burst per
+/// target every 16 frames (its place at the target's option point 0x11, scale (1, 1, 1, w), matrix order 1 under
+/// the parts' matrix, part 0 of the group, sound 0 of the file); 80 frames after the last the colours back
+/// (0.025 a frame, to 1) and the task ends. Its object: +0x18 the state, +0x1c / +0x20 times, +0x24 the burst,
+/// +0x28 the frames.
+fn job_burst_a(c: &mut Ctx, v: JobBurstA, task: u32, o: u32) {
+    let f = c.eg.layout.file;
+    let state = c.u32(o + 0x18);
+    let frames = c.u32(o + 0x28).wrapping_add(1);
+    c.set_u32(o + 0x28, frames);
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    match state {
+        0..=11 => {
+            if state != 11 {
+                if state == 0 {
+                    let id = c.u32(f.id);
+                    c.tgts_init(v.tgts, f.roots[0], id, 0, 0);
+                    c.colour_init(v.colour, f.roots[1]);
+                    for k in 0..3 {
+                        c.set_f32(v.colour + 0x2c + 4 * k, 0.5);
+                    }
+                    for k in 0..4 {
+                        c.set_f32(v.colour + 0x5c + 4 * k, 0.5);
+                    }
+                    c.colour_ramp(v.colour, 0.1);
+                    c.set_u32(o + 0x18, 10);
+                } else if state != 10 {
+                    end(c);
+                    return;
+                }
+                let s = c.u32(o + 0x18).wrapping_add(1);
+                c.set_u32(o + 0x18, s);
+                c.set_u32(o + 0x28, 100);
+                c.set_u32(o + 0x24, 0);
+            }
+            if 0xf < c.u32(o + 0x28) as i32 {
+                burst_a(c, v, c.u32(o + 0x24));
+                let i = c.u32(o + 0x24) + 1;
+                c.set_u32(o + 0x24, i);
+                if (c.u32(v.tgts + 0x4dc) as i32) <= i as i32 {
+                    let s = c.u32(o + 0x18).wrapping_add(1);
+                    c.set_u32(o + 0x18, s);
+                }
+                c.set_u32(o + 0x28, 1);
+                return;
+            }
+        }
+        12 => {
+            if 0x50 < c.u32(o + 0x28) as i32 {
+                for k in 0..3 {
+                    c.set_f32(v.colour + 0x2c + 4 * k, 1.0);
+                }
+                for k in 0..4 {
+                    c.set_f32(v.colour + 0x5c + 4 * k, 1.0);
+                }
+                c.colour_ramp_end(v.colour, 0.025, 1.0);
+                c.set_u32(o + 0x18, 10000);
+            }
+        }
+        10000 => {
+            c.item_remove(task);
+            end(c);
+            return;
+        }
+        _ => {}
+    }
+    end(c);
+}
+
+/// One burst (target `i`).
+fn burst_a(c: &mut Ctx, v: JobBurstA, i: u32) {
+    let f = c.eg.layout.file;
+    let place = v.places + i * 0x2c;
+    c.node_init(place, Class::Vec, f.roots[0]);
+    let h = c.u32(v.tgts + 0x1c + i * 0x98 + 0x54);
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+    let scale = v.scales + i * 0x2c;
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(v.scale_w)]);
+    let m = v.mats + i * 0x14c;
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    c.set_u8(m + 0x148, 1);
+    let group = c.eg.group;
+    c.part_init(v.parts + i * 0x100, f.roots[1], m, group, f.env, 0);
+    let se = v.sounds + i * 0x38;
+    c.se_init(se, f.roots[0], m, f.parts_place, f.oef2, 0);
+    let fl = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, fl);
+    c.set_u32(se + 0x30, 0);
+}
+
+/// The burst-shaped files' values.
+pub fn burst_a_values(magic: u32) -> Option<JobBurstA> {
+    super::ego_layouts::JOBS_BURSTA.iter().find(|j| j.0 == magic).map(|j| j.1)
 }
