@@ -1083,7 +1083,7 @@ impl Effect {
             // 35: a sound on (the file's OEF2 kind-6 entry `arg`, its two values).
             35 => {
                 let record =
-                    super::relocate::oef2_entry(&self.space, word(self, 1), 6, u32::from(arg as i16 as u16));
+                    super::relocate::oef2_get(&self.space, word(self, 1), 6, u32::from(arg as i16 as u16));
                 let a = i32::from(self.space.u16(pc + 8) as i16);
                 let b = i32::from(self.space.u16(pc + 0xa) as i16);
                 if let Some(api) = h.api.as_deref_mut() {
@@ -1269,14 +1269,14 @@ impl Effect {
                 let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
                 api.vibration(7, if od.limit { 1 } else { 2 }, table);
                 let n = if od.limit { 3 } else { 1 };
-                let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, n);
+                let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
                 api.sound_on(record, 0x40, 0x100);
             }
             Handler::FinishSound => {
                 // 10004e20: a sound (entry 4 with the limit, else 2).
                 let Some(api) = h.api.as_deref_mut() else { return };
                 let n = if od.limit { 4 } else { 2 };
-                let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, n);
+                let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
                 api.sound_on(record, 0x40, 0x100);
             }
             Handler::Flash => self.banishing_blade_flash(t, od, h),
@@ -2786,7 +2786,7 @@ impl Effect {
                         od.script.state = ScriptState::Running;
                     }
                 } else if od.slice.frames == 0x17 {
-                    let record = super::relocate::oef2_entry(&self.space, self.layout.oef2, 6, 0);
+                    let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, 0);
                     if let Some(api) = h.api.as_deref_mut() {
                         let at = api.chr_position(t.frame.targets.attacker_handle);
                         api.sound_play(record, [at[0], at[1], at[2], 1.0], 0x100);

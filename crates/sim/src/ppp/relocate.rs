@@ -67,6 +67,25 @@ pub fn oef2_particle(m: &mut Space, file: u32, n: u32) -> u32 {
     m.u32(table + 4 * n)
 }
 
+/// op_oef2_a_get (7e3810): kind 2 a texture record (+8 table, 0x20 each; none without its +0x10), 3 a palette
+/// record (+0xc, 0x10 each; none without its +2), 6 a sound record (+0x18, 0x10 each, its address), any other
+/// the word of the kind's table (+kind·4) — `n` taken as a byte.
+pub fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
+    let n = n & 0xff;
+    match kind {
+        2 => {
+            let r = m.u32(file + 8).wrapping_add(n * 0x20).wrapping_add(file);
+            if m.u32(r + 0x10) != 0 { r } else { 0 }
+        }
+        3 => {
+            let r = m.u32(file + 0xc).wrapping_add(n * 0x10).wrapping_add(file);
+            if m.u16(r + 2) != 0 { r } else { 0 }
+        }
+        6 => m.u32(file + 0x18).wrapping_add(n * 0x10).wrapping_add(file),
+        _ => m.u32(m.u32(file + kind * 4).wrapping_add(n * 4).wrapping_add(file)),
+    }
+}
+
 /// The getter for the directory's plain tables (any kind but 2, 3, 6 and 8): slot `n` of the table the
 /// directory's +kind·4 names (kind 9: the shapes a driver draws itself).
 pub fn oef2_entry(m: &Space, file: u32, kind: u32, n: u32) -> u32 {

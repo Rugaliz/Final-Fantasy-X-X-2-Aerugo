@@ -4923,22 +4923,9 @@ fn parent_matrix(machine: &Machine, m: &Space, ctx: u32, obj: u32) -> u32 {
     objects + 0xc0
 }
 
-/// op_oef2_a_get (7e3810): an OEF2 directory's entry `n` of kind `kind` (2 / 3 / 6 records, else the address
-/// in its table).
+/// op_oef2_a_get (7e3810).
 pub(super) fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
-    let n = n & 0xff;
-    match kind {
-        2 => {
-            let r = m.u32(file + 8).wrapping_add(n * 0x20).wrapping_add(file);
-            if m.u32(r + 0x10) != 0 { r } else { 0 }
-        }
-        3 => {
-            let r = m.u32(file + 0xc).wrapping_add(n * 0x10).wrapping_add(file);
-            if m.u16(r + 2) != 0 { r } else { 0 }
-        }
-        6 => m.u32(file + 0x18).wrapping_add(n * 0x10).wrapping_add(file),
-        _ => m.u32(m.u32(file + kind * 4).wrapping_add(n * 4).wrapping_add(file)),
-    }
+    crate::ppp::relocate::oef2_get(m, file, kind, n)
 }
 
 /// op_oef2_a_set (7e38a0): an OEF2 table entry set (not kinds 2 / 3 / 6, within the kind's count rounded up

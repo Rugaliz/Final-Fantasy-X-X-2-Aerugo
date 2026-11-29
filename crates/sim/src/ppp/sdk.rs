@@ -733,7 +733,7 @@ impl Effect {
         let mut n = 0;
         while n < s.playing.len() {
             let ev = s.playing[n];
-            let record = relocate::oef2_entry(&self.space, s.file, 6, self.space.u32(ev + 4));
+            let record = relocate::oef2_get(&self.space, s.file, 6, self.space.u32(ev + 4));
             if !api.sound_move(record, s.place, i32::from(self.space.u16(ev + 0xa) as i16)) {
                 s.playing.remove(n);
             } else {
@@ -744,7 +744,7 @@ impl Effect {
             loop {
                 let ev = s.events + s.at * 0xc;
                 s.at += 1;
-                let record = |e: &Effect| relocate::oef2_entry(&e.space, s.file, 6, e.space.u32(ev + 4));
+                let record = |e: &Effect| relocate::oef2_get(&e.space, s.file, 6, e.space.u32(ev + 4));
                 let a = i32::from(self.space.u16(ev + 8) as i16);
                 let b = i32::from(self.space.u16(ev + 0xa) as i16);
                 match self.space.u32(ev) {
