@@ -526,6 +526,8 @@ pub struct MapRuntime {
     pub render: Vec<RenderCall>,
     /// The shape entries the map effects' draws have made.
     pub shape_entries: super::effects::ShapeEntries,
+    /// The records whose unported programs have been reported.
+    pub reported: Vec<u32>,
 }
 
 impl PartialEq for MapRuntime {
@@ -672,7 +674,39 @@ impl MapRuntime {
             wood,
             render: Vec::new(),
             shape_entries: Default::default(),
+            reported: Vec::new(),
         })
+    }
+
+    /// The programs a part's record lists (its program list, bound to the engine's table) that are not ported.
+    pub fn unported(&self, part_index: u32) -> Vec<&'static str> {
+        let parts = self.space.u32(TABLE_BASE + 0x10);
+        let record = self.space.u32(parts + 4 * part_index);
+        let list = record.wrapping_add(self.space.u32(record + 8));
+        let count = self.space.u32(list) as i32;
+        let mut names = Vec::new();
+        let mut note = |bound: u32| {
+            let index = bound.wrapping_sub(ENGINE_TABLE) / 0x28;
+            if let Some(p) = self.table.get(index as usize)
+                && self.missing.contains(&p.name)
+                && !names.contains(&p.name)
+            {
+                names.push(p.name);
+            }
+        };
+        for k in 0..count.max(0) as u32 {
+            note(self.space.u32(list + 4 * (k + 1)));
+        }
+        // The definitions' own references (the chain from the record's +0x10, ended by a zero link).
+        let mut def = record + 0x10;
+        while def != 0 && self.space.u32(record + 0x10) != 0 {
+            let refs = self.space.u16(def + 0x26) as i16;
+            for k in 0..refs.max(0) as u32 {
+                note(self.space.u32(def + 0x28 + k * 0x10));
+            }
+            def = self.space.u32(def);
+        }
+        names
     }
 
     /// One frame of the map effects (the draw phase, while they are on): for each record not hidden (800d),
@@ -724,6 +758,17 @@ impl MapRuntime {
                 if (e.state as i32) >= 0 {
                     fx.0[i] = e;
                     continue;
+                }
+                if !self.reported.contains(&(i as u32)) {
+                    self.reported.push(i as u32);
+                    let names = self.unported(e.part_index);
+                    if !names.is_empty() {
+                        log::error!(
+                            "GAP: map {:#x} effect {} (record {i}): particle programs not ported: {names:?}",
+                            h.map_id,
+                            e.id
+                        );
+                    }
                 }
                 let mode = e.mode;
                 let place = e.part.place;
