@@ -335,11 +335,36 @@ fn dir_target(b: &mut Battle, slot: usize, point: Vec4) -> (f32, bool, bool) {
         }
         8 => angle = of_point(point),
         0xc => angle = rec.f32_at(0x4f4),
-        0 => pointed = false,
-        m => {
-            log::error!("GAP: battle facing turn mode {m:#x} (MsSetChrDirTarget) is not ported");
-            pointed = false;
+        // 6: the called aeon's (DAT c9e8) battle facing.
+        6 => angle = places::battle_facing(b.records.get(usize::from(b.globals.called_aeon))),
+        // 7: toward where the acting record's (DAT c9e0) targets will be 4 frames on.
+        7 => {
+            b.globals.move_ahead.set(4);
+            let actor = usize::from(b.globals.actor);
+            pointed = places::targets_apart(b, actor);
+            let (p, _, _) = places::target_info(b, actor, 0xc);
+            angle = of_point(p);
         }
+        // 0xb: toward the last attacker's place as it was when the turn began (+0x3e0, kept once: +0x42d).
+        0xb => {
+            if rec.u8_at(0x42d) == 0 {
+                let p = places::chr_place(b, usize::from(rec.u8_at(r::LAST_ATTACKER)));
+                let rec = b.records.get_mut(slot);
+                rec.set_u8(0x42d, 1);
+                for (k, v) in p.into_iter().enumerate() {
+                    rec.set_f32(0x3e0 + k * 4, v);
+                }
+            }
+            let rec = b.records.get(slot);
+            angle = of_point([rec.f32_at(0x3e0), rec.f32_at(0x3e4), rec.f32_at(0x3e8), rec.f32_at(0x3ec)]);
+        }
+        // 0xd: away from its escaping place.
+        0xd => {
+            round = std::f32::consts::PI;
+            angle = of_point(places::escape_place(b, slot));
+        }
+        0 => pointed = false,
+        _ => pointed = false,
     }
     let rec = b.records.get(slot);
     let direct = rec.u8_at(0x42c) == 0;
