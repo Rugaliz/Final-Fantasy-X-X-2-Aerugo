@@ -174,6 +174,7 @@ pub enum Dll {
     M0416,
     M0525,
     M0191,
+    M0382,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -209,6 +210,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         416 => Dll::M0416,
         525 => Dll::M0525,
         191 => Dll::M0191,
+        382 => Dll::M0382,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -300,8 +302,13 @@ pub fn vu0_normalize(v: [f32; 4]) -> [f32; 4] {
     [(d(v[0]) * d(k)) as f32, (d(v[1]) * d(k)) as f32, (d(v[2]) * d(k)) as f32, v[3]]
 }
 
+/// 9212c0 (slot 0x800): a × b (x, y, z; w left as the output's: 0 here).
+pub fn cross(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    cross_w(a, b, 0.0)
+}
+
 /// 9212c0: the cross product a × b (x, y, z; each pair of products taken wide).
-pub fn cross(a: [f32; 4], b: [f32; 4], w: f32) -> [f32; 4] {
+pub fn cross_w(a: [f32; 4], b: [f32; 4], w: f32) -> [f32; 4] {
     [
         (d(a[1]) * d(b[2]) - d(a[2]) * d(b[1])) as f32,
         (d(a[2]) * d(b[0]) - d(a[0]) * d(b[2])) as f32,
@@ -695,10 +702,10 @@ impl Ctx<'_, '_, '_> {
             // 92f7f0(.., -1.0): x, y, z times −1.
             let dir = normalize([-v[0], -v[1], -v[2], v[3]]);
             let mut face = IDENTITY;
-            let r0 = normalize(cross(dir, [0.0, -1.0, 0.0, 0.0], 0.0));
+            let r0 = normalize(cross_w(dir, [0.0, -1.0, 0.0, 0.0], 0.0));
             set_row(&mut face, 0, r0);
             set_row(&mut face, 2, dir);
-            let r1 = normalize(cross(r0, dir, face[7]));
+            let r1 = normalize(cross_w(r0, dir, face[7]));
             set_row(&mut face, 1, r1);
             m = mul(&face, &turned);
         }
@@ -757,9 +764,9 @@ impl Ctx<'_, '_, '_> {
                 b = IDENTITY;
             } else {
                 set_row(&mut b, 2, n);
-                let r0 = cross(n, [0.0, 1.0, 0.0, 0.0], b[3]);
+                let r0 = cross_w(n, [0.0, 1.0, 0.0, 0.0], b[3]);
                 set_row(&mut b, 0, r0);
-                let r1 = cross(r0, n, b[7]);
+                let r1 = cross_w(r0, n, b[7]);
                 set_row(&mut b, 1, r1);
             }
         }

@@ -1,7 +1,7 @@
 //! The run functions of the rcef effect files ([`super::rcef`]), by file and address. Each file's thunks (a jump
 //! through an API slot, [`super::rcef_layouts`]) go to the framework's own functions.
 
-use super::rcef::{Ctx, Dll, normalize, slot_function, task, vu0_normalize};
+use super::rcef::{Ctx, Dll, cross, normalize, slot_function, task, vu0_normalize};
 
 /// Run function `f` of the effect's file on task `t`; false when the file has no such function ported. A
 /// thunk of the file runs the framework function behind its slot.
@@ -30,6 +30,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0416 => m0416(c, f, t),
         Dll::M0525 => m0525(c, f, t),
         Dll::M0191 => m0191(c, f, t),
+        Dll::M0382 => m0382(c, f, t),
     };
     if done {
         return true;
@@ -2390,6 +2391,190 @@ fn m0525(c: &mut Ctx, f: u32, t: u32) -> bool {
             // 0x830 (92e780): MsEffectEndMotion(target, 0).
             let u = c.target(0);
             c.end_motion_of(u);
+            c.end(t);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0382: a part on the attacker's element 0x29 (record 3) and its motion 0xba; 28 frames on an orb
+/// there (record 2) that grows over 25 frames, at 50 flies to the first target's point 2 an eighth of the
+/// length a frame (curving: pushed across, DLL 100c268c the step), a shadow model under it (record 2) and six
+/// sparks a frame; at the target a part with its hits and sound 1; the end once alone.
+fn m0382(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const TO: u32 = 0x100c_2674;
+    const SHADOW: u32 = 0x100c_2684;
+    const LEFT: u32 = 0x100c_2688;
+    const DIR: u32 = 0x100c_268c;
+    const FROM: u32 = 0x100c_269c;
+    const ORB: u32 = 0x100c_26ac;
+    const FRAMES: u32 = 0x100c_26b0;
+    const AT: u32 = 0x100c_26b4;
+    const COUNT: u32 = 0x100c_26c4;
+    const END: u32 = 0x1000_1260;
+    const WAIT_PAR: u32 = 0x1000_29a0;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(SHADOW, 0);
+            c.set_u32(ORB, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_29c0);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_29e0);
+        }
+        0x1000_10a0 => {
+            c.sound(0);
+            c.create(0x1000_1ae0);
+            then_count(c, t, 0x1000_1100, 0x23);
+        }
+        0x1000_1100 => c.set_next(t, 0x1000_1120),
+        0x1000_1120 => {
+            let n = c.u32(FRAMES);
+            c.set_u32(LEFT, n);
+            c.set_u32(COUNT, 0);
+            then_count(c, t, 0x1000_1170, 8);
+        }
+        0x1000_1170 => {
+            let orb = c.create(0x1000_1270);
+            c.set_u32(ORB, orb);
+            then_count(c, t, 0x1000_11c0, 0x14);
+        }
+        0x1000_11c0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xba);
+            then_motion(c, t, 0x1000_1220, 0x1000_2980, a);
+        }
+        0x1000_1220 => {
+            c.end_motion();
+            then_wait(c, t, END, 0x1000_2a00);
+        }
+        0x1000_1260 => c.end(t),
+        0x1000_1270 => {
+            // Every frame until it flies.
+            let u = c.target(0);
+            bits(c, AT, [0x4020_0000, 0x4020_0000, 0, 0]);
+            let (q, from) = c.element_point(c.attacker(), 0x29, c.vec(AT));
+            c.set_vec(AT, q);
+            c.set_vec(FROM, from);
+            let mut s = 0.03f32;
+            if c.u32(COUNT) == 0 {
+                c.par(t, 0, 2);
+            }
+            let n = c.u32(COUNT).wrapping_add(1);
+            c.set_u32(COUNT, n);
+            if (n as i32) < 0x32 {
+                if (n as i32) < 0x19 {
+                    s = n as i32 as f32 * 0.03 / 25.0;
+                }
+            } else {
+                let to = c.point_place(u, 2);
+                c.set_vec(TO, to);
+                let from = c.vec(FROM);
+                let d: [f32; 4] = std::array::from_fn(|k| to[k] - from[k]);
+                let len = super::rcef::length3(d);
+                let frames = (len * 0.125) as i32;
+                c.set_u32(LEFT, frames as u32);
+                let k = 1.0 / frames as f32;
+                c.set_vec(DIR, std::array::from_fn(|i| d[i] * k));
+                c.set_u32(FRAMES, frames as u32);
+                let shadow = c.create(0x1000_1bb0);
+                c.set_u32(SHADOW, shadow);
+                c.go_to(t, 0x1000_14e0);
+            }
+            let from = c.vec(FROM);
+            c.set_vec(t + task::PLACE, [from[0], from[1], from[2], 0.0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+        }
+        0x1000_14e0 => {
+            let dir = normalize(c.vec(DIR));
+            let side = cross(dir, [0.0, -1.0, 0.0, 0.0]);
+            let side = [side[0] * 0.2, side[1] * 0.2, side[2] * 0.2];
+            let k = (c.u32(FRAMES) as i32 / 2 + 1) as f32;
+            let v = c.vec(DIR);
+            let v = [v[0] - side[0] * k, v[1] - side[1] * k, v[2] - side[2] * k, v[3]];
+            c.set_vec(DIR, v);
+            let from = c.vec(FROM);
+            c.set_vec(t + task::PLACE, [from[0], from[1], from[2], 0.0]);
+            c.set_vec(t + task::SPEED, [v[0], v[1], v[2], 0.0]);
+            c.set_vec(t + task::PUSH, [side[0], side[1], side[2], 0.0]);
+            scale(c, t, 0x3cf5_c28f);
+            c.create(0x1000_1790);
+            let shadow = c.u32(SHADOW);
+            c.set_vec(shadow + task::PLACE, [from[0], f32::from_bits(0xbdcc_cccd), from[2], 0.0]);
+            let n = c.u32(FRAMES) as i32;
+            then_count(c, t, 0x1000_1760, n);
+        }
+        0x1000_1760 => {
+            c.create(0x1000_17f0);
+            c.end(t);
+        }
+        0x1000_1790 => {
+            let n = c.u32(LEFT).wrapping_sub(1);
+            c.set_u32(LEFT, n);
+            if (n as i32) < 0 {
+                c.set_next(t, END);
+                return true;
+            }
+            for _ in 0..6 {
+                c.create(0x1000_18c0);
+            }
+        }
+        0x1000_17f0 => {
+            let u = c.target(0);
+            c.sound(1);
+            c.attach_point(t, u, 6);
+            c.mode(t, 0x40);
+            scale(c, t, 0x3d99_999a);
+            c.par(t, 0, 1);
+            c.hits(u, 0);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_18c0 => {
+            let r = c.rand();
+            mode_or(c, t, 0x4000);
+            let o = c.u32(ORB);
+            let s = r as f32 / 32767.0 * 0.005 + 0.005;
+            let p = c.vec(o + task::PLACE);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            let v = c.vec(o + task::SPEED);
+            let r7 = rand_range(c, 1.2, -0.6);
+            let r8 = rand_range(c, 1.2, -0.6);
+            let r9 = rand_range(c, 1.2, -0.6);
+            c.set_vec(t + task::SPEED, [r7 + v[0] * -0.2, r8 + v[1] * -0.2, r9 + v[2] * -0.2, 0.0]);
+            bits(c, t + task::COLOUR, [0x3f80_0000, 0x3e4c_cccd, 0x3e4c_cccd, 0x3f80_0000]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbdb8_51ec]);
+            c.anime(t, 1);
+            then_wait(c, t, END, 0x1000_2a20);
+        }
+        0x1000_1ae0 => {
+            let a = c.attacker();
+            c.attach(t, a, 0x29);
+            c.mode(t, 0x100);
+            bits(c, t + task::PLACE, [0x4020_0000, 0x4020_0000, 0, 0]);
+            scale(c, t, 0x3d23_d70a);
+            c.par(t, 0, 3);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_1bb0 => {
+            scale(c, t, 0x4040_0000);
+            bits(c, t + task::TURN, [0x42b4_0000, 0, 0, 0]);
+            bits(c, t + task::COLOUR, [0x3f80_0000, 0x3f80_0000, 0x3f80_0000, 0x3ecc_cccd]);
+            c.model(t, 2);
+            c.e.space.set_u8(t + task::MODEL + 0x18, 0x48);
+            c.set_next(t, 0x1000_1c70);
+        }
+        0x1000_1c70 => {
+            let i = data_word(c, t, 0) as i32;
+            if i + 1 < c.u32(FRAMES) as i32 {
+                let o = c.u32(ORB);
+                let p = c.vec(o + task::PLACE);
+                c.set_vec(t + task::PLACE, [p[0], f32::from_bits(0xbdcc_cccd), p[2], 0.0]);
+                set_data_word(c, t, 0, (i + 1) as u32);
+                return true;
+            }
             c.end(t);
         }
         _ => return false,
