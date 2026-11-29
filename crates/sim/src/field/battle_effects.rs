@@ -85,18 +85,7 @@ impl EffectApi for BattleEngine<'_> {
         crate::battle::effects::target_list(self.b, slot)
     }
     fn target_random_list(&mut self, slot: u8) -> Vec<u8> {
-        let mut out = Vec::new();
-        for t in self.target_list(slot) {
-            let n = self.damage_info(slot, t)[0];
-            for _ in 0..n.max(0) {
-                if out.len() < 0x40 {
-                    out.push(t);
-                } else {
-                    log::error!("battle: MsGetTargetRandomList over 0x40 entries (MsBattleError)");
-                }
-            }
-        }
-        out
+        crate::battle::effects::target_random_list(self.b, slot, None)
     }
     fn chr_handle(&self, slot: u8) -> u32 {
         let s = usize::from(slot);
@@ -831,7 +820,7 @@ impl EffectApi for BattleEngine<'_> {
         crate::battle::moves::turn(self.b, usize::from(slot), mode, delay, other, frames, slow);
     }
     fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32) {
-        log::trace!("battle: the damage motion {motion} ({flag}) of slot {slot:#x} (78ca20) is not played");
+        crate::battle::moves::queue_damage_motion(self.b, usize::from(slot), motion, flag as u8);
     }
     fn motion_running(&self, slot: u8) -> bool {
         let s = usize::from(slot);

@@ -124,6 +124,7 @@ pub fn start(
         language_type: None,
         item_tables: None,
         reactions: Vec::new(),
+        motion_requests: Vec::new(),
         save_param_requests: Vec::new(),
         called_from: ([0xff; 7], [0xff; 0x11]),
     };
@@ -524,7 +525,7 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
     }
     rec.set_u8(r::WEAPON, s(save_record::WEAPON));
     rec.set_u8(r::ARMOUR, s(save_record::ARMOUR));
-    let worn = [rec.u8_at(r::WEAPON), rec.u8_at(r::ARMOUR)].map(|e| equipment(save, u32::from(e)));
+    let worn = [rec.u8_at(r::WEAPON), rec.u8_at(r::ARMOUR)].map(|e| equipment(save, e));
     rec.set_u8(r::WEAPON_FORMULA, 1);
     rec.set_u8(r::WEAPON_POWER, 0x10);
     rec[0x5d8..0x604].fill(0);
@@ -558,20 +559,14 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
     rec.set_i32(r::MP, mp);
 }
 
-/// 007abbd0 for a save slot: the equipment record (0xff none; slots past 199 read slot 0). The battle's own
-/// equipment sets (ids 0x7xxx and 0xbxxx) are not ported.
-pub(super) fn equipment(save: &[u8], id: u32) -> Option<Vec<u8>> {
+/// 007abbd0 for a save slot: the equipment record (0xff none; slots past 199 read slot 0). The battle asks only
+/// for the u8 slots its records hold, so 7abbd0's sets 7 (the spoils' drops) and 0xb (the field's equipment got,
+/// MsChangeWeaponWakka) never come up here.
+pub(super) fn equipment(save: &[u8], id: u8) -> Option<Vec<u8>> {
     if id == 0xff {
         return None;
     }
-    let mut number = (id & 0xfff) as usize;
-    if id >> 12 == 7 || id >> 12 == 0xb {
-        log::error!("GAP: battle equipment set {:#x} is not ported", id >> 12);
-        return None;
-    }
-    if number > 199 {
-        number = 0;
-    }
+    let number = if id > 199 { 0 } else { usize::from(id) };
     let at = save::EQUIPMENT + number * save::EQUIPMENT_SIZE;
     save.get(at..at + save::EQUIPMENT_SIZE).map(<[u8]>::to_vec)
 }

@@ -467,10 +467,32 @@ pub fn limit_set(
         c.set_u32(0x10 + usize::from(index) * 0x10, mask);
     }
     b.records.get_mut(attacker).set_u8(r::TIMED_BONUS_ON, 0);
-    if drain.is_some() && last.is_some() {
-        log::error!(
-            "GAP: battle a draining overdrive's return (MsGetTargetRandomList, MsCalcDrainResult) is not ported"
-        );
+    // A draining technique's return: over the hits in a shuffled list (MsGetTargetRandomList; its count DAT
+    // ca0e), each target's next hit's results (+0x38.. of its buffer, negated) come back to the attacker
+    // (MsCalcDrainResult with the last command calculated).
+    if let (Some((holder, d)), Some(last)) = (drain, last) {
+        let list = super::effects::target_random_list(b, slot, Some(&mut *ctx.random));
+        b.globals.drain_returns = list.len() as u8;
+        if holder != attacker {
+            log::error!(
+                "battle: a drain buffer in slot {holder:#x}'s record, not the attacker's {attacker:#x}"
+            );
+        }
+        let mut next = [0usize; r::FULL_SLOTS];
+        for &t in &list {
+            let t = usize::from(t);
+            let Some(at) = buffers[t] else {
+                log::error!(
+                    "battle: drain return from slot {t:#x} with no buffer: the original reads address 0 here"
+                );
+                continue;
+            };
+            let hit = at + 0x38 + next[t] * super::hits::HIT_SIZE;
+            let rec = b.records.get(t);
+            let values = [-rec.i32_at(hit), -rec.i32_at(hit + 4), -rec.i32_at(hit + 8)];
+            super::hits::drain_result(b, attacker, &last, d, values, false);
+            next[t] += 1;
+        }
     }
     found
 }

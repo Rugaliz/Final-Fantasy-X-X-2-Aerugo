@@ -133,6 +133,8 @@ pub mod formation {
 pub struct BattleTables {
     pub command: KernelTable,
     pub ply_rom: KernelTable,
+    /// ply_save (battle set 0xd file 1): the starting party records; 0x12 / 0x13 the full command sets.
+    pub ply_save: KernelTable,
     pub abilities: KernelTable,
     pub items: KernelTable,
     pub monster_magic1: KernelTable,
@@ -158,6 +160,7 @@ impl BattleTables {
         Some(Arc::new(BattleTables {
             command: table("command")?,
             ply_rom: table("ply_rom")?,
+            ply_save: table("ply_save")?,
             abilities: table("a_ability")?,
             items: table("item")?,
             monster_magic1: table("monmagic1")?,
@@ -288,6 +291,9 @@ pub struct Battle {
     /// Action requests the record steps make (the record, by whom, the action entry: MsSetDamage's 3, 78c740's
     /// 4, MsDeleteInputCue's 6; the request's kind), run when the frame next can.
     pub reactions: Vec<(u8, u8, usize, u8)>,
+    /// Motion requests (7ab360: the record, the motion, wait, mode) the hits' damage motions make (78ca20), run
+    /// when the frame next can.
+    pub motion_requests: Vec<moves::MotionRequest>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The camera island while the battle's frame runs (the field's, swapped in), the machine workers' camera

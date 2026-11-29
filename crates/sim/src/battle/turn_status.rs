@@ -238,16 +238,19 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
                     check_auto_status_shown(b, s);
-                    log::trace!(
-                        "battle: the regeneration's number and motion (MsCheckSetMotion) are not shown"
-                    );
+                    log::trace!("battle: the regeneration's number (MsNumberRegist) is not shown");
+                    if super::moves::check_set_motion(b.records.get(s), 2) {
+                        super::moves::queue_damage_motion(b, s, 2, 1);
+                    }
                 } else {
                     b.records.get_mut(s).set_u8(r::LAST_ATTACKER, s as u8);
                     change_hp(b, s, gain);
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
                     check_auto_status_shown(b, s);
-                    super::hits::falls(b, s, s, random, save);
+                    if !super::hits::falls(b, s, s, random, save) {
+                        super::moves::queue_damage_motion(b, s, 8, 1);
+                    }
                 }
             }
             b.records.get_mut(s).set_u8(r::TICKS, 0);
@@ -364,11 +367,15 @@ pub fn after_action(b: &mut Battle, slot: usize) {
     if before[0] != 0 && rec.u8_at(0x608) == 0 {
         rec.set_u16(0x50e, 1);
         rec.set_u8(0x433, 1);
-        log::trace!("battle: the waking motion (7ab360 0x1b) is not played");
+        // The waking motion (7ab360(slot, 0x1b, wait, 0, 1)).
+        let q = super::moves::MotionRequest { slot: slot as u8, motion: 0x1b, wait: true, mode: 1 };
+        b.motion_requests.push(q);
         return;
     }
-    if (before[1] != 0 && rec.u8_at(0x609) == 0) || (before[2] != 0 && rec.u8_at(0x60a) == 0) {
-        log::trace!("battle: the motion after a status ends (MsCheckSetMotion, 78ca20) is not played");
+    if ((before[1] != 0 && rec.u8_at(0x609) == 0) || (before[2] != 0 && rec.u8_at(0x60a) == 0))
+        && super::moves::check_set_motion(rec, 0)
+    {
+        super::moves::queue_damage_motion(b, slot, 2, 1);
     }
 }
 
@@ -390,7 +397,9 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
         super::setup::weak_state(rec, special);
         check_auto_status_shown(b, slot);
         b.records.get_mut(slot).set_u8(r::LAST_ATTACKER, slot as u8);
-        super::hits::falls(b, slot, slot, random, save);
+        if !super::hits::falls(b, slot, slot, random, save) {
+            super::moves::queue_damage_motion(b, slot, 8, 1);
+        }
     }
     b.globals.poisoned = 0xff;
     bites

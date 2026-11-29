@@ -256,7 +256,7 @@ pub fn free(b: &mut Battle, slot: usize) -> bool {
 
 /// 7b1f10: a record's head target (+0x438) let go: +0x439 set while it stands, else cleared and its body's
 /// head target and look reset (msResetHeadTarget, 834f60: the renderer's). Whether it had one.
-fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
+pub(super) fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x438) == 0xff {
         return false;
@@ -277,7 +277,7 @@ fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
 
 /// MsEffectResetMotionDisable: a record held in its effect motion (+0x3f3) lets it go (+0xf5e bit 1, +0x3f2 /
 /// +0x3f3 none, +0xdf2) and its motion script ends. Whether it was held.
-fn reset_motion_disable(rec: &mut [u8]) -> bool {
+pub(super) fn reset_motion_disable(rec: &mut [u8]) -> bool {
     if rec.u8_at(0x3f3) == 0 {
         return false;
     }
@@ -526,6 +526,43 @@ pub fn target_list(b: &mut Battle, slot: u8) -> Vec<u8> {
         rec.set_u8(0xd40 + i, list.get(i).copied().unwrap_or(0xff));
     }
     list
+}
+
+/// MsGetTargetRandomList(slot, count, shuffle): the record's targets (MsGetTargetList), each once per hit it
+/// takes (MsGetDamageInfo), up to 0x40 (more is MsBattleError), kept at +0xd80; with `shuffle` as many swaps as
+/// entries (stream 0x10: one entry and another a draw of the rest further on).
+pub fn target_random_list(
+    b: &mut Battle,
+    slot: u8,
+    shuffle: Option<&mut crate::field::rng_streams::RngStreams>,
+) -> Vec<u8> {
+    if usize::from(slot) >= r::FULL_SLOTS {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in target_list(b, slot) {
+        for _ in 0..damage_info(b, slot, t)[0].max(0) {
+            if out.len() < 0x40 {
+                out.push(t);
+            } else {
+                log::error!("battle: MsGetTargetRandomList over 0x40 entries (MsBattleError)");
+            }
+        }
+    }
+    if let Some(random) = shuffle {
+        let n = out.len() as i32;
+        for _ in 0..n {
+            let a = random.next(0x10) as i32 % n;
+            let skip = if n < 3 { 0 } else { random.next(0x10) as i32 % (n - 2) };
+            let other = (skip + 1 + a) % n;
+            out.swap(a as usize, other as usize);
+        }
+    }
+    let rec = b.records.get_mut(usize::from(slot));
+    for (i, &t) in out.iter().enumerate() {
+        rec.set_u8(0xd80 + i, t);
+    }
+    out
 }
 
 /// MsGetDamageInfo(attacker, target): over the target's two hit buffers (+0x774, 0x2d8 each) that hold the

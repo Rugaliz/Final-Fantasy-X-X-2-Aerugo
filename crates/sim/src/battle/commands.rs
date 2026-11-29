@@ -99,6 +99,7 @@ pub mod action {
 /// The action requests the record steps left (MsSetDamage's reactions, 78c740's falls, the turn ends of
 /// dropped inputs), in order.
 pub fn run_reactions(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    super::moves::run_motion_requests(scripts, b, globals);
     while !b.reactions.is_empty() {
         for (slot, by, entry, kind) in std::mem::take(&mut b.reactions) {
             action_request(scripts, b, globals, slot, by, entry, false, Some(kind));
@@ -994,7 +995,7 @@ fn command_motion(
     b.records.get_mut(s).set_u8(0x3fa, own_motion);
     if motion >= 0 {
         b.records.get_mut(s).set_u8(r::MOTION_VARIANT, 0);
-        log::trace!("battle: MsResetChrPos before the command's motion is not ported");
+        super::moves::reset_chr_place(b, s);
         super::bodies::request_motion(scripts, b, globals, slot, motion, true, 1, 1);
     }
     b.records.get_mut(s).set_u8(0x3fa, 0);

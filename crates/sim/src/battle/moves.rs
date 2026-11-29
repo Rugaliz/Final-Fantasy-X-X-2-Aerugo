@@ -866,3 +866,230 @@ pub fn motion_upkeep(
         }
     }
 }
+
+/// A motion request 78ca20 makes (7ab360(slot, motion, wait, 0, mode)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionRequest {
+    pub slot: u8,
+    pub motion: i32,
+    pub wait: bool,
+    pub mode: u8,
+}
+
+/// MsResetChrPos(slot): a body away from its battle place (MsMotionPosCheck in its gravity mode +0x34, with
+/// +0x50d held at 1) goes to its option point 6 (796150), unless it is carried (+0x43f), held (+0x426) or has
+/// +0x4ac bit 15. Whether it moved.
+pub fn reset_chr_place(b: &mut Battle, slot: usize) -> bool {
+    if slot >= r::FULL_SLOTS || b.bodies.get(slot).is_none() {
+        return false;
+    }
+    let rec = b.records.get(slot);
+    if rec.u8_at(0x43f) != 0xff || rec.u8_at(0x426) != 0 || rec.u32_at(0x4ac) & 0x8000 != 0 {
+        return false;
+    }
+    let kept = rec.u8_at(0x50d);
+    let mode = rec.u8_at(r::GRAVITY_MODE);
+    b.records.get_mut(slot).set_u8(0x50d, 1);
+    let away = away_from_place(b, slot, mode);
+    b.records.get_mut(slot).set_u8(0x50d, kept);
+    if !away {
+        return false;
+    }
+    let p = places::option_point(b, slot, 6);
+    places::set_body_place(b, slot, p);
+    true
+}
+
+/// 78ca20(slot, kind, mode): the damage motion of the record `slot` stands for (+0x422): its effect hold and
+/// head target let go (MsEffectResetMotionDisable, 7b1f10), +0x50e from +0x50f, +0x44e 0; none while it falls
+/// (+0x436). A record falling (+0xdce) goes back to its place (+0x41a set, +0x41c cleared, MsResetChrPos) and
+/// plays 0x38 (its last attacker itself first asks slot 0x1d's 0 when it is slot 5); else by `kind`: 1 0xc (none
+/// with +0x4ac bit 14; +0x433, +0xdef its last attacker, MsDamageSetMotion: +0x425 and its place at +0x3c0), 2 / 7
+/// 0x10 (no place reset with +0x43e), 3 0xe, 4 0xf, 5 / 8 9, 6 0x30, 0xb 0 not waited for (others too while
+/// +0x41a), 0xc 0x1b (no place reset), 0xd / 0xe 9 and 0xf / 0x10 0x30 with +0x44e 1 / −1; 9 and 0x30 are 0x43
+/// with +0x6da. The motion is asked for after MsResetChrPos; +0x41a is cleared. Returns the requests in order.
+pub fn damage_motion(b: &mut Battle, slot: usize, kind: i32, mode: u8) -> Vec<MotionRequest> {
+    let mut out = Vec::new();
+    if slot >= r::FULL_SLOTS {
+        return out;
+    }
+    let c = b.records.get(slot).u8_at(0x422) as i8;
+    let Some(s) = usize::try_from(c).ok().filter(|&s| s < r::FULL_SLOTS) else {
+        log::error!(
+            "battle: 78ca20 for slot {slot:#x} stands for record {c}: the original reads past the records"
+        );
+        return out;
+    };
+    super::effects::reset_motion_disable(b.records.get_mut(s));
+    super::effects::head_target_reset(b, s);
+    let rec = b.records.get_mut(s);
+    let v = rec.u8_at(0x50f);
+    rec.set_u8(0x50e, v);
+    rec.set_u8(0x50f, 0);
+    rec.set_u8(0x44e, 0);
+    if rec.u8_at(0x436) != 0 {
+        return out;
+    }
+    let request =
+        |slot: usize, motion: i32, wait: bool| MotionRequest { slot: slot as u8, motion, wait, mode };
+    if rec.u8_at(r::FALLING) != 0 {
+        rec.set_u8(0x41a, 1);
+        rec.set_u8(0x41c, 0);
+        reset_chr_place(b, s);
+        if b.records.get(s).u8_at(r::LAST_ATTACKER) as i8 as i32 == i32::from(c) {
+            if s == 5 {
+                out.push(request(0x1d, 0, true));
+            }
+            super::natives::gap_once(
+                b,
+                "the weapon models (793330: a weapon shown or hidden) are not ported",
+            );
+        }
+        out.push(request(s, 0x38, true));
+        b.records.get_mut(s).set_u8(0x508, 0);
+        return out;
+    }
+    let mut wait = true;
+    let mut reset = true;
+    let rec = b.records.get_mut(s);
+    let mark = |rec: &mut [u8], v: Option<u8>| {
+        rec.set_u8(0x433, 1);
+        if let Some(v) = v {
+            rec.set_u8(0x44e, v);
+        }
+    };
+    let mut motion = match kind {
+        1 => {
+            if rec.u32_at(0x4ac) & 0x4000 == 0 {
+                mark(rec, None);
+                let v = rec.u8_at(r::LAST_ATTACKER);
+                rec.set_u8(0xdef, v);
+                // MsDamageSetMotion.
+                rec.set_u8(0x425, 1);
+                let p = places::chr_place(b, s);
+                let rec = b.records.get_mut(s);
+                for (k, v) in p.into_iter().enumerate() {
+                    rec.set_f32(0x3c0 + 4 * k, v);
+                }
+                0xc
+            } else {
+                -1
+            }
+        }
+        2 | 7 => {
+            reset = rec.u8_at(0x43e) == 0;
+            mark(rec, None);
+            0x10
+        }
+        3 => {
+            mark(rec, None);
+            0xe
+        }
+        4 => {
+            mark(rec, None);
+            0xf
+        }
+        5 | 8 => {
+            mark(rec, None);
+            9
+        }
+        6 => {
+            mark(rec, None);
+            0x30
+        }
+        0xc => {
+            reset = false;
+            mark(rec, None);
+            0x1b
+        }
+        0xd => {
+            mark(rec, Some(1));
+            9
+        }
+        0xe => {
+            mark(rec, Some(0xff));
+            9
+        }
+        0xf => {
+            mark(rec, Some(1));
+            0x30
+        }
+        0x10 => {
+            mark(rec, Some(0xff));
+            0x30
+        }
+        k if k == 0xb || rec.u8_at(0x41a) != 0 => {
+            wait = false;
+            0
+        }
+        _ => -1,
+    };
+    if b.records.get(s).u8_at(0x6da) != 0 && (motion == 9 || motion == 0x30) {
+        motion = 0x43;
+    }
+    if motion >= 0 {
+        if reset {
+            reset_chr_place(b, s);
+        }
+        out.push(request(s, motion, wait));
+    }
+    b.records.get_mut(s).set_u8(0x41a, 0);
+    out
+}
+
+/// The damage motions' requests waiting (78ca20 from the hits), asked for now.
+pub fn run_motion_requests(
+    scripts: &mut super::scripts::BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+) {
+    while !b.motion_requests.is_empty() {
+        for q in std::mem::take(&mut b.motion_requests) {
+            super::bodies::request_motion(scripts, b, globals, q.slot, q.motion, q.wait, 0, q.mode);
+        }
+    }
+}
+
+/// 78ca20 from the hits and the turn's statuses: its requests wait for the frame's next turn of the machine.
+pub fn queue_damage_motion(b: &mut Battle, slot: usize, kind: i32, mode: u8) {
+    let q = damage_motion(b, slot, kind, mode);
+    b.motion_requests.extend(q);
+}
+
+/// MsCheckSetMotion(record, kind): whether a damage motion may start: none away from its place (+0x508) or with
+/// +0x608; kind 1 while no motion waits (+0x432) or its motion (+0x3f0) is 0x28 / 0x29, kind 2 only with neither,
+/// others while none waits.
+pub fn check_set_motion(rec: &[u8], kind: i32) -> bool {
+    if rec.u8_at(0x508) != 0 || rec.u8_at(0x608) != 0 {
+        return false;
+    }
+    let waits = rec.u8_at(0x432) != 0;
+    let own = matches!(rec.u8_at(0x3f0), 0x28 | 0x29);
+    match kind {
+        1 => !waits || own,
+        2 => !waits && !own,
+        _ => !waits,
+    }
+}
+
+/// MsSetDamageMotion(slot, target, kind): each other slot `target` names (btl_select_chrs) that has not fallen
+/// plays damage motion `kind` (78ca20 mode 1) for each of its hit buffers holding `slot`'s current command.
+pub fn set_damage_motion(b: &mut Battle, slot: usize, target: i32, kind: i32) {
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    let index = super::commands::chr_command(b, slot as u8)[2];
+    let m = super::natives::select(b, slot as u8, target, true, true);
+    for t in (0..r::FULL_SLOTS).filter(|&t| m >> t & 1 != 0 && t != slot) {
+        if b.records.get(t).u8_at(r::DEATH_STATE) != 0 {
+            continue;
+        }
+        for k in 0..2 {
+            let at = super::hits::BUFFERS + 2 + k * super::hits::BUFFER_SIZE;
+            let rec = b.records.get(t);
+            if usize::from(rec.u8_at(at)) == slot && rec.u8_at(at + 1) == index {
+                queue_damage_motion(b, t, kind, 1);
+            }
+        }
+    }
+}

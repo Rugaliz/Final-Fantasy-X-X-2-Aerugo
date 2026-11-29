@@ -493,7 +493,14 @@ fn take_gil(ctx: &mut Context<'_>, b: &mut Battle, target: usize, buffer: usize,
 
 /// MsCalcDrainResult: the drain buffer's hit (fewer than 16): what the targets lost comes back to the attacker
 /// (the summed results, negative), with the command's kinds (none when only the attacker was reached).
-fn drain_result(b: &mut Battle, attacker: usize, cmd: &[u8], d: usize, drained: [i32; 3], only_self: bool) {
+pub(super) fn drain_result(
+    b: &mut Battle,
+    attacker: usize,
+    cmd: &[u8],
+    d: usize,
+    drained: [i32; 3],
+    only_self: bool,
+) {
     let rec = b.records.get(attacker);
     let n = rec.u8_at(d + 1);
     if n >= 0x10 {
@@ -1224,7 +1231,7 @@ pub fn set_damage(
             _ => {}
         }
     }
-    log::trace!("battle: the damage motion {motion} of slot {target:#x} (78ca20) is not played");
+    super::moves::queue_damage_motion(b, target, motion, u8::from(attacker != target));
     result
 }
 
@@ -1483,9 +1490,7 @@ pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngS
             let (code, _, _, _) = damage_result(b, slot, first(b));
             if code < 0 || (code > 1 && code != 0x11) {
                 let motion = [5, 6, 0xd, 0xe, 0xf, 0x10][(signal - 3) as usize];
-                log::trace!(
-                    "battle: the targets' damage motion {motion:#x} (MsSetDamageMotion) is not played"
-                );
+                super::moves::set_damage_motion(b, slot, -5, motion);
             }
         }
         _ => {}

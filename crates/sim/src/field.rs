@@ -3196,6 +3196,8 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
+                // The damage motions the frame's hits asked for (78ca20's 7ab360, run here as they come).
+                crate::battle::moves::run_motion_requests(scripts, battle, &mut self.vm.memory.global);
                 // 7972e0's end: the motion upkeep (7aa160).
                 crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
                 // The character engine's step (Ch_Anim): the bodies' engine passes (velocity, ground, push,
@@ -3243,6 +3245,7 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::effects::step(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                crate::battle::moves::run_motion_requests(scripts, battle, globals);
                 // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
                 // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
                 if battle.commands.limit_window.is_some() {

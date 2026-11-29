@@ -945,9 +945,35 @@ pub fn register(n: &mut Natives<Battle>) {
                         }
                     }
                 }
-                0x15 => log::error!(
-                    "GAP: battle 707d 0x15 (every command learned, MsDebugFullCommand) is not ported"
-                ),
+                // MsDebugFullCommand: every save record but 7 (0–0x11) learns ply_save record 0x12's six command
+                // words (0x13's for the aeons), the shared words their first 0x83 bits; then each record's
+                // commands are set up again (MsSetRamChrAbility; the battle runs).
+                0x15 => match b.tables.clone() {
+                    Some(tables) => {
+                        let save = &mut c.memory.global[0];
+                        for k in (0..0x12usize).filter(|&k| k != 7) {
+                            let full = super::kernel_record(&tables.ply_save, 0x12 + u32::from(k > 7))
+                                .map(|r| r.bytes.to_vec())
+                                .unwrap_or_default();
+                            let at = super::setup::save::RECORDS + k * super::setup::save::RECORD_SIZE + 0x3e;
+                            for i in 0..6 {
+                                let v = save.u16_at(at + 2 * i) | full.u16_at(0x3e + 2 * i);
+                                save.set_u16(at + 2 * i, v);
+                            }
+                        }
+                        for bit in 0..0x83usize {
+                            let at = super::setup::save::SHARED_COMMANDS + bit / 8;
+                            let v = save.u8_at(at) | 1 << (bit % 8);
+                            save.set_u8(at, v);
+                        }
+                        for s in 0..r::FULL_SLOTS {
+                            super::command_lists::set_up(b, &tables, save, s);
+                        }
+                    }
+                    None => {
+                        log::error!("GAP: battle 707d 0x15 (MsDebugFullCommand) without the kernel tables")
+                    }
+                },
                 // 784b60: the aeons (slots 8–0x11) join the save's party (7869b0(…, 1)).
                 0x16 => {
                     for k in 8..0x12u8 {
@@ -1262,7 +1288,7 @@ pub fn register(n: &mut Natives<Battle>) {
             let save = &c.memory.global[0];
             let any = (0..2).any(|k| {
                 let e = b.records.get(s).u8_at(0x592 + k);
-                super::setup::equipment(save, u32::from(e)).is_some_and(|rec| rec.u8_at(3) & 8 != 0)
+                super::setup::equipment(save, e).is_some_and(|rec| rec.u8_at(3) & 8 != 0)
             });
             int(i32::from(any))
         }),
@@ -1343,7 +1369,12 @@ pub fn register(n: &mut Natives<Battle>) {
             let s = select_first(b, slot, target) as u8 as usize;
             let carried = b.records.get(s).u8_at(0x422) as i8;
             if b.records.get(carried as u8 as usize).u8_at(r::DEATH_STATE) == 0 {
-                log::error!("GAP: battle a damage motion {motion} for slot {s:#x} (78ca20) is not played");
+                let mode = u8::from(usize::from(slot) != s);
+                for q in super::moves::damage_motion(b, s, motion, mode) {
+                    super::bodies::request_motion_native(
+                        b, c.effects, c.worker, q.slot, q.motion, q.wait, 0, q.mode,
+                    );
+                }
             }
             int(0)
         }),
@@ -2063,20 +2094,21 @@ fn has_command(_b: &Battle, save: &[u8], slot: usize, id: u32) -> bool {
     }
 }
 
-/// 7849d0 (707d 0): every item at 99 (ids 0x2000 + n into their own slot n), Al Bhed potions … as the
-/// original's language rule leaves them; the item lists again.
+/// 7849d0 (707d 0): every item at 99 (ids 0x2000 + n into their own slot n; language type 0xb has ten of 0x2000
+/// in slot 0x65), then the main menu's item list.
 fn full_items(b: &mut Battle, save: &mut [u8]) {
     use crate::items::offset;
     for n in 0..crate::items::ITEM_SLOTS {
         save.set_u16(offset::ITEM_IDS + n * 2, 0x2000 + n as u16);
         save.set_u8(offset::ITEM_COUNTS + n, 99);
     }
-    log::error!(
-        "GAP: battle 707d 0's language rule (thunk 6410e0 == 0xb for item 0x2065) and menu refresh are not ported"
-    );
-    if let Some(tables) = b.tables.clone() {
-        super::inventory::set_up_lists(b, &tables, save);
+    // Language type 0xb has no item 0x2065: that slot holds ten of 0x2000 instead.
+    if b.language_type == Some(0xb) {
+        save.set_u16(offset::ITEM_IDS + 0x65 * 2, 0x2000);
+        save.set_u8(offset::ITEM_COUNTS + 0x65, 10);
     }
+    // Then TkMenuItemRefresh(0), the main menu's list (the battle's own lists are not rebuilt here).
+    super::natives::gap_once(b, "the main menu's item list (TkMenuItemRefresh, DAT 1597370) is not rebuilt");
 }
 
 /// The natives that reach the sound, text and weapon layers, the motion requests and the ball spline.
