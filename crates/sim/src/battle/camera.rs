@@ -50,6 +50,13 @@ impl CamEnv for BattleWorld<'_> {
         self.current
     }
     fn battle_chr_info(&self, what: u32, mask: u32, id: i32, out: &mut [f32; 4]) -> i32 {
+        if what & 0x100 != 0 {
+            let (v, n) = places::atel_chr_info(self.b, id, what & 0xff, self.current);
+            if let Some(v) = v {
+                *out = v;
+            }
+            return n;
+        }
         let (v, n) = places::average_info(self.b, what, mask, id);
         *out = v;
         n

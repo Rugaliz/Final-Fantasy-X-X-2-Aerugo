@@ -712,7 +712,7 @@ pub fn run(
                     let second = record.u16_at(10 + at);
                     super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
                     std::mem::swap(&mut b.random, random);
-                    command_motion(scripts, b, globals, slot, &cmd, id);
+                    command_motion(scripts, b, globals, slot, &cmd, id, second);
                     std::mem::swap(&mut b.random, random);
                 }
             }
@@ -767,7 +767,12 @@ fn finish(
         &mut globals[0],
     ) != 0
     {}
-    if super::effects::free(b, usize::from(slot)) {
+    if let Some(cancel) = super::effects::free(b, usize::from(slot)) {
+        if cancel {
+            for space in 0..3 {
+                scripts::request_cancel(scripts, b, Target::BattleScript(0), space);
+            }
+        }
         scripts::magic_release(scripts, b);
     }
     // MsMagicEffectEnd's camera: the effect cameras freed (MsEffectCameraEnd(1)), every screen's focus reset
@@ -910,9 +915,12 @@ fn command_motion(
     slot: u8,
     cmd: &[u8],
     id: u32,
+    second: u16,
 ) {
     let s = usize::from(slot);
     let kind = cmd.u8_at(0x15);
+    // The motions the command's own effect asked for (Flee's 0x12 for the front line).
+    super::moves::run_motion_requests(scripts, b, globals);
     // 0x3025 / 0x3026 run the record's motion entry 0xe / 0xd first (7a07b0).
     match id {
         0x3025 => super::effects::motion_entry(scripts, b, globals, slot, 0xe),
@@ -970,7 +978,7 @@ fn command_motion(
             rec.set_u8(r::EFFECT_STATE, 7);
             (false, false, true, -1, 0)
         }
-        _ => special_motion(b, s, id),
+        _ => special_motion(scripts, b, globals, s, id, second),
     };
     let rec = b.records.get_mut(s);
     if rec.u8_at(r::HIT_MODE) == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0)
@@ -1087,14 +1095,37 @@ fn effect_motions(b: &mut Battle, s: usize, kind: u8) -> bool {
     }
 }
 
-/// MsInsertCommandCue's special commands (motion kind 0) by id: (action entry 7, timer, pay now, motion, +0x3fa).
-/// Escape's motion is 0x11 when it works (78a780; +0xdea 4), else 0x37. The other motions (+0xe00, 7a07b0) and
-/// the title-window state (7ab520) are not ported.
-fn special_motion(b: &Battle, slot: usize, id: u32) -> (bool, bool, bool, i32, u8) {
-    let gap = |what: &str| log::error!("GAP: battle {id:#x}'s {what} (MsInsertCommandCue) is not ported");
+/// MsInsertCommandCue's special commands (motion kind 0) by id: (action entry 7, timer, pay now, motion, +0x3fa),
+/// after their own effects (party::command_effect): Switch (0x3002) the newcomer's motion entry 0xb (7a07b0),
+/// Escape's motion 0x11 when it works (+0xdea 4), else 0x37; Weapon / Armor (0x3004 / 0x3005) motions +0xe00
+/// 0x2f2e and +0xe04 0x82; Flee (0x3018) its motion entry 0xf; 0x3021 / 0x3023 / 0x3054, 0x3022, 0x3055 the
+/// motion +0xe00 0x35 / 0x3e / 0x4a, +0xe04 0x77 / 0x7d / 0x47 and the title window's state (7ab520: +0xdfb 7);
+/// 0x3056 / 0x3057 the aeon's return with a raise (7ae1a0 mode 1; the Magus Sisters as 0xf, 7ada40); 0x30ff
+/// summons 0xf (7adf90, no end camera owed); 0x30ff / 0x3117 / 0x3118 face back (msSetEndDir: +0x49c the battle
+/// facing + π); 0x3129 puts in slot 0xf's 0x30ea after it (7ae2e0).
+fn special_motion(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    slot: usize,
+    id: u32,
+    second: u16,
+) -> (bool, bool, bool, i32, u8) {
+    let end_dir = |b: &mut Battle| {
+        let rec = b.records.get_mut(slot);
+        let f = (f64::from(places::battle_facing(rec)) + f64::from(std::f32::consts::PI)) as f32;
+        rec.set_f32(0x49c, f);
+    };
+    let title = |b: &mut Battle, motion: u8, entry: u16| {
+        let rec = b.records.get_mut(slot);
+        rec.set_u8(0xe00, motion);
+        rec.set_u16(0xe04, entry);
+        rec.set_u8(r::EFFECT_STATE, 7);
+        (false, false, true, -1, 0)
+    };
     match id {
         0x3002 => {
-            gap("swap motion (7a07b0 0xb) and the newcomer's place");
+            super::effects::motion_entry(scripts, b, globals, second as u8, 0xb);
             (false, true, true, -1, 0)
         }
         0x3003 => {
@@ -1102,21 +1133,44 @@ fn special_motion(b: &Battle, slot: usize, id: u32) -> (bool, bool, bool, i32, u
             (true, true, true, if works { 0x11 } else { 0x37 }, 0)
         }
         0x3004 | 0x3005 => {
-            gap("change motions (+0xe00 0x2f2e, +0xe04 0x82)");
+            let rec = b.records.get_mut(slot);
+            rec.set_u16(0xe04, 0x82);
+            rec.set_u16(0xe00, 0x2f2e);
             (false, false, true, -1, 0)
         }
         0x3018 => {
-            gap("flee motion (7a07b0 0xf)");
+            super::effects::motion_entry(scripts, b, globals, slot as u8, 0xf);
             (false, true, true, -1, 0)
         }
-        0x3021 | 0x3022 | 0x3023 | 0x3054 | 0x3055 => {
-            gap("motion (+0xe04) and title-window state (7ab520)");
-            (false, false, true, -1, 0)
+        0x3021 | 0x3023 | 0x3054 => title(b, 0x35, 0x77),
+        0x3022 => title(b, 0x3e, 0x7d),
+        0x3055 => title(b, 0x4a, 0x47),
+        0x3056 | 0x3057 => {
+            let aeon = if slot == 0x10 || slot == 0x11 { 0xf } else { slot };
+            super::party::entrance(b, &mut globals[0], aeon as u8, slot as u8, 1);
+            (false, true, true, -1, 0)
         }
-        0x3056 | 0x3057 => (false, true, true, -1, 0),
-        0x30ff | 0x3117 | 0x3118 => {
-            gap("facing (msSetEndDir)");
+        0x30ff => {
+            b.globals.camera_end_owed = false;
+            super::party::summon(b, &mut globals[0], slot as u8, 0xf);
+            end_dir(b);
             (false, true, false, -1, 0)
+        }
+        0x3117 | 0x3118 => {
+            end_dir(b);
+            (false, true, false, -1, 0)
+        }
+        0x3129 => {
+            // 7ae2e0(0xf, slot, 0x30ea): slot 0xf's command 0x30ea on the kept targets (DAT c8d0), its input and
+            // command right after the record's.
+            b.records.get_mut(0xf).set_u8(0xdf2, 0);
+            let mut record = [0u8; COMMAND_SIZE];
+            record[3] = 1;
+            record.set_u16(8, 0x30ea);
+            record.set_u32(0x10, b.globals.kept_targets);
+            super::turns::insert_input(b, 0xf, 0, 0, 0, slot as u8, true);
+            insert_command(b, &mut globals[0], 0xf, &record, 8, 0, 0, 0, slot as u8);
+            (true, true, true, -1, 0)
         }
         _ => (true, true, true, -1, 0),
     }
@@ -1216,6 +1270,11 @@ fn command_start(
     // 7968e0(−1): a record with +0x4ac bit 16 pushes nothing for the command (push weight −1).
     if b.records.get(usize::from(slot)).u32_at(0x4ac) & 0x1_0000 != 0 {
         super::bodies::set_push_weight(b, usize::from(slot), -1);
+    }
+    // MsGetWeaponSpecial: the weapon's own record takes the command's targets.
+    if let Some(w) = super::effects::weapon_special(usize::from(slot)) {
+        let t = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
+        b.records.get_mut(w).set_u32(r::TARGETS, t);
     }
     let rec = b.records.get(usize::from(slot));
     let targets = if rec.u8_at(r::AFTER_COMMAND) == 1 { 0 } else { rec.u32_at(r::TARGETS) };

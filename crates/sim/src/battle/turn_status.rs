@@ -368,7 +368,13 @@ pub fn after_action(b: &mut Battle, slot: usize) {
         rec.set_u16(0x50e, 1);
         rec.set_u8(0x433, 1);
         // The waking motion (7ab360(slot, 0x1b, wait, 0, 1)).
-        let q = super::moves::MotionRequest { slot: slot as u8, motion: 0x1b, wait: true, mode: 1 };
+        let q = super::moves::MotionRequest {
+            slot: slot as u8,
+            motion: 0x1b,
+            wait: true,
+            command_wait: 0,
+            mode: 1,
+        };
         b.motion_requests.push(q);
         return;
     }

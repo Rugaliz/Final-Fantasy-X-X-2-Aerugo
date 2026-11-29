@@ -148,7 +148,8 @@ pub fn ready(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>
                 b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::SIGNALLED);
             }
         }
-        0x80 => log::error!("GAP: battle an event effect's MsEffectReady (0x80) in battle is not ported"),
+        // The event effect waiting (4) is ready (5).
+        0x80 if b.globals.event_effect_state == 4 => b.globals.event_effect_state = 5,
         _ => {}
     }
 }
@@ -233,16 +234,16 @@ pub fn done(b: &mut Battle, id: u32) {
     }
 }
 
-/// MsEffectFree(slot): an effect at state 6: the effect's slot and id forgotten (DAT c9e1, c8ec), the camera
-/// requests of a magic camera (+0xdfe 2) cancelled (not ported), its program stopped and freed (the stop runs
-/// with the engine), state 0.
-pub fn free(b: &mut Battle, slot: usize) -> bool {
+/// MsEffectFree(slot): an effect at state 6: the effect's slot and id forgotten (DAT c9e1, c8ec), its program
+/// stopped and freed (the stop runs with the engine), state 0. Some when it freed one: whether a magic camera's
+/// requests (+0xdfe 2) are to be cancelled (MsAtelRequestCancel(2, 0, 0..2), which the caller runs first).
+pub fn free(b: &mut Battle, slot: usize) -> Option<bool> {
     if slot >= r::FULL_SLOTS || b.records.get(slot).u8_at(r::EFFECT_STATE) != state::DONE {
-        return false;
+        return None;
     }
     let rec = b.records.get_mut(slot);
-    if rec.u8_at(0xdfe) == 2 {
-        log::error!("GAP: battle the magic camera's requests (MsAtelRequestCancel) are not cancelled");
+    let cancel = rec.u8_at(0xdfe) == 2;
+    if cancel {
         rec.set_u8(0xdfe, 0);
     }
     if let Some(p) = b.programs[slot].take() {
@@ -251,7 +252,7 @@ pub fn free(b: &mut Battle, slot: usize) -> bool {
         b.magic_file = None;
     }
     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
-    true
+    Some(cancel)
 }
 
 /// 7b1f10: a record's head target (+0x438) let go: +0x439 set while it stands, else cleared and its body's
@@ -801,13 +802,28 @@ fn first_state(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
         }
     }
     if rec.u8_at(0xdfc) != 0 {
+        // The weapon's own record (MsGetWeaponSpecial) plays its motion 8.
         rec.set_u8(0xdfc, 0);
-        log::error!("GAP: battle the weapon's special motion (MsGetWeaponSpecial) is not ported");
+        if let Some(w) = weapon_special(slot) {
+            let id = b.records.get(w).u8_at(0xc);
+            super::bodies::request_motion(scripts, b, globals, id, 8, true, 0, 1);
+        }
     }
     if first == 0xff {
         b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::READY);
     } else {
         super::bodies::request_motion(scripts, b, globals, s, i32::from(first), true, 0, 1);
+    }
+}
+
+/// MsGetWeaponSpecial(slot, 0): the record standing for the slot's weapon: 0x1c for slot 4, 0x1d for slot 5,
+/// 0x1e for slot 0xe; none for the others.
+pub(super) fn weapon_special(slot: usize) -> Option<usize> {
+    match slot {
+        4 => Some(0x1c),
+        5 => Some(0x1d),
+        0xe => Some(0x1e),
+        _ => None,
     }
 }
 

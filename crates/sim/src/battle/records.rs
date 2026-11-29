@@ -363,6 +363,9 @@ pub struct Records {
     spare: Vec<u8>,
     /// The reward records (DAT 1136068 + slot · 0x118).
     pub rewards: Vec<u8>,
+    /// Writes the readers made (the slot, the offset, the word): MsGetSummonerPos's +0x518 under MsBtlGetPos,
+    /// which the port's place readers make through a shared borrow; they land before the next change.
+    deferred: std::cell::RefCell<Vec<(usize, usize, u32)>>,
 }
 
 impl Default for Records {
@@ -372,6 +375,7 @@ impl Default for Records {
             short: vec![0; SHORT_SLOTS * SHORT_SIZE],
             spare: vec![0; FULL_SIZE],
             rewards: vec![0; FULL_SLOTS * REWARD_SIZE],
+            deferred: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -396,7 +400,20 @@ impl Records {
         }
     }
 
+    /// A word a reader writes (see `deferred`).
+    pub fn defer_u32(&self, slot: usize, at: usize, v: u32) {
+        self.deferred.borrow_mut().push((slot, at, v));
+    }
+
     pub fn get_mut(&mut self, slot: usize) -> &mut [u8] {
+        let pending = std::mem::take(self.deferred.get_mut());
+        for (s, at, v) in pending {
+            self.get_mut_now(s).set_u32(at, v);
+        }
+        self.get_mut_now(slot)
+    }
+
+    fn get_mut_now(&mut self, slot: usize) -> &mut [u8] {
         let slot = slot & 0xff;
         if slot < FULL_SLOTS {
             &mut self.full[slot * FULL_SIZE..(slot + 1) * FULL_SIZE]

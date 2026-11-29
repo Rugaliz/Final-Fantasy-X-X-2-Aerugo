@@ -1372,7 +1372,14 @@ pub fn register(n: &mut Natives<Battle>) {
                 let mode = u8::from(usize::from(slot) != s);
                 for q in super::moves::damage_motion(b, s, motion, mode) {
                     super::bodies::request_motion_native(
-                        b, c.effects, c.worker, q.slot, q.motion, q.wait, 0, q.mode,
+                        b,
+                        c.effects,
+                        c.worker,
+                        q.slot,
+                        q.motion,
+                        q.wait,
+                        q.command_wait,
+                        q.mode,
                     );
                 }
             }

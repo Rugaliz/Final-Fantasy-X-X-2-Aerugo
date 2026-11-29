@@ -313,6 +313,23 @@ pub fn magic_release(scripts: &mut BattleScripts, b: &mut Battle) {
     b.request_tables = Some(request_tables(scripts));
 }
 
+/// MsAtelRequestCancel (797cd0)(control, script, space): the worker `owner`'s table gives for `space` drops its
+/// requests above level 0 and ends what it runs there (871730, 869350: Vm::clear_requests), then takes its
+/// best request again (AtelInitBasicWork(w, −1)).
+pub fn request_cancel(scripts: &mut BattleScripts, b: &Battle, owner: Target, space: usize) {
+    let Some(t) = b.request_tables.as_ref() else { return };
+    let Some((table, _, base)) = target_table_in(&t.system, t.monster_control, t.magic.as_ref(), b, owner)
+    else {
+        return;
+    };
+    let Some((local, _)) = exec_space(table, space, 0) else { return };
+    let w = base + usize::from(local);
+    if let Some(vm) = scripts.machine.as_mut() {
+        vm.clear_requests(w, 0);
+        vm.decode_signal(w);
+    }
+}
+
 /// MsAtelRequestExe from a native: the request goes to the machine as the native returns (it cannot run at
 /// once from inside the machine: the worker asked runs it at its next turn). Returns the worker asked.
 pub fn request_from_native(

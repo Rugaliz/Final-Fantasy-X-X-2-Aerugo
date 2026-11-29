@@ -592,6 +592,14 @@ impl Vm {
         }
     }
 
+    /// AtelInitBasicWork(w, −1) (AtelDecodeSignal): the worker's best request starts or resumes when it
+    /// outranks its level.
+    pub fn decode_signal(&mut self, w: usize) {
+        if w < self.workers.len() {
+            self.decode(w, None);
+        }
+    }
+
     /// Arrive by `entrance`: the script's entrance worker is asked (at level 1) to run the entry the entrance
     /// names. Call right after creating the machine, before the first frame.
     pub fn enter(&mut self, entrance: usize) -> bool {

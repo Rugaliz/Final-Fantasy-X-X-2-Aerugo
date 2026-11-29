@@ -64,7 +64,11 @@ pub fn command_effect(
                 let v = rec.u16_at(r::STATUS) & 0xfff7;
                 rec.set_u16(r::STATUS, v);
                 rec.set_u8(r::AFTER_COMMAND, after::ESCAPE);
-                log::trace!("battle: the escape's facing (MsGetDirMode) is not modelled");
+                // MsGetDirMode: +0x49c the heading from its place (7956e0) to its escaping place.
+                let to = super::places::escape_place(b, slot);
+                let here = super::places::chr_place(b, slot);
+                let h = super::places::polar(to, Some(here)).0;
+                b.records.get_mut(slot).set_f32(0x49c, super::natives::near_angle(0.0, h));
             }
         }
         0x3004 | 0x3005 => {
@@ -100,7 +104,20 @@ pub fn command_effect(
                     let rec = b.records.get_mut(s);
                     let v = rec.u8_at(0x4fd).wrapping_add(3);
                     rec.set_u8(0x4fd, v);
-                    log::trace!("battle: the flee motion (7ab360 0x12) is not played");
+                    // The flee motion (7ab360(s, 0x12, wait, 1, 1)), then 7ac650: the places kept (+0x509..).
+                    let q = super::moves::MotionRequest {
+                        slot: s as u8,
+                        motion: 0x12,
+                        wait: true,
+                        command_wait: 1,
+                        mode: 1,
+                    };
+                    b.motion_requests.push(q);
+                    let rec = b.records.get_mut(s);
+                    for i in 0..3 {
+                        let v = rec.u8_at(0x4fc + i);
+                        rec.set_u8(0x509 + i, v);
+                    }
                 }
             }
         }

@@ -867,12 +867,13 @@ pub fn motion_upkeep(
     }
 }
 
-/// A motion request 78ca20 makes (7ab360(slot, motion, wait, 0, mode)).
+/// A motion request made where the scripts are not at hand (7ab360(slot, motion, wait, command wait, mode)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotionRequest {
     pub slot: u8,
     pub motion: i32,
     pub wait: bool,
+    pub command_wait: u8,
     pub mode: u8,
 }
 
@@ -930,8 +931,13 @@ pub fn damage_motion(b: &mut Battle, slot: usize, kind: i32, mode: u8) -> Vec<Mo
     if rec.u8_at(0x436) != 0 {
         return out;
     }
-    let request =
-        |slot: usize, motion: i32, wait: bool| MotionRequest { slot: slot as u8, motion, wait, mode };
+    let request = |slot: usize, motion: i32, wait: bool| MotionRequest {
+        slot: slot as u8,
+        motion,
+        wait,
+        command_wait: 0,
+        mode,
+    };
     if rec.u8_at(r::FALLING) != 0 {
         rec.set_u8(0x41a, 1);
         rec.set_u8(0x41c, 0);
@@ -1045,7 +1051,16 @@ pub fn run_motion_requests(
 ) {
     while !b.motion_requests.is_empty() {
         for q in std::mem::take(&mut b.motion_requests) {
-            super::bodies::request_motion(scripts, b, globals, q.slot, q.motion, q.wait, 0, q.mode);
+            super::bodies::request_motion(
+                scripts,
+                b,
+                globals,
+                q.slot,
+                q.motion,
+                q.wait,
+                q.command_wait,
+                q.mode,
+            );
         }
     }
 }

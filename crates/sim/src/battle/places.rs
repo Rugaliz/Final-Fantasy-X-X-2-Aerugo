@@ -159,12 +159,9 @@ pub fn table_place(b: &Battle, owner: Option<usize>, set: i32, kind: i32, index:
         0xc..=0xe => {
             let owner = owner.unwrap_or(0);
             let (p, facing) = summoner_place(b, index as u32 as usize & 0xff, kind - 0xc);
-            if let Some(f) = facing
-                && b.records.get(owner).f32_at(r::DIRECTION + 4) != f
-            {
-                log::error!(
-                    "GAP: battle MsGetSummonerPos's facing for slot {owner:#x} (+0x518 = {f}) is not kept here"
-                );
+            // The Magus Sisters' mean facing into the owner's +0x518.
+            if let Some(f) = facing {
+                b.records.defer_u32(owner, r::DIRECTION + 4, f.to_bits());
             }
             Some(p)
         }
@@ -455,11 +452,11 @@ pub fn chr_info(b: &Battle, slot: usize, kind: u32, option: i32, near_to: f32) -
 
 /// 795170(kind, targets, option): the average of MsGetChrInfo `kind` over the slots of `targets` (each added
 /// to the zero vector; divided by how many it knew), the first slot's x the `near` of the rest; and that count.
-/// Kinds with 0x100 ask a worker instead (MsAtelChrInfo).
+/// Kinds with 0x100 ask the workers instead (MsAtelChrInfo, `option` the worker; no running worker known here).
 pub fn average_info(b: &Battle, kind: u32, targets: u32, option: i32) -> (Vec4, i32) {
     if kind & 0x100 != 0 {
-        log::error!("GAP: battle 795170 kind {kind:#x} (MsAtelChrInfo, a worker's own value) is not ported");
-        return ([0.0; 4], 0);
+        let (v, n) = atel_chr_info(b, option, kind & 0xff, -1);
+        return (v.unwrap_or([0.0; 4]), n);
     }
     let mut sum = [0.0f32; 4];
     let mut n = 0;
@@ -493,6 +490,61 @@ fn targets_apart_of(b: &Battle, slot: usize, targets: u32) -> bool {
         return false;
     }
     true
+}
+
+/// MsAtelChrInfo (7975c0)(worker, kind): the machine's workers' own values, averaged: −0x15 / −5 every worker
+/// shown (86d950: kind byte 1 with a body: in a battle its combatant's, ready to be shown), −2 the running one
+/// (`current`), else that worker (none out of range). Per worker (7984c0): 1 / 8 / 9 its place (86b1e0: in a
+/// battle its combatant's body), 2 its facing, 7 its facing + π, 3 / 10 18, 4 / 0xb 10 (into x), others nothing.
+/// The sum over the count (w 0) and 1; none and 0 when no worker counts (the out vector then untouched).
+pub fn atel_chr_info(b: &Battle, worker: i32, kind: u32, current: i32) -> (Option<Vec4>, i32) {
+    let count = b.worker_slots.len() as i32;
+    let slot_of = |w: i32| {
+        let s = usize::from(*b.worker_slots.get(usize::try_from(w).ok()?)?);
+        (s < r::FULL_SLOTS).then_some(s)
+    };
+    let info = |w: i32, sum: &mut Vec4| {
+        let s = slot_of(w);
+        let facing = || s.and_then(|s| facing(b, s)).unwrap_or(0.0);
+        match kind {
+            1 | 8 | 9 => {
+                let p = s.map_or([0.0; 4], |s| body_place(b, s));
+                for k in 0..3 {
+                    sum[k] += p[k];
+                }
+            }
+            2 => sum[0] += facing(),
+            7 => sum[0] += (f64::from(facing()) + f64::from(std::f32::consts::PI)) as f32,
+            3 | 10 => sum[0] += 18.0,
+            4 | 0xb => sum[0] += 10.0,
+            _ => {}
+        }
+    };
+    let mut sum = [0.0f32; 4];
+    let n = if worker == -0x15 || worker == -5 {
+        let shown = |w: i32| {
+            slot_of(w)
+                .is_some_and(|s| b.bodies.get(s).is_some() && b.records.get(s).u8_at(r::DISPLAY_READY) != 0)
+        };
+        let mut n = 0;
+        for w in (0..count).filter(|&w| shown(w)) {
+            info(w, &mut sum);
+            n += 1;
+        }
+        if n < 1 {
+            return (None, 0);
+        }
+        n
+    } else {
+        let w = if worker == -2 { current } else { worker };
+        if w < 0 || w >= count {
+            return (None, 0);
+        }
+        info(w, &mut sum);
+        1
+    };
+    let k = n as f32;
+    (Some([sum[0] / k, sum[1] / k, sum[2] / k, 0.0]), 1)
 }
 
 /// 7969f0(slot, targets): the facings toward the command (+0x49c, MsNearRag from 0 of the way + pi): the
@@ -745,7 +797,13 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
             (add(from, v), 0.0)
         }
         // 0x12: where the called aeon's summoner stands (MsGetSummonerPos 3).
-        0x12 => (summoner_place(b, usize::from(b.globals.called_aeon), 3).0, 0.0),
+        0x12 => {
+            let (p, facing) = summoner_place(b, usize::from(b.globals.called_aeon), 3);
+            if let Some(f) = facing {
+                b.records.defer_u32(slot, r::DIRECTION + 4, f.to_bits());
+            }
+            (p, 0.0)
+        }
         k => {
             log::error!(
                 "GAP: battle move point kind {k:#x} (7a9ac0 9: the way from the attacker) is not ported"
