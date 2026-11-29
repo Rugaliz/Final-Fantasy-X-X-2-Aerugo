@@ -408,3 +408,43 @@ impl HostView {
         }
     }
 }
+
+/// What the game screen's windows ask of the game between its steps. (Applied at once today; the same
+/// commands go to the game's thread once it has one.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimCommand {
+    /// The menu the scripts wait on is closed.
+    CloseMenu,
+    /// The running battle's state is set up (its files read).
+    SetUpBattle,
+    /// A command for the character that awaits one: the command ids, the targets (bit per slot) and the gil.
+    BattleCommand { command: [u16; 2], targets: u32, gil: i32 },
+    /// The battle ends (its spoils, the return to the field).
+    FinishBattle,
+    /// The movie that plays is skipped.
+    SkipMovie,
+}
+
+impl SimCommand {
+    /// Apply the command to the event (`vfs`: the archive, which a battle's set-up reads). A finished battle
+    /// answers whether it asked for the game over.
+    pub fn apply(self, event: &mut Event, vfs: Option<&aerugo_vfs::Vfs>) -> bool {
+        match self {
+            SimCommand::CloseMenu => event.close_menu(),
+            SimCommand::SetUpBattle => match vfs.map(|v| event.set_up_battle(v)) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => log::error!("GAP: battle set-up failed: {e}"),
+                None => log::error!("GAP: battle set-up asked for without the archive"),
+            },
+            SimCommand::BattleCommand { command, targets, gil } => {
+                event.battle_command_with_gil(command, targets, gil);
+            }
+            SimCommand::FinishBattle => {
+                event.finish_battle();
+                return event.take_game_over();
+            }
+            SimCommand::SkipMovie => event.skip_movie(),
+        }
+        false
+    }
+}

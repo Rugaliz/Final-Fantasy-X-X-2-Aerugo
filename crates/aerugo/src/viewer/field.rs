@@ -17,7 +17,7 @@ use aerugo_gfx::Renderer;
 use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
 
-use crate::snapshot::View;
+use crate::snapshot::{SimCommand, View};
 use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::{Event, Input};
 use aerugo_sim::save::{SaveGame, write_atomically};
@@ -586,7 +586,7 @@ impl FieldView {
             }
             self.pending_restore = Some(save);
         } else if back && let Some(s) = &mut self.session {
-            s.event.close_menu();
+            SimCommand::CloseMenu.apply(&mut s.event, None);
         }
     }
 
@@ -703,7 +703,7 @@ impl FieldView {
             }
         });
         if close {
-            s.event.close_menu();
+            SimCommand::CloseMenu.apply(&mut s.event, None);
         }
     }
 
@@ -949,7 +949,7 @@ impl FieldView {
             && movie_playing
             && let Some(s) = &mut self.session
         {
-            s.event.skip_movie();
+            SimCommand::SkipMovie.apply(&mut s.event, None);
         }
         self.sync_movie(vfs, renderer, audio);
         // What the windows read of the game after the frame's steps.
@@ -963,7 +963,7 @@ impl FieldView {
                 && let Some(s) = &mut self.session
             {
                 log::info!("scripted run: menu {mode:#010x} closed");
-                s.event.close_menu();
+                SimCommand::CloseMenu.apply(&mut s.event, None);
             }
         }
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
@@ -973,9 +973,7 @@ impl FieldView {
         if host.battle.as_ref().is_some_and(|b| !b.set_up)
             && let Some(s) = &mut self.session
         {
-            if let Err(e) = s.event.set_up_battle(vfs) {
-                log::error!("GAP: battle set-up failed: {e}");
-            }
+            SimCommand::SetUpBattle.apply(&mut s.event, Some(vfs));
             host = crate::snapshot::HostView::of(&s.event);
         }
         if let Some(s) = &mut self.session
@@ -1090,14 +1088,12 @@ impl FieldView {
                 }
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
-                s.event.battle_command_with_gil(command, 1 << target, std::mem::take(&mut self.battle_gil));
+                let gil = std::mem::take(&mut self.battle_gil);
+                SimCommand::BattleCommand { command, targets: 1 << target, gil }.apply(&mut s.event, None);
             }
             self.battle_pick = pick;
-            if skip || view.finished.is_some() {
-                s.event.finish_battle();
-                if s.event.take_game_over() {
-                    self.game_over = true;
-                }
+            if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event, None) {
+                self.game_over = true;
             }
         }
         // AtelJumpGameOver: the event ends; this window stands in for the game-over screen (not ported) and its
@@ -1645,7 +1641,11 @@ impl FieldView {
                         font,
                         px,
                         lang,
-                        self.started.elapsed().as_secs_f32(),
+                        // The graphics clock (game time under AERUGO_TURBO, so that a run repeats exactly).
+                        match self.turbo {
+                            Some(_) => self.steps_run as f32 / 30.0,
+                            None => self.started.elapsed().as_secs_f32(),
+                        },
                     );
                     s.ui.draw(vfs, renderer, &mut s.phyre.programs, &canvas, lang.code(), px, &mut frame);
                     drawn_windows = drawn;
