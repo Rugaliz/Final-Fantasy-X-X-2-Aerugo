@@ -10,6 +10,7 @@ mod music_layer;
 mod phyre;
 mod scene;
 mod settings;
+mod sfx_layer;
 mod viewer;
 mod voice_layer;
 

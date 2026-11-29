@@ -107,6 +107,8 @@ pub struct FieldView {
     music: Option<crate::music_layer::MusicLayer>,
     /// The remaster's voice layer.
     voices: Option<crate::voice_layer::VoiceLayer>,
+    /// The remaster's sound-effect layer.
+    sfx: Option<crate::sfx_layer::SfxLayer>,
     /// The game screen: no developer panels, the scene camera, game message boxes, a pause menu.
     game: bool,
     /// The pause menu is open (game screen).
@@ -317,6 +319,7 @@ impl FieldView {
             movie: MoviePlayer::new(),
             music: None,
             voices: None,
+            sfx: None,
             game: false,
             pause_menu: false,
             quit: false,
@@ -363,6 +366,9 @@ impl FieldView {
         if let Some(mut v) = self.voices.take() {
             v.close(audio);
         }
+        if let Some(mut x) = self.sfx.take() {
+            x.close(audio);
+        }
         if let Some(mut s) = self.session.take() {
             s.phyre.clear(renderer);
         }
@@ -376,9 +382,9 @@ impl FieldView {
         // The engine's globals outlive the event.
         let globals = self.session.as_ref().map(|s| s.event.state.globals.clone());
         // The music and the voice play on across an event change.
-        let (music, voices) = (self.music.take(), self.voices.take());
+        let (music, voices, sfx) = (self.music.take(), self.voices.take(), self.sfx.take());
         self.close(renderer, audio);
-        (self.music, self.voices) = (music, voices);
+        (self.music, self.voices, self.sfx) = (music, voices, sfx);
         self.error = None;
         let game = game_of(path);
         let mut event = match Event::load(vfs, game, path, self.lang) {
@@ -826,6 +832,12 @@ impl FieldView {
                 let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
                 let st = &mut s.event.state;
                 voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
+                let japanese = st.voice.japanese;
+                let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(japanese));
+                sfx.run(vfs, audio, &mut st.sound.cmds);
+                sfx.tick(audio, 1.0 / 30.0);
+                // The sound layer's answer to "does this sound play" (sound command 0x3f).
+                st.sound.sfx_playing = sfx.playing();
             }
         }
         if escape
