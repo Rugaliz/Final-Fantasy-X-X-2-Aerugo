@@ -2795,6 +2795,47 @@ pub fn run(
                 _ => pc,
             }
         }
+        // opu_vran_etc (ac): 0 a random turn (three draws of 4096, op_random) about the object's +0x40 into the
+        // context's matrix, the object's +0x30 + 4 · (u16 & 0xf) along its z the place (+0x40, its sixteenth +0x90);
+        // 1 the place +0x40 moved by a draw within +0x30..+0x38 into registers 0–2 (its sixteenth +0x90).
+        0xac => match word & 0xf000 {
+            0 => {
+                let angles = [
+                    op_random(hooks.vu(), 4096.0),
+                    op_random(hooks.vu(), 4096.0),
+                    op_random(hooks.vu(), 4096.0),
+                ];
+                for (k, a) in angles.iter().enumerate() {
+                    m.set_f32(ctx + 0x80 + 4 * k as u32, *a);
+                }
+                let t = [m.f32(obj + 0x40), m.f32(obj + 0x44), m.f32(obj + 0x48)];
+                let r = rt_m(&IDENTITY, angles, t);
+                put_mat(m, ctx, &r);
+                let pick = u32::from(m.u16(pc + 2) & 0xf);
+                for k in 0..4u32 {
+                    m.set_f32(ctx + 0x90 + k * 4, 0.0);
+                }
+                let z = m.f32(obj + 0x30 + pick * 4);
+                m.set_f32(ctx + 0x98, z);
+                apply_point(m, obj + 0x40, ctx, ctx + 0x90);
+                xyz_scale(m, obj + 0x90, obj + 0x40, 0.0625);
+                pc + 4
+            }
+            0x1000 => {
+                for k in 0..3u32 {
+                    let r = op_random(hooks.vu(), m.f32(obj + 0x30 + k * 4));
+                    let v = m.f32(obj + 0x40 + k * 4) + r;
+                    m.set_f32(ctx + k * 4, v);
+                }
+                xyz_scale(m, obj + 0x90, ctx, 0.0625);
+                pc + 2
+            }
+            0x2000 => {
+                log::error!("GAP: ET opcode ac 2 (op_random_per, op_cir_y2) is not ported");
+                pc + 0x10
+            }
+            _ => pc,
+        },
         // opu_motion (3f): the locked body's motions.
         // opf_rel (40): the object's colour (+0xc8, bytes) from four floats by the word's top nibble: 0 / 4 object
         // u16's +0x40 / +0x30 vector, 1 its +0x40 scaled by its w, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with
