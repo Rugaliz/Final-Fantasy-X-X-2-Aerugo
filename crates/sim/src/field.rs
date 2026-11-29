@@ -4025,7 +4025,10 @@ impl Event {
 
     /// End the running battle (won); scripts go on with the next tick.
     pub fn finish_battle(&mut self) {
-        if let Some(result) = self.battle_finished() {
+        // A battle the host ends before its own end (the stand-in window's skip) returns as a won one (2), so
+        // the field's side of the end still runs. One that never started has nothing to return from.
+        let started = self.state.battle.is_some_and(|(_, started)| started);
+        if let Some(result) = self.battle_finished().or(started.then_some(2)) {
             let label = self.state.battle.as_ref().and_then(|(b, _)| {
                 let area = self.state.encounters.as_ref()?.areas.get(b.area)?;
                 Some((u32::from(area.id) << 16 | u32::from(b.formation_id), b.scripted))
