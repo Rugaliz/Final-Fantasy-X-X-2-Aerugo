@@ -322,6 +322,8 @@ pub struct Battle {
     pub et_calls: Vec<crate::et::status::EtCall>,
     /// DAT 12fbbbb: the effect pause an overdrive's window sets (the characters' animation holds, Ch_Anim).
     pub effect_pause: bool,
+    /// The summons' effect variant as the field left it (DAT 1330830, native c05d).
+    pub summon_variant: i8,
 }
 
 impl Battle {

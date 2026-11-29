@@ -112,6 +112,7 @@ pub fn start(
         waited_effect: 0,
         effect_wait: false,
         effect_pause: false,
+        summon_variant: 0,
         field_calls: Vec::new(),
         et_calls: Vec::new(),
         request_tables: None,

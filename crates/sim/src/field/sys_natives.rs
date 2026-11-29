@@ -3181,6 +3181,15 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         }),
     );
     n.register(0xC05B, Native::result(|_, c| Value::Int(c.stack.pop_int())));
+    // c05d(v): the summons' effect variant (887d20: DAT 1330830, a byte); returns v.
+    n.register(
+        0xC05D,
+        Native::result(|g, c| {
+            let v = c.stack.pop_int();
+            g.summon_variant = v as i8;
+            Value::Int(v)
+        }),
+    );
     // Debug memory (test events): c054(size) a block (aligned to 0x40; returns its address),
     // c055(address) frees it (returns 1), c056(group, index, address) reads file table entry (group, index) into
     // it (returns 1), c057(address) copies 0x68c0 bytes from address + 0x40 into the save image (returns 1).

@@ -37,8 +37,8 @@ pub mod state {
 
 /// 79d2f0: the effect a command plays: its kernel record's first (+0x10) or, for a class 8–0x11 command (+0x19)
 /// the character knows (save +0x6034 bits, unless the save's flags word bit 11), its second (+0x12); a class
-/// outside that the formation's special flag picks. Summons' variants (+0x58 0x24 / 0x34 / 0x44 / 0x54, 887d00)
-/// and the scripts' overrides (MsComBufRegist) are not ported.
+/// outside that the formation's special flag picks; a summon by the field's variant (887d00), else the scripts'
+/// overrides (MsComBufRegist).
 pub fn effect_of(b: &Battle, save: &[u8], slot: usize, id: u32, cmd: &[u8]) -> u32 {
     let class = cmd.u8_at(0x19);
     let second = if !(8..=0x11).contains(&class) {
@@ -48,10 +48,29 @@ pub fn effect_of(b: &Battle, save: &[u8], slot: usize, id: u32, cmd: &[u8]) -> u
     } else {
         0
     };
+    // A summon (+0x58 0x24 / 0x34 / 0x44 / 0x54) plays the variant's pair (887d00: 0 / 2 0x2b9, 3 0x2b5, 4 0x2b3,
+    // 5 0x2b7; the second one after), else its own.
     if matches!(cmd.u8_at(0x58), 0x24 | 0x34 | 0x44 | 0x54) {
-        log::error!("GAP: battle a summon's effect variant (887d00) is not ported");
+        let pair = match b.summon_variant {
+            0 | 2 => Some(0x2b9),
+            3 => Some(0x2b5),
+            4 => Some(0x2b3),
+            5 => Some(0x2b7),
+            _ => None,
+        };
+        return match pair {
+            Some(first) => first + second as u32,
+            None => u32::from(cmd.u16_at(0x10 + second * 2)),
+        };
     }
-    u32::from(cmd.u16_at(0x10 + second * 2))
+    // The scripts' overrides (MsComBufRegist): the last entry for the command id gives the pair.
+    let mut effect = u32::from(cmd.u16_at(0x10 + second * 2));
+    for e in &b.globals.command_buf {
+        if u32::from(e[0]) == id {
+            effect = u32::from(e[1 + second]);
+        }
+    }
+    effect
 }
 
 /// chr_knows_command: the character's bit for the command in save +0x6034 (0x2c bytes each).

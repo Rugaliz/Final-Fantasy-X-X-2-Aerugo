@@ -1258,6 +1258,8 @@ pub struct FieldState {
     pub battle: Option<(crate::encounter::Battle, bool)>,
     /// The running battle once the host has read its files ([`Event::set_up_battle`]).
     pub battle_state: Option<Box<crate::battle::Battle>>,
+    /// The summons' effect variant (DAT 1330830: native c05d sets it; 79d2f0 reads it through 887d00).
+    pub summon_variant: i8,
     /// A battle was lost where losing is not allowed: the game over (AtelJumpGameOver) is due.
     pub game_over: bool,
     /// The kernel tables battles read.
@@ -3468,6 +3470,7 @@ impl Event {
         let mut scripts = crate::battle::scripts::BattleScripts::new(system);
         scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
         battle.request_tables = Some(crate::battle::scripts::request_tables(&scripts));
+        battle.summon_variant = self.state.summon_variant;
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
         battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);
