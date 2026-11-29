@@ -345,6 +345,8 @@ fn upload(
     let mut staging: Option<Allocation> = None;
     let mut pool = vk::CommandPool::null();
     let mut fence = vk::Fence::null();
+    // The upload went into a gathering of uploads, which owns the staging buffer from then on.
+    let mut gathered = false;
     let result = (|| -> Result<()> {
         // SAFETY: buffer was just created.
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
@@ -363,19 +365,6 @@ fn upload(
         }
         staging = Some(alloc);
 
-        let pool_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(ctx.queue_family)
-            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
-        // SAFETY: valid device.
-        pool = unsafe { device.create_command_pool(&pool_info, None) }?;
-        // SAFETY: valid device.
-        fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }?;
-        let alloc_info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // SAFETY: valid pool.
-        let cmd = unsafe { device.allocate_command_buffers(&alloc_info) }?[0];
         let copies: Vec<vk::BufferImageCopy> = regions
             .iter()
             .map(|&(offset, layer, level, w, h, _)| {
@@ -391,12 +380,7 @@ fn upload(
             })
             .collect();
         let range = full_range(levels, layers);
-        // SAFETY: freshly allocated command buffer; all handles belong to this device.
-        unsafe {
-            device.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
+        let record = |cmd: vk::CommandBuffer| {
             let to_dst = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::NONE)
                 .dst_stage_mask(vk::PipelineStageFlags2::COPY)
@@ -405,14 +389,6 @@ fn upload(
                 .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                 .image(image)
                 .subresource_range(range)];
-            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
-            device.cmd_copy_buffer_to_image(
-                cmd,
-                buffer,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &copies,
-            );
             let to_read = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COPY)
                 .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
@@ -422,7 +398,56 @@ fn upload(
                 .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                 .image(image)
                 .subresource_range(range)];
-            device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
+            // SAFETY: a recording command buffer; all handles belong to this device.
+            unsafe {
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_dst),
+                );
+                device.cmd_copy_buffer_to_image(
+                    cmd,
+                    buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &copies,
+                );
+                device.cmd_pipeline_barrier2(
+                    cmd,
+                    &vk::DependencyInfo::default().image_memory_barriers(&to_read),
+                );
+            }
+        };
+        // Uploads being gathered: the copy goes into their command buffer and the staging buffer lives until
+        // they have run.
+        if let Some(batch) = ctx.uploads.lock().expect("uploads lock").as_mut() {
+            record(batch.cmd);
+            batch.staging.push((buffer, staging.take()));
+            gathered = true;
+            return Ok(());
+        }
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(ctx.queue_family)
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+        // SAFETY: valid device.
+        pool = unsafe { device.create_command_pool(&pool_info, None) }?;
+        // SAFETY: valid device.
+        fence = unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }?;
+        let alloc_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: valid pool.
+        let cmd = unsafe { device.allocate_command_buffers(&alloc_info) }?[0];
+        // SAFETY: freshly allocated command buffer; all handles belong to this device.
+        unsafe {
+            device.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+        }
+        record(cmd);
+        // SAFETY: the command buffer is recording; the queue is used from this thread only.
+        unsafe {
             device.end_command_buffer(cmd)?;
             let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
             let submit = vk::SubmitInfo2::default().command_buffer_infos(&cmds);
@@ -431,6 +456,9 @@ fn upload(
         }
         Ok(())
     })();
+    if gathered {
+        return result;
+    }
     // SAFETY: the submission (if any) has completed; each object is destroyed once.
     unsafe {
         device.destroy_fence(fence, None);

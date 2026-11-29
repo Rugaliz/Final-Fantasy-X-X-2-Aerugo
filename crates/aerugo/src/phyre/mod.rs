@@ -65,6 +65,12 @@ pub struct Programs {
     map: HashMap<ProgramKey, Option<Rc<Program>>>,
     /// Per effect cluster: its scene passes and how many shader passes each shader has.
     shapes: HashMap<String, Vec<(String, Vec<usize>)>>,
+    /// The effect variants read so far, by cluster.
+    effects: HashMap<String, Option<Rc<aerugo_formats::effect::Effect>>>,
+    /// Translated shaders by their code's hash (a pixel shader's with its vertex shader's).
+    spirv: HashMap<(u64, u64), Vec<u32>>,
+    /// Programs built since the count was last taken, and the milliseconds they took (for the frame log).
+    pub built: (u32, f32),
     /// Per game and effect id: its main scene pass and whether it is transparent (see [`Programs::main_pass`]).
     main_passes: HashMap<(aerugo_formats::Game, String), Option<(String, bool)>>,
     /// Problems met (logged once each).
@@ -127,6 +133,8 @@ impl Programs {
         }
         let started = std::time::Instant::now();
         let built = self.build(vfs, renderer, key);
+        self.built.0 += 1;
+        self.built.1 += started.elapsed().as_secs_f32() * 1000.0;
         slow(
             "a program built",
             &format!("{} {} #{}.{}", key.cluster, key.pass, key.shader, key.index),
@@ -146,9 +154,19 @@ impl Programs {
     }
 
     fn build(&mut self, vfs: &Vfs, renderer: &mut Renderer, key: &ProgramKey) -> Result<Program, String> {
-        let cluster =
-            Cluster::parse(vfs.read(&key.cluster).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let effect = aerugo_formats::effect::read_effect(&cluster).ok_or("no effect variant")?;
+        // The effect variant, read once for all its passes' programs.
+        let effect = self
+            .effects
+            .entry(key.cluster.clone())
+            .or_insert_with(|| {
+                vfs.read(&key.cluster)
+                    .ok()
+                    .and_then(|d| Cluster::parse(d).ok())
+                    .and_then(|c| aerugo_formats::effect::read_effect(&c))
+                    .map(Rc::new)
+            })
+            .clone()
+            .ok_or("no effect variant")?;
         let sp = effect.scene_passes.iter().find(|s| s.kind == key.pass).ok_or("no such scene pass")?;
         let pass = sp.shaders.get(key.shader).and_then(|s| s.get(key.index)).ok_or("no such shader pass")?;
         let (Some(vs_code), Some(ps_code)) = (&pass.vertex, &pass.fragment) else {
@@ -165,8 +183,24 @@ impl Programs {
             preserve_denorm32: fc.preserve_denorm32,
             preserve_inf_nan32: fc.preserve_inf_nan32,
         };
-        let vertex = aerugo_dxbc::to_spirv(vs_code, None, &float).map_err(|e| e.to_string())?;
-        let pixel = aerugo_dxbc::to_spirv(ps_code, Some(vs_code), &float).map_err(|e| e.to_string())?;
+        // The translations, kept by the code's hash (variants share their shaders).
+        let (vs_hash, ps_hash) = (fnv(vs_code), fnv(ps_code));
+        let vertex = match self.spirv.get(&(vs_hash, 0)) {
+            Some(v) => v.clone(),
+            None => {
+                let v = aerugo_dxbc::to_spirv(vs_code, None, &float).map_err(|e| e.to_string())?;
+                self.spirv.insert((vs_hash, 0), v.clone());
+                v
+            }
+        };
+        let pixel = match self.spirv.get(&(ps_hash, vs_hash)) {
+            Some(v) => v.clone(),
+            None => {
+                let v = aerugo_dxbc::to_spirv(ps_code, Some(vs_code), &float).map_err(|e| e.to_string())?;
+                self.spirv.insert((ps_hash, vs_hash), v.clone());
+                v
+            }
+        };
         let mut all = bindings(&vs, Stage::Vertex);
         all.extend(bindings(&ps, Stage::Pixel));
         // Vertex inputs: each input register reads the layout element of the same semantic.

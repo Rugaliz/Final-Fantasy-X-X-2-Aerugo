@@ -231,13 +231,14 @@ impl FieldRenderer {
                 None => super::model::PreparedModel::read(vfs, path),
             };
             super::slow("a model's read waited for", path, started);
+            // The model's uploads and its asset files' go to the GPU as one submission.
             let started = std::time::Instant::now();
-            let m = read.and_then(|p| p.upload(renderer)).map_err(|e| log::warn!("{path}: {e}")).ok();
-            super::slow("a model's upload", path, started);
-            self.models.insert(path.to_owned(), m);
-            let started = std::time::Instant::now();
-            self.load_asset_files(vfs, renderer, path);
-            super::slow("a model's asset files", path, started);
+            renderer.batch_uploads(|renderer| {
+                let m = read.and_then(|p| p.upload(renderer)).map_err(|e| log::warn!("{path}: {e}")).ok();
+                self.models.insert(path.to_owned(), m);
+                self.load_asset_files(vfs, renderer, path);
+            });
+            super::slow("a model's upload and asset files", path, started);
         }
         self.models.get(path).is_some_and(Option::is_some)
     }

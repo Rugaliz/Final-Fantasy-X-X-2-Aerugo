@@ -40,6 +40,16 @@ pub struct Context {
     pub msaa_counts: vk::SampleCountFlags,
     /// 32-bit float controls the device offers (for translating the games' shaders as DXVK does).
     pub float_controls: FloatControls,
+    /// Uploads being gathered into one submission (see [`Context::begin_uploads`]).
+    pub(crate) uploads: Mutex<Option<UploadBatch>>,
+}
+
+/// Uploads gathered into one submission: the command buffer the copies are recorded into, and the staging
+/// buffers to free once it has run.
+pub(crate) struct UploadBatch {
+    pool: vk::CommandPool,
+    pub cmd: vk::CommandBuffer,
+    pub staging: Vec<(vk::Buffer, Option<gpu_allocator::vulkan::Allocation>)>,
 }
 
 /// 32-bit float behaviour a device can set per shader (`VkPhysicalDeviceFloatControlsProperties`).
@@ -251,11 +261,91 @@ impl Context {
             storage_rgba8,
             msaa_counts,
             float_controls,
+            uploads: Mutex::new(None),
         })
     }
 
     pub fn allocator(&self) -> &Arc<Mutex<Allocator>> {
         self.allocator.as_ref().expect("allocator lives until drop")
+    }
+
+    /// Start gathering uploads: until [`Context::end_uploads`], buffer and texture uploads record their copies
+    /// into one command buffer instead of each submitting and waiting. What is uploaded must not be drawn with
+    /// before the end. Returns whether this call started the gathering (false: one was already going).
+    pub(crate) fn begin_uploads(&self) -> Result<bool> {
+        let mut slot = self.uploads.lock().expect("uploads lock");
+        if slot.is_some() {
+            return Ok(false);
+        }
+        let pool_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(self.queue_family)
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+        // SAFETY: valid device; the pool is destroyed in `end_uploads`.
+        let pool = unsafe { self.device.create_command_pool(&pool_info, None) }?;
+        let alloc = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        // SAFETY: valid pool; the command buffer is fresh.
+        let begun = unsafe {
+            self.device.allocate_command_buffers(&alloc).and_then(|c| {
+                self.device
+                    .begin_command_buffer(
+                        c[0],
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
+                    .map(|()| c[0])
+            })
+        };
+        match begun {
+            Ok(cmd) => {
+                *slot = Some(UploadBatch { pool, cmd, staging: Vec::new() });
+                Ok(true)
+            }
+            Err(e) => {
+                // SAFETY: nothing from the pool is pending.
+                unsafe { self.device.destroy_command_pool(pool, None) };
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Submit the gathered uploads, wait for them and free their staging buffers.
+    pub(crate) fn end_uploads(&self) -> Result<()> {
+        let Some(batch) = self.uploads.lock().expect("uploads lock").take() else { return Ok(()) };
+        let device = &self.device;
+        // SAFETY: the command buffer is recording; the queue is used from this thread only; the fence, the
+        // staging buffers and the pool are destroyed after the submission completed (or never happened).
+        let result = unsafe {
+            (|| -> Result<()> {
+                device.end_command_buffer(batch.cmd)?;
+                let fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
+                let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(batch.cmd)];
+                let submitted = device
+                    .queue_submit2(
+                        self.queue,
+                        &[vk::SubmitInfo2::default().command_buffer_infos(&cmds)],
+                        fence,
+                    )
+                    .and_then(|()| device.wait_for_fences(&[fence], true, u64::MAX));
+                device.destroy_fence(fence, None);
+                Ok(submitted?)
+            })()
+        };
+        if result.is_err() {
+            self.wait_idle();
+        }
+        for (buffer, allocation) in batch.staging {
+            // SAFETY: the copies that read the buffer have completed.
+            unsafe { device.destroy_buffer(buffer, None) };
+            if let Some(a) = allocation {
+                self.allocator().lock().expect("allocator lock").free(a).ok();
+            }
+        }
+        // SAFETY: no command buffer from the pool is pending.
+        unsafe { device.destroy_command_pool(batch.pool, None) };
+        result
     }
 
     pub fn wait_idle(&self) {

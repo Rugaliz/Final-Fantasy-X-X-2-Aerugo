@@ -75,6 +75,17 @@ impl Buffer {
                 MemoryLocation::GpuOnly,
             )?;
             let region = [vk::BufferCopy::default().size(data.len() as u64)];
+            // Uploads being gathered: the copy goes into their command buffer and the staging buffer lives
+            // until they have run.
+            if !data.is_empty()
+                && let Some(batch) = ctx.uploads.lock().expect("uploads lock").as_mut()
+            {
+                // SAFETY: both buffers are valid and large enough; the batch's command buffer is recording.
+                unsafe { ctx.device.cmd_copy_buffer(batch.cmd, staging.buffer, dst.buffer, &region) };
+                batch.staging.push((staging.buffer, staging.allocation.take()));
+                staging.buffer = vk::Buffer::null();
+                return Ok(dst);
+            }
             // Empty data still gets a (minimum-size) buffer, but nothing to copy.
             let copy = if data.is_empty() {
                 Ok(())
@@ -92,8 +103,10 @@ impl Buffer {
             }
             Ok(dst)
         })();
-        // SAFETY: the copy has completed (or never ran).
-        unsafe { staging.destroy(ctx) };
+        if staging.buffer != vk::Buffer::null() {
+            // SAFETY: the copy has completed (or never ran).
+            unsafe { staging.destroy(ctx) };
+        }
         result
     }
 

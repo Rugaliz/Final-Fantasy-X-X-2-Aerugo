@@ -1568,7 +1568,12 @@ impl FieldView {
         let mut drawn_windows: Vec<usize> = Vec::new();
         let frame_started = Instant::now();
         let built = s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, msaa, post, 4.0, false);
-        crate::phyre::slow("the frame's draw list", "", frame_started);
+        let (programs, programs_ms) = std::mem::take(&mut s.phyre.programs.built);
+        crate::phyre::slow(
+            "the frame's draw list",
+            &format!("{programs} programs built in {programs_ms:.1} ms"),
+            frame_started,
+        );
         if let Some(mut frame) = built {
             // The event's 2D shapes (the credits), from the event's texture folder.
             let shapes = st.shapes.draws(&s.event.vm.memory, st.scene.unwrap_or(0));

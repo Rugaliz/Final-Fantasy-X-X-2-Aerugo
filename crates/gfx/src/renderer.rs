@@ -253,6 +253,18 @@ impl Renderer {
         Ok(renderer)
     }
 
+    /// Run `f` with its buffer and texture uploads gathered into one submission, waited for once at the end
+    /// (each upload otherwise submits and waits by itself). Nothing uploaded inside may be drawn with inside.
+    pub fn batch_uploads<T>(&mut self, f: impl FnOnce(&mut Renderer) -> T) -> T {
+        let started =
+            self.ctx.begin_uploads().map_err(|e| log::warn!("upload batch: {e:#}")).unwrap_or(false);
+        let out = f(self);
+        if started && let Err(e) = self.ctx.end_uploads() {
+            log::error!("upload batch: {e:#}");
+        }
+        out
+    }
+
     /// Upload a texture (all levels and layers); waits for the copy.
     pub fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
         let texture = Texture::create(&self.ctx, desc)?;
