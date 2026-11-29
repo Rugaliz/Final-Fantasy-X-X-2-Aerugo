@@ -117,8 +117,9 @@ pub fn near(from: f32, to: f32) -> f32 {
 }
 
 /// MsBtlGetPos (reading): the place table's point `index` of kind `kind` in set `set`: 2 the set's own, 3–8 the
-/// lists at +0x10..+0x24 (counts +4..+6), 9 / 10 the set's at +0x40 / +0x50, 0xb a float. A record with its own
-/// place (+0x6d4 not 0xff) gives +0x3b0. Summoners' places (0xc–0xe) are not ported.
+/// lists at +0x10..+0x24 (counts +4..+6), 9 / 10 the set's at +0x40 / +0x50, 0xb a float, 0xc–0xe where the
+/// summoner of the aeon `index` stands (MsGetSummonerPos 0–2). A record with its own place (+0x6d4 not 0xff)
+/// gives +0x3b0.
 pub fn table_place(b: &Battle, owner: Option<usize>, set: i32, kind: i32, index: i32) -> Option<Vec4> {
     let t = &b.places;
     if set < 0 || set >= i32::from(t.u8_at(1)) {
@@ -156,11 +157,78 @@ pub fn table_place(b: &Battle, owner: Option<usize>, set: i32, kind: i32, index:
         9 => Some(point(base + 0x40)),
         10 => Some(point(base + 0x50)),
         0xc..=0xe => {
-            log::error!("GAP: battle the summoners' places (MsGetSummonerPos) are not ported");
-            None
+            let owner = owner.unwrap_or(0);
+            let (p, facing) = summoner_place(b, index as u32 as usize & 0xff, kind - 0xc);
+            if let Some(f) = facing
+                && b.records.get(owner).f32_at(r::DIRECTION + 4) != f
+            {
+                log::error!(
+                    "GAP: battle MsGetSummonerPos's facing for slot {owner:#x} (+0x518 = {f}) is not kept here"
+                );
+            }
+            Some(p)
         }
         _ => None,
     }
+}
+
+/// MsGetSummonerPos (7ac2b0)(aeon, which): the aeon's battle place (MsBtlGetPos of its +0x4fc..), and for
+/// `which` the point a summoner stands at: a distance along an angle off the aeon's battle facing less π/4, by
+/// the aeon's command (+4: 0x3001 10 / +2.443, 0x3002 16 / −2.269, 0x3003 13 / +2.129, 0x3004 14 / +2.304,
+/// 0x3006 17 / −2.286, 0x3007 24 / +2.356; 0x3008 by `which` 1–3: 18.6 / −2.094, 14.2 / +1.396, 9.8 / +2.443),
+/// added as len·(cos − sin) to x and len·(sin + cos) to z; the Magus Sisters (0x3009–0x300b) at the three
+/// sisters' mean place, 10 along their mean facing less 3.927 (that mean also the facing it gives, +0x518).
+pub fn summoner_place(b: &Battle, aeon: usize, which: i32) -> (Vec4, Option<f32>) {
+    let d = f64::from;
+    let a = b.records.get(aeon);
+    let place_of = |s: usize| {
+        let r = b.records.get(s);
+        let (set, kind, index) = (r.u8_at(0x4fc) as i8, r.u8_at(r::KIND) as i8, r.u8_at(0x4fe) as i8);
+        table_place(b, Some(s), i32::from(set), i32::from(kind), i32::from(index)).unwrap_or([0.0; 4])
+    };
+    let mut p = place_of(aeon);
+    let base = (d(battle_facing(a)) - 0.785_398_185_253_143_3) as f32;
+    let turned = |k: f64| (d(base) + k) as f32;
+    let (len, angle, facing) = match a.u32_at(4) {
+        0x3001 if which != 0 => (10.0f32, turned(2.443_461_179_733_276_4), None),
+        0x3002 if which != 0 => (16.0, turned(-2.268_928_050_994_873), None),
+        0x3003 if which != 0 => (13.0, turned(2.129_301_786_422_729_5), None),
+        0x3004 if which != 0 => (14.0, turned(2.303_834_676_742_553_7), None),
+        0x3006 if which != 0 => (17.0, turned(-2.286_381_244_659_424), None),
+        0x3007 if which != 0 => (24.0, turned(2.356_194_496_154_785), None),
+        0x3008 => match which {
+            1 => (18.6, turned(-2.094_395_160_675_049), None),
+            2 => (14.2, turned(1.396_263_480_186_462_4), None),
+            3 => (9.8, turned(2.443_461_179_733_276_4), None),
+            _ => return (p, None),
+        },
+        0x3009..=0x300b => {
+            let mut sum = [0.0f32; 4];
+            let (mut first, mut total) = (0.0f32, 0.0f32);
+            for k in 0..3 {
+                let s = 0xf + k;
+                sum = add(sum, place_of(s));
+                let f = battle_facing(b.records.get(s));
+                if k == 0 {
+                    first = super::natives::near_angle(0.0, f);
+                    total = first;
+                } else {
+                    total = (d(super::natives::near_angle(first, f)) + d(total)) as f32;
+                }
+            }
+            p = [sum[0] / 3.0, sum[1] / 3.0, sum[2] / 3.0, sum[3] / 3.0];
+            let mean = (d(total) / 3.0) as f32;
+            if which == 0 {
+                return (p, Some(mean));
+            }
+            (10.0, (d(mean) - 3.926_990_985_870_361_3) as f32, Some(mean))
+        }
+        _ => return (p, None),
+    };
+    let (c, s) = (d(angle).cos() as f32, d(angle).sin() as f32);
+    p[0] = (d(p[0]) + (d(c) - d(s)) * d(len)) as f32;
+    p[2] = ((d(s) + d(c)) * d(len) + d(p[2])) as f32;
+    (p, facing)
 }
 
 /// MsGetChrBtlPos: the record's battle place (the table's by +0x4fc / +0x4fd / +0x4fe), raised by its height
@@ -591,9 +659,11 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
             let facing = facing(b, lead).unwrap_or(0.0);
             (add(p, from_polar(None, facing, 0.0, 10.0)), 0.0)
         }
+        // 0x12: where the called aeon's summoner stands (MsGetSummonerPos 3).
+        0x12 => (summoner_place(b, usize::from(b.globals.called_aeon), 3).0, 0.0),
         k => {
             log::error!(
-                "GAP: battle move point kind {k:#x} (7a9ac0: 9 the attacker's way, 0x12 the summoner's) is not ported"
+                "GAP: battle move point kind {k:#x} (7a9ac0 9: the way from the attacker) is not ported"
             );
             (body_place(b, slot), 0.0)
         }
