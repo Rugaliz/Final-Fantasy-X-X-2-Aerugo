@@ -135,6 +135,14 @@ pub trait CamHost {
 /// it with atel_var_addr) or an address the machine pushed.
 fn address<H: CamHost>(g: &H, c: &NativeCall, addr: i32) -> Place {
     if (addr as u32) >> 28 != 0 {
+        // The two global areas need no worker: area 0 the save image's script variables, area 1 the second
+        // global block.
+        let offset = (addr as u32 & 0xFF_FFFF) as usize;
+        match (addr as u32 >> 25) & 7 {
+            0 => return Place::Global(0, aerugo_script::memory::AREA0_OFFSET + offset),
+            1 => return Place::Global(1, offset),
+            _ => {}
+        }
         if let Some(p) = g.var_place(c, addr) {
             return p;
         }

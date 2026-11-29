@@ -21,6 +21,8 @@
 
 use super::{Program, Run};
 
+pub(crate) mod more;
+
 /// The reference's two work offsets (A, B).
 fn works(r: &Run, rf: u32) -> (u32, u32) {
     let pair = r.m.u32(rf + 0xc);
@@ -1489,6 +1491,13 @@ struct ModelArgs {
 }
 
 fn emit_model(r: &mut Run, o: u32, a: ModelArgs) {
+    let semi = a.flags & 4 != 0;
+    emit_model_as(r, o, a, semi);
+}
+
+/// The render request with the entry kind given (`semi`: the semi-transparent entry; pppDrawMdlLoopZ always
+/// asks for the plain one, whatever its flags).
+fn emit_model_as(r: &mut Run, o: u32, a: ModelArgs, semi: bool) {
     let record = image_record(r, a.model_no);
     let model = r.m.u32(record + 0x1c);
     let draw = super::ModelDraw {
@@ -1508,7 +1517,7 @@ fn emit_model(r: &mut Run, o: u32, a: ModelArgs) {
         second: r.m.u32(o + 0x94),
         part_word: r.part_word,
         create: a.create,
-        semi: a.flags & 4 != 0,
+        semi,
         finish: a.finish,
         fade: a.fade,
     };
@@ -1967,6 +1976,16 @@ fn loop_init(r: &mut Run, o: u32, rf: u32) {
 /// (0xff: the model's), +0x22 the switches (2 semi-transparent, 1 flag 0x80), +0x23 / +0x24 flags 0x200 /
 /// 0x100, +0x25 facing the camera (and not flag 0x10).
 fn draw_mdl_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
+    draw_mdl_loop_kind(r, o, key, rf, false)
+}
+
+/// PppDrawMdlLoopZ: pppDrawMdlLoop with the fourth work as the entry's matrix (key +0x26), always a plain
+/// entry; some map effects of six events lose flag 0x10.
+fn draw_mdl_loop_z(r: &mut Run, o: u32, key: u32, rf: u32) {
+    draw_mdl_loop_kind(r, o, key, rf, true)
+}
+
+fn draw_mdl_loop_kind(r: &mut Run, o: u32, key: u32, rf: u32, z: bool) {
     let (wa, _, wc) = works3(r, rf);
     let n = r.m.u32(key + 4);
     if n == 0xffff {
@@ -2016,12 +2035,20 @@ fn draw_mdl_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
         0xff => r.m.u8(model + 0x16),
         b => b,
     };
+    let work = if z && r.m.u8(key + 0x26) != 0 { at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc)) } else { 0 };
+    if z && more::loses_flag_10(r) {
+        f &= !0x10;
+    }
     let mut cr = blend_state(blend);
+    if f & 0x2000 == 0 {
+        cr |= u32::from(work != 0);
+    }
     if f & 8 != 0 {
         cr |= 0x40;
     }
     let u = (f64::from(r.m.f32(c + 4)) * 65536.0).trunc() as i32 as u32;
     let v = (65536.0 * f64::from(r.m.f32(c + 0x10))).trunc() as i32 as u32;
+    let semi = !z && f & 4 != 0;
     let args = ModelArgs {
         model_no: n,
         flags: f,
@@ -2029,12 +2056,12 @@ fn draw_mdl_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
         texture_word: 0,
         offsets: (u, v),
         colour,
-        work: 0,
+        work,
         create: cr,
         finish: false,
         fade: None,
     };
-    emit_model(r, o, args);
+    emit_model_as(r, o, args, semi);
 }
 
 fn draw_mdl_loop_init(r: &mut Run, o: u32, rf: u32) {
@@ -3530,6 +3557,9 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     let upd = |update: Upd| Program { name, update: Some(update), ..Program::default() };
+    if let Some(program) = more::by_name(name) {
+        return Some(program);
+    }
     Some(match name {
         "pppAccele" | "pppMove" | "pppSclAccele" | "pppSclMove" => p(rate_f, init_b_one),
         "pppAngAccele" | "pppAngMove" => p(rate_i, init_b_zero),
@@ -3564,6 +3594,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppDrawMdlLoop" => Program {
             name,
             second: Some(draw_mdl_loop),
+            init: Some(draw_mdl_loop_init),
+            restart: Some(draw_mdl_loop_restart),
+            ..Program::default()
+        },
+        "pppDrawMdlLoopZ" => Program {
+            name,
+            second: Some(draw_mdl_loop_z),
             init: Some(draw_mdl_loop_init),
             restart: Some(draw_mdl_loop_restart),
             ..Program::default()

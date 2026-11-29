@@ -498,7 +498,7 @@ pub fn frame_draw(g: &mut FieldState) {
     g.map_runtime = Some(rt);
 }
 
-use crate::chr::elements::{IDENTITY, Mat, apply4, mul, normalize};
+use crate::chr::elements::{IDENTITY, Mat, apply4, mul};
 use crate::ppp::{
     Env, Pool, Program, Region, RenderCall, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate,
 };
@@ -613,23 +613,6 @@ fn record_frame(e: &MapEffect) -> Mat {
     m
 }
 
-/// The wood matrix: the rows of the world's up row, the turn of it about the vertical, their cross, and the
-/// world's position row, each normalised (the position row kept).
-fn wood_matrix(world: &Mat) -> Mat {
-    let up = normalize([world[4], world[5], world[6], 0.0]);
-    let side = normalize([up[1], -up[0], 0.0, 0.0]);
-    let c = |a: [f32; 4], b: [f32; 4]| {
-        [a[1] * b[2] - b[1] * a[2], b[0] * a[2] - b[2] * a[0], b[1] * a[0] - a[1] * b[0], 0.0]
-    };
-    let third = normalize(c(side, up));
-    let mut m = [0.0; 16];
-    m[0..4].copy_from_slice(&side);
-    m[4..8].copy_from_slice(&up);
-    m[8..12].copy_from_slice(&third);
-    m[12..16].copy_from_slice(&world[12..16]);
-    m
-}
-
 impl MapRuntime {
     /// The set-up from a `mapout.vpa` package (the table at its +0x38 offset), none without one.
     pub fn new(vpa: &[u8]) -> Option<MapRuntime> {
@@ -716,7 +699,7 @@ impl MapRuntime {
     pub fn frame(&mut self, fx: &mut MapEffects, h: &mut MapHost) {
         self.render.clear();
         let world = h.view;
-        let wood = if self.wood { wood_matrix(&world) } else { IDENTITY };
+        let wood = if self.wood { crate::ppp::programs::more::wood_matrix(&world) } else { IDENTITY };
         for i in 0..fx.0.len() {
             if fx.0[i].free_pending {
                 fx.0[i].free_pending = false;

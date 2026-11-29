@@ -487,9 +487,12 @@ pub struct Globals {
     pub menu_value_fa: i32,
     /// The save read's argument 01c5 keeps.
     pub save_read_arg: i32,
-    /// The scene's colour transform: multipliers and offsets (zero at start; an event effect's end, or a
-    /// battle's start, sets the multipliers to 1). The map effects take their colour from the multipliers, and
-    /// the fog and background colours use both while the display flags' bit 2 is set.
+    /// The scene's colour transform: multipliers and offsets. The multipliers are 1 from the boot on: the
+    /// battle system's set-up runs a battle with no formation (MsBattleInit → MsBattleExe(−1, 0, 0, 1)), whose
+    /// end states free the effect system in the first frames, before any event (op_ovl_effect_forced_free →
+    /// opus_map_rgba_free); an event effect's end and a battle's start set them to 1 again. The map effects
+    /// take their colour from the multipliers, and the fog and background colours use both while the display
+    /// flags' bit 2 is set.
     pub colour_mul: [f32; 4],
     pub colour_add: [f32; 4],
     /// The save menu's counter (the save menu's set-up resets it to 0; each save adds one and writes it into the file's
@@ -507,7 +510,7 @@ impl Default for Globals {
             fresh_boot: 1,
             menu_value_fa: -1,
             save_read_arg: 0,
-            colour_mul: [0.0; 4],
+            colour_mul: [1.0; 4],
             colour_add: [0.0; 4],
             reveal_speed: [0.0; 2],
             save_counter: 0,
