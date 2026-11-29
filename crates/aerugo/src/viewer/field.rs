@@ -928,6 +928,7 @@ impl FieldView {
                 let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
                 let st = &mut s.event.state;
                 voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
+                voices.tick(audio);
                 let japanese = st.voice.japanese;
                 let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(vfs, japanese));
                 sfx.run(vfs, audio, &mut st.sound.cmds);

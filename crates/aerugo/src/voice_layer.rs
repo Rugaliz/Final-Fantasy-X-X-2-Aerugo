@@ -1,7 +1,7 @@
 //! The remaster's voice layer (FmodVoice.cpp, the object at the sound layer's +0x10): one voice at a time. A
 //! standby (sound command 0x10) reads the voice's event, stopping the one before; a start (0x0f) plays it at
-//! full volume. The event is the waveform of the voice's name in its project's bank (see the sim's
-//! `VoiceState::locate`).
+//! full volume; 0x0a stops it; 0x0d sets its volume, at once or over frames. The event is the waveform of the
+//! voice's name in its project's bank (see the sim's `VoiceState::locate`).
 //!
 //! The scripts' waits do not ask this layer: the sim counts each voice's length itself.
 
@@ -19,6 +19,16 @@ pub struct VoiceLayer {
     /// +0x14: the event read, and the mixer voice playing it.
     event: Option<Sound>,
     voice: Option<VoiceId>,
+    /// The event sounds (FMOD's playing state): the layer's updates it has left.
+    left: u32,
+    /// +0x38: the volume's level (0–1) as last set; +0x50 the volume kept (0–127).
+    level: f32,
+    kept: f32,
+    /// +0x2c: the volume moves: +0x30 the frames left, +0x34 the step a frame, +0x3c the target.
+    fading: bool,
+    frames: i32,
+    step: f32,
+    target: f32,
     /// The banks' headers read so far.
     banks: HashMap<String, Option<Bank>>,
     gaps: Vec<u32>,
@@ -27,9 +37,8 @@ pub struct VoiceLayer {
 impl VoiceLayer {
     pub fn new() -> VoiceLayer {
         log::error!(
-            "GAP: the voice layer plays each voice at full volume from its start: its volume commands, its \
-             fade (70acf0), its mute and the voices it leaves out (ids 0x290d1c1–0x29101c1 unless its +8 is \
-             set) are not ported"
+            "GAP: the voice layer's mute (+0x80) and the voices it leaves out (ids 0x290d1c1–0x29101c1 unless \
+             its +8 is set) are not ported"
         );
         VoiceLayer::default()
     }
@@ -49,8 +58,13 @@ impl VoiceLayer {
                 // 707da0 → 707540 → 70b5c0: the event read starts.
                 0x0f => {
                     if let Some(sound) = &self.event {
-                        log::debug!("voice: starts ({:.2} s)", sound.frames() as f64 / f64::from(sound.rate));
+                        let seconds = sound.frames() as f64 / f64::from(sound.rate);
+                        log::debug!("voice: starts ({seconds:.2} s)");
                         self.voice = audio.map(|a| a.play(sound.clone(), VoiceParams::default()));
+                        self.left = (seconds * 30.0).ceil() as u32;
+                        // (Its volume 127, not kept: 70b7f0(127, 0).)
+                        self.level = 1.0;
+                        self.fading = false;
                     }
                 }
                 // 7074f0 → 70add0: the voice before stops (70b6b0); the voice's event is read.
@@ -60,6 +74,13 @@ impl VoiceLayer {
                     if self.event.is_none() {
                         log::error!("GAP: voice {:#x} in event {event:#x} does not load", c.args[0]);
                     }
+                }
+                // 707c80 → 707550 → 70b6b0: the voice stops and its event is let go.
+                0x0a => self.stop(audio),
+                // 707d10 → 707580 → 70b880: the volume, at once or over ceil(frames / 2) updates.
+                0x0d => {
+                    let frames = (c.args[0] as f32 * 0.5).ceil() as i32;
+                    self.volume_over(audio, frames, c.args[1]);
                 }
                 0x07..=0x12 => {
                     if !self.gaps.contains(&c.id) {
@@ -88,6 +109,69 @@ impl VoiceLayer {
             a.stop(v);
         }
         self.event = None;
+        self.left = 0;
+    }
+
+    /// 70b7f0: the volume (0–127) of the voice while it sounds; kept with `keep`.
+    fn set_volume(&mut self, audio: Option<&AudioOutput>, volume: f32, keep: bool) {
+        if self.event.is_none() || self.left == 0 {
+            return;
+        }
+        if keep {
+            self.kept = volume;
+        }
+        self.level = volume / 127.0;
+        if let (Some(a), Some(v)) = (audio, self.voice) {
+            a.set_params(v, VoiceParams { gain: self.level.max(0.0), ..VoiceParams::default() });
+        }
+    }
+
+    /// 70b880: the volume to `volume` over frames (at once with none); a step is never under 1 a frame.
+    fn volume_over(&mut self, audio: Option<&AudioOutput>, frames: i32, volume: i32) {
+        if self.event.is_none() {
+            return;
+        }
+        if frames == 0 {
+            self.fading = false;
+            (self.frames, self.step, self.target) = (0, 0.0, 0.0);
+            self.set_volume(audio, volume as f32, true);
+            return;
+        }
+        if self.left == 0 {
+            return;
+        }
+        self.frames = frames;
+        self.target = volume as f32;
+        let step = (volume as f32 - self.level * 127.0) / frames as f32;
+        self.fading = true;
+        self.step = if step < 0.0 && step > -1.0 {
+            -1.0
+        } else if step > 0.0 && step < 1.0 {
+            1.0
+        } else {
+            step
+        };
+    }
+
+    /// The layer's update (70acf0: the volume's move), once every 1/30 s.
+    pub fn tick(&mut self, audio: Option<&AudioOutput>) {
+        if self.fading {
+            let frames = self.frames;
+            self.frames -= 1;
+            if frames < 0 {
+                let target = self.target;
+                self.set_volume(audio, target, true);
+                self.fading = false;
+                (self.frames, self.step, self.target) = (0, 0.0, 0.0);
+            } else if self.event.is_some() && self.left > 0 {
+                let mut v = self.level * 127.0 + self.step;
+                if (v - self.target).abs() < 1e-6 {
+                    v = self.target;
+                }
+                self.set_volume(audio, v, true);
+            }
+        }
+        self.left = self.left.saturating_sub(1);
     }
 
     /// The voice stops (the field closes).
