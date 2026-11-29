@@ -34,6 +34,8 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0360 => m0360(c, f, t),
         Dll::M0301 => m0301(c, f, t),
         Dll::M0415 => m0415(c, f, t),
+        Dll::M0384 => spray(c, &SPRAY_0384, f, t),
+        Dll::M0535 => spray(c, &SPRAY_0535, f, t),
     };
     if done {
         return true;
@@ -2996,6 +2998,418 @@ fn m0415(c: &mut Ctx, f: u32, t: u32) -> bool {
             bolt_shot_with(c, &B, t, from, d, len, true);
         }
         _ => return bolt(c, &B, f, t),
+    }
+    true
+}
+
+/// The spray effects (0384, 0535): a stream of sprites swept from the attacker's element across the targets
+/// (from the farthest heading one side to the other and back, eased), each catching the targets it passes
+/// near (their hits with a part), glowing parts on the way. The DLL globals and the file's functions.
+struct Spray {
+    count: u32,
+    reach: u32,
+    frames: u32,
+    height: u32,
+    places: u32,
+    high: u32,
+    low: u32,
+    step: u32,
+    done: u32,
+    alpha: u32,
+    own: u32,
+    caught: u32,
+    /// 0384 clears one more word at the start.
+    extra: Option<u32>,
+    element: u32,
+    from_x: f32,
+    /// The sweeps: the easing's frames, the two sweeps' ends, from which step the second catches (0: all), the
+    /// catching distance.
+    div: f32,
+    first_end: i32,
+    second_end: i32,
+    catch_from: i32,
+    catch_distance: f32,
+    motions: [u32; 3],
+    waits: [i32; 2],
+    part_element: u32,
+    part_place: Option<[u32; 2]>,
+    part_scale: u32,
+    fns: SprayFns,
+}
+
+struct SprayFns {
+    first_wait: u32,
+    ready_wait: u32,
+    wait_motion: u32,
+    wait_par: u32,
+    sweep1: u32,
+    sweep2: u32,
+    catch: u32,
+    plain: u32,
+    glow: u32,
+    glow_end: u32,
+    spark: u32,
+    watch: u32,
+    hit: u32,
+    end: u32,
+    part: u32,
+    part_end: u32,
+}
+
+const SPRAY_0384: Spray = Spray {
+    count: 0x1008_52f4,
+    reach: 0x1008_52d8,
+    frames: 0x1008_53f8,
+    height: 0x1008_53fc,
+    places: 0x1008_52f8,
+    high: 0x1008_52e4,
+    low: 0x1008_52e8,
+    step: 0x1008_52dc,
+    done: 0x1008_52ec,
+    alpha: 0x1008_52f0,
+    own: 0x1008_52e0,
+    caught: 0x1008_5298,
+    extra: Some(0x1008_5294),
+    element: 0x4a,
+    from_x: -4.0,
+    div: 25.0,
+    first_end: 0x19,
+    second_end: 0x32,
+    catch_from: 0x19,
+    catch_distance: 5.0,
+    motions: [0xb2, 0xb3, 0xb4],
+    waits: [0x1e, 0x3c],
+    part_element: 0x49,
+    part_place: Some([0x4060_0000, 0x3f00_0000]),
+    part_scale: 0x3e4c_cccd,
+    fns: SprayFns {
+        first_wait: 0x1000_2d70,
+        ready_wait: 0x1000_2d90,
+        wait_motion: 0x1000_2d30,
+        wait_par: 0x1000_2d50,
+        sweep1: 0x1000_1960,
+        sweep2: 0x1000_1b60,
+        catch: 0x1000_1e10,
+        plain: 0x1000_1f10,
+        glow: 0x1000_1f20,
+        glow_end: 0x1000_2000,
+        spark: 0x1000_2060,
+        watch: 0x1000_2270,
+        hit: 0x1000_22f0,
+        end: 0x1000_14a0,
+        part: 0x1000_14b0,
+        part_end: 0x1000_15a0,
+    },
+};
+
+const SPRAY_0535: Spray = Spray {
+    count: 0x1008_52b0,
+    reach: 0x1008_5154,
+    frames: 0x1008_52b4,
+    height: 0x1008_52b8,
+    places: 0x1008_51b0,
+    high: 0x1008_51a0,
+    low: 0x1008_51a4,
+    step: 0x1008_5198,
+    done: 0x1008_51a8,
+    alpha: 0x1008_51ac,
+    own: 0x1008_519c,
+    caught: 0x1008_5158,
+    extra: None,
+    element: 0x48,
+    from_x: 0.0,
+    div: 38.0,
+    first_end: 0x25,
+    second_end: 0x26,
+    catch_from: 0,
+    catch_distance: 10.0,
+    motions: [0xc0, 0xc1, 0xc2],
+    waits: [0x13, 0x5a],
+    part_element: 0x48,
+    part_place: None,
+    part_scale: 0x3dcc_cccd,
+    fns: SprayFns {
+        first_wait: 0x1000_2d30,
+        ready_wait: 0x1000_2d50,
+        wait_motion: 0x1000_2cf0,
+        wait_par: 0x1000_2d10,
+        sweep1: 0x1000_1940,
+        sweep2: 0x1000_1b40,
+        catch: 0x1000_1de0,
+        plain: 0x1000_1ee0,
+        glow: 0x1000_1ef0,
+        glow_end: 0x1000_1fc0,
+        spark: 0x1000_2020,
+        watch: 0x1000_2230,
+        hit: 0x1000_22b0,
+        end: 0x1000_14a0,
+        part: 0x1000_14b0,
+        part_end: 0x1000_1580,
+    },
+};
+
+/// 100015e0 / 100015c0 (ecx the sprite, edx `k`, xmm1 the heading): a sprite from the attacker's element
+/// (`from_x` out), along the heading (k = 1: a random ±10° and half a step ahead) reaching the farthest target
+/// over the frames, falling by a random 0..15 over them, growing to 1.5 its size.
+fn spray_sprite(c: &mut Ctx, r: &Spray, t: u32, k: i32, angle: f32) {
+    let mut a = angle;
+    if k != 0 {
+        a = (c.rand() as f32 / 32767.0 * 0.349_065_84 - 0.174_532_92) + a;
+    }
+    let reach = c.f32(r.reach);
+    let s = (f64::from(a)).sin() as f32;
+    let vx = -(s * reach);
+    let cs = (f64::from(a)).cos() as f32;
+    let frames = c.u32(r.frames) as i32 as f32;
+    let kf = 1.0 / frames;
+    let vz = -(cs * reach) * kf;
+    let vx = vx * kf;
+    let vy = c.f32(r.height) * kf;
+    let (_, p) = c.element_point(c.attacker(), r.element, [r.from_x, 0.0, 0.0, 0.0]);
+    let turn = c.rand() as f32 / 32767.0 * 360.0;
+    let size = c.rand() as f32 / 32767.0 * 0.2 + 0.14;
+    let half = size * 0.5;
+    let grow = (size * 1.5 - half) / frames;
+    let ahead = k as f32 * 0.5;
+    let p = [p[0] + vx * ahead, p[1] + vy * ahead, p[2] + vz * ahead];
+    let drop = c.rand() as f32 / 32767.0 * 15.0 / frames;
+    mode_or(c, t, 0x4000);
+    c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+    c.set_vec(t + task::SPEED, [vx, vy - drop, vz, 0.0]);
+    c.set_vec(t + task::TURN, [0.0, 0.0, turn, 0.0]);
+    c.set_vec(t + task::SCALE, [half, half, half, 0.0]);
+    c.set_vec(t + task::SCALE_SPEED, [grow, grow, grow, 0.0]);
+    bits(c, t + task::COLOUR, [0x3f33_3333, 0x3f8c_cccd, 0x3f80_0000, 0x3ecc_cccd]);
+    set_data_word(c, t, 1, k as u32);
+    c.anime(t, 0);
+}
+
+/// 100xxd30: a sprite's frame: one in 16 a spark; its alpha (0.4 of the effect's) fading over its last 5
+/// frames; it ends with its frames.
+fn spray_frame(c: &mut Ctx, r: &Spray, t: u32) {
+    let mut a = c.f32(r.alpha) * 0.4;
+    let i = data_word(c, t, 0) as i32;
+    if c.rand() % 16 == 0 {
+        let n = c.create(r.fns.spark);
+        set_data_word(c, n, 0, t);
+    }
+    let i = i + 1;
+    let frames = c.u32(r.frames) as i32;
+    if frames <= i {
+        c.end(t);
+        c.set_f32(t + task::COLOUR + 0xc, a);
+        return;
+    }
+    if frames - 5 < i {
+        a *= (frames - i) as f32 / 5.0;
+    }
+    set_data_word(c, t, 0, i as u32);
+    c.set_f32(t + task::COLOUR + 0xc, a);
+}
+
+/// A sweep's frame: a sprite along the eased heading (and, on the first frame of the first sweep, the
+/// attacker's part), a glow every 16th frame, a second sprite a little off.
+fn spray_sweep(c: &mut Ctx, r: &Spray, t: u32, back: bool) {
+    let step = c.u32(r.step) as i32;
+    let (hi, lo) = (c.f32(r.high), c.f32(r.low));
+    let (from, to) = if back { (lo, hi) } else { (hi, lo) };
+    let angle = Ctx::between(from, to, step as f32 / r.div, 1);
+    if !back && step == 0 {
+        c.create(r.fns.part);
+    }
+    let first = if back && step >= r.catch_from { r.fns.catch } else { r.fns.plain };
+    let n = c.create(first);
+    spray_sprite(c, r, n, 0, angle);
+    if step & 0xf == 0 {
+        let (p, v) = (c.vec(n + task::PLACE), c.vec(n + task::SPEED));
+        let g = c.create(r.fns.glow);
+        c.set_vec(g + task::PLACE, [p[0], p[1], p[2], 0.0]);
+        c.set_vec(g + task::SPEED, [v[0], v[1], v[2], 0.0]);
+    }
+    let n = c.create(r.fns.plain);
+    spray_sprite(c, r, n, 1, angle);
+    let step = step + 1;
+    c.set_u32(r.step, step as u32);
+    if !back {
+        if r.first_end < step {
+            c.set_u32(r.step, 0);
+            c.set_next(t, r.fns.sweep2);
+        }
+    } else if r.second_end < step {
+        c.end(t);
+    }
+}
+
+fn spray(c: &mut Ctx, r: &Spray, f: u32, t: u32) -> bool {
+    let fns = &r.fns;
+    match f {
+        0x1000_1000 => {
+            c.target_angles(r.element, 0, 6, 1);
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            c.set_u32(r.count, count as u32);
+            let mut spread = 0.0f32;
+            c.set_f32(r.reach, 0.0);
+            let own = c.own_angle();
+            // Its place is taken and not used.
+            let _ = c.element_point(c.attacker(), r.element, [r.from_x, 0.0, 0.0, 0.0]);
+            for i in 0..count.max(0) as u32 {
+                let dist = c.angle_record(i, 8) + 20.0;
+                if c.f32(r.reach) < dist {
+                    c.set_u32(r.frames, (dist / 3.0) as i32 as u32);
+                    c.set_f32(r.reach, dist);
+                    let h = c.angle_record(i, 0x10);
+                    c.set_f32(r.height, h);
+                }
+                let d = Ctx::angle_between(c.angle_record(i, 0xc), own);
+                if spread < d {
+                    spread = d;
+                }
+                let p = c.point_place_flat(c.target(i), 0);
+                c.set_vec(r.places + i * 0x10, p);
+            }
+            if !(count > 0 && 0.436_332_32 <= spread) {
+                spread = 0.436_332_32;
+            }
+            c.set_f32(r.high, own + spread);
+            c.set_f32(r.low, own - spread);
+            c.set_u32(r.step, 0);
+            if let Some(x) = r.extra {
+                c.set_u32(x, 0);
+            }
+            c.set_u32(r.done, 0);
+            c.set_f32(r.alpha, 1.0);
+            c.set_f32(r.own, own);
+            for i in 0..16 {
+                c.set_u32(r.caught + 4 * i, 0);
+            }
+            then_wait(c, t, 0x1000_1250, fns.first_wait);
+        }
+        0x1000_1250 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_12a0, fns.ready_wait);
+        }
+        0x1000_12a0 => {
+            let a = c.attacker();
+            c.set_motion(a, r.motions[0]);
+            then_count(c, t, 0x1000_12f0, r.waits[0]);
+        }
+        0x1000_12f0 => {
+            let a = c.attacker();
+            let count = c.u32(r.count) as i32;
+            for i in 0..count.max(0) as u32 {
+                let n = c.create(fns.watch);
+                set_data_word(c, n, 0, i);
+            }
+            c.sound(0);
+            c.create(fns.sweep1);
+            then_motion(c, t, 0x1000_13b0, fns.wait_motion, a);
+        }
+        0x1000_13b0 => {
+            let a = c.attacker();
+            c.set_motion(a, r.motions[1]);
+            then_count(c, t, 0x1000_1400, r.waits[1]);
+        }
+        0x1000_1400 => {
+            let a = c.attacker();
+            c.set_motion(a, r.motions[2]);
+            then_motion(c, t, 0x1000_1460, fns.wait_motion, a);
+        }
+        0x1000_1460 => {
+            c.set_u32(r.done, 1);
+            c.end_motion();
+            c.set_next(t, fns.end);
+        }
+        _ if f == fns.end => c.end(t),
+        _ if f == fns.part => {
+            let a = c.attacker();
+            c.attach(t, a, r.part_element);
+            c.mode(t, 0x100);
+            if let Some([x, y]) = r.part_place {
+                bits(c, t + task::PLACE, [x, y, 0, 0]);
+            }
+            bits(c, t + task::TURN, [0, 0xc2b4_0000, 0, 0]);
+            scale(c, t, r.part_scale);
+            c.par(t, 0, 2);
+            then_count(c, t, fns.part_end, 0x46);
+        }
+        _ if f == fns.part_end => {
+            c.set_u32(t + task::COLOUR_SPEED + 0xc, 0xbdcc_cccd);
+            then_count(c, t, fns.end, 10);
+        }
+        _ if f == fns.sweep1 => spray_sweep(c, r, t, false),
+        _ if f == fns.sweep2 => spray_sweep(c, r, t, true),
+        _ if f == fns.catch => {
+            let p = c.vec(t + task::PLACE);
+            let count = c.u32(r.count) as i32;
+            for i in 0..count.max(0) as u32 {
+                let q = c.vec(r.places + i * 0x10);
+                let d = [q[0] - p[0], q[1] - 0.0, q[2] - p[2], q[3] - p[3]];
+                if super::rcef::length3(d) < r.catch_distance {
+                    c.set_u32(r.caught + 4 * i, 1);
+                }
+            }
+            spray_frame(c, r, t);
+        }
+        _ if f == fns.plain => spray_frame(c, r, t),
+        _ if f == fns.glow => {
+            scale(c, t, 0x3f80_0000);
+            bits(c, t + task::COLOUR, [0x3f80_0000, 0x3f80_0000, 0x3f80_0000, 0]);
+            let frames = c.u32(r.frames) as i32;
+            let q = frames / 4;
+            c.set_f32(t + task::COLOUR_SPEED + 0xc, 1.0 / q as f32);
+            c.par(t, 0, 3);
+            then_count(c, t, fns.glow_end, q);
+        }
+        _ if f == fns.glow_end => {
+            let frames = c.u32(r.frames) as i32;
+            let q = frames - frames / 4;
+            c.set_f32(t + task::COLOUR_SPEED + 0xc, -1.0 / q as f32);
+            then_count(c, t, fns.end, q);
+        }
+        _ if f == fns.spark => {
+            let o = data_word(c, t, 0);
+            let p = c.vec(o + task::PLACE);
+            let r5 = c.rand();
+            let r6 = c.rand();
+            let r7 = c.rand();
+            let r8 = c.rand();
+            let s = rand_range(c, 0.24, 0.08);
+            mode_or(c, t, 0x4000);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            let h = |r: i32| r as f32 / 32767.0 - 0.5;
+            c.set_vec(t + task::SPEED, [h(r5), h(r6), h(r7), 0.0]);
+            c.set_vec(t + task::TURN, [0.0, 0.0, r8 as f32 / 32767.0 * 360.0, 0.0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            let alpha = c.u32(r.alpha);
+            c.set_u32(t + task::COLOUR + 0xc, alpha);
+            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbd4c_cccd]);
+            c.anime(t, 1);
+            then_count(c, t, fns.end, 0x14);
+        }
+        _ if f == fns.watch => {
+            // Every frame: a caught target's hits with a part; all end with the effect's motions.
+            let i = data_word(c, t, 0);
+            if c.u32(r.caught + 4 * i) != 0 {
+                let u = c.target(i);
+                c.hits(u, 0);
+                let n = c.create(fns.hit);
+                set_data_word(c, n, 0, i);
+                c.end(t);
+            }
+            if c.u32(r.done) != 0 {
+                c.end(t);
+            }
+        }
+        _ if f == fns.hit => {
+            let u = c.target(data_word(c, t, 0));
+            c.sound(1);
+            c.attach_point(t, u, 6);
+            c.mode(t, 0x10);
+            scale(c, t, 0x3e38_51ec);
+            c.par(t, 0, 0);
+            then_wait(c, t, fns.end, fns.wait_par);
+        }
+        _ => return false,
     }
     true
 }

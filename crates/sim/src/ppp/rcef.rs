@@ -185,6 +185,8 @@ pub enum Dll {
     M0360,
     M0301,
     M0415,
+    M0384,
+    M0535,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -224,6 +226,8 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         360 => Dll::M0360,
         301 => Dll::M0301,
         415 => Dll::M0415,
+        384 => Dll::M0384,
+        535 => Dll::M0535,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
