@@ -52,8 +52,50 @@ pub struct GameModel {
     buffers: Vec<BufferHandle>,
 }
 
-impl GameModel {
-    pub fn load(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<GameModel, String> {
+/// A texture cluster read and parsed, ready to upload.
+#[derive(Debug)]
+pub struct PreparedTexture {
+    cluster: Cluster,
+    texture: aerugo_formats::texture::Texture,
+}
+
+impl PreparedTexture {
+    /// Read and parse a texture cluster (any thread).
+    pub fn read(vfs: &Vfs, path: &str) -> Result<PreparedTexture, String> {
+        let cluster =
+            Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let texture = aerugo_formats::texture::read_textures(&cluster)
+            .into_iter()
+            .next()
+            .ok_or("no texture")?
+            .map_err(|e| e.to_string())?;
+        Ok(PreparedTexture { cluster, texture })
+    }
+
+    /// Upload it (the render thread).
+    pub fn upload(&self, renderer: &mut Renderer) -> Result<TextureHandle, String> {
+        let desc = crate::assets::texture_desc(&self.texture, self.cluster.texture_data())
+            .ok_or("unsupported format")?;
+        renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// A model cluster read and parsed with its textures, ready to upload: everything [`GameModel::load`] does
+/// short of the GPU, so that a worker thread can do it.
+#[derive(Debug)]
+pub struct PreparedModel {
+    path: String,
+    game: aerugo_formats::Game,
+    cluster: Cluster,
+    model: Model,
+    /// The materials' textures by asset, in the order they are met.
+    textures: Vec<(String, Result<PreparedTexture, String>)>,
+    skeletons: Vec<Option<aerugo_formats::skeleton::Skeleton>>,
+}
+
+impl PreparedModel {
+    /// Read and parse a model cluster and its textures (any thread).
+    pub fn read(vfs: &Vfs, path: &str) -> Result<PreparedModel, String> {
         let cluster =
             Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let model = mesh::read_model(&cluster).map_err(|e| e.to_string())?;
@@ -69,12 +111,35 @@ impl GameModel {
                 log::error!("GAP: {path} imports {id}, which does not load: {e}");
             }
         }
+        let mut textures: Vec<(String, Result<PreparedTexture, String>)> = Vec::new();
+        let mut skeletons = Vec::new();
+        for m in &model.meshes {
+            for mat in &m.materials {
+                for t in &mat.textures {
+                    if textures.iter().any(|(a, _)| a == &t.asset) {
+                        continue;
+                    }
+                    let p = mesh::texture_cluster_path(path, &t.asset);
+                    let read = PreparedTexture::read(vfs, &p).map_err(|e| format!("{p}: {e}"));
+                    textures.push((t.asset.clone(), read));
+                }
+            }
+            skeletons.push(
+                aerugo_formats::skeleton::read_skeleton(&cluster, m.mesh)
+                    .filter(|_| m.segments.iter().any(|s| s.stream("SkinIndices").is_some())),
+            );
+        }
+        Ok(PreparedModel { path: path.to_owned(), game, cluster, model, textures, skeletons })
+    }
+
+    /// Upload the vertex streams, the indices and the textures (the render thread).
+    pub fn upload(self, renderer: &mut Renderer) -> Result<GameModel, String> {
+        let PreparedModel { path, game, cluster, model, textures: prepared, skeletons } = self;
         let vb = cluster.vertex_buffer();
         let ib = cluster.index_buffer();
         let mut buffers = Vec::new();
         let mut meshes = Vec::new();
-        let mut textures: HashMap<String, Option<TextureHandle>> = HashMap::new();
-        for (mi, m) in model.meshes.iter().enumerate() {
+        for ((mi, m), skeleton) in model.meshes.iter().enumerate().zip(skeletons) {
             let mut segments = Vec::new();
             for (si, seg) in m.segments.iter().enumerate() {
                 let mut streams = Vec::new();
@@ -100,23 +165,20 @@ impl GameModel {
                     count: seg.index_count,
                 });
             }
-            for mat in &m.materials {
-                for t in &mat.textures {
-                    if textures.contains_key(&t.asset) {
-                        continue;
-                    }
-                    let p = mesh::texture_cluster_path(path, &t.asset);
-                    let h = crate::assets::load_texture(vfs, renderer, &p)
-                        .map_err(|e| log::warn!("{p}: {e}"))
-                        .ok();
-                    textures.insert(t.asset.clone(), h);
-                }
-            }
-            let skeleton = aerugo_formats::skeleton::read_skeleton(&cluster, m.mesh)
-                .filter(|_| m.segments.iter().any(|s| s.stream("SkinIndices").is_some()));
             meshes.push(GpuMesh { source: mi, segments, skeleton });
         }
-        Ok(GameModel { path: path.to_owned(), game, model, meshes, textures, buffers })
+        let mut textures: HashMap<String, Option<TextureHandle>> = HashMap::new();
+        for (asset, read) in prepared {
+            let h = read.and_then(|t| t.upload(renderer)).map_err(|e| log::warn!("{e}")).ok();
+            textures.insert(asset, h);
+        }
+        Ok(GameModel { path, game, model, meshes, textures, buffers })
+    }
+}
+
+impl GameModel {
+    pub fn load(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<GameModel, String> {
+        PreparedModel::read(vfs, path)?.upload(renderer)
     }
 
     pub fn destroy(self, renderer: &mut Renderer) {

@@ -174,6 +174,8 @@ pub struct FieldRenderer {
     pub programs: Programs,
     post: super::post::PostChain,
     models: HashMap<String, Option<GameModel>>,
+    /// Models being read on worker threads (see [`FieldRenderer::prefetch`]).
+    reading: HashMap<String, std::sync::mpsc::Receiver<Result<super::model::PreparedModel, String>>>,
     targets: Option<((u32, u32, u32), [TargetHandle; 4])>,
     /// Values the shaders read that nothing supplied (logged once each).
     reported: std::collections::HashSet<String>,
@@ -203,11 +205,39 @@ fn uv_animation(
 }
 
 impl FieldRenderer {
+    /// Start reading models that will be drawn (each on a worker thread: the read, the inflate, the parse, its
+    /// textures'), so that the draw only has the uploads left; several are read side by side.
+    pub fn prefetch<'a>(&mut self, vfs: &std::sync::Arc<Vfs>, paths: impl IntoIterator<Item = &'a str>) {
+        for path in paths {
+            if self.models.contains_key(path) || self.reading.contains_key(path) {
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (vfs, owned) = (vfs.clone(), path.to_owned());
+            std::thread::spawn(move || {
+                let _ = tx.send(super::model::PreparedModel::read(&vfs, &owned));
+            });
+            self.reading.insert(path.to_owned(), rx);
+        }
+    }
+
     fn model(&mut self, vfs: &Vfs, renderer: &mut Renderer, path: &str) -> bool {
         if !self.models.contains_key(path) {
-            let m = GameModel::load(vfs, renderer, path).map_err(|e| log::warn!("{path}: {e}")).ok();
+            // A model a worker thread reads is waited for (the draw never leaves one out); one nobody asked
+            // for ahead is read here.
+            let started = std::time::Instant::now();
+            let read = match self.reading.remove(path) {
+                Some(rx) => rx.recv().unwrap_or_else(|_| Err("its reader thread ended".into())),
+                None => super::model::PreparedModel::read(vfs, path),
+            };
+            super::slow("a model's read waited for", path, started);
+            let started = std::time::Instant::now();
+            let m = read.and_then(|p| p.upload(renderer)).map_err(|e| log::warn!("{path}: {e}")).ok();
+            super::slow("a model's upload", path, started);
             self.models.insert(path.to_owned(), m);
+            let started = std::time::Instant::now();
             self.load_asset_files(vfs, renderer, path);
+            super::slow("a model's asset files", path, started);
         }
         self.models.get(path).is_some_and(Option::is_some)
     }

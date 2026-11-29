@@ -51,8 +51,6 @@ struct Session {
     map_cameras: Option<Vec<aerugo_formats::camera::Camera>>,
     /// The pre-rendered background's layer meshes (the map's 2D model).
     prebg: Vec<PreBgQuad>,
-    /// Character models by model id (None when missing).
-    actors: HashMap<u16, Option<ModelInfo>>,
     notes: Vec<String>,
     /// Drawing with the remaster's own shaders (the game screen).
     phyre: crate::phyre::field::FieldRenderer,
@@ -80,6 +78,9 @@ pub struct FieldView {
     last_stick: [f32; 2],
     /// `AERUGO_INPUT`: buttons by step, for runs with nobody at the keyboard.
     scripted: Option<ScriptedInput>,
+    /// `AERUGO_TURBO`: steps per drawn frame, and the steps run so far (the shots' clock then).
+    turbo: Option<u32>,
+    steps_run: u64,
     /// Draw between the last two ticks (smooth above 30 Hz); the share of the next tick elapsed.
     interpolate: bool,
     alpha: f32,
@@ -302,6 +303,8 @@ impl FieldView {
             cancel: false,
             last_stick: [0.0, 0.0],
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
+            turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
+            steps_run: 0,
             interpolate: true,
             alpha: 1.0,
             prev_view: None,
@@ -462,7 +465,6 @@ impl FieldView {
             event,
             map,
             layers,
-            actors: HashMap::new(),
             notes,
             phyre: Default::default(),
             ui: Default::default(),
@@ -711,7 +713,9 @@ impl FieldView {
             });
         }
         if let Some(p) = picked.or_else(|| self.pending_open.take()) {
+            let started = Instant::now();
             self.open(vfs, renderer, audio, &p);
+            crate::phyre::slow("an event's open", &p, started);
         }
         // Input and timing.
         // WASD or the arrow keys walk (Shift held: slower), Enter / Space confirms and talks, Backspace cancels, Q
@@ -807,6 +811,15 @@ impl FieldView {
         // event runs them before its draw): a scene just opened takes its first step now.
         let unstepped = self.game && self.session.as_ref().is_some_and(|s| s.event.tick == 0);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
+        // AERUGO_TURBO=<n>: n steps every drawn frame, whatever the clock says (a scripted run nobody watches;
+        // sound and movies no longer keep time with it).
+        let steps = match self.turbo {
+            Some(n) if !self.paused && !self.pause_menu => {
+                self.alpha = 1.0;
+                n
+            }
+            _ => steps,
+        };
         for _ in 0..steps {
             if let Some(s) = &self.session {
                 self.prev_view = Some(View::of(&s.event.state));
@@ -826,7 +839,37 @@ impl FieldView {
                             st.movie.as_ref().map(|m| m.playing),
                             s.event.open_menu(),
                             s.event.running_battle().is_some(),
-                            st.windows.iter().map(|w| u8::from(w.to.text.on)).collect::<Vec<_>>(),
+                            st.windows
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, w)| w.to.text.on || w.atel_state != 0)
+                                .map(|(i, w)| {
+                                    let (t, f) = (&w.to.text, &w.to.frame);
+                                    format!(
+                                        "#{i} msg {:?} state {} mode {:#x} flags {:#x} counts {:#x} style {:?} \
+                                         text(on {} hidden {} phase {} state {} shown {}/{} wait {} choices {}) \
+                                         frame(on {} state {}) active {} choice {:?}",
+                                        w.message,
+                                        w.atel_state,
+                                        w.mode,
+                                        w.flags,
+                                        w.entry_counts,
+                                        w.style,
+                                        t.on,
+                                        t.hidden,
+                                        t.phase,
+                                        t.state,
+                                        t.shown,
+                                        t.count,
+                                        t.wait,
+                                        t.choices,
+                                        f.on,
+                                        f.state,
+                                        w.to.active,
+                                        w.to.choice,
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
                             st.screen.passes.iter().map(|p| p.alpha).collect::<Vec<_>>(),
                             st.voice.playing,
                             st.talk.is_some(),
@@ -854,7 +897,10 @@ impl FieldView {
                 right_stick: [0.0, 0.0],
                 analog: false,
             };
+            let started = Instant::now();
             self.tick(input, vfs);
+            crate::phyre::slow("a game step", "", started);
+            self.steps_run += 1;
             // The sound layer: the queue's music commands, then its update (30 times a second, as the game's).
             if let Some(s) = &mut self.session {
                 let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
@@ -1275,18 +1321,22 @@ impl FieldView {
         }
     }
 
-    fn viewport(&mut self, ui: &mut egui::Ui, vfs: &Vfs, renderer: &mut Renderer) {
+    fn viewport(&mut self, ui: &mut egui::Ui, vfs: &Arc<Vfs>, renderer: &mut Renderer) {
         let Some(s) = &mut self.session else { return };
-        // Load bodies as scripts bind them.
-        for a in &s.event.state.actors {
-            if let Some(id) = a.model
-                && !s.actors.contains_key(&id)
-            {
-                let path = a.model_path(s.event.game);
-                let m = path.as_ref().and_then(|p| read_model_info(vfs, p).ok());
-                s.actors.insert(id, m);
-            }
-        }
+        // The scene's models are read on worker threads from the moment they are known: the map and its
+        // layers, and each body as the scripts bind it (shown or not yet), so that a body's first draw has only
+        // its upload left.
+        let game = s.event.game;
+        let bodies: Vec<String> = s
+            .event
+            .state
+            .actors
+            .iter()
+            .filter(|a| a.model.is_some())
+            .filter_map(|a| a.model_path(game))
+            .collect();
+        let scene_models = s.event.map_model.iter().chain(s.event.map_layers.iter()).chain(bodies.iter());
+        s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
         let px = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
@@ -1516,9 +1566,10 @@ impl FieldView {
         let post = self.game.then_some(&post);
         // Windows the game's 2D layer drew (the rest keep the stand-in).
         let mut drawn_windows: Vec<usize> = Vec::new();
-        if let Some(mut frame) =
-            s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, msaa, post, 4.0, false)
-        {
+        let frame_started = Instant::now();
+        let built = s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, msaa, post, 4.0, false);
+        crate::phyre::slow("the frame's draw list", "", frame_started);
+        if let Some(mut frame) = built {
             // The event's 2D shapes (the credits), from the event's texture folder.
             let shapes = st.shapes.draws(&s.event.vm.memory, st.scene.unwrap_or(0));
             if !shapes.is_empty() {
@@ -1570,7 +1621,12 @@ impl FieldView {
                 && let Some((dir, every)) = spec.split_once(';')
                 && let Ok(every) = every.parse::<f32>()
             {
-                let due = (self.started.elapsed().as_secs_f32() / every) as u32;
+                // (Game time under AERUGO_TURBO: 30 steps a second.)
+                let seconds = match self.turbo {
+                    Some(_) => self.steps_run as f32 / 30.0,
+                    None => self.started.elapsed().as_secs_f32(),
+                };
+                let due = (seconds / every) as u32;
                 if self.shots <= due {
                     self.shots = due + 1;
                     match renderer.render_frame_offscreen(frame.clone(), px) {
@@ -2002,8 +2058,9 @@ fn limit_window_ui(ui: &mut egui::Ui, w: &aerugo_sim::battle::limit_windows::Win
 
 /// Buttons by step from `AERUGO_INPUT`, for runs with nobody at the keyboard: entries separated by `;`, each
 /// `<first step>-<last step>:<keys>` (keys: `U` `D` `L` `R` the stick, `E` confirm, `B` cancel; a button is
-/// pressed on the first step and held to the last) or `auto=<n>` (confirm pressed every n steps). Steps count
-/// from the view's start.
+/// pressed on the first step and held to the last), `auto=<n>` (confirm pressed every n steps, not on the
+/// title) or `title=<n>` / `title=<n>d` (once the title's choice has been up n steps: confirm, after a push
+/// down with `d` — New Game). Steps count from the view's start.
 ///
 /// With `AERUGO_WALK_MAP` = `a,b` and `AERUGO_WALK` = `route a|route b`, the player walks a route while it has
 /// control in an event whose path contains the map's name: waypoints `x,z` separated by `;`, or
@@ -2014,6 +2071,9 @@ struct ScriptedInput {
     spans: Vec<(u32, u32, String)>,
     auto: Option<u32>,
     step: u32,
+    /// `title`: the steps to wait on the title, whether to push down first, and the steps it has been up.
+    title: Option<(u32, bool)>,
+    title_up: u32,
     /// The routes by map name, the event the walk is in, its next waypoint and the steps left to stay.
     routes: Vec<(String, Vec<[f32; 5]>)>,
     walking_in: String,
@@ -2036,6 +2096,9 @@ impl ScriptedInput {
         for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
             if let Some(n) = entry.strip_prefix("auto=") {
                 out.auto = n.parse().ok().filter(|&n| n > 0);
+            } else if let Some(n) = entry.strip_prefix("title=") {
+                let down = n.ends_with('d');
+                out.title = n.trim_end_matches('d').parse().ok().map(|n| (n, down));
             } else if let Some((span, keys)) = entry.split_once(':')
                 && let Some((a, b)) = span.split_once('-')
                 && let (Ok(a), Ok(b)) = (a.parse(), b.parse())
@@ -2110,7 +2173,21 @@ impl ScriptedInput {
         self.step += 1;
         let mut out = ScriptedStep::default();
         self.walk(st, path, &mut out);
-        if self.auto.is_some_and(|n| now.is_multiple_of(n)) {
+        // The title's choice is up (its window 2 shows message 0).
+        let title_up = st.windows.get(2).is_some_and(|w| w.atel_state == 2 && w.message == Some(0));
+        self.title_up = if title_up { self.title_up + 1 } else { 0 };
+        if let Some((n, down)) = self.title
+            && title_up
+        {
+            if down && self.title_up == n {
+                out.stick = [0.0, -1.0];
+            }
+            if self.title_up == n + if down { 10 } else { 0 } {
+                out.confirm = true;
+                out.held |= 0x20;
+            }
+        }
+        if !title_up && self.auto.is_some_and(|n| now.is_multiple_of(n)) {
             out.confirm = true;
             out.held |= 0x20;
         }

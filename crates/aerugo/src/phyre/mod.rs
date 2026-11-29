@@ -125,7 +125,13 @@ impl Programs {
         if let Some(p) = self.map.get(key) {
             return p.clone();
         }
+        let started = std::time::Instant::now();
         let built = self.build(vfs, renderer, key);
+        slow(
+            "a program built",
+            &format!("{} {} #{}.{}", key.cluster, key.pass, key.shader, key.index),
+            started,
+        );
         let p = match built {
             Ok(p) => Some(Rc::new(p)),
             Err(e) => {
@@ -465,4 +471,12 @@ pub fn dump_frame(
         }
     }
     std::fs::write(path, b)
+}
+
+/// With `AERUGO_FRAME_LOG`: a step of the game thread that took over 5 ms, logged (what freezes a frame).
+pub fn slow(what: &str, which: &str, started: std::time::Instant) {
+    let ms = started.elapsed().as_secs_f32() * 1000.0;
+    if ms > 5.0 && std::env::var_os("AERUGO_FRAME_LOG").is_some() {
+        log::info!("slow: {what} took {ms:.1} ms ({which})");
+    }
 }
