@@ -534,8 +534,10 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     set_hokan(&mut body.player, blend);
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x405) != 0 {
+        // 7aa280: the move flag and its kind (+0x404 1, +0x402 0x100).
         rec.set_u8(0x405, 0);
-        log::trace!("battle: 7aa280 after a motion is not ported");
+        rec.set_u8(0x404, 1);
+        rec.set_u16(0x402, 0x100);
     }
     rec.set_u8(r::MOTION_NUMBER, translated as u8);
     rec.set_u8(0x40a, flag);

@@ -84,15 +84,19 @@ fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
 
 /// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: the
 /// battle's camera state reset (MsAtelCamInit, not modelled), +0xdfe / +0xe0d cleared, state 1, the magic file
-/// read (+0xdfd 1 while it loads, at the loader's next tick: [`file_loaded`]). Another effect running is
-/// MsBattleError.
+/// read (+0xdfd 1 while it loads, at the loader's next tick: [`file_loaded`]). Nothing while an effect (or the
+/// event effect) runs; while stones break (MsStoneEffectCheck) state 0xe instead.
 pub fn read(b: &mut Battle, slot: usize, effect: u32) {
-    let rec = b.records.get_mut(slot);
-    if rec.u8_at(r::EFFECT_STATE) != 0 {
-        log::error!("battle: MsEffectRead for slot {slot:#x} while its effect runs (MsBattleError)");
+    if b.globals.event_effect_state != 0 || b.records.get(slot).u8_at(r::EFFECT_STATE) != 0 {
+        log::trace!("battle: MsEffectRead for slot {slot:#x} while an effect runs: nothing");
         return;
     }
-    log::trace!("battle: the stone check (MsStoneEffectCheck) before an effect is not ported");
+    // MsStoneEffectCheck (7a2670): stones still breaking (DAT ca0c + ca0b) put the effect off (state 0xe).
+    if usize::from(b.globals.fall_looks) + b.globals.stone_queue.len() != 0 {
+        b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0xe);
+        return;
+    }
+    let rec = b.records.get_mut(slot);
     rec.set_u8(0xdfe, 0);
     rec.set_u8(0xe0d, 0);
     rec.set_u8(r::EFFECT_STATE, state::READ);

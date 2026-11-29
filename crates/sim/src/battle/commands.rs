@@ -719,7 +719,20 @@ pub fn run(
     {
         let targets = record.u32_at(0x10 + index * 0x10);
         b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, targets);
-        log::trace!("battle: MsActionTarget (the targets' display) is not run");
+        // MsActionTarget(targets, slot, 2, 1): each target takes the record as its last attacker and, with no
+        // counter of its own queued (MsCheckCommandCue 1), runs its action entry 2 as a counter request
+        // (MsActionRequest with its tail).
+        for t in (0..r::FULL_SLOTS).filter(|&t| targets >> t & 1 != 0) {
+            b.records.get_mut(t).set_u8(r::LAST_ATTACKER, slot);
+            let t8 = t as u8;
+            if b.commands.cue.iter().any(|c| c[command::SLOT] == t8 && c[command::KIND] == 1) {
+                continue;
+            }
+            std::mem::swap(&mut b.random, random);
+            action_request(scripts, b, globals, t8, slot, 2, false, Some(1));
+            std::mem::swap(&mut b.random, random);
+            request_tail(b, &mut globals[0], t8, slot, 1);
+        }
         // MsParseCommand; a command with none in reach (or after battle 0x209/0's end struck during the one
         // counted command) gets no calculation (DAT 133d6ec).
         let parsed = super::hits::parse_targets(&tables, b, &mut record, index);

@@ -872,7 +872,15 @@ pub fn motion_upkeep(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deferred {
     Motion(MotionRequest),
-    Event { slot: u8, entry: usize },
+    Event {
+        slot: u8,
+        entry: usize,
+    },
+    /// 7a07b0: the record's motion entry.
+    Entry {
+        slot: u8,
+        entry: usize,
+    },
 }
 
 /// A motion request made where the scripts are not at hand (7ab360(slot, motion, wait, command wait, mode)).
@@ -1076,6 +1084,9 @@ pub fn run_motion_requests(
                     if super::scripts::request(scripts, b, 0, Some(usize::from(slot)), entry).is_none() {
                         log::trace!("battle: no script has event {entry:#x} for slot {slot:#x}");
                     }
+                }
+                Deferred::Entry { slot, entry } => {
+                    super::effects::motion_entry(scripts, b, globals, slot, entry)
                 }
             }
         }

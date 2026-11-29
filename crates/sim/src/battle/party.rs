@@ -292,8 +292,15 @@ pub fn command_end(b: &mut Battle, slot: usize) {
         2 => return_summon(b, false),
         3 => return_summon(b, true),
         1 => {
+            // DAT ca10 cleared, MsSetChrPosAfterSummon(the summoner), the aeon's motion entry 0xc (7a07b0).
+            b.globals.party_away = false;
             b.globals.aeon_entering = false;
-            positions_after_summon(b);
+            let summoner = b.globals.summoner;
+            if usize::from(summoner) < r::FULL_SLOTS {
+                positions_after_summon(b, usize::from(summoner));
+            }
+            let aeon = b.globals.called_aeon;
+            b.motion_requests.push(super::moves::Deferred::Entry { slot: aeon, entry: 0xc });
         }
         _ => {}
     }
@@ -514,26 +521,64 @@ pub fn swap_party(b: &mut Battle) {
     }
 }
 
-/// MsSetChrPosAfterSummon (the entrance's end, +0xdea 1): the front line's waiting states cleared and shown
-/// again, the summoner (DAT c9e9) set back (+0x4fd = 0xd). The places and motions are not modelled.
-fn positions_after_summon(b: &mut Battle) {
+/// MsSetChrPosAfterSummon (7ac6a0, the entrance's end, +0xdea 1)(aeon): each of the front line faces back
+/// (msSetEndDir), its waiting states cleared (+0x508, +0x6df, +0x42e, +0x415), set at its battle place
+/// (MsSetChrPosReset) facing its battle facing (MsSetBtlPosReset), shown (MsSetChrVisibleAppear) with its status
+/// display (79eff0); the summoner: body hit part 3 off, faces back, kind 0xd (+0x4fd) and its places kept
+/// (7ac650), its sound faded (7a00d0, the sound layer's), its push weight back (7968e0(1)); with no aeon (+4 one
+/// of 0x3001–0x3004, 0x3006–0x300b) in the front line it plays motion 1, else it turns back (+0x41c) at its
+/// battle place and plays motion 0 (7ab360 with the wait, mode 1).
+fn positions_after_summon(b: &mut Battle, summoner: usize) {
+    let mut no_aeon = true;
     for i in 0..7 {
         let s = b.front_line[i];
         if s == 0xff {
             continue;
         }
-        let rec = b.records.get_mut(usize::from(s));
+        let s = usize::from(s);
+        end_dir(b, s);
+        if matches!(b.records.get(s).u32_at(4), 0x3001..=0x3004 | 0x3006..=0x300b) {
+            no_aeon = false;
+        }
+        let rec = b.records.get_mut(s);
         for at in [0x508, 0x6df, 0x42e, 0x415] {
             rec.set_u8(at, 0);
         }
-        super::natives::set_visible(b, usize::from(s), 1, 1);
+        let p = super::places::battle_place(b, s);
+        super::places::reset_body_place(b, s, p);
+        let f = super::places::battle_facing(b.records.get(s));
+        super::places::set_facing(b, s, f);
+        super::natives::set_visible(b, s, 1, 1);
+        super::display::status_display(b, s);
     }
-    let summoner = b.globals.summoner;
-    if usize::from(summoner) < r::FULL_SLOTS {
-        super::bodies::set_body_hit(b, usize::from(summoner), 3, 0);
-        b.records.get_mut(usize::from(summoner)).set_u8(0x4fd, 0xd);
+    super::bodies::set_body_hit(b, summoner, 3, 0);
+    end_dir(b, summoner);
+    let rec = b.records.get_mut(summoner);
+    rec.set_u8(0x4fd, 0xd);
+    for k in 0..3 {
+        let v = rec.u8_at(0x4fc + k);
+        rec.set_u8(0x509 + k, v);
     }
-    log::trace!("battle: MsSetChrPosAfterSummon's places, facing and motions are not modelled");
+    super::natives::gap_once(b, "the summoner's sound fade after the entrance (7a00d0) is not played");
+    super::bodies::set_push_weight(b, summoner, 1);
+    let motion = if no_aeon {
+        1
+    } else {
+        b.records.get_mut(summoner).set_u8(0x41c, 1);
+        let p = super::places::battle_place(b, summoner);
+        super::places::reset_body_place(b, summoner, p);
+        0
+    };
+    let q =
+        super::moves::MotionRequest { slot: summoner as u8, motion, wait: true, command_wait: 0, mode: 1 };
+    b.motion_requests.push(super::moves::Deferred::Motion(q));
+}
+
+/// msSetEndDir (793260): the record faces back: +0x49c its battle facing + π.
+pub(super) fn end_dir(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    let f = (f64::from(super::places::battle_facing(rec)) + f64::from(std::f32::consts::PI)) as f32;
+    rec.set_f32(0x49c, f);
 }
 
 /// MsCheckCommandCue2: no command of the slot with this priority (`priority` & 0xf0, +7) is queued.

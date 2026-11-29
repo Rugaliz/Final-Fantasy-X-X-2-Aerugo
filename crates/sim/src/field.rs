@@ -3276,16 +3276,6 @@ impl Event {
                     }
                 }
                 let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
-                let mut random = std::mem::take(&mut battle.random);
-                crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
-                battle.random = random;
-                // MsMoveChr, MsMotionPosCheckAll, MsEffectStart.
-                crate::battle::moves::move_all(battle);
-                crate::battle::moves::place_checks(battle);
-                let mut random = std::mem::take(&mut battle.random);
-                crate::battle::effects::step(scripts, battle, globals, &mut random, &percents);
-                battle.random = random;
-                crate::battle::moves::run_motion_requests(scripts, battle, globals);
                 // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
                 // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
                 if battle.commands.limit_window.is_some() {
@@ -3308,6 +3298,18 @@ impl Event {
                         battle.random = random;
                     }
                 }
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
+                battle.random = random;
+                // MsLimitTypeProcess.
+                crate::battle::overdrive::learning(battle, &mut globals[0]);
+                // MsMoveChr, MsMotionPosCheckAll, MsEffectStart.
+                crate::battle::moves::move_all(battle);
+                crate::battle::moves::place_checks(battle);
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::effects::step(scripts, battle, globals, &mut random, &percents);
+                battle.random = random;
+                crate::battle::moves::run_motion_requests(scripts, battle, globals);
                 if let Some(t) = self.state.stat_tables.clone() {
                     for chr in std::mem::take(&mut battle.save_param_requests) {
                         crate::stats::set_save_param(&t, &mut globals[0], &mut self.state.stats, chr);

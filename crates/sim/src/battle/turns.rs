@@ -77,7 +77,6 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         b.globals.positions_wait = false;
         log::trace!("battle: 795c40's places are not modelled");
     }
-    super::overdrive::learning(b, save);
     // 790fb0 runs only while the battle runs (a8e0 1).
     if b.globals.end_state != super::end_flow::phase::RUNNING {
         return None;
