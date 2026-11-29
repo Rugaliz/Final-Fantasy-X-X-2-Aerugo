@@ -341,6 +341,268 @@ fn ei_z_crct_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
 }
 
 /// The programs of this file by name.
+/// PppDrawShapeCamera (747540): a field of sprites about the camera — pppDrawShapeField's relative. Its first
+/// work keeps the sprite pool (+0x40, key +8 sprites of 0xa0 bytes), the spawn's countdown (+0x44) and next
+/// index (+0x48), the colour history (+0x4c, one entry a frame of the life +0x50) and the end's mark (+0x54).
+/// Each frame: the second work's colour into the history while the object is young; at the definition's end
+/// the object's age held while sprites live; unless paused, the spawn (unless the part drains), the draw and
+/// the step.
+fn draw_shape_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb) = super::works(r, rf);
+    let a = super::at(o, wa);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let entry = r.env.lists[1].wrapping_add(4 * n);
+    let shape = r.m.u32(entry);
+    if shape == 0 {
+        return;
+    }
+    let count = r.m.u32(key + 8);
+    if r.m.u32(a + 0x40) == 0 {
+        let p = r.env.alloc(r.m, count.wrapping_mul(0xa0));
+        r.m.set_u32(a + 0x40, p);
+        if p == 0 {
+            return;
+        }
+        for i in 0..count * 0xa0 {
+            r.m.set_u8(p + i, 0);
+        }
+        let life = r.m.u32(a + 0x50);
+        let h = r.env.alloc(r.m, life << 3);
+        r.m.set_u32(a + 0x4c, h);
+        if h == 0 {
+            return;
+        }
+        for i in 0..life << 3 {
+            r.m.set_u8(h + i, 0);
+        }
+    }
+    let age = r.m.u32(o + 0xc) as i32;
+    let t = ((age + (age >> 31 & 0xfff)) >> 12) as u32;
+    if r.m.u32(a + 0x54) == 0 && t < r.m.u32(a + 0x50) {
+        let h = r.m.u32(a + 0x4c) + t * 8;
+        let b = super::at(o, wb);
+        for i in 0..4 {
+            r.m.set_u16(h + 2 * i, r.m.u16(b + 2 * i));
+        }
+    }
+    let def = r.m.u32(r.m.u32(o + 8));
+    if (r.m.u32(def + 0x14).wrapping_sub(0x1000) as i32) <= age {
+        let ps = r.m.u32(a + 0x40);
+        if (0..count).any(|i| r.m.u32(ps + i * 0xa0) & 1 != 0) {
+            r.m.set_u32(o + 0xc, (age - 0x1000) as u32);
+        }
+        r.m.set_u32(a + 0x54, 1);
+    }
+    if r.paused {
+        return;
+    }
+    if !r.part_draining {
+        camera_spawn(r, a, key);
+    }
+    camera_draw(r, o, key, rf, a, shape);
+    camera_step(r, a, key, shape);
+}
+
+/// The spawn (747090): every key byte +0xb1 frames, key byte +0xb0 sprites at the next index: live; timer,
+/// frame and age 0; its velocity (+0x20) key +0x30 ± key +0x40; +0x30 key +0x60 spread by key +0x70; its rate
+/// (+0x40) key +0x80; +0x50 random by key +0xa0, whose z (degrees) turns the sprite's matrix (+0x60); and its
+/// place (+0x10) the camera's (the view matrix undone: its place) plus the random key +0x10 (scaled by the
+/// key's flag +0x20).
+fn camera_spawn(r: &mut Run, a: u32, key: u32) {
+    let wait = r.m.u32(a + 0x44);
+    let wait = if wait == 0 {
+        let eye = crate::ppp::driver::rigid_inverse(&r.world);
+        for _ in 0..r.m.u8(key + 0xb0) {
+            let p = r.m.u32(a + 0x40) + r.m.u32(a + 0x48) * 0xa0;
+            r.m.set_u32(p, r.m.u32(p) | 1);
+            r.m.set_u32(p + 4, 0);
+            r.m.set_u32(p + 8, 0);
+            super::put_vec4(r, p + 0x10, [0.0, 0.0, 0.0, 1.0]);
+            for (dst, src) in [(0x20, 0x30), (0x30, 0x60), (0x40, 0x80)] {
+                for i in 0..3 {
+                    r.m.set_u32(p + dst + 4 * i, r.m.u32(key + src + 4 * i));
+                }
+                r.m.set_u32(p + dst + 0xc, 0);
+            }
+            super::rand_add(r, p + 0x20, key + 0x40, false);
+            super::rand_spread(r, p + 0x30, key + 0x70);
+            super::put_vec4(r, p + 0x50, [0.0, 0.0, 0.0, 1.0]);
+            super::rand_add(r, p + 0x50, key + 0xa0, false);
+            let angle = ((f64::from(r.m.f32(p + 0x58)) * 4096.0) / 360.0) as f32;
+            let turned = crate::et::ops::turn(&crate::chr::elements::IDENTITY, b'z', angle);
+            super::put_mat(r, p + 0x60, &turned);
+            super::put_vec4(r, p + 0x10, [eye[12], eye[13], eye[14], eye[15]]);
+            let scaled = r.m.u8(key + 0x20) != 0;
+            super::rand_add(r, p + 0x10, key + 0x10, scaled);
+            let next = r.m.u32(a + 0x48) + 1;
+            r.m.set_u32(a + 0x48, if r.m.u32(key + 8) <= next { 0 } else { next });
+        }
+        u32::from(r.m.u8(key + 0xb1))
+    } else {
+        wait
+    };
+    r.m.set_u32(a + 0x44, wait.wrapping_sub(1));
+}
+
+/// The step (7472b0): each live sprite ages (dying at the life +0x50), its velocity takes key +0x50 and its
+/// place the velocity, +0x40 takes key +0x90 and +0x30 that; its frame steps (key i16 +0xc) through the shape.
+fn camera_step(r: &mut Run, a: u32, key: u32, shape: u32) {
+    let ps = r.m.u32(a + 0x40);
+    for i in 0..r.m.u32(key + 8) {
+        let p = ps + i * 0xa0;
+        if r.m.u32(p) & 1 == 0 {
+            continue;
+        }
+        let frame = r.m.u16(p + 6);
+        let age = r.m.u32(p + 8).wrapping_add(1);
+        r.m.set_u32(p + 8, age);
+        if r.m.u32(a + 0x50) <= age {
+            r.m.set_u32(p, r.m.u32(p) & !1);
+        }
+        for i in 0..3 {
+            let v = r.m.f32(key + 0x50 + 4 * i) + r.m.f32(p + 0x20 + 4 * i);
+            r.m.set_f32(p + 0x20 + 4 * i, v);
+        }
+        for i in 0..4 {
+            let v = r.m.f32(p + 0x10 + 4 * i) + r.m.f32(p + 0x20 + 4 * i);
+            r.m.set_f32(p + 0x10 + 4 * i, v);
+        }
+        for i in 0..3 {
+            let v = r.m.f32(key + 0x90 + 4 * i) + r.m.f32(p + 0x40 + 4 * i);
+            r.m.set_f32(p + 0x40 + 4 * i, v);
+        }
+        for i in 0..3 {
+            let v = r.m.f32(p + 0x30 + 4 * i) + r.m.f32(p + 0x40 + 4 * i);
+            r.m.set_f32(p + 0x30 + 4 * i, v);
+        }
+        let t = r.m.u16(key + 0xc).wrapping_add(r.m.u16(p + 4));
+        r.m.set_u16(p + 4, t);
+        let rec = shape + 0x10 + 8 * u32::from(frame);
+        let dur = r.m.u16(rec + 2) as i16 as i32;
+        if dur <= i32::from(t) {
+            let f = frame.wrapping_add(1);
+            r.m.set_u16(p + 4, t.wrapping_sub(dur as u16));
+            r.m.set_u16(p + 6, f);
+            if (r.m.u16(shape + 6) as i16 as i32) <= i32::from(f) {
+                if r.m.u8(rec + 4) & 0x80 == 0 {
+                    r.m.set_u16(p + 4, 0);
+                    r.m.set_u16(p + 6, frame);
+                } else {
+                    r.m.set_u32(p + 4, 0);
+                }
+            }
+        }
+    }
+}
+
+/// The draw (7467b0): as the shape field's — each live sprite turned to face the camera (the world's and the
+/// frame's own turns undone), then turned and scaled by its own matrix and scale, at its place plus the
+/// object's third work vector, in the world and frame; its colour the history's for its age. All sprites go to
+/// the field's one entry. The key's flags (+0xb2, +0xb3), work switch (+0xb4), work place (+0xc0), scale
+/// (+0xd0) and mode (+0xe0).
+fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
+    use crate::chr::elements::IDENTITY;
+    use crate::ppp::driver::rigid_inverse;
+    let (_, _, wc) = super::works3(r, rf);
+    let mut flags = 0u16;
+    if r.m.u8(key + 0xb2) != 0 {
+        flags = 0x800;
+    }
+    if r.m.u8(key + 0xb3) != 0 {
+        flags |= 0x400;
+    }
+    let with_work = r.m.u8(key + 0xb4) != 0;
+    let mut world_turn = r.world;
+    world_turn[12..15].fill(0.0);
+    let mut frame_turn = r.frame;
+    for c in 0..3 {
+        let axis = normalize([
+            frame_turn[c * 4],
+            frame_turn[c * 4 + 1],
+            frame_turn[c * 4 + 2],
+            frame_turn[c * 4 + 3],
+        ]);
+        frame_turn[c * 4..c * 4 + 4].copy_from_slice(&axis);
+    }
+    frame_turn[12..15].fill(0.0);
+    let unturn = mul(&rigid_inverse(&frame_turn), &rigid_inverse(&world_turn));
+    let mut offset = IDENTITY;
+    let key_scale = [r.m.f32(key + 0xd0), r.m.f32(key + 0xd4), r.m.f32(key + 0xd8)];
+    if key_scale != [0.0; 3] {
+        offset[0] = key_scale[0];
+        offset[5] = key_scale[1];
+        offset[10] = key_scale[2];
+    }
+    offset[12] = r.m.f32(key + 0xc0);
+    offset[13] = r.m.f32(key + 0xc4);
+    offset[14] = r.m.f32(key + 0xc8);
+    let world_frame = mul(&r.world, &r.frame);
+    let (sprite_list, history, third) = (r.m.u32(a + 0x40), r.m.u32(a + 0x4c), super::at(o, wc));
+    let mut sprites = Vec::new();
+    for i in 0..r.m.u32(key + 8) {
+        let p = sprite_list + i * 0xa0;
+        if r.m.u32(p) & 1 == 0 {
+            continue;
+        }
+        let frame = r.m.u16(p + 6);
+        let colour = super::packed_colour(r, history.wrapping_add(r.m.u32(p + 8).wrapping_mul(8)));
+        let mut scaled = IDENTITY;
+        scaled[0] = r.m.f32(p + 0x30);
+        scaled[5] = r.m.f32(p + 0x34);
+        scaled[10] = r.m.f32(p + 0x38);
+        let own = mul(&super::get_mat(r, p + 0x60), &scaled);
+        let facing = mul(&unturn, &own);
+        let mut place = IDENTITY;
+        for k in 0..3 {
+            place[12 + k] = r.m.f32(p + 0x10 + 4 * k as u32) + r.m.f32(third + 4 * k as u32);
+        }
+        let placed = mul(&place, &facing);
+        let matrix = mul(&world_frame, &placed);
+        let work_matrix = with_work.then(|| match r.m.u8(key + 0xe0) {
+            0 => mul(&world_frame, &mul(&place, &mul(&offset, &facing))),
+            1 => mul(&offset, &mul(&r.world, &mul(&r.frame, &placed))),
+            2 => mul(&r.world, &mul(&offset, &mul(&r.frame, &placed))),
+            _ => facing,
+        });
+        sprites.push(crate::ppp::FieldSprite { frame, colour, matrix, work_matrix });
+    }
+    let pieces = shape.wrapping_add(r.m.u16(shape + 0x10) as i16 as i32 as u32);
+    let create = super::blend_state(r.m.u8(pieces.wrapping_add(r.m.u32(pieces + 4)) + 4));
+    let draw =
+        crate::ppp::ShapeFieldDraw { object: o, ref_index: r.ref_index, shape, flags, create, sprites };
+    r.render.push(crate::ppp::RenderCall::ShapeField(Box::new(draw)));
+}
+
+/// The init (747410): the first work's matrix the identity, its pool and history none, the spawn's countdown
+/// and index 0, the life the definition's span in frames + 1, the end's mark off.
+fn draw_shape_camera_init(r: &mut Run, o: u32, rf: u32) {
+    let (wa, _) = super::works(r, rf);
+    let a = super::at(o, wa);
+    super::set(r, a, &crate::chr::elements::IDENTITY.map(f32::to_bits));
+    super::set(r, a + 0x40, &[0; 4]);
+    let def = r.m.u32(r.m.u32(o + 8));
+    let span = r.m.u32(def + 0x14).wrapping_sub(r.m.u32(def + 0x10)) as i32;
+    r.m.set_u32(a + 0x50, (((span + (span >> 31 & 0xfff)) >> 12) + 1) as u32);
+    r.m.set_u32(a + 0x54, 0);
+}
+
+/// The free (747490): the field's render entry, the pool and the history.
+fn draw_shape_camera_free(r: &mut Run, o: u32, rf: u32) {
+    let (wa, _) = super::works(r, rf);
+    let a = super::at(o, wa);
+    r.render.push(crate::ppp::RenderCall::Destroy { object: o, ref_index: r.ref_index });
+    for off in [0x40, 0x4c] {
+        let p = r.m.u32(a + off);
+        if p != 0 {
+            r.env.free(r.m, p);
+        }
+        r.m.set_u32(a + off, 0);
+    }
+}
+
 pub(super) fn by_name(name: &'static str) -> Option<Program> {
     let second = |f: fn(&mut Run, u32, u32, u32)| Program { name, second: Some(f), ..Program::default() };
     let scrolling = |f: fn(&mut Run, u32, u32, u32)| Program {
@@ -351,6 +613,13 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     Some(match name {
+        "pppDrawShapeCamera" => Program {
+            name,
+            second: Some(draw_shape_camera),
+            init: Some(draw_shape_camera_init),
+            free: Some(draw_shape_camera_free),
+            ..Program::default()
+        },
         "pppAngMoveLoop" => Program {
             name,
             update: Some(ang_move_loop),

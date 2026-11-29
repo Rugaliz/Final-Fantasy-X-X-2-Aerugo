@@ -3244,7 +3244,8 @@ fn draw_shape_field(r: &mut Run, o: u32, key: u32, rf: u32) {
         }
     }
     let def = r.m.u32(r.m.u32(o + 8));
-    if (r.m.u32(def + 0x1c).wrapping_sub(0x1000) as i32) <= age {
+    // (The end is the definition's +0x14, as 742cc0 reads it; the life in the init is +0x1c − +0x18.)
+    if (r.m.u32(def + 0x14).wrapping_sub(0x1000) as i32) <= age {
         let ps = r.m.u32(a + 0x40);
         let count = r.m.u32(key + 8);
         if (0..count).any(|i| r.m.u32(ps + i * 0xa0) & 1 != 0) {
