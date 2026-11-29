@@ -1,9 +1,26 @@
-//! The ET overlay files (driver group c13c7631cb): their layouts, read from each file's code by
+//! The ET overlay files (driver groups c13c7631cb and 75d69a2303, whose code differs only in a return value the
+//! engine ignores): their layouts, read from each file's code by
 //! re/tools/et_layouts.py (the OEF2 the start sends, the overlay table it gives the instance, the program table
 //! its bind hook binds the file's one particle group to).
 
 /// (magic, OEF2, overlay table, program table).
 pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
+    (24, 0x10006fe0, 0x1006d830, 0x1006d8b0),
+    (25, 0x10006de0, 0x10072160, 0x100721e0),
+    (26, 0x10006fe0, 0x10045740, 0x100457c0),
+    (27, 0x10006de0, 0x10049da0, 0x10049e20),
+    (28, 0x10006fe0, 0x1004f050, 0x1004f0d0),
+    (29, 0x10006de0, 0x100539e0, 0x10053a60),
+    (30, 0x10006fe0, 0x10056620, 0x100566a0),
+    (31, 0x10006de0, 0x1005ae00, 0x1005ae80),
+    (34, 0x10006fe0, 0x1008d250, 0x1008d2d0),
+    (35, 0x10006de0, 0x1008d550, 0x1008d5d0),
+    (36, 0x10006fe0, 0x1008e9f0, 0x1008ea70),
+    (37, 0x10006de0, 0x10093210, 0x10093290),
+    (38, 0x10006fe0, 0x10066a50, 0x10066ad0),
+    (39, 0x10006fe0, 0x1006b3e0, 0x1006b460),
+    (69, 0x100049c0, 0x10069a18, 0x10069ea8),
+    (73, 0x10006fe0, 0x100a8000, 0x100a8080),
     (118, 0x10006de0, 0x100a7e30, 0x100a7eb0),
     (119, 0x10004470, 0x10089de0, 0x10089e60),
     (122, 0x10006e50, 0x10054978, 0x10054518),
