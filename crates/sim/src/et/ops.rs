@@ -2571,9 +2571,118 @@ pub fn run(
             m.set_u16(obj + 0x1a, v);
             pc + 4
         }
+        // opu_v_2d (71): with the word's top nibble 0, object u16's place (+0x90) through its parent's matrix and
+        // the screen (+0x2c0) to the screen (op_rtp_w1 into registers 0–3); this object's +0x90 / +0x94 the screen
+        // x / y off its centre (0x8000, sixteenths) times its +0x40 / 256.
+        0x71 => {
+            if word & 0xf000 != 0 {
+                return Some(pc);
+            }
+            let head = ctx + frame::HEADER;
+            let t = no_get(machine, m, head, obj, m.u16(pc + 2));
+            let mut local = IDENTITY;
+            for k in 0..3u32 {
+                local[12 + k as usize] = m.f32(t + 0x90 + k * 4);
+            }
+            let parent = get_mat(m, parent_matrix(machine, m, ctx, t));
+            let local = mul(&parent, &local);
+            put_mat(m, ctx + 0x80, &local);
+            let screen = mul(&get_mat(m, ctx + frame::VIEW2), &local);
+            put_mat(m, ctx + 0xc0, &screen);
+            let out = rtp_w1(&screen, [0.0; 4]);
+            for (k, v) in out.iter().enumerate() {
+                m.set_u32(ctx + 4 * k as u32, *v as u32);
+            }
+            let scale = m.f32(obj + 0x40);
+            let x = (((out[0] - 0x8000) >> 4) as f32 * scale) as f64 * 0.00390625;
+            let y = (((out[1] - 0x8000) >> 4) as f32 * scale) as f64 * 0.00390625;
+            m.set_f32(obj + 0x90, x as f32);
+            m.set_f32(obj + 0x94, y as f32);
+            pc + 4
+        }
+        // 6b (81c160): 0 the object's +0xc0 bit 15; 1 +0xf2 / +0xf4 the floats at its own offsets byte 2 / byte 3
+        // (each when not 0), whole; 2 +0xc6 the s16, or with 0x200 its body's width / 6 (800cd0: in battle
+        // MsVectorLen; a field body's 82ad70 is not ported), whole; 3 +0xc4 the u16.
+        0x6b => match word & 0xf000 {
+            0 => {
+                let v = m.u16(obj + 0xc0) | 0x8000;
+                m.set_u16(obj + 0xc0, v);
+                pc + 2
+            }
+            0x1000 => {
+                let (b2, b3) = (u32::from(m.u8(pc + 2)), u32::from(m.u8(pc + 3)));
+                if b2 != 0 {
+                    let v = ftol(m.f32(obj + b2));
+                    m.set_u16(obj + 0xf2, v as u16);
+                }
+                if b3 != 0 {
+                    let v = ftol(m.f32(obj + b3));
+                    m.set_u16(obj + 0xf4, v as u16);
+                }
+                pc + 6
+            }
+            0x2000 => {
+                let mut v = m.u16(pc + 2);
+                if word & 0x200 != 0 {
+                    let slot = m.u8(obj + object::TARGET);
+                    if m.u8(ctx + frame::IN_BATTLE) == 0 {
+                        log::error!("GAP: ET opcode 6b 2: a field body's size (82ad70) is not ported");
+                    } else if let Some(a) = api.as_deref() {
+                        v = ftol((f64::from(a.reach(slot)) / 6.0) as f32) as u16;
+                    }
+                }
+                m.set_u16(obj + 0xc6, v);
+                pc + 4
+            }
+            0x3000 => {
+                let v = m.u16(pc + 2);
+                m.set_u16(obj + 0xc4, v);
+                pc + 4
+            }
+            _ => pc,
+        },
+        // opu_local_etc (67): the way from object u16 to object u16 (their +0x90, w 1) into registers 0–3; a look
+        // matrix along it (op_vector_m) at this object's place (or, with 0x400, at none) into the context's +0x40;
+        // then the object's matrix (+0xc0) that one, or with 0x8000 the view times it (0x200: FFXVu0CameraMatrix,
+        // not ported).
+        0x67 => {
+            let head = ctx + frame::HEADER;
+            let a = no_get(machine, m, head, obj, m.u16(pc + 2));
+            let b = no_get(machine, m, head, obj, m.u16(pc + 4));
+            let mut way = [0.0f32; 4];
+            for k in 0..4u32 {
+                way[k as usize] = m.f32(b + 0x90 + k * 4) - m.f32(a + 0x90 + k * 4);
+                m.set_f32(ctx + k * 4, way[k as usize]);
+            }
+            m.set_f32(ctx + 0xc, 1.0);
+            way[3] = 1.0;
+            let place = if word & 0x400 == 0 {
+                [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98)]
+            } else {
+                for k in 4..8u32 {
+                    m.set_f32(ctx + k * 4, 0.0);
+                }
+                [0.0; 3]
+            };
+            let mut look = vector_m(place, way);
+            if word & 0x400 == 0 {
+                look[12..15].copy_from_slice(&place);
+                look[15] = 1.0;
+            }
+            put_mat(m, ctx + 0x40, &look);
+            if word & 0x8000 != 0 {
+                let r = mul(&get_mat(m, ctx + frame::VIEW), &look);
+                put_mat(m, obj + 0xc0, &r);
+            } else if word & 0x200 != 0 {
+                log::error!("GAP: ET opcode 67 0x200 (FFXVu0CameraMatrix) is not ported");
+            } else {
+                put_mat(m, obj + 0xc0, &look);
+            }
+            pc + 6
+        }
         // opu_motion (3f): the locked body's motions.
         // opf_rel (40): the object's colour (+0xc8, bytes) from four floats by the word's top nibble: 0 / 4 object
-        // u16's +0x40 / +0x30 vector, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with
+        // u16's +0x40 / +0x30 vector, 1 its +0x40 scaled by its w, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with
         // the s16 as alpha (also into registers 0–3); each cut to 255 (NaN to 255) and to at least 0, whole.
         0x40 => {
             let head = ctx + frame::HEADER;
@@ -2587,6 +2696,15 @@ pub fn run(
                         m.set_u32(ctx + 4 * k as u32, *v as u32);
                     }
                     (regs.map(|v| v as f32), pc + 10)
+                }
+                // 1: object u16's +0x40 x / y / z times its w / 128, alpha 128 (register 3 set to 128 on the way:
+                // DAT c8b500, the register offset, is 0 outside the VU code).
+                1 => {
+                    let t = no_get(machine, m, head, obj, m.u16(pc + 2));
+                    let v = vec_at(m, t + 0x40);
+                    let f = |k: usize| ((f64::from(v[3]) * f64::from(v[k])) * 0.0078125) as f32;
+                    m.set_f32(ctx + 0xc, 128.0);
+                    ([f(0), f(1), f(2), 128.0], pc + 4)
                 }
                 3 => (vec_at(m, obj + 0x30), pc + 2),
                 5 => {
@@ -3544,6 +3662,48 @@ fn colour_bytes(m: &Space, at: u32) -> [u8; 4] {
         let v = if 0.0 < v { v } else { 0.0 };
         ftol(v) as u8
     })
+}
+
+/// op_rtp_w1 (7e9b50)(matrix, v): `v` (w 1) through the matrix, x / y / z over its w (each stored single), and all
+/// four × 16, whole.
+fn rtp_w1(mx: &Mat, v: [f32; 4]) -> [i32; 4] {
+    let d = f64::from;
+    let p = |c: usize| (d(v[2]) * d(mx[8 + c]) + d(v[1]) * d(mx[4 + c]) + d(v[0]) * d(mx[c])) as f32;
+    let w = (d(mx[15]) + d(p(3))) as f32;
+    let k = (1.0 / d(w)) as f32;
+    let x = (d(k) * (d(p(0)) + d(mx[12]))) as f32;
+    let y = ((d(mx[13]) + d(p(1))) * d(k)) as f32;
+    let z = (d(k) * (d(mx[14]) + d(p(2)))) as f32;
+    [x, y, z, w].map(|c| ftol_wide(d(c) * 16.0))
+}
+
+/// op_vector_m (7ea760)(place, dir): a look matrix: row 0 |up × dir| (up (0, 1, 0), or (0, 0, 1) for a dir with
+/// no x and z), row 2 |dir|, row 1 row 2 × row 0, their w 0; row 3 the place, w 1 (FFXSamp0TransMatrix).
+fn vector_m(place: [f32; 3], dir: [f32; 4]) -> Mat {
+    use crate::chr::elements::normalize;
+    let d = f64::from;
+    let cross = |a: [f32; 4], b: [f32; 4]| {
+        [
+            (d(a[1]) * d(b[2]) - d(b[1]) * d(a[2])) as f32,
+            (d(b[0]) * d(a[2]) - d(b[2]) * d(a[0])) as f32,
+            (d(b[1]) * d(a[0]) - d(a[1]) * d(b[0])) as f32,
+            0.0,
+        ]
+    };
+    let up =
+        if dir[0].to_bits() | dir[2].to_bits() == 0 { [0.0, 0.0, 1.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] };
+    let row0 = normalize(cross(up, dir));
+    let row2 = normalize(dir);
+    let row1 = cross(row2, row0);
+    let mut out = IDENTITY;
+    out[0..3].copy_from_slice(&row0[..3]);
+    out[3] = 0.0;
+    out[4..7].copy_from_slice(&row1[..3]);
+    out[7] = 0.0;
+    out[8..11].copy_from_slice(&row2[..3]);
+    out[11] = 0.0;
+    out[12..15].copy_from_slice(&place);
+    out
 }
 
 /// 16 floats at `at` as a matrix / a matrix put there.
