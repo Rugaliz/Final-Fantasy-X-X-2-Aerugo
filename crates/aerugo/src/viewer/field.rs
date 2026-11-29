@@ -76,6 +76,8 @@ pub struct FieldView {
     alt: bool,
     cancel: bool,
     last_stick: [f32; 2],
+    /// The field renderer between two scenes when the next one did not open.
+    kept_renderer: Option<crate::phyre::field::FieldRenderer>,
     /// `AERUGO_INPUT`: buttons by step, for runs with nobody at the keyboard.
     scripted: Option<ScriptedInput>,
     /// `AERUGO_TURBO`: steps per drawn frame, and the steps run so far (the shots' clock then).
@@ -302,6 +304,7 @@ impl FieldView {
             alt: false,
             cancel: false,
             last_stick: [0.0, 0.0],
+            kept_renderer: None,
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
             turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
             steps_run: 0,
@@ -378,9 +381,12 @@ impl FieldView {
         if let Some(mut s) = self.session.take() {
             s.phyre.clear(renderer);
         }
+        if let Some(mut p) = self.kept_renderer.take() {
+            p.clear(renderer);
+        }
     }
 
-    fn open(&mut self, vfs: &Vfs, renderer: &mut Renderer, audio: Option<&AudioOutput>, path: &str) {
+    fn open(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>, path: &str) {
         // The character engine's motion files carry over: an event change drops all but the shared party file.
         // A game that starts (from the title) or loads reads the party file with its first motion file.
         let previous =
@@ -389,6 +395,15 @@ impl FieldView {
         let globals = self.session.as_ref().map(|s| s.event.state.globals.clone());
         // The music and the voice play on across an event change.
         let (music, voices, sfx) = (self.music.take(), self.voices.take(), self.sfx.take());
+        // The field renderer goes on to the next scene with its programs (built once, whatever scene uses
+        // them); what belongs to the scene it leaves is let go.
+        let mut phyre = self
+            .session
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.phyre))
+            .or_else(|| self.kept_renderer.take())
+            .unwrap_or_default();
+        phyre.clear_scene(renderer);
         self.close(renderer, audio);
         (self.music, self.voices, self.sfx) = (music, voices, sfx);
         self.error = None;
@@ -397,9 +412,12 @@ impl FieldView {
             Ok(e) => e,
             Err(e) => {
                 self.error = Some(e);
+                self.kept_renderer = Some(phyre);
                 return;
             }
         };
+        // The map and its layers start reading on worker threads now, beside the rest of the open.
+        phyre.prefetch(vfs, event.map_model.iter().chain(event.map_layers.iter()).map(String::as_str));
         let mut notes = Vec::new();
         let mut load = |p: &Option<String>| -> Option<ModelInfo> {
             let p = p.as_ref()?;
@@ -466,7 +484,7 @@ impl FieldView {
             map,
             layers,
             notes,
-            phyre: Default::default(),
+            phyre,
             ui: Default::default(),
             font: None,
         });

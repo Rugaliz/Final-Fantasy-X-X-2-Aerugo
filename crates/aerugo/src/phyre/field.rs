@@ -342,6 +342,20 @@ impl FieldRenderer {
     }
 
     /// Release everything (the models, the targets).
+    /// Let go of what belongs to a scene (its models, texture animation frames, effect textures, shadow maps
+    /// and the reads still running): the programs, the post chain and the targets stay for the next scene.
+    pub fn clear_scene(&mut self, renderer: &mut Renderer) {
+        self.reading.clear();
+        for m in std::mem::take(&mut self.models).into_values().flatten() {
+            m.destroy(renderer);
+        }
+        for h in std::mem::take(&mut self.swaps).into_values().flatten() {
+            renderer.destroy_texture(h);
+        }
+        self.vfx.clear(renderer);
+        self.shadow.clear(renderer);
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         self.post.clear(renderer);
         for m in std::mem::take(&mut self.models).into_values().flatten() {
