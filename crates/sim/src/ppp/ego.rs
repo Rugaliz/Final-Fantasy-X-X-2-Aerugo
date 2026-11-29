@@ -230,7 +230,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         // A task file whose job is ported.
         _ if file.task != 0
             && (super::ego_files::burst_a_values(magic).is_some()
-                || super::ego_files::burst_b_values(magic).is_some()) =>
+                || super::ego_files::burst_b_values(magic).is_some()
+                || super::ego_files::burst_c_values(magic).is_some()) =>
         {
             Dll::Task
         }
@@ -970,6 +971,19 @@ impl Ctx<'_, '_, '_> {
         let part = if api.height_mode(slot) == 0 && !api.formation_special() { part } else { 0.5 };
         p[1] = (f64::from(p[1]) - f64::from(api.chr_height(slot)) * part) as f32;
         p
+    }
+
+    /// EgoChrPos2's construction (100030f0 in 0004): the character node `chr`, mode 1 (its +0x694 place), point
+    /// 6, no offset, w 1.
+    pub fn chr_pos2_init(&mut self, n: u32, parent: u32, chr: u32) {
+        self.node_init(n, Class::ChrPos2, parent);
+        self.set_f32(n + 0x28, 1.0);
+        self.set_u32(n + 0x38, chr);
+        self.set_u8(n + 0x40, 1);
+        self.set_u32(n + 0x3c, 6);
+        for k in 0..3 {
+            self.set_u32(n + 0x2c + 4 * k, 0);
+        }
     }
 
     /// EgoVecGdHit (10005f60): the parent's place moved by this velocity; below the ground (+0x34) it bounces
