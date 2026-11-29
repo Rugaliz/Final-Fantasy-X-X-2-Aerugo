@@ -39,6 +39,15 @@ pub struct ScreenFx {
     pub accumulation_current: bool,
     /// The accumulation alpha the trail last took (401a).
     pub accumulation_alpha: Option<i16>,
+    /// The post manager's accumulation flags as the scripts and the frames leave them: a capture of the frame
+    /// asked for (4019: Sg_AccSetCurrent; taken by the next frame drawn), and the blend on (from 4019 until,
+    /// after a frame's blend, the alpha channel's count is 0).
+    pub accumulation_capture: bool,
+    pub accumulation_on: bool,
+    /// The captures so far (a drawn frame that has not seen this number yet copies itself to the history).
+    pub accumulation_captures: u32,
+    /// This frame's blend of the history over the picture: the alpha channel's value / 128, while on.
+    pub accumulation_blend: Option<f32>,
     /// This frame's fade passes.
     pub passes: Vec<FadePass>,
     /// The scene is 0x102 (an immediate accumulation alpha then also zeroes the step).
@@ -134,8 +143,47 @@ impl ScreenFx {
         self.active = 0;
     }
 
-    /// One frame: the fade passes for this frame, and the channels stepped.
+    /// Sg_AccSetCurrent (4019): the frame is captured and the blend goes on.
+    pub fn accumulation_set_current(&mut self) {
+        self.accumulation_current = true;
+        self.accumulation_capture = true;
+        self.accumulation_on = true;
+    }
+
+    /// One frame: the channels stepped with the fade passes for this frame, then the accumulation as the
+    /// frame's render takes it (PhyreScene's frame: the capture when asked for; while on, the history blended
+    /// at the alpha's value / 128, and off after it once the alpha's count is 0).
     pub fn frame(&mut self) {
+        self.step_channels();
+        if !self.passes.is_empty() || self.motion_blur.is_some() {
+            log::trace!(
+                "screen: passes {:?} motion blur {:?}",
+                self.passes.iter().map(|p| (p.rgb, p.alpha, p.flags)).collect::<Vec<_>>(),
+                self.motion_blur
+            );
+        }
+        if std::mem::take(&mut self.accumulation_capture) {
+            self.accumulation_captures = self.accumulation_captures.wrapping_add(1);
+        }
+        self.accumulation_blend =
+            self.accumulation_on.then(|| f32::from(self.channels[0].value) * 0.007_812_5);
+        if self.accumulation_on && self.channels[0].count == 0 {
+            self.accumulation_on = false;
+        }
+        if self.accumulation_blend.is_some() || self.accumulation_on {
+            log::trace!(
+                "screen: accumulation capture {} blend {:?} (value {}, count {}, on {})",
+                self.accumulation_captures,
+                self.accumulation_blend,
+                self.channels[0].value,
+                self.channels[0].count,
+                self.accumulation_on
+            );
+        }
+    }
+
+    /// The channels stepped, with the fade passes for this frame.
+    fn step_channels(&mut self) {
         self.passes.clear();
         if self.active == 0 {
             return;

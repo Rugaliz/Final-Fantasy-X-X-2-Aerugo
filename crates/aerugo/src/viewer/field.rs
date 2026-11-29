@@ -51,6 +51,8 @@ struct Session {
     map_layers: Option<String>,
     /// The newest step's snapshot (made when the draw first asks after a step).
     snapshot: Option<Arc<crate::snapshot::FrameSnapshot>>,
+    /// The accumulation captures the draw has taken (the snapshot's number once drawn).
+    captures_seen: u32,
     map: Option<ModelInfo>,
     layers: Option<ModelInfo>,
     /// Where a loaded save had the player, applied once the player is known.
@@ -522,6 +524,7 @@ impl FieldView {
             ui: Default::default(),
             font: None,
             snapshot: None,
+            captures_seen: 0,
         });
         self.last = None;
         self.clock.reset();
@@ -1671,6 +1674,10 @@ impl FieldView {
             brightness,
             anisotropy: 4.0,
             fades: snap.fades.clone(),
+            // (A capture is taken by the first frame drawn that has not seen its number.)
+            accumulation_capture: std::mem::replace(&mut s.captures_seen, snap.accumulation_captures)
+                != snap.accumulation_captures,
+            accumulation_blend: snap.accumulation_blend,
         };
         // The map's 2D layers sit where the map does (ten times their file size).
         let layers: Vec<(&str, Mat4)> = s

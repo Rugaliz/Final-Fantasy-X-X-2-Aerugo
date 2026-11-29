@@ -160,6 +160,10 @@ pub struct SceneSnapshot {
     pub lights: FieldLights,
     /// The screen's fade passes this step: colour and alpha, and the blend flags.
     pub fades: Vec<([f32; 4], u32)>,
+    /// The accumulation: the captures so far (a frame that has not seen this number copies itself to the
+    /// history) and this step's blend of the history over the picture (its weight), while it is on.
+    pub accumulation_captures: u32,
+    pub accumulation_blend: Option<f32>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
     /// The scene's map id and event number, and the story progress (the save image's u16 at 0xbec).
@@ -184,6 +188,8 @@ impl SceneSnapshot {
                 .iter()
                 .map(|p| ([p.rgb[0], p.rgb[1], p.rgb[2], p.alpha], p.flags))
                 .collect(),
+            accumulation_captures: st.screen.accumulation_captures,
+            accumulation_blend: st.screen.accumulation_blend,
             hidden_map_groups: st.hidden_map_groups,
             map_id: st.map_id,
             event: u32::from(st.scene.unwrap_or(0)),

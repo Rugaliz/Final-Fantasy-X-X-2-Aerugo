@@ -4923,7 +4923,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
         0x4019,
         Native::result(|g, c| {
             c.stack.pop_int();
-            g.screen.accumulation_current = true;
+            g.screen.accumulation_set_current();
             Value::Int(0)
         }),
     );

@@ -39,6 +39,11 @@ pub struct PostSettings {
     /// The screen fades of this frame, in order: colour and alpha, and the blend flags (2 additive, 0x10
     /// subtractive, else normal). The remaster draws them after the post-processing, before the 2D layer.
     pub fades: Vec<([f32; 4], u32)>,
+    /// The accumulation (PhyreScene's frame, after the glow and before the unsharp mask): this frame copies
+    /// itself to the history (Sg_AccSetCurrent's capture), and the history is blended over the picture at this
+    /// weight (BlendFrame: history × weight + picture × (1 − weight)) while the accumulation is on.
+    pub accumulation_capture: bool,
+    pub accumulation_blend: Option<f32>,
 }
 
 /// The manager's HDAO defaults (constructor): fade-out, then kernel scale, reject radius, accept radius,
@@ -62,6 +67,8 @@ struct Targets {
     a: TargetHandle,
     b: TargetHandle,
     usm: TargetHandle,
+    /// The accumulation's history (the post manager's +0x1232c).
+    history: TargetHandle,
     glow_x: [TargetHandle; GLOW_LEVELS],
     glow_y: [TargetHandle; GLOW_LEVELS],
     smaa_depth: TargetHandle,
@@ -144,7 +151,7 @@ impl PostChain {
             return Some(t);
         }
         if let Some(old) = self.targets.take() {
-            for t in [old.resolved, old.normal, old.depth, old.a, old.b, old.usm, old.smaa_depth]
+            for t in [old.resolved, old.normal, old.depth, old.a, old.b, old.usm, old.history, old.smaa_depth]
                 .into_iter()
                 .chain(old.glow_x)
                 .chain(old.glow_y)
@@ -175,6 +182,7 @@ impl PostChain {
             a: make(w, h, 28)?,
             b: make(w, h, 28)?,
             usm: make(w, h, 28)?,
+            history: make(w, h, 28)?,
             glow_x: [gx[0], gx[1], gx[2]],
             glow_y: [gy[0], gy[1], gy[2]],
             smaa_depth: make(w, h, 44)?,
@@ -634,6 +642,59 @@ impl PostChain {
                     ops,
                 );
             }
+            ops.push(resolve(color, t.resolved));
+        }
+        // The accumulation. The capture: the frame copied to the history (692c40 into +0x1232c). The blend,
+        // while on (the MotionBlur object's render, 6c5410, with its history kept): the frame copied aside
+        // (+0xac), then BlendFrame over the frame with the history as its base texture and the copy as its
+        // target texture.
+        if s.accumulation_capture {
+            self.copy(
+                vfs,
+                renderer,
+                programs,
+                game,
+                tex(t.resolved),
+                TargetRef::Target(t.history),
+                full,
+                scene,
+                an,
+                ops,
+            );
+        }
+        if let Some(weight) = s.accumulation_blend {
+            log::trace!("post: accumulation blend {weight} (capture {})", s.accumulation_capture);
+            self.copy(
+                vfs,
+                renderer,
+                programs,
+                game,
+                tex(t.resolved),
+                TargetRef::Target(t.a),
+                full,
+                scene,
+                an,
+                ops,
+            );
+            self.set("blendframe", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+            self.set("blendframe", "BlendWeight", floats(&[weight]));
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "blendframe",
+                "BlendFrame",
+                "blendframe",
+                &[("BaseTexture", tex(t.history)), ("TargetTexture", tex(t.a))],
+                m,
+                None,
+                full,
+                Shape::Triangle,
+                scene,
+                an,
+                ops,
+            );
             ops.push(resolve(color, t.resolved));
         }
         // Unsharp mask: the picture copied down to a quarter, blurred both ways, applied.
