@@ -91,6 +91,8 @@ pub struct PreparedModel {
     /// The materials' textures by asset, in the order they are met.
     textures: Vec<(String, Result<PreparedTexture, String>)>,
     skeletons: Vec<Option<aerugo_formats::skeleton::Skeleton>>,
+    /// The textures the model's asset header lists, by archive path (see [`PreparedModel::asset_textures`]).
+    asset_textures: Vec<(String, Result<PreparedTexture, String>)>,
 }
 
 impl PreparedModel {
@@ -129,12 +131,18 @@ impl PreparedModel {
                     .filter(|_| m.segments.iter().any(|s| s.stream("SkinIndices").is_some())),
             );
         }
-        Ok(PreparedModel { path: path.to_owned(), game, cluster, model, textures, skeletons })
+        let asset_textures = asset_files(vfs, path);
+        Ok(PreparedModel { path: path.to_owned(), game, cluster, model, textures, skeletons, asset_textures })
+    }
+
+    /// The textures the model's asset header lists, read and parsed (to upload into the run-time texture cache).
+    pub fn asset_textures(&mut self) -> Vec<(String, Result<PreparedTexture, String>)> {
+        std::mem::take(&mut self.asset_textures)
     }
 
     /// Upload the vertex streams, the indices and the textures (the render thread).
     pub fn upload(self, renderer: &mut Renderer) -> Result<GameModel, String> {
-        let PreparedModel { path, game, cluster, model, textures: prepared, skeletons } = self;
+        let PreparedModel { path, game, cluster, model, textures: prepared, skeletons, .. } = self;
         let vb = cluster.vertex_buffer();
         let ib = cluster.index_buffer();
         let mut buffers = Vec::new();
@@ -174,6 +182,27 @@ impl PreparedModel {
         }
         Ok(GameModel { path, game, model, meshes, textures, buffers })
     }
+}
+
+/// The files the model's asset header lists (`<dir>/<name>.ahwin32` beside its `mdl` folder: the textures,
+/// texture swaps, effect textures, shaders), read with the asset as the remaster's loader does: the textures
+/// parsed for the run-time texture cache, the rest read (one that does not load is a gap).
+fn asset_files(vfs: &Vfs, model: &str) -> Vec<(String, Result<PreparedTexture, String>)> {
+    let Some((dir, _)) = model.rsplit_once("/mdl/") else { return Vec::new() };
+    let Some(name) = dir.rsplit('/').next() else { return Vec::new() };
+    let header = format!("{dir}/{name}.ahwin32");
+    let Ok(text) = vfs.read(&header) else { return Vec::new() };
+    let (files, _) = aerugo_sim::field::texture_animation::asset_header(&String::from_utf8_lossy(&text), "");
+    let mut textures = Vec::new();
+    for f in files {
+        if f.ends_with(".dds.phyre") {
+            let read = PreparedTexture::read(vfs, &f).map_err(|e| format!("{header} lists {f}: {e}"));
+            textures.push((f, read));
+        } else if f != model && vfs.read(&f).is_err() {
+            log::error!("GAP: {header} lists {f}, which does not load");
+        }
+    }
+    textures
 }
 
 impl GameModel {
