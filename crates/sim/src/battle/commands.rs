@@ -1296,6 +1296,7 @@ pub fn battle_event(b: &mut Battle, n: i32) -> bool {
         return false;
     }
     let space = if n < 8 { 0x3e } else { 0x3f };
+    b.globals.event_late = n >= 8;
     b.pending_events.push((space, n as usize, true));
     true
 }

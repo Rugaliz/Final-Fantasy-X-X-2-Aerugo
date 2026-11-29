@@ -544,14 +544,15 @@ fn step_one(
         match b.records.get(slot).u8_at(r::EFFECT_STATE) {
             state::READ => first_state(scripts, b, globals, slot),
             state::READY => {
-                let rec = b.records.get(slot);
-                let waiting = (0..r::FULL_SLOTS).any(|t| {
-                    rec.u32_at(r::TARGETS) >> t & 1 != 0 && {
-                        let o = b.records.get(t);
-                        (t != slot && o.u8_at(0x508) != 0) || o.u8_at(0x436) != 0
-                    }
-                });
-                if rec.u8_at(0xdfd) == 0 && !waiting {
+                // The effect starts once read (+0xdfd), its targets wait for nothing (MsCheckStartEffect, which
+                // notes the one waiting), the hold switch is off (DAT c9d6) and no sound read, stream or system
+                // message is busy (none is modelled; the config screen's DAT a91c is never set); not while a
+                // late battle event (8–0x17, DAT a8e5) runs.
+                let targets = b.records.get(slot).u32_at(r::TARGETS);
+                let free = b.records.get(slot).u8_at(0xdfd) == 0
+                    && super::script_calls::check_start_effect(b, s, targets) == 0
+                    && !b.globals.hold_switch;
+                if free && !(b.globals.event_running != 0 && b.globals.event_late) {
                     let next = window_or_start(b, slot);
                     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, next);
                     super::scripts::magic_setup(scripts, b, slot);

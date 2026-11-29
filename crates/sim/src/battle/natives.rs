@@ -190,6 +190,10 @@ pub struct BattleGlobals {
     pub reg_motion_wait: bool,
     /// The battle's script buffer (DAT be98 / be9c, 70e3).
     pub script_buffer: Option<Vec<u8>>,
+    /// The effects' hold switch (DAT c9d6, 788b20; MsEffectStart waits while it is on).
+    pub hold_switch: bool,
+    /// The battle event running is one of 8–0x17 (DAT a8e5, 7981e0).
+    pub event_late: bool,
     /// Gaps already reported once.
     pub gaps: std::collections::BTreeSet<&'static str>,
     /// Stat ids already reported as not ported.
@@ -286,6 +290,8 @@ impl Default for BattleGlobals {
             ball_target: [0.0; 4],
             reg_motion_wait: false,
             script_buffer: None,
+            hold_switch: false,
+            event_late: false,
             gaps: Default::default(),
             reported: Default::default(),
         }
@@ -4047,20 +4053,42 @@ pub fn register(n: &mut Natives<Battle>) {
     );
     // 70ae: the last record to fall.
     n.register(0x70AE, call(|b, _| Value::Int(i32::from(b.globals.last_fallen as i8))));
-    // 703e: wait until the battle is idle: no record on the field running a command or motion (+0x508,
-    // +0x432, +0xdfb) and none in the battle falling or acting (+0x436, +0xdf0).
+    // 703e: wait until the battle is idle: a late battle event's mark cleared (DAT a8e5); nothing whose poison
+    // bites (c9e4), no settle wait (c9d0), no effect file being read (c9d8), an empty command cue (bde1) (and
+    // DAT c944, not modelled: 0); then no record on the field running a command or motion (+0x508, +0x432,
+    // +0xdfb) and none in the battle falling or acting (+0x436, +0xdf0). What it waits on is noted (DAT ca08 /
+    // ca09: 0xff / 0xde, else the slot with 0xdf or 0xdd).
     n.register(
         0x703E,
         Native {
             init: None,
             wait: Some(|b, _| {
+                if b.globals.event_running != 0 {
+                    b.globals.event_late = false;
+                }
+                if (b.globals.poisoned as i8) >= 0
+                    || b.globals.settle_frames != 0
+                    || !b.effect_loads.is_empty()
+                    || !b.commands.cue.is_empty()
+                {
+                    b.globals.waiting_slot = 0xff;
+                    b.globals.waiting_motion = 0xde;
+                    return 0;
+                }
                 for s in 0..r::FULL_SLOTS {
                     let rec = b.records.get(s);
                     let busy_on_field = rec.u8_at(r::ACTIVE) != 0
                         && (rec.u8_at(0x508) != 0 || rec.u8_at(0x432) != 0 || rec.u8_at(0xdfb) != 0);
+                    if busy_on_field {
+                        b.globals.waiting_slot = s as u8;
+                        b.globals.waiting_motion = 0xdf;
+                        return 0;
+                    }
                     let busy = rec.u8_at(r::IN_BATTLE) != 0
                         && (rec.u8_at(0x436) != 0 || rec.u8_at(r::COMMAND_RUNNING) != 0);
-                    if busy_on_field || busy {
+                    if busy {
+                        b.globals.waiting_slot = s as u8;
+                        b.globals.waiting_motion = 0xdd;
                         return 0;
                     }
                 }

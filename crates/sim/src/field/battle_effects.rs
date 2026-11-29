@@ -106,20 +106,12 @@ impl EffectApi for BattleEngine<'_> {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or([0.0; 3], |body| body.chr.pos())
     }
     fn chr_point(&self, handle: u32, point: u32) -> [f32; 4] {
-        // 8354f0 over the body's record: the option point when any of it is set, else the body's place (+0x200)
-        // when point 0 has no w, else point 0.
-        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 4] };
-        gap_once("the bodies' option points (+0x524..) and draw place (+0x200) are not computed in battle");
-        let c = &body.chr;
-        let at = 0x524 + point * 0x10;
-        let p = [c.f32(at), c.f32(at + 4), c.f32(at + 8), c.f32(at + 0xc)];
-        if p.iter().any(|&v| v != 0.0) {
-            return p;
-        }
-        if c.f32(0x530) == 0.0 {
-            return [c.f32(0x200), c.f32(0x204), c.f32(0x208), 1.0];
-        }
-        [c.f32(0x524), c.f32(0x528), c.f32(0x52c), c.f32(0x530)]
+        // 8354f0 over the body's last batch: the option point when any of it is set, else the body's draw place
+        // (w 1) when point 0 has no w, else point 0 (chr::elements::point).
+        let Some(s) = handle_slot(handle).filter(|&s| self.b.bodies.get(s).is_some()) else {
+            return [0.0; 4];
+        };
+        crate::battle::places::option_point(self.b, s, point as usize)
     }
     fn chr_ground(&self, handle: u32) -> f32 {
         handle_slot(handle)
@@ -336,9 +328,9 @@ impl EffectApi for BattleEngine<'_> {
         gap_once("the effects' pad vibration streams (875fb0, TkSetVibrateStream) are not played");
         log::trace!("battle: vibration stream {channel} entry {n}");
     }
-    fn after_image(&mut self, _handle: u32) -> u32 {
-        gap_once("the weapon after-image (op_et_weapon_afterimage, the effect script machine) is not ported");
-        0
+    fn after_image(&mut self, handle: u32) -> u32 {
+        // op_et_weapon_afterimage (7fc9b0): the body's after-image from the ET machine; its id.
+        self.st.et.weapon_afterimage(handle)
     }
     fn after_image_off(&mut self, h: u32) {
         // MsResetAfterImage (7fca40): the bind serving the id ends (its owner's +0xb0 bit 15).
@@ -415,7 +407,9 @@ impl EffectApi for BattleEngine<'_> {
             && waiting
             && rec.u8_at(r::MOTION_STARTING) == 0
         {
-            gap_once("7878a0's note of the waiting slot and its motion (DAT 112ca08 / 112ca09) is not kept");
+            // 7878a0: the slot and its motion (+0x3f0) noted as the one waited for (DAT ca08 / ca09).
+            self.b.globals.waiting_slot = slot;
+            self.b.globals.waiting_motion = self.b.records.get(s).u8_at(r::MOTION_NUMBER);
             return 0;
         }
         -1
@@ -558,8 +552,8 @@ impl EffectApi for BattleEngine<'_> {
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0xdda) != 0
     }
     fn set_hold_switch(&mut self, on: bool) {
-        gap_once("the battle's DAT 112c9d6 switch (788b20) has no reader ported");
-        log::trace!("battle: DAT 112c9d6 = {on}");
+        // 788b20: MsEffectStart's hold (DAT c9d6; 792e80 and MsBattleProcess read it too).
+        self.b.globals.hold_switch = on;
     }
     fn hold_body(&mut self, slot: u8, held: bool) {
         gap_once(

@@ -2566,6 +2566,7 @@ fn battle_event_request(b: &mut Battle, c: &mut NativeCall<'_>, entry: i32) -> O
         return None;
     }
     let e = entry as usize;
+    b.globals.event_late = entry >= 8;
     let (owner, targets) = if entry < 8 {
         (Target::BattleScript(1), vec![(Target::BattleScript(1), 0x3e, e)])
     } else if b.system_motions() {
