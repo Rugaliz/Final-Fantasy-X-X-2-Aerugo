@@ -117,6 +117,8 @@ pub struct FieldView {
     pending_open: Option<String>,
     /// An FFX event number to open (a remaster save's first word), named once the game's files are at hand.
     pending_open_number: Option<i32>,
+    /// The Load Game screen's list, read when the screen opens (dropped when it closes).
+    load_slots: Option<Vec<(String, SaveGame)>>,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -352,6 +354,7 @@ impl FieldView {
             follow_jumps: true,
             pending_open: None,
             pending_open_number: None,
+            load_slots: None,
             file_table: None,
             pending_restore: None,
             slot: 0,
@@ -557,23 +560,28 @@ impl FieldView {
     /// The title's Load Game screen (game screen): the saved games; loading one goes on from where it was saved,
     /// Back returns to the title.
     fn load_menu(&mut self, ui: &mut egui::Ui) {
-        // Aerugo's saves (the remaster's file format, ffx_NNN, and older slotN.aesv files), then the original game's.
-        let dir = aerugo_platform::user_dir(false).join("saves");
-        let mut slots: Vec<(String, SaveGame)> = Vec::new();
-        for n in 1..=9 {
-            if let Some(s) = std::fs::read(dir.join(format!("slot{n}.aesv")))
-                .ok()
-                .and_then(|b| SaveGame::from_bytes(&b).ok())
+        // Aerugo's saves (the remaster's file format, ffx_NNN, and older slotN.aesv files), then the original
+        // game's; read once while the screen is up.
+        let slots = self.load_slots.take().unwrap_or_else(|| {
+            let dir = aerugo_platform::user_dir(false).join("saves");
+            let mut slots: Vec<(String, SaveGame)> = Vec::new();
+            for n in 1..=9 {
+                if let Some(s) = std::fs::read(dir.join(format!("slot{n}.aesv")))
+                    .ok()
+                    .and_then(|b| SaveGame::from_bytes(&b).ok())
+                {
+                    slots.push((format!("Aerugo slot {n}"), s));
+                }
+            }
+            for (label, folder) in [("Aerugo", Some(dir.clone())), ("Original", self.original_saves.clone())]
             {
-                slots.push((format!("Aerugo slot {n}"), s));
+                let Some(folder) = folder else { continue };
+                for (name, save) in steam_saves(&folder) {
+                    slots.push((format!("{label} {name}"), save));
+                }
             }
-        }
-        for (label, folder) in [("Aerugo", Some(dir.clone())), ("Original", self.original_saves.clone())] {
-            let Some(folder) = folder else { continue };
-            for (name, save) in steam_saves(&folder) {
-                slots.push((format!("{label} {name}"), save));
-            }
-        }
+            slots
+        });
         let mut chosen = None;
         let mut back = false;
         egui::Area::new(egui::Id::new("game-load"))
@@ -591,16 +599,21 @@ impl FieldView {
                                 .color(egui::Color32::from_gray(210)),
                         );
                     }
-                    for (n, save) in &slots {
-                        let event = save.event.clone().or_else(|| {
-                            self.event_path(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])))
-                        });
-                        let place = event.as_deref().and_then(|e| e.rsplit('/').nth(1)).unwrap_or("?");
-                        let label = format!("{n} · {place}");
-                        if ui.button(egui::RichText::new(label).size(18.0)).clicked() {
-                            chosen = Some(save.clone());
+                    // (A long list scrolls; the story value is the save image's word at 0xbec.)
+                    let height = ui.ctx().content_rect().height() * 0.6;
+                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                        for (n, save) in &slots {
+                            let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
+                            let event = save.event.clone().or_else(|| self.event_path(number));
+                            let place = event.as_deref().and_then(|e| e.rsplit('/').nth(1)).unwrap_or("?");
+                            let story =
+                                save.image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                            let label = format!("{n} · {place} · story {story}");
+                            if ui.button(egui::RichText::new(label).size(18.0)).clicked() {
+                                chosen = Some(save.clone());
+                            }
                         }
-                    }
+                    });
                     ui.add_space(8.0);
                     if ui.button(egui::RichText::new("Back").size(18.0)).clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Backspace))
@@ -619,8 +632,12 @@ impl FieldView {
                 }
                 None => log::error!("load: event {number} of the save is not in the game's file table"),
             }
-        } else if back && let Some(s) = &mut self.session {
-            SimCommand::CloseMenu.apply(&mut s.event(), None);
+        } else if back {
+            if let Some(s) = &mut self.session {
+                SimCommand::CloseMenu.apply(&mut s.event(), None);
+            }
+        } else {
+            self.load_slots = Some(slots);
         }
     }
 
