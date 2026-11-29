@@ -172,29 +172,40 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             super::turn_status::link_ends(b, o);
             super::commands::drop_inputs(b, out, true);
             let rec = b.records.get_mut(o);
-            if mode < 1 {
+            let motion = if mode < 1 {
                 let v = rec.u8_at(0x4fd).wrapping_add(3);
                 rec.set_u8(0x4fd, v);
                 rec.set_u8(0x436, 0);
+                0x12
             } else {
-                // An aeon called: the summoner steps back, facing the aeon.
+                // An aeon called: the summoner steps back (no push, 7968e0(−1)) to its place by the aeon (kind
+                // 0xc, the aeon's set and slot), its facing mode (MsSetDirThetaMode), the aeon's battle facing.
                 rec.set_u8(0xdcb, 1);
                 rec.set_u8(0x1a, 1);
+                super::bodies::set_push_weight(b, o, -1);
                 b.globals.called_aeon = into;
                 b.globals.summoner = out;
+                let a = b.records.get(usize::from(into)).to_vec();
+                let rec = b.records.get_mut(o);
+                rec.set_u8(0x4fc, a.u8_at(0x4fc));
+                rec.set_u8(0x4fd, 0xc);
+                rec.set_u8(0x4fe, into);
+                super::places::set_dir_theta_mode(b, o);
                 if into != 0xff {
-                    let a = b.records.get(usize::from(into)).to_vec();
-                    let rec = b.records.get_mut(o);
-                    rec.set_u8(0x4fc, a.u8_at(0x4fc));
-                    rec.set_u8(0x4fd, 0xc);
-                    rec.set_u8(0x4fe, into);
                     let k = (a.u8_at(0x511) as i8) as isize;
                     let at = (0x514 + 4 * k).max(0) as usize;
-                    rec.set_u32(0x518, a.u32_at(at));
+                    b.records.get_mut(o).set_u32(0x518, a.u32_at(at));
                 }
-                log::trace!("battle: the summoner's facing (MsSetDirThetaMode, 7968e0) is not modelled");
+                3
+            };
+            // Its motion (7ab360 with a wait, command wait 1, mode 1), then 7ac650: its places kept.
+            let q = super::moves::MotionRequest { slot: out, motion, wait: true, command_wait: 1, mode: 1 };
+            b.motion_requests.push(q);
+            let rec = b.records.get_mut(o);
+            for i in 0..3 {
+                let v = rec.u8_at(0x4fc + i);
+                rec.set_u8(0x509 + i, v);
             }
-            log::trace!("battle: the exchange's motions (7ab360, 7ac650) are not played");
         }
         if let Some(f) = b.front_line.iter_mut().find(|s| **s == out) {
             *f = into;
@@ -220,7 +231,12 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             rec.set_u8(0x3f8, o.u8_at(0x3f8));
             rec.set_u8(r::CTB, 0);
         }
+        // 7ac650: its places kept.
         let rec = b.records.get_mut(i);
+        for k in 0..3 {
+            let v = rec.u8_at(0x4fc + k);
+            rec.set_u8(0x509 + k, v);
+        }
         rec.set_u8(r::ACTIVE, 1);
         rec.set_u8(0xdf8, 0);
         if mode < 1 {
@@ -232,6 +248,8 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
                 rec.set_u8(0xdcb, 0);
                 rec.set_u8(0x1a, 0);
                 super::bodies::set_body_hit(b, i, 3, 1);
+                super::places::set_dir_theta_mode(b, i);
+                super::display::status_display(b, i);
             } else {
                 rec.set_u8(0x3d, 1);
             }
@@ -239,6 +257,12 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             // 7b06e0 (DAT ca03: an aeon keeps its own overdrive for later) is set by nothing ported.
             rec.set_u8(0x1e, 0);
             rec.set_u8(0x43d, 4);
+        }
+    } else {
+        let rec = b.records.get_mut(i);
+        for k in 0..3 {
+            let v = rec.u8_at(0x4fc + k);
+            rec.set_u8(0x509 + k, v);
         }
     }
     log::trace!("battle: the newcomer's model (7ad3f0, MsBtlReadCueRegistWeapon) is not loaded");
@@ -380,20 +404,35 @@ pub fn return_summon(b: &mut Battle, raise: bool) {
     b.globals.summoner = 0xff;
 }
 
-/// MsDefenseEndProcess: the monsters on the field, standing, face the party again (+0x41c).
+/// MsDefenseEndProcess: the monsters on the field, standing, face the party again: their facing mode
+/// (MsSetDirThetaMode), +0x41c, with an aeon out (DAT c9e7 as it began) +0x518 toward the field's centres
+/// (MsCalcChrDir), then motion 0 (7ab360 mode 1, no wait).
 fn defense_end(b: &mut Battle) {
+    let aeon_out = b.globals.aeon_out;
     for s in r::FIRST_MONSTER..0x1c {
-        let rec = b.records.get_mut(s);
+        let rec = b.records.get(s);
         if rec.u8_at(r::IN_BATTLE) != 0
             && rec.u8_at(r::ESCAPED) == 0
             && (rec.u8_at(r::ACTIVE) != 0 || rec.u8_at(r::COUNTS_AS_ACTIVE) != 0)
             && rec.u8_at(r::DEATH_STATE) == 0
             && rec.u8_at(0x512) == 0
         {
-            rec.set_u8(0x41c, 1);
+            super::places::set_dir_theta_mode(b, s);
+            b.records.get_mut(s).set_u8(0x41c, 1);
+            if aeon_out {
+                let f = super::places::calc_chr_dir(b, s);
+                b.records.get_mut(s).set_f32(0x518, f);
+            }
+            let q = super::moves::MotionRequest {
+                slot: s as u8,
+                motion: 0,
+                wait: false,
+                command_wait: 0,
+                mode: 1,
+            };
+            b.motion_requests.push(q);
         }
     }
-    log::trace!("battle: MsDefenseEndProcess's facing and motions are not modelled");
 }
 
 /// 7af060: an aeon's effect for its entrance (`mode` 0: the first one, or once it has come before (its Summon

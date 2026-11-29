@@ -292,11 +292,33 @@ pub(crate) fn link_ends(b: &mut Battle, slot: usize) {
     defense_ends(b, s);
 }
 
-/// MsDefenseStartProcess with status bit 11 off: the record and the one it was linked to (+0x5c5) unlink.
+/// MsDefenseStartProcess (78e460): with status bit 11 the record links to +0x5c5 (that one takes bit 11, +0x5c6
+/// the record, its +0x51c the heading toward the record, both facing mode 2); without, the record and the one it
+/// was linked to (+0x5c5, else +0x5c6) unlink (+0x5c5 none, the other's bit 11 off), face as their modes say and
+/// turn back (MsVectorNormal2).
 pub fn defense_ends(b: &mut Battle, slot: usize) {
     let rec = b.records.get(slot);
     if rec.u16_at(r::STATUS) & 0x800 != 0 {
-        log::error!("GAP: battle status bit 11's link (MsDefenseStartProcess, the facing) is not ported");
+        let other = rec.u8_at(0x5c5);
+        // The record's own +0x51c is the heading from its battle place to a vector the original never loads
+        // (its stack's leftovers, local_18).
+        log::error!(
+            "GAP: battle MsDefenseStartProcess: slot {slot:#x}'s linked facing (+0x51c) comes from a vector the \
+             original never sets"
+        );
+        super::places::set_dir_theta_mode(b, slot);
+        if other != 0xff {
+            let o = usize::from(other);
+            let here = super::places::battle_place(b, slot);
+            let there = super::places::battle_place(b, o);
+            let h = super::places::polar(here, Some(there)).0;
+            let rec = b.records.get_mut(o);
+            rec.set_f32(0x51c, h);
+            let v = rec.u16_at(r::STATUS) | 0x800;
+            rec.set_u16(r::STATUS, v);
+            rec.set_u8(0x5c6, slot as u8);
+            super::places::set_dir_theta_mode(b, o);
+        }
         return;
     }
     let mut other = rec.u8_at(0x5c5);
@@ -304,13 +326,17 @@ pub fn defense_ends(b: &mut Battle, slot: usize) {
         other = rec.u8_at(0x5c6);
     }
     b.records.get_mut(slot).set_u16(0x5c5, 0xffff);
+    super::places::set_dir_theta_mode(b, slot);
+    super::places::vector_normal2(b, slot);
     if other != 0xff {
-        let o = b.records.get_mut(usize::from(other));
-        let v = o.u16_at(r::STATUS) & 0xf7ff;
-        o.set_u16(r::STATUS, v);
-        o.set_u16(0x5c5, 0xffff);
+        let o = usize::from(other);
+        let rec = b.records.get_mut(o);
+        let v = rec.u16_at(r::STATUS) & 0xf7ff;
+        rec.set_u16(r::STATUS, v);
+        rec.set_u16(0x5c5, 0xffff);
+        super::places::set_dir_theta_mode(b, o);
+        super::places::vector_normal2(b, o);
     }
-    log::trace!("battle: MsDefenseStartProcess's facing (MsSetDirThetaMode) is not run");
 }
 
 /// MsCheckStatusAfterInput: every record's modes counted this turn (+0x6f0), +0x6da, its places (7ac600) and

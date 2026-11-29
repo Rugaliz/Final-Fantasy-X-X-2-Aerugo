@@ -57,6 +57,10 @@ pub struct Commands {
     pub insert_priority: u8,
     /// Copycat failed for the command running (MsBtlReadManage's local_18: nothing to copy, or its items gone).
     pub copy_failed: bool,
+    /// The head command held before MsInsertCommandCue (its cue state +1): 2 while targets still wait (792880 of
+    /// the targets it asked for, DAT c8c8), 3 while a cover's moves run (7af8a0), 6 while the payment's motion
+    /// runs (7afa60); with those targets and whether it happened.
+    pub held: Option<(u8, u32, bool)>,
 }
 
 impl Default for Commands {
@@ -71,6 +75,7 @@ impl Default for Commands {
             overdrive_result: None,
             limit_window: None,
             copy_failed: false,
+            held: None,
             insert_always: false,
             insert_priority: 0,
             effect: None,
@@ -581,6 +586,37 @@ pub fn run(
         effect_end(scripts, b, globals, random);
         return;
     }
+    if let Some((state, asked, happened)) = b.commands.held {
+        let Some(record) = b.commands.cue.first().copied() else { return };
+        let slot = record[command::SLOT];
+        let s = usize::from(slot);
+        let release = match state {
+            2 => targets_waiting(b, asked) == 0,
+            3 => places::threat_moves_done(b),
+            _ => b.records.get(s).u8_at(0x432) == 0,
+        };
+        if !release {
+            return;
+        }
+        // The command goes on (state 1, +0xdf0 3): after a cover the moves are over (DAT c9fb 2) and the
+        // record's targets are the entry's; after the payment +0x6e0 is cleared.
+        b.commands.held = None;
+        let index = usize::from(record[2]);
+        match state {
+            3 => {
+                b.globals.threat = 2;
+                b.records.get_mut(s).set_u32(r::TARGETS, record.u32_at(0x10 + index * 0x10));
+            }
+            6 => b.records.get_mut(s).set_u8(0x6e0, 0),
+            _ => {}
+        }
+        b.records.get_mut(s).set_u8(r::COMMAND_RUNNING, 3);
+        if let Some(tables) = b.tables.clone() {
+            insert_command_cue(scripts, b, globals, random, &tables, &record, index);
+        }
+        b.commands.effect = Some((record, happened));
+        return;
+    }
     let Some(head) = b.commands.cue.first().copied() else { return };
     let slot = head[command::SLOT];
     let rec = b.records.get(usize::from(slot));
@@ -597,7 +633,7 @@ pub fn run(
         }
         rec.set_u32(r::TARGETS, 0);
         rec.set_u8(0x435, 1);
-        log::trace!("battle: the Mix motion (7ab360 0x1d) is not played");
+        super::bodies::request_motion(scripts, b, globals, slot, 0x1d, true, 0, 1);
         if scripts::request(scripts, b, 0, Some(usize::from(slot)), 0x46).is_none() {
             log::trace!("battle: no script has the Mix event (0x46) for slot {slot:#x}");
         }
@@ -665,6 +701,8 @@ pub fn run(
     // Whether the command happened (MsBtlReadManage's local_10): paid, its targets kept, and after the
     // calculation either no targets were asked for or some remain.
     let mut happened = false;
+    let mut hold = None;
+    let mut held_targets = 0;
     if let Some(tables) = b.tables.clone()
         && !mimic_failed
         && record[command::SET] != 0
@@ -701,27 +739,72 @@ pub fn run(
                 b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_RUNNING, 3);
                 // MsPayGIL: the gil paid comes off what is held (when there is that much).
                 super::hits::pay_gil(&mut globals[0], b.globals.paid_gil);
-                // MsInsertCommandCue (before the effect plays and its hits land): the record's own copy of the
-                // command, how its hits come, then the party's special commands' own effects.
-                let at = index * 0x10;
-                let ids = [record[8 + at], record[9 + at], record[10 + at], record[11 + at]];
-                b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE]
-                    .copy_from_slice(&record);
-                if let Some((cmd, id)) = super::hits::command_record(&tables, &ids) {
-                    command_start(b, &mut globals[0], slot, &cmd, id, &record, index);
-                    let second = record.u16_at(10 + at);
-                    super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
-                    std::mem::swap(&mut b.random, random);
-                    command_motion(scripts, b, globals, slot, &cmd, id, second);
-                    std::mem::swap(&mut b.random, random);
+                // Targets still in their own motions hold it (state 2); so does a cover (MsThreatProcess, 3).
+                if targets_waiting(b, targets) != 0 {
+                    b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_RUNNING, 4);
+                    hold = Some(2);
+                }
+                if b.globals.threat != 0 {
+                    places::threat_moves(b);
+                    b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_RUNNING, 4);
+                    hold = Some(3);
                 }
             }
         }
+        held_targets = targets;
     }
     b.globals.end_struck = false;
+    // MsPaymentProcessStart: a record with +0x6e0 has record +0x6d1 play its motion 0x4e and waits (state 6).
+    let s = usize::from(slot);
+    if b.records.get(s).u8_at(0x6e0) != 0 {
+        let payer = b.records.get(s).u8_at(0x6d1);
+        super::bodies::request_motion(scripts, b, globals, payer, 0x4e, true, 0, 1);
+        b.records.get_mut(s).set_u8(r::COMMAND_RUNNING, 4);
+        hold = Some(6);
+    }
     // The cue's entry is the record the calculation kept (its targets).
     b.commands.cue[0] = record;
+    if let Some(state) = hold {
+        b.commands.held = Some((state, held_targets, happened));
+        return;
+    }
+    if happened && let Some(tables) = b.tables.clone() {
+        insert_command_cue(scripts, b, globals, random, &tables, &record, index);
+    }
     b.commands.effect = Some((record, happened));
+}
+
+/// 792880(targets): how many of the slots are in a motion that holds them (+0x40b and +0x40a).
+fn targets_waiting(b: &Battle, targets: u32) -> i32 {
+    (0..r::FULL_SLOTS)
+        .filter(|&s| targets >> s & 1 != 0)
+        .filter(|&s| b.records.get(s).u8_at(0x40b) != 0 && b.records.get(s).u8_at(0x40a) != 0)
+        .count() as i32
+}
+
+/// MsInsertCommandCue (before the effect plays and its hits land): the record's own copy of the command
+/// (+0x72c), how its hits come, then the party's special commands' own effects and the command's motion.
+fn insert_command_cue(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    random: &mut crate::field::rng_streams::RngStreams,
+    tables: &super::BattleTables,
+    record: &CommandRecord,
+    index: usize,
+) {
+    let slot = record[command::SLOT];
+    let at = index * 0x10;
+    let ids = [record[8 + at], record[9 + at], record[10 + at], record[11 + at]];
+    b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].copy_from_slice(record);
+    if let Some((cmd, id)) = super::hits::command_record(tables, &ids) {
+        command_start(b, &mut globals[0], slot, &cmd, id, record, index);
+        let second = record.u16_at(10 + at);
+        super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
+        std::mem::swap(&mut b.random, random);
+        command_motion(scripts, b, globals, slot, &cmd, id, second);
+        std::mem::swap(&mut b.random, random);
+    }
 }
 
 /// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
@@ -1391,7 +1474,8 @@ pub fn delete_input(
     }
     let entry = b.turns.input_cue.remove(at);
     b.globals.paid_gil = 0;
-    // 7af800 (the threat's places, DAT c9fb: not set by anything ported), MsCheckStatusAfterInput, 7afb60.
+    // 7af800 (the cover's places let go), MsCheckStatusAfterInput, 7afb60.
+    places::threat_end(b);
     super::turn_status::after_input(b);
     super::turn_status::turn_gains(b.records.get_mut(usize::from(slot)));
     let ticks = {

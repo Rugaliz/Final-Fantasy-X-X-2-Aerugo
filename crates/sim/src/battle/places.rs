@@ -704,8 +704,9 @@ fn toward_point(a: Vec4, b: Vec4, len: f32) -> Vec4 {
 
 /// 7a9ac0: the point a move of `kind` goes for, and how far short of it it stops: 1 the battle place, 6 its own
 /// place, 8 the last attacker's (+0xded), 10 the slot +0x416's (both widths and +0x488 short), 2 / 0xb / 0xc the
-/// targets' (the widths and +0x488 short, lowered by +0x498 × their height; 0xc where they will be). Escape,
-/// summon and model points, the splines and the move-away kind are not ported.
+/// targets' (the widths and +0x488 short, lowered by +0x498 × their height; 0xc where they will be), 3 the
+/// escaping place, 4 / 5 the called aeon's, 9 away from the attacker, 0xd / 0xe at the ground, 0xf / 0x11 the
+/// lead's, 0x12 the summoner's; 7, 0x10 and the rest leave the point as it was.
 pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
     let rec = b.records.get(slot);
     let alone = 1u32 << (slot & 0x1f) == rec.u32_at(r::TARGETS);
@@ -806,7 +807,8 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
         }
         k => {
             log::error!(
-                "GAP: battle move point kind {k:#x} (7a9ac0 9: the way from the attacker) is not ported"
+                "GAP: battle move point kind {k:#x}: 7a9ac0 leaves the caller's point as it was (its stack); taken \
+                 as the body's place here"
             );
             (body_place(b, slot), 0.0)
         }
@@ -883,4 +885,143 @@ pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
         }
         _ => {}
     }
+}
+
+/// MsSetDirThetaMode (796940): which battle facing the record keeps (+0x511): 2 linked by status bit 11, 3 with
+/// its own place (+0x6d4), 1 while an aeon is out (DAT c9e7), else 0. Returns it.
+pub fn set_dir_theta_mode(b: &mut Battle, slot: usize) -> u8 {
+    let rec = b.records.get(slot);
+    let mode = if rec.u16_at(r::STATUS) & 0x800 != 0 {
+        2
+    } else if rec.u8_at(0x6d4) != 0xff {
+        3
+    } else {
+        u8::from(b.globals.aeon_out)
+    };
+    b.records.get_mut(slot).set_u8(0x511, mode);
+    mode
+}
+
+/// MsGetChrCenter (794b70)(first, count): the mean battle place of the records on the field (+0xdc8) among the
+/// `count` from `first` (the zero vector for none).
+pub fn chr_center(b: &Battle, first: usize, count: usize) -> Vec4 {
+    let mut p = [0.0f32; 4];
+    let mut n = 0;
+    for s in first..first + count {
+        if b.records.get(s & 0xff).u8_at(r::ACTIVE) != 0 {
+            p = add(p, battle_place(b, s & 0xff));
+            n += 1;
+        }
+    }
+    if n > 0 {
+        let k = n as f32;
+        p = [p[0] / k, p[1] / k, p[2] / k, p[3] / k];
+    }
+    p
+}
+
+/// MsCalcChrDir (793ba0): the heading from the record's battle place toward the other side's centre moved
+/// toward its own side's by the rate (DAT bde4): a character toward the monsters' (0x14, 8) less the rate of the
+/// way from the party's (0, 0x12); a monster the other way round (MsNearRag from 0).
+pub fn calc_chr_dir(b: &Battle, slot: usize) -> f32 {
+    let party = chr_center(b, 0, 0x12);
+    let monsters = chr_center(b, 0x14, 8);
+    let k = b.globals.chr_dir_rate;
+    let (from, to) = if r::is_monster_slot(slot) { (monsters, party) } else { (party, monsters) };
+    let way = sub(to, from);
+    let aim = add(to, [way[0] * k, way[1] * k, way[2] * k, way[3] * k]);
+    let h = polar(aim, Some(battle_place(b, slot))).0;
+    super::natives::near_angle(0.0, h)
+}
+
+/// MsVectorNormal2 (78f6a0): a record standing (not fallen, no status bit 2, no +0x617 bit 0) that may start a
+/// damage motion (MsCheckSetMotion 0) turns back (+0x41c) and plays motion 0 (7ab360 with a wait, mode 1).
+pub fn vector_normal2(b: &mut Battle, slot: usize) {
+    let rec = b.records.get(slot);
+    if rec.u8_at(r::DEATH_STATE) == 0
+        && rec.u8_at(r::STATUS) & 4 == 0
+        && rec.u8_at(0x617) & 1 == 0
+        && super::moves::check_set_motion(rec, 0)
+    {
+        b.records.get_mut(slot).set_u8(0x41c, 1);
+        let q =
+            super::moves::MotionRequest { slot: slot as u8, motion: 0, wait: true, command_wait: 0, mode: 1 };
+        b.motion_requests.push(q);
+    }
+}
+
+/// MsThreatProcess (7af920, after a command a cover answered, DAT c9fb): each record on the field covering
+/// another (+0x6d4, its attacker +0x6d3) goes between them: its own place (+0x3b0) the covered one's battle place
+/// moved toward the attacker by both widths + 5 (MsGetMoveTargetPos), facing the attacker from there (+0x520;
+/// +0x411, MsSetDirThetaMode 3), its motion 0x3c (0x3d with status word 2 bit 13); the attacker plays 0x34 when
+/// it may (MsCheckSetMotion 0).
+pub fn threat_moves(b: &mut Battle) {
+    for u in 0..r::FULL_SLOTS {
+        let rec = b.records.get(u);
+        if rec.u8_at(r::ACTIVE) == 0 {
+            continue;
+        }
+        let (covered, attacker) = (rec.u8_at(0x6d4), rec.u8_at(0x6d3));
+        if covered == 0xff {
+            continue;
+        }
+        let (covered, attacker) = (usize::from(covered), usize::from(attacker));
+        b.records.get_mut(u).set_u8(0x411, 1);
+        let from = battle_place(b, attacker);
+        let to = battle_place(b, covered);
+        let len = (f64::from(width(b, u)) + f64::from(width(b, covered)) + 5.0) as f32;
+        let own = add(to, toward_point(from, to, len));
+        let h = polar(from, Some(own)).0;
+        let rec = b.records.get_mut(u);
+        for (k, v) in own.into_iter().enumerate() {
+            rec.set_f32(0x3b0 + 4 * k, v);
+        }
+        rec.set_f32(0x520, h);
+        set_dir_theta_mode(b, u);
+        let motion = i32::from(b.records.get(u).u16_at(r::STATUS2) >> 13 & 1) | 0x3c;
+        let q = super::moves::MotionRequest { slot: u as u8, motion, wait: false, command_wait: 0, mode: 1 };
+        b.motion_requests.push(q);
+        if super::moves::check_set_motion(b.records.get(attacker), 0) {
+            let q = super::moves::MotionRequest {
+                slot: attacker as u8,
+                motion: 0x34,
+                wait: false,
+                command_wait: 0,
+                mode: 1,
+            };
+            b.motion_requests.push(q);
+        }
+    }
+}
+
+/// 7af8a0: whether the cover's moves are over: none of the covering records on the field nor those they cover
+/// still away from their places (+0x508); each pair joins the effect's targets (DAT c8d4) on the way.
+pub fn threat_moves_done(b: &mut Battle) -> bool {
+    for u in 0..r::FULL_SLOTS {
+        let rec = b.records.get(u);
+        let covered = rec.u8_at(0x6d4);
+        if covered == 0xff || rec.u8_at(r::ACTIVE) == 0 {
+            continue;
+        }
+        b.globals.effect_targets |= 1 << (covered & 0x1f) | 1 << (u & 0x1f);
+        if rec.u8_at(0x508) != 0 || b.records.get(usize::from(covered)).u8_at(0x508) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// 7af800 (MsDeleteInputCue): after a cover (DAT c9fb), every covering record lets its place go
+/// (MsDefensePosOff: +0x6d3 / +0x6d4 none, MsSetDirThetaMode).
+pub fn threat_end(b: &mut Battle) {
+    if b.globals.threat == 0 {
+        return;
+    }
+    for u in 0..r::FULL_SLOTS {
+        if b.records.get(u).u8_at(0x6d4) != 0xff {
+            b.records.get_mut(u).set_u16(0x6d3, 0xffff);
+            set_dir_theta_mode(b, u);
+        }
+    }
+    b.globals.threat = 0;
 }

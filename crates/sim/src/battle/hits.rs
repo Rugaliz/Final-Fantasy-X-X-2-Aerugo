@@ -285,7 +285,7 @@ fn hit_list(
             let to = if s == attacker { s } else { cover(b, ctx.save, attacker, s) };
             covered |= 1 << to;
             if to != s {
-                log::trace!("battle: the cover's places (DAT c9fb, MsDefensePosOff) are not modelled");
+                b.globals.threat = 1;
                 let rec = b.records.get_mut(to);
                 rec.set_u8(0x6d3, attacker as u8);
                 rec.set_u8(0x6d4, s as u8);

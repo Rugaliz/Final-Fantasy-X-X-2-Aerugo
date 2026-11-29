@@ -176,6 +176,9 @@ pub struct BattleGlobals {
     /// Battle 0x209/0's end struck (DAT 11334c4: 78e230 sets it when a 24000 / 48000 HP monster falls while one
     /// such command runs; MsBtlReadManage then drops the next command's calculation and clears it).
     pub end_struck: bool,
+    /// A cover answered the command (DAT c9fb: 1 set by the calculation's cover, 2 once its moves are over;
+    /// 7af800 clears it).
+    pub threat: u8,
     /// The draining technique's hits returned (DAT ca0e: MsMenuLimitSet; the effects read it with +0xd80).
     pub drain_returns: u8,
     /// The command did not get its calculation (DAT 133d6ec, MsBtlReadManage; the menu reads it).
@@ -303,6 +306,7 @@ impl Default for BattleGlobals {
             end_voice: 0x29e,
             end_rule: 0,
             end_struck: false,
+            threat: 0,
             drain_returns: 0,
             command_dropped: false,
             music_lowered: false,
