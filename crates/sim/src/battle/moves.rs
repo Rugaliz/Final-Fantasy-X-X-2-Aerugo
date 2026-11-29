@@ -560,7 +560,18 @@ pub fn motion_process(b: &mut Battle, slot: usize) {
                     run_step(b, slot, kind, point);
                 }
                 if b.records.get(slot).u8_at(0x419) != 0 {
-                    log::error!("GAP: battle a move's vertical arc (+0x419) is not ported");
+                    // The vertical arc: from the start's height (+0x394) to the point's over the frames under the
+                    // pull +0x4a8: v0 = ((point − start) − g·N²/2) / N, then y = F·v0 + start + F²·g/2.
+                    let d = f64::from;
+                    let rec = b.records.get(slot);
+                    let n = f32::from(rec.u16_at(FRAMES));
+                    let f = i32::from(rec.u16_at(FRAME)) as f32;
+                    let (start_y, g) = (rec.f32_at(0x394), rec.f32_at(0x4a8));
+                    let rise = (d(point[1] - start_y) - d(g) * d(n) * d(n) * 0.5) as f32;
+                    let v0 = (d(rise) / d(n)) as f32;
+                    let mut p = places::chr_place(b, slot);
+                    p[1] = ((d(f) * d(v0) + d(start_y)) + d(f) * d(f) * d(g) * 0.5) as f32;
+                    places::set_body_place(b, slot, p);
                 }
             }
         }
