@@ -11,6 +11,7 @@ mod phyre;
 mod scene;
 mod settings;
 mod sfx_layer;
+mod snapshot;
 mod viewer;
 mod voice_layer;
 

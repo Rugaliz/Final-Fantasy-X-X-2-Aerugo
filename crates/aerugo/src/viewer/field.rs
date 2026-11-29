@@ -1387,6 +1387,8 @@ impl FieldView {
         };
         let response = ui.add(egui::Image::new((id, size)).sense(egui::Sense::click_and_drag()));
         self.orbit.handle(ui, &response);
+        // The step's snapshot: the draw reads the scene's settings from it, not from the game's state.
+        let snap = crate::snapshot::SceneSnapshot::of(&s.event);
         let st = &s.event.state;
         if self.follow_player
             && let Some(p) = st.player.and_then(|p| st.actors.get(p))
@@ -1430,8 +1432,8 @@ impl FieldView {
         let view_proj = match (self.camera_mode, cam_eye, cam_focus, map_camera) {
             (CameraMode::Script, Some(eye), Some(focus), _) => {
                 let extent = s.map.as_ref().map_or(0.0, |m| (m.max - m.min).length() * 10.0);
-                let fov = field_fov_y(st.camera.screen_distance);
-                policy(script_camera(eye, focus, fov, st.camera.roll, extent), FIELD_FRAME)
+                let fov = field_fov_y(snap.screen_distance);
+                policy(script_camera(eye, focus, fov, snap.roll, extent), FIELD_FRAME)
             }
             (CameraMode::Map, _, _, Some(vp)) => vp,
             _ => self.orbit.view_proj(aspect),
@@ -1444,7 +1446,7 @@ impl FieldView {
                 crate::phyre::scene::SceneConstants::camera(
                     Vec3::from(eye),
                     Vec3::from(focus),
-                    st.camera.screen_distance,
+                    snap.screen_distance,
                     px.0 as f32,
                     px.1 as f32,
                 )
@@ -1457,21 +1459,21 @@ impl FieldView {
                 // background colour.
                 let f = crate::assets::scene_fog(set);
                 scene.fog_color = f.color;
-                scene.fog_near = st.fog.near.unwrap_or(f.near);
-                scene.fog_far = st.fog.far.unwrap_or(f.far);
-                scene.fog_curve = st.fog.curve.unwrap_or(f.curve);
-                scene.fog_limit = st.fog.limit;
+                scene.fog_near = snap.fog.near.unwrap_or(f.near);
+                scene.fog_far = snap.fog.far.unwrap_or(f.far);
+                scene.fog_curve = snap.fog.curve.unwrap_or(f.curve);
+                scene.fog_limit = snap.fog.limit;
                 // The scene's background: the map's, until a script sets one (8045 → yiSetBackColor).
                 scene.background =
-                    st.background.unwrap_or([set.background[0], set.background[1], set.background[2]]);
+                    snap.background.unwrap_or([set.background[0], set.background[1], set.background[2]]);
             }
             None if self.game => {}
             None => scene.background = [0.05, 0.05, 0.08],
         }
         // Scene time: the event's ticks at 30 a second, plus the share of the next.
-        scene.time = (s.event.tick as f32 + alpha) / 30.0;
+        scene.time = (snap.tick as f32 + alpha) / 30.0;
         let cl = crate::assets::character_light(
-            &st.lights,
+            &snap.lights,
             settings.as_ref().map(crate::assets::scene_glow),
             s.event.map_model.as_deref().unwrap_or(""),
         );
@@ -1567,12 +1569,7 @@ impl FieldView {
             smaa: 4,
             brightness,
             anisotropy: 4.0,
-            fades: st
-                .screen
-                .passes
-                .iter()
-                .map(|p| ([p.rgb[0], p.rgb[1], p.rgb[2], p.alpha], p.flags))
-                .collect(),
+            fades: snap.fades.clone(),
         };
         // The map's 2D layers sit where the map does (ten times their file size).
         let layers: Vec<(&str, Mat4)> = s
@@ -1584,7 +1581,7 @@ impl FieldView {
             .into_iter()
             .collect();
         let objects = crate::phyre::field::Objects {
-            hidden_map_groups: st.hidden_map_groups,
+            hidden_map_groups: snap.hidden_map_groups,
             map: s.event.map_model.as_deref(),
             map_poses: &s.event.state.keyframes.poses,
             texture_animations: s.event.state.texture_animations.as_ref(),
@@ -1593,11 +1590,9 @@ impl FieldView {
             vfx: &s.event.state.vfx,
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
-                map_id: st.map_id,
-                event: u32::from(st.scene.unwrap_or(0)),
-                progress: s.event.vm.memory.global[0]
-                    .get(0xbec..0xbee)
-                    .map_or(0, |b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
+                map_id: snap.map_id,
+                event: snap.event,
+                progress: snap.progress,
                 quality: renderer.shadow(),
             }),
         };
