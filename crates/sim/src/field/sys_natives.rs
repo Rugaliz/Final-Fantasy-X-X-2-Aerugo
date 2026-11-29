@@ -3674,7 +3674,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             c.stack.pop_int();
             let label = c.stack.pop_int() as u32;
-            g.battle_start_field_side();
+            g.battle_start_field_side(&c.memory.global[0]);
             for (worker, entry) in g.battle_end(&mut c.memory.global[0], true, label, 0) {
                 c.effects.push(aerugo_script::vm::Effect::Ask { worker, level: 8, entry });
             }

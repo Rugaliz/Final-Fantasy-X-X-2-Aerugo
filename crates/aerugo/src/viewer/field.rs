@@ -743,6 +743,9 @@ impl FieldView {
                         });
                     }
                 }
+                _ if mode == menu_mode::RESULTS => {
+                    ui.label("Battle results: the results screen is not ported (its music plays).");
+                }
                 menu_mode::NAME_ENTRY => {
                     ui.label("Name entry: the default name is kept.");
                 }

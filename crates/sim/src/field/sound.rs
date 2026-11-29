@@ -274,6 +274,199 @@ fn fade_background(s: &mut SoundState, script: &[u8], save28: u8, frames: i32, v
     }
 }
 
+/// One task of the callback queue (AtelRegistCallbackQue2's group 0): the head takes one step a frame, after
+/// the scripts, and leaves the queue when its step says it is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callback {
+    /// "MUSIC" (AtelForceMusicAllStop 862470): a battle's start.
+    BattleMusic,
+    /// "SNDCLR" (862120): a battle's end.
+    MusicBack,
+}
+
+/// The music a battle plays unless its return mode keeps the event's, and the results screen's fanfare.
+const BATTLE_MUSIC: i32 = 0x10;
+const FANFARE: i32 = 0x8a;
+
+/// A sound part of the battle's start or end not ported, reported once.
+fn battle_sound_gap(what: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&what) {
+        seen.push(what);
+        log::error!("GAP: battle sound: {what} is not ported");
+    }
+}
+
+/// One step of the queue's head task; the task leaves when its step is done.
+pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
+    let Some(&(task, state)) = g.callbacks.front() else { return };
+    let mut state = state;
+    let done = match task {
+        Callback::BattleMusic => battle_music_step(g, script, save, &mut state),
+        Callback::MusicBack => music_back_step(g, &mut state),
+    };
+    if done {
+        g.callbacks.pop_front();
+    } else if let Some(head) = g.callbacks.front_mut() {
+        head.1 = state;
+    }
+}
+
+/// AtelForceMusicAllStop (862470), a state a step: 0 → 1; 1 the sound read and the loader idle (at once here);
+/// 2 the event's sound sets let go (866520); 3 the background sounds fade to 0x3f over 15 frames, and unless
+/// the battle takes the music over that is all (sound command 0x31 after the sets); 4 music 0x8a stopped and
+/// freed unless it is the current one, and the event's music (unless it is 0x10 or the return mode's bit 10 is
+/// set) after sound command 0x19; 5 the loader idle, straight on to 6, the battle's music standby; 7 its
+/// answer; 8 the battle theme 0x10 played (stopped and read again first when it is the current one), sound
+/// command 0x31.
+fn battle_music_step(g: &mut FieldState, script: &[u8], save: &[u8], state: &mut u32) -> bool {
+    match *state {
+        0 => *state = 1,
+        1 => *state = 2,
+        2 => {
+            g.battle_sound_sets = true;
+            battle_sound_gap(
+                "the event's sound sets let go at a battle's start (866520: the sep masks, 81e750)",
+            );
+            *state = 3;
+        }
+        3 => {
+            let save28 = save.get(0x28).copied().unwrap_or(0);
+            fade_background(&mut g.sound, script, save28, 0xf, 0x3f, true);
+            if g.battle_takes_music {
+                *state = 4;
+            } else {
+                if std::mem::take(&mut g.battle_sound_sets) {
+                    g.sound.cmd(0x31, [0; 4]);
+                }
+                return true;
+            }
+        }
+        4 => {
+            let s = &mut g.sound;
+            if s.music_slot != FANFARE {
+                s.stop(FANFARE);
+                s.free(FANFARE);
+            }
+            let event_music = s.music;
+            let mode = g.workers.sys.battle_return_params[0];
+            if event_music >= 0 && mode & 0x400 == 0 && event_music != BATTLE_MUSIC {
+                s.cmd(0x19, [0; 4]);
+                s.stop(event_music);
+                s.free(event_music);
+            }
+            *state = 5;
+        }
+        5 | 6 => {
+            battle_sound_gap("the battle music's standby (SndMusicStandby of the kept list)");
+            *state = 7;
+        }
+        7 => *state = 8,
+        8 => {
+            let s = &mut g.sound;
+            if s.music_slot == BATTLE_MUSIC {
+                s.stop(BATTLE_MUSIC);
+                s.cmd(0x1a, [BATTLE_MUSIC, 0, 0, 0]);
+            }
+            s.play_music(BATTLE_MUSIC);
+            if std::mem::take(&mut g.battle_sound_sets) {
+                g.sound.cmd(0x31, [0; 4]);
+            }
+            *state = 9;
+        }
+        _ => return true,
+    }
+    false
+}
+
+/// SNDCLR (862120) on the return mode's copy: 0 → 1; 1: bit 11 clear → 2, else the current music fades over
+/// 0x78 (when there is one and the low byte is set) and done; 2 the event's music read; 3 (its standby ready):
+/// with bit 17 clear and the low byte set, the event's music played over 0x78, or the current one faded when
+/// the event has none.
+fn music_back_step(g: &mut FieldState, state: &mut u32) -> bool {
+    let mode = g.battle_mode_copy;
+    let low = mode & 0xff != 0;
+    match *state {
+        0 => *state = 1,
+        1 => {
+            if mode & 0x800 == 0 {
+                *state = 2;
+            } else {
+                let current = g.sound.music_slot;
+                if current >= 0 && low {
+                    g.sound.fade_out(current, 0x78);
+                }
+                return true;
+            }
+        }
+        2 => {
+            let event_music = g.sound.music;
+            if event_music >= 0 {
+                g.sound.read_music(&mut g.voice, event_music);
+            }
+            *state = 3;
+        }
+        _ => {
+            if mode & 0x20000 == 0 && low {
+                let event_music = g.sound.music;
+                if event_music >= 0 {
+                    g.sound.event_play(event_music, 0x78);
+                } else {
+                    let current = g.sound.music_slot;
+                    g.sound.fade_out(current, 0x78);
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// The results screen's music (menu module 0x11, 8ba660's states 4 and 5), a step a frame while it is up:
+/// the fanfare 0x8a read and, once ready, played, unless it is the current music already.
+pub fn results_music_step(g: &mut FieldState) {
+    match g.results_music {
+        0 => {
+            if g.sound.music_slot == FANFARE {
+                g.results_music = 2;
+            } else {
+                g.sound.read_music(&mut g.voice, FANFARE);
+                g.results_music = 1;
+            }
+        }
+        1 => {
+            g.sound.play_music(FANFARE);
+            g.results_music = 2;
+        }
+        _ => {}
+    }
+}
+
+/// The results screen's end (8bdf60) on the return mode's copy: with bit 17 clear, the event's music back
+/// over 0x78 (nothing when it is the current one; the current one faded when the event has none), or with bit
+/// 11 set the event's music forgotten and the current one faded.
+pub fn results_end(g: &mut FieldState) {
+    g.results_music = 0;
+    let mode = g.battle_mode_copy;
+    if mode & 0x20000 != 0 {
+        return;
+    }
+    if mode & 0x800 != 0 {
+        g.sound.music = -1;
+    } else {
+        let event_music = g.sound.music;
+        if event_music >= 0 {
+            if event_music != g.sound.music_slot {
+                g.sound.event_play(event_music, 0x78);
+            }
+            return;
+        }
+    }
+    let current = g.sound.music_slot;
+    g.sound.fade_out(current, 0x78);
+}
+
 /// 0102(n) reads a music (its wait is done once the frame is on time); 0104(n) plays it; 0188(frames) fades the
 /// current music out over that many frames (below 1: stops it) and starts a pending one.
 pub fn register(n: &mut Natives<FieldState>) {

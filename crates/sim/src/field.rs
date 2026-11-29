@@ -1285,6 +1285,17 @@ pub struct FieldState {
     pub game_over: bool,
     /// The field's lights as a battle's start keeps them (op_ffxlight_to_omdlight), for its end to put back.
     pub lights_before_battle: Option<FieldLights>,
+    /// The callback queue's group 0 (each task with its state word).
+    pub callbacks: std::collections::VecDeque<(sound::Callback, u32)>,
+    /// The battle's return mode as its end keeps it for the tasks and the results screen (DAT 1326b4c), whether
+    /// the battle takes the music over (DAT 1326bdd: the mode's bit 10 clear), the event's sound sets let go
+    /// (DAT 1325b7c), and the results screen's music step.
+    pub battle_mode_copy: u32,
+    /// The last battle was one a script started (DAT 112a9d4).
+    pub battle_scripted: bool,
+    pub battle_takes_music: bool,
+    pub battle_sound_sets: bool,
+    pub results_music: u8,
     /// The event script's battle-return table: what a battle's end asks of the workers.
     pub battle_returns: Vec<aerugo_formats::script::BattleReturn>,
     /// The kernel tables battles read.
@@ -2375,6 +2386,8 @@ pub mod menu_mode {
     pub const ITEM_SHOP: u32 = 0x4002_0000;
     pub const WEAPON_SHOP: u32 = 0x4004_0000;
     pub const NAME_ENTRY: u32 = 0x4001_0000;
+    /// The battle's results screen (menu module 0x11), asked for at a battle's end.
+    pub const RESULTS: u32 = 0x4001_0002;
     /// The kind of a mode (its high half).
     pub fn kind(mode: u32) -> u32 {
         mode & 0xFFFF_0000
@@ -3252,7 +3265,8 @@ impl Event {
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         if let Some((_, started)) = &mut self.state.battle {
             if !*started {
-                self.state.battle_start_field_side();
+                self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
+                self.state.battle_start_field_side(&self.vm.memory.global[0]);
             }
             let Some((_, started)) = &mut self.state.battle else { return };
             *started = true;
@@ -3401,6 +3415,7 @@ impl Event {
                 self.state.cam_publish();
             }
             self.battle_programs(battle_effects::Phase::Draw);
+            sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
             return;
         }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
@@ -3408,6 +3423,16 @@ impl Event {
             if !m.open {
                 m.open = true;
                 self.state.menu_result = 0;
+            }
+            // The menu's loop steps the callback queue too (873600); the results screen runs its music.
+            let results = m.mode == menu_mode::RESULTS;
+            sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
+            if results {
+                battle_end_gap(
+                    "the results screen but its music (8ba660: the tallies of experience, gil and items, \
+                     their sounds and windows)",
+                );
+                sound::results_music_step(&mut self.state);
             }
             return;
         }
@@ -3446,6 +3471,8 @@ impl Event {
         let pressed = pad_word(&self.state);
         msg_to::press(&mut self.state, pressed);
         self.vm.frame(&mut self.natives.host(&mut self.state));
+        // After the workers the callback queue's head takes its step (867740).
+        sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
         // After the workers the windows' states follow their frames; then the message module's frame.
         msg_to::status(&mut self.state);
         let held = held_word(&self.state);
@@ -4037,6 +4064,9 @@ impl Event {
 
     /// Close the open menu; scripts go on with the next tick.
     pub fn close_menu(&mut self) {
+        if self.state.menu.is_some_and(|m| m.mode == menu_mode::RESULTS) {
+            sound::results_end(&mut self.state);
+        }
         self.state.menu = None;
     }
 
@@ -4121,12 +4151,21 @@ impl FieldState {
     /// for the end. Not ported: the music stopped by its task, the foot sounds' and the render state's keeps
     /// (fog, colour transform, map lights), the bodies' field and gravity modes, the map effects of the
     /// workers' bind slots hidden, the map groups' draw state and the map effects' states kept.
-    pub(crate) fn battle_start_field_side(&mut self) {
+    pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
         for w in &mut self.workers.list {
             let flags = w.flags();
             w.set_u16(crate::workers::FLAGS, flags & !4);
         }
         self.lights_before_battle = Some(self.lights);
+        // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
+        // the battle takes the music over; the MUSIC task.
+        if !self.battle_scripted {
+            let kept = save.get(0xe4..0xe8).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            let mode = &mut self.workers.sys.battle_return_params[0];
+            *mode = *mode & !0x10000 | kept;
+        }
+        self.battle_takes_music = self.workers.sys.battle_return_params[0] & 0x400 == 0;
+        self.callbacks.push_back((sound::Callback::BattleMusic, 0));
     }
 
     /// AtelBattleEndCallback (861160)(scripted, label, guide map, result), as far as the field keeps its
@@ -4160,6 +4199,7 @@ impl FieldState {
             return asks;
         }
         let mode = self.workers.sys.battle_return_params[0];
+        self.battle_mode_copy = mode as u32;
         if result == 1 && mode & 0x200 == 0 {
             self.game_over = true;
             log::info!("battle lost: the game over");
@@ -4175,19 +4215,32 @@ impl FieldState {
                 w.set_u16(crate::workers::FLAGS, flags | 4);
             }
             battle_end_gap(
-                "the event's sound tables set again (865b80) and the tasks after a battle (camera, music, \
-                 voices, guide map, bodies' effects, background sounds)",
+                "the event's sound tables set again (865b80) and the tasks after a battle but the music's \
+                 (camera, voices, guide map, bodies' effects, background sounds)",
             );
             let kind = mode & 0xff;
-            if scripted && (2..=4).contains(&kind) {
-                // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the field
-                // waiting on 8633e0(b) bit 0).
-                let [_, a, b] = self.workers.sys.battle_return_params;
-                log::error!(
-                    "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
-                );
-            } else if !scripted || kind != 1 {
-                battle_end_gap("the menu request 0x40010002 after a battle");
+            let mut plain = !scripted;
+            if scripted {
+                if (2..=4).contains(&kind) {
+                    // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the
+                    // field waiting on 8633e0(b) bit 0).
+                    let [_, a, b] = self.workers.sys.battle_return_params;
+                    log::error!(
+                        "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
+                    );
+                } else if kind != 1 {
+                    plain = true;
+                }
+            } else {
+                self.battle_mode_copy = 0;
+            }
+            self.callbacks.push_back((sound::Callback::MusicBack, 0));
+            if plain {
+                // The results screen (menu 0x4001_0002: module 0x11), the copy's low byte cleared.
+                self.menu = Some(MenuRequest { mode: menu_mode::RESULTS, open: false });
+                self.menu_result = -1;
+                self.results_music = 0;
+                self.battle_mode_copy &= !0xff;
             }
         }
         self.workers.sys.battle_return_params[0] = 0x10001;
