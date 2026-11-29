@@ -6,6 +6,8 @@
 //! An event is the waveform of its name in the project's bank, played through the mixer.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
 use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
 use aerugo_formats::fev::{Project, bank_prefix};
@@ -145,84 +147,72 @@ impl Instance {
     }
 }
 
+type Index = HashMap<i32, (String, Vec<String>)>;
+
 /// The sound-effect layer.
 #[derive(Debug)]
 pub struct SfxLayer {
-    /// Every project's sequences: the sequence, its bank's path and its events' names.
-    index: Option<HashMap<i32, (String, Vec<String>)>>,
+    /// Every project's sequences (the sequence, its bank's path and its events' names), read by a worker thread
+    /// from the layer's start.
+    index: Option<Index>,
+    index_from: Option<Receiver<Index>>,
     banks: HashMap<String, Option<Bank>>,
+    /// The waveforms decoded so far, by bank and name.
+    waves: HashMap<(String, String), Sound>,
     /// +100: the sequences' instances.
     instances: BTreeMap<i32, Vec<Instance>>,
     /// +0xd0: the layer's volume.
     master: f32,
-    japanese: bool,
     gaps: Vec<u32>,
 }
 
 impl SfxLayer {
-    pub fn new(japanese: bool) -> SfxLayer {
+    pub fn new(vfs: &Arc<Vfs>, japanese: bool) -> SfxLayer {
         log::error!(
             "GAP: the sound-effect layer counts every project as loaded (its loads and unloads, sound commands \
              0x30–0x32, are not ported; a sequence in both 0000 and 9999 comes from 9999), loops an event \
              when its waveform has loop points (the projects' loop and nonloop groups are not read), moves a \
              pan at once (its move over frames is not ported) and keeps its volume (+0xd0) at 1"
         );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread_vfs = vfs.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_index(&thread_vfs, japanese));
+        });
         SfxLayer {
             index: None,
+            index_from: Some(rx),
             banks: HashMap::new(),
+            waves: HashMap::new(),
             instances: BTreeMap::new(),
             master: 1.0,
-            japanese,
             gaps: Vec::new(),
         }
     }
 
-    /// Every project's sequences, read once.
-    fn index(&mut self, vfs: &Vfs) -> &HashMap<i32, (String, Vec<String>)> {
-        let japanese = self.japanese;
-        self.index.get_or_insert_with(|| {
-            let dir =
-                format!("ffx_data/gamedata/ps3data/sound_pc/sfx/{}/", if japanese { "jp" } else { "us" });
-            let mut paths: Vec<String> = vfs
-                .archives()
-                .flat_map(|(_, a)| a.entries().iter().map(|e| e.path.clone()))
-                .filter(|p| p.starts_with(&dir) && p.ends_with(".fev"))
-                .collect();
-            // (9999 last: a sequence it shares with another project is taken from it.)
-            paths.sort();
-            let mut index: HashMap<i32, (String, Vec<String>)> = HashMap::new();
-            for path in paths {
-                let Some(project) = vfs.read(&path).ok().and_then(|d| Project::parse(&d).ok()) else {
-                    continue;
-                };
-                let bank = format!("{}00.fsb", bank_prefix(&path));
-                let mut found: HashMap<i32, Vec<String>> = HashMap::new();
-                for name in project.events {
-                    let number = name.split('_').next().unwrap_or("");
-                    if let Ok(sequence) = number.parse::<i32>() {
-                        found.entry(sequence).or_default().push(name);
-                    }
-                }
-                for (sequence, mut names) in found {
-                    names.sort();
-                    index.insert(sequence, (bank.clone(), names));
-                }
-            }
-            log::info!("sound effects: {} sequences in the projects", index.len());
-            index
-        })
+    /// Every project's sequences (waiting for the worker thread if it is still reading them).
+    fn index(&mut self) -> &Index {
+        if self.index.is_none() {
+            self.index = Some(self.index_from.take().and_then(|rx| rx.recv().ok()).unwrap_or_default());
+        }
+        self.index.as_ref().expect("set above")
     }
 
     /// 70c8f0: an instance of a sequence: its events out of the projects.
     fn create(&mut self, vfs: &Vfs, sequence: i32) -> Option<Instance> {
-        let (path, names) = self.index(vfs).get(&sequence)?.clone();
-        let bank = self.banks.entry(path.clone()).or_insert_with(|| load_bank(vfs, &path)).as_ref()?;
+        let (path, names) = self.index().get(&sequence)?.clone();
         let mut events = Vec::new();
         for name in &names {
-            let s = bank.samples.iter().find(|s| &s.name == name)?;
-            let data = vfs.read_range(&path, s.data.start as u64, s.data.len() as u64).ok()?;
-            let pcm = bank.decode_data(s, &data).ok()?;
-            let sound = Sound::from_i16(&pcm, s.channels, s.rate, s.looping);
+            let key = (path.clone(), name.clone());
+            if !self.waves.contains_key(&key) {
+                let bank =
+                    self.banks.entry(path.clone()).or_insert_with(|| load_bank(vfs, &path)).as_ref()?;
+                let s = bank.samples.iter().find(|s| &s.name == name)?;
+                let data = vfs.read_range(&path, s.data.start as u64, s.data.len() as u64).ok()?;
+                let pcm = bank.decode_data(s, &data).ok()?;
+                self.waves.insert(key.clone(), Sound::from_i16(&pcm, s.channels, s.rate, s.looping));
+            }
+            let sound = self.waves.get(&key)?.clone();
             events.push(Event { sound, voice: None, playing: false, left: None });
         }
         Some(Instance { events, delay: 0.0, delayed: (0, 0), volume_fade: None, volume: 1.0, pan: 0.0 })
@@ -342,4 +332,34 @@ fn load_bank(vfs: &Vfs, path: &str) -> Option<Bank> {
     let len = Bank::header_len(&first).ok()?;
     let head = vfs.read_range(path, 0, len as u64).ok()?;
     Bank::parse_header(&head, size).ok()
+}
+
+/// Every project's sequences: each project's events by the number their names start with.
+fn read_index(vfs: &Vfs, japanese: bool) -> Index {
+    let dir = format!("ffx_data/gamedata/ps3data/sound_pc/sfx/{}/", if japanese { "jp" } else { "us" });
+    let mut paths: Vec<String> = vfs
+        .archives()
+        .flat_map(|(_, a)| a.entries().iter().map(|e| e.path.clone()))
+        .filter(|p| p.starts_with(&dir) && p.ends_with(".fev"))
+        .collect();
+    // (9999 last: a sequence it shares with another project is taken from it.)
+    paths.sort();
+    let mut index = Index::new();
+    for path in paths {
+        let Some(project) = vfs.read(&path).ok().and_then(|d| Project::parse(&d).ok()) else { continue };
+        let bank = format!("{}00.fsb", bank_prefix(&path));
+        let mut found: HashMap<i32, Vec<String>> = HashMap::new();
+        for name in project.events {
+            let number = name.split('_').next().unwrap_or("");
+            if let Ok(sequence) = number.parse::<i32>() {
+                found.entry(sequence).or_default().push(name);
+            }
+        }
+        for (sequence, mut names) in found {
+            names.sort();
+            index.insert(sequence, (bank.clone(), names));
+        }
+    }
+    log::info!("sound effects: {} sequences in the projects", index.len());
+    index
 }

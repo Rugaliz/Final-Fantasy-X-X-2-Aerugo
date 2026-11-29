@@ -4,8 +4,11 @@
 //! its update, 30 times a second.
 //!
 //! An event here is one waveform of the project's bank, named like the event (the projects only have such simple
-//! events); it plays through the mixer. Its state as the layer asks it (FMOD's event state): ready (1) once
-//! loaded, with playing (8) and channels active (0x10) while it sounds, paused or not.
+//! events); it plays through the mixer. Its state as the layer asks it (FMOD's event state): loading (2) while
+//! a worker thread reads and decodes the waveform, ready (1) once loaded, with playing (8) and channels active
+//! (0x10) while it sounds, paused or not; error (4) when the waveform did not load.
+
+use std::sync::Arc;
 
 use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
 use aerugo_formats::fev::{Project, bank_prefix};
@@ -33,10 +36,18 @@ const EVENT_INDEX: [i16; MUSICS] = [
 
 const PROJECT: &str = "ffx_data/gamedata/ps3data/sound_pc/music/ffx_music.fev";
 
+/// An event's waveform: on its way from the worker thread, here, or failed.
+#[derive(Debug)]
+enum Wave {
+    Loading(std::sync::mpsc::Receiver<Option<Sound>>),
+    Ready(Sound),
+    Failed,
+}
+
 /// A loaded event.
 #[derive(Debug)]
 struct Event {
-    sound: Sound,
+    wave: Wave,
     voice: Option<VoiceId>,
     /// It sounds (FMOD's playing state; a paused event still does).
     active: bool,
@@ -48,7 +59,42 @@ struct Event {
 
 impl Event {
     fn state(&self) -> u32 {
-        if self.active { 0x19 } else { 1 }
+        match self.wave {
+            Wave::Loading(_) => 2,
+            Wave::Failed => 4,
+            Wave::Ready(_) => {
+                if self.active {
+                    0x19
+                } else {
+                    1
+                }
+            }
+        }
+    }
+
+    fn sound(&self) -> Option<&Sound> {
+        match &self.wave {
+            Wave::Ready(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn looping(&self) -> bool {
+        self.sound().is_some_and(|s| s.looping.is_some())
+    }
+
+    /// Take the waveform when the worker thread has it.
+    fn poll(&mut self, music: usize) {
+        if let Wave::Loading(rx) = &self.wave {
+            match rx.try_recv() {
+                Ok(Some(s)) => self.wave = Wave::Ready(s),
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log::error!("GAP: music {music:#x}: its event's waveform does not load");
+                    self.wave = Wave::Failed;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 }
 
@@ -106,7 +152,7 @@ pub struct MusicLayer {
 }
 
 impl MusicLayer {
-    pub fn new(vfs: &Vfs) -> MusicLayer {
+    pub fn new(vfs: &Arc<Vfs>) -> MusicLayer {
         let project = vfs.read(PROJECT).ok().and_then(|d| Project::parse(&d).ok());
         let bank_path = format!("{}00.fsb", bank_prefix(PROJECT));
         let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
@@ -131,7 +177,8 @@ impl MusicLayer {
     }
 
     /// Take the music commands out of the sound queue and run them (the queue's other commands stay).
-    pub fn run(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, cmds: &mut Vec<SoundCmd>) {
+    pub fn run(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, cmds: &mut Vec<SoundCmd>) {
+        self.poll();
         let mut rest = Vec::with_capacity(cmds.len());
         for c in cmds.drain(..) {
             let (m, a, b) = (c.args[0] as u32, c.args[1], c.args[2]);
@@ -179,7 +226,7 @@ impl MusicLayer {
                 v,
                 VoiceParams {
                     gain: e.volume,
-                    looping: e.sound.looping.is_some(),
+                    looping: e.looping(),
                     paused: e.paused,
                     ..VoiceParams::default()
                 },
@@ -191,19 +238,16 @@ impl MusicLayer {
         if let (Some(a), Some(v)) = (audio, e.voice.take()) {
             a.stop(v);
         }
+        let Some(sound) = e.sound().cloned() else { return };
         e.active = true;
         e.paused = false;
-        e.left = e
-            .sound
+        e.left = sound
             .looping
             .is_none()
-            .then(|| (e.sound.frames() as f64 / f64::from(e.sound.rate) * 30.0).ceil() as u32);
-        e.voice = audio.map(|a| {
-            a.play(
-                e.sound.clone(),
-                VoiceParams { gain: e.volume, looping: e.sound.looping.is_some(), ..VoiceParams::default() },
-            )
-        });
+            .then(|| (sound.frames() as f64 / f64::from(sound.rate) * 30.0).ceil() as u32);
+        let params =
+            VoiceParams { gain: e.volume, looping: sound.looping.is_some(), ..VoiceParams::default() };
+        e.voice = audio.map(|a| a.play(sound, params));
     }
 
     fn halt(audio: Option<&AudioOutput>, e: &mut Event) {
@@ -214,8 +258,17 @@ impl MusicLayer {
         e.paused = false;
     }
 
+    /// The waveforms the worker threads have finished.
+    fn poll(&mut self) {
+        for (m, r) in self.musics.iter_mut().enumerate() {
+            if let Some(e) = &mut r.event {
+                e.poll(m);
+            }
+        }
+    }
+
     /// 709080: read a music (its event out of the project).
-    fn read(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32) {
+    fn read(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, m: u32) {
         let Some(r) = self.musics.get(m as usize) else { return };
         let special = r.event.is_some() && r.stopping && event == 0xd0 && m == 0xc;
         if special {
@@ -241,21 +294,36 @@ impl MusicLayer {
         }
     }
 
-    fn load(&self, vfs: &Vfs, index: usize) -> Option<Event> {
-        let name = self.events.get(index)?;
+    /// An event of the project: its waveform is read and decoded on a worker thread.
+    fn load(&self, vfs: &Arc<Vfs>, index: usize) -> Option<Event> {
+        let name = self.events.get(index)?.clone();
         let (path, bank) = self.bank.as_ref()?;
-        let s = bank.samples.iter().find(|s| &s.name == name)?;
-        let data = vfs.read_range(path, s.data.start as u64, s.data.len() as u64).ok()?;
-        let pcm = bank.decode_data(s, &data).ok()?;
-        let sound = Sound::from_i16(&pcm, s.channels, s.rate, s.looping);
-        log::info!(
-            "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?})",
-            s.rate,
-            s.channels,
-            f64::from(s.frames) / f64::from(s.rate.max(1)),
-            s.looping
-        );
-        Some(Event { sound, voice: None, active: false, paused: false, volume: 1.0, left: None })
+        let sample = bank.samples.iter().find(|s| s.name == name)?.clone();
+        let (path, bank, vfs) = (path.clone(), bank.clone(), vfs.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let sound = vfs
+                .read_range(&path, sample.data.start as u64, sample.data.len() as u64)
+                .ok()
+                .and_then(|data| bank.decode_data(&sample, &data).ok())
+                .map(|pcm| Sound::from_i16(&pcm, sample.channels, sample.rate, sample.looping));
+            log::info!(
+                "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?})",
+                sample.rate,
+                sample.channels,
+                f64::from(sample.frames) / f64::from(sample.rate.max(1)),
+                sample.looping
+            );
+            let _ = tx.send(sound);
+        });
+        Some(Event {
+            wave: Wave::Loading(rx),
+            voice: None,
+            active: false,
+            paused: false,
+            volume: 1.0,
+            left: None,
+        })
     }
 
     /// 708720: free a music's event (unless it is held or fading out).
@@ -367,7 +435,7 @@ impl MusicLayer {
     }
 
     /// 7096f0: play a music: the others fade out; its event starts when it is ready and silent.
-    fn play(&mut self, _vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32) {
+    fn play(&mut self, _vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, m: u32) {
         if self.musics.get(m as usize).is_none_or(|r| r.event.is_none()) {
             // (+0x20 = 0: the layer's own flag, read by nothing ported.)
             return;
@@ -422,7 +490,7 @@ impl MusicLayer {
 
     /// 708900: an event's music: a held one comes back (faded in over 0x12 frames); another than the current
     /// one is read and played, fading in over `frames`, the current one fading out over 0x3c.
-    fn event_play(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32, frames: i32) {
+    fn event_play(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, m: u32, frames: i32) {
         let Some(r) = self.musics.get_mut(m as usize) else { return };
         if r.hold {
             let Some(e) = &mut r.event else {
@@ -452,6 +520,7 @@ impl MusicLayer {
 
     /// The layer's update (708e50, then 709270 for the current music), once every 1/30 s.
     pub fn tick(&mut self, audio: Option<&AudioOutput>, event: u32) {
+        self.poll();
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(150) && log::log_enabled!(log::Level::Debug) {
             let playing: Vec<String> = self
@@ -541,7 +610,7 @@ impl MusicLayer {
 }
 
 /// A bank's header (the sample data stays in the archive until an event is read).
-fn load_bank(vfs: &Vfs, path: &str) -> Option<Bank> {
+fn load_bank(vfs: &Arc<Vfs>, path: &str) -> Option<Bank> {
     let size = vfs.size(path)? as usize;
     let first = vfs.read_range(path, 0, 0x40).ok()?;
     let len = Bank::header_len(&first).ok()?;

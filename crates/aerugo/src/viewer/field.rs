@@ -78,6 +78,8 @@ pub struct FieldView {
     alt: bool,
     cancel: bool,
     last_stick: [f32; 2],
+    /// `AERUGO_INPUT`: buttons by step, for runs with nobody at the keyboard.
+    scripted: Option<ScriptedInput>,
     /// Draw between the last two ticks (smooth above 30 Hz); the share of the next tick elapsed.
     interpolate: bool,
     alpha: f32,
@@ -299,6 +301,7 @@ impl FieldView {
             alt: false,
             cancel: false,
             last_stick: [0.0, 0.0],
+            scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
             interpolate: true,
             alpha: 1.0,
             prev_view: None,
@@ -808,6 +811,35 @@ impl FieldView {
             if let Some(s) = &self.session {
                 self.prev_view = Some(View::of(&s.event.state));
             }
+            // AERUGO_INPUT: the scripted buttons of this step, over the keyboard's.
+            let scripted = match (&mut self.scripted, &self.session) {
+                (Some(script), Some(s)) => {
+                    // Where a scripted run stands, every five seconds (for a run nobody watches).
+                    if script.step.is_multiple_of(150) {
+                        let st = &s.event.state;
+                        log::info!(
+                            "scripted run: step {} tick {} control {} movie {:?} menu {:?} battle {} windows {:?} \
+                             fades {:?} voice {} talk {}",
+                            script.step,
+                            s.event.tick,
+                            st.user_control,
+                            st.movie.as_ref().map(|m| m.playing),
+                            s.event.open_menu(),
+                            s.event.running_battle().is_some(),
+                            st.windows.iter().map(|w| u8::from(w.to.text.on)).collect::<Vec<_>>(),
+                            st.screen.passes.iter().map(|p| p.alpha).collect::<Vec<_>>(),
+                            st.voice.playing,
+                            st.talk.is_some(),
+                        );
+                    }
+                    script.step(&s.event.state, &s.event.path)
+                }
+                _ => ScriptedStep::default(),
+            };
+            let stick = if scripted.stick == [0.0, 0.0] { stick } else { scripted.stick };
+            let held = held | scripted.held;
+            self.confirm |= scripted.confirm;
+            self.cancel |= scripted.cancel;
             let stick_pressed = stick != [0.0, 0.0] && self.last_stick == [0.0, 0.0];
             self.last_stick = stick;
             let input = Input {
@@ -833,7 +865,7 @@ impl FieldView {
                 let st = &mut s.event.state;
                 voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
                 let japanese = st.voice.japanese;
-                let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(japanese));
+                let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(vfs, japanese));
                 sfx.run(vfs, audio, &mut st.sound.cmds);
                 sfx.tick(audio, 1.0 / 30.0);
                 // The sound layer's answer to "does this sound play" (sound command 0x3f).
@@ -849,6 +881,14 @@ impl FieldView {
         self.sync_movie(vfs, renderer, audio);
         if let Some(mode) = self.session.as_ref().and_then(|s| s.event.open_menu()) {
             self.menu_window(ui, mode);
+            // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
+            if self.scripted.is_some()
+                && mode != LOAD_GAME_MENU
+                && let Some(s) = &mut self.session
+            {
+                log::info!("scripted run: menu {mode:#010x} closed");
+                s.event.close_menu();
+            }
         }
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
         // while a character waits for a command, offers its menus (the command lists) and then every combatant
@@ -1957,5 +1997,145 @@ fn limit_window_ui(ui: &mut egui::Ui, w: &aerugo_sim::battle::limit_windows::Win
             ui.label(format!("Spells {}", w.spells));
             ui.add(egui::ProgressBar::new(f32::from(w.gauge) / 192.0));
         }
+    }
+}
+
+/// Buttons by step from `AERUGO_INPUT`, for runs with nobody at the keyboard: entries separated by `;`, each
+/// `<first step>-<last step>:<keys>` (keys: `U` `D` `L` `R` the stick, `E` confirm, `B` cancel; a button is
+/// pressed on the first step and held to the last) or `auto=<n>` (confirm pressed every n steps). Steps count
+/// from the view's start.
+///
+/// With `AERUGO_WALK_MAP` = `a,b` and `AERUGO_WALK` = `route a|route b`, the player walks a route while it has
+/// control in an event whose path contains the map's name: waypoints `x,z` separated by `;`, or
+/// `x,z,steps[,fx,fz]` to stay for that many steps once there, confirming every 40 (turned toward `fx,fz` by
+/// a short push before each).
+#[derive(Debug, Default)]
+struct ScriptedInput {
+    spans: Vec<(u32, u32, String)>,
+    auto: Option<u32>,
+    step: u32,
+    /// The routes by map name, the event the walk is in, its next waypoint and the steps left to stay.
+    routes: Vec<(String, Vec<[f32; 5]>)>,
+    walking_in: String,
+    waypoint: usize,
+    stay: u32,
+}
+
+/// One step's scripted buttons.
+#[derive(Debug, Default, Clone, Copy)]
+struct ScriptedStep {
+    stick: [f32; 2],
+    held: u32,
+    confirm: bool,
+    cancel: bool,
+}
+
+impl ScriptedInput {
+    fn parse(text: &str) -> ScriptedInput {
+        let mut out = ScriptedInput::default();
+        for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+            if let Some(n) = entry.strip_prefix("auto=") {
+                out.auto = n.parse().ok().filter(|&n| n > 0);
+            } else if let Some((span, keys)) = entry.split_once(':')
+                && let Some((a, b)) = span.split_once('-')
+                && let (Ok(a), Ok(b)) = (a.parse(), b.parse())
+            {
+                out.spans.push((a, b, keys.to_ascii_uppercase()));
+            } else {
+                log::warn!("AERUGO_INPUT: {entry:?} is not understood");
+            }
+        }
+        let maps = std::env::var("AERUGO_WALK_MAP").unwrap_or_default();
+        let routes = std::env::var("AERUGO_WALK").unwrap_or_default();
+        for (map, route) in maps.split(',').zip(routes.split('|')).filter(|(m, _)| !m.is_empty()) {
+            let points = route
+                .split(';')
+                .filter_map(|p| {
+                    let v: Vec<f32> = p.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let at = |k: usize, or: f32| v.get(k).copied().unwrap_or(or);
+                    (v.len() >= 2).then(|| [v[0], v[1], at(2, 0.0), at(3, f32::NAN), at(4, f32::NAN)])
+                })
+                .collect();
+            out.routes.push((map.to_owned(), points));
+        }
+        out
+    }
+
+    /// The walk's stick and confirm this step (see the type).
+    fn walk(&mut self, st: &aerugo_sim::field::FieldState, path: &str, out: &mut ScriptedStep) {
+        if self.walking_in != path {
+            self.walking_in = path.to_owned();
+            self.waypoint = 0;
+            self.stay = 0;
+        }
+        let Some((_, points)) = self.routes.iter().find(|(m, _)| path.contains(m.as_str())) else { return };
+        let Some(pos) = st.player.and_then(|p| st.workers.list.get(p)).map(|w| w.position()) else { return };
+        if !st.user_control {
+            return;
+        }
+        let toward = |x: f32, z: f32| {
+            let a = st.cam.heading() - (z - pos[2]).atan2(x - pos[0]);
+            [a.sin(), a.cos()]
+        };
+        if self.stay > 0 {
+            self.stay -= 1;
+            out.confirm |= self.stay % 40 == 39;
+            let t = points[self.waypoint];
+            if !t[3].is_nan() && (34..=35).contains(&(self.stay % 40)) {
+                out.stick = toward(t[3], t[4]);
+            }
+            if self.stay == 0 {
+                self.waypoint += 1;
+            }
+            return;
+        }
+        if let Some(t) = points.get(self.waypoint)
+            && (t[0] - pos[0]).hypot(t[1] - pos[2]) < 2.5
+        {
+            log::info!("scripted walk: waypoint {} reached at {pos:?}", self.waypoint);
+            self.stay = t[2] as u32;
+            if self.stay == 0 {
+                self.waypoint += 1;
+            } else {
+                return;
+            }
+        }
+        if let Some(t) = points.get(self.waypoint) {
+            out.stick = toward(t[0], t[1]);
+        }
+    }
+
+    fn step(&mut self, st: &aerugo_sim::field::FieldState, path: &str) -> ScriptedStep {
+        let now = self.step;
+        self.step += 1;
+        let mut out = ScriptedStep::default();
+        self.walk(st, path, &mut out);
+        if self.auto.is_some_and(|n| now.is_multiple_of(n)) {
+            out.confirm = true;
+            out.held |= 0x20;
+        }
+        for (first, last, keys) in &self.spans {
+            if !(*first..=*last).contains(&now) {
+                continue;
+            }
+            for k in keys.chars() {
+                match k {
+                    'U' => out.stick[1] += 1.0,
+                    'D' => out.stick[1] -= 1.0,
+                    'R' => out.stick[0] += 1.0,
+                    'L' => out.stick[0] -= 1.0,
+                    'E' => {
+                        out.held |= 0x20;
+                        out.confirm |= now == *first;
+                    }
+                    'B' => {
+                        out.held |= 0x40;
+                        out.cancel |= now == *first;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
     }
 }
