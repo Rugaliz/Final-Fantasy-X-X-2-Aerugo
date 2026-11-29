@@ -201,6 +201,7 @@ impl Chr {
     }
 }
 
+pub mod cloth;
 pub mod elements;
 
 /// The character engine's π (3.141592 as a float).
