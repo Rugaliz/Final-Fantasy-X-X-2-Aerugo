@@ -330,6 +330,48 @@ pub(crate) fn save_joined(save: &[u8], slot: usize) -> bool {
     save.u8_at(save::RECORDS + slot * save::RECORD_SIZE + save_record::PARTY_FLAGS) & 1 != 0
 }
 
+/// 7869b0(slot, on) (stat 0x14d's write): a character joins (`on` bit 0: the record's party bits 0 and 4) the
+/// save's party, its equipment shown again (MsChangeWeaponInvisible(…, 0)), the first free place of the reserve
+/// taking it (characters below 8 not already listed); or, unless it must stay (+0x2c bit 1), leaves it (bit 0
+/// off, its place in the lists 0xff). Then MsDebugFullMember: whether no member has +0x4e bit 1 (DAT a9d7).
+pub(super) fn party_join(globals: &mut super::natives::BattleGlobals, save: &mut [u8], slot: u8, on: i32) {
+    let base = save::RECORDS + usize::from(slot) * save::RECORD_SIZE;
+    let flags = base + save_record::PARTY_FLAGS;
+    let lists = save::PARTY;
+    if on == 0 {
+        if save.u8_at(flags) >> 1 & 1 == 0 {
+            save.set_u8(flags, save.u8_at(flags) & 0xfe);
+            if let Some(i) = (0..0x14).find(|&i| save.u8_at(lists + i) == slot) {
+                save.set_u8(lists + i, 0xff);
+            }
+        }
+    } else {
+        if slot < 7 {
+            for at in [save_record::WEAPON, save_record::ARMOUR] {
+                let e = save.u8_at(base + at);
+                if e != 0xff {
+                    let number = if e as usize > 199 { 0 } else { usize::from(e) };
+                    let at = save::EQUIPMENT + number * save::EQUIPMENT_SIZE + 3;
+                    save.set_u8(at, save.u8_at(at) & !2);
+                }
+            }
+        }
+        let bit = (on & 1) as u8;
+        save.set_u8(flags, save.u8_at(flags) & 0xee | bit | bit << 4);
+        if slot < 8 && !(0..0x14).any(|i| save.u8_at(lists + i) == slot) {
+            let reserve = save::RESERVE_ORDER;
+            if let Some(i) = (0..0x11).find(|&i| save.u8_at(reserve + i) == 0xff) {
+                save.set_u8(reserve + i, slot);
+            }
+        }
+    }
+    // MsDebugFullMember.
+    globals.members_free = (0..0x12).all(|k| {
+        let rec = save::RECORDS + k * save::RECORD_SIZE;
+        !save_joined(save, k) || save.u8_at(rec + 0x4e) & 2 == 0
+    });
+}
+
 /// MsGetRamChrSummon: an aeon by its ply_rom flags (+0x590 bit 2).
 fn is_aeon(records: &Records, slot: usize) -> bool {
     records.get(slot).u8_at(r::ROM_FLAGS) >> 2 & 1 != 0

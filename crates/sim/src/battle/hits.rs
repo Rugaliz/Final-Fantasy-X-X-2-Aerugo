@@ -1282,11 +1282,10 @@ fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit:
     if (now ^ before) & 1 != 0 && super::turn_status::alive_change(rec, special) {
         super::turn_status::relife_body(b, target);
     }
-    let rec = b.records.get_mut(target);
     if (now ^ before) >> 2 & 1 != 0 {
-        log::error!("GAP: battle petrification's change (78e150) is not ported");
+        petrify_change(b, target);
     }
-    if (rec.u8_at(0x617) ^ second_before) & 1 != 0 {
+    if (b.records.get(target).u8_at(0x617) ^ second_before) & 1 != 0 {
         status2_bit8_change(b, target);
     }
     if (now ^ before) >> 11 & 1 != 0 {
@@ -1718,6 +1717,47 @@ fn set_death(b: &mut Battle, slot: usize) {
         b.records.get_mut(slot).set_u8(0x436, 0);
     }
     log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
+}
+
+/// 78e150: petrification changed on a record with a body: on, its sound (0x59), its push weight −1, those
+/// bound to it lose status bit 10 (78d4e0) and with no HP left status word 2 bit 8; off, MsSetEternalRelife
+/// (+0x3b: status word 2 bit 9), its weight back (+0x4dc) and its auto-statuses again.
+fn petrify_change(b: &mut Battle, slot: usize) -> bool {
+    if b.bodies.get(slot).is_none() {
+        return false;
+    }
+    if b.records.get(slot).u16_at(r::STATUS) & 4 != 0 {
+        super::natives::reg_sound(b, slot as u8, 0x59);
+        if let Some(body) = b.bodies.get_mut(slot) {
+            body.chr.set_f32(crate::chr::PUSH_WEIGHT, -1.0);
+        }
+        for s in 0..r::FULL_SLOTS {
+            let rec = b.records.get_mut(s);
+            if rec.u16_at(r::STATUS) & 0x400 != 0 && usize::from(rec.u8_at(0x5c4)) == slot {
+                let v = rec.u16_at(r::STATUS) & 0xfbff;
+                rec.set_u16(r::STATUS, v);
+            }
+        }
+        let rec = b.records.get_mut(slot);
+        if rec.i32_at(r::HP) < 1 {
+            let v = rec.u16_at(r::STATUS2) | 0x100;
+            rec.set_u16(r::STATUS2, v);
+        }
+        return true;
+    }
+    let rec = b.records.get_mut(slot);
+    if rec.u8_at(0x3b) != 0 {
+        let v = rec.u16_at(r::STATUS2) | 0x200;
+        rec.set_u16(r::STATUS2, v);
+    }
+    let w = rec.f32_at(r::WEIGHT);
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_f32(crate::chr::PUSH_WEIGHT, w);
+    }
+    let rec = b.records.get_mut(slot);
+    super::turn_status::reset_auto_status(rec);
+    super::setup::set_auto_status(rec);
+    false
 }
 
 /// 7891b0: status word 2 bit 8 changed: set, the record leaves the battle (MsSetEscapeFlag 1); cleared, it

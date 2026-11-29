@@ -194,6 +194,8 @@ pub struct BattleGlobals {
     pub hold_switch: bool,
     /// The battle event running is one of 8–0x17 (DAT a8e5, 7981e0).
     pub event_late: bool,
+    /// No joined member has +0x4e bit 1 (DAT a9d7, MsDebugFullMember).
+    pub members_free: bool,
     /// Gaps already reported once.
     pub gaps: std::collections::BTreeSet<&'static str>,
     /// Stat ids already reported as not ported.
@@ -292,6 +294,7 @@ impl Default for BattleGlobals {
             script_buffer: None,
             hold_switch: false,
             event_late: false,
+            members_free: false,
             gaps: Default::default(),
             reported: Default::default(),
         }
@@ -1228,11 +1231,7 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
                     if bit == 0 && b.records.get(s).u8_at(r::DEATH_STATE) == 0 { 1 } else { i32::from(bit) };
                 super::bodies::set_body_hit(b, s, 3, on);
             }
-            0x14d => {
-                log::error!(
-                    "GAP: battle stat 0x14d (write: a party member joins or leaves the save, 7869b0) is not ported"
-                );
-            }
+            0x14d => super::setup::party_join(&mut b.globals, save, s as u8, value),
             0x14e => {
                 let rec = b.records.get_mut(s);
                 rec.set_u8(0x3b, bit);
