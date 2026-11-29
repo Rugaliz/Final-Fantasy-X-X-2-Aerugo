@@ -1564,6 +1564,18 @@ impl FieldView {
             None if self.game => {}
             None => scene.background = [0.05, 0.05, 0.08],
         }
+        // The game screen with no camera set: the original's camera is then at the origin looking at itself
+        // (its eye and focus both (0, 0, 0): loopdemo's first 250 frames in the recorded runs) and its frame
+        // shows no scene, black (the attract demo's first credits are on black in the capture). Nothing of the
+        // scene is drawn and the background is black; the viewer's orbit camera does not stand in.
+        let no_camera = self.game
+            && match (cam_eye, cam_focus) {
+                (Some(eye), Some(focus)) => eye == focus,
+                _ => true,
+            };
+        if no_camera {
+            scene.background = [0.0; 3];
+        }
         // Scene time: the event's ticks at 30 a second, plus the share of the next.
         scene.time = (snap.tick as f32 + alpha) / 30.0;
         let cl = crate::assets::character_light(
@@ -1670,12 +1682,12 @@ impl FieldView {
             .collect();
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
-            map: s.map_model.as_deref(),
+            map: s.map_model.as_deref().filter(|_| !no_camera),
             map_poses: &geometry.map_poses,
             texture_animations: geometry.texture_animations.as_ref(),
-            models: &layers,
-            actors: &actors,
-            vfx: &geometry.vfx,
+            models: if no_camera { &[] } else { &layers },
+            actors: if no_camera { &[] } else { &actors },
+            vfx: if no_camera { &[] } else { &geometry.vfx },
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
                 map_id: snap.map_id,
