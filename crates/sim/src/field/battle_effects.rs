@@ -339,6 +339,18 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }
+    fn chr_hold(&mut self, handle: u32, on: bool) -> bool {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return false };
+        let held = body.chr.u8(0x180);
+        if on {
+            body.chr.set_u8(0x180, held | 1);
+        } else {
+            let v = body.chr.u32(0x820) | 4;
+            body.chr.set_u32(0x820, v);
+            body.chr.set_u8(0x180, held & !1);
+        }
+        held & 1 != 0
+    }
     fn chr_bit13(&mut self, handle: u32, on: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             let v = body.chr.u32(0x194) & !0x2000 | u32::from(on) << 13;

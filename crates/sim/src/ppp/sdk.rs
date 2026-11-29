@@ -171,6 +171,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_random(&mut self) -> u32;
     /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
     fn set_place(&mut self, slot: u8, p: [f32; 4]);
+    /// 82ba30(handle, on, 1): a body's hold bit 0 (+0x180; letting go also re-blends, +0x820 bit 2); the old bit.
+    fn chr_hold(&mut self, handle: u32, on: bool) -> bool {
+        let _ = (handle, on);
+        log::error!("GAP: 82ba30 (a body's hold bit) has no engine here");
+        false
+    }
     /// 82eb60(handle, on): a body's +0x194 bit 13.
     fn chr_bit13(&mut self, handle: u32, on: bool) {
         let _ = (handle, on);

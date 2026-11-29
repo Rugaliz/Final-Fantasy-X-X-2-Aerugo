@@ -2841,7 +2841,8 @@ pub fn run(
         // remaster's rule for battle 0x01050032 with magics 0x94 / 0x253 (a body of id 2 hidden, DAT c64cdc); outside
         // a battle the body's effect hide; 2 / 3 the bind caster's effect hide off / on; 6 / 7 the body's +0x194
         // bit 13 off / on (82eb60); 9 / a the target shown / hidden; b every other body not among the bind's targets
-        // hidden. (4 / 5: in a battle 796680, 8: 82b2c0's motion, not ported.)
+        // hidden; 4 / 5 every body shown / hidden (in a battle 796680, else the effect hide); 8 the body's hold
+        // bit.
         0x97 => {
             let slot = m.u8(obj + object::TARGET);
             let handle = machine.chr(slot, api);
@@ -2917,21 +2918,44 @@ pub fn run(
                     pc + 2
                 }
                 k @ (0x4000 | 0x5000) => {
+                    let on = k == 0x4000;
                     if in_battle {
-                        log::error!(
-                            "GAP: ET opcode 97 {:x}: the battle's hide of all (796680) is not ported",
-                            k >> 12
-                        );
+                        // 796680: every party slot (0–0x11) and monster slot (0x14–0x1b) shown or hidden (part 2).
+                        for s in (0..0x12u8).chain(0x14..0x1c) {
+                            a.set_visible(s, 2, u8::from(on));
+                        }
                     } else {
-                        log::error!(
-                            "GAP: ET opcode 97 {:x}: the field bodies' effect hide is not ported",
-                            k >> 12
-                        );
+                        // Every body's effect hide (by the word's bit 12).
+                        for s in 0..0x20u8 {
+                            let h = machine.chr(s, api);
+                            if h != 0
+                                && let Some(a) = api.as_deref_mut()
+                            {
+                                a.hide_effect(h, !on);
+                            }
+                        }
                     }
                     pc + 2
                 }
+                // 8: the body's hold bit (82b2c0 → 82ba30) by an s16 below 2 (the old bit into the float at the
+                // object's byte 4 when not 0), else by that float.
                 0x8000 => {
-                    log::error!("GAP: ET opcode 97 8: 82b2c0 (the body's motion by the s16) is not ported");
+                    let k = s16(m, pc, 2);
+                    let at = u32::from(m.u8(pc + 4));
+                    if a.battle_label() == 0x0237_0000 {
+                        log::error!(
+                            "GAP: ET opcode 97 8: 82b2c0's rule for battle 0x02370000 (+0xfaf4 0x21e8) is not ported"
+                        );
+                    }
+                    if k < 2 {
+                        let old = a.chr_hold(handle, k != 0);
+                        if at != 0 {
+                            m.set_f32(obj + at, f32::from(u8::from(old)));
+                        }
+                    } else {
+                        let v = ftol(m.f32(obj + at));
+                        a.chr_hold(handle, v != 0);
+                    }
                     pc + 6
                 }
                 _ => pc,
