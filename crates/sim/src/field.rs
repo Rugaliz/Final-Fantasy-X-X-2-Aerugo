@@ -1080,7 +1080,7 @@ pub struct FieldState {
     pub input: Input,
     /// Worker the player controls.
     pub player: Option<usize>,
-    pub ground: Option<Ground>,
+    pub ground: Option<std::sync::Arc<Ground>>,
     /// The character engine's walk mesh (the map package's, page by page).
     pub walk_mesh: Option<walk_mesh::WalkMesh>,
     /// The map's fog from its PS2 map package (the scripts may change it).
@@ -2697,7 +2697,7 @@ impl FieldState {
         if let (Some(p), Some(d)) = (page, &self.map_package)
             && let Some(g) = Ground::from_walk_mesh_page(d, p as usize)
         {
-            self.ground = Some(g);
+            self.ground = Some(std::sync::Arc::new(g));
             self.walk_mesh = walk_mesh::WalkMesh::from_map_package(d, p as usize);
             self.forget_triangles();
         }
@@ -3186,7 +3186,7 @@ impl Event {
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
         if let Some(d) = vpa.and_then(|p| vfs.read(&p).ok()) {
-            state.ground = Ground::from_walk_mesh(&d);
+            state.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
             state.walk_mesh = walk_mesh::WalkMesh::from_map_package(&d, 0);
             state.forget_triangles();
             state.map_fog = MapFog::from_map_package(&d);
@@ -6515,10 +6515,10 @@ mod tests {
         let mut state = FieldState {
             actors: vec![Actor::default()],
             player: Some(0),
-            ground: Some(Ground::new(vec![
+            ground: Some(std::sync::Arc::new(Ground::new(vec![
                 [[-100.0, 0.0, -100.0], [100.0, 0.0, -100.0], [100.0, 0.0, 100.0]],
                 [[-100.0, 0.0, -100.0], [100.0, 0.0, 100.0], [-100.0, 0.0, 100.0]],
-            ])),
+            ]))),
             user_control: true,
             ..FieldState::default()
         };

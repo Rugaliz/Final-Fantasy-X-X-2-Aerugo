@@ -443,7 +443,7 @@ impl FieldView {
                 .and_then(|d| Cluster::parse(d).map_err(|e| e.to_string()))
             && let Ok(model) = aerugo_formats::mesh::read_model(&c)
         {
-            event.state.ground = Some(Ground::from_model(&c, &model));
+            event.state.ground = Some(Arc::new(Ground::from_model(&c, &model)));
         }
         if let Some(m) = &map {
             let (lo, hi) = map_view_bounds(m);
@@ -1364,16 +1364,8 @@ impl FieldView {
         // The scene's models are read on worker threads from the moment they are known: the map and its
         // layers, and each body as the scripts bind it (shown or not yet), so that a body's first draw has only
         // its upload left.
-        let game = s.event.game;
-        let bodies: Vec<String> = s
-            .event
-            .state
-            .actors
-            .iter()
-            .filter(|a| a.model.is_some())
-            .filter_map(|a| a.model_path(game))
-            .collect();
-        let scene_models = s.event.map_model.iter().chain(s.event.map_layers.iter()).chain(bodies.iter());
+        let bound = crate::snapshot::bound_models(&s.event);
+        let scene_models = s.event.map_model.iter().chain(s.event.map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
@@ -1387,8 +1379,10 @@ impl FieldView {
         };
         let response = ui.add(egui::Image::new((id, size)).sense(egui::Sense::click_and_drag()));
         self.orbit.handle(ui, &response);
-        // The step's snapshot: the draw reads the scene's settings from it, not from the game's state.
+        // The step's snapshot: the draw reads the scene's settings and the bodies from it, not from the game's
+        // state.
         let snap = crate::snapshot::SceneSnapshot::of(&s.event);
+        let bodies = crate::snapshot::BodiesSnapshot::of(&s.event);
         let st = &s.event.state;
         if self.follow_player
             && let Some(p) = st.player.and_then(|p| st.actors.get(p))
@@ -1481,45 +1475,40 @@ impl FieldView {
             crate::phyre::field::Lighting { lights: cl.lights, ambient: cl.ambient, shade_coeff: cl.shade };
         // Alpha 0 (native 5033) hides a character as the original does; under 1 it draws blended.
         let mut paths = Vec::new();
-        for (w, a) in st.actors.iter().enumerate().filter(|(_, a)| a.visible && a.color[3].value > 0.0) {
-            let (Some(id), Some(path)) = (a.model, a.model_path(s.event.game)) else { continue };
-            let (pos, yaw) = view.actors.get(w).copied().unwrap_or((a.pos, a.yaw));
+        for a in &bodies.actors {
+            let (pos, yaw) = view.actors.get(a.worker).copied().unwrap_or((a.pos, a.yaw));
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
-            let scale = st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001);
-            let pose = a.player.as_ref().map(|p| (p.pose(), scale));
-            let event_motion = a.player.as_ref().and_then(|p| p.motion_file).is_some_and(|k| k.0 == 1);
+            let pose = a.pose.clone().map(|p| (p, a.scale));
             let drawn = [pos[0] + a.draw_offset[0], pos[1] + a.draw_offset[1], pos[2] + a.draw_offset[2]];
             let place = character_place(drawn, yaw);
             // The walk-mesh shade is taken where the character is drawn: for an event motion that is where its
             // root (joint 1) has carried it, not the actor's own position.
             let shade = pose
                 .as_ref()
-                .filter(|_| event_motion && a.shade_from_ground)
+                .filter(|_| a.event_motion && a.shade_from_ground)
                 .and_then(|(joints, sc)| {
                     let root = Vec3::from(engine_joint(joints.get(1).copied().flatten()?).translation) * *sc;
-                    st.ground.as_ref().and_then(|g| g.shade_at(place.transform_point3(root).to_array()))
+                    bodies.ground.as_ref().and_then(|g| g.shade_at(place.transform_point3(root).to_array()))
                 })
-                .unwrap_or(a.shade.value);
+                .unwrap_or(a.shade);
             // The remaster's run-time material colour: the character's colour × (shade × 0.85 + 0.15); the
             // colour is also its shade colour.
-            let rgb = [a.color[0].value, a.color[1].value, a.color[2].value];
+            let rgb = a.rgb;
             let k = shade * 0.85 + 0.15;
             let world = crate::phyre::field::character_world(drawn, yaw);
-            let rig = st.model_rigs.get(&id).cloned().flatten();
-            let (parts, all_skinned) = match &rig {
+            let (parts, all_skinned) = match &a.rig {
                 Some(r) => (rig_parts(r, pose.as_ref(), world), r.skinned.iter().all(|&s| s)),
                 None => (Vec::new(), false),
             };
-            let caster = caster_source(st, w, id, path.as_str(), a.shade.value);
             paths.push((
-                path,
+                a.path.clone(),
                 (world, parts, all_skinned),
                 pose,
                 rgb,
                 k,
-                a.color[3].value.min(1.0),
-                (st.model_faces.get(&id).and_then(|f| f.1.as_deref()), a.face_layers.as_slice()),
-                caster,
+                a.alpha,
+                (a.face.as_deref(), a.face_layers.as_slice()),
+                a.caster.clone(),
             ));
         }
         let poses: Vec<_> = paths
@@ -1777,45 +1766,6 @@ impl FieldView {
 
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
 /// before.
-/// Ids that never cast a shadow.
-const NO_SHADOW: [u16; 9] = [0x106a, 0x106d, 0x1077, 0x1088, 0x1083, 0x1089, 0x108c, 0x109f, 0x3016];
-
-/// A character's shadow-manager values when it casts this frame: in use and shown (+0x198 bit 0x10), not in
-/// motion modes 2 or 3, its shadow type (+0x183, after the hand-off's per-model rules for this map) 1 or 3,
-/// and not one of the ids that never cast. The scale is the root's second column's length × 1000.
-fn caster_source(
-    st: &aerugo_sim::field::FieldState,
-    w: usize,
-    id: u16,
-    path: &str,
-    shade: f32,
-) -> Option<crate::phyre::field::CasterSource> {
-    let ch = st.chrs.get(w)?.as_ref()?;
-    if ch.u8(2) == 0 || ch.u32(0x198) & 0x10 == 0 || matches!(ch.u8(0x186), 2 | 3) || NO_SHADOW.contains(&id)
-    {
-        return None;
-    }
-    let map = st.map_id;
-    let mut kind = ch.u8(0x183);
-    let model = ch.u16(0);
-    if matches!(model, 0x5009 | 0x500a | 0x501d | 0x5034 | 0x5055 | 0x5056)
-        || (model == 0x5033 && map != 0x200f)
-        || (model == 0x4029 && map != 0xfc1 && map != 0x1c36)
-    {
-        kind = 1;
-    }
-    if kind != 1 && kind != 3 {
-        return None;
-    }
-    let root = st.chr_frames.get(w).cloned().flatten()?.world;
-    let scale = (((f64::from(root[4]) * f64::from(root[4]) + f64::from(root[5]) * f64::from(root[5]))
-        + f64::from(root[6]) * f64::from(root[6]))
-    .sqrt()
-        * 1000.0) as f32;
-    let name = path.rsplit('/').next()?.split('.').next()?.to_owned();
-    Some(crate::phyre::field::CasterSource { key: w, name, id, scale, ground: ch.f32(0x16c), shade })
-}
-
 /// The frame of a game box: deep blue, half see-through, with a light edge (the look of FFX's windows).
 /// The open message windows as the game's 2D layer draws them, for an output of `px` pixels, and which windows
 /// those are. Frame types 0 (system windows), 1 and 2 (dialogue, no frame) are drawn; the shape-built frames of

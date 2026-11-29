@@ -3,9 +3,16 @@
 //! the screen draws from the newest snapshots; a group that has moved no longer reads the state itself.
 //!
 //! Moved so far: the scene's settings (the camera's lens and roll, the fog and background the scripts set, the
-//! lights, the screen's fade passes, the map groups hidden, the scene's identity and time).
+//! lights, the screen's fade passes, the map groups hidden, the scene's identity and time) and the bodies (each
+//! shown character's place, pose, colours, rig, face and shadow values, and the ground they are shaded by).
 
-use aerugo_sim::field::{Event, FieldLights, FogOverride};
+use std::sync::Arc;
+
+use aerugo_sim::field::collision::Ground;
+use aerugo_sim::field::face::{CharFace, FaceLayer};
+use aerugo_sim::field::{ChrRig, Event, FieldLights, FieldState, FogOverride};
+
+use crate::phyre::field::CasterSource;
 
 /// The scene's settings of a step.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,4 +61,108 @@ impl SceneSnapshot {
                 .map_or(0, |b| u32::from(u16::from_le_bytes([b[0], b[1]]))),
         }
     }
+}
+
+/// The models the scripts have bound to bodies (shown or not): their archive paths.
+pub fn bound_models(event: &Event) -> Vec<String> {
+    let game = event.game;
+    event.state.actors.iter().filter(|a| a.model.is_some()).filter_map(|a| a.model_path(game)).collect()
+}
+
+/// A shown character of a step.
+#[derive(Debug, Clone)]
+pub struct BodySnapshot {
+    /// Its worker (the body's index: the key of its place in the view and of its shadow).
+    pub worker: usize,
+    pub path: String,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub draw_offset: [f32; 3],
+    /// The character engine's pose (each PS2 joint the motions set), with the model's translation scale.
+    pub pose: Option<Vec<Option<[f32; 9]>>>,
+    pub scale: f32,
+    /// It plays an event motion (its root carries it), and takes its shade from the ground where it is drawn.
+    pub event_motion: bool,
+    pub shade_from_ground: bool,
+    /// Its shade, colour and alpha (at most 1).
+    pub shade: f32,
+    pub rgb: [f32; 3],
+    pub alpha: f32,
+    pub rig: Option<Arc<ChrRig>>,
+    /// Its face sprites and its face layer stack.
+    pub face: Option<Arc<CharFace>>,
+    pub face_layers: Vec<FaceLayer>,
+    /// What the shadow manager registers for it when it casts.
+    pub caster: Option<CasterSource>,
+}
+
+/// The shown characters of a step, and the ground (the walk mesh's shades).
+#[derive(Debug, Clone, Default)]
+pub struct BodiesSnapshot {
+    pub actors: Vec<BodySnapshot>,
+    pub ground: Option<Arc<Ground>>,
+}
+
+impl BodiesSnapshot {
+    pub fn of(event: &Event) -> BodiesSnapshot {
+        let st = &event.state;
+        let mut actors = Vec::new();
+        // Alpha 0 (native 5033) hides a character as the original does.
+        for (w, a) in st.actors.iter().enumerate().filter(|(_, a)| a.visible && a.color[3].value > 0.0) {
+            let (Some(id), Some(path)) = (a.model, a.model_path(event.game)) else { continue };
+            let caster = caster_source(st, w, id, path.as_str(), a.shade.value);
+            actors.push(BodySnapshot {
+                worker: w,
+                pos: a.pos,
+                yaw: a.yaw,
+                draw_offset: a.draw_offset,
+                pose: a.player.as_ref().map(|p| p.pose()),
+                scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
+                event_motion: a.player.as_ref().and_then(|p| p.motion_file).is_some_and(|k| k.0 == 1),
+                shade_from_ground: a.shade_from_ground,
+                shade: a.shade.value,
+                rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
+                alpha: a.color[3].value.min(1.0),
+                rig: st.model_rigs.get(&id).cloned().flatten(),
+                face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
+                face_layers: a.face_layers.clone(),
+                caster,
+                path,
+            });
+        }
+        BodiesSnapshot { actors, ground: st.ground.clone() }
+    }
+}
+
+/// Ids that never cast a shadow.
+const NO_SHADOW: [u16; 9] = [0x106a, 0x106d, 0x1077, 0x1088, 0x1083, 0x1089, 0x108c, 0x109f, 0x3016];
+
+/// A character's shadow-manager values when it casts this frame: in use and shown (+0x198 bit 0x10), not in
+/// motion modes 2 or 3, its shadow type (+0x183, after the hand-off's per-model rules for this map) 1 or 3,
+/// and not one of the ids that never cast. The scale is the root's second column's length × 1000.
+fn caster_source(st: &FieldState, w: usize, id: u16, path: &str, shade: f32) -> Option<CasterSource> {
+    let ch = st.chrs.get(w)?.as_ref()?;
+    if ch.u8(2) == 0 || ch.u32(0x198) & 0x10 == 0 || matches!(ch.u8(0x186), 2 | 3) || NO_SHADOW.contains(&id)
+    {
+        return None;
+    }
+    let map = st.map_id;
+    let mut kind = ch.u8(0x183);
+    let model = ch.u16(0);
+    if matches!(model, 0x5009 | 0x500a | 0x501d | 0x5034 | 0x5055 | 0x5056)
+        || (model == 0x5033 && map != 0x200f)
+        || (model == 0x4029 && map != 0xfc1 && map != 0x1c36)
+    {
+        kind = 1;
+    }
+    if kind != 1 && kind != 3 {
+        return None;
+    }
+    let root = st.chr_frames.get(w).cloned().flatten()?.world;
+    let scale = (((f64::from(root[4]) * f64::from(root[4]) + f64::from(root[5]) * f64::from(root[5]))
+        + f64::from(root[6]) * f64::from(root[6]))
+    .sqrt()
+        * 1000.0) as f32;
+    let name = path.rsplit('/').next()?.split('.').next()?.to_owned();
+    Some(CasterSource { key: w, name, id, scale, ground: ch.f32(0x16c), shade })
 }
