@@ -339,6 +339,9 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }
+    fn shadow_part(&mut self, slot: u8, v: u8) {
+        crate::battle::bodies::set_shadow_part_all(self.b, usize::from(slot), 2, v);
+    }
     fn set_place_xz(&mut self, slot: u8, x: f32, z: f32) {
         if let Some(body) =
             self.b.bodies.get_mut(usize::from(slot)).filter(|_| usize::from(slot) < r::FULL_SLOTS)

@@ -2680,6 +2680,121 @@ pub fn run(
             }
             pc + 6
         }
+        // 81 (819af0): the object's floats +0x30..+0x4c (u16 bits 0–7) times a factor of its body: 0 its larger of
+        // height and width / 18 (800c10), 2 its y scale (795720 into registers 0–2; 1 outside a battle), 4 its
+        // width / 6 (800cd0); with 0x1000 only +0x40..+0x48 (bits 4–6), times 16. (Field bodies' sizes are not
+        // ported.)
+        0x81 => {
+            let bits = m.u16(pc + 2);
+            let slot = m.u8(obj + object::TARGET);
+            let in_battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+            let Some(a) = api.as_deref() else {
+                log::error!("GAP: ET opcode 81 outside the battle (the field bodies' sizes) is not ported");
+                return Some(pc + 4);
+            };
+            let k = match word & 0xe000 {
+                0 | 0x4000 if !in_battle => {
+                    log::error!(
+                        "GAP: ET opcode 81: a field body's size (MsGetChrHeight, 82ad70) is not ported"
+                    );
+                    return Some(pc + 4);
+                }
+                0 => {
+                    let (h, w) = (a.chr_height(slot), a.reach(slot));
+                    if h < w { (f64::from(w) / 18.0) as f32 } else { (f64::from(h) / 18.0) as f32 }
+                }
+                0x2000 if !in_battle => 1.0,
+                0x2000 => {
+                    if slot <= 0x1e {
+                        let handle = machine.chr(slot, api);
+                        let sc = api.as_deref().map_or([0.0; 3], |a| a.chr_scale(handle, slot, true));
+                        for (k, v) in sc.iter().enumerate() {
+                            m.set_f32(ctx + 4 * k as u32, *v);
+                        }
+                    }
+                    m.f32(ctx + 4).abs()
+                }
+                0x4000 => (f64::from(a.reach(slot)) / 6.0) as f32,
+                k => {
+                    log::error!(
+                        "GAP: ET opcode 81 mode {k:#x} (the original multiplies by its pc) is not one it has"
+                    );
+                    return Some(pc + 4);
+                }
+            };
+            let d = f64::from;
+            if word & 0x1000 == 0 {
+                for bit in 0..8u32 {
+                    if bits >> bit & 1 != 0 {
+                        let at = obj + 0x30 + bit * 4;
+                        m.set_f32(at, (d(m.f32(at)) * d(k)) as f32);
+                    }
+                }
+            } else {
+                let k16 = (d(k) * 16.0) as f32;
+                for bit in 4..7u32 {
+                    if bits >> bit & 1 != 0 {
+                        let at = obj + 0x30 + bit * 4;
+                        m.set_f32(at, m.f32(at) * k16);
+                    }
+                }
+            }
+            pc + 4
+        }
+        // ope_weapon_shadow (85): 2 the body's after-image (op_et_weapon_afterimage; its id at +0xa8; instance 0
+        // counts it at its header +0x38), 3 that after-image ends (MsResetAfterImage), 6 / 7 shadow part 2 of the
+        // body 2 / 0 (7962b0). The weapon trail's buffers (0, 1: op_2point_shadow) and the weapons' detaching
+        // (4, 5: the weapon models) are the renderer's and the weapon models'.
+        0x85 => {
+            let slot = m.u8(obj + object::TARGET);
+            match word >> 12 {
+                2 => {
+                    let handle = machine.chr(slot, api);
+                    let id = api.as_deref_mut().map_or(0, |a| a.after_image(handle));
+                    m.set_u32(obj + 0xa8, id);
+                    let head = ctx + frame::HEADER;
+                    if m.u32(head + header::SELF) == machine.instances[0] {
+                        let v = m.u16(head + 0x38).wrapping_add(1);
+                        m.set_u16(head + 0x38, v);
+                    }
+                    pc + 0x12
+                }
+                3 => {
+                    let id = m.u32(obj + 0xa8);
+                    if let Some(a) = api.as_deref_mut() {
+                        a.after_image_off(id);
+                    }
+                    pc + 2
+                }
+                6 | 7 => {
+                    if let Some(a) = api.as_deref_mut() {
+                        a.shadow_part(slot, if word >> 12 == 6 { 2 } else { 0 });
+                    }
+                    pc + 2
+                }
+                0 => {
+                    log::error!(
+                        "GAP: ET opcode 85 0: the weapon trail's buffer (op_2point_shadow) is the renderer's"
+                    );
+                    pc + 8
+                }
+                // (1 runs each frame after 0, whose gap is loud.)
+                1 => {
+                    log::trace!(
+                        "ET: opcode 85 1: the weapon trail's frame (op_2point_shadow) is the renderer's"
+                    );
+                    pc + 2
+                }
+                4 | 5 => {
+                    log::error!(
+                        "GAP: ET opcode 85 {:x}: detaching a weapon (MsDetachWeapon: the weapon models)",
+                        word >> 12
+                    );
+                    pc + 2
+                }
+                _ => pc,
+            }
+        }
         // opu_motion (3f): the locked body's motions.
         // opf_rel (40): the object's colour (+0xc8, bytes) from four floats by the word's top nibble: 0 / 4 object
         // u16's +0x40 / +0x30 vector, 1 its +0x40 scaled by its w, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with
