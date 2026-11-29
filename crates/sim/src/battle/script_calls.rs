@@ -181,6 +181,126 @@ pub fn spline_move(b: &mut Battle, spline: usize, slot: usize, frames: u16, spee
     }
 }
 
+/// 7c25e0(a, b, wb, wa): the point between `a` and `b`, `b` weighted by `wb` and `a` by `wa` (over their sum);
+/// w is a's. Each value the original stores is single.
+fn weighted(a: Vec4, b: Vec4, wb: f32, wa: f32) -> Vec4 {
+    let d = |x: f32| f64::from(x);
+    let k = (1.0 / d((d(wa) + d(wb)) as f32)) as f32;
+    let e = [(d(b[0]) * d(wb)) as f32, (d(b[1]) * d(wb)) as f32, (d(wb) * d(b[2])) as f32];
+    [
+        (d(k) * (d(e[0]) + d(a[0]) * d(wa))) as f32,
+        ((d(e[1]) + d(a[1]) * d(wa)) * d(k)) as f32,
+        (d(k) * (d(e[2]) + d(wa) * d(a[2]))) as f32,
+        a[3],
+    ]
+}
+
+/// MsGetMoveTargetPos (7c45e0)(a, b, len): the vector from `b` to `a` cut to `len` (none when they meet); w is
+/// a's.
+fn toward(a: Vec4, b: Vec4, len: f32) -> Vec4 {
+    let d = |x: f32| f64::from(x);
+    let v = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (y2, z2) = ((d(v[1]) * d(v[1])) as f32, (d(v[2]) * d(v[2])) as f32);
+    let sq = (d((d(z2) + d(y2)) as f32) + d(v[0]) * d(v[0])) as f32;
+    let k = if sq.abs() == 0.0 { 0.0 } else { (1.0 / d(sq).sqrt()) as f32 };
+    [
+        (d(len) * d(k) * d(v[0])) as f32,
+        (d(v[1]) * d(k) * d(len)) as f32,
+        (d(len) * d(k) * d(v[2])) as f32,
+        a[3],
+    ]
+}
+
+/// 7b78c0(slot): the ball spline (spline 2) from the ball's start (+0x390): +0x420 2 / 3, the ball comes back
+/// to its thrower's (+0x14) hand (option point 0xb) in a rising arc of 7 points (3 once 8 frames or fewer are
+/// left); 0 / 1, it flies to the thrower's first target (where it will be, 7a9ac0 0xc, plus the targets' option
+/// point 0x10; on a miss, result 1, it stops short by the move's distance and drops to the target's ground) or,
+/// thrown at the thrower itself with +0x420 0, 40 ahead of it at its ground, in a falling arc of 7 points.
+fn ball_spline(b: &mut Battle, slot: usize) {
+    let lead = usize::from(b.records.get(slot).u8_at(0x14));
+    b.globals.spline_counts[2] = 0;
+    let lead_targets = b.records.get(lead).u32_at(r::TARGETS);
+    let first = (0..r::FULL_SLOTS).find(|&t| lead_targets >> t & 1 != 0);
+    let result = first.map_or(0, |t| super::hits::damage_result(b, lead, t).0);
+    let rec = b.records.get(slot);
+    let start = [rec.f32_at(0x390), rec.f32_at(0x394), rec.f32_at(0x398), rec.f32_at(0x39c)];
+    let state = rec.u8_at(0x420);
+    let add = |b: &mut Battle, p: Vec4| spline_add(b, 2, 0, 0, Some(p));
+    match state {
+        0 | 1 => {}
+        2 | 3 => {
+            add(b, start);
+            add(b, start);
+            let hand =
+                if b.bodies.get(lead).is_some() { places::option_point(b, lead, 0xb) } else { [0.0; 4] };
+            let frames = b.records.get(slot).u16_at(0x45a);
+            let mut step = 1.1f32;
+            let mut rise = (-1 - i32::from(frames / 3)) as f32;
+            let fall = (f64::from(-rise) * 0.25) as f32;
+            let (mut t, mut lift) = (0.0f32, 0.0f32);
+            for _ in 0..7 {
+                t += step;
+                lift += rise;
+                rise += fall;
+                let rest = 10.0 - t;
+                let mut p = weighted(start, hand, t, rest);
+                p[1] += lift;
+                add(b, p);
+                step = (f64::from(step) - 0.001) as f32;
+            }
+            add(b, hand);
+            add(b, hand);
+            let rec = b.records.get_mut(slot);
+            if i32::from(rec.u16_at(0x45a)) - i32::from(rec.u16_at(0x452)) < 8 {
+                rec.set_u8(0x420, 3);
+            }
+            return;
+        }
+        _ => return,
+    }
+    let special = b.special();
+    let mut ground_of = None;
+    let mut target;
+    if first == Some(lead) && state == 0 {
+        target = places::chr_place(b, lead);
+        let facing = places::facing(b, lead).unwrap_or(0.0);
+        target = places::add(target, places::from_polar(None, facing, 0.0, 40.0));
+        if !special {
+            ground_of = Some(lead);
+        }
+    } else {
+        let (p, short) = places::move_point(b, slot, 0xc);
+        target = places::add(p, b.globals.ball_target);
+        if result == 1 {
+            target = places::add(target, toward(start, target, short));
+            if !special {
+                ground_of = Some(first.unwrap_or(0xff));
+            }
+        }
+    }
+    if let Some(g) = ground_of {
+        target[1] = match b.bodies.get(g) {
+            Some(body) if has_record(g) => body.chr.f32(crate::chr::GROUND),
+            _ => 0.0,
+        };
+    }
+    add(b, start);
+    add(b, start);
+    let mut step = 1.3f32;
+    let mut t = 0.0f32;
+    for k in (1..=7).rev() {
+        t += step;
+        let rest = 10.0 - t;
+        let mut p = weighted(start, target, t, rest);
+        let y = p[1];
+        p[1] = ((f64::from(start[1] - y) * f64::from(k as f32)) * 0.03125 + f64::from(y)) as f32;
+        add(b, p);
+        step = (f64::from(step) - 0.001) as f32;
+    }
+    add(b, target);
+    add(b, target);
+}
+
 /// The item counts of the inventory (save +0x3ecc ids, +0x40cc counts).
 fn item_slot(save: &[u8], id: u32) -> Option<usize> {
     use crate::items::offset;
@@ -2165,7 +2285,7 @@ fn register_more(n: &mut Natives<Battle>) {
             let rec = b.records.get_mut(s);
             rec.set_u16(0x45a, frames);
             rec.set_u16(0x452, 0);
-            log::error!("GAP: battle the ball spline's points (7b78c0) are not ported");
+            ball_spline(b, s);
             spline_move(b, 2, s, frames, speed, turn);
             b.records.get_mut(s).set_u16(0x452, 1);
             int(0)
