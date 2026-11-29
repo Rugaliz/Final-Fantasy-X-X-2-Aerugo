@@ -36,6 +36,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0415 => m0415(c, f, t),
         Dll::M0384 => spray(c, &SPRAY_0384, f, t),
         Dll::M0535 => spray(c, &SPRAY_0535, f, t),
+        Dll::M0421 => spray(c, &SPRAY_0421, f, t),
     };
     if done {
         return true;
@@ -3034,10 +3035,16 @@ struct Spray {
     part_element: u32,
     part_place: Option<[u32; 2]>,
     part_scale: u32,
+    /// 0421: the targets' point 0 in battle 0x238 / 0 (else 6), a vibration with the first sound.
+    label_point: bool,
+    vibrate: bool,
     fns: SprayFns,
 }
 
 struct SprayFns {
+    /// The main steps after the set-up: ready, the first motion, the start, the second and third motions, the
+    /// finish.
+    main: [u32; 6],
     first_wait: u32,
     ready_wait: u32,
     wait_motion: u32,
@@ -3082,7 +3089,10 @@ const SPRAY_0384: Spray = Spray {
     part_element: 0x49,
     part_place: Some([0x4060_0000, 0x3f00_0000]),
     part_scale: 0x3e4c_cccd,
+    label_point: false,
+    vibrate: false,
     fns: SprayFns {
+        main: [0x1000_1250, 0x1000_12a0, 0x1000_12f0, 0x1000_13b0, 0x1000_1400, 0x1000_1460],
         first_wait: 0x1000_2d70,
         ready_wait: 0x1000_2d90,
         wait_motion: 0x1000_2d30,
@@ -3128,7 +3138,10 @@ const SPRAY_0535: Spray = Spray {
     part_element: 0x48,
     part_place: None,
     part_scale: 0x3dcc_cccd,
+    label_point: false,
+    vibrate: false,
     fns: SprayFns {
+        main: [0x1000_1250, 0x1000_12a0, 0x1000_12f0, 0x1000_13b0, 0x1000_1400, 0x1000_1460],
         first_wait: 0x1000_2d30,
         ready_wait: 0x1000_2d50,
         wait_motion: 0x1000_2cf0,
@@ -3148,13 +3161,62 @@ const SPRAY_0535: Spray = Spray {
     },
 };
 
+const SPRAY_0421: Spray = Spray {
+    count: 0x1008_5810,
+    reach: 0x1008_56b4,
+    frames: 0x1008_5814,
+    height: 0x1008_5818,
+    places: 0x1008_5710,
+    high: 0x1008_5704,
+    low: 0x1008_5700,
+    step: 0x1008_56f8,
+    done: 0x1008_5708,
+    alpha: 0x1008_570c,
+    own: 0x1008_56fc,
+    caught: 0x1008_56b8,
+    extra: None,
+    element: 0xb,
+    from_x: 0.0,
+    div: 38.0,
+    first_end: 0x25,
+    second_end: 0x26,
+    catch_from: 0,
+    catch_distance: 10.0,
+    motions: [0xc0, 0xc1, 0xc2],
+    waits: [0x19, 0x5a],
+    part_element: 0xb,
+    part_place: None,
+    part_scale: 0x3dcc_cccd,
+    label_point: true,
+    vibrate: true,
+    fns: SprayFns {
+        main: [0x1000_1260, 0x1000_12b0, 0x1000_1300, 0x1000_13d0, 0x1000_1420, 0x1000_1480],
+        first_wait: 0x1000_2d50,
+        ready_wait: 0x1000_2d70,
+        wait_motion: 0x1000_2d10,
+        wait_par: 0x1000_2d30,
+        sweep1: 0x1000_1960,
+        sweep2: 0x1000_1b60,
+        catch: 0x1000_1e00,
+        plain: 0x1000_1f00,
+        glow: 0x1000_1f10,
+        glow_end: 0x1000_1fe0,
+        spark: 0x1000_2040,
+        watch: 0x1000_2250,
+        hit: 0x1000_22d0,
+        end: 0x1000_14c0,
+        part: 0x1000_14d0,
+        part_end: 0x1000_15a0,
+    },
+};
+
 /// 100015e0 / 100015c0 (ecx the sprite, edx `k`, xmm1 the heading): a sprite from the attacker's element
 /// (`from_x` out), along the heading (k = 1: a random ±10° and half a step ahead) reaching the farthest target
 /// over the frames, falling by a random 0..15 over them, growing to 1.5 its size.
 fn spray_sprite(c: &mut Ctx, r: &Spray, t: u32, k: i32, angle: f32) {
     let mut a = angle;
     if k != 0 {
-        a = (c.rand() as f32 / 32767.0 * 0.349_065_84 - 0.174_532_92) + a;
+        a += c.rand() as f32 / 32767.0 * 0.349_065_84 - 0.174_532_92;
     }
     let reach = c.f32(r.reach);
     let s = (f64::from(a)).sin() as f32;
@@ -3244,7 +3306,13 @@ fn spray(c: &mut Ctx, r: &Spray, f: u32, t: u32) -> bool {
     let fns = &r.fns;
     match f {
         0x1000_1000 => {
-            c.target_angles(r.element, 0, 6, 1);
+            let point = if r.label_point && c.h.api.as_deref().map_or(0, |a| a.battle_label()) == 0x0238_0000
+            {
+                0
+            } else {
+                6
+            };
+            c.target_angles(r.element, 0, point, 1);
             let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
             c.set_u32(r.count, count as u32);
             let mut spread = 0.0f32;
@@ -3282,18 +3350,18 @@ fn spray(c: &mut Ctx, r: &Spray, f: u32, t: u32) -> bool {
             for i in 0..16 {
                 c.set_u32(r.caught + 4 * i, 0);
             }
-            then_wait(c, t, 0x1000_1250, fns.first_wait);
+            then_wait(c, t, fns.main[0], fns.first_wait);
         }
-        0x1000_1250 => {
+        _ if f == fns.main[0] => {
             c.ready(0);
-            then_wait(c, t, 0x1000_12a0, fns.ready_wait);
+            then_wait(c, t, fns.main[1], fns.ready_wait);
         }
-        0x1000_12a0 => {
+        _ if f == fns.main[1] => {
             let a = c.attacker();
             c.set_motion(a, r.motions[0]);
-            then_count(c, t, 0x1000_12f0, r.waits[0]);
+            then_count(c, t, fns.main[2], r.waits[0]);
         }
-        0x1000_12f0 => {
+        _ if f == fns.main[2] => {
             let a = c.attacker();
             let count = c.u32(r.count) as i32;
             for i in 0..count.max(0) as u32 {
@@ -3301,20 +3369,23 @@ fn spray(c: &mut Ctx, r: &Spray, f: u32, t: u32) -> bool {
                 set_data_word(c, n, 0, i);
             }
             c.sound(0);
+            if r.vibrate {
+                c.vibrate(0, 0);
+            }
             c.create(fns.sweep1);
-            then_motion(c, t, 0x1000_13b0, fns.wait_motion, a);
+            then_motion(c, t, fns.main[3], fns.wait_motion, a);
         }
-        0x1000_13b0 => {
+        _ if f == fns.main[3] => {
             let a = c.attacker();
             c.set_motion(a, r.motions[1]);
-            then_count(c, t, 0x1000_1400, r.waits[1]);
+            then_count(c, t, fns.main[4], r.waits[1]);
         }
-        0x1000_1400 => {
+        _ if f == fns.main[4] => {
             let a = c.attacker();
             c.set_motion(a, r.motions[2]);
-            then_motion(c, t, 0x1000_1460, fns.wait_motion, a);
+            then_motion(c, t, fns.main[5], fns.wait_motion, a);
         }
-        0x1000_1460 => {
+        _ if f == fns.main[5] => {
             c.set_u32(r.done, 1);
             c.end_motion();
             c.set_next(t, fns.end);
