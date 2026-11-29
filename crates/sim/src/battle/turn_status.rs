@@ -156,7 +156,6 @@ pub fn relife(rec: &mut [u8], states: bool, special: bool) {
     rec.set_u8(0x3f4, 0);
     rec.set_u8(0xdec, 0);
     rec.set_u8(0xf5f, 0);
-    log::trace!("battle: MsRelife's model steps (weight, appearing, DAT c90c) are not run");
     if states {
         rec.set_u8(0x43e, 1);
         super::setup::weak_state(rec, special);
@@ -166,11 +165,10 @@ pub fn relife(rec: &mut [u8], states: bool, special: bool) {
 }
 
 /// MsAliveProcess: the knocked-out bit changed: cleared, the record stands (MsRelife); set, its HP is 0.
-/// Whether it stood (its body hit part 3 then goes back on: [`relife_body`]).
+/// Whether it stood (then [`alive_body`]: its body steps and its raise motion entry 10).
 pub fn alive_change(rec: &mut [u8], special: bool) -> bool {
     if rec.u8_at(r::STATUS) & 1 == 0 {
         relife(rec, true, special);
-        log::trace!("battle: the raise motion (7a07b0) is not played");
         true
     } else {
         rec.set_i32(r::HP, 0);
@@ -178,9 +176,23 @@ pub fn alive_change(rec: &mut [u8], special: bool) -> bool {
     }
 }
 
-/// MsRelife's body step: body hit part 3 on (msSetChrBodyHit).
+/// MsRelife's slot and body steps: no longer broken in the stone queue (DAT c90c), its body's push weight its
+/// record's (msSetChrWeight), body hit part 3 on (msSetChrBodyHit).
 pub fn relife_body(b: &mut Battle, slot: usize) {
+    b.globals.stones_broken &= !(1 << (slot & 0x1f));
+    if slot < r::FULL_SLOTS {
+        let w = b.records.get(slot).f32_at(r::WEIGHT);
+        if let Some(body) = b.bodies.get_mut(slot) {
+            body.chr.set_f32(crate::chr::PUSH_WEIGHT, w);
+        }
+    }
     super::bodies::set_body_hit(b, slot, 3, 1);
+}
+
+/// MsAliveProcess's rest once the record stood: [`relife_body`], then its raise motion entry 10 (7a07b0).
+pub fn alive_body(b: &mut Battle, slot: usize) {
+    relife_body(b, slot);
+    b.motion_requests.push(super::moves::Deferred::Entry { slot: slot as u8, entry: 10 });
 }
 
 /// Whether a record regenerates now (+0x612 set, on the field, its gain not 0).
@@ -271,8 +283,17 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
         if rec.u16_at(r::STATUS2) & bit != 0 && rec.u16_at(r::AUTO_STATUSES2) & bit == 0 {
             let v = rec.u16_at(r::STATUS2) & !bit;
             rec.set_u16(r::STATUS2, v);
-            if threat {
-                log::trace!("battle: MsThreatOff's motion for slot {slot:#x} is not played");
+            // MsThreatOff (7af840): one that may (MsCheckSetMotion 1) holds (+0x433) and plays 0x36.
+            if threat && super::moves::check_set_motion(rec, 1) {
+                rec.set_u8(0x433, 1);
+                let q = super::moves::MotionRequest {
+                    slot: slot as u8,
+                    motion: 0x36,
+                    wait: true,
+                    command_wait: 0,
+                    mode: 1,
+                };
+                b.motion_requests.push(super::moves::Deferred::Motion(q));
             }
         }
     }

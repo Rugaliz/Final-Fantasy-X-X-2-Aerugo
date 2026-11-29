@@ -1287,7 +1287,7 @@ fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit:
     rec.set_u8(r::FALLING, falling);
     let now = rec.u16_at(r::STATUS);
     if (now ^ before) & 1 != 0 && super::turn_status::alive_change(rec, special) {
-        super::turn_status::relife_body(b, target);
+        super::turn_status::alive_body(b, target);
     }
     if (now ^ before) >> 2 & 1 != 0 {
         petrify_change(b, target);

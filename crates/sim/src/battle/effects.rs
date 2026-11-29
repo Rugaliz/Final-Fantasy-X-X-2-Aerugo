@@ -793,7 +793,7 @@ fn first_state(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             b.globals.aeon_entering = false;
             super::party::swap_party(b);
         }
-        2 | 3 => log::trace!("battle: DAT ca14 (the return's wait) is not modelled"),
+        2 | 3 => b.globals.return_wait = true,
         8 => share_command(b, slot),
         _ => {}
     }

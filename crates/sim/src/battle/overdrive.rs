@@ -240,7 +240,8 @@ pub fn on_victory(b: &mut Battle, save: &mut [u8]) {
     }
 }
 
-/// 7b13c0, the charge part: a character's turn (slots 0–6): mode 0xd every turn, 0xf while weak, 0x10 alone.
+/// 7b13c0: a character's turn (slots 0–6): mode 0xd every turn, 0xf while weak, 0x10 alone, 0xe under a bad
+/// status.
 pub fn on_turn(b: &mut Battle, save: &mut [u8], slot: usize) {
     if slot > 6 {
         return;
@@ -261,7 +262,20 @@ pub fn on_turn(b: &mut Battle, save: &mut [u8], slot: usize) {
     if others.count() == 0 {
         mode_event(b, save, slot, 0x10, false, 0x10);
     }
-    log::trace!("battle: 7b13c0's other turn-start checks are not ported");
+    // Mode 0xe under a bad status: status bits 1, 3 or 8, the counters +0x608–+0x60a or +0x614, or status word
+    // 2 bit 14.
+    let rec = b.records.get(slot);
+    let status = rec.u16_at(r::STATUS);
+    if status & 10 != 0
+        || status & 0x100 != 0
+        || rec.u8_at(0x608) != 0
+        || rec.u8_at(0x609) != 0
+        || rec.u8_at(0x60a) != 0
+        || rec.u8_at(0x614) != 0
+        || rec.u16_at(r::STATUS2) & 0x4000 != 0
+    {
+        mode_event(b, save, slot, 0xe, false, 0x10);
+    }
 }
 
 /// TOBtlOpenLuluLimitWindow (from 7afc90 for Tidus's and Lulu's techniques, from the effect programs of

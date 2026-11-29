@@ -843,7 +843,7 @@ pub fn effect_end_step(
 }
 
 /// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
-/// state 0 or 6 (+0xdfb). The message timer (DAT c9d1), the return's wait (DAT ca14) and the poisoned record's
+/// state 0 or 6 (+0xdfb). The message timer (DAT c9d1, the messages are not drawn) and the poisoned record's
 /// hold (DAT c9d3) are not modelled. Then its rest ([`finish`]).
 fn effect_end(
     scripts: &mut BattleScripts,
@@ -856,6 +856,13 @@ fn effect_end(
     let state = rec.u8_at(r::EFFECT_STATE);
     if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) {
         return;
+    }
+    // An aeon's return (DAT ca14) waits while the front line's first three still fall (+0x436, 792ee0).
+    if b.globals.return_wait {
+        if b.front_line[..3].iter().any(|&s| s != 0xff && b.records.get(usize::from(s)).u8_at(0x436) != 0) {
+            return;
+        }
+        b.globals.return_wait = false;
     }
     b.commands.effect = None;
     finish(scripts, b, globals, random, record, happened);
@@ -911,10 +918,6 @@ fn finish(
         } else {
             log::trace!("battle: Copycat had nothing to copy (message 0x3016 not shown)");
         }
-    }
-    // MsInsertCommandCue: a character that ran a command shares the AP.
-    if usize::from(slot) < 8 {
-        b.spoils.acted[usize::from(slot)] = true;
     }
     b.commands.outcome = outcome(b);
     b.commands.cue.remove(0);
@@ -1153,6 +1156,10 @@ fn command_motion(
     if let Some((entry, entry2)) = camera {
         let id = b.records.get(s).u16_at(r::COMMAND_ID);
         super::camera::request_magic_camera(scripts, b, globals, 0, slot, u32::from(id), entry, entry2);
+    }
+    // A character that ran a command (but a Switch) shares the AP (the spoils' +0x24).
+    if id != 0x3002 && s < 8 {
+        b.spoils.acted[s] = true;
     }
 }
 
@@ -1419,9 +1426,6 @@ fn command_start(
     };
     rec.set_u8(r::HIT_MODE, mode);
     rec.set_u8(0x413, u8::from(own));
-    if mode == hit_mode::EFFECT && (rec.u8_at(r::SHOWN) == 0 || rec.u8_at(r::FALLING) != 0) {
-        log::trace!("battle: the command's motions (+0xe00) are not chosen");
-    }
 }
 
 /// 0078e5a0: the command's MP (+0x6cc) and overdrive (+0x6cd) are paid; an overdrive paid gives an aeon its

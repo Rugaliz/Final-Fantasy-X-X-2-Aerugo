@@ -243,8 +243,36 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     if let Some(body) = b.bodies.get_mut(slot) {
         body.chr.set_f32(crate::chr::SPEED, 0.0);
     }
+    // The rest of MsBtlChrRegist's settings: +0x4e8 13/14 of its height unless a script set it (+0x44d); the
+    // body's width (82b880: +0x4e4; the model block's +0x1c for one not above 0), push weight (82b940: the record's, −1 while it
+    // falls), scale (Ch_SetScale from +0x3a0..), +0x1b4 from +0x3ac (832610), +0x154 0 (82b840), its effect
+    // level (82a9d0, +0xe2c); 7969c0 (the normals' second mode, the renderer's); then body_setup (796f70).
+    if b.records.get(slot).u8_at(0x44d) == 0 {
+        let h = super::natives::chr_height(b, slot);
+        b.records.get_mut(slot).set_f32(0x4e8, (f64::from(h) * 13.0 / 14.0) as f32);
+    }
+    let rec = b.records.get(slot);
+    let width = rec.f32_at(r::MODEL_PARAMETER);
+    let weight = if rec.u8_at(r::FALLING) != 0 { -1.0 } else { rec.f32_at(r::WEIGHT) };
+    let scale = [rec.f32_at(r::SCALE), rec.f32_at(r::SCALE + 4), rec.f32_at(r::SCALE + 8)];
+    let (v1b4, level) = (rec.u32_at(0x3ac), rec.u32_at(0xe2c));
+    if let Some(body) = b.bodies.get_mut(slot) {
+        let c = &mut body.chr;
+        if !width.is_nan() && (width < 0.0) != (width == 0.0) {
+            log::error!(
+                "GAP: battle 82b880: a width of {width} takes the model block's +0x1c, not read here"
+            );
+        }
+        c.set_f32(0x4e4, width);
+        c.set_f32(crate::chr::PUSH_WEIGHT, weight);
+        for (k, v) in scale.into_iter().enumerate() {
+            c.set_f32(0x5c + 4 * k as u32, v);
+        }
+        c.set_u32(0x1b4, v1b4);
+        c.set_u32(0x154, 0);
+        c.set_u32(0x408, level);
+    }
     body_setup(b, slot);
-    log::trace!("battle: slot {slot:#x}'s size, weight and shading (MsBtlChrRegist) are not set");
     // Its look: +0x43d bit 0 keeps it hidden and fading in (+0x423 bit 0), bit 2 hidden; a new body with bit 3
     // hidden and fading in; a waiting show (+0x1e) marks +0x1f; shown or not (MsSetChrVisibleAppear).
     let rec = b.records.get_mut(slot);

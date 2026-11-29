@@ -184,6 +184,8 @@ pub struct BattleGlobals {
     pub stones_broken: u32,
     /// Between commands (DAT ca0a: MsMagicEffectEnd sets it, MsBtlReadManage clears it).
     pub between_commands: bool,
+    /// An aeon's return waits for the front line's falls (DAT ca14: MsEffectStart's state 1 sets it).
+    pub return_wait: bool,
     /// A record on the field holds its turn (DAT c9ea, 7af2b0 each frame).
     pub regen_hold: bool,
     /// The battle's phase (DAT a8e0: see end_flow::phase), its end's kind for the host (a8e3), the end's
@@ -340,6 +342,7 @@ impl Default for BattleGlobals {
             stone_queue: Vec::new(),
             stones_broken: 0,
             between_commands: false,
+            return_wait: false,
             regen_hold: false,
             end_state: 1,
             end_kind: 0,
@@ -1146,7 +1149,7 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
                 rec.set_u16(r::STATUS, st & !1 | value as u16 & 1);
                 auto = 1;
                 if super::turn_status::alive_change(b.records.get_mut(s), special) {
-                    super::turn_status::relife_body(b, s);
+                    super::turn_status::alive_body(b, s);
                 }
                 display = true;
             }
@@ -1230,6 +1233,7 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
                 // 7891b0: back up (MsRelife with its states), or with +0x617 bit 0 escaped.
                 if rec.u8_at(0x617) & 1 == 0 {
                     super::turn_status::relife(b.records.get_mut(s), true, special);
+                    super::turn_status::relife_body(b, s);
                 } else {
                     super::party::set_escaped(b, s, true);
                 }
@@ -3973,16 +3977,14 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 7009(on): the model's gravity mode (off when on is set; the model's own switch, Ch_SetGravMode, is not
-    // ported).
+    // 7009(on): the worker's record's gravity mode (796070: 0 when on is set, else 1; its body's height mode).
     n.register(
         0x7009,
         call(|b, c| {
             let on = c.stack.pop_int() & 1 != 0;
             let slot = own_slot(b, c);
-            if has_record(usize::from(slot)) {
-                b.records.get_mut(usize::from(slot)).set_u8(r::GRAVITY_MODE, u8::from(!on));
-                log::trace!("battle 7009: the model's gravity mode is not set (Ch_SetGravMode)");
+            if slot != 0xff {
+                set_gravity_mode(b, usize::from(slot), i32::from(!on));
             }
             Value::Int(0)
         }),
@@ -4400,7 +4402,12 @@ pub fn register(n: &mut Natives<Battle>) {
                 for (k, v) in [x, y, z].into_iter().enumerate() {
                     rec.set_f32(r::SCALE + 4 * k, v);
                 }
-                log::trace!("battle 7028: the model's scale is not set (0082b560)");
+                // Ch_SetScale(chr, 7, x, y, z): the body's +0x5c / +0x60 / +0x64.
+                if let Some(body) = b.bodies.get_mut(usize::from(slot)) {
+                    for (k, v) in [x, y, z].into_iter().enumerate() {
+                        body.chr.set_f32(0x5c + 4 * k as u32, v);
+                    }
+                }
             }
             Value::Int(0)
         }),
