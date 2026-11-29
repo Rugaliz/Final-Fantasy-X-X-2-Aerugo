@@ -1368,6 +1368,20 @@ impl FieldState {
                     b.globals.reg_motion_in = true;
                 }
             }
+            FieldCall::EncounterReset(label) => {
+                if let Some(t) = self.encounters.as_mut()
+                    && let Some(b) = t.label(label)
+                {
+                    std::sync::Arc::make_mut(t).reset_weights(b.area);
+                }
+            }
+            FieldCall::EncounterWeight(label, w) => {
+                if let Some(t) = self.encounters.as_mut()
+                    && let Some(b) = t.label(label)
+                {
+                    std::sync::Arc::make_mut(t).areas[b.area].groups[b.group].formations[b.formation].1 = w;
+                }
+            }
             FieldCall::RegMotionFree => {
                 if self.regmot_data && self.motion_groups.has((2, 0, 0)) {
                     self.regmot_data = false;
@@ -3514,6 +3528,7 @@ impl Event {
         battle.tables = Some(tables.clone());
         battle.language_type = self.state.language_type;
         battle.globals.return_mode = self.state.workers.sys.battle_return_params[0] as u32;
+        battle.encounters = self.state.encounters.clone();
         battle.item_tables = self.state.items.clone();
         // system_01 (battle file 1) and the machine; its set-up pass, then the entries the read steps ask for
         // (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).

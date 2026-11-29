@@ -2421,29 +2421,46 @@ fn register_more(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 708a(label) / 708b(label) / 708c(label, n): an encounter's weight in the field's encounter tables
-    // (MsBattleLabelExe, MsInitBattleEncount).
-    for id in [0x708A, 0x708B] {
-        n.register(
-            id,
-            call(|_, c| {
-                let label = c.stack.pop_int();
-                log::error!(
-                    "GAP: battle 708a / 708b: the encounter tables (label {label:#x}) are the field's"
-                );
-                int(0)
-            }),
-        );
-    }
+    // 708a(label): the label's area's encounter weights reset (MsBattleLabelExe, MsInitBattleEncount); 708b(label)
+    // the formation's weight (+1's high nibble); 708c(label, w) sets it (0–15, MsInitBattleEncount(area, 1)) and
+    // gives the old one. The field's table changes with it.
+    n.register(
+        0x708A,
+        call(|b, c| {
+            let label = c.stack.pop_int() as u32;
+            if let Some(t) = b.encounters.as_mut()
+                && let Some(e) = t.label(label)
+            {
+                std::sync::Arc::make_mut(t).reset_weights(e.area);
+            }
+            b.field_calls.push(super::FieldCall::EncounterReset(label));
+            int(0)
+        }),
+    );
+    n.register(
+        0x708B,
+        call(|b, c| {
+            let label = c.stack.pop_int() as u32;
+            let w = b.encounters.as_ref().and_then(|t| {
+                let e = t.label(label)?;
+                Some(t.areas[e.area].groups[e.group].formations[e.formation].1)
+            });
+            int(i32::from(w.unwrap_or(0)))
+        }),
+    );
     n.register(
         0x708C,
-        call(|_, c| {
+        call(|b, c| {
             let v = c.stack.pop_int();
-            let label = c.stack.pop_int();
-            log::error!(
-                "GAP: battle 708c: the encounter tables (label {label:#x} weight {v}) are the field's"
-            );
-            int(0)
+            let label = c.stack.pop_int() as u32;
+            let Some(t) = b.encounters.as_mut() else { return int(0) };
+            let Some(e) = t.label(label) else { return int(0) };
+            let w = v.clamp(0, 0xf) as u8;
+            let f = &mut std::sync::Arc::make_mut(t).areas[e.area].groups[e.group].formations[e.formation];
+            let old = f.1;
+            f.1 = w;
+            b.field_calls.push(super::FieldCall::EncounterWeight(label, w));
+            int(i32::from(old))
         }),
     );
     // 7092(target): the first slot's height above its ground (its body's ground less its place's y) × 100.

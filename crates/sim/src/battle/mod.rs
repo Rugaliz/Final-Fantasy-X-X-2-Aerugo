@@ -251,6 +251,10 @@ pub enum FieldCall {
     RegMotionRead,
     /// 79cca0: the registered motions let go when the battle read them.
     RegMotionFree,
+    /// 708a: the encounter weights of the label's area reset (MsInitBattleEncount).
+    EncounterReset(u32),
+    /// 708c: the label's formation's weight set.
+    EncounterWeight(u32, u8),
 }
 
 /// One read cue entry (7ad3f0's arguments: the kind, the slot, the other slot, the file, the process).
@@ -321,6 +325,9 @@ pub struct Battle {
     /// 783b90, 2 / 6 / 8 / 10 MsBtlReadPlayerProcess, 3 / 7 MsBtlReadMonsterProcess, 4 / 5 the weapons). The
     /// field reads them at once after the frame.
     pub read_cue: Vec<ReadCueEntry>,
+    /// The field's encounter table as the battle reads and changes it (708a–708c; the changes go back to the
+    /// field's as field calls).
+    pub encounters: Option<Arc<crate::encounter::EncounterTable>>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The camera island while the battle's frame runs (the field's, swapped in), the machine workers' camera
