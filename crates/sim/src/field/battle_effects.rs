@@ -117,6 +117,10 @@ impl EffectApi for BattleEngine<'_> {
         crate::battle::effects::damage_info(self.b, attacker, target)
     }
     fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32 {
+        let run = crate::ppp::driver::RUNS.load(std::sync::atomic::Ordering::Relaxed);
+        log::trace!(
+            "battle: effect hits on slot {target:#x} by {attacker:#x} ({flags:#x}) at effect run {run}"
+        );
         crate::battle::hits::set_damage_all(
             self.b,
             attacker,

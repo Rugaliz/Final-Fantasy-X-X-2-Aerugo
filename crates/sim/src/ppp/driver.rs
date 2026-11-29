@@ -9,6 +9,9 @@
 //! the effect holds its last frame.
 
 use super::relocate;
+
+/// The effect runs so far (every effect's; a trace's clock: the battle trace's hits are stamped with it).
+pub static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 use super::{Env, Part, Program, RenderCall, Run, SCRATCH_VECTOR, Scene, Space, VuRand};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul};
 use aerugo_formats::magic::DllData;
@@ -645,6 +648,7 @@ impl Effect {
     /// The run (after the scripts, while the loader runs the effect): on a ticking frame, once the effect
     /// system is free, the ready call; ready once it is answered.
     pub fn run(&mut self, h: &mut Host) -> Signals {
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(mut et) = self.et.take() {
             // 10001110: the instance's run list (opu_main_host(1, 0)); its packet pointers (+0x54 / +0x58) are the
             // renderer's.

@@ -321,7 +321,10 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if let Some((v, _)) = hits_values(m)
         && job == v.sub_job
     {
-        return hit_burst_end(c, task, data);
+        return match v.spawn_kind {
+            1 => hit_burst_end(c, task, data),
+            _ => hit_burst_end_late(c, task, data, f32::from_bits(v.late)),
+        };
     }
     let what = format!("task job {job:#x} is not ported");
     c.gap(&what);
@@ -1729,11 +1732,15 @@ pub struct JobHits {
     pub slot_base: u32,
     pub slot_stride: u32,
     pub slot_free: u32,
+    /// The burst's size factor (its scale's w: the size times this; bits) and its late hit's time (s; bits; 0
+    /// for kind 1, whose hit is at once).
+    pub size: u32,
+    pub late: u32,
 }
 
 /// The spawner kinds ported.
 fn spawn_kind_ported(kind: u32) -> bool {
-    kind == 1
+    matches!(kind, 1..=3 | 5 | 6 | 8)
 }
 
 /// The hit-shaped files' values (0620's shape; 0412's: the attacker's motion 0x6a after the last hit, the end
@@ -1820,7 +1827,8 @@ fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
             let scale = (random_unit(c) - 0.99) * 0.4 + 0.8;
             let chr = v.tgts + 0x1c + pick as u32 * 0x98;
             match v.spawn_kind {
-                1 => hit_burst_a(c, v, slot, chr, scale),
+                1 | 3 | 8 => hit_burst_a(c, v, slot, chr, scale),
+                2 | 5 | 6 => hit_burst_b(c, v, slot, chr, scale),
                 _ => c.gap("a hit burst's spawner of this kind"),
             }
             let left = c.u32(o + 0x44).wrapping_sub(1);
@@ -1878,14 +1886,16 @@ fn random_unit(c: &mut Ctx) -> f32 {
     f32::from_bits((r & 0x7f_ffff) + 0x3f80_0000)
 }
 
-/// A hit's burst (10006a60 in 0620) in burst slot `s` on character node `chr`, its size `k`: the slot's own task
-/// (its job the files' 100069d0: its end), its place at the target's option point 0x11 shaken (x, z ±5, y ±2),
-/// its scale (1, 1, 1, 0.9·k), its matrix under the parts' matrix, part 0 of the group, sound 0 of the file
-/// at the place; the target's hits (0x3bc(attacker, its slot, 0x20)). Slot: +0x20 the part, +0x120 the place,
+/// A hit's burst (10006a60 in 0620; kind 3 (0678's) the same with no hit of its own (its task's, late) and
+/// part 1; kind 8 (0685's) as kind 3 not shaken in y) in burst slot `s` on character node `chr`, its size `k`:
+/// the slot's own task (its job the files' 100069d0: its end), its place at the target's option point 0x11
+/// shaken (x, z ±5, y ±2), its scale (1, 1, 1, the file's factor·k), its matrix under the parts' matrix, part 0
+/// of the group, sound 0 of the file at the place; the target's hits (0x3bc(attacker, its slot, 0x20)). Slot: +0x20 the part, +0x120 the place,
 /// +0x14c the scale, +0x178 the matrix, +0x2c4 its time, +0x2c8 k, +0x2d0 0 while busy (0xff free), +0x2d4 the
 /// character node, +0x2d8 the sound.
 fn hit_burst_a(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
     let f = c.eg.layout.file;
+    let (hit_now, part, shake_y) = (v.spawn_kind == 1, u32::from(v.spawn_kind != 1), v.spawn_kind != 8);
     let job = v.sub_job;
     c.set_u32(s + 8, s);
     c.set_u32(s + 4, s);
@@ -1896,26 +1906,30 @@ fn hit_burst_a(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
     let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
     c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
     let scale = s + 0x14c;
-    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k * 0.9]);
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k * f32::from_bits(v.size)]);
     let m = s + 0x178;
     c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
     let group = c.eg.group;
-    c.part_init(s + 0x20, f.roots[1], m, group, f.env, 0);
+    c.part_init(s + 0x20, f.roots[1], m, group, f.env, part);
     let se = s + 0x2d8;
     c.se_init(se, f.roots[0], f.parts_mat, place, f.oef2, 0);
     let fl = c.u32(se + 0x2c) | 1;
     c.set_u32(se + 0x2c, fl);
     c.set_u32(se + 0x30, 0);
-    let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
-    if let Some(api) = c.h.api.as_deref_mut() {
-        api.set_damage_all(attacker, slot, 0x20);
+    if hit_now {
+        let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.set_damage_all(attacker, slot, 0x20);
+        }
     }
     let jitter = |c: &mut Ctx, at: u32, span: f32, half: f32| {
         let v = ((random_unit(c) - 0.99) * span - half) + c.f32(at);
         c.set_f32(at, v);
     };
     jitter(c, place + 0x1c, 10.0, 5.0);
-    jitter(c, place + 0x20, 4.0, 2.0);
+    if shake_y {
+        jitter(c, place + 0x20, 4.0, 2.0);
+    }
     jitter(c, place + 0x24, 10.0, 5.0);
     c.set_u32(s + 0x2d4, chr);
     c.set_f32(s + 0x2c8, k);
@@ -1935,5 +1949,67 @@ fn hit_burst_end(c: &mut Ctx, task: u32, s: u32) {
         }
         c.item_remove(task);
         c.set_u32(s + 0x2d0, 0xff);
+    }
+}
+
+/// A hit's burst of spawner kinds 2, 5 and 6 (10006aa0 in 0677, 0684, 0621): as kind 1's (its task, place,
+/// scale, matrix, part 0, sound 0) with a target on the ground (see [`raised_place`]) at its ground 0.2 up, the
+/// place shaken in x and z only, and the hits left to its task (the file's time on, [`hit_burst_end_late`]).
+fn hit_burst_b(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
+    let f = c.eg.layout.file;
+    c.set_u32(s + 8, s);
+    c.set_u32(s + 4, s);
+    c.task_add(s, v.sub_job, s);
+    let place = s + 0x120;
+    c.node_init(place, Class::Vec, f.roots[0]);
+    let scale = s + 0x14c;
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k * f32::from_bits(v.size)]);
+    let m = s + 0x178;
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    raised_place(c, chr, place);
+    let group = c.eg.group;
+    c.part_init(s + 0x20, f.roots[1], m, group, f.env, 0);
+    let se = s + 0x2d8;
+    c.se_init(se, f.roots[0], f.parts_mat, place, f.oef2, 0);
+    let fl = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, fl);
+    c.set_u32(se + 0x30, 0);
+    let x = ((random_unit(c) - 0.99) * 10.0 - 5.0) + c.f32(place + 0x1c);
+    c.set_f32(place + 0x1c, x);
+    let r = random_unit(c);
+    c.set_u32(s + 0x2d4, chr);
+    c.set_u32(s + 0x2c4, 0);
+    c.set_u32(s + 0x2cc, 0);
+    c.set_u32(s + 0x2d0, 0);
+    let z = ((r - 0.99) * 10.0 - 5.0) + c.f32(place + 0x24);
+    c.set_f32(place + 0x24, z);
+    c.set_f32(s + 0x2c8, k);
+}
+
+/// A late-hit burst's task (100069d0 in 0677): `late` s on (the file's), its target's hits (0x3bc(attacker,
+/// its slot, 0x20)); once its part is done its nodes out of the tree, its task gone and the slot free.
+fn hit_burst_end_late(c: &mut Ctx, task: u32, s: u32, late: f32) {
+    let f = c.eg.layout.file;
+    let t = c.f32(s + 0x2c4) + 0.033_333_335;
+    c.set_f32(s + 0x2c4, t);
+    match c.u32(s + 0x2d0) {
+        0 => {
+            if late <= t {
+                let chr = c.u32(s + 0x2d4);
+                let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.set_damage_all(attacker, slot, 0x20);
+                }
+                c.set_u32(s + 0x2d0, 1);
+            }
+        }
+        1 if c.u8(s + 0x108) & 4 != 0 => {
+            for n in [0x120, 0x14c, 0x178, 0x2d8] {
+                c.unlink(s + n);
+            }
+            c.item_remove(task);
+            c.set_u32(s + 0x2d0, 0xff);
+        }
+        _ => {}
     }
 }
