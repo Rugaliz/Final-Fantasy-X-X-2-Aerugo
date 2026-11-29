@@ -3231,6 +3231,8 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::camera::effect_switch_to_cameras(battle);
+                // 790c10: the pad as the frame reads it (DAT c904).
+                battle.globals.pad = window_pad.0 & 0xffff;
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // The battle events the frame's natives asked for (703c).
                 crate::battle::commands::pending_events(scripts, battle);
@@ -3335,6 +3337,9 @@ impl Event {
                     battle.globals.et_hold = e.space.u8(crate::et::eternal::HEADER + 0x3a) != 0;
                 }
                 crate::battle::commands::end_over(battle, globals);
+                // 790c10's end: the pad kept (c908), MsEventEffectProcess.
+                battle.globals.pad_last = battle.globals.pad;
+                crate::battle::effects::event_effect_process(battle);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
             // The field natives the battle's scripts called on the stage's map.

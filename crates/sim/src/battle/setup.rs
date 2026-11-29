@@ -134,6 +134,8 @@ pub fn start(
         reactions: Vec::new(),
         motion_requests: Vec::new(),
         read_cue: Vec::new(),
+        event_program: None,
+        event_effect_id: 0,
         encounters: None,
         save_param_requests: Vec::new(),
         called_from: ([0xff; 7], [0xff; 0x11]),

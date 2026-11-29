@@ -1009,7 +1009,24 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                 );
             }
             crate::battle::effects::ProgramCall::Stop(mut p) => with_engine(e, &mut p, |p, h| p.stop(h)),
+            crate::battle::effects::ProgramCall::StartEvent(id) => {
+                let Some(mut p) = e.b.event_program.take() else { continue };
+                with_engine(e, &mut p, |p, h| p.start(h, id));
+                e.b.event_program = Some(p);
+            }
         }
+    }
+    // The event effect's program at state 4 or 5 runs (or draws) first.
+    if matches!(e.b.globals.event_effect_state, 4 | 5)
+        && let Some(mut p) = e.b.event_program.take()
+    {
+        with_engine(e, &mut p, |p, h| {
+            match phase {
+                Phase::Run => p.run(h),
+                Phase::Draw => p.draw(h),
+            };
+        });
+        e.b.event_program = Some(p);
     }
     for slot in 0..r::FULL_SLOTS {
         let st = e.b.records.get(slot).u8_at(r::EFFECT_STATE);

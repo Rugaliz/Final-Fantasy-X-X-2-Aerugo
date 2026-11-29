@@ -186,6 +186,11 @@ pub struct BattleGlobals {
     pub between_commands: bool,
     /// The effect switch as it was when a program started (DAT a8fd).
     pub effect_switch_kept: u8,
+    /// The event effects' counter (DAT 1133358).
+    pub event_effect_counter: u16,
+    /// The pad as the battle's frame read it (DAT c904, 888d70) and the frame before (c908).
+    pub pad: u32,
+    pub pad_last: u32,
     /// The effect switch as the cameras last took it (DAT 11334c8, −1 at the start: 792200).
     pub camera_switch_applied: i32,
     /// An aeon's return waits for the front line's falls (DAT ca14: MsEffectStart's state 1 sets it).
@@ -213,6 +218,8 @@ pub struct BattleGlobals {
     pub et_hold: bool,
     /// The battle config's DAT a900 (the config screen's; a game over's event effect needs it off).
     pub battle_config_a900: u8,
+    /// The battle config's DAT a902 (an event effect read takes none with it on) and a903 (the same for 788c60).
+    pub battle_config_a902: u8,
     /// The battle's return mode (DAT 1326b48, the field's 014a: bit 8 no victory, bit 9 the party may lose,
     /// bit 16 no end camera event).
     pub return_mode: u32,
@@ -347,6 +354,9 @@ impl Default for BattleGlobals {
             stones_broken: 0,
             between_commands: false,
             effect_switch_kept: 0,
+            event_effect_counter: 0,
+            pad: 0,
+            pad_last: 0,
             camera_switch_applied: -1,
             return_wait: false,
             regen_hold: false,
@@ -365,6 +375,7 @@ impl Default for BattleGlobals {
             end_holder: 0xff,
             et_hold: false,
             battle_config_a900: 0,
+            battle_config_a902: 0,
             return_mode: 0x10001,
             drain_returns: 0,
             command_dropped: false,

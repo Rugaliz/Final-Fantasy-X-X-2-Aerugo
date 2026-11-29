@@ -329,6 +329,7 @@ fn result(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2
     // (c908 −1) until it is let go.
     if b.globals.game_over && b.globals.battle_config_a900 == 0 {
         b.globals.end_event = 1;
+        b.globals.pad_last = u32::MAX;
     }
     result_wait(b);
 }
@@ -375,14 +376,39 @@ fn result_wait(b: &mut Battle) {
         b.globals.sounds_off = true;
         super::natives::gap_once(b, "the battle's sounds fade at the end (7a08e0) with nothing playing");
     }
-    if b.globals.end_event != 0 {
-        log::error!(
-            "GAP: battle the game over's event effect (788c60, AtelCheckEventEffectStart) is not ported"
-        );
-        b.globals.end_event = 0;
-    }
-    if b.globals.end_wait != 0 {
-        return;
+    if b.globals.end_event == 0 {
+        if b.globals.end_wait != 0 {
+            return;
+        }
+    } else {
+        // The game over's event effect (c9ef): read once all is idle (788c60 of the end's voice, DAT c94e;
+        // none with DAT a902), started once read (0x3c frames' wait), then a fresh face button (c904 & 0xf0 with
+        // none the frame before, c908) after the wait lets the end go on (c9ef −1).
+        match b.globals.event_effect_state {
+            0 => {
+                if b.globals.event_running == 0
+                    && sounds_and_messages_idle(b)
+                    && usize::from(b.globals.fall_looks) + b.globals.stone_queue.len() == 0
+                {
+                    let effect =
+                        if b.globals.battle_config_a902 != 0 { 0 } else { u32::from(b.globals.end_voice) };
+                    super::effects::event_effect_load(b, effect);
+                }
+                return;
+            }
+            3 => {
+                super::effects::event_effect_start(b, 0);
+                b.globals.end_wait = 0x3c;
+                return;
+            }
+            5 => {
+                if b.globals.end_wait != 0 || b.globals.pad_last != 0 || b.globals.pad & 0xf0 == 0 {
+                    return;
+                }
+                b.globals.end_event = -1;
+            }
+            _ => return,
+        }
     }
     if b.globals.end_motions_wait
         || b.globals.event_running != 0
@@ -411,6 +437,17 @@ fn fade(b: &mut Battle) {
         return;
     }
     if b.globals.end_event != 0 {
+        // op_ovl_effect_forced_free(c94e): 0x29f asks the program's own end (its vtable +0x20, the driver's);
+        // the others let the ET go (7fe6c0(−1)) and free the program, which ends it (6, MsEventEffectProcess).
+        if b.globals.end_voice == 0x29f {
+            log::error!("GAP: battle op_ovl_effect_forced_free(0x29f): the program's own end (vtable +0x20)");
+        } else {
+            super::natives::gap_once(
+                b,
+                "the ET's release of everything at a game over (7fe6c0(-1)) is the ET's",
+            );
+        }
+        b.globals.event_effect_state = 6;
         b.globals.end_state = phase::EVENT_FREE;
         return;
     }

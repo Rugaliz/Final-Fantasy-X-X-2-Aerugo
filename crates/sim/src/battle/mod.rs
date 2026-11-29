@@ -347,6 +347,9 @@ pub struct Battle {
     /// The records' effect programs (+0xf8c), the effect files asked for (slot, magic file; loaded at the
     /// loader's next tick), and the program calls the battle made for the host to run with the engine.
     pub programs: Vec<Option<Box<crate::ppp::driver::Effect>>>,
+    /// The event effect's program (DAT 1133360) and its id (DAT 113336c).
+    pub event_program: Option<Box<crate::ppp::driver::Effect>>,
+    pub event_effect_id: u32,
     pub effect_loads: Vec<(u8, u32)>,
     pub program_calls: Vec<effects::ProgramCall>,
     /// The slot whose program the host holds while it runs (it still counts as the record's).

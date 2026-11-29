@@ -20,6 +20,48 @@ use super::scripts::BattleScripts;
 pub enum ProgramCall {
     Start(u8, u32),
     Stop(Box<crate::ppp::driver::Effect>),
+    /// The event effect's program starts with its id (AtelCheckEventEffectStart).
+    StartEvent(u32),
+}
+
+/// The effect loader's key for the event effect's file.
+pub const EVENT_LOAD: u8 = 0xff;
+
+/// 788c60(effect): with no event effect, the event effect `effect` (none with DAT a903) is read: state 1, the
+/// magic file asked for (its program at the loader's next tick, 788d10 then state 3). Returns the state.
+pub fn event_effect_load(b: &mut Battle, effect: u32) -> u8 {
+    if b.globals.event_effect_state == 0 {
+        b.effect_loads.push((EVENT_LOAD, effect));
+        b.globals.event_effect_state = 1;
+    }
+    b.globals.event_effect_state
+}
+
+/// AtelCheckEventEffectStart(n): a read event effect (state 3) starts: its id (MsSetWeaponEffectAttribute with
+/// the counter DAT 1133358, kind 0x80, `n`), state 4, its program started. Returns the state.
+pub fn event_effect_start(b: &mut Battle, n: u8) -> u8 {
+    if b.globals.event_effect_state == 3 {
+        let id = effect_attribute(b.globals.event_effect_counter, 0x80, n);
+        b.globals.event_effect_state = 4;
+        b.event_effect_id = id;
+        b.program_calls.push(ProgramCall::StartEvent(id));
+        b.globals.event_effect_counter = b.globals.event_effect_counter.wrapping_add(1);
+    }
+    b.globals.event_effect_state
+}
+
+/// MsEventEffectProcess (788c00, each battle frame): an event effect that ended (6) is let go: its program
+/// stopped, the effect cameras freed (MsEffectCameraEnd(1)), state 0.
+pub fn event_effect_process(b: &mut Battle) {
+    if b.globals.event_effect_state != 6 {
+        return;
+    }
+    let Some(p) = b.event_program.take() else { return };
+    b.program_calls.push(ProgramCall::Stop(p));
+    let mut cam = std::mem::take(&mut b.cam);
+    super::camera::effect_camera_end(b, &mut cam, true, true);
+    b.cam = cam;
+    b.globals.event_effect_state = 0;
 }
 
 /// MsEffectStart's states (+0xdfb).
@@ -112,6 +154,16 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
 /// The loader's tick for a file asked for (788110): the record's program (+0xf8c) is the file's, when its
 /// driver is ported (else a loud GAP: the effect plays as one with no program), and the read is done (+0xdfd 0).
 pub fn file_loaded(b: &mut Battle, slot: u8, magic: u32, program: Option<Box<crate::ppp::driver::Effect>>) {
+    if slot == EVENT_LOAD {
+        // 788d10: the event effect's program is in (state 3); none keeps it at 1, as the original's does.
+        if program.is_none() {
+            log::error!("GAP: battle event effect {magic} (magic_{magic:04}): its program is not ported");
+        } else if b.globals.event_effect_state == 1 {
+            b.globals.event_effect_state = 3;
+        }
+        b.event_program = program;
+        return;
+    }
     let slot = usize::from(slot);
     if program.is_none() {
         log::error!(
