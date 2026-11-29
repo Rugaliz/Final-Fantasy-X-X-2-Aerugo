@@ -29,6 +29,7 @@ pub mod damage;
 pub mod display;
 pub mod effects;
 pub mod end;
+pub mod end_flow;
 pub mod hits;
 pub mod inventory;
 pub mod limit_windows;
@@ -304,7 +305,7 @@ pub struct Battle {
     pub reactions: Vec<(u8, u8, usize, u8)>,
     /// Motion requests (7ab360: the record, the motion, wait, mode) the hits' damage motions make (78ca20), run
     /// when the frame next can.
-    pub motion_requests: Vec<moves::MotionRequest>,
+    pub motion_requests: Vec<moves::Deferred>,
     /// The hits applied so far (attacker, target, HP result), for the host's display.
     pub hit_log: Vec<(u8, u8, i32)>,
     /// The camera island while the battle's frame runs (the field's, swapped in), the machine workers' camera

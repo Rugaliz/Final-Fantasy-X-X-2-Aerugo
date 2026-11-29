@@ -867,6 +867,14 @@ pub fn motion_upkeep(
     }
 }
 
+/// A request made where the scripts are not at hand, kept in order: a motion (7ab360) or a battle event entry
+/// (797bc0(0, slot, entry)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deferred {
+    Motion(MotionRequest),
+    Event { slot: u8, entry: usize },
+}
+
 /// A motion request made where the scripts are not at hand (7ab360(slot, motion, wait, command wait, mode)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotionRequest {
@@ -1050,17 +1058,26 @@ pub fn run_motion_requests(
     globals: &mut [Vec<u8>; 2],
 ) {
     while !b.motion_requests.is_empty() {
-        for q in std::mem::take(&mut b.motion_requests) {
-            super::bodies::request_motion(
-                scripts,
-                b,
-                globals,
-                q.slot,
-                q.motion,
-                q.wait,
-                q.command_wait,
-                q.mode,
-            );
+        for d in std::mem::take(&mut b.motion_requests) {
+            match d {
+                Deferred::Motion(q) => {
+                    super::bodies::request_motion(
+                        scripts,
+                        b,
+                        globals,
+                        q.slot,
+                        q.motion,
+                        q.wait,
+                        q.command_wait,
+                        q.mode,
+                    );
+                }
+                Deferred::Event { slot, entry } => {
+                    if super::scripts::request(scripts, b, 0, Some(usize::from(slot)), entry).is_none() {
+                        log::trace!("battle: no script has event {entry:#x} for slot {slot:#x}");
+                    }
+                }
+            }
         }
     }
 }
@@ -1068,7 +1085,7 @@ pub fn run_motion_requests(
 /// 78ca20 from the hits and the turn's statuses: its requests wait for the frame's next turn of the machine.
 pub fn queue_damage_motion(b: &mut Battle, slot: usize, kind: i32, mode: u8) {
     let q = damage_motion(b, slot, kind, mode);
-    b.motion_requests.extend(q);
+    b.motion_requests.extend(q.into_iter().map(Deferred::Motion));
 }
 
 /// MsCheckSetMotion(record, kind): whether a damage motion may start: none away from its place (+0x508) or with

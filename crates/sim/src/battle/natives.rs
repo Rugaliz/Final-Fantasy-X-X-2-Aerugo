@@ -18,7 +18,6 @@ pub struct BattleGlobals {
     /// The battle's end result a script set (DAT c9f1, 7034; 7928d0 gives it over its own), and the battle's
     /// state moved from running to ending by it (DAT a8e0 1 → 2: no new turns or commands).
     pub end_result: u8,
-    pub ending: bool,
     /// The combatant acting now (DAT c9e0, 0xff none).
     pub actor: u8,
     /// The chosen command's targets (DAT c8c8, one bit per slot).
@@ -179,6 +178,38 @@ pub struct BattleGlobals {
     /// A cover answered the command (DAT c9fb: 1 set by the calculation's cover, 2 once its moves are over;
     /// 7af800 clears it).
     pub threat: u8,
+    /// The stone queue (DAT c950, its count ca0b: 7a2780 from MsSetDeath; 7a2690 breaks them in order) and the
+    /// slots broken (DAT c90c).
+    pub stone_queue: Vec<u8>,
+    pub stones_broken: u32,
+    /// Between commands (DAT ca0a: MsMagicEffectEnd sets it, MsBtlReadManage clears it).
+    pub between_commands: bool,
+    /// A record on the field holds its turn (DAT c9ea, 7af2b0 each frame).
+    pub regen_hold: bool,
+    /// The battle's phase (DAT a8e0: see end_flow::phase), its end's kind for the host (a8e3), the end's
+    /// frame counts (c9ec counted down; c9ee the music fade's; c9ed counted down, c9f0 the fade's), the end's
+    /// music (c94c), a victory (c9f2), the end waiting for the motions (c9f3), a game over (c9f4), its event
+    /// effect (c9ef), the sounds faded (ca02) and the standing record that held the end (ca08).
+    pub end_state: u8,
+    pub end_kind: u8,
+    pub end_frames: u8,
+    pub end_fade_frames: u8,
+    pub end_wait: u8,
+    pub end_fade: u8,
+    pub end_music: u16,
+    pub victory: bool,
+    pub end_motions_wait: bool,
+    pub game_over: bool,
+    pub end_event: i8,
+    pub sounds_off: bool,
+    pub end_holder: u8,
+    /// The ET instance's own hold (instance 0 header +0x3a, 7fb240), as the effect engine last gave it.
+    pub et_hold: bool,
+    /// The battle config's DAT a900 (the config screen's; a game over's event effect needs it off).
+    pub battle_config_a900: u8,
+    /// The battle's return mode (DAT 1326b48, the field's 014a: bit 8 no victory, bit 9 the party may lose,
+    /// bit 16 no end camera event).
+    pub return_mode: u32,
     /// The draining technique's hits returned (DAT ca0e: MsMenuLimitSet; the effects read it with +0xd80).
     pub drain_returns: u8,
     /// The command did not get its calculation (DAT 133d6ec, MsBtlReadManage; the menu reads it).
@@ -239,7 +270,6 @@ impl Default for BattleGlobals {
             summoner: 0xff,
             reflected: false,
             end_result: 0,
-            ending: false,
             poisoned: 0xff,
             settle_frames: 0,
             command_id: 0,
@@ -307,6 +337,26 @@ impl Default for BattleGlobals {
             end_rule: 0,
             end_struck: false,
             threat: 0,
+            stone_queue: Vec::new(),
+            stones_broken: 0,
+            between_commands: false,
+            regen_hold: false,
+            end_state: 1,
+            end_kind: 0,
+            end_frames: 0,
+            end_fade_frames: 0,
+            end_wait: 0,
+            end_fade: 0,
+            end_music: 0,
+            victory: false,
+            end_motions_wait: false,
+            game_over: false,
+            end_event: 0,
+            sounds_off: false,
+            end_holder: 0xff,
+            et_hold: false,
+            battle_config_a900: 0,
+            return_mode: 0x10001,
             drain_returns: 0,
             command_dropped: false,
             music_lowered: false,
@@ -2570,7 +2620,7 @@ pub fn set_stat(b: &mut Battle, slot: u8, stat: i32, target: i32, value: i32, sa
             super::turn_status::check_auto_status_shown(b, s);
             if auto == 2 {
                 let mut random = std::mem::take(&mut b.random);
-                super::hits::falls(b, s, s, &mut random, save);
+                super::hits::falls(b, s, s, &mut random, save, 1);
                 b.random = random;
             }
         }
@@ -3013,7 +3063,9 @@ pub fn register(n: &mut Natives<Battle>) {
         0x7034,
         call(|b, c| {
             b.globals.end_result = c.stack.pop_int() as u8;
-            b.globals.ending = true;
+            if b.globals.end_state == super::end_flow::phase::RUNNING {
+                b.globals.end_state = super::end_flow::phase::CHECK;
+            }
             Value::Int(0)
         }),
     );

@@ -3217,6 +3217,8 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
+                // The battle events the frame's natives asked for (703c).
+                crate::battle::commands::pending_events(scripts, battle);
                 // The damage motions the frame's hits asked for (78ca20's 7ab360, run here as they come).
                 crate::battle::moves::run_motion_requests(scripts, battle, &mut self.vm.memory.global);
                 // 7972e0's end: the motion upkeep (7aa160).
@@ -3257,7 +3259,22 @@ impl Event {
                 battle.globals.command_frames += 1;
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle, &mut globals[0]);
-                crate::battle::commands::choose(scripts, battle, globals);
+                // MsMagicEffectEnd, the falls (791760), the stone queue (7a2690), 7af2b0, the end's counters,
+                // then MsVoiceStanby when the frame is free (791190) and the command choice while running.
+                let mut random = std::mem::take(&mut battle.random);
+                crate::battle::commands::effect_end_step(scripts, battle, globals, &mut random);
+                battle.random = random;
+                crate::battle::end_flow::deaths(battle);
+                crate::battle::end_flow::stone_breaks(battle);
+                battle.globals.regen_hold = crate::battle::end_flow::regen_hold(battle);
+                battle.globals.end_frames = battle.globals.end_frames.saturating_sub(1);
+                battle.globals.end_wait = battle.globals.end_wait.saturating_sub(1);
+                if crate::battle::end_flow::frame_free(battle) {
+                    crate::battle::end_flow::voice_stanby(scripts, battle, globals);
+                    if battle.globals.end_state == crate::battle::end_flow::phase::RUNNING {
+                        crate::battle::commands::choose(scripts, battle, globals);
+                    }
+                }
                 let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
@@ -3296,7 +3313,11 @@ impl Event {
                         crate::stats::set_save_param(&t, &mut globals[0], &mut self.state.stats, chr);
                     }
                 }
-                crate::battle::commands::end_check(scripts, battle, globals);
+                // 790c10's end: phase 0x21 ends the battle.
+                if let Some(e) = self.state.et.eternal.as_ref() {
+                    battle.globals.et_hold = e.space.u8(crate::et::eternal::HEADER + 0x3a) != 0;
+                }
+                crate::battle::commands::end_over(battle, globals);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
             // The field natives the battle's scripts called on the stage's map.
@@ -3487,6 +3508,7 @@ impl Event {
         let mut battle = crate::battle::setup::start(&inputs, encounter, save, &mut self.state.rng_streams)?;
         battle.tables = Some(tables.clone());
         battle.language_type = self.state.language_type;
+        battle.globals.return_mode = self.state.workers.sys.battle_return_params[0] as u32;
         battle.item_tables = self.state.items.clone();
         // system_01 (battle file 1) and the machine; its set-up pass, then the entries the read steps ask for
         // (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).

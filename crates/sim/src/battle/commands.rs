@@ -354,7 +354,16 @@ pub fn queue_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, gi
 
 /// 792a90: the command choice for the head of the input cue.
 pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
-    // The battle events natives asked for (703c): the battle's script runs them on system_01's worker.
+    // 792a90 does nothing while the command running holds the choice (DAT ca05).
+    if b.globals.choice_held {
+        return;
+    }
+    choose_head(scripts, b, globals);
+}
+
+/// The battle events natives asked for (703c, 7981e0 from inside the machine): the battle's script runs them
+/// on system_01's worker, asked for as the script frame ends.
+pub fn pending_events(scripts: &mut BattleScripts, b: &mut Battle) {
     for (space, entry, own) in std::mem::take(&mut b.pending_events) {
         let asked = if own {
             let targets = [(Target::BattleScript(1), space, entry)];
@@ -369,11 +378,10 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
             }
         }
     }
-    // 792a90 runs only while the battle runs (a8e0 1), not once a script ended it; it does nothing while the
-    // command running holds the choice (DAT ca05).
-    if b.globals.ending || b.globals.choice_held {
-        return;
-    }
+}
+
+/// 792a90's choice for the head of the input cue.
+fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
     loop {
         let Some(&head) = b.turns.input_cue.first() else { return };
         if head.started {
@@ -581,8 +589,8 @@ pub fn run(
     random: &mut crate::field::rng_streams::RngStreams,
     percents: &[[u8; 4]],
 ) {
+    // MsBtlReadManage: nothing while the head command runs (MsMagicEffectEnd's, earlier in the frame).
     if b.commands.effect.is_some() {
-        effect_end(scripts, b, globals, random);
         return;
     }
     if let Some((state, asked, happened)) = b.commands.held {
@@ -673,6 +681,8 @@ pub fn run(
     let rec = b.records.get_mut(usize::from(slot));
     rec.set_u8(r::COMMAND_INDEX, 0);
     rec.set_u8(r::TURN_ENDS_AT_HITS, 1);
+    b.globals.between_commands = false;
+    let rec = b.records.get_mut(usize::from(slot));
     rec.set_u8(r::CUE_KIND, head[command::KIND]);
     rec.set_u8(r::COMMAND_RUNNING, 2);
     // The command's end owes its camera event (DAT c023).
@@ -806,6 +816,19 @@ fn insert_command_cue(
     }
 }
 
+/// MsMagicEffectEnd (7911e0, after the turn order in the battle's frame): the command running ends once its
+/// effect is over.
+pub fn effect_end_step(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    random: &mut crate::field::rng_streams::RngStreams,
+) {
+    if b.commands.effect.is_some() {
+        effect_end(scripts, b, globals, random);
+    }
+}
+
 /// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
 /// state 0 or 6 (+0xdfb). The message timer (DAT c9d1), the return's wait (DAT ca14) and the poisoned record's
 /// hold (DAT c9d3) are not modelled. Then its rest ([`finish`]).
@@ -910,6 +933,7 @@ fn finish(
     }
     b.globals.reflected = false;
     b.globals.target_display = false;
+    b.globals.between_commands = true;
     // The music back up (MsMusicVolume 0x7f) and the command choice let go (DAT ca04 / ca05).
     b.globals.music_lowered = false;
     b.globals.choice_held = false;
@@ -1573,65 +1597,12 @@ pub fn script_command_with(
     true
 }
 
-/// The end's battle event entry by outcome (MsVoiceStanby phase 0x1d): 0x43 the party gone, 0x42 (2), 0x44
-/// (3, 5), 0x45 the monsters gone.
-fn end_entry(outcome: u8) -> Option<usize> {
-    match outcome {
-        1 => Some(0x43),
-        2 => Some(0x42),
-        3 | 5 => Some(0x44),
-        4 => Some(0x45),
-        _ => None,
-    }
-}
-
-/// MsVoiceStanby as far as ported: once the outcome is known and no command is left, the end's battle event
-/// entry runs, then the battle is written back and paid out (the waits for sounds, motions, the fades and the
-/// end screen are not modelled).
-pub fn end_check(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
-    if b.finished.is_some() || !b.commands.cue.is_empty() || b.globals.event_running != 0 {
+/// The battle is over (phase 0x21): it is written back and paid out (end::finish; the end screen is not shown).
+pub fn end_over(b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    if b.finished.is_some() || b.globals.end_state != super::end_flow::phase::OVER {
         return;
     }
     b.commands.outcome = outcome(b);
-    if b.commands.outcome == 0 {
-        return;
-    }
-    // MsVoiceStanby state 2: with an aeon out, the party gone means the aeon is: it returns and the battle goes
-    // on (DAT ca11, set by 7118, keeps it from returning).
-    if b.globals.called_aeon != 0 && !b.globals.aeon_stays && matches!(b.commands.outcome, 1 | 3) {
-        let aeon = match b.globals.called_aeon {
-            0x10 | 0x11 => 0xf,
-            a => a,
-        };
-        // 78e0a0: the front line's HP 0 and +0x6d8 one past +0x6d9; 7b2ad0: aeon 0xe asks its action 0xb.
-        for i in 0..7 {
-            let f = b.front_line[i];
-            if f != 0xff {
-                let rec = b.records.get_mut(usize::from(f));
-                rec.set_i32(r::HP, 0);
-                let v = rec.u8_at(0x6d9).wrapping_add(1);
-                rec.set_u8(0x6d8, v);
-            }
-        }
-        if aeon == 0xe {
-            action_request(scripts, b, globals, 0xe, 0xff, 0xb, true, Some(2));
-        }
-        if b.records.get(usize::from(aeon)).u8_at(0x702) == 1 {
-            // Its dismissal toward its killer.
-            let killer = b.records.get(usize::from(aeon)).u8_at(0xdee);
-            super::party::entrance(b, &mut globals[0], aeon, killer, 2);
-            return;
-        } else {
-            super::party::return_summon(b, false);
-            super::effects::return_status_all(scripts, b, globals, false);
-            return;
-        }
-    }
-    if let Some(entry) = end_entry(b.commands.outcome)
-        && let Some(w) = scripts::request(scripts, b, 0, None, entry)
-    {
-        scripts::run_now(scripts, b, globals, w);
-    }
     let result = super::end::finish(b, &mut globals[0]);
     b.finished = Some(result);
 }

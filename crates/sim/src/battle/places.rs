@@ -946,7 +946,7 @@ pub fn vector_normal2(b: &mut Battle, slot: usize) {
         b.records.get_mut(slot).set_u8(0x41c, 1);
         let q =
             super::moves::MotionRequest { slot: slot as u8, motion: 0, wait: true, command_wait: 0, mode: 1 };
-        b.motion_requests.push(q);
+        b.motion_requests.push(super::moves::Deferred::Motion(q));
     }
 }
 
@@ -980,7 +980,7 @@ pub fn threat_moves(b: &mut Battle) {
         set_dir_theta_mode(b, u);
         let motion = i32::from(b.records.get(u).u16_at(r::STATUS2) >> 13 & 1) | 0x3c;
         let q = super::moves::MotionRequest { slot: u as u8, motion, wait: false, command_wait: 0, mode: 1 };
-        b.motion_requests.push(q);
+        b.motion_requests.push(super::moves::Deferred::Motion(q));
         if super::moves::check_set_motion(b.records.get(attacker), 0) {
             let q = super::moves::MotionRequest {
                 slot: attacker as u8,
@@ -989,7 +989,7 @@ pub fn threat_moves(b: &mut Battle) {
                 command_wait: 0,
                 mode: 1,
             };
-            b.motion_requests.push(q);
+            b.motion_requests.push(super::moves::Deferred::Motion(q));
         }
     }
 }

@@ -248,7 +248,7 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
                     check_auto_status_shown(b, s);
-                    if !super::hits::falls(b, s, s, random, save) {
+                    if !super::hits::falls(b, s, s, random, save, 1) {
                         super::moves::queue_damage_motion(b, s, 8, 1);
                     }
                 }
@@ -401,7 +401,7 @@ pub fn after_action(b: &mut Battle, slot: usize) {
             command_wait: 0,
             mode: 1,
         };
-        b.motion_requests.push(q);
+        b.motion_requests.push(super::moves::Deferred::Motion(q));
         return;
     }
     if ((before[1] != 0 && rec.u8_at(0x609) == 0) || (before[2] != 0 && rec.u8_at(0x60a) == 0))
@@ -429,7 +429,7 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
         super::setup::weak_state(rec, special);
         check_auto_status_shown(b, slot);
         b.records.get_mut(slot).set_u8(r::LAST_ATTACKER, slot as u8);
-        if !super::hits::falls(b, slot, slot, random, save) {
+        if !super::hits::falls(b, slot, slot, random, save, 1) {
             super::moves::queue_damage_motion(b, slot, 8, 1);
         }
     }

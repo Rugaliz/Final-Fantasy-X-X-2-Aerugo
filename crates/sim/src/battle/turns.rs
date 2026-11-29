@@ -79,17 +79,14 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     }
     super::overdrive::learning(b, save);
     // 790fb0 runs only while the battle runs (a8e0 1).
-    if b.globals.ending {
+    if b.globals.end_state != super::end_flow::phase::RUNNING {
         return None;
     }
     // 790c10: the settle wait counts down.
     b.globals.settle_frames = b.globals.settle_frames.saturating_sub(1);
-    // 791190: nothing while a battle event runs or the settle wait counts (and the other holds the frame keeps).
-    if b.globals.event_running != 0
-        || b.globals.settle_frames != 0
-        || b.turns.held
-        || !b.turns.input_cue.is_empty()
-    {
+    // 791190: nothing while the frame is held (a settle wait, a battle event, a stone, ...); 790fb0 itself
+    // waits while the turn order is held or inputs wait.
+    if !super::end_flow::frame_free(b) || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;
     }
     // The ready (DAT 11333c0): the records whose wait is over and that take turns. (The original holds

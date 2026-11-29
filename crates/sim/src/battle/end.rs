@@ -327,7 +327,6 @@ pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i
 /// The end once the outcome is known: settle the spoils, write the records back and pay the spoils out (the
 /// end screen itself is not shown). Returns the battle's result for the host (7928d0's).
 pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
-    super::overdrive::on_victory(b, save);
     settle(b, save);
     write_back(b, save);
     if b.commands.outcome == 4 || b.commands.outcome == 2 {

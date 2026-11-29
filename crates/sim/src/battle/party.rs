@@ -112,7 +112,7 @@ pub fn command_effect(
                         command_wait: 1,
                         mode: 1,
                     };
-                    b.motion_requests.push(q);
+                    b.motion_requests.push(super::moves::Deferred::Motion(q));
                     let rec = b.records.get_mut(s);
                     for i in 0..3 {
                         let v = rec.u8_at(0x4fc + i);
@@ -200,7 +200,7 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             };
             // Its motion (7ab360 with a wait, command wait 1, mode 1), then 7ac650: its places kept.
             let q = super::moves::MotionRequest { slot: out, motion, wait: true, command_wait: 1, mode: 1 };
-            b.motion_requests.push(q);
+            b.motion_requests.push(super::moves::Deferred::Motion(q));
             let rec = b.records.get_mut(o);
             for i in 0..3 {
                 let v = rec.u8_at(0x4fc + i);
@@ -430,7 +430,7 @@ fn defense_end(b: &mut Battle) {
                 command_wait: 0,
                 mode: 1,
             };
-            b.motion_requests.push(q);
+            b.motion_requests.push(super::moves::Deferred::Motion(q));
         }
     }
 }

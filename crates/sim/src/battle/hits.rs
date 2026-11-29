@@ -1219,7 +1219,7 @@ pub fn set_damage(
             }
         }
     }
-    if result & 1 == 0 && falls(b, attacker, target, random, save) {
+    if result & 1 == 0 && falls(b, attacker, target, random, save, u8::from(attacker != target)) {
         return result;
     }
     let Some(hit) = motion_hit else { return result };
@@ -1540,7 +1540,7 @@ pub fn set_damage_all(
             rec.set_u16(r::STATUS2, v);
             rec.set_i32(r::HP, 0);
             status2_bit8_change(b, slot);
-            falls(b, slot, slot, random, save);
+            falls(b, slot, slot, random, save, 1);
             b.records.get_mut(slot).set_u8(r::FALLS_AT_COMMAND, 0);
         }
         b.records.get_mut(slot).set_u8(r::TURN_ENDS_AT_HITS, 0);
@@ -1561,6 +1561,7 @@ pub fn falls(
     target: usize,
     random: &mut RngStreams,
     save: &mut [u8],
+    mode: u8,
 ) -> bool {
     let rec = b.records.get(target);
     let kind = if rec.u16_at(r::STATUS2) >> 8 & 1 != 0 {
@@ -1658,7 +1659,7 @@ pub fn falls(
         }
     }
     super::overdrive::on_kill(b, save, attacker, target);
-    set_death(b, target);
+    set_death(b, target, mode);
     super::setup::weak_state(b.records.get_mut(target), special);
     true
 }
@@ -1689,39 +1690,109 @@ pub fn clear_status(rec: &mut [u8], ko: u16) {
     rec.set_u16(r::STATUS, v);
 }
 
-/// MsSetDeath, the record part: a record just fallen (death state 1) whose turn is not queued shows it falls
-/// (+0x436), is the last fallen; kinds 1 and 6 (+0x449) end at once (MsDeathTerminate: +0x3f4, +0x436 off
-/// unless +0x3f7), kind 6 with its fall's look (MsStoneProcess by +0x3f5); the others not escaped show the look
-/// (2 when +0xdd0, else by +0x3f5). The motions are not ported.
-fn set_death(b: &mut Battle, slot: usize) {
+/// MsSetDeath (78dc30)(slot, mode): a record just fallen (death state 1) that may fall now (MsSetChrWeak: none
+/// with +0xf5e bits 1 / 2, an aeon (+0x3f9) away from its place, or one with entries in the input or command
+/// cue) falls: +0x436, the last fallen (DAT c9e3), its effect hold let go, back to its place (MsResetChrPos),
+/// MsSetDeathProcess (death state 2, its height +0xf70, event 0x3f, +0x50e / +0x41c cleared, body hit part 3
+/// off), its head target none and its look off. Kind 1 (+0x449) not escaped ends at once (MsDeathTerminate),
+/// kind 6 with its fall's look; the others not escaped show their look (+0x3f5, or 2 captured: +0xdd0) and play
+/// 8 (0x40 captured); escaped and falling the stone queue (7a2780) and 0x3a; else 0x39 (7ab360 with the wait,
+/// `mode`). Whether it fell.
+pub fn set_death(b: &mut Battle, slot: usize, mode: u8) -> bool {
     let rec = b.records.get(slot);
-    let queued = rec.u8_at(r::IN_CUE) != 0 || rec.u8_at(r::IN_COMMAND_CUE) != 0;
-    let flags = rec.u8_at(r::DAMAGE_FLAGS);
-    let may = flags & 4 == 0 && flags & 2 == 0 && !(rec.u8_at(0x3f9) != 0 && rec.u8_at(0x508) != 0);
-    if rec.u8_at(r::DEATH_STATE) != 1 || !may || queued {
-        return;
+    if rec.u8_at(r::DEATH_STATE) != 1 {
+        return false;
     }
-    b.globals.last_fallen = slot as u8;
+    let flags = rec.u8_at(r::DAMAGE_FLAGS);
+    let mut may = flags & 4 == 0 && flags & 2 == 0;
+    if rec.u8_at(0x3f9) != 0 {
+        may &= rec.u8_at(0x508) == 0;
+    }
+    let s8 = slot as u8;
+    let in_inputs = b.turns.input_cue.iter().any(|e| e.slot == s8 && e.extra & 0xf0 != 0x40);
+    let current = rec.u8_at(r::COMMAND_INDEX);
+    let in_commands = b
+        .commands
+        .cue
+        .iter()
+        .enumerate()
+        .any(|(i, c)| c[0] == s8 && usize::from(current) != i && c[7] & 0xf0 != 0x40);
+    if in_inputs || in_commands || !may {
+        return false;
+    }
     let rec = b.records.get_mut(slot);
     rec.set_u8(0x436, 1);
-    rec.set_u8(0x438, 0xff);
-    let kind = rec.u8_at(0x449);
-    let fall = u32::from(rec.u8_at(0x3f5));
-    if kind == 6 {
-        super::display::stone(b, slot as u8, fall);
-    } else if kind != 1 && b.records.get(slot).u8_at(r::ESCAPED) == 0 {
-        let look = if b.records.get(slot).u8_at(0xdd0) != 0 { 2 } else { fall };
-        super::display::stone(b, slot as u8, look);
-    }
+    b.globals.last_fallen = s8;
+    super::effects::reset_motion_disable(b.records.get_mut(slot));
+    super::moves::reset_chr_place(b, slot);
+    // MsSetDeathProcess.
+    let y = super::places::chr_place(b, slot)[1];
     let rec = b.records.get_mut(slot);
-    if (kind == 1 && rec.u8_at(r::ESCAPED) == 0) || kind == 6 {
-        death_terminate(b, slot);
+    rec.set_u8(r::DEATH_STATE, 2);
+    rec.set_f32(0xf70, y);
+    b.motion_requests.push(super::moves::Deferred::Event { slot: s8, entry: 0x3f });
+    b.records.get_mut(slot).set_u16(0x50e, 0);
+    super::bodies::set_body_hit(b, slot, 3, 0);
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(0x41c, 0);
+    rec.set_u8(0x438, 0xff);
+    if let Some(body) = b.bodies.get_mut(slot) {
+        crate::chr::elements::look_start(&mut body.chr, false);
     }
-    // The fall motion would clear +0x436 when it ends; with no motions it ends at once.
-    if kind != 1 && kind != 6 {
-        b.records.get_mut(slot).set_u8(0x436, 0);
+    let rec = b.records.get(slot);
+    let (kind, escaped, falling) = (rec.u8_at(0x449), rec.u8_at(r::ESCAPED) != 0, rec.u8_at(r::FALLING) != 0);
+    let look = u32::from(rec.u8_at(0x3f5));
+    let captured = rec.u8_at(0xdd0) != 0;
+    let motion = |b: &mut Battle, motion: i32| {
+        let q = super::moves::MotionRequest { slot: s8, motion, wait: true, command_wait: 0, mode };
+        b.motion_requests.push(super::moves::Deferred::Motion(q));
+    };
+    match kind {
+        1 if !escaped => {
+            death_terminate(b, slot);
+            return true;
+        }
+        1 => {}
+        6 => {
+            super::display::stone(b, s8, look);
+            death_terminate(b, slot);
+            return true;
+        }
+        _ if !escaped => {
+            if captured {
+                super::display::stone(b, s8, 2);
+                motion(b, 0x40);
+            } else {
+                super::display::stone(b, s8, look);
+                motion(b, 8);
+            }
+            return true;
+        }
+        _ if falling => {
+            stone_queue(b, s8);
+            motion(b, 0x3a);
+            return true;
+        }
+        _ => {}
     }
-    log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
+    motion(b, 0x39);
+    true
+}
+
+/// 7a2780: a slot joins the stone queue (DAT c950, its count ca0b, at most 0x1f) unless it is in it or broken
+/// already (DAT c90c). Whether it joined.
+fn stone_queue(b: &mut Battle, slot: u8) -> bool {
+    let g = &mut b.globals;
+    if g.stones_broken >> (slot & 0x1f) & 1 != 0 {
+        return false;
+    }
+    if g.stone_queue.contains(&slot) {
+        return false;
+    }
+    if g.stone_queue.len() < 0x1f {
+        g.stone_queue.push(slot);
+    }
+    true
 }
 
 /// 78e150: petrification changed on a record with a body: on, its sound (0x59), its push weight −1, those
