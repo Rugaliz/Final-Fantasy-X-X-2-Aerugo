@@ -274,10 +274,13 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if m == 76 && job == fire::JOB {
         return fire_bursts(c, task, data);
     }
-    if job == c.eg.layout.file.job
-        && let Some(v) = burst_a_values(m)
-    {
-        return job_burst_a(c, v, task, data);
+    if job == c.eg.layout.file.job {
+        if let Some(v) = burst_a_values(m) {
+            return job_burst_a(c, v, task, data);
+        }
+        if let Some(v) = burst_b_values(m) {
+            return job_burst_b(c, v, task, data);
+        }
     }
     let what = format!("task job {job:#x} is not ported");
     c.gap(&what);
@@ -450,4 +453,92 @@ fn burst_a(c: &mut Ctx, v: JobBurstA, i: u32) {
 /// The burst-shaped files' values.
 pub fn burst_a_values(magic: u32) -> Option<JobBurstA> {
     super::ego_layouts::JOBS_BURSTA.iter().find(|j| j.0 == magic).map(|j| j.1)
+}
+
+// The burst jobs of 0003's shape.
+
+/// One file's values for [`job_burst_b`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobBurstB {
+    pub tgts: u32,
+    pub places: u32,
+    pub scales: u32,
+    pub mats: u32,
+    pub parts: u32,
+    pub sounds: u32,
+}
+
+/// The burst job of 0003 (10006540): the targets, then one burst per target every 46 frames (its place 12.5
+/// below the target's option point 0x11, scale (1, 1, 1, the target's reach (0x3ec) kept in 0–100, × 0.2),
+/// matrix order 1 under the parts' matrix, part 0 of the group, sound 0 of the file); the task ends with the
+/// last.
+fn job_burst_b(c: &mut Ctx, v: JobBurstB, task: u32, o: u32) {
+    let f = c.eg.layout.file;
+    let state = c.u32(o + 0x18);
+    let frames = c.u32(o + 0x28).wrapping_add(1);
+    c.set_u32(o + 0x28, frames);
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    if state < 12 {
+        if state != 11 {
+            if state == 0 {
+                let id = c.u32(f.id);
+                c.tgts_init(v.tgts, f.roots[0], id, 0, 0);
+                c.set_u32(o + 0x18, 10);
+            } else if state != 10 {
+                end(c);
+                return;
+            }
+            let s = c.u32(o + 0x18).wrapping_add(1);
+            c.set_u32(o + 0x18, s);
+            c.set_u32(o + 0x28, 0x2d);
+            c.set_u32(o + 0x24, 0);
+        }
+        if 0x2d < c.u32(o + 0x28) as i32 {
+            let i = c.u32(o + 0x24);
+            let place = v.places + i * 0x2c;
+            c.node_init(place, Class::Vec, f.roots[0]);
+            let chr = v.tgts + 0x1c + i * 0x98;
+            let h = c.u32(chr + 0x54);
+            let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+            c.set_vec(place + 0x1c, [p[0], p[1] + 12.5, p[2], 1.0]);
+            let scale = v.scales + i * 0x2c;
+            c.vec_init(scale, Class::Vec, f.roots[0], [1.0; 4]);
+            let slot = c.u32(chr + 0x50) as u8;
+            // (Below 0: 0, above 100: 100; a NaN stays, as the two compares leave it.)
+            let w = c.h.api.as_deref().map_or(0.0, |x| x.reach(slot)).clamp(0.0, 100.0);
+            c.set_f32(scale + 0x28, w * 0.2);
+            let m = v.mats + i * 0x14c;
+            c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+            c.set_u8(m + 0x148, 1);
+            let group = c.eg.group;
+            c.part_init(v.parts + i * 0x100, f.roots[1], m, group, f.env, 0);
+            let se = v.sounds + i * 0x38;
+            c.se_init(se, f.roots[0], m, f.parts_place, f.oef2, 0);
+            let fl = c.u32(se + 0x2c) | 1;
+            c.set_u32(se + 0x2c, fl);
+            c.set_u32(se + 0x30, 0);
+            let i = i + 1;
+            c.set_u32(o + 0x24, i);
+            if (c.u32(v.tgts + 0x4dc) as i32) <= i as i32 {
+                c.set_u32(o + 0x18, 10000);
+            }
+            c.set_u32(o + 0x28, 1);
+            return;
+        }
+    } else if state == 10000 {
+        c.item_remove(task);
+    }
+    end(c);
+}
+
+/// The 0003-shaped files' values.
+pub fn burst_b_values(magic: u32) -> Option<JobBurstB> {
+    super::ego_layouts::JOBS_BURSTB.iter().find(|j| j.0 == magic).map(|j| j.1)
 }

@@ -228,7 +228,12 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let dll = match magic {
         76 => Dll::Fire,
         // A task file whose job is ported.
-        _ if file.task != 0 && super::ego_files::burst_a_values(magic).is_some() => Dll::Task,
+        _ if file.task != 0
+            && (super::ego_files::burst_a_values(magic).is_some()
+                || super::ego_files::burst_b_values(magic).is_some()) =>
+        {
+            Dll::Task
+        }
         _ => return None,
     };
     Some((

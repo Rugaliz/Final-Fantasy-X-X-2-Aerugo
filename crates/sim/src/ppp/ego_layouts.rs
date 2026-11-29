@@ -257,6 +257,12 @@ pub const JOBS_BURSTA: &[(u32, super::ego_files::JobBurstA)] = &[
     (428, super::ego_files::JobBurstA { tgts: 0x102fd640, colour: 0x102fdb40, places: 0x102fd300, scales: 0x102fd1a0, mats: 0x102fdf60, parts: 0x1007c850, sounds: 0x102fdda0, scale_w: 0x3e4ccccd }),
 ];
 
+/// The files whose job has the shape of [`super::ego_files::JobBurstB`], and its values.
+#[rustfmt::skip]
+pub const JOBS_BURSTB: &[(u32, super::ego_files::JobBurstB)] = &[
+    (3, super::ego_files::JobBurstB { tgts: 0x102cbaa0, places: 0x102cb760, scales: 0x102cb600, mats: 0x102cc300, parts: 0x1004acb0, sounds: 0x102cc140 }),
+];
+
 /// Every class name the files have (the enum's variants).
 #[rustfmt::skip]
 pub const CLASS_NAMES: &[&str] = &["EgoAddIVec", "EgoAddVec", "EgoAncBld", "EgoBgAmb", "EgoBgVal", "EgoBgValL", "EgoBoneMat", "EgoBonePos", "EgoBs2", "EgoCam", "EgoCamMat", "EgoCamera", "EgoChr", "EgoChrAng", "EgoChrDraw", "EgoChrMat", "EgoChrMat2", "EgoChrOvr", "EgoChrPos", "EgoChrPos2", "EgoChrScl", "EgoChrs", "EgoCirLine", "EgoCirPos", "EgoCtrl", "EgoDttTail", "EgoFixMat", "EgoFlash", "EgoG", "EgoGoTgt", "EgoGrpPos", "EgoIVec", "EgoLinePos", "EgoListItm", "EgoListTag", "EgoLookAng", "EgoLzr", "EgoLzrMv", "EgoMat", "EgoMovMat", "EgoMoveVec", "EgoMulVec", "EgoNdCloss", "EgoNdPart", "EgoNdPartL", "EgoNode", "EgoOfsIVec", "EgoOfsVec", "EgoOmd", "EgoOptpos", "EgoOvrMat", "EgoRing", "EgoRingStk", "EgoRtPos", "EgoRtPos2", "EgoSe", "EgoShake", "EgoSpinAng", "EgoSpinVec", "EgoStdMat", "EgoStk", "EgoSumVec", "EgoTailSpr", "EgoTask", "EgoTaskItm", "EgoTaskTag", "EgoTbl", "EgoTgts", "EgoThCst", "EgoThLine", "EgoThTgt", "EgoTrwGdHit", "EgoVec", "EgoVecGdHit", "EgoVecRingStk", "EgoVecStk", "EgoVecThrow", "EgoWotPart"];
