@@ -29,6 +29,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0357 => m0357(c, f, t),
         Dll::M0416 => m0416(c, f, t),
         Dll::M0525 => m0525(c, f, t),
+        Dll::M0191 => m0191(c, f, t),
     };
     if done {
         return true;
@@ -1396,14 +1397,125 @@ fn m0526(c: &mut Ctx, f: u32, t: u32) -> bool {
     true
 }
 
-/// magic_0534: the attacker's motion 0xc0 (with several targets 0xc1, a bolt every 15 frames per target), each
-/// bolt a part on its element 0x48 and a shot (record 1) moving a sixth of a unit towards the target's point
-/// 6, three sprite trails a frame on the way, at the target its hits with a part; 0xc2 turning back (0x72c),
-/// the end motion.
+/// The bolt effects (0191, 0534): a shot (record 1) from the attacker towards a target's point 6 at a sixth
+/// of its length a frame (its frame count in data word 1), three trailing sprites a frame on the way, at the
+/// target its hits with a part (record 2).
+struct Bolt {
+    step_fn: u32,
+    trail_fn: u32,
+    trail_end_fn: u32,
+    spark_fn: u32,
+    spark_end_fn: u32,
+    hit_fn: u32,
+    end_fn: u32,
+    par_wait: u32,
+}
+
+/// The shot's set-up from `from` (the attacker's element place) to target `i`'s point 6.
+fn bolt_shot(c: &mut Ctx, b: &Bolt, t: u32, from: [f32; 4]) {
+    let target = c.target(data_word(c, t, 0));
+    let to = c.point_place(target, 6);
+    let d: [f32; 4] = std::array::from_fn(|k| to[k] - from[k]);
+    let len = super::rcef::length3(d);
+    let n = (len / 6.0) as i32;
+    let k = 1.0 / n as f32;
+    c.set_vec(t + task::PLACE, [from[0], from[1], from[2], 0.0]);
+    c.set_vec(t + task::SPEED, [d[0] * k, d[1] * k, d[2] * k, 0.0]);
+    scale(c, t, 0x3e2e_147b);
+    set_data_word(c, t, 1, n as u32);
+    c.sound(0);
+    c.par(t, 0, 1);
+    c.set_next(t, b.step_fn);
+}
+
+/// The bolt's shared run functions; false for the others.
+fn bolt(c: &mut Ctx, b: &Bolt, f: u32, t: u32) -> bool {
+    match f {
+        _ if f == b.step_fn => {
+            let left = data_word(c, t, 1).wrapping_sub(1);
+            set_data_word(c, t, 1, left);
+            if (left as i32) < 1 {
+                let n = c.create(b.hit_fn);
+                let i = data_word(c, t, 0);
+                set_data_word(c, n, 0, i);
+                c.end(t);
+                return true;
+            }
+            // 0xeb8 is the pointer as the PC keeps it: the shot itself.
+            for g in [b.trail_fn, b.spark_fn, b.spark_fn] {
+                let n = c.create(g);
+                set_data_word(c, n, 0, t);
+            }
+        }
+        _ if f == b.trail_fn => {
+            let o = data_word(c, t, 0);
+            let r1 = c.rand();
+            let s = rand_range(c, 0.15, 0.15);
+            mode_or(c, t, 0x4000);
+            let (p, v) = (c.vec(o + task::PLACE), c.vec(o + task::SPEED));
+            let r3 = rand_range(c, 0.1, 0.1);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            c.set_vec(t + task::SPEED, [v[0] * 0.06, v[1] * 0.06 - r3, v[2] * 0.06, 0.0]);
+            c.set_vec(t + task::TURN, [0.0, 0.0, r1 as f32 / 32767.0 * 360.0, 0.0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            bits(c, t + task::SCALE_SPEED, [0x3c03_126f, 0x3c03_126f, 0x3c03_126f, 0]);
+            c.anime(t, 0);
+            then_count(c, t, b.trail_end_fn, 0x14);
+        }
+        _ if f == b.trail_end_fn => {
+            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbda3_d70a]);
+            then_count(c, t, b.end_fn, 0xc);
+        }
+        _ if f == b.spark_fn => {
+            let o = data_word(c, t, 0);
+            let r1 = c.rand();
+            let s = rand_range(c, 0.15, 0.25);
+            mode_or(c, t, 0x4000);
+            let (p, v) = (c.vec(o + task::PLACE), c.vec(o + task::SPEED));
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            c.set_vec(t + task::SPEED, [v[0] * 0.1, v[1] * 0.1, v[2] * 0.1, 0.0]);
+            c.set_vec(t + task::TURN, [0.0, 0.0, r1 as f32 / 32767.0 * 360.0, 0.0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            bits(c, t + task::COLOUR, [0x3fb5_c28f, 0x3f8e_147b, 0x3f4c_cccd, 0x3f80_0000]);
+            c.anime(t, 1);
+            then_count(c, t, b.spark_end_fn, 10);
+        }
+        _ if f == b.spark_end_fn => {
+            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbe23_d70a]);
+            then_count(c, t, b.end_fn, 6);
+        }
+        _ if f == b.hit_fn => {
+            let target = c.target(data_word(c, t, 0));
+            c.hits(target, 0);
+            c.attach_point(t, target, 6);
+            c.mode(t, 0x10);
+            bits(c, t + task::PLACE, [0, 0, 0xc080_0000, 0]);
+            scale(c, t, 0x3e99_999a);
+            c.par(t, 0, 2);
+            then_wait(c, t, b.end_fn, b.par_wait);
+        }
+        _ if f == b.end_fn => c.end(t),
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0534: the attacker's motion 0xc0 (with several targets 0xc1, a bolt every 15 frames per target, DLL
+/// 1007c334), each bolt a part on its element 0x48 and a shot from there; 0xc2 turning back (0x72c), the end
+/// motion.
 fn m0534(c: &mut Ctx, f: u32, t: u32) -> bool {
     const NEXT: u32 = 0x1007_c334;
     const WAIT_MOTION: u32 = 0x1000_2510;
-    const WAIT_PAR: u32 = 0x1000_2530;
+    const B: Bolt = Bolt {
+        step_fn: 0x1000_1630,
+        trail_fn: 0x1000_1730,
+        trail_end_fn: 0x1000_1950,
+        spark_fn: 0x1000_19b0,
+        spark_end_fn: 0x1000_1b60,
+        hit_fn: 0x1000_1bc0,
+        end_fn: 0x1000_1380,
+        par_wait: 0x1000_2530,
+    };
     let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
     match f {
         0x1000_1000 => {
@@ -1458,95 +1570,107 @@ fn m0534(c: &mut Ctx, f: u32, t: u32) -> bool {
             c.end_motion();
             c.set_next(t, 0x1000_1380);
         }
-        0x1000_1380 => c.end(t),
         0x1000_1390 => {
             let a = c.attacker();
             c.attach(t, a, 0x48);
             c.mode(t, 0x10);
             scale(c, t, 0x3f0c_cccd);
             c.par(t, 0, 0);
-            then_wait(c, t, 0x1000_1380, WAIT_PAR);
+            then_wait(c, t, 0x1000_1380, B.par_wait);
         }
         0x1000_1430 => {
-            let target = c.target(data_word(c, t, 0));
-            let (_, a) = c.element_point(c.attacker(), 0x48, [0.0; 4]);
-            let b = c.point_place(target, 6);
-            let d: [f32; 4] = std::array::from_fn(|k| b[k] - a[k]);
-            let len = super::rcef::length3(d);
-            let n = (len / 6.0) as i32;
-            let k = 1.0 / n as f32;
-            c.set_vec(t + task::PLACE, [a[0], a[1], a[2], 0.0]);
-            c.set_vec(t + task::SPEED, [d[0] * k, d[1] * k, d[2] * k, 0.0]);
-            scale(c, t, 0x3e2e_147b);
-            set_data_word(c, t, 1, n as u32);
-            c.sound(0);
-            c.par(t, 0, 1);
-            c.set_next(t, 0x1000_1630);
+            let (_, from) = c.element_point(c.attacker(), 0x48, [0.0; 4]);
+            bolt_shot(c, &B, t, from);
         }
-        0x1000_1630 => {
-            let left = data_word(c, t, 1).wrapping_sub(1);
-            set_data_word(c, t, 1, left);
-            if (left as i32) < 1 {
-                let n = c.create(0x1000_1bc0);
-                let i = data_word(c, t, 0);
-                set_data_word(c, n, 0, i);
-                c.end(t);
+        _ => return bolt(c, &B, f, t),
+    }
+    true
+}
+
+/// magic_0191: for each target in turn the attacker turns to it (0x730) and plays 0xba (then 0xbb between
+/// targets), two parts on its element 0xf and a bolt from there; 0xbc turning back, the end motion.
+fn m0191(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const NEXT: u32 = 0x1007_c5f4;
+    const WAIT_MOTION: u32 = 0x1000_2500;
+    const B: Bolt = Bolt {
+        step_fn: 0x1000_1620,
+        trail_fn: 0x1000_1720,
+        trail_end_fn: 0x1000_1940,
+        spark_fn: 0x1000_19a0,
+        spark_end_fn: 0x1000_1b50,
+        hit_fn: 0x1000_1bb0,
+        end_fn: 0x1000_1340,
+        par_wait: 0x1000_2520,
+    };
+    match f {
+        0x1000_1000 => {
+            c.set_u32(NEXT, 0);
+            // 0x718 op_et_bindeff_draw_off(attacker): the ET status table holds handles, the file gives the
+            // slot, so nothing matches (as in the original).
+            log::trace!("effect {}: 0x718 with a slot matches no ET status entry", c.e.magic);
+            then_wait(c, t, 0x1000_1060, 0x1000_2540);
+        }
+        0x1000_1060 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10b0, 0x1000_2560);
+        }
+        0x1000_10b0 => {
+            let a = c.attacker();
+            let target = c.target(c.u32(NEXT));
+            c.turn(a, 2, target as u8, 1, 2);
+            then_count(c, t, 0x1000_1110, 3);
+        }
+        0x1000_1110 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xba);
+            then_count(c, t, 0x1000_1160, 0x16);
+        }
+        0x1000_1160 => {
+            c.create(0x1000_1350);
+            then_count(c, t, 0x1000_11b0, 1);
+        }
+        0x1000_11b0 => {
+            c.create(0x1000_1350);
+            let n = c.create(0x1000_1440);
+            let i = c.u32(NEXT);
+            set_data_word(c, n, 0, i);
+            let a = c.attacker();
+            then_motion(c, t, 0x1000_1240, WAIT_MOTION, a);
+        }
+        0x1000_1240 => {
+            let i = c.u32(NEXT).wrapping_add(1);
+            c.set_u32(NEXT, i);
+            let a = c.attacker();
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            if (i as i32) < count {
+                c.set_motion(a, 0xbb);
+                c.go_to(t, 0x1000_10b0);
                 return true;
             }
-            // 0xeb8 is the pointer as the PC keeps it: the shot itself.
-            for g in [0x1000_1730, 0x1000_19b0, 0x1000_19b0] {
-                let n = c.create(g);
-                set_data_word(c, n, 0, t);
-            }
+            c.set_motion(a, 0xbc);
+            c.turn(a, 1, 0, 2, 4);
+            then_motion(c, t, 0x1000_12f0, WAIT_MOTION, a);
         }
-        0x1000_1730 => {
-            let o = data_word(c, t, 0);
-            let r1 = c.rand();
-            let s = rand_range(c, 0.15, 0.15);
-            mode_or(c, t, 0x4000);
-            let (p, v) = (c.vec(o + task::PLACE), c.vec(o + task::SPEED));
-            let r3 = rand_range(c, 0.1, 0.1);
-            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
-            c.set_vec(t + task::SPEED, [v[0] * 0.06, v[1] * 0.06 - r3, v[2] * 0.06, 0.0]);
-            c.set_vec(t + task::TURN, [0.0, 0.0, r1 as f32 / 32767.0 * 360.0, 0.0]);
-            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
-            bits(c, t + task::SCALE_SPEED, [0x3c03_126f, 0x3c03_126f, 0x3c03_126f, 0]);
-            c.anime(t, 0);
-            then_count(c, t, 0x1000_1950, 0x14);
+        0x1000_12f0 => {
+            // 0x71c op_et_bindeff_draw_on(attacker): as 0x718, no entry matches.
+            c.end_motion();
+            c.set_next(t, 0x1000_1340);
         }
-        0x1000_1950 => {
-            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbda3_d70a]);
-            then_count(c, t, 0x1000_1380, 0xc);
-        }
-        0x1000_19b0 => {
-            let o = data_word(c, t, 0);
-            let r1 = c.rand();
-            let s = rand_range(c, 0.15, 0.25);
-            mode_or(c, t, 0x4000);
-            let (p, v) = (c.vec(o + task::PLACE), c.vec(o + task::SPEED));
-            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
-            c.set_vec(t + task::SPEED, [v[0] * 0.1, v[1] * 0.1, v[2] * 0.1, 0.0]);
-            c.set_vec(t + task::TURN, [0.0, 0.0, r1 as f32 / 32767.0 * 360.0, 0.0]);
-            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
-            bits(c, t + task::COLOUR, [0x3fb5_c28f, 0x3f8e_147b, 0x3f4c_cccd, 0x3f80_0000]);
-            c.anime(t, 1);
-            then_count(c, t, 0x1000_1b60, 10);
-        }
-        0x1000_1b60 => {
-            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbe23_d70a]);
-            then_count(c, t, 0x1000_1380, 6);
-        }
-        0x1000_1bc0 => {
-            let target = c.target(data_word(c, t, 0));
-            c.hits(target, 0);
-            c.attach_point(t, target, 6);
+        0x1000_1350 => {
+            let a = c.attacker();
+            c.attach(t, a, 0xf);
             c.mode(t, 0x10);
-            bits(c, t + task::PLACE, [0, 0, 0xc080_0000, 0]);
-            scale(c, t, 0x3e99_999a);
-            c.par(t, 0, 2);
-            then_wait(c, t, 0x1000_1380, WAIT_PAR);
+            bits(c, t + task::PLACE, [0, 0x3f80_0000, 0xc020_0000, 0]);
+            bits(c, t + task::TURN, [0; 4]);
+            scale(c, t, 0x3f0c_cccd);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1340, B.par_wait);
         }
-        _ => return false,
+        0x1000_1440 => {
+            let from = c.element_place(c.attacker(), 0xf);
+            bolt_shot(c, &B, t, from);
+        }
+        _ => return bolt(c, &B, f, t),
     }
     true
 }
