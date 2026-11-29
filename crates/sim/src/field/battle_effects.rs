@@ -256,6 +256,17 @@ impl EffectApi for BattleEngine<'_> {
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
     }
+    fn reset_bind_effect(&mut self, handle: u32) {
+        self.st.et.status_bind_flags(handle, 0x4000, true);
+    }
+    fn set_draw_situation(&mut self, handle: u32, v: u8) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u8(0x187, v);
+        }
+        log::trace!(
+            "battle: the render instance's draw situation {v} (graphicCharacterInstanceSetDrawSituation)"
+        );
+    }
     fn body_scale(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         [body.chr.f32(0x5c), body.chr.f32(0x60), body.chr.f32(0x64)]

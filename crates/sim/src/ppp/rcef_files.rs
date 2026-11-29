@@ -39,6 +39,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0421 => spray(c, &SPRAY_0421, f, t),
         Dll::M0312 => m0312(c, f, t),
         Dll::M0510 => m0510(c, f, t),
+        Dll::M0529 => m0529(c, f, t),
     };
     if done {
         return true;
@@ -3850,6 +3851,167 @@ fn m0510(c: &mut Ctx, f: u32, t: u32) -> bool {
             then_wait(c, t, END, WAIT_PAR);
         }
         _ => return throw(c, r, f, t),
+    }
+    true
+}
+
+/// magic_0529: the attacker's model parts 0 and 2 shown, 1 hidden; its bind effects reset, effect level 0,
+/// its motions 0x4a / 0x4b; a snapshot of its body (rcefChrCreate) fading over 130 frames under a darkened
+/// held screen, debris flying off its point 0 (every 12th frame to 75, then every 8th to 150, again to 50),
+/// a part at 150, its own hits with flag 10 at the end, then hidden (MsSetMonVisible 0), the snapshot freed,
+/// the screen back; the end motion (1).
+fn m0529(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const HANDLE: u32 = 0x100b_1f94;
+    const COUNT: u32 = 0x100b_1f98;
+    const SNAP: u32 = 0x100b_1f9c;
+    const WHO: u32 = 0x100b_1fa0;
+    const END: u32 = 0x1000_1260;
+    const WAIT_PAR: u32 = 0x1000_2580;
+    match f {
+        0x1000_1000 => {
+            let a = c.attacker();
+            c.set_u32(WHO, a);
+            let h = c.chr_handle(a);
+            c.set_u32(HANDLE, h);
+            c.part_hidden(h, 0, 0);
+            c.part_hidden(h, 1, 1);
+            c.part_hidden(h, 2, 0);
+            c.set_u32(COUNT, 0);
+            c.set_u32(SNAP, 0);
+            then_wait(c, t, 0x1000_10b0, 0x1000_25a0);
+        }
+        0x1000_10b0 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1100, 0x1000_25c0);
+        }
+        0x1000_1100 => {
+            c.sound(0);
+            let h = c.u32(HANDLE);
+            c.reset_bind_effect(h);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_chr_effect_level(h, 0);
+            }
+            c.create(0x1000_15c0);
+            c.create(0x1000_1650);
+            c.set_next(t, 0x1000_1190);
+        }
+        0x1000_1190 => then_wait(c, t, 0x1000_11d0, 0x1000_25e0),
+        0x1000_11d0 => {
+            c.ramp_back();
+            then_wait(c, t, 0x1000_1210, 0x1000_2600);
+        }
+        0x1000_1210 => {
+            let a = c.attacker();
+            c.set_visible(a, 1, 0);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.end_motion(a as u8, 1);
+            }
+            c.set_next(t, END);
+        }
+        0x1000_1260 => c.end(t),
+        0x1000_1270 => {
+            let a = c.attacker();
+            c.attach_point(t, a, 0);
+            bits(c, t + task::PLACE, [0, 0xbdcc_cccd, 0, 0]);
+            scale(c, t, 0x3e4c_cccd);
+            c.par(t, 0, 2);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_1330 => {
+            let a = c.attacker();
+            let v = [rand_range(c, 2.0, -1.0), rand_range(c, -0.5, -0.5), rand_range(c, 2.0, -1.0), 0.0];
+            let v = vu0_normalize(v);
+            let sp = [v[0] * 0.001, v[1] * 0.001, v[2] * 0.001];
+            let k = rand_range(c, 5.0, 20.0);
+            let p = [v[0] * k, v[1] * k * 0.8, v[2] * k * 1.8];
+            let s = rand_range(c, 0.15, 0.1);
+            mode_or(c, t, 0x2000);
+            c.attach_point(t, a, 0);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            c.set_vec(t + task::SPEED, [sp[0], sp[1], sp[2], 0.0]);
+            bits(c, t + task::TURN, [0x42b4_0000, 0, 0, 0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            c.par(t, 0, 1);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_15c0 => {
+            let a = c.attacker();
+            c.set_motion(a, 0x4a);
+            then_motion(c, t, 0x1000_1620, 0x1000_2560, a);
+        }
+        0x1000_1620 => {
+            let a = c.attacker();
+            c.set_motion(a, 0x4b);
+            c.end(t);
+        }
+        0x1000_1650 => {
+            let snap = c.chr_new();
+            c.set_u32(SNAP, snap);
+            let who = c.u32(WHO);
+            c.chr_create(snap, who, 1, 1);
+            c.ramp_to([0, 0, 0, 0x40], 0xf);
+            c.ramp_hold(1);
+            c.set_next(t, 0x1000_16c0);
+        }
+        0x1000_16c0 => {
+            let n = c.u32(COUNT).wrapping_add(1) as i32;
+            c.set_u32(COUNT, n as u32);
+            if n < 0x96 {
+                let due = if n < 0x4b { n == n / 0xc * 0xc } else { n % 8 == 0 };
+                if due {
+                    c.create(0x1000_1330);
+                }
+            } else {
+                c.create(0x1000_1270);
+                c.set_u32(COUNT, 0);
+                c.set_next(t, 0x1000_1790);
+            }
+            c.ramp_now();
+            let snap = c.u32(SNAP);
+            c.chr_draw(snap);
+        }
+        0x1000_1790 => {
+            let n = c.u32(COUNT).wrapping_add(1) as i32;
+            c.set_u32(COUNT, n as u32);
+            if 4 < n {
+                let snap = c.u32(SNAP);
+                let w = c.u32(snap + 0x10);
+                c.set_u32(snap + 0x10, w & !8);
+                c.set_u32(COUNT, 0);
+                c.set_next(t, 0x1000_1800);
+            }
+            c.ramp_now();
+            let snap = c.u32(SNAP);
+            c.chr_draw(snap);
+        }
+        0x1000_1800 => {
+            let n = c.u32(COUNT) as i32;
+            if n < 0x32 && n % 8 == 0 {
+                c.create(0x1000_1330);
+            }
+            let snap = c.u32(SNAP);
+            c.e.space.set_u8(snap + 0x2b, ((0x82 - n) * 0x80 / 0x82) as u8);
+            if n != 0x82 {
+                c.ramp_now();
+            }
+            c.chr_draw(snap);
+            let n = n + 1;
+            c.set_u32(COUNT, n as u32);
+            if 0x82 < n {
+                let who = c.u32(WHO);
+                c.hits(who, 10);
+                let h = c.u32(snap + 4);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.set_draw_situation(h, 0);
+                }
+                c.set_visible(who, 2, 0);
+                c.chr_free(snap);
+                c.ramp_hold(0);
+                c.end(t);
+                c.set_u32(SNAP, 0);
+            }
+        }
+        _ => return false,
     }
     true
 }

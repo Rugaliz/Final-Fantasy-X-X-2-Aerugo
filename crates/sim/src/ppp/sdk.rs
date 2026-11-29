@@ -140,6 +140,10 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_fade(&mut self, record: u32, frames: i32);
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
+    /// MsResetBindEffect (7fbcd0): the body's ET status entry's flags 0..1 off, its binds' owners +0xb0 | 0x4000.
+    fn reset_bind_effect(&mut self, handle: u32);
+    /// 830160 (slot 0x450): the body's draw situation (+0x187; its render instance's).
+    fn set_draw_situation(&mut self, handle: u32, v: u8);
     /// Ch_GetScale (82ad00, slot 0x38): the body's scale (chr +0x5c..).
     fn body_scale(&self, handle: u32) -> [f32; 3];
     /// 7956e0: the slot's body's place (796ea0; zero for a slot with no record).

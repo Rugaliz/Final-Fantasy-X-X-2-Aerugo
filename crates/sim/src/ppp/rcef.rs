@@ -190,6 +190,7 @@ pub enum Dll {
     M0421,
     M0312,
     M0510,
+    M0529,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -234,6 +235,7 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         421 => Dll::M0421,
         312 => Dll::M0312,
         510 => Dll::M0510,
+        529 => Dll::M0529,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -1157,6 +1159,82 @@ impl Ctx<'_, '_, '_> {
         let h = self.chr_handle(chr);
         if let Some(api) = self.h.api.as_deref_mut() {
             api.set_org(h, None);
+        }
+    }
+
+    /// 0x750 (930800 → 930770): a character snapshot record (0x100 bytes from the pool): its colour bytes
+    /// 0x80 each, +0x5c 0x8080, its two matrices (+0x80, +0xc0) the unit one.
+    pub fn chr_new(&mut self) -> u32 {
+        let r = self.e.env.alloc(&mut self.e.space, 0x100);
+        if r == 0 {
+            log::error!("effect {}: rcef: the pool holds no character record", self.e.magic);
+            return 0;
+        }
+        for i in 0..0x40 {
+            self.set_u32(r + 4 * i, 0);
+        }
+        log::trace!(
+            "effect {}: rcef's snapshot render buffers (yiMalloc, 8361b0 / 836240) are the renderer's",
+            self.e.magic
+        );
+        self.set_u32(r + 0x10, 0x1c);
+        self.e.space.set_u8(r + 0x18, 0x44);
+        self.set_u32(r + 0x28, 0x8080_8080);
+        self.set_u32(r + 0x30, r + 0x80);
+        self.set_u32(r + 0x3c, r + 0xc0);
+        self.e.space.set_u16(r + 0x5c, 0x8080);
+        self.set_mat(r + 0x80, &IDENTITY);
+        self.set_mat(r + 0xc0, &IDENTITY);
+        r
+    }
+
+    /// 0x744 rcefChrCreate(record, chr, a, b): the record takes the character's handle and its root matrix
+    /// (+0xc0); the body's +0x194 bit 13 set (82eb60). The copy of its model (8037c0's size from the pool,
+    /// 803220 / 803360, its texture and palette bases) is the renderer's.
+    pub fn chr_create(&mut self, r: u32, chr: u32, _a: u32, _b: u32) {
+        let h = self.chr_handle(chr);
+        self.set_u32(r + 4, h);
+        log::error!(
+            "GAP: effect {}: rcef's character snapshot (its model copy, 8037c0 / 803220) is not made",
+            self.e.magic
+        );
+        let root = self.h.api.as_deref().and_then(|a| a.chr_root(h)).unwrap_or(IDENTITY);
+        self.set_mat(r + 0xc0, &root);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.chr_bit13(h, true);
+        }
+    }
+
+    /// 0x74c rcefChrDraw(record): its matrix (the screen's view · its root), the body's draw situation 1
+    /// (830160), the draw of the copy with its colour bytes / 128 (the renderer's).
+    pub fn chr_draw(&mut self, r: u32) {
+        let h = self.u32(r + 4);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_draw_situation(h, 1);
+        }
+        if !self.rc.model_gap {
+            self.rc.model_gap = true;
+            log::error!(
+                "GAP: effect {}: rcef's character snapshot draw (rcefChrDraw) is not ported",
+                self.e.magic
+            );
+        }
+    }
+
+    /// 0x748 (930600): the record's model copy freed (opus_mdc_free) and the record back to the pool.
+    pub fn chr_free(&mut self, r: u32) {
+        self.e.env.free(&mut self.e.space, r);
+    }
+
+    /// 0x838 (925130): the colour ramp's frame now (924c70).
+    pub fn ramp_now(&mut self) {
+        self.colour_ramp();
+    }
+
+    /// 0x834 MsResetBindEffect(handle).
+    pub fn reset_bind_effect(&mut self, h: u32) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.reset_bind_effect(h);
         }
     }
 
