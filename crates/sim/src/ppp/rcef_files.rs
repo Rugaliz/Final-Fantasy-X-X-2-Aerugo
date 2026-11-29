@@ -31,6 +31,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0525 => m0525(c, f, t),
         Dll::M0191 => m0191(c, f, t),
         Dll::M0382 => m0382(c, f, t),
+        Dll::M0360 => m0360(c, f, t),
     };
     if done {
         return true;
@@ -2580,4 +2581,142 @@ fn m0382(c: &mut Ctx, f: u32, t: u32) -> bool {
         _ => return false,
     }
     true
+}
+
+/// magic_0360: the screen darkened, two parts on the attacker's point 6 (records 3 and 1), its motion 0xba;
+/// a ball (record 2) from 150 behind and 20 above the point thrown over 60 frames to the targets' centre
+/// (falling: pushed up 0.1, less 3 a frame), 60 sprites trailing it a frame each (DLL 100b0558), two white
+/// flashes, the hits on target −5 with a part, the screen back; 0xbb / 0xbc, the end once alone.
+fn m0360(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const BALL: u32 = 0x100b_0554;
+    const LEFT: u32 = 0x100b_0558;
+    const WAIT_MOTION: u32 = 0x1000_26e0;
+    const WAIT_PAR: u32 = 0x1000_2700;
+    const END: u32 = 0x1000_13f0;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(BALL, 0);
+            c.set_u32(LEFT, 0x3c);
+            then_wait(c, t, 0x1000_1050, 0x1000_2720);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_2740);
+        }
+        0x1000_10a0 => {
+            c.ramp_to([0, 0, 0, 0x40], 0xf);
+            c.sound(0);
+            c.create(0x1000_1400);
+            then_count(c, t, 0x1000_1110, 0x24);
+        }
+        0x1000_1110 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xba);
+            then_count(c, t, 0x1000_1160, 0x18);
+        }
+        0x1000_1160 => {
+            let a = c.attacker();
+            c.ramp([0xff, 0xff, 0xff, 0x80], [0, 0, 0, 0x40], 8);
+            c.create(0x1000_14e0);
+            let ball = c.create(0x1000_15c0);
+            c.set_u32(BALL, ball);
+            then_motion(c, t, 0x1000_1210, WAIT_MOTION, a);
+        }
+        0x1000_1210 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xbb);
+            then_count(c, t, 0x1000_1260, 0x1e);
+        }
+        0x1000_1260 => {
+            c.ramp([0xff, 0xff, 0xff, 0x80], [0, 0, 0, 0x40], 0xc);
+            c.sound(1);
+            c.hits(0xffff_fffb, 0);
+            c.create(0x1000_1a80);
+            then_wait(c, t, 0x1000_1300, 0x1000_2780);
+        }
+        0x1000_1300 => {
+            c.ramp([0, 0, 0, 0x40], [0, 0, 0, 0], 0xf);
+            then_count(c, t, 0x1000_1350, 0x14);
+        }
+        0x1000_1350 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xbc);
+            then_motion(c, t, 0x1000_13b0, WAIT_MOTION, a);
+        }
+        0x1000_13b0 => {
+            c.end_motion();
+            then_wait(c, t, END, 0x1000_2760);
+        }
+        0x1000_13f0 => c.end(t),
+        0x1000_1400 | 0x1000_14e0 => {
+            let a = c.attacker();
+            c.attach_point(t, a, 6);
+            let (z, s, record) =
+                if f == 0x1000_1400 { (0xc1a0_0000, 0x3e80_0000, 3) } else { (0xc150_0000, 0x3e19_999a, 1) };
+            bits(c, t + task::PLACE, [0, 0, z, 0]);
+            bits(c, t + task::TURN, [0xc170_0000, 0, 0, 0]);
+            scale(c, t, s);
+            c.par(t, 0, record);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        0x1000_15c0 => {
+            let a = c.attacker();
+            let p = c.point_place(a, 6);
+            let m = c.point_matrix(a, 6);
+            let (r1, r2) = (row4(&m, 1), row4(&m, 2));
+            let p: [f32; 4] = std::array::from_fn(|i| (p[i] + r2[i] * -150.0) + r1[i] * 20.0);
+            let mut sum = [0.0f32; 3];
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            for i in 0..count.max(0) as u32 {
+                let q = c.point_place(c.target(i), 0);
+                sum = [sum[0] + q[0], sum[1] + q[1], sum[2] + q[2]];
+            }
+            let k = 1.0 / count as f32;
+            let step = f32::from_bits(0x3c88_8889);
+            let v =
+                [(sum[0] * k - p[0]) * step, (sum[1] * k - p[1]) * step - 3.0, (sum[2] * k - p[2]) * step];
+            c.create(0x1000_18f0);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            c.set_vec(t + task::SPEED, [v[0], v[1], v[2], 0.0]);
+            bits(c, t + task::PUSH, [0, 0x3dcc_cccd, 0, 0]);
+            scale(c, t, 0x3e85_1eb8);
+            c.par(t, 0, 2);
+            then_count(c, t, END, 0x36);
+        }
+        0x1000_18f0 => {
+            let n = c.u32(LEFT).wrapping_sub(1);
+            c.set_u32(LEFT, n);
+            if (n as i32) < 0 {
+                c.set_next(t, END);
+                return true;
+            }
+            c.create(0x1000_1930);
+        }
+        0x1000_1930 => {
+            let r5 = c.rand();
+            let s = rand_range(c, 0.2, 0.2);
+            let o = c.u32(BALL);
+            mode_or(c, t, 0x4000);
+            let p = c.vec(o + task::PLACE);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            c.set_vec(t + task::TURN, [0.0, 0.0, r5 as f32 / 32767.0 * 360.0, 0.0]);
+            c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
+            bits(c, t + task::COLOUR, [0x3f80_0000, 0x3f80_0000, 0x3f80_0000, 0x3e99_999a]);
+            c.anime(t, 0);
+            then_wait(c, t, END, 0x1000_27a0);
+        }
+        0x1000_1a80 => {
+            bits(c, t + task::PLACE, [0, 0xbdcc_cccd, 0, 0]);
+            scale(c, t, 0x3f00_0000);
+            c.par(t, 0, 0);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// A matrix row.
+fn row4(m: &crate::chr::elements::Mat, i: usize) -> [f32; 4] {
+    [m[i * 4], m[i * 4 + 1], m[i * 4 + 2], m[i * 4 + 3]]
 }
