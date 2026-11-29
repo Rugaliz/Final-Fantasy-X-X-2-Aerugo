@@ -5,7 +5,8 @@
 //! Moved so far: the scene's settings (the camera's lens and roll, the fog and background the scripts set, the
 //! lights, the screen's fade passes, the map groups hidden, the scene's identity and time), the bodies (each
 //! shown character's place, pose, colours, rig, face and shadow values, and the ground they are shaded by) and
-//! the step's geometry (the map objects' keyframe poses, the map's texture animations, the effects' meshes).
+//! the step's geometry (the map objects' keyframe poses, the map's texture animations, the effects' meshes) and
+//! the 2D layer (the pre-rendered background's layers, the message windows with their pages, the 2D shapes).
 
 use std::sync::Arc;
 
@@ -21,6 +22,13 @@ pub struct FrameSnapshot {
     pub scene: SceneSnapshot,
     pub bodies: BodiesSnapshot,
     pub geometry: GeometrySnapshot,
+    pub layer2d: Layer2dSnapshot,
+    /// Every body's place and heading and the camera (what is blended between two steps).
+    pub view: View,
+    /// The models the scripts have bound to bodies (shown or not): their archive paths.
+    pub bound_models: Vec<String>,
+    /// Where the player's body is (the viewer's follow camera).
+    pub player_pos: Option<[f32; 3]>,
 }
 
 impl FrameSnapshot {
@@ -29,6 +37,91 @@ impl FrameSnapshot {
             scene: SceneSnapshot::of(event),
             bodies: BodiesSnapshot::of(event),
             geometry: GeometrySnapshot::of(event),
+            layer2d: Layer2dSnapshot::of(event),
+            view: View::of(&event.state),
+            bound_models: bound_models(event),
+            player_pos: event.state.player.and_then(|p| event.state.actors.get(p)).map(|a| a.pos),
+        }
+    }
+}
+
+/// A message window of a step, as the 2D layer draws it.
+#[derive(Debug, Clone)]
+pub struct WindowSnapshot {
+    /// The window's index (0–7).
+    pub index: usize,
+    /// Its frame type (0066; none: 0), text flags, placement mode and place (the original's 512 × 448 frame).
+    pub style: Option<u8>,
+    pub flags: u32,
+    pub align: i32,
+    pub x: i32,
+    pub y: i32,
+    /// The frame: up, its state (2 shown) and its open fraction (of 0x1000).
+    pub frame_on: bool,
+    pub frame_state: i16,
+    pub frame_t: i16,
+    /// The text: on, left out of this frame's draw (a subtitle with subtitles off), the elements shown so far,
+    /// whether it has choices and the choice highlighted.
+    pub text_on: bool,
+    pub text_hidden: bool,
+    pub shown: i32,
+    pub choices: bool,
+    pub highlighted: i8,
+    /// The current page with its macros as their texts (none: the window has no message).
+    pub page: Option<Vec<u8>>,
+    /// The whole message as the debug viewer shows it, and how many of its last lines are choices.
+    pub text: String,
+    pub choice_lines: u8,
+}
+
+/// The 2D layer of a step: the pre-rendered background's scene and what its layers were told, the windows that
+/// are up, and the event's 2D shapes (the credits).
+#[derive(Debug, Clone, Default)]
+pub struct Layer2dSnapshot {
+    pub prebg_scene: usize,
+    pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
+    pub windows: Vec<WindowSnapshot>,
+    pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
+}
+
+impl Layer2dSnapshot {
+    pub fn of(event: &Event) -> Layer2dSnapshot {
+        let st = &event.state;
+        let image = &event.vm.memory.global[0];
+        let windows = st
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.to.frame.on || w.to.text.on)
+            .map(|(i, w)| {
+                let (f, t) = (&w.to.frame, &w.to.text);
+                let message = w.message.and_then(|m| st.messages.get(m));
+                WindowSnapshot {
+                    index: i,
+                    style: w.style,
+                    flags: w.flags,
+                    align: w.align,
+                    x: w.x,
+                    y: w.y,
+                    frame_on: f.on,
+                    frame_state: f.state,
+                    frame_t: f.t,
+                    text_on: t.on,
+                    text_hidden: t.hidden,
+                    shown: t.shown,
+                    choices: t.choices,
+                    highlighted: w.to.choice.highlighted,
+                    page: message.map(|_| aerugo_sim::field::msg_to::page_bytes(st, image, i)),
+                    text: message.map(|m| m.text.clone()).unwrap_or_default(),
+                    choice_lines: message.map_or(0, |m| m.choices),
+                }
+            })
+            .collect();
+        Layer2dSnapshot {
+            prebg_scene: st.pre_bg.current,
+            prebg_layers: st.pre_bg.remaster.clone(),
+            windows,
+            shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
         }
     }
 }
@@ -103,7 +196,7 @@ impl SceneSnapshot {
 }
 
 /// The models the scripts have bound to bodies (shown or not): their archive paths.
-pub fn bound_models(event: &Event) -> Vec<String> {
+fn bound_models(event: &Event) -> Vec<String> {
     let game = event.game;
     event.state.actors.iter().filter(|a| a.model.is_some()).filter_map(|a| a.model_path(game)).collect()
 }
@@ -204,4 +297,65 @@ fn caster_source(st: &FieldState, w: usize, id: u16, path: &str, shade: f32) -> 
         * 1000.0) as f32;
     let name = path.rsplit('/').next()?.split('.').next()?.to_owned();
     Some(CasterSource { key: w, name, id, scale, ground: ch.f32(0x16c), shade })
+}
+
+/// What the field shows at one tick: each actor's position and heading, and the camera.
+#[derive(Debug, Clone, Default)]
+pub struct View {
+    pub actors: Vec<([f32; 3], f32)>,
+    pub eye: Option<[f32; 3]>,
+    pub focus: Option<[f32; 3]>,
+}
+
+/// Moves longer than these in one tick are jumps (teleports, camera cuts) and are not blended.
+const ACTOR_JUMP: f32 = 30.0;
+const CAMERA_JUMP: f32 = 60.0;
+
+impl View {
+    pub fn of(st: &FieldState) -> View {
+        View {
+            actors: st.actors.iter().map(|a| (a.pos, a.yaw)).collect(),
+            eye: st.camera.position,
+            focus: st.camera.focus,
+        }
+    }
+
+    /// This view drawn `alpha` of the way from `prev` (1: as it is).
+    pub fn blended_from(mut self, prev: Option<&View>, alpha: f32) -> View {
+        let Some(prev) = prev.filter(|_| alpha < 1.0) else { return self };
+        let mix = |a: [f32; 3], b: [f32; 3], jump: f32| {
+            let d = (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f32>().sqrt();
+            if d > jump { b } else { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * alpha) }
+        };
+        for (cur, old) in self.actors.iter_mut().zip(&prev.actors) {
+            let turn = aerugo_script::natives::wrap_angle(cur.1 - old.1);
+            *cur = (mix(old.0, cur.0, ACTOR_JUMP), old.1 + turn * alpha);
+        }
+        if let (Some(a), Some(b)) = (prev.eye, self.eye) {
+            self.eye = Some(mix(a, b, CAMERA_JUMP));
+        }
+        if let (Some(a), Some(b)) = (prev.focus, self.focus) {
+            self.focus = Some(mix(a, b, CAMERA_JUMP));
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn views_blend_but_not_across_jumps() {
+        let prev = View { actors: vec![([0.0; 3], 0.0), ([0.0; 3], 0.0)], eye: Some([0.0; 3]), focus: None };
+        let cur = View {
+            actors: vec![([2.0, 0.0, 0.0], 1.0), ([100.0, 0.0, 0.0], 0.0)],
+            eye: Some([10.0, 0.0, 0.0]),
+            focus: None,
+        };
+        let v = cur.blended_from(Some(&prev), 0.25);
+        assert_eq!(v.actors[0], ([0.5, 0.0, 0.0], 0.25));
+        assert_eq!(v.actors[1].0, [100.0, 0.0, 0.0]);
+        assert_eq!(v.eye, Some([2.5, 0.0, 0.0]));
+    }
 }

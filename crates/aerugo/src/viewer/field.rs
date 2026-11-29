@@ -16,6 +16,8 @@ use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::Renderer;
 use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
+
+use crate::snapshot::View;
 use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::{Event, Input};
 use aerugo_sim::save::{SaveGame, write_atomically};
@@ -1370,7 +1372,9 @@ impl FieldView {
         // The scene's models are read on worker threads from the moment they are known: the map and its
         // layers, and each body as the scripts bind it (shown or not yet), so that a body's first draw has only
         // its upload left.
-        let bound = crate::snapshot::bound_models(&s.event);
+        let frame_snapshot =
+            s.snapshot.get_or_insert_with(|| Arc::new(crate::snapshot::FrameSnapshot::of(&s.event))).clone();
+        let bound = &frame_snapshot.bound_models;
         let scene_models = s.event.map_model.iter().chain(s.event.map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
@@ -1387,15 +1391,16 @@ impl FieldView {
         self.orbit.handle(ui, &response);
         // The step's snapshot: the draw reads the scene's settings and the bodies from it, not from the game's
         // state.
-        let frame_snapshot =
-            s.snapshot.get_or_insert_with(|| Arc::new(crate::snapshot::FrameSnapshot::of(&s.event))).clone();
-        let (snap, bodies, geometry) =
-            (&frame_snapshot.scene, &frame_snapshot.bodies, &frame_snapshot.geometry);
-        let st = &s.event.state;
+        let (snap, bodies, geometry, layer2d) = (
+            &frame_snapshot.scene,
+            &frame_snapshot.bodies,
+            &frame_snapshot.geometry,
+            &frame_snapshot.layer2d,
+        );
         if self.follow_player
-            && let Some(p) = st.player.and_then(|p| st.actors.get(p))
+            && let Some(pos) = frame_snapshot.player_pos
         {
-            self.orbit.target = game_to_view().transform_point3(Vec3::from(p.pos));
+            self.orbit.target = game_to_view().transform_point3(Vec3::from(pos));
         }
         let aspect = size.x / size.y.max(1.0);
         // The scene camera draws a 16:9 frame (the remaster's), the PS2 map cameras their layers' frame; both
@@ -1420,7 +1425,7 @@ impl FieldView {
         // Between the last two ticks: positions, headings and the camera blend by the share of the next tick
         // elapsed, except across jumps (teleports, camera cuts, new actors).
         let alpha = if self.interpolate { self.alpha } else { 1.0 };
-        let view = View::of(st).blended_from(self.prev_view.as_ref(), alpha);
+        let view = frame_snapshot.view.clone().blended_from(self.prev_view.as_ref(), alpha);
         let (cam_eye, cam_focus) = (view.eye, view.focus);
         // The game screen shows the scene's camera; the orbit camera only stands in until a script sets one.
         if self.game {
@@ -1606,7 +1611,7 @@ impl FieldView {
         );
         if let Some(mut frame) = built {
             // The event's 2D shapes (the credits), from the event's texture folder.
-            let shapes = st.shapes.draws(&s.event.vm.memory, st.scene.unwrap_or(0));
+            let shapes = &layer2d.shapes;
             if !shapes.is_empty() {
                 let dir = s
                     .event
@@ -1615,7 +1620,7 @@ impl FieldView {
                     .map(|(_, rest)| rest.rsplit_once('/').map_or(rest, |(d, _)| d))
                     .map(|d| format!("ffx_data/gamedata/ps3data/event/{d}/tex/d3d11"))
                     .unwrap_or_default();
-                s.phyre.draw_2d_shapes(vfs, renderer, &shapes, &dir, px, &mut frame);
+                s.phyre.draw_2d_shapes(vfs, renderer, shapes, &dir, px, &mut frame);
             }
             if self.game {
                 let lang = self.lang;
@@ -1630,8 +1635,7 @@ impl FieldView {
                 });
                 if let Some(font) = font.as_ref() {
                     let (canvas, drawn) = message_canvas(
-                        st,
-                        &s.event.vm.memory.global[0],
+                        layer2d,
                         &s.prebg,
                         font,
                         px,
@@ -1682,9 +1686,8 @@ impl FieldView {
         }
         // A window the game's 2D layer did not draw is a gap on the game screen; the debug viewer shows its text.
         let rect = response.rect;
-        for (i, w) in
-            st.windows.iter().enumerate().filter(|(i, w)| w.to.text.on && !drawn_windows.contains(i))
-        {
+        for w in layer2d.windows.iter().filter(|w| w.text_on && !drawn_windows.contains(&w.index)) {
+            let i = w.index;
             if self.game {
                 log::error!(
                     "GAP: message window {i} (frame type {:?}) is not drawn by the 2D layer",
@@ -1692,17 +1695,19 @@ impl FieldView {
                 );
                 continue;
             }
-            let Some(msg) = w.message.and_then(|m| st.messages.get(m)) else { continue };
+            if w.page.is_none() {
+                continue;
+            }
             // Revealed so far; the last lines of a choice message are its choices.
-            let shown: String = msg.text.chars().take(w.to.text.shown.max(0) as usize).collect();
+            let shown: String = w.text.chars().take(w.shown.max(0) as usize).collect();
             let lines: Vec<&str> = shown.lines().collect();
-            let total = msg.text.lines().count();
-            let first_choice = total.saturating_sub(usize::from(msg.choices));
+            let total = w.text.lines().count();
+            let first_choice = total.saturating_sub(usize::from(w.choice_lines));
             let text = lines
                 .iter()
                 .enumerate()
                 .map(|(k, l)| {
-                    if msg.choices > 0 && k >= first_choice {
+                    if w.choice_lines > 0 && k >= first_choice {
                         format!("▸ {}", l.trim_end())
                     } else {
                         (*l).to_owned()
@@ -1779,8 +1784,7 @@ impl FieldView {
 /// those are. Frame types 0 (system windows), 1 and 2 (dialogue, no frame) are drawn; the shape-built frames of
 /// the other types are not ported yet.
 fn message_canvas(
-    st: &aerugo_sim::field::FieldState,
-    image: &[u8],
+    layer2d: &crate::snapshot::Layer2dSnapshot,
     prebg: &[PreBgQuad],
     font: &aerugo_formats::ftc::Ftc,
     px: (u32, u32),
@@ -1792,11 +1796,11 @@ fn message_canvas(
     let mut drawn = Vec::new();
     // The pre-rendered background's layers of the current scene that are shown, farthest first (they go under the
     // windows; the remaster draws them first, into its prerender scene).
-    let scene = st.pre_bg.current;
+    let scene = layer2d.prebg_scene;
     let mut layers: Vec<&PreBgQuad> = prebg.iter().filter(|q| q.scene == scene).collect();
     layers.sort_by(|a, b| b.z.total_cmp(&a.z));
     for q in layers {
-        let Some(l) = st.pre_bg.remaster.get(q.layer) else { continue };
+        let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
         if l.hidden || !l.material_visible {
             continue;
         }
@@ -1807,22 +1811,17 @@ fn message_canvas(
     }
     let metrics = msgwin::Metrics::new(px.0, px.1);
     // TODrawMessageWindow: each window's frame (while up), then its text (while on) — the current page.
-    for (i, w) in st.windows.iter().enumerate() {
-        let (f, t) = (&w.to.frame, &w.to.text);
-        if t.hidden || !(f.on || t.on) {
+    for w in &layer2d.windows {
+        if w.text_hidden || !(w.frame_on || w.text_on) {
             continue;
         }
-        if w.message.and_then(|m| st.messages.get(m)).is_none() {
-            continue;
-        }
+        // The current page with its macros as their texts.
+        let Some(page) = w.page.as_deref() else { continue };
         let frame_type = usize::from(w.style.unwrap_or(0));
         if frame_type > 2 {
             continue;
         }
-        drawn.push(i);
-        // The current page with its macros as their texts.
-        let page_bytes = aerugo_sim::field::msg_to::page_bytes(st, image, i);
-        let page = page_bytes.as_slice();
+        drawn.push(w.index);
         let kind = msgwin::TextKind::from_flags(w.flags as u16);
         let (tw, th) = msgwin::measure(page, font, &metrics, kind, frame_type);
         let placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
@@ -1831,11 +1830,11 @@ fn message_canvas(
             placement,
             frame_type,
             kind,
-            shown: if t.on { t.shown.max(0) as usize } else { 0 },
-            choice: (t.choices && f.state == 2).then_some(w.to.choice.highlighted.max(0) as usize),
+            shown: if w.text_on { w.shown.max(0) as usize } else { 0 },
+            choice: (w.choices && w.frame_state == 2).then_some(w.highlighted.max(0) as usize),
             time,
-            frame_on: f.on,
-            frame_t: if frame_type == 0 { f.t } else { 0x1000 },
+            frame_on: w.frame_on,
+            frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
         };
         msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese);
     }
@@ -1888,67 +1887,6 @@ fn game_frame() -> egui::Frame {
         .stroke(egui::Stroke::new(2.0, egui::Color32::from_rgb(196, 204, 230)))
         .corner_radius(6.0)
         .inner_margin(egui::Margin::symmetric(18, 12))
-}
-
-/// What the field shows at one tick: each actor's position and heading, and the camera.
-#[derive(Debug, Clone, Default)]
-struct View {
-    actors: Vec<([f32; 3], f32)>,
-    eye: Option<[f32; 3]>,
-    focus: Option<[f32; 3]>,
-}
-
-/// Moves longer than these in one tick are jumps (teleports, camera cuts) and are not blended.
-const ACTOR_JUMP: f32 = 30.0;
-const CAMERA_JUMP: f32 = 60.0;
-
-impl View {
-    fn of(st: &aerugo_sim::field::FieldState) -> View {
-        View {
-            actors: st.actors.iter().map(|a| (a.pos, a.yaw)).collect(),
-            eye: st.camera.position,
-            focus: st.camera.focus,
-        }
-    }
-
-    /// This view drawn `alpha` of the way from `prev` (1: as it is).
-    fn blended_from(mut self, prev: Option<&View>, alpha: f32) -> View {
-        let Some(prev) = prev.filter(|_| alpha < 1.0) else { return self };
-        let mix = |a: [f32; 3], b: [f32; 3], jump: f32| {
-            let d = (0..3).map(|k| (b[k] - a[k]).powi(2)).sum::<f32>().sqrt();
-            if d > jump { b } else { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * alpha) }
-        };
-        for (cur, old) in self.actors.iter_mut().zip(&prev.actors) {
-            let turn = aerugo_script::natives::wrap_angle(cur.1 - old.1);
-            *cur = (mix(old.0, cur.0, ACTOR_JUMP), old.1 + turn * alpha);
-        }
-        if let (Some(a), Some(b)) = (prev.eye, self.eye) {
-            self.eye = Some(mix(a, b, CAMERA_JUMP));
-        }
-        if let (Some(a), Some(b)) = (prev.focus, self.focus) {
-            self.focus = Some(mix(a, b, CAMERA_JUMP));
-        }
-        self
-    }
-}
-
-#[cfg(test)]
-mod view_tests {
-    use super::*;
-
-    #[test]
-    fn views_blend_but_not_across_jumps() {
-        let prev = View { actors: vec![([0.0; 3], 0.0), ([0.0; 3], 0.0)], eye: Some([0.0; 3]), focus: None };
-        let cur = View {
-            actors: vec![([2.0, 0.0, 0.0], 1.0), ([100.0, 0.0, 0.0], 0.0)],
-            eye: Some([10.0, 0.0, 0.0]),
-            focus: None,
-        };
-        let v = cur.blended_from(Some(&prev), 0.25);
-        assert_eq!(v.actors[0], ([0.5, 0.0, 0.0], 0.25));
-        assert_eq!(v.actors[1].0, [100.0, 0.0, 0.0]);
-        assert_eq!(v.eye, Some([2.5, 0.0, 0.0]));
-    }
 }
 
 /// One layer mesh of a map's 2D model (`scene<s>layer<l>Shape`): its rectangle in the PS2's 512 × 448 frame,
