@@ -433,6 +433,17 @@ fn music_back_step(g: &mut FieldState, state: &mut u32) -> bool {
     false
 }
 
+/// AtelJumpGameOver's (86da10) music: the event's music fades out over 0x78 frames (886af0), the fanfare
+/// is stopped and let go.
+pub(super) fn game_over(g: &mut FieldState) {
+    let s = &mut g.sound;
+    if s.music >= 0 {
+        s.fade_out(s.music, 0x78);
+    }
+    s.stop(FANFARE);
+    s.free(FANFARE);
+}
+
 /// The results screen's music (menu module 0x11, 8ba660's states 4 and 5), a step a frame while it is up:
 /// the fanfare 0x8a read and, once ready, played, unless it is the current music already.
 pub fn results_music_step(g: &mut FieldState) {

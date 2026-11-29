@@ -1220,16 +1220,9 @@ impl FieldView {
                 self.game_over = true;
             }
         }
-        // AtelJumpGameOver: the event ends; this window stands in for the game-over screen (not ported) and its
-        // return to the title.
-        if self.game_over {
-            egui::Window::new("Game over").collapsible(false).show(ui.ctx(), |ui| {
-                ui.label("The party has fallen.");
-                if ui.button("Back to the launcher").clicked() {
-                    self.game_over = false;
-                    self.quit = true;
-                }
-            });
+        // (AtelJumpGameOver: the game goes to the system event 0x17, which the map change below opens.)
+        if std::mem::take(&mut self.game_over) {
+            log::info!("field: the game over");
         }
         self.handle_jump(vfs);
         if !self.game {

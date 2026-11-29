@@ -102,9 +102,12 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             if let Some(&(_, oef2, overlay, table)) =
                 super::et_layouts::ET_OVERLAYS.iter().find(|e| e.0 == magic)
             {
-                // The ET machine is not complete: an ET overlay runs only when asked for (AERUGO_ET), else the
-                // effect plays without its program (the loud gap of the battle's effect states).
-                std::env::var_os("AERUGO_ET")?;
+                // The ET machine is not complete (its gaps are loud, its draw is not ported), but an effect with
+                // no program never ends when it is an event effect (the game over's, 670): the overlays run
+                // unless turned off (AERUGO_NO_ET: the effect then plays without its program).
+                if std::env::var_os("AERUGO_NO_ET").is_some() {
+                    return None;
+                }
                 return Some((
                     Shape::EtOverlay { overlay },
                     Layout { oef2, table, work: ET_WORK, work_size: ET_WORK_SIZE },

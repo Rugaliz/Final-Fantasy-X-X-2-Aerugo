@@ -4231,6 +4231,20 @@ impl FieldState {
     /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
     /// sounds' fade-in), the event's sound tables set again (865b80), the menu request 0x40010002 after an
     /// unscripted battle, and result 6.
+    /// AtelJumpGameOver (86da10): the event's music fades out, the fanfare is let go, and the game goes to the
+    /// system event 0x17 at entrance 0 (AtelSetEventJump2, the map change open for it). Not ported: what it
+    /// stops and resets before (8ade50, 798b60, 8762f0, the vibration 875f60(−1, 1), the stream 873b00 /
+    /// 67a190, 886db0, the movie task 873d00(−1), AtelEventRemove, 885ec0, 873e90(6), the screen fades 82cb60 /
+    /// 82bee0 / 82cc70, 908450, 86ece0, 8adee0, the two 2.0 at 1325b98).
+    pub(crate) fn jump_game_over(&mut self, save: &mut [u8]) {
+        log::info!("battle lost: the game over");
+        self.game_over = true;
+        battle_end_gap("the game over's stops and resets before its jump to event 0x17 (AtelJumpGameOver)");
+        sound::game_over(self);
+        self.workers.sys.state |= crate::workers::state::MAP_CHANGE_OPEN;
+        map_change::request_with(self, save, 0x17, 0, false);
+    }
+
     pub(crate) fn battle_end(
         &mut self,
         save: &mut [u8],
@@ -4254,8 +4268,7 @@ impl FieldState {
         let mode = self.workers.sys.battle_return_params[0];
         self.battle_mode_copy = mode as u32;
         if result == 1 && mode & 0x200 == 0 {
-            self.game_over = true;
-            log::info!("battle lost: the game over");
+            self.jump_game_over(save);
         } else {
             let every = save.get(0xe8..0xea).is_some_and(|b| b != [0, 0]);
             for line in &self.battle_returns {

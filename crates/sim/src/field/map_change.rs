@@ -82,12 +82,16 @@ fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
 
 /// A map change request: `with_fade` for 0011 / 00ab.
 pub fn request(g: &mut FieldState, c: &mut NativeCall, target: i32, entrance: i8, with_fade: bool) {
+    request_with(g, &mut c.memory.global[0], target, entrance, with_fade);
+}
+
+/// The same request with the save at hand (AtelSetEventJump2 86fec0 without the fade, 86ff40 with it).
+pub fn request_with(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8, with_fade: bool) {
     // The original's other gate is its debug switch, off in a release build.
     if g.workers.sys.state & crate::workers::state::MAP_CHANGE_OPEN == 0 {
         return;
     }
     g.control_off();
-    let save = &mut c.memory.global[0];
     shift_save(g, save, target, entrance);
     // A battle asked for but not started is dropped (its keep switch is a debug setting).
     if matches!(g.battle, Some((_, false))) {
