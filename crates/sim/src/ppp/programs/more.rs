@@ -1,5 +1,6 @@
 //! Further engine particle programs (the ones the maps from Zanarkand to Luca use beyond the first set):
-//! the plain and texture-scrolling model draws, the wood draw matrix, the three-component angle rate.
+//! the plain and texture-scrolling model draws, the wood draw matrix, the three-component angle rate, the
+//! depth-correction matrix from the part's place.
 
 use super::{
     ModelArgs, at, blend_state, emit_model, get_mat, image_record, model_flags, packed_colour, put_mat, set,
@@ -295,6 +296,50 @@ fn draw_mdl_ts3(r: &mut Run, o: u32, key: u32, rf: u32) {
     emit_model(r, o, args);
 }
 
+/// PppEiZCrctDisPos: into the first work, the object's matrix with its rows scaled by the key's (+0x20) and
+/// its position taken from the part's frame position, by the key's mode (+0x30): 0 the position offset by the
+/// key's (+0x10), then through the camera; 1 through the camera, then offset; 2 through the frame matrix, the
+/// offset times the part's scale added, then through the world matrix; others unchanged.
+fn ei_z_crct_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _) = works(r, rf);
+    let src = get_mat(r, o + 0x10);
+    let mut m = [0.0; 16];
+    for row in 0..3 {
+        let s = r.m.f32(key + 0x20 + 4 * row as u32);
+        for c in 0..4 {
+            m[row * 4 + c] = src[row * 4 + c] * s;
+        }
+    }
+    for c in 0..3 {
+        m[12 + c] = src[12 + c] - r.frame[12 + c];
+    }
+    m[15] = 1.0;
+    let off: [f32; 3] = std::array::from_fn(|i| r.m.f32(key + 0x10 + 4 * i as u32));
+    match r.m.u8(key + 0x30) {
+        0 => {
+            for c in 0..3 {
+                m[12 + c] += off[c];
+            }
+            m = mul(&r.camera, &m);
+        }
+        1 => {
+            m = mul(&r.camera, &m);
+            for c in 0..3 {
+                m[12 + c] += off[c];
+            }
+        }
+        2 => {
+            m = mul(&r.frame, &m);
+            for c in 0..3 {
+                m[12 + c] += r.part_scale[c] * off[c];
+            }
+            m = mul(&r.world, &m);
+        }
+        _ => {}
+    }
+    put_mat(r, at(o, wa), &m);
+}
+
 /// The programs of this file by name.
 pub(super) fn by_name(name: &'static str) -> Option<Program> {
     let second = |f: fn(&mut Run, u32, u32, u32)| Program { name, second: Some(f), ..Program::default() };
@@ -314,6 +359,7 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
             ..Program::default()
         },
         "pppKeDMat" => second(ke_d_mat),
+        "pppEiZCrctDisPos" => second(ei_z_crct_dis_pos),
         "pppDrawMatrixWood" => second(draw_matrix_wood),
         "pppDrawMdl" => second(draw_mdl),
         "pppDrawMdlTs" => scrolling(draw_mdl_ts),
