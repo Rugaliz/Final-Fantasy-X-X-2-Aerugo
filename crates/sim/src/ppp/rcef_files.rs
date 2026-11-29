@@ -18,6 +18,9 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0194 => m0194(c, f, t),
         Dll::M0359 => m0359(c, f, t),
         Dll::M0522 => m0522(c, f, t),
+        Dll::M0195 => m0195(c, f, t),
+        Dll::M0300 => m0300(c, f, t),
+        Dll::M0313 => m0313(c, f, t),
     };
     if done {
         return true;
@@ -447,8 +450,8 @@ fn rand_range(c: &mut Ctx, k: f32, base: f32) -> f32 {
 }
 
 /// magic_0528: the attacker's model part 1 shown at full alpha; its effect motion 0xc2 (the end motion when it
-/// ends); one part flying out on its element 0xeb (a random direction, 10..30 out), a count (DLL 10080194)
-/// that brings the second part at 100 and fades part 1 from there; the part 1 hidden; the end once alone.
+/// ends); parts flying out from its element 0xeb (a random direction, 10..30 out) on a frame count (DLL
+/// 10080194), at 100 a second part, then part 1 fading out and hidden; the end once alone.
 fn m0528(c: &mut Ctx, f: u32, t: u32) -> bool {
     const COUNT: u32 = 0x1008_0194;
     match f {
@@ -469,8 +472,10 @@ fn m0528(c: &mut Ctx, f: u32, t: u32) -> bool {
             c.go_to(t, 0x1000_1120);
         }
         0x1000_1120 => {
+            // Every frame: a flying part every 8th frame of the first 20, every 5th to 70, every 3rd to 100;
+            // at 100 the second part; to 120 part 1 fades; then hidden, the end once alone.
             let h = c.chr_handle(c.attacker());
-            let mut n = c.u32(COUNT) as i32;
+            let n = c.u32(COUNT) as i32;
             let due = if n < 0x14 {
                 n % 8 == 0
             } else if n < 0x46 {
@@ -482,15 +487,16 @@ fn m0528(c: &mut Ctx, f: u32, t: u32) -> bool {
                 c.create(0x1000_12a0);
             }
             if n < 100 {
-                n += 1;
+                c.set_u32(COUNT, (n + 1) as u32);
+                return true;
             }
             if n == 100 {
                 c.create(0x1000_14f0);
             }
             if n < 0x78 {
-                let a = 1.0 - (n - 100) as f32 / 20.0;
-                c.part_alpha(h, 1, a);
-                n += 1;
+                c.part_alpha(h, 1, 1.0 - (n - 100) as f32 / 20.0);
+                c.set_u32(COUNT, (n + 1) as u32);
+                return true;
             }
             c.part_hidden(h, 1, 1);
             then_wait(c, t, 0x1000_1270, 0x1000_2020);
@@ -712,6 +718,7 @@ fn m0359(c: &mut Ctx, f: u32, t: u32) -> bool {
             // Every frame while the count lasts.
             if (c.u32(LEFT) as i32) < 1 {
                 c.set_next(t, 0x1000_1410);
+                return true;
             }
             if f == 0x1000_14d0 {
                 c.create(0x1000_1580);
@@ -862,6 +869,400 @@ fn m0522(c: &mut Ctx, f: u32, t: u32) -> bool {
             let a = c.attacker();
             c.set_motion(a, 0xb3);
             then_count(c, t, 0x1000_1280, 10);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0195: seven strikes, twice. At the start each of seven slots (in a random order) takes a target's
+/// option point 6, or with the targets used up a random target's point 0 moved 10..20 out in a random ground
+/// direction (DLL 100a1114 the kinds, 100a10f8 the targets, 100a1130 the places). Each strike (its frames
+/// from the table at 100a0860) a part on the attacker's element (the table at 100a087c) and a flying object
+/// from there to the place, which leaves a part there (kind 1 strikes land the hits, the second round's
+/// without flag 8, with sound 1).
+fn m0195(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const STEP: u32 = 0x100a_10f4;
+    const ROUND: u32 = 0x100a_11a0;
+    const KINDS: u32 = 0x100a_1114;
+    const TARGETS: u32 = 0x100a_10f8;
+    const PLACES: u32 = 0x100a_1130;
+    const WAITS: u32 = 0x100a_0860;
+    const ELEMENTS: u32 = 0x100a_087c;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(STEP, 0);
+            c.set_u32(ROUND, 0);
+            for i in 0..7 {
+                c.set_u32(KINDS + 4 * i, 0);
+                c.set_u32(TARGETS + 4 * i, 0);
+            }
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            for i in 0..7u32 {
+                let r = loop {
+                    let r = (c.rand() % 7) as u32;
+                    if c.u32(KINDS + 4 * r) == 0 {
+                        break r;
+                    }
+                };
+                let place = PLACES + r * 0x10;
+                if (i as i32) < count {
+                    let target = c.target(i);
+                    let p = c.point_place(target, 6);
+                    c.set_vec(place, p);
+                    c.set_u32(KINDS + 4 * r, 1);
+                    c.set_u32(TARGETS + 4 * r, target);
+                } else {
+                    if count <= 0 {
+                        log::error!(
+                            "effect {}: rcef 0195 with no target (the original divides by 0)",
+                            c.e.magic
+                        );
+                        return true;
+                    }
+                    let k = (c.rand() % count) as u32;
+                    let p = c.point_place(c.target(k), 0);
+                    c.set_vec(place, p);
+                    let dir = c.random_ground();
+                    let out = rand_range(c, 10.0, 10.0);
+                    c.set_u32(KINDS + 4 * r, 2);
+                    c.set_u32(TARGETS + 4 * r, 0xffff_ffff);
+                    let p = c.vec(place);
+                    c.set_vec(place, std::array::from_fn(|k| p[k] + dir[k] * out));
+                }
+            }
+            then_wait(c, t, 0x1000_1220, 0x1000_22a0);
+        }
+        0x1000_1220 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1270, 0x1000_22c0);
+        }
+        0x1000_1270 => {
+            c.create(0x1000_1990);
+            let a = c.attacker();
+            c.set_motion(a, 0x72);
+            c.go_to(t, 0x1000_12c0);
+        }
+        0x1000_12c0 => {
+            let step = c.u32(STEP);
+            let n = c.u32(WAITS + 4 * step) as i32;
+            then_count(c, t, 0x1000_1300, n);
+        }
+        0x1000_1300 => {
+            c.create(0x1000_1430);
+            c.create(0x1000_1520);
+            c.set_next(t, 0x1000_1350);
+        }
+        0x1000_1350 => {
+            let a = c.attacker();
+            let step = c.u32(STEP).wrapping_add(1);
+            c.set_u32(STEP, step);
+            if (step as i32) < 7 {
+                c.go_to(t, 0x1000_12c0);
+                return true;
+            }
+            let round = c.u32(ROUND).wrapping_add(1);
+            c.set_u32(ROUND, round);
+            let next = if (round as i32) < 2 {
+                c.set_u32(STEP, 0);
+                0x1000_1270
+            } else {
+                0x1000_13f0
+            };
+            then_motion(c, t, next, 0x1000_2260, a);
+        }
+        0x1000_13f0 => {
+            c.end_motion();
+            c.set_next(t, 0x1000_1420);
+        }
+        0x1000_1420 => c.end(t),
+        0x1000_1430 => {
+            let a = c.attacker();
+            let e = c.u32(ELEMENTS + 4 * c.u32(STEP));
+            c.attach(t, a, e);
+            bits(c, t + task::PLACE, [0xbff3_3333, 0, 0, 0]);
+            bits(c, t + task::TURN, [0, 0, 0x42b4_0000, 0]);
+            scale(c, t, 0x3dcc_cccd);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1420, 0x1000_2280);
+        }
+        0x1000_1520 => {
+            let step = c.u32(STEP);
+            let at = c.data(t);
+            c.set_u32(at, step);
+            let round = c.u32(ROUND);
+            c.set_u32(at + 4, round);
+            mode_or(c, t, 0x2000);
+            let a = c.element_place(c.attacker(), c.u32(ELEMENTS + 4 * step));
+            let p = c.vec(PLACES + c.u32(STEP) * 0x10);
+            let dir = normalize(std::array::from_fn(|k| p[k] - a[k]));
+            let a: [f32; 4] = std::array::from_fn(|k| a[k] - dir[k] * 14.0);
+            c.set_vec(t + task::PLACE, [a[0], a[1], a[2], 0.0]);
+            let v = |k: usize| ((p[k] - dir[k] * 18.0) - a[k]) * 0.1;
+            c.set_vec(t + task::SPEED, [v(0), v(1), v(2), 0.0]);
+            bits(c, t + task::TURN, [0x42b4_0000, 0, 0, 0]);
+            bits(c, t + task::SCALE, [0x3d4c_cccd, 0x3ecc_cccd, 0x3d4c_cccd, 0]);
+            bits(c, t + task::SCALE_SPEED, [0xba00_7358, 0x3c23_d70a, 0xbba0_902e, 0]);
+            bits(c, t + task::COLOUR_SPEED, [0, 0, 0, 0xbdb8_51ec]);
+            then_count(c, t, 0x1000_17d0, 10);
+        }
+        0x1000_17d0 => {
+            let n = c.create(0x1000_1830);
+            let (from, to) = (c.data(t), c.data(n));
+            let (step, round) = (c.u32(from), c.u32(from + 4));
+            c.set_u32(to, step);
+            c.set_u32(to + 4, round);
+            c.end(t);
+        }
+        0x1000_1830 => {
+            let i = c.u32(c.data(t));
+            let kind = c.u32(KINDS + 4 * i);
+            let p = c.vec(PLACES + i * 0x10);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            scale(c, t, 0x3e4c_cccd);
+            c.par(t, 0, kind);
+            if kind == 1 {
+                then_count(c, t, 0x1000_1910, 2);
+                return true;
+            }
+            then_wait(c, t, 0x1000_1420, 0x1000_2280);
+        }
+        0x1000_1910 => {
+            let at = c.data(t);
+            let (i, round) = (c.u32(at), c.u32(at + 4));
+            c.sound(1);
+            let target = c.u32(TARGETS + 4 * i);
+            c.hits(target, if round == 0 { 8 } else { 0 });
+            then_wait(c, t, 0x1000_1420, 0x1000_2280);
+        }
+        0x1000_1990 => then_count(c, t, 0x1000_19c0, 0x20),
+        0x1000_19c0 => {
+            c.sound(0);
+            c.end(t);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0300: stream 2; the attacker's motion 0x6a with sounds 0 and 2 (once loaded), a part on its element
+/// 0x25 23 below (record 4); a part dropping from there, one rising under the first target's point 6 (150
+/// below), one on the target's point 0; the target's hits with sound 1; the end once alone and its sounds
+/// loaded.
+fn m0300(c: &mut Ctx, f: u32, t: u32) -> bool {
+    match f {
+        0x1000_1000 => {
+            c.stream_cue(2, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_2130);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_2150);
+        }
+        0x1000_10a0 => {
+            c.sound(0);
+            c.sound_when_loaded(2);
+            c.create(0x1000_1280);
+            c.create(0x1000_1300);
+            then_count(c, t, 0x1000_1120, 8);
+        }
+        0x1000_1120 => {
+            c.create(0x1000_13c0);
+            then_count(c, t, 0x1000_1170, 0x14);
+        }
+        0x1000_1170 => {
+            c.create(0x1000_14f0);
+            c.create(0x1000_1600);
+            then_count(c, t, 0x1000_11d0, 8);
+        }
+        0x1000_11d0 => {
+            let target = c.target(0);
+            c.sound(1);
+            c.hits(target, 0);
+            then_wait(c, t, 0x1000_1230, 0x1000_2170);
+        }
+        0x1000_1230 => then_wait(c, t, 0x1000_1270, 0x1000_2190),
+        0x1000_1270 => c.end(t),
+        0x1000_1280 => {
+            let a = c.attacker();
+            c.set_motion(a, 0x6a);
+            then_motion(c, t, 0x1000_12e0, 0x1000_20f0, a);
+        }
+        0x1000_12e0 => {
+            c.end_motion();
+            c.end(t);
+        }
+        0x1000_1300 => {
+            let a = c.attacker();
+            c.attach(t, a, 0x25);
+            bits(c, t + task::PLACE, [0, 0xc1b8_0000, 0, 0]);
+            scale(c, t, 0x3d4c_cccd);
+            c.par(t, 0, 4);
+            then_wait(c, t, 0x1000_1270, 0x1000_2110);
+        }
+        0x1000_13c0 => {
+            let a = c.attacker();
+            let (_, p) = c.element_point(a, 0x25, [0.0, f32::from_bits(0xc1b8_0000), 0.0, 0.0]);
+            c.set_vec(t + task::PLACE, [p[0], p[1], p[2], 0.0]);
+            bits(c, t + task::SPEED, [0, 0xc170_0000, 0, 0]);
+            scale(c, t, 0x3d38_51ec);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1270, 0x1000_2110);
+        }
+        0x1000_14f0 => {
+            let p = c.point_place(c.target(0), 6);
+            c.set_vec(t + task::PLACE, [p[0], p[1] - 150.0, p[2], 0.0]);
+            bits(c, t + task::SPEED, [0, 0x4170_0000, 0, 0]);
+            scale(c, t, 0x3d38_51ec);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1270, 0x1000_2110);
+        }
+        0x1000_1600 => {
+            let target = c.target(0);
+            c.attach_point(t, target, 0);
+            c.mode(t, 0x10);
+            bits(c, t + task::PLACE, [0, 0xbdcc_cccd, 0, 0]);
+            scale(c, t, 0x3d75_c28f);
+            c.par(t, 0, 1);
+            then_wait(c, t, 0x1000_1270, 0x1000_2110);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0313: a beam from the attacker's element 0xc sweeping between the facings (DLL 100a289c..) of the
+/// first, middle and last targets' option points 6 (its length scale the farthest's distance / 400): two parts
+/// (records 1 and 2) on element 0x45 sweep there and back over 60 frames each (eased, 0x788 mode 1), the hits
+/// on the three targets in turn (30, 25, 20 frames apart) with a part on each; stream 1, sounds 0 and 1.
+fn m0313(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const FRAMES_A: u32 = 0x100a_2894;
+    const FRAMES_B: u32 = 0x100a_2898;
+    const ANGLES: u32 = 0x100a_289c;
+    const INDICES: u32 = 0x100a_28a8;
+    const LENGTH: u32 = 0x100a_28b4;
+    const WAIT_PAR: u32 = 0x1000_24c0;
+    // The sweeps: from angle 1 to 2 and back, a frame each, 60 frames a way.
+    let sweep = |c: &mut Ctx, t: u32, count: u32, back: bool, done_next: u32, reset: bool| {
+        let (a1, a2) = (c.f32(ANGLES + 4), c.f32(ANGLES + 8));
+        let (from, to) = if back { (a2, a1) } else { (a1, a2) };
+        let n = c.u32(count) as i32;
+        let v = Ctx::between(from, to, n as f32 / 60.0, 1);
+        let n = n + 1;
+        c.set_u32(count, n as u32);
+        c.set_vec(t + task::TURN, [0.0, v, 0.0, 0.0]);
+        if 0x3b < n {
+            if reset {
+                c.set_u32(count, 0);
+            }
+            then_wait(c, t, done_next, WAIT_PAR);
+        }
+    };
+    match f {
+        0x1000_1000 => {
+            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+            c.set_u32(INDICES, (count / 2) as u32);
+            c.set_u32(INDICES + 8, (count - 1) as u32);
+            c.set_u32(INDICES + 4, 0);
+            let a = c.element_place(c.attacker(), 0xc);
+            let mut far = 0.0f32;
+            for k in 0..3 {
+                let i = c.u32(INDICES + 4 * k);
+                let p = c.point_place(c.target(i), 6);
+                let v = [p[0] - a[0], 0.0, p[2] - a[2], 0.0];
+                let len = super::rcef::length3(v);
+                if len > far {
+                    far = len;
+                }
+                let v = normalize(v);
+                let mut angle = f64::from(v[2]).acos() as f32;
+                if v[0] > 0.0 {
+                    angle = 6.283_185_5 - angle;
+                }
+                c.set_f32(ANGLES + 4 * k, (6.283_185_5 - angle) * 57.295_78);
+            }
+            c.set_f32(LENGTH, far / 400.0);
+            c.set_u32(FRAMES_A, 0);
+            c.set_u32(FRAMES_B, 0);
+            c.stream_cue(1, 0);
+            then_wait(c, t, 0x1000_11f0, 0x1000_24e0);
+        }
+        0x1000_11f0 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_1240, 0x1000_2500);
+        }
+        0x1000_1240 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb2);
+            c.create(0x1000_1340);
+            c.create(0x1000_1630);
+            c.create(0x1000_18f0);
+            then_motion(c, t, 0x1000_12f0, 0x1000_24a0, a);
+        }
+        0x1000_12f0 => {
+            c.end_motion();
+            then_wait(c, t, 0x1000_1330, 0x1000_2520);
+        }
+        0x1000_1330 => c.end(t),
+        0x1000_1340 | 0x1000_1630 => {
+            let a = c.attacker();
+            c.attach(t, a, 0x45);
+            c.mode(t, 0x140);
+            let len = c.u32(LENGTH);
+            if f == 0x1000_1340 {
+                bits(c, t + task::PLACE, [0, 0, 0xc0a0_0000, 0]);
+                bits(c, t + task::SCALE, [0xbdcc_cccd, 0x3dcc_cccd, len, 0]);
+                then_count(c, t, 0x1000_1400, 0x14);
+            } else {
+                bits(c, t + task::PLACE, [0, 0x4100_0000, 0, 0]);
+                bits(c, t + task::SCALE, [0x3dcc_cccd, 0x3dcc_cccd, len, 0]);
+                then_count(c, t, 0x1000_16f0, 0x14);
+            }
+        }
+        0x1000_1400 => {
+            c.sound(0);
+            c.sound_when_loaded(1);
+            let a1 = c.u32(ANGLES + 4);
+            bits(c, t + task::TURN, [0, a1, 0, 0]);
+            c.par(t, 0, 1);
+            c.set_u32(FRAMES_B, 0);
+            then_count(c, t, 0x1000_14a0, 10);
+        }
+        0x1000_14a0 => sweep(c, t, FRAMES_B, false, 0x1000_1570, true),
+        0x1000_1570 => sweep(c, t, FRAMES_B, true, 0x1000_1330, false),
+        0x1000_16f0 => {
+            let a1 = c.u32(ANGLES + 4);
+            bits(c, t + task::TURN, [0, a1, 0, 0]);
+            c.par(t, 0, 2);
+            c.set_u32(FRAMES_A, 0);
+            c.set_next(t, 0x1000_1760);
+        }
+        0x1000_1760 => sweep(c, t, FRAMES_A, false, 0x1000_1830, true),
+        0x1000_1830 => sweep(c, t, FRAMES_A, true, 0x1000_1330, false),
+        0x1000_18f0 => then_count(c, t, 0x1000_1920, 0x1e),
+        0x1000_1920 | 0x1000_1980 | 0x1000_19e0 => {
+            let n = c.create(0x1000_1a40);
+            let (k, next) = match f {
+                0x1000_1920 => (1, Some((0x1000_1980, 0x19))),
+                0x1000_1980 => (0, Some((0x1000_19e0, 0x14))),
+                _ => (2, None),
+            };
+            let i = c.u32(INDICES + 4 * k);
+            let at = c.data(n);
+            c.set_u32(at, i);
+            match next {
+                Some((g, w)) => then_count(c, t, g, w),
+                None => then_wait(c, t, 0x1000_1330, WAIT_PAR),
+            }
+        }
+        0x1000_1a40 => {
+            let target = c.target(c.u32(c.data(t)));
+            c.attach_point(t, target, 6);
+            c.mode(t, 0x10);
+            scale(c, t, 0x3e80_0000);
+            c.hits(target, 0);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_1330, WAIT_PAR);
         }
         _ => return false,
     }
