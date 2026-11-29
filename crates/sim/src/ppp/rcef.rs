@@ -171,6 +171,8 @@ pub enum Dll {
     M0378,
     M0356,
     M0357,
+    M0416,
+    M0525,
 }
 
 /// A ported file: its code and its layout (start arguments, first task, program table, thunks).
@@ -203,6 +205,8 @@ pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
         378 => Dll::M0378,
         356 => Dll::M0356,
         357 => Dll::M0357,
+        416 => Dll::M0416,
+        525 => Dll::M0525,
         _ => return None,
     };
     let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
@@ -975,6 +979,14 @@ impl Ctx<'_, '_, '_> {
         crate::chr::elements::apply4(m, v)
     }
 
+    /// 0x828 rcefVibrate(n, m): pad vibration stream `m` from the file's entry `n` (OEF2 kind 5) on channel 7.
+    pub fn vibrate(&mut self, n: u32, m: u32) {
+        let record = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 5, n);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.vibration(7, m, record);
+        }
+    }
+
     /// 0x7b0 (795840): the slot's record +0x63d (0 for a slot not in the battle).
     pub fn record_63d(&self, slot: u32) -> u8 {
         self.h.api.as_deref().map_or(0, |a| a.record_u8(slot as u8, 0x63d))
@@ -1138,6 +1150,13 @@ impl Ctx<'_, '_, '_> {
         let a = self.attacker() as u8;
         if let Some(api) = self.h.api.as_deref_mut() {
             api.end_motion(a, 0);
+        }
+    }
+
+    /// 0x830 (92e780) / 0x354: MsEffectEndMotion(slot, 0).
+    pub fn end_motion_of(&mut self, slot: u32) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.end_motion(slot as u8, 0);
         }
     }
 

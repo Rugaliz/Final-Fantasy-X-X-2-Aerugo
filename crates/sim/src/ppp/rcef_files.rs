@@ -27,6 +27,8 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0378 => m0378(c, f, t),
         Dll::M0356 => m0356(c, f, t),
         Dll::M0357 => m0357(c, f, t),
+        Dll::M0416 => m0416(c, f, t),
+        Dll::M0525 => m0525(c, f, t),
     };
     if done {
         return true;
@@ -1555,174 +1557,180 @@ fn sine_at(x: f32) -> f32 {
     crate::traced_tables::sine()[((x as i32) >> 4 & 0xfff) as usize]
 }
 
-/// magic_0193: the attacker's motion 0x7a with stream 2; 30 frames on the arc: from its element 0x119 to the
-/// targets' centre (their points 0) less its point 0's z axis × 100, in a multiple of 6 frames by the length
-/// (DLL 1009b6f8 the start, 1009b740 the point's matrix, 1009b784 the end, 1009b708 the step); a part on the
-/// element, then three sprites a frame for 20 frames riding the arc (a pull across at the start and the middle,
-/// a sine bob), every target's hits with a part at the end; the end motion, the end once alone and loaded.
-fn m0193(c: &mut Ctx, f: u32, t: u32) -> bool {
-    const ROUNDS: u32 = 0x1009_b730;
-    const START: u32 = 0x1009_b6f8;
-    const POINT: u32 = 0x1009_b740;
-    const END: u32 = 0x1009_b784;
-    const FRAMES: u32 = 0x1009_b73c;
-    const SIXTH: u32 = 0x1009_b72c;
-    const HALF: u32 = 0x1009_b728;
-    const ALL: u32 = 0x1009_b780;
-    const THIRD: u32 = 0x1009_b734;
-    const STEP: u32 = 0x1009_b708;
-    const PULL: u32 = 0x1009_b718;
-    const SPREAD: u32 = 0x1009_b6f4;
-    const SPREAD_LOW: u32 = 0x1009_b738;
-    const WAIT_PAR: u32 = 0x1000_25c0;
+/// The arc effects (0193, 0416): their DLL globals sit in the same layout from `base` (the spread): +4 the
+/// start, +0x14 the step, +0x24 the pull, +0x34 half the frames, +0x38 a sixth, +0x3c the sprite rounds, +0x40
+/// a third, +0x44 the spread's low end, +0x48 the frames, +0x4c the point's matrix, +0x8c all frames, +0x90
+/// the end.
+struct Arc {
+    base: u32,
+    element: u32,
+    /// The start moved along the point's z axis (0: not), the end's offset along it, the frames' divisor, the
+    /// bob's three factors.
+    start_back: f32,
+    end_back: f32,
+    divisor: f32,
+    bob: [f32; 3],
+    /// Functions: the set-up's part, the sprite, its step, the targets' part, the hits step's next and its
+    /// wait, the end; the wait on parts.
+    part_fn: u32,
+    sprite_fn: u32,
+    step_fn: u32,
+    target_fn: u32,
+    after_hits: u32,
+    alone_wait: u32,
+    end_fn: u32,
+    par_wait: u32,
+}
+
+impl Arc {
+    const SPREAD: u32 = 0;
+    const START: u32 = 4;
+    const STEP: u32 = 0x14;
+    const PULL: u32 = 0x24;
+    const HALF: u32 = 0x34;
+    const SIXTH: u32 = 0x38;
+    const ROUNDS: u32 = 0x3c;
+    const THIRD: u32 = 0x40;
+    const SPREAD_LOW: u32 = 0x44;
+    const FRAMES: u32 = 0x48;
+    const POINT: u32 = 0x4c;
+    const ALL: u32 = 0x8c;
+    const END: u32 = 0x90;
+}
+
+/// The arc's set-up: from the attacker's element (moved back along its point 0's z axis) to the targets'
+/// centre (their points 0) less that axis × `end_back`, in a multiple of 6 frames by the length; the step,
+/// pull and spread; sound 2 once loaded, the element's part; 5 frames on `next`.
+fn arc_set_up(c: &mut Ctx, r: &Arc, t: u32, next: u32) {
+    let g = |o: u32| r.base + o;
+    let a = c.attacker();
+    let start = c.element_place(a, r.element);
+    c.set_vec(g(Arc::START), start);
+    let m = c.point_matrix(a, 0);
+    c.set_mat(g(Arc::POINT), &m);
+    let z = c.vec(g(Arc::POINT) + 0x20);
+    if r.start_back != 0.0 {
+        let back: [f32; 4] = std::array::from_fn(|i| z[i] * r.start_back);
+        let s = c.vec(g(Arc::START));
+        c.set_vec(g(Arc::START), std::array::from_fn(|i| s[i] + back[i]));
+    }
+    let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+    let mut sum = [0.0f32; 4];
+    for i in 0..count.max(0) as u32 {
+        let p = c.point_place(c.target(i), 0);
+        sum = std::array::from_fn(|k| sum[k] + p[k]);
+    }
+    let k = 1.0 / count as f32;
+    let end: [f32; 4] = std::array::from_fn(|i| sum[i] * k + z[i] * r.end_back);
+    c.set_vec(g(Arc::END), end);
+    let start = c.vec(g(Arc::START));
+    let d: [f32; 4] = std::array::from_fn(|i| end[i] - start[i]);
+    let len = super::rcef::length3(d);
+    let frames = (5 - (len / r.divisor) as i32) / 6 * 6;
+    c.set_u32(g(Arc::FRAMES), frames as u32);
+    let mut sixth = frames as f32 / 6.0;
+    let half = frames / 2;
+    c.set_u32(g(Arc::HALF), half as u32);
+    let all = half * 3;
+    c.set_u32(g(Arc::ALL), all as u32);
+    if sixth < 1.0 {
+        sixth = 1.0;
+    }
+    c.set_f32(g(Arc::SIXTH), sixth);
+    c.set_f32(g(Arc::THIRD), sixth * 2.0);
+    let k = 1.0 / frames as f32;
+    let step: [f32; 4] = std::array::from_fn(|i| d[i] * k);
+    c.set_vec(g(Arc::STEP), step);
+    let k2 = 1.0 / (half * -2) as f32;
+    let spread = 400.0 / (((all + 1) * all) / 2) as f32;
+    c.set_vec(g(Arc::PULL), std::array::from_fn(|i| step[i] * k2));
+    c.set_f32(g(Arc::SPREAD), spread);
+    c.set_f32(g(Arc::SPREAD_LOW), spread * -0.5);
+    c.sound_when_loaded(2);
+    c.create(r.part_fn);
+    then_count(c, t, next, 5);
+}
+
+/// Three sprites a frame for 20 frames; true while they last (else the caller's next step).
+fn arc_sprites(c: &mut Ctx, r: &Arc) -> bool {
+    let rounds = r.base + Arc::ROUNDS;
+    if (c.u32(rounds) as i32) < 0x14 {
+        for _ in 0..3 {
+            c.create(r.sprite_fn);
+        }
+        let n = c.u32(rounds).wrapping_add(1);
+        c.set_u32(rounds, n);
+        return true;
+    }
+    false
+}
+
+/// The arc's run functions shared by both files; false for the others.
+fn arc(c: &mut Ctx, r: &Arc, f: u32, t: u32) -> bool {
+    let g = |o: u32| r.base + o;
     match f {
-        0x1000_1000 => {
-            c.set_u32(ROUNDS, 0);
-            c.stream_cue(2, 0);
-            then_wait(c, t, 0x1000_1050, 0x1000_25e0);
-        }
-        0x1000_1050 => {
-            c.ready(0);
-            then_wait(c, t, 0x1000_10a0, 0x1000_2600);
-        }
-        0x1000_10a0 => {
-            c.create(0x1000_1c70);
-            then_count(c, t, 0x1000_10f0, 0x1e);
-        }
-        0x1000_10f0 => {
+        _ if f == r.part_fn => {
             let a = c.attacker();
-            let start = c.element_place(a, 0x119);
-            c.set_vec(START, start);
-            let m = c.point_matrix(a, 0);
-            c.set_mat(POINT, &m);
-            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
-            let mut sum = [0.0f32; 4];
-            for i in 0..count.max(0) as u32 {
-                let p = c.point_place(c.target(i), 0);
-                sum = std::array::from_fn(|k| sum[k] + p[k]);
-            }
-            let k = 1.0 / count as f32;
-            let z = c.vec(POINT + 0x20);
-            let end: [f32; 4] = std::array::from_fn(|i| sum[i] * k + z[i] * -100.0);
-            c.set_vec(END, end);
-            let start = c.vec(START);
-            let d: [f32; 4] = std::array::from_fn(|i| end[i] - start[i]);
-            let len = super::rcef::length3(d);
-            let frames = (5 - (len / -1.8) as i32) / 6 * 6;
-            c.set_u32(FRAMES, frames as u32);
-            let mut sixth = frames as f32 / 6.0;
-            let half = frames / 2;
-            c.set_u32(HALF, half as u32);
-            let all = half * 3;
-            c.set_u32(ALL, all as u32);
-            if sixth < 1.0 {
-                sixth = 1.0;
-            }
-            c.set_f32(SIXTH, sixth);
-            c.set_f32(THIRD, sixth * 2.0);
-            let k = 1.0 / frames as f32;
-            let step: [f32; 4] = std::array::from_fn(|i| d[i] * k);
-            c.set_vec(STEP, step);
-            let k2 = 1.0 / (half * -2) as f32;
-            let spread = 400.0 / (((all + 1) * all) / 2) as f32;
-            c.set_vec(PULL, std::array::from_fn(|i| step[i] * k2));
-            c.set_f32(SPREAD, spread);
-            c.set_f32(SPREAD_LOW, spread * -0.5);
-            c.sound_when_loaded(2);
-            c.create(0x1000_1660);
-            then_count(c, t, 0x1000_14a0, 5);
-        }
-        0x1000_14a0 => {
-            c.sound(0);
-            c.go_to(t, 0x1000_14d0);
-        }
-        0x1000_14d0 => {
-            if (c.u32(ROUNDS) as i32) < 0x14 {
-                for _ in 0..3 {
-                    c.create(0x1000_1730);
-                }
-                let n = c.u32(ROUNDS).wrapping_add(1);
-                c.set_u32(ROUNDS, n);
-                return true;
-            }
-            let n = c.u32(ALL) as i32 - 0x23;
-            then_count(c, t, 0x1000_1560, n);
-        }
-        0x1000_1560 => {
-            c.sound(1);
-            let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
-            for i in 0..count.max(0) as u32 {
-                let target = c.target(i);
-                c.hits(target, 0);
-                let n = c.create(0x1000_1bc0);
-                set_data_word(c, n, 0, i);
-            }
-            then_wait(c, t, 0x1000_1610, 0x1000_2620);
-        }
-        0x1000_1610 => {
-            c.end_motion();
-            then_wait(c, t, 0x1000_1650, 0x1000_2640);
-        }
-        0x1000_1650 => c.end(t),
-        0x1000_1660 => {
-            let a = c.attacker();
-            c.attach(t, a, 0x119);
+            c.attach(t, a, r.element);
             c.mode(t, 0x10);
             bits(c, t + task::PLACE, [0, 0, 0xc120_0000, 0]);
             scale(c, t, 0x3f00_0000);
             c.par(t, 0, 1);
-            then_wait(c, t, 0x1000_1650, WAIT_PAR);
+            then_wait(c, t, r.end_fn, r.par_wait);
         }
-        0x1000_1730 => {
+        _ if f == r.sprite_fn => {
             set_data_word(c, t, 0, 0);
-            let r = c.rand() & 0xff;
-            set_data_word(c, t, 1, r as u32);
+            let n = c.rand() & 0xff;
+            set_data_word(c, t, 1, n as u32);
             set_data_word(c, t, 2, 0);
             let r2 = c.rand();
             let r3 = c.rand();
             mode_or(c, t, 0x4000);
-            let start = c.vec(START);
+            let start = c.vec(g(Arc::START));
             c.set_vec(t + task::PLACE, [start[0], start[1], start[2], 0.0]);
             c.set_vec(t + task::TURN, [0.0, 0.0, r2 as f32 / 32767.0 * 360.0, 0.0]);
-            let all = c.u32(ALL) as i32 as f32;
+            let all = c.u32(g(Arc::ALL)) as i32 as f32;
             let grow = 0.2 / all;
             let s = r3 as f32 / 32767.0 * 0.2 + 0.1;
             c.set_vec(t + task::SCALE, [s, s, s, 0.0]);
             c.set_vec(t + task::SCALE_SPEED, [grow, grow, grow, 0.0]);
             let m = rand_range(c, 0.4, 0.6);
-            let step = c.vec(STEP);
+            let step = c.vec(g(Arc::STEP));
             c.set_vec(t + task::SPEED, [step[0] * m, step[1] * m, step[2] * m, 0.0]);
             c.set_vec(t + task::COLOUR_SPEED, [-0.546_875 / all, -0.585_937_5 / all, -0.390_625 / all, 0.0]);
             bits(c, t + task::COLOUR, [0x3f1c_0000, 0x3f2a_0000, 0x3ed4_0000, 0x3f80_0000]);
             c.anime(t, 0);
-            c.go_to(t, 0x1000_19a0);
+            c.go_to(t, r.step_fn);
         }
-        0x1000_19a0 => {
+        _ if f == r.step_fn => {
+            // Each frame: a pull across at the start and the middle, the sine bob (its change added to the
+            // place's y), to the end of the frames.
             let i = data_word(c, t, 0) as i32;
-            let v = data_word(c, t, 1) as i32 as f32 * c.f32(SPREAD) / 255.0 + c.f32(SPREAD_LOW);
-            let axis = c.vec(POINT);
+            let v =
+                data_word(c, t, 1) as i32 as f32 * c.f32(g(Arc::SPREAD)) / 255.0 + c.f32(g(Arc::SPREAD_LOW));
+            let axis = c.vec(g(Arc::POINT));
             let p = [axis[0] * v, axis[1] * v, axis[2] * v];
-            let half = c.u32(HALF) as i32;
+            let half = c.u32(g(Arc::HALF)) as i32;
             if i == 0 {
                 c.set_vec(t + task::PUSH, [p[0], p[1], p[2], 0.0]);
             }
             if i == half {
-                let q = c.vec(PULL);
+                let q = c.vec(g(Arc::PULL));
                 c.set_vec(t + task::PUSH, [q[0] + p[0], q[1] + p[1], q[2] + p[2], 0.0]);
             }
-            let all = c.u32(ALL) as i32;
+            let all = c.u32(g(Arc::ALL)) as i32;
             if i == all - 10 {
                 c.set_u32(t + task::COLOUR_SPEED + 0xc, 0xbdb8_51ec);
             }
             let x = if i < half { i as f32 } else { (i - half) as f32 * 0.5 + half as f32 };
-            let (sixth, third) = (c.f32(SIXTH), c.f32(THIRD));
+            let (sixth, third) = (c.f32(g(Arc::SIXTH)), c.f32(g(Arc::THIRD)));
             let y = if sixth > x {
-                sine_at(x * 32768.0 / sixth) * -3.0
+                sine_at(x * 32768.0 / sixth) * r.bob[0]
             } else if third > x {
-                sine_at((x - sixth) * 32768.0 / sixth) * 3.0
+                sine_at((x - sixth) * 32768.0 / sixth) * r.bob[1]
             } else {
-                let frames = c.u32(FRAMES) as i32 as f32;
-                sine_at((x - third) * 32768.0 / (frames - third)) * -15.0
+                let frames = c.u32(g(Arc::FRAMES)) as i32 as f32;
+                sine_at((x - third) * 32768.0 / (frames - third)) * r.bob[2]
             };
             let at = c.data(t) + 8;
             let prev = c.f32(at);
@@ -1736,13 +1744,82 @@ fn m0193(c: &mut Ctx, f: u32, t: u32) -> bool {
             }
             c.end(t);
         }
-        0x1000_1bc0 => {
+        _ if f == r.target_fn => {
             let target = c.target(data_word(c, t, 0));
             c.attach_point(t, target, 6);
             c.mode(t, 0x10);
             scale(c, t, 0x3e19_999a);
             c.par(t, 0, 0);
-            then_wait(c, t, 0x1000_1650, WAIT_PAR);
+            then_wait(c, t, r.end_fn, r.par_wait);
+        }
+        _ if f == r.end_fn => c.end(t),
+        _ => return false,
+    }
+    true
+}
+
+/// The arc's hits: sound 1, every target's hits with a part each; then the end motion step once alone.
+fn arc_hits(c: &mut Ctx, r: &Arc, t: u32) {
+    c.sound(1);
+    let count = c.main(super::rcef::main::TARGET_COUNT) as i32;
+    for i in 0..count.max(0) as u32 {
+        let target = c.target(i);
+        c.hits(target, 0);
+        let n = c.create(r.target_fn);
+        set_data_word(c, n, 0, i);
+    }
+    then_wait(c, t, r.after_hits, r.alone_wait);
+}
+
+/// magic_0193: the attacker's motion 0x7a with stream 2; 30 frames on the arc from its element 0x119 to the
+/// targets (frames by length / 1.8, the end 100 back), a part on the element, three sprites a frame for 20
+/// frames (bob −3 / 3 / −15), every target's hits; the end motion, the end once alone and loaded.
+fn m0193(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const R: Arc = Arc {
+        base: 0x1009_b6f4,
+        element: 0x119,
+        start_back: 0.0,
+        end_back: -100.0,
+        divisor: -1.8,
+        bob: [-3.0, 3.0, -15.0],
+        part_fn: 0x1000_1660,
+        sprite_fn: 0x1000_1730,
+        step_fn: 0x1000_19a0,
+        target_fn: 0x1000_1bc0,
+        after_hits: 0x1000_1610,
+        alone_wait: 0x1000_2620,
+        end_fn: 0x1000_1650,
+        par_wait: 0x1000_25c0,
+    };
+    match f {
+        0x1000_1000 => {
+            c.set_u32(R.base + Arc::ROUNDS, 0);
+            c.stream_cue(2, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_25e0);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_2600);
+        }
+        0x1000_10a0 => {
+            c.create(0x1000_1c70);
+            then_count(c, t, 0x1000_10f0, 0x1e);
+        }
+        0x1000_10f0 => arc_set_up(c, &R, t, 0x1000_14a0),
+        0x1000_14a0 => {
+            c.sound(0);
+            c.go_to(t, 0x1000_14d0);
+        }
+        0x1000_14d0 => {
+            if !arc_sprites(c, &R) {
+                let n = c.u32(R.base + Arc::ALL) as i32 - 0x23;
+                then_count(c, t, 0x1000_1560, n);
+            }
+        }
+        0x1000_1560 => arc_hits(c, &R, t),
+        0x1000_1610 => {
+            c.end_motion();
+            then_wait(c, t, 0x1000_1650, 0x1000_2640);
         }
         0x1000_1c70 => {
             let a = c.attacker();
@@ -1754,7 +1831,79 @@ fn m0193(c: &mut Ctx, f: u32, t: u32) -> bool {
             c.end_motion();
             c.end(t);
         }
-        _ => return false,
+        _ => return arc(c, &R, f, t),
+    }
+    true
+}
+
+/// magic_0416: the arc again from the attacker's element 0xb, moved 50 back along its point 0's z axis (the
+/// end 300 back, frames by length / 1.6, bob −2 / 2 / −10), the attacker's motions 0xb8 / 0xb9 and 0xba (the
+/// end motion when it ends), a vibration with sound 0.
+fn m0416(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const R: Arc = Arc {
+        base: 0x1009_be34,
+        element: 0xb,
+        start_back: -50.0,
+        end_back: -300.0,
+        divisor: -1.6,
+        bob: [-2.0, 2.0, -10.0],
+        part_fn: 0x1000_1710,
+        sprite_fn: 0x1000_17e0,
+        step_fn: 0x1000_1a50,
+        target_fn: 0x1000_1c70,
+        after_hits: 0x1000_16c0,
+        alone_wait: 0x1000_2760,
+        end_fn: 0x1000_1700,
+        par_wait: 0x1000_2700,
+    };
+    const WAIT_MOTION: u32 = 0x1000_26e0;
+    match f {
+        0x1000_1000 => {
+            c.set_u32(R.base + Arc::ROUNDS, 0);
+            c.stream_cue(2, 0);
+            then_wait(c, t, 0x1000_1050, 0x1000_2720);
+        }
+        0x1000_1050 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10a0, 0x1000_2740);
+        }
+        0x1000_10a0 => {
+            c.create(0x1000_1d20);
+            then_count(c, t, 0x1000_10f0, 0x19);
+        }
+        0x1000_10f0 => arc_set_up(c, &R, t, 0x1000_1530),
+        0x1000_1530 => {
+            c.sound(0);
+            c.vibrate(0, 0);
+            c.go_to(t, 0x1000_1570);
+        }
+        0x1000_1570 => {
+            if !arc_sprites(c, &R) {
+                c.create(0x1000_1db0);
+                let n = c.u32(R.base + Arc::ALL) as i32 - 0x23;
+                then_count(c, t, 0x1000_1610, n);
+            }
+        }
+        0x1000_1610 => arc_hits(c, &R, t),
+        0x1000_16c0 => {
+            c.end_motion();
+            then_wait(c, t, 0x1000_1700, 0x1000_2780);
+        }
+        0x1000_1d20 | 0x1000_1db0 => {
+            let a = c.attacker();
+            c.set_motion(a, if f == 0x1000_1d20 { 0xb8 } else { 0xba });
+            then_motion(c, t, if f == 0x1000_1d20 { 0x1000_1d80 } else { 0x1000_1e10 }, WAIT_MOTION, a);
+        }
+        0x1000_1d80 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb9);
+            c.end(t);
+        }
+        0x1000_1e10 => {
+            c.end_motion();
+            c.end(t);
+        }
+        _ => return arc(c, &R, f, t),
     }
     true
 }
@@ -2013,6 +2162,111 @@ fn m0357(c: &mut Ctx, f: u32, t: u32) -> bool {
             scale(c, t, 0x3ca3_d70a);
             c.par(t, 0, 0);
             then_wait(c, t, 0x1000_1310, 0x1000_2190);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// magic_0525: whether the hits fell the first target (79aa50, DLL 1005bb34); the attacker steps in (move kind
+/// 0xb, 84 frames, 20 short) through its motions 0xb0..0xb4 and back (kind 1, 104 frames) with a part on the
+/// target and its hits (flag 2 when it stands); a target that stands plays 0x48, 0x49, 0x4a, then 0x23 / 0x24
+/// by its weak state (record +0x63d) and its end motion.
+fn m0525(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const FELL: u32 = 0x1005_bb34;
+    const WAIT_MOTION: u32 = 0x1000_2100;
+    match f {
+        0x1000_1000 => {
+            let id = c.main(super::rcef::main::ID);
+            let target = c.target(0);
+            let falls = c.h.api.as_deref().is_some_and(|a| a.damage_status(id as u8, target as u8).falls);
+            c.set_u32(FELL, u32::from(falls));
+            then_wait(c, t, 0x1000_1060, 0x1000_2140);
+        }
+        0x1000_1060 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_10b0, 0x1000_2160);
+        }
+        0x1000_10b0 => {
+            let a = c.attacker();
+            c.timed_move(a, 0xb, 0, 0.0, 0x54, 0x20, 0x20, 20.0, 0.0, 0.0, 0.0);
+            c.create(0x1000_13b0);
+            then_count(c, t, 0x1000_1150, 0xd);
+        }
+        0x1000_1150 => {
+            c.sound(0);
+            then_count(c, t, 0x1000_1190, 0x46);
+        }
+        0x1000_1190 => then_count(c, t, 0x1000_11c0, 10),
+        0x1000_11c0 => {
+            let a = c.attacker();
+            c.timed_move(a, 1, 0, 0.0, 0x68, 0x20, 0x20, 0.0, 0.0, 0.0, 0.0);
+            c.create(0x1000_12f0);
+            if c.u32(FELL) == 0 {
+                c.create(0x1000_15a0);
+            }
+            then_count(c, t, 0x1000_1280, 0xd);
+        }
+        0x1000_1280 => then_wait(c, t, 0x1000_12c0, 0x1000_2180),
+        0x1000_12c0 => c.set_next(t, 0x1000_12e0),
+        0x1000_12e0 => c.end(t),
+        0x1000_12f0 => {
+            let u = c.target(0);
+            let flags = if c.u32(FELL) == 0 { 2 } else { 0 };
+            c.hits(u, flags);
+            c.attach_point(t, u, 0);
+            c.mode(t, 0x10);
+            scale(c, t, 0x3d4c_cccd);
+            c.par(t, 0, 0);
+            then_wait(c, t, 0x1000_12e0, 0x1000_2120);
+        }
+        0x1000_13b0 | 0x1000_1460 | 0x1000_14c0 | 0x1000_1520 => {
+            let a = c.attacker();
+            let (motion, next) = match f {
+                0x1000_13b0 => (0xb0, 0x1000_1410),
+                0x1000_1460 => (0xb2, 0x1000_14c0),
+                0x1000_14c0 => (0xb3, 0x1000_1520),
+                _ => (0xb4, 0x1000_1580),
+            };
+            c.set_motion(a, motion);
+            then_motion(c, t, next, WAIT_MOTION, a);
+        }
+        0x1000_1410 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xb1);
+            then_count(c, t, 0x1000_1460, 0x26);
+        }
+        0x1000_1580 => {
+            c.end_motion();
+            c.end(t);
+        }
+        0x1000_15a0 => {
+            let u = c.target(0);
+            c.set_motion(u, 0x48);
+            then_motion(c, t, 0x1000_1600, WAIT_MOTION, u);
+        }
+        0x1000_1600 => {
+            let u = c.target(0);
+            c.set_motion(u, 0x49);
+            then_count(c, t, 0x1000_1650, 0xf);
+        }
+        0x1000_1650 => {
+            let u = c.target(0);
+            c.set_motion(u, 0x4a);
+            let next = if (c.record_63d(u) as i32) < 2 { 0x1000_16d0 } else { 0x1000_1750 };
+            then_motion(c, t, next, WAIT_MOTION, u);
+        }
+        0x1000_16d0 => {
+            let u = c.target(0);
+            let m = if (c.record_63d(u) as i32) < 1 { 0x23 } else { 0x24 };
+            c.set_motion(u, m);
+            then_motion(c, t, 0x1000_1750, WAIT_MOTION, u);
+        }
+        0x1000_1750 => {
+            // 0x830 (92e780): MsEffectEndMotion(target, 0).
+            let u = c.target(0);
+            c.end_motion_of(u);
+            c.end(t);
         }
         _ => return false,
     }

@@ -73,6 +73,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn chr_id(&self, slot: u8) -> u32;
     /// 0x48c MsGetDamageInfo(attacker, target): (hits, and the three sums).
     fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4];
+    /// 0x5bc (79aa50): whether the attacker's queued hits fell the target (and the statuses they change).
+    fn damage_status(&self, attacker: u8, target: u8) -> crate::battle::effects::DamageStatus;
     /// 0x3bc (78d980): the hits of the attacker's command on `target` land.
     fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32;
     /// 0x8b0 / 0x584: the scene's colour multipliers.

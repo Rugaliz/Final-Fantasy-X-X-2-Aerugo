@@ -77,6 +77,9 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_done(&mut self, id: u32) {
         crate::battle::effects::done(self.b, id);
     }
+    fn damage_status(&self, attacker: u8, target: u8) -> crate::battle::effects::DamageStatus {
+        crate::battle::effects::damage_status(self.b, attacker, target)
+    }
     fn target_sort_list(&mut self, slot: u8, mode: i32) -> Vec<u8> {
         crate::battle::effects::target_sort_list(self.b, slot, mode)
     }

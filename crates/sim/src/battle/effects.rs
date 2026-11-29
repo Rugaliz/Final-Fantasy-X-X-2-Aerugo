@@ -717,6 +717,79 @@ pub fn damage_info(b: &Battle, attacker: u8, target: u8) -> [i32; 4] {
     out
 }
 
+/// What 79aa50 reads of the attacker's queued hits on a target: the status bits (+0x606 / +0x616 words) and
+/// status bytes (+0x608, 13) the hits change on and off, and whether they fell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DamageStatus {
+    pub words_on: [u32; 2],
+    pub words_off: [u32; 2],
+    pub bytes_on: u32,
+    pub bytes_off: u32,
+    /// Its HP (+0x5d0) less the hits' damage is under 1, or the last hit leaves status bit 0 (KO).
+    pub falls: bool,
+}
+
+/// 79aa50(attacker, target, ..): over the target's two hit buffers that hold the attacker's command (its
+/// slot +2, the command's index +3), each hit's damage summed and its status words and bytes against the
+/// state before it (the record's, then the hit before's words; the bytes always the record's).
+pub fn damage_status(b: &Battle, attacker: u8, target: u8) -> DamageStatus {
+    let mut out = DamageStatus::default();
+    let t = usize::from(target);
+    if usize::from(attacker) >= r::FULL_SLOTS || t >= r::FULL_SLOTS {
+        return out;
+    }
+    let index = super::commands::chr_command(b, attacker)[2];
+    let rec = b.records.get(t);
+    let mut word_a = rec.u16_at(0x606);
+    let mut word_b = rec.u16_at(0x616);
+    let mut damage = 0i32;
+    for k in 0..2 {
+        let at = 0x777 + k * 0x2d8;
+        if rec.u8_at(at - 1) != attacker || rec.u8_at(at) != index {
+            continue;
+        }
+        let (from, to) = (usize::from(rec.u8_at(at - 3)), usize::from(rec.u8_at(at - 2)));
+        for e in from..to.max(from) {
+            let h = at + e * 0x2c + 0x35;
+            damage = damage.wrapping_add(rec.i32_at(h));
+            let (a, bw) = (rec.u16_at(h - 0xc), rec.u16_at(h - 10));
+            for bit in 0..16 {
+                let m = 1u32 << bit;
+                let (new_a, old_a) = (a >> bit & 1, word_a >> bit & 1);
+                if new_a != old_a {
+                    if new_a == 0 {
+                        out.words_off[0] |= m;
+                    } else {
+                        out.words_on[0] |= m;
+                    }
+                }
+                let (new_b, old_b) = (bw >> bit & 1, word_b >> bit & 1);
+                if new_b != old_b {
+                    if new_b == 0 {
+                        out.words_off[1] |= m;
+                    } else {
+                        out.words_on[1] |= m;
+                    }
+                }
+            }
+            for i in 0..0xd {
+                let v = rec.u8_at(h - 0x19 + i);
+                if rec.u8_at(0x608 + i) != v {
+                    if v == 0 {
+                        out.bytes_off |= 1 << i;
+                    } else {
+                        out.bytes_on |= 1 << i;
+                    }
+                }
+            }
+            word_a = a;
+            word_b = bw;
+        }
+    }
+    out.falls = rec.i32_at(0x5d0).wrapping_sub(damage) < 1 || word_a & 1 != 0;
+    out
+}
+
 /// 78d7f0 with level 0 given: the weak level kept (+0x63e), the weak state shown 0 (+0x63d).
 fn weak_level_only(rec: &mut [u8]) {
     let level = super::setup::weak_level(rec.i32_at(r::HP), rec.i32_at(r::MAX_HP));
