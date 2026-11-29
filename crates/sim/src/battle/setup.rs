@@ -839,9 +839,19 @@ fn monster_texts(rec: &mut [u8], number: usize, renames: bool, tables: &BattleTa
         }
     }
     if let Some(who) = renamed {
-        log::error!(
-            "GAP: the monster named for character {who:#x} (getDefaultChrName) keeps the table's name"
-        );
+        // getDefaultChrName (DAT 23110a0, save_ram_init: ply_save record `who`'s name text, 0x14 bytes): the
+        // name (+0x50, 0x40 cleared) is it up to its end.
+        let mut name = [0u8; 0x14];
+        if let Some(k) = tables.ply_save.record(who as u32) {
+            let pool = tables.ply_save.segments()[k.segment].text_pool.unwrap_or(0);
+            let from = pool + usize::from(u16::from_le_bytes([k.bytes[0], k.bytes[1]]));
+            for (i, c) in name.iter_mut().enumerate() {
+                *c = tables.ply_save.data().get(from + i).copied().unwrap_or(0);
+            }
+        }
+        let n = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        rec[r::MONSTER_NAME..r::MONSTER_NAME + 0x40].fill(0);
+        rec[r::MONSTER_NAME..r::MONSTER_NAME + n].copy_from_slice(&name[..n]);
     }
 }
 

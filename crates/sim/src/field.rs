@@ -355,6 +355,20 @@ const WATER_LEVEL_AT_START: f32 = 1_000_000.0;
 
 /// A character's own motion lists from its `.chr` data (header entries 5, 6 and 7: on the ground, the second
 /// list, in water), motion ids indexed by a slot value under 0x1000.
+/// All nine of the motion table's lists (block +0x6c +0x10 + list · 8), by list.
+pub fn chr_motion_lists_all(d: &[u8]) -> Option<Vec<Vec<u32>>> {
+    let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    (0..9)
+        .map(|k| {
+            let (at, n) = (u32_at(0x10 + k * 8)? as usize, u32_at(0x14 + k * 8)? as usize);
+            if at == 0 {
+                return Some(Vec::new());
+            }
+            (0..n.min(0x400)).map(|i| u32_at(at + 4 * i)).collect()
+        })
+        .collect()
+}
+
 pub fn chr_motion_lists(d: &[u8]) -> Option<[Vec<u32>; 4]> {
     let u32_at = |o: usize| d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let list = |k: usize| -> Option<Vec<u32>> {
@@ -1220,6 +1234,8 @@ pub struct FieldState {
     pub alt_clock: bool,
     /// Each model's own motion lists (`.chr` data).
     pub model_motion_lists: std::collections::HashMap<u16, Option<[Vec<u32>; 4]>>,
+    /// The same tables' nine lists (the battle's motion sets reach lists 2 and 0 too).
+    pub model_motion_lists_all: std::collections::HashMap<u16, Option<Vec<Vec<u32>>>>,
     /// Each model's option positions.
     pub model_optpos: std::collections::HashMap<u16, Option<std::sync::Arc<OptPos>>>,
     /// Each model's motion translation scale (`.chr` data).
@@ -1716,6 +1732,7 @@ impl FieldState {
         self.model_radii.insert(m, chr.as_deref().and_then(chr_radius));
         self.model_blocks.insert(m, chr.as_deref().and_then(chr_block));
         self.model_motion_lists.insert(m, chr.as_deref().and_then(chr_motion_lists));
+        self.model_motion_lists_all.insert(m, chr.as_deref().and_then(chr_motion_lists_all));
         self.model_optpos.insert(m, chr.as_deref().and_then(chr_optpos).map(std::sync::Arc::new));
         self.model_motion_scales.insert(m, chr.as_deref().and_then(chr_motion_scale));
         self.model_rigs.insert(m, chr.as_deref().and_then(chr_rig).map(std::sync::Arc::new));
@@ -3726,7 +3743,7 @@ impl Event {
         crate::battle::bodies::ModelData {
             block: self.state.model_blocks.get(&model).copied().flatten().unwrap_or_default(),
             joints: self.state.model_joints.get(&model).copied().unwrap_or(0),
-            lists: self.state.model_motion_lists.get(&model).cloned().flatten(),
+            lists: self.state.model_motion_lists_all.get(&model).cloned().flatten(),
             relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
             effect: self.state.model_effects.get(&model).cloned().flatten(),
             parts: self.state.model_parts.get(&model).copied().unwrap_or(0),

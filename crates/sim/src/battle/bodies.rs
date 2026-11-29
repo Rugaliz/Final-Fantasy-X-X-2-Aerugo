@@ -21,7 +21,8 @@ pub struct ModelData {
     /// The model block values a new character record takes.
     pub block: crate::chr::Block,
     pub joints: usize,
-    pub lists: Option<[Vec<u32>; 4]>,
+    /// The motion table's nine lists (block +0x6c), by list.
+    pub lists: Option<Vec<Vec<u32>>>,
     pub relations: Vec<Arc<Relation>>,
     /// The model's own ET data (the block's +0x124), none without one.
     pub effect: Option<Arc<Vec<u8>>>,
@@ -428,8 +429,11 @@ pub fn motion_number(rec: &[u8], number: i32) -> i32 {
     }
 }
 
-/// 837d00 for a model with motion lists (block +0x70 bit 0): the motion id of `number` in the list of the
-/// motion set, else (set ≠ 0) list 5's first.
+/// DAT c49784: the motion table's list for each motion set.
+const SET_LISTS: [usize; 8] = [5, 6, 7, 8, 2, 0, 0, 0];
+
+/// 837d00 for a model with motion lists (block +0x70 bit 0): the motion id of `number` in the motion set's list
+/// (DAT c49784), else (set ≠ 0) the first of set 0's (list 5).
 fn motion_id(data: &ModelData, set: i8, number: i32) -> Option<i32> {
     let Some(lists) = &data.lists else {
         log::error!(
@@ -438,13 +442,13 @@ fn motion_id(data: &ModelData, set: i8, number: i32) -> Option<i32> {
         return None;
     };
     let Ok(mut set) = usize::try_from(set) else { return None };
-    if set >= lists.len() {
-        log::error!("GAP: battle motion set {set} (DAT c49784 beyond lists 5–8) is not ported");
+    if set >= SET_LISTS.len() {
+        log::error!("battle: motion set {set} reads past DAT c49784 in the original");
         return None;
     }
     let mut number = number;
     loop {
-        let list = &lists[set];
+        let list = lists.get(SET_LISTS[set])?;
         if list.is_empty() {
             return None;
         }
