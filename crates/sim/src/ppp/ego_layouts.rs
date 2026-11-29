@@ -245,7 +245,7 @@ pub const EGO_GLOBALS: &[(u32, Option<EgoFile>)] = &[
     (685, Some(EgoFile { oef2: 0x1000aba0, table: 0x1000a608, env: 0x100b7cc4, heap: 0x100b7d00, heap_size: 0x100000, group: 0x0, stream: 0xffffffff, tag: 0x10338640, parts_mat: 0x103384e0, frame: 0x103386cc, held: 0x100b6960, state: 0x100b6968, id: 0x10338654, screen: 0x103386e0, view: 0x10338740, view_copy: 0x10338780, fog: 0x103387f0, light: 0x103387c0, parts_place: 0x10337da0, parts_angles: 0x103386a0, parts_scale: 0x10337de0, attacker: 0x10338680, target_count: 0x1033867c, targets: 0x10338720, places: 0x10337e20, ground: 0x10337d60, task: 0x0, job: 0x0, lights: [0x103387c0, 0x103387d0, 0x103387e0], roots: [0x10337d80, 0x10338660] })),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstA`], and its values.
+/// The files whose job has the BurstA shape (values: [`super::ego_files::JobBurstA`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTA: &[(u32, super::ego_files::JobBurstA)] = &[
     (400, super::ego_files::JobBurstA { tgts: 0x102f0b20, colour: 0x102f1020, places: 0x102f07e0, scales: 0x102f0680, mats: 0x102f1440, parts: 0x1006fd30, sounds: 0x102f1280, scale_w: 0x3e800000 }),
@@ -257,35 +257,60 @@ pub const JOBS_BURSTA: &[(u32, super::ego_files::JobBurstA)] = &[
     (428, super::ego_files::JobBurstA { tgts: 0x102fd640, colour: 0x102fdb40, places: 0x102fd300, scales: 0x102fd1a0, mats: 0x102fdf60, parts: 0x1007c850, sounds: 0x102fdda0, scale_w: 0x3e4ccccd }),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstB`], and its values.
+/// The files whose job has the BurstB shape (values: [`super::ego_files::JobBurstB`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTB: &[(u32, super::ego_files::JobBurstB)] = &[
     (3, super::ego_files::JobBurstB { tgts: 0x102cbaa0, places: 0x102cb760, scales: 0x102cb600, mats: 0x102cc300, parts: 0x1004acb0, sounds: 0x102cc140 }),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstC`], and its values.
+/// The files whose job has the BurstC shape (values: [`super::ego_files::JobBurstC`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTC: &[(u32, super::ego_files::JobBurstC)] = &[
     (4, super::ego_files::JobBurstC { tgts: 0x10306400, places: 0x10306a80, scales: 0x103060c0, mats: 0x10306e80, parts: 0x10085770, sounds: 0x10306cc0, delay: 0xf, offset_y: 0xc0200000 }),
     (5, super::ego_files::JobBurstC { tgts: 0x102db280, places: 0x102db900, scales: 0x102daf40, mats: 0x102dbd00, parts: 0x1005a5f0, sounds: 0x102dbb40, delay: 0x1e, offset_y: 0xc06ccccd }),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstD`], and its values.
+/// The files whose job has the BurstD shape (values: [`super::ego_files::JobBurstD`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTD: &[(u32, super::ego_files::JobBurstD)] = &[
     (6, super::ego_files::JobBurstD { tgts: 0x10300ee0, places: 0x10301560, angles: 0x10300ba0, scales: 0x10300a40, mats: 0x10301960, parts: 0x100800f0, sounds: 0x103017a0 }),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstE`], and its values.
+/// The files whose job has the BurstE shape (values: [`super::ego_files::JobBurstE`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTE: &[(u32, super::ego_files::JobBurstE)] = &[
     (7, super::ego_files::JobBurstE { tgts: 0x103047a0, places: 0x10304460, scales: 0x10304300, mats: 0x10305000, parts: 0x100839b0, sounds: 0x10304e40 }),
 ];
 
-/// The files whose job has the shape of [`super::ego_files::JobBurstF`], and its values.
+/// The files whose job has the BurstF shape (values: [`super::ego_files::JobBurstF`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTF: &[(u32, super::ego_files::JobBurstF)] = &[
     (8, super::ego_files::JobBurstF { tgts: 0x102fad60, places: 0x102faa20, scales: 0x102fa8c0, mats: 0x102fb5c0, parts: 0x10079f70, sounds: 0x102fb400 }),
+];
+
+/// The files whose job has the BurstG shape (values: [`super::ego_files::JobBurstG`]).
+#[rustfmt::skip]
+pub const JOBS_BURSTG: &[(u32, super::ego_files::JobBurstG)] = &[
+    (332, super::ego_files::JobBurstG { tgts: 0x1030dea0, places: 0x1030d1c0, scales: 0x1030c6c0, mats: 0x10311480, parts: 0x10088570, sounds: 0x10310680 }),
+];
+
+/// The files whose job has the BurstH shape (values: [`super::ego_files::JobBurstH`]).
+#[rustfmt::skip]
+pub const JOBS_BURSTH: &[(u32, super::ego_files::JobBurstH)] = &[
+    (398, super::ego_files::JobBurstH { tgts: 0x102f3dc0, colour: 0x102f42c0, places: 0x102f3a80, scales: 0x102f3920, mats: 0x102f46e0, parts: 0x10072fd0, sounds: 0x102f4520, delay: 0x2d, scale_w: 0x3f800000, part: 0x1 }),
+    (402, super::ego_files::JobBurstH { tgts: 0x102f2860, colour: 0x102f2d60, places: 0x102f2520, scales: 0x102f23c0, mats: 0x102f3180, parts: 0x10071a70, sounds: 0x102f2fc0, delay: 0x19, scale_w: 0x3e2e147b, part: 0x0 }),
+];
+
+/// The files whose job has the BurstI shape (values: [`super::ego_files::JobBurstI`]).
+#[rustfmt::skip]
+pub const JOBS_BURSTI: &[(u32, super::ego_files::JobBurstI)] = &[
+    (399, super::ego_files::JobBurstI { tgts: 0x102db500, colour: 0x102dba00, places: 0x102db1c0, scales: 0x102db060, mats: 0x102dbe20, parts: 0x1005a710, sounds: 0x102dbc60 }),
+];
+
+/// The files whose job has the BurstJ shape (values: [`super::ego_files::JobBurstI`]).
+#[rustfmt::skip]
+pub const JOBS_BURSTJ: &[(u32, super::ego_files::JobBurstI)] = &[
+    (459, super::ego_files::JobBurstI { tgts: 0x102c63a0, colour: 0x102c68a0, places: 0x102c6060, scales: 0x102c5f00, mats: 0x102c6cc0, parts: 0x100455b0, sounds: 0x102c6b00 }),
 ];
 
 /// Every class name the files have (the enum's variants).

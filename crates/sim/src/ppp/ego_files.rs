@@ -293,8 +293,26 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if let Some(v) = burst_f_values(m) {
             return job_burst_f(c, v, task, data);
         }
+        if let Some(v) = burst_g_values(m) {
+            return job_burst_g(c, v, task, data);
+        }
+        if let Some(v) = burst_h_values(m) {
+            return job_burst_h(c, v, false, task, data);
+        }
+        if let Some(v) = burst_i_values(m) {
+            return job_burst_h(c, v, true, task, data);
+        }
+        if let Some(v) = burst_j_values(m) {
+            return job_burst_h(c, v, false, task, data);
+        }
         if m == 144 {
             return job_0144(c, task, data);
+        }
+        if m == 295 {
+            return job_0295(c, task, data);
+        }
+        if m == 333 {
+            return job_0333(c, task, data);
         }
     }
     let what = format!("task job {job:#x} is not ported");
@@ -973,7 +991,7 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    matches!(magic, 144)
+    matches!(magic, 144 | 295 | 333)
 }
 
 // 0144.
@@ -1122,4 +1140,565 @@ fn job_0144(c: &mut Ctx, task: u32, o: u32) {
             _ => return end(c),
         }
     }
+}
+
+// 0295.
+
+mod m0295 {
+    /// The first target's centre (EgoChrPos), slot 0x14's option point 13 (EgoOptpos) and its snapshot, the
+    /// unused angle node, the bursts' scales, matrices and parts, the two sounds.
+    pub const CENTRE: u32 = 0x1032_e720;
+    pub const POINT: u32 = 0x1032_e980;
+    pub const SNAPSHOT: u32 = 0x1032_e498;
+    pub const ANGLES: u32 = 0x1032_e4e0;
+    pub const SCALES: [u32; 2] = [0x1032_e440, 0x1032_e46c];
+    pub const MATS: [u32; 2] = [0x1032_e9c0, 0x1032_eb0c];
+    pub const PARTS: [u32; 2] = [0x100a_e0f0, 0x100a_e1f0];
+    pub const SOUNDS: [u32; 2] = [0x1032_e900, 0x1032_e938];
+    /// The handle of slot 0x14 kept.
+    pub const HANDLE: u32 = 0x1032_ec58;
+}
+
+/// 0295's job (100075d0): slot 0x14 (the first enemy) plays motions 0xb0..0xb5 in turn, each after the last
+/// ends (0x66c), with a timed move toward the first target (0xaf4 kind 0xb over 30 frames, short 70, then kind 1
+/// over 28) and a turn to it (0x864); a second after 0xb1, part 1 at its option point 13 with sounds 0 and 1;
+/// on 0xb2 the point is kept where it is; 0.4 s later part 0 at the target's centre and the hits (0x3bc
+/// (attacker, −5, 0)); after 0xb5 the motion ends (0x354) and the task with it. +0x20 is the time.
+fn job_0295(c: &mut Ctx, task: u32, o: u32) {
+    use m0295::*;
+    let f = c.eg.layout.file;
+    c.set_u32(o + 0x28, c.u32(o + 0x28).wrapping_add(1));
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let target = c.u8(f.targets);
+    let motion = |c: &mut Ctx, m: u32| {
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.effect_motion(0x14, m);
+        }
+    };
+    let ended = |c: &Ctx| c.h.api.as_deref().map_or(0, |x| x.motion_check(0x14)) != 0;
+    let time = |c: &Ctx| c.f32(o + 0x20);
+    let mut state = c.u32(o + 0x18);
+    if state > 10000 {
+        return;
+    }
+    loop {
+        match state {
+            10000 => {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.end_motion(0x14, 0);
+                }
+                c.item_remove(task);
+                return;
+            }
+            0 | 10 => {
+                if state == 0 {
+                    c.node_init(CENTRE, Class::ChrPos, f.roots[0]);
+                    c.set_f32(CENTRE + 0x28, 1.0);
+                    c.set_u8(CENTRE + 0x2d, 0);
+                    c.set_u8(CENTRE + 0x2c, target);
+                    let b = c.u8(CENTRE + 0x2d) | 1;
+                    c.set_u8(CENTRE + 0x2d, b);
+                    let h = c.h.api.as_deref().map_or(0, |x| x.chr_handle(0x14));
+                    c.set_u32(HANDLE, h);
+                    c.node_init(POINT, Class::Optpos, f.roots[0]);
+                    c.set_f32(POINT + 0x28, 1.0);
+                    c.set_u32(POINT + 0x2c, h);
+                    c.set_u32(POINT + 0x30, 0xd);
+                    c.set_u32(o + 0x18, 10);
+                }
+                motion(c, 0xb0);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.timed_move(0x14, 0xb, target, 0.0, 0x1e, 0x40, 0x10, 70.0, 1.0, 0.0, 0.0);
+                    api.turn(0x14, 2, 0, target, 5, 0xf);
+                }
+                state = 0x14;
+                c.set_u32(o + 0x18, state);
+            }
+            0x14 => {
+                if !ended(c) {
+                    return;
+                }
+                motion(c, 0xb1);
+                state = 0x1e;
+                c.set_u32(o + 0x18, state);
+                c.set_f32(o + 0x20, 0.0);
+            }
+            0x1e => {
+                if 1.0 > time(c) {
+                    return;
+                }
+                c.node_init(ANGLES, Class::IVec, f.roots[0]);
+                c.vec_init(
+                    SCALES[0],
+                    Class::Vec,
+                    f.roots[0],
+                    [0x3f8c_cccd, 0x3fa6_6666, 0x3f8c_cccd, 0x3e2e_147b].map(f32::from_bits),
+                );
+                c.std_mat_init(MATS[0], f.roots[0], f.parts_mat, POINT, f.parts_angles, SCALES[0]);
+                c.set_u8(MATS[0] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[0], f.roots[1], MATS[0], group, f.env, 1);
+                for (i, &se) in SOUNDS.iter().enumerate() {
+                    c.se_init(se, f.roots[0], MATS[0], f.parts_place, f.oef2, i as u32);
+                    let fl = c.u32(se + 0x2c) | 1;
+                    c.set_u32(se + 0x2c, fl);
+                    c.set_u32(se + 0x30, 0);
+                }
+                c.set_f32(o + 0x20, 0.0);
+                state = 0x28;
+                c.set_u32(o + 0x18, state);
+            }
+            0x28 => {
+                if !ended(c) {
+                    return;
+                }
+                motion(c, 0xb2);
+                c.node_init(SNAPSHOT, Class::Vec, f.roots[0]);
+                let p = c.vec(POINT + 0x1c);
+                c.set_vec(SNAPSHOT + 0x1c, p);
+                c.set_u32(MATS[0] + 0x13c, SNAPSHOT);
+                state = 0x32;
+                c.set_u32(o + 0x18, state);
+            }
+            0x29 | 0x32 => {
+                if 0.4 > time(c) {
+                    return;
+                }
+                c.vec_init(SCALES[1], Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(0x3e23_d70a)]);
+                c.std_mat_init(MATS[1], f.roots[0], f.parts_mat, CENTRE, f.parts_angles, SCALES[1]);
+                c.set_u8(MATS[1] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[1], f.roots[1], MATS[1], group, f.env, 0);
+                let attacker = c.u32(f.attacker) as u8;
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.set_damage_all(attacker, -5, 0);
+                }
+                state += 1;
+                c.set_u32(o + 0x18, state);
+                c.set_f32(o + 0x20, 0.0);
+            }
+            0x33 => {
+                if 1.0 > time(c) {
+                    return;
+                }
+                motion(c, 0xb3);
+                state = 0x3c;
+                c.set_u32(o + 0x18, state);
+            }
+            0x3c => {
+                if !ended(c) {
+                    return;
+                }
+                motion(c, 0xb4);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.timed_move(
+                        0x14,
+                        1,
+                        target,
+                        0.0,
+                        0x1c,
+                        0x40,
+                        0x10,
+                        0.0,
+                        f32::from_bits(0x3f33_3333),
+                        0.0,
+                        0.0,
+                    );
+                }
+                state += 1;
+                c.set_u32(o + 0x18, state);
+            }
+            0x3d => {
+                if !ended(c) {
+                    return;
+                }
+                motion(c, 0xb5);
+                state += 1;
+                c.set_u32(o + 0x18, state);
+            }
+            0x3e => {
+                if !ended(c) {
+                    return;
+                }
+                state = 10000;
+                c.set_u32(o + 0x18, state);
+            }
+            _ => return,
+        }
+    }
+}
+
+// The burst job of 0332's shape.
+
+/// One file's values for [`job_burst_g`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobBurstG {
+    pub tgts: u32,
+    pub places: u32,
+    pub scales: u32,
+    pub mats: u32,
+    pub parts: u32,
+    pub sounds: u32,
+}
+
+/// The burst job of 0332 (10006550): the targets, then every 26 frames a target's hits (0x3bc(id, its slot,
+/// 0)) and a burst at its option point 0x11 (scale (1, 1, 1, 0.3), matrix order 1, part 0, sound 0); the task
+/// ends with the last.
+fn job_burst_g(c: &mut Ctx, v: JobBurstG, task: u32, o: u32) {
+    let f = c.eg.layout.file;
+    let state = c.u32(o + 0x18);
+    c.set_u32(o + 0x28, c.u32(o + 0x28).wrapping_add(1));
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    if state < 12 {
+        if state != 11 {
+            if state == 0 {
+                let id = c.u32(f.id);
+                c.tgts_init(v.tgts, f.roots[0], id, 0, 0);
+                c.set_u32(o + 0x18, 10);
+            } else if state != 10 {
+                return end(c);
+            }
+            let s = c.u32(o + 0x18).wrapping_add(1);
+            c.set_u32(o + 0x18, s);
+            c.set_u32(o + 0x28, 0x19);
+            c.set_u32(o + 0x24, 0);
+        }
+        if 0x19 < c.u32(o + 0x28) as i32 {
+            let i = c.u32(o + 0x24);
+            let chr = v.tgts + 0x1c + i * 0x98;
+            let (id, slot) = (c.u32(f.id) as u8, c.u32(chr + 0x50) as i32);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_damage_all(id, slot, 0);
+            }
+            let place = v.places + i * 0x2c;
+            c.node_init(place, Class::Vec, f.roots[0]);
+            let h = c.u32(chr + 0x54);
+            let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+            c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+            let scale = v.scales + i * 0x2c;
+            c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(0x3e99_999a)]);
+            let m = v.mats + i * 0x14c;
+            c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+            c.set_u8(m + 0x148, 1);
+            let group = c.eg.group;
+            c.part_init(v.parts + i * 0x100, f.roots[1], m, group, f.env, 0);
+            let se = v.sounds + i * 0x38;
+            c.se_init(se, f.roots[0], m, f.parts_place, f.oef2, 0);
+            let fl = c.u32(se + 0x2c) | 1;
+            c.set_u32(se + 0x2c, fl);
+            c.set_u32(se + 0x30, 0);
+            let i = i + 1;
+            c.set_u32(o + 0x24, i);
+            if (c.u32(v.tgts + 0x4dc) as i32) <= i as i32 {
+                c.set_u32(o + 0x18, 10000);
+            }
+            c.set_u32(o + 0x28, 1);
+            return;
+        }
+    } else if state == 10000 {
+        c.item_remove(task);
+    }
+    end(c);
+}
+
+/// The 0332-shaped files' values.
+pub fn burst_g_values(magic: u32) -> Option<JobBurstG> {
+    super::ego_layouts::JOBS_BURSTG.iter().find(|j| j.0 == magic).map(|j| j.1)
+}
+
+// 0333.
+
+mod m0333 {
+    pub const TGTS: u32 = 0x1030_5f80;
+    pub const PLACES: u32 = 0x1030_52a0;
+    pub const SCALES: u32 = 0x1030_47a0;
+    pub const MATS: u32 = 0x1030_9560;
+    pub const PARTS: u32 = 0x1008_0650;
+    pub const SOUNDS: u32 = 0x1030_8760;
+}
+
+/// 0333's job (10006650): per target, 26 frames apart: a burst at its option point 0x11 (a target on the
+/// ground (not one of the kinds 0x1071 0x1081 0x1083 0x1088–0x108a 0x108c, not kept at a height (0x858))
+/// at its ground 0.2 up, part 0; else part 1), scale 1, matrix order 1 under the parts' matrix, sound 0; 21
+/// frames later its hits (0x3bc(id, its slot, 0)); the task ends after the last target's.
+fn job_0333(c: &mut Ctx, task: u32, o: u32) {
+    use m0333::*;
+    let f = c.eg.layout.file;
+    c.set_u32(o + 0x28, c.u32(o + 0x28).wrapping_add(1));
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    let state = c.u32(o + 0x18);
+    match state {
+        0 | 10 | 0xb => {
+            if state == 0 {
+                let id = c.u32(f.id);
+                c.tgts_init(TGTS, f.roots[0], id, 0, 0);
+                c.set_u32(o + 0x18, 10);
+            }
+            if state != 0xb {
+                c.set_u32(o + 0x18, 0xb);
+                c.set_u32(o + 0x28, 0x19);
+                c.set_u32(o + 0x24, 0);
+            }
+            if c.u32(o + 0x28) as i32 <= 0x19 {
+                return end(c);
+            }
+            let i = c.u32(o + 0x24);
+            let place = PLACES + i * 0x2c;
+            let scale = SCALES + i * 0x2c;
+            c.node_init(place, Class::Vec, f.roots[0]);
+            c.vec_init(scale, Class::Vec, f.roots[0], [1.0; 4]);
+            let m = MATS + i * 0x14c;
+            c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+            c.set_u8(m + 0x148, 1);
+            let chr = TGTS + 0x1c + i * 0x98;
+            let slot = c.u32(chr + 0x50) as u8;
+            let h = c.u32(chr + 0x54);
+            let raised = c.h.api.as_deref().is_some_and(|x| {
+                matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
+                    || x.height_mode(slot) != 0
+            });
+            let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+            c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+            if !raised {
+                let g = c.h.api.as_deref().map_or(0.0, |x| x.chr_ground(h));
+                c.set_f32(place + 0x20, g - 0.2);
+            }
+            let group = c.eg.group;
+            c.part_init(PARTS + i * 0x100, f.roots[1], m, group, f.env, u32::from(raised));
+            let se = SOUNDS + i * 0x38;
+            c.se_init(se, f.roots[0], m, f.parts_place, f.oef2, 0);
+            let fl = c.u32(se + 0x2c) | 1;
+            c.set_u32(se + 0x2c, fl);
+            c.set_u32(se + 0x30, 0);
+            c.set_u32(o + 0x18, 0xc);
+            c.set_u32(o + 0x28, 1);
+        }
+        0xc => {
+            if 0x14 < c.u32(o + 0x28) as i32 {
+                let i = c.u32(o + 0x24);
+                let (id, slot) = (c.u32(f.id) as u8, c.u32(TGTS + 0x1c + i * 0x98 + 0x50) as i32);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.set_damage_all(id, slot, 0);
+                }
+                let i = i + 1;
+                c.set_u32(o + 0x24, i);
+                if (c.u32(TGTS + 0x4dc) as i32) <= i as i32 {
+                    c.item_remove(task);
+                }
+                c.set_u32(o + 0x18, 0xb);
+            }
+            end(c);
+        }
+        _ => end(c),
+    }
+}
+
+// The burst jobs of 0398's shape (0398, 0402).
+
+/// One file's values for [`job_burst_h`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobBurstH {
+    pub tgts: u32,
+    pub colour: u32,
+    pub places: u32,
+    pub scales: u32,
+    pub mats: u32,
+    pub parts: u32,
+    pub sounds: u32,
+    /// The frames before each burst, its scale w (bits), its part.
+    pub delay: u32,
+    pub scale_w: u32,
+    pub part: u32,
+}
+
+/// One file's values for 0399's shape: 0398's with the targets on the ground placed at it (part 0, else 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobBurstI {
+    pub tgts: u32,
+    pub colour: u32,
+    pub places: u32,
+    pub scales: u32,
+    pub mats: u32,
+    pub parts: u32,
+    pub sounds: u32,
+}
+
+/// The burst job of 0398 (10006960): the targets and a colour ramp to half (0.1 a frame); per target a burst
+/// (`delay` frames on: at its option point 0x11, scale (1, 1, 1, w), matrix order 1, the part, sound 0) and 21
+/// frames later its hits (0x3bc(attacker, its slot, 0)); 80 frames after the last the colours back (0.025 a
+/// frame, to 1) and the task ends.
+fn job_burst_h(c: &mut Ctx, v: JobBurstH, ground: bool, task: u32, o: u32) {
+    let f = c.eg.layout.file;
+    let frames = c.u32(o + 0x28).wrapping_add(1);
+    c.set_u32(o + 0x28, frames);
+    let state = c.u32(o + 0x18);
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    let frames = frames as i32;
+    match state {
+        0 | 10 | 11 => {
+            if state != 11 {
+                if state == 0 {
+                    let id = c.u32(f.id);
+                    c.tgts_init(v.tgts, f.roots[0], id, 0, 0);
+                    c.colour_init(v.colour, f.roots[1]);
+                    for k in 0..3 {
+                        c.set_f32(v.colour + 0x2c + 4 * k, 0.5);
+                    }
+                    for k in 0..4 {
+                        c.set_f32(v.colour + 0x5c + 4 * k, 0.5);
+                    }
+                    c.colour_ramp(v.colour, 0.1);
+                    c.set_u32(o + 0x18, 10);
+                }
+                c.set_u32(o + 0x18, 11);
+                c.set_u32(o + 0x28, 100);
+                c.set_u32(o + 0x24, 0);
+            }
+            if c.u32(o + 0x28) as i32 <= v.delay as i32 {
+                return end(c);
+            }
+            let i = c.u32(o + 0x24);
+            let chr = v.tgts + 0x1c + i * 0x98;
+            let place = v.places + i * 0x2c;
+            c.node_init(place, Class::Vec, f.roots[0]);
+            let h = c.u32(chr + 0x54);
+            let scale = v.scales + i * 0x2c;
+            if !ground {
+                let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+                c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+            }
+            c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(v.scale_w)]);
+            let m = v.mats + i * 0x14c;
+            c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+            c.set_u8(m + 0x148, 1);
+            let mut part = v.part;
+            if ground {
+                part = u32::from(raised_place(c, chr, place));
+            }
+            let group = c.eg.group;
+            c.part_init(v.parts + i * 0x100, f.roots[1], m, group, f.env, part);
+            let se = v.sounds + i * 0x38;
+            c.se_init(se, f.roots[0], m, f.parts_place, f.oef2, 0);
+            let fl = c.u32(se + 0x2c) | 1;
+            c.set_u32(se + 0x2c, fl);
+            c.set_u32(se + 0x30, 0);
+            c.set_u32(o + 0x18, 12);
+            c.set_u32(o + 0x28, 1);
+        }
+        12 => {
+            if frames <= 0x14 {
+                return end(c);
+            }
+            let i = c.u32(o + 0x24);
+            let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(v.tgts + 0x1c + i * 0x98 + 0x50) as i32);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_damage_all(attacker, slot, 0);
+            }
+            let i = i + 1;
+            c.set_u32(o + 0x24, i);
+            c.set_u32(o + 0x18, if (i as i32) < c.u32(v.tgts + 0x4dc) as i32 { 11 } else { 13 });
+            end(c);
+        }
+        13 => {
+            if frames <= 0x50 {
+                return end(c);
+            }
+            for k in 0..3 {
+                c.set_f32(v.colour + 0x2c + 4 * k, 1.0);
+            }
+            for k in 0..4 {
+                c.set_f32(v.colour + 0x5c + 4 * k, 1.0);
+            }
+            c.colour_ramp_end(v.colour, 0.025, 1.0);
+            end(c);
+            c.set_u32(o + 0x18, 10000);
+        }
+        10000 => {
+            c.item_remove(task);
+            end(c);
+        }
+        _ => end(c),
+    }
+}
+
+/// 100064a0 in 0399 (100062b0 in 0333): whether the target is kept up (its kind 0x1071 0x1081 0x1083
+/// 0x1088–0x108a 0x108c, or a height mode (0x858)); the place its option point 0x11, a target on the ground's
+/// lowered to its ground 0.2 up.
+fn raised_place(c: &mut Ctx, chr: u32, place: u32) -> bool {
+    let slot = c.u32(chr + 0x50) as u8;
+    let h = c.u32(chr + 0x54);
+    let raised = c.h.api.as_deref().is_some_and(|x| {
+        matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
+            || x.height_mode(slot) != 0
+    });
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+    if !raised {
+        let g = c.h.api.as_deref().map_or(0.0, |x| x.chr_ground(h));
+        c.set_f32(place + 0x20, g - 0.2);
+    }
+    raised
+}
+
+/// The 0459-shaped files' values (as 0398's: delay 15, scale 1, part 0).
+pub fn burst_j_values(magic: u32) -> Option<JobBurstH> {
+    let v = super::ego_layouts::JOBS_BURSTJ.iter().find(|j| j.0 == magic)?.1;
+    Some(JobBurstH {
+        tgts: v.tgts,
+        colour: v.colour,
+        places: v.places,
+        scales: v.scales,
+        mats: v.mats,
+        parts: v.parts,
+        sounds: v.sounds,
+        delay: 0xf,
+        scale_w: 0x3f80_0000,
+        part: 0,
+    })
+}
+
+/// The 0399-shaped files' values (as 0398's: delay 25, scale 1).
+pub fn burst_i_values(magic: u32) -> Option<JobBurstH> {
+    let v = super::ego_layouts::JOBS_BURSTI.iter().find(|j| j.0 == magic)?.1;
+    Some(JobBurstH {
+        tgts: v.tgts,
+        colour: v.colour,
+        places: v.places,
+        scales: v.scales,
+        mats: v.mats,
+        parts: v.parts,
+        sounds: v.sounds,
+        delay: 0x19,
+        scale_w: 0x3f80_0000,
+        part: 0,
+    })
+}
+
+/// The 0398-shaped files' values.
+pub fn burst_h_values(magic: u32) -> Option<JobBurstH> {
+    super::ego_layouts::JOBS_BURSTH.iter().find(|j| j.0 == magic).map(|j| j.1)
 }
