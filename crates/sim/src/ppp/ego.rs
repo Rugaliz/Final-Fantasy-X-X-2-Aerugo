@@ -147,12 +147,13 @@ pub struct W {
     pub ran: bool,
 }
 
-/// An Ego file: its classes and its own code's layout.
+/// An Ego file: its classes, its globals, its own code.
 #[derive(Debug, Clone, Copy)]
 pub struct EgoLayout {
     pub magic: u32,
     pub classes: &'static [(u32, Class)],
-    pub file: &'static EgoFile,
+    pub file: EgoFile,
+    pub dll: Dll,
 }
 
 impl PartialEq for EgoLayout {
@@ -162,15 +163,17 @@ impl PartialEq for EgoLayout {
 }
 impl Eq for EgoLayout {}
 
-/// A file's own globals (the toolkit's objects it builds and the state its entries keep).
-#[derive(Debug)]
+/// A file's globals (generated in [`super::ego_layouts`] from the code it shares with Fire and its start's calls).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EgoFile {
-    pub dll: Dll,
     pub oef2: u32,
     pub table: u32,
     pub env: u32,
     pub heap: u32,
     pub heap_size: u32,
+    /// The particle group (OEF2 kind 8 entry) and the stream cue (kind 6 entry; u32::MAX none).
+    pub group: u32,
+    pub stream: u32,
     /// The task tag (its list head at +4, its flags at +0x10) and the two node roots.
     pub tag: u32,
     pub roots: [u32; 2],
@@ -185,8 +188,9 @@ pub struct EgoFile {
     pub screen: u32,
     pub view: u32,
     pub view_copy: u32,
-    /// The fog limit kept (0xc58) to be put back.
+    /// The fog limit kept (0xc58) to be put back; the light level last set (four floats).
     pub fog: u32,
+    pub light: u32,
 }
 
 /// The files whose own code is ported.
@@ -198,13 +202,14 @@ pub enum Dll {
 
 /// The ported files.
 pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
-    let file: &'static EgoFile = match magic {
-        76 => &FIRE,
+    let dll = match magic {
+        76 => Dll::Fire,
         _ => return None,
     };
     let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
+    let file = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
     Some((
-        EgoLayout { magic, classes, file },
+        EgoLayout { magic, classes, file, dll },
         super::driver::Layout {
             oef2: file.oef2,
             table: file.table,
@@ -214,39 +219,17 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     ))
 }
 
-static FIRE: EgoFile = EgoFile {
-    dll: Dll::Fire,
-    oef2: 0x1000_9950,
-    table: 0x1000_95b0,
-    env: 0x1005_a108,
-    heap: 0x1005_a140,
-    heap_size: 0x10_0000,
-    tag: 0x102d_a560,
-    roots: [0x102d_a1c0, 0x102d_a580],
-    parts_mat: 0x102d_a400,
-    frame: 0x102d_a64c,
-    held: 0x1005_9580,
-    state: 0x1005_9588,
-    id: 0x102d_a574,
-    screen: 0x102d_a660,
-    view: 0x102d_a6c0,
-    view_copy: 0x102d_a700,
-    fog: 0x102d_a750,
-};
-
 /// The toolkit's state beside the file's memory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ego {
     pub layout: EgoLayout,
     /// The classes and engine calls reported as gaps (once each).
     pub gaps: Vec<String>,
-    /// The light level the ramps last set (DAT 102da740.., 1.0 at the start).
-    pub light: [f32; 4],
 }
 
 impl Ego {
     pub fn new(layout: EgoLayout) -> Ego {
-        Ego { layout, gaps: Vec::new(), light: [1.0; 4] }
+        Ego { layout, gaps: Vec::new() }
     }
 }
 
@@ -780,7 +763,7 @@ impl Ctx<'_, '_, '_> {
 
     /// A task's job: a function of the file.
     fn call(&mut self, f: u32, task: u32, data: u32) {
-        match self.eg.layout.file.dll {
+        match self.eg.layout.dll {
             Dll::Fire => super::ego_files::fire_job(self, f, task, data),
         }
     }
@@ -1513,28 +1496,30 @@ impl Ctx<'_, '_, '_> {
             let x = if x <= 0.01 { 0.01 } else { x };
             if 100.0 <= x { 100.0 } else { x }
         });
-        let r: [f32; 4] = std::array::from_fn(|i| v[i] / self.eg.light[i]);
+        let last = self.vec(self.eg.layout.file.light);
+        let r: [f32; 4] = std::array::from_fn(|i| v[i] / last[i]);
         let mut top = if r[0] <= r[1] { r[1] } else { r[0] };
         if top <= r[2] {
             top = r[2];
         }
         let _ = top;
         self.gap("0xc84 (643630): the scene's lights scaled (the renderer's)");
-        self.eg.light = v;
+        let at = self.eg.layout.file.light;
+        self.set_vec(at, v);
     }
 }
 
 impl Effect {
     pub(super) fn ego_start(&mut self, eg: &mut Ego, h: &mut Host, id: u32) {
         let mut c = Ctx { e: self, eg, h };
-        match c.eg.layout.file.dll {
+        match c.eg.layout.dll {
             Dll::Fire => super::ego_files::fire_start(&mut c, id),
         }
     }
 
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
-        match c.eg.layout.file.dll {
+        match c.eg.layout.dll {
             Dll::Fire => super::ego_files::fire_run(&mut c),
         }
     }
@@ -1542,7 +1527,7 @@ impl Effect {
     pub(super) fn ego_draw(&mut self, eg: &mut Ego, h: &mut Host) {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
-        match c.eg.layout.file.dll {
+        match c.eg.layout.dll {
             Dll::Fire => super::ego_files::fire_draw(&mut c),
         }
     }

@@ -58,8 +58,9 @@ impl Ctx<'_, '_, '_> {
 
     /// The file's OEF2, its particle group (kind 8 entry `group`) bound to the program table with the own flag
     /// up, the environment over the heap; its textures and sounds cued, the stream cue (kind 6 entry `stream`).
-    fn file_init(&mut self, group: u32, stream: u32) -> u32 {
+    fn file_init(&mut self) -> u32 {
         let f = self.eg.layout.file;
+        let (group, stream) = (f.group, f.stream);
         relocate::oef2_set(&mut self.e.space, f.oef2);
         let g = relocate::oef2_get(&self.e.space, f.oef2, 8, group);
         relocate::bind(&mut self.e.space, g, f.table);
@@ -70,10 +71,14 @@ impl Ctx<'_, '_, '_> {
         self.e.env = super::Env::new(&mut self.e.space, g, lists, f.heap, f.heap_size);
         self.set_u32(f.env + 0x14, 0);
         log::trace!("Ego effect {}: its textures (7e4830) are the renderer's", self.e.magic);
-        let s = relocate::oef2_get(&self.e.space, f.oef2, 6, stream);
         if let Some(api) = self.h.api.as_deref_mut() {
             api.sounds_cue(f.oef2, 0, 1000);
-            api.sound_stream(s, 0);
+        }
+        if stream != u32::MAX {
+            let s = relocate::oef2_get(&self.e.space, f.oef2, 6, stream);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.sound_stream(s, 0);
+            }
         }
         g
     }
@@ -166,7 +171,6 @@ impl Ctx<'_, '_, '_> {
 // Fire (0076).
 
 mod fire {
-    pub const OEF2: u32 = 0x1000_9950;
     /// The attacker, the targets (their count, their slots, their battle places), the attacker's ground.
     pub const ATTACKER: u32 = 0x102d_a614;
     pub const TARGET_COUNT: u32 = 0x102d_a610;
@@ -218,7 +222,7 @@ pub fn fire_start(c: &mut Ctx, id: u32) {
     c.tag_init();
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
-    let group = c.file_init(2, 1);
+    let group = c.file_init();
     c.set_u32(fire::GROUP, group);
     fire_setup(c);
 }
@@ -235,7 +239,7 @@ fn fire_setup(c: &mut Ctx) {
     let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
     c.set_vec(fire::POINT + 0x1c, [p[0], p[1], p[2], 1.0]);
     for (i, &se) in fire::SOUNDS.iter().enumerate() {
-        c.se_init(se, f.roots[0], f.parts_mat, fire::POINT, fire::OEF2, i as u32);
+        c.se_init(se, f.roots[0], f.parts_mat, fire::POINT, f.oef2, i as u32);
         let fl = c.u32(se + 0x2c) | 1;
         c.set_u32(se + 0x2c, fl);
         c.set_u32(se + 0x30, 0);
