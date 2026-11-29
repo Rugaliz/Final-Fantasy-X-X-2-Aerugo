@@ -762,3 +762,67 @@ fn ground(b: &Battle, slot: usize) -> f32 {
         _ => 0.0,
     }
 }
+
+/// MsVectorNormal (7c44a0): x, y, z over their length ((z² + y²) + x², none for 0), w kept.
+fn vector_normal(v: [f32; 4]) -> [f32; 4] {
+    let (y2, z2) = (v[1] * v[1], v[2] * v[2]);
+    let l2 = z2 + y2 + v[0] * v[0];
+    let s = if l2.abs() == 0.0 { 0.0 } else { 1.0 / (f64::from(l2).sqrt() as f32) };
+    [s * v[0], v[1] * s, s * v[2], v[3]]
+}
+
+/// MsBattleSpecial (79d430, at 7972e0 after the motion upkeep) for special battles 2 / 3: the matrix of slot
+/// 0x14's element at option point 0xe (2) or 5 (3) (79df90), its three rows normalised; then the sea and the
+/// special object's turn (Yn_SeaSetMatrix, yiSetRotTransDObj: the renderer's). Mode 1 (the simulation) is not
+/// ported.
+pub fn special_frame(b: &mut Battle) {
+    let key = match b.globals.special_mode {
+        1 => {
+            super::natives::gap_once(
+                b,
+                "special battle 1's frame (MsBattleSpecial: Yn_PSim, the sea) is not ported",
+            );
+            return;
+        }
+        2 => 0xe,
+        3 => 5,
+        _ => return,
+    };
+    if let Some(m) = b.bodies.get(0x14).and_then(|body| super::bodies::option_element_matrix(body, key)) {
+        let mut m = m;
+        for row in 0..3 {
+            let v = vector_normal([m[4 * row], m[4 * row + 1], m[4 * row + 2], m[4 * row + 3]]);
+            m[4 * row..4 * row + 4].copy_from_slice(&v);
+        }
+        b.globals.special_matrix = Some(m);
+    }
+    super::natives::gap_once(
+        b,
+        "the special battle's sea and object (Yn_SeaSetMatrix, yiSetRotTransDObj) are not drawn",
+    );
+}
+
+/// MsTransSpPos (79e1b0)(0, p): in special battles 2 / 3 the place turned by the special matrix with its
+/// translation cleared (7c1550: the matrix times p, w included). Mode 1's (the stick's frame) is not ported.
+pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
+    match b.globals.special_mode {
+        1 => log::error!(
+            "GAP: battle MsTransSpPos in special battle 1 (pppFpSetStickPos's frame) is not ported"
+        ),
+        2 | 3 => {
+            let Some(m) = b.globals.special_matrix.as_mut() else { return };
+            m[12] = 0.0;
+            m[13] = 0.0;
+            m[14] = 0.0;
+            let m = *m;
+            let d = f64::from;
+            let v = *p;
+            let col = |k: usize| {
+                let xyz = d(v[2]) * d(m[8 + k]) + d(v[1]) * d(m[4 + k]) + d(v[0]) * d(m[k]);
+                (d(v[3]) * d(m[12 + k]) + d(xyz as f32)) as f32
+            };
+            *p = [col(0), col(1), col(2), col(3)];
+        }
+        _ => {}
+    }
+}

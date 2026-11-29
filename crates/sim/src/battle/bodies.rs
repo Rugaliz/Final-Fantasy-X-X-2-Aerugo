@@ -27,6 +27,8 @@ pub struct ModelData {
     pub effect: Option<Arc<Vec<u8>>>,
     /// The model's part count (its header +6: the parts Ch_ModelSetAlpha addresses).
     pub parts: usize,
+    /// The model's option points (Ch_OptposGetElement: each key's element and offset).
+    pub optpos: Option<Arc<crate::field::OptPos>>,
 }
 
 /// A record's character object.
@@ -981,4 +983,26 @@ pub fn set_push_weight(b: &mut Battle, slot: usize, mode: i32) {
     if let Some(body) = b.bodies.get_mut(slot) {
         body.chr.set_f32(crate::chr::PUSH_WEIGHT, w);
     }
+}
+
+/// Whether element `e` is in the body's relation list (its translation is then × 1000; with no relation, every
+/// element the batch has).
+pub fn element_listed(body: &Body, e: usize) -> bool {
+    let n = body.frame.as_ref().map_or(0, |f| f.elems.len());
+    match body.player.relation() {
+        Some(r) => r.map.iter().take(n).any(|&m| usize::from(m) == e),
+        None => e < n,
+    }
+}
+
+/// 8356b0(handle, key, none, out): the world matrix of the element option point `key` hangs on
+/// (Ch_OptposGetElement, 833c30; the body's own world past the last element), from the last batch.
+pub fn option_element_matrix(body: &Body, key: u32) -> Option<crate::chr::elements::Mat> {
+    let f = body.frame.as_ref()?;
+    let (e, _, _) = body.data.optpos.as_ref()?.element(key)?;
+    let e = usize::try_from(e).ok()?;
+    Some(
+        crate::chr::elements::element_matrix(&f.world, &f.elems, e, element_listed(body, e))
+            .unwrap_or(f.world),
+    )
 }

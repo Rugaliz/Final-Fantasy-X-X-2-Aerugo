@@ -584,6 +584,27 @@ pub fn neck(ch: &mut super::Chr, inp: &NeckInput) -> Option<(Mat, f32)> {
     Some((mat_at(ch, 0x46c), ch.f32(0x418)))
 }
 
+/// 834f60(chr, on): the neck's look on or off (+0x40c; its weight's aim +0x414 1 or 0); turned on in a new mode
+/// (+0x40d not +0x40e) it eases from the neck matrix as it is (its quaternion +0x4ac, Ch_NeckSetEnable; +0x4bc 1).
+/// +0x40e then keeps the mode.
+pub fn look_start(ch: &mut super::Chr, on: bool) {
+    ch.set_u8(0x40c, u8::from(on));
+    if !on {
+        ch.set_f32(0x414, 0.0);
+    } else {
+        ch.set_f32(0x414, 1.0);
+        if ch.u8(0x40e) != ch.u8(0x40d) {
+            let q = quat_from(&mat_at(ch, 0x46c));
+            for (k, v) in q.iter().enumerate() {
+                ch.set_f32(0x4ac + 4 * k as u32, *v);
+            }
+            ch.set_f32(0x4bc, 1.0);
+        }
+    }
+    let mode = ch.u8(0x40d);
+    ch.set_u8(0x40e, mode);
+}
+
 /// At allocation: the neck limits (20°, 160°); with an element for option key 9, its base matrix +0x42c
 /// = its parent's (the model at rest) × its own turns, the neck matrix +0x46c = it and its quaternion +0x4ac;
 /// the neck's yaw +0x41c = 90°.

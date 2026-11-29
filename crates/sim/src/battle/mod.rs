@@ -149,6 +149,8 @@ pub struct BattleTables {
     /// The motion speed table (battle/mot/mot.bin, the battle file set's 0x1e; DAT 112a954): the blends between
     /// motions by model kind (MsSetMotBinAddress, MsMotionSpeedSetNormal).
     pub motion_speeds: Option<Vec<u8>>,
+    /// The language the tables were read in (the battle's own texts are read in it).
+    pub language: Language,
 }
 
 impl BattleTables {
@@ -173,6 +175,7 @@ impl BattleTables {
             )
             .ok()?,
             motion_speeds: vfs.read("ffx_ps2/ffx/master/jppc/battle/mot/mot.bin").ok(),
+            language: lang,
         }))
     }
 }
@@ -243,6 +246,10 @@ pub enum FieldCall {
     MapGroup(i32, i32),
     /// 0189(page): the walk mesh page switch.
     PageSwitch(i32),
+    /// MsRegMotionRead: the registered motions (motion group (2, 0, 0)) read; their read's end sets DAT c9cf.
+    RegMotionRead,
+    /// 79cca0: the registered motions let go when the battle read them.
+    RegMotionFree,
 }
 
 /// A battle.
@@ -275,6 +282,10 @@ pub struct Battle {
     pub messages: Vec<(i32, i32, i32, i32, i32)>,
     /// The game's language type (graphicGetCurrentLanguageType +4), which a few battle rules read.
     pub language_type: Option<u32>,
+    /// The battle's own texts (DAT a9b8 = 23112c4: TKMallocAndReadEventMessage(name), the language's
+    /// new_<code>pc/battle/btl/<name>/<name>.bin; none when it has none): u16 offsets 4 apart, two per entry
+    /// (by the save's text variant).
+    pub texts: Option<Vec<u8>>,
     /// The item and equipment tables (an equipment drop's name and model).
     pub item_tables: Option<Arc<crate::items::ItemTables>>,
     /// The Item and Use lists (DAT c6b6 / c796).

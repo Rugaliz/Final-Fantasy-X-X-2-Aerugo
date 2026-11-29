@@ -255,7 +255,7 @@ pub fn free(b: &mut Battle, slot: usize) -> bool {
 }
 
 /// 7b1f10: a record's head target (+0x438) let go: +0x439 set while it stands, else cleared and its body's
-/// head target and look reset (msResetHeadTarget, 834f60: the renderer's). Whether it had one.
+/// head target and look reset (msResetHeadTarget, 834f60). Whether it had one.
 pub(super) fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x438) == 0xff {
@@ -267,10 +267,15 @@ pub(super) fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
         return true;
     }
     rec.set_u8(0x439, 0);
-    if b.bodies.get(slot).is_some() {
-        log::trace!(
-            "battle: slot {slot:#x}'s head target reset (msResetHeadTarget, 834f60) is the renderer's"
-        );
+    if let Some(body) = b.bodies.get_mut(slot) {
+        // msResetHeadTarget(chr, 0, 0) (834ff0: fixed angles 0, 0 at +0x4c0 / +0x4c4, mode 4, look on), then
+        // the look off (834f60(chr, 0)).
+        let ch = &mut body.chr;
+        ch.set_f32(0x4c0, 0.0);
+        ch.set_u8(0x40d, 4);
+        ch.set_f32(0x4c4, 0.0);
+        crate::chr::elements::look_start(ch, true);
+        crate::chr::elements::look_start(ch, false);
     }
     true
 }

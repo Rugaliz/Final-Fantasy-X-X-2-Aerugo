@@ -81,6 +81,13 @@ pub fn start(
     let bytes = inputs.vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
     let file = ChunkFile::parse(bytes).ok_or_else(|| format!("{path}: not a chunk file"))?;
     let places = file.chunk(battle_chunk::POSITIONS).to_vec();
+    // 784500's tail: the battle's own texts by its name.
+    let texts_path = format!(
+        "ffx_ps2/ffx/master/new_{}pc/battle/btl/{name}/{name}.bin",
+        inputs.tables.language.master_code(),
+        name = encounter.name
+    );
+    let texts = inputs.vfs.read(&texts_path).ok();
     let mut b = Battle {
         encounter,
         file,
@@ -113,6 +120,7 @@ pub fn start(
         effect_wait: false,
         effect_pause: false,
         summon_variant: 0,
+        texts,
         field_calls: Vec::new(),
         et_calls: Vec::new(),
         request_tables: None,
@@ -979,7 +987,7 @@ fn first_turn_order(records: &mut Records, tables: &BattleTables, random: &mut R
 }
 
 /// btl_chr_init for a monster: the parameter block from the monster file's stats.
-fn init_monster(b: &mut Battle, slot: usize, special: bool) {
+pub(super) fn init_monster(b: &mut Battle, slot: usize, special: bool) {
     b.records.get_mut(slot)[r::PARAMS..r::PARAMS + r::PARAMS_SIZE].fill(0);
     let mut stats = None;
     if let Some(file) = b.monster_file(slot) {

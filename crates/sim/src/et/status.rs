@@ -429,6 +429,9 @@ pub enum EtCall {
     BindFlags(u32, u16),
     /// 7faed0(the slot's body, look): its status-look object shows the look bits.
     StatusLook { slot: u8, look: u32 },
+    /// 7fae90 → 7fb000(the slot's body): its status-look object off (op_et_astatus_effect_off), its status
+    /// colours back to 0x80808080 (opus_chara_rgba_set, opus_chara_status_rgb_set) and its palette let go.
+    StatusLookOff(u8),
 }
 
 /// Which ET file a battle bind effect comes from.

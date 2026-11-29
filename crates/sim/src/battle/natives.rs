@@ -196,10 +196,15 @@ pub struct BattleGlobals {
     pub last_shout: u32,
     /// The special battle's mode (DAT a8e6, 79de60: 1–3; 0 none).
     pub special_mode: u8,
+    /// Special battles 2 / 3's matrix (DAT 11360a4 +0x7c0: MsBattleSpecial takes slot 0x14's element; its rows
+    /// normalised); MsTransSpPos turns places by it with no translation.
+    pub special_matrix: Option<crate::chr::elements::Mat>,
     /// The ball spline's target point (DAT 1136ac4, MsSetBallSplineInit).
     pub ball_target: [f32; 4],
     /// 70a2's wait (DAT 11363e8).
     pub reg_motion_wait: bool,
+    /// The registered motions are in (DAT c9cf: MsRegMotionRead, its read's end).
+    pub reg_motion_in: bool,
     /// The battle's script buffer (DAT be98 / be9c, 70e3).
     pub script_buffer: Option<Vec<u8>>,
     /// The effects' hold switch (DAT c9d6, 788b20; MsEffectStart waits while it is on).
@@ -309,8 +314,10 @@ impl Default for BattleGlobals {
             last_sound: 0,
             last_shout: 0,
             special_mode: 0,
+            special_matrix: None,
             ball_target: [0.0; 4],
             reg_motion_wait: false,
+            reg_motion_in: false,
             script_buffer: None,
             hold_switch: false,
             event_late: false,
@@ -3183,9 +3190,10 @@ pub fn register(n: &mut Natives<Battle>) {
             result: None,
         },
     );
-    // 7050(target): MsBtlReadPlayerModelProcess: each party member named is set up again (btl_chr_init, its
-    // +0x5c2 / +0x5c3 kept), stands again (MsRelife), its turn length the CTB count × 3 (+0x65c / +0x65d), its
-    // shades and hide reset (not drawn), then its motion script 0x27 (mode 1); yields like 704b.
+    // 7050(target): MsBtlReadPlayerModelProcess: each record named is set up again (btl_chr_init, its +0x5c2 /
+    // +0x5c3 kept), stands again (MsRelife), its turn length the CTB count × 3 (+0x65c / +0x65d), its shades and
+    // hide reset (the renderer's), its status look off and its status display, then its motion script 0x27
+    // (mode 1); yields like 704b.
     n.register(
         0x7050,
         Native {
@@ -3199,12 +3207,12 @@ pub fn register(n: &mut Natives<Battle>) {
                 for s in (0..r::FULL_SLOTS).filter(|&s| m >> s & 1 != 0) {
                     let (k2, k3) = (b.records.get(s).u8_at(0x5c2), b.records.get(s).u8_at(0x5c3));
                     if r::is_monster_slot(s) {
-                        log::error!("GAP: battle 7050 for a monster slot (btl_chr_init's monster set-up) is not ported");
-                        continue;
+                        super::setup::init_monster(b, s, special);
+                    } else {
+                        let save = c.memory.global[0].clone();
+                        super::setup::init_character(&mut b.records, s, &tables, &save);
+                        super::setup::finish_character(b, &tables, &save, s, special);
                     }
-                    let save = c.memory.global[0].clone();
-                    super::setup::init_character(&mut b.records, s, &tables, &save);
-                    super::setup::finish_character(b, &tables, &save, s, special);
                     let rec = b.records.get_mut(s);
                     rec.set_u8(0x5c2, k2);
                     rec.set_u8(0x5c3, k3);
@@ -3216,8 +3224,16 @@ pub fn register(n: &mut Natives<Battle>) {
                     let rec = b.records.get_mut(s);
                     rec.set_u8(0x65d, ticks.wrapping_mul(3));
                     rec.set_u8(0x65c, ticks.wrapping_mul(3));
-                    log::trace!("battle: slot {s:#x}'s shades and hide reset after its reload are not drawn");
-                    own |= super::bodies::request_motion_native(b, c.effects, c.worker, s as u8, 0x27, false, 0, 1);
+                    // Its shade 1, 1, 1 and alpha 1 (chr_set_shade_rgb / _a), no hide effect, its status look off
+                    // (7fae90 with the third argument −1), then its status display (79eff0).
+                    if b.bodies.get(s).is_some() {
+                        log::trace!("battle: slot {s:#x}'s shade and hide effect reset are the renderer's");
+                        b.et_calls.push(crate::et::status::EtCall::StatusLookOff(s as u8));
+                    }
+                    super::display::status_display(b, s);
+                    own |= super::bodies::request_motion_native(
+                        b, c.effects, c.worker, s as u8, 0x27, false, 0, 1,
+                    );
                 }
                 c.scratch[0] = i32::from(own);
             }),

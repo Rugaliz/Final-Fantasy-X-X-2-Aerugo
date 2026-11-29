@@ -2032,7 +2032,7 @@ fn look_at(chr: &mut crate::chr::Chr, p: Vec4) {
     for (k, v) in p.into_iter().enumerate() {
         chr.set_f32(0x4c0 + k as u32 * 4, v);
     }
-    log::error!("GAP: battle a body's look start (834f60) is not ported");
+    crate::chr::elements::look_start(chr, true);
 }
 
 /// Ch_ModelSetHide (82aea0) on a battle body: part `part`'s hide bit; parts past the model's count are refused.
@@ -2167,11 +2167,7 @@ fn register_more(n: &mut Natives<Battle>) {
                 if b.bodies.get(f as usize).is_some() {
                     p = places::option_point(b, f as usize, point);
                 }
-                if b.globals.special_mode != 0 {
-                    log::error!(
-                        "GAP: battle MsTransSpPos (a special battle's place, DAT a8e6) is not ported"
-                    );
-                }
+                places::trans_special(b, &mut p);
                 places::reset_body_place(b, t as usize, p);
             }
             int(0)
@@ -2186,6 +2182,8 @@ fn register_more(n: &mut Natives<Battle>) {
                 1..=3 => mode as u8,
                 _ => 0,
             };
+            // Modes 2 / 3: a fresh block (its matrix not yet set: the allocator's memory, taken as zeros).
+            b.globals.special_matrix = matches!(mode, 2 | 3).then_some([0.0; 16]);
             if mode == 1 {
                 log::error!("GAP: battle special battle 1's simulation (Yn_PSimTest, MsBattleSpecialInit) is not ported");
             }
@@ -2478,26 +2476,42 @@ fn register_more(n: &mut Natives<Battle>) {
             result: None,
         },
     );
-    // 70a2(n) / 70a4: the registered motions (motion group 2, MsRegMotionRead / 79cca0): not read.
+    // 70a2(n): the registered motions (battle/mot/regmot.mgrp, set 0x2e file 0: motion group (2, 0, 0)) read
+    // when they are not in (MsRegMotionRead; DAT c9cf once in, set by the read's end), then waited on: the first
+    // poll with them in clears 11363e8, the next one ends. 70a4 (79cca0): c9cf cleared and the file let go.
     n.register(
         0x70A2,
         Native {
             init: Some(|b, c| {
                 let _n = c.stack.pop_int();
-                log::error!("GAP: battle registered motions (MsRegMotionRead: motion group 2, Ch_RegMotionEntryCache) are not read");
                 b.globals.reg_motion_wait = true;
+                if b.bodies.groups.has((2, 0, 0)) {
+                    b.globals.reg_motion_in = true;
+                } else {
+                    b.globals.reg_motion_in = false;
+                    b.field_calls.push(super::FieldCall::RegMotionRead);
+                }
             }),
             wait: Some(|b, _| {
-                if b.globals.reg_motion_wait {
+                if b.globals.reg_motion_in {
+                    if !b.globals.reg_motion_wait {
+                        return 5;
+                    }
                     b.globals.reg_motion_wait = false;
-                    return 0;
                 }
-                5
+                0
             }),
             result: None,
         },
     );
-    n.register(0x70A4, call(|_, _| int(0)));
+    n.register(
+        0x70A4,
+        call(|b, _| {
+            b.globals.reg_motion_in = false;
+            b.field_calls.push(super::FieldCall::RegMotionFree);
+            int(0)
+        }),
+    );
     // 70d6(target, by, command): the command's damage formula from `target` on `by` (789bf0 with the command's
     // formula +0x28, power +0x2a and +0x23 as what it is against; no variance).
     n.register(
@@ -2603,10 +2617,24 @@ fn register_more(n: &mut Natives<Battle>) {
     // 70dc(target, n): the first slot's name (+0x540, 0x28 bytes) from the battle's text entry `n` (DAT a9b8).
     n.register(
         0x70DC,
-        call(|_, c| {
+        call(|b, c| {
             let n = c.stack.pop_int();
-            let _target = c.stack.pop_int();
-            log::error!("GAP: battle 70dc: the battle's text table (DAT a9b8, entry {n}) is not read");
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let s = select_first(b, slot, target) as u8 as usize;
+            // The entry's text (+0x540, 0x28 bytes) by the save's text variant (MsGetSaveConfigHiragana).
+            let variant = i32::from(c.memory.global[0].u8_at(crate::items::offset::TEXT_VARIANT) >> 3 & 1);
+            if let Some(t) = b.texts.as_ref() {
+                if s >= r::FULL_SLOTS {
+                    log::error!(
+                        "battle: 70dc for no record ({target}): the original writes past the records"
+                    );
+                    return int(0);
+                }
+                let at = usize::from(t.u16_at(((variant + n * 2) * 4) as usize));
+                let text: Vec<u8> = (0..0x28).map(|k| t.get(at + k).copied().unwrap_or(0)).collect();
+                b.records.get_mut(s)[0x540..0x568].copy_from_slice(&text);
+            }
             int(0)
         }),
     );

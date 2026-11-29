@@ -43,11 +43,7 @@ impl std::fmt::Debug for BattleEngine<'_> {
 /// Ch_ElemGetMatrix (8342c0): the element is one the body's motion relation lists (any below the count without
 /// one).
 fn body_listed(body: &crate::battle::bodies::Body, e: usize) -> bool {
-    let n = body.frame.as_ref().map_or(0, |f| f.elems.len());
-    match body.player.relation() {
-        Some(r) => r.map.iter().take(n).any(|&m| usize::from(m) == e),
-        None => e < n,
-    }
+    crate::battle::bodies::element_listed(body, e)
 }
 
 /// A handle names a slot's body (slot + 1; 0 none).
@@ -933,6 +929,21 @@ fn et_calls(e: &mut BattleEngine) {
             EtCall::StatusLook { slot, look } => {
                 let h = handle(e, slot);
                 e.st.et.status_look(h, look);
+            }
+            EtCall::StatusLookOff(slot) => {
+                let h = handle(e, slot);
+                let Ok(i) = usize::try_from(e.st.et.status.find(h)) else { continue };
+                if h == 0 {
+                    continue;
+                }
+                e.st.et.astatus_off(crate::et::status::STATUS_LOOK + i as u32);
+                e.st.et.status.set_u32(i, 0x10, 0x8080_8080);
+                e.st.et.status.set_u32(i, 0x18, 0x8080_8080);
+                // 0x80 / 128 each; the status shade 0x80 · 0x80 / 16384 (the weapons' are the weapon models').
+                e.set_chr_rgba(h, [1.0; 4]);
+                e.set_shade_effect(h, [1.0; 3]);
+                // +0x17 bit 0: the body's own palette (Ch_ClutDispose, the renderer's) let go.
+                e.st.et.status.set_u8(i, 0x17, 0);
             }
             EtCall::WeaponAfterImage(slot) => {
                 let h = handle(e, slot);

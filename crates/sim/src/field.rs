@@ -1357,6 +1357,27 @@ impl FieldState {
                 self.page_switch.0 = 2;
                 self.page_switch.2 = page as i8;
             }
+            FieldCall::RegMotionRead => {
+                if !self.motion_groups.has((2, 0, 0)) {
+                    self.read_motion_file((2, 0, 0));
+                    self.regmot_data = true;
+                }
+                let groups = self.motion_groups.clone();
+                if let Some(b) = self.battle_state.as_mut() {
+                    b.bodies.groups = groups;
+                    b.globals.reg_motion_in = true;
+                }
+            }
+            FieldCall::RegMotionFree => {
+                if self.regmot_data && self.motion_groups.has((2, 0, 0)) {
+                    self.regmot_data = false;
+                    self.motion_groups.remove((2, 0, 0));
+                }
+                let groups = self.motion_groups.clone();
+                if let Some(b) = self.battle_state.as_mut() {
+                    b.bodies.groups = groups;
+                }
+            }
         }
     }
 
@@ -3200,6 +3221,8 @@ impl Event {
                 crate::battle::moves::run_motion_requests(scripts, battle, &mut self.vm.memory.global);
                 // 7972e0's end: the motion upkeep (7aa160).
                 crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
+                // MsBattleSpecial.
+                crate::battle::places::special_frame(battle);
                 // The character engine's step (Ch_Anim): the bodies' engine passes (velocity, ground, push,
                 // height), then their motions play on and fire their events.
                 let event = self.state.scene.unwrap_or(0);
@@ -3599,6 +3622,7 @@ impl Event {
             relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
             effect: self.state.model_effects.get(&model).cloned().flatten(),
             parts: self.state.model_parts.get(&model).copied().unwrap_or(0),
+            optpos: self.state.model_optpos.get(&model).cloned().flatten(),
         }
     }
 
