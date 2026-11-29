@@ -3524,6 +3524,7 @@ impl Event {
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
         battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);
+        crate::battle::scripts::chr_init_cameras(&scripts, &mut battle);
         let globals = &mut self.vm.memory.global;
         crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
         self.battle_read_steps(&mut scripts, &mut battle);

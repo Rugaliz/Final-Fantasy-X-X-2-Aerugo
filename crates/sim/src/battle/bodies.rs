@@ -901,6 +901,10 @@ pub fn read_player(
         }
         _ => {}
     }
+    // Its status display (79eff0), but for kind 8.
+    if kind != 8 {
+        super::display::status_display(b, s);
+    }
     let rec = b.records.get_mut(s);
     rec.set_u8(0x44f, 0);
     let special = b.special();
@@ -913,7 +917,8 @@ pub fn read_player(
     } else {
         b.records.get_mut(s).set_u8(0x508, 0);
         if kind == 10 {
-            log::trace!("battle: the character's look (MsSetChrVisibleAppear) is not set");
+            // Falling as it comes in: hidden (MsSetChrVisibleAppear 0).
+            super::natives::set_visible(b, s, 1, 0);
         }
     }
 }
@@ -954,7 +959,9 @@ pub fn read_monster(
     }
     read_process(scripts, b, globals, slot, body);
     let stance = if b.records.get(s).u8_at(0x43d) & 2 == 0 {
-        log::trace!("battle: the monster's fade-in (MsSetChrTransparentVisible) is not shown");
+        // Its fade-in (MsSetChrTransparentVisible(slot, 0, 1, 8, +0x423)).
+        let flags = u32::from(b.records.get(s).u8_at(0x423));
+        super::natives::transparent_visible(b, s, 0.0, 1.0, 8, flags);
         0
     } else {
         let rec = b.records.get_mut(s);
@@ -963,6 +970,7 @@ pub fn read_monster(
         0x31
     };
     request_motion(scripts, b, globals, slot, stance, false, 0, 1);
+    super::display::status_display(b, s);
 }
 
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire

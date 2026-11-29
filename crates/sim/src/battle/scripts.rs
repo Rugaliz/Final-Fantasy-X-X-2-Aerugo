@@ -75,7 +75,6 @@ pub fn bind_slots(scripts: &BattleScripts, b: &mut Battle) {
             *x = slot;
         }
     };
-    log::trace!("battle: MsAtelChrInit(0, 2, 1, 0x3e) and (0, 2, 0, 0) are not ported");
     for space in 0x29..0x38 {
         bind(own, own_base, space, (space - 0x29) as u8);
     }
@@ -378,6 +377,27 @@ pub fn request(
     }
     targets.push((Target::BattleScript(0), space, entry));
     request_exe(scripts, b, Target::BattleScript(0), space, &targets)
+}
+
+/// 7976a0's MsAtelChrInit(0, 2, 1, 0x3e) and (0, 2, 0, 0): the battle's event worker (its script's exec space
+/// 0x3e) and system_01's space 0 worker each get a kind-5 camera handle (MsBindCamera: cam_get_handle(5, 2, 0))
+/// unless they have one. Run once the camera island is the battle's.
+pub fn chr_init_cameras(scripts: &BattleScripts, b: &mut Battle) {
+    use crate::field::cam_natives::CamHost;
+    let Some(t) = b.request_tables.clone() else { return };
+    for (owner, space) in [(Target::BattleScript(1), 0x3e), (Target::BattleScript(0), 0)] {
+        let Some((table, _, base)) =
+            target_table_in(&t.system, t.monster_control, t.magic.as_ref(), b, owner)
+        else {
+            continue;
+        };
+        let Some((local, _)) = exec_space(table, space, 0) else { continue };
+        let w = base + usize::from(local);
+        if scripts.machine.as_ref().is_some_and(|vm| w < vm.workers.len()) && b.cam_slot(w) == 0 {
+            let h = b.cam.get_handle(5, 2, 0);
+            b.set_cam_slot(w, h);
+        }
+    }
 }
 
 /// The battle control's camera worker (system_01's script header +0x18; FUN_0086b5d0).
