@@ -1041,6 +1041,8 @@ pub struct FieldState {
     pub effects: effects::Effects,
     /// The engine's ET machine (opu): its globals (binds, bodies, status table) and instances.
     pub et: crate::et::Machine,
+    /// The rcef framework's main context (DAT 25d5a20, a global the effect files share; empty: never used).
+    pub rcef_main: Vec<u8>,
     /// Each body's matrices from the last batch.
     pub chr_frames: Vec<Option<ChrFrame>>,
     /// Each body's element values (+0xe4..) and the model they belong to.

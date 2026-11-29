@@ -253,6 +253,9 @@ impl EffectApi for BattleEngine<'_> {
     fn sound_fade(&mut self, _record: u32, _frames: i32) {
         gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
     }
+    fn rcef_main(&mut self) -> &mut Vec<u8> {
+        &mut self.st.rcef_main
+    }
     fn facing(&self, slot: u8) -> Option<f32> {
         crate::battle::places::facing(self.b, usize::from(slot))
     }

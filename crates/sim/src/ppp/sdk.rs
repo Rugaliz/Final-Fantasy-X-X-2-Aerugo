@@ -138,6 +138,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn sounds_loading(&self) -> bool;
     fn sound_stream(&mut self, record: u32, n: i32);
     fn sound_fade(&mut self, record: u32, frames: i32);
+    /// The rcef framework's main context as the last rcef effect left it (the engine's global).
+    fn rcef_main(&mut self) -> &mut Vec<u8>;
     /// MsMoveSpline (794d20): the slot's body's facing; none without a body.
     fn facing(&self, slot: u8) -> Option<f32>;
     /// 0x534 (82ace0): the character's facing.

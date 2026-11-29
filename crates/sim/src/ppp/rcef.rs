@@ -24,9 +24,9 @@ use super::driver::{Effect, Host};
 use super::{Part, relocate};
 use crate::chr::elements::{IDENTITY, Mat, mul};
 
-/// The main context's address (DAT 25d5a20) and the span kept (it reaches the shake / blur words).
+/// The main context's address (DAT 25d5a20) and the span kept (to the targets' angle table's end, 25d5eb8).
 pub const MAIN: u32 = 0x025d_5a20;
-const MAIN_SIZE: u32 = 0x240;
+const MAIN_SIZE: u32 = 0x4a0;
 
 /// The main context's fields.
 pub mod main {
@@ -61,6 +61,13 @@ pub mod main {
     pub const BLUR_COUNT: u32 = 0x224;
     pub const BLUR_ON: u32 = 0x228;
     pub const FRAMES: u32 = 0x22c;
+    /// The targets' angle table (924a20): up to 16 records of 0x24 bytes (+0 flags, +4 the slot, +8 the ground
+    /// distance, +0xc the heading, +0x10 the height difference, +0x14 the ground direction), their count (u16),
+    /// the attacker's facing turned (4.712389 − heading), the targets' centre.
+    pub const ANGLES: u32 = 0x240;
+    pub const ANGLE_COUNT: u32 = 0x480;
+    pub const OWN_ANGLE: u32 = 0x484;
+    pub const CENTRE: u32 = 0x488;
 }
 
 /// A task's (and object's) fields.
@@ -1024,6 +1031,68 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
+    /// 0x804 (92e360 → 92e380): the place of option point `point`'s element, its height 0.
+    pub fn point_place_flat(&self, chr: u32, point: u32) -> [f32; 4] {
+        let mut p = self.point_place(chr, point);
+        p[1] = 0.0;
+        p
+    }
+
+    /// 0x808 (92e400): |a − b| as a float, the other way round past π (2π less it).
+    pub fn angle_between(a: f32, b: f32) -> f32 {
+        let v = (d(a) - d(b)).abs() as f32;
+        if d(v) <= std::f64::consts::PI { v } else { (6.283_185_482_025_146_5 - d(v)) as f32 }
+    }
+
+    /// 92ec20: a ground direction's heading: acos(−z), from x > 0 the other way round (2π less it).
+    pub fn direction_heading(v: [f32; 4]) -> f32 {
+        let a = (-d(v[2])).acos() as f32;
+        if 0.0 < v[0] { (6.283_185_482_025_146_5 - d(a)) as f32 } else { a }
+    }
+
+    /// 0x81c (924a20): the targets' angle table from the attacker's element (mode 0) or option point (else) `a`
+    /// to each target's `b` (up to 16): its ground direction, distance, heading and height difference, the
+    /// targets' centre (summed, × 1 / count), the attacker's turned facing (92de30(92dfd0)).
+    pub fn target_angles(&mut self, a: u32, a_mode: i32, b: u32, b_mode: i32) {
+        for i in 0..600 {
+            self.e.space.set_u8(MAIN + main::ANGLES + i, 0);
+        }
+        let count = (self.main(main::TARGET_COUNT) as i16).min(0x10);
+        self.e.space.set_u16(MAIN + main::ANGLE_COUNT, count as u16);
+        let attacker = self.attacker();
+        let own = (4.712_389 - d(self.heading(attacker))) as f32;
+        self.set_f32(MAIN + main::OWN_ANGLE, own);
+        let from = if a_mode == 0 { self.element_place(attacker, a) } else { self.point_place(attacker, a) };
+        for i in 0..count.max(0) as u32 {
+            let r = MAIN + main::ANGLES + i * 0x24;
+            let slot = self.target(i);
+            self.set_u32(r + 4, slot);
+            let to = if b_mode == 0 { self.element_place(slot, b) } else { self.point_place(slot, b) };
+            let c = self.vec(MAIN + main::CENTRE);
+            self.set_vec(MAIN + main::CENTRE, [c[0] + to[0], c[1] + to[1], c[2] + to[2], c[3]]);
+            let mut v = [to[0] - from[0], to[1] - from[1], to[2] - from[2], to[3]];
+            self.set_f32(r + 0x10, v[1]);
+            v[1] = 0.0;
+            v[3] = 0.0;
+            self.set_f32(r + 8, length3(v));
+            let v = normalize(v);
+            self.set_vec(r + 0x14, v);
+            self.set_f32(r + 0xc, Ctx::direction_heading(v));
+        }
+        let k = (1.0 / f64::from(count as i32)) as f32;
+        let c = self.vec(MAIN + main::CENTRE);
+        self.set_vec(MAIN + main::CENTRE, [c[0] * k, c[1] * k, c[2] * k, c[3]]);
+    }
+
+    /// 0x80c / 0x810 / 0x814 / 0x818 (9249a0..): the table's turned facing, and target `i`'s height difference,
+    /// heading and distance.
+    pub fn own_angle(&self) -> f32 {
+        self.f32(MAIN + main::OWN_ANGLE)
+    }
+    pub fn angle_record(&self, i: u32, at: u32) -> f32 {
+        self.f32(MAIN + main::ANGLES + i.wrapping_mul(0x24) + at)
+    }
+
     /// 0x824 (92e7a0): the target list reversed in place.
     pub fn reverse_targets(&mut self) {
         let n = self.main(main::TARGET_COUNT) as i32;
@@ -1371,9 +1440,7 @@ impl Ctx<'_, '_, '_> {
     fn start(&mut self, id: u32) {
         let l = self.rc.layout.f;
         self.e.env = super::Env::new(&mut self.e.space, 0, [0; 3], l.heap, l.heap_size);
-        for i in 0..MAIN_SIZE / 4 {
-            self.set_u32(MAIN + 4 * i, 0);
-        }
+        self.load_main();
         self.set_u32(MAIN + main::ID, id);
         self.set_u32(MAIN + main::FILE, l.file);
         self.set_u32(MAIN + main::DRAW_WORD, l.draw_word);
@@ -1413,6 +1480,22 @@ impl Ctx<'_, '_, '_> {
         let _ = self.create(l.first);
     }
 
+    /// The main context as the engine keeps it between effects (a global: zero before its first use).
+    fn load_main(&mut self) {
+        let Some(api) = self.h.api.as_deref_mut() else { return };
+        let kept = api.rcef_main().clone();
+        for i in 0..MAIN_SIZE {
+            self.e.space.set_u8(MAIN + i, kept.get(i as usize).copied().unwrap_or(0));
+        }
+    }
+
+    fn store_main(&mut self) {
+        let bytes: Vec<u8> = (0..MAIN_SIZE).map(|i| self.e.space.u8(MAIN + i)).collect();
+        if let Some(api) = self.h.api.as_deref_mut() {
+            *api.rcef_main() = bytes;
+        }
+    }
+
     /// rcefMainProcRunAfter (925440): the camera matrices (and its turn inverted for the facing objects), the
     /// tasks; the effect done once none is left; the colour ramp unless held, the shake, the blur, the frame
     /// count.
@@ -1438,6 +1521,7 @@ impl Ctx<'_, '_, '_> {
         self.blur_step();
         let n = self.main(main::FRAMES).wrapping_add(1);
         self.set_u32(MAIN + main::FRAMES, n);
+        self.store_main();
     }
 
     /// 924c70: the ramp's colour now (its start, its end, or between by count / frames) as a screen fade
@@ -1550,6 +1634,7 @@ impl Ctx<'_, '_, '_> {
             }
             self.free_task(last);
         }
+        self.store_main();
     }
 }
 
