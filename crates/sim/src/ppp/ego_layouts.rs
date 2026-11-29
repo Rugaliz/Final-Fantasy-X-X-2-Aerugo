@@ -307,6 +307,21 @@ pub const JOBS_BURSTI: &[(u32, super::ego_files::JobBurstI)] = &[
     (399, super::ego_files::JobBurstI { tgts: 0x102db500, colour: 0x102dba00, places: 0x102db1c0, scales: 0x102db060, mats: 0x102dbe20, parts: 0x1005a710, sounds: 0x102dbc60 }),
 ];
 
+/// The files whose job has the Hits shape (values: [`super::ego_files::JobHits`]).
+#[rustfmt::skip]
+pub const JOBS_HITS: &[(u32, super::ego_files::JobHits)] = &[
+    (620, super::ego_files::JobHits { tgts: 0x10328ce0, colour: 0x103291e0, spawner: 0x10006a60, dim: 0x3f000000, sub_job: 0x100069d0 }),
+    (621, super::ego_files::JobHits { tgts: 0x1032fd40, colour: 0x10330240, spawner: 0x10006aa0, dim: 0x3f000000, sub_job: 0x100069d0 }),
+    (676, super::ego_files::JobHits { tgts: 0x10324a00, colour: 0x10324f00, spawner: 0x10006a60, dim: 0x3f000000, sub_job: 0x100069d0 }),
+    (677, super::ego_files::JobHits { tgts: 0x10336e40, colour: 0x10337340, spawner: 0x10006aa0, dim: 0x3f000000, sub_job: 0x100069d0 }),
+    (678, super::ego_files::JobHits { tgts: 0x1030d9a0, colour: 0x1030dea0, spawner: 0x10006aa0, dim: 0x3e99999a, sub_job: 0x100069d0 }),
+    (679, super::ego_files::JobHits { tgts: 0x1030d9a0, colour: 0x1030dea0, spawner: 0x10006aa0, dim: 0x3e99999a, sub_job: 0x100069d0 }),
+    (682, super::ego_files::JobHits { tgts: 0x10318440, colour: 0x10318940, spawner: 0x10006cd0, dim: 0x3e99999a, sub_job: 0x10006a90 }),
+    (683, super::ego_files::JobHits { tgts: 0x10318440, colour: 0x10318940, spawner: 0x10006c30, dim: 0x3e99999a, sub_job: 0x10006a20 }),
+    (684, super::ego_files::JobHits { tgts: 0x10337f20, colour: 0x10338420, spawner: 0x10006aa0, dim: 0x3e99999a, sub_job: 0x100069d0 }),
+    (685, super::ego_files::JobHits { tgts: 0x10337f20, colour: 0x10338420, spawner: 0x10006aa0, dim: 0x3e99999a, sub_job: 0x100069d0 }),
+];
+
 /// The files whose job has the BurstJ shape (values: [`super::ego_files::JobBurstI`]).
 #[rustfmt::skip]
 pub const JOBS_BURSTJ: &[(u32, super::ego_files::JobBurstI)] = &[

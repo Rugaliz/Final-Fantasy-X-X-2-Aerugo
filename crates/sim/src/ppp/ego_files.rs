@@ -305,6 +305,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if let Some(v) = burst_j_values(m) {
             return job_burst_h(c, v, false, task, data);
         }
+        if let Some(v) = hits_values(m) {
+            return job_hits(c, v, task, data);
+        }
         if m == 144 {
             return job_0144(c, task, data);
         }
@@ -314,6 +317,11 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if m == 333 {
             return job_0333(c, task, data);
         }
+    }
+    if let Some(v) = hits_values(m)
+        && job == v.sub_job
+    {
+        return hit_burst_end(c, task, data);
     }
     let what = format!("task job {job:#x} is not ported");
     c.gap(&what);
@@ -1701,4 +1709,210 @@ pub fn burst_i_values(magic: u32) -> Option<JobBurstH> {
 /// The 0398-shaped files' values.
 pub fn burst_h_values(magic: u32) -> Option<JobBurstH> {
     super::ego_layouts::JOBS_BURSTH.iter().find(|j| j.0 == magic).map(|j| j.1)
+}
+
+// The hit jobs of 0620's shape (10 files; their spawners differ: 0620 / 0676's ported).
+
+/// One file's values for [`job_hits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobHits {
+    /// The targets node and the colour ramp; the spawner (its kind by file) and its bursts' task job.
+    pub tgts: u32,
+    pub colour: u32,
+    pub spawner: u32,
+    /// The colour ramp's target (bits).
+    pub dim: u32,
+    pub sub_job: u32,
+}
+
+/// The files of the hit-job shape whose spawner is ported.
+fn hits_spawner_ported(magic: u32) -> bool {
+    matches!(magic, 620 | 676)
+}
+
+/// The hit-shaped files' values (those whose spawner is ported).
+pub fn hits_values(magic: u32) -> Option<JobHits> {
+    if !hits_spawner_ported(magic) {
+        return None;
+    }
+    super::ego_layouts::JOBS_HITS.iter().find(|j| j.0 == magic).map(|j| j.1)
+}
+
+/// The hit job (10006d80 in 0620): the targets and a colour ramp to `dim` (0.1 a frame); each target's hits
+/// (0x48c's count) weight a random choice of target, and every 20 frames one hit's burst starts in one of five
+/// burst slots (the task object +0x70 + k·0x310, k the hits left mod 5) when it is free; after the last, 40
+/// frames later the colours back (0.05 a frame, to 1) and the task ends. Its object: +0x18 the state, +0x1c..
+/// the weights, +0x3c the wait, +0x40 the frames, +0x44 the hits left, +0x48.. each target's.
+fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
+    let f = c.eg.layout.file;
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x40).wrapping_add(1);
+        c.set_u32(o + 0x40, n);
+    };
+    let count = |c: &Ctx| c.u32(v.tgts + 0x4dc) as i32;
+    let weights = |c: &mut Ctx| {
+        let total = c.u32(o + 0x44) as i32 as f32;
+        for i in 0..count(c).max(0) as u32 {
+            let w = c.u32(o + 0x48 + 4 * i) as i32 as f32 / total;
+            c.set_f32(o + 0x1c + 4 * i, w);
+        }
+    };
+    let state = c.u32(o + 0x18);
+    match state {
+        0 | 10 | 11 => {
+            if state != 11 {
+                if state == 0 {
+                    let id = c.u32(f.id);
+                    c.tgts_init(v.tgts, f.roots[0], id, 0, 1);
+                    c.colour_init(v.colour, f.roots[1]);
+                    let dim = f32::from_bits(v.dim);
+                    for k in 0..3 {
+                        c.set_f32(v.colour + 0x2c + 4 * k, dim);
+                    }
+                    for k in 0..4 {
+                        c.set_f32(v.colour + 0x5c + 4 * k, dim);
+                    }
+                    c.colour_ramp(v.colour, 0.1);
+                    c.set_u32(o + 0x18, 10);
+                }
+                c.set_u32(o + 0x44, 0);
+                let attacker = c.u32(f.attacker) as u8;
+                for i in 0..count(c).max(0) as u32 {
+                    let slot = c.u32(v.tgts + 0x1c + i * 0x98 + 0x50) as u8;
+                    let n = c.h.api.as_deref().map_or(0, |x| x.damage_info(attacker, slot)[0]);
+                    c.set_u32(o + 0x48 + 4 * i, n as u32);
+                    let t = c.u32(o + 0x44).wrapping_add(n as u32);
+                    c.set_u32(o + 0x44, t);
+                }
+                weights(c);
+                for k in 0..6 {
+                    c.set_u32(o + 0x340 + k * 0x310, 0xff);
+                }
+                c.set_u32(o + 0x18, 11);
+                c.set_u32(o + 0x3c, 0);
+            }
+            let wait = c.u32(o + 0x3c) as i32;
+            c.set_u32(o + 0x3c, (wait - 1) as u32);
+            if wait > 0 {
+                return end(c);
+            }
+            let k = (c.u32(o + 0x44) as i32).wrapping_rem(5);
+            let slot = o + 0x70 + (k as u32).wrapping_mul(0x310);
+            if c.u32(slot + 0x2d0) != 0xff {
+                return end(c);
+            }
+            let mut r = random_unit(c) - 0.99;
+            let mut pick = 0;
+            while pick < count(c) - 1 {
+                let w = c.f32(o + 0x1c + 4 * pick as u32);
+                if w > r {
+                    break;
+                }
+                pick += 1;
+                r -= w;
+            }
+            let scale = (random_unit(c) - 0.99) * 0.4 + 0.8;
+            let chr = v.tgts + 0x1c + pick as u32 * 0x98;
+            match c.eg.layout.magic {
+                620 | 676 => hit_burst_a(c, slot, chr, scale),
+                _ => c.gap("a hit burst's spawner of this file"),
+            }
+            let left = c.u32(o + 0x44).wrapping_sub(1);
+            c.set_u32(o + 0x44, left);
+            if left == 0 {
+                c.set_u32(o + 0x18, 12);
+                c.set_u32(o + 0x40, 1);
+                return;
+            }
+            let at = o + 0x48 + 4 * pick as u32;
+            c.set_u32(at, c.u32(at).wrapping_sub(1));
+            c.set_u32(o + 0x3c, 0x14);
+            weights(c);
+            end(c);
+        }
+        12 => {
+            if (c.u32(o + 0x40) as i32) >= 0x28 {
+                for k in 0..3 {
+                    c.set_f32(v.colour + 0x2c + 4 * k, 1.0);
+                }
+                for k in 0..4 {
+                    c.set_f32(v.colour + 0x5c + 4 * k, 1.0);
+                }
+                c.colour_ramp_end(v.colour, 0.05, 1.0);
+                c.set_u32(o + 0x18, 10000);
+            }
+            end(c);
+        }
+        10000 => {
+            c.item_remove(task);
+            end(c);
+        }
+        _ => end(c),
+    }
+}
+
+/// 0x4cc: a float in [1, 2) from the master generator.
+fn random_unit(c: &mut Ctx) -> f32 {
+    let r = c.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
+    f32::from_bits((r & 0x7f_ffff) + 0x3f80_0000)
+}
+
+/// A hit's burst (10006a60 in 0620) in burst slot `s` on character node `chr`, its size `k`: the slot's own task
+/// (its job the files' 100069d0: its end), its place at the target's option point 0x11 shaken (x, z ±5, y ±2),
+/// its scale (1, 1, 1, 0.9·k), its matrix under the parts' matrix, part 0 of the group, sound 0 of the file
+/// at the place; the target's hits (0x3bc(attacker, its slot, 0x20)). Slot: +0x20 the part, +0x120 the place,
+/// +0x14c the scale, +0x178 the matrix, +0x2c4 its time, +0x2c8 k, +0x2d0 0 while busy (0xff free), +0x2d4 the
+/// character node, +0x2d8 the sound.
+fn hit_burst_a(c: &mut Ctx, s: u32, chr: u32, k: f32) {
+    let f = c.eg.layout.file;
+    let job = hits_values(c.eg.layout.magic).map_or(0, |v| v.sub_job);
+    c.set_u32(s + 8, s);
+    c.set_u32(s + 4, s);
+    c.task_add(s, job, s);
+    let place = s + 0x120;
+    c.node_init(place, Class::Vec, f.roots[0]);
+    let h = c.u32(chr + 0x54);
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+    let scale = s + 0x14c;
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k * 0.9]);
+    let m = s + 0x178;
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    let group = c.eg.group;
+    c.part_init(s + 0x20, f.roots[1], m, group, f.env, 0);
+    let se = s + 0x2d8;
+    c.se_init(se, f.roots[0], f.parts_mat, place, f.oef2, 0);
+    let fl = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, fl);
+    c.set_u32(se + 0x30, 0);
+    let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_damage_all(attacker, slot, 0x20);
+    }
+    let jitter = |c: &mut Ctx, at: u32, span: f32, half: f32| {
+        let v = ((random_unit(c) - 0.99) * span - half) + c.f32(at);
+        c.set_f32(at, v);
+    };
+    jitter(c, place + 0x1c, 10.0, 5.0);
+    jitter(c, place + 0x20, 4.0, 2.0);
+    jitter(c, place + 0x24, 10.0, 5.0);
+    c.set_u32(s + 0x2d4, chr);
+    c.set_f32(s + 0x2c8, k);
+    c.set_u32(s + 0x2c4, 0);
+    c.set_u32(s + 0x2cc, 0);
+    c.set_u32(s + 0x2d0, 0);
+}
+
+/// A hit burst's end (100069d0 in 0620): its time on; once its part is done (+0x108 bit 2) its nodes out of
+/// the tree, its task gone and the slot free.
+fn hit_burst_end(c: &mut Ctx, task: u32, s: u32) {
+    let t = c.f32(s + 0x2c4) + 0.033_333_335;
+    c.set_f32(s + 0x2c4, t);
+    if c.u32(s + 0x2d0) == 0 && c.u8(s + 0x108) & 4 != 0 {
+        for n in [0x120, 0x14c, 0x178, 0x2d8] {
+            c.unlink(s + n);
+        }
+        c.item_remove(task);
+        c.set_u32(s + 0x2d0, 0xff);
+    }
 }
