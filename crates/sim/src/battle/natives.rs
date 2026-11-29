@@ -184,6 +184,8 @@ pub struct BattleGlobals {
     pub stones_broken: u32,
     /// Between commands (DAT ca0a: MsMagicEffectEnd sets it, MsBtlReadManage clears it).
     pub between_commands: bool,
+    /// Tidus's overdrive use paid where the save was not at hand (MsLimitTidusLearn to run).
+    pub tidus_learn_pending: bool,
     /// The effect switch as it was when a program started (DAT a8fd).
     pub effect_switch_kept: u8,
     /// The event effects' counter (DAT 1133358).
@@ -353,6 +355,7 @@ impl Default for BattleGlobals {
             stone_queue: Vec::new(),
             stones_broken: 0,
             between_commands: false,
+            tidus_learn_pending: false,
             effect_switch_kept: 0,
             event_effect_counter: 0,
             pad: 0,

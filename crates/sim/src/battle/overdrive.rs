@@ -292,7 +292,8 @@ pub fn open_window(b: &mut Battle, slot: u8, kind: u8) {
             "GAP: battle slot {slot:#x} opened an overdrive window none of the three answers (7b0470 never comes)"
         );
     }
-    log::trace!("battle: DAT ca07 and the window's camera (MsAtelRequestMagicCamera 0x87) are not modelled");
+    // The window's camera (MsAtelRequestMagicCamera(0, slot, 0, 0x87)).
+    b.motion_requests.push(super::moves::Deferred::MagicCamera { slot, entry: 0x87 });
 }
 
 /// 7b0470: the window's result (`count`, the timed bonus's gained and base values) for an open window:
@@ -311,7 +312,8 @@ pub fn window_result(b: &mut Battle, count: i32, gained: f32, base: f32) {
     b.commands.limit_window = None;
     b.commands.overdrive_result = Some((count, gained, base));
     log::info!("battle: slot {slot:#x}'s overdrive window gave {count} ({gained:.2} of {base:.2} s left)");
-    log::trace!("battle: the result's camera (MsAtelRequestMagicCamera 0x88) is not modelled");
+    // The result's camera (MsAtelRequestMagicCamera(0, slot, 0, 0x88)), after MsMenuLimitSet.
+    b.motion_requests.push(super::moves::Deferred::MagicCamera { slot, entry: 0x88 });
 }
 
 /// MsMenuLimitSet: the technique's hits once its window gave `count`: Fury keeps `count` (at least 1) of its

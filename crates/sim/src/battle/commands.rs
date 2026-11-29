@@ -1450,9 +1450,9 @@ pub fn pay_costs(b: &mut Battle, save: Option<&mut [u8]>, slot: u8) {
     if paid_overdrive {
         match save {
             Some(save) => super::overdrive::tidus_learn(b, save, slot),
-            None if slot == 0 => {
-                log::error!("GAP: battle Tidus's overdrive use dropped with its input (no save at hand)")
-            }
+            // Paid where the save is not at hand (an input dropped by a fall or an exchange): counted as soon as
+            // it is (the queued requests' turn).
+            None if slot == 0 => b.globals.tidus_learn_pending = true,
             None => {}
         }
     }

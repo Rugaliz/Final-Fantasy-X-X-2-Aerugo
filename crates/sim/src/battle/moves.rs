@@ -928,6 +928,11 @@ pub enum Deferred {
         slot: u8,
         entry: usize,
     },
+    /// MsAtelRequestMagicCamera(0, slot, 0, entry, 0xffff).
+    MagicCamera {
+        slot: u8,
+        entry: u32,
+    },
 }
 
 /// A motion request made where the scripts are not at hand (7ab360(slot, motion, wait, command wait, mode)).
@@ -1112,6 +1117,10 @@ pub fn run_motion_requests(
     b: &mut Battle,
     globals: &mut [Vec<u8>; 2],
 ) {
+    if b.globals.tidus_learn_pending {
+        b.globals.tidus_learn_pending = false;
+        super::overdrive::tidus_learn(b, &mut globals[0], 0);
+    }
     while !b.motion_requests.is_empty() {
         for d in std::mem::take(&mut b.motion_requests) {
             match d {
@@ -1134,6 +1143,9 @@ pub fn run_motion_requests(
                 }
                 Deferred::Entry { slot, entry } => {
                     super::effects::motion_entry(scripts, b, globals, slot, entry)
+                }
+                Deferred::MagicCamera { slot, entry } => {
+                    super::camera::request_magic_camera(scripts, b, globals, 0, slot, 0, entry, 0xffff);
                 }
             }
         }
