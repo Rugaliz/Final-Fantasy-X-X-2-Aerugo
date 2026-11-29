@@ -11,6 +11,7 @@ mod phyre;
 mod scene;
 mod settings;
 mod viewer;
+mod voice_layer;
 
 use std::process::ExitCode;
 

@@ -105,6 +105,8 @@ pub struct FieldView {
     movie: MoviePlayer,
     /// The remaster's music layer (made with the first field; it plays on across map changes).
     music: Option<crate::music_layer::MusicLayer>,
+    /// The remaster's voice layer.
+    voices: Option<crate::voice_layer::VoiceLayer>,
     /// The game screen: no developer panels, the scene camera, game message boxes, a pause menu.
     game: bool,
     /// The pause menu is open (game screen).
@@ -314,6 +316,7 @@ impl FieldView {
             import_path: String::new(),
             movie: MoviePlayer::new(),
             music: None,
+            voices: None,
             game: false,
             pause_menu: false,
             quit: false,
@@ -357,6 +360,9 @@ impl FieldView {
         if let Some(mut m) = self.music.take() {
             m.close(audio);
         }
+        if let Some(mut v) = self.voices.take() {
+            v.close(audio);
+        }
         if let Some(mut s) = self.session.take() {
             s.phyre.clear(renderer);
         }
@@ -369,10 +375,10 @@ impl FieldView {
             self.session.as_ref().map(|s| (s.event.state.motion_groups.clone(), s.event.path.clone()));
         // The engine's globals outlive the event.
         let globals = self.session.as_ref().map(|s| s.event.state.globals.clone());
-        // The music plays on across an event change.
-        let music = self.music.take();
+        // The music and the voice play on across an event change.
+        let (music, voices) = (self.music.take(), self.voices.take());
         self.close(renderer, audio);
-        self.music = music;
+        (self.music, self.voices) = (music, voices);
         self.error = None;
         let game = game_of(path);
         let mut event = match Event::load(vfs, game, path, self.lang) {
@@ -817,6 +823,9 @@ impl FieldView {
                 let event = u32::from(s.event.state.scene.unwrap_or(0));
                 music.run(vfs, audio, event, &mut s.event.state.sound.cmds);
                 music.tick(audio, event);
+                let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
+                let st = &mut s.event.state;
+                voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
             }
         }
         if escape

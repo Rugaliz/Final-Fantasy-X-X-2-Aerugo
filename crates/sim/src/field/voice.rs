@@ -94,13 +94,10 @@ impl VoiceState {
         voice_map::sync_frames(self.sync_list.as_deref().unwrap_or(&[]), voice as u32, stage)
     }
 
-    /// A voice's length in ticks in `event`: its name, the event's project in the voice's slot, the project's
-    /// bank sample of that name.
-    pub fn length_ticks(&mut self, vfs: Option<&Vfs>, event: u16, voice: i32) -> u32 {
-        if let Some(&t) = self.lengths.get(&(voice, event)) {
-            return t;
-        }
-        let Some(vfs) = vfs else { return 0 };
+    /// Where a voice's waveform is in `event` (the voice layer's read, 70add0): its name from the id map; the
+    /// event's project in the voice's slot (its name's first two digits; slot 0 in event 0x10e and once events
+    /// 0x189–0x18e came), or the battle project for the battle voices; the project's bank and the name.
+    pub fn locate(&mut self, vfs: &Vfs, event: u16, voice: i32) -> Option<(String, String)> {
         let lang = self.lang();
         if self.names.is_none() {
             let d = vfs.read(&format!("{ROOT}/sound_pc/voice/voiceidmapper.txt")).ok();
@@ -114,19 +111,38 @@ impl VoiceState {
         if (0x189..=0x18e).contains(&event) {
             self.single_project = true;
         }
+        let name = self.names.as_ref()?.get(&(voice as u32))?.clone();
+        let id = voice as u32;
+        let battle =
+            id >= 0x3300_0001 || matches!(id, 0x0834_1504 | 0x0c54_5504 | 0x2874_5504 | 0x2874_6504 | 0x504);
+        let project = if battle {
+            format!("ffx_{lang}_voice_btl")
+        } else {
+            let single = self.single_project || event == 0x10e;
+            let slot = if single { 0 } else { voice_map::voice_slot(&name)? };
+            self.projects
+                .as_ref()?
+                .iter()
+                .find(|(e, p)| {
+                    u32::from(event) == *e && (single || voice_map::project_slot(p) == Some(slot))
+                })?
+                .1
+                .clone()
+        };
+        let fev = format!("{ROOT}/sound_pc/voice/{lang}/{project}.fev");
+        Some((format!("{}00.fsb", aerugo_formats::fev::bank_prefix(&fev)), name))
+    }
+
+    /// A voice's length in ticks in `event`: its name, the event's project in the voice's slot, the project's
+    /// bank sample of that name.
+    pub fn length_ticks(&mut self, vfs: Option<&Vfs>, event: u16, voice: i32) -> u32 {
+        if let Some(&t) = self.lengths.get(&(voice, event)) {
+            return t;
+        }
+        let Some(vfs) = vfs else { return 0 };
+
         let ticks = (|| {
-            let name = self.names.as_ref()?.get(&(voice as u32))?.clone();
-            let slot = if self.single_project || event == 0x10e { 0 } else { voice_map::voice_slot(&name)? };
-            let project = self.projects.as_ref()?.iter().find(|(e, p)| {
-                u32::from(event) == *e
-                    && if self.single_project || event == 0x10e {
-                        true
-                    } else {
-                        voice_map::project_slot(p) == Some(slot)
-                    }
-            })?;
-            let fev = format!("{ROOT}/sound_pc/voice/{lang}/{}.fev", project.1);
-            let bank = format!("{}00.fsb", aerugo_formats::fev::bank_prefix(&fev));
+            let (bank, name) = self.locate(vfs, event, voice)?;
             let first = vfs.read_range(&bank, 0, 0x40).ok()?;
             let len = aerugo_formats::fsb::Bank::header_len(&first).ok()?;
             let head = vfs.read_range(&bank, 0, len as u64).ok()?;
@@ -179,6 +195,9 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
             result: Some(|g, _| {
                 if !g.voice.standby_pending {
+                    // 887570: SndStandbyStream (sound command 0x10: the voice layer reads the voice).
+                    let voice = g.voice.voice;
+                    g.sound.cmds.push(super::sound::SoundCmd { id: 0x10, args: [voice, 0, 0, 0] });
                     g.voice.standby_pending = true;
                 }
                 Value::Int(0)
@@ -225,6 +244,9 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let event = g.scene.unwrap_or(0);
                 let vfs = g.vfs.clone();
                 g.voice.standby_pending = false;
+                // 887690 → 67a770: sound command 0x0f (the voice layer starts the voice it read; it takes
+                // nothing from the arguments).
+                g.sound.cmds.push(super::sound::SoundCmd { id: 0x0f, args: [0, 0, 0, 0] });
                 g.voice.playing = g.voice.length_ticks(vfs.as_ref(), event, v).max(1);
                 g.voice.status.on = g.voice.status.frames != 0;
                 let f = g.voice.sync_frames(vfs.as_ref(), v, 3);
