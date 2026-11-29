@@ -36,11 +36,13 @@ pub struct VoiceParams {
     pub pitch: f32,
     /// Follow the sound's loop points.
     pub looping: bool,
+    /// Held where it is, silent, until let go.
+    pub paused: bool,
 }
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pan: 0.0, pitch: 1.0, looping: false }
+        VoiceParams { gain: 1.0, pan: 0.0, pitch: 1.0, looping: false, paused: false }
     }
 }
 
@@ -200,6 +202,9 @@ impl Mixer {
         let rate = f64::from(self.rate);
         let mut finished = Vec::new();
         for v in &mut self.voices {
+            if v.params.paused {
+                continue;
+            }
             let ch = v.sound.channels as usize;
             let n = v.sound.frames() as i64;
             let step = f64::from(v.sound.rate) / rate * f64::from(v.params.pitch.max(0.01));

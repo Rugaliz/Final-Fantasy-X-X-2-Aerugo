@@ -6,6 +6,7 @@ mod cli;
 #[cfg(test)]
 mod gameshot;
 mod launcher;
+mod music_layer;
 mod phyre;
 mod scene;
 mod settings;

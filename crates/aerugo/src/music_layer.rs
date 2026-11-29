@@ -1,0 +1,550 @@
+//! The remaster's music layer (FmodMusic.cpp, the object at the sound layer's +0xc): 0xb6 musics, each an event
+//! of the music project (`Sound_PC/Music/ffx_music.fev`, group `music`) found by a table of the executable,
+//! with the commands the sound queue brings it (read, play, stop, free, volume, volume over frames, fade out) and
+//! its update, 30 times a second.
+//!
+//! An event here is one waveform of the project's bank, named like the event (the projects only have such simple
+//! events); it plays through the mixer. Its state as the layer asks it (FMOD's event state): ready (1) once
+//! loaded, with playing (8) and channels active (0x10) while it sounds, paused or not.
+
+use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
+use aerugo_formats::fev::{Project, bank_prefix};
+use aerugo_formats::fsb::Bank;
+use aerugo_sim::field::sound::SoundCmd;
+use aerugo_vfs::Vfs;
+
+/// The musics the layer keeps.
+const MUSICS: usize = 0xb6;
+
+/// Each music's event in the project's group, by its index (DAT b4f1c8; −1: none).
+#[rustfmt::skip]
+const EVENT_INDEX: [i16; MUSICS] = [
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 29, 10, 13, 21, 47, 69, 6, 18, 9, 34,
+    42, 65, 16, 19, 14, 76, 49, 32, 52, 45, 43, 11, 22, 37, 38, 31, 44, 67, 35, 15,
+    51, 53, 77, 84, 5, 39, 88, -1, 1, 3, 80, 46, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, 25, 30, 0, 54, 40, 36, 63, 59, 24, 62, 7, 26,
+    8, 70, 85, 23, 86, 72, 33, 28, 87, 17, 60, 78, 41, 66, 27, 50, 20, 75, 68, 71,
+    17, 2, 73, 12, 83, 4, 56, 55, 57, 58, 48, 64, 74, -1, 61, -1, 79, 82, 81, 75,
+    -1, 56
+];
+
+const PROJECT: &str = "ffx_data/gamedata/ps3data/sound_pc/music/ffx_music.fev";
+
+/// A loaded event.
+#[derive(Debug)]
+struct Event {
+    sound: Sound,
+    voice: Option<VoiceId>,
+    /// It sounds (FMOD's playing state; a paused event still does).
+    active: bool,
+    paused: bool,
+    volume: f32,
+    /// A waveform with no loop ends by itself: the update ticks it has left.
+    left: Option<u32>,
+}
+
+impl Event {
+    fn state(&self) -> u32 {
+        if self.active { 0x19 } else { 1 }
+    }
+}
+
+/// One music's record (0x3c bytes in the original; the offsets in the comments).
+#[derive(Debug, Default)]
+struct Music {
+    /// +0: its event, once read.
+    event: Option<Event>,
+    /// +4: a stop pauses it instead (it comes back with its volume faded in).
+    hold: bool,
+    /// +8: it fades out, then stops and is freed.
+    stopping: bool,
+    /// +0xc: a volume to set once it plays (+0x10 the volume, +0x14 whether it is kept).
+    pending: Option<(f32, i32)>,
+    /// +0x18: it starts silent and fades in over +0x1c frames.
+    fade_in: bool,
+    fade_in_frames: i32,
+    /// +0x20: it plays (cleared by the event's end).
+    playing: bool,
+    /// +0x24: its volume moves: +0x28 the frames left, +0x2c the step a frame, +0x30 the target.
+    fading: bool,
+    frames: i32,
+    step: f32,
+    target: f32,
+    /// +0x34: its volume as last set to keep (0–127); +0x38: its level (0–1).
+    kept_volume: f32,
+    level: f32,
+}
+
+impl Music {
+    fn clear_fade(&mut self) {
+        self.frames = 0;
+        self.step = 0.0;
+        self.target = 0.0;
+        self.fading = false;
+    }
+}
+
+/// The music layer.
+#[derive(Debug)]
+pub struct MusicLayer {
+    musics: Vec<Music>,
+    /// +0x18: the music last played.
+    current: u32,
+    /// +0x1c: the current music starts once its event is ready.
+    start_pending: bool,
+    /// +0x24: the musics are silent.
+    mute: bool,
+    /// The project's event names in order, its bank and the bank's path.
+    events: Vec<String>,
+    bank: Option<(String, Bank)>,
+    gaps: Vec<u32>,
+    /// Updates so far (for the debug log).
+    ticks: u32,
+}
+
+impl MusicLayer {
+    pub fn new(vfs: &Vfs) -> MusicLayer {
+        let project = vfs.read(PROJECT).ok().and_then(|d| Project::parse(&d).ok());
+        let bank_path = format!("{}00.fsb", bank_prefix(PROJECT));
+        let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
+        if project.is_none() || bank.is_none() {
+            log::error!("GAP: the music project {PROJECT} or its bank does not load: no music");
+        }
+        log::error!(
+            "GAP: music events play their waveform at the layer's volume, looped when the waveform has loop \
+             points: the project's own event properties (volume, loop mode) are not read; the layer's event \
+             number (+0x28) is the field's, its writer is not traced"
+        );
+        MusicLayer {
+            musics: (0..MUSICS).map(|_| Music::default()).collect(),
+            current: 0,
+            start_pending: false,
+            mute: false,
+            events: project.map(|p| p.events).unwrap_or_default(),
+            bank,
+            gaps: Vec::new(),
+            ticks: 0,
+        }
+    }
+
+    /// Take the music commands out of the sound queue and run them (the queue's other commands stay).
+    pub fn run(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, cmds: &mut Vec<SoundCmd>) {
+        let mut rest = Vec::with_capacity(cmds.len());
+        for c in cmds.drain(..) {
+            let (m, a, b) = (c.args[0] as u32, c.args[1], c.args[2]);
+            if (0x13..=0x2f).contains(&c.id) {
+                log::debug!("music: command {:#x} {:?} (event {event:#x})", c.id, c.args);
+            }
+            match c.id {
+                // 707e60 → 708900.
+                0x17 => self.event_play(vfs, audio, event, m, a),
+                // 706b30: the current music is held.
+                0x19 => {
+                    if let Some(r) = self.musics.get_mut(self.current as usize) {
+                        r.hold = true;
+                    }
+                }
+                // 706b00.
+                0x1a => {
+                    if let Some(r) = self.musics.get_mut(m as usize) {
+                        r.hold = false;
+                    }
+                }
+                0x1c => self.fade_out(audio, event, m, a),
+                // 707ff0: the frames halved, rounded up.
+                0x22 => self.volume_over(audio, event, m, (a as f32 * 0.5).ceil() as i32, b),
+                0x23 => self.set_volume(audio, m, a as f32, b),
+                0x25 => self.free(audio, m),
+                0x26 => self.stop(audio, m),
+                0x27 => self.play(vfs, audio, event, m),
+                0x28 => self.read(vfs, audio, event, m),
+                0x13..=0x2f => {
+                    if !self.gaps.contains(&c.id) {
+                        self.gaps.push(c.id);
+                        log::error!("GAP: music command {:#x} is not ported", c.id);
+                    }
+                }
+                _ => rest.push(c),
+            }
+        }
+        *cmds = rest;
+    }
+
+    fn apply(audio: Option<&AudioOutput>, e: &Event) {
+        if let (Some(a), Some(v)) = (audio, e.voice) {
+            a.set_params(
+                v,
+                VoiceParams {
+                    gain: e.volume,
+                    looping: e.sound.looping.is_some(),
+                    paused: e.paused,
+                    ..VoiceParams::default()
+                },
+            );
+        }
+    }
+
+    fn start(audio: Option<&AudioOutput>, e: &mut Event) {
+        if let (Some(a), Some(v)) = (audio, e.voice.take()) {
+            a.stop(v);
+        }
+        e.active = true;
+        e.paused = false;
+        e.left = e
+            .sound
+            .looping
+            .is_none()
+            .then(|| (e.sound.frames() as f64 / f64::from(e.sound.rate) * 30.0).ceil() as u32);
+        e.voice = audio.map(|a| {
+            a.play(
+                e.sound.clone(),
+                VoiceParams { gain: e.volume, looping: e.sound.looping.is_some(), ..VoiceParams::default() },
+            )
+        });
+    }
+
+    fn halt(audio: Option<&AudioOutput>, e: &mut Event) {
+        if let (Some(a), Some(v)) = (audio, e.voice.take()) {
+            a.stop(v);
+        }
+        e.active = false;
+        e.paused = false;
+    }
+
+    /// 709080: read a music (its event out of the project).
+    fn read(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32) {
+        let Some(r) = self.musics.get(m as usize) else { return };
+        let special = r.event.is_some() && r.stopping && event == 0xd0 && m == 0xc;
+        if special {
+            return;
+        }
+        if r.stopping {
+            self.musics[m as usize].stopping = false;
+            self.stop(audio, m);
+            self.free(audio, m);
+            self.musics[m as usize].clear_fade();
+        }
+        self.musics[m as usize].level = 1.0;
+        if self.musics[m as usize].event.is_none() {
+            let index = EVENT_INDEX[m as usize];
+            if (index as u32) < 0xb6 {
+                let event = self.load(vfs, index as usize);
+                if event.is_none() {
+                    log::error!("GAP: music {m:#x}: event {index} of the music project does not load");
+                }
+                self.musics[m as usize].event = event;
+            }
+            self.start_pending = false;
+        }
+    }
+
+    fn load(&self, vfs: &Vfs, index: usize) -> Option<Event> {
+        let name = self.events.get(index)?;
+        let (path, bank) = self.bank.as_ref()?;
+        let s = bank.samples.iter().find(|s| &s.name == name)?;
+        let data = vfs.read_range(path, s.data.start as u64, s.data.len() as u64).ok()?;
+        let pcm = bank.decode_data(s, &data).ok()?;
+        let sound = Sound::from_i16(&pcm, s.channels, s.rate, s.looping);
+        log::info!(
+            "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?})",
+            s.rate,
+            s.channels,
+            f64::from(s.frames) / f64::from(s.rate.max(1)),
+            s.looping
+        );
+        Some(Event { sound, voice: None, active: false, paused: false, volume: 1.0, left: None })
+    }
+
+    /// 708720: free a music's event (unless it is held or fading out).
+    fn free(&mut self, audio: Option<&AudioOutput>, m: u32) {
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        if r.event.is_some() && !r.hold && !r.stopping {
+            if let Some(e) = &mut r.event {
+                Self::halt(audio, e);
+            }
+            let (fading, frames, step, target, kept, level) =
+                (r.fading, r.frames, r.step, r.target, r.kept_volume, r.level);
+            *r = Music { fading, frames, step, target, kept_volume: kept, level, ..Music::default() };
+        }
+    }
+
+    /// 7099a0: stop a music; a held one pauses.
+    fn stop(&mut self, audio: Option<&AudioOutput>, m: u32) {
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        if r.stopping {
+            return;
+        }
+        let Some(e) = &mut r.event else { return };
+        if r.fading {
+            r.frames = 0;
+            r.step = 0.0;
+            r.target = 0.0;
+            r.fading = false;
+        }
+        if e.state() & 8 != 0 {
+            r.playing = false;
+            if r.hold {
+                if !e.paused {
+                    e.paused = true;
+                    Self::apply(audio, e);
+                }
+            } else {
+                Self::halt(audio, e);
+            }
+        }
+    }
+
+    /// 7091b0: the other musics that sound fade out over 0x12 frames.
+    fn fade_others(&mut self, audio: Option<&AudioOutput>, event: u32, m: u32) {
+        if m as usize >= MUSICS {
+            return;
+        }
+        for other in 0..MUSICS as u32 {
+            let r = &self.musics[other as usize];
+            let Some(e) = &r.event else { continue };
+            if other != m && !r.stopping && r.playing && e.volume > 0.0 && !e.paused {
+                self.fade_out(audio, event, other, 0x12);
+            }
+        }
+    }
+
+    /// 709eb0: fade a music out over frames; it stops and is freed at the end.
+    fn fade_out(&mut self, audio: Option<&AudioOutput>, event: u32, m: u32, frames: i32) {
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        if r.event.as_ref().is_some_and(|e| e.state() & 8 != 0) {
+            r.stopping = true;
+            self.volume_over(audio, event, m, frames, 0);
+        }
+    }
+
+    /// 709ff0: a music's volume to `volume` over frames (at once with none).
+    fn volume_over(&mut self, audio: Option<&AudioOutput>, event: u32, m: u32, frames: i32, volume: i32) {
+        let zanarkand_plays = self.musics[0x82].playing;
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        let Some(e) = &r.event else { return };
+        if frames == 0 {
+            r.clear_fade();
+            self.set_volume(audio, m, volume as f32, 1);
+            return;
+        }
+        if e.state() & 8 == 0 {
+            return;
+        }
+        let frames = if event == 0x84 && m == 0x82 && zanarkand_plays && frames > 0x168 {
+            0x168
+        } else if event == 0x15d && m == 0x82 && zanarkand_plays && frames > 0xb4 {
+            0xb4
+        } else if frames > 0x78 {
+            0x78
+        } else {
+            frames
+        };
+        r.frames = frames;
+        r.target = volume as f32;
+        r.step = (volume as f32 - r.level * 127.0) / frames as f32;
+        r.fading = true;
+    }
+
+    /// 709dd0: a music's volume (0–127; kept with `keep` 1); one not playing takes it once it does.
+    fn set_volume(&mut self, audio: Option<&AudioOutput>, m: u32, volume: f32, keep: i32) {
+        let mute = self.mute;
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        let Some(e) = &mut r.event else { return };
+        if !r.playing {
+            r.pending = Some((volume, keep));
+            return;
+        }
+        if keep == 1 {
+            r.kept_volume = volume;
+        }
+        r.pending = None;
+        r.level = if mute { 0.0 } else { volume } / 127.0;
+        e.volume = r.level;
+        Self::apply(audio, e);
+    }
+
+    /// 7096f0: play a music: the others fade out; its event starts when it is ready and silent.
+    fn play(&mut self, _vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32) {
+        if self.musics.get(m as usize).is_none_or(|r| r.event.is_none()) {
+            // (+0x20 = 0: the layer's own flag, read by nothing ported.)
+            return;
+        }
+        self.fade_others(audio, event, m);
+        self.current = m;
+        let r = &mut self.musics[m as usize];
+        if r.fading {
+            r.clear_fade();
+        }
+        if !r.playing {
+            let e = r.event.as_mut().expect("checked above");
+            let state = e.state();
+            if state == 1 {
+                Self::start(audio, e);
+                r.kept_volume = 127.0;
+                r.playing = true;
+            } else {
+                if state & 8 == 0 || event != 0x79 {
+                    self.start_pending = true;
+                    return;
+                }
+                self.stop(audio, m);
+                let r = &mut self.musics[m as usize];
+                Self::start(audio, r.event.as_mut().expect("checked above"));
+                r.kept_volume = 127.0;
+                r.playing = true;
+                r.hold = false;
+            }
+        }
+        self.started(audio, event, m);
+    }
+
+    /// The end of a start (7096f0, 709270): silent when the musics are, or fading in when asked to.
+    fn started(&mut self, audio: Option<&AudioOutput>, event: u32, m: u32) {
+        if self.mute {
+            let r = &mut self.musics[m as usize];
+            r.fade_in = false;
+            r.fade_in_frames = 0;
+            self.set_volume(audio, m, 0.0, 0);
+        }
+        let r = &mut self.musics[m as usize];
+        if r.fade_in && r.fade_in_frames != 0 {
+            let frames = r.fade_in_frames;
+            self.set_volume(audio, m, 0.0, 1);
+            self.volume_over(audio, event, m, frames, 0x7f);
+            let r = &mut self.musics[m as usize];
+            r.fade_in = false;
+            r.fade_in_frames = 0;
+        }
+    }
+
+    /// 708900: an event's music: a held one comes back (faded in over 0x12 frames); another than the current
+    /// one is read and played, fading in over `frames`, the current one fading out over 0x3c.
+    fn event_play(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, event: u32, m: u32, frames: i32) {
+        let Some(r) = self.musics.get_mut(m as usize) else { return };
+        if r.hold {
+            let Some(e) = &mut r.event else {
+                r.hold = false;
+                return;
+            };
+            e.paused = false;
+            Self::apply(audio, e);
+            self.fade_out(audio, event, 0x10, 0x12);
+            self.fade_out(audio, event, 0x8a, 0x12);
+            self.fade_others(audio, event, m);
+            self.current = m;
+            let r = &mut self.musics[m as usize];
+            r.playing = true;
+            r.hold = false;
+            self.set_volume(audio, m, 0.0, 1);
+            self.volume_over(audio, event, m, 0x12, 0x7f);
+        } else if self.current != m {
+            r.fade_in = true;
+            r.fade_in_frames = frames;
+            let current = self.current;
+            self.fade_out(audio, event, current, 0x3c);
+            self.read(vfs, audio, event, m);
+            self.play(vfs, audio, event, m);
+        }
+    }
+
+    /// The layer's update (708e50, then 709270 for the current music), once every 1/30 s.
+    pub fn tick(&mut self, audio: Option<&AudioOutput>, event: u32) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks.is_multiple_of(150) && log::log_enabled!(log::Level::Debug) {
+            let playing: Vec<String> = self
+                .musics
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.playing)
+                .map(|(m, r)| format!("{m:#x} at {:.2}", r.level))
+                .collect();
+            log::debug!(
+                "music: playing {playing:?}; output peak {:.3}",
+                audio.map_or(0.0, AudioOutput::peak)
+            );
+        }
+        for m in 0..MUSICS as u32 {
+            let r = &mut self.musics[m as usize];
+            // The event's end (its callback 707a50) clears the playing flag.
+            if let Some(e) = &mut r.event
+                && e.active
+                && !e.paused
+                && let Some(left) = &mut e.left
+            {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    Self::halt(audio, e);
+                    r.playing = false;
+                }
+            }
+            // 709f20: a volume waiting for the music to play.
+            if let Some((v, keep)) = r.pending
+                && r.event.is_some()
+                && r.playing
+            {
+                self.set_volume(audio, m, v, keep);
+            }
+            let r = &mut self.musics[m as usize];
+            if !r.fading {
+                continue;
+            }
+            let frames = r.frames;
+            r.frames -= 1;
+            if frames < 0 {
+                let target = r.target;
+                self.set_volume(audio, m, target, 1);
+                if self.musics[m as usize].stopping {
+                    self.musics[m as usize].stopping = false;
+                    self.stop(audio, m);
+                    self.free(audio, m);
+                }
+                self.musics[m as usize].clear_fade();
+            } else {
+                let Some(e) = &r.event else { return };
+                if e.state() & 8 != 0 {
+                    let v = (r.step + r.level * 127.0).clamp(0.0, 127.0);
+                    self.set_volume(audio, m, v, 1);
+                }
+            }
+        }
+        // 709270: the current music starts once its event is ready.
+        let m = self.current;
+        if self.start_pending && m != 0 && (m as usize) < MUSICS {
+            let r = &mut self.musics[m as usize];
+            if !r.playing
+                && let Some(e) = &mut r.event
+                && e.state() == 1
+            {
+                Self::start(audio, e);
+                self.start_pending = false;
+                r.kept_volume = 127.0;
+                r.playing = true;
+                self.started(audio, event, m);
+            }
+        }
+    }
+
+    /// Everything stops (the field closes).
+    pub fn close(&mut self, audio: Option<&AudioOutput>) {
+        for r in &mut self.musics {
+            if let Some(e) = &mut r.event {
+                Self::halt(audio, e);
+            }
+            *r = Music::default();
+        }
+        self.current = 0;
+        self.start_pending = false;
+    }
+}
+
+/// A bank's header (the sample data stays in the archive until an event is read).
+fn load_bank(vfs: &Vfs, path: &str) -> Option<Bank> {
+    let size = vfs.size(path)? as usize;
+    let first = vfs.read_range(path, 0, 0x40).ok()?;
+    let len = Bank::header_len(&first).ok()?;
+    let head = vfs.read_range(path, 0, len as u64).ok()?;
+    Bank::parse_header(&head, size).ok()
+}

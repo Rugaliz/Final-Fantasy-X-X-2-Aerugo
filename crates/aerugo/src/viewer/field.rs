@@ -103,6 +103,8 @@ pub struct FieldView {
     import_path: String,
     /// The movie the scripts play, drawn over the field.
     movie: MoviePlayer,
+    /// The remaster's music layer (made with the first field; it plays on across map changes).
+    music: Option<crate::music_layer::MusicLayer>,
     /// The game screen: no developer panels, the scene camera, game message boxes, a pause menu.
     game: bool,
     /// The pause menu is open (game screen).
@@ -311,6 +313,7 @@ impl FieldView {
             save_to_original: false,
             import_path: String::new(),
             movie: MoviePlayer::new(),
+            music: None,
             game: false,
             pause_menu: false,
             quit: false,
@@ -351,6 +354,9 @@ impl FieldView {
 
     pub fn close(&mut self, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         self.movie.close(renderer, audio);
+        if let Some(mut m) = self.music.take() {
+            m.close(audio);
+        }
         if let Some(mut s) = self.session.take() {
             s.phyre.clear(renderer);
         }
@@ -363,7 +369,10 @@ impl FieldView {
             self.session.as_ref().map(|s| (s.event.state.motion_groups.clone(), s.event.path.clone()));
         // The engine's globals outlive the event.
         let globals = self.session.as_ref().map(|s| s.event.state.globals.clone());
+        // The music plays on across an event change.
+        let music = self.music.take();
         self.close(renderer, audio);
+        self.music = music;
         self.error = None;
         let game = game_of(path);
         let mut event = match Event::load(vfs, game, path, self.lang) {
@@ -802,6 +811,13 @@ impl FieldView {
                 analog: false,
             };
             self.tick(input, vfs);
+            // The sound layer: the queue's music commands, then its update (30 times a second, as the game's).
+            if let Some(s) = &mut self.session {
+                let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
+                let event = u32::from(s.event.state.scene.unwrap_or(0));
+                music.run(vfs, audio, event, &mut s.event.state.sound.cmds);
+                music.tick(audio, event);
+            }
         }
         if escape
             && movie_playing
