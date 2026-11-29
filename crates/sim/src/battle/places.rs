@@ -554,9 +554,56 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
             let off = short_of(b, &mut p, w, h, kind & 0x7f != 0xb);
             (p, off)
         }
+        // 3: its escaping place (MsGetChrEscapePos).
+        3 => (escape_place(b, slot), 0.0),
+        // 4 / 5: the called aeon's (DAT c9e8) battle place, or its escaping one (MsBtlGetPos 0).
+        k @ (4 | 5) => {
+            let aeon = usize::from(b.globals.called_aeon);
+            let a = b.records.get(aeon);
+            let (set, kind, index) = (a.u8_at(0x4fc) as i8, a.u8_at(r::KIND) as i8, a.u8_at(0x4fe) as i8);
+            let kind = i32::from(kind) + if k == 5 { 3 } else { 0 };
+            let p = table_place(b, Some(aeon), i32::from(set), kind, i32::from(index)).unwrap_or_else(|| {
+                log::error!("GAP: battle the aeon's place ({set}, {kind}, {index}) is not in the table");
+                [0.0; 4]
+            });
+            (p, 0.0)
+        }
+        // 0xd: its battle place at its ground less a quarter of its height.
+        0xd => {
+            let mut p = battle_place(b, slot);
+            let ground = ground(b, slot);
+            let h = super::natives::chr_height(b, slot);
+            p[1] = (f64::from(ground) - f64::from(h) * 0.25) as f32;
+            (p, 0.0)
+        }
+        // 0xe: its place at its ground.
+        0xe => {
+            let mut p = chr_place(b, slot);
+            p[1] = ground(b, slot);
+            (p, 0.0)
+        }
+        // 0xf: its lead's (+0x14) option point 0xe.
+        0xf => (option_point(b, usize::from(rec.u8_at(0x14)), 0xe), 0.0),
+        // 0x11: 10 ahead of its lead along the lead's facing.
+        0x11 => {
+            let lead = usize::from(rec.u8_at(0x14));
+            let p = chr_place(b, lead);
+            let facing = facing(b, lead).unwrap_or(0.0);
+            (add(p, from_polar(None, facing, 0.0, 10.0)), 0.0)
+        }
         k => {
-            log::error!("GAP: battle move point kind {k:#x} (7a9ac0) is not ported");
+            log::error!(
+                "GAP: battle move point kind {k:#x} (7a9ac0: 9 the attacker's way, 0x12 the summoner's) is not ported"
+            );
             (body_place(b, slot), 0.0)
         }
+    }
+}
+
+/// 794fb0: the record's body's ground (0 without one).
+fn ground(b: &Battle, slot: usize) -> f32 {
+    match b.bodies.get(slot) {
+        Some(body) if slot < r::FULL_SLOTS => body.chr.f32(crate::chr::GROUND),
+        _ => 0.0,
     }
 }
