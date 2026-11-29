@@ -141,7 +141,6 @@ pub fn start(
         called_from: ([0xff; 7], [0xff; 0x11]),
     };
     b.area_id = b.encounter.area_id;
-    log::error!("GAP: battle set-up: the weapon models (MsGetSaveWeaponModel) are not ported");
     // MsBattleExe's 7906a0: the Item and Use lists.
     super::inventory::set_up_lists(&mut b, inputs.tables, save);
     set_records(&mut b, inputs.tables, save);
@@ -189,6 +188,12 @@ fn set_records(b: &mut Battle, tables: &BattleTables, save: &mut [u8]) {
     for slot in 0..r::FULL_SLOTS {
         let rec = b.records.get_mut(slot);
         full_record_defaults(rec, slot, special);
+        // Its weapon records: their ids (+0xe) and the option points they hang on (+0xd).
+        for k in 0..2 {
+            let w = b.records.get_mut(super::bodies::weapon_slot(slot, k));
+            w.set_u16(0xe, slot as u16 + 0x5000 + 0x100 * k as u16);
+            w.set_u8(0xd, 0xe + k as u8);
+        }
     }
     // The front line (save +0x3d58, three slots) and what follows it.
     for i in 0..3 {
@@ -223,7 +228,11 @@ fn set_records(b: &mut Battle, tables: &BattleTables, save: &mut [u8]) {
         set_models(rec, save);
         init_character(&mut b.records, slot, tables, save);
         finish_character(b, tables, save, slot, special);
-        log::trace!("battle slot {slot:#x}: the weapon models are not set (MsGetSaveWeaponModel)");
+        // The weapon records' models (MsGetSaveWeaponModel of the pieces worn, +0x592 / +0x593).
+        for k in 0..2 {
+            let model = super::bodies::equipment_model(save, b.records.get(slot).u8_at(r::WEAPON + k));
+            b.records.get_mut(super::bodies::weapon_slot(slot, k)).set_u32(4, u32::from(model));
+        }
     }
     for slot in 0..r::FULL_SLOTS {
         let aeon = !r::is_monster_slot(slot) && is_aeon(&b.records, slot);

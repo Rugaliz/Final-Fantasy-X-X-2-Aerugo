@@ -1341,11 +1341,9 @@ impl Ctx<'_, '_, '_> {
 
     /// 0x7f0 (92eb70): the slot's weapon shown or hidden (MsGetWeaponHandle, Ch_SetHideEffect).
     pub fn weapon_shown(&mut self, slot: u32, on: u32) {
-        log::error!(
-            "GAP: effect {}: rcef: slot {slot:#x}'s weapon {} (the weapon models are not read)",
-            self.e.magic,
-            if on == 0 { "hidden" } else { "shown" }
-        );
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.weapon_hide_effect(slot as u8, on == 0);
+        }
     }
 
     /// 0x7d4 / 0x7cc / 0x7d8: the body's own palette made (Ch_ClutCreate), its colours scaled and offset

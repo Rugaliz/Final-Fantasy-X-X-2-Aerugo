@@ -283,6 +283,16 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
             b.read_cue.push(super::ReadCueEntry { kind, slot: into, other: into, file, process });
         }
     }
+    // MsBtlReadCueRegistWeapon(the newcomer, both pieces).
+    if b.read_cue.len() < 0x20 {
+        b.read_cue.push(super::ReadCueEntry {
+            kind: super::ReadCueEntry::WEAPONS,
+            slot: into,
+            other: 3,
+            file: 0,
+            process: 0,
+        });
+    }
     if out != 0xff && mode >= 0 {
         b.records.get_mut(i).set_u8(0x716, 1);
         super::turns::insert_input(b, into, 0, 1, 0, out, started);

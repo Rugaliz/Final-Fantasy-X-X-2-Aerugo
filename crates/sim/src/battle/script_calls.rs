@@ -403,12 +403,6 @@ fn ftol(v: f64) -> i32 {
     v.trunc() as i64 as i32
 }
 
-/// The weapon models are not read in battle (MsGetWeapon's handles are none): 793330, MsDetachWeapon and the
-/// weapon fades find no model and do nothing.
-fn no_weapon_models(b: &mut Battle, what: &'static str) {
-    super::natives::gap_once(b, what);
-}
-
 /// 70ca / MsRegSEplay2 (7a0140)(slot, sound): a battle sound that may repeat; its id with bit 31 (0 for none).
 pub(super) fn reg_sound_again(b: &mut Battle, sound: u32) -> u32 {
     if sound == 0 {
@@ -2262,27 +2256,39 @@ fn register_more(n: &mut Natives<Battle>) {
     );
     // 7073(k) / 7074(k): the worker's weapon `k` attached to / taken off its body (793330, MsDetachWeapon);
     // 7123(k): Lulu's (slot 5); 7125: Wakka's first when the worker is slot 4.
-    for id in [0x7073, 0x7074, 0x7123] {
-        n.register(
-            id,
-            call(|b, c| {
-                let _k = c.stack.pop_int();
-                no_weapon_models(
-                    b,
-                    "weapon models (MsGetWeapon, MsAttachWeapon, chr_attach) are not read in battle",
-                );
-                int(0)
-            }),
-        );
-    }
+    // 7073(k) / 7074(k): this record takes its weapon `k` back in its hand (793330) / lets it go
+    // (MsDetachWeapon); 7123(k): slot 5 takes its back; 7125: slot 4, when it is this record, its weapon.
+    n.register(
+        0x7073,
+        call(|b, c| {
+            let k = c.stack.pop_int();
+            let s = usize::from(own_slot(b, c));
+            super::bodies::attach_weapon(b, s, usize::from(k != 0));
+            int(0)
+        }),
+    );
+    n.register(
+        0x7074,
+        call(|b, c| {
+            let k = c.stack.pop_int();
+            let s = usize::from(own_slot(b, c));
+            super::bodies::detach_weapon(b, s, usize::from(k != 0));
+            int(0)
+        }),
+    );
+    n.register(
+        0x7123,
+        call(|b, c| {
+            let k = c.stack.pop_int();
+            super::bodies::attach_weapon(b, 5, usize::from(k != 0));
+            int(0)
+        }),
+    );
     n.register(
         0x7125,
         call(|b, c| {
             if own_slot(b, c) == 4 {
-                no_weapon_models(
-                    b,
-                    "weapon models (MsGetWeapon, MsAttachWeapon, chr_attach) are not read in battle",
-                );
+                super::bodies::attach_weapon(b, 4, 0);
             }
             int(0)
         }),

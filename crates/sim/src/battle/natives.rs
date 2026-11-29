@@ -2856,7 +2856,7 @@ pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, fram
 /// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
 /// 797080: one of a record's four visibility parts (+0x16 + `part`) set; it shows (+0x15) only with all four
 /// (one waiting to, +0x36, then also marks +0x1f; 7fb290 on its model). The record it carries (+0x13) and those that follow it
-/// (+0x43f, with +0x440) follow. The models' own hiding, map ids and body hits are not modelled.
+/// (+0x43f, with +0x440) follow, and its two weapons (with +0x1d).
 pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     let slot = slot & 0xff;
     let has_body = b.bodies.get(slot).is_some();
@@ -2873,12 +2873,12 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     // map id (+0x32), normals (+0x33) and shadow; body hit part 1 follows. A show pending on a record with no
     // body skips this.
     if has_body {
-        log::trace!(
-            "battle slot {slot:#x}: the model {} (Ch_SetHideBattle) is not applied",
-            if shown { "shown" } else { "hidden" }
-        );
         let (map, norm) = (rec.u8_at(r::MAP_ID) as i8, rec.u8_at(0x33) as i8);
         if let Some(body) = b.bodies.get_mut(slot) {
+            // (Ch_SetHideBattle, Ch_SetHideEffect. Not ported: the remaster's one scene, level 0x200f with
+            // effect 0xfa, where a hidden body's battle hide waits in a list for a camera call.)
+            super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_BATTLE);
+            super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_EFFECT);
             super::bodies::set_map_id(&mut body.chr, if shown { i32::from(map) } else { 0 });
             super::bodies::set_calc_norm(&mut body.chr, if shown { i32::from(norm) } else { 0 });
         }
@@ -2898,6 +2898,7 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
             }
         }
     }
+    super::bodies::weapons_visible(b, slot, shown);
 }
 
 fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {

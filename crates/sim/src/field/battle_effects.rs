@@ -432,9 +432,19 @@ impl EffectApi for BattleEngine<'_> {
         crate::battle::effects::battle_list(self.b, kind)
     }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
-        log::trace!(
-            "battle: a body's effect hide {hide} (Ch_SetHideEffect, handle {handle:#x}) is not drawn"
-        );
+        let slot = handle.checked_sub(1).map(|s| s as usize).filter(|&s| s < r::SLOTS);
+        if let Some(body) = slot.and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
+        }
+    }
+    fn detach_weapon(&mut self, slot: u8, k: usize) {
+        crate::battle::bodies::detach_weapon(self.b, usize::from(slot), k);
+    }
+    fn weapon_hide_effect(&mut self, slot: u8, hide: bool) {
+        let body = crate::battle::bodies::weapon_handle(self.b, usize::from(slot), 0);
+        if let Some(body) = body.and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
+        }
     }
     fn chr_effect_level(&self, handle: u32) -> u32 {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |body| body.chr.u32(0x408))

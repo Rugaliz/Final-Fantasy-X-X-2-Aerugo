@@ -251,6 +251,20 @@ pub struct BodySnapshot {
     pub face_layers: Vec<FaceLayer>,
     /// What the shadow manager registers for it when it casts.
     pub caster: Option<CasterSource>,
+    /// The remaster's World for it when the character engine gives it one of its own (a body hung on another:
+    /// a weapon): used in place of the one from its place and facing.
+    pub world: Option<[f32; 16]>,
+}
+
+/// The remaster's World of a body from the character engine's world matrix for it: the engine's matrix in the
+/// remaster's space (x and y negated) without the model's own scale (its size over its motion unit over 100),
+/// which the remaster's models already have.
+fn engine_world(world: &[f32; 16], optpos: Option<&aerugo_sim::field::OptPos>) -> [f32; 16] {
+    let (size, unit) = optpos.map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
+    let s = size / unit * 0.01;
+    let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
+    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1.0 / s)))
+        .to_cols_array()
 }
 
 /// The shown characters of a step, and the ground (the walk mesh's shades).
@@ -284,24 +298,38 @@ impl BodiesSnapshot {
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: a.face_layers.clone(),
                 caster,
+                world: None,
                 path,
             });
         }
         BodiesSnapshot { actors, ground: st.ground.clone() }
     }
 
-    /// The bodies of a running battle (its records' character objects in use, whose records are shown): each at its
-    /// record's place and facing with its motion's pose. Their keys follow the field's workers.
+    /// The bodies of a running battle: its records' character objects in use with no hide bit (+0x180: the
+    /// battle's, the effects'), a full record's once it is shown (+0x38). Each stands at its place and facing
+    /// with its motion's pose; a body hung on another (a weapon in a hand) takes the character engine's world
+    /// matrix for it. Their keys follow the field's workers. (The draw's own test of the hide bits is not
+    /// traced: the bits are what Ch_SetHideBattle and Ch_SetHideEffect set.)
     pub fn of_battle(event: &Event, battle: &aerugo_sim::battle::Battle) -> BodiesSnapshot {
+        use aerugo_sim::battle::records::FULL_SLOTS;
         let st = &event.state;
         let mut actors = Vec::new();
         for (slot, body) in battle.bodies.slots.iter().enumerate() {
             let Some(body) = body else { continue };
             let ch = &body.chr;
             // (The record's shown byte, +0x38: the read processes set it; the scripts' hide natives clear it.)
-            if ch.u8(2) == 0 || battle.records.get(slot)[0x38] == 0 {
+            if ch.u8(2) == 0
+                || ch.u8(0x180) != 0
+                || (slot < FULL_SLOTS && battle.records.get(slot)[0x38] == 0)
+            {
                 continue;
             }
+            let hung = ch.u32(aerugo_sim::chr::PARENT) != 0;
+            let world = match (&body.frame, hung) {
+                (Some(frame), true) => Some(engine_world(&frame.world, body.data.optpos.as_deref())),
+                (None, true) => continue,
+                _ => None,
+            };
             let id = body.model;
             let Some(path) = aerugo_sim::field::model_path(event.game, id) else { continue };
             actors.push(BodySnapshot {
@@ -320,6 +348,7 @@ impl BodiesSnapshot {
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: Vec::new(),
                 caster: None,
+                world,
                 path,
             });
         }

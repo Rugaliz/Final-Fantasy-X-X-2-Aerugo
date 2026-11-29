@@ -205,6 +205,16 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (slot, v);
         log::error!("GAP: 7962b0 (a body's shadow part) has no engine here");
     }
+    /// MsDetachWeapon (793f10)(slot, k): the slot lets its weapon go.
+    fn detach_weapon(&mut self, slot: u8, k: usize) {
+        let _ = (slot, k);
+        log::error!("GAP: MsDetachWeapon has no engine here");
+    }
+    /// 92eb70: the effect-hide bit of the slot's weapon (MsGetWeaponHandle(slot, 0), Ch_SetHideEffect).
+    fn weapon_hide_effect(&mut self, slot: u8, hide: bool) {
+        let _ = (slot, hide);
+        log::error!("GAP: 92eb70 (a weapon's effect hide) has no engine here");
+    }
     /// 7961d0: the slot's body's x and z (MsSetChrPos; its height kept).
     fn set_place_xz(&mut self, slot: u8, x: f32, z: f32) {
         let _ = (slot, x, z);

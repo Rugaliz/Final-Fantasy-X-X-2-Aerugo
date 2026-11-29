@@ -56,17 +56,26 @@ pub struct Body {
 #[derive(Debug, Clone, Default)]
 pub struct Bodies {
     pub slots: Vec<Option<Body>>,
+    /// A record whose body is another record's (a weapon with a full record of its own: the record, the weapon's
+    /// record).
+    pub aliases: Vec<(usize, usize)>,
     pub groups: Groups,
     /// The motion speed table (DAT 112a954, MsSetMotBinAddress) is missing: reported once.
     speed_table_reported: bool,
 }
 
 impl Bodies {
+    /// The slot the body of record `slot` is kept at.
+    pub fn slot_of(&self, slot: usize) -> usize {
+        self.aliases.iter().find(|&&(from, _)| from == slot).map_or(slot, |&(_, to)| to)
+    }
+
     pub fn get(&self, slot: usize) -> Option<&Body> {
-        self.slots.get(slot).and_then(Option::as_ref)
+        self.slots.get(self.slot_of(slot)).and_then(Option::as_ref)
     }
 
     pub fn get_mut(&mut self, slot: usize) -> Option<&mut Body> {
+        let slot = self.slot_of(slot);
         self.slots.get_mut(slot).and_then(Option::as_mut)
     }
 }
@@ -135,6 +144,340 @@ pub fn set_shadow_part_all(b: &mut Battle, slot: usize, part: usize, v: u8) {
     }
 }
 
+/// The model of a worn piece of equipment (MsGetSaveWeaponModel 7abdc0: the save's equipment record's +0xc;
+/// 0 for none). The two special equipment tables (indexes 0x7nnn and 0xbnnn) are not read.
+pub fn equipment_model(save: &[u8], equipment: u8) -> u16 {
+    if equipment == 0xff {
+        return 0;
+    }
+    let index = usize::from(equipment);
+    let index = if index < crate::items::EQUIPMENT_SLOTS { index } else { 0 };
+    let at = crate::items::offset::EQUIPMENT + index * crate::items::EQUIPMENT_SIZE + 0xc;
+    save.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// MsGetWeapon (795b10): a slot's weapon records are short records, 0x1f + slot for its weapon (`k` 0) and
+/// 0x3e + slot for its armour piece (`k` 1); a weapon's body is that record's.
+pub fn weapon_slot(slot: usize, k: usize) -> usize {
+    super::script_calls::weapon_slot(slot as u32, k)
+}
+
+/// MsGetWeaponSpecial (795bb0): the full record a slot's weapon also has (Wakka's ball 0x1c, Lulu's doll 0x1d,
+/// slot 0xe's 0x1e): that record's body is the weapon's.
+pub fn weapon_special(slot: usize, k: usize) -> Option<usize> {
+    match (slot, k) {
+        (4, 0) => Some(0x1c),
+        (5, 0) => Some(0x1d),
+        (0xe, 0) => Some(0x1e),
+        _ => None,
+    }
+}
+
+/// The hide bits of a body (+0x180): Ch_SetHideEffect's and Ch_SetHideBattle's (82b2a0, 82b260).
+pub const HIDE_EFFECT: u8 = 2;
+pub const HIDE_BATTLE: u8 = 0x10;
+
+/// chr_set_hide_bits (82ba30): the body's hide bits `bits` set or cleared (clearing also sets +0x820 bit 2);
+/// whether one was set before.
+pub fn set_hide_bits(chr: &mut crate::chr::Chr, on: bool, bits: u8) -> bool {
+    let v = chr.u8(0x180);
+    if on {
+        chr.set_u8(0x180, v | bits);
+    } else {
+        let w = chr.u32(0x820) | 4;
+        chr.set_u32(0x820, w);
+        chr.set_u8(0x180, v & !bits);
+    }
+    v & bits != 0
+}
+
+/// MsGetWeaponHandle (795b40): the slot's weapon body `k` — its weapon record's, or for a record that leads
+/// others (+0x440) and has none, the `k`th record following it (+0x43f; the last when there are fewer).
+pub fn weapon_handle(b: &Battle, slot: usize, k: usize) -> Option<usize> {
+    let w = weapon_slot(slot & 0xff, k);
+    if b.bodies.get(w).is_some() || b.records.get(w).u8_at(0x440) == 0 {
+        return b.bodies.get(w).map(|_| w);
+    }
+    let mut found = None;
+    let mut n = 0;
+    for s in 0..r::FULL_SLOTS {
+        if usize::from(b.records.get(s).u8_at(0x43f)) == slot & 0xff {
+            found = b.bodies.get(s).map(|_| s);
+            n += 1;
+            if k < n {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// MsBtlReadCueRegistWeapon (7ad470)(slot, `mask`): the reads of the slot's weapon models (bit 0 the weapon,
+/// bit 1 the armour piece; none for model 0) — the chr data, then for a model with a motion file of its own
+/// (7ad130's list; the weapon record's +8 is that model, else 0) the file — ending in the weapon's registering
+/// (processes 4 and 5).
+pub fn cue_weapons(b: &mut Battle, save: &[u8], slot: usize, mask: u32) {
+    for k in 0..2 {
+        if mask >> k & 1 == 0 {
+            continue;
+        }
+        let model = equipment_model(save, b.records.get(slot).u8_at(r::WEAPON + k));
+        if model == 0 {
+            continue;
+        }
+        let w = weapon_slot(slot, k);
+        let own_motions = crate::traced_tables::WEAPON_MOTION_MODELS.contains(&model);
+        b.records.get_mut(w).set_u32(8, if own_motions { u32::from(model) } else { 0 });
+        let entry = |kind, process| super::ReadCueEntry {
+            kind,
+            slot: w as u8,
+            other: slot as u8,
+            file: model,
+            process,
+        };
+        let entries =
+            if own_motions { vec![entry(0, 0), entry(2, 4 + k as u8)] } else { vec![entry(0, 4 + k as u8)] };
+        for e in entries {
+            if b.read_cue.len() < 0x20 {
+                b.read_cue.push(e);
+            }
+        }
+    }
+}
+
+/// MsBtlWeaponRegist (7938e0)(slot, `keep`, `k`): the slot's weapon body for the piece the record wears
+/// (+0x592 + k; a body of another model is let go first; `data` the model's when it was read), the weapon
+/// record's engine set-up (796f70: off the walk mesh, height mode 1), the record's weapon flag (+0x4b5) and the
+/// weapon hung on the slot's body (793330). A weapon with a full record of its own (MsGetWeaponSpecial) is that
+/// record's body too: the record is carried by the slot (+0x13 / +0x14), shown, and with a motion file starts
+/// motions 0x27 and 0; slot 0xe's stands at its own battle place and is not hung. A weapon whose owner's weapons
+/// are not shown (+0x1d) is hidden. Not ported: the model packet's rebuild (793d90), the weapon's push weight
+/// (Ch_SetWeight), a new weapon's shade fading in over 8 frames (chr_set_shade_a), the weapon's ET status entry
+/// (Ch_Allocate's op_et_monster_init) and, without `keep`, the weapon effects' attributes (79ed40).
+pub fn register_weapon(
+    b: &mut Battle,
+    save: &[u8],
+    slot: usize,
+    keep: bool,
+    k: usize,
+    data: Option<(u16, ModelData)>,
+) {
+    if b.bodies.slots.len() < r::SLOTS {
+        b.bodies.slots.resize(r::SLOTS, None);
+    }
+    let w = weapon_slot(slot, k);
+    let model = equipment_model(save, b.records.get(slot).u8_at(r::WEAPON + k));
+    if b.records.get(w).u32_at(4) != u32::from(model) {
+        b.records.get_mut(w).set_u32(4, u32::from(model));
+        b.bodies.slots[w] = None;
+    }
+    b.records.get_mut(w).set_u8(0x3a, 0);
+    let mut new = false;
+    if b.bodies.slots[w].is_none() {
+        if model == 0 {
+            return;
+        }
+        let Some((_, data)) = data.filter(|(m, _)| *m == model) else {
+            log::error!("GAP: battle slot {slot:#x}'s weapon {k}: model {model:#x} was not read");
+            return;
+        };
+        new = true;
+        let player = Player::new(data.joints);
+        let chr = crate::chr::Chr::allocate(model, data.block);
+        b.bodies.slots[w] = Some(Body {
+            model,
+            chr,
+            data,
+            player,
+            joints: None,
+            frame: None,
+            org: None,
+            part_alpha: Vec::new(),
+            part_hidden: Vec::new(),
+        });
+    }
+    let special = weapon_special(slot, k);
+    let mut hung = true;
+    // (+0x2b, +0x2e, +0x32, +0x34 of the weapon's records.)
+    let (mut on, mut gravity) = (0u8, 1u8);
+    if let Some(sp) = special {
+        b.bodies.aliases.retain(|&(from, _)| from != sp);
+        b.bodies.aliases.push((sp, w));
+        match sp {
+            0x1c => gravity = 0,
+            0x1d => on = 1,
+            _ => {
+                let rec = b.records.get_mut(sp);
+                rec.set_u16(0x4fc, 0xe00);
+                rec.set_u8(0x4fe, slot as u8);
+                for i in 0..3 {
+                    let v = rec.u8_at(0x4fc + i);
+                    rec.set_u8(0x509 + i, v);
+                }
+                let p = super::places::battle_place(b, sp);
+                super::places::reset_body_place(b, sp, p);
+                let (d0, d1) = (b.records.get(slot).f32_at(0x514), b.records.get(slot).f32_at(0x518));
+                let rec = b.records.get_mut(sp);
+                rec.set_f32(0x514, d0);
+                rec.set_f32(0x518, d1);
+                let f = super::places::battle_facing(b.records.get(sp));
+                super::places::set_facing(b, sp, f);
+                hung = false;
+                on = 1;
+            }
+        }
+        b.records.get_mut(slot).set_u8(0x13, sp as u8);
+        let rec = b.records.get_mut(sp);
+        rec.set_u8(0x14, slot as u8);
+        rec.set_u8(0x12, 1);
+        rec.set_u8(0x15, 1);
+        rec.set_u8(0x2b, on);
+        rec.set_u8(0x2e, on);
+        rec.set_u8(r::MAP_ID, on);
+        rec.set_u8(r::GRAVITY_MODE, gravity);
+        set_mot_bin_address(b, sp);
+        if let Some(body) = b.bodies.get_mut(sp) {
+            body.chr.set_u32(0x18c, sp as u32);
+        }
+        if b.records.get(w).u32_at(8) != 0 {
+            b.records.get_mut(sp).set_u8(r::DISPLAY_READY, 1);
+            for motion in [0x27, 0] {
+                b.motion_requests.push(super::moves::Deferred::Motion(super::moves::MotionRequest {
+                    slot: sp as u8,
+                    motion,
+                    wait: false,
+                    command_wait: 0,
+                    mode: 1,
+                }));
+            }
+        }
+    }
+    let rec = b.records.get_mut(w);
+    rec.set_u8(0x2b, on);
+    rec.set_u8(0x2e, on);
+    rec.set_u8(r::MAP_ID, on);
+    rec.set_u8(r::GRAVITY_MODE, gravity);
+    body_setup(b, w);
+    b.records.get_mut(slot).set_u8(0x4b5, u8::from(hung));
+    let shown = hung && b.records.get(slot).u8_at(0x1d) != 0;
+    if shown {
+        if new {
+            log::trace!("battle slot {slot:#x}'s weapon {k}: its shade's fade-in is not drawn");
+        }
+    } else if let Some(body) = b.bodies.get_mut(w) {
+        set_hide_bits(&mut body.chr, true, HIDE_BATTLE);
+        set_hide_bits(&mut body.chr, true, HIDE_EFFECT);
+    }
+    attach_weapon(b, slot, k);
+    if !keep {
+        log::trace!("battle slot {slot:#x}: the weapon effects' attributes (79ed40) are not set");
+    }
+}
+
+/// chr_attach (832630)(the body of `slot`, the body of `parent`, `key`): the body hangs on its parent (+0x19c
+/// the parent's handle, slot + 1; +0x1b8 the parent's +0x190) at the element of the parent's option point `key`
+/// (+0x1a0 the element, +0x1a4 the offset; element 0 and (0, 0, 0, 1) for none); with no parent it hangs on
+/// nothing (+0x19c 0, +0x1b8 −1).
+pub fn chr_attach(b: &mut Battle, slot: usize, parent: Option<usize>, key: u32) {
+    let Some(p) = parent.and_then(|p| b.bodies.get(p).map(|body| (p, body))) else {
+        if let Some(body) = b.bodies.get_mut(slot) {
+            body.chr.set_u32(crate::chr::PARENT, 0);
+            body.chr.set_u32(0x1b8, 0xffff_ffff);
+        }
+        return;
+    };
+    let (parent, p) = p;
+    let tag = p.chr.u32(0x190);
+    let (elem, off) = p
+        .data
+        .optpos
+        .as_ref()
+        .and_then(|o| o.element(key))
+        .map_or((0, [0.0, 0.0, 0.0, 1.0]), |(e, off, _)| (e, off));
+    let Some(body) = b.bodies.get_mut(slot) else { return };
+    let c = &mut body.chr;
+    c.set_u32(crate::chr::PARENT, parent as u32 + 1);
+    c.set_u32(0x1b8, tag);
+    c.set_i32(0x1a0, elem);
+    for (i, v) in off.into_iter().enumerate() {
+        c.set_f32(0x1a4 + 4 * i as u32, v);
+    }
+}
+
+/// MsAttachWeapon (795c00)(slot, on): slot 6 with battle model 7 shows or hides part 1 of its body.
+fn weapon_part(b: &mut Battle, slot: usize, hide: i32) {
+    if slot == 6 && b.records.get(6).u32_at(r::MODEL) == 7 && b.bodies.get(6).is_some() {
+        super::script_calls::model_set_hide(b, 6, 1, hide);
+    }
+}
+
+/// 793330: the slot's weapon `k` back in its hand — hung on the slot's body at the weapon record's mount (+0xd:
+/// option point 0xe, 0xf for the armour piece), when the slot has its weapons (+0x4b5); a weapon let go before
+/// (+0x4b6 + k) is taken back (Lulu's doll then turns to its place, 795eb0, its record's +0x420 2). Whether.
+pub fn attach_weapon(b: &mut Battle, slot: usize, k: usize) -> bool {
+    let w = weapon_slot(slot, k);
+    if b.bodies.get(w).is_none() || b.bodies.get(slot).is_none() || b.records.get(slot).u8_at(0x4b5) == 0 {
+        return false;
+    }
+    weapon_part(b, slot, 1);
+    let mount = u32::from(b.records.get(w).u8_at(0xd));
+    chr_attach(b, w, Some(slot), mount);
+    if b.records.get(slot).u8_at(0x4b6 + k) != 0 {
+        b.records.get_mut(slot).set_u8(0x4b6 + k, 0);
+        if slot == 5
+            && let Some(sp) = weapon_special(5, k)
+        {
+            let frames = super::natives::get_stat(b, 5, 0xdb, -13);
+            super::moves::turn(b, 5, 1, 0, 0xff, frames, 0);
+            b.records.get_mut(sp).set_u8(0x420, 2);
+        }
+    }
+    true
+}
+
+/// MsDetachWeapon (793f10)(slot, `k`): the slot lets its weapon go — the weapon's own record takes the slot's
+/// +0x49c, the weapon is marked let go (+0x4b6 + k), hangs on nothing and stays where the mount was (the slot's
+/// option point, Ch_OptposGet) facing as the slot's body does. Whether.
+pub fn detach_weapon(b: &mut Battle, slot: usize, k: usize) -> bool {
+    if let Some(sp) = weapon_special(slot, k) {
+        let v = b.records.get(slot).u32_at(0x49c);
+        b.records.get_mut(sp).set_u32(0x49c, v);
+    }
+    let w = weapon_slot(slot, k);
+    if b.bodies.get(w).is_none() || b.records.get(slot).u8_at(0x4b5) == 0 {
+        return false;
+    }
+    b.records.get_mut(slot).set_u8(0x4b6 + k, 1);
+    weapon_part(b, slot, 0);
+    let mount = usize::from(b.records.get(w).u8_at(0xd));
+    let p = super::places::option_point(b, slot, mount);
+    let facing = super::places::facing(b, slot).unwrap_or(0.0);
+    chr_attach(b, w, None, 0);
+    if let Some(body) = b.bodies.get_mut(w) {
+        body.chr.set_pos([p[0], p[1], p[2]]);
+    }
+    super::places::set_facing(b, w, facing);
+    true
+}
+
+/// 797080's end: the slot's two weapons follow its visibility — shown with the slot (+0x15) and its weapons
+/// (+0x1d): the battle's and the effects' hide bits off, the weapon record's walk mesh (+0x32) and normals
+/// (+0x33), its body hit part 1 on; else hidden, off the walk mesh, no normals, body hit part 1 off.
+pub fn weapons_visible(b: &mut Battle, slot: usize, shown: bool) {
+    let shown = shown && b.records.get(slot).u8_at(0x1d) != 0;
+    for k in 0..2 {
+        let w = weapon_slot(slot, k);
+        let (map, norm) = (b.records.get(w).u8_at(r::MAP_ID) as i8, b.records.get(w).u8_at(0x33) as i8);
+        let Some(body) = b.bodies.get_mut(w) else { continue };
+        set_hide_bits(&mut body.chr, !shown, HIDE_BATTLE);
+        set_hide_bits(&mut body.chr, !shown, HIDE_EFFECT);
+        set_map_id(&mut body.chr, if shown { i32::from(map) } else { 0 });
+        set_calc_norm(&mut body.chr, if shown { i32::from(norm) } else { 0 });
+        set_shadow_part(b, w, 1, if shown { 0xff } else { 0 });
+        set_body_hit(b, w, 1, i32::from(shown));
+    }
+}
+
 /// Ch_EnMapID: the body follows the walk mesh (+0x194 bit 0x80 clear, bit 0x40000 set) with bit 0 of `on`, else
 /// not (bit 0x80 set, 0x40000 clear, the ground normal (0, −1, 0)).
 pub fn set_map_id(chr: &mut crate::chr::Chr, on: i32) {
@@ -193,8 +536,8 @@ fn body_setup(b: &mut Battle, slot: usize) {
 /// speed (+0x400) and its battle facing (+0x514 / +0x518) go to the body, its speed 0 (82b840), the engine
 /// set-up (796f70). Sizes, weights, shading, visibility and the motion speed table are not ported.
 pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
-    if b.bodies.slots.len() < r::FULL_SLOTS {
-        b.bodies.slots.resize(r::FULL_SLOTS, None);
+    if b.bodies.slots.len() < r::SLOTS {
+        b.bodies.slots.resize(r::SLOTS, None);
     }
     let new = b.bodies.get(slot).is_none();
     if new {
@@ -518,8 +861,9 @@ pub fn set_motion_now(b: &mut Battle, slot: usize, number: i32) {
     let rec = b.records.get(slot);
     let translated = motion_number(rec, number);
     let set = rec.u8_at(r::MOTION_SET) as i8;
+    let at = b.bodies.slot_of(slot);
     let groups = &b.bodies.groups;
-    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return };
+    let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return };
     body.chr.set_u32(0x730, 1);
     body.chr.set_u8(0x736, 0);
     body.chr.set_u16(0x728, 0);
@@ -549,8 +893,9 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     }
     let set = rec.u8_at(r::MOTION_SET) as i8;
     let blends = rec.u32_at(0x4ac) & 0x80 == 0;
+    let at = b.bodies.slot_of(slot);
     let groups = &b.bodies.groups;
-    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return 1 };
+    let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return 1 };
     body.player.stop();
     if let Some(id) = motion_id(&body.data, set, translated) {
         body.player.set_motion(groups, body.model, &body.data.relations, id);
@@ -562,7 +907,7 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     }
     let last = u32::from(b.records.get(slot).u8_at(r::MOTION_NUMBER));
     let blend = if number & 0x8000 == 0 { motion_blend(b, slot, translated as u32, last) } else { 0 };
-    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return 1 };
+    let Some(body) = b.bodies.get_mut(slot) else { return 1 };
     set_hokan(&mut body.player, blend);
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x405) != 0 {
@@ -621,8 +966,9 @@ pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
     }
     let set = b.records.get(s).u8_at(r::MOTION_SET) as i8;
     let blends = b.records.get(s).u32_at(0x4ac) & 0x80 == 0;
+    let at = b.bodies.slot_of(s);
     let groups = &b.bodies.groups;
-    let Some(body) = b.bodies.slots.get_mut(s).and_then(Option::as_mut) else { return 0 };
+    let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return 0 };
     body.player.stop();
     if let Some(id) = motion_id(&body.data, set, number as i32) {
         body.player.set_motion(groups, body.model, &body.data.relations, id);
@@ -635,7 +981,7 @@ pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
     }
     let last = u32::from(b.records.get(s).u8_at(r::MOTION_NUMBER));
     let blend = if motion & 0x8000 == 0 { motion_blend(b, s, number, last) } else { 0 };
-    let Some(body) = b.bodies.slots.get_mut(s).and_then(Option::as_mut) else { return 0 };
+    let Some(body) = b.bodies.get_mut(s) else { return 0 };
     set_hokan(&mut body.player, blend);
     let length = body.player.sequence_length();
     let rec = b.records.get_mut(s);

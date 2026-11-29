@@ -733,6 +733,9 @@ pub const AEON_ENTRANCES: [[u8; 16]; 10] = [
 pub const TIDUS_TECHNIQUES: [u16; 4] = [0x3060, 0x3061, 0x3062, 0x3063];
 pub const TIDUS_TECHNIQUE_USES: [u32; 4] = [0, 10, 30, 80];
 
+/// The weapon models with a motion file of their own (c43984, 7ad130).
+pub const WEAPON_MOTION_MODELS: [u16; 7] = [0x4033, 0x4034, 0x4035, 0x4036, 0x4037, 0x4038, 0x3017];
+
 /// MsChrSEplay2's sound tables (c42550 the party's, c42598 the others', c425e0 slots 0x14-0x1b's): by sound
 /// number, the low byte a sound and the high bits how it picks (0x100 / 0x200 a four / two step counter, 0x400 /
 /// 0x800 DAT c9ce, 0x1000 the voice table, 0x2000 a plain id).

@@ -2743,8 +2743,8 @@ pub fn run(
         }
         // ope_weapon_shadow (85): 2 the body's after-image (op_et_weapon_afterimage; its id at +0xa8; instance 0
         // counts it at its header +0x38), 3 that after-image ends (MsResetAfterImage), 6 / 7 shadow part 2 of the
-        // body 2 / 0 (7962b0). The weapon trail's buffers (0, 1: op_2point_shadow) and the weapons' detaching
-        // (4, 5: the weapon models) are the renderer's and the weapon models'.
+        // body 2 / 0 (7962b0), 4 / 5 the slot lets its weapon / armour piece go (MsDetachWeapon). The weapon
+        // trail's buffers (0, 1: op_2point_shadow) are the renderer's.
         0x85 => {
             let slot = m.u8(obj + object::TARGET);
             match word >> 12 {
@@ -2786,10 +2786,12 @@ pub fn run(
                     pc + 2
                 }
                 4 | 5 => {
-                    log::error!(
-                        "GAP: ET opcode 85 {:x}: detaching a weapon (MsDetachWeapon: the weapon models)",
-                        word >> 12
-                    );
+                    // MsDetachWeapon(the slot, the weapon / the armour piece), for slots up to 7.
+                    if slot <= 7
+                        && let Some(a) = api.as_deref_mut()
+                    {
+                        a.detach_weapon(slot, usize::from(word >> 12 == 5));
+                    }
                     pc + 2
                 }
                 _ => pc,

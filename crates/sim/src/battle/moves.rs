@@ -718,7 +718,7 @@ pub fn move_all(b: &mut Battle) {
             let carrier = rec.u8_at(0x43f);
             if b.bodies.get(slot).is_some() && carrier != 0xff {
                 let key = u32::from(rec.u8_at(0x441));
-                chr_attach(b, slot, usize::from(carrier), key);
+                super::bodies::chr_attach(b, slot, Some(usize::from(carrier)), key);
             }
             motion_process(b, slot);
         }
@@ -745,34 +745,6 @@ pub fn move_all(b: &mut Battle) {
                 }
             }
         }
-    }
-}
-
-/// chr_attach (832630)(chr, parent, key): the body hangs on its parent (+0x19c the parent's handle, slot + 1;
-/// +0x1b8 the parent's +0x190) at the element of the parent's option point `key` (Ch_OptposGetElement: +0x1a0
-/// the element, +0x1a4 the offset; element 0 and (0, 0, 0, 1) for none).
-fn chr_attach(b: &mut Battle, slot: usize, parent: usize, key: u32) {
-    let Some(p) = b.bodies.get(parent) else {
-        if let Some(body) = b.bodies.get_mut(slot) {
-            body.chr.set_u32(crate::chr::PARENT, 0);
-            body.chr.set_u32(0x1b8, 0xffff_ffff);
-        }
-        return;
-    };
-    let v190 = p.chr.u32(0x190);
-    let (elem, off) = p
-        .data
-        .optpos
-        .as_ref()
-        .and_then(|o| o.element(key))
-        .map_or((0, [0.0, 0.0, 0.0, 1.0]), |(e, off, _)| (e, off));
-    let Some(body) = b.bodies.get_mut(slot) else { return };
-    let c = &mut body.chr;
-    c.set_u32(crate::chr::PARENT, parent as u32 + 1);
-    c.set_u32(0x1b8, v190);
-    c.set_i32(0x1a0, elem);
-    for (k, v) in off.into_iter().enumerate() {
-        c.set_f32(0x1a4 + 4 * k as u32, v);
     }
 }
 
@@ -1014,10 +986,8 @@ pub fn damage_motion(b: &mut Battle, slot: usize, kind: i32, mode: u8) -> Vec<Mo
             if s == 5 {
                 out.push(request(0x1d, 0, true));
             }
-            super::natives::gap_once(
-                b,
-                "the weapon models (793330: a weapon shown or hidden) are not ported",
-            );
+            // (793330: the weapon back in the hand.)
+            super::bodies::attach_weapon(b, s, 0);
         }
         out.push(request(s, 0x38, true));
         b.records.get_mut(s).set_u8(0x508, 0);

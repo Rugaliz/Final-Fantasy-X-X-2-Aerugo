@@ -267,6 +267,12 @@ pub struct ReadCueEntry {
     pub process: u8,
 }
 
+impl ReadCueEntry {
+    /// Not one of the original's kinds: MsBtlReadCueRegistWeapon(`slot`, the mask `other`) asked where the save
+    /// was not at hand; the reader puts its entries in this one's place.
+    pub const WEAPONS: u8 = 0x80;
+}
+
 /// A battle.
 #[derive(Debug, Clone)]
 pub struct Battle {

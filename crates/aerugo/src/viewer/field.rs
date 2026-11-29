@@ -1531,7 +1531,7 @@ impl FieldView {
             REPORTED.call_once(|| {
                 log::error!(
                     "GAP: a battle's bodies are drawn at their records' places with their motions' poses: their \
-                     shade and colours, part alphas, weapons, shadows and effects are not"
+                     shade and colours, part alphas and hidden parts, shadows and effects are not"
                 );
             });
         }
@@ -1680,7 +1680,10 @@ impl FieldView {
             // colour is also its shade colour.
             let rgb = a.rgb;
             let k = shade * 0.85 + 0.15;
-            let world = crate::phyre::field::character_world(drawn, yaw);
+            let world = match &a.world {
+                Some(w) => Mat4::from_cols_array(w),
+                None => crate::phyre::field::character_world(drawn, yaw),
+            };
             let (parts, all_skinned) = match &a.rig {
                 Some(r) => (rig_parts(r, pose.as_ref(), world), r.skinned.iter().all(|&s| s)),
                 None => (Vec::new(), false),
