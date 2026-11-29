@@ -232,7 +232,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
             && (super::ego_files::burst_a_values(magic).is_some()
                 || super::ego_files::burst_b_values(magic).is_some()
                 || super::ego_files::burst_c_values(magic).is_some()
-                || super::ego_files::burst_d_values(magic).is_some()) =>
+                || super::ego_files::burst_d_values(magic).is_some()
+                || super::ego_files::burst_e_values(magic).is_some()) =>
         {
             Dll::Task
         }
@@ -966,7 +967,7 @@ impl Ctx<'_, '_, '_> {
 
     /// MsGetChrCenterPos (0x5b8, `part` 0.5) / MsGetChrTopPos (0xa64, 1.0): the slot's body's place raised by
     /// that part of its height (half for every body kept at a height (+0x505) or in a special formation).
-    fn centre_place(&self, slot: u8, part: f64) -> [f32; 4] {
+    pub fn centre_place(&self, slot: u8, part: f64) -> [f32; 4] {
         let Some(api) = self.h.api.as_deref() else { return [0.0; 4] };
         let mut p = api.home_place_now(slot);
         let part = if api.height_mode(slot) == 0 && !api.formation_special() { part } else { 0.5 };
