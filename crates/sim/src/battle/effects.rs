@@ -251,6 +251,7 @@ pub fn free(b: &mut Battle, slot: usize) -> Option<bool> {
         rec.set_u8(0xdfe, 0);
     }
     if let Some(p) = b.programs[slot].take() {
+        b.globals.effect_switch = b.globals.effect_switch_kept;
         log::trace!("battle: the effect's sound stream stop (SndStopBattleStream) has nothing playing");
         b.program_calls.push(ProgramCall::Stop(p));
         b.magic_file = None;
@@ -916,7 +917,9 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
     if has_program(b, slot) {
         let rec = b.records.get_mut(slot);
         rec.set_u8(r::EFFECT_STATE, state::PROGRAM);
-        log::trace!("battle: DAT a8fd / a8fc (kept around an effect program) are not modelled");
+        // The effect switch (DAT a8fc) is kept (a8fd) and off while the program runs; MsEffectFree puts it back.
+        b.globals.effect_switch_kept = b.globals.effect_switch;
+        b.globals.effect_switch = 0;
         let count = rec.u16_at(0xe1c);
         let id = effect_attribute(count, 2, s);
         rec.set_u16(0xe1c, count.wrapping_add(1));

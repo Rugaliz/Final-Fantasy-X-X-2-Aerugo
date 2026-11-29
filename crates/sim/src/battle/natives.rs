@@ -184,6 +184,10 @@ pub struct BattleGlobals {
     pub stones_broken: u32,
     /// Between commands (DAT ca0a: MsMagicEffectEnd sets it, MsBtlReadManage clears it).
     pub between_commands: bool,
+    /// The effect switch as it was when a program started (DAT a8fd).
+    pub effect_switch_kept: u8,
+    /// The effect switch as the cameras last took it (DAT 11334c8, −1 at the start: 792200).
+    pub camera_switch_applied: i32,
     /// An aeon's return waits for the front line's falls (DAT ca14: MsEffectStart's state 1 sets it).
     pub return_wait: bool,
     /// A record on the field holds its turn (DAT c9ea, 7af2b0 each frame).
@@ -342,6 +346,8 @@ impl Default for BattleGlobals {
             stone_queue: Vec::new(),
             stones_broken: 0,
             between_commands: false,
+            effect_switch_kept: 0,
+            camera_switch_applied: -1,
             return_wait: false,
             regen_hold: false,
             end_state: 1,

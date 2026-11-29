@@ -107,6 +107,23 @@ impl CamHost for Battle {
     }
 }
 
+/// 7921c0 (each battle frame, with the camera island the battle's): when the effect switch (DAT a8fc) changed
+/// since the last time (DAT 11334c8, −1 at the battle's start), every camera record's four sub-cameras are held
+/// (+0xc68 + sub · 8 + 5) by its bit 0.
+pub fn effect_switch_to_cameras(b: &mut Battle) {
+    let v = i32::from(b.globals.effect_switch);
+    if b.globals.camera_switch_applied == v {
+        return;
+    }
+    for rec in 0..3 {
+        for sub in 0..4 {
+            let at = crate::event_camera::RECORDS + rec * crate::event_camera::RECORD + 0xc68 + sub * 8 + 5;
+            b.cam.set_u8(at, (v & 1) as u8);
+        }
+    }
+    b.globals.camera_switch_applied = v;
+}
+
 /// The camera's frame step on the battle (after its scripts): the records' cameras, then each screen slot.
 pub fn frame(b: &mut Battle) {
     b.with_env(-1, &mut |cam, world| {

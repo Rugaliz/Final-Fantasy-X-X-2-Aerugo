@@ -3216,6 +3216,7 @@ impl Event {
             {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
+                crate::battle::camera::effect_switch_to_cameras(battle);
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // The battle events the frame's natives asked for (703c).
                 crate::battle::commands::pending_events(scripts, battle);
