@@ -144,6 +144,9 @@ pub struct BattleTables {
     /// ctb_base (kernel file 0xb, not localized): by agility − 1, +0 the ticks of a turn, +1 the range of the
     /// first turn's random head start.
     pub ctb_base: KernelTable,
+    /// The motion speed table (battle/mot/mot.bin, the battle file set's 0x1e; DAT 112a954): the blends between
+    /// motions by model kind (MsSetMotBinAddress, MsMotionSpeedSetNormal).
+    pub motion_speeds: Option<Vec<u8>>,
 }
 
 impl BattleTables {
@@ -166,6 +169,7 @@ impl BattleTables {
                 vfs.read("ffx_ps2/ffx/master/jppc/battle/kernel/ctb_base.bin").ok()?,
             )
             .ok()?,
+            motion_speeds: vfs.read("ffx_ps2/ffx/master/jppc/battle/mot/mot.bin").ok(),
         }))
     }
 }

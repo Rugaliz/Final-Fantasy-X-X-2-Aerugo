@@ -3744,13 +3744,16 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(super::hits::damage_result(b, t, u).0)
         }),
     );
-    // 7084: the record's after-image (+0xea8, MsResetAfterImage) is not ported.
+    // 7084: the worker's record's after-image ends (788e30: MsResetAfterImage of +0xea8, the bind's owner
+    // +0xb0 bit 15; +0xea8 cleared).
     n.register(
         0x7084,
         call(|b, c| {
             let slot = usize::from(own_slot(b, c));
-            if has_record(slot) && b.records.get(slot).u32_at(0xea8) != 0 {
-                log::error!("GAP: battle after-images (MsResetAfterImage) are not ported");
+            let id = b.records.get(slot).u32_at(0xea8);
+            if id != 0 {
+                b.et_calls.push(crate::et::status::EtCall::BindFlags(id, 0x8000));
+                b.records.get_mut(slot).set_u32(0xea8, 0);
             }
             Value::Int(0)
         }),
@@ -3867,12 +3870,7 @@ pub fn register(n: &mut Natives<Battle>) {
                 let rec = b.records.get_mut(usize::from(slot));
                 rec.set_f32(r::HEIGHT_OFFSET, distance);
                 rec.set_u8(r::HEIGHT_MODE, kind as u8);
-                // 7ab300: mode 1 has no height; mode 0 needs the model's height (MsSetChrHeight).
-                match kind as u8 {
-                    1 => rec.set_u32(r::HEIGHT, 0),
-                    0 => log::error!("GAP: battle height from the model (MsSetChrHeight) is not ported"),
-                    _ => {}
-                }
+                super::bodies::height(b, usize::from(slot));
             }
             Value::Int(0)
         }),

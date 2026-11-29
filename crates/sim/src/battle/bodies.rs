@@ -270,22 +270,102 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
         b.et_calls.push(crate::et::status::EtCall::BindEffectsOn(slot as u8));
     }
     super::natives::set_visible(b, slot, 1, u8::from(shown));
-    if !b.bodies.speed_table_reported {
-        b.bodies.speed_table_reported = true;
-        log::error!(
-            "GAP: battle the motion speed table (DAT 112a954, MsSetMotBinAddress) is not read: motions start \
-             without its blends"
-        );
-    }
+    set_mot_bin_address(b, slot);
 }
 
-/// 7ab300: the record's height (+0x534): with +0x50c 0 the battle's base height less half the model's (its
-/// MsSetChrHeight is not ported), with 1 none.
-fn height(b: &mut Battle, slot: usize) {
-    let rec = b.records.get_mut(slot);
-    match rec.u8_at(0x50c) {
-        0 => log::error!("GAP: battle a record's height from its model (MsSetChrHeight) is not ported"),
-        1 => rec.set_u32(r::HEIGHT, 0),
+/// MsSetMotBinAddress (79cd80)(record, kind +0x4bb): the record's part of the motion speed table (+0x4f8: here
+/// its offset + 1; 0 for none, a kind past the table or no table).
+fn set_mot_bin_address(b: &mut Battle, slot: usize) {
+    let kind = usize::from(b.records.get(slot).u8_at(0x4bb));
+    let at = match b.tables.as_ref().and_then(|t| t.motion_speeds.as_deref()) {
+        Some(t) if kind < usize::from(t.u16_at(0)) => usize::from(t.u16_at(2 + kind * 2)) + 1,
+        Some(_) => 0,
+        None => {
+            if !b.bodies.speed_table_reported {
+                b.bodies.speed_table_reported = true;
+                log::error!("GAP: battle the motion speed table (battle/mot/mot.bin) is missing");
+            }
+            0
+        }
+    };
+    b.records.get_mut(slot).set_u32(0x4f8, at as u32);
+}
+
+/// MsMotionSpeedSetNormal (79cb40)(record, motion, last): the blend frames from the last motion into `motion`
+/// by the record's part of the speed table: its motion entry (binary search), then the first of its rules
+/// whose list names the last motion (or 0xffff) with no exclusion that does (the exclusions are read on from
+/// where the list's search stopped, as the original reads them); 0 for none.
+pub fn motion_blend(b: &Battle, slot: usize, motion: u32, last: u32) -> u8 {
+    let at = b.records.get(slot).u32_at(0x4f8) as usize;
+    let Some(t) = b.tables.as_ref().and_then(|t| t.motion_speeds.as_deref()) else { return 0 };
+    if at == 0 {
+        return 0;
+    }
+    let base = at - 1;
+    let w = |o: usize| t.get(o..o + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]));
+    let n = i32::from(w(base));
+    let (mut lo, mut hi) = (0i32, n - 1);
+    let entry = loop {
+        if hi < lo {
+            return 0;
+        }
+        let mid = (hi + lo) / 2;
+        let id = u32::from(w(base + 2 + mid as usize * 4));
+        if id == motion {
+            break mid as usize;
+        }
+        if (motion as i32) < id as i32 {
+            hi = mid - 1;
+        } else {
+            lo = mid + 1;
+        }
+    };
+    let rules = base + usize::from(w(base + 2 + entry * 4 + 2));
+    let count = usize::from(w(rules));
+    let mut value = 0u8;
+    for k in 0..count {
+        let rule = rules + usize::from(w(rules + 2 + k * 2));
+        let (n1, n2) = (t.get(rule + 1).copied().unwrap_or(0), t.get(rule + 2).copied().unwrap_or(0));
+        let mut p = rule + 4;
+        for _ in 0..n1 {
+            let id = w(p);
+            p += 2;
+            if id == 0xffff || u32::from(id) == last {
+                value = t.get(rule).copied().unwrap_or(0);
+                break;
+            }
+        }
+        let mut excluded = false;
+        for _ in 0..n2 {
+            let id = w(p);
+            p += 2;
+            if id == 0xffff || u32::from(id) == last {
+                value = 0;
+                excluded = true;
+                break;
+            }
+        }
+        if !excluded && value != 0 {
+            return value;
+        }
+    }
+    value
+}
+
+/// The battle's base height (DAT bde8: −14, MsBattleInit).
+const BASE_HEIGHT: f32 = -14.0;
+
+/// 7ab300: the record's height (+0x534): with +0x50c 0 the battle's base height less half the record's
+/// (MsSetChrHeight) plus its own offset (+0x538); with 1 none.
+pub(super) fn height(b: &mut Battle, slot: usize) {
+    match b.records.get(slot).u8_at(r::HEIGHT_MODE) {
+        0 => {
+            let h = super::natives::chr_height(b, slot);
+            let rec = b.records.get_mut(slot);
+            let v = (f64::from(BASE_HEIGHT) - f64::from(h) * 0.5) + f64::from(rec.f32_at(r::HEIGHT_OFFSET));
+            rec.set_f32(r::HEIGHT, v as f32);
+        }
+        1 => b.records.get_mut(slot).set_u32(r::HEIGHT, 0),
         _ => {}
     }
 }
@@ -348,6 +428,15 @@ fn motion_id(data: &ModelData, set: i8, number: i32) -> Option<i32> {
         }
         set = 0;
         number = 0;
+    }
+}
+
+/// Ch_MotionSetHokan (82afb0): the motion's blend frames (chr +0x73a); 0 also blends every channel again
+/// (+0x820 bit 2).
+fn set_hokan(player: &mut Player, frames: u8) {
+    player.blend = i16::from(frames);
+    if frames == 0 {
+        player.unblend();
     }
 }
 
@@ -433,12 +522,14 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
         body.player.set_motion(groups, body.model, &body.data.relations, id);
     }
     // Ch_MotionSetNextHokan(0) (a blended start keeps it unless +0x4ac bit 7) and Ch_MotionSetHokan with
-    // MsMotionSpeedSetNormal's blend, 0 without the speed table; bit 15 sets both to 0.
+    // MsMotionSpeedSetNormal's blend; bit 15 sets both to 0.
     if number & 0x8000 != 0 || blends {
         body.player.next_blend = 1;
     }
-    body.player.blend = 0;
-    body.player.unblend();
+    let last = u32::from(b.records.get(slot).u8_at(r::MOTION_NUMBER));
+    let blend = if number & 0x8000 == 0 { motion_blend(b, slot, translated as u32, last) } else { 0 };
+    let Some(body) = b.bodies.slots.get_mut(slot).and_then(Option::as_mut) else { return 1 };
+    set_hokan(&mut body.player, blend);
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x405) != 0 {
         rec.set_u8(0x405, 0);
@@ -466,7 +557,7 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
 /// MsEffectSetMotion(slot, motion): an effect program's motion for the record (none without a body, while it is
 /// not shown (+0x38) or is out (+0xdce)): +0x44f / +0x50d / +0x40a / +0x448 / +0x429 cleared, held in the effect
 /// motion (+0x3f3) with a motion running (+0x432); its own speed the base one unless it has one (MsEffectSetSpeed);
-/// the motion (bit 15: without a blend; the speed table's blend is not read, 0) as +0x3f0. Returns the motion's
+/// the motion (bit 15: without a blend, else the speed table's, MsMotionSpeedSetNormal) as +0x3f0. Returns the motion's
 /// length (+0x434 when under 1).
 pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
     let s = usize::from(slot);
@@ -506,9 +597,10 @@ pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
     if motion & 0x8000 != 0 {
         body.player.next_blend = 1;
     }
-    log::trace!("battle: an effect motion's blend (MsMotionSpeedSetNormal, the speed table) is 0");
-    body.player.blend = 0;
-    body.player.unblend();
+    let last = u32::from(b.records.get(s).u8_at(r::MOTION_NUMBER));
+    let blend = if motion & 0x8000 == 0 { motion_blend(b, s, number, last) } else { 0 };
+    let Some(body) = b.bodies.slots.get_mut(s).and_then(Option::as_mut) else { return 0 };
+    set_hokan(&mut body.player, blend);
     let length = body.player.sequence_length();
     let rec = b.records.get_mut(s);
     rec.set_u8(r::MOTION_NUMBER, number as u8);

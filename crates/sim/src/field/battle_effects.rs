@@ -340,7 +340,10 @@ impl EffectApi for BattleEngine<'_> {
         gap_once("the weapon after-image (op_et_weapon_afterimage, the effect script machine) is not ported");
         0
     }
-    fn after_image_off(&mut self, _h: u32) {}
+    fn after_image_off(&mut self, h: u32) {
+        // MsResetAfterImage (7fca40): the bind serving the id ends (its owner's +0xb0 bit 15).
+        self.st.et.bind_owner_flags(h, 0x8000);
+    }
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }

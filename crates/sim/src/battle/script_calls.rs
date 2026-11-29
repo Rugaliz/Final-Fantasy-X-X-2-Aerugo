@@ -216,7 +216,7 @@ fn toward(a: Vec4, b: Vec4, len: f32) -> Vec4 {
 /// left); 0 / 1, it flies to the thrower's first target (where it will be, 7a9ac0 0xc, plus the targets' option
 /// point 0x10; on a miss, result 1, it stops short by the move's distance and drops to the target's ground) or,
 /// thrown at the thrower itself with +0x420 0, 40 ahead of it at its ground, in a falling arc of 7 points.
-fn ball_spline(b: &mut Battle, slot: usize) {
+pub(super) fn ball_spline(b: &mut Battle, slot: usize) {
     let lead = usize::from(b.records.get(slot).u8_at(0x14));
     b.globals.spline_counts[2] = 0;
     let lead_targets = b.records.get(lead).u32_at(r::TARGETS);

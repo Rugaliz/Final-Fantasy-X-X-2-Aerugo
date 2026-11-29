@@ -6,6 +6,7 @@
 //! +4 the run state, +8 the command ids (u16), +0x10 + 0x10·n the targets of the n-th id.
 
 use super::Battle;
+use super::places;
 use super::records::{self as r, Fields};
 use super::scripts::{self, BattleScripts, Target};
 
@@ -694,7 +695,14 @@ fn finish(
     super::effects::return_status_all(scripts, b, globals);
     // 79dd90: the special camera's pause as it was.
     super::camera::special_camera_resume(b);
+    // 788e30: the record's after-image ends (MsResetAfterImage).
+    let after_image = b.records.get(usize::from(slot)).u32_at(0xea8);
+    if after_image != 0 {
+        b.et_calls.push(crate::et::status::EtCall::BindFlags(after_image, 0x8000));
+        b.records.get_mut(usize::from(slot)).set_u32(0xea8, 0);
+    }
     b.globals.reflected = false;
+    b.globals.target_display = false;
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
     rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
@@ -961,16 +969,48 @@ fn special_motion(b: &Battle, slot: usize, id: u32) -> (bool, bool, bool, i32, u
     }
 }
 
-/// 7af230: how near the attack goes (+0x44a): +0x44b, else 7af0f0 by the targets' places (only with +0x4ac bit
-/// 12; the places are not ported).
+/// 7af230: how near the attack goes (+0x44a): +0x44b, else 7af0f0 over the record's targets.
 fn near_target(b: &mut Battle, slot: usize) {
-    let rec = b.records.get(slot);
-    let mut v = rec.u8_at(0x44b);
-    if v == 0 && rec.u32_at(0x4ac) & 0x1000 != 0 {
-        log::error!("GAP: battle 7af0f0 (the attack's reach by the targets' places) is not ported");
-        v = 0;
+    let mut v = b.records.get(slot).u8_at(0x44b);
+    if v == 0 {
+        let targets = b.records.get(slot).u32_at(r::TARGETS);
+        v = u8::from(reach_by_places(b, slot, targets));
     }
     b.records.get_mut(slot).set_u8(0x44a, v);
+}
+
+/// 7af0f0(slot, targets): for a record with +0x4ac bit 12 and more than one target, whether a target's battle
+/// place lies within 12 of its own place (less both widths; itself only without +0x4b4; a target within takes
+/// the place of its own for the next) and the point its move
+/// to the targets goes for (7a9ac0 0xc, with +0x40d standing in for +0x40c) is within 0.2 of that place.
+fn reach_by_places(b: &mut Battle, slot: usize, targets: u32) -> bool {
+    if b.records.get(slot).u32_at(0x4ac) & 0x1000 == 0 {
+        return false;
+    }
+    let mut here = places::chr_place(b, slot);
+    let own_width = places::width(b, slot);
+    let (mut count, mut near) = (0, false);
+    for t in (0..r::FULL_SLOTS).filter(|&t| targets >> t & 1 != 0) {
+        count += 1;
+        if t == slot && b.records.get(slot).u8_at(0x4b4) != 0 {
+            continue;
+        }
+        let there = places::battle_place(b, t);
+        let d = places::ground_distance(here, there);
+        if f64::from(d - own_width) - f64::from(places::width(b, t)) < 12.0 {
+            // (The target's place stands in for the record's own from here on.)
+            here = there;
+            let rec = b.records.get_mut(slot);
+            let kept = rec.u8_at(0x40c);
+            rec.set_u8(0x40c, rec.u8_at(0x40d));
+            let (point, _) = places::move_point(b, slot, 0xc);
+            b.records.get_mut(slot).set_u8(0x40c, kept);
+            if places::ground_distance(there, point) < 0.2 {
+                near = true;
+            }
+        }
+    }
+    count > 1 && near
 }
 
 /// MsInsertCommandCue, the record's part (the motions, effect reading, camera and the special commands are

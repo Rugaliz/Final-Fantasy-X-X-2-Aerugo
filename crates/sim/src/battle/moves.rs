@@ -392,7 +392,135 @@ fn turn_step(near: bool, to: f32, from: f32, a: i32, b: i32, c: i32, total: i32,
 /// MsMotionProcess: one frame of the record's move: a run (bit 7) turns its heading and pitch towards the point
 /// (within their turns, gaining), speeds up to its top, steps, turns the facing, and when it overruns its frames
 /// twice over becomes a timed move to the point; a timed move steps to its frame's place (7ab540) and ends at its
-/// frames; the vertical arc (+0x419); then the facing turn (+0x42e). Spline moves (7, 0x10) are not ported.
+/// frames; a spline move (7) follows its spline, a straight one (0x10) steps by its vector; the vertical arc
+/// (+0x419); then the facing turn (+0x42e).
+/// The move's frame counted (+0x452); at its frames (+0x45a) the move ends (+0x415, +0x418).
+fn count_frame(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    let frame = rec.u16_at(FRAME).wrapping_add(1);
+    rec.set_u16(FRAME, frame);
+    if rec.u16_at(FRAMES) <= frame {
+        rec.set_u8(KIND, 0);
+        rec.set_u8(0x418, 0);
+    }
+}
+
+/// TkMtCalcSpline (88afd0)(points, count, t, position): a point (`position`) or the unit tangent (w 1) of the
+/// quadratic spline through `count` points at `t` (clamped to 0..1): fewer than 2 give no point and the tangent
+/// (1, 0, 0, 1); 2 the original's own blend ((1 − t)·p0 + t + p1) and the unit p1 − p0; more the segment
+/// ⌊t·(count − 2)⌋ (88abd0). None: nothing written.
+pub fn calc_spline(points: &[[f32; 4]], count: i32, t: f32, position: bool) -> Option<places::Vec4> {
+    let d = f64::from;
+    // (A NaN stays NaN, as the original's compares leave it.)
+    let t = t.clamp(0.0, 1.0);
+    let p = |k: usize| points.get(k).copied().unwrap_or([0.0; 4]);
+    if (0..2).contains(&count) {
+        return (!position).then_some([1.0, 0.0, 0.0, 1.0]);
+    }
+    if count == 2 {
+        let (a, b) = (p(0), p(1));
+        if position {
+            if t == 0.0 || t == 1.0 {
+                return None;
+            }
+            let r = (1.0 - d(t)) as f32;
+            return Some([0, 1, 2, 3].map(|i| ((d(r) * d(a[i]) + d(t)) + d(b[i])) as f32));
+        }
+        let v = [b[0] - a[0], b[1] - a[1], b[2] - a[2], 0.0];
+        let mut n = unit(v);
+        n[3] = 1.0;
+        return Some(n);
+    }
+    let n = count - 2;
+    let seg = (1.0 / d(n as f32)) as f32;
+    let mut k = (d(t) / d(seg)).trunc() as i32;
+    let mut u = ((d(t) - d(k as f32) * d(seg)) * d(n as f32)) as f32;
+    while u < 0.0 {
+        u += 1.0;
+        k -= 1;
+    }
+    while 1.0 < u {
+        u -= 1.0;
+        k += 1;
+    }
+    if k < 0 {
+        k = 0;
+        u = 0.0;
+    }
+    if n <= k {
+        k = count - 3;
+        u = 1.0;
+    }
+    let k = k as usize;
+    let (p0, p1, p2) = (p(k), p(k + 1), p(k + 2));
+    let w = if position {
+        let r = (1.0 - d(u)) as f32;
+        [(d(r) * d(r) * 0.5) as f32, (d(u) * d(r) + 0.5) as f32, (d(u) * d(u) * 0.5) as f32]
+    } else {
+        [u - 1.0, (1.0 - d(u) * 2.0) as f32, u]
+    };
+    let mix = [0, 1, 2, 3].map(|i| {
+        let acc = (d(p0[i]) * d(w[0])) as f32;
+        let acc = (d(acc) + d(p1[i]) * d(w[1])) as f32;
+        (d(acc) + d(p2[i]) * d(w[2])) as f32
+    });
+    if position {
+        return Some(mix);
+    }
+    let mut n = unit(mix);
+    n[3] = 1.0;
+    Some(n)
+}
+
+/// `v`'s x, y, z over its length (w kept; all zero for a zero vector).
+fn unit(v: places::Vec4) -> places::Vec4 {
+    let d = f64::from;
+    let sq = (d(v[0]) * d(v[0]) + d(v[1]) * d(v[1]) + d(v[2]) * d(v[2])) as f32;
+    if sq == 0.0 {
+        return [0.0, 0.0, 0.0, v[3]];
+    }
+    let k = (1.0 / d(sq).sqrt()) as f32;
+    [v[0] * k, v[1] * k, v[2] * k, v[3]]
+}
+
+/// MsMotionProcess's spline move (kind 7): the frame counted; the ball's spline (spline 2) laid again each
+/// frame (7b78c0); the body to the spline's point at frame / frames (TkMtCalcSpline) and, with a turn rate
+/// (+0x46c), its facing (+0x490) turned that share toward the spline's heading (the short way, unless the
+/// turn's side, +0x42a, says otherwise past a quarter turn).
+fn spline_step(b: &mut Battle, slot: usize) {
+    count_frame(b, slot);
+    let spline = usize::from(b.records.get(slot).u16_at(0x454));
+    if spline == 2 {
+        super::script_calls::ball_spline(b, slot);
+    }
+    let Some(points) = b.globals.splines.get(spline).copied() else { return };
+    let count = points[0][0].to_bits() as i32;
+    let rec = b.records.get(slot);
+    let t =
+        (f64::from(i32::from(rec.u16_at(FRAME)) as f32) / f64::from(f32::from(rec.u16_at(FRAMES)))) as f32;
+    let pts = &points[1..];
+    if let Some(p) = calc_spline(pts, count, t, true) {
+        places::set_body_place(b, slot, p);
+    }
+    let Some(tangent) = calc_spline(pts, count, t, false) else { return };
+    let rec = b.records.get(slot);
+    let rate = rec.f32_at(0x46c);
+    if rate == 0.0 || places::length(tangent) == 0.0 {
+        return;
+    }
+    let (heading, _, _) = places::polar(tangent, None);
+    let facing = rec.f32_at(0x490);
+    let h = super::natives::near_angle(facing, heading);
+    let mut turn = h - facing;
+    let side = rec.u8_at(0x42a) as i8;
+    if (side < 0 && 1.570_796_4 < turn) || (side > 0 && turn < -1.570_796_4) {
+        turn = -turn;
+    }
+    let f = turn * rate + facing;
+    b.records.get_mut(slot).set_f32(0x490, f);
+    places::set_facing(b, slot, f);
+}
+
 pub fn motion_process(b: &mut Battle, slot: usize) {
     if b.bodies.get(slot).is_none() {
         return;
@@ -401,7 +529,15 @@ pub fn motion_process(b: &mut Battle, slot: usize) {
     let mut point = [0.0f32; 4];
     if kind & 0x7f != 0 {
         match kind & 0x7f {
-            7 | 0x10 => log::error!("GAP: battle spline moves (kinds 7, 0x10) are not ported"),
+            7 => spline_step(b, slot),
+            0x10 => {
+                // A straight step: the place plus the move's vector (heading +0x470, pitch +0x47c, length +0x460).
+                let rec = b.records.get(slot);
+                let step = places::from_polar(None, rec.f32_at(0x470), rec.f32_at(0x47c), rec.f32_at(0x460));
+                let p = places::add(places::chr_place(b, slot), step);
+                places::set_body_place(b, slot, p);
+                count_frame(b, slot);
+            }
             _ => {
                 let (p, short) = places::move_point(b, slot, kind);
                 point = p;
