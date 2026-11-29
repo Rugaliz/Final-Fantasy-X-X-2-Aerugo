@@ -53,6 +53,8 @@ pub struct Body {
     /// Its cloth (none: its model has none) and what the last frame of it gave the draw.
     pub cloth: Option<crate::chr::cloth::ClothState>,
     pub cloth_draw: Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>,
+    /// Ch_ClothReset was asked for: the cloth starts over from the mesh before its next frame.
+    pub cloth_reset: bool,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -299,6 +301,7 @@ pub fn register_weapon(
             part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
+            cloth_reset: false,
         });
     }
     let special = weapon_special(slot, k);
@@ -566,6 +569,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
+            cloth_reset: false,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {

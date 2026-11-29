@@ -115,8 +115,12 @@ pub(super) fn place_worker(
     let keep = wk.flags() & 0x10 == 0 || keep_prev_off;
     if bound {
         // The body's position set (position and previous position, moved flag 0x2000000, the triangle looked up again), then
-        // MsSetChrPosReset flag 0x10 unless flag 1 and Ch_ClothReset (no cloth in Aerugo).
+        // MsSetChrPosReset flag 0x10 unless flag 1 and Ch_ClothReset.
         g.actor(w).pos = pos;
+        if g.cloth_reset.len() <= w {
+            g.cloth_reset.resize(w + 1, false);
+        }
+        g.cloth_reset[w] = true;
         if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
             ch.set_pos(pos);
             let f = ch.u32(crate::chr::FLAGS);

@@ -320,8 +320,10 @@ impl EffectApi for BattleEngine<'_> {
             _ => -1,
         }
     }
-    fn cloth_reset(&mut self, _handle: u32) {
-        log::trace!("battle: a body's cloth reset (Ch_ClothReset) has no cloth to reset");
+    fn cloth_reset(&mut self, handle: u32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.cloth_reset = true;
+        }
     }
     fn damage_limit(&self, attacker: u8, target: u8) -> i32 {
         crate::battle::effects::damage_limit(self.b, attacker, target)

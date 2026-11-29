@@ -1053,6 +1053,8 @@ pub struct FieldState {
     pub model_cloth: std::collections::HashMap<u16, Option<std::sync::Arc<crate::chr::cloth::ClothData>>>,
     pub cloth: Vec<Option<(u16, crate::chr::cloth::ClothState)>>,
     pub cloth_draws: Vec<Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>>,
+    /// Ch_ClothReset asked for a body: its cloth starts over from the mesh before its next frame.
+    pub cloth_reset: Vec<bool>,
     /// Each body's element values (+0xe4..) and the model they belong to.
     pub chr_joints: Vec<Option<(u16, Vec<crate::chr::elements::Joint>)>>,
     pub chr_globals: crate::chr::Globals,
@@ -1676,6 +1678,9 @@ impl FieldState {
                 self.cloth[w] = Some((data.id, state));
             }
             let Some((_, state)) = self.cloth[w].as_mut() else { continue };
+            if self.cloth_reset.get_mut(w).is_some_and(std::mem::take) {
+                state.reset(chr, &data.model);
+            }
             let draw = data.frame(state, chr, &frame.world, &frame.elems, &env);
             self.cloth_draws[w] = Some(std::sync::Arc::new(draw));
         }
@@ -3426,6 +3431,9 @@ impl Event {
                     let state = body.cloth.get_or_insert_with(|| {
                         crate::chr::cloth::ClothState::new(&data.model, Some(&data.triangles))
                     });
+                    if std::mem::take(&mut body.cloth_reset) {
+                        state.reset(&mut body.chr, &data.model);
+                    }
                     let draw = data.frame(state, &mut body.chr, &frame.world, &frame.elems, &env);
                     body.cloth_draw = Some(std::sync::Arc::new(draw));
                 }

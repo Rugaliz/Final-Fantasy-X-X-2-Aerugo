@@ -314,14 +314,15 @@ pub fn reset_body_place(b: &mut Battle, slot: usize, p: Vec4) {
     reset_body(b, slot);
 }
 
-/// 835730: the body starts over where it is (+0x194 bit 4 unless bit 0).
+/// 835730: the body starts over where it is (+0x194 bit 4 unless bit 0) and its cloth with it (Ch_ClothReset).
 pub fn reset_body(b: &mut Battle, slot: usize) {
     if let Some(body) = b.bodies.get_mut(slot) {
         let f = body.chr.u32(crate::chr::FLAGS);
         if f & 1 == 0 {
             body.chr.set_u32(crate::chr::FLAGS, f | 0x10);
         }
-        log::trace!("battle: the body's cloth reset (Ch_ClothReset) is not ported");
+        // (Ch_ClothReset.)
+        body.cloth_reset = true;
     }
 }
 
