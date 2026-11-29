@@ -38,6 +38,7 @@ pub fn call(c: &mut Ctx, f: u32, t: u32) -> bool {
         Dll::M0535 => spray(c, &SPRAY_0535, f, t),
         Dll::M0421 => spray(c, &SPRAY_0421, f, t),
         Dll::M0312 => m0312(c, f, t),
+        Dll::M0510 => m0510(c, f, t),
     };
     if done {
         return true;
@@ -3516,7 +3517,6 @@ fn throw_frame(c: &mut Ctx, u: u32, base: u32, v: u32, a: u32, j: u32, angles: [
 /// off after.
 fn m0312(c: &mut Ctx, f: u32, t: u32) -> bool {
     const HANDLE: u32 = 0x1007_7454;
-    const BASE: u32 = 0x1007_7458;
     const A: u32 = 0x1007_7498;
     const N: u32 = 0x1007_74a8;
     const SCALE: u32 = 0x1007_74ac;
@@ -3610,71 +3610,127 @@ fn m0312(c: &mut Ctx, f: u32, t: u32) -> bool {
             c.par(t, 0, 2);
             then_wait(c, t, END, WAIT_PAR);
         }
-        0x1000_1740 => {
-            let sy = c.f32(SCALE + 4);
-            c.set_f32(A + 4, sy * -2.5);
-            c.set_f32(J + 4, sy * 4.75 / 20.0);
-            then_count(c, t, 0x1000_17b0, 0x12);
+        _ => return throw(c, &THROW_0312, f, t),
+    }
+    true
+}
+
+/// The thrown body's DLL globals and functions (0312, 0510).
+struct Throw {
+    base: u32,
+    a: u32,
+    n: u32,
+    scale: u32,
+    j: u32,
+    v: u32,
+    /// The lift's set-up and frames, the fall's frames, the shake's set-up and frames, the end.
+    lift: u32,
+    lift_frame: u32,
+    fall_frame: u32,
+    shake: u32,
+    shake_frame: u32,
+    end: u32,
+}
+
+const THROW_0312: Throw = Throw {
+    base: 0x1007_7458,
+    a: 0x1007_7498,
+    n: 0x1007_74a8,
+    scale: 0x1007_74ac,
+    j: 0x1007_74bc,
+    v: 0x1007_74cc,
+    lift: 0x1000_1740,
+    lift_frame: 0x1000_17b0,
+    fall_frame: 0x1000_1ae0,
+    shake: 0x1000_1d30,
+    shake_frame: 0x1000_1d80,
+    end: 0x1000_14a0,
+};
+
+const THROW_0510: Throw = Throw {
+    base: 0x1007_7b18,
+    a: 0x1007_7b58,
+    n: 0x1007_7b68,
+    scale: 0x1007_7b6c,
+    j: 0x1007_7b84,
+    v: 0x1007_7b94,
+    lift: 0x1000_1770,
+    lift_frame: 0x1000_17e0,
+    fall_frame: 0x1000_1b10,
+    shake: 0x1000_1d60,
+    shake_frame: 0x1000_1db0,
+    end: 0x1000_14d0,
+};
+
+/// The throw's run functions: the lift (up and turned over 20 frames, eased; then the hits with flag 0x1c,
+/// the speed less 4 × the body's height scale, a blur, the push along the attacker's point 0's z axis × −100,
+/// sound 1), the fall (turning on for 30 frames, a white flash at 5, the hits, the origin matrix off) and the
+/// shake in place (damage motion 5, 20 frames, the hits).
+fn throw(c: &mut Ctx, r: &Throw, f: u32, t: u32) -> bool {
+    let (base, v, a, j, n_at) = (r.base, r.v, r.a, r.j, r.n);
+    match f {
+        _ if f == r.lift => {
+            let sy = c.f32(r.scale + 4);
+            c.set_f32(a + 4, sy * -2.5);
+            c.set_f32(j + 4, sy * 4.75 / 20.0);
+            then_count(c, t, r.lift_frame, 0x12);
         }
-        0x1000_17b0 => {
+        _ if f == r.lift_frame => {
             let u = c.target(0);
-            let n = c.u32(N) as i32;
-            let z = if n < 0x14 {
-                Ctx::between(0.0, std::f32::consts::PI, n as f32 / 20.0, 2)
-            } else {
-                std::f32::consts::PI
-            };
+            let n = c.u32(n_at) as i32;
+            let pi = std::f32::consts::PI;
+            let z = if n < 0x14 { Ctx::between(0.0, pi, n as f32 / 20.0, 2) } else { pi };
             let h = c.heading(u);
-            throw_frame(c, u, BASE, V, A, J, [0.0, h, z, 0.0]);
+            throw_frame(c, u, base, v, a, j, [0.0, h, z, 0.0]);
             let n = n + 1;
-            c.set_u32(N, n as u32);
+            c.set_u32(n_at, n as u32);
             if 0x14 < n {
-                let a = c.attacker();
+                let attacker = c.attacker();
                 c.hits(u, 0x1c);
-                let sy = c.f32(SCALE + 4);
-                let vy = c.f32(V + 4);
-                c.set_f32(V + 4, vy - sy * 4.0);
-                c.set_u32(N, 0);
+                let sy = c.f32(r.scale + 4);
+                let vy = c.f32(v + 4);
+                c.set_f32(v + 4, vy - sy * 4.0);
+                c.set_u32(n_at, 0);
                 c.blur(2, 0x40, 0x1e);
-                let m = c.point_matrix(a, 0);
-                c.set_vec(A, [m[8] * -100.0, m[9] * -100.0, m[10] * -100.0, m[11] * -100.0]);
-                c.set_vec(J, [0.0; 4]);
+                let m = c.point_matrix(attacker, 0);
+                c.set_vec(a, [m[8] * -100.0, m[9] * -100.0, m[10] * -100.0, m[11] * -100.0]);
+                c.set_vec(j, [0.0; 4]);
                 c.sound_when_loaded(1);
-                c.set_next(t, 0x1000_1ae0);
+                c.set_next(t, r.fall_frame);
             }
         }
-        0x1000_1ae0 => {
+        _ if f == r.fall_frame => {
             let u = c.target(0);
-            let n = c.u32(N) as i32;
+            let n = c.u32(n_at) as i32;
             let h = c.heading(u);
             let z = n as f32 * 1.570_796_4 / 30.0 + std::f32::consts::PI;
-            throw_frame(c, u, BASE, V, A, J, [0.0, h, z, 0.0]);
+            throw_frame(c, u, base, v, a, j, [0.0, h, z, 0.0]);
             if n == 5 {
                 c.ramp([0xff, 0xff, 0xff, 0x40], [0, 0, 0, 0], 0x10);
             }
             let n = n + 1;
-            c.set_u32(N, n as u32);
+            c.set_u32(n_at, n as u32);
             if 0x1e < n {
                 c.hits(u, 0);
                 c.base_matrix_off(u);
-                c.set_next(t, END);
+                c.set_next(t, r.end);
             }
         }
-        0x1000_1d30 => {
-            c.set_f32(J + 4, 0.0);
-            c.set_f32(A + 4, 0.0);
-            then_count(c, t, 0x1000_1d80, 0x12);
+        _ if f == r.shake => {
+            c.set_f32(j + 4, 0.0);
+            c.set_f32(a + 4, 0.0);
+            then_count(c, t, r.shake_frame, 0x12);
         }
-        0x1000_1d80 => {
+        _ if f == r.shake_frame => {
             let u = c.target(0);
-            let n = c.u32(N) as i32;
+            let n = c.u32(n_at) as i32;
             if n == 0 {
                 c.damage_motion(u, 5, 1);
             }
             let h = c.heading(u);
-            throw_frame(c, u, BASE, V, A, J, [0.0, h, 0.0, 0.0]);
+            throw_frame(c, u, base, v, a, j, [0.0, h, 0.0, 0.0]);
             let n = n + 1;
-            c.set_u32(N, n as u32);
+            c.set_u32(n_at, n as u32);
             if 0x14 < n {
                 c.hits(u, 0);
                 c.base_matrix_off(u);
@@ -3682,6 +3738,118 @@ fn m0312(c: &mut Ctx, f: u32, t: u32) -> bool {
             }
         }
         _ => return false,
+    }
+    true
+}
+
+/// magic_0510: as 0312 with the lift chosen at the start (status bit 8 from 79aa50, kept for the effect
+/// camera's buffer word 0), no steps in battle 0x205 / 0, the attacker's motions 0xc8..0xca, vibrations, the
+/// three parts on its point 0.
+fn m0510(c: &mut Ctx, f: u32, t: u32) -> bool {
+    const HANDLE: u32 = 0x1007_7b14;
+    const LABEL: u32 = 0x1007_7b7c;
+    const LIFT: u32 = 0x1007_7b80;
+    const WAIT_MOTION: u32 = 0x1000_29a0;
+    const WAIT_PAR: u32 = 0x1000_29c0;
+    const END: u32 = 0x1000_14d0;
+    let r = &THROW_0510;
+    match f {
+        0x1000_1000 => {
+            let u = c.target(0);
+            for at in [r.v, r.a, r.j] {
+                c.set_vec(at, [0.0; 4]);
+            }
+            c.set_u32(r.n, 0);
+            let id = c.main(super::rcef::main::ID);
+            let st = c.h.api.as_deref().map_or(0, |api| api.damage_status(id as u8, u as u8).words_on[1]);
+            let lift = st >> 8 & 1;
+            c.set_u32(LIFT, lift);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_camera_buf(0, lift as i32);
+            }
+            let h = c.chr_handle(u);
+            c.set_u32(HANDLE, h);
+            let sc = c.h.api.as_deref().map_or([0.0; 3], |a| a.body_scale(h));
+            c.set_vec(r.scale, [sc[0], sc[1], sc[2], c.f32(r.scale + 0xc)]);
+            c.stream_cue(1, 0);
+            let label = c.h.api.as_deref().map_or(0, |a| a.battle_label());
+            c.set_u32(LABEL, u32::from(label == 0x0205_0000));
+            then_wait(c, t, 0x1000_1160, 0x1000_29e0);
+        }
+        0x1000_1160 => {
+            c.ready(0);
+            then_wait(c, t, 0x1000_11b0, 0x1000_2a00);
+        }
+        0x1000_11b0 => {
+            let a = c.attacker();
+            c.sound(0);
+            c.vibrate(0, 0);
+            c.create(if c.u32(LIFT) == 0 { r.shake } else { r.lift });
+            if c.u32(LABEL) == 0 {
+                c.timed_move(a, 2, 0, 0.0, 0x14, 0x20, 0x20, 15.0, 0.0, 0.0, 0.0);
+            }
+            c.set_motion(a, 200);
+            then_count(c, t, 0x1000_12a0, 0x13);
+        }
+        0x1000_12a0 => {
+            c.vibrate(0, 1);
+            c.create(0x1000_14e0);
+            c.create(0x1000_15c0);
+            c.create(0x1000_1680);
+            then_count(c, t, 0x1000_1330, 0x18);
+        }
+        0x1000_1330 => {
+            let a = c.attacker();
+            then_motion(c, t, 0x1000_1380, WAIT_MOTION, a);
+        }
+        0x1000_1380 => {
+            let a = c.attacker();
+            if c.u32(LABEL) == 0 {
+                c.timed_move(a, 1, 0, 0.0, 10, 0x20, 0x20, 0.0, 1.0, f32::from_bits(0x3ecc_cccd), 0.0);
+            }
+            c.set_motion(a, 0xc9);
+            then_motion(c, t, 0x1000_1430, WAIT_MOTION, a);
+        }
+        0x1000_1430 => {
+            let a = c.attacker();
+            c.set_motion(a, 0xca);
+            then_motion(c, t, 0x1000_1490, WAIT_MOTION, a);
+        }
+        0x1000_1490 => {
+            c.end_motion();
+            then_wait(c, t, END, 0x1000_2a20);
+        }
+        0x1000_14d0 => c.end(t),
+        0x1000_14e0 | 0x1000_15c0 | 0x1000_1680 => {
+            let a = c.attacker();
+            c.attach_point(t, a, 0);
+            let y = match f {
+                0x1000_14e0 => 0,
+                0x1000_15c0 => 0xc120_0000,
+                _ => 0xc140_0000,
+            };
+            bits(c, t + task::PLACE, [0, y, 0xc1f0_0000, 0]);
+            if f == 0x1000_14e0 {
+                bits(c, t + task::TURN, [0, 0x4334_0000, 0, 0]);
+            }
+            scale(c, t, 0x3dcc_cccd);
+            match f {
+                0x1000_14e0 => {
+                    c.par(t, 0, 0);
+                    then_wait(c, t, END, WAIT_PAR);
+                }
+                0x1000_15c0 => {
+                    c.par(t, 0, 1);
+                    then_wait(c, t, END, WAIT_PAR);
+                }
+                _ => then_count(c, t, 0x1000_1720, 0x17),
+            }
+        }
+        0x1000_1720 => {
+            c.par(t, 0, 2);
+            then_wait(c, t, END, WAIT_PAR);
+        }
+        _ => return throw(c, r, f, t),
     }
     true
 }
