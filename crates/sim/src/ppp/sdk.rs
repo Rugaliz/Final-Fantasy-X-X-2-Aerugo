@@ -146,6 +146,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_draw_situation(&mut self, handle: u32, v: u8);
     /// Ch_GetScale (82ad00, slot 0x38): the body's scale (chr +0x5c..).
     fn body_scale(&self, handle: u32) -> [f32; 3];
+    /// 0x8c (82b560): the body's scale set (chr +0x5c / +0x60 / +0x64 by the mask's bits 1 / 2 / 4).
+    fn set_body_scale(&mut self, handle: u32, mask: u32, v: [f32; 3]);
     /// 7956e0: the slot's body's place (796ea0; zero for a slot with no record).
     fn home_place_now(&self, slot: u8) -> [f32; 4];
     /// MsMoveSpline (794d20): the slot's body's facing; none without a body.

@@ -271,6 +271,14 @@ impl EffectApi for BattleEngine<'_> {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         [body.chr.f32(0x5c), body.chr.f32(0x60), body.chr.f32(0x64)]
     }
+    fn set_body_scale(&mut self, handle: u32, mask: u32, v: [f32; 3]) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        for (k, x) in v.iter().enumerate() {
+            if mask >> k & 1 != 0 {
+                body.chr.set_f32(0x5c + 4 * k as u32, *x);
+            }
+        }
+    }
     fn home_place_now(&self, slot: u8) -> [f32; 4] {
         crate::battle::places::chr_place(self.b, usize::from(slot))
     }

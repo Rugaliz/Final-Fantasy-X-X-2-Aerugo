@@ -1,0 +1,1549 @@
+//! The "Ego" effect toolkit: the C++ class library 116 battle effect files are built on (Fire's family), with
+//! the original's memory layout. Every object lives at its file's own address; the classes are the files' own
+//! (each object's +0 is its class descriptor, [`super::ego_layouts`]).
+//!
+//! - A node (EgoNode, EgoCtrl and every value class): +4 / +8 its siblings, +0xc / +0x10 its children (the list
+//!   head is the node itself; +0x10 the child added last), +0x14 its parent, +0x18 its child count, +0x1a the
+//!   frame it last ran, +0x1b (EgoCtrl) stops while the frames are held.
+//! - The library runs a node once per frame with a walker {node, frame, ran}: its children first (the newest
+//!   first), then its own value when they ran ([`Ctx::children_first`]). Vectors keep their value at +0x1c,
+//!   matrices their world matrix at +0x9c (their turn at +0xdc, their place at +0xcc).
+//! - Tasks (EgoTaskTag's list): each frame every task's job runs (a function of its file) until it removes itself.
+//! - Parts (EgoNdPart): a particle part at +0x60 placed by a matrix node (+0x4c), stepped with the own flag up.
+//! - Sounds (EgoSe): one of the file's sounds, started after a delay and then moved with its place.
+//! - Lights (EgoBgAmb, EgoBgVal): ramps of the scene's ambient light and colour (put back at their end).
+
+use super::driver::{Effect, Host};
+use super::{Part, Space, relocate};
+use crate::chr::elements::{Mat, apply4, mul};
+
+/// The toolkit's classes (the names the files give them, "Ego" dropped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    AddIVec,
+    AddVec,
+    AncBld,
+    BgAmb,
+    BgVal,
+    BgValL,
+    BoneMat,
+    BonePos,
+    Bs2,
+    Cam,
+    CamMat,
+    Camera,
+    Chr,
+    ChrAng,
+    ChrDraw,
+    ChrMat,
+    ChrMat2,
+    ChrOvr,
+    ChrPos,
+    ChrPos2,
+    ChrScl,
+    Chrs,
+    CirLine,
+    CirPos,
+    Ctrl,
+    DttTail,
+    FixMat,
+    Flash,
+    G,
+    GoTgt,
+    GrpPos,
+    IVec,
+    LinePos,
+    ListItm,
+    ListTag,
+    LookAng,
+    Lzr,
+    LzrMv,
+    Mat,
+    MovMat,
+    MoveVec,
+    MulVec,
+    NdCloss,
+    NdPart,
+    NdPartL,
+    Node,
+    OfsIVec,
+    OfsVec,
+    Omd,
+    Optpos,
+    OvrMat,
+    Ring,
+    RingStk,
+    RtPos,
+    RtPos2,
+    Se,
+    Shake,
+    SpinAng,
+    SpinVec,
+    StdMat,
+    Stk,
+    SumVec,
+    TailSpr,
+    Task,
+    TaskItm,
+    TaskTag,
+    Tbl,
+    Tgts,
+    ThCst,
+    ThLine,
+    ThTgt,
+    TrwGdHit,
+    Vec,
+    VecGdHit,
+    VecRingStk,
+    VecStk,
+    VecThrow,
+    WotPart,
+}
+
+/// A node's fields.
+pub mod node {
+    pub const CLASS: u32 = 0;
+    pub const PREV: u32 = 4;
+    pub const NEXT: u32 = 8;
+    pub const FIRST: u32 = 0xc;
+    pub const LAST: u32 = 0x10;
+    pub const PARENT: u32 = 0x14;
+    pub const COUNT: u32 = 0x18;
+    pub const FRAME: u32 = 0x1a;
+    pub const HELD: u32 = 0x1b;
+    /// A vector's value (four floats or ints).
+    pub const VALUE: u32 = 0x1c;
+}
+
+/// A matrix node's fields (EgoStdMat, EgoChrMat, EgoBoneMat).
+pub mod mat {
+    /// Its rows, scaled (+0x1c, +0x2c, +0x3c) and its place (+0x4c).
+    pub const ROWS: u32 = 0x1c;
+    pub const PLACE: u32 = 0x4c;
+    /// Its turn alone.
+    pub const TURN: u32 = 0x5c;
+    /// Its world matrix, its turn in the world and the world place (the world matrix's last row).
+    pub const WORLD: u32 = 0x9c;
+    pub const WORLD_PLACE: u32 = 0xcc;
+    pub const WORLD_TURN: u32 = 0xdc;
+    /// Its angles (three ints) and its scale (four floats), the parent's added.
+    pub const ANGLES: u32 = 0x11c;
+    pub const SCALE: u32 = 0x12c;
+    pub const PARENT: u32 = 0x128;
+    pub const PLACE_NODE: u32 = 0x13c;
+    pub const SCALE_NODE: u32 = 0x140;
+    pub const ANGLE_NODE: u32 = 0x144;
+    pub const ORDER: u32 = 0x148;
+    /// EgoBoneMat: the character and its element.
+    pub const HANDLE: u32 = 0x14c;
+    pub const ELEMENT: u32 = 0x150;
+}
+
+/// A walker: the node it is on, the frame it runs, whether the node ran.
+#[derive(Debug, Clone, Copy)]
+pub struct W {
+    pub node: u32,
+    pub frame: u8,
+    pub ran: bool,
+}
+
+/// An Ego file: its classes and its own code's layout.
+#[derive(Debug, Clone, Copy)]
+pub struct EgoLayout {
+    pub magic: u32,
+    pub classes: &'static [(u32, Class)],
+    pub file: &'static EgoFile,
+}
+
+impl PartialEq for EgoLayout {
+    fn eq(&self, other: &Self) -> bool {
+        self.magic == other.magic
+    }
+}
+impl Eq for EgoLayout {}
+
+/// A file's own globals (the toolkit's objects it builds and the state its entries keep).
+#[derive(Debug)]
+pub struct EgoFile {
+    pub dll: Dll,
+    pub oef2: u32,
+    pub table: u32,
+    pub env: u32,
+    pub heap: u32,
+    pub heap_size: u32,
+    /// The task tag (its list head at +4, its flags at +0x10) and the two node roots.
+    pub tag: u32,
+    pub roots: [u32; 2],
+    /// The parts' place matrix (an EgoStdMat run each frame before the roots).
+    pub parts_mat: u32,
+    /// The frame counter, the held flag (the frames not running), the ready state, the id.
+    pub frame: u32,
+    pub held: u32,
+    pub state: u32,
+    pub id: u32,
+    /// The view and screen matrices kept (and a copy of the view).
+    pub screen: u32,
+    pub view: u32,
+    pub view_copy: u32,
+    /// The fog limit kept (0xc58) to be put back.
+    pub fog: u32,
+}
+
+/// The files whose own code is ported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dll {
+    /// 0076 Fire.
+    Fire,
+}
+
+/// The ported files.
+pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
+    let file: &'static EgoFile = match magic {
+        76 => &FIRE,
+        _ => return None,
+    };
+    let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
+    Some((
+        EgoLayout { magic, classes, file },
+        super::driver::Layout {
+            oef2: file.oef2,
+            table: file.table,
+            work: file.heap,
+            work_size: file.heap_size,
+        },
+    ))
+}
+
+static FIRE: EgoFile = EgoFile {
+    dll: Dll::Fire,
+    oef2: 0x1000_9950,
+    table: 0x1000_95b0,
+    env: 0x1005_a108,
+    heap: 0x1005_a140,
+    heap_size: 0x10_0000,
+    tag: 0x102d_a560,
+    roots: [0x102d_a1c0, 0x102d_a580],
+    parts_mat: 0x102d_a400,
+    frame: 0x102d_a64c,
+    held: 0x1005_9580,
+    state: 0x1005_9588,
+    id: 0x102d_a574,
+    screen: 0x102d_a660,
+    view: 0x102d_a6c0,
+    view_copy: 0x102d_a700,
+    fog: 0x102d_a750,
+};
+
+/// The toolkit's state beside the file's memory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ego {
+    pub layout: EgoLayout,
+    /// The classes and engine calls reported as gaps (once each).
+    pub gaps: Vec<String>,
+    /// The light level the ramps last set (DAT 102da740.., 1.0 at the start).
+    pub light: [f32; 4],
+}
+
+impl Ego {
+    pub fn new(layout: EgoLayout) -> Ego {
+        Ego { layout, gaps: Vec::new(), light: [1.0; 4] }
+    }
+}
+
+/// What the toolkit works with: the effect (its space and runtime), the toolkit's state, the engine.
+#[derive(Debug)]
+pub struct Ctx<'a, 'b, 'c> {
+    pub e: &'a mut Effect,
+    pub eg: &'a mut Ego,
+    pub h: &'b mut Host<'c>,
+}
+
+/// The single-precision 4×4 product the files' rotation builders inline (row `i` of `a` by column `j` of `b`,
+/// summed in order; matrices row-major as in memory).
+fn mul_f32(a: &Mat, b: &Mat) -> Mat {
+    std::array::from_fn(|n| {
+        let (i, j) = (n / 4, n % 4);
+        ((a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j]) + a[i * 4 + 2] * b[8 + j]) + a[i * 4 + 3] * b[12 + j]
+    })
+}
+
+/// The turns about X, Y and Z by the engine's sine table (0x10000 a turn).
+fn turn_x(a: u32) -> Mat {
+    let (s, c) = sin_cos(a);
+    [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+fn turn_y(a: u32) -> Mat {
+    let (s, c) = sin_cos(a);
+    [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+fn turn_z(a: u32) -> Mat {
+    let (s, c) = sin_cos(a);
+    [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+fn sin_cos(a: u32) -> (f32, f32) {
+    let t = crate::traced_tables::sine();
+    (t[(a >> 4 & 0xfff) as usize], t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize])
+}
+
+/// The rotation builders by a matrix node's order byte (DAT 10009458's table): 0 Z·Y·X, 1 X·Y·Z, 2 Z·X·Y,
+/// 3 X·Z·Y, 4 Y·Z·X, multiplied left to right.
+pub fn turn(order: u8, angles: [u32; 3]) -> Option<Mat> {
+    let [x, y, z] = [turn_x(angles[0]), turn_y(angles[1]), turn_z(angles[2])];
+    let (a, b, c) = match order {
+        0 => (z, y, x),
+        1 => (x, y, z),
+        2 => (z, x, y),
+        3 => (x, z, y),
+        4 => (y, z, x),
+        _ => return None,
+    };
+    Some(mul_f32(&mul_f32(&a, &b), &c))
+}
+
+fn scale4(v: [f32; 4], k: f32) -> [f32; 4] {
+    [k * v[0], v[1] * k, v[2] * k, k * v[3]]
+}
+
+fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
+fn sub4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn mul4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] * b[i])
+}
+
+/// A part from its record in the file's memory (the original's layout).
+fn part_load(m: &Space, p: u32) -> Part {
+    let mut part = Part {
+        status: m.u32(p),
+        length: m.u32(p + 4),
+        time: m.u32(p + 8) as i32,
+        prev: m.u32(p + 0xc) as i32,
+        step: m.u32(p + 0x10) as i32,
+        programs: (m.u32(p + 0x14), m.u32(p + 0x34)),
+        subs: (m.u32(p + 0x18), m.u32(p + 0x38)),
+        until_empty: m.u8(p + 0x1c) != 0,
+        drained: m.u8(p + 0x1d) != 0,
+        objects: m.u32(p + 0x30),
+        slots: m.u32(p + 0x3c),
+        ..Part::default()
+    };
+    for k in 0..12 {
+        part.place[k] = m.f32(p + 0x40 + 4 * k as u32);
+    }
+    for k in 0..4 {
+        part.colour[k] = m.u16(p + 0x70 + 2 * k as u32);
+    }
+    part.word = m.u32(p + 0x78);
+    part
+}
+
+fn part_store(m: &mut Space, p: u32, part: &Part) {
+    m.set_u32(p, part.status);
+    m.set_u32(p + 4, part.length);
+    m.set_u32(p + 8, part.time as u32);
+    m.set_u32(p + 0xc, part.prev as u32);
+    m.set_u32(p + 0x10, part.step as u32);
+    m.set_u32(p + 0x14, part.programs.0);
+    m.set_u32(p + 0x34, part.programs.1);
+    m.set_u32(p + 0x18, part.subs.0);
+    m.set_u32(p + 0x38, part.subs.1);
+    m.set_u8(p + 0x1c, u8::from(part.until_empty));
+    m.set_u8(p + 0x1d, u8::from(part.drained));
+    m.set_u32(p + 0x30, part.objects);
+    m.set_u32(p + 0x3c, part.slots);
+    for k in 0..12 {
+        m.set_f32(p + 0x40 + 4 * k as u32, part.place[k]);
+    }
+    for k in 0..4 {
+        m.set_u16(p + 0x70 + 2 * k as u32, part.colour[k]);
+    }
+    m.set_u32(p + 0x78, part.word);
+}
+
+impl Ctx<'_, '_, '_> {
+    pub fn u8(&self, at: u32) -> u8 {
+        self.e.space.u8(at)
+    }
+    pub fn set_u8(&mut self, at: u32, v: u8) {
+        self.e.space.set_u8(at, v);
+    }
+    pub fn u16(&self, at: u32) -> u16 {
+        self.e.space.u16(at)
+    }
+    pub fn set_u16(&mut self, at: u32, v: u16) {
+        self.e.space.set_u16(at, v);
+    }
+    pub fn u32(&self, at: u32) -> u32 {
+        self.e.space.u32(at)
+    }
+    pub fn set_u32(&mut self, at: u32, v: u32) {
+        self.e.space.set_u32(at, v);
+    }
+    pub fn f32(&self, at: u32) -> f32 {
+        self.e.space.f32(at)
+    }
+    pub fn set_f32(&mut self, at: u32, v: f32) {
+        self.e.space.set_f32(at, v);
+    }
+    pub fn vec(&self, at: u32) -> [f32; 4] {
+        std::array::from_fn(|i| self.f32(at + 4 * i as u32))
+    }
+    pub fn set_vec(&mut self, at: u32, v: [f32; 4]) {
+        for (i, x) in v.iter().enumerate() {
+            self.set_f32(at + 4 * i as u32, *x);
+        }
+    }
+    pub fn ints(&self, at: u32) -> [u32; 4] {
+        std::array::from_fn(|i| self.u32(at + 4 * i as u32))
+    }
+    pub fn set_ints(&mut self, at: u32, v: [u32; 4]) {
+        for (i, x) in v.iter().enumerate() {
+            self.set_u32(at + 4 * i as u32, *x);
+        }
+    }
+    pub fn mat(&self, at: u32) -> Mat {
+        std::array::from_fn(|i| self.f32(at + 4 * i as u32))
+    }
+    pub fn set_mat(&mut self, at: u32, m: &Mat) {
+        for (i, x) in m.iter().enumerate() {
+            self.set_f32(at + 4 * i as u32, *x);
+        }
+    }
+
+    pub fn gap(&mut self, what: &str) {
+        if !self.eg.gaps.iter().any(|g| g == what) {
+            self.eg.gaps.push(what.to_owned());
+            log::error!("GAP: Ego effect {}: {what}", self.e.magic);
+        }
+    }
+
+    /// The class of the object at `at` (by its descriptor).
+    pub fn class(&self, at: u32) -> Option<Class> {
+        let d = self.u32(at);
+        self.eg.layout.classes.iter().find(|c| c.0 == d).map(|c| c.1)
+    }
+
+    /// The descriptor of `class` in this file.
+    pub fn descriptor(&self, class: Class) -> u32 {
+        self.eg.layout.classes.iter().find(|c| c.1 == class).map_or(0, |c| c.0)
+    }
+
+    // Nodes.
+
+    /// A node's construction: its class, no children, never run (+0x1a 0xff, +0x1b 0), linked as `parent`'s
+    /// newest child (none: alone).
+    pub fn node_init(&mut self, n: u32, class: Class, parent: u32) {
+        let d = self.descriptor(class);
+        self.set_u32(n + node::CLASS, d);
+        self.set_u16(n + node::FRAME, 0xff);
+        self.set_u32(n + node::LAST, n);
+        self.set_u32(n + node::FIRST, n);
+        self.set_u32(n + node::PARENT, parent);
+        if parent != 0 {
+            self.link(n, parent);
+        }
+    }
+
+    /// `n` linked as `parent`'s newest child.
+    fn link(&mut self, n: u32, parent: u32) {
+        let last = self.u32(parent + node::LAST);
+        self.set_u32(n + node::PREV, parent);
+        self.set_u32(n + node::NEXT, last);
+        if last == parent {
+            self.set_u32(parent + node::FIRST, n);
+        } else {
+            self.set_u32(last + node::PREV, n);
+        }
+        let count = self.u16(parent + node::COUNT);
+        self.set_u16(parent + node::COUNT, count.wrapping_add(1));
+        self.set_u32(parent + node::LAST, n);
+    }
+
+    /// `n` taken out of its parent's children.
+    pub fn unlink(&mut self, n: u32) {
+        let parent = self.u32(n + node::PARENT);
+        if parent == 0 {
+            return;
+        }
+        let count = self.u16(parent + node::COUNT);
+        self.set_u16(parent + node::COUNT, count.wrapping_sub(1));
+        let (prev, next) = (self.u32(n + node::PREV), self.u32(n + node::NEXT));
+        if prev == parent {
+            self.set_u32(parent + node::LAST, next);
+        } else {
+            self.set_u32(prev + node::NEXT, next);
+        }
+        if next == parent {
+            self.set_u32(parent + node::FIRST, prev);
+        } else {
+            self.set_u32(next + node::PREV, prev);
+        }
+        self.set_u32(n + node::NEXT, n);
+        self.set_u32(n + node::PREV, n);
+        self.set_u32(n + node::PARENT, 0);
+    }
+
+    /// A list item taken out of its list (EgoListItm's run: its neighbours joined, it alone).
+    pub fn item_remove(&mut self, n: u32) {
+        let (prev, next) = (self.u32(n + 4), self.u32(n + 8));
+        self.set_u32(prev + 8, next);
+        self.set_u32(next + 4, prev);
+        self.set_u32(n + 8, n);
+        self.set_u32(n + 4, n);
+    }
+
+    /// Every node's start of its run: once a frame, its children first (newest first); whether it ran.
+    pub fn children_first(&mut self, w: &mut W) -> bool {
+        let n = w.node;
+        if self.u8(n + node::FRAME) == w.frame {
+            w.ran = false;
+            return false;
+        }
+        let mut c = self.u32(n + node::LAST);
+        while c != n {
+            w.node = c;
+            c = self.u32(c + node::NEXT);
+            self.run(w);
+        }
+        w.node = n;
+        self.set_u8(n + node::FRAME, w.frame);
+        w.ran = true;
+        true
+    }
+
+    /// A node's children run (once a frame) without its own value: the base classes' run the library inlines
+    /// for some operands.
+    fn children_only(&mut self, n: u32, frame: u8) {
+        let mut w = W { node: n, frame, ran: false };
+        self.children_first(&mut w);
+    }
+
+    /// A node run through its class (an operand's run, its own walker).
+    pub fn run_node(&mut self, n: u32, frame: u8) {
+        let mut w = W { node: n, frame, ran: false };
+        self.run(&mut w);
+    }
+
+    /// The class's run (+0x1c).
+    pub fn run(&mut self, w: &mut W) {
+        let n = w.node;
+        let Some(class) = self.class(n) else {
+            let d = self.u32(n);
+            self.gap(&format!("an object of an unknown class (descriptor {d:#x}) runs"));
+            return;
+        };
+        match class {
+            Class::Node | Class::Vec | Class::IVec | Class::Mat => {
+                self.children_first(w);
+            }
+            Class::Ctrl => {
+                if self.u8(n + node::HELD) == 0 || !self.held() {
+                    self.children_first(w);
+                }
+            }
+            Class::ListItm | Class::TaskItm | Class::Task => self.item_remove(n),
+            Class::TaskTag => self.task_tag_run(n),
+            Class::AddVec => {
+                if self.children_first(w) {
+                    let p = self.u32(n + node::PARENT) + node::VALUE;
+                    let v = add4(self.vec(p), self.vec(n + node::VALUE));
+                    self.set_vec(p, v);
+                }
+            }
+            Class::AddIVec => {
+                if self.children_first(w) {
+                    let p = self.u32(n + node::PARENT);
+                    for k in 0..4 {
+                        let at = 0x1c + 4 * k;
+                        let v = self.u32(p + at).wrapping_add(self.u32(n + at));
+                        self.set_u32(p + at, v);
+                    }
+                }
+            }
+            Class::MulVec => {
+                if self.children_first(w) {
+                    let op = self.u32(n + 0x3c);
+                    self.run_node(op, w.frame);
+                    let v = mul4(self.vec(op + node::VALUE), self.vec(n + 0x2c));
+                    self.set_vec(n + node::VALUE, v);
+                }
+            }
+            Class::SumVec => {
+                if self.children_first(w) {
+                    let (a, b) = (self.u32(n + 0x2c), self.u32(n + 0x30));
+                    self.run_node(a, w.frame);
+                    self.run_node(b, w.frame);
+                    let v = add4(self.vec(a + node::VALUE), self.vec(b + node::VALUE));
+                    self.set_vec(n + node::VALUE, v);
+                }
+            }
+            Class::OfsVec => {
+                if self.children_first(w) {
+                    let op = self.u32(n + 0x38);
+                    self.run_node(op, w.frame);
+                    for k in 0..3 {
+                        let v = self.f32(n + 0x2c + 4 * k) + self.f32(op + 0x1c + 4 * k);
+                        self.set_f32(n + 0x1c + 4 * k, v);
+                    }
+                }
+            }
+            Class::OfsIVec => {
+                if self.children_first(w) {
+                    let op = self.u32(n + 0x38);
+                    self.children_only(op, w.frame);
+                    for k in 0..3 {
+                        let v = self.u32(n + 0x2c + 4 * k).wrapping_add(self.u32(op + 0x1c + 4 * k));
+                        self.set_u32(n + 0x1c + 4 * k, v);
+                    }
+                }
+            }
+            Class::G => {
+                if self.children_first(w) {
+                    let p = self.u32(n + node::PARENT);
+                    let v = self.f32(n + 0x1c) + self.f32(p + 0x20);
+                    self.set_f32(p + 0x20, v);
+                }
+            }
+            Class::VecThrow => {
+                if self.children_first(w) {
+                    let p = self.u32(n + node::PARENT);
+                    let v = [
+                        self.f32(p + 0x1c) + self.f32(n + 0x1c),
+                        self.f32(n + 0x20) + self.f32(p + 0x20),
+                        self.f32(n + 0x24) + self.f32(p + 0x24),
+                    ];
+                    for (k, x) in v.iter().enumerate() {
+                        self.set_f32(p + 0x1c + 4 * k as u32, *x);
+                    }
+                    let fall = self.f32(n + 0x2c) + self.f32(n + 0x20);
+                    self.set_f32(n + 0x20, fall);
+                }
+            }
+            Class::VecGdHit => {
+                if self.children_first(w) {
+                    self.vec_ground_hit(n);
+                }
+            }
+            Class::TrwGdHit => {
+                if self.children_first(w) {
+                    self.throw_ground_hit(n);
+                }
+            }
+            Class::Optpos => {
+                if self.children_first(w) {
+                    let (h, point) = (self.u32(n + 0x2c), self.u32(n + 0x30));
+                    let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, point));
+                    self.set_vec(n + node::VALUE, p);
+                }
+            }
+            Class::RtPos => {
+                if self.children_first(w) {
+                    let (v, m) = (self.u32(n + 0x2c), self.u32(n + 0x30));
+                    self.run_node(v, w.frame);
+                    self.run_node(m, w.frame);
+                    let p = apply4(&self.mat(m + mat::WORLD), self.vec(v + node::VALUE));
+                    self.set_vec(n + node::VALUE, p);
+                }
+            }
+            Class::RtPos2 => {
+                if self.children_first(w) {
+                    let m = self.u32(n + 0x3c);
+                    self.run_node(m, w.frame);
+                    let p = apply4(&self.mat(m + mat::WORLD), self.vec(n + 0x2c));
+                    self.set_vec(n + node::VALUE, p);
+                }
+            }
+            Class::StdMat => self.std_mat(w, 1.0, 1.0),
+            Class::ChrMat => self.std_mat(w, 0.001, 1000.0),
+            Class::BoneMat => self.bone_mat(w),
+            Class::BonePos => {
+                if self.children_first(w) {
+                    let (h, element) = (self.u32(n + 0x3c), self.u32(n + 0x40));
+                    match self.h.api.as_deref().and_then(|x| x.element_place(h, element)) {
+                        Some(p) => self.set_vec(n + node::VALUE, [p[0], p[1], p[2], self.f32(n + 0x28)]),
+                        None => self.gap("0x3b4: a body's element place (the bodies' element matrices)"),
+                    }
+                    let v = add4(self.vec(n + node::VALUE), self.vec(n + 0x2c));
+                    self.set_vec(n + node::VALUE, v);
+                }
+            }
+            Class::ChrPos => {
+                if self.children_first(w) {
+                    let slot = self.u8(n + 0x2c);
+                    let p = if self.u8(n + 0x2d) & 1 != 0 {
+                        self.centre_place(slot, 0.5)
+                    } else {
+                        self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(slot))
+                    };
+                    self.set_vec(n + node::VALUE, p);
+                    self.set_f32(n + 0x28, 1.0);
+                }
+            }
+            Class::ChrPos2 => {
+                if self.children_first(w) {
+                    self.chr_pos2(n);
+                }
+            }
+            Class::ChrScl => {
+                if self.children_first(w) {
+                    let slot = self.u8(n + 0x3c);
+                    let s = self.h.api.as_deref().map_or([0.0; 3], |x| x.chr_scale(0, slot, true));
+                    for (k, x) in s.iter().enumerate() {
+                        let at = 4 * k as u32;
+                        self.set_f32(n + 0x1c + at, self.f32(n + 0x2c + at) * x);
+                    }
+                    let w4 = self.f32(n + 0x38);
+                    self.set_f32(n + 0x28, w4);
+                }
+            }
+            Class::ChrAng => {
+                if self.children_first(w) {
+                    let slot = self.u8(n + 0x30);
+                    let f = self.h.api.as_deref().and_then(|x| x.facing(slot));
+                    match f {
+                        Some(f) => {
+                            let a = ((f * 32768.0 + -154_415.56) / std::f32::consts::PI) as i32;
+                            let v = (self.u32(n + 0x2c) as i32).wrapping_sub(a);
+                            self.set_u32(n + 0x20, v as u32);
+                        }
+                        None => self.gap("0x964 MsMoveSpline: a slot without a body"),
+                    }
+                }
+            }
+            Class::Chr => self.chr_run(w),
+            Class::NdPart => self.part_run(w),
+            Class::Se => self.se_run(w),
+            Class::BgAmb => self.ambient_run(w),
+            Class::BgVal => self.colour_run(w),
+            Class::NdCloss => {
+                if self.children_first(w) {
+                    log::trace!("Ego effect {}: a debug cross (EgoNdCloss) is the renderer's", self.e.magic);
+                }
+            }
+            Class::Omd => {
+                if self.children_first(w) {
+                    self.gap("EgoOmd: a model drawn through the VFX renderer (0xc14 / 0xccc / 0xcd0)");
+                }
+            }
+            Class::Bs2 | Class::ListTag => self.gap("a run of a class without one"),
+            other => {
+                self.gap(&format!("class Ego{other:?} is not ported"));
+                self.children_first(w);
+            }
+        }
+    }
+
+    /// The frames are held (the engine's frames not running: 0x3f4 0).
+    fn held(&self) -> bool {
+        self.u32(self.eg.layout.file.held) != 0
+    }
+
+    /// EgoTaskTag's run: every task's job (+0x20) unless the frames are held; flags +0x10 bit 0 once none is left.
+    pub fn task_tag_run(&mut self, tag: u32) {
+        let head = tag + 4;
+        let mut t = self.u32(tag + 0xc);
+        if !self.held() {
+            while t != head {
+                let next = self.u32(t + 8);
+                self.task_step(t);
+                t = next;
+            }
+        }
+        if self.u32(tag + 0xc) == head {
+            let f = self.u32(tag + 0x10);
+            self.set_u32(tag + 0x10, f | 1);
+        }
+    }
+
+    /// A task's +0x20 (EgoTask: its job (+0x10, with its data +0x14) while +0xc bit 0 is clear, else its
+    /// removal; EgoTaskItm: nothing, or its removal).
+    fn task_step(&mut self, t: u32) {
+        let done = self.u32(t + 0xc) & 1 != 0;
+        match self.class(t) {
+            Some(Class::Task) if !done => {
+                let (job, data) = (self.u32(t + 0x10), self.u32(t + 0x14));
+                self.call(job, t, data);
+            }
+            Some(Class::Task | Class::TaskItm) => {
+                if done {
+                    self.item_remove(t);
+                }
+            }
+            _ => self.gap("a task of another class"),
+        }
+    }
+
+    /// A task's job: a function of the file.
+    fn call(&mut self, f: u32, task: u32, data: u32) {
+        match self.eg.layout.file.dll {
+            Dll::Fire => super::ego_files::fire_job(self, f, task, data),
+        }
+    }
+
+    // Matrices.
+
+    /// EgoStdMat / EgoChrMat (10005820 / 10002b20): the turn by the angle node in the node's order, its rows
+    /// scaled by the scale node (its w times `scale_by`), the place node's place; under a parent matrix (+0x128)
+    /// the angles and scales add up and the matrices multiply.
+    fn std_mat(&mut self, w: &mut W, scale_by: f32, keep_scale: f32) {
+        let n = w.node;
+        let parent = self.u32(n + mat::PARENT);
+        if !self.children_first(w) {
+            return;
+        }
+        let (pn, sn, an) =
+            (self.u32(n + mat::PLACE_NODE), self.u32(n + mat::SCALE_NODE), self.u32(n + mat::ANGLE_NODE));
+        self.run_node(pn, w.frame);
+        self.run_node(an, w.frame);
+        self.run_node(sn, w.frame);
+        if parent != 0 {
+            self.run_node(parent, w.frame);
+        }
+        let ints = self.ints(an + node::VALUE);
+        let order = self.u8(n + mat::ORDER);
+        let Some(t) = turn(order, [ints[0], ints[1], ints[2]]) else {
+            self.gap(&format!("a matrix node's rotation order {order}"));
+            return;
+        };
+        self.set_mat(n + mat::TURN, &t);
+        let sv = self.vec(sn + node::VALUE);
+        let s = scale4(sv, sv[3] * scale_by);
+        for r in 0..3 {
+            let row: [f32; 4] = std::array::from_fn(|k| t[r * 4 + k]);
+            self.set_vec(n + mat::ROWS + 0x10 * r as u32, scale4(row, s[r]));
+        }
+        let place = self.vec(pn + node::VALUE);
+        self.set_vec(n + mat::PLACE, place);
+        if parent == 0 {
+            let a = self.ints(an + node::VALUE);
+            self.set_ints(n + mat::ANGLES, a);
+            self.set_vec(n + mat::SCALE, sv);
+            if keep_scale != 1.0 {
+                let v = self.f32(n + mat::SCALE + 0xc) * keep_scale;
+                self.set_f32(n + mat::SCALE + 0xc, v);
+            }
+            self.set_mat(n + mat::WORLD_TURN, &t);
+            let rows = self.mat(n + mat::ROWS);
+            self.set_mat(n + mat::WORLD, &rows);
+            return;
+        }
+        for k in 0..3 {
+            let v = self.u32(an + 0x1c + 4 * k).wrapping_add(self.u32(parent + mat::ANGLES + 4 * k));
+            self.set_u32(n + mat::ANGLES + 4 * k, v);
+        }
+        let scale = mul4(self.vec(parent + mat::SCALE), sv);
+        self.set_vec(n + mat::SCALE, scale);
+        if keep_scale != 1.0 {
+            let v = self.f32(n + mat::SCALE + 0xc) * keep_scale;
+            self.set_f32(n + mat::SCALE + 0xc, v);
+        }
+        let wt = mul(&self.mat(parent + mat::WORLD_TURN), &t);
+        self.set_mat(n + mat::WORLD_TURN, &wt);
+        let world = mul(&self.mat(parent + mat::WORLD), &self.mat(n + mat::ROWS));
+        self.set_mat(n + mat::WORLD, &world);
+        let p = apply4(&self.mat(parent + mat::WORLD_TURN), self.vec(n + mat::PLACE));
+        let pp = self.vec(parent + mat::WORLD_PLACE);
+        for k in 0..3 {
+            self.set_f32(n + mat::WORLD_PLACE + 4 * k as u32, pp[k] + p[k]);
+        }
+        self.set_f32(n + mat::WORLD_PLACE + 0xc, p[3]);
+    }
+
+    /// EgoBoneMat (10001f60): an EgoStdMat (order 0, scale × 1000) hung on a body's element (0x3b0): its world
+    /// matrix the element's times its own, its turn the element's turn (rows normalised) times its own.
+    fn bone_mat(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) {
+            return;
+        }
+        let (pn, an, sn) =
+            (self.u32(n + mat::PLACE_NODE), self.u32(n + mat::ANGLE_NODE), self.u32(n + mat::SCALE_NODE));
+        self.children_only(pn, w.frame);
+        self.children_only(an, w.frame);
+        self.children_only(sn, w.frame);
+        let (h, element) = (self.u32(n + mat::HANDLE), self.u32(n + mat::ELEMENT));
+        let bone =
+            self.h.api.as_deref().and_then(|x| Some(mul(&x.chr_root(h)?, &x.element_base(h, element)?)));
+        let Some(bone) = bone else {
+            self.gap("0x3b0: a body's element matrix (the bodies' element matrices)");
+            return;
+        };
+        let ints = self.ints(an + node::VALUE);
+        let t = turn(0, [ints[0], ints[1], ints[2]]).unwrap_or(crate::chr::elements::IDENTITY);
+        self.set_mat(n + mat::TURN, &t);
+        let sv = self.vec(sn + node::VALUE);
+        let s = scale4(sv, sv[3] * 1000.0);
+        for r in 0..3 {
+            let row: [f32; 4] = std::array::from_fn(|k| t[r * 4 + k]);
+            self.set_vec(n + mat::ROWS + 0x10 * r as u32, scale4(row, s[r]));
+        }
+        let place = self.vec(pn + node::VALUE);
+        self.set_vec(n + mat::PLACE, place);
+        for k in 0..3 {
+            let v = self.u32(an + 0x1c + 4 * k);
+            self.set_u32(n + mat::ANGLES + 4 * k, v);
+        }
+        self.set_vec(n + mat::SCALE, sv);
+        let k = self.h.api.as_deref().map_or(0.0, |x| x.data_scale(h));
+        let v = self.f32(n + mat::SCALE + 0xc) * k;
+        self.set_f32(n + mat::SCALE + 0xc, v);
+        let row = |i: usize| -> [f32; 4] { std::array::from_fn(|k| bone[i * 4 + k]) };
+        let mut turn_only = [0.0; 16];
+        for i in 0..3 {
+            let r = super::rcef::vu0_normalize(row(i));
+            turn_only[i * 4..i * 4 + 4].copy_from_slice(&r);
+        }
+        turn_only[15] = 1.0;
+        let wt = mul(&turn_only, &t);
+        self.set_mat(n + mat::WORLD_TURN, &wt);
+        let world = mul(&bone, &self.mat(n + mat::ROWS));
+        self.set_mat(n + mat::WORLD, &world);
+        let p = apply4(&bone, self.vec(n + mat::PLACE));
+        self.set_vec(n + mat::WORLD_PLACE, p);
+    }
+
+    // Vectors.
+
+    /// EgoChrPos2 (10002f30): a place of the character node (+0x38) by mode (+0x40), plus the offset (+0x2c).
+    fn chr_pos2(&mut self, n: u32) {
+        let c = self.u32(n + 0x38);
+        let (h, slot, monster) = (self.u32(c + 0x54), self.u32(c + 0x50) as u8, self.u16(c + 0x90) & 1 != 0);
+        let out = n + node::VALUE;
+        match self.u8(n + 0x40) {
+            0 | 6 => {
+                let p = self.h.api.as_deref().map_or([0.0; 3], |x| x.chr_position(h));
+                for (k, v) in p.iter().enumerate() {
+                    self.set_f32(out + 4 * k as u32, *v);
+                }
+                if self.u8(n + 0x40) == 6 {
+                    let g = self.h.api.as_deref().map_or(0.0, |x| x.chr_ground(h));
+                    self.set_f32(out + 4, g);
+                }
+            }
+            1 => self.gap("0x74 (835600): a body's +0x694 place"),
+            2 => {
+                let point = self.u32(n + 0x3c);
+                let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, point));
+                self.set_vec(out, p);
+            }
+            3 if !monster => {
+                let p = self.centre_place(slot, 0.5);
+                self.set_vec(out, p);
+            }
+            4 if !monster => {
+                let p = self.centre_place(slot, 1.0);
+                self.set_vec(out, p);
+            }
+            5 if !monster => {
+                let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place(slot));
+                self.set_vec(out, p);
+            }
+            _ => {}
+        }
+        for k in 0..3 {
+            let v = self.f32(n + 0x2c + 4 * k) + self.f32(out + 4 * k);
+            self.set_f32(out + 4 * k, v);
+        }
+    }
+
+    /// MsGetChrCenterPos (0x5b8, `part` 0.5) / MsGetChrTopPos (0xa64, 1.0): the slot's body's place raised by
+    /// that part of its height (half for every body kept at a height (+0x505) or in a special formation).
+    fn centre_place(&self, slot: u8, part: f64) -> [f32; 4] {
+        let Some(api) = self.h.api.as_deref() else { return [0.0; 4] };
+        let mut p = api.home_place_now(slot);
+        let part = if api.height_mode(slot) == 0 && !api.formation_special() { part } else { 0.5 };
+        p[1] = (f64::from(p[1]) - f64::from(api.chr_height(slot)) * part) as f32;
+        p
+    }
+
+    /// EgoVecGdHit (10005f60): the parent's place moved by this velocity; below the ground (+0x34) it bounces
+    /// (+0x2c the bounce, +0x30 the friction).
+    fn vec_ground_hit(&mut self, n: u32) {
+        let p = self.u32(n + node::PARENT) + node::VALUE;
+        let mut out = add4(self.vec(p), self.vec(n + node::VALUE));
+        let ground = self.f32(n + 0x34);
+        if ground < out[1] {
+            let k = (out[1] - ground) / self.f32(n + 0x20);
+            let (vx, vz) = (self.f32(n + 0x1c), self.f32(n + 0x24));
+            let (dx, dz) = (vx * k, vz * k);
+            let vy = self.f32(n + 0x20) * k * -self.f32(n + 0x2c);
+            self.set_f32(n + 0x20, vy);
+            out[1] = ground + vy;
+            let f = self.f32(n + 0x30);
+            let nx = dx * f;
+            self.set_f32(n + 0x1c, nx);
+            let nz = dz * f;
+            self.set_f32(n + 0x24, nz);
+            out[0] = nx + self.f32(p) + (vx - dx);
+            out[2] = self.f32(p + 8) + nz + (vz - dz);
+        }
+        self.set_vec(p, out);
+    }
+
+    /// EgoTrwGdHit (10005db0): a throw (+0x34 the gravity, +0x3c its frames) bouncing off the ground (+0x38).
+    fn throw_ground_hit(&mut self, n: u32) {
+        let p = self.u32(n + node::PARENT) + node::VALUE;
+        let mut out = add4(self.vec(p), self.vec(n + node::VALUE));
+        let below = out[1] - self.f32(n + 0x38);
+        if 0.0 < below {
+            let k = below / self.f32(n + 0x20);
+            let vy = -(self.f32(n + 0x2c) * self.f32(n + 0x20));
+            self.set_f32(n + 0x20, vy);
+            let (vx, vz) = (self.f32(n + 0x1c), self.f32(n + 0x24));
+            let (dx, dz) = (vx * k, vz * k);
+            let f = self.f32(n + 0x30);
+            out[0] = dx * f + self.f32(p) + (vx - dx);
+            out[1] = self.f32(n + 0x38) + (vy - vy * k);
+            out[2] = dz * f + self.f32(p + 8) + (vz - dz);
+            self.set_f32(n + 0x1c, vx * f);
+            self.set_f32(n + 0x24, vz * f);
+            let bounces = self.u16(n + 0x40).wrapping_add(1);
+            self.set_u16(n + 0x40, bounces);
+        }
+        self.set_vec(p, out);
+        let vy = self.f32(n + 0x34) + self.f32(n + 0x20);
+        self.set_f32(n + 0x20, vy);
+        let frames = self.u16(n + 0x42).wrapping_add(1);
+        self.set_u16(n + 0x42, frames);
+        if self.f32(n + 0x3c) <= (u32::from(frames) + 1) as f32 {
+            self.set_u16(n + 0x44, 1);
+        }
+    }
+
+    // The character node.
+
+    /// EgoChr's construction (100023f0): a node for battle slot `slot` (flags bit 0: an actor's character, not a
+    /// slot's): its handle, its scale and facing kept (+0x3c.., +0x8c) to be put back.
+    pub fn chr_init(&mut self, n: u32, parent: u32, slot: u32, flags: u8) {
+        self.node_init(n, Class::Chr, parent);
+        self.set_u16(n + 0x90, u16::from(flags));
+        self.set_u32(n + 0x50, slot);
+        self.set_u32(n + 0x68, 0);
+        self.set_u32(n + 0x6c, 0);
+        self.set_u32(n + 0x64, u32::MAX);
+        let h = if flags & 1 == 0 {
+            self.h.api.as_deref().map_or(0, |x| x.chr_handle(slot as u8))
+        } else {
+            self.gap("0x674 (86ae90): an actor's character");
+            0
+        };
+        self.set_u32(n + 0x54, h);
+        let s = self.h.api.as_deref().map_or([0.0; 3], |x| x.body_scale(h));
+        for (k, v) in s.iter().enumerate() {
+            self.set_f32(n + 0x3c + 4 * k as u32, *v);
+        }
+        let f = self.h.api.as_deref().map_or(0.0, |x| x.chr_facing(h));
+        self.set_f32(n + 0x8c, f);
+    }
+
+    /// EgoChr's end (100024b0): the gravity mode and the motion back (a slot's), the origin matrix off (flag
+    /// 0x10), the scale and facing back; flag 0x800: the bind effect reset and the draw situation 0 (and the
+    /// slot's weapons').
+    pub fn chr_end(&mut self, n: u32) {
+        let flags = self.u16(n + 0x90);
+        let (slot, h) = (self.u32(n + 0x50) as u8, self.u32(n + 0x54));
+        let (old, how) = (self.u32(n + 0x64), self.u32(n + 0x6c) as i32);
+        let s = [self.f32(n + 0x3c), self.f32(n + 0x40), self.f32(n + 0x44)];
+        let facing = self.f32(n + 0x8c);
+        let Some(api) = self.h.api.as_deref_mut() else { return };
+        if flags & 1 == 0 {
+            if old != u32::MAX {
+                api.set_gravity(slot, old as i32);
+            }
+            api.end_motion(slot, how);
+        }
+        if flags & 0x10 != 0 {
+            api.set_org(h, None);
+        }
+        api.set_body_scale(h, 7, s);
+        api.set_chr_facing(h, facing);
+        if flags & 0x800 != 0 {
+            api.reset_bind_effect(h);
+            api.set_draw_situation(h, 0);
+            if flags & 1 == 0 {
+                self.gap("0x36c MsGetWeaponHandle (the weapons' draw situation)");
+            }
+        }
+    }
+
+    /// EgoChr's run (10002600): its origin node (flag 0x10), a motion once the body's ends (flag 0x100), the
+    /// body shown again after a count (flag 2), and one move: a spline to +0x1c (flag 4), a pull to +0x2c (8)
+    /// or a rise and fall (0x40).
+    fn chr_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) {
+            return;
+        }
+        let flags = self.u16(n + 0x90);
+        let (slot, h, monster) = (self.u32(n + 0x50) as u8, self.u32(n + 0x54), flags & 1 != 0);
+        if flags & 0x10 != 0 {
+            let org = self.u32(n + 0x4c);
+            self.run_node(org, w.frame);
+        }
+        if flags & 0x100 != 0 {
+            let ended = if monster {
+                self.gap("0x50 Ch_GetWaitMotion");
+                0
+            } else {
+                self.h.api.as_deref().map_or(0, |x| x.motion_check(slot))
+            };
+            if ended != 0 {
+                if flags & 0x20 == 0 {
+                    if !monster && let Some(api) = self.h.api.as_deref_mut() {
+                        api.effect_motion(slot, 0x10);
+                    }
+                    let f = self.u16(n + 0x90) & 0xfeff;
+                    self.set_u16(n + 0x90, f);
+                } else if !monster {
+                    let m = self.u32(n + 0x60);
+                    if let Some(api) = self.h.api.as_deref_mut() {
+                        api.effect_motion(slot, m);
+                    }
+                } else {
+                    self.gap("0x90 chr_set_motion");
+                }
+            }
+        }
+        let flags = self.u16(n + 0x90);
+        if flags & 2 != 0
+            && self.u32(n + 0x58) == 0
+            && let Some(api) = self.h.api.as_deref_mut()
+        {
+            if monster {
+                api.hide_effect(h, true);
+            } else {
+                api.set_visible(slot, 2, 0);
+            }
+        }
+        let count = self.u32(n + 0x58).wrapping_sub(1);
+        self.set_u32(n + 0x58, count);
+        if monster {
+            return;
+        }
+        if flags & 4 != 0 {
+            let wait = self.u16(n + 0x94);
+            if wait != 0 {
+                self.set_u16(n + 0x94, wait - 1);
+                return;
+            }
+            let left = self.u32(n + 0x5c) as i32;
+            if left == 0 {
+                self.set_u16(n + 0x90, flags & 0xfffb);
+                return;
+            }
+            let left = left - 1;
+            self.set_u32(n + 0x5c, left as u32);
+            let d = sub4(self.vec(n + 0x1c), self.vec(n + 0x2c));
+            let by = self.f32(n + 0x70);
+            let d = if by == 0.0 { [0.0; 4] } else { scale4(d, 1.0 / by) };
+            // (The count as an unsigned number: the int's value, 2^32 added below zero.)
+            let k = (f64::from(left) + if left < 0 { 4_294_967_296.0 } else { 0.0 }) as f32;
+            let d = scale4(d, k);
+            let p = add4(self.vec(n + 0x2c), d);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.set_place(slot, p);
+            }
+        } else if flags & 8 != 0 {
+            let at = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(slot));
+            let d = scale4(sub4(self.vec(n + 0x2c), at), self.f32(n + 0x74));
+            let d = [d[0], d[1], d[2], 0.0];
+            let p = add4(at, d);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.set_place(slot, p);
+            }
+        } else if flags & 0x40 != 0 {
+            self.chr_rise(n, slot);
+        }
+    }
+
+    /// EgoChr's rise and fall (flag 0x40): the height (+0x78) eased by +0x7c and +0x88, landing on the ground
+    /// (+0x92 the bounces left; the gravity mode back at the last).
+    fn chr_rise(&mut self, n: u32, slot: u8) {
+        let y = self.f32(n + 0x78) - self.f32(n + 0x7c);
+        let k = self.f32(n + 0x88);
+        let ease = (y - k) * k;
+        self.set_f32(n + 0x78, if y < 0.0 { ease + y } else { y - ease });
+        let Some(api) = self.h.api.as_deref() else { return };
+        let mut at = api.home_place_now(slot);
+        let mut y = at[1] - self.f32(n + 0x78);
+        at[1] = y;
+        // (794fb0: the slot's character's ground, 0 without one.)
+        let mut ground = match api.chr_handle(slot) {
+            0 => 0.0,
+            h => api.chr_ground(h),
+        };
+        if api.height_mode(slot) != 0 {
+            ground += api.home_height(slot);
+        }
+        if ground <= y {
+            let f = self.u16(n + 0x90) | 0x400;
+            self.set_u16(n + 0x90, f);
+            let left = self.u16(n + 0x92).wrapping_sub(1);
+            self.set_u16(n + 0x92, left);
+            if left == 0 {
+                let old = self.u32(n + 0x64) as i32;
+                if let Some(api) = self.h.api.as_deref_mut() {
+                    api.set_gravity(slot, old);
+                }
+                let f = self.u16(n + 0x90) & 0xffbf;
+                self.set_u16(n + 0x90, f);
+                y = ground;
+            } else {
+                let up = self.f32(n + 0x84) * self.f32(n + 0x80);
+                y = ground - up;
+                self.set_f32(n + 0x78, up);
+            }
+            at[1] = y;
+        }
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_place(slot, at);
+        }
+    }
+
+    // Parts.
+
+    /// EgoNdPart's construction (10003590): a part of the group's record `index` (the group's +0x10 table) at
+    /// +0x60, started with the own flag up; its place matrix node, its environment; its value the group's
+    /// (index + 2)-th vector.
+    pub fn part_init(&mut self, n: u32, parent: u32, place: u32, group: u32, env: u32, index: u32) {
+        self.node_init(n, Class::NdPart, parent);
+        self.set_u32(n + 0x4c, place);
+        self.set_u32(n + 0x50, env);
+        self.set_u32(n + 0xe8, 0);
+        self.set_u32(n + 0xec, 0);
+        if env != self.eg.layout.file.env {
+            self.gap("a part in another particle environment");
+        }
+        let records = self.u32(group + 0x10);
+        let record = self.u32(records + 4 * index);
+        let mut part = Part::default();
+        self.part_with(&mut part, true, |r, part| *part = Part::start(r, 0x1000, record));
+        part_store(&mut self.e.space, n + 0x60, &part);
+        let v = self.vec(group + (index + 2) * 0x10);
+        self.set_vec(n + node::VALUE, v);
+        self.set_u32(n + 0xf4, 0);
+        self.set_u32(n + 0xe0, 0);
+    }
+
+    /// Run `f` on `part` in the particle runtime with the effect's matrices.
+    fn part_with<T>(
+        &mut self,
+        part: &mut Part,
+        own: bool,
+        f: impl FnOnce(&mut super::Run, &mut Part) -> T,
+    ) -> T {
+        let screen = self.mat(self.eg.layout.file.screen);
+        let mut space = std::mem::take(&mut self.e.space);
+        let out = self.e.run_part_on(&mut space, self.h, own, screen, part, f);
+        self.e.space = space;
+        out
+    }
+
+    /// EgoNdPart's run (10003660): after its delay (+0xec) and unless stopped (+0xe8 bit 1): a colour fade
+    /// (+0xe8 bit 0, the part's colour from +0x3c to +0x2c over +0xe6 frames), the frame matrix (the place node's
+    /// world matrix, its rows by the value), the part's scale, the step with the own flag up (done: freed and
+    /// out of the tree, +0xe8 bit 2); +0xe0 its per-object functions.
+    fn part_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) || self.u32(n + 0xe8) & 2 != 0 {
+            return;
+        }
+        let paused = *self.h.paused;
+        if (self.u32(n + 0xec) as i32) >= 1 {
+            if !paused {
+                let d = self.u32(n + 0xec).wrapping_sub(1);
+                self.set_u32(n + 0xec, d);
+            }
+            return;
+        }
+        if !paused && self.u32(n + 0xe8) & 1 != 0 {
+            let (left, all) = (self.u16(n + 0xe4) as i16, self.u16(n + 0xe6) as i16);
+            let k = f32::from(left) / f32::from(all);
+            for c in 0..4 {
+                let (to, from) = (self.f32(n + 0x2c + 4 * c), self.f32(n + 0x3c + 4 * c));
+                self.set_u16(n + 0xd0 + 2 * c, (((to - from) * k + from) * 4096.0) as i32 as u16);
+            }
+            if left == 0 {
+                let f = self.u32(n + 0xe8) & !1;
+                self.set_u32(n + 0xe8, f);
+            }
+            self.set_u16(n + 0xe4, left.wrapping_sub(1) as u16);
+        }
+        let place = self.u32(n + 0x4c);
+        let v = self.vec(n + node::VALUE);
+        let mut frame = self.mat(place + mat::WORLD);
+        for r in 0..3 {
+            let row: [f32; 4] = std::array::from_fn(|k| frame[r * 4 + k]);
+            frame[r * 4..r * 4 + 4].copy_from_slice(&scale4(row, v[r]));
+        }
+        let k = self.f32(place + mat::SCALE + 0xc);
+        let s = mul4([v[0] * k, v[1] * k, v[2] * k, v[3]], self.vec(place + mat::SCALE));
+        self.set_vec(n + 0xc0, [s[0], s[1], s[2], 1.0]);
+        self.e.frame = frame;
+        self.e.camera = mul(&self.e.world, &frame);
+        self.e.view = self.e.camera;
+        let mut part = part_load(&self.e.space, n + 0x60);
+        let done = self.part_with(&mut part, true, |r, part| part.update(r, 0x30));
+        part_store(&mut self.e.space, n + 0x60, &part);
+        if done {
+            self.part_free(n);
+            let f = self.u32(n + 0xe8) | 4;
+            self.set_u32(n + 0xe8, f);
+        }
+        if !paused && self.u32(n + 0xe0) != 0 {
+            self.gap("0x280 (716710): a part's per-object functions");
+        }
+    }
+
+    /// EgoNdPart's free (10003a30): the part freed and the node out of the tree.
+    pub fn part_free(&mut self, n: u32) {
+        let mut part = part_load(&self.e.space, n + 0x60);
+        self.part_with(&mut part, false, |r, part| part.free(r));
+        part_store(&mut self.e.space, n + 0x60, &part);
+        self.unlink(n);
+    }
+
+    /// EgoNdPart's end (100039e0): the part freed unless it is.
+    pub fn part_end(&mut self, n: u32) {
+        if self.u32(n + 0xe8) & 4 == 0 {
+            let mut part = part_load(&self.e.space, n + 0x60);
+            self.part_with(&mut part, false, |r, part| part.free(r));
+            part_store(&mut self.e.space, n + 0x60, &part);
+        }
+    }
+
+    // Sounds.
+
+    /// EgoSe's construction (10004060): sound `index` of the file's OEF2 (kind 6) at the place of the vector
+    /// node in the matrix node; volume 0x100, the 3D call's 0x40, no flags.
+    pub fn se_init(&mut self, n: u32, parent: u32, mat: u32, vec: u32, file: u32, index: u32) {
+        self.node_init(n, Class::Se, parent);
+        let record = relocate::oef2_get(&self.e.space, file, 6, index);
+        self.set_u32(n + 0x24, record);
+        self.set_u32(n + 0x1c, mat);
+        self.set_u32(n + 0x20, vec);
+        self.set_u32(n + 0x34, 0x40);
+        self.set_u32(n + 0x28, 0x100);
+        self.set_u32(n + 0x2c, 0);
+    }
+
+    /// EgoSe's run (100040e0): the place (the matrix node's world matrix by the vector); flag 1: started when
+    /// its count (+0x30) runs out (flag 2: the plain 3D call 0x370, else 0x624 at the place); else it follows
+    /// the place (0x660) unless flag 2.
+    fn se_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) {
+            return;
+        }
+        let (m, v) = (self.u32(n + 0x1c), self.u32(n + 0x20));
+        self.run_node(v, w.frame);
+        self.run_node(m, w.frame);
+        let at = apply4(&self.mat(m + mat::WORLD), self.vec(v + node::VALUE));
+        let (record, volume, flags) = (self.u32(n + 0x24), self.u32(n + 0x28) as i32, self.u32(n + 0x2c));
+        if flags & 1 == 0 {
+            if flags & 2 == 0
+                && let Some(api) = self.h.api.as_deref_mut()
+            {
+                api.sound_move(record, at, volume);
+            }
+            return;
+        }
+        let count = self.u32(n + 0x30);
+        self.set_u32(n + 0x30, count.wrapping_sub(1));
+        if count != 0 {
+            return;
+        }
+        if let Some(api) = self.h.api.as_deref_mut() {
+            if flags & 2 == 0 {
+                api.sound_play(record, at, volume);
+            } else {
+                api.sound_on(record, self.e.space.u32(n + 0x34) as i32, volume);
+            }
+        }
+        self.set_u32(n + 0x2c, flags & !1);
+    }
+
+    // Lights.
+
+    /// EgoBgAmb's run (10001190): the ambient value (+0x1c) stepped toward +0x2c (+0x54 0: by +0x3c · +0x4c
+    /// while +0x50 < 1, then set; else eased by +0x4c), then the scene's ambient (0xc5c) set from it.
+    fn ambient_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) {
+            return;
+        }
+        let k = self.f32(n + 0x4c);
+        if self.u32(n + 0x54) == 0 {
+            if self.f32(n + 0x50) < 1.0 {
+                for c in 0..4 {
+                    let v = self.f32(n + 0x3c + 4 * c) * k + self.f32(n + 0x1c + 4 * c);
+                    self.set_f32(n + 0x1c + 4 * c, v);
+                }
+                let t = k + self.f32(n + 0x50);
+                self.set_f32(n + 0x50, t);
+            } else {
+                let to = self.vec(n + 0x2c);
+                self.set_vec(n + 0x1c, to);
+            }
+        } else {
+            for c in 0..4 {
+                let (v, to) = (self.f32(n + 0x1c + 4 * c), self.f32(n + 0x2c + 4 * c));
+                self.set_f32(n + 0x1c + 4 * c, (to - v) * k + v);
+            }
+        }
+        let rgb: [f32; 3] = std::array::from_fn(|c| {
+            (self.f32(n + 0x1c + 4 * c as u32) * 0.007_812_5 + self.f32(n + 0x5c + 4 * c as u32)) - 1.0
+        });
+        self.ambient(rgb);
+    }
+
+    /// EgoBgAmb's end (10001110): out of the tree, the kept ambient (+0x5c) back.
+    pub fn ambient_end(&mut self, n: u32) {
+        self.unlink(n);
+        let rgb = [self.f32(n + 0x5c), self.f32(n + 0x60), self.f32(n + 0x64)];
+        self.ambient(rgb);
+    }
+
+    /// 0xc5c (643270): the application's ambient light (+0x50..).
+    fn ambient(&mut self, _rgb: [f32; 3]) {
+        self.gap("0xc5c (643270): the scene's ambient light (the renderer's)");
+    }
+
+    /// EgoBgVal's run (10001470): the colour multipliers (+0x1c) and offsets (+0x4c) stepped toward +0x2c / +0x5c
+    /// (flag 1: eased by +0x9c, else by the steps +0x3c / +0x6c while +0xa0 < 1), set (0x584, 0x530 the kept
+    /// background colour (+0x8c) by the multipliers, 0xa74 the kept colours (+0x7c) by the offsets), the light
+    /// level; above / below +0xa8 the display flag 1 set / cleared (flag 2); flag 4: its end once +0xa0 ≥ +0xa4.
+    fn colour_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) {
+            return;
+        }
+        let flags = self.u32(n + 0xac);
+        let k = self.f32(n + 0x9c);
+        if flags & 1 == 0 {
+            let t = k + self.f32(n + 0xa0);
+            self.set_f32(n + 0xa0, t);
+            if t < 1.0 {
+                for c in 0..4 {
+                    let a = self.f32(n + 0x3c + 4 * c) * k + self.f32(n + 0x1c + 4 * c);
+                    self.set_f32(n + 0x1c + 4 * c, a);
+                    let b = self.f32(n + 0x6c + 4 * c) * k + self.f32(n + 0x4c + 4 * c);
+                    self.set_f32(n + 0x4c + 4 * c, b);
+                }
+            } else {
+                self.set_f32(n + 0xa0, 1.0);
+                for c in 0..4 {
+                    let a = self.f32(n + 0x2c + 4 * c);
+                    self.set_f32(n + 0x1c + 4 * c, a);
+                    let b = self.f32(n + 0x5c + 4 * c);
+                    self.set_f32(n + 0x4c + 4 * c, b);
+                }
+            }
+        } else {
+            for c in 0..4 {
+                let (a, ta) = (self.f32(n + 0x1c + 4 * c), self.f32(n + 0x2c + 4 * c));
+                self.set_f32(n + 0x1c + 4 * c, (ta - a) * k + a);
+                let (b, tb) = (self.f32(n + 0x4c + 4 * c), self.f32(n + 0x5c + 4 * c));
+                self.set_f32(n + 0x4c + 4 * c, (tb - b) * k + b);
+            }
+            let t = self.f32(n + 0xa0);
+            self.set_f32(n + 0xa0, (1.0 - t) * k + t);
+        }
+        let m = self.vec(n + 0x1c);
+        let back: [i32; 4] =
+            std::array::from_fn(|c| (self.u32(n + 0x8c + 4 * c as u32) as i32 as f32 * m[c]) as i32);
+        let add: [i32; 4] = std::array::from_fn(|c| {
+            (self.f32(n + 0x7c + 4 * c as u32) * self.f32(n + 0x4c + 4 * c as u32)) as i32
+        });
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_colour_mul(m);
+            api.set_back_colour(back);
+        }
+        self.gap("0xa74 (90a2c0): the scene's second colour (DAT 18df140)");
+        let _ = add;
+        self.light_level(m);
+        let limit = self.f32(n + 0xa8);
+        let flags = self.u32(n + 0xac);
+        if flags & 2 == 0 {
+            if limit <= m[0] && limit <= m[1] && limit <= m[2] {
+                if let Some(api) = self.h.api.as_deref_mut() {
+                    api.display_set(1);
+                }
+                self.set_u32(n + 0xac, flags | 2);
+            }
+        } else if m[0] < limit && m[1] < limit && m[2] < limit {
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.display_clear(1);
+            }
+            self.set_u32(n + 0xac, flags & !2);
+        }
+        if self.u32(n + 0xac) & 4 != 0 && self.f32(n + 0xa4) <= self.f32(n + 0xa0) {
+            self.colour_end(n);
+        }
+    }
+
+    /// EgoBgVal's end (10001340): out of the tree; the background colour (+0x8c) and the colours (+0x7c, as
+    /// ints) back, multipliers 1, display flags 4 cleared and 1 set, the light level 1, the fog limit kept.
+    pub fn colour_end(&mut self, n: u32) {
+        self.unlink(n);
+        let back: [i32; 4] = std::array::from_fn(|c| self.u32(n + 0x8c + 4 * c as u32) as i32);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_back_colour(back);
+            api.set_colour_mul([1.0; 4]);
+            api.display_clear(4);
+            api.display_set(1);
+        }
+        self.gap("0xa74 (90a2c0): the scene's second colour (DAT 18df140)");
+        self.light_level([1.0; 4]);
+        let fog = self.f32(self.eg.layout.file.fog);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_fog_limit(fog);
+        }
+    }
+
+    /// 10001870: the light level (each part kept in 0.01–100): the scene's lights scaled by its ratio to the one
+    /// set last (0xc84 with the largest of the first three).
+    fn light_level(&mut self, v: [f32; 4]) {
+        let v = v.map(|x| {
+            let x = if x <= 0.01 { 0.01 } else { x };
+            if 100.0 <= x { 100.0 } else { x }
+        });
+        let r: [f32; 4] = std::array::from_fn(|i| v[i] / self.eg.light[i]);
+        let mut top = if r[0] <= r[1] { r[1] } else { r[0] };
+        if top <= r[2] {
+            top = r[2];
+        }
+        let _ = top;
+        self.gap("0xc84 (643630): the scene's lights scaled (the renderer's)");
+        self.eg.light = v;
+    }
+}
+
+impl Effect {
+    pub(super) fn ego_start(&mut self, eg: &mut Ego, h: &mut Host, id: u32) {
+        let mut c = Ctx { e: self, eg, h };
+        match c.eg.layout.file.dll {
+            Dll::Fire => super::ego_files::fire_start(&mut c, id),
+        }
+    }
+
+    pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
+        let mut c = Ctx { e: self, eg, h };
+        match c.eg.layout.file.dll {
+            Dll::Fire => super::ego_files::fire_run(&mut c),
+        }
+    }
+
+    pub(super) fn ego_draw(&mut self, eg: &mut Ego, h: &mut Host) {
+        self.render.clear();
+        let mut c = Ctx { e: self, eg, h };
+        match c.eg.layout.file.dll {
+            Dll::Fire => super::ego_files::fire_draw(&mut c),
+        }
+    }
+}

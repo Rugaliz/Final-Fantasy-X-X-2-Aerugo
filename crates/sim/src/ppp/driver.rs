@@ -36,6 +36,8 @@ pub enum Shape {
     },
     /// A battle effect on the rcef framework (driver group 00983bd694, see [`super::rcef`]).
     Rcef(super::rcef::RcefLayout),
+    /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
+    Ego(super::ego::EgoLayout),
 }
 
 /// The ET overlay's work buffer in the effect's address space (0xc8c(0xfa000, 0x10)).
@@ -107,6 +109,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             }
             if let Some((r, l)) = super::rcef::layout(magic) {
                 return Some((Shape::Rcef(r), l));
+            }
+            if let Some((e, l)) = super::ego::layout(magic) {
+                return Some((Shape::Ego(e), l));
             }
             let (t, l) = super::battle_magic::layout(magic)?;
             (Shape::Toolkit(t), l)
@@ -215,6 +220,8 @@ pub struct Effect {
     pub et: Option<Box<EtOverlay>>,
     /// An rcef file's framework state.
     pub rcef: Option<Box<super::rcef::Rcef>>,
+    /// An Ego-toolkit file's state.
+    pub ego: Option<Box<super::ego::Ego>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -460,10 +467,13 @@ impl Effect {
                 })
             })
             .collect();
+        if !missing.is_empty() {
+            log::error!("GAP: effect {magic}: particle programs not ported: {missing:?}");
+        }
         relocate::oef2_set(&mut space, layout.oef2);
         // An ET overlay's groups are bound by its script (0xb1c), an rcef file's at its start (rcefMainInit),
         // not at the load.
-        let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_));
+        let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_) | Shape::Ego(_));
         let group = if et_shape { 0 } else { relocate::oef2_particle(&mut space, layout.oef2, 0) };
         if !et_shape {
             relocate::bind(&mut space, group, layout.table);
@@ -501,7 +511,11 @@ impl Effect {
             render: Vec::new(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
-                Shape::LoopingPart | Shape::Toolkit(_) | Shape::EtOverlay { .. } | Shape::Rcef(_) => None,
+                Shape::LoopingPart
+                | Shape::Toolkit(_)
+                | Shape::EtOverlay { .. }
+                | Shape::Rcef(_)
+                | Shape::Ego(_) => None,
             },
             screen_shake: None,
             toolkit: match shape {
@@ -516,6 +530,10 @@ impl Effect {
             et: matches!(shape, Shape::EtOverlay { .. }).then(|| Box::new(EtOverlay::default())),
             rcef: match shape {
                 Shape::Rcef(r) => Some(Box::new(super::rcef::Rcef::new(r))),
+                _ => None,
+            },
+            ego: match shape {
+                Shape::Ego(l) => Some(Box::new(super::ego::Ego::new(l))),
                 _ => None,
             },
         })
@@ -545,7 +563,7 @@ impl Effect {
     }
 
     /// [`Effect::run_part`] over a space lent out of the effect (the ET machine's), with `screen`.
-    fn run_part_on<T>(
+    pub(super) fn run_part_on<T>(
         &mut self,
         m: &mut Space,
         h: &mut Host,
@@ -645,6 +663,12 @@ impl Effect {
             // Entries 2 and 3 only set the particle runtime's pool (the effect's own here).
             return Signals::default();
         }
+        if let Some(mut eg) = self.ego.take() {
+            // Entry 3: the ready sequence.
+            self.ego_run(&mut eg, h);
+            self.ego = Some(eg);
+            return Signals::default();
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             let (s, out) = self.timeline_run(h);
             self.screen_shake = out.shake;
@@ -695,6 +719,12 @@ impl Effect {
             // Entry 4: rcefMainProcRunAfter.
             self.rcef_draw(&mut rc, h);
             self.rcef = Some(rc);
+            return Signals::default();
+        }
+        if let Some(mut eg) = self.ego.take() {
+            // Entry 4: the toolkit's frame.
+            self.ego_draw(&mut eg, h);
+            self.ego = Some(eg);
             return Signals::default();
         }
         if matches!(self.shape, Shape::Timeline(_)) {
@@ -794,6 +824,10 @@ impl Effect {
         if let Some(mut rc) = self.rcef.take() {
             self.rcef_start(&mut rc, h, id);
             self.rcef = Some(rc);
+        }
+        if let Some(mut eg) = self.ego.take() {
+            self.ego_start(&mut eg, h, id);
+            self.ego = Some(eg);
         }
     }
 
