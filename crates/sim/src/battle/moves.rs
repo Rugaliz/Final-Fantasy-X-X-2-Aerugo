@@ -46,6 +46,7 @@ pub fn run_to(
     rec.set_f32(0x488, 0.0);
     rec.set_f32(0x498, 0.0);
     let here = places::body_place(b, slot);
+    places::move_point_setup(b, slot, kind);
     let (point, short) = places::move_point(b, slot, kind);
     let d = if b.records.get(slot).u8_at(r::GRAVITY_MODE) == 0 {
         places::distance(here, point)
@@ -137,6 +138,7 @@ pub fn set_move(
     rec.set_u8(0x419, if rise == 0.0 { 0 } else { 0xff });
     rec.set_f32(0x4a8, if rise == 0.0 { 0.0 } else { rise });
     let kind = b.records.get(slot).u8_at(KIND);
+    places::move_point_setup(b, slot, kind);
     let (point, _) = places::move_point(b, slot, kind);
     let v = places::sub(point, here);
     let whole = if b.records.get(slot).u8_at(r::GRAVITY_MODE) == 0 {
@@ -577,6 +579,7 @@ pub fn motion_process(b: &mut Battle, slot: usize) {
                 count_frame(b, slot);
             }
             _ => {
+                places::move_point_setup(b, slot, kind);
                 let (p, short) = places::move_point(b, slot, kind);
                 point = p;
                 if kind & 0x80 == 0 {

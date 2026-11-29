@@ -234,13 +234,19 @@ pub fn summoner_place(b: &Battle, aeon: usize, which: i32) -> (Vec4, Option<f32>
 /// MsGetChrBtlPos: the record's battle place (the table's by +0x4fc / +0x4fd / +0x4fe), raised by its height
 /// (+0x534) unless asleep or fallen (unless +0xde7), or with +0x50d; with +0x6dd its body's place at that height.
 pub fn battle_place(b: &Battle, slot: usize) -> Vec4 {
+    battle_place_with(b, slot, true)
+}
+
+/// [`battle_place`], with or without the record's own place override (+0x6d4 / +0x3b0).
+fn battle_place_with(b: &Battle, slot: usize, own: bool) -> Vec4 {
     if slot >= r::FULL_SLOTS {
         return [0.0; 4];
     }
     let rec = b.records.get(slot);
     let (set, kind, index) = (rec.u8_at(0x4fc) as i8, rec.u8_at(0x4fd) as i8, rec.u8_at(0x4fe) as i8);
+    let owner = own.then_some(slot);
     let mut p =
-        table_place(b, Some(slot), i32::from(set), i32::from(kind), i32::from(index)).unwrap_or_else(|| {
+        table_place(b, owner, i32::from(set), i32::from(kind), i32::from(index)).unwrap_or_else(|| {
             log::trace!("battle: slot {slot:#x}'s place ({set}, {kind}, {index}) is not in the table");
             [0.0; 4]
         });
@@ -552,6 +558,42 @@ pub fn move_target_place(b: &Battle, slot: usize) -> Vec4 {
     }
 }
 
+/// 7a9ac0 9's set-up: once per move (+0x417), the last attacker's place (+0xded) kept at +0x3d0.
+pub fn move_point_setup(b: &mut Battle, slot: usize, kind: u8) {
+    if kind & 0x7f != 9 || b.records.get(slot).u8_at(0x417) != 0 {
+        return;
+    }
+    let p = chr_place(b, usize::from(b.records.get(slot).u8_at(r::LAST_ATTACKER)));
+    let rec = b.records.get_mut(slot);
+    rec.set_u8(0x417, 1);
+    for (k, v) in p.into_iter().enumerate() {
+        rec.set_f32(0x3d0 + k * 4, v);
+    }
+}
+
+/// MsSetTargetDir (7ab190)(slot, v, angle): `v` turned by `angle` in x / z, the other way when the record's battle
+/// place (its own place override +0x6d4 left out) lies on the lower side of `v`'s heading (seen from `v` as a
+/// point, as the original takes it).
+fn set_target_dir(b: &Battle, slot: usize, v: Vec4, angle: f32) -> Vec4 {
+    let d = f64::from;
+    let (h, _, _) = polar(v, None);
+    let place = battle_place_own(b, slot);
+    let (hp, _, _) = polar(place, Some(v));
+    let n = super::natives::near_angle(h, hp);
+    let angle = if n - h < 0.0 { -angle } else { angle };
+    let (x, z) = (v[0], v[2]);
+    let (s, c) = (d(angle).sin() as f32, d(angle).cos() as f32);
+    let mut out = v;
+    out[0] = (d(x) * d(c) - d(z) * d(s)) as f32;
+    out[2] = (d(c) * d(z) + d(x) * d(s)) as f32;
+    out
+}
+
+/// MsGetChrBtlPos with the record's own place override (+0x6d4) left out.
+fn battle_place_own(b: &Battle, slot: usize) -> Vec4 {
+    battle_place_with(b, slot, false)
+}
+
 /// Whether 7a9ac0 gives a point for the move (its fifth output 0): not for kind 0xc on a record that targets
 /// only itself, nor for the kinds it writes nothing for (7, 0x10).
 fn move_point_known(b: &Battle, slot: usize, kind: u8) -> bool {
@@ -658,6 +700,18 @@ pub fn move_point(b: &Battle, slot: usize, kind: u8) -> (Vec4, f32) {
             let p = chr_place(b, lead);
             let facing = facing(b, lead).unwrap_or(0.0);
             (add(p, from_polar(None, facing, 0.0, 10.0)), 0.0)
+        }
+        // 9: 10 away from the last attacker's place as it was (+0x3d0, kept by [`move_point_setup`]) from where the
+        // move starts (+0x390; its body's place before it does), turned a quarter turn's half toward its battle
+        // place with +0x411 (MsSetTargetDir).
+        9 => {
+            let at = |o: usize| [rec.f32_at(o), rec.f32_at(o + 4), rec.f32_at(o + 8), rec.f32_at(o + 12)];
+            let from = if rec.u8_at(0x415) == 0 { chr_place(b, slot) } else { at(0x390) };
+            let mut v = toward_point(from, at(0x3d0), 10.0);
+            if rec.u8_at(0x411) != 0 {
+                v = set_target_dir(b, slot, v, std::f32::consts::FRAC_PI_4);
+            }
+            (add(from, v), 0.0)
         }
         // 0x12: where the called aeon's summoner stands (MsGetSummonerPos 3).
         0x12 => (summoner_place(b, usize::from(b.globals.called_aeon), 3).0, 0.0),
