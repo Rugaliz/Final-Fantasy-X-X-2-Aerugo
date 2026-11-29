@@ -282,6 +282,10 @@ pub enum Callback {
     BattleMusic,
     /// "SNDCLR" (862120): a battle's end.
     MusicBack,
+    /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
+    /// back (their other parts — the system block's two return bits, the camera block kept, 872b60, the guide
+    /// map's switch 919d70 — are not ported).
+    Done,
 }
 
 /// The music a battle plays unless its return mode keeps the event's, and the results screen's fanfare.
@@ -305,6 +309,12 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
     let done = match task {
         Callback::BattleMusic => battle_music_step(g, script, save, &mut state),
         Callback::MusicBack => music_back_step(g, &mut state),
+        Callback::Done => {
+            // AtelBGSepFade(0x78, 0x7f, 1).
+            let save28 = save.get(0x28).copied().unwrap_or(0);
+            fade_background(&mut g.sound, script, save28, 0x78, 0x7f, true);
+            true
+        }
     };
     if done {
         g.callbacks.pop_front();

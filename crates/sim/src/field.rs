@@ -4219,7 +4219,7 @@ impl FieldState {
             }
             battle_end_gap(
                 "the event's sound tables set again (865b80) and the tasks after a battle but the music's \
-                 (camera, voices, guide map, bodies' effects, background sounds)",
+                 and the background sounds' (camera, voices, guide map, bodies' effects)",
             );
             let kind = mode & 0xff;
             let mut plain = !scripted;
@@ -4238,6 +4238,11 @@ impl FieldState {
                 self.battle_mode_copy = 0;
             }
             self.callbacks.push_back((sound::Callback::MusicBack, 0));
+            // DONE, and DONE2 when no results screen follows.
+            self.callbacks.push_back((sound::Callback::Done, 0));
+            if !plain {
+                self.callbacks.push_back((sound::Callback::Done, 0));
+            }
             if plain {
                 // The results screen (menu 0x4001_0002: module 0x11), the copy's low byte cleared.
                 self.menu = Some(MenuRequest { mode: menu_mode::RESULTS, open: false });
