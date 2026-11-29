@@ -680,6 +680,11 @@ impl EffectApi for BattleEngine<'_> {
         }
         gap_once("the bodies' shade colours (the render instance's colour, 63d050) are not drawn");
     }
+    fn set_part_hidden(&mut self, handle: u32, part: i32, hidden: i32) {
+        if let Some(s) = handle_slot(handle) {
+            crate::battle::script_calls::model_set_hide(self.b, s, part, hidden);
+        }
+    }
     fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return false };
         let Ok(p) = usize::try_from(part) else { return false };

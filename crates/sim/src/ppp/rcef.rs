@@ -147,48 +147,51 @@ pub fn slot_function(slot: u32) -> Option<u32> {
     })
 }
 
-/// The effect files of the group that are ported.
+/// The effect files of the group that are ported (files with the same code share one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dll {
     M0187,
+    /// 0196 and 0334; 0335 and 0362; 0336 and 0363; 0337 and 0364; 0339 and 0366.
+    M0196,
+    M0335,
+    M0336,
+    M0337,
+    M0339,
+    M0521,
+    M0528,
+    M0194,
+    M0359,
+    M0522,
 }
 
-/// What an effect file passes rcefMainInit (slot 0x6d0) and the first task it makes.
+/// A ported file: its code and its layout (start arguments, first task, program table, thunks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RcefLayout {
     pub dll: Dll,
-    /// The OEF2 file, the pool (address, size), the draw word, the particle groups and their program tables
-    /// (an array of `parts` table addresses), the first task's function.
-    pub file: u32,
-    pub heap: u32,
-    pub heap_size: u32,
-    pub draw_word: u32,
-    pub parts: u32,
-    pub tables: u32,
-    pub first: u32,
-    /// The program table the groups are bound to (the first of `tables`; files with groups on other tables
-    /// are not ported).
-    pub table: u32,
+    pub f: super::rcef_layouts::RcefFile,
 }
 
 /// The driver and data layout of an effect file of the group, when it is ported.
 pub fn layout(magic: u32) -> Option<(RcefLayout, super::driver::Layout)> {
-    let l = match magic {
-        // 10001420: 0x6d0(ctx, id, 10004920, 100e9360, 0x80000, 0xffe9360, 1, 1000491c, 10069320), 0x6c8(10001000).
-        187 => RcefLayout {
-            dll: Dll::M0187,
-            file: 0x1000_4920,
-            heap: 0x100e_9360,
-            heap_size: 0x8_0000,
-            draw_word: 0x0ffe_9360,
-            parts: 1,
-            tables: 0x1000_491c,
-            first: 0x1000_1000,
-            table: 0x1006_8a80,
-        },
+    let dll = match magic {
+        187 => Dll::M0187,
+        196 | 334 => Dll::M0196,
+        335 | 362 => Dll::M0335,
+        336 | 363 => Dll::M0336,
+        337 | 364 => Dll::M0337,
+        339 | 366 => Dll::M0339,
+        521 => Dll::M0521,
+        528 => Dll::M0528,
+        194 => Dll::M0194,
+        359 => Dll::M0359,
+        522 => Dll::M0522,
         _ => return None,
     };
-    Some((l, super::driver::Layout { oef2: l.file, table: l.table, work: l.heap, work_size: l.heap_size }))
+    let f = *super::rcef_layouts::RCEF_FILES.iter().find(|f| f.magic == magic)?;
+    Some((
+        RcefLayout { dll, f },
+        super::driver::Layout { oef2: f.file, table: f.table, work: f.heap, work_size: f.heap_size },
+    ))
 }
 
 /// A running particle part of an object (its +0x280 block keeps the flags and the time; the part itself is the
@@ -209,11 +212,22 @@ pub struct Rcef {
     pub part_scale: [f32; 3],
     /// The camera's turn alone, inverted (DAT 25d59e0: the facing objects' matrix).
     pub facing: Mat,
+    /// The sprite animation draw's gap was reported.
+    pub anime_gap: bool,
+    pub model_gap: bool,
 }
 
 impl Rcef {
     pub fn new(layout: RcefLayout) -> Rcef {
-        Rcef { layout, parts: Vec::new(), kept: [0; 6], part_scale: [1.0; 3], facing: IDENTITY }
+        Rcef {
+            layout,
+            parts: Vec::new(),
+            kept: [0; 6],
+            part_scale: [1.0; 3],
+            facing: IDENTITY,
+            anime_gap: false,
+            model_gap: false,
+        }
     }
 }
 
@@ -248,6 +262,18 @@ pub fn normalize(v: [f32; 4]) -> [f32; 4] {
     }
     let k = (1.0 / d(len)) as f32;
     [(d(v[0]) * d(k)) as f32, (d(v[1]) * d(k)) as f32, (d(k) * d(v[2])) as f32, v[3]]
+}
+
+/// FFXVu0Normalize (704200, slot 0x3a0 after its copy): with the squared length (kept as a float) finite and
+/// above the smallest normal float, x, y, z times 1 / its root (w kept); else all four zero.
+pub fn vu0_normalize(v: [f32; 4]) -> [f32; 4] {
+    let s = ((d(v[1]) * d(v[1]) + d(v[0]) * d(v[0])) + d(v[2]) * d(v[2])) as f32;
+    if !s.is_finite() || s <= f32::MIN_POSITIVE {
+        return [0.0; 4];
+    }
+    let len = d(s).sqrt() as f32;
+    let k = (1.0 / d(len)) as f32;
+    [(d(v[0]) * d(k)) as f32, (d(v[1]) * d(k)) as f32, (d(v[2]) * d(k)) as f32, v[3]]
 }
 
 /// 9212c0: the cross product a × b (x, y, z; each pair of products taken wide).
@@ -746,23 +772,193 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
-    /// 92e240: the character's element matrix (833c30: its world matrix · the element's, translation × 1000),
-    /// its rows × 100 (92e630).
-    pub fn element_matrix(&self, chr: u32, element: u32) -> Mat {
+    /// 833c30: the character's element matrix in the world: its root matrix · the element's (its translation
+    /// × 1000); none before the body's first batch or past its last element.
+    pub fn chr_matrix(&self, chr: u32, element: u32) -> Option<Mat> {
         let handle = self.chr_handle(chr);
-        let Some(api) = self.h.api.as_deref() else { return IDENTITY };
-        let (Some(root), Some(el)) = (api.chr_root(handle), api.element_base(handle, element)) else {
+        let api = self.h.api.as_deref()?;
+        let m = mul(&api.chr_root(handle)?, &api.element_base(handle, element)?);
+        Some(m)
+    }
+
+    /// 833c30, loud when the element has no matrix (the original reads its table past the element).
+    fn chr_matrix_or_unit(&self, chr: u32, element: u32) -> Mat {
+        self.chr_matrix(chr, element).unwrap_or_else(|| {
             log::error!(
                 "effect {}: rcef: element {element} of character {chr:#x} has no matrix yet",
                 self.e.magic
             );
-            return IDENTITY;
-        };
-        let mut m = mul(&root, &el);
-        for x in m.iter_mut().take(12) {
-            *x = (d(*x) * 100.0) as f32;
+            IDENTITY
+        })
+    }
+
+    /// 92e240: the character's element matrix, its rows' x, y, z × 100 (92e630).
+    pub fn element_matrix(&self, chr: u32, element: u32) -> Mat {
+        let mut m = self.chr_matrix_or_unit(chr, element);
+        for r in 0..3 {
+            for k in 0..3 {
+                m[r * 4 + k] = (d(m[r * 4 + k]) * 100.0) as f32;
+            }
         }
         m
+    }
+
+    /// 0x780 (92e000): the element option point `point` of the character hangs on (835660 /
+    /// Ch_OptposGetElement; loud when it has none: the original returns an unset word).
+    pub fn point_element(&self, chr: u32, point: u32) -> u32 {
+        let handle = self.chr_handle(chr);
+        match self.h.api.as_deref().and_then(|a| a.option_element(handle, point)) {
+            Some((e, _)) => e as u32,
+            None => {
+                log::error!(
+                    "effect {}: rcef: character {chr:#x} has no option point {point} (Ch_OptposGetElement)",
+                    self.e.magic
+                );
+                0
+            }
+        }
+    }
+
+    /// 0x720 (92e2f0): the place of the character's element (its world matrix's translation row).
+    pub fn element_place(&self, chr: u32, element: u32) -> [f32; 4] {
+        row(&self.chr_matrix_or_unit(chr, element), 3)
+    }
+
+    /// 0x724 (92e340): the same for the element of option point `point`.
+    pub fn point_place(&self, chr: u32, point: u32) -> [f32; 4] {
+        let e = self.point_element(chr, point);
+        self.element_place(chr, e)
+    }
+
+    /// 0x73c (92e270): the element matrix (× 100) of option point `point`'s element.
+    pub fn point_matrix(&self, chr: u32, point: u32) -> Mat {
+        let e = self.point_element(chr, point);
+        self.element_matrix(chr, e)
+    }
+
+    /// 0x768 rcefGetChrElemPos(chr, element, p, out): `p` × 1000 (x, y, z; w 1), through the element's world
+    /// matrix; (the scaled `p`, the place).
+    pub fn element_point(&self, chr: u32, element: u32, p: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+        let m = self.chr_matrix_or_unit(chr, element);
+        let q = [(d(p[0]) * 1000.0) as f32, (d(p[1]) * 1000.0) as f32, (d(p[2]) * 1000.0) as f32, 1.0];
+        (q, crate::chr::elements::apply4(&m, q))
+    }
+
+    /// 0x754 (92e4f0): a random direction on the ground (x and z from rand in −1..1, normalised; drawn again
+    /// while both are 0).
+    pub fn random_ground(&mut self) -> [f32; 4] {
+        loop {
+            let x = (f64::from(self.rand()) / 32767.0 * 2.0 - 1.0) as f32;
+            let z = (f64::from(self.rand()) / 32767.0 * 2.0 - 1.0) as f32;
+            let v = normalize([x, 0.0, z, 0.0]);
+            if v[0] != 0.0 || v[2] != 0.0 {
+                return v;
+            }
+        }
+    }
+
+    /// 0x788 (92e580): between `a` and `b` at `t`: mode 1 eased in and out ((sin(t·32768 − 16384) + 1) / 2),
+    /// mode 2 eased out (sin(t·16384)), else straight.
+    pub fn between(a: f32, b: f32, t: f32, mode: i32) -> f32 {
+        let span = b - a;
+        let sine = crate::traced_tables::sine();
+        match mode {
+            1 => {
+                let i = (d(t) * 32768.0 - 16384.0) as i64 as i32;
+                let k = ((f64::from(sine[(i >> 4 & 0xfff) as usize]) + 1.0) * 0.5) as f32;
+                (d(k) * d(span) + d(a)) as f32
+            }
+            2 => {
+                let i = (d(t) * 16384.0) as i64 as i32;
+                (d(sine[(i >> 4 & 0xfff) as usize]) * d(span) + d(a)) as f32
+            }
+            _ => (d(span) * d(t) + d(a)) as f32,
+        }
+    }
+
+    /// 0x72c (92e750): the slot turns (795eb0 mode 1) over `frames`; 0x730 (92e960): towards `other` (mode 2).
+    pub fn turn(&mut self, slot: u32, mode: u8, other: u8, frames: i32, slow: i32) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.turn(slot as u8, mode, 0, other, frames, slow);
+        }
+    }
+
+    /// 0x798 rcefSetMove (7ab540): a timed move of the slot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn timed_move(
+        &mut self,
+        slot: u32,
+        kind: u8,
+        other: u8,
+        start: f32,
+        frames: i32,
+        speed_up: i32,
+        slow_down: i32,
+        short: f32,
+        extra: f32,
+        lower: f32,
+        rise: f32,
+    ) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.timed_move(
+                slot as u8, kind, other, start, frames, speed_up, slow_down, short, extra, lower, rise,
+            );
+        }
+    }
+
+    /// 0x54 (82ae30 Ch_ModelSetAlpha): a part of the character's model's alpha.
+    pub fn part_alpha(&mut self, handle: u32, part: i32, alpha: f32) {
+        if let Some(api) = self.h.api.as_deref_mut()
+            && !api.set_part_alpha(handle, part, alpha)
+        {
+            log::warn!("effect {}: Ch_ModelSetAlpha(part {part}) over the model's parts", self.e.magic);
+        }
+    }
+
+    /// 0x458 (82aea0 Ch_ModelSetHide): a part of the character's model hidden or shown.
+    pub fn part_hidden(&mut self, handle: u32, part: i32, hidden: i32) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_part_hidden(handle, part, hidden);
+        }
+    }
+
+    /// 0x4a0 MsSetMonVisible(slot, on) / 0x3b8 MsSetChrVisibleAppear: part 2 / 1 of the slot's shown state.
+    pub fn set_visible(&mut self, slot: u32, part: usize, on: u8) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_visible(slot as u8, part, on);
+        }
+    }
+
+    /// 0x7b0 (795840): the slot's record +0x63d (0 for a slot not in the battle).
+    pub fn record_63d(&self, slot: u32) -> u8 {
+        self.h.api.as_deref().map_or(0, |a| a.record_u8(slot as u8, 0x63d))
+    }
+
+    /// 0x728 (925590 → 92f470): the object's sprite animation from the file's entry `n` (OEF2 kind 4): alive,
+    /// following the object's world matrix and colour.
+    pub fn anime(&mut self, t: u32, n: u32) {
+        let data = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 4, n);
+        let a = t + task::ANIME;
+        self.set_u32(a + 4, data);
+        self.set_u32(a + 0x48, t + task::WORLD);
+        self.set_u32(a + 0x4c, t + task::COLOUR);
+        self.set_u32(a, 1);
+        self.set_u32(a + 0x20, a + 0x50);
+    }
+
+    /// 0x7a8 (925690 → 92f6b0): the object's model from the file's entry `n` (OEF2 kind 4): alive, following
+    /// the object's world matrix and colour (its draw is the renderer's).
+    pub fn model(&mut self, t: u32, n: u32) {
+        let data = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 4, n);
+        let m = t + task::MODEL;
+        self.set_u32(m + 4, data);
+        self.set_u32(m + 0x84, t + task::COLOUR);
+        self.set_u32(m, 1);
+        self.set_u32(m + 0x80, t + task::WORLD);
+        self.set_u32(m + 0x10, 0x1c);
+        self.e.space.set_u8(m + 0x18, 0x44);
+        self.set_u32(m + 0x30, m + 0x88);
+        self.set_u32(m + 0x3c, t + task::WORLD);
     }
 
     /// rcefParProc (92f010): an object's particle part, while alive (+0x280 bit 0): the group's lists to the
@@ -986,9 +1182,8 @@ impl Ctx<'_, '_, '_> {
 
     /// 0x6e8 (92f9a0): the same on the element of option point `point` (835660).
     pub fn attach_point(&mut self, t: u32, chr: u32, point: u32) {
-        let handle = self.chr_handle(chr);
-        let element = self.h.api.as_deref().and_then(|a| a.option_element(handle, point)).map_or(-1, |o| o.0);
-        self.attach(t, chr, element as u32);
+        let element = self.point_element(chr, point);
+        self.attach(t, chr, element);
     }
 
     /// 0x6ec (930200): the object's mode bits 4..11 cleared (rcefObjResetMode), then `bits` set.
@@ -1061,7 +1256,7 @@ impl Ctx<'_, '_, '_> {
 
     /// rcefMainInit (925210) with the file's arguments, then the first task (slot 0x6c8).
     fn start(&mut self, id: u32) {
-        let l = self.rc.layout;
+        let l = self.rc.layout.f;
         self.e.env = super::Env::new(&mut self.e.space, 0, [0; 3], l.heap, l.heap_size);
         for i in 0..MAIN_SIZE / 4 {
             self.set_u32(MAIN + 4 * i, 0);
@@ -1091,7 +1286,7 @@ impl Ctx<'_, '_, '_> {
             self.set_u32(parts + 4 * i, group);
             self.e.env.lists = [self.u32(group + 0x14), self.u32(group + 0x18), self.u32(group + 0x1c)];
             let table = self.u32(l.tables + 4 * i);
-            if table != l.table {
+            if table != l.table || l.more_tables {
                 log::error!(
                     "GAP: effect {}: rcef group {i} is bound to its own program table {table:#x}",
                     self.e.magic

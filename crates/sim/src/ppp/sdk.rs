@@ -234,6 +234,8 @@ pub trait EffectApi: std::fmt::Debug {
     /// opus_chara_rgba_set (80a560): the body's shade colour (Ch_SetShadeCol, cut so the largest is at most 1.3)
     /// and alpha (Ch_SetTransparent), at once.
     fn set_chr_rgba(&mut self, handle: u32, rgba: [f32; 4]);
+    /// Ch_ModelSetHide (82aea0): a part's hide bit (refused past the model's part count).
+    fn set_part_hidden(&mut self, handle: u32, part: i32, hidden: i32);
     /// Ch_ModelSetAlpha (82ae30): a part's alpha; false past the model's part count ("VIRTUOS ERROR").
     fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool;
     /// Ch_DrawCalcShade (82eaf0) and Ch_DrawGetModelAlpha(0) (82eba0): the body's drawn shade and part 0's alpha

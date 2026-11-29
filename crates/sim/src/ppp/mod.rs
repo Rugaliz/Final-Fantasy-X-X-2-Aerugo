@@ -15,6 +15,7 @@ pub mod overdrives;
 pub mod programs;
 pub mod rcef;
 pub mod rcef_files;
+pub mod rcef_layouts;
 pub mod relocate;
 pub mod sdk;
 pub mod timeline;

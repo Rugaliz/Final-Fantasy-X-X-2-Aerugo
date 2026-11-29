@@ -2043,7 +2043,7 @@ fn look_at(chr: &mut crate::chr::Chr, p: Vec4) {
 }
 
 /// Ch_ModelSetHide (82aea0) on a battle body: part `part`'s hide bit; parts past the model's count are refused.
-fn model_set_hide(b: &mut Battle, slot: usize, part: i32, hidden: i32) {
+pub(crate) fn model_set_hide(b: &mut Battle, slot: usize, part: i32, hidden: i32) {
     let Some(body) = b.bodies.get_mut(slot) else { return };
     if part < 0 || part as usize >= body.data.parts {
         log::warn!("battle: Ch_ModelSetHide(slot {slot:#x}, part {part}) over the model's parts");
