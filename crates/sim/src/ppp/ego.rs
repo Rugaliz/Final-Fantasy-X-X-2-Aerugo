@@ -234,7 +234,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
                 || super::ego_files::burst_c_values(magic).is_some()
                 || super::ego_files::burst_d_values(magic).is_some()
                 || super::ego_files::burst_e_values(magic).is_some()
-                || super::ego_files::burst_f_values(magic).is_some()) =>
+                || super::ego_files::burst_f_values(magic).is_some()
+                || super::ego_files::own_job(magic)) =>
         {
             Dll::Task
         }

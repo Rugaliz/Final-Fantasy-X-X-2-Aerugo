@@ -293,6 +293,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if let Some(v) = burst_f_values(m) {
             return job_burst_f(c, v, task, data);
         }
+        if m == 144 {
+            return job_0144(c, task, data);
+        }
     }
     let what = format!("task job {job:#x} is not ported");
     c.gap(&what);
@@ -966,4 +969,157 @@ fn job_burst_f(c: &mut Ctx, v: JobBurstF, task: u32, o: u32) {
 /// The 0008-shaped files' values.
 pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
     super::ego_layouts::JOBS_BURSTF.iter().find(|j| j.0 == magic).map(|j| j.1)
+}
+
+/// The files whose job is ported on its own (one file of its shape).
+pub fn own_job(magic: u32) -> bool {
+    matches!(magic, 144)
+}
+
+// 0144.
+
+mod m0144 {
+    pub const TGTS: u32 = 0x1030_85c0;
+    pub const COLOUR: u32 = 0x1030_8ac0;
+    /// The place nodes (EgoChrPos2), scales (EgoVec), matrices (EgoStdMat), parts and the sound.
+    pub const PLACES: [u32; 3] = [0x1030_8d00, 0x1030_8d44, 0x1030_8d88];
+    pub const SCALES: [u32; 4] = [0x1030_8320, 0x1030_834c, 0x1030_8378, 0x1030_83a4];
+    pub const MATS: [u32; 4] = [0x1030_8e40, 0x1030_8f8c, 0x1030_90d8, 0x1030_9224];
+    pub const PARTS: [u32; 4] = [0x1008_7dd0, 0x1008_7ed0, 0x1008_7fd0, 0x1008_80d0];
+    pub const SOUND: u32 = 0x1030_8e00;
+}
+
+/// 0144's job (10006780), a state machine (a wait that is over runs the next state in the same frame):
+/// - 0: the targets (+0x4ec 1) and a colour ramp easing the multipliers to 1/3 (0.03 a frame); then 10: at the
+///   current target's +0x694 place 26 up, part 3 (scale w 1.5) and the file's sound 0;
+/// - 20 frames later (0x14): at its top, part 0 (scale 1); 25 later (0x1e): at its centre 1.5 up, part 1
+///   (scale w 1.2); 30 later (0x28): at its top again, part 2 (scale 1);
+/// - 25 later (0x29): the colours back (0.025 a frame, to 1) and the task ends.
+fn job_0144(c: &mut Ctx, task: u32, o: u32) {
+    use m0144::*;
+    let f = c.eg.layout.file;
+    let frames = c.u32(o + 0x28).wrapping_add(1);
+    c.set_u32(o + 0x28, frames);
+    for at in [0x1c, 0x20] {
+        let t = c.f32(o + at) + 0.033_333_335;
+        c.set_f32(o + at, t);
+    }
+    let end = |c: &mut Ctx| {
+        let n = c.u32(o + 0x28).wrapping_add(1);
+        c.set_u32(o + 0x28, n);
+    };
+    let done = |c: &mut Ctx| {
+        let s = c.u32(o + 0x18).wrapping_add(1);
+        c.set_u32(o + 0x18, s);
+        c.set_u32(o + 0x28, 1);
+    };
+    let chr = |c: &Ctx| TGTS + 0x1c + c.u32(o + 0x24).wrapping_mul(0x98);
+    let wait = |c: &mut Ctx, n: i32, next: u32| -> bool {
+        if (c.u32(o + 0x28) as i32) < n {
+            return false;
+        }
+        c.set_u32(o + 0x18, next);
+        true
+    };
+    loop {
+        let state = c.u32(o + 0x18);
+        if state > 10000 {
+            return end(c);
+        }
+        if state == 10000 {
+            c.item_remove(task);
+            return end(c);
+        }
+        match state {
+            0 | 10 => {
+                if state == 0 {
+                    let id = c.u32(f.id);
+                    c.tgts_init(TGTS, f.roots[0], id, 0, 1);
+                    c.colour_init(COLOUR, f.roots[0]);
+                    let fl = c.u32(COLOUR + 0xac) | 1;
+                    c.set_u32(COLOUR + 0xac, fl);
+                    c.set_vec(COLOUR + 0x1c, [1.0; 4]);
+                    c.set_vec(COLOUR + 0x2c, [f32::from_bits(0x3eaa_aaab); 4]);
+                    c.set_f32(COLOUR + 0x9c, f32::from_bits(0x3cf5_c28f));
+                    c.set_f32(COLOUR + 0xa0, 0.0);
+                    c.set_u32(o + 0x18, 10);
+                }
+                let target = chr(c);
+                let place = PLACES[0];
+                c.chr_pos2_init(place, f.roots[0], target);
+                c.set_u8(place + 0x40, 0);
+                c.set_f32(place + 0x30, -26.0);
+                c.vec_init(SCALES[0], Class::Vec, f.roots[0], [1.0, 1.0, 1.0, 1.5]);
+                c.std_mat_init(MATS[0], f.roots[0], f.parts_mat, place, f.parts_angles, SCALES[0]);
+                c.set_u8(MATS[0] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[0], f.roots[1], MATS[0], group, f.env, 3);
+                c.se_init(SOUND, f.roots[0], MATS[0], f.parts_place, f.oef2, 0);
+                c.set_u32(SOUND + 0x30, 0);
+                c.set_u32(SOUND + 0x2c, 1);
+                return done(c);
+            }
+            11 => {
+                if !wait(c, 0x14, 0x14) {
+                    return end(c);
+                }
+            }
+            0x14 => {
+                let place = PLACES[1];
+                c.chr_pos2_init(place, f.roots[0], chr(c));
+                c.set_u8(place + 0x40, 4);
+                c.set_f32(place + 0x30, -0.0);
+                c.vec_init(SCALES[1], Class::Vec, f.roots[0], [1.0; 4]);
+                c.std_mat_init(MATS[1], f.roots[0], f.parts_mat, place, f.parts_angles, SCALES[1]);
+                c.set_u8(MATS[1] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[1], f.roots[1], MATS[1], group, f.env, 0);
+                return done(c);
+            }
+            0x15 => {
+                if !wait(c, 0x19, 0x1e) {
+                    return end(c);
+                }
+            }
+            0x1e => {
+                let place = PLACES[2];
+                c.chr_pos2_init(place, f.roots[0], chr(c));
+                c.set_u8(place + 0x40, 3);
+                c.set_f32(place + 0x30, -1.5);
+                c.vec_init(SCALES[2], Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(0x3f99_999a)]);
+                c.std_mat_init(MATS[2], f.roots[0], f.parts_mat, place, f.parts_angles, SCALES[2]);
+                c.set_u8(MATS[2] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[2], f.roots[1], MATS[2], group, f.env, 1);
+                return done(c);
+            }
+            0x1f => {
+                if !wait(c, 0x1e, 0x28) {
+                    return end(c);
+                }
+            }
+            0x28 => {
+                c.vec_init(SCALES[3], Class::Vec, f.roots[0], [1.0; 4]);
+                c.std_mat_init(MATS[3], f.roots[0], f.parts_mat, PLACES[1], f.parts_angles, SCALES[3]);
+                c.set_u8(MATS[3] + 0x148, 1);
+                let group = c.eg.group;
+                c.part_init(PARTS[3], f.roots[1], MATS[3], group, f.env, 2);
+                return done(c);
+            }
+            0x29 => {
+                if (c.u32(o + 0x28) as i32) < 0x19 {
+                    return end(c);
+                }
+                c.set_vec(COLOUR + 0x2c, [1.0; 4]);
+                c.colour_ramp_end(COLOUR, f32::from_bits(0x3ccc_cccd), 1.0);
+                c.set_u32(o + 0x18, 10000);
+            }
+            0x2a => {
+                if !wait(c, 0x41, 10000) {
+                    return end(c);
+                }
+            }
+            _ => return end(c),
+        }
+    }
 }
