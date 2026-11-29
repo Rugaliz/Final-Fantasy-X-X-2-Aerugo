@@ -368,6 +368,40 @@ pub enum Effect {
     Request { worker: usize, level: u8, entry: u16, code: (usize, usize) },
 }
 
+/// A worker of script `si`'s descriptor `d` as machine worker `i`, before its setup is queued.
+fn new_worker(scripts: &[Arc<Script>], i: usize, si: usize, d: usize) -> Worker {
+    let w = &scripts[si].workers[d];
+    let mut contexts = vec![Context { space: (si, d), ..Context::default() }; 9];
+    // Entry 0 (setup) runs at level 7 (the highest a two-level worker has is 1); level 0 holds entry 1,
+    // which runs once setup ends.
+    let start = if matches!(w.kind, 5 | 6) { 1 } else { INIT_LEVEL };
+    contexts[usize::from(start)].pc = w.entries.first().copied().unwrap_or(0);
+    contexts[0].pc = w.entries.get(1).copied().unwrap_or(0);
+    // Kind 0 workers hold subroutines other workers call into; they never run on their own.
+    let runs = w.kind != 0;
+    Worker {
+        index: i,
+        script: si,
+        descriptor: d,
+        home: (si, d),
+        kind: w.kind,
+        active: runs,
+        enabled: true,
+        accepts: runs,
+        ended_entry: !runs,
+        entry: 0,
+        level: start,
+        contexts,
+        stack: Stack::default(),
+        queue: Vec::new(),
+        active_request: None,
+        rate: 1.0,
+        rate_acc: 0.0,
+        pass_marks: 0,
+        signal_entries: None,
+    }
+}
+
 impl Vm {
     /// Set up every worker of `script` at entry 0, level 0.
     pub fn new(script: Arc<Script>) -> Vm {
@@ -399,42 +433,7 @@ impl Vm {
             scripts.extend(group);
         }
         let n = order.len();
-        let workers = order
-            .iter()
-            .enumerate()
-            .map(|(i, &(si, d))| {
-                let w = &scripts[si].workers[d];
-                let mut contexts = vec![Context { space: (si, d), ..Context::default() }; 9];
-                // Entry 0 (setup) runs at level 7 (the highest a two-level worker has is 1); level 0 holds entry 1,
-                // which runs once setup ends.
-                let start = if matches!(w.kind, 5 | 6) { 1 } else { INIT_LEVEL };
-                contexts[usize::from(start)].pc = w.entries.first().copied().unwrap_or(0);
-                contexts[0].pc = w.entries.get(1).copied().unwrap_or(0);
-                // Kind 0 workers hold subroutines other workers call into; they never run on their own.
-                let runs = w.kind != 0;
-                Worker {
-                    index: i,
-                    script: si,
-                    descriptor: d,
-                    home: (si, d),
-                    kind: w.kind,
-                    active: runs,
-                    enabled: true,
-                    accepts: runs,
-                    ended_entry: !runs,
-                    entry: 0,
-                    level: start,
-                    contexts,
-                    stack: Stack::default(),
-                    queue: Vec::new(),
-                    active_request: None,
-                    rate: 1.0,
-                    rate_acc: 0.0,
-                    pass_marks: 0,
-                    signal_entries: None,
-                }
-            })
-            .collect();
+        let workers = order.iter().enumerate().map(|(i, &(si, d))| new_worker(&scripts, i, si, d)).collect();
         let works = own_work.then(|| {
             order.iter().map(|&(si, d)| scripts[si].workers[d].work_size as usize).collect::<Vec<_>>()
         });
@@ -458,16 +457,41 @@ impl Vm {
             level_starts: Vec::new(),
             main_pass: false,
         };
-        // Each runnable worker starts with its setup entry running and entry 1 (its main code) queued at level
-        // 0; ending the setup entry starts entry 1.
-        for w in 0..vm.workers.len() {
-            if !vm.workers[w].active {
+        vm.queue_setup(0);
+        vm
+    }
+
+    /// The descriptor of the code a worker runs now.
+    pub fn descriptor(&self, w: usize) -> &aerugo_formats::script::Worker {
+        let wk = &self.workers[w];
+        &self.scripts[wk.script].workers[wk.descriptor]
+    }
+
+    /// How many scripts the machine holds.
+    pub fn script_count(&self) -> usize {
+        self.scripts.len()
+    }
+
+    /// The first worker of control `i` (none past the last).
+    pub fn control_start(&self, i: usize) -> Option<usize> {
+        self.controls.get(i).copied()
+    }
+
+    /// The first worker of the control `w` belongs to.
+    pub fn control_base(&self, w: usize) -> usize {
+        self.controls.iter().copied().take_while(|&c| c <= w).last().unwrap_or(0)
+    }
+
+    /// The setup of every runnable worker from `from` on.
+    fn queue_setup(&mut self, from: usize) {
+        for w in from..self.workers.len() {
+            if !self.workers[w].active {
                 continue;
             }
-            let level = vm.workers[w].level;
-            let id = vm.next_request;
-            vm.next_request += 1;
-            vm.workers[w].queue.push(Request {
+            let level = self.workers[w].level;
+            let id = self.next_request;
+            self.next_request += 1;
+            self.workers[w].queue.push(Request {
                 id,
                 code: None,
                 from: None,
@@ -477,11 +501,11 @@ impl Vm {
                 running: true,
                 fresh: false,
             });
-            vm.workers[w].active_request = Some(id);
-            if vm.descriptor(w).entries.len() > 1 {
-                let id = vm.next_request;
-                vm.next_request += 1;
-                vm.workers[w].queue.push(Request {
+            self.workers[w].active_request = Some(id);
+            if self.descriptor(w).entries.len() > 1 {
+                let id = self.next_request;
+                self.next_request += 1;
+                self.workers[w].queue.push(Request {
                     id,
                     code: None,
                     from: None,
@@ -493,23 +517,50 @@ impl Vm {
                 });
             }
         }
-        vm
     }
 
-    /// The descriptor of the code a worker runs now.
-    pub fn descriptor(&self, w: usize) -> &aerugo_formats::script::Worker {
-        let wk = &self.workers[w];
-        &self.scripts[wk.script].workers[wk.descriptor]
+    /// A control set up while the machine runs (a battle effect's own script: atel control 2, MsAtelSetUp):
+    /// its scripts join the list and its workers the machine's (actors first), each with its own work area when
+    /// the machine keeps them, their setup queued. Returns the control's index.
+    pub fn add_control(&mut self, group: Vec<Arc<Script>>) -> usize {
+        let index = self.controls.len();
+        let start = self.workers.len();
+        self.controls.push(start);
+        let first = self.scripts.len();
+        let mut order = Vec::new();
+        for (k, sc) in group.iter().enumerate() {
+            order.extend((0..sc.actor_count()).map(|d| (first + k, d)));
+        }
+        for (k, sc) in group.iter().enumerate() {
+            order.extend((sc.actor_count()..sc.workers.len()).map(|d| (first + k, d)));
+        }
+        for sc in &group {
+            self.memory.group_scripts.push(sc.data().to_vec());
+        }
+        self.scripts.extend(group);
+        let own_work = self.memory.works.iter().any(Option::is_some);
+        for (n, &(si, d)) in order.iter().enumerate() {
+            let w = new_worker(&self.scripts, start + n, si, d);
+            self.workers.push(w);
+            let size = self.scripts[si].workers[d].work_size as usize;
+            self.memory.works.push(own_work.then(|| vec![0; size]));
+            self.memory.registers.push([0; 56]);
+        }
+        self.order.extend(order);
+        self.queue_setup(start);
+        index
     }
 
-    /// The first worker of control `i` (none past the last).
-    pub fn control_start(&self, i: usize) -> Option<usize> {
-        self.controls.get(i).copied()
-    }
-
-    /// The first worker of the control `w` belongs to.
-    pub fn control_base(&self, w: usize) -> usize {
-        self.controls.iter().copied().take_while(|&c| c <= w).last().unwrap_or(0)
+    /// The last control goes (its workers, scripts and memory; MsAtelRelease): only the last one added can.
+    pub fn release_last_control(&mut self) {
+        let Some(start) = self.controls.pop() else { return };
+        let first_script = self.workers.get(start).map_or(self.scripts.len(), |w| w.script);
+        self.workers.truncate(start);
+        self.order.truncate(start);
+        self.memory.works.truncate(start);
+        self.memory.registers.truncate(start);
+        self.scripts.truncate(first_script);
+        self.memory.group_scripts.truncate(first_script.saturating_sub(1));
     }
 
     /// Queue a request whose entry runs in other code (a battle exec space: `code` = script, descriptor).

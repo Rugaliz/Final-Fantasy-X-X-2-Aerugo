@@ -170,6 +170,8 @@ pub struct Signals {
 #[derive(Debug, Clone)]
 pub struct Effect {
     pub magic: u32,
+    /// The magic file's header (GetEffectOverlayTable(0); 0 none): +0x1c its own script.
+    pub header: u32,
     pub shape: Shape,
     pub layout: Layout,
     pub space: Space,
@@ -462,6 +464,7 @@ impl Effect {
         let env = Env::new(&mut space, group, lists, layout.work, layout.work_size);
         Some(Effect {
             magic,
+            header: dll.overlay_table.unwrap_or(0),
             shape,
             layout,
             space,

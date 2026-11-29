@@ -157,10 +157,13 @@ pub fn request_magic_camera(
             }
         }
     }
-    if b.magic_file.is_some() {
-        log::error!(
-            "GAP: battle the effect's own camera script (kind 4, the magic file's +0x1c) is not ported"
-        );
+    // The effect's own script (797b70 kind 4).
+    if scripts.magic.is_some() {
+        for e in [entry, entry2] {
+            if e != 0xffff {
+                add(Target::Magic, space, e as usize);
+            }
+        }
     }
     if let Some(k) = own {
         add(Target::BattleScript(0), k + space, number);

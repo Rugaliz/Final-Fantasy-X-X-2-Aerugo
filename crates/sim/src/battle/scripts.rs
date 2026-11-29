@@ -30,6 +30,17 @@ pub struct BattleScripts {
     /// The battle control's workers first, then the monster control's.
     pub machine: Option<Vm>,
     pub natives: Natives<Battle>,
+    /// The effect's own script while its effect plays (atel control 2, MsAtelSetUp).
+    pub magic: Option<MagicScript>,
+}
+
+/// An effect's own script in the machine: its exec-space table (the blob's chunk 1, DAT 1135df8), the machine's
+/// index of the script and the control's first worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagicScript {
+    pub table: Vec<u8>,
+    pub script: usize,
+    pub base: usize,
 }
 
 impl std::fmt::Debug for BattleScripts {
@@ -99,11 +110,13 @@ pub fn bind_slots(scripts: &BattleScripts, b: &mut Battle) {
 pub enum Target {
     BattleScript(usize),
     Monster(usize),
+    /// The effect's own script (797b70 kind 4).
+    Magic,
 }
 
 impl BattleScripts {
     pub fn new(system: ChunkFile) -> BattleScripts {
-        BattleScripts { system, machine: None, natives: natives() }
+        BattleScripts { system, machine: None, natives: natives(), magic: None }
     }
 }
 
@@ -162,17 +175,19 @@ fn target_table<'a>(
     t: Target,
 ) -> Option<(&'a [u8], usize, usize)> {
     let control = scripts.machine.as_ref().and_then(|m| m.control_start(1));
-    target_table_in(scripts.system.chunk(battle_chunk::HEAD), control, b, t)
+    target_table_in(scripts.system.chunk(battle_chunk::HEAD), control, scripts.magic.as_ref(), b, t)
 }
 
 /// [`target_table`] with system_01's table and the monster control's first worker given.
 fn target_table_in<'a>(
     system: &'a [u8],
     monster_control: Option<usize>,
+    magic: Option<&'a MagicScript>,
     b: &'a Battle,
     t: Target,
 ) -> Option<(&'a [u8], usize, usize)> {
     match t {
+        Target::Magic => magic.map(|m| (&m.table[..], m.script, m.base)),
         Target::BattleScript(0) => Some((system, 0, 0)),
         Target::BattleScript(1) => {
             let base = usize::from(system.u8_at(0));
@@ -231,6 +246,7 @@ pub fn request_exe(
 pub struct RequestTables {
     pub system: Vec<u8>,
     pub monster_control: Option<usize>,
+    pub magic: Option<MagicScript>,
 }
 
 /// The tables for natives' requests.
@@ -238,7 +254,63 @@ pub fn request_tables(scripts: &BattleScripts) -> RequestTables {
     RequestTables {
         system: scripts.system.chunk(battle_chunk::HEAD).to_vec(),
         monster_control: scripts.machine.as_ref().and_then(|m| m.control_start(1)),
+        magic: scripts.magic.clone(),
     }
+}
+
+/// 788ef0 / MsAtelSetUp (797550): when the effect starts, its own script (the magic file's header +0x1c:
+/// a chunk file, chunk 0 the script and chunk 1 its exec-space table) joins the machine as control 2 (797a40(2,
+/// 0, …), 798390(2)); a script set up before goes first. (An event effect's own, DAT 1133368, is not ported.)
+pub fn magic_setup(scripts: &mut BattleScripts, b: &mut Battle, slot: usize) {
+    magic_release(scripts, b);
+    let Some(p) = b.programs.get(slot).and_then(Option::as_ref) else { return };
+    if p.header == 0 {
+        return;
+    }
+    let va = p.space.u32(p.header + 0x1c);
+    if va == 0 {
+        return;
+    }
+    let Some(bytes) = p.space.regions.iter().find_map(|r| {
+        let o = va.checked_sub(r.base)? as usize;
+        r.bytes.get(o..).map(<[u8]>::to_vec)
+    }) else {
+        log::error!("GAP: battle effect {:#x}'s own script at {va:#x} lies outside its data", p.magic);
+        return;
+    };
+    let Some(file) = ChunkFile::parse(bytes) else {
+        log::error!("GAP: battle effect {:#x}'s own script at {va:#x} is not a chunk file", p.magic);
+        return;
+    };
+    let script = match Script::parse(&chunk_container(file.chunk(0))) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("GAP: battle effect {:#x}'s own script does not parse: {e}", p.magic);
+            return;
+        }
+    };
+    let Some(vm) = scripts.machine.as_mut() else { return };
+    let index = vm.script_count();
+    let control = vm.add_control(vec![Arc::new(script)]);
+    let base = vm.control_start(control).unwrap_or(0);
+    log::trace!(
+        "battle: effect {:#x}'s own script set up as control {control} (workers from {base})",
+        p.magic
+    );
+    scripts.magic = Some(MagicScript { table: file.chunk(battle_chunk::HEAD).to_vec(), script: index, base });
+    b.request_tables = Some(request_tables(scripts));
+}
+
+/// 7974e0 (MsEffectFree): the effect's own script goes (MsAtelCamInit, the control released).
+pub fn magic_release(scripts: &mut BattleScripts, b: &mut Battle) {
+    if scripts.magic.take().is_none() {
+        return;
+    }
+    if let Some(vm) = scripts.machine.as_mut() {
+        vm.release_last_control();
+    }
+    log::trace!("battle: MsAtelCamInit after the effect's own script is the camera's (not modelled)");
+    b.request_tables = Some(request_tables(scripts));
 }
 
 /// MsAtelRequestExe from a native: the request goes to the machine as the native returns (it cannot run at
@@ -251,11 +323,14 @@ pub fn request_from_native(
     targets: &[(Target, usize, usize)],
 ) -> Option<usize> {
     let t = b.request_tables.as_ref()?;
-    let (table, _, base) = target_table_in(&t.system, t.monster_control, b, owner)?;
+    let (table, _, base) = target_table_in(&t.system, t.monster_control, t.magic.as_ref(), b, owner)?;
     let (local, _) = exec_space(table, space, 0)?;
     let worker = base + usize::from(local);
     for &(tg, t_space, entry) in targets {
-        let Some((table, script, _)) = target_table_in(&t.system, t.monster_control, b, tg) else { continue };
+        let Some((table, script, _)) = target_table_in(&t.system, t.monster_control, t.magic.as_ref(), b, tg)
+        else {
+            continue;
+        };
         let Some((descriptor, Some(run))) = exec_space(table, t_space, entry) else { continue };
         effects.push(aerugo_script::vm::Effect::Request {
             worker,

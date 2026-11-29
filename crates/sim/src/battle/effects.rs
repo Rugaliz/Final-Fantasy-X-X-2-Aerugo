@@ -217,9 +217,9 @@ pub fn done(b: &mut Battle, id: u32) {
 /// MsEffectFree(slot): an effect at state 6: the effect's slot and id forgotten (DAT c9e1, c8ec), the camera
 /// requests of a magic camera (+0xdfe 2) cancelled (not ported), its program stopped and freed (the stop runs
 /// with the engine), state 0.
-pub fn free(b: &mut Battle, slot: usize) {
+pub fn free(b: &mut Battle, slot: usize) -> bool {
     if slot >= r::FULL_SLOTS || b.records.get(slot).u8_at(r::EFFECT_STATE) != state::DONE {
-        return;
+        return false;
     }
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0xdfe) == 2 {
@@ -232,6 +232,7 @@ pub fn free(b: &mut Battle, slot: usize) {
         b.magic_file = None;
     }
     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
+    true
 }
 
 /// MsEffectResetMotionDisable: a record held in its effect motion (+0x3f3) lets it go (+0xf5e bit 1, +0x3f2 /
@@ -553,9 +554,7 @@ fn step_one(
                 if rec.u8_at(0xdfd) == 0 && !waiting {
                     let next = window_or_start(b, slot);
                     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, next);
-                    log::trace!(
-                        "battle: the effect's camera script set-up (788ef0, MsAtelSetUp) has no file"
-                    );
+                    super::scripts::magic_setup(scripts, b, slot);
                     if next == state::START {
                         start(scripts, b, globals, slot);
                     }

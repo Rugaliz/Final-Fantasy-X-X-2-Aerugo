@@ -24,6 +24,9 @@ pub struct DllData {
     /// The read-only data (`.rdata`): its virtual address and bytes (empty when the image has none).
     pub rdata_va: u32,
     pub rdata: Vec<u8>,
+    /// The table `GetEffectOverlayTable(0)` returns (the magic file's header, the engine's record +0xf8c): the
+    /// `mov eax, imm32` of the export's code; none without the export.
+    pub overlay_table: Option<u32>,
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
@@ -69,7 +72,38 @@ impl DllData {
         };
         let (va, bytes) = section(b".data\0")?;
         let (rdata_va, rdata) = section(b".rdata\0").unwrap_or((0, Vec::new()));
-        Some(DllData { base, va, bytes, rdata_va, rdata })
+        // The export by name: its code's first `mov eax, imm32` (B8) in the 32 bytes it starts with.
+        let file_at = |rva: u32| -> Option<usize> {
+            for i in 0..sections {
+                let s = opt + opt_size + i * 0x28;
+                let (vsize, va) = (u32_at(file, s + 8)?, u32_at(file, s + 0xc)?);
+                let raw = u32_at(file, s + 0x14)?;
+                if (va..va.saturating_add(vsize)).contains(&rva) {
+                    return Some((raw + (rva - va)) as usize);
+                }
+            }
+            None
+        };
+        let overlay_table = (|| {
+            let dir = file_at(u32_at(file, opt + 0x60)?)?;
+            let (names, funcs, ords) =
+                (u32_at(file, dir + 0x18)?, u32_at(file, dir + 0x1c)?, u32_at(file, dir + 0x24)?);
+            let (name_table, ord_table) = (file_at(u32_at(file, dir + 0x20)?)?, file_at(ords)?);
+            let func_table = file_at(funcs)?;
+            for k in 0..names as usize {
+                let name = file_at(u32_at(file, name_table + k * 4)?)?;
+                if !file.get(name..)?.starts_with(b"GetEffectOverlayTable\0") {
+                    continue;
+                }
+                let ord = usize::from(u16_at(file, ord_table + k * 2)?);
+                let code = file_at(u32_at(file, func_table + ord * 4)?)?;
+                let bytes = file.get(code..code + 0x20)?;
+                let at = bytes.iter().position(|&b| b == 0xb8)?;
+                return u32_at(bytes, at + 1);
+            }
+            None
+        })();
+        Some(DllData { base, va, bytes, rdata_va, rdata, overlay_table })
     }
 
     /// The zero-terminated string at absolute address `va` in the read-only data (`None` outside it or when it

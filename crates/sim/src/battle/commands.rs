@@ -649,7 +649,9 @@ fn finish(
         &mut globals[0],
     ) != 0
     {}
-    super::effects::free(b, usize::from(slot));
+    if super::effects::free(b, usize::from(slot)) {
+        scripts::magic_release(scripts, b);
+    }
     // MsMagicEffectEnd's camera: the effect cameras freed (MsEffectCameraEnd(1)), every screen's focus reset
     // (MsScreenFocusResetAll; DAT a927 is a debug menu's switch, off).
     let mut cam = std::mem::take(&mut b.cam);
