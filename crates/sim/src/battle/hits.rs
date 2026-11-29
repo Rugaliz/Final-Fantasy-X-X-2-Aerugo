@@ -1287,7 +1287,7 @@ fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit:
         log::error!("GAP: battle petrification's change (78e150) is not ported");
     }
     if (rec.u8_at(0x617) ^ second_before) & 1 != 0 {
-        log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
+        status2_bit8_change(b, target);
     }
     if (now ^ before) >> 11 & 1 != 0 {
         super::turn_status::defense_ends(b, target);
@@ -1535,7 +1535,7 @@ pub fn set_damage_all(
             let v = rec.u16_at(r::STATUS2) | 0x100;
             rec.set_u16(r::STATUS2, v);
             rec.set_i32(r::HP, 0);
-            log::error!("GAP: battle status word 2 bit 8's change (7891b0) is not ported");
+            status2_bit8_change(b, slot);
             falls(b, slot, slot, random, save);
             b.records.get_mut(slot).set_u8(r::FALLS_AT_COMMAND, 0);
         }
@@ -1718,6 +1718,18 @@ fn set_death(b: &mut Battle, slot: usize) {
         b.records.get_mut(slot).set_u8(0x436, 0);
     }
     log::trace!("battle: slot {slot:#x}'s fall motion and look (MsSetDeath) are not shown");
+}
+
+/// 7891b0: status word 2 bit 8 changed: set, the record leaves the battle (MsSetEscapeFlag 1); cleared, it
+/// stands again (MsRelife(…, 1)).
+fn status2_bit8_change(b: &mut Battle, slot: usize) {
+    if b.records.get(slot).u8_at(0x617) & 1 == 0 {
+        let special = b.special();
+        super::turn_status::relife(b.records.get_mut(slot), true, special);
+        super::turn_status::relife_body(b, slot);
+    } else {
+        super::party::set_escaped(b, slot, true);
+    }
 }
 
 /// MsDeathTerminate (78cca0): the fall ends: +0x436 off unless +0x3f7, +0x3f4 on; the display update (79eff0);

@@ -410,7 +410,7 @@ fn no_weapon_models(b: &mut Battle, what: &'static str) {
 }
 
 /// 70ca / MsRegSEplay2 (7a0140)(slot, sound): a battle sound that may repeat; its id with bit 31 (0 for none).
-fn reg_sound_again(b: &mut Battle, sound: u32) -> u32 {
+pub(super) fn reg_sound_again(b: &mut Battle, sound: u32) -> u32 {
     if sound == 0 {
         return 0;
     }

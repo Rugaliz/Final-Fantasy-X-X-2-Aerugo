@@ -235,6 +235,27 @@ pub fn free(b: &mut Battle, slot: usize) -> bool {
     true
 }
 
+/// 7b1f10: a record's head target (+0x438) let go: +0x439 set while it stands, else cleared and its body's
+/// head target and look reset (msResetHeadTarget, 834f60: the renderer's). Whether it had one.
+fn head_target_reset(b: &mut Battle, slot: usize) -> bool {
+    let rec = b.records.get_mut(slot);
+    if rec.u8_at(0x438) == 0xff {
+        return false;
+    }
+    rec.set_u8(0x438, 0xff);
+    if rec.u8_at(r::FALLING) == 0 {
+        rec.set_u8(0x439, 1);
+        return true;
+    }
+    rec.set_u8(0x439, 0);
+    if b.bodies.get(slot).is_some() {
+        log::trace!(
+            "battle: slot {slot:#x}'s head target reset (msResetHeadTarget, 834f60) is the renderer's"
+        );
+    }
+    true
+}
+
 /// MsEffectResetMotionDisable: a record held in its effect motion (+0x3f3) lets it go (+0xf5e bit 1, +0x3f2 /
 /// +0x3f3 none, +0xdf2) and its motion script ends. Whether it was held.
 fn reset_motion_disable(rec: &mut [u8]) -> bool {
@@ -842,9 +863,15 @@ fn reflections(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
     }
     match command[5] {
         0 => {
-            log::error!(
-                "GAP: battle the reflections (7b1f10, MsLimitTypeStatusCheck, MsStatusEffectReflect) are not ported"
-            );
+            // Each reflected target: its head target let go (7b1f10), the reflection's overdrive modes
+            // (MsLimitTypeStatusCheck(…, 0, 2)), its reflection look (MsStatusEffectReflect) and sound 0x3b
+            // (MsRegSEplay2).
+            for t in (0..r::FULL_SLOTS).filter(|&t| reflected >> t & 1 != 0) {
+                head_target_reset(b, t);
+                super::overdrive::on_status(b, &mut globals[0], slot, t, 0, 2);
+                super::display::reflect(b, t as u8);
+                super::script_calls::reg_sound_again(b, 0x3b);
+            }
             super::commands::set_chr_command_byte(b, slot as u8, 5, 1);
         }
         1 => {
