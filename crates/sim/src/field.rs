@@ -3373,6 +3373,8 @@ impl Event {
                 crate::battle::camera::effect_switch_to_cameras(battle);
                 // 790c10: the pad as the frame reads it (DAT c904).
                 battle.globals.pad = window_pad.0 & 0xffff;
+                // The sound layer's voice stream, as the battle's scripts ask of it (SndGetStreamState).
+                battle.globals.voice_stream = self.state.voice.playing > 0;
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
                 // The battle events the frame's natives asked for (703c).
                 crate::battle::commands::pending_events(scripts, battle);
@@ -3532,6 +3534,17 @@ impl Event {
                 self.state.cam_publish();
             }
             self.battle_programs(battle_effects::Phase::Draw);
+            // What the battle's scripts asked of the voice layer, and the voice's clock.
+            let requests = self
+                .state
+                .battle_state
+                .as_mut()
+                .map(|b| std::mem::take(&mut b.globals.voice_requests))
+                .unwrap_or_default();
+            for q in requests {
+                voice::battle_request(&mut self.state, q);
+            }
+            self.state.voice.tick();
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
             return;
         }

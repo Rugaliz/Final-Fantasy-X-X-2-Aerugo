@@ -80,8 +80,8 @@ pub fn stone_breaks(b: &mut Battle) -> bool {
 /// The sound layer's idle tests (SndIsReadStatus, a stub of the original's that is 0; SndGetStreamState;
 /// SndIsReadShoutVoiceStatus) and MsSystemMessageCheck: with no sound layer and no system messages, idle.
 fn sounds_and_messages_idle(b: &mut Battle) -> bool {
-    super::natives::gap_once(b, "the end's stream, voice and music states (the sound layer) read idle");
-    true
+    super::natives::gap_once(b, "the end's shout voices and system messages read idle (not ported)");
+    !b.globals.voice_stream
 }
 
 /// 7982a0(entry): the battle's end event `entry` in exec space 0x6c of the battle's script, then in space 0x89

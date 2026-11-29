@@ -169,6 +169,28 @@ impl VoiceState {
     }
 }
 
+/// What a battle's scripts ask of the voice layer (natives 7064 / 7065): a voice stood by (887570:
+/// SndStandbyStream, sound command 0x10) or the one standing by started (887630 → 67a770(0x3f, 0x7f): sound
+/// command 0x0f), which then plays for its length.
+pub fn battle_request(g: &mut FieldState, q: crate::battle::natives::VoiceRequest) {
+    use crate::battle::natives::VoiceRequest;
+    match q {
+        VoiceRequest::Standby(voice) => {
+            g.voice.voice = voice;
+            g.sound.cmds.push(super::sound::SoundCmd { id: 0x10, args: [voice, 0, 0, 0] });
+            g.voice.standby_pending = true;
+        }
+        VoiceRequest::Start => {
+            let voice = g.voice.voice;
+            let event = g.scene.unwrap_or(0);
+            let vfs = g.vfs.clone();
+            g.voice.standby_pending = false;
+            g.sound.cmds.push(super::sound::SoundCmd { id: 0x0f, args: [0x3f, 0x7f, 0, 0] });
+            g.voice.playing = g.voice.length_ticks(vfs.as_ref(), event, voice).max(1);
+        }
+    }
+}
+
 pub fn register(n: &mut Natives<FieldState>) {
     // 00d5(voice): stand a voice by; the result sends the standby unless one is pending.
     n.register(

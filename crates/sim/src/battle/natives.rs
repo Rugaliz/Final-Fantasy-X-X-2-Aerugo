@@ -73,6 +73,11 @@ pub struct BattleGlobals {
     pub last_fallen: u8,
     /// A voice the scripts played turns target 5 to 0 for 7110 / 7111 (DAT 11363bc).
     pub voice_rule: bool,
+    /// The sound layer's voice stream plays (SndGetStreamState, as the host last reported it), and what the
+    /// scripts asked of the voice layer this frame (for the host: 887570 stands a voice by, 887630 starts
+    /// the one standing by).
+    pub voice_stream: bool,
+    pub voice_requests: Vec<VoiceRequest>,
     /// A mode the battle menu's targeting reads (DAT c9cd, 89d390; 7099).
     pub menu_target_mode: u8,
     /// The party stepped out of an effect's way (DAT ca10: 7b7e20 and 710a set it, MsMagicEffectEnd's summon end
@@ -305,6 +310,8 @@ impl Default for BattleGlobals {
             guards_on: true,
             event_running: 0,
             voice_rule: false,
+            voice_stream: false,
+            voice_requests: Vec::new(),
             menu_on: true,
             menu_target_mode: 0,
             party_away: false,
@@ -462,6 +469,15 @@ pub mod stat {
 /// The combatant slot a worker stands for (0xff none).
 pub(super) fn own_slot(b: &Battle, c: &NativeCall<'_>) -> u8 {
     b.worker_slots.get(c.worker).copied().unwrap_or(0xff)
+}
+
+/// What a battle script asks of the voice layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceRequest {
+    /// 887570: the voice is read and stands by.
+    Standby(i32),
+    /// 887630: the voice standing by starts.
+    Start,
 }
 
 /// MsBtlChrNumCheck.
@@ -3551,16 +3567,43 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 706e(target, voice): MsSetVoice for each slot named; waits while any is still being set. Voices are
-    // not played: no wait.
+    // 706e(target, entry): MsSetVoice (7a0720) for each slot named — the slot's voice script (exec space slot
+    // + 0x4f, else the shared space 0x4d, 0x4e for a monster; the battle's script first, then system_01's) is
+    // asked for its entry; the native yields when the worker asked is its own (7a8700).
     n.register(
         0x706e,
-        call(|_, c| {
-            c.stack.pop_int();
-            c.stack.pop_int();
-            log::error!("GAP: battle voices (706e, MsSetVoice) are not played");
-            Value::Int(0)
-        }),
+        Native {
+            init: Some(|b, c| {
+                let entry = c.stack.pop_int();
+                let target = c.stack.pop_int();
+                let slot = own_slot(b, c);
+                let m = select(b, slot, target, false, true);
+                let mut own = false;
+                if let Ok(entry) = usize::try_from(entry) {
+                    for s in (0..r::FULL_SLOTS).filter(|&s| m >> s & 1 != 0) {
+                        use super::scripts::Target;
+                        let shared = if r::is_monster_slot(s) { 0x4e } else { 0x4d };
+                        let targets = [
+                            (Target::BattleScript(1), s + 0x4f, entry),
+                            (Target::BattleScript(1), shared, entry),
+                            (Target::BattleScript(0), s + 0x4f, entry),
+                            (Target::BattleScript(0), shared, entry),
+                        ];
+                        let asked = super::scripts::request_from_native(
+                            b,
+                            c.effects,
+                            Target::BattleScript(0),
+                            s + 0x4f,
+                            &targets,
+                        );
+                        own |= asked == Some(c.worker);
+                    }
+                }
+                c.scratch[0] = i32::from(own);
+            }),
+            wait: Some(|_, c| if c.scratch[0] == 0 { 5 } else { 1 }),
+            result: None,
+        },
     );
     // 7001(on): a bit the battle keeps (unread).
     n.register(
@@ -4270,26 +4313,54 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 7064(voice) / 7065: a battle voice played / stopped (the sound front end is not ported: done at once).
+    // 7064(voice): a voice stood by (887570) once the battle is in a phase that lets voices (7a8c20: running,
+    // the end checked, the end's event, its settle or the result's wait) and the sound layer is idle
+    // (msVoiceCheckStanby). 7065: the voice standing by starts (887630), after the same wait.
+    fn voice_free(b: &Battle) -> bool {
+        use super::end_flow::phase;
+        matches!(
+            b.globals.end_state,
+            phase::RUNNING | phase::CHECK | phase::END_EVENT | phase::SETTLE | phase::RESULT_WAIT
+        ) && !b.globals.voice_stream
+    }
     n.register(
         0x7064,
         Native {
-            init: Some(|b, c| {
-                let voice = c.stack.pop_int();
-                c.scratch[0] = voice;
-                b.globals.voice_rule = voice == 0x41fe_f504;
-                log::error!("GAP: battle voices (7064) do not play");
+            init: Some(|_, c| {
+                c.scratch[0] = c.stack.pop_int();
             }),
-            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
-            result: None,
+            wait: Some(|b, _| {
+                if voice_free(b) {
+                    aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+                } else {
+                    0
+                }
+            }),
+            result: Some(|b, c| {
+                let voice = c.scratch[0];
+                if voice >= 0 {
+                    b.globals.voice_rule = voice == 0x41fe_f504;
+                    b.globals.voice_requests.push(VoiceRequest::Standby(voice));
+                }
+                Value::Int(0)
+            }),
         },
     );
     n.register(
         0x7065,
         Native {
             init: None,
-            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE),
-            result: None,
+            wait: Some(|b, _| {
+                if voice_free(b) {
+                    aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+                } else {
+                    0
+                }
+            }),
+            result: Some(|b, _| {
+                b.globals.voice_requests.push(VoiceRequest::Start);
+                Value::Int(0)
+            }),
         },
     );
     // 7068: wait while a sound stream or a system message runs (none here).
@@ -4347,8 +4418,8 @@ pub fn register(n: &mut Natives<Battle>) {
             call(if shown { |b, c| model_visible(b, c, true) } else { |b, c| model_visible(b, c, false) }),
         );
     }
-    // 7067: whether a sound stream or a system message runs (none here).
-    n.register(0x7067, call(|_, _| Value::Int(0)));
+    // 7067: whether a sound stream or a system message runs (7b2be0; the system messages are not ported).
+    n.register(0x7067, call(|b, _| Value::Int(i32::from(b.globals.voice_stream))));
     // 7072(window, text): a battle message without a position (kept for the host, not drawn).
     n.register(
         0x7072,
