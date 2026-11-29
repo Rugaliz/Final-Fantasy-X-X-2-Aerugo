@@ -709,10 +709,7 @@ impl FieldView {
 
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
-        let want = self
-            .session
-            .as_ref()
-            .and_then(|s| s.event.state.movie.as_ref().filter(|m| m.playing).and_then(|m| m.path.clone()));
+        let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event).movie);
         if want.as_deref() != self.movie.playing_path() {
             match want {
                 Some(path) => self.movie.open(vfs, renderer, audio, path),
@@ -784,7 +781,10 @@ impl FieldView {
             }
             w
         });
-        if self.session.as_ref().is_some_and(|s| s.event.battle_limit_window().is_some()) {
+        // What the windows read of the game as the frame begins (before its steps).
+        let before =
+            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event)).unwrap_or_default();
+        if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some()) {
             self.window_pad |= ui.input(|i| {
                 let mut w = 0u32;
                 for (keys, bit) in [
@@ -952,7 +952,10 @@ impl FieldView {
             s.event.skip_movie();
         }
         self.sync_movie(vfs, renderer, audio);
-        if let Some(mode) = self.session.as_ref().and_then(|s| s.event.open_menu()) {
+        // What the windows read of the game after the frame's steps.
+        let mut host =
+            self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event)).unwrap_or_default();
+        if let Some(mode) = host.open_menu {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
             if self.scripted.is_some()
@@ -966,17 +969,20 @@ impl FieldView {
         // Battles run in the sim; this window stands in for the battle screen and menu: it lists who fights and,
         // while a character waits for a command, offers its menus (the command lists) and then every combatant
         // as the target (the command's own targeting rules are the sim's).
-        if let Some(s) = &mut self.session
-            && let Some(b) = s.event.running_battle()
+        // (A battle not set up yet is set up first; the view is then taken again.)
+        if host.battle.as_ref().is_some_and(|b| !b.set_up)
+            && let Some(s) = &mut self.session
         {
-            if s.event.battle_state().is_none()
-                && let Err(e) = s.event.set_up_battle(vfs)
-            {
+            if let Err(e) = s.event.set_up_battle(vfs) {
                 log::error!("GAP: battle set-up failed: {e}");
             }
-            let name = s.event.battle_name(&b);
-            let roster = s.event.battle_roster();
-            let waiting = s.event.battle_awaits_command();
+            host = crate::snapshot::HostView::of(&s.event);
+        }
+        if let Some(s) = &mut self.session
+            && let Some(view) = host.battle.as_ref()
+        {
+            let b = view.battle;
+            let (name, roster, waiting) = (&view.name, &view.roster, view.waiting);
             let mut chosen: Option<u16> = None;
             let mut skip = false;
             let mut back = false;
@@ -988,7 +994,7 @@ impl FieldView {
                     b.group,
                     b.formation
                 ));
-                for c in &roster {
+                for c in roster {
                     ui.label(format!(
                         "{:#04x} {}: HP {}/{} MP {}/{} wait {}",
                         c.slot, c.name, c.hp, c.max_hp, c.mp, c.max_mp, c.wait
@@ -1000,7 +1006,7 @@ impl FieldView {
                     match &pick {
                         None => {
                             ui.label(format!("{who}:"));
-                            for (group, entries) in s.event.battle_menus(usize::from(slot)) {
+                            for (group, entries) in view.menus.iter().cloned() {
                                 if entries.is_empty() {
                                     continue;
                                 }
@@ -1046,7 +1052,7 @@ impl FieldView {
                             if ids.contains(&0x302a) || ids.contains(&0x3024) {
                                 ui.add(egui::DragValue::new(&mut self.battle_gil).speed(10).prefix("gil "));
                             }
-                            for c in &roster {
+                            for c in roster {
                                 if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
                                     chosen = Some(c.slot as u16);
                                 }
@@ -1056,7 +1062,7 @@ impl FieldView {
                     }
                 }
                 // The overdrive input window (the sim's; drawn here plainly, its menu scenes are not).
-                if let Some(w) = s.event.battle_limit_window() {
+                if let Some(w) = &view.limit_window {
                     ui.separator();
                     limit_window_ui(ui, w);
                 }
@@ -1071,11 +1077,10 @@ impl FieldView {
                 && let Some(slot) = waiting
                 && chosen.is_none()
             {
-                let command = s
-                    .event
-                    .battle_menus(usize::from(slot))
-                    .into_iter()
-                    .flat_map(|(_, entries)| entries)
+                let command = view
+                    .menus
+                    .iter()
+                    .flat_map(|(_, entries)| entries.iter().cloned())
                     .find(|e| e.window.is_none());
                 let target = roster.iter().find(|c| c.slot >= 0x14 && c.hp > 0);
                 if let (Some(e), Some(t)) = (command, target) {
@@ -1088,7 +1093,7 @@ impl FieldView {
                 s.event.battle_command_with_gil(command, 1 << target, std::mem::take(&mut self.battle_gil));
             }
             self.battle_pick = pick;
-            if skip || s.event.battle_finished().is_some() {
+            if skip || view.finished.is_some() {
                 s.event.finish_battle();
                 if s.event.take_game_over() {
                     self.game_over = true;

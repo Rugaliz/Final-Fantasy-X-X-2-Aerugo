@@ -359,3 +359,52 @@ mod view_tests {
         assert_eq!(v.eye, Some([2.5, 0.0, 0.0]));
     }
 }
+
+/// What the game screen's windows read of the game's state besides the draw: the menu the scripts opened, the
+/// battle that runs (for the window standing in for the battle screen) and the movie the scripts want.
+#[derive(Debug, Clone, Default)]
+pub struct HostView {
+    pub open_menu: Option<u32>,
+    pub battle: Option<BattleView>,
+    /// The movie the scripts play now (its archive path).
+    pub movie: Option<String>,
+}
+
+/// A running battle as the host shows it.
+#[derive(Debug, Clone)]
+pub struct BattleView {
+    pub battle: aerugo_sim::encounter::Battle,
+    /// The battle's state is set up (the host sets it up when it is not).
+    pub set_up: bool,
+    pub name: String,
+    pub roster: Vec<aerugo_sim::battle::Combatant>,
+    /// The character waiting for a command, and its menus (the command lists).
+    pub waiting: Option<u8>,
+    pub menus: Vec<(&'static str, Vec<aerugo_sim::battle::MenuEntry>)>,
+    /// The overdrive input window, when one is up.
+    pub limit_window: Option<aerugo_sim::battle::limit_windows::Window>,
+    pub finished: Option<u8>,
+}
+
+impl HostView {
+    pub fn of(event: &Event) -> HostView {
+        let battle = event.running_battle().map(|b| {
+            let waiting = event.battle_awaits_command();
+            BattleView {
+                battle: b,
+                set_up: event.battle_state().is_some(),
+                name: event.battle_name(&b),
+                roster: event.battle_roster(),
+                waiting,
+                menus: waiting.map(|slot| event.battle_menus(usize::from(slot))).unwrap_or_default(),
+                limit_window: event.battle_limit_window().cloned(),
+                finished: event.battle_finished(),
+            }
+        });
+        HostView {
+            open_menu: event.open_menu(),
+            battle,
+            movie: event.state.movie.as_ref().filter(|m| m.playing).and_then(|m| m.path.clone()),
+        }
+    }
+}
