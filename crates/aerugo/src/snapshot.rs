@@ -3,8 +3,9 @@
 //! the screen draws from the newest snapshots; a group that has moved no longer reads the state itself.
 //!
 //! Moved so far: the scene's settings (the camera's lens and roll, the fog and background the scripts set, the
-//! lights, the screen's fade passes, the map groups hidden, the scene's identity and time) and the bodies (each
-//! shown character's place, pose, colours, rig, face and shadow values, and the ground they are shaded by).
+//! lights, the screen's fade passes, the map groups hidden, the scene's identity and time), the bodies (each
+//! shown character's place, pose, colours, rig, face and shadow values, and the ground they are shaded by) and
+//! the step's geometry (the map objects' keyframe poses, the map's texture animations, the effects' meshes).
 
 use std::sync::Arc;
 
@@ -13,6 +14,44 @@ use aerugo_sim::field::face::{CharFace, FaceLayer};
 use aerugo_sim::field::{ChrRig, Event, FieldLights, FieldState, FogOverride};
 
 use crate::phyre::field::CasterSource;
+
+/// A step's snapshot: everything the groups moved so far read.
+#[derive(Debug, Clone)]
+pub struct FrameSnapshot {
+    pub scene: SceneSnapshot,
+    pub bodies: BodiesSnapshot,
+    pub geometry: GeometrySnapshot,
+}
+
+impl FrameSnapshot {
+    pub fn of(event: &Event) -> FrameSnapshot {
+        FrameSnapshot {
+            scene: SceneSnapshot::of(event),
+            bodies: BodiesSnapshot::of(event),
+            geometry: GeometrySnapshot::of(event),
+        }
+    }
+}
+
+/// A step's geometry: what the map's keyframes set on its display objects (by `m_objID`), the map's texture
+/// animations (its materials' swap textures) and the effects' meshes, each with the folder of its textures.
+#[derive(Debug, Clone, Default)]
+pub struct GeometrySnapshot {
+    pub map_poses: Vec<aerugo_sim::field::map_objects::ObjectPose>,
+    pub texture_animations: Option<aerugo_sim::field::texture_animation::TextureAnimations>,
+    pub vfx: Vec<(aerugo_sim::ppp::vfx::Mesh, String)>,
+}
+
+impl GeometrySnapshot {
+    pub fn of(event: &Event) -> GeometrySnapshot {
+        let st = &event.state;
+        GeometrySnapshot {
+            map_poses: st.keyframes.poses.clone(),
+            texture_animations: st.texture_animations.clone(),
+            vfx: st.vfx.clone(),
+        }
+    }
+}
 
 /// The scene's settings of a step.
 #[derive(Debug, Clone, PartialEq)]

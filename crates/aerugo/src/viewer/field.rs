@@ -41,6 +41,8 @@ enum CameraMode {
 
 struct Session {
     event: Event,
+    /// The newest step's snapshot (made when the draw first asks after a step).
+    snapshot: Option<Arc<crate::snapshot::FrameSnapshot>>,
     map: Option<ModelInfo>,
     layers: Option<ModelInfo>,
     /// Where a loaded save had the player, applied once the player is known.
@@ -487,6 +489,7 @@ impl FieldView {
             phyre,
             ui: Default::default(),
             font: None,
+            snapshot: None,
         });
         self.last = None;
         self.clock.reset();
@@ -917,6 +920,9 @@ impl FieldView {
             };
             let started = Instant::now();
             self.tick(input, vfs);
+            if let Some(s) = &mut self.session {
+                s.snapshot = None;
+            }
             crate::phyre::slow("a game step", "", started);
             self.steps_run += 1;
             // The sound layer: the queue's music commands, then its update (30 times a second, as the game's).
@@ -1381,8 +1387,10 @@ impl FieldView {
         self.orbit.handle(ui, &response);
         // The step's snapshot: the draw reads the scene's settings and the bodies from it, not from the game's
         // state.
-        let snap = crate::snapshot::SceneSnapshot::of(&s.event);
-        let bodies = crate::snapshot::BodiesSnapshot::of(&s.event);
+        let frame_snapshot =
+            s.snapshot.get_or_insert_with(|| Arc::new(crate::snapshot::FrameSnapshot::of(&s.event))).clone();
+        let (snap, bodies, geometry) =
+            (&frame_snapshot.scene, &frame_snapshot.bodies, &frame_snapshot.geometry);
         let st = &s.event.state;
         if self.follow_player
             && let Some(p) = st.player.and_then(|p| st.actors.get(p))
@@ -1572,11 +1580,11 @@ impl FieldView {
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
             map: s.event.map_model.as_deref(),
-            map_poses: &s.event.state.keyframes.poses,
-            texture_animations: s.event.state.texture_animations.as_ref(),
+            map_poses: &geometry.map_poses,
+            texture_animations: geometry.texture_animations.as_ref(),
             models: &layers,
             actors: &actors,
-            vfx: &s.event.state.vfx,
+            vfx: &geometry.vfx,
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
                 map_id: snap.map_id,
