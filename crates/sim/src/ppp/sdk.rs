@@ -171,6 +171,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_random(&mut self) -> u32;
     /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
     fn set_place(&mut self, slot: u8, p: [f32; 4]);
+    /// 82eb60(handle, on): a body's +0x194 bit 13.
+    fn chr_bit13(&mut self, handle: u32, on: bool) {
+        let _ = (handle, on);
+        log::error!("GAP: 82eb60 (a body's +0x194 bit 13) has no engine here");
+    }
     /// 7962b0(slot, v): shadow part 2 of the slot (its weapons' and the records it carries too; 7962d0).
     fn shadow_part(&mut self, slot: u8, v: u8) {
         let _ = (slot, v);

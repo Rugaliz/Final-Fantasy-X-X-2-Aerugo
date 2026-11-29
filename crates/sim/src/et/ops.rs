@@ -2836,6 +2836,107 @@ pub fn run(
             }
             _ => pc,
         },
+        // opu_en_on (97): the bodies' showing: 0 / 1 (and c / d) in a battle the target's shown part 2 on / off
+        // (MsSetMonVisible; not for magic 0x290), c / d also part 1 (MsSetChrVisibleAppear; not for magic 0x77), the
+        // remaster's rule for battle 0x01050032 with magics 0x94 / 0x253 (a body of id 2 hidden, DAT c64cdc); outside
+        // a battle the body's effect hide; 2 / 3 the bind caster's effect hide off / on; 6 / 7 the body's +0x194
+        // bit 13 off / on (82eb60); 9 / a the target shown / hidden; b every other body not among the bind's targets
+        // hidden. (4 / 5: in a battle 796680, 8: 82b2c0's motion, not ported.)
+        0x97 => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let bind = machine.binds[usize::from(m.u16(obj + object::BIND))];
+            let in_battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+            let Some(a) = api.as_deref_mut() else {
+                log::error!(
+                    "GAP: ET opcode 97 outside the battle (the field bodies' effect hide) is not ported"
+                );
+                return Some(pc + 2);
+            };
+            match word & 0xf000 {
+                k @ (0 | 0x1000 | 0xc000 | 0xd000) => {
+                    let off = word >> 12 & 1 != 0;
+                    if !(in_battle && slot < 0x20) {
+                        a.hide_effect(handle, off);
+                        return Some(pc + 2);
+                    }
+                    let magic = a.magic_id();
+                    if magic != 0x290 {
+                        a.set_visible(slot, 2, u8::from(!off));
+                    }
+                    if matches!(k, 0xc000 | 0xd000) && magic != 0x77 {
+                        a.set_visible(slot, 1, u8::from(!off));
+                    }
+                    if a.battle_label() == 0x0105_0032
+                        && matches!(magic, 0x94 | 0x253)
+                        && k == 0
+                        && a.chr_id(slot) == 2
+                    {
+                        log::trace!("ET: opcode 97's remaster rule hides slot {slot:#x} (DAT c64cdc)");
+                        a.set_visible(slot, 2, 0);
+                    }
+                    pc + 2
+                }
+                k @ (0x2000 | 0x3000) => {
+                    let caster = machine.chr(bind.caster, api);
+                    if let Some(a) = api.as_deref_mut() {
+                        a.hide_effect(caster, k == 0x3000);
+                    }
+                    pc + 2
+                }
+                k @ (0x6000 | 0x7000) => {
+                    a.chr_bit13(handle, k == 0x7000);
+                    pc + 2
+                }
+                0x9000 => {
+                    a.set_visible(slot, 2, 1);
+                    pc + 2
+                }
+                0xa000 => {
+                    a.set_visible(slot, 2, 0);
+                    pc + 2
+                }
+                0xb000 => {
+                    let mut keep = [0u8; 0x20];
+                    for &t in bind.targets.iter().take(usize::from(bind.count)) {
+                        keep[usize::from(t) & 0x1f] = 1;
+                    }
+                    for k in 0..0x20u32 {
+                        m.set_u8(ctx + k, keep[k as usize]);
+                    }
+                    for s in 0..0x20u8 {
+                        let has = machine.chr(s, api) != 0;
+                        if has
+                            && keep[usize::from(s)] == 0
+                            && s != slot
+                            && let Some(a) = api.as_deref_mut()
+                        {
+                            a.set_visible(s, 2, 0);
+                        }
+                    }
+                    pc + 2
+                }
+                k @ (0x4000 | 0x5000) => {
+                    if in_battle {
+                        log::error!(
+                            "GAP: ET opcode 97 {:x}: the battle's hide of all (796680) is not ported",
+                            k >> 12
+                        );
+                    } else {
+                        log::error!(
+                            "GAP: ET opcode 97 {:x}: the field bodies' effect hide is not ported",
+                            k >> 12
+                        );
+                    }
+                    pc + 2
+                }
+                0x8000 => {
+                    log::error!("GAP: ET opcode 97 8: 82b2c0 (the body's motion by the s16) is not ported");
+                    pc + 6
+                }
+                _ => pc,
+            }
+        }
         // opu_motion (3f): the locked body's motions.
         // opf_rel (40): the object's colour (+0xc8, bytes) from four floats by the word's top nibble: 0 / 4 object
         // u16's +0x40 / +0x30 vector, 1 its +0x40 scaled by its w, 2 four s16 (also into registers 0–3), 3 its own +0x30, 5 its own r g b with

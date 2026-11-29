@@ -339,6 +339,12 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }
+    fn chr_bit13(&mut self, handle: u32, on: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            let v = body.chr.u32(0x194) & !0x2000 | u32::from(on) << 13;
+            body.chr.set_u32(0x194, v);
+        }
+    }
     fn shadow_part(&mut self, slot: u8, v: u8) {
         crate::battle::bodies::set_shadow_part_all(self.b, usize::from(slot), 2, v);
     }
