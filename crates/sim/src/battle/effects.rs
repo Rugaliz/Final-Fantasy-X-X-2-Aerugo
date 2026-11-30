@@ -884,6 +884,21 @@ fn step_one(
                     open_title_window(scripts, b, globals, slot);
                 }
             }
+            // 9: the piece put away has faded out and the motion is over: the other is put on.
+            9 => {
+                let rec = b.records.get_mut(slot);
+                let fade = rec.u8_at(0xf65);
+                if fade != 0 {
+                    rec.set_u8(0xf65, fade - 1);
+                } else if rec.u8_at(0x432) == 0 {
+                    super::party::equipment_change(b, &mut globals[0], slot);
+                }
+            }
+            // 10: it is in: the command's second motion, and the effect is over.
+            10 if b.records.get(slot).u8_at(0xdfd) == 0 => {
+                second_motion(scripts, b, globals, slot, true, 1, 0);
+                b.records.get_mut(slot).set_u8(r::EFFECT_STATE, state::DONE);
+            }
             // 0xe: the effect is read again (MsEffectRead of DAT c8ec), state 0.
             0xe => {
                 b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);

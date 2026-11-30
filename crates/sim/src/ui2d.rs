@@ -45,6 +45,10 @@ pub enum Image {
     Icon,
     /// Window background (`stonetexture`).
     Stone,
+    /// The menus' frames (`menu_new`), their ground (`ffx_bg`) and their titles (`strtex`, per language).
+    MenuFrame,
+    MenuGround,
+    Titles,
     /// A page of the base font, or of its shadow (`base_ftc/font_0_<page>`, `shadow_0_<page>`).
     Font {
         page: u8,
@@ -64,6 +68,9 @@ impl Image {
             Image::BattleFrame => format!("{root}/menu/d3d11/battle_kuang.dds.phyre"),
             Image::Pattern => format!("{root}/menu/d3d11/texture.dds.phyre"),
             Image::Icon => format!("{root}/menu_{lang}/d3d11/icon.dds.phyre"),
+            Image::MenuFrame => format!("{root}/menu/d3d11/menu_new.dds.phyre"),
+            Image::MenuGround => format!("{root}/menu/d3d11/ffx_bg.dds.phyre"),
+            Image::Titles => format!("{root}/menu_{lang}/d3d11/strtex.dds.phyre"),
             Image::Stone => format!("{root}/menu/d3d11/stonetexture.dds.phyre"),
             Image::Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
@@ -389,6 +396,75 @@ impl Canvas {
             Some(image),
             Fill::Columns,
         );
+    }
+
+    /// A box shaded from its left to its right.
+    pub fn column_box(&mut self, at: [f32; 4], left: u32, right: u32) {
+        let [x, y, w, h] = at;
+        self.quad(
+            Corner { x, y, u: 0.0, v: 0.0, rgba: rgba(left) },
+            Corner { x: x + w, y: y + h, u: 0.0, v: 0.0, rgba: rgba(right) },
+            None,
+            Fill::Columns,
+        );
+    }
+
+    /// Three boxes side by side: ends `end` wide that fade in from `outer` to `inner` and out again, and the
+    /// middle in `inner`.
+    fn faded_box(&mut self, at: [f32; 4], end: f32, outer: [u32; 2], inner: u32) {
+        let [x, y, w, h] = at;
+        self.column_box([x, y, end, h], outer[0], inner);
+        self.column_box([x + end, y, w - end * 2.0, h], inner, inner);
+        self.column_box([x + w - end, y, end, h], inner, outer[1]);
+    }
+
+    /// A menu title's plate: the stone and a shade over it, its ends fading out, lit above and dark below.
+    pub fn title_plate(&mut self, at: [f32; 4]) {
+        const END: f32 = 140.0;
+        let [x, y, w, h] = at;
+        let end = hd_to_ps2_x(END);
+        let (hw, hh) = (w * HD_W / PS2_W, h * HD_H / PS2_H);
+        let parts = [
+            (x, end, 0.0, END, 0x0080_8080, 0x8080_8080),
+            (x + end, w - end * 2.0, END, hw - END, 0x8080_8080, 0x8080_8080),
+            (x + w - end, end, hw - END, hw, 0x8080_8080, 0x0080_8080),
+        ];
+        for (px, pw, u0, u1, left, right) in parts {
+            let uv = [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0];
+            self.image_box(Image::Stone, px, y, pw, h, uv, left, right);
+        }
+        self.faded_box([x, y + h, w, hd_to_ps2_y(6.0)], end, [0, 0], 0x2600_0000);
+        self.faded_box(at, end, [0, 0], 0x6600_0000);
+        self.plate_edges(at, end);
+    }
+
+    /// A list row's plate; `counted` has the sign a count stands by.
+    pub fn row_plate(&mut self, at: [f32; 4], counted: bool) {
+        let [x, y, w, h] = at;
+        let end = hd_to_ps2_x(160.0);
+        self.faded_box([x, y + h, w, hd_to_ps2_y(6.0)], end, [0, 0], 0x2600_0000);
+        self.faded_box(at, end, [0x007a_5255, 0x007d_4036], 0x407d_4036);
+        self.plate_edges(at, end);
+        if counted {
+            self.image_box(
+                Image::Meswin,
+                x + hd_to_ps2_x(602.0),
+                y - hd_to_ps2_y(2.0),
+                hd_to_ps2_x(68.0),
+                hd_to_ps2_y(68.0),
+                [0.486_328_12, 0.588_866_7, 0.559_570_3, 0.662_109_4],
+                0x8080_8080,
+                0x8080_8080,
+            );
+        }
+    }
+
+    fn plate_edges(&mut self, at: [f32; 4], end: f32) {
+        let [x, y, w, h] = at;
+        let light = [x, y + hd_to_ps2_y(1.0), w, hd_to_ps2_y(2.0)];
+        self.faded_box(light, end, [0x00ff_ffff, 0x00ff_ffff], 0x5aff_ffff);
+        let dark = [x, y + h - hd_to_ps2_y(3.0), w, hd_to_ps2_y(3.0)];
+        self.faded_box(dark, end, [0, 0], 0x8000_0000);
     }
 
     /// The window plate in its style 10 (message windows): a drop shadow, the stone background, a purple

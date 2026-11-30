@@ -19,6 +19,7 @@ pub mod menu_text;
 pub mod msgwin;
 pub mod new_game;
 pub mod ppp;
+pub mod results;
 pub mod save;
 pub mod snapshot;
 pub mod stats;

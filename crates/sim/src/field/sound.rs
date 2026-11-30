@@ -3,7 +3,7 @@
 //! end, which plays them against the event projects and banks.
 //!
 //! Commands sent here: 0x1a read a music's data, 0x1c fade a music out (frames), 0x23 a music's volume, 0x25 and
-//! 0x26 stop a music, 0x27 play a music, 0x28 read a music, 0x33 play a sequence sound (sound, volume, pan), 0x3c
+//! 0x26 stop a music, 0x27 play a music, 0x28 read a music, 0x33 play a sequence sound (sound, volume, pan), 0x36 stop one, 0x3c
 //! a sound's volume over frames (sound, volume, frames), 0x3e a sound's pan over frames (sound, pan, frames).
 
 use aerugo_script::natives::{Native, Natives};
@@ -115,6 +115,11 @@ impl SoundState {
     /// SndSepPlaySimple for other natives.
     pub fn play_simple_pub(&mut self, sound: i32, pan: i32, volume: i32) {
         self.play_simple(sound, pan, volume);
+    }
+
+    /// Stop a sequence sound (cmd 0x36).
+    pub fn stop_sequence(&mut self, sound: i32) {
+        self.cmd(0x36, [sound & 0x7FFF_FFFF, 0, 0, 0]);
     }
 
     /// SndSepPlaySimple: command 0x33(sound, volume, pan) unless sequence sounds are off.
@@ -243,7 +248,14 @@ fn background_flags(script: &[u8], sound: i32) -> u32 {
 /// flags) pairs) fade over `frames` toward `volume`: those whose flags have no 0x30 and have 2 (or 10 when `all`).
 /// With the save's +0x28 byte set the volume is halved (flag 0x80 sounds keep it with flag 0x40); without it, flag
 /// 0x80 sounds fade to 0.
-fn fade_background(s: &mut SoundState, script: &[u8], save28: u8, frames: i32, volume: i32, all: bool) {
+pub(super) fn fade_background(
+    s: &mut SoundState,
+    script: &[u8],
+    save28: u8,
+    frames: i32,
+    volume: i32,
+    all: bool,
+) {
     let u32_at =
         |at: usize| script.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
     let Some(table) = u32_at(0x2c).filter(|&t| t != 0) else { return };
@@ -280,6 +292,8 @@ fn fade_background(s: &mut SoundState, script: &[u8], save28: u8, frames: i32, v
 pub enum Callback {
     /// "MUSIC" (AtelForceMusicAllStop 862470): a battle's start.
     BattleMusic,
+    /// A battle's end: its cameras let go, which gives the picture back to the event's.
+    Camera,
     /// "SNDCLR" (862120): a battle's end.
     MusicBack,
     /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
@@ -308,6 +322,15 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
     let mut state = state;
     let done = match task {
         Callback::BattleMusic => battle_music_step(g, script, save, &mut state),
+        Callback::Camera => {
+            let first = state == 0;
+            state += 1;
+            if !first {
+                g.cam.free_chr_cameras();
+                g.cam.screens_reset_d0();
+            }
+            !first
+        }
         Callback::MusicBack => music_back_step(g, &mut state),
         Callback::Done => {
             // AtelBGSepFade(0x78, 0x7f, 1).
@@ -444,21 +467,23 @@ pub(super) fn game_over(g: &mut FieldState) {
     s.free(FANFARE);
 }
 
-/// The results screen's music (menu module 0x11, 8ba660's states 4 and 5), a step a frame while it is up:
-/// the fanfare 0x8a read and, once ready, played, unless it is the current music already.
-pub fn results_music_step(g: &mut FieldState) {
-    match g.results_music {
-        0 => {
-            if g.sound.music_slot == FANFARE {
-                g.results_music = 2;
-            } else {
-                g.sound.read_music(&mut g.voice, FANFARE);
-                g.results_music = 1;
-            }
+/// A battle's end asks for its music: the current one fades out; it is stopped and `music` read; it starts.
+pub(super) fn battle_end_music(g: &mut FieldState, call: crate::battle::FieldCall) {
+    use crate::battle::FieldCall;
+    let s = &mut g.sound;
+    let current = s.music_slot;
+    match call {
+        FieldCall::MusicFade(frames) => s.fade_out(current, frames),
+        FieldCall::MusicRead(music) => {
+            s.stop(current);
+            s.free(current);
+            s.read_music(&mut g.voice, music);
         }
-        1 => {
-            g.sound.play_music(FANFARE);
-            g.results_music = 2;
+        FieldCall::MusicStart(music) => {
+            s.stop(current);
+            s.free(current);
+            s.cmd(0x1a, [music, 0, 0, 0]);
+            s.play_music(music);
         }
         _ => {}
     }
@@ -468,7 +493,6 @@ pub fn results_music_step(g: &mut FieldState) {
 /// over 0x78 (nothing when it is the current one; the current one faded when the event has none), or with bit
 /// 11 set the event's music forgotten and the current one faded.
 pub fn results_end(g: &mut FieldState) {
-    g.results_music = 0;
     let mode = g.battle_mode_copy;
     if mode & 0x20000 != 0 {
         return;

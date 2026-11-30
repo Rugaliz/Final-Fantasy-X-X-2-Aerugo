@@ -100,6 +100,8 @@ pub struct Layer2dSnapshot {
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
     /// The running battle's screen.
     pub battle: Option<Box<aerugo_sim::battle::menu::view::MenuView>>,
+    /// The results screen after one.
+    pub results: Option<Box<aerugo_sim::results::ResultsView>>,
 }
 
 impl Layer2dSnapshot {
@@ -144,6 +146,10 @@ impl Layer2dSnapshot {
                 .running_battle()
                 .and_then(|_| event.battle_state())
                 .map(|b| Box::new(aerugo_sim::battle::menu::view::view(b, image))),
+            results: st.results.as_ref().and_then(|r| {
+                let (tables, items) = (st.battle_tables.as_ref()?, st.items.as_ref()?);
+                Some(Box::new(r.view(tables, items, image)))
+            }),
         }
     }
 }

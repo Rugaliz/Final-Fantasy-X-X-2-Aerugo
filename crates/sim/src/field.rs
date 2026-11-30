@@ -1310,13 +1310,15 @@ pub struct FieldState {
     pub callbacks: std::collections::VecDeque<(sound::Callback, u32)>,
     /// The battle's return mode as its end keeps it for the tasks and the results screen (DAT 1326b4c), whether
     /// the battle takes the music over (DAT 1326bdd: the mode's bit 10 clear), the event's sound sets let go
-    /// (DAT 1325b7c), and the results screen's music step.
+    /// (DAT 1325b7c).
     pub battle_mode_copy: u32,
     /// The last battle was one a script started (DAT 112a9d4).
     pub battle_scripted: bool,
     pub battle_takes_music: bool,
     pub battle_sound_sets: bool,
-    pub results_music: u8,
+    /// What the last battle left for its results screen, and the screen while it is up.
+    pub battle_earned: Option<crate::results::Earned>,
+    pub results: Option<Box<crate::results::Results>>,
     /// The event script's battle-return table: what a battle's end asks of the workers.
     pub battle_returns: Vec<aerugo_formats::script::BattleReturn>,
     /// The kernel tables battles read.
@@ -1449,6 +1451,12 @@ impl FieldState {
                     b.bodies.groups = groups;
                 }
             }
+            FieldCall::MusicFade(_) | FieldCall::MusicRead(_) | FieldCall::MusicStart(_) => {
+                sound::battle_end_music(self, call);
+            }
+            FieldCall::FadeOut(frames) => self.screen.fade(frames, false, false),
+            // (The event's script has the sounds: the machine's side runs it.)
+            FieldCall::BackgroundFade(_) => {}
         }
     }
 
@@ -3585,8 +3593,14 @@ impl Event {
                 .map(|b| std::mem::take(&mut b.field_calls))
                 .unwrap_or_default();
             for call in calls {
+                if let crate::battle::FieldCall::BackgroundFade(frames) = call {
+                    let save28 = self.vm.memory.global[0].get(0x28).copied().unwrap_or(0);
+                    let script = &self.vm.memory.script;
+                    sound::fade_background(&mut self.state.sound, script, save28, frames, 0, false);
+                }
                 self.state.battle_field_call(call);
             }
+            self.state.screen.frame();
             // The message windows the scripts asked for; then the message module's frame.
             let calls = self
                 .state
@@ -3636,15 +3650,12 @@ impl Event {
                 m.open = true;
                 self.state.menu_result = 0;
             }
-            // The menu's loop steps the callback queue too (873600); the results screen runs its music.
+            // The menu's loop steps the callback queue too; the results screen takes its frame.
             let results = m.mode == menu_mode::RESULTS;
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
+            self.state.screen.frame();
             if results {
-                battle_end_gap(
-                    "the results screen but its music (8ba660: the tallies of experience, gil and items, \
-                     their sounds and windows)",
-                );
-                sound::results_music_step(&mut self.state);
+                self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
             }
             return;
         }
@@ -4306,6 +4317,7 @@ impl Event {
                 }
             }
         }
+        self.state.battle_earned = self.state.battle_state.as_deref().map(crate::battle::end::earned);
         self.state.battle = None;
         self.state.battle_state = None;
         if let Some(event) = self.state.event_messages.take() {
@@ -4336,11 +4348,45 @@ impl Event {
     }
 
     /// Close the open menu; scripts go on with the next tick.
+    /// (The results screen closes itself; a host that closes it has all it would have paid paid at once.)
     pub fn close_menu(&mut self) {
-        if self.state.menu.is_some_and(|m| m.mode == menu_mode::RESULTS) {
+        if let Some(mut results) = self.state.results.take() {
+            if let Some(tables) = self.state.battle_tables.clone() {
+                results.pay_all(&tables, &mut self.vm.memory.global[0]);
+            }
             sound::results_end(&mut self.state);
         }
         self.state.menu = None;
+    }
+
+    /// A frame of the results screen.
+    fn results_step(&mut self, held: u16, pressed: u16) {
+        let Some(tables) = self.state.battle_tables.clone() else {
+            log::error!("GAP: the results screen without the battle tables");
+            self.state.menu = None;
+            return;
+        };
+        let image = &mut self.vm.memory.global[0];
+        let results = self.state.results.get_or_insert_with(|| {
+            let earned = self.state.battle_earned.take().unwrap_or_default();
+            Box::new(crate::results::Results::open(earned, self.state.battle_mode_copy, image))
+        });
+        for ask in results.step(&tables, image, (held, pressed), 1.0 / 30.0) {
+            use crate::results::Ask;
+            match ask {
+                Ask::Play(n) => self.state.sound.play_simple_pub(n as i32, 0x3f, 0x7f),
+                Ask::Stop(n) => self.state.sound.stop_sequence(n as i32),
+                Ask::EventMusic => sound::results_end(&mut self.state),
+                Ask::Close { fade_in } => {
+                    if let Some(frames) = fade_in {
+                        self.state.screen.fade(frames, true, false);
+                    }
+                    self.state.results = None;
+                    self.state.menu = None;
+                    self.state.menu_result = 0;
+                }
+            }
+        }
     }
 
     /// The file of a started movie whose length the host still has to give (with `set_movie_frames`).
@@ -4526,7 +4572,7 @@ impl FieldState {
     /// line with the label, or every line while the save's word +0xe8 is set, asks its worker for its entry at
     /// level 8, and the worker takes its best request: the (worker, entry) pairs returned, for the machine),
     /// every worker's engine flag bit 2 on (8630c0); the mode back to 0x10001. Not ported, each reported
-    /// once: the tasks after it (the camera's handles, a movie or event effect by the mode, the music's
+    /// once: the tasks after it (a movie or event effect by the mode, the music's
     /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
     /// sounds' fade-in), the event's sound tables set again (865b80), the menu request 0x40010002 after an
     /// unscripted battle, and result 6.
@@ -4599,7 +4645,7 @@ impl FieldState {
             self.map_after_battle();
             battle_end_gap(
                 "the event's sound tables set again (865b80) and the tasks after a battle but the music's \
-                 and the background sounds' (camera, voices, guide map, bodies' effects)",
+                 and the background sounds' (voices, guide map, bodies' effects)",
             );
             let kind = mode & 0xff;
             let mut plain = !scripted;
@@ -4617,6 +4663,9 @@ impl FieldState {
             } else {
                 self.battle_mode_copy = 0;
             }
+            if !scripted || mode & 0x4000 == 0 {
+                self.callbacks.push_back((sound::Callback::Camera, 0));
+            }
             self.callbacks.push_back((sound::Callback::MusicBack, 0));
             // DONE, and DONE2 when no results screen follows.
             self.callbacks.push_back((sound::Callback::Done, 0));
@@ -4627,7 +4676,6 @@ impl FieldState {
                 // The results screen (menu 0x4001_0002: module 0x11), the copy's low byte cleared.
                 self.menu = Some(MenuRequest { mode: menu_mode::RESULTS, open: false });
                 self.menu_result = -1;
-                self.results_music = 0;
                 self.battle_mode_copy &= !0xff;
             }
         }

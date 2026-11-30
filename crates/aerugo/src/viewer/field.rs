@@ -742,9 +742,6 @@ impl FieldView {
                         });
                     }
                 }
-                _ if mode == menu_mode::RESULTS => {
-                    ui.label("Battle results: the results screen is not ported (its music plays).");
-                }
                 menu_mode::NAME_ENTRY => {
                     ui.label("Name entry: the default name is kept.");
                 }
@@ -1086,7 +1083,8 @@ impl FieldView {
         // What the windows read of the game after the frame's steps.
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
-        if let Some(mode) = host.open_menu {
+        // (The results screen is the game's own.)
+        if let Some(mode) = host.open_menu.filter(|&m| m != aerugo_sim::field::menu_mode::RESULTS) {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
             if self.scripted.is_some()
@@ -1997,6 +1995,10 @@ fn message_canvas(
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
         };
         msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese);
+    }
+    if let Some(results) = &layer2d.results {
+        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+        aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
     }
     (canvas, drawn)
 }

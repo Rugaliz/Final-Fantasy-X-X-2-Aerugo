@@ -4,7 +4,7 @@
 //! overkilled), two drops with chances +8 / +9, items +0xc (normal, rare) and amounts +0x14, the overkill
 //! ones at +0x18 / +0x20, an equipment chance +0xb) to the spoils (DAT 2310ea0). At the end MsBtlGetTerm keeps
 //! the AP only of characters who acted and still stand, 785fc0 writes the records back to the save, and the
-//! end screen pays the spoils out (AP into sphere levels, chr_gain_ap).
+//! results screen pays the spoils out (AP into sphere levels, chr_gain_ap).
 
 use super::Battle;
 use super::records::{self as r, Fields};
@@ -324,40 +324,21 @@ pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i
     }
 }
 
-/// The end once the outcome is known: settle the spoils, write the records back and pay the spoils out (the
-/// end screen itself is not shown). Returns the battle's result for the host (7928d0's).
+/// The end once the outcome is known: settle the spoils (the results screen pays them) and write the records back.
+/// Returns the battle's result for the host.
 pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
     settle(b, save);
     write_back(b, save);
-    if b.commands.outcome == 4 || b.commands.outcome == 2 {
-        crate::items::add_gil(save, b.spoils.gil);
-        for &(id, n) in &b.spoils.items {
-            crate::items::add_item(save, id, i32::from(n));
-        }
-        if let Some(tables) = b.tables.clone() {
-            for slot in 0..8 {
-                if b.spoils.ap[slot] > 0 {
-                    gain_ap(&tables, save, slot, b.spoils.ap[slot]);
-                }
-            }
-        }
-        // TkBtlEndInit: the equipment joins the save when there is room for all of it (else the end screen's
-        // discarding, not ported).
-        let used = (0..crate::items::EQUIPMENT_SLOTS)
-            .filter(|&i| {
-                save.u8_at(crate::items::offset::EQUIPMENT + i * crate::items::EQUIPMENT_SIZE + 2) != 0
-            })
-            .count();
-        let free = crate::items::EQUIPMENT_SLOTS - used;
-        if free < b.spoils.equipment.len() {
-            log::error!("GAP: the battle's end screen asks to discard equipment (no room): not ported");
-        } else {
-            for e in &b.spoils.equipment {
-                crate::items::add_equipment(save, e);
-            }
-        }
-        log::error!("GAP: the battle's end screen (the spoils window, 8ba390) is not shown");
-    }
     // The field decides on a game over from the result (Event::finish_battle, AtelBattleEndCallback).
     b.commands.outcome
+}
+
+/// What the battle leaves for the results screen.
+pub fn earned(b: &Battle) -> crate::results::Earned {
+    let name = |slot| {
+        let rec = b.records.get(slot);
+        let raw = &rec[r::NAME..r::NAME + 0x28];
+        raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec()
+    };
+    crate::results::Earned { spoils: b.spoils.clone(), names: (0..8).map(name).collect() }
 }

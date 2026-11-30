@@ -275,6 +275,13 @@ pub enum FieldCall {
     EncounterReset(u32),
     /// 708c: the label's formation's weight set.
     EncounterWeight(u32, u8),
+    /// The current music fades out over these frames; it is stopped and another one read; that one starts.
+    MusicFade(i32),
+    MusicRead(i32),
+    MusicStart(i32),
+    /// The screen fades to black over these frames; the event's background sounds fade out over them.
+    FadeOut(i16),
+    BackgroundFade(i32),
 }
 
 /// What a battle's scripts ask of a message window.

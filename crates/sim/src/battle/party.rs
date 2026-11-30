@@ -125,25 +125,37 @@ pub fn command_effect(
     }
 }
 
-/// The equipment change once its effect would have run (MsEffectStart's state 9, 7ad820): the save record's
-/// weapon / armour (+0x2d / +0x2e) and the pieces' wearer (+6, 7ab970), the record's (+0x592 / +0x593); the
-/// stats from the save again are asked for (MsSetSaveParam). Returns the slot when its stats need it.
-pub fn equipment_change(b: &mut Battle, save: &mut [u8], slot: usize) -> Option<usize> {
+/// The equipment change, once the character has put the old piece away (its effect's state 9): the new piece is
+/// worn (in the save and the record), the stats are asked for again, and a piece of another model is read; the
+/// effect goes on (state 10) once that is in.
+pub fn equipment_change(b: &mut Battle, save: &mut [u8], slot: usize) {
     let rec = b.records.get(slot);
-    if rec.u8_at(r::EFFECT_STATE) != 8 {
-        return None;
-    }
     let kind = usize::from(rec.u8_at(r::EQUIP_KIND) & 1);
     let new = usize::from(rec.u16_at(r::EQUIP_NEW) & 0xfff);
+    let model = |piece: u8| super::bodies::equipment_model(save, piece);
+    let (before, after) = (model(rec.u8_at(r::WEAPON + kind)), model(new as u8));
     crate::stats::equip(save, slot as u8, kind as i32, new as u32);
     let rec = b.records.get_mut(slot);
     rec.set_u8(r::WEAPON + kind, new as u8);
     rec.set_u8(r::EFFECT_STATE, 10);
     rec.set_u32(0xf8c, 0);
-    log::trace!(
-        "battle: the equipment's model change (MsGetSaveWeaponModel, MsBtlWeaponFadeIn) is not modelled"
-    );
-    Some(slot)
+    b.save_param_requests.push(slot);
+    if before == after {
+        b.records.get_mut(slot).set_u8(0xdfd, 0);
+        super::natives::gap_once(b, "a changed piece of equipment fading in over 8 frames is not drawn");
+        return;
+    }
+    b.records.get_mut(slot).set_u8(0xdfd, 1);
+    let w = super::bodies::weapon_slot(slot, kind);
+    if let Some(body) = b.bodies.slots.get_mut(w) {
+        *body = None;
+    }
+    b.records.get_mut(w).set_u32(4, u32::from(after));
+    super::bodies::cue_weapons(b, save, slot, 1 << kind);
+    if kind == 0 && b.read_cue.len() < 0x20 {
+        let s = slot as u8;
+        b.read_cue.push(super::ReadCueEntry { kind: 3, slot: s, other: s, file: 0, process: 9 });
+    }
 }
 
 /// MsExchangeChr: `out` leaves the field for `into` (mode 0 a switch; above 0 an aeon called, below 0 one

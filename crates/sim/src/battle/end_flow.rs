@@ -2,14 +2,13 @@
 //! (791760 → MsSetDeath), the stone queue's breaks (7a2690), and MsVoiceStanby, the battle's end by its phase
 //! (DAT a8e0: 1 running, 2 the end checked, 0x17–0x21 the end's steps; 0x21 the battle is over).
 //!
-//! The end's sound side (the streams' and voices' states, the music read, sync and fades, the sounds' fade-out)
-//! has no sound layer under it: the streams read idle and the music as in sync, reported once. The system
-//! message windows are not drawn (none is ever open).
+//! The music and the screen's fade are the field's ([`FieldCall`]). The streams' and voices' states read idle,
+//! reported once. The system message windows are not drawn (none is ever open).
 
-use super::Battle;
 use super::commands::{action_request, outcome};
 use super::records::{self as r, Fields};
 use super::scripts::{self, BattleScripts, Target};
+use super::{Battle, FieldCall};
 
 /// The phases MsVoiceStanby moves through (DAT a8e0).
 pub mod phase {
@@ -171,16 +170,17 @@ pub fn voice_stanby(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [
         phase::MUSIC_FADE => {
             b.globals.end_frames = b.globals.end_fade_frames;
             b.globals.end_state = phase::MUSIC_READ;
-            super::natives::gap_once(b, "the music's fade-out for the battle's end (886af0) is not played");
+            b.field_calls.push(FieldCall::MusicFade(i32::from(b.globals.end_fade_frames)));
         }
         phase::MUSIC_READ => {
             b.globals.end_frames = 10;
-            super::natives::gap_once(b, "the battle's end music (MsMusicReadStart) is not read");
+            b.field_calls.push(FieldCall::MusicRead(i32::from(b.globals.end_music)));
             b.globals.end_state = phase::SETTLE;
         }
         phase::SETTLE => settle(scripts, b, globals),
         phase::MUSIC_SYNC => {
-            // MsMusicSync: no music to wait for.
+            // MsMusicSync (the read is done at once).
+            b.field_calls.push(FieldCall::MusicStart(i32::from(b.globals.end_music)));
             b.globals.end_state = phase::RESULT;
         }
         phase::RESULT => result(scripts, b, globals),
@@ -421,12 +421,14 @@ fn result_wait(b: &mut Battle) {
     }
     b.globals.end_state = phase::FADE;
     if !(b.globals.return_mode >> 16 & 1 != 0 && !b.globals.game_over) {
-        // The screen fades out over the fade's frames (82cbc0; a game over's background and music too).
-        b.globals.end_wait = b.globals.end_fade;
-        super::natives::gap_once(
-            b,
-            "the screen's fade-out at the battle's end (82cbc0, DAT 1300704) is the renderer's",
-        );
+        // The screen fades out over the fade's frames (a game over's background and music too).
+        let frames = b.globals.end_fade;
+        b.globals.end_wait = frames;
+        b.field_calls.push(FieldCall::FadeOut(i16::from(frames)));
+        if b.globals.game_over {
+            b.field_calls.push(FieldCall::BackgroundFade(i32::from(frames)));
+            b.field_calls.push(FieldCall::MusicFade(i32::from(frames)));
+        }
     }
     fade(b);
 }

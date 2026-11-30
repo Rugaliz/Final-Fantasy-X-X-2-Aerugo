@@ -938,10 +938,7 @@ fn finish(
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
     std::mem::swap(&mut b.random, random);
-    // MsMagicEffectEnd: an equipment change, then what the command's end does (+0xdea).
-    if let Some(s) = super::party::equipment_change(b, &mut globals[0], usize::from(slot)) {
-        b.save_param_requests.push(s);
-    }
+    // MsMagicEffectEnd: what the command's end does (+0xdea).
     // A summon's return (+0xdea 2) lets the end camera run with the battle over (MsMagicEffectEnd's local_8).
     let summon_returned = b.records.get(usize::from(slot)).u8_at(r::AFTER_COMMAND) == 2;
     super::party::command_end(b, usize::from(slot));
@@ -1623,7 +1620,7 @@ pub fn script_command_with(
     true
 }
 
-/// The battle is over (phase 0x21): it is written back and paid out (end::finish; the end screen is not shown).
+/// The battle is over (phase 0x21): it is written back (the results screen pays the spoils).
 pub fn end_over(b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
     if b.finished.is_some() || b.globals.end_state != super::end_flow::phase::OVER {
         return;

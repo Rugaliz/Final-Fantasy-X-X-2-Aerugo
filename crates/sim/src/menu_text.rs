@@ -4,7 +4,7 @@
 use aerugo_formats::ftc::{self, Ftc};
 
 use crate::msgwin::{Metrics, glyph, step, tint};
-use crate::ui2d::{Canvas, Corner, Image};
+use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_x, hd_to_ps2_y};
 
 /// The text colours the menus use (indices into the font tints).
 pub mod colour {
@@ -59,7 +59,44 @@ pub fn ascii(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// How far the pen goes past a button's picture.
+const BUTTON_ADVANCE: f32 = 9.0;
+
+/// A button's picture on the icon sheet (its 1024 × 512 pixels) and whether it is a shoulder button's.
+fn button(code: Option<&u8>) -> Option<([f32; 4], bool)> {
+    Some(match code? {
+        0x30 => ([0.0, 224.0, 43.0, 267.0], false),
+        0x31 => ([96.0, 224.0, 139.0, 267.0], false),
+        0x32 => ([192.0, 224.0, 236.0, 267.0], false),
+        0x33 => ([289.0, 224.0, 332.0, 267.0], false),
+        0x34 => ([511.0, 222.0, 559.0, 255.0], true),
+        0x35 => ([704.0, 222.0, 751.0, 255.0], true),
+        0x36 => ([608.0, 222.0, 656.0, 255.0], true),
+        0x37 => ([800.0, 222.0, 848.0, 255.0], true),
+        _ => return None,
+    })
+}
+
+/// What scale the buttons are drawn at whatever the text's.
+const BUTTON_SCALE: f32 = 0.63;
+
 impl MenuFont<'_> {
+    /// A button's picture in a text (the pen's place).
+    fn button(&self, c: &mut Canvas, (part, shoulder): ([f32; 4], bool), at: [f32; 2], scale: f32) {
+        let [x, mut y] = at;
+        // (The smallest texts have it on their line.)
+        if scale != 0.64 {
+            y += if self.metrics.y_offset == 0.0 { 2.5 } else { 1.5 };
+        }
+        let whole = |v: f32| (0.5 + v * BUTTON_SCALE).trunc();
+        let (w, h) = if shoulder { (whole(64.0), whole(40.0)) } else { (whole(54.0), whole(54.0)) };
+        if shoulder {
+            y += hd_to_ps2_y(7.0 * BUTTON_SCALE) - 2.0;
+        }
+        let uv = [part[0] / 1024.0, part[1] / 512.0, part[2] / 1024.0, part[3] / 512.0];
+        c.image_box(Image::Icon, x, y, hd_to_ps2_x(w), hd_to_ps2_y(h), uv, 0x8080_8080, 0x8080_8080);
+    }
+
     /// A text's width at a scale (the space after the last glyph left out).
     pub fn width(&self, bytes: &[u8], scale: f32) -> f32 {
         let mut width = 0.0;
@@ -71,6 +108,7 @@ impl MenuFont<'_> {
                         width += f32::from(p - 0xe0);
                     }
                 }
+                0x0b if button(bytes.get(i + 1)).is_some() => width += BUTTON_ADVANCE + self.metrics.spacing,
                 _ => {
                     if let Some((index, _)) = glyph(&bytes[i..]) {
                         width += self.metrics.advance(self.font.width(index).unwrap_or(0.0), scale);
@@ -188,7 +226,13 @@ impl MenuFont<'_> {
                         }
                     }
                 }
-                0x0b => log::error!("GAP: a button icon in a menu text ({:02x?})", bytes.get(i + 1)),
+                0x0b => match button(bytes.get(i + 1)) {
+                    Some(b) => {
+                        self.button(c, b, [x, y], scale);
+                        x += BUTTON_ADVANCE + m.spacing;
+                    }
+                    None => log::error!("GAP: a button icon in a menu text ({:02x?})", bytes.get(i + 1)),
+                },
                 _ => {
                     if let Some((index, _)) = glyph(&bytes[i..]) {
                         let width = self.font.width(index).unwrap_or(0.0);
