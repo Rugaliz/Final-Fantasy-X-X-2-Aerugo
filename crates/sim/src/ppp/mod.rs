@@ -533,9 +533,12 @@ pub struct DistortDraw {
     pub colour: [f32; 4],
     /// The part's scale times the work's value.
     pub scale: f32,
-    /// The key's mode byte (+0x14) and its second byte (+0x15).
+    /// The key's mode byte (+0x14: which frame it shows) and its second byte (+0x15: the shift is weighed by how
+    /// far the surface turns from the camera).
     pub mode: u8,
     pub kind: u8,
+    /// The engine's screen matrix.
+    pub screen: crate::chr::elements::Mat,
     /// The work matrix (16 floats at the third work) and its address.
     pub work: u32,
     pub work_matrix: crate::chr::elements::Mat,
@@ -544,6 +547,24 @@ pub struct DistortDraw {
     /// For modes 4 and up, the word the work's +8 points to (and that pointer), which the draw may change and
     /// which is put back after it.
     pub pointer: Option<(u32, u32)>,
+}
+
+/// A frame-buffer distortion draw of an octagon facing the screen (pppKeShpDtt).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeDistortDraw {
+    pub object: u32,
+    pub ref_index: u32,
+    /// Its middle (camera space), the engine's screen matrix, and how the frame behind it is moved.
+    pub place: [f32; 4],
+    pub screen: crate::chr::elements::Mat,
+    pub shift: [f32; 4],
+    /// Its size.
+    pub size: [f32; 2],
+    pub colour: [f32; 4],
+    /// The rim keeps the middle's alpha (else it fades out).
+    pub solid_rim: bool,
+    /// Which frame it shows (the key's mode byte).
+    pub mode: u8,
 }
 
 /// A value rounded to single and taken as its bits.
@@ -564,6 +585,7 @@ pub enum RenderCall {
     Accumulation(u32, u32),
     Model(Box<ModelDraw>),
     Distort(Box<DistortDraw>),
+    ShapeDistort(Box<ShapeDistortDraw>),
     Shape(Box<ShapeDraw>),
     Sprite(Box<SpriteDraw>),
     ShapeField(Box<ShapeFieldDraw>),

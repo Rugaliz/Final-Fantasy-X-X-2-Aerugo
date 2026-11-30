@@ -1292,6 +1292,8 @@ pub struct FieldState {
     pub game_over: bool,
     /// The field's lights as a battle's start keeps them (op_ffxlight_to_omdlight), for its end to put back.
     pub lights_before_battle: Option<FieldLights>,
+    /// The map's state a battle's end puts back.
+    pub map_before_battle: Option<Box<MapBeforeBattle>>,
     /// The map the running battle is fought on when it is not the field's (its model and 2D layers), read at
     /// the battle's set-up (MsBattleExe's step 8: the battle map load).
     pub battle_map: Option<(String, Option<String>)>,
@@ -1674,7 +1676,7 @@ impl FieldState {
                 continue;
             };
             if self.cloth[w].as_ref().is_none_or(|(m, _)| *m != data.id) {
-                let state = crate::chr::cloth::ClothState::new(&data.model, Some(&data.triangles));
+                let state = crate::chr::cloth::ClothState::new(chr, &data.model, Some(&data.triangles));
                 self.cloth[w] = Some((data.id, state));
             }
             let Some((_, state)) = self.cloth[w].as_mut() else { continue };
@@ -3430,8 +3432,9 @@ impl Event {
                         body.cloth_draw = None;
                         continue;
                     };
+                    let chr = &mut body.chr;
                     let state = body.cloth.get_or_insert_with(|| {
-                        crate::chr::cloth::ClothState::new(&data.model, Some(&data.triangles))
+                        crate::chr::cloth::ClothState::new(chr, &data.model, Some(&data.triangles))
                     });
                     if std::mem::take(&mut body.cloth_reset) {
                         state.reset(&mut body.chr, &data.model);
@@ -4323,6 +4326,19 @@ impl Event {
     }
 }
 
+/// The map's state a battle's start keeps for its end.
+#[derive(Debug, Clone, Default)]
+pub struct MapBeforeBattle {
+    hidden_groups: u32,
+    effects: Vec<(bool, bool)>,
+    display: u32,
+    fog: fog::PsFog,
+    colour_mul: [f32; 4],
+    colour_add: [f32; 4],
+    poses: Vec<map_objects::ObjectPose>,
+    mime_params: Vec<Option<f32>>,
+}
+
 /// A part of the battle's end not ported, reported once.
 fn battle_end_gap(what: &'static str) {
     static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
@@ -4336,15 +4352,30 @@ fn battle_end_gap(what: &'static str) {
 impl FieldState {
     /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
     /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
-    /// for the end. Not ported: the music stopped by its task, the foot sounds' and the render state's keeps
-    /// (fog, colour transform, map lights), the bodies' field and gravity modes, the map effects of the
-    /// workers' bind slots hidden, the map groups' draw state and the map effects' states kept.
+    /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
+    /// the display word, the PS2 fog block, the colour transform, the display objects' places). Not ported:
+    /// the foot sounds' keep, the bodies' field and gravity modes, the map effects of the workers' bind slots
+    /// let go and bound again.
     pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
         for w in &mut self.workers.list {
             let flags = w.flags();
             w.set_u16(crate::workers::FLAGS, flags & !4);
         }
         self.lights_before_battle = Some(self.lights);
+        self.map_before_battle = Some(Box::new(MapBeforeBattle {
+            hidden_groups: self.hidden_map_groups,
+            effects: self.map_effects.save_stat(),
+            display: self.map_display,
+            fog: self.ps_fog,
+            colour_mul: self.globals.colour_mul,
+            colour_add: self.globals.colour_add,
+            poses: self.keyframes.poses.clone(),
+            mime_params: self.mime_params.clone(),
+        }));
+        if self.battle_map.is_some() {
+            // The battle's own map starts with every group but group 3 drawn, as a map's load sets it.
+            self.hidden_map_groups = 1 << 3;
+        }
         // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
         // the battle takes the music over; the MUSIC task.
         if !self.battle_scripted {
@@ -4378,6 +4409,23 @@ impl FieldState {
         sound::game_over(self);
         self.workers.sys.state |= crate::workers::state::MAP_CHANGE_OPEN;
         map_change::request_with(self, save, 0x17, 0, false);
+    }
+
+    /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, pppFpLoadStat,
+    /// yiSetDrawMask). When the battle had its own map the original does this once the field's map is read
+    /// again (its MAPREG task); the field's map stays loaded here.
+    fn map_after_battle(&mut self) {
+        let Some(kept) = self.map_before_battle.take() else { return };
+        self.map_display = kept.display;
+        let fog = &mut self.ps_fog;
+        (fog.rgba, fog.limit, fog.near, fog.far) =
+            (kept.fog.rgba, kept.fog.limit, kept.fog.near, kept.fog.far);
+        self.globals.colour_mul = kept.colour_mul;
+        self.globals.colour_add = kept.colour_add;
+        self.keyframes.poses = kept.poses;
+        self.mime_params = kept.mime_params;
+        self.map_effects.load_stat(&kept.effects);
+        self.hidden_map_groups = kept.hidden_groups;
     }
 
     pub(crate) fn battle_end(
@@ -4415,6 +4463,7 @@ impl FieldState {
                 let flags = w.flags();
                 w.set_u16(crate::workers::FLAGS, flags | 4);
             }
+            self.map_after_battle();
             battle_end_gap(
                 "the event's sound tables set again (865b80) and the tasks after a battle but the music's \
                  and the background sounds' (camera, voices, guide map, bodies' effects)",

@@ -110,6 +110,13 @@ pub struct Part {
     pub groups: Vec<Group>,
 }
 
+impl Part {
+    /// The part's vertex buffer as it starts: the rest vertices.
+    fn rest_buffer(&self) -> Vec<V4> {
+        self.bind.iter().map(|v| [f32::from(v[0]), f32::from(v[1]), f32::from(v[2]), 1.0]).collect()
+    }
+}
+
 /// What a PS2 model carries for the cloth.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClothModel {
@@ -446,14 +453,15 @@ pub fn allocate(chr: &mut super::Chr) {
 }
 
 impl ClothState {
-    /// A body's cloth for its model: the parts' buffers and the groups' work, the `.cdf`'s triangles' vertices
-    /// owned by the cloth (826340).
-    pub fn new(model: &ClothModel, triangles: Option<&ClothTriangles>) -> ClothState {
+    /// A body's cloth for its model, as the body's allocation leaves it: the parts' buffers hold the model's
+    /// rest vertices as they are (Ch_ModelCreatePacket), the groups' work starts from them (the allocation
+    /// ends with the place's reset), and the `.cdf`'s triangles' vertices are the cloth's own.
+    pub fn new(chr: &mut super::Chr, model: &ClothModel, triangles: Option<&ClothTriangles>) -> ClothState {
         let mut parts: Vec<PartState> = model
             .parts
             .iter()
             .map(|p| PartState {
-                buffer: vec![[0.0; 4]; usize::from(p.vertex_count)],
+                buffer: p.rest_buffer(),
                 owned: vec![false; usize::from(p.vertex_count)],
                 ran: false,
                 last_place: [0.0; 3],
@@ -472,12 +480,16 @@ impl ClothState {
                 }
             }
         }
-        ClothState {
+        let mut state = ClothState {
             parts,
             colliders: vec![([0.0; 4], [0.0; 4]); model.colliders.len()],
             rand: Default::default(),
             skinned: false,
-        }
+        };
+        // Ch_TextureSetup: a body whose model has a part with groups has cloth.
+        chr.set_u32(super::FLAGS, chr.u32(super::FLAGS) | 0x20_0000);
+        state.reset(chr, model);
+        state
     }
 
     /// Ch_ClothReset (824670): every group's points take the part's buffer's places, their velocities 0, and
@@ -1433,7 +1445,6 @@ impl ClothData {
         elems: &[Mat],
         env: &Env,
     ) -> ClothDraw {
-        chr.set_u32(super::FLAGS, chr.u32(super::FLAGS) | 0x20_0000);
         state.skin(&self.model, elems);
         step(state, chr, &self.model, world, elems, self.scale, env);
         let s = self.world_scale;

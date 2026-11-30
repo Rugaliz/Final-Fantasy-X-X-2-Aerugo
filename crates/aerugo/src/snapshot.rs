@@ -149,6 +149,8 @@ pub struct GeometrySnapshot {
     pub map_poses: Vec<aerugo_sim::field::map_objects::ObjectPose>,
     pub texture_animations: Option<aerugo_sim::field::texture_animation::TextureAnimations>,
     pub vfx: Arc<Vec<(aerugo_sim::ppp::vfx::Mesh, String)>>,
+    /// The magic file whose effects run (none: no such file).
+    pub magic: Option<u32>,
 }
 
 impl GeometrySnapshot {
@@ -158,6 +160,7 @@ impl GeometrySnapshot {
             map_poses: st.keyframes.poses.clone(),
             texture_animations: st.texture_animations.clone(),
             vfx: st.vfx.clone(),
+            magic: aerugo_sim::field::battle_effects::running_magic(st),
         }
     }
 }

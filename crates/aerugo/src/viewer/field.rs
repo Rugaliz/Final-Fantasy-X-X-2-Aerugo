@@ -1760,6 +1760,8 @@ impl FieldView {
             accumulation_capture: std::mem::replace(&mut s.captures_seen, snap.accumulation_captures)
                 != snap.accumulation_captures,
             accumulation_blend: snap.accumulation_blend,
+            glow_over_effects: geometry.magic == Some(0x2b9),
+            keep_frame: geometry.magic.is_some_and(aerugo_sim::ppp::vfx::keeps_frame),
         };
         // The map's 2D layers sit where the map does (ten times their file size).
         let layers: Vec<(&str, Mat4)> = map_layers

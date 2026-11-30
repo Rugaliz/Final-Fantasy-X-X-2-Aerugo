@@ -7,10 +7,11 @@
 use std::collections::HashMap;
 
 use aerugo_formats::dxbc::ResourceKind;
-use aerugo_formats::mesh::Material;
+use aerugo_formats::mesh::{Material, SamplerState};
 use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, Stage, TargetRef, VertexBinding,
+    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetHandle,
+    TargetRef, VertexBinding,
 };
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
 use aerugo_sim::ppp::vfx::Mesh;
@@ -24,6 +25,9 @@ const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders";
 
 /// The textures of the ET's own file, which the game loads at its start and keeps.
 const ET_TEXTURES: &str = "ffx_data/gamedata/ps3data/yonishi_data/dat_et/bat_eff/et_tex/tex/d3d11";
+
+/// The anisotropy of the 2D shapes' texture (what the original holds at run time).
+const ANISOTROPY: f32 = 4.0;
 
 /// What the remaster sets an effect material's camera fade-out to (its switch and its distance) for an entry
 /// that asks for none: the distance is 1, never the material's own 0, which the shaders divide by.
@@ -40,6 +44,30 @@ fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
 
 fn floats<const N: usize>(v: &[[f32; N]]) -> Vec<u8> {
     v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// The frame's effect draws.
+#[derive(Debug, Default)]
+pub struct EffectOps {
+    /// The effects, in order.
+    pub effects: Vec<GameOp>,
+    /// The distortions, drawn after them, and which frame they show (none asked this frame).
+    pub distortions: Vec<GameOp>,
+    pub frame_shown: Option<u8>,
+}
+
+/// The sampler an effect's texture takes: linear, repeating or held at its edges.
+fn linear_sampler(wraps: bool) -> SamplerState {
+    let wrap = if wraps { 1 } else { 2 };
+    SamplerState {
+        min_filter: 5,
+        mag_filter: 1,
+        wrap: [wrap; 3],
+        lod_bias: 0.0,
+        max_anisotropy: 1.0,
+        border: [0; 4],
+        flags: 0,
+    }
 }
 
 /// The VFX effects, textures and effect defaults loaded so far (failures remembered).
@@ -222,7 +250,8 @@ impl VfxRenderer {
                     &path,
                     &p,
                     &seg,
-                    Some(tex),
+                    Some(ImageRef::Texture(tex)),
+                    super::model::d3d_sampler(&linear_sampler(false), ANISOTROPY),
                     &value,
                     [0.0, 0.0, w, h, 0.0, 1.0],
                     &mut frame.transient,
@@ -251,12 +280,14 @@ impl VfxRenderer {
         programs: &mut Programs,
         meshes: &[(Mesh, String)],
         map_dir: &str,
+        frame_copy: Option<TargetHandle>,
         scene: &SceneConstants,
         viewport: [f32; 6],
+        anisotropy: f32,
         transient: &mut Vec<u8>,
         missing: &mut Vec<String>,
-    ) -> Vec<GameOp> {
-        let mut ops = Vec::new();
+    ) -> EffectOps {
+        let mut out = EffectOps::default();
         if self.unread.is_none() && !meshes.is_empty() {
             let blank = TextureDesc {
                 format: TexFormat::Rgba8,
@@ -278,8 +309,16 @@ impl VfxRenderer {
                 missing.push(format!("vfx shader for properties {:#x}", mesh.properties));
                 continue;
             };
-            let key = ProgramKey { cluster: path.clone(), pass: "Transparent".into(), shader: 0, index: 0 };
-            let Some(p) = programs.get(vfs, renderer, &key) else { continue };
+            let passes: Vec<_> = (0..programs.pass_count(vfs, &path, "Transparent"))
+                .filter_map(|index| {
+                    let key =
+                        ProgramKey { cluster: path.clone(), pass: "Transparent".into(), shader: 0, index };
+                    programs.get(vfs, renderer, &key)
+                })
+                .collect();
+            if let Some(d) = mesh.distortion {
+                out.frame_shown = Some(d.mode);
+            }
             let defaults: Vec<(String, Vec<f32>)> =
                 self.material(vfs, &path).map(|m| m.values.clone()).unwrap_or_default();
             let flip = Mat4::from_diagonal(Vec4::new(-1.0, -1.0, 1.0, 1.0));
@@ -331,6 +370,7 @@ impl VfxRenderer {
                     continue;
                 }
                 let texture = match seg.texture {
+                    _ if mesh.distortion.is_some() => frame_copy.map(ImageRef::Target),
                     Some(t) if !t.is_frame_buffer() => {
                         static ONCE: std::sync::Once = std::sync::Once::new();
                         ONCE.call_once(|| {
@@ -344,7 +384,7 @@ impl VfxRenderer {
                             .filter(|d| !d.is_empty())
                             .find_map(|d| self.texture(vfs, renderer, &format!("{d}/{name}")));
                         match found {
-                            Some(h) => Some(h),
+                            Some(h) => Some(ImageRef::Texture(h)),
                             None => {
                                 missing.push(format!(
                                     "effect texture {name} (in {dir:?}, {map_dir:?} or the ET's)"
@@ -355,14 +395,22 @@ impl VfxRenderer {
                     }
                     _ => None,
                 };
-                if let Some(d) =
-                    self.segment_draw(&path, &p, seg, texture, &value, viewport, transient, missing)
-                {
-                    ops.push(GameOp::Draw(Box::new(d)));
+                let sampler = super::model::d3d_sampler(&linear_sampler(seg.wraps), anisotropy);
+                let ops = match mesh.distortion {
+                    Some(d) if d.last => &mut out.distortions,
+                    _ => &mut out.effects,
+                };
+                for p in &passes {
+                    ops.extend(
+                        self.segment_draw(
+                            &path, p, seg, texture, sampler, &value, viewport, transient, missing,
+                        )
+                        .map(|d| GameOp::Draw(Box::new(d))),
+                    );
                 }
             }
         }
-        ops
+        out
     }
     /// One segment's draw with `p` (the vertex streams the program takes, its constants by `value`, the
     /// texture and the effect material's samplers).
@@ -372,7 +420,8 @@ impl VfxRenderer {
         path: &str,
         p: &super::Program,
         seg: &aerugo_sim::ppp::vfx::Segment,
-        texture: Option<TextureHandle>,
+        texture: Option<ImageRef>,
+        sampler: SamplerDesc,
         value: &dyn Fn(&str) -> Option<Value>,
         viewport: [f32; 6],
         transient: &mut Vec<u8>,
@@ -414,26 +463,16 @@ impl VfxRenderer {
                     // The depth buffer, which no effect reads: only soft particles would, and the game never
                     // turns those on.
                     ResourceKind::Texture if r.name == "ZBufferSampler" => {
-                        images.push((stage, r.bind_point, ImageRef::Texture(texture.or(self.unread)?)));
+                        images.push((stage, r.bind_point, texture.or(self.unread.map(ImageRef::Texture))?));
                     }
                     ResourceKind::Texture => {
                         let Some(texture) = texture else {
                             missing.push(format!("the texture of an effect ({path}, {:?})", seg.texture));
                             return None;
                         };
-                        images.push((stage, r.bind_point, ImageRef::Texture(texture)));
+                        images.push((stage, r.bind_point, texture));
                     }
-                    ResourceKind::Sampler => {
-                        let state = self
-                            .materials
-                            .get(path)
-                            .and_then(Option::as_ref)
-                            .and_then(|m| m.samplers.iter().find(|(n, _)| *n == r.name))
-                            .map(|(_, s)| super::model::d3d_sampler(s, 1.0));
-                        if let Some(s) = state {
-                            samplers.push((stage, r.bind_point, s));
-                        }
-                    }
+                    ResourceKind::Sampler => samplers.push((stage, r.bind_point, sampler)),
                     _ => {}
                 }
             }

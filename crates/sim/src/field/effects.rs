@@ -66,8 +66,8 @@ impl ShapeEntries {
     ) {
         use crate::ppp::RenderCall;
         use crate::ppp::vfx::{
-            ShapeInput, model, model_alpha_scale, shape, shape_entry, shape_field, shape_field_entry,
-            threads, threads_entry,
+            ShapeInput, model, model_alpha_scale, model_distortion, shape, shape_distortion, shape_entry,
+            shape_field, shape_field_entry, threads, threads_entry,
         };
         for c in calls {
             let (key, input) = match c {
@@ -85,6 +85,14 @@ impl ShapeEntries {
                     if let Some(mesh) = shape_field(space, d, entry, scene, *alpha_scale) {
                         vfx.push((mesh, dir.to_owned()));
                     }
+                    continue;
+                }
+                RenderCall::Distort(d) => {
+                    vfx.extend(model_distortion(space, d, scene).into_iter().map(|m| (m, dir.to_owned())));
+                    continue;
+                }
+                RenderCall::ShapeDistort(d) => {
+                    vfx.push((shape_distortion(d, scene), dir.to_owned()));
                     continue;
                 }
                 // An emitter's first draw only makes its entry.
@@ -470,6 +478,8 @@ pub fn vfx_scene(g: &FieldState, magic: u32, map_part: Option<u32>) -> crate::pp
         map_id: g.map_id,
         event: u32::from(g.scene.unwrap_or(0)),
         map_part,
+        shake: g.cam.screen_shake_offset(),
+        screen_offset: g.cam.screen_offset(),
     }
 }
 

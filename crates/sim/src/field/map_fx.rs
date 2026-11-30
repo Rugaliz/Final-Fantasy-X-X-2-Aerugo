@@ -126,6 +126,36 @@ impl MapEffects {
         }
     }
 
+    /// pppFpSaveStat: per record with an id, whether the first record of that id runs (state not reset, mode
+    /// 0), and whether the record has flag 0x10.
+    pub fn save_stat(&self) -> Vec<(bool, bool)> {
+        self.0
+            .iter()
+            .filter(|e| e.id != 0)
+            .map(|e| (self.status(i32::from(e.id)) == 1, e.flags & FLAG_10 != 0))
+            .collect()
+    }
+
+    /// pppFpLoadStat: what ran starts again (pppFpIDon) and flag 0x10 is as it was; an effect switched on
+    /// since stays on.
+    pub fn load_stat(&mut self, stat: &[(bool, bool)]) {
+        let ids: Vec<(usize, i16)> =
+            self.0.iter().enumerate().filter(|(_, e)| e.id != 0).map(|(i, e)| (i, e.id)).collect();
+        for ((i, id), &(runs, flag)) in ids.into_iter().zip(stat) {
+            if runs {
+                self.each(i32::from(id), |e| {
+                    e.state = 0;
+                    e.mode = 0;
+                });
+            }
+            if flag {
+                self.0[i].flags |= FLAG_10;
+            } else {
+                self.0[i].flags &= !FLAG_10;
+            }
+        }
+    }
+
     /// The first record with the id (by the u16 id, as the lookups compare it).
     fn first(&mut self, id: i32) -> Option<&mut MapEffect> {
         self.0.iter_mut().find(|e| e.id as u16 == id as u16)

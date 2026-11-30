@@ -1792,12 +1792,47 @@ fn ke_mdl_dtt(r: &mut Run, o: u32, key: u32, rf: u32) {
         scale: r.part_scale[0] * r.m.f32(a),
         mode,
         kind: r.m.u8(key + 0x15),
+        screen: r.screen,
         work,
         work_matrix: get_mat(r, work),
         vertices: r.m.u32(o + 0x90),
         pointer: (mode >= 4 && pointer != 0).then(|| (pointer, r.m.u32(pointer))),
     };
     r.render.push(super::RenderCall::Distort(Box::new(draw)));
+}
+
+/// PppKeShpDtt: the first work ramps (key +4); then an octagon of the frame behind, moved along the third work's
+/// matrix by the ramp's value: at the matrix's place, or (the key's flag 2) at the fourth work's x and y, 512
+/// deep. The key: size (+0x10, times the part's scale), mode (+0x18), flags (+0x19; 1 the rim keeps its alpha).
+fn ke_shp_dtt(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb, wc) = works3(r, rf);
+    let (a, b, matrix) = (at(o, wa), at(o, wb), at(o, wc));
+    ramp3(r, o, key, a, key + 4, None);
+    let colour = std::array::from_fn(|i| {
+        let part = i32::from(r.part_colour[i]);
+        let own = i32::from(r.m.u16(b + 2 * i as u32) as i16);
+        (f64::from(part.wrapping_mul(own) as f32) * 1.9073486328125e-6) as f32
+    });
+    let flags = r.m.u8(key + 0x19);
+    let place = if flags & 2 == 0 {
+        vec4(r, matrix + 0x30)
+    } else {
+        let at = at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc));
+        [r.m.f32(at), r.m.f32(at + 4), 512.0, 1.0]
+    };
+    let shift = crate::chr::elements::apply4(&get_mat(r, matrix), [0.0, -r.m.f32(a), 0.0, 0.0]);
+    let draw = super::ShapeDistortDraw {
+        object: o,
+        ref_index: r.ref_index,
+        place,
+        screen: r.screen,
+        shift,
+        size: std::array::from_fn(|i| r.m.f32(key + 0x10 + 4 * i as u32) * r.part_scale[i]),
+        colour,
+        solid_rim: flags & 1 != 0,
+        mode: r.m.u8(key + 0x18),
+    };
+    r.render.push(super::RenderCall::ShapeDistort(Box::new(draw)));
 }
 
 fn ke_mdl_dtt_init(r: &mut Run, o: u32, rf: u32) {
@@ -3699,6 +3734,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppKeMdlDtt" => Program {
             name,
             second: Some(ke_mdl_dtt),
+            init: Some(ke_mdl_dtt_init),
+            restart: Some(ke_mdl_dtt_init),
+            ..Program::default()
+        },
+        "pppKeShpDtt" => Program {
+            name,
+            second: Some(ke_shp_dtt),
             init: Some(ke_mdl_dtt_init),
             restart: Some(ke_mdl_dtt_init),
             ..Program::default()

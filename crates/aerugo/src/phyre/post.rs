@@ -44,6 +44,10 @@ pub struct PostSettings {
     /// weight (BlendFrame: history × weight + picture × (1 − weight)) while the accumulation is on.
     pub accumulation_capture: bool,
     pub accumulation_blend: Option<f32>,
+    /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
+    /// whether this one has any or not (some magics).
+    pub glow_over_effects: bool,
+    pub keep_frame: bool,
 }
 
 /// The manager's HDAO defaults (constructor): fade-out, then kernel scale, reject radius, accept radius,
@@ -67,8 +71,10 @@ struct Targets {
     a: TargetHandle,
     b: TargetHandle,
     usm: TargetHandle,
-    /// The accumulation's history (the post manager's +0x1232c).
+    /// The accumulation's history.
     history: TargetHandle,
+    /// The copy of the frame the distortions show.
+    frame_copy: TargetHandle,
     glow_x: [TargetHandle; GLOW_LEVELS],
     glow_y: [TargetHandle; GLOW_LEVELS],
     smaa_depth: TargetHandle,
@@ -101,6 +107,9 @@ pub struct PostChain {
     geometry: Option<Geometry>,
     smaa_tables: Option<(Option<TextureHandle>, Option<TextureHandle>)>,
     materials: HashMap<&'static str, HashMap<String, Value>>,
+    /// The last frame had distortions, and the frame they show (kept until one asks for another).
+    distorted: bool,
+    frame_shown: u8,
 }
 
 fn floats(v: &[f32]) -> Value {
@@ -151,10 +160,20 @@ impl PostChain {
             return Some(t);
         }
         if let Some(old) = self.targets.take() {
-            for t in [old.resolved, old.normal, old.depth, old.a, old.b, old.usm, old.history, old.smaa_depth]
-                .into_iter()
-                .chain(old.glow_x)
-                .chain(old.glow_y)
+            for t in [
+                old.resolved,
+                old.normal,
+                old.depth,
+                old.a,
+                old.b,
+                old.usm,
+                old.history,
+                old.frame_copy,
+                old.smaa_depth,
+            ]
+            .into_iter()
+            .chain(old.glow_x)
+            .chain(old.glow_y)
             {
                 renderer.destroy_target(t);
             }
@@ -183,12 +202,23 @@ impl PostChain {
             b: make(w, h, 28)?,
             usm: make(w, h, 28)?,
             history: make(w, h, 28)?,
+            frame_copy: make(w, h, 28)?,
             glow_x: [gx[0], gx[1], gx[2]],
             glow_y: [gy[0], gy[1], gy[2]],
             smaa_depth: make(w, h, 44)?,
         };
         self.targets = Some(t);
         Some(t)
+    }
+
+    /// The copy of the frame the distortions show.
+    pub fn frame_copy(
+        &mut self,
+        renderer: &mut Renderer,
+        size: (u32, u32),
+        msaa: u32,
+    ) -> Option<TargetHandle> {
+        self.targets(renderer, size.0, size.1, msaa).map(|t| t.frame_copy)
     }
 
     /// Phyre's fullscreen geometry, as the original's vertex and index buffers hold it.
@@ -389,6 +419,132 @@ impl PostChain {
         );
     }
 
+    /// The glow: the glow map, then the blur loops, added to the scene.
+    #[allow(clippy::too_many_arguments)]
+    fn glow(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        color: TargetHandle,
+        t: &Targets,
+        scene: &SceneConstants,
+        s: &PostSettings,
+        msaa: u32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let (w, h, _) = t.size;
+        let full = (w, h);
+        let an = s.anisotropy;
+        let m = TargetRef::Target(color);
+        let tex = ImageRef::Target;
+        if let Some([upper, lower, gain, spread]) = s.glow {
+            self.set("glowmap", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+            self.set("glowmap", "FullGlowThreshold", floats(&[upper]));
+            self.set("glowmap", "NoGlowThreshold", floats(&[lower]));
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "phyreglow",
+                "GenerateGlowMap",
+                "glowmap",
+                &[("ColorBuffer", tex(t.resolved))],
+                TargetRef::Target(t.b),
+                None,
+                full,
+                Shape::Triangle,
+                scene,
+                an,
+                ops,
+            );
+            let level = |i: usize| (w / (2 << i), h / (2 << i));
+            self.set("glow", "GlowGain", floats(&[gain]));
+            // The loops write the level buffer's UvScaleBias (1, 1, 0, 0) with each blur's texture.
+            self.set("glow", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+            for i in 0..GLOW_LEVELS {
+                let (lw, lh) = level(i);
+                let src = if i == 0 { t.b } else { t.glow_y[i - 1] };
+                let k = (i + 1) as f32 * spread + 1.0;
+                self.set("glow", "GaussianBlurBufferSize", floats(&[lw as f32, lh as f32, 0.0, 0.0]));
+                self.set("glow", "GaussianOutputScale", floats(&[k, k, k, 1.0]));
+                for (pass, src, dst) in [
+                    ("RenderGaussianBlurX", src, t.glow_x[i]),
+                    ("RenderGaussianBlurY", t.glow_x[i], t.glow_y[i]),
+                ] {
+                    self.pass(
+                        vfs,
+                        renderer,
+                        programs,
+                        game,
+                        "phyreglow",
+                        pass,
+                        "glow",
+                        &[("GlowBuffer", tex(src))],
+                        TargetRef::Target(dst),
+                        None,
+                        (lw, lh),
+                        Shape::Triangle,
+                        scene,
+                        an,
+                        ops,
+                    );
+                }
+            }
+            for i in (0..GLOW_LEVELS).rev() {
+                let (lw, lh) = level(i);
+                self.set("glow", "GaussianBlurBufferSize", floats(&[lw as f32, lh as f32, 0.0, 0.0]));
+                if i == 0 {
+                    self.set("glow", "GaussianOutputScale", floats(&[1.0; 4]));
+                }
+                self.pass(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "phyreglow",
+                    "RenderGaussianBlurX",
+                    "glow",
+                    &[("GlowBuffer", tex(t.glow_y[i]))],
+                    TargetRef::Target(t.glow_x[i]),
+                    None,
+                    (lw, lh),
+                    Shape::Triangle,
+                    scene,
+                    an,
+                    ops,
+                );
+                let k = if i == 0 { 1.0 } else { GLOW_UP_FACTOR / (2.0 * spread + 1.0) };
+                self.set("glow", "GaussianOutputScale", floats(&[k, k, k, 1.0]));
+                let (dst, vp) = if i == 0 { (m, full) } else { (TargetRef::Target(t.glow_y[i]), (lw, lh)) };
+                self.pass(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "phyreglow",
+                    "RenderGaussianBlurYAdditive",
+                    "glow",
+                    &[("GlowBuffer", tex(t.glow_x[i]))],
+                    dst,
+                    None,
+                    vp,
+                    Shape::Triangle,
+                    scene,
+                    an,
+                    ops,
+                );
+            }
+            ops.push(if msaa > 1 {
+                GameOp::Resolve { src: color, dst: TargetRef::Target(t.resolved) }
+            } else {
+                GameOp::Copy { src: color, dst: TargetRef::Target(t.resolved) }
+            });
+        }
+    }
+
     /// The chain after the scene: `color`, `normal` and `depth` are the scene's multisampled targets.
     #[allow(clippy::too_many_arguments)]
     pub fn run(
@@ -403,6 +559,7 @@ impl PostChain {
         output: (u32, u32),
         scene: &SceneConstants,
         s: &PostSettings,
+        mut effects: super::vfx::EffectOps,
         ops: &mut Vec<GameOp>,
     ) {
         let (w, h) = size;
@@ -543,111 +700,37 @@ impl PostChain {
             self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
             ops.push(resolve(color, t.resolved));
         }
-        // Glow (the glow map, then the blur loops).
-        if let Some([upper, lower, gain, spread]) = s.glow {
-            self.set("glowmap", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-            self.set("glowmap", "FullGlowThreshold", floats(&[upper]));
-            self.set("glowmap", "NoGlowThreshold", floats(&[lower]));
-            self.pass(
-                vfs,
-                renderer,
-                programs,
-                game,
-                "phyreglow",
-                "GenerateGlowMap",
-                "glowmap",
-                &[("ColorBuffer", tex(t.resolved))],
-                TargetRef::Target(t.b),
-                None,
-                full,
-                Shape::Triangle,
-                scene,
-                an,
-                ops,
-            );
-            let level = |i: usize| (w / (2 << i), h / (2 << i));
-            self.set("glow", "GlowGain", floats(&[gain]));
-            // The loops write the level buffer's UvScaleBias (1, 1, 0, 0) with each blur's texture.
-            self.set("glow", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-            for i in 0..GLOW_LEVELS {
-                let (lw, lh) = level(i);
-                let src = if i == 0 { t.b } else { t.glow_y[i - 1] };
-                let k = (i + 1) as f32 * spread + 1.0;
-                self.set("glow", "GaussianBlurBufferSize", floats(&[lw as f32, lh as f32, 0.0, 0.0]));
-                self.set("glow", "GaussianOutputScale", floats(&[k, k, k, 1.0]));
-                for (pass, src, dst) in [
-                    ("RenderGaussianBlurX", src, t.glow_x[i]),
-                    ("RenderGaussianBlurY", t.glow_x[i], t.glow_y[i]),
-                ] {
-                    self.pass(
-                        vfs,
-                        renderer,
-                        programs,
-                        game,
-                        "phyreglow",
-                        pass,
-                        "glow",
-                        &[("GlowBuffer", tex(src))],
-                        TargetRef::Target(dst),
-                        None,
-                        (lw, lh),
-                        Shape::Triangle,
-                        scene,
-                        an,
-                        ops,
-                    );
-                }
-            }
-            for i in (0..GLOW_LEVELS).rev() {
-                let (lw, lh) = level(i);
-                self.set("glow", "GaussianBlurBufferSize", floats(&[lw as f32, lh as f32, 0.0, 0.0]));
-                if i == 0 {
-                    self.set("glow", "GaussianOutputScale", floats(&[1.0; 4]));
-                }
-                self.pass(
-                    vfs,
-                    renderer,
-                    programs,
-                    game,
-                    "phyreglow",
-                    "RenderGaussianBlurX",
-                    "glow",
-                    &[("GlowBuffer", tex(t.glow_y[i]))],
-                    TargetRef::Target(t.glow_x[i]),
-                    None,
-                    (lw, lh),
-                    Shape::Triangle,
-                    scene,
-                    an,
-                    ops,
-                );
-                let k = if i == 0 { 1.0 } else { GLOW_UP_FACTOR / (2.0 * spread + 1.0) };
-                self.set("glow", "GaussianOutputScale", floats(&[k, k, k, 1.0]));
-                let (dst, vp) = if i == 0 { (m, full) } else { (TargetRef::Target(t.glow_y[i]), (lw, lh)) };
-                self.pass(
-                    vfs,
-                    renderer,
-                    programs,
-                    game,
-                    "phyreglow",
-                    "RenderGaussianBlurYAdditive",
-                    "glow",
-                    &[("GlowBuffer", tex(t.glow_x[i]))],
-                    dst,
-                    None,
-                    vp,
-                    Shape::Triangle,
-                    scene,
-                    an,
-                    ops,
-                );
-            }
+        // The glow, then the effects over it (one magic's the other way round).
+        if !s.glow_over_effects {
+            self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
+        }
+        if !effects.effects.is_empty() {
+            ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
+            ops.append(&mut effects.effects);
             ops.push(resolve(color, t.resolved));
         }
-        // The accumulation. The capture: the frame copied to the history (692c40 into +0x1232c). The blend,
-        // while on (the MotionBlur object's render, 6c5410, with its history kept): the frame copied aside
-        // (+0xac), then BlendFrame over the frame with the history as its base texture and the copy as its
-        // target texture.
+        if s.glow_over_effects {
+            self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
+        }
+        // The distortions, over a copy of the frame: taken anew for the first frame of a run of them and, in
+        // mode 0, for every one; with the accumulation on or past mode 4 the copy stays what it is.
+        self.frame_shown = effects.frame_shown.unwrap_or(self.frame_shown);
+        let distorted = !effects.distortions.is_empty();
+        let copies = self.frame_shown <= 4 && s.accumulation_blend.is_none();
+        if distorted {
+            if copies && (!self.distorted || self.frame_shown == 0) {
+                let copy = TargetRef::Target(t.frame_copy);
+                self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
+            }
+            ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
+            ops.append(&mut effects.distortions);
+            ops.push(resolve(color, t.resolved));
+        }
+        let keep = copies && (s.keep_frame || distorted && self.frame_shown == 1 && self.distorted);
+        self.distorted = distorted;
+        // The accumulation. The capture: the frame copied to the history. The blend, while on (the motion blur's
+        // render with its history kept): the frame copied aside, then BlendFrame over the frame with the history
+        // as its base texture and the copy as its target texture.
         if s.accumulation_capture {
             self.copy(
                 vfs,
@@ -696,6 +779,11 @@ impl PostChain {
                 ops,
             );
             ops.push(resolve(color, t.resolved));
+        }
+        // The frame kept for the next one's distortions (mode 1).
+        if keep {
+            let copy = TargetRef::Target(t.frame_copy);
+            self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
         }
         // Unsharp mask: the picture copied down to a quarter, blurred both ways, applied.
         if s.unsharp {

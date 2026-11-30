@@ -153,20 +153,31 @@ impl Programs {
         p
     }
 
-    fn build(&mut self, vfs: &Vfs, renderer: &mut Renderer, key: &ProgramKey) -> Result<Program, String> {
-        // The effect variant, read once for all its passes' programs.
-        let effect = self
-            .effects
-            .entry(key.cluster.clone())
+    /// The passes of an effect's scene pass (its first shader's).
+    pub fn pass_count(&mut self, vfs: &Vfs, cluster: &str, pass: &str) -> usize {
+        self.effect(vfs, cluster)
+            .and_then(|e| {
+                e.scene_passes.iter().find(|s| s.kind == pass).map(|s| s.shaders.first().map_or(0, Vec::len))
+            })
+            .unwrap_or(0)
+    }
+
+    /// An effect variant, read once for all its passes' programs.
+    fn effect(&mut self, vfs: &Vfs, cluster: &str) -> Option<Rc<aerugo_formats::effect::Effect>> {
+        self.effects
+            .entry(cluster.to_owned())
             .or_insert_with(|| {
-                vfs.read(&key.cluster)
+                vfs.read(cluster)
                     .ok()
                     .and_then(|d| Cluster::parse(d).ok())
                     .and_then(|c| aerugo_formats::effect::read_effect(&c))
                     .map(Rc::new)
             })
             .clone()
-            .ok_or("no effect variant")?;
+    }
+
+    fn build(&mut self, vfs: &Vfs, renderer: &mut Renderer, key: &ProgramKey) -> Result<Program, String> {
+        let effect = self.effect(vfs, &key.cluster).ok_or("no effect variant")?;
         let sp = effect.scene_passes.iter().find(|s| s.kind == key.pass).ok_or("no such scene pass")?;
         let pass = sp.shaders.get(key.shader).and_then(|s| s.get(key.index)).ok_or("no such shader pass")?;
         let (Some(vs_code), Some(ps_code)) = (&pass.vertex, &pass.fragment) else {

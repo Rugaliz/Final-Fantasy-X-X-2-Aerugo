@@ -1031,6 +1031,22 @@ fn et_calls(e: &mut BattleEngine) {
     }
 }
 
+/// The magic file whose effects run: the field's event effect, or the battle's event effect or first running
+/// record's (the engine keeps one number, the last file it handed control to).
+pub fn running_magic(g: &FieldState) -> Option<u32> {
+    if let Some(e) = &g.effects.effect {
+        return Some(e.magic);
+    }
+    let b = g.battle_state.as_ref()?;
+    let event = b.event_program.as_ref().filter(|_| matches!(b.globals.event_effect_state, 4 | 5));
+    let record = || {
+        (0..r::FULL_SLOTS)
+            .filter(|&slot| matches!(b.records.get(slot).u8_at(r::EFFECT_STATE), 4 | 5))
+            .find_map(|slot| b.programs[slot].as_ref())
+    };
+    event.or_else(record).map(|p| p.magic)
+}
+
 /// The geometry of what the battle's effect programs drew this frame: the event effect's, then each record's
 /// (those op_effect_run_after ran).
 pub fn frame_draw(g: &mut FieldState) {

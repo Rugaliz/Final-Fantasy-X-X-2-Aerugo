@@ -10,7 +10,9 @@
 //! indices): 1, 3, 5, 7, whose normals are (0, 0, 1) unless the draw is lit (flag 0x40: its normals and lighting
 //! come with the draw request, not ported yet).
 
-use super::{ModelDraw, ShapeFieldDraw, Space, ThreadList, ThreadPoint, ThreadsDraw};
+use super::{
+    DistortDraw, ModelDraw, ShapeDistortDraw, ShapeFieldDraw, Space, ThreadList, ThreadPoint, ThreadsDraw,
+};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, vu0_inverse};
 
 /// A PS2 texture as the remaster names its HD replacement: `<page>_<format>_0_0_<width>_<height>`.
@@ -54,6 +56,8 @@ pub struct Segment {
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u16>,
     pub texture: Option<Texture>,
+    /// Its texture repeats past its edges (else it is held at them).
+    pub wraps: bool,
     /// Quads whose depth the renderer corrects (shape pieces drawn with a work matrix).
     pub z_quads: Vec<ZQuad>,
 }
@@ -95,6 +99,19 @@ pub struct Mesh {
     pub z_correction: Option<ZCorrection>,
     /// The distance from the camera within which the mesh fades out.
     pub camera_fadeout: Option<f32>,
+    /// Present when its texture is a copy of the frame.
+    pub distortion: Option<Distortion>,
+}
+
+/// A distortion's place in the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Distortion {
+    /// Which frame the copy is of, for this and every draw until another sets it: 0 this frame as it stands
+    /// before the distortions, 1 the last one when it was done, 2 to 4 the one before the first distortion of a
+    /// run of them, past 4 whatever the copy holds.
+    pub mode: u8,
+    /// Drawn with the frame's distortions, after every other effect (else among the others).
+    pub last: bool,
 }
 
 /// What the builder reads from the engine.
@@ -109,6 +126,9 @@ pub struct Scene {
     pub event: u32,
     /// The map effect part being run (none for the others).
     pub map_part: Option<u32>,
+    /// The screen's shake on the engine's screen, and the frame's shift by it on the remaster's.
+    pub shake: [f32; 2],
+    pub screen_offset: [f32; 2],
 }
 
 /// The shader properties of a textured piece by its blend (modulate, additive, the three subtracts, none).
@@ -244,7 +264,8 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         let n = m.u16(p + 2) as i16;
         let Some((size, has_texture)) = record(kind) else { break };
         let tex = Texture::from_words(m.u32(p + 8), m.u32(p + 0xc));
-        let mut seg = Segment { texture: has_texture.then_some(tex), ..Segment::default() };
+        let wraps = has_texture && m.u8(model) & 4 != 0;
+        let mut seg = Segment { texture: has_texture.then_some(tex), wraps, ..Segment::default() };
         textured |= has_texture && !tex.is_frame_buffer();
         let (uo, vo) = (scroll(d.offsets.0, tex.width), scroll(d.offsets.1, tex.height));
         let colour = |seg: &mut Segment, at: u32, dim: &mut bool| {
@@ -382,6 +403,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         z_correction: None,
         // The map effects' models of one texture page on map 0x25ca fade out near the camera.
         camera_fadeout: (s.map_id == 0x25ca && s.map_part.is_some() && first_page == 0x3600).then_some(10.0),
+        distortion: None,
     }
 }
 
@@ -698,6 +720,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             dim,
             z_correction,
             camera_fadeout: None,
+            distortion: None,
         })
         .collect()
 }
@@ -796,6 +819,7 @@ pub fn shape_field(
         dim,
         z_correction: z_correction_for(work_used, s),
         camera_fadeout: None,
+        distortion: None,
     })
 }
 
@@ -827,6 +851,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         dim: false,
         z_correction: None,
         camera_fadeout: None,
+        distortion: None,
     })
 }
 
@@ -1061,6 +1086,236 @@ fn ribbon(d: &ThreadsDraw, t: &ThreadList, back: &Mat) -> Segment {
     seg.uvs.append(&mut pieces.uvs);
     seg.colours.append(&mut pieces.colours);
     seg
+}
+
+/// The shader properties of a distortion's entry.
+const DISTORTION: u32 = 0x1000;
+
+/// Where the engine's screen holds the remaster's frame: its middle, and the size the frame's copy spans there.
+const SCREEN_MIDDLE: f64 = 2048.0;
+const SCREEN_SIZE: [f64; 2] = [682.0, 448.0];
+
+/// The magics whose model distortions are drawn among the other effects, not last.
+fn distorts_among_effects(magic: u32, kind: u8) -> bool {
+    match magic {
+        0x10e => kind == 1,
+        0x46 | 0x49 | 0x6a | 0x119 | 0x133 | 0x182 | 0x1ae | 0x1bd | 0x1db | 0x203 | 0x20a | 0x233
+        | 0x23a | 0x241 | 0x25d | 0x264 | 0x29b => true,
+        _ => false,
+    }
+}
+
+/// The magics while whose effects run every frame is kept for the next one's distortions. (Two of them, 0x46 and
+/// 0x23a, only while the frame shown is the last one: those have distortions then, which keep it anyway.)
+pub fn keeps_frame(magic: u32) -> bool {
+    matches!(
+        magic,
+        0x49 | 0x6a
+            | 0x92
+            | 0x10e
+            | 0x119
+            | 0x133
+            | 0x182
+            | 0x1ae
+            | 0x1bd
+            | 0x203
+            | 0x20a
+            | 0x233
+            | 0x241
+            | 0x25d
+            | 0x264
+            | 0x29b
+    )
+}
+
+/// The magics whose model distortions are one entry, not four bands of depth.
+fn distorts_in_one(magic: u32) -> bool {
+    matches!(magic, 0x46 | 0x15c | 0x15e | 0x182 | 0x1db | 0x203 | 0x20a | 0x23a | 0x241 | 0x29b)
+}
+
+/// A model distortion's geometry (JobSchedule_pppPart_fillBuffer_drawMdlDtt): the model's triangles that are
+/// whole on the engine's screen, in four bands by their depth, each vertex showing the frame's copy moved on the
+/// screen away from the model's middle.
+pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
+    if d.pointer.is_some() {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::error!(
+                "GAP: a distortion that keeps its texture coordinates (modes 4 and up) is drawn without them"
+            );
+        }
+    }
+    let mut screen = d.screen;
+    screen[8] -= s.shake[0];
+    screen[9] -= s.shake[1];
+    let from_screen = matches!(s.magic, 0x29e | 0x29f) && s.map_part.is_none();
+    let unscreen = vu0_inverse(&d.screen);
+    let middle = [d.work_matrix[12], d.work_matrix[13], d.work_matrix[14]];
+    let scale = [d.screen[0] * d.scale, d.screen[5] * d.scale];
+    let placed = |i: u16| -> [f32; 4] {
+        let v = d.model.wrapping_add(m.u32(d.model + 8)) + 6 * u32::from(i);
+        let of = |at: u32| f32::from(m.u16(at) as i16);
+        apply4(&d.work_matrix, [of(v), of(v + 2), of(v + 4), 1.0])
+    };
+    let depth = |i: u16| {
+        let p = apply4(&screen, placed(i));
+        (f64::from(p[2]) / f64::from(p[3])) as f32
+    };
+    let vertices = (m.u16(d.model + 0x12) as i16).max(0) as u16;
+    let (mut far, mut near) = (0.0f32, 16_777_216.0f32);
+    for z in (0..vertices).map(depth) {
+        far = if far < z { z } else { far };
+        near = if z < near { z } else { near };
+    }
+    let step = ((f64::from(far) - f64::from(near)) * 0.25) as f32;
+    let edge = |k: f64| (f64::from(step) * k + f64::from(near)) as f32;
+    let bands: [[f32; 2]; 4] = std::array::from_fn(|k| [edge(k as f64), edge(k as f64 + 1.0)]);
+    let one = distorts_in_one(s.magic);
+    let mut segments: [Segment; 4] = Default::default();
+    let mut packet = d.model.wrapping_add(m.u32(d.model + 4));
+    for _ in 0..0x1d {
+        if m.u8(packet + 1) != 0 {
+            break;
+        }
+        let count = (m.u16(packet + 2) as i16).max(0) as u32;
+        for t in 0..count {
+            let record = packet + 0x10 + t * 0x14;
+            let corners: [u16; 3] = std::array::from_fn(|j| m.u16(record + 0xc + 2 * j as u32));
+            let band = if one {
+                0
+            } else {
+                let sum = (f64::from(depth(corners[1])) + f64::from(depth(corners[0])))
+                    + f64::from(depth(corners[2]));
+                let z = (sum * 0.33333) as f32;
+                bands.iter().position(|b| b[0] <= z && z <= b[1]).unwrap_or(0)
+            };
+            let seg = &mut segments[band];
+            let on_screen = corners.map(|i| {
+                let p = placed(i);
+                let c = apply4(&screen, p);
+                let nearness = (1.0 / f64::from(c[3])) as f32;
+                (p, c, [nearness * c[0], c[1] * nearness], nearness)
+            });
+            if on_screen.iter().any(|(_, _, at, _)| at.iter().any(|&x| !(0.0 < x && x < 4096.0))) {
+                continue;
+            }
+            let first = seg.positions.len() as u16;
+            for (j, (p, c, at, nearness)) in on_screen.iter().enumerate() {
+                let shown = if from_screen { apply4(&unscreen, *c) } else { *p };
+                seg.positions.push([shown[0], shown[1], shown[2]]);
+                seg.normals.push([0.0; 3]);
+                seg.indices.push(first + j as u16);
+                let bytes = record + 4 * j as u32;
+                seg.colours.push(std::array::from_fn(|i| {
+                    let byte = f32::from(m.u8(bytes + i as u32));
+                    (f64::from(byte) * f64::from(d.colour[i]) * 0.003_921_568_859_368_563) as f32
+                }));
+                let away = [p[0] - middle[0], p[1] - middle[1], p[2] - middle[2]];
+                let squared = ((f64::from(away[0]) * f64::from(away[0])
+                    + f64::from(away[1]) * f64::from(away[1]))
+                    + f64::from(away[2]) * f64::from(away[2])) as f32;
+                let length = f64::from(squared).sqrt() as f32;
+                let mut shown = *at;
+                if 1e-6 <= f64::from(length) {
+                    let inverse = (1.0 / f64::from(length)) as f32;
+                    let turned = if d.kind == 0 { 1.0 } else { f64::from(inverse) * f64::from(away[2]) };
+                    for i in 0..2 {
+                        let moved = f64::from(inverse) * f64::from(away[i]) * turned * f64::from(scale[i]);
+                        shown[i] = (f64::from(at[i]) + f64::from(*nearness) * moved) as f32;
+                    }
+                }
+                let u = (f64::from(shown[0]) - (SCREEN_MIDDLE + 0.5)) / SCREEN_SIZE[0] + 0.5;
+                let v = 0.5 - (f64::from(shown[1]) - (SCREEN_MIDDLE + 0.5)) / SCREEN_SIZE[1];
+                seg.uvs.push([
+                    (u + f64::from(s.screen_offset[0]) * 0.5) as f32,
+                    (v + f64::from(s.screen_offset[1]) * 0.5) as f32,
+                ]);
+            }
+        }
+        packet += 0x10 + count * 0x14;
+    }
+    let distortion = Distortion { mode: d.mode, last: !distorts_among_effects(s.magic, d.kind) };
+    let drawn = if one { 1 } else { 4 };
+    segments
+        .into_iter()
+        .take(drawn)
+        .map(|seg| distortion_mesh((d.object, d.ref_index), seg, distortion, s))
+        .collect()
+}
+
+fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, s: &Scene) -> Mesh {
+    Mesh {
+        ref_index: key.1,
+        object: key.0,
+        properties: DISTORTION,
+        world: shape_world(s),
+        z_matrix: None,
+        semi: false,
+        segments: vec![seg],
+        dim: false,
+        z_correction: None,
+        camera_fadeout: None,
+        distortion: Some(distortion),
+    }
+}
+
+/// An octagon distortion's geometry (pppKeShpDtt's draw): its middle and its eight corners at one depth, each
+/// showing the frame's copy from where it is, moved by the shift and, around the middle, by the shift's depth;
+/// nothing while the middle is off the remaster's frame.
+pub fn shape_distortion(d: &ShapeDistortDraw, s: &Scene) -> Mesh {
+    let own = s.map_part.is_none();
+    let distortion = Distortion { mode: d.mode, last: !(s.magic == 0x92 && own) };
+    let key = (d.object, d.ref_index);
+    let clip = apply4(&d.screen, d.place);
+    let nearness = (1.0 / f64::from(clip[3])) as f32;
+    let depth = (1.0 / f64::from(nearness)) as f32;
+    let middle = [clip[0] * nearness, clip[1] * nearness, clip[2] * nearness];
+    let inside = |x: f32, range: [f32; 2]| range[0] <= x && x <= range[1];
+    let mut seg = Segment::default();
+    if !inside(middle[0], [1707.0, 2389.0]) || !inside(middle[1], [1840.0, 2256.0]) {
+        return distortion_mesh(key, seg, distortion, s);
+    }
+    const DIAGONAL: f32 = 0.707_106_77;
+    let scale = [d.screen[0], d.screen[5]];
+    let size: [f32; 2] = std::array::from_fn(|i| d.size[i] * scale[i] * nearness);
+    let corner: [f32; 2] = std::array::from_fn(|i| d.size[i] * scale[i] * DIAGONAL * nearness);
+    let bulge: [f32; 2] = std::array::from_fn(|i| nearness * (d.shift[2] * scale[i]));
+    let bulge_corner: [f32; 2] = std::array::from_fn(|i| scale[i] * DIAGONAL * d.shift[2] * nearness);
+    let moved: [f32; 2] = std::array::from_fn(|i| -0.5 + scale[i] * d.shift[i] * nearness);
+    let unscreen = vu0_inverse(&d.screen);
+    let colour = d.colour.map(|c| (f64::from(c) / 255.0) as f32);
+    let mut rim = colour;
+    if !d.solid_rim {
+        rim[3] = 0.0;
+    }
+    // The middle, then the corners from below (the engine's screen runs down) around through +x.
+    let around: [([f32; 2], bool); 9] = [
+        ([0.0, 0.0], false),
+        ([0.0, 1.0], false),
+        ([1.0, 1.0], true),
+        ([1.0, 0.0], false),
+        ([1.0, -1.0], true),
+        ([0.0, -1.0], false),
+        ([-1.0, -1.0], true),
+        ([-1.0, 0.0], false),
+        ([-1.0, 1.0], true),
+    ];
+    for (k, (toward, diagonal)) in around.into_iter().enumerate() {
+        let (reach, swell) = if diagonal { (corner, bulge_corner) } else { (size, bulge) };
+        let at: [f32; 2] = std::array::from_fn(|i| middle[i] + toward[i] * reach[i]);
+        let back = apply4(&unscreen, [at[0] * depth, at[1] * depth, middle[2] * depth, clip[3]]);
+        seg.positions.push([back[0], back[1], back[2]]);
+        seg.normals.push([0.0; 3]);
+        seg.colours.push(if k == 0 { colour } else { rim });
+        let from: [f32; 2] = std::array::from_fn(|i| (at[i] - moved[i]) + toward[i] * swell[i]);
+        let u = (f64::from(from[0]) - SCREEN_MIDDLE) / SCREEN_SIZE[0] + 0.5;
+        let v = 0.5 - (f64::from(from[1]) - SCREEN_MIDDLE) / SCREEN_SIZE[1];
+        seg.uvs.push([u as f32, v as f32]);
+        if k > 0 {
+            seg.indices.extend([0, if k == 8 { 1 } else { k as u16 + 1 }, k as u16]);
+        }
+    }
+    distortion_mesh(key, seg, distortion, s)
 }
 
 /// The view space the remaster's effect projection is built on (UpdatePhyreViewProjectionMatrix): the

@@ -785,19 +785,22 @@ impl FieldRenderer {
             .map
             .and_then(|m| m.split_once("/mdl/").map(|(root, _)| format!("{root}/fp/tex/d3d11")))
             .unwrap_or_default();
-        ops.extend(self.vfx.draws(
+        let frame_copy = self.post.frame_copy(renderer, size, msaa);
+        let mut effects = self.vfx.draws(
             vfs,
             renderer,
             &mut self.programs,
             objects.vfx,
             &map_effect_textures,
+            frame_copy,
             scene,
             viewport,
+            anisotropy,
             &mut transient,
             &mut missing,
-        ));
+        );
         if both_sides {
-            for op in &mut ops {
+            for op in ops.iter_mut().chain(&mut effects.effects).chain(&mut effects.distortions) {
                 if let GameOp::Draw(d) = op {
                     d.state.raster.cull = 1;
                 }
@@ -817,9 +820,11 @@ impl FieldRenderer {
                 size,
                 scene,
                 post,
+                effects,
                 &mut ops,
             ),
             None => {
+                ops.append(&mut effects.effects);
                 if msaa > 1 {
                     ops.push(GameOp::Resolve { src: color, dst: TargetRef::Target(resolved) });
                     ops.push(GameOp::Copy { src: resolved, dst: TargetRef::Output });

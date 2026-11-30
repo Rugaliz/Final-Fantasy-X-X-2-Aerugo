@@ -10,6 +10,9 @@
 use super::process::CamEnv;
 use super::{CamMem, SCREEN, SCREENS};
 
+/// The screen's own offset (two floats on the island).
+const SCREEN_OFFSET: u32 = 0x458;
+
 /// The frame size the screen code centres on (the PS2 frame).
 pub const FRAME: [f32; 2] = [512.0, 416.0];
 
@@ -260,6 +263,22 @@ impl CamMem {
         let s = self.screen_slot;
         self.set_u32(s + 0x30, offsets[0]);
         self.set_u32(s + 0x34, offsets[1]);
+    }
+
+    /// The screen's shake (the slot shown), on the engine's screen.
+    pub fn screen_shake_offset(&self) -> [f32; 2] {
+        let s = self.screen_slot;
+        [self.f32(s + 0x30), self.f32(s + 0x34)]
+    }
+
+    /// The remaster's shift of the whole frame (in halves of it): the second rectangle's centre offset with the
+    /// shake, from the rectangle's place, with the screen's own offset.
+    pub fn screen_offset(&self) -> [f32; 2] {
+        let s = self.screen_slot;
+        let d = |at: u32| f64::from(self.f32(at));
+        let x = ((d(s + 0x70) + d(s + 0x30)) - d(s + 0x50)) + d(SCREEN_OFFSET);
+        let y = ((d(s + 0x74) - d(s + 0x34)) - d(s + 0x54)) + d(SCREEN_OFFSET + 4);
+        [(x * 2.0 * (1.0 / 512.0)) as f32, (y * 2.0 / 416.0) as f32]
     }
 
     /// The frame's settling of a slot's rectangles and shakes (the part of the screen step on the island): each
