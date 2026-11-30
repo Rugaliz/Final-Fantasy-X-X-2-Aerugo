@@ -261,6 +261,8 @@ pub struct BodySnapshot {
     pub cloth: Option<Arc<aerugo_sim::chr::cloth::ClothDraw>>,
     /// The model's parts hidden (Ch_ModelSetHide), by PS2 part.
     pub parts_hidden: Vec<bool>,
+    /// What it takes from the effects' point lights.
+    pub point_light: aerugo_sim::field::point_lights::BodyLight,
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it: the engine's matrix in the
@@ -308,6 +310,7 @@ impl BodiesSnapshot {
                 world: None,
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
+                point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 path,
             });
         }
@@ -360,6 +363,7 @@ impl BodiesSnapshot {
                 world,
                 cloth: body.cloth_draw.clone(),
                 parts_hidden: body.part_hidden.clone(),
+                point_light: body.point_light,
                 path,
             });
         }

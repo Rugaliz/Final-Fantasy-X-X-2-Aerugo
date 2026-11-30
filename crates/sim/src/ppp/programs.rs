@@ -1499,6 +1499,12 @@ fn emit_model(r: &mut Run, o: u32, a: ModelArgs) {
 /// The render request with the entry kind given (`semi`: the semi-transparent entry; pppDrawMdlLoopZ always
 /// asks for the plain one, whatever its flags).
 fn emit_model_as(r: &mut Run, o: u32, a: ModelArgs, semi: bool) {
+    let matrix = get_mat(r, o + 0x50);
+    emit_model_placed(r, o, a, semi, matrix);
+}
+
+/// The render request with the draw matrix given too.
+fn emit_model_placed(r: &mut Run, o: u32, a: ModelArgs, semi: bool, matrix: Mat) {
     let record = image_record(r, a.model_no);
     let model = r.m.u32(record + 0x1c);
     let draw = super::ModelDraw {
@@ -1511,7 +1517,7 @@ fn emit_model_as(r: &mut Run, o: u32, a: ModelArgs, semi: bool) {
         texture_word: a.texture_word,
         offsets: a.offsets,
         colour: a.colour,
-        matrix: get_mat(r, o + 0x50),
+        matrix,
         work: a.work,
         work_matrix: (a.work != 0).then(|| get_mat(r, a.work)),
         vertices: r.m.u32(o + 0x90),

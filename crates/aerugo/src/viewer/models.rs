@@ -215,6 +215,7 @@ impl ModelBrowser {
             let actor = crate::phyre::field::ActorDraw {
                 caster: None,
                 cloth: None,
+                point_light: Default::default(),
                 parts_hidden: &[],
                 path,
                 world: Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),

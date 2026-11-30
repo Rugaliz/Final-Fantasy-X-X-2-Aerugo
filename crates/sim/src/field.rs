@@ -27,6 +27,7 @@ pub mod map_objects;
 pub mod motion_engine;
 pub mod msg_to;
 pub mod pad;
+pub mod point_lights;
 pub mod pos_sound;
 pub mod pre_bg;
 pub mod rng_streams;
@@ -1062,6 +1063,9 @@ pub struct FieldState {
     pub pos_sounds: pos_sound::PosSounds,
     /// The engine globals that outlive the event.
     pub globals: Globals,
+    /// The effects' point lights, and what each worker's body takes from them.
+    pub point_lights: point_lights::PointLights,
+    pub point_lit: Vec<point_lights::BodyLight>,
     /// Each worker's two attached bodies (0006): the model, its record, the mount point on the worker's body.
     pub attachments: Vec<[Option<Attachment>; 2]>,
     /// The music side of the sound driver and the commands for the remaster's sound layer.
@@ -1652,6 +1656,31 @@ impl FieldState {
         let parents: Vec<Option<usize>> = rig.bones.iter().map(|b| b.parent).collect();
         let rest = crate::chr::elements::element_matrices(&parents, &joints);
         crate::chr::cloth::ClothData::load(m, chr, cdf.as_deref(), cluster.as_ref(), &rest, size, unit)
+    }
+
+    /// What the bodies take from the effects' point lights (the draw's set-up).
+    fn point_light_bodies(&mut self) {
+        let lights = &self.point_lights;
+        let middle = |c: &crate::chr::Chr| [c.f32(0x6c4), c.f32(0x6c8), c.f32(0x6cc)];
+        self.point_lit = self
+            .chrs
+            .iter()
+            .map(|c| c.as_ref().map_or_else(Default::default, |c| lights.on_body(middle(c))))
+            .collect();
+        for body in self.battle_state.iter_mut().flat_map(|b| b.bodies.slots.iter_mut().flatten()) {
+            body.point_light = lights.on_body(middle(&body.chr));
+        }
+    }
+
+    /// The map effects' lights of this frame and every body's light flags (pppFpPointLightProc).
+    pub(crate) fn point_lights_end(&mut self) {
+        let Some(slots) = self.point_lights.end() else { return };
+        for c in self.chrs.iter_mut().flatten() {
+            c.set_u8(0x188, slots);
+        }
+        for body in self.battle_state.iter_mut().flat_map(|b| b.bodies.slots.iter_mut().flatten()) {
+            body.chr.set_u8(0x188, slots);
+        }
     }
 
     /// The cloth of every body with a frame (after the batch: the draw's set-up and the cloth job).
@@ -3244,6 +3273,7 @@ impl Event {
             .flatten()
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
+        state.point_lights = point_lights::PointLights::of_map(map_model.as_deref());
         // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read.
         state.hd_scene = map_model
             .as_deref()
@@ -3536,6 +3566,7 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            self.state.point_light_bodies();
             self.draw_map_effects();
             self.battle_programs(battle_effects::Phase::Draw);
             battle_effects::frame_draw(&mut self.state);
@@ -3624,6 +3655,7 @@ impl Event {
         }
         self.state.update();
         self.state.cloth_step(&self.vm.memory.global[0]);
+        self.state.point_light_bodies();
         // The running effect's update (the main loop's effect step after the field's process).
         effects::frame_after_scripts(&mut self.state);
         // The map's keyframes play once a frame after the scripts and characters, on a clock of two ticks a frame.
@@ -3643,6 +3675,7 @@ impl Event {
         // The draw phase: the map's effects, then the running effect's draw and its frame callback.
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
+        self.state.point_lights.flicker(1.0 / 30.0);
         // The remaster's own animations step by the frame time (a 30 Hz frame here).
         if let Some(t) = &mut self.state.texture_animations {
             t.update(1.0 / 30.0);

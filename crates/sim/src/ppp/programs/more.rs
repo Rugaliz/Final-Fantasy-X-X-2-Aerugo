@@ -603,6 +603,120 @@ fn draw_shape_camera_free(r: &mut Run, o: u32, rf: u32) {
     }
 }
 
+/// PppFpPointLight: a light for the characters at the third work's place from the part's, radius key +4, the
+/// second work's colour (times its alpha), for the light slot key +8, falling off by key +0xc.
+fn fp_point_light(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (_, wb, wc) = works3(r, rf);
+    let (colour, place) = (at(o, wb), at(o, wc));
+    let value = |off: u32| i32::from(r.m.u16(colour + off) as i16);
+    let alpha = value(6) >> 7;
+    let request = crate::field::point_lights::Request {
+        place: std::array::from_fn(|i| r.m.f32(place + 4 * i as u32) + r.frame[12 + i]),
+        radius: r.m.f32(key + 4),
+        colour: std::array::from_fn(|i| (value(2 * i as u32) * alpha) >> 14),
+        attenuation: r.m.f32(key + 0xc),
+        slot: r.m.u8(key + 8),
+    };
+    r.render.push(crate::ppp::RenderCall::PointLight(request));
+}
+
+/// PppDrawMdlCameraLoop: pppDrawMdlLoop's scrolling model, drawn around the camera (key +0x20): the part's turn
+/// and scale at the camera's place, instead of the object's own draw matrix. The scrolling only runs when the
+/// first key gives it a speed or an acceleration; key +0x21 the map texture animation's use, +0x22 its id, +0x23
+/// the frames it shows each of its own. Key +0x24 the blend (0xff: the model's), +0x26 the switches (2
+/// semi-transparent, 1 flag 0x80), +0x27 / +0x28 flags 0x200 / 0x100, +0x29 facing the camera (and not flag
+/// 0x10).
+fn draw_mdl_camera_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _, wc) = works3(r, rf);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let c = at(o, wc);
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    if model == 0 {
+        return;
+    }
+    if r.m.u32(c) == 0 {
+        r.m.set_u32(c, key);
+        r.m.set_u32(c + 4, r.m.u32(key + 8));
+        r.m.set_u32(c + 0x10, r.m.u32(key + 0x14));
+        set(r, c + 8, &[0; 2]);
+        set(r, c + 0x14, &[0; 2]);
+        let scrolls = [0xc, 0x10, 0x18, 0x1c].into_iter().any(|k| r.m.f32(key + k) != 0.0);
+        r.m.set_u8(c + 0x1c, u8::from(scrolls));
+        r.m.set_u8(c + 0x1d, r.m.u8(key + 0x23));
+        r.m.set_u16(c + 0x1e, 0);
+        if r.m.u8(key + 0x21) != 0 {
+            log::error!(
+                "GAP: map {:#x}: a camera-bound effect model steps the map's texture animation {} (the map's \
+                 texture animation objects are not ported)",
+                r.map_id,
+                r.m.u8(key + 0x22)
+            );
+        }
+    }
+    if !r.paused && r.m.u8(c + 0x1c) != 0 {
+        if r.m.u32(key) == r.m.u32(o + 0xc) {
+            for (w, k) in [(8, 0xc), (0xc, 0x10), (0x14, 0x18), (0x18, 0x1c)] {
+                let v = r.m.f32(key + k) + r.m.f32(c + w);
+                r.m.set_f32(c + w, v);
+            }
+        }
+        for (place, speed, acceleration) in [(4, 8, 0xc), (0x10, 0x14, 0x18)] {
+            let s = r.m.f32(c + acceleration) + r.m.f32(c + speed);
+            r.m.set_f32(c + speed, s);
+            let v = s + r.m.f32(c + place);
+            r.m.set_f32(c + place, (f64::from(v) % 32768.0) as f32);
+        }
+    }
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let matrix = if r.m.u8(key + 0x20) != 0 {
+        let camera = crate::ppp::driver::rigid_inverse(&r.world);
+        let mut frame = r.frame;
+        frame[12..15].copy_from_slice(&camera[12..15]);
+        mul(&r.world, &mul(&frame, &get_mat(r, o + 0x10)))
+    } else {
+        get_mat(r, o + 0x50)
+    };
+    let switches = r.m.u8(key + 0x26);
+    let mut f = model_flags(switches & 2 != 0, switches & 1 != 0, r.m.u8(model));
+    if r.m.u8(key + 0x27) != 0 {
+        f |= 0x200;
+    }
+    if r.m.u8(key + 0x28) != 0 {
+        f |= 0x100;
+    }
+    if r.m.u8(key + 0x29) != 0 {
+        f = f & !0x10 | 0x2000;
+    }
+    let blend = match r.m.u8(key + 0x24) {
+        0xff => r.m.u8(model + 0x16),
+        b => b,
+    };
+    let mut create = blend_state(blend);
+    if f & 8 != 0 {
+        create |= 0x40;
+    }
+    let scrolled = |v: f32| (f64::from(v) * 65536.0).trunc() as i32 as u32;
+    let args = ModelArgs {
+        model_no: n,
+        flags: f,
+        blend,
+        texture_word: 0,
+        offsets: (scrolled(r.m.f32(c + 4)), scrolled(r.m.f32(c + 0x10))),
+        colour,
+        work: 0,
+        create,
+        finish: false,
+        fade: None,
+    };
+    super::emit_model_placed(r, o, args, f & 4 != 0, matrix);
+}
+
 pub(super) fn by_name(name: &'static str) -> Option<Program> {
     let second = |f: fn(&mut Run, u32, u32, u32)| Program { name, second: Some(f), ..Program::default() };
     let scrolling = |f: fn(&mut Run, u32, u32, u32)| Program {
@@ -613,6 +727,14 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     Some(match name {
+        "pppFpPointLight" => Program { name, update: Some(fp_point_light), ..Program::default() },
+        "pppDrawMdlCameraLoop" => Program {
+            name,
+            second: Some(draw_mdl_camera_loop),
+            init: Some(super::draw_mdl_loop_init),
+            restart: Some(super::draw_mdl_loop_restart),
+            ..Program::default()
+        },
         "pppDrawShapeCamera" => Program {
             name,
             second: Some(draw_shape_camera),

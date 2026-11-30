@@ -457,6 +457,19 @@ pub fn frame_draw(g: &mut FieldState) {
             vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
         }
         g.vfx_alpha_scale = alpha_scale;
+        ask_point_lights(&mut g.point_lights, &e.render);
+    }
+}
+
+/// The point lights of a frame's requests.
+pub(crate) fn ask_point_lights(
+    lights: &mut super::point_lights::PointLights,
+    calls: &[crate::ppp::RenderCall],
+) {
+    for c in calls {
+        if let crate::ppp::RenderCall::PointLight(r) = c {
+            lights.ask(r);
+        }
     }
 }
 

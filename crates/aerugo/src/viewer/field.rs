@@ -1689,7 +1689,7 @@ impl FieldView {
                 k,
                 a.alpha,
                 (a.face.as_deref(), a.face_layers.as_slice()),
-                (a.caster.clone(), a.cloth.clone(), a.parts_hidden.clone()),
+                (a.caster.clone(), a.cloth.clone(), a.parts_hidden.clone(), a.point_light),
             ));
         }
         let poses: Vec<_> = paths
@@ -1721,7 +1721,7 @@ impl FieldView {
                         k,
                         alpha,
                         (face, layers),
-                        (caster, cloth, hidden),
+                        (caster, cloth, hidden, point_light),
                     ),
                     pose,
                 )| {
@@ -1737,6 +1737,7 @@ impl FieldView {
                         face_layers: layers,
                         caster: caster.clone(),
                         cloth: cloth.as_deref(),
+                        point_light: *point_light,
                         parts_hidden: hidden,
                     }
                 },

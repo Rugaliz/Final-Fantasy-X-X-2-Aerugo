@@ -55,6 +55,8 @@ pub struct Body {
     pub cloth_draw: Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>,
     /// Ch_ClothReset was asked for: the cloth starts over from the mesh before its next frame.
     pub cloth_reset: bool,
+    /// What it takes from the effects' point lights.
+    pub point_light: crate::field::point_lights::BodyLight,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -302,6 +304,7 @@ pub fn register_weapon(
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
+            point_light: Default::default(),
         });
     }
     let special = weapon_special(slot, k);
@@ -570,6 +573,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
+            point_light: Default::default(),
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {

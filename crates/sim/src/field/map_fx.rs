@@ -512,6 +512,7 @@ pub fn frame_draw(g: &mut FieldState) {
         colour: g.globals.colour_mul,
         map_id: g.map_id,
     };
+    g.point_lights.begin();
     rt.frame(&mut g.map_effects, &mut h);
     let magic = h.magic;
     let scene = super::effects::vfx_scene(g, magic, Some(0));
@@ -525,6 +526,8 @@ pub fn frame_draw(g: &mut FieldState) {
         &mut alpha_scale,
     );
     g.vfx_alpha_scale = alpha_scale;
+    super::effects::ask_point_lights(&mut g.point_lights, &rt.render);
+    g.point_lights_end();
     g.map_runtime = Some(rt);
 }
 

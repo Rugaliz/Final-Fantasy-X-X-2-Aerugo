@@ -1063,6 +1063,7 @@ pub fn frame_draw(g: &mut FieldState) {
             vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
         }
         g.vfx_alpha_scale = alpha_scale;
+        super::effects::ask_point_lights(&mut g.point_lights, &p.render);
     };
     if event && let Some(p) = &mut battle.event_program {
         program(g, p);

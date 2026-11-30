@@ -84,6 +84,8 @@ pub struct ActorDraw<'a> {
     pub caster: Option<CasterSource>,
     /// The frame of the character's cloth (none: its model has none).
     pub cloth: Option<&'a aerugo_sim::chr::cloth::ClothDraw>,
+    /// What the character takes from the effects' point lights.
+    pub point_light: aerugo_sim::field::point_lights::BodyLight,
     /// The model's parts hidden (Ch_ModelSetHide), by PS2 part: their segments are not drawn.
     pub parts_hidden: &'a [bool],
 }
@@ -883,9 +885,8 @@ fn character_value(
         "CharacterShadeColor" => f(&a.shade),
         "CharacterAmbientLight" => f(&light.ambient),
         "CharacterShadeCoeff" => f(&[light.shade_coeff]),
-        // The PS2 light matrices with no point lights: colour 1 from (0, 1, 0) (the remaster's default).
-        "LgtMatVec" => f(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        "LgtMatClr" => f(&[1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        "LgtMatVec" => f(&a.point_light.matrices().0),
+        "LgtMatClr" => f(&a.point_light.matrices().1),
         _ => None,
     }
 }

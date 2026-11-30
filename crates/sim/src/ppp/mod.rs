@@ -590,6 +590,8 @@ pub enum RenderCall {
     Sprite(Box<SpriteDraw>),
     ShapeField(Box<ShapeFieldDraw>),
     Threads(Box<ThreadsDraw>),
+    /// A point light for the characters.
+    PointLight(crate::field::point_lights::Request),
     /// A driver's sprite entry (keyed by the sprite's index and its shape) given back.
     SpriteRelease {
         index: u32,
