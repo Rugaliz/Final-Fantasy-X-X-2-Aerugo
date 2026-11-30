@@ -3533,7 +3533,9 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            self.draw_map_effects();
             self.battle_programs(battle_effects::Phase::Draw);
+            battle_effects::frame_draw(&mut self.state);
             // What the battle's scripts asked of the voice layer, and the voice's clock.
             let requests = self
                 .state
@@ -3635,12 +3637,8 @@ impl Event {
                 }
             }
         }
-        // The draw phase: the map's effects (while they are on and the map is shown), then the running effect's
-        // draw and its frame callback.
-        // (A new list each step: a snapshot of the step before keeps the old one by its handle.)
-        self.state.vfx = Default::default();
-        self.state.vfx_alpha_scale = 256.0;
-        map_fx::frame_draw(&mut self.state);
+        // The draw phase: the map's effects, then the running effect's draw and its frame callback.
+        self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         // The remaster's own animations step by the frame time (a 30 Hz frame here).
         if let Some(t) = &mut self.state.texture_animations {
@@ -3943,6 +3941,15 @@ impl Event {
                 crate::battle::effects::file_loaded(b, slot, magic, program);
             }
         }
+    }
+
+    /// The draw phase's start, in the field and in battle: the frame's effect geometry begins with the map's
+    /// effects (while they are on and the map is shown).
+    fn draw_map_effects(&mut self) {
+        // (A new list each step: a snapshot of the step before keeps the old one by its handle.)
+        self.state.vfx = Default::default();
+        self.state.vfx_alpha_scale = 256.0;
+        map_fx::frame_draw(&mut self.state);
     }
 
     /// The battle's program calls and op_effect_run_after(`phase`), with the engine around them.

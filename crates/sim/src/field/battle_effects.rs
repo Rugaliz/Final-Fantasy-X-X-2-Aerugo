@@ -1031,6 +1031,32 @@ fn et_calls(e: &mut BattleEngine) {
     }
 }
 
+/// The geometry of what the battle's effect programs drew this frame: the event effect's, then each record's
+/// (those op_effect_run_after ran).
+pub fn frame_draw(g: &mut FieldState) {
+    let Some(mut battle) = g.battle_state.take() else { return };
+    let event = matches!(battle.globals.event_effect_state, 4 | 5);
+    let program = |g: &mut FieldState, p: &mut Effect| {
+        let scene = super::effects::vfx_scene(g, p.magic, None);
+        let dir = super::effects::texture_dir(p.magic);
+        let mut alpha_scale = g.vfx_alpha_scale;
+        let vfx = std::sync::Arc::make_mut(&mut g.vfx);
+        p.shape_entries.draws(vfx, &p.space, &p.render, &scene, &dir, &mut alpha_scale);
+        g.vfx_alpha_scale = alpha_scale;
+    };
+    if event && let Some(p) = &mut battle.event_program {
+        program(g, p);
+    }
+    for slot in 0..r::FULL_SLOTS {
+        if matches!(battle.records.get(slot).u8_at(r::EFFECT_STATE), 4 | 5)
+            && let Some(p) = &mut battle.programs[slot]
+        {
+            program(g, p);
+        }
+    }
+    g.battle_state = Some(battle);
+}
+
 /// The program calls the battle made (the starts and stops), then op_effect_run_after(`phase`): every record's
 /// program at state 4 or 5 runs (or draws).
 pub fn programs(e: &mut BattleEngine, phase: Phase) {

@@ -43,9 +43,12 @@ pub enum ShapeKey {
 }
 
 /// The remaster's shape entries: made on a shape's first draw (with that draw's render state and texture) and
-/// updated by every later one, until destroyed.
+/// updated by every later one, until destroyed; and the thread emitters' entries (by object and reference).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ShapeEntries(pub std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>);
+pub struct ShapeEntries(
+    pub std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
+    pub std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
+);
 
 impl ShapeEntries {
     /// The frame's draws of `calls`, in their order, into meshes for the renderer (textures from `dir`): models,
@@ -64,6 +67,7 @@ impl ShapeEntries {
         use crate::ppp::RenderCall;
         use crate::ppp::vfx::{
             ShapeInput, model, model_alpha_scale, shape, shape_entry, shape_field, shape_field_entry,
+            threads, threads_entry,
         };
         for c in calls {
             let (key, input) = match c {
@@ -80,6 +84,17 @@ impl ShapeEntries {
                         .or_insert_with(|| shape_field_entry(space, d.shape, d.create, scene));
                     if let Some(mesh) = shape_field(space, d, entry, scene, *alpha_scale) {
                         vfx.push((mesh, dir.to_owned()));
+                    }
+                    continue;
+                }
+                // An emitter's first draw only makes its entry.
+                RenderCall::Threads(d) => {
+                    if let Some(entry) = self.1.get(&(d.object, d.ref_index)) {
+                        if let Some(mesh) = threads(d, entry, scene) {
+                            vfx.push((mesh, dir.to_owned()));
+                        }
+                    } else {
+                        self.1.insert((d.object, d.ref_index), threads_entry(d));
                     }
                     continue;
                 }
@@ -360,7 +375,7 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         if let Some(kept) = g.effects.display_kept.take() {
             kept.restore(g);
         }
-        g.effects.shape_entries.0.clear();
+        g.effects.shape_entries = ShapeEntries::default();
         g.effects.state = 0;
         g.effects.effect = None;
     }
@@ -425,7 +440,7 @@ pub fn frame_draw(g: &mut FieldState) {
     }
     if let Some(e) = &g.effects.effect {
         let scene = vfx_scene(g, e.magic, None);
-        let dir = format!("ffx_data/gamedata/ps3data/magic/magic_{:04}/tex/d3d11", e.magic);
+        let dir = texture_dir(e.magic);
         let mut alpha_scale = g.vfx_alpha_scale;
         g.effects.shape_entries.draws(
             std::sync::Arc::make_mut(&mut g.vfx),
@@ -437,6 +452,11 @@ pub fn frame_draw(g: &mut FieldState) {
         );
         g.vfx_alpha_scale = alpha_scale;
     }
+}
+
+/// The folder of a magic file's textures.
+pub fn texture_dir(magic: u32) -> String {
+    format!("ffx_data/gamedata/ps3data/magic/magic_{magic:04}/tex/d3d11")
 }
 
 /// The scene the effect geometry is built in (the camera's screen matrix and inverse view, the ids).

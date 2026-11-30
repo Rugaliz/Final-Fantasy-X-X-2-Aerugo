@@ -217,6 +217,8 @@ pub struct Effect {
     pub view: Mat,
     /// The render requests of the last callback.
     pub render: Vec<RenderCall>,
+    /// The render entries its draws made (a battle program's; the field's effect has the field's).
+    pub shape_entries: crate::field::effects::ShapeEntries,
     /// A timeline effect's driver state, and the screen shake offsets its last run set.
     pub timeline: Option<Box<super::timeline::Timeline>>,
     pub screen_shake: Option<[u32; 2]>,
@@ -416,6 +418,7 @@ impl PartialEq for Effect {
             && (self.frames, self.callback_frames, self.idle) == (o.frames, o.callback_frames, o.idle)
             && (self.world, self.frame, self.camera, self.view) == (o.world, o.frame, o.camera, o.view)
             && self.render == o.render
+            && self.shape_entries == o.shape_entries
             && self.timeline == o.timeline
             && self.screen_shake == o.screen_shake
             && self.toolkit == o.toolkit
@@ -515,6 +518,7 @@ impl Effect {
             camera: IDENTITY,
             view: IDENTITY,
             render: Vec::new(),
+            shape_entries: Default::default(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
                 Shape::LoopingPart

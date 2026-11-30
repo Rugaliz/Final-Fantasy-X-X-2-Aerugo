@@ -477,6 +477,52 @@ pub struct ShapeFieldDraw {
     pub sprites: Vec<FieldSprite>,
 }
 
+/// A point of a drawn thread: its place and how rough (how much thinner) the ribbon is there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThreadPoint {
+    pub place: [f32; 4],
+    pub roughness: f32,
+}
+
+/// A drawn thread: its points' two runs (the ring's end, then its start), and the points its colours and width
+/// have stepped past (none for a thread drawn from its tip).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadList {
+    pub runs: [Vec<ThreadPoint>; 2],
+    pub stepped: Option<f32>,
+}
+
+/// How an emitter's threads look: the colours of a ribbon's centre and edges and what each point adds to them,
+/// its width and what each end adds to it, its inner edges' place across it, and how much a point's roughness
+/// thins it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThreadStyle {
+    pub centre: [u8; 4],
+    pub edge: [u8; 4],
+    pub centre_step: [i8; 4],
+    pub edge_step: [i8; 4],
+    pub width: f32,
+    pub width_step: f32,
+    pub inner: f32,
+    pub thinning: f32,
+}
+
+/// A thread emitter's draw (pppKeTh): all its threads, in the one entry of the object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadsDraw {
+    pub object: u32,
+    pub ref_index: u32,
+    /// The render state a new entry is made with, and the threads it holds.
+    pub create: u32,
+    pub held: u32,
+    /// The engine's screen matrix times the view; the ribbons' scale across the screen; the part's colour.
+    pub clip: crate::chr::elements::Mat,
+    pub scale: [f32; 2],
+    pub colour: [f32; 4],
+    pub style: ThreadStyle,
+    pub threads: Vec<ThreadList>,
+}
+
 /// A frame-buffer distortion draw of a model (pppKeMdlDtt).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DistortDraw {
@@ -521,6 +567,7 @@ pub enum RenderCall {
     Shape(Box<ShapeDraw>),
     Sprite(Box<SpriteDraw>),
     ShapeField(Box<ShapeFieldDraw>),
+    Threads(Box<ThreadsDraw>),
     /// A driver's sprite entry (keyed by the sprite's index and its shape) given back.
     SpriteRelease {
         index: u32,

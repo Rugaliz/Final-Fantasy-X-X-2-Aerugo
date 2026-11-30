@@ -22,6 +22,7 @@
 use super::{Program, Run};
 
 pub(crate) mod more;
+mod threads;
 
 /// The reference's two work offsets (A, B).
 fn works(r: &Run, rf: u32) -> (u32, u32) {
@@ -3558,7 +3559,7 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     let upd = |update: Upd| Program { name, update: Some(update), ..Program::default() };
-    if let Some(program) = more::by_name(name) {
+    if let Some(program) = more::by_name(name).or_else(|| threads::by_name(name)) {
         return Some(program);
     }
     Some(match name {

@@ -12,7 +12,7 @@ use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::game::{
     BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, Stage, TargetRef, VertexBinding,
 };
-use aerugo_gfx::{Renderer, TextureHandle};
+use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
 use aerugo_sim::ppp::vfx::Mesh;
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
@@ -21,6 +21,13 @@ use super::scene::SceneConstants;
 use super::{ProgramKey, Programs, Value, fill, render_state};
 
 const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders";
+
+/// The textures of the ET's own file, which the game loads at its start and keeps.
+const ET_TEXTURES: &str = "ffx_data/gamedata/ps3data/yonishi_data/dat_et/bat_eff/et_tex/tex/d3d11";
+
+/// What the remaster sets an effect material's camera fade-out to (its switch and its distance) for an entry
+/// that asks for none: the distance is 1, never the material's own 0, which the shaders divide by.
+const NO_CAMERA_FADEOUT: [f32; 2] = [0.0, 1.0];
 
 fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
     while !out.len().is_multiple_of(16) {
@@ -41,6 +48,8 @@ pub struct VfxRenderer {
     table: Option<Vec<(u32, String)>>,
     textures: HashMap<String, Option<TextureHandle>>,
     materials: HashMap<String, Option<Material>>,
+    /// A blank texture for what a shader declares and never reads.
+    unread: Option<TextureHandle>,
 }
 
 impl VfxRenderer {
@@ -75,7 +84,7 @@ impl VfxRenderer {
 
     /// Release the textures.
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        for h in std::mem::take(&mut self.textures).into_values().flatten() {
+        for h in std::mem::take(&mut self.textures).into_values().flatten().chain(self.unread.take()) {
             renderer.destroy_texture(h);
         }
     }
@@ -199,6 +208,8 @@ impl VfxRenderer {
                         "World" | "WorldView" => Value::Matrix(m),
                         "WorldViewProjection" => Value::Matrix(projection * m),
                         "ViewProjection" => Value::Matrix(projection),
+                        "doCameraFadeout" => Value::Floats(vec![NO_CAMERA_FADEOUT[0]]),
+                        "cameraFadeoutFactor" => Value::Floats(vec![NO_CAMERA_FADEOUT[1]]),
                         _ => {
                             return defaults
                                 .iter()
@@ -230,8 +241,8 @@ impl VfxRenderer {
 
     /// The draws of the frame's effect geometry (`meshes`: each with its texture folder), seen with `scene`'s
     /// camera; vertex data goes into `transient`. A texture is looked for in the mesh's folder, then in the
-    /// map's effect folder (`map_dir`): the remaster finds it by page, format and size among every effect
-    /// texture loaded (the magic's and the map's).
+    /// map's effect folder (`map_dir`), then among the ET's: the remaster finds it by page, format and size
+    /// among every effect texture loaded.
     #[allow(clippy::too_many_arguments)]
     pub fn draws(
         &mut self,
@@ -246,6 +257,22 @@ impl VfxRenderer {
         missing: &mut Vec<String>,
     ) -> Vec<GameOp> {
         let mut ops = Vec::new();
+        if self.unread.is_none() && !meshes.is_empty() {
+            let blank = TextureDesc {
+                format: TexFormat::Rgba8,
+                width: 1,
+                height: 1,
+                levels: 1,
+                layers: 1,
+                cube: false,
+                data: vec![&[0; 4]],
+                name: "unread by the effects",
+            };
+            self.unread = renderer
+                .create_texture(&blank)
+                .map_err(|e| log::error!("the effects' blank texture: {e:#}"))
+                .ok();
+        }
         for (mesh, dir) in meshes {
             let Some(path) = self.effect_path(vfs, mesh.properties) else {
                 missing.push(format!("vfx shader for properties {:#x}", mesh.properties));
@@ -259,6 +286,7 @@ impl VfxRenderer {
             let world = flip * Mat4::from_cols_array(&mesh.world);
             let z_matrix = mesh.z_matrix.map(|z| flip * Mat4::from_cols_array(&z));
             let (view, projection) = (scene.view, scene.projection);
+            let fadeout = mesh.camera_fadeout.map_or(NO_CAMERA_FADEOUT, |distance| [1.0, distance]);
             let value = |name: &str| -> Option<Value> {
                 Some(match name {
                     "World" => Value::Matrix(world),
@@ -266,6 +294,8 @@ impl VfxRenderer {
                     "WorldViewProjection" => Value::Matrix(projection * view * world),
                     "ViewProjection" => Value::Matrix(projection * view),
                     "zMatrix" => Value::Matrix(z_matrix?),
+                    "doCameraFadeout" => Value::Floats(vec![fadeout[0]]),
+                    "cameraFadeoutFactor" => Value::Floats(vec![fadeout[1]]),
                     _ => {
                         return defaults
                             .iter()
@@ -309,13 +339,18 @@ impl VfxRenderer {
                             );
                         });
                         let name = t.file_name();
-                        let found = [dir.as_str(), map_dir]
+                        let found = [dir.as_str(), map_dir, ET_TEXTURES]
                             .into_iter()
                             .filter(|d| !d.is_empty())
                             .find_map(|d| self.texture(vfs, renderer, &format!("{d}/{name}")));
                         match found {
                             Some(h) => Some(h),
-                            None => continue,
+                            None => {
+                                missing.push(format!(
+                                    "effect texture {name} (in {dir:?}, {map_dir:?} or the ET's)"
+                                ));
+                                continue;
+                            }
                         }
                     }
                     _ => None,
@@ -376,7 +411,18 @@ impl VfxRenderer {
             }
             for r in &shader.resources {
                 match r.kind {
-                    ResourceKind::Texture => images.push((stage, r.bind_point, ImageRef::Texture(texture?))),
+                    // The depth buffer, which no effect reads: only soft particles would, and the game never
+                    // turns those on.
+                    ResourceKind::Texture if r.name == "ZBufferSampler" => {
+                        images.push((stage, r.bind_point, ImageRef::Texture(texture.or(self.unread)?)));
+                    }
+                    ResourceKind::Texture => {
+                        let Some(texture) = texture else {
+                            missing.push(format!("the texture of an effect ({path}, {:?})", seg.texture));
+                            return None;
+                        };
+                        images.push((stage, r.bind_point, ImageRef::Texture(texture)));
+                    }
                     ResourceKind::Sampler => {
                         let state = self
                             .materials

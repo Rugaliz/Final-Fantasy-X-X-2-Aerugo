@@ -10,8 +10,8 @@
 //! indices): 1, 3, 5, 7, whose normals are (0, 0, 1) unless the draw is lit (flag 0x40: its normals and lighting
 //! come with the draw request, not ported yet).
 
-use super::{ModelDraw, ShapeFieldDraw, Space};
-use crate::chr::elements::{Mat, apply4, mul};
+use super::{ModelDraw, ShapeFieldDraw, Space, ThreadList, ThreadPoint, ThreadsDraw};
+use crate::chr::elements::{IDENTITY, Mat, apply4, mul, vu0_inverse};
 
 /// A PS2 texture as the remaster names its HD replacement: `<page>_<format>_0_0_<width>_<height>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,6 +93,8 @@ pub struct Mesh {
     pub dim: bool,
     /// Present when segments have quads to correct.
     pub z_correction: Option<ZCorrection>,
+    /// The distance from the camera within which the mesh fades out.
+    pub camera_fadeout: Option<f32>,
 }
 
 /// What the builder reads from the engine.
@@ -378,6 +380,8 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         segments,
         dim,
         z_correction: None,
+        // The map effects' models of one texture page on map 0x25ca fade out near the camera.
+        camera_fadeout: (s.map_id == 0x25ca && s.map_part.is_some() && first_page == 0x3600).then_some(10.0),
     }
 }
 
@@ -582,6 +586,7 @@ fn push_quad(seg: &mut Segment, placed: &Mat, work: Option<Mat>, colour: [f32; 4
     }
     for j in 0..4 {
         seg.positions.push([placed[j * 4], placed[j * 4 + 1], placed[j * 4 + 2]]);
+        seg.normals.push([0.0, 0.0, 1.0]);
         seg.colours.push(colour);
     }
     seg.uvs.extend(uvs);
@@ -591,6 +596,7 @@ fn push_quad(seg: &mut Segment, placed: &Mat, work: Option<Mat>, colour: [f32; 4
 /// A quad left out: vertices kept (as zero here) and its indices zeroed.
 fn push_dropped_quad(seg: &mut Segment) {
     seg.positions.extend([[0.0; 3]; 4]);
+    seg.normals.extend([[0.0; 3]; 4]);
     seg.colours.extend([[0.0; 4]; 4]);
     seg.uvs.extend([[0.0; 2]; 4]);
     seg.indices.extend([0; 6]);
@@ -691,6 +697,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             segments: vec![seg],
             dim,
             z_correction,
+            camera_fadeout: None,
         })
         .collect()
 }
@@ -788,7 +795,272 @@ pub fn shape_field(
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
+        camera_fadeout: None,
     })
+}
+
+/// A thread emitter's entry (clearVFXRenderDataShpWithMemset): untextured, with room for so many threads (20 at
+/// most).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThreadsEntry {
+    pub properties: u32,
+    pub held: u32,
+}
+
+pub fn threads_entry(d: &ThreadsDraw) -> ThreadsEntry {
+    ThreadsEntry { properties: d.create, held: d.held.min(20) }
+}
+
+/// A thread emitter's frame: a ribbon for each thread its entry has room for, in world space.
+pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh> {
+    let back = mul(&vu0_inverse(&s.view), &vu0_inverse(&s.screen));
+    let segments: Vec<Segment> =
+        d.threads.iter().take(entry.held as usize).map(|t| ribbon(d, t, &back)).collect();
+    (!segments.is_empty()).then_some(Mesh {
+        ref_index: d.ref_index,
+        object: d.object,
+        properties: entry.properties,
+        world: IDENTITY,
+        z_matrix: None,
+        semi: false,
+        segments,
+        dim: false,
+        z_correction: None,
+        camera_fadeout: None,
+    })
+}
+
+/// A ribbon's colour as it steps from point to point.
+struct RibbonColour {
+    now: [f32; 4],
+    step: [f32; 4],
+    part: [f32; 4],
+}
+
+impl RibbonColour {
+    fn new(colour: [u8; 4], step: [i8; 4], part: [f32; 4]) -> RibbonColour {
+        RibbonColour { now: colour.map(f32::from), step: step.map(f32::from), part }
+    }
+
+    /// `points` points on (each component held in 0 to 255).
+    fn step(&mut self, points: f32) {
+        for (c, s) in self.now.iter_mut().zip(self.step) {
+            let v = (f64::from(*c) + f64::from(points) * f64::from(s)) as f32;
+            *c = v.clamp(0.0, 255.0);
+        }
+    }
+
+    /// The colour, scaled by the part's.
+    fn value(&self) -> [f32; 4] {
+        std::array::from_fn(|i| self.now[i] * self.part[i])
+    }
+}
+
+/// A place on the screen: its point after the perspective divide (`w` kept) and the inverse of `w`.
+#[derive(Clone, Copy)]
+struct OnScreen {
+    at: [f32; 4],
+    nearness: f32,
+}
+
+impl OnScreen {
+    fn new(clip: &Mat, place: [f32; 4]) -> OnScreen {
+        let mut at = apply4(clip, place);
+        let nearness = if at[3] == 0.0 { 0.0 } else { (1.0 / f64::from(at[3])) as f32 };
+        for v in &mut at[..3] {
+            *v *= nearness;
+        }
+        OnScreen { at, nearness }
+    }
+
+    /// The unit direction to `next` on the screen (none when they are on one place).
+    fn toward(&self, next: &OnScreen) -> [f32; 2] {
+        unit([next.at[0] - self.at[0], next.at[1] - self.at[1]])
+    }
+
+    /// The place `part` of `by` aside of it.
+    fn aside(&self, by: [f32; 2], part: f32) -> [f32; 4] {
+        let moved = |i: usize| (f64::from(self.at[i]) + f64::from(part) * f64::from(by[i])) as f32;
+        [moved(0), moved(1), self.at[2], self.at[3]]
+    }
+}
+
+fn unit(v: [f32; 2]) -> [f32; 2] {
+    let length = (f64::from(v[0]) * f64::from(v[0]) + f64::from(v[1]) * f64::from(v[1])).sqrt() as f32;
+    let inverse = if length == 0.0 { 0.0 } else { (1.0 / f64::from(length)) as f32 };
+    [v[0] * inverse, v[1] * inverse]
+}
+
+/// The state a ribbon is walked with.
+struct Ribbon<'a> {
+    draw: &'a ThreadsDraw,
+    back: &'a Mat,
+    centre: RibbonColour,
+    edge: RibbonColour,
+    width: f32,
+    /// The last place, the one the ribbon is at, the direction between them, and the last place's half width
+    /// across the screen.
+    behind: OnScreen,
+    here: OnScreen,
+    direction: [f32; 2],
+    across: [f32; 2],
+}
+
+impl Ribbon<'_> {
+    /// A vertex: the screen place back in the world, its colour (of 256), its alpha given.
+    fn vertex(&self, seg: &mut Segment, at: [f32; 4], colour: [f32; 4], alpha: f32) {
+        let clip = [at[0] * at[3], at[1] * at[3], at[2] * at[3], at[3]];
+        let world = apply4(self.back, clip);
+        seg.positions.push([world[0], world[1], world[2]]);
+        seg.normals.push([0.0; 3]);
+        seg.uvs.push([0.0; 2]);
+        seg.colours.push([colour[0], colour[1], colour[2], alpha].map(|c| c * 0.003_906_25));
+    }
+
+    /// Half the ribbon's width across the screen where it is, turned square to its way to `next`; `roughness` is
+    /// the next point's. The ribbon's direction becomes the way to `next`.
+    fn turn(&mut self, next: &OnScreen, roughness: f32) -> [f32; 2] {
+        let thin = (1.0 - f64::from(roughness) * f64::from(self.draw.style.thinning)) as f32;
+        let direction = self.here.toward(next);
+        let way = unit([self.direction[0] + direction[0], self.direction[1] + direction[1]]);
+        self.direction = direction;
+        std::array::from_fn(|i| {
+            let side = if i == 0 { way[1] } else { -way[0] };
+            (f64::from(self.width)
+                * f64::from(side)
+                * f64::from(thin)
+                * f64::from(self.here.nearness)
+                * f64::from(self.draw.scale[i])) as f32
+        })
+    }
+
+    /// On to `next`.
+    fn advance(&mut self, next: OnScreen, across: [f32; 2]) {
+        self.across = across;
+        self.behind = self.here;
+        self.here = next;
+    }
+
+    /// The width steps at the ribbon's two ends.
+    fn step_width(&mut self) {
+        self.width = (self.width + self.draw.style.width_step).max(0.0);
+    }
+
+    /// The ribbon's start: a fan from its first point to the five places across the second.
+    fn start(&mut self, seg: &mut Segment, next: &ThreadPoint) {
+        self.vertex(seg, self.behind.at, self.edge.value(), 0.0);
+        self.edge.step(1.0);
+        let edge = self.edge.value();
+        let ahead = OnScreen::new(&self.draw.clip, next.place);
+        self.step_width();
+        let across = self.turn(&ahead, next.roughness);
+        self.centre.step(1.0);
+        let centre = self.centre.value();
+        self.five(seg, self.here, across, edge, centre);
+        self.advance(ahead, across);
+    }
+
+    /// The five vertices across a place: an edge (clear), its inner edge, the centre, the other two.
+    fn five(&self, seg: &mut Segment, place: OnScreen, across: [f32; 2], edge: [f32; 4], centre: [f32; 4]) {
+        let inner = self.draw.style.inner;
+        self.vertex(seg, place.aside(across, 1.0), edge, 0.0);
+        self.vertex(seg, place.aside(across, inner), edge, edge[3]);
+        self.vertex(seg, place.at, centre, centre[3]);
+        self.vertex(seg, place.aside(across, -inner), edge, edge[3]);
+        self.vertex(seg, place.aside(across, -1.0), edge, 0.0);
+    }
+
+    /// The ribbon's end: a fan from its last point to the five places across the one before.
+    fn end(&mut self, seg: &mut Segment) {
+        self.vertex(seg, self.here.at, self.edge.value(), 0.0);
+        self.edge.step(1.0);
+        self.centre.step(1.0);
+        let (edge, centre) = (self.edge.value(), self.centre.value());
+        self.five(seg, self.behind, self.across, edge, centre);
+    }
+
+    /// The ribbon's pieces along `points`: each ten vertices, the five across the place behind and the five
+    /// across the next one in turn.
+    fn pieces(&mut self, points: &[ThreadPoint]) -> Segment {
+        let mut seg = Segment::default();
+        for p in points {
+            let ahead = OnScreen::new(&self.draw.clip, p.place);
+            let (edge_behind, centre_behind) = (self.edge.value(), self.centre.value());
+            self.edge.step(1.0);
+            self.centre.step(1.0);
+            let (edge, centre) = (self.edge.value(), self.centre.value());
+            let across = self.turn(&ahead, p.roughness);
+            let (mut from, mut to) = (Segment::default(), Segment::default());
+            self.five(&mut from, self.behind, self.across, edge_behind, centre_behind);
+            self.five(&mut to, self.here, across, edge, centre);
+            for i in 0..5 {
+                for half in [&from, &to] {
+                    seg.positions.push(half.positions[i]);
+                    seg.normals.push(half.normals[i]);
+                    seg.uvs.push(half.uvs[i]);
+                    seg.colours.push(half.colours[i]);
+                }
+            }
+            self.advance(ahead, across);
+        }
+        seg
+    }
+}
+
+/// A thread's ribbon (KeThBP_MkGifPk): its start's fan, its end's fan, then its pieces. The remaster writes the
+/// second run's pieces over the first's, so a thread whose ring has wrapped shows only the second's.
+fn ribbon(d: &ThreadsDraw, t: &ThreadList, back: &Mat) -> Segment {
+    let [first, second] = &t.runs;
+    let style = &d.style;
+    let mut centre = RibbonColour::new(style.centre, style.centre_step, d.colour);
+    let mut edge = RibbonColour::new(style.edge, style.edge_step, d.colour);
+    centre.part = centre.part.map(|c| c.clamp(0.0, 1.0));
+    edge.part = centre.part;
+    let mut width = style.width;
+    if let Some(stepped) = t.stepped {
+        centre.step(stepped);
+        edge.step(stepped);
+        width = (f64::from(stepped) * f64::from(style.width_step) + f64::from(width)) as f32;
+        width = width.max(0.0);
+    }
+    let points: Vec<&ThreadPoint> = first.iter().chain(second).collect();
+    let behind = OnScreen::new(&d.clip, points[0].place);
+    let here = OnScreen::new(&d.clip, points[1].place);
+    let mut walk = Ribbon {
+        draw: d,
+        back,
+        centre,
+        edge,
+        width,
+        behind,
+        here,
+        direction: behind.toward(&here),
+        across: [0.0; 2],
+    };
+    let mut seg = Segment::default();
+    walk.start(&mut seg, points[2]);
+    let mut pieces =
+        if first.len() > 2 { walk.pieces(&first[3..]) } else { walk.pieces(&second[3 - first.len()..]) };
+    if first.len() > 2 && !second.is_empty() {
+        pieces = walk.pieces(second);
+    }
+    walk.end(&mut seg);
+    for fan in [0u16, 6] {
+        for k in 0..4 {
+            seg.indices.extend([fan, fan + k + 1, fan + k + 2]);
+        }
+    }
+    for piece in 0..(pieces.positions.len() / 10) as u16 {
+        for k in 0..8 {
+            let at = 12 + piece * 10 + k;
+            seg.indices.extend([at, at + 1, at + 2]);
+        }
+    }
+    seg.positions.append(&mut pieces.positions);
+    seg.normals.append(&mut pieces.normals);
+    seg.uvs.append(&mut pieces.uvs);
+    seg.colours.append(&mut pieces.colours);
+    seg
 }
 
 /// The view space the remaster's effect projection is built on (UpdatePhyreViewProjectionMatrix): the
@@ -886,4 +1158,54 @@ pub fn z_correct(q: &ZQuad, projection: &Mat, inverse: &Mat, hold_at_w: bool) ->
         let k = if w == 0.0 { 0.0 } else { (1.0 / f64::from(w)) as f32 };
         [k * v[c * 4], v[c * 4 + 1] * k, v[c * 4 + 2] * k]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A straight thread: its two fans and a piece for each point past the third; the second run's pieces take
+    /// the place of the first's.
+    #[test]
+    fn thread_ribbons() {
+        let run = |from: u8, n: u8| -> Vec<ThreadPoint> {
+            (from..from + n)
+                .map(|i| ThreadPoint { place: [f32::from(i), 0.0, 1.0, 1.0], roughness: 0.0 })
+                .collect()
+        };
+        let style = crate::ppp::ThreadStyle {
+            centre: [128; 4],
+            edge: [64; 4],
+            centre_step: [0; 4],
+            edge_step: [0; 4],
+            width: 2.0,
+            width_step: 0.0,
+            inner: 0.5,
+            thinning: 0.0,
+        };
+        let draw = ThreadsDraw {
+            object: 0,
+            ref_index: 0,
+            create: 2,
+            held: 1,
+            clip: IDENTITY,
+            scale: [1.0; 2],
+            colour: [1.0; 4],
+            style,
+            threads: vec![],
+        };
+        let pieces = |runs: [Vec<ThreadPoint>; 2]| {
+            let seg = ribbon(&draw, &ThreadList { runs, stepped: Some(0.0) }, &IDENTITY);
+            assert!(seg.indices.iter().all(|&i| usize::from(i) < seg.positions.len()));
+            assert_eq!(seg.indices.len(), 24 + (seg.positions.len() - 12) / 10 * 24);
+            (seg.positions.len() - 12) / 10
+        };
+        assert_eq!(pieces([run(0, 5), vec![]]), 2);
+        assert_eq!(pieces([run(0, 2), run(2, 3)]), 2);
+        assert_eq!(pieces([run(0, 6), run(6, 2)]), 2);
+        let seg = ribbon(&draw, &ThreadList { runs: [run(0, 3), vec![]], stepped: Some(0.0) }, &IDENTITY);
+        // Across the second point: the edges 2 away, the inner edges 1, the centre on it.
+        let across: Vec<f32> = seg.positions[1..6].iter().map(|p| p[1]).collect();
+        assert_eq!(across, [-2.0, -1.0, 0.0, 1.0, 2.0]);
+    }
 }
