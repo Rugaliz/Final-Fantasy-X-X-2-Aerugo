@@ -928,6 +928,17 @@ pub struct EngineValues {
     pub cloth_wind: Option<[f32; 3]>,
 }
 
+impl EngineValues {
+    /// 403b(i, v): an effect byte of the current set (four a set).
+    fn set_id_effect(&mut self, i: i32, v: u8) {
+        if let Some(b) =
+            usize::try_from(self.id_set as i32 * 4 + i).ok().and_then(|k| self.id_effects.get_mut(k))
+        {
+            *b = v;
+        }
+    }
+}
+
 /// The field's three directional lights and its ambient (index 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldLights(pub [FieldLight; 4]);
@@ -1194,6 +1205,8 @@ pub struct FieldState {
     /// The PS2 map's display objects and keyframe tracks, and the keyframe slots playing them.
     pub map_objects: Option<std::sync::Arc<map_objects::MapObjects>>,
     pub keyframes: map_objects::Keyframes,
+    /// The map animations' clock (60 a second, from the event's start).
+    pub map_clock: u32,
     /// The remaster's texture animations of the map (its materials' swap textures).
     pub texture_animations: Option<texture_animation::TextureAnimations>,
     /// The field light characters are lit by (reset at every event start, set by native 4013).
@@ -1454,6 +1467,12 @@ impl FieldState {
             FieldCall::MusicFade(_) | FieldCall::MusicRead(_) | FieldCall::MusicStart(_) => {
                 sound::battle_end_music(self, call);
             }
+            FieldCall::Light { light, rgb: [r, g, b], yaw, pitch } => {
+                if let Some(l) = usize::try_from(light).ok().and_then(|i| self.lights.0.get_mut(i)) {
+                    *l = FieldLight::from_script(r, g, b, yaw, pitch);
+                }
+            }
+            FieldCall::IdEffect(i, v) => self.engine.set_id_effect(i, v as u8),
             FieldCall::FadeOut(frames) => self.screen.fade(frames, false, false),
             // (The event's script has the sounds: the machine's side runs it.)
             FieldCall::BackgroundFade(_) => {}
@@ -2081,6 +2100,8 @@ pub struct Event {
     /// The event sets a battle up itself at the end of the step that starts it (a host that runs the steps
     /// on a thread of their own); otherwise the host calls [`Event::set_up_battle`] between steps.
     pub sets_up_battles: bool,
+    /// Whether the event has taken its first step (its arriving).
+    pub arrived: bool,
 }
 
 impl std::fmt::Debug for Event {
@@ -2499,12 +2520,13 @@ impl MapFog {
     }
 }
 
-/// The PS2 map package holding the walk mesh for a drawn map (`…/map/<area>/<map>/…`).
+/// The PS2 map package holding the walk mesh for a drawn map (`…/map/<area>/<map>/…`, or `…/btlmap/…`).
 pub fn walk_mesh_path(map_model: &str) -> Option<String> {
-    let rest = map_model.split("/map/").nth(1)?;
+    let (folder, rest) =
+        ["map", "btlmap"].iter().find_map(|f| Some((f, map_model.split_once(&format!("/{f}/"))?.1)))?;
     let mut parts = rest.split('/');
     let (area, map) = (parts.next()?, parts.next()?);
-    Some(format!("ffx_ps2/ffx/master/jppc/map/{area}/{map}/bin/mapout.vpa"))
+    Some(format!("ffx_ps2/ffx/master/jppc/{folder}/{area}/{map}/bin/mapout.vpa"))
 }
 
 /// A menu request: the mode (0x40200000 save, 0x40100000 load, 0x4002_00nn item shop nn, 0x4004_00nn
@@ -2580,22 +2602,33 @@ pub fn event_map_number(script: &[u8]) -> Option<u16> {
 }
 
 /// The HD map of FFX map number `m`: the engine reads files 2m (textures) and 2m + 1 (the map package) of set
-/// 0x13, whose folder (`map/<area>/<id>/`) names the map.
+/// 0x13 (a battle's own map, bit 10 of the number: of set 0x1a), whose folder (`map/<area>/<id>/`, or
+/// `btlmap/…`) names the map.
 pub fn map_paths_by_number(vfs: &Vfs, table: &FileTable, m: u16) -> (Option<String>, Option<String>) {
-    let Some(pkg) = table.path(0x13, usize::from(m) * 2 + 1) else { return (None, None) };
-    let Some(rest) = pkg.split("/map/").nth(1) else { return (None, None) };
+    let (set, folder) = if m & BATTLE_MAP != 0 { (0x1a, "btlmap") } else { (0x13, "map") };
+    let Some(pkg) = table.path(set, usize::from(m & 0x3ff) * 2 + 1) else { return (None, None) };
+    let Some((_, rest)) = pkg.split_once(&format!("/{folder}/")) else { return (None, None) };
     let mut parts = rest.split('/');
     let (Some(area), Some(id)) = (parts.next(), parts.next()) else { return (None, None) };
-    map_folder_paths(vfs, Game::Ffx, area, id)
+    map_folder_paths(vfs, Game::Ffx, folder, area, id)
 }
 
-fn map_folder_paths(vfs: &Vfs, game: Game, area: &str, id: &str) -> (Option<String>, Option<String>) {
+/// The bit of a map number that marks a map made for battles.
+const BATTLE_MAP: u16 = 0x400;
+
+fn map_folder_paths(
+    vfs: &Vfs,
+    game: Game,
+    folder: &str,
+    area: &str,
+    id: &str,
+) -> (Option<String>, Option<String>) {
     let root = match game {
         Game::Ffx => "ffx_data",
         Game::Ffx2 => "ffx-2_data",
     };
-    let model = format!("{root}/gamedata/ps3data/map/{area}/{id}/mdl/d3d11/{id}.dae.phyre");
-    let layers = format!("{root}/gamedata/ps3data/map/{area}/{id}/2d/mdl/d3d11/{id}.dae.phyre");
+    let model = format!("{root}/gamedata/ps3data/{folder}/{area}/{id}/mdl/d3d11/{id}.dae.phyre");
+    let layers = format!("{root}/gamedata/ps3data/{folder}/{area}/{id}/2d/mdl/d3d11/{id}.dae.phyre");
     let exists = |p: String| vfs.size(&p).is_some().then_some(p);
     (exists(model), exists(layers))
 }
@@ -2606,7 +2639,7 @@ pub fn map_paths(vfs: &Vfs, game: Game, event: &str) -> (Option<String>, Option<
     if event.len() < 6 || !event.is_ascii() {
         return (None, None);
     }
-    map_folder_paths(vfs, game, &event[..4], &event[..6])
+    map_folder_paths(vfs, game, "map", &event[..4], &event[..6])
 }
 
 /// The player control's heading state (the camera heading it goes by, an offset, the stick's angle
@@ -3286,15 +3319,6 @@ impl Event {
             .flatten()
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
-        state.point_lights = point_lights::PointLights::of_map(map_model.as_deref());
-        state.map_model = map_model.clone().or_else(|| map_layers.clone());
-        // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read.
-        state.hd_scene = map_model
-            .as_deref()
-            .and_then(|p| vfs.read(p).ok())
-            .and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok())
-            .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
-            .map(|s| fog::HdScene::from_settings(&s));
         if game == Game::Ffx {
             state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
             // The vibration data (set 0x18, file 8).
@@ -3306,8 +3330,6 @@ impl Event {
         state.screen.mode_0x102 = state.scene == Some(0x102);
         // The map's group mask at load: every group but 3 (all of them only under a debug option).
         state.hidden_map_groups = 1 << 3;
-        state.texture_animations =
-            map_model.as_deref().and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         if game == Game::Ffx {
             state.items = crate::items::ItemTables::load(vfs, lang);
             state.stat_tables = crate::stats::StatTables::load(vfs, lang);
@@ -3339,31 +3361,15 @@ impl Event {
             (game == Game::Ffx && name.len() >= 6 && name.is_ascii())
                 .then(|| format!("ffx_ps2/ffx/master/jppc/map/{}/{}/bin/mapout.vpa", &name[..4], &name[..6]))
         });
-        if let Some(p) = &vpa {
-            state.map_id = map_id(p);
-        }
         state.language_type = language_type(lang);
         state.language_region = language_region(lang);
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
-        if let Some(d) = vpa.and_then(|p| vfs.read(&p).ok()) {
-            state.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
-            state.walk_mesh = walk_mesh::WalkMesh::from_map_package(&d, 0);
-            state.forget_triangles();
-            state.map_fog = MapFog::from_map_package(&d);
-            state.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
-            state.map_effects = map_fx::MapEffects::from_map_package(&d);
-            state.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
-            state.pre_bg = pre_bg::PreBg::from_map_package(&d, name.get(..6).unwrap_or(&name));
-            state.map_display = 0x11 | if state.pre_bg.main { 0x4000 } else { 0 };
-            state.map_package = Some(d.clone().into());
-            // Map setup attaches the objects' and texture slots' own tracks.
-            state.map_objects = map_objects::MapObjects::from_map_package(&d).map(std::sync::Arc::new);
-            if let Some(m) = &state.map_objects {
-                state.keyframes = map_objects::Keyframes::new(m);
-                state.keyframes.setup(m, 0);
-            }
+        let package = vpa.and_then(|p| Some((vfs.read(&p).ok()?, p)));
+        if let Some((d, _)) = &package {
+            state.pre_bg = pre_bg::PreBg::from_map_package(d, name.get(..6).unwrap_or(&name));
         }
+        state.load_map(vfs, map_model.as_deref(), map_layers.as_deref(), package);
         let mut natives = Natives::new(game);
         register(&mut natives);
         Ok(Event {
@@ -3377,14 +3383,15 @@ impl Event {
             map_layers,
             tick: 0,
             sets_up_battles: false,
+            arrived: false,
         })
     }
 
     /// One 30 Hz tick: scripts first, then movement and player control.
     pub fn step(&mut self, input: Input) {
-        // Arriving: the entrance the save image names picks the entrance worker's entry (read on the first tick,
-        // once a loaded or restored image is in place).
-        if self.tick == 0 {
+        // Arriving: the entrance the save image names picks the entrance worker's entry (read on the first step,
+        // once a loaded or restored image is in place; the tick count itself goes on across map changes).
+        if !std::mem::replace(&mut self.arrived, true) {
             let entrance = self.vm.memory.global[0].get(ENTRANCE_INDEX).copied().unwrap_or(0);
             self.vm.enter(usize::from(entrance));
         }
@@ -3627,6 +3634,7 @@ impl Event {
                 self.state.cam_publish();
             }
             self.state.point_light_bodies();
+            self.state.map_animations();
             self.draw_map_effects();
             self.battle_programs(battle_effects::Phase::Draw);
             battle_effects::frame_draw(&mut self.state);
@@ -3642,6 +3650,7 @@ impl Event {
             }
             self.state.voice.tick();
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
+            self.tick += 1;
             return;
         }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
@@ -3715,28 +3724,11 @@ impl Event {
         self.state.point_light_bodies();
         // The running effect's update (the main loop's effect step after the field's process).
         effects::frame_after_scripts(&mut self.state);
-        // The map's keyframes play once a frame after the scripts and characters, on a clock of two ticks a frame.
-        if let Some(m) = self.state.map_objects.clone() {
-            self.state.keyframes.update(&m, (self.tick * 2) as u32);
-            // Texture slots whose keyframes picked a frame stop the remaster's animation of the frame's name.
-            if let Some(t) = &mut self.state.texture_animations {
-                for (slot, set) in self.state.keyframes.texture_frames_set.iter().enumerate() {
-                    if let (true, Some(frame)) = (*set, self.state.keyframes.texture_frames[slot])
-                        && let Some(name) = m.texture_slots[slot].frames.get(frame as usize)
-                    {
-                        t.set_frame(name, frame);
-                    }
-                }
-            }
-        }
+        self.state.map_animations();
         // The draw phase: the map's effects, then the running effect's draw and its frame callback.
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         self.state.point_lights.flicker(1.0 / 30.0);
-        // The remaster's own animations step by the frame time (a 30 Hz frame here).
-        if let Some(t) = &mut self.state.texture_animations {
-            t.update(1.0 / 30.0);
-        }
         // The message draw's effects on the reveal (late in the frame).
         msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
         self.walk_encounters(before);
@@ -3834,6 +3826,9 @@ impl Event {
                 None
             }
         });
+        // (The battle's map is in before its set-up places anyone on it.)
+        self.state.load_battle_map();
+        self.state.engine.id_set = 1;
         let inputs = crate::battle::setup::Inputs { vfs, files: &files, tables: &tables };
         let save = &mut self.vm.memory.global[0];
         let mut battle = crate::battle::setup::start(&inputs, encounter, save, &mut self.state.rng_streams)?;
@@ -4325,6 +4320,7 @@ impl Event {
         }
         self.state.battle_scripts = None;
         self.state.battle_map = None;
+        self.state.engine.id_set = 0;
         self.state.encounter_counters = Default::default();
     }
 
@@ -4465,6 +4461,30 @@ pub struct MapBeforeBattle {
     colour_add: [f32; 4],
     poses: Vec<map_objects::ObjectPose>,
     mime_params: Vec<Option<f32>>,
+    /// The field's map while the battle is on its own.
+    map: Option<Box<FieldMap>>,
+}
+
+/// A loaded map.
+#[derive(Debug, Clone, Default)]
+pub struct FieldMap {
+    model: Option<String>,
+    point_lights: point_lights::PointLights,
+    hd_scene: Option<fog::HdScene>,
+    texture_animations: Option<texture_animation::TextureAnimations>,
+    id: u32,
+    ground: Option<std::sync::Arc<Ground>>,
+    walk_mesh: Option<walk_mesh::WalkMesh>,
+    fog: Option<MapFog>,
+    ps_fog: fog::PsFog,
+    effects: map_fx::MapEffects,
+    runtime: Option<Box<map_fx::MapRuntime>>,
+    display: u32,
+    objects: Option<std::sync::Arc<map_objects::MapObjects>>,
+    keyframes: map_objects::Keyframes,
+    package: Option<std::sync::Arc<[u8]>>,
+    fog_set: FogOverride,
+    background: Option<[f32; 3]>,
 }
 
 /// A part of the battle's end not ported, reported once.
@@ -4529,16 +4549,10 @@ impl FieldState {
         msg_to::open(self, window, image);
     }
 
-    /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
-    /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
-    /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
-    /// the display word, the PS2 fog block, the colour transform, the display objects' places). Not ported:
-    /// the foot sounds' keep, the bodies' field and gravity modes, the map effects of the workers' bind slots
-    /// let go and bound again.
-    pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
-        for w in &mut self.workers.list {
-            let flags = w.flags();
-            w.set_u16(crate::workers::FLAGS, flags & !4);
+    /// The map's part of a battle's start: its state kept for the end (once).
+    fn keep_map_for_battle(&mut self) {
+        if self.map_before_battle.is_some() {
+            return;
         }
         self.lights_before_battle = Some(self.lights);
         self.map_before_battle = Some(Box::new(MapBeforeBattle {
@@ -4550,11 +4564,43 @@ impl FieldState {
             colour_add: self.globals.colour_add,
             poses: self.keyframes.poses.clone(),
             mime_params: self.mime_params.clone(),
+            map: None,
         }));
-        if self.battle_map.is_some() {
+    }
+
+    /// The battle's own map, when it has one, in the place of the field's.
+    fn load_battle_map(&mut self) {
+        self.keep_map_for_battle();
+        if let Some((model, layers)) = self.battle_map.clone()
+            && let Some(vfs) = self.vfs.clone()
+        {
             // The battle's own map starts with every group but group 3 drawn, as a map's load sets it.
+            let field = self.take_map();
+            if let Some(kept) = &mut self.map_before_battle {
+                kept.map = Some(Box::new(field));
+            }
             self.hidden_map_groups = 1 << 3;
+            self.mime_params.clear();
+            let package = walk_mesh_path(&model).and_then(|p| Some((vfs.read(&p).ok()?, p)));
+            if package.is_none() {
+                log::error!("GAP: the battle's map {model} has no package");
+            }
+            self.load_map(&vfs, Some(&model), layers.as_deref(), package);
         }
+    }
+
+    /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
+    /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
+    /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
+    /// the display word, the PS2 fog block, the colour transform, the display objects' places). Not ported:
+    /// the foot sounds' keep, the bodies' field and gravity modes, the map effects of the workers' bind slots
+    /// let go and bound again.
+    pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
+        for w in &mut self.workers.list {
+            let flags = w.flags();
+            w.set_u16(crate::workers::FLAGS, flags & !4);
+        }
+        self.keep_map_for_battle();
         // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
         // the battle takes the music over; the MUSIC task.
         if !self.battle_scripted {
@@ -4590,11 +4636,117 @@ impl FieldState {
         map_change::request_with(self, save, 0x17, 0, false);
     }
 
+    /// The map's animations, once a frame after the scripts and characters: the keyframes on their clock of two
+    /// ticks a frame, then the remaster's own by the frame time (a 30 Hz frame here).
+    fn map_animations(&mut self) {
+        if let Some(m) = self.map_objects.clone() {
+            self.keyframes.update(&m, self.map_clock);
+            // Texture slots whose keyframes picked a frame stop the remaster's animation of the frame's name.
+            if let Some(t) = &mut self.texture_animations {
+                for (slot, set) in self.keyframes.texture_frames_set.iter().enumerate() {
+                    if let (true, Some(frame)) = (*set, self.keyframes.texture_frames[slot])
+                        && let Some(name) = m.texture_slots[slot].frames.get(frame as usize)
+                    {
+                        t.set_frame(name, frame);
+                    }
+                }
+            }
+        }
+        self.map_clock = self.map_clock.wrapping_add(2);
+        if let Some(t) = &mut self.texture_animations {
+            t.update(1.0 / 30.0);
+        }
+    }
+
+    /// Load a map: the remaster's model of it (its scene settings and texture animations) and its PS2 package
+    /// (walk mesh, fog, effects, display objects with their own tracks).
+    fn load_map(
+        &mut self,
+        vfs: &Vfs,
+        model: Option<&str>,
+        layers: Option<&str>,
+        package: Option<(Vec<u8>, String)>,
+    ) {
+        self.point_lights = point_lights::PointLights::of_map(model);
+        self.map_model = model.or(layers).map(str::to_owned);
+        // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read.
+        self.hd_scene = model
+            .and_then(|p| vfs.read(p).ok())
+            .and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok())
+            .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
+            .map(|s| fog::HdScene::from_settings(&s));
+        self.texture_animations = model.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
+        let Some((d, path)) = package else { return };
+        self.map_id = map_id(&path);
+        self.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
+        self.walk_mesh = walk_mesh::WalkMesh::from_map_package(&d, 0);
+        self.forget_triangles();
+        self.map_fog = MapFog::from_map_package(&d);
+        self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
+        self.map_effects = map_fx::MapEffects::from_map_package(&d);
+        self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
+        self.map_display = 0x11 | if self.pre_bg.main { 0x4000 } else { 0 };
+        // Map setup attaches the objects' and texture slots' own tracks.
+        self.map_objects = map_objects::MapObjects::from_map_package(&d).map(std::sync::Arc::new);
+        if let Some(m) = &self.map_objects {
+            self.keyframes = map_objects::Keyframes::new(m);
+            self.keyframes.setup(m, self.map_clock);
+        }
+        self.map_package = Some(d.into());
+    }
+
+    /// The loaded map put aside while a battle is fought on its own.
+    fn take_map(&mut self) -> FieldMap {
+        FieldMap {
+            model: self.map_model.take(),
+            point_lights: std::mem::take(&mut self.point_lights),
+            hd_scene: self.hd_scene.take(),
+            texture_animations: self.texture_animations.take(),
+            id: self.map_id,
+            ground: self.ground.take(),
+            walk_mesh: self.walk_mesh.take(),
+            fog: self.map_fog.take(),
+            ps_fog: self.ps_fog,
+            effects: std::mem::take(&mut self.map_effects),
+            runtime: self.map_runtime.take(),
+            display: self.map_display,
+            objects: self.map_objects.take(),
+            keyframes: std::mem::take(&mut self.keyframes),
+            package: self.map_package.take(),
+            fog_set: std::mem::take(&mut self.fog),
+            background: self.background.take(),
+        }
+    }
+
+    fn put_map(&mut self, m: FieldMap) {
+        self.map_model = m.model;
+        self.point_lights = m.point_lights;
+        self.hd_scene = m.hd_scene;
+        self.texture_animations = m.texture_animations;
+        self.map_id = m.id;
+        self.ground = m.ground;
+        self.walk_mesh = m.walk_mesh;
+        self.map_fog = m.fog;
+        self.ps_fog = m.ps_fog;
+        self.map_effects = m.effects;
+        self.map_runtime = m.runtime;
+        self.map_display = m.display;
+        self.map_objects = m.objects;
+        self.keyframes = m.keyframes;
+        self.map_package = m.package;
+        self.fog = m.fog_set;
+        self.background = m.background;
+        self.forget_triangles();
+    }
+
     /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, pppFpLoadStat,
-    /// yiSetDrawMask). When the battle had its own map the original does this once the field's map is read
-    /// again (its MAPREG task); the field's map stays loaded here.
+    /// yiSetDrawMask). When the battle had its own map the original reads the field's again and then does this;
+    /// here it was put aside.
     fn map_after_battle(&mut self) {
-        let Some(kept) = self.map_before_battle.take() else { return };
+        let Some(mut kept) = self.map_before_battle.take() else { return };
+        if let Some(map) = kept.map.take() {
+            self.put_map(*map);
+        }
         self.map_display = kept.display;
         let fog = &mut self.ps_fog;
         (fog.rgba, fog.limit, fog.near, fog.far) =
@@ -4986,7 +5138,7 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
         };
         if let Some(m) = g.map_objects.clone() {
             let object = object.unwrap_or(i32::from(own));
-            g.keyframes.attach_object(&m, object as usize, track as usize, once as u16, (c.frame * 2) as u32);
+            g.keyframes.attach_object(&m, object as usize, track as usize, once as u16, g.map_clock);
         }
         Value::Int(1)
     }
@@ -6168,12 +6320,7 @@ fn register_engine_values(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             let i = c.stack.pop_int();
-            if let Some(b) = usize::try_from(g.engine.id_set as i32 * 4 + i)
-                .ok()
-                .and_then(|k| g.engine.id_effects.get_mut(k))
-            {
-                *b = v as u8;
-            }
+            g.engine.set_id_effect(i, v as u8);
             Value::Int(0)
         }),
     );

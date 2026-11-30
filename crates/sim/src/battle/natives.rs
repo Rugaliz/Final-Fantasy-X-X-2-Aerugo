@@ -3245,6 +3245,28 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
+    n.register(
+        0x4013,
+        call(|b, c| {
+            let pitch = c.stack.pop_int();
+            let yaw = c.stack.pop_int();
+            let blue = c.stack.pop_int();
+            let green = c.stack.pop_int();
+            let red = c.stack.pop_int();
+            let light = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::Light { light, rgb: [red, green, blue], yaw, pitch });
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x403B,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let i = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::IdEffect(i, v));
+            Value::Int(0)
+        }),
+    );
     // 0002(slot, record, _): the worker becomes a camera: for slot < 4 with no handle yet, a camera handle
     // (kind 5, slot — 1 for slot 0 on the camera worker —, record). Its binding and worker flags (bind kind 2,
     // flags2 bit 4, flags bits 13–14) are the battle machine's worker record's, not kept here. Returns 0.

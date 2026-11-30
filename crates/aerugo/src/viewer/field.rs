@@ -54,6 +54,8 @@ struct Session {
     /// The accumulation captures the draw has taken (the snapshot's number once drawn).
     captures_seen: u32,
     map: Option<ModelInfo>,
+    /// The scene settings of the map a battle was last fought on (its model).
+    battle_scene: Option<(String, Option<aerugo_formats::mesh::SceneSettings>)>,
     layers: Option<ModelInfo>,
     /// Where a loaded save had the player, applied once the player is known.
     restore_position: Option<[f32; 3]>,
@@ -516,6 +518,7 @@ impl FieldView {
         let prebg = event.map_layers.as_deref().map(|p| read_prebg_quads(vfs, p)).unwrap_or_default();
         log::info!("field: {path} (map {})", event.map_model.as_deref().unwrap_or("none"));
         self.session = Some(Session {
+            battle_scene: None,
             restore_position,
             jump_choices: Vec::new(),
             map_cameras,
@@ -920,7 +923,7 @@ impl FieldView {
         };
         // The game screen never draws a scene whose scripts have not run yet (the original's first frame of an
         // event runs them before its draw): a scene just opened takes its first step now.
-        let unstepped = self.game && self.session.as_ref().is_some_and(|s| s.event().tick == 0);
+        let unstepped = self.game && self.session.as_ref().is_some_and(|s| !s.event().arrived);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
         // AERUGO_TURBO=<n>: n steps every drawn frame, whatever the clock says (a scripted run nobody watches;
         // sound and movies no longer keep time with it).
@@ -1449,20 +1452,24 @@ impl FieldView {
             }
         };
         let bound = &frame_snapshot.bound_models;
-        // A battle fought on another map than the field's draws that map (its scene settings are the field
-        // map's still: reported once).
+        // A battle fought on another map than the field's draws that map, with its scene settings.
         let (map_model, map_layers) = match &frame_snapshot.scene.battle_map {
-            Some((model, layers)) => {
-                static REPORTED: std::sync::Once = std::sync::Once::new();
-                REPORTED.call_once(|| {
-                    log::error!(
-                        "GAP: a battle's own map is drawn with the field map's scene settings (fog, background, \
-                         glow, lights) and without its map effects"
-                    );
-                });
-                (Some(model.clone()), layers.clone())
-            }
+            Some((model, layers)) => (Some(model.clone()), layers.clone()),
             None => (s.map_model.clone(), s.map_layers.clone()),
+        };
+        let settings = match &frame_snapshot.scene.battle_map {
+            Some((model, _)) => {
+                if s.battle_scene.as_ref().is_none_or(|(m, _)| m != model) {
+                    let scene = vfs
+                        .read(model)
+                        .ok()
+                        .and_then(|d| Cluster::parse(d).ok())
+                        .and_then(|c| aerugo_formats::mesh::scene_settings(&c));
+                    s.battle_scene = Some((model.clone(), scene));
+                }
+                s.battle_scene.as_ref().and_then(|(_, scene)| *scene)
+            }
+            None => s.map.as_ref().and_then(|m| m.scene),
         };
         if frame_snapshot.bodies.actors.iter().any(|a| a.worker >= crate::snapshot::BATTLE_BODIES) {
             static REPORTED: std::sync::Once = std::sync::Once::new();
@@ -1545,7 +1552,6 @@ impl FieldView {
         };
         // Everything is drawn with the remaster's own shaders: the game screen's script camera as the original's,
         // the viewer's other cameras through their view-projection.
-        let settings = s.map.as_ref().and_then(|m| m.scene);
         let mut scene = match (self.game, self.camera_mode, cam_eye, cam_focus) {
             (true, CameraMode::Script, Some(eye), Some(focus)) => {
                 crate::phyre::scene::SceneConstants::camera(

@@ -275,6 +275,14 @@ pub enum FieldCall {
     EncounterReset(u32),
     /// 708c: the label's formation's weight set.
     EncounterWeight(u32, u8),
+    /// 4013(light, r, g, b, yaw, pitch): one of the lights characters are lit by; 403b(i, v): an effect by its id.
+    Light {
+        light: i32,
+        rgb: [i32; 3],
+        yaw: i32,
+        pitch: i32,
+    },
+    IdEffect(i32, i32),
     /// The current music fades out over these frames; it is stopped and another one read; that one starts.
     MusicFade(i32),
     MusicRead(i32),
