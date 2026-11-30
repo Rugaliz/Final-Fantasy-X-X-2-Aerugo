@@ -765,6 +765,11 @@ impl Effect {
         s
     }
 
+    /// Whether its parts are drawn by a callback of the frame's end (the looping part's), not in the draw entry.
+    pub fn draws_in_finals(&self) -> bool {
+        self.shape == Shape::LoopingPart
+    }
+
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
     pub fn et_final(&mut self, h: &mut Host) {
         if let Some(mut et) = self.et.take() {

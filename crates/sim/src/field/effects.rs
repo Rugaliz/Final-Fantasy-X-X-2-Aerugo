@@ -73,7 +73,7 @@ impl ShapeEntries {
             let (key, input) = match c {
                 RenderCall::Model(d) => {
                     *alpha_scale = model_alpha_scale(space, d, scene);
-                    vfx.push((model(space, d, scene), dir.to_owned()));
+                    vfx.extend(model(space, d, scene).into_iter().map(|m| (m, dir.to_owned())));
                     continue;
                 }
                 RenderCall::ShapeField(d) => {
@@ -450,14 +450,12 @@ pub fn frame_draw(g: &mut FieldState) {
         let scene = vfx_scene(g, e.magic, None);
         let dir = texture_dir(e.magic);
         let mut alpha_scale = g.vfx_alpha_scale;
-        g.effects.shape_entries.draws(
-            std::sync::Arc::make_mut(&mut g.vfx),
-            &e.space,
-            &e.render,
-            &scene,
-            &dir,
-            &mut alpha_scale,
-        );
+        let vfx = std::sync::Arc::make_mut(&mut g.vfx);
+        let first = vfx.len();
+        g.effects.shape_entries.draws(vfx, &e.space, &e.render, &scene, &dir, &mut alpha_scale);
+        if e.draws_in_finals() {
+            vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
+        }
         g.vfx_alpha_scale = alpha_scale;
     }
 }

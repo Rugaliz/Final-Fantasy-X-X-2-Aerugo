@@ -14,7 +14,7 @@ use aerugo_gfx::game::{
     TargetRef, VertexBinding,
 };
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
-use aerugo_sim::ppp::vfx::Mesh;
+use aerugo_sim::ppp::vfx::{Depth, Mesh, SortMode, ZCorrection, draw_order};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
 
@@ -279,6 +279,7 @@ impl VfxRenderer {
         renderer: &mut Renderer,
         programs: &mut Programs,
         meshes: &[(Mesh, String)],
+        sort: SortMode,
         map_dir: &str,
         frame_copy: Option<TargetHandle>,
         scene: &SceneConstants,
@@ -304,7 +305,41 @@ impl VfxRenderer {
                 .map_err(|e| log::error!("the effects' blank texture: {e:#}"))
                 .ok();
         }
-        for (mesh, dir) in meshes {
+        // The effect projection of the depth correction: the view projection times the engine's view space.
+        let view_projection = (scene.projection * scene.view).to_cols_array();
+        let effect_projection = |z: &ZCorrection| {
+            let p = aerugo_sim::chr::elements::mul(&view_projection, &z.view_space);
+            let inverse = aerugo_sim::chr::elements::vu0_inverse(&p);
+            (p, inverse)
+        };
+        // The distortions of the frame's end show in the order drawn; the others are sorted.
+        let keys: Vec<(bool, Option<f32>)> = meshes
+            .iter()
+            .map(|(mesh, _)| {
+                let depth = match (mesh.depth, &mesh.z_correction) {
+                    _ if mesh.distortion.is_some_and(|d| d.last) => None,
+                    (Depth::Unsorted, _) => None,
+                    (Depth::At(z), _) => Some(z),
+                    (Depth::OfQuad { quad, screen }, Some(z)) => {
+                        let (p, inverse) = effect_projection(z);
+                        let corners = aerugo_sim::ppp::vfx::z_correct(&quad, &p, &inverse, z.hold_at_w);
+                        let mut placed = [0.0f32; 16];
+                        for (j, c) in corners.iter().enumerate() {
+                            placed[j * 4..j * 4 + 3].copy_from_slice(c);
+                            placed[j * 4 + 3] = 1.0;
+                        }
+                        Some(aerugo_sim::ppp::vfx::quad_depth(&screen, &placed))
+                    }
+                    (Depth::OfQuad { quad, screen }, None) => {
+                        Some(aerugo_sim::ppp::vfx::quad_depth(&screen, &quad.drawn))
+                    }
+                };
+                (mesh.finals, depth)
+            })
+            .collect();
+        out.frame_shown = meshes.iter().filter_map(|(m, _)| m.distortion).next_back().map(|d| d.mode);
+        for i in draw_order(&keys, sort) {
+            let (mesh, dir) = &meshes[i];
             let Some(path) = self.effect_path(vfs, mesh.properties) else {
                 missing.push(format!("vfx shader for properties {:#x}", mesh.properties));
                 continue;
@@ -316,9 +351,6 @@ impl VfxRenderer {
                     programs.get(vfs, renderer, &key)
                 })
                 .collect();
-            if let Some(d) = mesh.distortion {
-                out.frame_shown = Some(d.mode);
-            }
             let defaults: Vec<(String, Vec<f32>)> =
                 self.material(vfs, &path).map(|m| m.values.clone()).unwrap_or_default();
             let flip = Mat4::from_diagonal(Vec4::new(-1.0, -1.0, 1.0, 1.0));
@@ -343,12 +375,9 @@ impl VfxRenderer {
                     }
                 })
             };
-            // The remaster's depth correction of quads drawn with a work matrix: its effect projection is
-            // the view projection times the engine's view space.
+            // The remaster's depth correction of quads drawn with a work matrix.
             let corrected = mesh.z_correction.map(|z| {
-                let view_projection = (projection * view).to_cols_array();
-                let p = aerugo_sim::chr::elements::mul(&view_projection, &z.view_space);
-                let p_inverse = aerugo_sim::chr::elements::vu0_inverse(&p);
+                let (p, p_inverse) = effect_projection(&z);
                 mesh.segments
                     .iter()
                     .map(|seg| {

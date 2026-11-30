@@ -91,7 +91,10 @@ pub struct Mesh {
     pub properties: u32,
     pub world: Mat,
     pub z_matrix: Option<Mat>,
-    pub semi: bool,
+    /// Where it comes among the frame's effects.
+    pub depth: Depth,
+    /// Drawn by a callback of the frame's end: after everything drawn before those.
+    pub finals: bool,
     pub segments: Vec<Segment>,
     /// Every colour component at most 0.5.
     pub dim: bool,
@@ -101,6 +104,192 @@ pub struct Mesh {
     pub camera_fadeout: Option<f32>,
     /// Present when its texture is a copy of the frame.
     pub distortion: Option<Distortion>,
+}
+
+/// Where a mesh comes among the effects of its part of the frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Depth {
+    /// In the order drawn, before every sorted one.
+    Unsorted,
+    /// Sorted by this depth (the engine's screen depth of a point of it: the nearer the greater).
+    At(f32),
+    /// Sorted by the mean depth of a quad's corners as the depth correction leaves them.
+    OfQuad { quad: ZQuad, screen: Mat },
+}
+
+/// How the sorted effects of a frame are ordered (by the magic running and the map).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortMode {
+    #[default]
+    AsDrawn,
+    /// By 4096 steps of depth, each in the order drawn.
+    Steps,
+    /// By the depth itself.
+    Exact,
+}
+
+/// The magics whose effects are always sorted in steps.
+const SORTED_IN_STEPS: [u32; 22] = [
+    0x119, 0x133, 0x6a, 0x1ae, 0x25d, 0x46, 0x23a, 0x263, 0x1e7, 0x2a1, 0xbc, 0x150, 0x15f, 0x182, 0x233,
+    0x264, 0x20a, 0x29c, 0x1bd, 0xe, 0x49, 0x9d,
+];
+
+pub fn sort_mode(magic: Option<u32>, map_id: u32) -> SortMode {
+    match magic {
+        Some(m) if SORTED_IN_STEPS.contains(&m) => SortMode::Steps,
+        Some(0x203 | 0x29b) => SortMode::Exact,
+        _ if matches!(map_id, 0x1eb6 | 0x482 | 0x1165 | 0x1e48 | 0x20a6) => SortMode::AsDrawn,
+        _ => SortMode::Steps,
+    }
+}
+
+/// The order a frame's effects are drawn in: each is (by the frame's end callbacks, its depth when sorted).
+/// Both parts of the frame show their unsorted effects first, as drawn, then the sorted ones.
+pub fn draw_order(effects: &[(bool, Option<f32>)], mode: SortMode) -> Vec<usize> {
+    let mut order = Vec::with_capacity(effects.len());
+    for finals in [false, true] {
+        let part = || (0..effects.len()).filter(|&i| effects[i].0 == finals);
+        order.extend(part().filter(|&i| effects[i].1.is_none()));
+        let mut sorted: Vec<usize> = part().filter(|&i| effects[i].1.is_some()).collect();
+        let depth = |i: usize| effects[i].1.unwrap_or(-1.0);
+        match mode {
+            SortMode::AsDrawn => {}
+            SortMode::Steps => {
+                sorted.sort_by_key(|&i| {
+                    let step = f64::from(depth(i)) * 0.001_302_083_372_138_440_6;
+                    if step.is_nan() { 0 } else { (step as i64 as i32).clamp(0, 0xfff) }
+                });
+            }
+            SortMode::Exact => c_qsort(&mut sorted, |&a, &b| if depth(a) < depth(b) { -1 } else { 1 }),
+        }
+        order.extend(sorted);
+    }
+    order
+}
+
+/// The C runtime's quicksort (the exact order counts: the effects' comparison never finds two equal).
+fn c_qsort<T>(v: &mut [T], compare: impl Fn(&T, &T) -> i32) {
+    if v.len() < 2 {
+        return;
+    }
+    let mut stack = Vec::new();
+    let (mut lo, mut hi) = (0, v.len() - 1);
+    loop {
+        let size = hi - lo + 1;
+        if size <= 8 {
+            let mut end = hi;
+            while end > lo {
+                let mut max = lo;
+                for p in lo + 1..=end {
+                    if compare(&v[p], &v[max]) > 0 {
+                        max = p;
+                    }
+                }
+                v.swap(max, end);
+                end -= 1;
+            }
+        } else {
+            let mut mid = lo + size / 2;
+            for (a, b) in [(lo, mid), (lo, hi), (mid, hi)] {
+                if compare(&v[a], &v[b]) > 0 {
+                    v.swap(a, b);
+                }
+            }
+            let (mut low, mut high) = (lo, hi);
+            loop {
+                if mid > low {
+                    loop {
+                        low += 1;
+                        if low >= mid || compare(&v[low], &v[mid]) > 0 {
+                            break;
+                        }
+                    }
+                }
+                if mid <= low {
+                    loop {
+                        low += 1;
+                        if low > hi || compare(&v[low], &v[mid]) > 0 {
+                            break;
+                        }
+                    }
+                }
+                loop {
+                    high -= 1;
+                    if high <= mid || compare(&v[high], &v[mid]) <= 0 {
+                        break;
+                    }
+                }
+                if high < low {
+                    break;
+                }
+                v.swap(low, high);
+                if mid == high {
+                    mid = low;
+                }
+            }
+            high += 1;
+            if mid < high {
+                loop {
+                    high -= 1;
+                    if high <= mid || compare(&v[high], &v[mid]) != 0 {
+                        break;
+                    }
+                }
+            }
+            if mid >= high {
+                loop {
+                    high -= 1;
+                    if high <= lo || compare(&v[high], &v[mid]) != 0 {
+                        break;
+                    }
+                }
+            }
+            let (left, right) = ((lo, high), (low, hi));
+            let (first, later) = if high as isize - lo as isize >= hi as isize - low as isize {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            if later.0 < later.1 {
+                stack.push(later);
+            }
+            if first.0 < first.1 {
+                (lo, hi) = first;
+                continue;
+            }
+        }
+        match stack.pop() {
+            Some(range) => (lo, hi) = range,
+            None => return,
+        }
+    }
+}
+
+/// The depth of a point already through the screen matrix (no depth when it has no w).
+fn screen_depth(p: [f32; 4]) -> f32 {
+    if f64::from(p[3].abs()) <= 1e-5 { -1.0 } else { (f64::from(p[2]) / f64::from(p[3])) as f32 }
+}
+
+/// The mean depth of a quad's corners (one a column).
+pub fn quad_depth(screen: &Mat, quad: &Mat) -> f32 {
+    let placed = mul(screen, quad);
+    let z: [f32; 4] = std::array::from_fn(|c| {
+        let (z, w) = (placed[c * 4 + 2], placed[c * 4 + 3]);
+        if w == 0.0 { 0.0 } else { (f64::from(z) / f64::from(w)) as f32 }
+    });
+    ((f64::from(z[1]) + f64::from(z[0]) + f64::from(z[2]) + f64::from(z[3])) * 0.25) as f32
+}
+
+/// A draw whose last piece (a field's first) the depth correction drops: the original sorts it by whatever its
+/// stack holds.
+fn unknown_depth() -> f32 {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::error!(
+            "GAP: a shape whose sorting piece is dropped has no depth of its own: sorted as the farthest"
+        );
+    }
+    -1.0
 }
 
 /// A distortion's place in the frame.
@@ -205,8 +394,68 @@ pub fn model_alpha_scale(m: &Space, d: &ModelDraw, s: &Scene) -> f32 {
     if (s.magic == 0x66 || s.magic == 0x67) && first_page == 0x3400 { 512.0 } else { 256.0 }
 }
 
-/// The geometry of a model draw.
-pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
+/// The magics whose own sorted models are drawn in four bands of depth.
+fn drawn_in_bands(magic: u32) -> bool {
+    matches!(magic, 0x133 | 0x25d | 0x6a | 0x119 | 0x233 | 0x264 | 0x20a | 0x1bd | 0xa2 | 0x24a | 0xe)
+}
+
+/// The magics whose additive models are drawn as the farthest.
+fn additive_farthest(magic: u32, blend: u8) -> bool {
+    matches!(magic, 0x133 | 0x25d | 0x233 | 0x264) && blend == 0x44
+}
+
+/// The depth a model's entry is sorted by: its middle's, with the remaster's exceptions (`page` is its last
+/// packet's texture page).
+fn model_depth(d: &ModelDraw, projection: &Mat, page: u32, s: &Scene) -> f32 {
+    let middle = [0.0, 0.0, projection[14], projection[15]];
+    let mut depth = screen_depth(middle);
+    if additive_farthest(s.magic, d.blend) {
+        depth = -1.0;
+    }
+    if matches!(s.magic, 0xbc | 0x15f) && page == 0x3740 {
+        depth = (f64::from(middle[2]) / f64::from(middle[3]) + 1000.0) as f32;
+    }
+    if s.map_id == 0x1f7 && (!(0x3581..=0x39ff).contains(&page) || matches!(page, 0x3780 | 0x3940 | 0x3980)) {
+        depth = -1.0;
+    }
+    depth
+}
+
+/// Four equal bands between the nearest and the farthest depth.
+fn depth_bands(near: f32, far: f32) -> [[f32; 2]; 4] {
+    let step = ((f64::from(far) - f64::from(near)) * 0.25) as f32;
+    let edge = |k: f64| (f64::from(step) * k + f64::from(near)) as f32;
+    std::array::from_fn(|k| [edge(k as f64), edge(k as f64 + 1.0)])
+}
+
+fn band_of(bands: &[[f32; 2]; 4], z: f32) -> usize {
+    bands.iter().position(|b| b[0] <= z && z <= b[1]).unwrap_or(0)
+}
+
+/// A segment's primitives whose band (one a primitive) is `band`.
+fn band_segment(seg: &Segment, bands: &[usize], band: usize) -> Segment {
+    let mut out = Segment { texture: seg.texture, wraps: seg.wraps, ..Segment::default() };
+    if bands.is_empty() {
+        return out;
+    }
+    let (corners, indices) = (seg.positions.len() / bands.len(), seg.indices.len() / bands.len());
+    for (i, _) in bands.iter().enumerate().filter(|(_, b)| **b == band) {
+        let (first, base) = (i * corners, out.positions.len());
+        let range = first..first + corners;
+        out.positions.extend_from_slice(&seg.positions[range.clone()]);
+        out.normals.extend_from_slice(&seg.normals[range.clone()]);
+        out.colours.extend_from_slice(&seg.colours[range.clone()]);
+        out.uvs.extend_from_slice(&seg.uvs[range]);
+        let own = &seg.indices[i * indices..(i + 1) * indices];
+        let culled = own.iter().all(|&x| x == 0);
+        out.indices
+            .extend(own.iter().map(|&x| if culled { 0 } else { (usize::from(x) - first + base) as u16 }));
+    }
+    out
+}
+
+/// The geometry of a model draw: one mesh, or one for each band of depth.
+pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
     let model = d.model;
     let count = m.u16(model + 0x10) as i16 as i32;
     let verts = if d.vertices != 0 { d.vertices } else { model.wrapping_add(m.u32(model + 8)) };
@@ -254,6 +503,30 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         let f = y2 * x1 - x2 * y1;
         0.0 < f
     };
+    let banded = !d.semi && d.flags & 0x80 != 0 && s.map_part.is_none() && drawn_in_bands(s.magic);
+    if matches!(s.event, 0x183 | 0x184 | 0x186) && count > 0x833 && !banded {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::error!(
+                "GAP: a large effect model the remaster splits: its parts past the first sort by its middle"
+            );
+        }
+    }
+    let (mut depths, mut near, mut far) = (Vec::new(), 1e10f32, -1e10f32);
+    if banded {
+        for i in 0..(m.u16(model + 0x12) as i16).max(0) as u32 {
+            let p = verts + 6 * i;
+            let of = |at: u32| f32::from(m.u16(at) as i16);
+            let q = apply4(&projection, [of(p), of(p + 2), of(p + 4), 1.0]);
+            let z = (f64::from(q[2]) / f64::from(q[3])) as f32;
+            far = if far < z { z } else { far };
+            near = if z < near { z } else { near };
+            depths.push(z);
+        }
+    }
+    let bands = depth_bands(near, far);
+    let mut packet_bands: Vec<Vec<usize>> = Vec::new();
+    let mut page = 0;
     let mut segments = Vec::new();
     let mut textured = false;
     let mut dim = true;
@@ -264,6 +537,8 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         let n = m.u16(p + 2) as i16;
         let Some((size, has_texture)) = record(kind) else { break };
         let tex = Texture::from_words(m.u32(p + 8), m.u32(p + 0xc));
+        page = m.u32(p + 8) & 0x3fff;
+        let mut prims = Vec::new();
         let wraps = has_texture && m.u8(model) & 4 != 0;
         let mut seg = Segment { texture: has_texture.then_some(tex), wraps, ..Segment::default() };
         textured |= has_texture && !tex.is_frame_buffer();
@@ -278,6 +553,15 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
         };
         let mut r = p + 0x10;
         for i in 0..n.max(0) as u32 {
+            if banded {
+                let z = |at: u32| f64::from(depths.get(usize::from(m.u16(r + at))).copied().unwrap_or(0.0));
+                let mean = if kind < 4 {
+                    ((z(0xe) + z(0xc) + z(0x10)) * 0.33333) as f32
+                } else {
+                    ((z(0x12) + z(0x10) + z(0x14) + z(0x16)) * 0.25) as f32
+                };
+                prims.push(band_of(&bands, mean));
+            }
             match kind {
                 2 => {
                     let idx = [m.u16(r + 0xc), m.u16(r + 0xe), m.u16(r + 0x10)];
@@ -382,6 +666,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
             r += size;
         }
         segments.push(seg);
+        packet_bands.push(prims);
         left -= i32::from(n);
         p = r;
     }
@@ -391,20 +676,34 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Mesh {
     world[11] = 0.0;
     world[15] = 1.0;
     let z_matrix = d.work_matrix.map(|w| mul(&s.inverse_view, &w));
-    Mesh {
+    let depth = if d.semi { Depth::Unsorted } else { Depth::At(model_depth(d, &projection, page, s)) };
+    let mesh = Mesh {
         ref_index: d.ref_index,
         object: d.object,
         properties: properties(d, textured, first_page, s),
         world,
         z_matrix,
-        semi: d.semi,
-        segments,
+        depth,
+        finals: false,
+        segments: Vec::new(),
         dim,
         z_correction: None,
         // The map effects' models of one texture page on map 0x25ca fade out near the camera.
         camera_fadeout: (s.map_id == 0x25ca && s.map_part.is_some() && first_page == 0x3600).then_some(10.0),
         distortion: None,
+    };
+    if !banded {
+        return vec![Mesh { segments, ..mesh }];
     }
+    (0..4)
+        .map(|k| {
+            let middle = ((f64::from(bands[k][1]) + f64::from(bands[k][0])) * 0.5) as f32;
+            let depth = if additive_farthest(s.magic, d.blend) { -1.0 } else { middle };
+            let segments =
+                segments.iter().zip(&packet_bands).map(|(seg, b)| band_segment(seg, b, k)).collect();
+            Mesh { depth: Depth::At(depth), segments, ..mesh.clone() }
+        })
+        .collect()
 }
 
 /// A shape entry as the remaster makes it on a shape's first draw (createVFXRenderDataBufferShp): the shader
@@ -431,6 +730,9 @@ pub struct ShapeInput {
     pub work_matrix: Option<Mat>,
     pub create: u32,
 }
+
+/// The draw-parameter flag that leaves a draw out of the sort.
+const UNSORTED: u16 = 4;
 
 /// The draw-parameter flag that fades a shape by its depth.
 const SHAPE_DEPTH_FADE: u16 = 0x400;
@@ -683,7 +985,15 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
     let split = entry.groups.len() > 1;
     let mut segments = vec![Segment { texture: entry.texture, ..Segment::default() }; entry.groups.len()];
     let mut dim = true;
-    for piece in frame_pieces(m, frame) {
+    let sorted_through = match d.work_matrix {
+        Some(work) if s.map_id != 0xea7 => work,
+        _ => matrix,
+    };
+    let sort_matrix = mul(&s.screen, &sorted_through);
+    let pieces = frame_pieces(m, frame);
+    let last = pieces.len().wrapping_sub(1);
+    let mut depth = None;
+    for (index, piece) in pieces.into_iter().enumerate() {
         let seg = &mut segments[if split { blend_group(piece.blend) } else { 0 }];
         let quad = piece.corner_matrix();
         let placed = mul(&matrix, &quad);
@@ -691,6 +1001,10 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             push_dropped_quad(seg);
             continue;
         };
+        if index == last {
+            let [x, y] = piece.corners[3];
+            depth = Some(screen_depth(apply4(&sort_matrix, [x, y, 0.0, 1.0])));
+        }
         let fade = if d.flags & SHAPE_DEPTH_FADE != 0 {
             depth_fade(&fade_matrix, placed[0], placed[1])
         } else {
@@ -705,6 +1019,13 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
     }
     let world = shape_world(s);
     let z_correction = z_correction_for(d.work_matrix, s);
+    let depth = if d.flags & UNSORTED != 0 {
+        Depth::Unsorted
+    } else {
+        // (Its place does not show when no piece is left.)
+        let shows = segments.iter().any(|seg| seg.indices.iter().any(|&i| i != 0));
+        Depth::At(depth.unwrap_or_else(|| if shows { unknown_depth() } else { -1.0 }))
+    };
     segments
         .into_iter()
         .zip(&entry.groups)
@@ -715,7 +1036,8 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             properties,
             world,
             z_matrix: None,
-            semi: false,
+            depth,
+            finals: false,
             segments: vec![seg],
             dim,
             z_correction,
@@ -759,6 +1081,7 @@ pub fn shape_field(
     let mut seg = Segment { texture: entry.texture, ..Segment::default() };
     let mut dim = true;
     let mut work_used = None;
+    let mut depth = None;
     for sprite in &d.sprites {
         let frame = shape_frame_pieces(m, d.shape, u32::from(sprite.frame));
         let corners = m.u8(frame) & 8 != 0;
@@ -769,9 +1092,19 @@ pub fn shape_field(
             let quad = piece.corner_matrix();
             let placed = mul(&sprite.matrix, &quad);
             let Some(work) = work_quad(&placed, sprite.work_matrix, &quad, &s.screen, corners) else {
+                depth = depth.or_else(|| Some(Depth::At(unknown_depth())));
                 push_dropped_quad(&mut seg);
                 continue;
             };
+            depth = depth.or_else(|| {
+                Some(match work {
+                    _ if s.map_id == 0x1bbd && page == 0x3980 => Depth::At(-1.0),
+                    None => Depth::At(quad_depth(&s.screen, &placed)),
+                    Some(work) => {
+                        Depth::OfQuad { quad: ZQuad { first: 0, drawn: placed, work }, screen: s.screen }
+                    }
+                })
+            });
             if sprite.colour[3] == 0 || piece.colour[3] == 0 {
                 push_dropped_quad(&mut seg);
                 continue;
@@ -808,13 +1141,15 @@ pub fn shape_field(
             work_used = work_used.or(sprite.work_matrix);
         }
     }
+    let depth = if d.flags & UNSORTED != 0 { Depth::Unsorted } else { depth.unwrap_or(Depth::Unsorted) };
     (!seg.indices.is_empty()).then(|| Mesh {
         ref_index: d.ref_index,
         object: d.object,
         properties: entry.groups[0],
         world: shape_world(s),
         z_matrix: None,
-        semi: false,
+        depth,
+        finals: false,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -846,7 +1181,8 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         properties: entry.properties,
         world: IDENTITY,
         z_matrix: None,
-        semi: false,
+        depth: Depth::Unsorted,
+        finals: false,
         segments,
         dim: false,
         z_correction: None,
@@ -1167,9 +1503,7 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
         far = if far < z { z } else { far };
         near = if z < near { z } else { near };
     }
-    let step = ((f64::from(far) - f64::from(near)) * 0.25) as f32;
-    let edge = |k: f64| (f64::from(step) * k + f64::from(near)) as f32;
-    let bands: [[f32; 2]; 4] = std::array::from_fn(|k| [edge(k as f64), edge(k as f64 + 1.0)]);
+    let bands = depth_bands(near, far);
     let one = distorts_in_one(s.magic);
     let mut segments: [Segment; 4] = Default::default();
     let mut packet = d.model.wrapping_add(m.u32(d.model + 4));
@@ -1187,7 +1521,7 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
                 let sum = (f64::from(depth(corners[1])) + f64::from(depth(corners[0])))
                     + f64::from(depth(corners[2]));
                 let z = (sum * 0.33333) as f32;
-                bands.iter().position(|b| b[0] <= z && z <= b[1]).unwrap_or(0)
+                band_of(&bands, z)
             };
             let seg = &mut segments[band];
             let on_screen = corners.map(|i| {
@@ -1239,18 +1573,28 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
     segments
         .into_iter()
         .take(drawn)
-        .map(|seg| distortion_mesh((d.object, d.ref_index), seg, distortion, s))
+        .zip(&bands)
+        .map(|(seg, band)| {
+            let middle = ((f64::from(band[1]) + f64::from(band[0])) * 0.5) as f32;
+            let depth = match (s.magic, d.pointer) {
+                (0x46 | 0x23a, None) => 1.0,
+                (0x46 | 0x23a, Some(_)) if d.mode & 8 == 0 => -1.0,
+                _ => middle,
+            };
+            distortion_mesh((d.object, d.ref_index), seg, distortion, depth, s)
+        })
         .collect()
 }
 
-fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, s: &Scene) -> Mesh {
+fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth: f32, s: &Scene) -> Mesh {
     Mesh {
         ref_index: key.1,
         object: key.0,
         properties: DISTORTION,
         world: shape_world(s),
         z_matrix: None,
-        semi: false,
+        depth: Depth::At(depth),
+        finals: false,
         segments: vec![seg],
         dim: false,
         z_correction: None,
@@ -1273,7 +1617,7 @@ pub fn shape_distortion(d: &ShapeDistortDraw, s: &Scene) -> Mesh {
     let inside = |x: f32, range: [f32; 2]| range[0] <= x && x <= range[1];
     let mut seg = Segment::default();
     if !inside(middle[0], [1707.0, 2389.0]) || !inside(middle[1], [1840.0, 2256.0]) {
-        return distortion_mesh(key, seg, distortion, s);
+        return distortion_mesh(key, seg, distortion, middle[2], s);
     }
     const DIAGONAL: f32 = 0.707_106_77;
     let scale = [d.screen[0], d.screen[5]];
@@ -1315,7 +1659,7 @@ pub fn shape_distortion(d: &ShapeDistortDraw, s: &Scene) -> Mesh {
             seg.indices.extend([0, if k == 8 { 1 } else { k as u16 + 1 }, k as u16]);
         }
     }
-    distortion_mesh(key, seg, distortion, s)
+    distortion_mesh(key, seg, distortion, middle[2], s)
 }
 
 /// The view space the remaster's effect projection is built on (UpdatePhyreViewProjectionMatrix): the
@@ -1421,6 +1765,30 @@ mod tests {
 
     /// A straight thread: its two fans and a piece for each point past the third; the second run's pieces take
     /// the place of the first's.
+    #[test]
+    fn effects_order() {
+        // Three sorted draws (two in one step of depth), one unsorted, and one of the frame's end.
+        let effects = [
+            (false, Some(2000.0)),
+            (false, None),
+            (true, Some(0.0)),
+            (false, Some(100.0)),
+            (false, Some(2000.5)),
+        ];
+        assert_eq!(draw_order(&effects, SortMode::Steps), [1, 3, 0, 4, 2]);
+        assert_eq!(draw_order(&effects, SortMode::AsDrawn), [1, 0, 3, 4, 2]);
+        assert_eq!(sort_mode(None, 0x482), SortMode::AsDrawn);
+        assert_eq!(sort_mode(Some(0x203), 0x482), SortMode::Exact);
+        assert_eq!(sort_mode(Some(0xe), 0x482), SortMode::Steps);
+        // Long enough for the quicksort's partitions, with repeats.
+        let many: Vec<(bool, Option<f32>)> = (0..40).map(|i| (false, Some(((i * 7) % 13) as f32))).collect();
+        let order = draw_order(&many, SortMode::Exact);
+        assert!(order.windows(2).all(|w| many[w[0]].1 <= many[w[1]].1));
+        let mut all = order.clone();
+        all.sort();
+        assert_eq!(all, (0..40).collect::<Vec<_>>());
+    }
+
     #[test]
     fn thread_ribbons() {
         let run = |from: u8, n: u8| -> Vec<ThreadPoint> {

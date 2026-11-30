@@ -149,6 +149,8 @@ pub struct Objects<'a> {
     pub hidden_map_groups: u32,
     /// The frame's effect geometry (each with the folder of its textures).
     pub vfx: &'a [(aerugo_sim::ppp::vfx::Mesh, String)],
+    /// How the sorted ones are ordered.
+    pub vfx_sort: aerugo_sim::ppp::vfx::SortMode,
     /// What the shadow manager needs for a field map (none for the viewers' bare maps and models).
     pub shadow: Option<ShadowSetup>,
 }
@@ -791,6 +793,7 @@ impl FieldRenderer {
             renderer,
             &mut self.programs,
             objects.vfx,
+            objects.vfx_sort,
             &map_effect_textures,
             frame_copy,
             scene,

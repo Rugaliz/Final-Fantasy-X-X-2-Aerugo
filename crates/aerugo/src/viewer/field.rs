@@ -1778,6 +1778,7 @@ impl FieldView {
             models: if no_camera { &[] } else { &layers },
             actors: if no_camera { &[] } else { &actors },
             vfx: if no_camera { &[] } else { &geometry.vfx },
+            vfx_sort: aerugo_sim::ppp::vfx::sort_mode(geometry.magic, snap.map_id),
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
                 map_id: snap.map_id,

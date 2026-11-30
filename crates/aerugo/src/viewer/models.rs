@@ -246,6 +246,7 @@ impl ModelBrowser {
                 models: &[],
                 actors: &actors,
                 vfx: &[],
+                vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
             };
             let msaa = renderer.msaa();
             let culling = self.culling;

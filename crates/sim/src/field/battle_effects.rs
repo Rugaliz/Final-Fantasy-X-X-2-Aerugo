@@ -1057,7 +1057,11 @@ pub fn frame_draw(g: &mut FieldState) {
         let dir = super::effects::texture_dir(p.magic);
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
+        let first = vfx.len();
         p.shape_entries.draws(vfx, &p.space, &p.render, &scene, &dir, &mut alpha_scale);
+        if p.draws_in_finals() {
+            vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
+        }
         g.vfx_alpha_scale = alpha_scale;
     };
     if event && let Some(p) = &mut battle.event_program {
