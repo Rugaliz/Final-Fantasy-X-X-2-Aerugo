@@ -36,11 +36,6 @@ impl Texture {
         }
     }
 
-    /// The remaster's file name (`.dds.phyre`).
-    pub fn file_name(&self) -> String {
-        format!("{}_{}_0_0_{}_{}.dds.phyre", self.page, self.format, self.width, self.height)
-    }
-
     /// Pages that name the frame buffer, not a texture.
     pub fn is_frame_buffer(&self) -> bool {
         self.page == 0x1a00 || self.page == 0xd00
@@ -56,6 +51,8 @@ pub struct Segment {
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u16>,
     pub texture: Option<Texture>,
+    /// The remaster's file for it, as found when the entry was made.
+    pub file: Option<std::sync::Arc<str>>,
     /// Its texture repeats past its edges (else it is held at them).
     pub wraps: bool,
     /// Quads whose depth the renderer corrects (shape pieces drawn with a work matrix).
@@ -354,8 +351,11 @@ fn scroll(offset: u32, size: u32) -> f32 {
 
 /// The entry's shader properties from the draw's state, the packets' textures and the scene (as the
 /// remaster's buffer creation adjusts them).
-fn properties(d: &ModelDraw, textured: bool, first_page: u32, s: &Scene) -> u32 {
+fn properties(d: &ModelDraw, textured: bool, extended: bool, first_page: u32, s: &Scene) -> u32 {
     let mut p = d.create;
+    if extended {
+        p |= 0x400;
+    }
     if textured {
         p |= 8;
     }
@@ -434,7 +434,8 @@ fn band_of(bands: &[[f32; 2]; 4], z: f32) -> usize {
 
 /// A segment's primitives whose band (one a primitive) is `band`.
 fn band_segment(seg: &Segment, bands: &[usize], band: usize) -> Segment {
-    let mut out = Segment { texture: seg.texture, wraps: seg.wraps, ..Segment::default() };
+    let mut out =
+        Segment { texture: seg.texture, file: seg.file.clone(), wraps: seg.wraps, ..Segment::default() };
     if bands.is_empty() {
         return out;
     }
@@ -452,6 +453,62 @@ fn band_segment(seg: &Segment, bands: &[usize], band: usize) -> Segment {
             .extend(own.iter().map(|&x| if culled { 0 } else { (usize::from(x) - first + base) as u16 }));
     }
     out
+}
+
+/// The textures of a model's packets as its entry is made (createVFXRenderDataBuffer): each packet's file (none
+/// for an untextured one and for the frame's); `None` when the entry is not made (a texture is not loaded, or the
+/// remaster leaves the model out), so the model is not drawn.
+pub fn model_files(
+    m: &Space,
+    d: &ModelDraw,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Option<Vec<Option<std::sync::Arc<str>>>> {
+    let model = d.model;
+    let mut left = m.u16(model + 0x10) as i16 as i32;
+    let mut packet = model.wrapping_add(m.u32(model + 4));
+    let find = |t: Texture| lookup.file_of(t, s.map_part);
+    let mut files = Vec::new();
+    while left > 0 {
+        if files.len() == 0x1d {
+            return None;
+        }
+        let kind = m.u8(packet + 1);
+        let n = m.u16(packet + 2) as i16;
+        let (size, textured) = record(kind)?;
+        if matches!(kind, 0 | 4) && lookup.own && matches!(s.magic, 0x12a | 0x111 | 0xc9 | 0xcb) {
+            return None;
+        }
+        files.push(if textured {
+            let mut t = Texture::from_words(m.u32(packet + 8), m.u32(packet + 0xc));
+            if matches!(kind, 2 | 6) && s.magic == 0x122 && matches!(t.page, 0x3680 | 0x3420) {
+                t.page = 0x3a00;
+            } else if matches!(kind, 2 | 6) && s.magic != 0x122 && t.page >= 0x3f00 {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    log::error!(
+                        "GAP: an effect model names texture page {:#x}: a monster's own effect textures are not \
+                         ported",
+                        t.page
+                    );
+                });
+            }
+            if t.is_frame_buffer() { None } else { Some(find(t)?) }
+        } else if kind == 0 && s.map_id == 0x25b0 && m.u16(model + 0x10) == 0x96 {
+            Some(find(Texture { page: 0x271a, format: 0x13, width: 0x80, height: 0x80 })?)
+        } else {
+            None
+        });
+        packet = packet.wrapping_add(0x10 + size * n.max(0) as u32);
+        left -= i32::from(n);
+    }
+    if lookup.own && matches!(s.magic, 0x18d | 0x207) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            log::error!("GAP: magic {:#x}'s untextured packets take a texture by name: not ported", s.magic);
+        });
+    }
+    Some(files)
 }
 
 /// The geometry of a model draw: one mesh, or one for each band of depth.
@@ -528,7 +585,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
     let mut packet_bands: Vec<Vec<usize>> = Vec::new();
     let mut page = 0;
     let mut segments = Vec::new();
-    let mut textured = false;
+    let (mut textured, mut extended) = (false, false);
     let mut dim = true;
     let mut left = count;
     let mut p = first;
@@ -539,9 +596,14 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         let tex = Texture::from_words(m.u32(p + 8), m.u32(p + 0xc));
         page = m.u32(p + 8) & 0x3fff;
         let mut prims = Vec::new();
+        extended |= match kind {
+            0 | 4 => matches!(s.magic, 0x203 | 0x150 | 0x29b) && d.blend == 0x44,
+            6 => matches!(s.magic, 0x66 | 0x67 | 0x1ba) && page == 0x3400,
+            _ => false,
+        };
         let wraps = has_texture && m.u8(model) & 4 != 0;
         let mut seg = Segment { texture: has_texture.then_some(tex), wraps, ..Segment::default() };
-        textured |= has_texture && !tex.is_frame_buffer();
+        textured |= has_texture;
         let (uo, vo) = (scroll(d.offsets.0, tex.width), scroll(d.offsets.1, tex.height));
         let colour = |seg: &mut Segment, at: u32, dim: &mut bool| {
             let v = [m.u8(at), m.u8(at + 1), m.u8(at + 2), m.u8(at + 3)];
@@ -680,7 +742,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
     let mesh = Mesh {
         ref_index: d.ref_index,
         object: d.object,
-        properties: properties(d, textured, first_page, s),
+        properties: properties(d, textured, extended, first_page, s),
         world,
         z_matrix,
         depth,
@@ -714,6 +776,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
 pub struct ShapeEntry {
     pub groups: Vec<u32>,
     pub texture: Option<Texture>,
+    pub file: Option<std::sync::Arc<str>>,
 }
 
 /// What a shape draw hands the remaster's shape entry: its key, the shape and the frame drawn, the draw
@@ -764,12 +827,19 @@ const GROUP_PROPERTIES: [u32; 6] = [8, 10, 0x18, 0x28, 0x108, 0x208];
 /// read as page 0x34c0 format 0x13, map 0x1ed9's page 0x3720 as 0x3721); the groups split when any piece's
 /// blend differs from the first frame's first piece (never for magic 7). Magic 0x1e3 in event 0x71 adds the
 /// depth-test-off bit.
-pub fn shape_entry(m: &Space, shape: u32, mut create: u32, s: &Scene) -> ShapeEntry {
+/// `None` when a texture of its frames is not loaded: the entry is not made.
+pub fn shape_entry(
+    m: &Space,
+    shape: u32,
+    mut create: u32,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Option<ShapeEntry> {
     if s.magic == 0x1e3 && s.event == 0x71 {
         create |= 0x800;
     }
     let frames = (m.u16(shape + 6) as i16).max(0) as u32;
-    let mut texture = None;
+    let (mut texture, mut file) = (None, None);
     let mut last = (0, 0);
     for f in 0..frames {
         let p = shape_frame_pieces(m, shape, f);
@@ -788,6 +858,7 @@ pub fn shape_entry(m: &Space, shape: u32, mut create: u32, s: &Scene) -> ShapeEn
                 );
             }
             texture = Some(t);
+            file = Some(lookup.file_of(t, s.map_part)?);
             last = (t.page, t.format);
         }
     }
@@ -800,7 +871,7 @@ pub fn shape_entry(m: &Space, shape: u32, mut create: u32, s: &Scene) -> ShapeEn
         });
     let groups =
         if mixed { GROUP_PROPERTIES.iter().map(|g| create & !0x332 | g).collect() } else { vec![create | 8] };
-    ShapeEntry { groups, texture }
+    Some(ShapeEntry { groups, texture, file })
 }
 
 /// The remaster's colour adjustments for some magics' shapes (by the texture page of the shape's first
@@ -983,7 +1054,8 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
     let frame = shape_frame_pieces(m, d.shape, d.frame);
     let corners = m.u8(frame) & 8 != 0;
     let split = entry.groups.len() > 1;
-    let mut segments = vec![Segment { texture: entry.texture, ..Segment::default() }; entry.groups.len()];
+    let blank = Segment { texture: entry.texture, file: entry.file.clone(), ..Segment::default() };
+    let mut segments = vec![blank; entry.groups.len()];
     let mut dim = true;
     let sorted_through = match d.work_matrix {
         Some(work) if s.map_id != 0xea7 => work,
@@ -1050,7 +1122,14 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
 /// A shape field's entry (createVFXRenderDataBufferShapeField): its render state | 8 (and the YIQ bit on event
 /// 0x188 while a map effect part runs), one blend group, and the texture of the shape's first frame (the
 /// field's filler only fills the entry's first segment).
-pub fn shape_field_entry(m: &Space, shape: u32, create: u32, s: &Scene) -> ShapeEntry {
+/// `None` when a texture of its frames is not loaded: the entry is not made.
+pub fn shape_field_entry(
+    m: &Space,
+    shape: u32,
+    create: u32,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Option<ShapeEntry> {
     let mut properties = create | 8;
     if s.map_part.is_some() && s.event == 0x188 {
         properties |= 0x8_0000;
@@ -1063,7 +1142,13 @@ pub fn shape_field_entry(m: &Space, shape: u32, create: u32, s: &Scene) -> Shape
             texture.page
         );
     }
-    ShapeEntry { groups: vec![properties], texture: Some(texture) }
+    let mut file = None;
+    for f in 0..(m.u16(shape + 6) as i16).max(0) as u32 {
+        let p = shape_frame_pieces(m, shape, f);
+        let found = lookup.file_of(Texture::from_words(m.u32(p + 0x10), m.u32(p + 0x14)), s.map_part)?;
+        file = file.or(Some(found));
+    }
+    Some(ShapeEntry { groups: vec![properties], texture: Some(texture), file })
 }
 
 /// A shape field's frame (updateVFXRenderDataShapeField for each live sprite): each sprite's frame pieces
@@ -1078,7 +1163,7 @@ pub fn shape_field(
     s: &Scene,
     alpha_scale: f32,
 ) -> Option<Mesh> {
-    let mut seg = Segment { texture: entry.texture, ..Segment::default() };
+    let mut seg = Segment { texture: entry.texture, file: entry.file.clone(), ..Segment::default() };
     let mut dim = true;
     let mut work_used = None;
     let mut depth = None;

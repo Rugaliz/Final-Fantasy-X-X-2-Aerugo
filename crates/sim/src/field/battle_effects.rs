@@ -1054,13 +1054,13 @@ pub fn frame_draw(g: &mut FieldState) {
     let event = matches!(battle.globals.event_effect_state, 4 | 5);
     let program = |g: &mut FieldState, p: &mut Effect| {
         let scene = super::effects::vfx_scene(g, p.magic, None);
-        let dir = super::effects::texture_dir(p.magic);
+        let textures = super::effects::texture_lookup(g, Some(p.magic), true);
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         let first = vfx.len();
-        p.shape_entries.draws(vfx, &p.space, &p.render, &scene, &dir, &mut alpha_scale);
+        p.shape_entries.draws(vfx, &p.space, &p.render, &scene, &textures, &mut alpha_scale);
         if p.draws_in_finals() {
-            vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
+            vfx[first..].iter_mut().for_each(|m| m.finals = true);
         }
         g.vfx_alpha_scale = alpha_scale;
         super::effects::ask_point_lights(&mut g.point_lights, &p.render);

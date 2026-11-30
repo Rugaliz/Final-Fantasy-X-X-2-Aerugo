@@ -1010,7 +1010,10 @@ pub struct FieldState {
     pub cam_screen: Option<[f32; 16]>,
     /// The effect geometry of the frame's draw phase (the event effect's, then the map effects'), with the
     /// folder its textures are in.
-    pub vfx: std::sync::Arc<Vec<(crate::ppp::vfx::Mesh, String)>>,
+    pub vfx: std::sync::Arc<Vec<crate::ppp::vfx::Mesh>>,
+    /// The effect texture lists read so far, and the field map's model or 2D layers (its effect textures are beside them).
+    pub texture_lists: crate::ppp::textures::TextureLists,
+    pub map_model: Option<String>,
     /// The engine's frame-wide effect alpha scale (256 at the frame's start; each model update sets it, the
     /// shape fields drawn after read it).
     pub vfx_alpha_scale: f32,
@@ -3274,6 +3277,7 @@ impl Event {
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
         state.point_lights = point_lights::PointLights::of_map(map_model.as_deref());
+        state.map_model = map_model.clone().or_else(|| map_layers.clone());
         // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read.
         state.hd_scene = map_model
             .as_deref()

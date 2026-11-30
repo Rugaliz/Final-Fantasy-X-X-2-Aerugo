@@ -501,6 +501,7 @@ pub fn frame_draw(g: &mut FieldState) {
         return;
     }
     let Some(mut rt) = g.map_runtime.take() else { return };
+    let magic = super::battle_effects::running_magic(g);
     let mut h = MapHost {
         view: g.cam_view.unwrap_or(IDENTITY),
         screen: g.cam_screen.unwrap_or(IDENTITY),
@@ -508,21 +509,21 @@ pub fn frame_draw(g: &mut FieldState) {
         vu: &mut g.effects.vu,
         crt: &mut g.crt_rand,
         event: u32::from(g.scene.unwrap_or(0)),
-        magic: g.effects.effect.as_ref().map_or(u32::MAX, |e| e.magic),
+        magic: magic.unwrap_or(u32::MAX),
         colour: g.globals.colour_mul,
         map_id: g.map_id,
     };
     g.point_lights.begin();
     rt.frame(&mut g.map_effects, &mut h);
-    let magic = h.magic;
-    let scene = super::effects::vfx_scene(g, magic, Some(0));
+    let scene = super::effects::vfx_scene(g, magic.unwrap_or(u32::MAX), Some(0));
+    let textures = super::effects::texture_lookup(g, magic, false);
     let mut alpha_scale = g.vfx_alpha_scale;
     rt.shape_entries.draws(
         std::sync::Arc::make_mut(&mut g.vfx),
         &rt.space,
         &rt.render,
         &scene,
-        "",
+        &textures,
         &mut alpha_scale,
     );
     g.vfx_alpha_scale = alpha_scale;
@@ -762,6 +763,7 @@ impl MapRuntime {
                     continue;
                 }
             }
+            self.render.push(RenderCall::MapEffect(i as u32));
             let scene = Scene {
                 event: h.event,
                 own_magic: false,

@@ -149,8 +149,8 @@ pub struct Objects<'a> {
     pub actors: &'a [ActorDraw<'a>],
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
-    /// The frame's effect geometry (each with the folder of its textures).
-    pub vfx: &'a [(aerugo_sim::ppp::vfx::Mesh, String)],
+    /// The frame's effect geometry.
+    pub vfx: &'a [aerugo_sim::ppp::vfx::Mesh],
     /// How the sorted ones are ordered.
     pub vfx_sort: aerugo_sim::ppp::vfx::SortMode,
     /// What the shadow manager needs for a field map (none for the viewers' bare maps and models).
@@ -784,11 +784,6 @@ impl FieldRenderer {
             ops.splice(at..at, pre);
         }
         // The effects after the scene's transparent draws.
-        // The map's own effect textures (its `fp` folder), which the remaster loads with the map.
-        let map_effect_textures = objects
-            .map
-            .and_then(|m| m.split_once("/mdl/").map(|(root, _)| format!("{root}/fp/tex/d3d11")))
-            .unwrap_or_default();
         let frame_copy = self.post.frame_copy(renderer, size, msaa);
         let mut effects = self.vfx.draws(
             vfs,
@@ -796,7 +791,6 @@ impl FieldRenderer {
             &mut self.programs,
             objects.vfx,
             objects.vfx_sort,
-            &map_effect_textures,
             frame_copy,
             scene,
             viewport,

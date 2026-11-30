@@ -21,6 +21,7 @@ pub mod rcef_files;
 pub mod rcef_layouts;
 pub mod relocate;
 pub mod sdk;
+pub mod textures;
 pub mod timeline;
 pub mod vfx;
 
@@ -592,6 +593,8 @@ pub enum RenderCall {
     Threads(Box<ThreadsDraw>),
     /// A point light for the characters.
     PointLight(crate::field::point_lights::Request),
+    /// What follows is the map effect's of this index.
+    MapEffect(u32),
     /// A driver's sprite entry (keyed by the sprite's index and its shape) given back.
     SpriteRelease {
         index: u32,
@@ -918,9 +921,13 @@ pub fn free_object(r: &mut Run, o: u32) {
     let refs = r.m.u16(def + 0x26) as i16;
     for k in 0..refs.max(0) as u32 {
         let rf = def + 0x28 + k * 0x10;
+        if r.m.u32(rf) == 0 {
+            continue;
+        }
         if let Some(f) = r.program(rf).and_then(|p| p.free) {
             f(r, o, rf);
         }
+        r.render.push(RenderCall::Destroy { object: o, ref_index: k });
     }
     let c = r.m.u16(slot + 0xc).wrapping_sub(1);
     r.m.set_u16(slot + 0xc, c);

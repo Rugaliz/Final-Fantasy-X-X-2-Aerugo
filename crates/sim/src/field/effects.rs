@@ -42,67 +42,95 @@ pub enum ShapeKey {
     Sprite { index: u32, shape: u32 },
 }
 
-/// The remaster's shape entries: made on a shape's first draw (with that draw's render state and texture) and
-/// updated by every later one, until destroyed; and the thread emitters' entries (by object and reference).
+/// A model's render entry: the model and its packets' texture files as found when it was made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelEntry {
+    model: u32,
+    files: Vec<Option<std::sync::Arc<str>>>,
+}
+
+/// The remaster's render entries of the effects, made on a thing's first draw (with that draw's render state and
+/// textures; not made, and the thing not drawn, while a texture is not loaded) and updated by every later one,
+/// until destroyed: shapes, models and thread emitters (these two by object and reference).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ShapeEntries(
-    pub std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
-    pub std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
-);
+pub struct ShapeEntries {
+    shapes: std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
+    models: std::collections::BTreeMap<(u32, u32), ModelEntry>,
+    threads: std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
+}
 
 impl ShapeEntries {
-    /// The frame's draws of `calls`, in their order, into meshes for the renderer (textures from `dir`): models,
-    /// and the shape, sprite and shape field entries (made on their first draw unless the draw makes none this
-    /// frame, released when asked). `alpha_scale` is the engine's frame-wide alpha scale: each model update
-    /// sets it and the shape fields after it read it.
+    /// The frame's draws of `calls`, in their order, into meshes for the renderer: models, and the shape, sprite
+    /// and shape field entries (made on their first draw unless the draw makes none this frame, released when
+    /// asked). `alpha_scale` is the engine's frame-wide alpha scale: each model update sets it and the shape
+    /// fields after it read it.
     pub fn draws(
         &mut self,
-        vfx: &mut Vec<(crate::ppp::vfx::Mesh, String)>,
+        vfx: &mut Vec<crate::ppp::vfx::Mesh>,
         space: &crate::ppp::Space,
         calls: &[crate::ppp::RenderCall],
         scene: &crate::ppp::vfx::Scene,
-        dir: &str,
+        textures: &crate::ppp::textures::Lookup,
         alpha_scale: &mut f32,
     ) {
         use crate::ppp::RenderCall;
         use crate::ppp::vfx::{
-            ShapeInput, model, model_alpha_scale, model_distortion, shape, shape_distortion, shape_entry,
-            shape_field, shape_field_entry, threads, threads_entry,
+            ShapeInput, model, model_alpha_scale, model_distortion, model_files, shape, shape_distortion,
+            shape_entry, shape_field, shape_field_entry, threads, threads_entry,
         };
+        use std::collections::btree_map::Entry;
+        let mut scene = *scene;
         for c in calls {
             let (key, input) = match c {
+                RenderCall::MapEffect(i) => {
+                    scene.map_part = Some(*i);
+                    continue;
+                }
                 RenderCall::Model(d) => {
-                    *alpha_scale = model_alpha_scale(space, d, scene);
-                    vfx.extend(model(space, d, scene).into_iter().map(|m| (m, dir.to_owned())));
+                    let key = (d.object, d.ref_index);
+                    if self.models.get(&key).is_none_or(|e| e.model != d.model) {
+                        let Some(files) = model_files(space, d, &scene, textures) else { continue };
+                        self.models.insert(key, ModelEntry { model: d.model, files });
+                    }
+                    *alpha_scale = model_alpha_scale(space, d, &scene);
+                    let files = &self.models[&key].files;
+                    for mut mesh in model(space, d, &scene) {
+                        for (seg, file) in mesh.segments.iter_mut().zip(files) {
+                            seg.file.clone_from(file);
+                        }
+                        vfx.push(mesh);
+                    }
                     continue;
                 }
                 RenderCall::ShapeField(d) => {
                     let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
-                    let entry = self
-                        .0
-                        .entry(key)
-                        .or_insert_with(|| shape_field_entry(space, d.shape, d.create, scene));
-                    if let Some(mesh) = shape_field(space, d, entry, scene, *alpha_scale) {
-                        vfx.push((mesh, dir.to_owned()));
-                    }
+                    let entry = match self.shapes.entry(key) {
+                        Entry::Occupied(e) => e.into_mut(),
+                        Entry::Vacant(v) => {
+                            let Some(e) = shape_field_entry(space, d.shape, d.create, &scene, textures)
+                            else {
+                                continue;
+                            };
+                            v.insert(e)
+                        }
+                    };
+                    vfx.extend(shape_field(space, d, entry, &scene, *alpha_scale));
                     continue;
                 }
                 RenderCall::Distort(d) => {
-                    vfx.extend(model_distortion(space, d, scene).into_iter().map(|m| (m, dir.to_owned())));
+                    vfx.extend(model_distortion(space, d, &scene));
                     continue;
                 }
                 RenderCall::ShapeDistort(d) => {
-                    vfx.push((shape_distortion(d, scene), dir.to_owned()));
+                    vfx.push(shape_distortion(d, &scene));
                     continue;
                 }
                 // An emitter's first draw only makes its entry.
                 RenderCall::Threads(d) => {
-                    if let Some(entry) = self.1.get(&(d.object, d.ref_index)) {
-                        if let Some(mesh) = threads(d, entry, scene) {
-                            vfx.push((mesh, dir.to_owned()));
-                        }
+                    if let Some(entry) = self.threads.get(&(d.object, d.ref_index)) {
+                        vfx.extend(threads(d, entry, &scene));
                     } else {
-                        self.1.insert((d.object, d.ref_index), threads_entry(d));
+                        self.threads.insert((d.object, d.ref_index), threads_entry(d));
                     }
                     continue;
                 }
@@ -120,7 +148,7 @@ impl ShapeEntries {
                         work_matrix: d.work_matrix,
                         create: d.create.unwrap_or(0),
                     };
-                    if d.create.is_none() && !self.0.contains_key(&key) {
+                    if d.create.is_none() && !self.shapes.contains_key(&key) {
                         continue;
                     }
                     (key, input)
@@ -139,20 +167,27 @@ impl ShapeEntries {
                     },
                 ),
                 RenderCall::Destroy { object, ref_index } => {
-                    self.0.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
+                    self.shapes.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
+                    self.models.remove(&(*object, *ref_index));
+                    self.threads.remove(&(*object, *ref_index));
                     continue;
                 }
                 RenderCall::SpriteRelease { index, shape } => {
-                    self.0.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
+                    self.shapes.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
                     continue;
                 }
                 _ => continue,
             };
-            let entry =
-                self.0.entry(key).or_insert_with(|| shape_entry(space, input.shape, input.create, scene));
-            for mesh in shape(space, &input, entry, scene) {
-                vfx.push((mesh, dir.to_owned()));
-            }
+            let entry = match self.shapes.entry(key) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(v) => {
+                    let Some(e) = shape_entry(space, input.shape, input.create, &scene, textures) else {
+                        continue;
+                    };
+                    v.insert(e)
+                }
+            };
+            vfx.extend(shape(space, &input, entry, &scene));
         }
     }
 }
@@ -446,15 +481,16 @@ pub fn frame_draw(g: &mut FieldState) {
     if !running {
         return;
     }
+    let magic = g.effects.effect.as_ref().map(|e| e.magic);
+    let textures = texture_lookup(g, magic, true);
     if let Some(e) = &g.effects.effect {
         let scene = vfx_scene(g, e.magic, None);
-        let dir = texture_dir(e.magic);
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         let first = vfx.len();
-        g.effects.shape_entries.draws(vfx, &e.space, &e.render, &scene, &dir, &mut alpha_scale);
+        g.effects.shape_entries.draws(vfx, &e.space, &e.render, &scene, &textures, &mut alpha_scale);
         if e.draws_in_finals() {
-            vfx[first..].iter_mut().for_each(|(m, _)| m.finals = true);
+            vfx[first..].iter_mut().for_each(|m| m.finals = true);
         }
         g.vfx_alpha_scale = alpha_scale;
         ask_point_lights(&mut g.point_lights, &e.render);
@@ -473,9 +509,27 @@ pub(crate) fn ask_point_lights(
     }
 }
 
-/// The folder of a magic file's textures.
-pub fn texture_dir(magic: u32) -> String {
-    format!("ffx_data/gamedata/ps3data/magic/magic_{magic:04}/tex/d3d11")
+/// What the effects' texture lookup reads for the draws of `magic` (its own, or the map effects').
+pub fn texture_lookup(g: &mut FieldState, magic: Option<u32>, own: bool) -> crate::ppp::textures::Lookup {
+    use crate::ppp::textures as tex;
+    let vfs = g.vfs.clone();
+    let lists = &mut g.texture_lists;
+    let [a, b] = tex::boot_folders().map(|f| lists.get(vfs.as_ref(), &f));
+    let model = g.battle_map.as_ref().map(|(m, _)| m.as_str()).or(g.map_model.as_deref());
+    let map = model.and_then(tex::map_folder).map(|f| lists.get(vfs.as_ref(), &f));
+    let language = g.language_type;
+    let magic_list = magic.map(|m| lists.get(vfs.as_ref(), &tex::magic_folder(m, language)));
+    tex::Lookup {
+        boot: a.iter().chain(b.iter()).cloned().collect(),
+        map: map.unwrap_or_default(),
+        magic_list: magic_list.unwrap_or_default(),
+        map_id: g.map_id,
+        magic,
+        own,
+        variant: g.et.texture_variant,
+        boot_hidden: !g.et.shadow_switch,
+        japanese: g.language_region == 0,
+    }
 }
 
 /// The scene the effect geometry is built in (the camera's screen matrix and inverse view, the ids).

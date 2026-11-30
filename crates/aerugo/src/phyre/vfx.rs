@@ -23,9 +23,6 @@ use super::{ProgramKey, Programs, Value, fill, render_state};
 
 const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders";
 
-/// The textures of the ET's own file, which the game loads at its start and keeps.
-const ET_TEXTURES: &str = "ffx_data/gamedata/ps3data/yonishi_data/dat_et/bat_eff/et_tex/tex/d3d11";
-
 /// The anisotropy of the 2D shapes' texture (what the original holds at run time).
 const ANISOTROPY: f32 = 4.0;
 
@@ -268,19 +265,16 @@ impl VfxRenderer {
         missing
     }
 
-    /// The draws of the frame's effect geometry (`meshes`: each with its texture folder), seen with `scene`'s
-    /// camera; vertex data goes into `transient`. A texture is looked for in the mesh's folder, then in the
-    /// map's effect folder (`map_dir`), then among the ET's: the remaster finds it by page, format and size
-    /// among every effect texture loaded.
+    /// The draws of the frame's effect geometry, seen with `scene`'s camera, in the remaster's order; vertex data
+    /// goes into `transient`.
     #[allow(clippy::too_many_arguments)]
     pub fn draws(
         &mut self,
         vfs: &Vfs,
         renderer: &mut Renderer,
         programs: &mut Programs,
-        meshes: &[(Mesh, String)],
+        meshes: &[Mesh],
         sort: SortMode,
-        map_dir: &str,
         frame_copy: Option<TargetHandle>,
         scene: &SceneConstants,
         viewport: [f32; 6],
@@ -315,7 +309,7 @@ impl VfxRenderer {
         // The distortions of the frame's end show in the order drawn; the others are sorted.
         let keys: Vec<(bool, Option<f32>)> = meshes
             .iter()
-            .map(|(mesh, _)| {
+            .map(|mesh| {
                 let depth = match (mesh.depth, &mesh.z_correction) {
                     _ if mesh.distortion.is_some_and(|d| d.last) => None,
                     (Depth::Unsorted, _) => None,
@@ -337,9 +331,9 @@ impl VfxRenderer {
                 (mesh.finals, depth)
             })
             .collect();
-        out.frame_shown = meshes.iter().filter_map(|(m, _)| m.distortion).next_back().map(|d| d.mode);
+        out.frame_shown = meshes.iter().filter_map(|m| m.distortion).next_back().map(|d| d.mode);
         for i in draw_order(&keys, sort) {
-            let (mesh, dir) = &meshes[i];
+            let mesh = &meshes[i];
             let Some(path) = self.effect_path(vfs, mesh.properties) else {
                 missing.push(format!("vfx shader for properties {:#x}", mesh.properties));
                 continue;
@@ -398,31 +392,18 @@ impl VfxRenderer {
                 if seg.indices.is_empty() {
                     continue;
                 }
-                let texture = match seg.texture {
+                let texture = match (&seg.file, seg.texture) {
                     _ if mesh.distortion.is_some() => frame_copy.map(ImageRef::Target),
-                    Some(t) if !t.is_frame_buffer() => {
-                        static ONCE: std::sync::Once = std::sync::Once::new();
-                        ONCE.call_once(|| {
-                            log::error!(
-                                "GAP: effect textures are found by folder (the effect's, then the map's); the                                  remaster's loaded-texture lookup (its per-map and per-magic substitutions and                                  its choice among same-page textures) is not ported"
-                            );
-                        });
-                        let name = t.file_name();
-                        let found = [dir.as_str(), map_dir, ET_TEXTURES]
-                            .into_iter()
-                            .filter(|d| !d.is_empty())
-                            .find_map(|d| self.texture(vfs, renderer, &format!("{d}/{name}")));
-                        match found {
-                            Some(h) => Some(ImageRef::Texture(h)),
-                            None => {
-                                missing.push(format!(
-                                    "effect texture {name} (in {dir:?}, {map_dir:?} or the ET's)"
-                                ));
-                                continue;
-                            }
+                    (Some(file), _) => match self.texture(vfs, renderer, file) {
+                        Some(h) => Some(ImageRef::Texture(h)),
+                        None => {
+                            missing.push(format!("effect texture {file}"));
+                            continue;
                         }
-                    }
-                    _ => None,
+                    },
+                    (None, Some(t)) if t.is_frame_buffer() => frame_copy.map(ImageRef::Target),
+                    // (A packet without one, in an entry with textures.)
+                    (None, _) => self.unread.map(ImageRef::Texture),
                 };
                 let sampler = super::model::d3d_sampler(&linear_sampler(seg.wraps), anisotropy);
                 let ops = match mesh.distortion {
