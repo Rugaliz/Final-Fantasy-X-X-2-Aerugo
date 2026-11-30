@@ -9,6 +9,7 @@ pub mod fsb;
 pub mod ftc;
 pub mod kernel;
 pub mod magic;
+pub mod menu_script;
 pub mod mesh;
 pub mod motion;
 pub mod phyre;

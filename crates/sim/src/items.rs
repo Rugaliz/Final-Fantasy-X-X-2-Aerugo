@@ -136,6 +136,14 @@ impl ItemTables {
         self.name(&self.equipment_names, name, field, 0x1C + field, variant)
     }
 
+    /// The same as the game's text.
+    pub fn equipment_name_text(&self, name: u16, owner: u8, variant: bool) -> Vec<u8> {
+        let field = usize::from(owner.min(6)) * 4;
+        let Some(rec) = self.equipment_names.record(u32::from(name & 0xFFF)) else { return Vec::new() };
+        let of = |f: usize| self.equipment_names.text(&rec, f).filter(|t| !t.is_empty());
+        variant.then(|| of(0x1C + field)).flatten().or_else(|| of(field)).unwrap_or_default().to_vec()
+    }
+
     /// The model an equipment name shows for its owner.
     pub fn equipment_model(&self, name: u16, owner: u8) -> u16 {
         self.equipment_names

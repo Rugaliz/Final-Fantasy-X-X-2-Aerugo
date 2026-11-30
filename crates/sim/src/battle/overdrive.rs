@@ -550,7 +550,7 @@ pub fn tidus_learn(b: &mut Battle, save: &mut [u8], slot: u8) {
 /// MsLimitTypeProcess (each battle frame, no event running, the announcement flag set, no effect running
 /// (+0xdf0)): each front-line character learns the overdrive modes whose counts reached 0 (save record +0x88;
 /// their message 7 cued); then Tidus's technique (message 6) is learned (MsSetSaveCommand: the save's bit,
-/// his command lists again). The messages are not shown (their cue, 79cfd0, is taken as having room).
+/// his command lists again), each once its message has room in the cue.
 pub fn learning(b: &mut Battle, save: &mut [u8]) {
     if b.globals.event_running != 0 || !b.globals.mode_learned {
         return;
@@ -569,8 +569,10 @@ pub fn learning(b: &mut Battle, save: &mut [u8]) {
         for mode in 0..0x14 {
             if learned >> mode & 1 == 0 && save.u16_at(base + save_record::MODE_COUNTS + 2 * mode) == 0 {
                 any = true;
-                log::trace!("battle: slot {who:#x} learned overdrive mode {mode:#x} (message 7 not shown)");
-                learned |= 1 << mode;
+                let notice = super::notices::Notice::Mode { slot: who, mode: mode as u32 };
+                if super::notices::cue(b, notice, 0x1e, 0x32) {
+                    learned |= 1 << mode;
+                }
             }
         }
         save.set_u32(base + save_record::LEARNED_MODES, learned);
@@ -582,7 +584,10 @@ pub fn learning(b: &mut Battle, save: &mut [u8]) {
         }
         return;
     }
-    log::info!("battle: Tidus learned technique {id:#06x} (message 6 not shown)");
+    if !super::notices::cue(b, super::notices::Notice::Learned { slot: 0, command: id }, 0x1e, 0x32) {
+        return;
+    }
+    log::info!("battle: Tidus learned technique {id:#06x}");
     crate::stats::set_command(save, 0, u32::from(id), true);
     if let Some(tables) = b.tables.clone() {
         super::command_lists::set_up(b, &tables, save, 0);

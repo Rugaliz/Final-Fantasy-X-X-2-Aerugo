@@ -141,15 +141,14 @@ pub struct FieldView {
     game: bool,
     /// The pause menu is open (game screen).
     pause_menu: bool,
-    /// The battle command picked in the stand-in battle menu, waiting for its target.
-    battle_pick: Option<([u16; 2], String)>,
+    /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
+    battle_keys: Option<BattleKeys>,
+    battle_waited: u32,
     /// A lost battle ended the game (the stand-in for the game-over screen is shown).
     game_over: bool,
     /// The buttons pressed since the last tick while an overdrive window is open (its pad word: the menu's
     /// triangle T, square Q, L1 Z, R1 C besides confirm, cancel and the d-pad).
     window_pad: u32,
-    /// The gil typed for Bribe or Spare Change.
-    battle_gil: i32,
     /// The player asked to leave the game (game screen).
     quit: bool,
 }
@@ -318,10 +317,10 @@ impl FieldView {
         FieldView {
             files: None,
             session: None,
-            battle_pick: None,
+            battle_keys: BattleKeys::from_env(),
+            battle_waited: 0,
             game_over: false,
             window_pad: 0,
-            battle_gil: 0,
             error: None,
             lang,
             started: std::time::Instant::now(),
@@ -875,7 +874,7 @@ impl FieldView {
         // What the windows read of the game as the frame begins (before its steps).
         let before =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
-        if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some()) {
+        if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some()) {
             self.window_pad |= ui.input(|i| {
                 let mut w = 0u32;
                 for (keys, bit) in [
@@ -885,6 +884,7 @@ impl FieldView {
                     (&[egui::Key::T][..], 0x10),
                     (&[egui::Key::Z][..], 0x4),
                     (&[egui::Key::C][..], 0x8),
+                    (&[egui::Key::H][..], 0x100),
                     (&[egui::Key::W, egui::Key::ArrowUp][..], 0x1000),
                     (&[egui::Key::D, egui::Key::ArrowRight][..], 0x2000),
                     (&[egui::Key::S, egui::Key::ArrowDown][..], 0x4000),
@@ -1005,6 +1005,15 @@ impl FieldView {
             self.cancel |= scripted.cancel;
             let stick_pressed = stick != [0.0, 0.0] && self.last_stick == [0.0, 0.0];
             self.last_stick = stick;
+            // A scripted run's keys in the battle menu.
+            if let Some(keys) = &self.battle_keys {
+                let waits =
+                    self.session.as_ref().is_some_and(|s| s.event().battle_awaits_command().is_some());
+                self.battle_waited = if waits { self.battle_waited + 1 } else { 0 };
+                if waits {
+                    self.window_pad |= keys.at(self.battle_waited);
+                }
+            }
             let input = Input {
                 stick,
                 confirm: std::mem::take(&mut self.confirm),
@@ -1106,98 +1115,37 @@ impl FieldView {
             let b = view.battle;
             let (name, roster, waiting) = (&view.name, &view.roster, view.waiting);
             let mut chosen: Option<u16> = None;
+            let mut pick: Option<([u16; 2], String)> = None;
             let mut skip = false;
-            let mut back = false;
-            let mut pick = self.battle_pick.take();
-            egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
-                ui.label(format!(
-                    "{} battle {name} (group {}, formation {}).",
-                    if b.scripted { "Scripted" } else { "Random" },
-                    b.group,
-                    b.formation
-                ));
-                for c in roster {
-                    ui.label(format!(
-                        "{:#04x} {}: HP {}/{} MP {}/{} wait {}",
-                        c.slot, c.name, c.hp, c.max_hp, c.mp, c.max_mp, c.wait
-                    ));
-                }
-                if let Some(slot) = waiting {
-                    let who =
-                        roster.iter().find(|c| usize::from(slot) == c.slot).map_or("?", |c| c.name.as_str());
-                    match &pick {
-                        None => {
-                            ui.label(format!("{who}:"));
-                            for (group, entries) in view.menus.iter().cloned() {
-                                if entries.is_empty() {
-                                    continue;
-                                }
-                                ui.label(group);
-                                for e in entries {
-                                    match e.window {
-                                        Some(_) if !e.list.is_empty() => {
-                                            ui.collapsing(format!("{} ({:#06x})", e.name, e.id), |ui| {
-                                                for (id, name) in &e.list {
-                                                    if ui.button(format!("{name} ({id:#06x})")).clicked() {
-                                                        pick = Some(([e.id, *id], name.clone()));
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        Some(_) if e.listed => {
-                                            ui.add_enabled(
-                                                false,
-                                                egui::Button::new(format!("{} (empty)", e.name)),
-                                            );
-                                        }
-                                        Some(w) => {
-                                            ui.add_enabled(
-                                                false,
-                                                egui::Button::new(format!(
-                                                    "{} (window {w:#x} not ported)",
-                                                    e.name
-                                                )),
-                                            );
-                                        }
-                                        None => {
-                                            if ui.button(format!("{} ({:#06x})", e.name, e.id)).clicked() {
-                                                pick = Some(([e.id, 0xff], e.name.clone()));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            // The overdrive input window (the sim's; drawn here plainly, its menu scenes are not), and outside the
+            // game screen who fights.
+            if view.limit_window.is_some() || !self.game {
+                egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
+                    if !self.game {
+                        ui.label(format!(
+                            "{} battle {name} (group {}, formation {}).",
+                            if b.scripted { "Scripted" } else { "Random" },
+                            b.group,
+                            b.formation
+                        ));
+                        for c in roster {
+                            ui.label(format!(
+                                "{:#04x} {}: HP {}/{} MP {}/{} wait {}",
+                                c.slot, c.name, c.hp, c.max_hp, c.mp, c.max_mp, c.wait
+                            ));
                         }
-                        Some((ids, name)) => {
-                            ui.label(format!("{who}: {name}, on whom?"));
-                            // Bribe and Spare Change ask for the gil to pay (the menu's amount).
-                            if ids.contains(&0x302a) || ids.contains(&0x3024) {
-                                ui.add(egui::DragValue::new(&mut self.battle_gil).speed(10).prefix("gil "));
-                            }
-                            for c in roster {
-                                if ui.button(format!("{} ({:#04x})", c.name, c.slot)).clicked() {
-                                    chosen = Some(c.slot as u16);
-                                }
-                            }
-                            back = ui.button("Back").clicked();
-                        }
+                        skip = ui.button("End the battle (host)").clicked();
                     }
-                }
-                // The overdrive input window (the sim's; drawn here plainly, its menu scenes are not).
-                if let Some(w) = &view.limit_window {
-                    ui.separator();
-                    limit_window_ui(ui, w);
-                }
-                skip = ui.button("End the battle (host)").clicked();
-            });
-            if back {
-                pick = None;
+                    if let Some(w) = &view.limit_window {
+                        limit_window_ui(ui, w);
+                    }
+                });
             }
             // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
             // enemy standing.
             if self.scripted.is_some()
                 && let Some(slot) = waiting
-                && chosen.is_none()
+                && self.battle_keys.as_ref().is_none_or(|k| k.over(self.battle_waited))
             {
                 let command = view
                     .menus
@@ -1212,10 +1160,9 @@ impl FieldView {
                 }
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
-                let gil = std::mem::take(&mut self.battle_gil);
-                SimCommand::BattleCommand { command, targets: 1 << target, gil }.apply(&mut s.event(), None);
+                SimCommand::BattleCommand { command, targets: 1 << target, gil: 0 }
+                    .apply(&mut s.event(), None);
             }
-            self.battle_pick = pick;
             if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event(), None) {
                 self.game_over = true;
             }
@@ -1834,6 +1781,17 @@ impl FieldView {
                             Some(_) => self.steps_run as f32 / 30.0,
                             None => self.started.elapsed().as_secs_f32(),
                         },
+                        &|p| {
+                            // (The remaster projects the point and keeps whole pixels of the screen.)
+                            let hd = scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
+                            let clip = scene.projection * hd;
+                            let (hw, hh) = (px.0 as f32 * 0.5, px.1 as f32 * 0.5);
+                            (clip.w > 0.0).then(|| {
+                                let x = (clip.x / clip.w * hw).trunc() / (hw / 256.0) + 256.0;
+                                let y = (-clip.y / clip.w * hh).trunc() / (hh / 208.0) + 208.0;
+                                [x, y]
+                            })
+                        },
                     );
                     s.ui.draw(vfs, renderer, &mut s.phyre.programs, &canvas, lang.code(), px, &mut frame);
                     drawn_windows = drawn;
@@ -1983,6 +1941,7 @@ fn message_canvas(
     px: (u32, u32),
     lang: Language,
     time: f32,
+    project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>,
 ) -> (aerugo_sim::ui2d::Canvas, Vec<usize>) {
     use aerugo_sim::msgwin;
     let mut canvas = aerugo_sim::ui2d::Canvas::new();
@@ -2003,6 +1962,14 @@ fn message_canvas(
         canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha);
     }
     let metrics = msgwin::Metrics::new(px.0, px.1);
+    // The battle's screen.
+    if let Some(battle) = &layer2d.battle {
+        let screen = aerugo_sim::battle::menu::draw::Screen {
+            font: aerugo_sim::menu_text::MenuFont { font, metrics: &metrics },
+            project,
+        };
+        aerugo_sim::battle::menu::draw::draw(&mut canvas, battle, &screen);
+    }
     // TODrawMessageWindow: each window's frame (while up), then its text (while on) — the current page.
     for w in &layer2d.windows {
         if w.text_hidden || !(w.frame_on || w.text_on) {
@@ -2180,6 +2147,40 @@ fn limit_window_ui(ui: &mut egui::Ui, w: &aerugo_sim::battle::limit_windows::Win
             ui.label(format!("Spells {}", w.spells));
             ui.add(egui::ProgressBar::new(f32::from(w.gauge) / 192.0));
         }
+    }
+}
+
+/// The battle menu's buttons by step from `AERUGO_BATTLE_KEYS` (for scripted runs): `<step>:<key>` separated by
+/// commas, the steps counted from when the character began to wait, the keys `U` `D` `L` `R`, `E` confirm, `B`
+/// cancel, `T` triangle, `Z` L1. Once the last is a while past the run fights by itself again.
+#[derive(Debug, Default)]
+struct BattleKeys(Vec<(u32, u32)>);
+
+impl BattleKeys {
+    fn from_env() -> Option<BattleKeys> {
+        let text = std::env::var("AERUGO_BATTLE_KEYS").ok()?;
+        let key = |k: &str| match k {
+            "U" => 0x1000,
+            "R" => 0x2000,
+            "D" => 0x4000,
+            "L" => 0x8000,
+            "E" => 0x20,
+            "B" => 0x40,
+            "T" => 0x10,
+            "Z" => 0x4,
+            _ => 0,
+        };
+        let parse =
+            |e: &str| e.split_once(':').and_then(|(n, k)| Some((n.trim().parse().ok()?, key(k.trim()))));
+        Some(BattleKeys(text.split(',').filter_map(parse).collect()))
+    }
+
+    fn at(&self, step: u32) -> u32 {
+        self.0.iter().filter(|e| e.0 == step).fold(0, |w, e| w | e.1)
+    }
+
+    fn over(&self, step: u32) -> bool {
+        step > self.0.iter().map(|e| e.0).max().unwrap_or(0) + 45
     }
 }
 

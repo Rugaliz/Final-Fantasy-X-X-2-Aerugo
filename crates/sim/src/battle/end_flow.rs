@@ -29,7 +29,7 @@ pub mod phase {
 }
 
 /// 791190: the frame may run the turn order and the end: no settle wait (DAT c9d0), no record holding its turn
-/// for a regeneration (c9ea), no poisoned record's bite pending (c9e4), no message (c944, not drawn), no battle
+/// for a regeneration (c9ea), no poisoned record's bite pending (c9e4), no notice up (c944), no battle
 /// event running (a8e4), nothing learned to announce (c02b), no stone queued (ca0b) nor stone move (ca0d).
 pub fn frame_free(b: &Battle) -> bool {
     let g = &b.globals;
@@ -38,6 +38,7 @@ pub fn frame_free(b: &Battle) -> bool {
         && g.poisoned == 0xff
         && g.event_running == 0
         && !g.mode_learned
+        && !b.notices.any()
         && g.stone_queue.is_empty()
         && g.stone_moves == 0
 }
@@ -136,8 +137,8 @@ pub fn voice_stanby(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [
             return;
         }
         phase::CHECK => {
-            // (DAT c9d5, the damage numbers still showing, is the battle display's: none.)
-            if !b.commands.cue.is_empty() {
+            // (Nor while any number still shows.)
+            if !b.commands.cue.is_empty() || b.numbers.any() {
                 return;
             }
             let o = outcome(b);

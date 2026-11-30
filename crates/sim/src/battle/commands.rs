@@ -391,6 +391,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
         // 7af770: regeneration waits for the command cue to empty (or the effects, not modelled: none run).
         match super::turn_status::regen_pending(b, usize::from(slot)) {
             2 if !b.commands.cue.is_empty() => return,
+            1 if b.numbers.of_hits() => return,
             _ => {}
         }
         let mut random = std::mem::take(&mut b.random);
@@ -568,6 +569,7 @@ fn is_aeon(b: &Battle, slot: u8) -> bool {
 /// The player's command for the character waiting (what the menu returns): `command` with `targets`.
 pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], targets: u32, gil: i32) {
     let Some(slot) = b.commands.awaiting_input.take() else { return };
+    super::menu::close(b);
     let mut record: CommandRecord = [0; COMMAND_SIZE];
     record[command::SLOT] = slot;
     record.set_u16(8, command[0]);
@@ -577,6 +579,12 @@ pub fn player_command(b: &mut Battle, save: &mut [u8], command: [u16; 2], target
     record[command::SET] = 1;
     let kind = b.turns.input_cue.first().map_or(0, |e| e.kind);
     queue_command(b, save, &record, gil, kind);
+}
+
+/// The player's command as the menu made it (its record, and the gil it pays): queued as a turn's.
+pub fn menu_command(b: &mut Battle, save: &mut [u8], record: &CommandRecord, gil: i32) {
+    b.commands.awaiting_input = None;
+    queue_command(b, save, record, gil, 0);
 }
 
 /// MsBtlReadManage, then MsMagicEffectEnd: the head command runs its action scripts, is paid for, targets and
@@ -590,7 +598,7 @@ pub fn run(
     percents: &[[u8; 4]],
 ) {
     // MsBtlReadManage: nothing while the head command runs (MsMagicEffectEnd's, earlier in the frame).
-    if b.commands.effect.is_some() {
+    if b.commands.effect.is_some() || b.numbers.awaited() || b.notices.any() {
         return;
     }
     if let Some((state, asked, happened)) = b.commands.held {
@@ -843,8 +851,8 @@ pub fn effect_end_step(
 }
 
 /// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
-/// state 0 or 6 (+0xdfb). The message timer (DAT c9d1, the messages are not drawn) and the poisoned record's
-/// hold (DAT c9d3) are not modelled. Then its rest ([`finish`]).
+/// state 0 or 6 (+0xdfb), and the hits' numbers are gone (DAT c9d3, 791690). The message timer (DAT c9d1) is not
+/// modelled. Then its rest ([`finish`]).
 fn effect_end(
     scripts: &mut BattleScripts,
     b: &mut Battle,
@@ -854,7 +862,7 @@ fn effect_end(
     let Some((record, happened)) = b.commands.effect else { return };
     let rec = b.records.get(usize::from(record[command::SLOT]));
     let state = rec.u8_at(r::EFFECT_STATE);
-    if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) {
+    if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) || b.numbers.of_hits() {
         return;
     }
     // An aeon's return (DAT ca14) waits while the front line's first three still fall (+0x436, 792ee0).
@@ -892,6 +900,7 @@ fn finish(
         &mut globals[0],
     ) != 0
     {}
+    super::notices::drop_title(b);
     if let Some(cancel) = super::effects::free(b, usize::from(slot)) {
         if cancel {
             for space in 0..3 {
@@ -1120,7 +1129,7 @@ fn command_motion(
         pay_costs(b, Some(&mut globals[0]), slot);
     }
     if timer {
-        log::trace!("battle: the command's message timer (78fea0, TOBtlScanCommandWH) is not set");
+        super::notices::open_title(b, id as u16, 0x3c);
     }
     b.records.get_mut(s).set_u8(0x3fa, own_motion);
     if motion >= 0 {

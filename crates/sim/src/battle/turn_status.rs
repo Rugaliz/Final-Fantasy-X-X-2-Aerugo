@@ -8,11 +8,20 @@ use super::records::{self as r, Fields, clamp};
 use crate::field::rng_streams::RngStreams;
 use crate::traced_tables::COUNTER_STATUSES;
 
-/// 78e230 without the number shown: `amount` off a record's HP (negative heals), within 0 and the maximum.
+/// A number as a change shows it: the other number shown with it, which numbers are (bit 0 HP, bit 1 MP) and its
+/// mode (see [`super::numbers::register`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShownAs {
+    pub other: i32,
+    pub shown: u32,
+    pub mode: u8,
+}
+
+/// `amount` off a record's HP (negative heals), within 0 and the maximum, its number shown.
 /// Two battles keep a monster standing: 0x159/0 slot 0x15 once slot 0x14 has been hit (slot 0x17 ends that),
 /// 0x20/1 slot 0x14; battle 0x209/0 marks its end (DAT 11334c4) when a 24000 / 48000 HP monster falls during
 /// the one command counted by DAT ca15. (The debug switches a8f8 / a8f9 that keep either side's HP, and 113338c, are off.)
-pub fn change_hp(b: &mut Battle, slot: usize, amount: i32) {
+pub fn change_hp(b: &mut Battle, slot: usize, amount: i32, how: ShownAs) {
     let label = b.label();
     let hp = b.records.get(slot).i32_at(r::HP);
     let mut amount = amount;
@@ -25,6 +34,9 @@ pub fn change_hp(b: &mut Battle, slot: usize, amount: i32) {
         }
     } else if label == 0x20_0001 && slot == 0x14 && hp <= amount {
         amount = hp - 1;
+    }
+    if how.shown & 1 != 0 {
+        super::numbers::register(b, slot, super::numbers::Of::Hp, amount, how.other, how.shown, how.mode);
     }
     let rec = b.records.get_mut(slot);
     let max = rec.i32_at(r::MAX_HP);
@@ -246,17 +258,17 @@ pub fn before_action(b: &mut Battle, slot: usize, random: &mut RngStreams, save:
             if gain != 0 {
                 b.records.get_mut(s).set_u8(0xdd0, 0);
                 if b.records.get(s).u8_at(r::STATUS) & 2 == 0 {
-                    change_hp(b, s, -gain);
+                    change_hp(b, s, -gain, ShownAs { other: -gain, shown: 1, mode: 3 });
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
                     check_auto_status_shown(b, s);
-                    log::trace!("battle: the regeneration's number (MsNumberRegist) is not shown");
                     if super::moves::check_set_motion(b.records.get(s), 2) {
                         super::moves::queue_damage_motion(b, s, 2, 1);
                     }
                 } else {
                     b.records.get_mut(s).set_u8(r::LAST_ATTACKER, s as u8);
-                    change_hp(b, s, gain);
+                    let mode = if b.records.get(s).u8_at(0xddb) != 0 { 0x81 } else { 3 };
+                    change_hp(b, s, gain, ShownAs { other: gain, shown: 1, mode });
                     let o = b.records.get_mut(s);
                     super::setup::weak_state(o, special);
                     check_auto_status_shown(b, s);
@@ -444,7 +456,7 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
         let amount =
             (u32::from(rec.u8_at(r::POISON_PERCENT)).wrapping_mul(rec.u32_at(r::MAX_HP)) / 100) as i32;
         rec.set_u8(0x41c, 1);
-        change_hp(b, slot, amount);
+        change_hp(b, slot, amount, ShownAs { other: amount, shown: 1, mode: 0x82 });
         b.reactions.push((slot as u8, slot as u8, super::commands::action::POISONED, 1));
         let rec = b.records.get_mut(slot);
         super::setup::weak_state(rec, special);

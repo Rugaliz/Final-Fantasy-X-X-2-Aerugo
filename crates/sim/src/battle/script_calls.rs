@@ -2600,22 +2600,28 @@ fn register_more(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 70b7(window, n) / 7121(window, n) / 711f(window, n, a, b, c) / 7124(n) / 7120(n, _): the battle's message
+    // 70b7(window, text): a battle message as an Al Bhed subtitle (TODrawAMES_EVJIMAKU_ALBHED).
+    n.register(
+        0x70B7,
+        call(|b, c| {
+            let text = c.stack.pop_int().max(0) as usize;
+            let window = super::natives::message_window(c.stack.pop_int());
+            b.message_calls.push(super::MessageCall::Subtitle { window, text, al_bhed: true });
+            b.message_states[window] = 1;
+            int(0)
+        }),
+    );
+    // 7121(window, n) / 711f(window, n, a, b, c) / 7124(n) / 7120(n, _): the battle's message
     // windows from its texts (DAT a9b8 / a998; TODrawAMES…, MsSystemMessageOpen).
-    for id in [0x70B7, 0x7121] {
-        n.register(
-            id,
-            call(|b, c| {
-                let _n = c.stack.pop_int();
-                let _window = c.stack.pop_int();
-                super::natives::gap_once(
-                    b,
-                    "message windows (89b140, 89b290, MsSystemMessageOpen) are not drawn",
-                );
-                int(0)
-            }),
-        );
-    }
+    n.register(
+        0x7121,
+        call(|b, c| {
+            let _n = c.stack.pop_int();
+            let _window = c.stack.pop_int();
+            super::natives::gap_once(b, "the system's message windows (7121, 711f) are not drawn");
+            int(0)
+        }),
+    );
     n.register(
         0x711F,
         call(|b, c| {

@@ -36,10 +36,20 @@ pub fn rgba(word: u32) -> Rgba {
 pub enum Image {
     /// Message window parts (`meswin`, per language).
     Meswin,
+    /// The battle screen's parts: with words (`battle`, per language), its frames (`battle_kuang`) and the
+    /// pattern that runs through its lines (`texture`).
+    Battle,
+    BattleFrame,
+    Pattern,
+    /// The icons (`icon`, per language).
+    Icon,
     /// Window background (`stonetexture`).
     Stone,
     /// A page of the base font, or of its shadow (`base_ftc/font_0_<page>`, `shadow_0_<page>`).
-    Font { page: u8, shadow: bool },
+    Font {
+        page: u8,
+        shadow: bool,
+    },
     /// A texture of the game data by its archive path (the pre-rendered background's layers).
     Asset(String),
 }
@@ -50,6 +60,10 @@ impl Image {
         let root = "ffx_data/gamedata/ps3data";
         match self {
             Image::Meswin => format!("{root}/menu_{lang}/d3d11/meswin.dds.phyre"),
+            Image::Battle => format!("{root}/menu_{lang}/d3d11/battle.dds.phyre"),
+            Image::BattleFrame => format!("{root}/menu/d3d11/battle_kuang.dds.phyre"),
+            Image::Pattern => format!("{root}/menu/d3d11/texture.dds.phyre"),
+            Image::Icon => format!("{root}/menu_{lang}/d3d11/icon.dds.phyre"),
             Image::Stone => format!("{root}/menu/d3d11/stonetexture.dds.phyre"),
             Image::Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
@@ -245,6 +259,24 @@ impl Canvas {
         let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
         let d = self.run_draw(shading, image);
         self.draws[d].quads.push(quad);
+    }
+
+    /// Clip everything after this to the rectangle between two corners (PS2 units).
+    pub fn set_scissor_corners(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.scissor = Some([x0, y0, x1, y1]);
+    }
+
+    /// A quad of four corners in PS2 units, in the quads' order (0, 1, 3 and 3, 1, 2 are its triangles). Nothing
+    /// clips it.
+    pub fn quad_corners(&mut self, corners: [Corner; 4], image: Option<Image>) {
+        let vertex = |c: Corner| Vertex {
+            pos: [c.x * SCALE_X - HD_W / 2.0, c.y * SCALE_Y - HD_H / 2.0],
+            uv: [c.u, 1.0 - c.v],
+            color: shade(c.rgba),
+        };
+        let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
+        let d = self.run_draw(shading, image);
+        self.draws[d].quads.push(corners.map(vertex));
     }
 
     /// A layer of the map's pre-rendered background: a rectangle (x0, y0, x1, y1) of the PS2's 512 × 448 frame

@@ -98,6 +98,8 @@ pub struct Layer2dSnapshot {
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
+    /// The running battle's screen.
+    pub battle: Option<Box<aerugo_sim::battle::menu::view::MenuView>>,
 }
 
 impl Layer2dSnapshot {
@@ -138,6 +140,10 @@ impl Layer2dSnapshot {
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
+            battle: event
+                .running_battle()
+                .and_then(|_| event.battle_state())
+                .map(|b| Box::new(aerugo_sim::battle::menu::view::view(b, image))),
         }
     }
 }
@@ -486,7 +492,7 @@ pub struct BattleView {
     pub set_up: bool,
     pub name: String,
     pub roster: Vec<aerugo_sim::battle::Combatant>,
-    /// The character waiting for a command, and its menus (the command lists).
+    /// The character waiting for a command, and its menus (the command lists; what a scripted run picks from).
     pub waiting: Option<u8>,
     pub menus: Vec<(&'static str, Vec<aerugo_sim::battle::MenuEntry>)>,
     /// The overdrive input window, when one is up.

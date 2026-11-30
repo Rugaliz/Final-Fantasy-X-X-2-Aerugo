@@ -106,6 +106,9 @@ pub fn start(
         finished: None,
         random: Default::default(),
         hit_log: Vec::new(),
+        menu: Default::default(),
+        numbers: Default::default(),
+        notices: Default::default(),
         bodies: Default::default(),
         places,
         cam: Default::default(),
@@ -126,7 +129,9 @@ pub fn start(
         request_tables: None,
         monster_numbers: [0; 3],
         pending_events: Vec::new(),
-        messages: Vec::new(),
+        message_calls: Vec::new(),
+        message_states: [0; 8],
+        message_confirm: false,
         command_lists: Default::default(),
         item_lists: Default::default(),
         language_type: None,
@@ -941,13 +946,23 @@ pub(crate) fn turn_wait(tables: &BattleTables, rec: &[u8], rank: u8) -> u8 {
     wait_of(rec, ticks * i32::from(rank.max(1)))
 }
 
+/// The same with the haste and slow counters given.
+pub(crate) fn turn_wait_with(tables: &BattleTables, rec: &[u8], rank: u8, haste: u8, slow: u8) -> u8 {
+    let ticks = i32::from(ctb_record(tables, rec.u8_at(r::AGILITY)).u8_at(0));
+    wait_with(ticks * i32::from(rank.max(1)), haste, slow)
+}
+
 /// MsGetRomCTBbase: a wait halved and doubled by the record's status counters, kept within 0–255.
 fn wait_of(rec: &[u8], wait: i32) -> u8 {
+    wait_with(wait, rec.u8_at(r::HALVES_WAIT), rec.u8_at(r::DOUBLES_WAIT))
+}
+
+fn wait_with(wait: i32, haste: u8, slow: u8) -> u8 {
     let mut wait = wait;
-    if rec.u8_at(r::HALVES_WAIT) != 0 {
+    if haste != 0 {
         wait /= 2;
     }
-    if rec.u8_at(r::DOUBLES_WAIT) != 0 {
+    if slow != 0 {
         wait *= 2;
     }
     clamp(wait, 0, 0xff) as u8

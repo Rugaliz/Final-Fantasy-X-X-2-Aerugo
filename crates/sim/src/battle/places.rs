@@ -575,6 +575,26 @@ pub fn face_command(b: &mut Battle, slot: usize, targets: u32) {
     }
 }
 
+/// A record's head turns to its one target (other than itself); with none or several it looks ahead. (Records
+/// with a model whose head may turn.)
+pub fn head_target(b: &mut Battle, slot: usize, targets: u32) {
+    if slot >= r::FULL_SLOTS {
+        return;
+    }
+    let mut others = (0..r::FULL_SLOTS).filter(|&s| s != slot && targets >> s & 1 != 0);
+    let target = match (others.next(), others.next()) {
+        (Some(s), None) => s as u8,
+        _ => 0xff,
+    };
+    let has_body = b.bodies.get(slot).is_some();
+    let rec = b.records.get_mut(slot);
+    if !has_body || rec.u8_at(0x437) == 0 {
+        return;
+    }
+    rec.set_u8(0x438, target);
+    rec.set_u8(0x439, 5);
+}
+
 /// MsGetTargetInfo: the record's targets' (+0xdc0, 787900) average `kind`, their width (4) and height (3).
 pub fn target_info(b: &Battle, slot: usize, kind: u32) -> (Vec4, f32, f32) {
     let targets = chosen_targets(b, b.records.get(slot).u32_at(r::TARGETS));

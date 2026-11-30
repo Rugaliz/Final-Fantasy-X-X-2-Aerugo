@@ -3011,6 +3011,16 @@ pub fn select_first(b: &Battle, slot: u8, target: i32) -> i32 {
 }
 
 /// Register the battle natives ported so far.
+/// A message window's number as the natives take it.
+pub(super) fn message_window(n: i32) -> usize {
+    n.clamp(0, 6) as usize
+}
+
+/// Whether a message window's text is all shown and confirm goes down.
+fn message_read(b: &Battle, window: usize) -> bool {
+    b.message_states[window] == 3 && b.message_confirm
+}
+
 pub fn register(n: &mut Natives<Battle>) {
     super::script_calls::register(n);
     // 701e(a, b): how many slots both target expressions name (a remaster rule for magic 0x92 on three maps
@@ -4274,22 +4284,21 @@ pub fn register(n: &mut Natives<Battle>) {
             result: None,
         },
     );
-    // 7042(window, text, x, y, flags): a battle message (kept for the host; the window itself is not drawn).
+    // 7042(window, text, x, y, align): a battle message (TODrawAMES).
     n.register(
         0x7042,
         call(|b, c| {
-            let flags = c.stack.pop_int();
+            let align = c.stack.pop_int();
             let y = c.stack.pop_int();
             let x = c.stack.pop_int();
-            let text = c.stack.pop_int();
-            let window = c.stack.pop_int();
-            b.messages.retain(|m| m.0 != window);
-            b.messages.push((window, text, x, y, flags));
-            log::error!("GAP: battle message windows (7042, 89b140) are not drawn");
+            let text = c.stack.pop_int().max(0) as usize;
+            let window = message_window(c.stack.pop_int());
+            b.message_calls.push(super::MessageCall::Message { window, text, align, x, y });
+            b.message_states[window] = 1;
             Value::Int(0)
         }),
     );
-    // 7043(window): wait for the message window (it closes at once: no input yet).
+    // 7043(window): wait until the window's text is read (confirm on all of it), which closes it.
     n.register(
         0x7043,
         Native {
@@ -4297,8 +4306,13 @@ pub fn register(n: &mut Natives<Battle>) {
                 c.scratch[0] = c.stack.pop_int();
             }),
             wait: Some(|b, c| {
-                let window = c.scratch[0];
-                b.messages.retain(|m| m.0 != window);
+                let window = message_window(c.scratch[0]);
+                if b.message_states[window] != 0 {
+                    if !message_read(b, window) {
+                        return 0;
+                    }
+                    b.message_calls.push(super::MessageCall::Close(window));
+                }
                 aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
             }),
             result: None,
@@ -4308,8 +4322,8 @@ pub fn register(n: &mut Natives<Battle>) {
     n.register(
         0x7044,
         call(|b, c| {
-            let window = c.stack.pop_int();
-            b.messages.retain(|m| m.0 != window);
+            let window = message_window(c.stack.pop_int());
+            b.message_calls.push(super::MessageCall::Close(window));
             Value::Int(0)
         }),
     );
@@ -4420,15 +4434,14 @@ pub fn register(n: &mut Natives<Battle>) {
     }
     // 7067: whether a sound stream or a system message runs (7b2be0; the system messages are not ported).
     n.register(0x7067, call(|b, _| Value::Int(i32::from(b.globals.voice_stream))));
-    // 7072(window, text): a battle message without a position (kept for the host, not drawn).
+    // 7072(window, text): a battle message as a subtitle (TODrawAMES_EVJIMAKU).
     n.register(
         0x7072,
         call(|b, c| {
-            let text = c.stack.pop_int();
-            let window = c.stack.pop_int();
-            b.messages.retain(|m| m.0 != window);
-            b.messages.push((window, text, 0, 0, 0));
-            log::error!("GAP: battle message windows (7072, 89b230) are not drawn");
+            let text = c.stack.pop_int().max(0) as usize;
+            let window = message_window(c.stack.pop_int());
+            b.message_calls.push(super::MessageCall::Subtitle { window, text, al_bhed: false });
+            b.message_states[window] = 1;
             Value::Int(0)
         }),
     );
@@ -4440,7 +4453,7 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 70a9(window): wait for the player to close the message window (closed at once: no window).
+    // 70a9(window): wait until the window's text is read, or all of it is shown and no voice plays.
     n.register(
         0x70A9,
         Native {
@@ -4448,8 +4461,14 @@ pub fn register(n: &mut Natives<Battle>) {
                 c.scratch[0] = c.stack.pop_int();
             }),
             wait: Some(|b, c| {
-                let window = c.scratch[0];
-                b.messages.retain(|m| m.0 != window);
+                let window = message_window(c.scratch[0]);
+                let state = b.message_states[window];
+                if state != 0 {
+                    if !message_read(b, window) && (b.globals.voice_stream || state != 3) {
+                        return 0;
+                    }
+                    b.message_calls.push(super::MessageCall::Close(window));
+                }
                 aerugo_script::vm::WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
             }),
             result: None,

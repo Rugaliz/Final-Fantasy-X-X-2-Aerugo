@@ -43,7 +43,7 @@ const SHADOW_TINT: [(u32, u32); 8] = [
 ];
 
 /// The page set (shadow pages or not) and tint of colour `index` for a font (`shadow` false) or shadow pass.
-fn tint(index: u8, shadow: bool) -> (bool, (u32, u32)) {
+pub(crate) fn tint(index: u8, shadow: bool) -> (bool, (u32, u32)) {
     let wrapped = usize::from(index & 7);
     if shadow || index > 7 { (true, SHADOW_TINT[wrapped]) } else { (false, FONT_TINT[wrapped]) }
 }
@@ -60,12 +60,12 @@ pub struct Metrics {
     k: f32,
     ky: f32,
     /// Space after every glyph.
-    spacing: f32,
+    pub(crate) spacing: f32,
     /// Glyph rows sit this far below the pen (1 for the Western languages).
-    y_offset: f32,
+    pub(crate) y_offset: f32,
     /// The screen size the layout is made for.
-    width: f32,
-    height: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
 impl Metrics {
@@ -78,12 +78,12 @@ impl Metrics {
     }
 
     /// The pen snapped to whole render pixels.
-    fn snap(&self, x: f32) -> f32 {
+    pub(crate) fn snap(&self, x: f32) -> f32 {
         round(x * self.k) / self.k
     }
 
     /// How far a glyph of `width` texels moves the pen.
-    fn advance(&self, width: f32, scale: f32) -> f32 {
+    pub(crate) fn advance(&self, width: f32, scale: f32) -> f32 {
         round(width * scale * self.ky) / self.k + self.spacing
     }
 
@@ -135,7 +135,7 @@ fn round(v: f32) -> f32 {
 }
 
 /// A glyph of the base font: its index in the font, and how many bytes it took.
-fn glyph(bytes: &[u8]) -> Option<(u32, usize)> {
+pub(crate) fn glyph(bytes: &[u8]) -> Option<(u32, usize)> {
     match *bytes.first()? {
         b @ 0x2c..=0x2f => {
             Some((u32::from(b - 0x2b) * 0xd0 + u32::from(bytes.get(1)?.checked_sub(0x30)?), 2))
@@ -146,7 +146,7 @@ fn glyph(bytes: &[u8]) -> Option<(u32, usize)> {
 }
 
 /// Bytes a text element takes (control codes and macros two, page-prefixed glyphs two, others one).
-fn step(bytes: &[u8]) -> usize {
+pub(crate) fn step(bytes: &[u8]) -> usize {
     match bytes.first() {
         None | Some(0) => 0,
         Some(4) => {

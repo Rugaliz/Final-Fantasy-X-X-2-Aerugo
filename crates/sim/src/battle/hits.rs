@@ -1128,7 +1128,14 @@ pub fn set_damage(
         if flags & damage_flags::HELD == 0 {
             if rec.u8_at(buffer + 7) != 0 {
                 rec.set_u8(buffer + 7, 0);
-                log::trace!("battle: the stolen item's message (79cfd0 4) is not shown");
+                let (count, item) = (rec.u16_at(buffer + 8) as i16, rec.u16_at(buffer + 10));
+                super::notices::cue(
+                    b,
+                    super::notices::Notice::Stolen { item, count: i32::from(count) },
+                    0x1b,
+                    0x23,
+                );
+                let rec = b.records.get_mut(target);
                 if rec.u16_at(buffer + 8) as i16 > 0 {
                     log::trace!("battle: the steal's look and sound (79ed00, 0x41) are not shown");
                 }
@@ -1139,7 +1146,7 @@ pub fn set_damage(
             if rec.u8_at(buffer + 0xc) != 0 {
                 rec.set_u8(buffer + 0xc, 0);
                 let gil = rec.i32_at(buffer + 0x10);
-                log::trace!("battle: the gil's message (79cfd0 8) is not shown");
+                super::notices::cue(b, super::notices::Notice::Gil(gil), 0x1b, 0x23);
                 if gil > 0 {
                     pay_gil(save, -gil);
                     log::trace!("battle: the gil's look and sound (79ed20, 0x41) are not shown");
@@ -1243,17 +1250,38 @@ fn apply_hit(b: &mut Battle, attacker: usize, target: usize, buffer: usize, hit:
         let rec = b.records.get(target);
         (rec.i32_at(hit + 0x20), rec.i32_at(hit + 0x1c), rec.u8_at(buffer + 6) != 0)
     };
-    log::trace!("battle: the hit's numbers (MsNumberRegist) are not shown");
+    let (missed, shown) = {
+        let rec = b.records.get(target);
+        (rec.u8_at(hit + 1), u32::from(rec.u8_at(hit + 2)))
+    };
+    match missed {
+        1 => super::numbers::register(b, target, super::numbers::Of::Miss, 0, 0, shown, 0x81),
+        2 => super::numbers::register(b, target, super::numbers::Of::Guard, 0, 0, shown, 0x81),
+        _ => {}
+    }
     super::overdrive::on_hit(b, save, attacker, target, hp, plain, counted);
     let kinds = b.records.get(target).u16_at(hit + 0x18);
     let mut hp_lost = 0;
     if kinds & 1 != 0 {
         b.hit_log.push((attacker as u8, target as u8, hp));
-        super::turn_status::change_hp(b, target, hp);
+        let how = super::turn_status::ShownAs {
+            other: b.records.get(target).i32_at(hit + 0x24),
+            shown,
+            mode: 0x81,
+        };
+        super::turn_status::change_hp(b, target, hp, how);
         let rec = b.records.get_mut(target);
         let kept = rec.i32_at(0xf60) - hp;
         rec.set_i32(0xf60, kept);
         hp_lost += hp;
+    }
+    if shown & 2 != 0 && kinds & 2 != 0 {
+        let v = b.records.get(target).i32_at(hit + 0x24);
+        super::numbers::register(b, target, super::numbers::Of::Mp, v, hp, shown, 0x81);
+    }
+    if shown & 4 != 0 && kinds & 4 != 0 {
+        let v = b.records.get(target).i32_at(hit + 0x28);
+        super::numbers::register(b, target, super::numbers::Of::Wait, v, v, shown, 0x81);
     }
     let rec = b.records.get_mut(target);
     if kinds & 2 != 0 {
@@ -1330,7 +1358,7 @@ fn ronso_rage(b: &mut Battle, save: &mut [u8], slot: usize, source: usize) {
     if let Some(t) = b.tables.clone() {
         super::command_lists::set_up(b, &t, save, 3);
     }
-    log::trace!("battle: the Ronso Rage learned's message (79cfd0 6) is not shown");
+    super::notices::cue(b, super::notices::Notice::Learned { slot: 3, command: command as u16 }, 0x1e, 0x32);
     let rec = b.records.get_mut(3);
     let full = rec.u8_at(r::OVERDRIVE_MAX);
     rec.set_u8(r::OVERDRIVE, full);
@@ -1609,7 +1637,7 @@ pub fn falls(
         let rec = b.records.get_mut(target);
         if rec.i32_at(0xf60) < 1 {
             rec.set_u8(0xf5f, 1);
-            log::trace!("battle: the overkill's number (MsNumberRegist 5) is not shown");
+            super::numbers::register(b, target, super::numbers::Of::Overkill, -1, -1, 0, 0x81);
         }
     } else {
         b.records.get_mut(target).set_u8(0xdd0, 0);

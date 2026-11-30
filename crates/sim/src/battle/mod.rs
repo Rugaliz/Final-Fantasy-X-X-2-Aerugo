@@ -33,8 +33,11 @@ pub mod end_flow;
 pub mod hits;
 pub mod inventory;
 pub mod limit_windows;
+pub mod menu;
 pub mod moves;
 pub mod natives;
+pub mod notices;
+pub mod numbers;
 pub mod overdrive;
 pub mod party;
 pub mod places;
@@ -150,11 +153,22 @@ pub struct BattleTables {
     /// The motion speed table (battle/mot/mot.bin, the battle file set's 0x1e; DAT 112a954): the blends between
     /// motions by model kind (MsSetMotBinAddress, MsMotionSpeedSetNormal).
     pub motion_speeds: Option<Vec<u8>>,
+    /// The menus' texts: btl_txt (the battle's), menu_txt (the menus').
+    pub battle_text: Option<KernelTable>,
+    pub menu_text: Option<KernelTable>,
+    /// The battle menu's script file (its layout values and scenes).
+    pub menu_script: Option<aerugo_formats::menu_script::MenuScript>,
     /// The language the tables were read in (the battle's own texts are read in it).
     pub language: Language,
 }
 
 impl BattleTables {
+    /// A text of the battle's or the menus' (MsMenuGetText).
+    pub fn rom_text(&self, table: &Option<KernelTable>, id: u32) -> Vec<u8> {
+        let Some(t) = table else { return Vec::new() };
+        kernel_record(t, id & 0xfff).and_then(|k| t.text(&k, 0)).unwrap_or_default().to_vec()
+    }
+
     pub fn load(vfs: &Vfs, lang: Language) -> Option<Arc<BattleTables>> {
         let table = |name: &str| {
             let path = format!("ffx_ps2/ffx/master/jppc/battle/kernel/{name}.bin");
@@ -176,6 +190,12 @@ impl BattleTables {
             )
             .ok()?,
             motion_speeds: vfs.read("ffx_ps2/ffx/master/jppc/battle/mot/mot.bin").ok(),
+            battle_text: table("btl_txt"),
+            menu_text: table("menu_txt"),
+            menu_script: vfs
+                .read_localized("ffx_ps2/ffx/master/jppc/menu/battle_script.bin", lang)
+                .ok()
+                .and_then(|d| aerugo_formats::menu_script::MenuScript::parse(&d).ok()),
             language: lang,
         }))
     }
@@ -257,6 +277,26 @@ pub enum FieldCall {
     EncounterWeight(u32, u8),
 }
 
+/// What a battle's scripts ask of a message window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageCall {
+    /// Open a window with a text of the battle's: a message at a place (its alignment, its corner).
+    Message {
+        window: usize,
+        text: usize,
+        align: i32,
+        x: i32,
+        y: i32,
+    },
+    /// The same as a subtitle at the foot of the screen.
+    Subtitle {
+        window: usize,
+        text: usize,
+        al_bhed: bool,
+    },
+    Close(usize),
+}
+
 /// One read cue entry (7ad3f0's arguments: the kind, the slot, the other slot, the file, the process).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadCueEntry {
@@ -299,8 +339,12 @@ pub struct Battle {
     pub spoils: end::Spoils,
     /// The battle is over (7928d0's result) and written back.
     pub finished: Option<u8>,
-    /// Battle messages shown (window, text index into the battle's text file, x, y, flags; 7042) until closed.
-    pub messages: Vec<(i32, i32, i32, i32, i32)>,
+    /// What the scripts asked of the battle's message windows this frame, and how each window's text stands (0 not
+    /// up, 1 coming in, 2 a page shown, 3 all of it).
+    pub message_calls: Vec<MessageCall>,
+    pub message_states: [u16; 8],
+    /// Confirm goes down this frame (the message waits read it).
+    pub message_confirm: bool,
     /// The game's language type (graphicGetCurrentLanguageType +4), which a few battle rules read.
     pub language_type: Option<u32>,
     /// The battle's own texts (DAT a9b8 = 23112c4: TKMallocAndReadEventMessage(name), the language's
@@ -311,6 +355,11 @@ pub struct Battle {
     pub item_tables: Option<Arc<crate::items::ItemTables>>,
     /// The Item and Use lists (DAT c6b6 / c796).
     pub item_lists: inventory::ItemLists,
+    /// The battle menu, and the numbers the hits show.
+    pub menu: Box<menu::BattleMenu>,
+    pub numbers: numbers::Numbers,
+    /// The notices and the running command's title.
+    pub notices: notices::Notices,
     /// The battle menus' lists (DAT 2310cd8).
     pub command_lists: command_lists::CommandLists,
     /// Battle events the natives asked for (space, entry, from the battle's own script: 703c; else 797bc0's

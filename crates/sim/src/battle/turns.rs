@@ -69,6 +69,20 @@ fn waits(rec: &[u8]) -> bool {
         && rec.u16_at(r::STATUS) & STATUS_WAIT_HELD == 0
 }
 
+/// 0078d3e0: those ready in the order their turns come, a selection sort on the key (the first of equal keys
+/// stays first).
+pub(crate) fn in_turn_order(b: &Battle, ready: &mut [u8]) {
+    for i in 0..ready.len().saturating_sub(1) {
+        let mut best = i;
+        for k in i + 1..ready.len() {
+            if turn_key(b, usize::from(ready[k])) < turn_key(b, usize::from(ready[best])) {
+                best = k;
+            }
+        }
+        ready.swap(i, best);
+    }
+}
+
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
 pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     // 790c10: the wait for the places (c9f5) ends once they settle (792170; with no motions, at once), then
@@ -106,16 +120,7 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         }
         return None;
     }
-    // 0078d3e0: a selection sort on the key (the first of equal keys stays first).
-    for i in 0..ready.len().saturating_sub(1) {
-        let mut best = i;
-        for k in i + 1..ready.len() {
-            if turn_key(b, usize::from(ready[k])) < turn_key(b, usize::from(ready[best])) {
-                best = k;
-            }
-        }
-        ready.swap(i, best);
-    }
+    in_turn_order(b, &mut ready);
     let slot = ready[0];
     if join_input_cue(b, slot, 0, 1, 0) {
         super::overdrive::on_turn(b, save, usize::from(slot));

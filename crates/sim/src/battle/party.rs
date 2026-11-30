@@ -775,7 +775,7 @@ fn own_side(slot: u8, targets: u32) -> bool {
 }
 
 /// MsGetChrGroup: the record's group (+0x504 & 7; 0 past the records).
-pub(super) fn chr_group(b: &Battle, s: usize) -> u8 {
+pub(crate) fn chr_group(b: &Battle, s: usize) -> u8 {
     if s < r::FULL_SLOTS { b.records.get(s).u8_at(0x504) & 7 } else { 0 }
 }
 

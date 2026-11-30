@@ -953,7 +953,9 @@ fn open_title_window(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut 
         let v = rec.u8_at(0x509 + i);
         rec.set_u8(0x4fc + i, v);
     }
-    log::trace!("battle: the title window's message timer (78fea0) is the window's");
+    let id = b.globals.command_id as u16;
+    super::notices::open_title(b, id, 0x3c);
+    let rec = b.records.get_mut(slot);
     rec.set_u8(0x3f2, 0xff);
     let motion = i32::from(rec.u8_at(0xe00));
     super::bodies::request_motion(scripts, b, globals, s, motion, true, 1, 1);
@@ -983,7 +985,8 @@ fn first_state(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
     }
     super::commands::action_request(scripts, b, globals, s, 0xff, 7, false, Some(2));
     motion_entry(scripts, b, globals, s, 9);
-    log::trace!("battle: the effect's message timer (78fea0) is not set");
+    let id = b.globals.command_id as u16;
+    super::notices::open_title(b, id, 0x3c);
     let rec = b.records.get_mut(slot);
     rec.set_u8(r::EFFECT_STATE, state::MOTION);
     rec.set_u8(0x3f2, 0xff);

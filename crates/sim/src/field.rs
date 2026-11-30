@@ -1301,6 +1301,8 @@ pub struct FieldState {
     pub lights_before_battle: Option<FieldLights>,
     /// The map's state a battle's end puts back.
     pub map_before_battle: Option<Box<MapBeforeBattle>>,
+    /// The event's message windows and texts while a battle's are in their place (the message module's two areas).
+    pub event_messages: Option<Box<([Window; 8], Vec<Message>)>>,
     /// The map the running battle is fought on when it is not the field's (its model and 2D layers), read at
     /// the battle's set-up (MsBattleExe's step 8: the battle map load).
     pub battle_map: Option<(String, Option<String>)>,
@@ -3390,6 +3392,7 @@ impl Event {
         // (the original runs the battle's own script meanwhile; one field worker keeps going for the first four
         // frames, which is not modelled).
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
+        let menu_held = (held_word(&self.state) & 0xffff) as u16;
         if let Some((_, started)) = &mut self.state.battle {
             if !*started {
                 self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
@@ -3397,6 +3400,10 @@ impl Event {
             }
             let Some((_, started)) = &mut self.state.battle else { return };
             *started = true;
+            // (The battle's set-up takes the message module's battle area: TOInitBtlWindow.)
+            if self.state.battle_state.is_some() {
+                self.state.enter_battle_messages();
+            }
             // The effect loader's tick: the effect files the battle asked for come in.
             self.battle_effect_loads();
             // The event step's page switch (872bd0 runs in a battle too, before the scripts).
@@ -3407,6 +3414,11 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::camera::effect_switch_to_cameras(battle);
+                // How the message windows' texts stand, and confirm (TOMessync).
+                for (state, w) in battle.message_states.iter_mut().zip(&self.state.windows) {
+                    *state = if w.to.text.on { w.to.text.state } else { 0 };
+                }
+                battle.message_confirm = window_pad.0 & 0x20 != 0;
                 // 790c10: the pad as the frame reads it (DAT c904).
                 battle.globals.pad = window_pad.0 & 0xffff;
                 // The sound layer's voice stream, as the battle's scripts ask of it (SndGetStreamState).
@@ -3479,6 +3491,8 @@ impl Event {
                 // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
                 // choice (792a90), the command run (MsBtlReadManage).
                 battle.globals.command_frames += 1;
+                crate::battle::notices::first_strike(battle);
+                crate::battle::notices::title_frame(battle);
                 let globals = &mut self.vm.memory.global;
                 crate::battle::turns::frame(battle, &mut globals[0]);
                 // MsMagicEffectEnd, the falls (791760), the stone queue (7a2690), 7af2b0, the end's counters,
@@ -3498,7 +3512,21 @@ impl Event {
                     }
                 }
                 let percents: Vec<[u8; 4]> = self.state.stats.bonus.to_vec();
-                // 89ae20: the battle menu's frame ticks an open overdrive window (the pad as the menu reads it:
+                // The waiting character's menu opens; then the battle menu's frame, whose finished
+                // command is queued.
+                if let Some(slot) = battle.commands.awaiting_input {
+                    crate::battle::menu::open(battle, &globals[0], slot);
+                }
+                let pressed = (window_pad.0 & 0xffff) as u16;
+                crate::battle::menu::frame(battle, &mut globals[0], menu_held, pressed, 1.0 / 30.0);
+                if let Some((record, gil)) = crate::battle::menu::take_command(battle) {
+                    crate::battle::commands::menu_command(battle, &mut globals[0], &record, gil);
+                }
+                for n in std::mem::take(&mut battle.menu.sounds) {
+                    self.state.sound.play_simple_pub(n as i32, 0x3f, 0x7f);
+                }
+                battle.numbers.step();
+                // It ticks an open overdrive window (the pad as the menu reads it:
                 // the pressed word, the right stick in 0..255; the clock the ticks' seconds).
                 if battle.commands.limit_window.is_some() {
                     let i = window_pad.1;
@@ -3525,6 +3553,8 @@ impl Event {
                 battle.random = random;
                 // MsLimitTypeProcess.
                 crate::battle::overdrive::learning(battle, &mut globals[0]);
+                // The notices.
+                crate::battle::notices::frame(battle, window_pad.0 & 0x20 != 0);
                 // MsMoveChr, MsMotionPosCheckAll, MsEffectStart.
                 crate::battle::moves::move_all(battle);
                 crate::battle::moves::place_checks(battle);
@@ -3557,6 +3587,18 @@ impl Event {
             for call in calls {
                 self.state.battle_field_call(call);
             }
+            // The message windows the scripts asked for; then the message module's frame.
+            let calls = self
+                .state
+                .battle_state
+                .as_mut()
+                .map(|b| std::mem::take(&mut b.message_calls))
+                .unwrap_or_default();
+            for call in calls {
+                self.state.battle_message(call, &self.vm.memory.global[0]);
+            }
+            msg_to::step(&mut self.state, u32::from(menu_held), &self.vm.memory.global[0]);
+            msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
             // MsBtlReadCueManage: the read cue's entries, each read at once.
             self.battle_read_cue();
             // op_effect_run_after(0): the records' effect programs run; then the camera's frame step on the
@@ -4266,6 +4308,9 @@ impl Event {
         }
         self.state.battle = None;
         self.state.battle_state = None;
+        if let Some(event) = self.state.event_messages.take() {
+            (self.state.windows, self.state.messages) = *event;
+        }
         self.state.battle_scripts = None;
         self.state.battle_map = None;
         self.state.encounter_counters = Default::default();
@@ -4387,6 +4432,57 @@ fn battle_end_gap(what: &'static str) {
 }
 
 impl FieldState {
+    /// The message module's battle area: the battle's windows and texts take the event's place.
+    fn enter_battle_messages(&mut self) {
+        if self.event_messages.is_some() {
+            return;
+        }
+        let texts = self.battle_state.as_ref().and_then(|b| b.texts.clone());
+        let messages = match (texts, self.items.as_ref()) {
+            (Some(t), Some(items)) => decode_event_text(&t, &items.charset),
+            _ => Vec::new(),
+        };
+        let windows = std::mem::take(&mut self.windows);
+        let messages = std::mem::replace(&mut self.messages, messages);
+        self.event_messages = Some(Box::new((windows, messages)));
+    }
+
+    /// A battle script's message call on the battle's windows.
+    fn battle_message(&mut self, call: crate::battle::MessageCall, image: &[u8]) {
+        use crate::battle::MessageCall;
+        let (window, text, align, at, style, flags) = match call {
+            MessageCall::Message { window, text, align, x, y } => {
+                // One line of one battle stands higher in four languages.
+                let higher = self.scene == Some(389)
+                    && (x, y) == (250, 150)
+                    && self.language_type.is_some_and(|l| (2..6).contains(&l));
+                (window, text, align, [x, if higher { 140 } else { y }], 0, 0)
+            }
+            MessageCall::Subtitle { window, text, al_bhed } => {
+                (window, text, 4, [0x100, 0x1c0], 1, if al_bhed { 0x6002 } else { 0x2002 })
+            }
+            MessageCall::Close(w) => {
+                if let Some(win) = self.windows.get_mut(w) {
+                    win.atel_state = 2;
+                    msg_to::close(self, w);
+                }
+                return;
+            }
+        };
+        let Some(win) = self.windows.get_mut(window) else { return };
+        *win = Window {
+            message: Some(text),
+            x: at[0],
+            y: at[1],
+            align,
+            style: Some(style),
+            flags,
+            color: win.color,
+            ..Window::default()
+        };
+        msg_to::open(self, window, image);
+    }
+
     /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
     /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
     /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
