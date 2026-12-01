@@ -90,6 +90,8 @@ pub struct Viewer {
     scripts: ScriptBrowser,
     field: FieldView,
     audio: Option<aerugo_audio::AudioOutput>,
+    /// The volumes the output has.
+    volumes: Option<aerugo_audio::Volumes>,
     /// The game screen: only the field, without the viewer's tabs.
     game: bool,
 }
@@ -146,6 +148,7 @@ impl Viewer {
             scripts: ScriptBrowser::new(),
             field: FieldView::new(text_language),
             audio,
+            volumes: None,
             game: false,
         }
     }
@@ -164,6 +167,18 @@ impl Viewer {
         v.field.original_saves = field::original_save_dir(install.map(|i| i.root.as_path()));
         v.game = true;
         v
+    }
+
+    /// The sound options.
+    pub fn set_audio(&mut self, volumes: aerugo_audio::Volumes, japanese_voices: bool, original_music: bool) {
+        if self.volumes != Some(volumes) {
+            self.volumes = Some(volumes);
+            if let Some(a) = &self.audio {
+                a.set_volumes(volumes);
+            }
+        }
+        self.field.japanese_voices = japanese_voices;
+        self.field.original_music = original_music;
     }
 
     /// On the game screen, continue from a save file of the original release instead of the title.

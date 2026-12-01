@@ -13,6 +13,7 @@ pub struct Settings {
     pub window: WindowSettings,
     pub graphics: GraphicsSettings,
     pub ui: UiSettings,
+    pub audio: AudioSettings,
     pub game: GameSettings,
     pub gamepad: GamepadSettings,
 }
@@ -122,6 +123,35 @@ pub struct GamepadSettings {
     /// The right face button confirms and the bottom one cancels.
     pub swap_confirm: bool,
     pub vibration: bool,
+}
+
+/// The volumes in percent: the master over the others; movies have the master's alone (as the remaster's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub mute: bool,
+    pub master: u32,
+    pub music: u32,
+    pub sfx: u32,
+    pub voice: u32,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { mute: false, master: 100, music: 100, sfx: 100, voice: 100 }
+    }
+}
+
+impl AudioSettings {
+    pub fn volumes(&self) -> aerugo_audio::Volumes {
+        let part = |v: u32| v.min(100) as f32 / 100.0;
+        aerugo_audio::Volumes {
+            master: if self.mute { 0.0 } else { part(self.master) },
+            music: part(self.music),
+            voice: part(self.voice),
+            sfx: part(self.sfx),
+        }
+    }
 }
 
 impl Default for GamepadSettings {

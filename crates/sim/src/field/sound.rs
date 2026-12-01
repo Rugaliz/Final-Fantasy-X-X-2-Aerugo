@@ -2,7 +2,7 @@
 //! sound layer takes numbered commands with four arguments from a queue; the sim keeps that queue for the front
 //! end, which plays them against the event projects and banks.
 //!
-//! Commands sent here: 0x1a read a music's data, 0x1c fade a music out (frames), 0x23 a music's volume, 0x25 and
+//! Commands sent here: 0x30 load a sound-effect project, 0x31 let the projects go, 0x37 stop the sequence sounds, 0x1a read a music's data, 0x1c fade a music out (frames), 0x23 a music's volume, 0x25 and
 //! 0x26 stop a music, 0x27 play a music, 0x28 read a music, 0x33 play a sequence sound (sound, volume, pan), 0x36 stop one, 0x3c
 //! a sound's volume over frames (sound, volume, frames), 0x3e a sound's pan over frames (sound, pan, frames).
 
@@ -59,8 +59,17 @@ pub struct SoundState {
     pub voice_volume: u8,
     pub sound_mode: Option<i32>,
     pub dolby: u8,
-    /// The sound data group 013d sent last.
-    pub spk_group: Option<i32>,
+    /// The event's sound sets (its file's +0xc), the groups of them 013d loaded (bit n: group n).
+    pub(super) pack: std::sync::Arc<[u8]>,
+    pub(super) groups: u8,
+    /// The background sounds that go on past an event's end or a battle's start, with their flags, and the list the
+    /// sound layer stops all but (command 0x37).
+    pub(super) kept: Vec<(i32, u32)>,
+    /// The projects a battle asked for before its music task let the event's go (the original's battle waits for that).
+    battle_loads: Vec<i32>,
+    /// The steps' masks kept over a battle.
+    foot_masks: (u32, u32),
+    pub kept_list: Vec<i32>,
     /// What the front end's sound layer answers to the synchronous queries: the sounds it is playing (command
     /// 0x3f, FmodSfx::isPlaying) and the music manager's status word (command 0x16: the current music's state
     /// flags | the manager's own).
@@ -75,7 +84,7 @@ impl Default for SoundState {
             music: 0,
             pending_music: -1,
             music_volume: [0; 256],
-            music_slot: 0,
+            music_slot: -1,
             faded_music: 0,
             music_0x25: false,
             music_requests: 0,
@@ -85,15 +94,20 @@ impl Default for SoundState {
             seq_off: false,
             seq_count: 0,
             seq_played: 0,
-            mask_a: 0,
-            mask_b: 0,
+            mask_a: !0,
+            mask_b: !0,
             pos_fade_rate: 0.0,
             stream_mode: 0,
             stream_request: 0,
             voice_volume: 0,
             sound_mode: None,
             dolby: 0,
-            spk_group: None,
+            pack: std::sync::Arc::from([]),
+            groups: 0,
+            kept: Vec::new(),
+            battle_loads: Vec::new(),
+            foot_masks: (!0, !0),
+            kept_list: Vec::new(),
             sfx_playing: Vec::new(),
             music_status: 0,
         }
@@ -101,7 +115,7 @@ impl Default for SoundState {
 }
 
 impl SoundState {
-    fn cmd(&mut self, id: u32, args: [i32; 4]) {
+    pub(super) fn cmd(&mut self, id: u32, args: [i32; 4]) {
         self.cmds.push(SoundCmd { id, args });
     }
 
@@ -123,7 +137,7 @@ impl SoundState {
     }
 
     /// SndSepPlaySimple: command 0x33(sound, volume, pan) unless sequence sounds are off.
-    fn play_simple(&mut self, sound: i32, pan: i32, volume: i32) {
+    pub(super) fn play_simple(&mut self, sound: i32, pan: i32, volume: i32) {
         if !self.seq_off {
             self.seq_count = self.seq_count.wrapping_add(1).max(1);
             self.cmd(0x33, [sound & 0x7FFF_FFFF, volume & 0x7f, pan & 0x7f, 0]);
@@ -132,7 +146,7 @@ impl SoundState {
     }
 
     /// Read a music (the driver's read): only musics under 0x100; the sounds still playing finish first.
-    fn read_music(&mut self, voice: &mut super::voice::VoiceState, n: i32) {
+    pub(super) fn read_music(&mut self, voice: &mut super::voice::VoiceState, n: i32) {
         if !(0..0x100).contains(&n) {
             return;
         }
@@ -152,7 +166,7 @@ impl SoundState {
     }
 
     /// Start a music: the driver keeps it, the sound layer switches to it and plays it at full volume.
-    fn play_music(&mut self, n: i32) {
+    pub(super) fn play_music(&mut self, n: i32) {
         if !(0..0x100).contains(&n) {
             return;
         }
@@ -193,7 +207,7 @@ impl SoundState {
     }
 
     /// Fade a music out over frames: cmd 0x1c, its volume 0, the faded music, let go.
-    fn fade_out(&mut self, n: i32, frames: i32) {
+    pub(super) fn fade_out(&mut self, n: i32, frames: i32) {
         if (0..0x100).contains(&n) {
             self.cmd(0x1c, [n, frames, 0, 0]);
             self.music_volume[n as usize] = 0;
@@ -205,7 +219,7 @@ impl SoundState {
     /// Play music `m` at `v`: another music than the kept one: under 0x100 the driver keeps it, its volume 0
     /// when it is the one last faded and nothing is kept (else 0x7f), cmd 0x17 (m, v); otherwise the kept one fades
     /// over v.
-    fn event_play(&mut self, m: i32, v: i32) {
+    pub(super) fn event_play(&mut self, m: i32, v: i32) {
         let old = self.music_slot;
         if m == old {
             return;
@@ -219,6 +233,12 @@ impl SoundState {
         }
     }
 
+    /// The fanfare stopped and let go.
+    pub(super) fn stop_fanfare(&mut self) {
+        self.stop(FANFARE);
+        self.free(FANFARE);
+    }
+
     /// The driver lets go of a music it keeps.
     fn release(&mut self, n: i32) {
         if self.music_slot == n {
@@ -230,6 +250,7 @@ impl SoundState {
 /// A sound of the battle's.
 pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::SoundCall) {
     use crate::battle::sounds::SoundCall;
+    let starting = g.callbacks.iter().any(|c| matches!(c.0, Callback::BattleMusic));
     let s = &mut g.sound;
     match call {
         SoundCall::Play { sound, pan, volume } => s.play_simple(sound, pan, volume),
@@ -242,11 +263,17 @@ pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::Soun
         SoundCall::StreamPan(v) => s.cmd(0x0c, [v, 0, 0, 0]),
         SoundCall::Shout(n) => s.cmd(0x06, [i32::from(n), 0x3f, 0x7f, 0]),
         SoundCall::StreamStop => s.cmd(0x0a, [0, 0, 0, 0]),
+        SoundCall::Load(project) => {
+            s.load_projects(&[project]);
+            if starting {
+                s.battle_loads.push(project);
+            }
+        }
     }
 }
 
 /// A sound's volume over frames: the sound without its top bit, the volume's low 7 bits.
-fn sound_volume(s: &mut SoundState, sound: i32, frames: i32, volume: i32) {
+pub(super) fn sound_volume(s: &mut SoundState, sound: i32, frames: i32, volume: i32) {
     s.cmd(0x3c, [sound & 0x7FFF_FFFF, volume & 0x7f, frames, 0]);
 }
 
@@ -314,6 +341,8 @@ pub enum Callback {
     Camera,
     /// "SNDCLR" (862120): a battle's end.
     MusicBack,
+    /// "SNDREG" (MsVoiceStart 862220): the event's sound sets and background sounds back.
+    SoundSets,
     /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
     /// back (their other parts — the system block's two return bits, the camera block kept, 872b60, the guide
     /// map's switch 919d70 — are not ported).
@@ -334,6 +363,23 @@ fn battle_sound_gap(what: &'static str) {
     }
 }
 
+/// SndPushFootStatus, SndClearFootStatus: the event's steps are silent in a battle.
+pub(super) fn foot_status_kept(g: &mut FieldState) {
+    let s = &mut g.sound;
+    s.foot_masks = (s.mask_a, s.mask_b);
+    (s.mask_a, s.mask_b) = (!0, !0);
+    g.footsteps_kept = Some(std::mem::take(&mut g.footsteps));
+}
+
+/// 865b80, 886c10: they are back after it.
+pub(super) fn foot_status_back(g: &mut FieldState) {
+    if let Some(steps) = g.footsteps_kept.take() {
+        g.footsteps = steps;
+        g.footsteps.other = false;
+    }
+    (g.sound.mask_a, g.sound.mask_b) = g.sound.foot_masks;
+}
+
 /// One step of the queue's head task; the task leaves when its step is done.
 pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
     let Some(&(task, state)) = g.callbacks.front() else { return };
@@ -350,6 +396,10 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
             !first
         }
         Callback::MusicBack => music_back_step(g, &mut state),
+        Callback::SoundSets => {
+            let save28 = save.get(0x28).copied().unwrap_or(0);
+            super::sound_sets::register_again(&mut g.sound, script, save28, &mut state)
+        }
         Callback::Done => {
             // AtelBGSepFade(0x78, 0x7f, 1).
             let save28 = save.get(0x28).copied().unwrap_or(0);
@@ -358,6 +408,10 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
         }
     };
     if done {
+        if matches!(task, Callback::BattleMusic) {
+            let loads = std::mem::take(&mut g.sound.battle_loads);
+            g.sound.load_projects(&loads);
+        }
         g.callbacks.pop_front();
     } else if let Some(head) = g.callbacks.front_mut() {
         head.1 = state;
@@ -377,9 +431,7 @@ fn battle_music_step(g: &mut FieldState, script: &[u8], save: &[u8], state: &mut
         1 => *state = 2,
         2 => {
             g.battle_sound_sets = true;
-            battle_sound_gap(
-                "the event's sound sets let go at a battle's start (866520: the sep masks, 81e750)",
-            );
+            g.sound.clear_sets(script, false, true);
             *state = 3;
         }
         3 => {

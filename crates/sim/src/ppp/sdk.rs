@@ -53,13 +53,25 @@ pub struct EffectSound {
     pub record: u32,
     pub kind: u8,
     pub sequence: i32,
+    /// The projects its data and its wave bank are in.
+    pub projects: [Option<u16>; 2],
 }
 
 impl EffectSound {
     pub fn of(m: &super::Space, record: u32) -> EffectSound {
         let kind = if record == 0 { 0 } else { m.u8(record) };
         let data = if matches!(kind, 1 | 2) { m.u32(record + 8) } else { 0 };
-        EffectSound { record, kind, sequence: if data != 0 { m.u32(data + 8) as i32 } else { -1 } }
+        let number = |at: u32| m.u8(at) as u16 | (m.u8(at + 1) as u16) << 8;
+        let wave = if kind == 1 { m.u32(record + 0xc) } else { 0 };
+        EffectSound {
+            record,
+            kind,
+            sequence: if data != 0 { m.u32(data + 8) as i32 } else { -1 },
+            projects: [
+                (kind == 1 && data != 0).then(|| number(data + 0x11)),
+                (wave as i32 > 0 && number(wave) == 0x4457).then(|| number(wave + 2)),
+            ],
+        }
     }
 
     /// The sequences among a file's records `from` ..= `to` (opu_texture_load).

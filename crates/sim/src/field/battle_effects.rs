@@ -303,9 +303,12 @@ impl EffectApi for BattleEngine<'_> {
         self.cam().effect_view_off();
     }
     fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32) {
-        // (Not magic 0x1fb's. The remaster's sounds need no bank read.)
+        // (Not magic 0x1fb's.)
         if self.b.magic_file == Some(0x1fb) {
             return;
+        }
+        for project in sounds.iter().flat_map(|s| s.projects).flatten() {
+            self.ask_sound(SoundCall::Load(i32::from(project)));
         }
         let list = &mut self.b.sounds.effect_banks;
         for s in sounds {

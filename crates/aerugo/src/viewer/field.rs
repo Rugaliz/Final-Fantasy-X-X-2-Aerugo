@@ -138,6 +138,9 @@ pub struct FieldView {
     import_path: String,
     /// The movie the scripts play, drawn over the field.
     movie: MoviePlayer,
+    /// Japanese voices (from the next event on) and the PS2 music.
+    pub japanese_voices: bool,
+    pub original_music: bool,
     /// The remaster's music layer (made with the first field; it plays on across map changes).
     music: Option<crate::music_layer::MusicLayer>,
     /// The remaster's voice layer.
@@ -377,6 +380,8 @@ impl FieldView {
             save_to_original: false,
             import_path: String::new(),
             movie: MoviePlayer::new(),
+            japanese_voices: false,
+            original_music: false,
             music: None,
             voices: None,
             sfx: None,
@@ -398,6 +403,7 @@ impl FieldView {
         v.game = true;
         v.camera_mode = CameraMode::Script;
         v.follow_player = true;
+        v.movie.full_volume();
         v.open_later(FFX_TITLE_EVENT.to_owned());
         v
     }
@@ -470,6 +476,8 @@ impl FieldView {
         let previous = self.session.as_ref().map(|s| (s.event().state.motion_groups.clone(), s.path.clone()));
         // The engine's globals outlive the event.
         let globals = self.session.as_ref().map(|s| s.event().state.globals.clone());
+        // So does the sound driver; the event's sounds stop.
+        let driver = self.session.as_ref().map(|s| s.event().end_sounds());
         // The music and the voice play on across an event change.
         let (music, voices, sfx) = (self.music.take(), self.voices.take(), self.sfx.take());
         // The field renderer goes on to the next scene with its programs (built once, whatever scene uses
@@ -488,6 +496,7 @@ impl FieldView {
         let mut event = match Event::load(vfs, game, path, self.lang) {
             Ok(mut e) => {
                 e.sets_up_battles = true;
+                e.state.voice.japanese = self.japanese_voices;
                 e
             }
             Err(e) => {
@@ -540,6 +549,9 @@ impl FieldView {
         }
         if let Some(g) = globals {
             event.state.globals = g;
+        }
+        if let Some(d) = driver {
+            event.follow(d);
         }
         if self.pending_restore.is_some() || from_title {
             event.state.motion_groups.party_pending = true;
@@ -821,16 +833,18 @@ impl FieldView {
     /// sound play" (sound command 0x3f) for the game.
     fn sound_step(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, steps: u32) {
         let Some(s) = &mut self.session else { return };
-        let music = self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs));
+        let music =
+            self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs, self.original_music));
         let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let st = &mut locked.state;
         let event = u32::from(st.scene.unwrap_or(0));
+        music.set_original(vfs, audio, event, self.original_music);
         music.run(vfs, audio, event, &mut st.sound.cmds);
         let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
         voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);
         let japanese = st.voice.japanese;
-        let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(vfs, japanese));
-        sfx.run(vfs, audio, &mut st.sound.cmds);
+        let sfx = self.sfx.get_or_insert_with(|| crate::sfx_layer::SfxLayer::new(japanese));
+        sfx.run(vfs, audio, &st.sound.kept_list, &mut st.sound.cmds);
         for _ in 0..steps {
             music.tick(audio, event);
             voices.tick(audio);

@@ -26,11 +26,48 @@ impl Sound {
     }
 }
 
+/// What a sound belongs to: each has its own volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Bus {
+    Music,
+    Voice,
+    Sfx,
+    /// Movies and the viewers: the master volume alone.
+    #[default]
+    Other,
+}
+
+/// The volumes (0–1): the master over each bus's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Volumes {
+    pub master: f32,
+    pub music: f32,
+    pub voice: f32,
+    pub sfx: f32,
+}
+
+impl Default for Volumes {
+    fn default() -> Self {
+        Volumes { master: 1.0, music: 1.0, voice: 1.0, sfx: 1.0 }
+    }
+}
+
+impl Volumes {
+    fn of(&self, bus: Bus) -> f32 {
+        match bus {
+            Bus::Music => self.music,
+            Bus::Voice => self.voice,
+            Bus::Sfx => self.sfx,
+            Bus::Other => 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoiceParams {
     /// Linear gain.
     pub gain: f32,
-    /// −1 left … 1 right (constant-power).
+    /// −1 left … 1 right (mono sounds by constant power; of a stereo sound the other side goes down).
     pub pan: f32,
     /// Playback speed (1 = original pitch).
     pub pitch: f32,
@@ -38,11 +75,12 @@ pub struct VoiceParams {
     pub looping: bool,
     /// Held where it is, silent, until let go.
     pub paused: bool,
+    pub bus: Bus,
 }
 
 impl Default for VoiceParams {
     fn default() -> Self {
-        VoiceParams { gain: 1.0, pan: 0.0, pitch: 1.0, looping: false, paused: false }
+        VoiceParams { gain: 1.0, pan: 0.0, pitch: 1.0, looping: false, paused: false, bus: Bus::Other }
     }
 }
 
@@ -122,7 +160,7 @@ pub struct Mixer {
     voices: Vec<Voice>,
     streams: Vec<StreamVoice>,
     table: Arc<SincTable>,
-    pub master: f32,
+    pub volumes: Volumes,
     limiter: Limiter,
     /// Peak of the last block before the limiter, for meters.
     pub last_peak: f32,
@@ -135,7 +173,7 @@ impl Mixer {
             voices: Vec::new(),
             streams: Vec::new(),
             table: Arc::new(SincTable::new(1.0)),
-            master: 1.0,
+            volumes: Volumes::default(),
             limiter: Limiter::new(rate.max(1)),
             last_peak: 0.0,
         }
@@ -223,8 +261,14 @@ impl Mixer {
                 };
                 if i < 0 || i >= n { 0.0 } else { samples[i as usize * ch + c] }
             };
-            let theta = (v.params.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-            let (gl, gr) = (theta.cos() * v.params.gain, theta.sin() * v.params.gain);
+            let pan = v.params.pan.clamp(-1.0, 1.0);
+            let gain = v.params.gain * self.volumes.of(v.params.bus);
+            let (gl, gr) = if ch == 1 {
+                let theta = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                (theta.cos() * gain, theta.sin() * gain)
+            } else {
+                ((1.0 - pan).min(1.0) * gain, (1.0 + pan).min(1.0) * gain)
+            };
             for f in 0..frames {
                 if loop_range.is_none() && v.pos >= n as f64 + crate::resample::HALF_TAPS as f64 {
                     finished.push(v.id);
@@ -236,14 +280,8 @@ impl Mixer {
                 } else {
                     (table.interpolate(v.pos, |i| fetch(i, 0)), table.interpolate(v.pos, |i| fetch(i, 1)))
                 };
-                // Mono sources are spread at −3 dB per side by the pan law; stereo keeps its channels.
-                if ch == 1 {
-                    out[2 * f] += l * gl;
-                    out[2 * f + 1] += r * gr;
-                } else {
-                    out[2 * f] += l * gl * std::f32::consts::SQRT_2;
-                    out[2 * f + 1] += r * gr * std::f32::consts::SQRT_2;
-                }
+                out[2 * f] += l * gl;
+                out[2 * f + 1] += r * gr;
                 v.pos += step;
                 if let Some((a, b)) = loop_range
                     && v.pos > b as f64 + 1.0
@@ -256,7 +294,7 @@ impl Mixer {
         self.render_streams(out);
         let mut peak = 0.0f32;
         for frame in out.chunks_exact_mut(2) {
-            let mut fr = [frame[0] * self.master, frame[1] * self.master];
+            let mut fr = [frame[0] * self.volumes.master, frame[1] * self.volumes.master];
             peak = peak.max(fr[0].abs()).max(fr[1].abs());
             self.limiter.process(&mut fr);
             frame.copy_from_slice(&fr);
@@ -329,6 +367,33 @@ mod tests {
             .map(|i| ((i as f32 * hz / rate as f32 * std::f32::consts::TAU).sin() * amp * 32767.0) as i16)
             .collect();
         Sound::from_i16(&s, 1, rate, None)
+    }
+
+    /// A steady stereo sound through a bus: what the left and the right side end up at.
+    fn sides(bus: Bus, pan: f32, volumes: Volumes) -> (f32, f32) {
+        let mut m = Mixer::new(48_000);
+        m.volumes = volumes;
+        let sound = Sound::from_i16(&[8192; 9600], 2, 48_000, Some((0, 4799)));
+        let params = VoiceParams { pan, bus, looping: true, ..VoiceParams::default() };
+        m.play(VoiceId(1), sound, params);
+        let mut out = vec![0.0; 4096];
+        m.render(&mut out);
+        (out[2000], out[2001])
+    }
+
+    #[test]
+    fn buses_have_their_volumes_under_the_master() {
+        let volumes = Volumes { master: 0.5, music: 0.2, voice: 1.0, sfx: 0.4 };
+        for (bus, part) in [(Bus::Music, 0.1), (Bus::Voice, 0.5), (Bus::Sfx, 0.2), (Bus::Other, 0.5)] {
+            let (l, r) = sides(bus, 0.0, volumes);
+            assert!((l - 0.25 * part).abs() < 1e-3 && (r - l).abs() < 1e-6, "{bus:?} {l}");
+        }
+    }
+
+    #[test]
+    fn a_stereo_pan_is_a_balance() {
+        let (l, r) = sides(Bus::Sfx, 0.5, Volumes::default());
+        assert!((l - 0.125).abs() < 1e-3 && (r - 0.25).abs() < 1e-3, "{l} {r}");
     }
 
     #[test]

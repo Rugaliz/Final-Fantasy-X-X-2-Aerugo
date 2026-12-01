@@ -31,6 +31,8 @@ pub enum SoundCall {
     StreamVolume(i32),
     StreamPan(i32),
     StreamStop,
+    /// A sound-effect project loaded.
+    Load(i32),
     /// A shout of the battle voices.
     Shout(u8),
 }
@@ -348,27 +350,37 @@ pub fn chr_sound(b: &mut Battle, slot: usize, n: i32) -> u32 {
 }
 
 /// MsRegistSEdata on a record: its sound list out of its data (the first part's entries: each a sequence, its number
-/// at +8), counted as transferred at once.
+/// at +8; the other parts' wave banks), their projects loaded, counted as transferred at once.
 pub fn register_data(b: &mut Battle, slot: usize, data: &[u8]) {
     let word =
         |at: usize| data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) as usize;
     let parts = word(0);
     let mut any = false;
+    let mut loads = Vec::new();
     for part in 0..parts.min(16) {
         let at = word(4 + 4 * part);
         if at == 0 {
             continue;
         }
-        for i in 0..word(at).min(0x400) {
-            let entry = word(at + 4 + 4 * i);
-            if entry == 0 {
-                continue;
+        let count = word(at).min(0x400);
+        let entries: Vec<usize> = (0..count).map(|i| word(at + 4 + 4 * i)).collect();
+        let Some(&first) = entries.iter().find(|&&e| e != 0) else { continue };
+        any = true;
+        // (What is sent goes from the first entry to the word after the list.)
+        let sent = data.get(first..word(at + 4 + 4 * count).min(data.len())).unwrap_or_default();
+        if part == 0 {
+            for (i, &entry) in entries.iter().enumerate().take(0x20) {
+                if entry != 0 {
+                    b.records.get_mut(slot).set_u32(0xeac + 4 * i, word(entry + 8) as u32);
+                }
             }
-            any = true;
-            if part == 0 && i < 0x20 {
-                b.records.get_mut(slot).set_u32(0xeac + 4 * i, word(entry + 8) as u32);
-            }
+            loads.extend(crate::field::sound_sets::projects(sent));
+        } else if sent.len() < 0x3_0000 {
+            loads.extend(crate::field::sound_sets::wave_project(sent));
         }
+    }
+    for project in loads {
+        ask(b, SoundCall::Load(project));
     }
     if any {
         b.records.get_mut(slot).set_u8(0xf2c, 1);

@@ -72,6 +72,11 @@ impl MoviePlayer {
     }
 
     /// The file playing, if any.
+    /// Movies as loud as they are (the game's; the player of the viewer has its own slider).
+    pub fn full_volume(&mut self) {
+        self.volume = 1.0;
+    }
+
     pub fn playing_path(&self) -> Option<&str> {
         self.playing.as_ref().map(|p| p.path.as_str())
     }

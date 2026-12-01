@@ -7,11 +7,15 @@
 
 use std::collections::HashMap;
 
-use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
+use aerugo_audio::{AudioOutput, Bus, Sound, VoiceId, VoiceParams};
 use aerugo_formats::fsb::Bank;
 use aerugo_sim::field::sound::SoundCmd;
 use aerugo_sim::field::voice::VoiceState;
 use aerugo_vfs::Vfs;
+
+fn voice_params(gain: f32) -> VoiceParams {
+    VoiceParams { gain, bus: Bus::Voice, ..VoiceParams::default() }
+}
 
 /// The voice layer.
 #[derive(Debug, Default)]
@@ -62,7 +66,7 @@ impl VoiceLayer {
                         Some(sound) => {
                             log::debug!("voice: shout {} starts", c.args[0]);
                             if let Some(a) = audio {
-                                a.play(sound, VoiceParams::default());
+                                a.play(sound, voice_params(1.0));
                             }
                         }
                         None => log::error!("GAP: battle shout {} does not load", c.args[0]),
@@ -73,7 +77,7 @@ impl VoiceLayer {
                     if let Some(sound) = &self.event {
                         let seconds = sound.frames() as f64 / f64::from(sound.rate);
                         log::debug!("voice: starts ({seconds:.2} s)");
-                        self.voice = audio.map(|a| a.play(sound.clone(), VoiceParams::default()));
+                        self.voice = audio.map(|a| a.play(sound.clone(), voice_params(1.0)));
                         self.left = (seconds * 30.0).ceil() as u32;
                         // (Its volume 127, not kept: 70b7f0(127, 0).)
                         self.level = 1.0;
@@ -142,7 +146,7 @@ impl VoiceLayer {
         }
         self.level = volume / 127.0;
         if let (Some(a), Some(v)) = (audio, self.voice) {
-            a.set_params(v, VoiceParams { gain: self.level.max(0.0), ..VoiceParams::default() });
+            a.set_params(v, voice_params(self.level.max(0.0)));
         }
     }
 

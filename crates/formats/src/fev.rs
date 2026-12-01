@@ -1,6 +1,7 @@
 //! FMOD Designer event projects (`*.fev`, RIFF `FEV `). The games use only simple events: each event plays
 //! one sound definition with one waveform, named like the event, from the project's banks
-//! (`<project>_bankNN.fsb` beside the `.fev`).
+//! (`<project>_bankNN.fsb` beside the `.fev`). The sound-effect projects come with tables that give each sequence its
+//! events.
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum FevError {
@@ -40,6 +41,23 @@ fn find_chunk<'a>(d: &'a [u8], mut p: usize, end: usize, id: &[u8; 4]) -> Option
     None
 }
 
+/// The string table (`STRR`).
+fn read_strings(strr: &[u8]) -> Result<Vec<String>, FevError> {
+    let count = u32_at(strr, 0)? as usize;
+    if count > strr.len() / 4 {
+        return Err(FevError::Truncated("string table"));
+    }
+    let base = 4 + 4 * count;
+    (0..count)
+        .map(|i| {
+            let off = base + u32_at(strr, 4 + 4 * i)? as usize;
+            let s = strr.get(off..).ok_or(FevError::Truncated("string"))?;
+            let n = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+            Ok(String::from_utf8_lossy(&s[..n]).into_owned())
+        })
+        .collect()
+}
+
 impl Project {
     pub fn parse(d: &[u8]) -> Result<Project, FevError> {
         if d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"FEV " {
@@ -54,18 +72,7 @@ impl Project {
             })
             .unwrap_or_default();
         let strr = find_chunk(d, 12, end, b"STRR").ok_or(FevError::Truncated("string table"))?;
-        let count = u32_at(strr, 0)? as usize;
-        if count > strr.len() / 4 {
-            return Err(FevError::Truncated("string table"));
-        }
-        let base = 4 + 4 * count;
-        let mut strings = Vec::with_capacity(count);
-        for i in 0..count {
-            let off = base + u32_at(strr, 4 + 4 * i)? as usize;
-            let s = strr.get(off..).ok_or(FevError::Truncated("string"))?;
-            let n = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-            strings.push(String::from_utf8_lossy(&s[..n]).into_owned());
-        }
+        let strings = read_strings(strr)?;
         // Sound definitions name their event and number: /__simpleevent_sounddef__/<event>_<n>.
         let mut defs: Vec<(usize, String)> = strings
             .iter()
@@ -81,6 +88,113 @@ impl Project {
         let groups = strings[..first_event].iter().filter(|s| !s.is_empty()).cloned().collect();
         Ok(Project { name, groups, events })
     }
+}
+
+/// A simple event of a project: its name (its waveform's too), its group and whether its sound loops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleEvent {
+    pub name: String,
+    pub group: String,
+    pub looping: bool,
+}
+
+/// Reads the project chunk (`LGCY`) in order.
+struct Reader<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn skip(&mut self, n: usize) {
+        self.at += n;
+    }
+    fn u32(&mut self) -> Result<u32, FevError> {
+        let v = u32_at(self.d, self.at)?;
+        self.at += 4;
+        Ok(v)
+    }
+    /// A string with its length (its 0 counted) before it.
+    fn skip_string(&mut self) -> Result<(), FevError> {
+        let n = self.u32()? as usize;
+        self.at += n;
+        Ok(())
+    }
+    /// A category (name, volume, pitch, playbacks, mode) and the ones inside it.
+    fn skip_category(&mut self, deep: usize) -> Result<(), FevError> {
+        if deep > 16 {
+            return Err(FevError::Truncated("categories"));
+        }
+        self.skip_string()?;
+        self.skip(16);
+        for _ in 0..self.u32()? {
+            self.skip_category(deep + 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// The events of a project that has only simple events in groups without groups (the sound-effect projects).
+pub fn simple_events(d: &[u8]) -> Result<Vec<SimpleEvent>, FevError> {
+    if d.len() < 12 || &d[0..4] != b"RIFF" || &d[8..12] != b"FEV " {
+        return Err(FevError::NotFev);
+    }
+    let end = d.len().min(u32_at(d, 4)? as usize + 8);
+    let strings = read_strings(find_chunk(d, 12, end, b"STRR").ok_or(FevError::Truncated("string table"))?)?;
+    let string = |i: u32| strings.get(i as usize).cloned().ok_or(FevError::Truncated("event name"));
+    let lgcy = find_chunk(d, 12, end, b"LGCY").ok_or(FevError::Truncated("project"))?;
+    let mut r = Reader { d: lgcy, at: 8 };
+    r.skip_string()?;
+    for _ in 0..r.u32()? {
+        // A bank: mode, streams, size, hash, a flag; its name.
+        r.skip(24);
+        r.skip_string()?;
+    }
+    r.skip_category(0)?;
+    let mut events = Vec::new();
+    for _ in 0..r.u32()? {
+        let group = string(r.u32()?)?;
+        if r.u32()? != 0 || r.u32()? != 0 {
+            return Err(FevError::Truncated("a group's properties or groups"));
+        }
+        for _ in 0..r.u32()? {
+            if r.u32()? != 0x10 {
+                return Err(FevError::Truncated("an event that is not a simple one"));
+            }
+            let name = string(r.u32()?)?;
+            // The GUID, then the event's properties: 0xa2 the sound's loop mode (0 loops, 1 plays once).
+            r.skip(16);
+            let mode = lgcy.get(r.at + 0xa2..r.at + 0xa4).ok_or(FevError::Truncated("event"))?;
+            events.push(SimpleEvent { name, group: group.clone(), looping: mode == [0, 0] });
+            r.skip(206);
+            for _ in 0..r.u32()? {
+                r.skip_string()?;
+            }
+        }
+    }
+    Ok(events)
+}
+
+/// A sound-effect project's tables of sequences: `NNNN_common.txt` (sequence, index of its event in the group
+/// `nonloop`) and `NNNN_loop.txt` (sequence, count, indices of its events in the group `loop`), binary in spite of their
+/// names.
+pub fn common_table(d: &[u8]) -> Vec<(i32, u32)> {
+    words(d).chunks_exact(2).map(|w| (w[0] as i32, w[1])).collect()
+}
+
+pub fn loop_table(d: &[u8]) -> Vec<(i32, Vec<u32>)> {
+    let words = words(d);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(&[sequence, count]) = words.get(at..at + 2) {
+        let Some(events) = words.get(at + 2..at + 2 + count as usize) else { break };
+        out.push((sequence as i32, events.to_vec()));
+        at += 2 + count as usize;
+    }
+    out
+}
+
+fn words(d: &[u8]) -> Vec<u32> {
+    d.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
 }
 
 /// Folder of a project's banks and the bank file prefix (`…/voice/us/ffx_us_voice01.fev` →
@@ -153,6 +267,16 @@ mod tests {
         assert_eq!(p.events, vec!["b", "a"]);
         assert_eq!(p.groups, vec!["loop", "nonloop"]);
         assert_eq!(Project::parse(b"RIFF\0\0\0\0WAVE").unwrap_err(), FevError::NotFev);
+    }
+
+    #[test]
+    fn sequence_tables() {
+        let bytes = |w: &[u32]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(common_table(&bytes(&[1010, 0, 1011, 1])), vec![(1010, 0), (1011, 1)]);
+        assert_eq!(
+            loop_table(&bytes(&[50005, 2, 0, 1, 50006, 1, 2])),
+            vec![(50005, vec![0, 1]), (50006, vec![2])]
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use aerugo_platform::sdl3::audio::{
 };
 use anyhow::{Result, anyhow};
 
-use crate::mixer::{Mixer, Sound, VoiceId, VoiceParams};
+use crate::mixer::{Mixer, Sound, VoiceId, VoiceParams, Volumes};
 
 /// Output rate the mixer runs at; SDL converts to the device.
 pub const RATE: u32 = 48_000;
@@ -22,7 +22,7 @@ enum Command {
     Params(VoiceId, VoiceParams),
     Stop(VoiceId),
     StopAll,
-    Master(f32),
+    Volumes(Volumes),
 }
 
 /// What the audio thread reports back.
@@ -48,7 +48,7 @@ impl AudioCallback<f32> for Callback {
                 Command::Params(id, p) => self.mixer.set_params(id, p),
                 Command::Stop(id) => self.mixer.stop(id),
                 Command::StopAll => self.mixer.stop_all(),
-                Command::Master(g) => self.mixer.master = g,
+                Command::Volumes(v) => self.mixer.volumes = v,
             }
         }
         // `requested` counts samples of both channels; mix whole frames.
@@ -124,8 +124,8 @@ impl AudioOutput {
         let _ = self.commands.send(Command::StopAll);
     }
 
-    pub fn set_master(&self, gain: f32) {
-        let _ = self.commands.send(Command::Master(gain));
+    pub fn set_volumes(&self, volumes: Volumes) {
+        let _ = self.commands.send(Command::Volumes(volumes));
     }
 
     /// Peak level of the last mixed block (before the limiter).

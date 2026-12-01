@@ -225,6 +225,14 @@ impl App {
 
             self.handle_events();
             self.pad_frame(elapsed.as_secs_f32());
+            let settings = &self.ui.settings;
+            if let Some(v) = &mut self.ui.viewer {
+                v.set_audio(
+                    settings.audio.volumes(),
+                    settings.game.voice == VoiceLanguage::Japanese,
+                    settings.game.music == MusicSet::Original,
+                );
+            }
             self.renderer.resize(self.platform.drawable_size());
 
             self.quads.clear();
@@ -866,6 +874,27 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pa
     quality_ui(ui, &mut settings.graphics);
 
     ui.separator();
+    ui.heading("Sound");
+    let audio = &mut settings.audio;
+    ui.checkbox(&mut audio.mute, "Mute");
+    ui.add_enabled_ui(!audio.mute, |ui| {
+        for (volume, name) in [
+            (&mut audio.master, "Master volume"),
+            (&mut audio.music, "Music"),
+            (&mut audio.sfx, "Sound effects"),
+            (&mut audio.voice, "Voices"),
+        ] {
+            ui.add(egui::Slider::new(volume, 0..=100).suffix(" %").text(name));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("FFX music:");
+        for m in [MusicSet::Arranged, MusicSet::Original] {
+            ui.radio_value(&mut settings.game.music, m, m.label());
+        }
+    });
+
+    ui.separator();
     ui.heading("Gamepad");
     ui.checkbox(&mut settings.gamepad.vibration, "Vibration");
     ui.checkbox(&mut settings.gamepad.swap_confirm, "Right face button confirms, bottom one cancels");
@@ -876,12 +905,6 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pa
         ui.label("Voices:");
         for v in [VoiceLanguage::English, VoiceLanguage::Japanese] {
             ui.radio_value(&mut settings.game.voice, v, v.label());
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("FFX music:");
-        for m in [MusicSet::Arranged, MusicSet::Original] {
-            ui.radio_value(&mut settings.game.music, m, m.label());
         }
     });
     let current = Language::from_code(&settings.game.text_language).map_or("?", Language::name);

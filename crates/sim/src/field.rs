@@ -35,6 +35,7 @@ pub mod rng_streams;
 pub mod screen_fx;
 pub mod shapes;
 pub mod sound;
+pub mod sound_sets;
 pub mod sys_natives;
 pub mod text_build;
 pub mod text_space;
@@ -1080,6 +1081,8 @@ pub struct FieldState {
     pub pos_sounds: pos_sound::PosSounds,
     /// The event's step sounds.
     pub footsteps: footsteps::Footsteps,
+    /// The event's steps over a battle.
+    pub footsteps_kept: Option<footsteps::Footsteps>,
     /// The engine globals that outlive the event.
     pub globals: Globals,
     /// The effects' point lights, and what each worker's body takes from them.
@@ -2152,6 +2155,8 @@ pub struct Event {
     pub sets_up_battles: bool,
     /// Whether the event has taken its first step (its arriving).
     pub arrived: bool,
+    /// Another event came before it (its sound driver went on: `follow`).
+    follows: bool,
 }
 
 impl std::fmt::Debug for Event {
@@ -3435,6 +3440,11 @@ impl Event {
         state.language_region = language_region(lang);
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
+        if file_base != 0
+            && let at @ 1.. = data.get(0xc..0x10).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        {
+            state.sound.pack = data.get(at as usize..).unwrap_or_default().into();
+        }
         state.footsteps = footsteps::Footsteps::of(data.get(file_base as usize..).unwrap_or_default());
         let package = vpa.and_then(|p| Some((vfs.read(&p).ok()?, p)));
         if let Some((d, _)) = &package {
@@ -3455,16 +3465,41 @@ impl Event {
             tick: 0,
             sets_up_battles: false,
             arrived: false,
+            follows: false,
         })
     }
 
     /// One 30 Hz tick: scripts first, then movement and player control.
+    /// The event's sounds as it starts: what the one before it left playing goes on as it says.
+    fn start_sounds(&mut self) {
+        let first = !std::mem::take(&mut self.follows);
+        let st = &mut self.state;
+        (st.pos_sounds.level, st.pos_sounds.rate) = (0.0, f32::from_bits(0x3c88_8889));
+        let save28 = self.vm.memory.global[0].get(0x28).copied().unwrap_or(0);
+        st.sound.event_starts(&mut st.voice, &self.vm.memory.script, save28, first);
+    }
+
+    /// The event ends: its sounds stop, and the sound driver is for the next one to take (`follow`).
+    pub fn end_sounds(&mut self) -> sound::SoundState {
+        self.state.sound.event_ends(&self.vm.memory.script);
+        self.state.sound.clone()
+    }
+
+    /// The event takes the sound driver over from the one before it.
+    pub fn follow(&mut self, driver: sound::SoundState) {
+        let pack = self.state.sound.pack.clone();
+        self.state.sound = driver;
+        self.state.sound.pack = pack;
+        self.follows = true;
+    }
+
     pub fn step(&mut self, input: Input) {
         // Arriving: the entrance the save image names picks the entrance worker's entry (read on the first step,
         // once a loaded or restored image is in place; the tick count itself goes on across map changes).
         if !std::mem::replace(&mut self.arrived, true) {
             let entrance = self.vm.memory.global[0].get(ENTRANCE_INDEX).copied().unwrap_or(0);
             self.vm.enter(usize::from(entrance));
+            self.start_sounds();
         }
         self.state.input = input;
         let image = &self.vm.memory.global[0];
@@ -4832,7 +4867,7 @@ impl FieldState {
     /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
     /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
     /// the display word, the PS2 fog block, the colour transform, the display objects' places). Not ported:
-    /// the foot sounds' keep, the bodies' field and gravity modes, the map effects of the workers' bind slots
+    /// the bodies' field and gravity modes, the map effects of the workers' bind slots
     /// let go and bound again.
     pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
         for w in &mut self.workers.list {
@@ -4849,6 +4884,7 @@ impl FieldState {
         }
         self.battle_takes_music = self.workers.sys.battle_return_params[0] & 0x400 == 0;
         self.callbacks.push_back((sound::Callback::BattleMusic, 0));
+        sound::foot_status_kept(self);
     }
 
     /// AtelBattleEndCallback (861160)(scripted, label, guide map, result), as far as the field keeps its
@@ -4859,7 +4895,7 @@ impl FieldState {
     /// every worker's engine flag bit 2 on (8630c0); the mode back to 0x10001. Not ported, each reported
     /// once: the tasks after it (a movie or event effect by the mode, the music's
     /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
-    /// sounds' fade-in), the event's sound tables set again (865b80), the menu request 0x40010002 after an
+    /// sounds' fade-in), the menu request 0x40010002 after an
     /// unscripted battle, and result 6.
     /// AtelJumpGameOver (86da10): the event's music fades out, the fanfare is let go, and the game goes to the
     /// system event 0x17 at entrance 0 (AtelSetEventJump2, the map change open for it). Not ported: what it
@@ -5039,9 +5075,9 @@ impl FieldState {
                 w.set_u16(crate::workers::FLAGS, flags | 4);
             }
             self.map_after_battle();
+            sound::foot_status_back(self);
             battle_end_gap(
-                "the event's sound tables set again (865b80) and the tasks after a battle but the music's \
-                 and the background sounds' (voices, guide map, bodies' effects)",
+                "the tasks after a battle but the music's and the sounds' (guide map, bodies' effects)",
             );
             let kind = mode & 0xff;
             let mut plain = !scripted;
@@ -5063,6 +5099,7 @@ impl FieldState {
                 self.callbacks.push_back((sound::Callback::Camera, 0));
             }
             self.callbacks.push_back((sound::Callback::MusicBack, 0));
+            self.callbacks.push_back((sound::Callback::SoundSets, 0));
             // DONE, and DONE2 when no results screen follows.
             self.callbacks.push_back((sound::Callback::Done, 0));
             if !plain {

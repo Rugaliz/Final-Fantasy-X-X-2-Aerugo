@@ -3127,7 +3127,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             }),
             wait: Some(|g, c| match c.scratch[0] {
                 0 => {
-                    g.sound.spk_group = Some(c.scratch[1]);
+                    g.sound.load_group(c.scratch[1]);
                     c.scratch[0] = 1;
                     0
                 }

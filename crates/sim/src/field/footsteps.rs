@@ -134,8 +134,11 @@ impl Footsteps {
                     }
                     _ => return None,
                 };
+                // (A set's steps, or hands', can be off.)
+                let mask = if kind == 4 { sound.mask_b } else { sound.mask_a };
                 match self.step(kind, set, ground, step) {
                     0 => {}
+                    _ if mask >> (set & 31) & 1 == 0 => {}
                     id => sound.play_simple_pub(id as i32, 0x3f, 0x7f),
                 }
                 None

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
+use aerugo_audio::{AudioOutput, Bus, Sound, VoiceId, VoiceParams};
 use aerugo_formats::fev::{Project, bank_prefix};
 use aerugo_formats::fsb::Bank;
 use aerugo_sim::field::sound::SoundCmd;
@@ -34,7 +34,11 @@ const EVENT_INDEX: [i16; MUSICS] = [
     -1, 56
 ];
 
-const PROJECT: &str = "ffx_data/gamedata/ps3data/sound_pc/music/ffx_music.fev";
+/// The music projects: the rearranged music's and the PS2 music's.
+const PROJECTS: [&str; 2] = [
+    "ffx_data/gamedata/ps3data/sound_pc/music/ffx_music.fev",
+    "ffx_data/gamedata/ps3data/sound_pc/music_ps2/ffx_music_ps2.fev",
+];
 
 /// An event's waveform: on its way from the worker thread, here, or failed.
 #[derive(Debug)]
@@ -143,6 +147,8 @@ pub struct MusicLayer {
     start_pending: bool,
     /// +0x24: the musics are silent.
     mute: bool,
+    /// +0x2c: the PS2 music.
+    original: bool,
     /// The project's event names in order, its bank and the bank's path.
     events: Vec<String>,
     bank: Option<(String, Bank)>,
@@ -152,13 +158,8 @@ pub struct MusicLayer {
 }
 
 impl MusicLayer {
-    pub fn new(vfs: &Arc<Vfs>) -> MusicLayer {
-        let project = vfs.read(PROJECT).ok().and_then(|d| Project::parse(&d).ok());
-        let bank_path = format!("{}00.fsb", bank_prefix(PROJECT));
-        let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
-        if project.is_none() || bank.is_none() {
-            log::error!("GAP: the music project {PROJECT} or its bank does not load: no music");
-        }
+    pub fn new(vfs: &Arc<Vfs>, original: bool) -> MusicLayer {
+        let (events, bank) = load_project(vfs, original);
         log::error!(
             "GAP: music events play their waveform at the layer's volume, looped when the waveform has loop \
              points: the project's own event properties (volume, loop mode) are not read; the layer's event \
@@ -169,7 +170,8 @@ impl MusicLayer {
             current: 0,
             start_pending: false,
             mute: false,
-            events: project.map(|p| p.events).unwrap_or_default(),
+            original,
+            events,
             bank,
             gaps: Vec::new(),
             ticks: 0,
@@ -220,6 +222,32 @@ impl MusicLayer {
         *cmds = rest;
     }
 
+    /// 709c80: the other set of music: everything stops, the musics read are read again and those that played play.
+    pub fn set_original(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, original: bool) {
+        if self.original == original {
+            return;
+        }
+        let of = |f: fn(&Music) -> bool| -> Vec<u32> {
+            (0..).zip(&self.musics).filter(|(_, r)| f(r)).map(|(m, _)| m).collect()
+        };
+        let read = of(|r| r.event.is_some());
+        let played = of(|r| r.event.is_some() && r.playing && r.kept_volume > 0.0 && !r.stopping);
+        for r in &mut self.musics {
+            if let Some(e) = &mut r.event {
+                Self::halt(audio, e);
+            }
+            *r = Music::default();
+        }
+        self.original = original;
+        (self.events, self.bank) = load_project(vfs, original);
+        for m in read {
+            self.read(vfs, audio, event, m);
+        }
+        for m in played {
+            self.play(vfs, audio, event, m);
+        }
+    }
+
     fn apply(audio: Option<&AudioOutput>, e: &Event) {
         if let (Some(a), Some(v)) = (audio, e.voice) {
             a.set_params(
@@ -228,6 +256,7 @@ impl MusicLayer {
                     gain: e.volume,
                     looping: e.looping(),
                     paused: e.paused,
+                    bus: Bus::Music,
                     ..VoiceParams::default()
                 },
             );
@@ -245,8 +274,12 @@ impl MusicLayer {
             .looping
             .is_none()
             .then(|| (sound.frames() as f64 / f64::from(sound.rate) * 30.0).ceil() as u32);
-        let params =
-            VoiceParams { gain: e.volume, looping: sound.looping.is_some(), ..VoiceParams::default() };
+        let params = VoiceParams {
+            gain: e.volume,
+            looping: sound.looping.is_some(),
+            bus: Bus::Music,
+            ..VoiceParams::default()
+        };
         e.voice = audio.map(|a| a.play(sound, params));
     }
 
@@ -607,6 +640,18 @@ impl MusicLayer {
         self.current = 0;
         self.start_pending = false;
     }
+}
+
+/// A music project's event names, its bank and the bank's path.
+fn load_project(vfs: &Arc<Vfs>, original: bool) -> (Vec<String>, Option<(String, Bank)>) {
+    let path = PROJECTS[usize::from(original)];
+    let project = vfs.read(path).ok().and_then(|d| Project::parse(&d).ok());
+    let bank_path = format!("{}00.fsb", bank_prefix(path));
+    let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
+    if project.is_none() || bank.is_none() {
+        log::error!("GAP: the music project {path} or its bank does not load: no music");
+    }
+    (project.map(|p| p.events).unwrap_or_default(), bank)
 }
 
 /// A bank's header (the sample data stays in the archive until an event is read).
