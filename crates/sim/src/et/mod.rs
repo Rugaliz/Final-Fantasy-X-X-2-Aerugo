@@ -360,7 +360,8 @@ impl Machine {
     }
 
     /// 7fe6c0: instance 1's lists ended (every entry −1), then, for bind `bind` owned by one of its objects, the
-    /// binds of its id freed and its effect done (btl_on_event_done).
+    /// binds of its id freed and its effect done (btl_on_event_done). With none named (−1), the first bind that an object at or
+    /// past its own owns.
     pub fn end_lists(&mut self, m: &mut Space, bind: i32, api: &mut Option<&mut (dyn EffectApi + '_)>) {
         let inst = self.instances[1];
         if inst != 0 {
@@ -372,12 +373,15 @@ impl Machine {
                 }
             }
         }
-        if bind < 0 {
-            log::error!("GAP: ET 7fe6c0 with no bind (the search for instance 1's bind) is not ported");
-            return;
-        }
-        let Some(&owner) = self.bind_owners.get(bind as usize) else { return };
         let objects = if inst != 0 { m.u32(inst + header::OBJECTS) } else { 0 };
+        let bind = if bind < 0 {
+            let owned = |(b, &o): (&Bind, &u32)| b.id != 0 && objects <= o;
+            let Some(n) = self.binds.iter().zip(&self.bind_owners).position(owned) else { return };
+            n as i32
+        } else {
+            bind
+        };
+        let Some(&owner) = self.bind_owners.get(bind as usize) else { return };
         if objects <= owner && owner <= objects.wrapping_add(0x4000_0000) && inst != 0 {
             let id = self.binds[bind as usize].id;
             self.free_binds(id);

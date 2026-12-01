@@ -23,6 +23,8 @@ pub enum ProgramCall {
     Stop(Box<crate::ppp::driver::Effect>),
     /// The event effect's program starts with its id (AtelCheckEventEffectStart).
     StartEvent(u32),
+    /// The running effect's ET lists ended (op_ovl_effect_forced_free at a game over).
+    EndLists,
 }
 
 /// The effect loader's key for the event effect's file.

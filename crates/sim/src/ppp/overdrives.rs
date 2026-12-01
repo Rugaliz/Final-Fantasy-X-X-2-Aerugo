@@ -3352,7 +3352,7 @@ impl Effect {
             let scale = self.file_f32(0x1000_936c);
             let mut p = self.start_sdk_part(h, 4, scale, 0, None::<Callback>);
             p.turn[1] = od.rain.aim;
-            p.each_frame = Some(Callback::WeaponFollow);
+            p.each_frame = Some(Callback::WeaponPoint);
             t.frame.sounds.push(SoundSeq {
                 file: self.layout.oef2,
                 events: 0x1000_a7c8,

@@ -779,6 +779,13 @@ impl Effect {
         }
     }
 
+    /// Its instance's lists ended, with its first bound object's effect done.
+    pub fn et_end_lists(&mut self, h: &mut Host) {
+        if let Some(machine) = h.et.as_deref_mut() {
+            machine.end_lists(&mut self.space, -1, &mut h.api);
+        }
+    }
+
     /// Whether this effect runs an ET instance.
     pub fn et_running(&self) -> bool {
         self.et.as_ref().is_some_and(|e| e.instance != 0)

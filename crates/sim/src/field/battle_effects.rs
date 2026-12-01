@@ -1266,6 +1266,20 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                 // (The magic file's stop gives the map its colours back.)
                 e.st.map_colour = None;
             }
+            crate::battle::effects::ProgramCall::EndLists => {
+                if let Some(mut p) = e.b.event_program.take_if(|p| p.et_running()) {
+                    with_engine(e, &mut p, |p, h| p.et_end_lists(h));
+                    e.b.event_program = Some(p);
+                } else if let Some(slot) =
+                    e.b.programs.iter().position(|p| p.as_ref().is_some_and(|p| p.et_running()))
+                    && let Some(mut p) = e.b.programs[slot].take()
+                {
+                    e.b.program_out = Some(slot);
+                    with_engine(e, &mut p, |p, h| p.et_end_lists(h));
+                    e.b.program_out = None;
+                    e.b.programs[slot] = Some(p);
+                }
+            }
             crate::battle::effects::ProgramCall::StartEvent(id) => {
                 let Some(mut p) = e.b.event_program.take() else { continue };
                 with_engine(e, &mut p, |p, h| p.start(h, id));

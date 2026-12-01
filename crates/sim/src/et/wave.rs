@@ -31,8 +31,16 @@ pub struct WaveDraw {
     /// Camera space.
     pub matrix: Mat,
     pub vertices: Vec<[f32; 3]>,
-    /// One a quad, spoke by spoke: its corners' vertices, colours and places on the frame.
-    pub quads: Vec<([usize; 4], [[u8; 4]; 4], [[i16; 2]; 4])>,
+    /// Spoke by spoke.
+    pub quads: Vec<Quad>,
+}
+
+/// A quad's corners: their vertices, colours and places on the frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quad {
+    pub corners: [usize; 4],
+    pub colours: [[u8; 4]; 4],
+    pub places: [[i16; 2]; 4],
 }
 
 fn matrix(m: &Space, at: u32) -> Mat {
@@ -144,7 +152,7 @@ impl Machine {
                 0 => last,
                 _ => slope(i.min(RINGS - 2)),
             };
-            last = (signed(here) + signed(last)) / 2 & 0xfff;
+            last = ((signed(here) + signed(last)) / 2) & 0xfff;
             *s = [turn(last), turn(last + 0x400)];
         }
         let (mut place, mut colour) = ([0.0f32; 4], [0.0f32; 4]);
@@ -211,7 +219,7 @@ impl Machine {
                 });
                 let (near, far) = (radii[ring], radii[ring + 1]);
                 let places = [shown(a, near), shown(a, far), shown(a + 0x100, near), shown(a + 0x100, far)];
-                quads.push((corners, tint, places));
+                quads.push(Quad { corners, colours: tint, places });
             }
         }
         WaveDraw {
@@ -231,7 +239,7 @@ pub fn mesh(d: &WaveDraw, s: &Scene) -> Mesh {
         f32::from(d.colour[k]) * if k == 3 { 0.007_812_5 / 256.0 } else { f32::from_bits(0x3800_0000) }
     });
     let mut seg = Segment::default();
-    for (corners, colours, places) in &d.quads {
+    for Quad { corners, colours, places } in &d.quads {
         let base = seg.positions.len() as u16;
         for j in 0..4 {
             seg.positions.push(d.vertices[corners[j]]);

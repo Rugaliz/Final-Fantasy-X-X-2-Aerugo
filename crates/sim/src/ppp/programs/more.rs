@@ -1003,6 +1003,36 @@ fn draw_shape_camera_free(r: &mut Run, o: u32, rf: u32) {
     }
 }
 
+/// PppDrawMdlInf, a model's tiles out to the horizon (the PS2's sea): the maps whose sea is the remaster's own draw
+/// nothing with it.
+fn draw_mdl_inf(r: &mut Run, o: u32, _key: u32, rf: u32) {
+    let wc = r.m.u32(r.m.u32(rf + 0xc) + 8);
+    if matches!(r.map_id, 0x1432 | 0x6e1 | 0x24de) {
+        let a = super::at(o, wc);
+        for row in [0x40, 0x50] {
+            super::set(r, a + row, &[0.0f32, 0.0, 0.0, 1.0].map(f32::to_bits));
+        }
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        log::error!("GAP: map {:#x}'s sea of model tiles (pppDrawMdlInf) is not drawn", r.map_id);
+    });
+}
+
+fn draw_mdl_inf_init(r: &mut Run, o: u32, rf: u32) {
+    let wc = r.m.u32(r.m.u32(rf + 0xc) + 8);
+    super::set(r, super::at(o, wc) + 0xd0, &[0; 4]);
+}
+
+fn draw_mdl_inf_restart(r: &mut Run, o: u32, rf: u32) {
+    let wc = r.m.u32(r.m.u32(rf + 0xc) + 8);
+    let a = super::at(o, wc);
+    for at in [0xbc, 0xc0, 0xc8, 0xcc] {
+        r.m.set_u32(a + at, 0);
+    }
+}
+
 /// PppFpPointLight: a light for the characters at the third work's place from the part's, radius key +4, the
 /// second work's colour (times its alpha), for the light slot key +8, falling off by key +0xc.
 fn fp_point_light(r: &mut Run, o: u32, key: u32, rf: u32) {
@@ -1469,6 +1499,14 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         "pppEiZCrctDisPos" => second(ei_z_crct_dis_pos),
         "pppDrawMatrixWood" => second(draw_matrix_wood),
         "pppDrawMdl" => second(draw_mdl),
+        "pppDrawMdlInf" => Program {
+            name,
+            second: Some(draw_mdl_inf),
+            init: Some(draw_mdl_inf_init),
+            restart: Some(draw_mdl_inf_restart),
+            free: Some(draw_mdl_inf_init),
+            ..Program::default()
+        },
         "pppDrawMdlTs" => scrolling(draw_mdl_ts),
         "pppDrawMdlTs2" => scrolling(draw_mdl_ts2),
         "pppDrawMdlTs3" => scrolling(draw_mdl_ts3),

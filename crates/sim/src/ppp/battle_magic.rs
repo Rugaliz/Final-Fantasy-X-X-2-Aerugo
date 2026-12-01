@@ -14,9 +14,12 @@
 //!
 //! Ported: Demi (magic_0102: two parts on the targets' centre, the hits at frame 30 of the first, the scene
 //! brightened and back), the Potion (magic_0108: one part per target, 15 frames apart, each target's hits at
-//! its part's frame 10), Blizzard (0074), Cure (0110), Life (0114, 0115).
+//! its part's frame 10), Blizzard (0074), Cure (0110), Life (0114, 0115), a monster's spit (0176).
 
 use super::driver::{Effect, Host};
+use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_z};
+use std::f32::consts::FRAC_PI_2;
+
 use super::sdk::{EffectApi, Frame, SdkPart, SoundSeq, Targets, TaskEnd};
 
 /// The toolkit drivers ported.
@@ -29,6 +32,8 @@ pub enum Kind {
     /// Life and the Phoenix Down.
     Life,
     Blizzard,
+    /// 0176: the attacker's motion, a part at its mouth and one on the target, turned from the one to the other.
+    Spit,
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
@@ -57,6 +62,8 @@ pub struct ToolkitLayout {
 /// The jobs of a toolkit driver's tasks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Job {
+    /// The attacker's motion beside the parts task.
+    MotionParts,
     /// The parts task; then the three frames before the end.
     Parts,
     Ending,
@@ -86,11 +93,15 @@ pub enum Job {
 pub enum Callback {
     /// Every target's hits land (78d980 with −5): Demi's, Banishing Blade's hitting blade (100042c0).
     AllHits,
+    /// 0176: the part at the attacker's element 0x34.
+    MouthFollow,
     /// Potion: the part's target's hits land.
     TargetHits,
     /// Banishing Blade's glow: the weapon's element matrix every frame (10004f90); at its frame 155 the colour
     /// fade starts (10005150) and runs 30 frames (10005100).
     WeaponFollow,
+    /// Energy Rain: the part 7 up the weapon's element 0.
+    WeaponPoint,
     GlowFadeStart,
     GlowFade,
     /// Tornado: the gathering wind on the attacker's weapon element, then drifting away (10004660); a part
@@ -224,6 +235,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             simple(Kind::Life, 0x1000_426c, 0x1000_5068),
             Layout { oef2: 0x1000_83e0, table: 0x1000_5080, work: 0x1007_da60, work_size: 0x4_0000 },
         ),
+        176 => (
+            simple(Kind::Spit, 0x1000_42f4, 0x1000_5034),
+            Layout { oef2: 0x1000_60f0, table: 0x1000_5098, work: 0x1008_f100, work_size: 0x4_0000 },
+        ),
         115 => (
             simple(Kind::Life, 0x1000_4270, 0x1000_50dc),
             Layout { oef2: 0x1000_83e0, table: 0x1000_50f8, work: 0x1008_2230, work_size: 0x4_0000 },
@@ -233,6 +248,20 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             (t, l)
         }
     })
+}
+
+/// An element's world matrix with its turn freed of the model's size.
+fn element_frame(api: &dyn EffectApi, handle: u32, element: u32) -> Option<Mat> {
+    let mut m = mul(&api.chr_root(handle)?, &api.element_base(handle, element)?);
+    let k = 1000.0 / api.data_scale(handle);
+    for row in [0, 4, 8] {
+        m[row..row + 3].iter_mut().for_each(|v| *v *= k);
+    }
+    Some(m)
+}
+
+fn no_element(magic: u32) {
+    log::error!("GAP: effect {magic}: a part follows an element of a body that has none yet");
 }
 
 /// Whether `id` is in the file's id list at `list` (ended by −1).
@@ -284,8 +313,13 @@ impl Effect {
         let Some(api) = h.api.as_deref_mut() else { return };
         log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
-        if t.layout.kind == Kind::Demi {
-            let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, 2);
+        let stream = match t.layout.kind {
+            Kind::Demi => Some(2),
+            Kind::Spit => Some(1),
+            _ => None,
+        };
+        if let Some(n) = stream {
+            let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
             api.sound_stream(super::sdk::EffectSound::of(&self.space, record), 0);
         }
         t.ready_sent = false;
@@ -344,6 +378,7 @@ impl Effect {
                 Kind::Cure => self.cure_set_up(t, h),
                 Kind::Life => self.life_set_up(t, h),
                 Kind::Blizzard => self.blizzard_set_up(t, h),
+                Kind::Spit => self.spit_set_up(t, h),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -361,6 +396,18 @@ impl Effect {
                         e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
                     t.frame = frame;
                     if none {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::MotionParts => {
+                    let moved = e.spit_motion(t, h, &mut task.count);
+                    let mut frame = std::mem::take(&mut t.frame);
+                    let none =
+                        e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+                    t.frame = frame;
+                    if none && moved {
                         task.count = 3;
                         task.job = Job::Ending;
                     }
@@ -413,23 +460,36 @@ impl Effect {
             Callback::TargetHits => {
                 api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
             }
+            Callback::MouthFollow => {
+                let Some(p) = api.element_place(f.targets.attacker_handle, 0x34) else {
+                    log::error!("GAP: effect {}: no element place of the attacker's", self.magic);
+                    return;
+                };
+                f.parts[i].offset = [p[0], p[1], p[2], 1.0];
+            }
             Callback::WeaponFollow => {
-                log::error!(
-                    "GAP: effect {}: the attacker's weapon element matrix (0x36c / 0x3b0) a part follows is not \
-                     computed in battle",
-                    self.magic
-                );
+                let weapon = api.weapon_handle(f.targets.attacker, 0);
+                let Some(m) = element_frame(api, weapon, 1) else { return no_element(self.magic) };
+                f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
+                f.parts[i].offset = api.chr_point(weapon, 0xe);
+            }
+            Callback::WeaponPoint => {
+                let weapon = api.weapon_handle(f.targets.attacker, 0);
+                let Some(m) = element_frame(api, weapon, 0) else { return no_element(self.magic) };
+                f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
             Callback::GlowFadeStart => {
                 f.parts[i].each_frame = Some(Callback::GlowFade);
                 f.parts[i].value = 0x1e;
             }
             Callback::ElementOnce => {
-                log::error!(
-                    "GAP: effect {}: the attacker's element 3 place and matrix (0x3b4 / 0x3b0) a part takes are not \
-                     computed in battle",
-                    self.magic
-                );
+                let attacker = f.targets.attacker_handle;
+                let place = api.element_place(attacker, 3);
+                let (Some(p), Some(m)) = (place, element_frame(api, attacker, 3)) else {
+                    return no_element(self.magic);
+                };
+                f.parts[i].offset = [p[0], p[1], p[2], 1.0];
+                f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
                 f.parts[i].each_frame = None;
             }
             Callback::TornadoFollow | Callback::FollowTarget | Callback::TargetHitsRumble => {
@@ -644,5 +704,65 @@ impl Effect {
             }
         }
         t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// 0176's set-up: a part at the attacker's mouth (its element 0x34, followed every frame) with the sound events,
+    /// and, from frame 23, one on the first target (2 over its option point 6, 2 back along its turn) whose start
+    /// lands the hits; both turned as the attacker and the target lie; the attacker's motion.
+    fn spit_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        use std::f32::consts::{PI, TAU};
+        // (The file's own three quarters of a turn.)
+        const QUARTERS: f32 = 4.712_389;
+        let wrap = |a: f32| {
+            if a > PI {
+                a - TAU
+            } else if a < -PI {
+                a + TAU
+            } else {
+                a
+            }
+        };
+        let scale = self.file_f32(t.layout.scale);
+        let mut mouth = self.start_sdk_part(h, 0, scale, 0, None);
+        let scale = self.file_f32(0x1000_42f0);
+        let mut hit = self.start_sdk_part(h, 1, scale, 0, Some(Callback::AllHits));
+        hit.delay = 0x17;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let attacker = t.frame.targets.attacker_handle;
+        let from = api.chr_position(attacker);
+        mouth.offset = [from[0], from[1], from[2], 1.0];
+        mouth.turn[1] = wrap(QUARTERS - api.chr_facing(attacker));
+        mouth.each_frame = Some(Callback::MouthFollow);
+        let target = t.frame.targets.handle(0);
+        let to = api.chr_position(target);
+        let y = api.chr_point(target, 6)[1] - 2.0;
+        hit.offset = [to[0], y, to[2], 1.0];
+        hit.origin[2] = -2.0;
+        let (dx, dy, dz) = (to[0] - from[0], y - from[1], to[2] - from[2]);
+        let away = f64::from(dz * dz + dx * dx).sqrt();
+        hit.turn[1] = wrap(wrap(QUARTERS - f64::from(dz).atan2(f64::from(dx)) as f32) + PI);
+        mouth.turn[0] = f64::from(dy).atan2(away) as f32;
+        self.list_target_part(t, mouth, true);
+        self.list_target_part(t, hit, false);
+        t.frame.tasks.add(0, Job::MotionParts);
+    }
+
+    /// Its attacker's motion (0xb2), ended once it is over; true from then on. `step` is 0 before it, 1 while it
+    /// plays, 2 after.
+    fn spit_motion(&mut self, t: &mut Toolkit, h: &mut Host, step: &mut i32) -> bool {
+        let Some(api) = h.api.as_deref_mut() else { return true };
+        let attacker = t.frame.targets.attacker;
+        match *step {
+            0 => {
+                api.effect_motion(attacker, 0xb2);
+                *step = 1;
+            }
+            1 if api.motion_check(attacker) != 0 => {
+                api.end_motion(attacker, 0);
+                *step = 2;
+            }
+            _ => {}
+        }
+        *step == 2
     }
 }

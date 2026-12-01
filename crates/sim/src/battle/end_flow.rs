@@ -453,10 +453,7 @@ fn fade(b: &mut Battle) {
         if b.globals.end_voice == 0x29f {
             log::error!("GAP: battle op_ovl_effect_forced_free(0x29f): the program's own end (vtable +0x20)");
         } else {
-            super::natives::gap_once(
-                b,
-                "the ET's release of everything at a game over (7fe6c0(-1)) is the ET's",
-            );
+            b.program_calls.push(super::effects::ProgramCall::EndLists);
         }
         b.globals.event_effect_state = 6;
         b.globals.end_state = phase::EVENT_FREE;
