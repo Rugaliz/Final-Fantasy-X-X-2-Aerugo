@@ -63,6 +63,14 @@ impl Machine {
         let heap = m.u32(ctx + frame::HEADER + 0xa8);
         let at = m.u32(obj + 0xbc);
         Some(match m.u16(pc + 2) {
+            // A grid of points for a model the remaster no longer draws.
+            0 => {
+                let at = ops::op_malloc(m, heap, 0xd830);
+                m.set_u32(obj + 0xbc, at);
+                pc + 6
+            }
+            1 => pc + 4,
+            2 => self.wave(m, ctx, obj, pc),
             // The transition waits for the battle to be ready.
             4 => {
                 if !self.battle_ready {
@@ -121,7 +129,7 @@ impl Machine {
                 pc + 2
             }
             sub => {
-                log::error!("GAP: ET opcode 84 {sub} (the wave transitions' meshes) is not ported");
+                log::error!("GAP: ET opcode 84 {sub}: the original stays on it");
                 return None;
             }
         })

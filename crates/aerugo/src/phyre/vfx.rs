@@ -331,7 +331,7 @@ impl VfxRenderer {
                 (mesh.finals, depth)
             })
             .collect();
-        out.frame_shown = meshes.iter().filter_map(|m| m.distortion).next_back().map(|d| d.mode);
+        out.frame_shown = meshes.iter().filter_map(|m| m.distortion?.mode).next_back();
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
             if let Some(flash) = mesh.flash {

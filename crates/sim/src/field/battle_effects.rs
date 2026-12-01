@@ -1312,6 +1312,10 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                 e.st.et.eternal_broken_screen(work, pc, face);
                 continue;
             }
+            if let crate::et::Final::Wave { work } = call {
+                e.st.et.eternal_wave(work);
+                continue;
+            }
             if let crate::et::Final::Flash { eternal, obj, pc } = call {
                 if eternal {
                     e.st.et.eternal_flash(obj, pc);

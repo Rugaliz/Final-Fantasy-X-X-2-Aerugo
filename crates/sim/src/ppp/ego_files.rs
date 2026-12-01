@@ -218,7 +218,10 @@ pub fn fire_start(c: &mut Ctx, id: u32) {
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
     c.file_init();
-    fire_setup(c);
+    match c.eg.layout.dll {
+        super::ego::Dll::Strike => strike_setup(c),
+        _ => fire_setup(c),
+    }
 }
 
 /// Fire's set-up (10006800): the bursts' task, the first target's character, its option point 0x11, the two
@@ -240,6 +243,72 @@ fn fire_setup(c: &mut Ctx) {
     }
     c.set_u32(fire::TASK + 0xadc, 0);
     c.set_u32(fire::TASK + 0xae0, 0);
+}
+
+/// Thunder and Water: their one job.
+const STRIKE_JOB: u32 = 0x1000_6470;
+
+/// Thunder's and Water's values: when their hits land (seconds), their part's scale, and whether a target on the
+/// ground is struck at its ground (Water).
+fn strike_values(magic: u32) -> (f32, f32, bool) {
+    match magic {
+        78 | 79 => (0.12, 0.2, false),
+        m => (0.5, 1.1, m == 80),
+    }
+}
+
+/// Their set-up: the task (its part at +0x20, its scale at +0x120, its place at +0x14c, its matrix at +0x178, its
+/// time at +0x2c4), the first target's character, the part at its option point 0x11 — or, for Water on the ground,
+/// 0.2 over it — and the two sounds, started at once.
+fn strike_setup(c: &mut Ctx) {
+    let f = c.eg.layout.file;
+    let (_, size, grounded) = strike_values(c.eg.layout.magic);
+    let task = f.held + 0x10;
+    c.task_add(task, STRIKE_JOB, task);
+    c.set_u32(task + 0x2c8, 0);
+    c.set_u32(task + 0x2c4, 0);
+    let first = u32::from(c.u8(f.targets));
+    let chr = f.parts_mat - 0xa0;
+    c.chr_init(chr, f.roots[0], first, 0);
+    let (part, scale, place, mat) = (task + 0x20, task + 0x120, task + 0x14c, task + 0x178);
+    c.node_init(place, Class::Vec, f.roots[0]);
+    c.node_init(scale, Class::Vec, f.roots[0]);
+    c.set_vec(scale + 0x1c, [1.0, 1.0, 1.0, size]);
+    c.std_mat_init(mat, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    let h = c.u32(chr + 0x54);
+    let at = c.h.api.as_deref().map_or([0.0; 4], |api| {
+        let p = api.chr_point(h, 0x11);
+        let slot = first as u8;
+        let floats = matches!(api.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c);
+        let y = if grounded && !floats && api.height_mode(slot) == 0 {
+            (f64::from(api.chr_ground(h)) - f64::from(0.2f32)) as f32
+        } else {
+            p[1]
+        };
+        [p[0], y, p[2], 1.0]
+    });
+    c.set_vec(place + 0x1c, at);
+    let group = c.eg.group;
+    c.part_init(part, f.roots[1], mat, group, f.env, 0);
+    for (i, se) in [f.tag + 0x40, f.tag + 0x78].into_iter().enumerate() {
+        c.se_init(se, f.roots[0], mat, f.parts_place, f.oef2, i as u32);
+        let fl = c.u32(se + 0x2c) | 1;
+        c.set_u32(se + 0x2c, fl);
+        c.set_u32(se + 0x30, 0);
+    }
+}
+
+/// Their job: the hits once their time is reached; then the task ends.
+fn strike(c: &mut Ctx, task: u32, o: u32) {
+    let t = c.f32(o + 0x2c4) + 0.033_333_335;
+    c.set_f32(o + 0x2c4, t);
+    if c.u16(o + 0x2c8) == 0 && strike_values(c.eg.layout.magic).0 <= t {
+        let attacker = c.u32(c.eg.layout.file.attacker) as u8;
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.set_damage_all(attacker, -5, 0);
+        }
+        c.item_remove(task);
+    }
 }
 
 /// The ready sequence (10006b90 in Fire, `n` the ready call's).
@@ -273,6 +342,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     let m = c.eg.layout.magic;
     if m == 76 && job == fire::JOB {
         return fire_bursts(c, task, data);
+    }
+    if c.eg.layout.dll == super::ego::Dll::Strike && job == STRIKE_JOB {
+        return strike(c, task, data);
     }
     if job == c.eg.layout.file.job {
         if let Some(v) = burst_a_values(m) {

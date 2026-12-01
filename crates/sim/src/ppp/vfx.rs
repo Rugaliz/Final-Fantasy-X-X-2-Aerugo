@@ -372,8 +372,9 @@ fn unknown_depth() -> f32 {
 pub struct Distortion {
     /// Which frame the copy is of, for this and every draw until another sets it: 0 this frame as it stands
     /// before the distortions, 1 the last one when it was done, 2 to 4 the one before the first distortion of a
-    /// run of them, past 4 whatever the copy holds.
-    pub mode: u8,
+    /// run of them, past 4 whatever the copy holds (none: as set
+    /// before).
+    pub mode: Option<u8>,
     /// Drawn with the frame's distortions, after every other effect (else among the others).
     pub last: bool,
 }
@@ -1755,7 +1756,7 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
         }
         packet += 0x10 + count * 0x14;
     }
-    let distortion = Distortion { mode: d.mode, last: !distorts_among_effects(s.magic, d.kind) };
+    let distortion = Distortion { mode: Some(d.mode), last: !distorts_among_effects(s.magic, d.kind) };
     let drawn = if one { 1 } else { 4 };
     segments
         .into_iter()
@@ -1798,7 +1799,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
 /// nothing while the middle is off the remaster's frame.
 pub fn shape_distortion(d: &ShapeDistortDraw, s: &Scene) -> Mesh {
     let own = s.map_part.is_none();
-    let distortion = Distortion { mode: d.mode, last: !(s.magic == 0x92 && own) };
+    let distortion = Distortion { mode: Some(d.mode), last: !(s.magic == 0x92 && own) };
     let key = (d.object, d.ref_index);
     let clip = apply4(&d.screen, d.place);
     let nearness = (1.0 / f64::from(clip[3])) as f32;

@@ -94,6 +94,7 @@ impl ShapeEntries {
                 RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Trail(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
+                RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
                 RenderCall::Destroy { object, ref_index } => {
@@ -179,6 +180,11 @@ impl ShapeEntries {
             }
             RenderCall::Trail(d) => {
                 vfx.push(crate::et::trail::mesh(d));
+                return;
+            }
+            RenderCall::Wave(d) => {
+                *alpha_scale = 256.0;
+                vfx.push(crate::et::wave::mesh(d, scene));
                 return;
             }
             // An emitter's first draw only makes its entry.
@@ -571,6 +577,7 @@ pub fn frame_draw(g: &mut FieldState) {
                 with_driver(g, |e, h| e.et_final(h));
             }
             Final::BrokenScreen { work, pc, face } => g.et.eternal_broken_screen(work, pc, face),
+            Final::Wave { work } => g.et.eternal_wave(work),
             Final::Flash { eternal: true, obj, pc } => g.et.eternal_flash(obj, pc),
             Final::Flash { eternal: false, obj, pc } => {
                 if let Some(e) = &g.effects.effect {

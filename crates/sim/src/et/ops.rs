@@ -4248,7 +4248,7 @@ fn colour_bytes(m: &Space, at: u32) -> [u8; 4] {
 
 /// op_rtp_w1 (7e9b50)(matrix, v): `v` (w 1) through the matrix, x / y / z over its w (each stored single), and all
 /// four × 16, whole.
-fn rtp_w1(mx: &Mat, v: [f32; 4]) -> [i32; 4] {
+pub(super) fn rtp_w1(mx: &Mat, v: [f32; 4]) -> [i32; 4] {
     let d = f64::from;
     let p = |c: usize| (d(v[2]) * d(mx[8 + c]) + d(v[1]) * d(mx[4 + c]) + d(v[0]) * d(mx[c])) as f32;
     let w = (d(mx[15]) + d(p(3))) as f32;

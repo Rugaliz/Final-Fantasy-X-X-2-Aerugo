@@ -217,6 +217,8 @@ pub const TARGET_LISTS: u32 = 0x7e90_0000;
 pub enum Dll {
     /// 0076 Fire.
     Fire,
+    /// One part at the first target (0078, 0079 Thunder; 0080, 0081 Water).
+    Strike,
     /// A file whose start adds one task (the job its own; 0405's shape).
     Task,
 }
@@ -227,6 +229,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let file = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
     let dll = match magic {
         76 => Dll::Fire,
+        78..=81 => Dll::Strike,
         // A task file whose job is ported.
         _ if file.task != 0
             && (super::ego_files::burst_a_values(magic).is_some()
@@ -1733,7 +1736,7 @@ impl Effect {
     pub(super) fn ego_start(&mut self, eg: &mut Ego, h: &mut Host, id: u32) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire => super::ego_files::fire_start(&mut c, id),
+            Dll::Fire | Dll::Strike => super::ego_files::fire_start(&mut c, id),
             Dll::Task => super::ego_files::task_start(&mut c, id),
         }
     }
@@ -1741,7 +1744,7 @@ impl Effect {
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Task => super::ego_files::ready(&mut c, 1),
+            Dll::Fire | Dll::Strike | Dll::Task => super::ego_files::ready(&mut c, 1),
         }
     }
 
@@ -1749,7 +1752,7 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Task => super::ego_files::draw(&mut c),
+            Dll::Fire | Dll::Strike | Dll::Task => super::ego_files::draw(&mut c),
         }
     }
 }

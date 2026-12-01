@@ -15,6 +15,7 @@ pub mod plane;
 pub mod radial_lines;
 pub mod status;
 pub mod trail;
+pub mod wave;
 
 use crate::ppp::Space;
 use crate::ppp::sdk::EffectApi;
@@ -187,6 +188,8 @@ pub enum Final {
     Instance(u16),
     /// The battle transition's faces (instance 0).
     BrokenScreen { work: u32, pc: u32, face: broken_screen::Face },
+    /// The wave transition's sheet (instance 0).
+    Wave { work: u32 },
     /// A screen flash of an object's colour (`eternal`: of instance 0).
     Flash { eternal: bool, obj: u32, pc: u32 },
 }

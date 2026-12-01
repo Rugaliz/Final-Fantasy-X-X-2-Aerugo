@@ -598,6 +598,8 @@ pub enum RenderCall {
     Threads(Box<ThreadsDraw>),
     /// A weapon's trail.
     Trail(Box<crate::et::trail::TrailDraw>),
+    /// The wave transition's sheet.
+    Wave(Box<crate::et::wave::WaveDraw>),
     /// A point light for the characters.
     PointLight(crate::field::point_lights::Request),
     /// What follows is the map effect's of this index.
