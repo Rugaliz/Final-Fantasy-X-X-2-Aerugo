@@ -329,7 +329,8 @@ impl FieldRenderer {
         }
     }
 
-    /// The event's 2D shapes (the credits) over a finished frame.
+    /// The event's 2D shapes (the credits) over a finished frame of `size` pixels, in its middle `area`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_2d_shapes(
         &mut self,
         vfs: &Vfs,
@@ -337,9 +338,10 @@ impl FieldRenderer {
         draws: &[aerugo_sim::field::shapes::ShapeDraw2d],
         dir: &str,
         size: (u32, u32),
+        area: (u32, u32),
         frame: &mut GameFrame,
     ) {
-        for m in self.vfx.draws_2d(vfs, renderer, &mut self.programs, draws, dir, size, frame) {
+        for m in self.vfx.draws_2d(vfs, renderer, &mut self.programs, draws, dir, size, area, frame) {
             if self.reported.insert(m.clone()) {
                 log::info!("game shaders: nothing supplies {m}");
             }

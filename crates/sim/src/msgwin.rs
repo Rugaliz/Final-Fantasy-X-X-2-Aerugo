@@ -285,10 +285,13 @@ pub fn place(
     }
 }
 
+/// The event of the title.
+pub const TITLE_EVENT: u16 = 0x17;
+
 /// The title's New Game / Load choice: the words are part of the title picture and the window's own text is only
 /// spaces, so the original places this one window apart (its event, and the script's position).
 pub fn is_title_choice(event: u16, x: i32, y: i32) -> bool {
-    event == 0x17 && (x, y) == (455, 199)
+    event == TITLE_EVENT && (x, y) == (455, 199)
 }
 
 /// The title choice's text goes to a fixed place, a unit above the window's (`spanish`: further left, its words are

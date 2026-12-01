@@ -52,7 +52,7 @@ struct Draw<'a, 'b> {
 pub fn draw(c: &mut Canvas, view: &ResultsView, font: MenuFont<'_>, time: f32) {
     let mut d = Draw { c, f: font, v: view, time };
     d.whole();
-    d.c.image_box(Image::MenuGround, 0.0, 0.0, 512.0, 416.0, [0.0, 0.0, 1920.0 / 2048.0, 1.0], PLAIN, PLAIN);
+    d.c.cover(Image::MenuGround, [0.0, 0.0, 1920.0 / 2048.0, 1.0], PLAIN);
     for (i, row) in view.rows.iter().enumerate() {
         d.row(i, row);
     }
@@ -66,14 +66,20 @@ pub fn draw(c: &mut Canvas, view: &ResultsView, font: MenuFont<'_>, time: f32) {
     let alpha = ((FULL - view.fade) * 0x80) >> 12;
     let rgb = if view.white { 0x00ff_ffff } else { 0 };
     let shade = (alpha as u32) << 24 | rgb;
-    d.c.column_box([0.0, 0.0, 512.0, 416.0], shade, shade);
+    let window = d.c.window();
+    d.c.column_box(window, shade, shade);
     d.whole();
     c.finish();
 }
 
 impl Draw<'_, '_> {
     fn whole(&mut self) {
-        self.c.set_scissor(0.0, 0.0, 512.0, 416.0);
+        self.c.set_window_scissor();
+    }
+
+    /// How far what leaves the screen goes (further in a wider window).
+    fn out(&self) -> i32 {
+        0x200 + self.c.margin()[0].ceil() as i32
     }
 
     /// A part of the menus' frames (its 2048 × 1024 pixels) at a place in the menu's units.
@@ -117,9 +123,9 @@ impl Draw<'_, '_> {
     fn row(&mut self, i: usize, row: &RowView) {
         let offset = match row.place {
             Place::WaitingToCome | Place::Gone => return,
-            Place::Coming => ratio_back(row.value) * -0x200 / FULL,
+            Place::Coming => ratio_back(row.value) * -self.out() / FULL,
             Place::There | Place::WaitingToGo => 0,
-            Place::Going => (ratio(FULL - row.value) - FULL) * 0x200 / FULL,
+            Place::Going => (ratio(FULL - row.value) - FULL) * self.out() / FULL,
         };
         let x = hx(210.0) + offset as f32;
         let y = hy(i as f32 * 90.0 + 278.0);
@@ -188,7 +194,7 @@ impl Draw<'_, '_> {
         } else {
             (FULL - ratio(page.at)) * 5 / 4
         };
-        let offset = (way * 0x200 / FULL) as f32;
+        let offset = (way * self.out() / FULL) as f32;
         let top = 270.0;
         self.title([210.0, top - 86.0], -offset, title::ITEMS, 155.0);
         for (i, p) in self.v.items.iter().enumerate() {

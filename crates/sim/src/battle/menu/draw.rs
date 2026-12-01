@@ -196,14 +196,16 @@ impl Draw<'_, '_> {
     }
 
     fn whole(&mut self) {
-        self.c.set_scissor(0.0, 0.0, 512.0, 416.0);
+        self.c.set_window_scissor();
     }
 
-    /// A window's item plates coming in from the left, three rows of them.
+    /// A window's item plates coming in from the screen's left edge, three rows of them.
     fn rows_in(&mut self, top: f32, lit: bool, mut t: f32) {
         let (u0, u1) = if lit { (438.0, 876.0) } else { (0.0, 438.0) };
+        // (The screen's edge is further out in a wider window.)
+        let beyond = self.c.margin()[0] * 3.75;
         for row in 0..3 {
-            let x = ((t * 574.0) / 0.1 - 420.0).clamp(-420.0, 154.0);
+            let x = ((t * (574.0 + beyond)) / 0.1 - (420.0 + beyond)).clamp(-420.0 - beyond, 154.0);
             let y = row as f32 * 52.0;
             t -= 0.1;
             self.frame([x - 30.0, y + top, 480.0, 50.0], [u0, 0.0, u1, 50.0], white(96.0), white(96.0));
@@ -288,15 +290,17 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
 impl Draw<'_, '_> {
     /// The damage numbers.
     fn numbers(&mut self) {
+        let [mx, my] = self.c.margin().map(|m| m as i32);
         for n in &self.v.numbers {
             let Some(&(_, p)) = self.v.number_points.iter().find(|p| p.0 == n.slot) else { continue };
             let Some(p) = (self.s.project)(p) else { continue };
             let mut at = p.map(|v| v as i32);
             if n.inside {
-                at = [at[0].clamp(0x1b, 0x1e5), at[1].clamp(0x22, 0x187)];
+                at = [at[0].clamp(0x1b - mx, 0x1e5 + mx), at[1].clamp(0x22 - my, 0x187 + my)];
             }
             let (x, y) = (at[0] + i32::from(n.offset[0]), at[1] + i32::from(n.offset[1]));
-            if x + i32::from(n.size[0]) < 0 || x > 0x200 || y + i32::from(n.size[1]) < 0 || y > 0x1a0 {
+            let (right, bottom) = (x + i32::from(n.size[0]), y + i32::from(n.size[1]));
+            if right < -mx || x > 0x200 + mx || bottom < -my || y > 0x1a0 + my {
                 continue;
             }
             let (x, y) = (x as f32, y as f32);
@@ -630,9 +634,10 @@ impl Draw<'_, '_> {
             );
         }
         let mut t = w.age;
+        let out = ENTRY_W + self.c.margin()[0];
         for row in 0..3 {
             let y = row as f32 * 52.0;
-            let x = ((t * (hx(154.0) + ENTRY_W)) / 0.1 - ENTRY_W).clamp(-ENTRY_W, hx(154.0));
+            let x = ((t * (hx(154.0) + out)) / 0.1 - out).clamp(-out, hx(154.0));
             let plate = [0.0, 0.0, 438.0, 50.0];
             self.frame_at([x, hy(y + top), ENTRY_W, hy(50.0)], plate, white(96.0), white(96.0));
             let v = row as f32 * 53.0;
@@ -642,7 +647,7 @@ impl Draw<'_, '_> {
                 white(64.0),
                 white(64.0),
             );
-            let x = ((hx(154.0) + ENTRY_W * 2.0) * t / 0.1 - ENTRY_W).clamp(-ENTRY_W, hx(154.0) + ENTRY_W);
+            let x = ((hx(154.0) + ENTRY_W + out) * t / 0.1 - out).clamp(-out, hx(154.0) + ENTRY_W);
             self.frame_at([x, hy(y + top), ENTRY_W, hy(50.0)], plate, white(96.0), white(96.0));
             t -= 0.1;
         }

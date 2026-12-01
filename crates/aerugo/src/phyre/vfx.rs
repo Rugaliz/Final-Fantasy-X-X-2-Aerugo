@@ -114,7 +114,7 @@ impl VfxRenderer {
         }
     }
 
-    /// The event's 2D shapes (the credits) over the finished frame, as the remaster's 2D effect pass draws them:
+    /// The event's 2D shapes (the credits) over the finished frame (in its middle `area`), as the remaster's 2D effect pass draws them:
     /// each piece a quad (corners ÷ 15 × height ÷ 416), coloured by its bytes ÷ 256 times the slot's ÷ 128
     /// (alpha by 1/256), placed by the slot's matrix (x × width ÷ 512 − width ÷ 2, y × height ÷ 416 −
     /// height ÷ 2; at full scale from 720 lines up, kept inside 85 % of the screen), with the event's texture
@@ -128,9 +128,10 @@ impl VfxRenderer {
         draws: &[aerugo_sim::field::shapes::ShapeDraw2d],
         dir: &str,
         size: (u32, u32),
+        area: (u32, u32),
         frame: &mut GameFrame,
     ) -> Vec<String> {
-        let (w, h) = (size.0 as f32, size.1 as f32);
+        let (w, h) = (area.0 as f32, area.1 as f32);
         let k = h / 416.0;
         let mut set_target = true;
         let mut missing = Vec::new();
@@ -149,7 +150,7 @@ impl VfxRenderer {
             m.y_axis.y = d.scale[1];
             m.w_axis.x = d.place[0] * (w / 512.0) - w * 0.5;
             m.w_axis.y = d.place[1] * k - h * 0.5;
-            if size.1 > 0x2cf && d.scale == [1.0, 1.0] && !corners.is_empty() {
+            if area.1 > 0x2cf && d.scale == [1.0, 1.0] && !corners.is_empty() {
                 let all = corners.iter().flatten();
                 let lo_y = all.clone().map(|v| v[1]).fold(f32::MAX, f32::min) + m.w_axis.y;
                 let hi_y = all.clone().map(|v| v[1]).fold(f32::MIN, f32::max) + m.w_axis.y;
@@ -169,12 +170,12 @@ impl VfxRenderer {
                 }
             }
             let projection = Mat4::from_cols_array(&[
-                2.0 / w,
+                2.0 / size.0 as f32,
                 0.0,
                 0.0,
                 0.0,
                 0.0,
-                -2.0 / h,
+                -2.0 / size.1 as f32,
                 0.0,
                 0.0,
                 0.0,
@@ -250,7 +251,7 @@ impl VfxRenderer {
                     Some(ImageRef::Texture(tex)),
                     super::model::d3d_sampler(&linear_sampler(false), ANISOTROPY),
                     &value,
-                    [0.0, 0.0, w, h, 0.0, 1.0],
+                    [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0],
                     &mut frame.transient,
                     &mut missing,
                 ) {

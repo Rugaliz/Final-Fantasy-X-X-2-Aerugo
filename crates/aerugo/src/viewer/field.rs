@@ -1809,6 +1809,8 @@ impl FieldView {
             frame_started,
         );
         if let Some(mut frame) = built {
+            // The 2D layer keeps its 16:9 frame in the middle of a window of another shape.
+            let area = centred_16_9(px);
             // The event's 2D shapes (the credits), from the event's texture folder.
             let shapes = &layer2d.shapes;
             if !shapes.is_empty() {
@@ -1818,7 +1820,7 @@ impl FieldView {
                     .map(|(_, rest)| rest.rsplit_once('/').map_or(rest, |(d, _)| d))
                     .map(|d| format!("ffx_data/gamedata/ps3data/event/{d}/tex/d3d11"))
                     .unwrap_or_default();
-                s.phyre.draw_2d_shapes(vfs, renderer, shapes, &dir, px, &mut frame);
+                s.phyre.draw_2d_shapes(vfs, renderer, shapes, &dir, px, area, &mut frame);
             }
             if self.game {
                 let lang = self.lang;
@@ -1833,12 +1835,6 @@ impl FieldView {
                 });
                 if let Some(font) = font.as_ref() {
                     let picture = shown_prebg(layer2d, &s.prebg);
-                    // The 2D layer over a pre-rendered picture keeps the picture's shape in the middle of a wider
-                    // or taller window; elsewhere it covers the window.
-                    let area = match picture.is_empty() {
-                        true => px,
-                        false => centred_16_9(px),
-                    };
                     if !picture.is_empty() && layer2d.player_body {
                         static ONCE: std::sync::Once = std::sync::Once::new();
                         ONCE.call_once(|| {
@@ -1865,9 +1861,10 @@ impl FieldView {
                             let hd = scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
                             let clip = scene.projection * hd;
                             let (hw, hh) = (px.0 as f32 * 0.5, px.1 as f32 * 0.5);
+                            let (fw, fh) = (area.0 as f32 * 0.5, area.1 as f32 * 0.5);
                             (clip.w > 0.0).then(|| {
-                                let x = (clip.x / clip.w * hw).trunc() / (hw / 256.0) + 256.0;
-                                let y = (-clip.y / clip.w * hh).trunc() / (hh / 208.0) + 208.0;
+                                let x = (clip.x / clip.w * hw).trunc() / (fw / 256.0) + 256.0;
+                                let y = (-clip.y / clip.w * hh).trunc() / (fh / 208.0) + 208.0;
                                 [x, y]
                             })
                         },
@@ -2029,9 +2026,13 @@ fn shown_prebg<'a>(layer2d: &crate::snapshot::Layer2dSnapshot, prebg: &'a [PreBg
     layers
 }
 
-/// The size of the largest 16:9 rectangle in a `px` window, in whole pixels.
+/// The size of the largest 16:9 rectangle in the middle of a `px` window, in whole pixels (and with whole pixels on both
+/// its sides).
 fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
-    (px.0.min((px.1 * 16).div_ceil(9)), px.1.min((px.0 * 9).div_ceil(16)))
+    let even = |of: u32, all: u32| of - (all - of) % 2;
+    let w = px.0.min((px.1 * 16).div_ceil(9));
+    let h = px.1.min((px.0 * 9).div_ceil(16));
+    (even(w, px.0).max(1), even(h, px.1).max(1))
 }
 
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
@@ -2052,16 +2053,19 @@ fn message_canvas(
     project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>,
 ) -> (aerugo_sim::ui2d::Canvas, Vec<usize>) {
     use aerugo_sim::msgwin;
-    let mut canvas = aerugo_sim::ui2d::Canvas::new();
+    let mut canvas = aerugo_sim::ui2d::Canvas::in_window(px, window);
     let mut drawn = Vec::new();
-    let half_w = aerugo_sim::ui2d::HD_W / 2.0 * window.0 as f32 / px.0 as f32;
+    let title = layer2d.event == msgwin::TITLE_EVENT;
     // (They go under the windows; the remaster draws them first, into its prerender scene.)
     for q in picture {
         let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
         let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
         let [mx, my] = l.moved.map(|v| v as f32);
         let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, half_w);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, title);
+    }
+    if !picture.is_empty() && !title {
+        canvas.black_margins();
     }
     let metrics = msgwin::Metrics::new(px.0, px.1);
     // The battle's screen.
