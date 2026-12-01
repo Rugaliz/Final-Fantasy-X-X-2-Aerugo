@@ -211,6 +211,75 @@ impl Scene {
     }
 }
 
+/// A scene's own camera, in the game's units, and its vertical field of view (degrees) before the remaster takes it
+/// for its 4:3 frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneCamera {
+    pub eye: [f32; 3],
+    pub at: [f32; 3],
+    pub up: [f32; 3],
+    pub fov: f32,
+}
+
+impl SceneCamera {
+    /// The remaster's vertical field of view (radians) for its 4:3 frame.
+    pub fn fov_y(&self) -> f32 {
+        2.0 * (0.75 * (self.fov * 0.5).to_radians().tan()).atan()
+    }
+}
+
+/// How far a pre-rendered picture is moved down over the screen (the part of its height the screen does not show).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Bias {
+    Fixed(f32),
+    /// After the player.
+    Player,
+}
+
+impl Bias {
+    /// The bias with the player's feet at `y` of the screen (−1 bottom, 1 top, before the crop).
+    pub fn of_player(y: f32) -> f32 {
+        (0.375 + y * 0.5).clamp(0.035, 0.295)
+    }
+}
+
+/// The title's maps (`titl00`, `titl01`).
+pub const TITLE_MAPS: [u32; 2] = [0xcbc, 0x199f];
+
+/// The maps with a 3D model whose picture is cropped all the same.
+const CROPPED_3D: [u32; 30] = [
+    0x159c, 0x9ce, 0xfd1, 0x37, 0xd88, 0xa5, 0xa3c, 0x2394, 0x16b1, 0x1e63, 0x8d7, 0x15ba, 0x1dfe, 0x11ee,
+    0xa27, 0x170a, 0x245b, 0x107, 0x1b3b, 0xe58, 0x2039, 0x605, 0x13c4, 0x20a7, 0x2114, 0x28e, 0x182b,
+    0x229d, 0xc58, 0x2470,
+];
+
+/// Whether the picture of a map shows 336 of its 448 rows (all of them else).
+pub fn cropped(map_id: u32, has_model: bool) -> bool {
+    !has_model || CROPPED_3D.contains(&map_id)
+}
+
+/// What the 3D scene is moved by besides the picture.
+pub fn scene_bias(map_id: u32) -> f32 {
+    match map_id {
+        0xec1 => 0.23,
+        0xc58 => -0.01,
+        _ => 0.0,
+    }
+}
+
+/// How a map's picture is moved while the player has a body (it stays as it is, at 0 from the map's load, without one).
+pub fn bias(map_id: u32, map: &str, scene: usize, event: u32, story: u16) -> Bias {
+    match map_id {
+        0x220 => Bias::Fixed(0.285),
+        0x11ee if matches!(story, 0x1e8 | 0x1ea) => Bias::Fixed(0.285),
+        0x1e63 if story == 0x194 => Bias::Fixed(0.285),
+        0x226d if event == 0x133 => Bias::Fixed(0.2),
+        // (A map that starts without following begins to once its second scene is shown.)
+        _ if map.contains("znkd12") && scene != 1 => Bias::Fixed(0.035),
+        _ => Bias::Player,
+    }
+}
+
 /// What the remaster's 2D layer `layer<i>` was told.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layer2d {
@@ -381,6 +450,15 @@ impl PreBg {
             }
             at = body + size * 0x10;
         }
+    }
+
+    /// The current scene's own camera, when it has one.
+    pub fn camera(&self) -> Option<SceneCamera> {
+        let s = self.scene()?;
+        let fov = s.f32(0xa8);
+        let units = s.f32(0xf4);
+        let v = |at: usize, k: f32| std::array::from_fn(|i| s.f32(at + i * 4) * k);
+        (fov != 0.0).then(|| SceneCamera { eye: v(0x68, units), at: v(0x78, units), up: v(0x88, 1.0), fov })
     }
 
     /// The scene step (once a frame after the scripts): the current scene's shakes and layers.
@@ -1026,6 +1104,24 @@ mod tests {
         l.set_u32(0x90, 0x100);
         let seen: Vec<u8> = (0..4).map(|_| l.animate().unwrap()[0]).collect();
         assert_eq!(seen, [1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn the_picture_follows_the_player() {
+        assert_eq!(Bias::of_player(0.0), 0.295);
+        assert_eq!(Bias::of_player(-1.0), 0.035);
+        assert!((Bias::of_player(-0.5) - 0.125).abs() < 1e-6);
+        assert_eq!(bias(0x1234, "znkd13", 0, 1, 0), Bias::Player);
+        assert_eq!(bias(0x1234, "znkd12", 0, 1, 0), Bias::Fixed(0.035));
+        assert_eq!(bias(0x1234, "znkd12", 1, 1, 0), Bias::Player);
+        assert!(cropped(0x1234, false) && !cropped(0x1234, true) && cropped(0x2470, true));
+    }
+
+    #[test]
+    fn scene_cameras_lens() {
+        // 50 degrees, for the 4:3 frame.
+        let c = SceneCamera { eye: [0.0; 3], at: [0.0; 3], up: [0.0; 3], fov: 50.0 };
+        assert!((c.fov_y() - 2.0 * (0.75f32 * 25f32.to_radians().tan()).atan()).abs() < 1e-6);
     }
 
     #[test]

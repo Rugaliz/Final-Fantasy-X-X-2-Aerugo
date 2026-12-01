@@ -104,6 +104,9 @@ pub struct CasterSource {
     pub shade: f32,
 }
 
+/// The pass the pre-rendered layers draw with.
+const PREBG_PASS: &str = "preTransparentATC";
+
 /// The face materials' texture parameters, layer by layer.
 const ANIM_SAMPLERS: [&str; 6] =
     ["AnimSampler", "AnimSampler2", "AnimSampler3", "AnimSampler4", "AnimSampler5", "AnimSampler6"];
@@ -138,6 +141,23 @@ fn runtime_texture(
     })
 }
 
+/// The layers of a pre-rendered background: their model, the scene shown, what each was told, their texture
+/// animations, and the projection of their 512 × 448 frame.
+#[derive(Clone, Copy)]
+pub struct PreBgDraw<'a> {
+    pub model: &'a str,
+    pub scene: usize,
+    pub layers: &'a [aerugo_sim::field::pre_bg::Layer2d],
+    pub animations: Option<&'a aerugo_sim::field::texture_animation::TextureAnimations>,
+    pub projection: Mat4,
+}
+
+/// The scene and layer numbers in the name of a layer's mesh (`scene<s>layer<l>Shape`).
+pub fn layer_of_mesh(name: &str) -> Option<(usize, usize)> {
+    let (s, l) = name.strip_prefix("scene")?.strip_suffix("Shape")?.split_once("layer")?;
+    Some((s.parse().ok()?, l.parse().ok()?))
+}
+
 /// What a frame draws: the map (drawn ten times its file size), plain models with their own placement (in the
 /// remaster's space) and characters.
 #[derive(Default)]
@@ -148,6 +168,8 @@ pub struct Objects<'a> {
     /// The map's texture animations (its materials' swap textures).
     pub texture_animations: Option<&'a aerugo_sim::field::texture_animation::TextureAnimations>,
     pub models: &'a [(&'a str, Mat4)],
+    /// The pre-rendered background's layers.
+    pub prebg: Option<PreBgDraw<'a>>,
     pub actors: &'a [ActorDraw<'a>],
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
@@ -585,7 +607,7 @@ impl FieldRenderer {
             }
         }
         // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
-        let mut transient: Vec<u8> = Vec::new();
+        let mut transient: Vec<u8> = vec![0; super::model::NO_STREAM_BYTES];
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -658,17 +680,12 @@ impl FieldRenderer {
                                 cloth_stream = Some(("Color", at, 16));
                                 cloth_world = Some(a.world * Mat4::from_cols_array(&matrix));
                             }
-                            // No frame of the cloth yet (a body's first draw): the stream is all zero, which
-                            // leaves every vertex skinned (the original clears the buffers before the cloth's
-                            // first frame, 8314c0). A model whose cloth could not be read was reported then.
+                            // No frame of the cloth (a body's first draw, or a part without cloth data): the stream
+                            // is all zero, which leaves every vertex skinned (the original clears the buffers
+                            // before the cloth's first frame, 8314c0, and a stream it does not bind reads as zeros).
+                            // A model whose cloth could not be read was reported then.
                             None => {
-                                let count = fseg.stream("Color").map_or(0, |c| c.count as usize);
-                                while !transient.len().is_multiple_of(16) {
-                                    transient.push(0);
-                                }
-                                let at = transient.len() as u64;
-                                transient.resize(transient.len() + count * 16, 0);
-                                cloth_stream = Some(("Color", at, 16));
+                                cloth_stream = Some(("Color", 0, 0));
                             }
                         }
                     }
@@ -752,6 +769,92 @@ impl FieldRenderer {
                         );
                         shadow_draws.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
+                }
+            }
+        }
+        // The pre-rendered layers: with the scene's depth (a layer stands where its z is in the scene's view), farthest
+        // first, before what is see-through.
+        if let Some(bg) = &objects.prebg
+            && self.model(vfs, renderer, bg.model)
+        {
+            let model = self.models[bg.model].as_ref().expect("loaded above");
+            let mut shown: Vec<(f32, usize, usize)> = Vec::new();
+            for (k, mesh) in model.meshes.iter().enumerate() {
+                let source = &model.model.meshes[mesh.source];
+                let Some((scene, layer)) = layer_of_mesh(&source.name) else { continue };
+                let on = bg.layers.get(layer).is_some_and(|l| !l.hidden && l.material_visible);
+                if scene == bg.scene && on {
+                    shown.push((source.bounds_min[2], layer, k));
+                }
+            }
+            shown.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, layer, k) in shown {
+                let mesh = &model.meshes[k];
+                let source = &model.model.meshes[mesh.source];
+                let told = &bg.layers[layer];
+                if told.scale.is_some_and(|s| (s.2, s.3) != (1.0, 1.0))
+                    && self.reported.insert(format!("prebg scale {}", bg.model))
+                {
+                    log::error!("GAP: a pre-rendered layer's scale is not drawn ({})", bg.model);
+                }
+                let [mx, my] = told.moved.map(|v| v as f32);
+                let world =
+                    Mat4::from_translation(Vec3::new(mx, my, 0.0)) * Mat4::from_cols_array(&source.world);
+                let object = object_values(world, Mat4::IDENTITY, bg.projection);
+                for seg in &mesh.segments {
+                    let fseg = &source.segments[seg.source];
+                    let Some(material) = source.materials.get(fseg.material as usize) else { continue };
+                    let Some(cluster) =
+                        aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                    else {
+                        continue;
+                    };
+                    let pass = match self.programs.has_pass(vfs, &cluster, PREBG_PASS, 0, 0) {
+                        true => PREBG_PASS.to_owned(),
+                        false => match self.programs.main_pass(vfs, model.game, material) {
+                            Some((pass, _)) => pass,
+                            None => continue,
+                        },
+                    };
+                    let colour = told.alpha.map(|a| {
+                        let c = material.value("MaterialColour").map(<[f32]>::to_vec).unwrap_or_default();
+                        let at = |k: usize| c.get(k).copied().unwrap_or(1.0);
+                        Value::Floats(vec![at(0), at(1), at(2), a as f32 / 128.0])
+                    });
+                    let values = |name: &str| {
+                        colour
+                            .clone()
+                            .filter(|_| name == "MaterialColour")
+                            .or_else(|| scene.value(name))
+                            .or_else(|| object(name))
+                    };
+                    let swap = bg
+                        .animations
+                        .and_then(|t| t.texture(&material.tex_anim_id))
+                        .and_then(|p| runtime_texture(&mut self.swaps, vfs, renderer, p));
+                    let overrides = Overrides {
+                        textures: swap
+                            .map(|h| ("TextureSampler", Some(ImageRef::Texture(h))))
+                            .into_iter()
+                            .collect(),
+                        ..Overrides::default()
+                    };
+                    let draws = segment_draws(
+                        vfs,
+                        renderer,
+                        &mut self.programs,
+                        model,
+                        mesh,
+                        seg,
+                        &pass,
+                        0,
+                        &values,
+                        anisotropy,
+                        viewport,
+                        &overrides,
+                        &mut missing,
+                    );
+                    ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                 }
             }
         }

@@ -68,6 +68,33 @@ impl SceneConstants {
         }
     }
 
+    /// Camera constants from a pre-rendered scene's own camera (eye, focus and up vector in game space), its vertical
+    /// field of view (radians) and its frame's shape, for a `width`×`height` frame.
+    pub fn scene_camera(
+        eye: Vec3,
+        focus: Vec3,
+        up: Vec3,
+        (fov_y, aspect): (f32, f32),
+        (width, height): (f32, f32),
+    ) -> SceneConstants {
+        let mut s = SceneConstants::camera(eye, focus, 0.0, width, height);
+        s.view = Mat4::look_at_rh(to_hd(eye), to_hd(focus), to_hd(up));
+        s.lens(fov_y, aspect);
+        s
+    }
+
+    /// Another lens: its vertical field of view (radians) and its frame's shape.
+    pub fn lens(&mut self, fov_y: f32, aspect: f32) {
+        self.projection = Mat4::perspective_rh(fov_y, aspect, NEAR, FAR);
+        self.projection_gl = Mat4::perspective_rh_gl(fov_y, aspect, NEAR, FAR);
+    }
+
+    /// The picture scaled and moved on the screen.
+    pub fn place(&mut self, m: Mat4) {
+        self.projection = m * self.projection;
+        self.projection_gl = m * self.projection_gl;
+    }
+
     /// Constants for a viewer camera given as a view-projection in the old convention (Vulkan clip space, y
     /// flipped, game space): the remaster's space takes it as its projection with no separate view, and no fog.
     pub fn from_view_proj(view_proj: Mat4, width: f32, height: f32) -> SceneConstants {

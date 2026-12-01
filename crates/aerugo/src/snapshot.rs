@@ -96,8 +96,15 @@ pub struct WindowSnapshot {
 pub struct Layer2dSnapshot {
     /// The event's number (the save image's word 0).
     pub event: u16,
-    /// The player has a body (what the pre-rendered picture moves after).
-    pub player_body: bool,
+    /// The player's place among the actors, when it has a body (what the pre-rendered picture moves after).
+    pub player: Option<usize>,
+    /// The pre-rendered picture: whether it shows (not behind a battle), its own camera, whether it is cropped to the
+    /// screen, how it moves, and its layers' texture animations.
+    pub prebg_on: bool,
+    pub prebg_camera: Option<aerugo_sim::field::pre_bg::SceneCamera>,
+    pub prebg_cropped: bool,
+    pub prebg_bias: Option<aerugo_sim::field::pre_bg::Bias>,
+    pub prebg_animations: Option<aerugo_sim::field::texture_animation::TextureAnimations>,
     pub prebg_scene: usize,
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
@@ -111,6 +118,7 @@ pub struct Layer2dSnapshot {
 impl Layer2dSnapshot {
     pub fn of(event: &Event) -> Layer2dSnapshot {
         let st = &event.state;
+        use aerugo_sim::field::pre_bg;
         let image = &event.vm.memory.global[0];
         let windows = st
             .windows
@@ -143,7 +151,18 @@ impl Layer2dSnapshot {
             .collect();
         Layer2dSnapshot {
             event: image.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
-            player_body: st.player.and_then(|p| st.actors.get(p)).is_some_and(|a| a.model.is_some()),
+            player: st.player.filter(|&p| st.actors.get(p).is_some_and(|a| a.model.is_some())),
+            prebg_on: event.running_battle().is_none(),
+            prebg_camera: st.pre_bg.camera(),
+            prebg_cropped: pre_bg::cropped(st.map_id, event.map_model.is_some()),
+            prebg_bias: st.player.filter(|&p| st.actors.get(p).is_some_and(|a| a.model.is_some())).map(
+                |_| {
+                    let story = image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                    let number = u32::from(st.scene.unwrap_or(0));
+                    pre_bg::bias(st.map_id, &st.pre_bg.map, st.pre_bg.current, number, story)
+                },
+            ),
+            prebg_animations: st.layer_animations.clone(),
             prebg_scene: st.pre_bg.current,
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,

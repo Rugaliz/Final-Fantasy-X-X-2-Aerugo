@@ -424,7 +424,17 @@ fn draw(
                 offset: 0,
                 stride: s.stride,
             }),
-            None => missing.push(format!("stream {}", e.stream)),
+            // A stream the segment does not have reads as zeros (Direct3D's unbound buffer): the frame's first bytes,
+            // for every vertex.
+            None => {
+                vertex_buffers.push(VertexBinding {
+                    slot: e.slot,
+                    buffer: BufferHandle::TRANSIENT,
+                    offset: 0,
+                    stride: 0,
+                });
+                missing.push(format!("stream {}", e.stream));
+            }
         }
     }
     GameDraw {
@@ -446,6 +456,9 @@ fn draw(
         stencil_ref: p.state.stencil_ref,
     }
 }
+
+/// The zero bytes a frame's own data starts with, for the streams a segment does not have.
+pub const NO_STREAM_BYTES: usize = 16;
 
 /// The scene pass a material draws in: its effect's `Opaque` or `Transparent` pass (whichever it has first).
 pub fn main_pass(vfs: &Vfs, game: aerugo_formats::Game, material: &Material) -> Option<(String, bool)> {

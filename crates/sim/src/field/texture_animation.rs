@@ -71,7 +71,8 @@ impl TextureAnimations {
     /// its asset header names any.
     pub fn load(vfs: &Vfs, map_model: &str) -> Option<TextureAnimations> {
         let dir = map_model.rsplit_once("/mdl/")?.0;
-        let name = dir.rsplit('/').next()?;
+        // (A map's 2D layers are a model of their own, in its folder `2d`.)
+        let name = dir.strip_suffix("/2d").unwrap_or(dir).rsplit('/').next()?;
         let header = vfs.read(&format!("{dir}/{name}.ahwin32")).ok()?;
         let (files, index) = asset_header(&String::from_utf8_lossy(&header), "textureAnimation");
         let index = index?;
@@ -127,6 +128,21 @@ impl TextureAnimations {
             a.playing = false;
             if (frame as usize) < a.frames.len() {
                 a.frame = frame;
+            }
+        }
+    }
+
+    /// A 2D layer's animation: whether it plays by itself, and the frame it is told to show.
+    pub fn set_layer(&mut self, scene: usize, layer: usize, auto: bool, frame: Option<u32>) {
+        let prefix = format!("{scene}_{layer}_");
+        let Some(name) = self.materials.iter().find(|m| m.starts_with(&prefix)) else { return };
+        if let Some(a) = self.animations.iter_mut().find(|a| a.name == *name) {
+            a.playing = auto;
+            if let Some(f) = frame {
+                a.playing = false;
+                if (f as usize) < a.frames.len() {
+                    a.frame = f;
+                }
             }
         }
     }
@@ -195,6 +211,27 @@ mod tests {
         t.set_frame("n", 0);
         t.update(1.0);
         assert_eq!((t.animations[0].frame, t.texture("n")), (0, Some("a")));
+    }
+
+    #[test]
+    fn layers_take_their_frames() {
+        let anim = |name: &str| TextureAnimation {
+            name: name.into(),
+            interval: 0.5,
+            frames: vec![0, 1, 2],
+            elapsed: 0.0,
+            frame: 0,
+            playing: true,
+        };
+        let mut t = TextureAnimations {
+            textures: vec!["a".into(), "b".into(), "c".into()],
+            animations: vec![anim("0_1_64_64"), anim("0_10_64_64")],
+            materials: vec!["0_1_64_64".into(), "0_10_64_64".into()],
+        };
+        t.set_layer(0, 10, false, Some(2));
+        t.set_layer(0, 1, true, None);
+        t.update(1.0);
+        assert_eq!((t.texture("0_10_64_64"), t.texture("0_1_64_64")), (Some("c"), Some("b")));
     }
 
     /// znkd10: thirty swap textures before its animation file, and the animation its water material names.

@@ -1598,7 +1598,14 @@ impl FieldView {
             blended.blend_from(&p.scene, alpha);
         }
         let snap = &blended;
-        let (cam_eye, cam_focus) = (view.eye, view.focus);
+        // A pre-rendered background's picture (the title's is drawn flat, with the 2D layer).
+        let title = aerugo_sim::field::pre_bg::TITLE_MAPS.contains(&snap.map_id);
+        let backdrop = map_layers.as_deref().filter(|_| self.game && layer2d.prebg_on && !title);
+        let own_camera = backdrop.and(layer2d.prebg_camera);
+        let (cam_eye, cam_focus) = match own_camera {
+            Some(c) => (Some(c.eye), Some(c.at)),
+            None => (view.eye, view.focus),
+        };
         // The game screen shows the scene's camera; the orbit camera only stands in until a script sets one.
         if self.game {
             self.camera_mode = if cam_eye.is_some() && cam_focus.is_some() {
@@ -1620,6 +1627,18 @@ impl FieldView {
         // Everything is drawn with the remaster's own shaders: the game screen's script camera as the original's,
         // the viewer's other cameras through their view-projection.
         let mut scene = match (self.game, self.camera_mode, cam_eye, cam_focus) {
+            (true, CameraMode::Script, Some(eye), Some(focus)) if own_camera.is_some() => {
+                let c = own_camera.expect("checked");
+                let wide = drawn_px.0 as f32 / drawn_px.1.max(1) as f32;
+                let shape = if layer2d.prebg_cropped { 4.0 / 3.0 } else { wide };
+                crate::phyre::scene::SceneConstants::scene_camera(
+                    Vec3::from(eye),
+                    Vec3::from(focus),
+                    Vec3::from(c.up),
+                    (c.fov_y(), shape),
+                    (drawn_px.0 as f32, drawn_px.1 as f32),
+                )
+            }
             (true, CameraMode::Script, Some(eye), Some(focus)) => {
                 crate::phyre::scene::SceneConstants::camera(
                     Vec3::from(eye),
@@ -1631,6 +1650,61 @@ impl FieldView {
             }
             _ => crate::phyre::scene::SceneConstants::from_view_proj(view_proj, px.0 as f32, px.1 as f32),
         };
+        // The picture's crop, on it and on the 3D scene.
+        let frame = centred_16_9(px);
+        let fill = picture.fill_backgrounds && px.0 > frame.0;
+        // (A picture with no camera, a logo: the layers need only a depth.)
+        let camera_set = matches!((cam_eye, cam_focus), (Some(eye), Some(focus)) if eye != focus);
+        let backdrop_projection = backdrop.map(|_| {
+            if !camera_set {
+                scene = crate::phyre::scene::SceneConstants::camera(
+                    Vec3::ZERO,
+                    Vec3::Z,
+                    0.0,
+                    drawn_px.0 as f32,
+                    drawn_px.1 as f32,
+                );
+            }
+            if layer2d.prebg_cropped && own_camera.is_none() && self.camera_mode == CameraMode::Script {
+                scene.lens(field_fov_y(snap.screen_distance), 4.0 / 3.0);
+            }
+            let player = layer2d.player.and_then(|p| view.actors.get(p)).map(|a| {
+                let p = scene.projection * scene.view * glam::Vec4::new(-a.0[0], -a.0[1], a.0[2], 1.0);
+                p.y / p.w
+            });
+            use aerugo_sim::field::pre_bg::{Bias, scene_bias};
+            let bias = match (layer2d.prebg_bias, player) {
+                (Some(Bias::Fixed(b)), _) => b,
+                (Some(Bias::Player), Some(y)) => Bias::of_player(y),
+                _ => 0.0,
+            };
+            let window = [px.0 as f32, px.1 as f32];
+            let frame = [frame.0 as f32, frame.1 as f32];
+            let placed = |bias: f32| backdrop_place(layer2d.prebg_cropped, bias, fill, frame, window);
+            if layer2d.prebg_cropped {
+                scene.place(placed(bias + scene_bias(snap.map_id)));
+            }
+            // The layers' 512 × 448 frame, y down.
+            let flat = Mat4::from_cols_array(&[
+                2.0 / 512.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -2.0 / 448.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                1.0,
+                0.5,
+                1.0,
+            ]);
+            placed(bias) * flat
+        });
         match settings.as_ref().filter(|_| self.game) {
             Some(set) => {
                 // The map's fog with what the scripts set (its limit stays 0, no fog, until they set one) and its
@@ -1816,6 +1890,15 @@ impl FieldView {
             map_poses: &geometry.map_poses,
             texture_animations: geometry.texture_animations.as_ref(),
             models: if no_camera { &[] } else { &layers },
+            prebg: backdrop.zip(backdrop_projection).map(|(model, projection)| {
+                crate::phyre::field::PreBgDraw {
+                    model,
+                    scene: layer2d.prebg_scene,
+                    layers: &layer2d.prebg_layers,
+                    animations: layer2d.prebg_animations.as_ref(),
+                    projection,
+                }
+            }),
             actors: if no_camera { &[] } else { &actors },
             vfx: if no_camera { &[] } else { &geometry.vfx },
             vfx_sort: aerugo_sim::ppp::vfx::sort_mode(geometry.magic, snap.map_id),
@@ -1866,19 +1949,12 @@ impl FieldView {
                     .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()))
                 });
                 if let Some(font) = font.as_ref() {
-                    let picture = shown_prebg(layer2d, &s.prebg);
-                    if !picture.is_empty() && layer2d.player_body {
-                        static ONCE: std::sync::Once = std::sync::Once::new();
-                        ONCE.call_once(|| {
-                            log::error!(
-                                "GAP: a pre-rendered picture's bias (how far it moves after the player) and the \
-                                 crop of the 3D scene over it are not ported"
-                            );
-                        });
-                    }
+                    let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
+                    let black = backdrop.is_some() && layer2d.prebg_cropped && !fill;
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,
+                        black,
                         font,
                         area,
                         px,
@@ -2067,6 +2143,18 @@ fn scaled(of: u32, percent: u32) -> u32 {
     ((u64::from(of) * u64::from(percent) + 50) / 100).clamp(1, 16384) as u32
 }
 
+/// Where a pre-rendered picture's clip space goes on the screen: 336 of its 448 rows over the `frame` (pixels) in the
+/// middle of the `window`, moved down by `bias` of its height when it is cropped (all of them else). With `fill` it
+/// covers a wider window, less of its height around the same middle.
+fn backdrop_place(cropped: bool, bias: f32, fill: bool, frame: [f32; 2], window: [f32; 2]) -> Mat4 {
+    let (tall, down) = if cropped { (4.0 / 3.0, 1.0 / 3.0 - 2.0 * bias) } else { (1.0, 0.0) };
+    let (x, y) = match cropped && fill {
+        true => (1.0, window[0] / frame[0]),
+        false => (frame[0] / window[0], frame[1] / window[1]),
+    };
+    Mat4::from_translation(Vec3::new(0.0, down * y, 0.0)) * Mat4::from_scale(Vec3::new(x, tall * y, 1.0))
+}
+
 /// The size of the largest 16:9 rectangle in the middle of a `px` window, in whole pixels (and with whole pixels on both
 /// its sides).
 fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
@@ -2086,6 +2174,7 @@ fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
 fn message_canvas(
     layer2d: &crate::snapshot::Layer2dSnapshot,
     picture: &[&PreBgQuad],
+    black_margins: bool,
     font: &aerugo_formats::ftc::Ftc,
     px: (u32, u32),
     window: (u32, u32),
@@ -2096,16 +2185,15 @@ fn message_canvas(
     use aerugo_sim::msgwin;
     let mut canvas = aerugo_sim::ui2d::Canvas::in_window(px, window);
     let mut drawn = Vec::new();
-    let title = layer2d.event == msgwin::TITLE_EVENT;
     // (They go under the windows; the remaster draws them first, into its prerender scene.)
     for q in picture {
         let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
         let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
         let [mx, my] = l.moved.map(|v| v as f32);
         let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, title);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, true);
     }
-    if !picture.is_empty() && !title {
+    if black_margins {
         canvas.black_margins();
     }
     let metrics = msgwin::Metrics::new(px.0, px.1);

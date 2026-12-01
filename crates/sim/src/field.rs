@@ -1216,6 +1216,8 @@ pub struct FieldState {
     pub map_clock: u32,
     /// The remaster's texture animations of the map (its materials' swap textures).
     pub texture_animations: Option<texture_animation::TextureAnimations>,
+    /// The same of its 2D layers.
+    pub layer_animations: Option<texture_animation::TextureAnimations>,
     /// The field light characters are lit by (reset at every event start, set by native 4013).
     pub lights: FieldLights,
     /// What the fog natives set over the map's scene fog.
@@ -3821,6 +3823,13 @@ impl Event {
         {
             let st = &mut self.state;
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
+            if let Some(t) = &mut st.layer_animations {
+                let scene = st.pre_bg.current;
+                for (i, l) in st.pre_bg.remaster.iter().enumerate() {
+                    t.set_layer(scene, i, l.auto, l.frame);
+                }
+                t.update(1.0 / 30.0);
+            }
         }
         self.state.update();
         self.state.cloth_step(&self.vm.memory.global[0]);
@@ -4652,6 +4661,7 @@ pub struct FieldMap {
     point_lights: point_lights::PointLights,
     hd_scene: Option<fog::HdScene>,
     texture_animations: Option<texture_animation::TextureAnimations>,
+    layer_animations: Option<texture_animation::TextureAnimations>,
     id: u32,
     ground: Option<std::sync::Arc<Ground>>,
     walk_mesh: Option<walk_mesh::WalkMesh>,
@@ -4896,6 +4906,7 @@ impl FieldState {
             .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
             .map(|s| fog::HdScene::from_settings(&s));
         self.texture_animations = model.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
+        self.layer_animations = layers.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         let Some((d, path)) = package else { return };
         self.map_id = map_id(&path);
         self.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
@@ -4924,6 +4935,7 @@ impl FieldState {
             point_lights: std::mem::take(&mut self.point_lights),
             hd_scene: self.hd_scene.take(),
             texture_animations: self.texture_animations.take(),
+            layer_animations: self.layer_animations.take(),
             id: self.map_id,
             ground: self.ground.take(),
             walk_mesh: self.walk_mesh.take(),
@@ -4945,6 +4957,7 @@ impl FieldState {
         self.point_lights = m.point_lights;
         self.hd_scene = m.hd_scene;
         self.texture_animations = m.texture_animations;
+        self.layer_animations = m.layer_animations;
         self.map_id = m.id;
         self.ground = m.ground;
         self.walk_mesh = m.walk_mesh;

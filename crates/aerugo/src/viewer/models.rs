@@ -248,6 +248,7 @@ impl ModelBrowser {
                 map_poses: &[],
                 texture_animations: None,
                 models: &[],
+                prebg: None,
                 actors: &actors,
                 vfx: &[],
                 vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
