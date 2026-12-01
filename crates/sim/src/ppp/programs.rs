@@ -2452,26 +2452,8 @@ fn ke_lns_lp_restart(r: &mut Run, o: u32, rf: u32) {
 /// distance on the screen over key u16 +0x10: modes key +0x12 / +0x13 for x / y: 1 the fade, 2 one plus the
 /// ratio) and by the part's scale, coloured by the key's bytes +8..+0xb times the part's and the light's alpha.
 fn ke_lns_fls(r: &mut Run, o: u32, key: u32, rf: u32) {
-    let (wa, wb) = works(r, rf);
-    let a = at(o, wa);
-    if r.m.u32(key) == r.m.u32(o + 0xc) {
-        r.m.set_u32(a, at(o, wb));
-        let n = r.m.u32(key + 4);
-        if n == 0xffff {
-            r.m.set_u32(a + 4, 0);
-        } else {
-            let entry = r.env.lists[1].wrapping_add(4 * n);
-            if r.m.u32(a + 4) != entry {
-                r.m.set_u32(a + 4, entry);
-                let shape = r.m.u32(entry);
-                r.m.set_u16(a + 8, r.m.u16(shape + 0x12));
-                r.m.set_u8(a + 0xa, 0);
-            }
-        }
-    }
-    let pc = r.part_colour;
-    let ch = |i: usize, b: u32| ((u32::from(pc[i]) * u32::from(r.m.u8(key + b))) >> 12) as u8;
-    let colour = [ch(0, 8), ch(1, 9), ch(2, 0xa), ch(3, 0xb)];
+    let a = lens_key(r, o, key, rf);
+    let colour = lens_colour(r, key);
     r.m.set_u8(a + 0xb, r.ref_index as u8);
     let id = r.m.u8(a + 0xb) as i8 as i32 as u32;
     let lp = r.m.u32(a);
@@ -2505,26 +2487,8 @@ fn ke_lns_fls(r: &mut Run, o: u32, key: u32, rf: u32) {
         m[4 + c] *= ps[1];
     }
     let alpha = (f32::from(colour[3]) * r.m.f32(lp + 0x7c) * fade).round_ties_even() as i32 as u8;
-    // The shape's frame step (by 0x200 a frame) before the draw.
     let shape = r.m.u32(entry);
-    let frame = u32::from(r.m.u8(a + 0xa));
-    let rec = shape + frame * 8;
-    let t = r.m.u16(a + 8).wrapping_add(0x200);
-    r.m.set_u16(a + 8, t);
-    let dur = r.m.u16(rec + 0x12) as i16;
-    if dur <= t as i16 {
-        r.m.set_u16(a + 8, t.wrapping_sub(dur as u16));
-        let f = r.m.u8(a + 0xa).wrapping_add(1);
-        r.m.set_u8(a + 0xa, f);
-        if (r.m.u16(shape + 6) as i16) <= i16::from(f) {
-            r.m.set_u16(a + 8, 0);
-            if r.m.u8(rec + 0x14) & 0x80 != 0 {
-                r.m.set_u8(a + 0xa, 0);
-            } else {
-                r.m.set_u8(a + 0xa, f.wrapping_sub(1));
-            }
-        }
-    }
+    lens_shape_step(r, shape, a + 8);
     let frame = u32::from(r.m.u8(a + 0xa));
     let (_, blend) = shape_frame(r, shape, frame);
     let draw = super::ShapeDraw {
@@ -2549,6 +2513,255 @@ fn ke_lns_fls_init(r: &mut Run, o: u32, rf: u32) {
     let a = at(o, wa);
     r.m.set_u32(a, super::SCRATCH_VECTOR);
     r.m.set_u32(a + 4, 0);
+}
+
+/// The lens draws' shape animation (a timer and the frame after it), one step on (0x200 a frame).
+fn lens_shape_step(r: &mut Run, shape: u32, at: u32) {
+    let frame = u32::from(r.m.u8(at + 2));
+    let rec = shape + frame * 8;
+    let t = r.m.u16(at).wrapping_add(0x200);
+    r.m.set_u16(at, t);
+    let dur = r.m.u16(rec + 0x12) as i16;
+    if dur <= t as i16 {
+        r.m.set_u16(at, t.wrapping_sub(dur as u16));
+        let f = r.m.u8(at + 2).wrapping_add(1);
+        r.m.set_u8(at + 2, f);
+        if (r.m.u16(shape + 6) as i16) <= i16::from(f) {
+            r.m.set_u16(at, 0);
+            if r.m.u8(rec + 0x14) & 0x80 != 0 {
+                r.m.set_u8(at + 2, 0);
+            } else {
+                r.m.set_u8(at + 2, f.wrapping_sub(1));
+            }
+        }
+    }
+}
+
+/// A lens draw's work on its key's time: the light (the second work) and the shape of key +4 (none for 0xffff), its
+/// animation from its start when it changes.
+fn lens_key(r: &mut Run, o: u32, key: u32, rf: u32) -> u32 {
+    let (wa, wb) = works(r, rf);
+    let a = at(o, wa);
+    if r.m.u32(key) == r.m.u32(o + 0xc) {
+        r.m.set_u32(a, at(o, wb));
+        let n = r.m.u32(key + 4);
+        if n == 0xffff {
+            r.m.set_u32(a + 4, 0);
+        } else {
+            let entry = r.env.lists[1].wrapping_add(4 * n);
+            if r.m.u32(a + 4) != entry {
+                r.m.set_u32(a + 4, entry);
+                let shape = r.m.u32(entry);
+                r.m.set_u16(a + 8, r.m.u16(shape + 0x12));
+                r.m.set_u8(a + 0xa, 0);
+            }
+        }
+    }
+    a
+}
+
+/// A lens draw's colour: the key's bytes +8..+0xb times the part's.
+fn lens_colour(r: &Run, key: u32) -> [u8; 4] {
+    std::array::from_fn(|i| {
+        ((u32::from(r.part_colour[i]) * u32::from(r.m.u8(key + 8 + i as u32))) >> 12) as u8
+    })
+}
+
+/// The light a lens draw follows (none: no light, no shape, or the light is not seen) and its shape's entry.
+fn lens_light(r: &Run, a: u32) -> Option<(u32, u32)> {
+    let (lp, entry) = (r.m.u32(a), r.m.u32(a + 4));
+    (lp != super::SCRATCH_VECTOR && entry != 0 && r.m.f32(lp + 0x7c) != 0.0).then_some((lp, entry))
+}
+
+/// The light's place in the camera's space as the lens draws take it: a light that does not face its own way is at
+/// its object's place from the camera's.
+fn lens_place(r: &Run, lp: u32) -> [f32; 3] {
+    std::array::from_fn(|i| r.m.f32(lp + 0x80 + 4 * i as u32) + r.camera_pos[i])
+}
+
+fn lens_shape_draw(r: &mut Run, o: u32, a: u32, entry: u32, colour: [u8; 4], matrix: Mat) {
+    let shape = r.m.u32(entry);
+    lens_shape_step(r, shape, a + 8);
+    r.m.set_u8(a + 0xb, r.ref_index as u8);
+    let frame = u32::from(r.m.u8(a + 0xa));
+    let (_, blend) = shape_frame(r, shape, frame);
+    r.render.push(super::RenderCall::Shape(Box::new(super::ShapeDraw {
+        object: o,
+        ref_index: r.m.u8(a + 0xb) as i8 as i32 as u32,
+        entry,
+        shape,
+        frame,
+        flags: 0,
+        colour,
+        matrix,
+        work_matrix: None,
+        create: Some(blend_state(blend) | 0x800),
+        path3: false,
+        age: 0,
+    })));
+}
+
+/// PppKeLnsArnd: the shape on the light itself (its halo), scaled by key +0xc and the part's scale, its alpha times
+/// the light's.
+fn ke_lns_arnd(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let a = lens_key(r, o, key, rf);
+    let mut colour = lens_colour(r, key);
+    let Some((lp, entry)) = lens_light(r, a) else { return };
+    let mut m = if r.m.u8(lp + 0x8f) == 0 {
+        let mut t = IDENTITY_M;
+        t[12..15].copy_from_slice(&lens_place(r, lp));
+        t
+    } else {
+        get_mat(r, lp)
+    };
+    let size = r.m.f32(key + 0xc);
+    m[0] *= size;
+    m[5] *= size;
+    for c in 0..4 {
+        for row in 0..3 {
+            m[row * 4 + c] *= r.part_scale[row];
+        }
+    }
+    colour[3] = (f32::from(colour[3]) * r.m.f32(lp + 0x7c)).round_ties_even() as i32 as u8;
+    lens_shape_draw(r, o, a, entry, colour, m);
+}
+
+/// PppKeLnsCrn: the shape turned towards the light on the screen (its corona), longer the farther the light is from
+/// the screen's middle: scaled by key +0xc times that distance over key u16 +0x10, its alpha by the distance over key
+/// u16 +0x12 (1 at most) and the light's.
+fn ke_lns_crn(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let a = lens_key(r, o, key, rf);
+    let mut colour = lens_colour(r, key);
+    let Some((lp, entry)) = lens_light(r, a) else { return };
+    let mut m: Mat = IDENTITY_M;
+    for (row, from) in [0x40, 0x50, 0x60, 0x30].into_iter().enumerate() {
+        m[row * 4..row * 4 + 4].copy_from_slice(&vec4(r, lp + from));
+    }
+    let far = r.m.f32(lp + 0xa4);
+    let k = (r.m.f32(key + 0xc) * far) / f32::from(r.m.u16(key + 0x10));
+    if r.m.u8(lp + 0x8f) == 0 {
+        m[12..15].copy_from_slice(&lens_place(r, lp));
+    }
+    for c in 0..4 {
+        m[c] = m[c] * -k * r.part_scale[0];
+        m[4 + c] = m[4 + c] * k * r.part_scale[1];
+        m[8 + c] *= r.part_scale[2];
+    }
+    let fade = far / f32::from(r.m.u16(key + 0x12));
+    let fade = if 1.0 < fade { 1.0 } else { fade };
+    colour[3] = (f32::from(colour[3]) * r.m.f32(lp + 0x7c) * fade).round_ties_even() as i32 as u8;
+    lens_shape_draw(r, o, a, entry, colour, m);
+}
+
+/// PppKeLnsClm's pieces, and where their work is: each a timer, a frame and its size (0 to 1, from the key's seed).
+const COLUMN: u32 = 4;
+const COLUMN_PIECE: u32 = 0x10;
+
+fn ke_lns_clm_init(r: &mut Run, o: u32, rf: u32) {
+    let (wa, _) = works(r, rf);
+    let a = at(o, wa);
+    r.m.set_u32(a, super::SCRATCH_VECTOR);
+    r.m.set_u32(a + 4, 0);
+    r.m.set_u8(a + 8, COLUMN as u8);
+    r.m.set_u8(a + 9, 0);
+}
+
+/// PppKeLnsClm: four shapes along the line from the light across the screen's middle (its column of ghosts): the
+/// first key +0x10 along it, each a step of key +0x12 times its size on; scaled by key +0xc, their size, the light's
+/// and the part's scale; their alpha by their size, the light's and how far it is from the middle (past its near
+/// margin, over key u16 +0x14; key +0x17: the nearer the stronger). All in the object's one entry.
+fn ke_lns_clm(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb) = works(r, rf);
+    let a = at(o, wa);
+    if r.m.u32(key) == r.m.u32(o + 0xc) {
+        r.m.set_u32(a, at(o, wb));
+        let n = r.m.u32(key + 4);
+        if n == 0xffff {
+            r.m.set_u32(a + 4, 0);
+        } else {
+            let entry = r.env.lists[1].wrapping_add(4 * n);
+            if r.m.u32(a + 4) != entry {
+                r.m.set_u32(a + 4, entry);
+                let shape = r.m.u32(entry);
+                let sized = r.m.u8(a + 9) & 1 != 0;
+                let mut seed = u16::from(r.m.u8(key + 0x16));
+                for i in 0..u32::from(r.m.u8(a + 8)) {
+                    let p = a + COLUMN_PIECE + 8 * i;
+                    r.m.set_u16(p, r.m.u16(shape + 0x12));
+                    r.m.set_u8(p + 2, 0);
+                    if !sized {
+                        seed = seed.wrapping_mul(0x80d).wrapping_add(7);
+                        r.m.set_f32(p + 4, f32::from(seed) / 65535.0);
+                    }
+                }
+                r.m.set_u8(a + 9, r.m.u8(a + 9) | 1);
+            }
+        }
+        r.m.set_u16(a + 0xa, r.m.u16(key + 0x12));
+        r.m.set_u16(a + 0xc, r.m.u16(key + 0x10));
+        r.m.set_u8(a + 0xe, r.m.u8(key + 0x17));
+    }
+    let mut colour = lens_colour(r, key);
+    r.m.set_u8(a + 0xf, r.ref_index as u8);
+    let Some((lp, entry)) = lens_light(r, a) else { return };
+    let mut m = if r.m.u8(lp + 0x8f) == 0 {
+        let mut t = IDENTITY_M;
+        t[14] = r.m.f32(lp + 0x88) + r.camera_pos[2];
+        t
+    } else {
+        get_mat(r, lp)
+    };
+    let mut at_xy = if r.m.u8(lp + 0x8f) == 0 { [r.camera_pos[0], r.camera_pos[1]] } else { [0.0; 2] };
+    let along = [r.m.f32(lp + 0x70), r.m.f32(lp + 0x74)];
+    let (step, first) = (f32::from(r.m.u16(a + 0xa) as i16), f32::from(r.m.u16(a + 0xc) as i16));
+    for i in 0..2 {
+        at_xy[i] += along[i] * first;
+    }
+    let mut share = r.m.f32(lp + 0xa4) - f32::from(r.m.u8(lp + 0x8e));
+    share = if share.is_nan() || share > 0.0 {
+        let v = share / (f32::from(r.m.u16(key + 0x14)) * r.m.f32(lp + 0x78));
+        if 1.0 < v { 1.0 } else { v }
+    } else {
+        0.0
+    };
+    if r.m.u8(a + 0xe) != 0 {
+        share = 1.0 - share;
+    }
+    let (size, light) = (r.m.f32(key + 0xc), r.m.f32(lp + 0x7c));
+    let (wide, high) = (r.m.f32(lp), r.m.f32(lp + 0x14));
+    let shape = r.m.u32(entry);
+    let alpha = f32::from(colour[3]);
+    let mut sprites = Vec::new();
+    for i in 0..u32::from(r.m.u8(a + 8)) {
+        let p = a + COLUMN_PIECE + 8 * i;
+        let own = r.m.f32(p + 4);
+        lens_shape_step(r, shape, p);
+        at_xy[0] += own * along[0] * step;
+        at_xy[1] += own * step * along[1];
+        colour[3] = ((own * 0.75 + 0.25) * alpha * light * share).round_ties_even() as i32 as u8;
+        if r.map_id == 0x482 {
+            colour[3] = 6;
+        }
+        m[0] = own * size * wide * r.part_scale[0];
+        m[5] = own * size * high * r.part_scale[1];
+        m[12..14].copy_from_slice(&at_xy);
+        sprites.push(super::FieldSprite {
+            frame: u16::from(r.m.u8(p + 2)),
+            colour,
+            matrix: m,
+            work_matrix: None,
+            slot: i,
+            age: 0,
+        });
+    }
+    r.render.push(super::RenderCall::ShapeField(Box::new(super::ShapeFieldDraw {
+        object: o,
+        ref_index: r.m.u8(a + 0xf) as i8 as i32 as u32,
+        shape,
+        flags: 0,
+        create: 0x80a,
+        sprites,
+    })));
 }
 
 /// The tails' position history: on the object's first frame every entry is its position (w 1); then the
@@ -3690,6 +3903,15 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(ke_lns_lp_restart),
             ..Program::default()
         },
+        "pppKeLnsArnd" => {
+            Program { name, second: Some(ke_lns_arnd), init: Some(ke_lns_fls_init), ..Program::default() }
+        }
+        "pppKeLnsCrn" => {
+            Program { name, second: Some(ke_lns_crn), init: Some(ke_lns_fls_init), ..Program::default() }
+        }
+        "pppKeLnsClm" => {
+            Program { name, second: Some(ke_lns_clm), init: Some(ke_lns_clm_init), ..Program::default() }
+        }
         "pppKeLnsFls" => {
             Program { name, second: Some(ke_lns_fls), init: Some(ke_lns_fls_init), ..Program::default() }
         }
