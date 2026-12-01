@@ -21,6 +21,7 @@ pub mod collision;
 pub mod effects;
 pub mod face;
 pub mod fog;
+pub mod footsteps;
 pub mod map_change;
 pub mod map_fx;
 pub mod map_objects;
@@ -1075,6 +1076,8 @@ pub struct FieldState {
     pub chr_globals: crate::chr::Globals,
     /// The positional sound slots.
     pub pos_sounds: pos_sound::PosSounds,
+    /// The event's step sounds.
+    pub footsteps: footsteps::Footsteps,
     /// The engine globals that outlive the event.
     pub globals: Globals,
     /// The effects' point lights, and what each worker's body takes from them.
@@ -1849,6 +1852,12 @@ impl FieldState {
             for e in &events {
                 if e.kind == 3 && e.id >> 8 == 4 {
                     self.set_face_pattern(w, i32::from(e.id & 0xFF));
+                }
+                if e.kind == 1
+                    && let Some(chr) = self.chrs.get_mut(w).and_then(Option::as_mut)
+                {
+                    // (A record's own sound is a battle's.)
+                    self.footsteps.motion_sound(&mut self.sound, chr, e.id);
                 }
             }
         }
@@ -3393,6 +3402,7 @@ impl Event {
         state.language_region = language_region(lang);
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
+        state.footsteps = footsteps::Footsteps::of(data.get(file_base as usize..).unwrap_or_default());
         let package = vpa.and_then(|p| Some((vfs.read(&p).ok()?, p)));
         if let Some((d, _)) = &package {
             state.pre_bg = pre_bg::PreBg::from_map_package(d, name.get(..6).unwrap_or(&name));
@@ -3504,6 +3514,16 @@ impl Event {
                     &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt),
                 );
                 battle.random = random;
+                for (slot, id) in std::mem::take(&mut battle.motion_sounds) {
+                    let Some(body) = battle.bodies.slots.get_mut(slot).and_then(Option::as_mut) else {
+                        continue;
+                    };
+                    let own = self.state.footsteps.motion_sound(&mut self.state.sound, &mut body.chr, id);
+                    // Ch_EffectOutWalk: the record's own sound, while it is shown.
+                    if let Some(n) = own {
+                        crate::battle::sounds::motion_play(battle, slot, n);
+                    }
+                }
                 // The bodies' cloth (the draw's set-up and the cloth job, after the batch).
                 let env = crate::chr::cloth::Env {
                     scene: u32::from(event),

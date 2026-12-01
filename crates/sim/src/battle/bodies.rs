@@ -1339,7 +1339,7 @@ pub fn read_monster(
 }
 
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
-/// (Ch_MotEvent): 5 the record's motion signal (7b74d0); sounds (1), the callback (2) and the texture
+/// (Ch_MotEvent): 5 the record's motion signal (7b74d0), 1 a sound (Ch_Sound); the callback (2) and the texture
 /// animations (3) are not ported.
 pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &mut dyn FnMut(&mut Bodies)) {
     // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
@@ -1364,7 +1364,7 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
                 log::trace!("battle: slot {slot:#x}'s motion signal {:#x}", e.id);
                 super::hits::motion_signal(b, slot, i32::from(e.id as i16), random, save)
             }
-            1 => log::trace!("battle: motion sound {:#x} of slot {slot:#x} (Ch_Sound) is not played", e.id),
+            1 => b.motion_sounds.push((slot, e.id)),
             2 => log::trace!("battle: the body's motion callback ({:#x}) is not ported", e.id),
             3 => log::trace!("battle: the body's texture animation {:#x} is not ported", e.id),
             _ => {}

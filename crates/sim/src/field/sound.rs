@@ -527,6 +527,14 @@ pub fn results_end(g: &mut FieldState) {
 /// 0102(n) reads a music (its wait is done once the frame is on time); 0104(n) plays it; 0188(frames) fades the
 /// current music out over that many frames (below 1: stops it) and starts a pending one.
 pub fn register(n: &mut Natives<FieldState>) {
+    // 015c(on): the steps' other tables.
+    n.register(
+        0x015C,
+        Native::result(|g, c| {
+            g.footsteps.other = c.stack.pop_int() != 0;
+            Value::Int(i32::from(g.footsteps.other))
+        }),
+    );
     n.register(
         0x0102,
         Native {

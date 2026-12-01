@@ -126,6 +126,7 @@ pub fn start(
         texts,
         field_calls: Vec::new(),
         sounds: Default::default(),
+        motion_sounds: Vec::new(),
         et_calls: Vec::new(),
         request_tables: None,
         monster_numbers: [0; 3],

@@ -446,6 +446,8 @@ pub struct Battle {
     /// The field calls the battle's scripts made (the stage's map), done by the field after the scripts.
     pub field_calls: Vec<FieldCall>,
     pub sounds: sounds::Sounds,
+    /// The sound events the bodies' motions reached this frame.
+    pub motion_sounds: Vec<(usize, u16)>,
     /// The ET machine calls the battle made (its status table, bind effects), done before the ET's frame.
     pub et_calls: Vec<crate::et::status::EtCall>,
     /// DAT 12fbbbb: the effect pause an overdrive's window sets (the characters' animation holds, Ch_Anim).

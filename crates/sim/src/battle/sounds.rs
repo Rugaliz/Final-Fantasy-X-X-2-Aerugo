@@ -85,7 +85,8 @@ fn volume_pan(view: &Mat, place: [f32; 4], share: i32) -> (i32, i32) {
     let volume = (far * -0.064_583_33 + 129.066_67).clamp(96.0, 127.0);
     let volume = ((volume as i32 * share) / 256).min(0x7f);
     let turn = f64::from((0.0 - p[2]).atan2(0.0 - p[0]));
-    let turn = (turn as f32 * 2048.0 / 3.141_592_f32) as f64;
+    // (The original divides by its own shorter π.)
+    let turn = f64::from((f64::from(turn as f32) * 2048.0 / f64::from(f32::from_bits(0x4049_0fd8))) as f32);
     let turn = ((-turn - 1024.0) as i64 as i32 & 0xfff) as f32;
     const K: f32 = 0.041_666_668;
     let side = if turn > 1024.0 && turn < 3072.0 {
@@ -223,6 +224,19 @@ pub fn chr_play(b: &mut Battle, slot: usize, n: i32) -> u32 {
     play(b, At::Center, false, slot as u8, id, false);
     b.globals.last_shout = id;
     id
+}
+
+/// Ch_EffectOutWalk: a motion's sound of a record that is shown (and not faded out).
+pub fn motion_play(b: &mut Battle, slot: usize, n: i32) {
+    let Some(body) = b.bodies.get(slot) else { return };
+    let owner = (body.chr.u32(0x18c) & 0xff) as usize;
+    if owner >= r::FULL_SLOTS {
+        return;
+    }
+    let rec = b.records.get(owner);
+    if rec.u8_at(0x15) != 0 && rec.f32_at(0x40) != 0.0 {
+        chr_play(b, owner, n);
+    }
 }
 
 /// 79fda0: the same, left alone while it plays.
