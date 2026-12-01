@@ -474,7 +474,7 @@ impl PreBg {
         let offset = [s.f32(0xb8), s.i32(0x64) as f32 + s.f32(0xbc)];
         let tan = (f64::from(fov) * 0.5 * 0.017_453_292_384_743_69).tan() as f32;
         let distance = screen(0x1c);
-        let sx = (512.0 / (tan * distance * 2.0)) as f32;
+        let sx = 512.0 / (tan * distance * 2.0);
         let sy = (f64::from(sx) * 1.166_666_626_930_236_8) as f32;
         let middle = [screen(0x20) + offset[0], screen(0x24) + offset[1]];
         // (A scene with layers in the PS2's own memory has deeper planes.)

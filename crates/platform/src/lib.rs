@@ -1,9 +1,11 @@
-//! Platform layer: SDL3 window and events, user directories, frame pacing.
+//! Platform layer: SDL3 window and events, gamepads, user directories, frame pacing.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
+
+pub mod pads;
 
 pub use sdl3;
 

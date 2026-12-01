@@ -30,6 +30,7 @@ use super::models::{OrbitCamera, game_to_view};
 use super::movies::MoviePlayer;
 use crate::assets::{ModelInfo, read_model_info};
 use aerugo_gfx::aspect::{AspectMode, clip_transform};
+use aerugo_platform::pads::{PadState, bit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CameraMode {
@@ -150,6 +151,12 @@ pub struct FieldView {
     /// The pause menu's Settings was pressed; the next Escape is another window's.
     open_settings: bool,
     pub ignore_escape: bool,
+    /// The gamepad, whether another window is open over the screen, whether a menu takes the directions, and the levels
+    /// of the pad's motors.
+    pad: PadState,
+    pad_covered: bool,
+    menu_up: bool,
+    pub vibration: [u8; 2],
     /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
     battle_keys: Option<BattleKeys>,
     battle_waited: u32,
@@ -377,6 +384,10 @@ impl FieldView {
             pause_menu: false,
             open_settings: false,
             ignore_escape: false,
+            pad: PadState::default(),
+            pad_covered: false,
+            menu_up: false,
+            vibration: [0; 2],
             quit: false,
         }
     }
@@ -408,6 +419,20 @@ impl FieldView {
     }
 
     /// Whether the player chose to leave the game (cleared by asking).
+    pub fn set_pad(&mut self, pad: PadState, pressed: u32, covered: bool) {
+        self.pad = pad;
+        self.pad_covered = covered;
+        // (The keys stand for the others. Start is the pause menu's.)
+        let keys = bit::CONFIRM | bit::CANCEL | bit::SQUARE | bit::DIRECTIONS | bit::START;
+        if pressed & !keys != 0 && !self.pause_menu && !covered {
+            self.window_pad |= pressed & !bit::START;
+        }
+    }
+
+    pub fn takes_directions(&self) -> bool {
+        self.pause_menu || self.menu_up
+    }
+
     pub fn take_settings(&mut self) -> bool {
         std::mem::take(&mut self.open_settings)
     }
@@ -607,6 +632,7 @@ impl FieldView {
         });
         let mut chosen = None;
         let mut back = false;
+        let mut pad = self.pad.connected && !self.pad_covered && !self.pause_menu;
         egui::Area::new(egui::Id::new("game-load"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .order(egui::Order::Foreground)
@@ -632,7 +658,12 @@ impl FieldView {
                             let story =
                                 save.image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
                             let label = format!("{n} · {place} · story {story}");
-                            if ui.button(egui::RichText::new(label).size(18.0)).clicked() {
+                            let save_button = ui.button(egui::RichText::new(label).size(18.0));
+                            crate::app::take_focus(ui, &save_button, std::mem::take(&mut pad));
+                            if save_button.has_focus() {
+                                save_button.scroll_to_me(None);
+                            }
+                            if save_button.clicked() {
                                 chosen = Some(save.clone());
                             }
                         }
@@ -675,6 +706,7 @@ impl FieldView {
         let slot = &mut self.slot;
         let save_to_original = &mut self.save_to_original;
         let original = self.original_saves.clone();
+        let pad = self.pad.connected && !self.pad_covered && !self.pause_menu;
         let Some(s) = &mut self.session else { return };
         let mut close = false;
         egui::Window::new("Menu").collapsible(false).resizable(true).show(ui.ctx(), |ui| {
@@ -773,7 +805,9 @@ impl FieldView {
                     ui.label(format!("Menu {mode:#010x} is not implemented yet."));
                 }
             }
-            if ui.button("Close").clicked() {
+            let button = ui.button("Close");
+            crate::app::take_focus(ui, &button, pad);
+            if button.clicked() || (pad && ui.input(|i| i.key_pressed(egui::Key::Backspace))) {
                 close = true;
             }
         });
@@ -865,13 +899,15 @@ impl FieldView {
                 i.modifiers.shift,
             )
         });
+        let stick = if self.pad.left == [0.0; 2] { stick } else { self.pad.left };
+        let pad_held = self.pad.buttons & !bit::START;
         let escape =
             ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
         // The buttons held, as the scripts' word has them: confirm 0x20 (with Start 0x800 on the game screen, so
         // Enter also skips the logos to the title), cancel 0x40, the second talk button 0x80, the d-pad.
         let game = self.game;
         let held = ui.input(|i| {
-            let mut w = 0u32;
+            let mut w = pad_held;
             if i.key_down(egui::Key::Enter) || i.key_down(egui::Key::Space) {
                 w |= 0x20 | if game { 0x800 } else { 0 };
             }
@@ -1053,8 +1089,8 @@ impl FieldView {
                 walk,
                 pad: std::mem::take(&mut self.window_pad),
                 held: if self.pause_menu { 0 } else { held },
-                right_stick: [0.0, 0.0],
-                analog: false,
+                right_stick: if self.pause_menu { [0.0; 2] } else { self.pad.right },
+                analog: self.pad.connected,
             };
             let started = Instant::now();
             self.tick(input, vfs);
@@ -1084,6 +1120,8 @@ impl FieldView {
                 cancel: std::mem::take(&mut self.cancel),
                 alt: std::mem::take(&mut self.alt),
                 pad: std::mem::take(&mut self.window_pad),
+                right_stick: if self.pause_menu { [0.0; 2] } else { self.pad.right },
+                analog: self.pad.connected,
             });
             let (ran, at) = {
                 let p = stepper.published();
@@ -1116,6 +1154,9 @@ impl FieldView {
         // What the windows read of the game after the frame's steps.
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
+        self.vibration = if self.pause_menu { [0; 2] } else { host.vibration };
+        self.menu_up = host.open_menu.is_some()
+            || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
         // (The results screen is the game's own.)
         if let Some(mode) = host.open_menu.filter(|&m| m != aerugo_sim::field::menu_mode::RESULTS) {
             self.menu_window(ui, mode);
@@ -2106,7 +2147,11 @@ impl FieldView {
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new("Paused").size(28.0).color(egui::Color32::WHITE));
                         ui.add_space(12.0);
-                        if ui.button(egui::RichText::new("Resume").size(20.0)).clicked() {
+                        let resume = ui.button(egui::RichText::new("Resume").size(20.0));
+                        let pad = self.pad.connected && !self.pad_covered;
+                        crate::app::take_focus(ui, &resume, pad);
+                        let back = !self.pad_covered && ui.input(|i| i.key_pressed(egui::Key::Backspace));
+                        if resume.clicked() || back {
                             self.pause_menu = false;
                         }
                         ui.add_space(6.0);
@@ -2121,7 +2166,7 @@ impl FieldView {
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(
-                                "Arrows / WASD move · Enter talk, confirm · Backspace cancel",
+                                "Arrows / WASD or left stick move · Enter / A confirm · Backspace / B cancel",
                             )
                             .size(14.0)
                             .color(egui::Color32::from_gray(200)),

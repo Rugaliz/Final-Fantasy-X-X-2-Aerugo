@@ -742,6 +742,8 @@ pub struct HostView {
     pub battle: Option<BattleView>,
     /// The movie the scripts play now (its archive path).
     pub movie: Option<String>,
+    /// The levels of the pad's motors.
+    pub vibration: [u8; 2],
 }
 
 /// A running battle as the host shows it.
@@ -777,6 +779,7 @@ impl HostView {
         });
         HostView {
             open_menu: event.open_menu(),
+            vibration: if event.state.vibration.off == 0 { event.state.vibration.levels } else { [0; 2] },
             battle,
             movie: event.state.movie.as_ref().filter(|m| m.playing).and_then(|m| m.path.clone()),
         }

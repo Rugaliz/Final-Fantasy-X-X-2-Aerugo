@@ -200,6 +200,22 @@ impl Viewer {
         self.game
     }
 
+    /// The gamepad's state and the buttons pressed on it since the last frame; `covered`: a window is open over the
+    /// game screen.
+    pub fn set_pad(&mut self, pad: aerugo_platform::pads::PadState, pressed: u32, covered: bool) {
+        self.field.set_pad(pad, pressed, covered);
+    }
+
+    /// The directions go to a menu now.
+    pub fn takes_directions(&self) -> bool {
+        self.field.takes_directions()
+    }
+
+    /// The levels the game drives the pad's motors at.
+    pub fn vibration(&self) -> [u8; 2] {
+        self.field.vibration
+    }
+
     /// This frame's Escape was the settings window's.
     pub fn ignore_escape(&mut self) {
         self.field.ignore_escape = true;

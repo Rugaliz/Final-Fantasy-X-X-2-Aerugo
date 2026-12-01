@@ -129,6 +129,8 @@ pub enum LauncherAction {
 
 #[derive(Debug, Default)]
 pub struct Launcher {
+    /// A gamepad is there (the first game takes the focus).
+    pub pad: bool,
     pub install: Option<(Install, InstallSource)>,
     /// One-line message shown at the top (errors, CLI notes).
     pub notice: Option<String>,
@@ -138,7 +140,7 @@ pub struct Launcher {
 impl Launcher {
     pub fn new(install: Option<(Install, InstallSource)>) -> Self {
         let manual_path = install.as_ref().map(|(i, _)| i.root.display().to_string()).unwrap_or_default();
-        Self { install, notice: None, manual_path }
+        Self { pad: false, install, notice: None, manual_path }
     }
 
     pub fn set_install(&mut self, install: Install, source: InstallSource) {
@@ -176,7 +178,11 @@ impl Launcher {
                         ui.horizontal(|ui| {
                             let enabled = status == EntryStatus::Ready;
                             let button = egui::Button::new(game.title()).min_size(egui::vec2(260.0, 28.0));
-                            if ui.add_enabled(enabled, button).clicked() {
+                            let button = ui.add_enabled(enabled, button);
+                            if enabled {
+                                crate::app::take_focus(ui, &button, std::mem::take(&mut self.pad));
+                            }
+                            if button.clicked() {
                                 action = Some(LauncherAction::StartGame(game));
                             }
                             let color = match status {

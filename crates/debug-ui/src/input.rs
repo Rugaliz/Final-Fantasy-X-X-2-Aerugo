@@ -139,6 +139,17 @@ impl EguiSdl {
         }
     }
 
+    /// A key from elsewhere than the keyboard (a gamepad's button standing for it).
+    pub fn push_key(&mut self, key: Key, pressed: bool) {
+        self.raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+    }
+
     /// Paste text (call when the user pressed the paste shortcut and the clipboard has text).
     pub fn paste(&mut self, text: String) {
         self.raw.events.push(egui::Event::Paste(text));

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use aerugo_debug_ui::widgets::FrameTimeGraph;
 use aerugo_debug_ui::{EguiSdl, egui};
 use aerugo_gfx::{ContextOptions, EguiFrame, FrameInput, PresentMode, Quad, Renderer};
+use aerugo_platform::pads::{Pads, Presses, VirtualPad, bit};
+use aerugo_platform::sdl3;
 use aerugo_platform::sdl3::event::{Event, WindowEvent};
 use aerugo_platform::sdl3::keyboard::{Keycode, Mod};
 use aerugo_platform::{FrameLimiter, Platform, WindowConfig};
@@ -67,6 +69,8 @@ struct UiState {
     settings: Settings,
     show_debug: bool,
     show_settings: bool,
+    /// A gamepad is there: a window that opens takes the focus.
+    pad_focus: bool,
     graph: FrameTimeGraph,
     last_frame_ms: f32,
 }
@@ -100,6 +104,10 @@ pub struct App {
     frame_log: Option<FrameLog>,
     quit: bool,
     cjk_fonts: bool,
+    pads: Option<Pads>,
+    pad_presses: Presses,
+    /// `AERUGO_PAD`: a pad played by a script.
+    pad_script: Option<PadScript>,
     platform: Platform,
 }
 
@@ -156,10 +164,15 @@ impl App {
             settings: settings.clone(),
             show_debug: opts.test_scene,
             show_settings: false,
+            pad_focus: false,
             graph: FrameTimeGraph::default(),
             last_frame_ms: 0.0,
         };
+        let pads = Pads::new(&platform.sdl).map_err(|e| log::warn!("{e:#}")).ok();
         let mut app = Self {
+            pads,
+            pad_presses: Presses::default(),
+            pad_script: PadScript::from_env(),
             platform,
             egui,
             limiter: FrameLimiter::new(Some(settings.graphics.frame_limit)),
@@ -211,6 +224,7 @@ impl App {
             self.ui.graph.push(self.ui.last_frame_ms);
 
             self.handle_events();
+            self.pad_frame(elapsed.as_secs_f32());
             self.renderer.resize(self.platform.drawable_size());
 
             self.quads.clear();
@@ -288,6 +302,9 @@ impl App {
                 self.egui.paste(text);
             }
             let egui_wants = self.egui.handle_event(&event);
+            if let Some(pads) = &mut self.pads {
+                pads.handle_event(&event);
+            }
             match event {
                 Event::Quit { .. } | Event::Window { win_event: WindowEvent::CloseRequested, .. } => {
                     self.quit = true;
@@ -302,23 +319,76 @@ impl App {
                         Keycode::Return if alt => {
                             self.ui.settings.window.fullscreen = !self.ui.settings.window.fullscreen;
                         }
-                        Keycode::Escape if !egui_wants => {
-                            if self.ui.show_settings {
-                                self.ui.show_settings = false;
-                                if let Some(v) = &mut self.ui.viewer {
-                                    v.ignore_escape();
-                                }
-                            } else if self.ui.viewer.as_ref().is_some_and(|v| v.is_game()) {
-                                // (The game screen's own: its pause menu, or past a movie.)
-                            } else if self.ui.screen != Screen::Launcher {
-                                self.handle_action(Action::BackToLauncher);
-                            }
-                        }
+                        Keycode::Escape if !egui_wants => self.escape(),
                         _ => {}
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Escape: the settings close, else the game screen takes it (its pause menu, or past a movie), else a viewer is
+    /// left.
+    fn escape(&mut self) {
+        if self.ui.show_settings {
+            self.ui.show_settings = false;
+            if let Some(v) = &mut self.ui.viewer {
+                v.ignore_escape();
+            }
+        } else if self.ui.screen != Screen::Launcher && !self.ui.viewer.as_ref().is_some_and(|v| v.is_game())
+        {
+            self.handle_action(Action::BackToLauncher);
+        }
+    }
+
+    /// The gamepad: its buttons stand for the keys of the launcher, the menus and the game's windows; the game screen
+    /// takes the buttons and sticks themselves too, and its vibration drives the motors.
+    fn pad_frame(&mut self, dt: f32) {
+        if let Some(script) = &mut self.pad_script {
+            script.play();
+        }
+        let Some(pads) = &mut self.pads else { return };
+        let settings = &self.ui.settings.gamepad;
+        let state = pads.state(settings.swap_confirm);
+        let game = self.ui.viewer.as_ref().filter(|v| v.is_game());
+        let levels = game.map(|v| v.vibration()).filter(|_| settings.vibration).unwrap_or_default();
+        // (The event step hands both levels on doubled.)
+        pads.rumble(levels[0].saturating_mul(2), levels[1].saturating_mul(2));
+        // The left stick moves through menus; on the game screen otherwise it is the game's own.
+        let menus = self.ui.show_settings || game.is_none_or(|v| v.takes_directions());
+        let mut buttons = state.buttons;
+        if menus {
+            buttons |= state.stick_directions();
+        }
+        let (released, pressed) = self.pad_presses.step(buttons, dt);
+        for (bit, key) in PAD_KEYS {
+            if released & bit != 0 {
+                self.egui.push_key(key, false);
+            }
+            if pressed & bit != 0 {
+                // (Cancel closes a list of the settings, then the settings, and nothing under them.)
+                if bit == bit::CANCEL && self.ui.show_settings {
+                    if egui::Popup::is_any_open(&self.egui.ctx) {
+                        self.egui.push_key(egui::Key::Escape, true);
+                        self.egui.push_key(egui::Key::Escape, false);
+                        if let Some(v) = &mut self.ui.viewer {
+                            v.ignore_escape();
+                        }
+                    } else {
+                        self.ui.show_settings = false;
+                    }
+                    continue;
+                }
+                if bit == bit::START {
+                    self.escape();
+                }
+                self.egui.push_key(key, true);
+            }
+        }
+        self.ui.pad_focus = state.connected;
+        if let Some(v) = &mut self.ui.viewer {
+            v.set_pad(state, pressed, self.ui.show_settings);
         }
     }
 
@@ -527,6 +597,7 @@ fn draw_ui(
     let ctx = ui.ctx().clone();
     match state.screen {
         Screen::Launcher => {
+            state.launcher.pad = state.pad_focus && !state.show_settings;
             if let Some(a) = state.launcher.ui(ui) {
                 actions.push(Action::Launcher(a));
             }
@@ -593,7 +664,7 @@ fn draw_ui(
             .default_size([400.0, 760.0])
             .order(egui::Order::Foreground)
             .vscroll(true)
-            .show(&ctx, |ui| settings_ui(ui, &mut state.settings, info));
+            .show(&ctx, |ui| settings_ui(ui, &mut state.settings, info, state.pad_focus));
         state.show_settings = open;
     }
 }
@@ -628,6 +699,95 @@ fn frame_limit_combo(ui: &mut egui::Ui, settings: &mut Settings) {
         ui.add(egui::DragValue::new(&mut settings.graphics.frame_limit).range(0..=1000).suffix(" Hz"));
         ui.label("Frame limit");
     });
+}
+
+/// With a gamepad, the focus goes to this widget when nothing in this window's layer has it.
+pub fn take_focus(ui: &egui::Ui, widget: &egui::Response, pad: bool) {
+    let id = egui::Id::new("pad-focus-layer");
+    let layer = ui.layer_id();
+    let seen = ui.data(|d| d.get_temp::<egui::LayerId>(id));
+    if pad && (seen != Some(layer) || ui.memory(|m| m.focused().is_none())) {
+        widget.request_focus();
+        ui.data_mut(|d| d.insert_temp(id, layer));
+    }
+}
+
+/// The keys a gamepad's buttons stand for.
+const PAD_KEYS: [(u32, egui::Key); 12] = [
+    (bit::CONFIRM, egui::Key::Enter),
+    (bit::CANCEL, egui::Key::Backspace),
+    (bit::SQUARE, egui::Key::Q),
+    (bit::TRIANGLE, egui::Key::T),
+    (bit::L1, egui::Key::Z),
+    (bit::R1, egui::Key::C),
+    (bit::SELECT, egui::Key::H),
+    (bit::START, egui::Key::Escape),
+    (bit::UP, egui::Key::ArrowUp),
+    (bit::RIGHT, egui::Key::ArrowRight),
+    (bit::DOWN, egui::Key::ArrowDown),
+    (bit::LEFT, egui::Key::ArrowLeft),
+];
+
+/// A pad of SDL's own played by `AERUGO_PAD`, for runs with nobody at the pad: entries separated by `;`, each
+/// `<from>-<to>:<names>` in seconds from the start (names separated by commas: SDL's button names, or `lx=`, `ly=`,
+/// `rx=`, `ry=` and −1..1, y down).
+#[derive(Debug)]
+struct PadScript {
+    pad: VirtualPad,
+    entries: Vec<(f32, f32, Vec<String>)>,
+    start: Instant,
+}
+
+impl PadScript {
+    fn from_env() -> Option<PadScript> {
+        let text = std::env::var("AERUGO_PAD").ok().filter(|t| !t.is_empty())?;
+        let entries = text
+            .split(';')
+            .filter_map(|e| {
+                let (span, names) = e.trim().split_once(':')?;
+                let (a, b) = span.split_once('-')?;
+                Some((a.parse().ok()?, b.parse().ok()?, names.split(',').map(str::to_owned).collect()))
+            })
+            .collect();
+        sdl3::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+        let pad = VirtualPad::new().map_err(|e| log::warn!("AERUGO_PAD: {e:#}")).ok()?;
+        Some(PadScript { pad, entries, start: Instant::now() })
+    }
+
+    fn play(&mut self) {
+        use sdl3::gamepad::{Axis, Button};
+        let now = self.start.elapsed().as_secs_f32();
+        let on = |name: &str| {
+            let playing = self.entries.iter().filter(|e| (e.0..e.1).contains(&now));
+            playing.flat_map(|e| &e.2).find_map(|n| match n.split_once('=') {
+                Some((axis, v)) => (axis == name).then(|| v.parse::<f32>().unwrap_or(0.0)),
+                None => (n == name).then_some(1.0),
+            })
+        };
+        let buttons = [
+            ("south", Button::South),
+            ("east", Button::East),
+            ("west", Button::West),
+            ("north", Button::North),
+            ("back", Button::Back),
+            ("start", Button::Start),
+            ("l1", Button::LeftShoulder),
+            ("r1", Button::RightShoulder),
+            ("up", Button::DPadUp),
+            ("down", Button::DPadDown),
+            ("left", Button::DPadLeft),
+            ("right", Button::DPadRight),
+        ];
+        let axes = [("lx", Axis::LeftX), ("ly", Axis::LeftY), ("rx", Axis::RightX), ("ry", Axis::RightY)];
+        let buttons = buttons.map(|(n, b)| (b, on(n).is_some()));
+        let axes = axes.map(|(n, a)| (a, (on(n).unwrap_or(0.0) * 32767.0) as i16));
+        for (b, down) in buttons {
+            self.pad.button(b, down);
+        }
+        for (a, v) in axes {
+            self.pad.axis(a, v);
+        }
+    }
 }
 
 /// A drop-down list of a setting's values.
@@ -692,9 +852,10 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
     ui.add(egui::Slider::new(&mut g.brightness, 0..=100).text("Brightness (50: as the game)"));
 }
 
-fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo) {
+fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pad: bool) {
     ui.heading("Display");
-    ui.checkbox(&mut settings.window.fullscreen, "Fullscreen (F11)");
+    let first = ui.checkbox(&mut settings.window.fullscreen, "Fullscreen (F11)");
+    take_focus(ui, &first, pad);
     present_mode_combo(ui, settings, info);
     frame_limit_combo(ui, settings);
     ui.add(egui::Slider::new(&mut settings.ui.scale, 0.5..=3.0).text("Interface scale"));
@@ -709,6 +870,11 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo) {
     ui.separator();
     ui.heading("Picture");
     quality_ui(ui, &mut settings.graphics);
+
+    ui.separator();
+    ui.heading("Gamepad");
+    ui.checkbox(&mut settings.gamepad.vibration, "Vibration");
+    ui.checkbox(&mut settings.gamepad.swap_confirm, "Right face button confirms, bottom one cancels");
 
     ui.separator();
     ui.heading("Language");

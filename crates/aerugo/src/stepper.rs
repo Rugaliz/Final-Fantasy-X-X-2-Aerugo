@@ -42,6 +42,9 @@ pub struct StepInput {
     pub cancel: bool,
     pub alt: bool,
     pub pad: u32,
+    /// The right stick, and whether a pad with sticks is there.
+    pub right_stick: [f32; 2],
+    pub analog: bool,
 }
 
 /// What the thread has published: its steps so far, when the last one ended, the snapshot before it (for the
@@ -186,6 +189,8 @@ fn run(shared: &Shared, vfs: &Vfs) {
             i.stick = taken.stick;
             i.walk = taken.walk;
             i.held = taken.held;
+            i.right_stick = taken.right_stick;
+            i.analog = taken.analog;
         }
         let stick_pressed = taken.stick != [0.0, 0.0] && last_stick == [0.0, 0.0];
         last_stick = taken.stick;
@@ -198,8 +203,8 @@ fn run(shared: &Shared, vfs: &Vfs) {
             walk: taken.walk,
             pad: taken.pad,
             held: taken.held,
-            right_stick: [0.0, 0.0],
-            analog: false,
+            right_stick: taken.right_stick,
+            analog: taken.analog,
         };
         step_event(&mut event, vfs, input, &mut slot.restore_position);
         let snapshot = Arc::new(FrameSnapshot::of(&event));

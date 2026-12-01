@@ -14,6 +14,7 @@ pub struct Settings {
     pub graphics: GraphicsSettings,
     pub ui: UiSettings,
     pub game: GameSettings,
+    pub gamepad: GamepadSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +116,20 @@ pub struct GameSettings {
     pub music: MusicSet,
     /// Text language code (us, jp, de, fr, it, es, kr, cn, ch).
     pub text_language: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamepadSettings {
+    /// The right face button confirms and the bottom one cancels.
+    pub swap_confirm: bool,
+    pub vibration: bool,
+}
+
+impl Default for GamepadSettings {
+    fn default() -> Self {
+        Self { swap_confirm: false, vibration: true }
+    }
 }
 
 impl Default for WindowSettings {
