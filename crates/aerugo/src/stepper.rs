@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use aerugo_sim::field::{Event, Input};
 use aerugo_vfs::Vfs;
 
-use crate::snapshot::{FrameSnapshot, View};
+use crate::snapshot::FrameSnapshot;
 
 /// One step of an event as the game screen runs it: the player's default body (the first party member with a
 /// body, until the scripts say otherwise; a loaded save's place put on it once), the motion frames the event
@@ -44,13 +44,13 @@ pub struct StepInput {
     pub pad: u32,
 }
 
-/// What the thread has published: its steps so far, when the last one ended, the view before it (for the
-/// blend) and its snapshot.
+/// What the thread has published: its steps so far, when the last one ended, the snapshot before it (for the
+/// blend) and its own.
 #[derive(Debug, Default)]
 pub struct Published {
     pub steps: u64,
     pub at: Option<Instant>,
-    pub prev_view: Option<View>,
+    pub previous: Option<Arc<FrameSnapshot>>,
     pub snapshot: Option<Arc<FrameSnapshot>>,
 }
 
@@ -107,7 +107,7 @@ impl Stepper {
     pub fn set_event(&self, event: Option<Arc<Mutex<Event>>>, restore_position: Option<[f32; 3]>) {
         *lock(&self.shared.slot) = Slot { event, restore_position };
         let mut p = lock(&self.shared.published);
-        p.prev_view = None;
+        p.previous = None;
         p.snapshot = None;
         p.at = None;
     }
@@ -201,7 +201,6 @@ fn run(shared: &Shared, vfs: &Vfs) {
             right_stick: [0.0, 0.0],
             analog: false,
         };
-        let prev = View::of(&event.state);
         step_event(&mut event, vfs, input, &mut slot.restore_position);
         let snapshot = Arc::new(FrameSnapshot::of(&event));
         drop(event);
@@ -209,7 +208,6 @@ fn run(shared: &Shared, vfs: &Vfs) {
         let mut p = lock(&shared.published);
         p.steps += 1;
         p.at = Some(Instant::now());
-        p.prev_view = Some(prev);
-        p.snapshot = Some(snapshot);
+        p.previous = p.snapshot.replace(snapshot);
     }
 }

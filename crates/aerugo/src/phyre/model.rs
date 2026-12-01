@@ -483,6 +483,21 @@ impl Programs {
             .clone()
     }
 
+    /// The pass of a material while its character fades: the remaster's override, `FakeTransparent`, where the
+    /// effect has it (none: it keeps its main pass).
+    pub fn fading_pass(
+        &mut self,
+        vfs: &Vfs,
+        game: aerugo_formats::Game,
+        material: &Material,
+        shader: usize,
+    ) -> Option<&'static str> {
+        const FADING: &str = "FakeTransparent";
+        let cluster = effect_cluster_path(game, &material.effect)?;
+        (self.has_pass(vfs, &cluster, FADING, shader, 0) || self.has_pass(vfs, &cluster, FADING, 0, 0))
+            .then_some(FADING)
+    }
+
     pub fn has_pass(&mut self, vfs: &Vfs, cluster: &str, pass: &str, shader: usize, index: usize) -> bool {
         let shape = self.shapes.entry(cluster.to_owned()).or_insert_with(|| {
             vfs.read(cluster)

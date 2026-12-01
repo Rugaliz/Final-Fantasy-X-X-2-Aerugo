@@ -31,6 +31,8 @@ pub struct DisplayObject {
     pub position: [f32; 4],
     /// Which order the rotation's angles apply in (0–5).
     pub rotation_order: u16,
+    /// The map group it is drawn with.
+    pub group: u16,
     pub tracks: Vec<u16>,
 }
 
@@ -107,6 +109,7 @@ impl MapObjects {
                         rotation: vec4_at(vpa, body + 0x10)?,
                         position: vec4_at(vpa, body + 0x20)?,
                         rotation_order: u16_at(vpa, body + 0x30)?,
+                        group: u16_at(vpa, body + 4)?,
                         tracks,
                     });
                 }
@@ -225,6 +228,26 @@ impl Keyframes {
         for (i, s) in objects.texture_slots.iter().enumerate() {
             for &t in &s.tracks {
                 self.attach_texture(objects, i, t as usize, 0, clock);
+            }
+        }
+    }
+
+    /// A worker's bound map parts placed: every display object of a group (binding kind 4), or the one display
+    /// object (kind 5).
+    pub fn place(
+        &mut self,
+        objects: Option<&MapObjects>,
+        kind: u8,
+        id: u16,
+        rotation: [f32; 4],
+        position: [f32; 4],
+    ) {
+        let Some(objects) = objects else { return };
+        for (i, o) in objects.objects.iter().enumerate() {
+            let bound = if kind == 4 { o.group == id } else { i == usize::from(id) };
+            if bound && let Some(pose) = self.poses.get_mut(i) {
+                pose.position = Some(position);
+                pose.rotation = Some((rotation, o.rotation_order));
             }
         }
     }

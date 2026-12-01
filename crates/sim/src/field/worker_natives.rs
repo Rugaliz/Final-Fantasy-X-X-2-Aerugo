@@ -814,6 +814,7 @@ pub(super) fn register_shapes(n: &mut Natives<FieldState>) {
             let w = wk(g, c);
             w.set_pf(p::DIR_PITCH, v);
             w.set_pf(p::PITCH, v);
+            g.bind_follow(c.worker);
             g.show_worker(c.worker);
             Value::Float(v)
         }),
@@ -957,7 +958,7 @@ fn set_facing(g: &mut FieldState, c: &mut NativeCall) -> Value {
         a.yaw = v;
         a.move_heading = v;
     } else if matches!(bind, 4 | 5) {
-        g.show_worker(c.worker);
+        g.bind_follow(c.worker);
     }
     g.show_worker(c.worker);
     Value::Float(v)

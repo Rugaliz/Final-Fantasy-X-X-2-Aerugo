@@ -1594,6 +1594,11 @@ impl FieldState {
                 continue;
             };
             ch.set_pos_keep_previous(a.pos);
+            // Where it was before this frame's step.
+            for k in 0..4u32 {
+                let v = ch.u32(crate::chr::POS + k * 4);
+                ch.set_u32(crate::chr::PREV + k * 4, v);
+            }
             // The body record takes what the actor holds for it: speed (+0x154), facing (+0x158, Ch_SetRot),
             // heading of travel (+0x168, Ch_SetDirF).
             ch.set_f32(crate::chr::SPEED, a.engine_speed);
@@ -1872,6 +1877,20 @@ impl FieldState {
             None => log::error!("GAP: model {m:#x} has no character data block (its radius base is unset)"),
         }
         ch
+    }
+
+    /// The world matrix of the body worker `w` has in its attachment slot `k` (a weapon): it hangs on the worker's
+    /// body at its element.
+    pub fn attachment_world(&self, w: usize, k: usize) -> Option<crate::chr::elements::Mat> {
+        use crate::chr::elements as el;
+        let a = self.attachments.get(w)?.get(k)?.as_ref()?;
+        let frame = self.chr_frames.get(w)?.as_ref()?;
+        let parent = self.actors.get(w)?.model?;
+        let size = self.model_optpos.get(&parent).cloned().flatten().map_or(1.0, |o| o.size);
+        let element = usize::try_from(a.chr.i32(0x1a0)).ok().and_then(|e| frame.elems.get(e)).copied();
+        let offset = [a.chr.f32(0x1a4), a.chr.f32(0x1a8), a.chr.f32(0x1ac), a.chr.f32(0x1b0)];
+        let element = element.unwrap_or(el::IDENTITY);
+        Some(el::hung_world(&frame.world, &element, size, a.chr.f32(0x1b4), offset))
     }
 
     /// A model's character data (`.chr`), read once: collision radius, motion lists and translation scale, face

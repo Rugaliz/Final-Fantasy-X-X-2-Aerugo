@@ -12,6 +12,8 @@ struct Bridge<'a> {
     actors: &'a mut Vec<Actor>,
     signals: Vec<u8>,
     once: Vec<u8>,
+    /// Where bound map parts go: the binding's kind and id, the facing and the place.
+    binds: Vec<(u8, u16, [f32; 4], [f32; 4])>,
 }
 
 impl Bridge<'_> {
@@ -50,7 +52,9 @@ impl Env for Bridge<'_> {
         self.actor(w).yaw = if v.is_finite() { v } else { 0.0 };
     }
     fn camera_point(&mut self, _handle: u32, _v: [f32; 4]) {}
-    fn bind_place(&mut self, _kind: u8, _id: u16, _rot: [f32; 4], _pos: [f32; 4]) {}
+    fn bind_place(&mut self, kind: u8, id: u16, rot: [f32; 4], pos: [f32; 4]) {
+        self.binds.push((kind, id, rot, pos));
+    }
     fn signal(&mut self, _w: usize, t: u8) {
         self.signals.push(t);
     }
@@ -111,10 +115,14 @@ impl FieldState {
         self.workers.list[w].set_u8(workers::LEVEL, level);
         self.workers.sys.player = self.player.map_or(-1, |p| p as i16);
         self.workers.sys.talk_reach = self.talk_reach;
-        let mut bridge = Bridge { actors: &mut self.actors, signals: Vec::new(), once: Vec::new() };
+        let mut bridge =
+            Bridge { actors: &mut self.actors, signals: Vec::new(), once: Vec::new(), binds: Vec::new() };
         self.workers.step(w, &mut bridge);
         let mut out = bridge.signals;
         out.extend(bridge.once);
+        for (kind, id, rot, pos) in bridge.binds {
+            self.keyframes.place(self.map_objects.as_deref(), kind, id, rot, pos);
+        }
         // Only the signal types the worker's mask lets through.
         let mask = self.workers.list[w].u8(workers::SIGNAL_MASK);
         out.retain(|&t| mask & (1 << t) != 0);
@@ -132,6 +140,18 @@ impl FieldState {
         let a = self.actor(w);
         a.pos = pos;
         a.yaw = yaw;
+    }
+
+    /// The map parts a worker is bound to go where it is, facing as it does.
+    pub(super) fn bind_follow(&mut self, w: usize) {
+        let Some(wk) = self.workers.list.get(w).filter(|wk| matches!(wk.bind(), 4 | 5) && wk.pos().is_some())
+        else {
+            return;
+        };
+        let rot = [wk.pf(p::PITCH), wk.pf(p::YAW), wk.pf(p::ROLL), 0.0];
+        let [x, y, z] = wk.position();
+        let (kind, id) = (wk.bind(), wk.u16(workers::BIND_ID));
+        self.keyframes.place(self.map_objects.as_deref(), kind, id, rot, [x, y, z, 1.0]);
     }
 
     /// The worker record takes the actor's binding (kind and id; a character binding has a body).

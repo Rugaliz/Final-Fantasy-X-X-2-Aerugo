@@ -303,6 +303,48 @@ impl BodiesSnapshot {
         for (w, a) in st.actors.iter().enumerate().filter(|(_, a)| a.visible && a.color[3].value > 0.0) {
             let (Some(id), Some(path)) = (a.model, a.model_path(event.game)) else { continue };
             let caster = caster_source(st, w, id, path.as_str(), a.shade.value);
+            // A body hung on another (a ball in a hand) takes the character engine's world matrix.
+            let hung =
+                st.chrs.get(w).and_then(Option::as_ref).is_some_and(|c| c.u32(aerugo_sim::chr::PARENT) != 0);
+            let world = match (hung, st.chr_frames.get(w).and_then(Option::as_ref)) {
+                (true, Some(f)) => {
+                    Some(engine_world(&f.world, st.model_optpos.get(&id).and_then(Option::as_deref)))
+                }
+                (true, None) => continue,
+                (false, _) => None,
+            };
+            // What the body holds (weapons): at rest on its element.
+            for (k, held) in st.attachments.get(w).into_iter().flatten().enumerate() {
+                let Some(held) = held.as_ref().filter(|h| !h.hidden) else { continue };
+                let (Some(world), Some(path)) =
+                    (st.attachment_world(w, k), aerugo_sim::field::model_path(event.game, held.model))
+                else {
+                    continue;
+                };
+                let optpos = st.model_optpos.get(&held.model).and_then(Option::as_deref);
+                actors.push(BodySnapshot {
+                    worker: HELD_BODIES + w * 2 + k,
+                    pos: a.pos,
+                    yaw: a.yaw,
+                    draw_offset: [0.0; 3],
+                    pose: None,
+                    scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
+                    event_motion: false,
+                    shade_from_ground: a.shade_from_ground,
+                    shade: a.shade.value,
+                    rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
+                    alpha: a.color[3].value.min(1.0) * held.parts_alpha.unwrap_or(1.0),
+                    rig: st.model_rigs.get(&held.model).cloned().flatten(),
+                    face: None,
+                    face_layers: Vec::new(),
+                    caster: None,
+                    world: Some(engine_world(&world, optpos)),
+                    cloth: None,
+                    parts_hidden: held.parts_hidden.clone(),
+                    point_light: st.point_lit.get(w).copied().unwrap_or_default(),
+                    path,
+                });
+            }
             actors.push(BodySnapshot {
                 worker: w,
                 pos: a.pos,
@@ -319,7 +361,7 @@ impl BodiesSnapshot {
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: a.face_layers.clone(),
                 caster,
-                world: None,
+                world,
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
@@ -383,6 +425,9 @@ impl BodiesSnapshot {
     }
 }
 
+/// The first key of what the field's bodies hold (two a worker).
+pub const HELD_BODIES: usize = 0x2_0000;
+
 /// The first body key of a battle's records (above every field worker).
 pub const BATTLE_BODIES: usize = 0x1_0000;
 
@@ -430,6 +475,93 @@ pub struct View {
 /// Moves longer than these in one tick are jumps (teleports, camera cuts) and are not blended.
 const ACTOR_JUMP: f32 = 30.0;
 const CAMERA_JUMP: f32 = 60.0;
+/// A camera that turns more than this (radians) in one tick has cut.
+const CAMERA_TURN: f32 = 0.26;
+
+/// A joint's values (rotation in turns, translation, scale) between two, the rotation the short way round.
+fn blend_joint(a: [f32; 9], b: [f32; 9], t: f32) -> [f32; 9] {
+    use glam::{EulerRot, Quat};
+    use std::f32::consts::TAU;
+    // (The joints turn Rz · Ry · Rx.)
+    let turn = |v: [f32; 9]| Quat::from_euler(EulerRot::ZYX, v[2] * TAU, v[1] * TAU, v[0] * TAU);
+    let mut out: [f32; 9] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+    if a[..3] != b[..3] {
+        let (z, y, x) = turn(a).slerp(turn(b), t).to_euler(EulerRot::ZYX);
+        out[..3].copy_from_slice(&[x / TAU, y / TAU, z / TAU]);
+    }
+    out
+}
+
+fn blend_matrix(a: &[f32; 16], b: &[f32; 16], t: f32) -> [f32; 16] {
+    let parts = |m: &[f32; 16]| glam::Mat4::from_cols_array(m).to_scale_rotation_translation();
+    let ((s0, r0, p0), (s1, r1, p1)) = (parts(a), parts(b));
+    glam::Mat4::from_scale_rotation_translation(s0.lerp(s1, t), r0.slerp(r1, t), p0.lerp(p1, t))
+        .to_cols_array()
+}
+
+impl BodySnapshot {
+    /// This body drawn `t` of the way from where it was a step ago.
+    fn blend_from(&mut self, prev: &BodySnapshot, t: f32) {
+        let far = (0..3).map(|k| (self.pos[k] - prev.pos[k]).powi(2)).sum::<f32>().sqrt();
+        if self.path != prev.path || far > ACTOR_JUMP {
+            return;
+        }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        for k in 0..3 {
+            self.pos[k] = mix(prev.pos[k], self.pos[k]);
+            self.draw_offset[k] = mix(prev.draw_offset[k], self.draw_offset[k]);
+            self.rgb[k] = mix(prev.rgb[k], self.rgb[k]);
+        }
+        self.yaw = prev.yaw + aerugo_script::natives::wrap_angle(self.yaw - prev.yaw) * t;
+        self.shade = mix(prev.shade, self.shade);
+        self.alpha = mix(prev.alpha, self.alpha);
+        if let (Some(a), Some(b)) = (&prev.pose, &mut self.pose)
+            && a.len() == b.len()
+        {
+            for (a, b) in a.iter().zip(b) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    *b = blend_joint(*a, *b, t);
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (&prev.world, &mut self.world) {
+            *b = blend_matrix(a, b, t);
+        }
+        if let (Some(a), Some(b)) = (&prev.cloth, &mut self.cloth)
+            && a.segments.len() == b.segments.len()
+        {
+            let b = Arc::make_mut(b);
+            for (a, b) in a.parts.iter().zip(&mut b.parts) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    *b = blend_matrix(a, b, t);
+                }
+            }
+            for (a, b) in a.segments.iter().zip(&mut b.segments) {
+                for (a, b) in a.3.iter().zip(&mut b.3) {
+                    // (A vertex at nothing is not on the cloth.)
+                    if *a != [0.0; 3] && *b != [0.0; 3] {
+                        *b = std::array::from_fn(|k| mix(a[k], b[k]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl BodiesSnapshot {
+    /// These bodies drawn `t` of the way from where they were a step ago.
+    pub fn blended_from(&self, prev: &BodiesSnapshot, t: f32) -> BodiesSnapshot {
+        let before: std::collections::HashMap<usize, &BodySnapshot> =
+            prev.actors.iter().map(|a| (a.worker, a)).collect();
+        let mut out = self.clone();
+        for a in &mut out.actors {
+            if let Some(p) = before.get(&a.worker) {
+                a.blend_from(p, t);
+            }
+        }
+        out
+    }
+}
 
 impl View {
     pub fn of(st: &FieldState) -> View {
@@ -438,6 +570,16 @@ impl View {
             eye: st.camera.position,
             focus: st.camera.focus,
         }
+    }
+
+    /// Whether the camera cut between the two views (it jumped, or turned faster than a pan does).
+    pub fn cut_from(&self, prev: &View) -> bool {
+        let (Some(e0), Some(f0), Some(e1), Some(f1)) = (prev.eye, prev.focus, self.eye, self.focus) else {
+            return false;
+        };
+        let v = glam::Vec3::from;
+        let turned = (v(f0) - v(e0)).angle_between(v(f1) - v(e1));
+        (v(e1) - v(e0)).length() > CAMERA_JUMP || turned > CAMERA_TURN
     }
 
     /// This view drawn `alpha` of the way from `prev` (1: as it is).

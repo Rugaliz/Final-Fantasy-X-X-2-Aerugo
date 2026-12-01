@@ -17,7 +17,7 @@ use aerugo_gfx::Renderer;
 use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
 
-use crate::snapshot::{SimCommand, View};
+use crate::snapshot::SimCommand;
 use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::{Event, Input};
 use aerugo_sim::save::{SaveGame, write_atomically};
@@ -105,8 +105,8 @@ pub struct FieldView {
     /// Draw between the last two ticks (smooth above 30 Hz); the share of the next tick elapsed.
     interpolate: bool,
     alpha: f32,
-    /// What was on screen at the tick before the current one.
-    prev_view: Option<View>,
+    /// The snapshot of the tick before the current one (what the draw blends from).
+    previous: Option<Arc<crate::snapshot::FrameSnapshot>>,
     orbit: OrbitCamera,
     follow_player: bool,
     camera_mode: CameraMode,
@@ -344,7 +344,7 @@ impl FieldView {
             steps_run: 0,
             interpolate: true,
             alpha: 1.0,
-            prev_view: None,
+            previous: None,
             orbit: OrbitCamera::framing(Vec3::splat(-100.0), Vec3::splat(100.0)),
             follow_player: true,
             camera_mode: CameraMode::Follow,
@@ -537,6 +537,7 @@ impl FieldView {
             captures_seen: 0,
         });
         self.last = None;
+        self.previous = None;
         self.clock.reset();
     }
 
@@ -940,8 +941,16 @@ impl FieldView {
         let threaded = self.sim_thread && self.game && self.scripted.is_none() && self.turbo.is_none();
         let steps = if threaded { u32::from(unstepped && !self.paused && !self.pause_menu) } else { steps };
         for _ in 0..steps {
-            if let Some(s) = &self.session {
-                self.prev_view = Some(View::of(&s.event().state));
+            // (A fast-forward run draws the steps as they are.)
+            if let Some(s) = &mut self.session {
+                self.previous = match self.turbo {
+                    Some(_) => None,
+                    None => Some(s.snapshot.take().unwrap_or_else(|| {
+                        Arc::new(crate::snapshot::FrameSnapshot::of(
+                            &s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                        ))
+                    })),
+                };
             }
             // AERUGO_INPUT: the scripted buttons of this step, over the keyboard's.
             let scripted = match (&mut self.scripted, &self.session) {
@@ -1060,7 +1069,7 @@ impl FieldView {
                 let ran = p.steps - self.seen_steps;
                 self.seen_steps = p.steps;
                 if ran > 0 {
-                    self.prev_view = p.prev_view.clone();
+                    self.previous = p.previous.clone();
                     if let (Some(s), Some(snapshot)) = (&mut self.session, &p.snapshot) {
                         s.snapshot = Some(snapshot.clone());
                     }
@@ -1530,7 +1539,11 @@ impl FieldView {
         // Between the last two ticks: positions, headings and the camera blend by the share of the next tick
         // elapsed, except across jumps (teleports, camera cuts, new actors).
         let alpha = if self.interpolate { self.alpha } else { 1.0 };
-        let view = frame_snapshot.view.clone().blended_from(self.prev_view.as_ref(), alpha);
+        let previous =
+            self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
+        let view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
+        let blended = previous.map(|p| bodies.blended_from(&p.bodies, alpha));
+        let bodies = blended.as_ref().unwrap_or(bodies);
         let (cam_eye, cam_focus) = (view.eye, view.focus);
         // The game screen shows the scene's camera; the orbit camera only stands in until a script sets one.
         if self.game {
@@ -1605,7 +1618,7 @@ impl FieldView {
         // Alpha 0 (native 5033) hides a character as the original does; under 1 it draws blended.
         let mut paths = Vec::new();
         for a in &bodies.actors {
-            let (pos, yaw) = view.actors.get(a.worker).copied().unwrap_or((a.pos, a.yaw));
+            let (pos, yaw) = (a.pos, a.yaw);
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
             let pose = a.pose.clone().map(|p| (p, a.scale));
             let drawn = [pos[0] + a.draw_offset[0], pos[1] + a.draw_offset[1], pos[2] + a.draw_offset[2]];

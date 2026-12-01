@@ -596,6 +596,11 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
+                    let fading = a.material[3] < 1.0;
+                    let pass = match self.programs.fading_pass(vfs, model.game, material, 3) {
+                        Some(p) if fading => p.to_owned(),
+                        _ => pass,
+                    };
                     let bones: Option<Vec<Mat4>> =
                         mesh.skeleton.as_ref().zip(joints.as_ref()).map(|(sk, j)| {
                             sk.palette(j, fseg).iter().map(|m| world * Mat4::from_cols_array(m)).collect()
@@ -689,7 +694,7 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent || a.material[3] < 1.0 {
+                    if transparent || fading {
                         later.extend(draws)
                     } else {
                         ops.extend(draws)
