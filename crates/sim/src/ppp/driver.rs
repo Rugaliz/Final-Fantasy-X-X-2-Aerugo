@@ -715,7 +715,6 @@ impl Effect {
                 // The texture cue's uploads and the view / screen matrices are instance 0's draw step's (800670,
                 // before the effects' draws).
                 self.et_host(&mut et, h, 1);
-                log::error!("GAP: ET opp_main (80bd50, the instance's draw) is not ported");
             }
             self.et = Some(et);
             return Signals::default();
@@ -796,6 +795,10 @@ impl Effect {
         let EtOverlay { parts, keys, groups, .. } = et;
         let mut hooks = EtHooks { effect: self, host: h, parts, keys, groups };
         machine.host(&mut space, 1, phase, api.as_deref_mut(), &mut hooks);
+        if phase == 1 {
+            // opp_main(1).
+            machine.draw_main(&mut space, 1, api.as_deref_mut(), h.vu, &mut self.render);
+        }
         h.api = api;
         h.et = Some(machine);
         self.space = space;

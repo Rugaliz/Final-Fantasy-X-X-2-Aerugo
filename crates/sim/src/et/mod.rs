@@ -6,9 +6,13 @@
 //! instances in the work buffers the drivers hand it, and the host's context frames (0x400 bytes each, the
 //! engine's scratch stack) in a region of their own, so the handlers read the same offsets the original does.
 
+pub mod broken_screen;
+pub mod draw;
+pub mod encount;
 pub mod eternal;
 pub mod ops;
 pub mod plane;
+pub mod radial_lines;
 pub mod status;
 
 use crate::ppp::Space;
@@ -175,6 +179,15 @@ impl Default for Bind {
     }
 }
 
+/// A frame final (op_func_final_set).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Final {
+    /// An instance's hook +0x74: its third list run (phase 2).
+    Instance(u16),
+    /// The battle transition's faces (instance 0).
+    BrokenScreen { work: u32, pc: u32, face: broken_screen::Face },
+}
+
 /// The machine's state beside the address space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Machine {
@@ -247,7 +260,18 @@ pub struct Machine {
     pub weapon_counters: [u8; 4],
     /// The ET's frame finals (op_func_final_set lists 0 / 0x20 / 0x40 / 0x60 at DAT 011a0960 / 011a09e0, 32 each):
     /// the instance whose third list runs (hook +0x74: opu_main_host(slot, 2)) once after the draw.
-    pub finals: [Vec<u16>; 4],
+    pub finals: [Vec<Final>; 4],
+    /// The remaster's broken screen, its first block not let go yet, and the motion blur its step asked for.
+    pub broken_screen: broken_screen::BrokenScreen,
+    pub shards_start: bool,
+    pub motion_blur: Option<i16>,
+    /// The screen fades and the radial blur the objects asked for this frame; the draw kinds met with no port.
+    pub fades: Vec<([f32; 4], u32)>,
+    pub radial_blur: draw::RadialBlur,
+    pub radial_lines: radial_lines::RadialLines,
+    pub kinds_seen: Vec<u8>,
+    /// The battle the transition waits for is ready (781650).
+    pub battle_ready: bool,
     /// DAT 011a0067: op_wot_triger's packet reset (7ec470 rebuilds the packet lists when set).
     pub packet_reset: bool,
 }
@@ -292,6 +316,14 @@ impl Default for Machine {
             orgs: Vec::new(),
             finals: Default::default(),
             packet_reset: false,
+            broken_screen: broken_screen::BrokenScreen::default(),
+            shards_start: false,
+            motion_blur: None,
+            battle_ready: false,
+            fades: Vec::new(),
+            radial_blur: draw::RadialBlur::default(),
+            radial_lines: radial_lines::RadialLines::default(),
+            kinds_seen: Vec::new(),
         }
     }
 }
@@ -356,17 +388,22 @@ impl Machine {
 
     /// op_func_final_set (7eb500) of an instance's hook +0x74 with a count of 1 into list `list` (32 entries).
     pub fn final_set(&mut self, list: u32, slot: u16) {
+        self.final_call(list, Final::Instance(slot));
+    }
+
+    /// op_func_final_set (7eb500) with a count of 1.
+    pub fn final_call(&mut self, list: u32, call: Final) {
         let l = &mut self.finals[(list >> 5) as usize & 3];
         if l.len() < 0x20 {
-            l.push(slot);
+            l.push(call);
         } else {
             log::error!("ET: frame final list {list:#x} full (op_func_final_set gives −1)");
         }
     }
 
     /// 7ec470's ET part (after op_effect_run_after(1)): the finals of lists 0, 0x20, 0x40, 0x60 in order, each run
-    /// once (its count of 1 used up). Returns the instance slots to run phase 2 for.
-    pub fn take_finals(&mut self) -> Vec<u16> {
+    /// once (its count of 1 used up).
+    pub fn take_finals(&mut self) -> Vec<Final> {
         self.finals.iter_mut().flat_map(std::mem::take).collect()
     }
 
@@ -408,6 +445,8 @@ impl Machine {
             let e = me.status_of_bind(id);
             match usize::try_from(e) {
                 Ok(e) if e < status::ENTRIES => me.status.index(e) as u8,
+                // (A battle's transition is bound to nobody.)
+                _ if id >> 8 & 0xff == 10 => 0,
                 _ => {
                     log::error!(
                         "ET: bind {id:#x} names no status entry: the original reads before the table"

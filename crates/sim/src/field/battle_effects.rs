@@ -10,8 +10,9 @@ use super::FieldState;
 use crate::battle::Battle;
 use crate::battle::records::{self as r, Fields};
 use crate::battle::scripts::BattleScripts;
+use crate::battle::sounds::SoundCall;
 use crate::ppp::driver::{Effect, Host, NoBodies};
-use crate::ppp::sdk::EffectApi;
+use crate::ppp::sdk::{EffectApi, EffectSound};
 
 /// The battle's side of the engine for a program call.
 pub struct BattleEngine<'a> {
@@ -59,6 +60,31 @@ fn gap_once(what: &'static str) {
     if !seen.contains(&what) {
         seen.push(what);
         log::error!("GAP: battle effects: {what}");
+    }
+}
+
+impl BattleEngine<'_> {
+    fn ask_sound(&mut self, call: SoundCall) {
+        self.b.field_calls.push(crate::battle::FieldCall::Sound(call));
+    }
+
+    /// op_oef2_se_3d_on: a sequence starts; a stream stops the one playing and starts when it is one of the two
+    /// cued.
+    fn effect_sound(&mut self, sound: EffectSound, pan: i32, volume: i32) {
+        match sound.kind {
+            1 if sound.sequence >= 0 => {
+                self.ask_sound(SoundCall::Play { sound: sound.sequence, pan, volume });
+            }
+            2 => {
+                self.ask_sound(SoundCall::StreamStop);
+                let cued = self.b.sounds.streams.contains(&sound.record);
+                let sequence = self.b.sounds.stream_sequence;
+                if cued && sequence != -1 {
+                    self.ask_sound(SoundCall::Stream { sequence, volume, pan });
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -231,31 +257,65 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_view_off(&mut self) {
         self.cam().effect_view_off();
     }
-    fn sounds_cue(&mut self, _file: u32, _from: u32, _to: u32) {
-        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32) {
+        // (Not magic 0x1fb's. The remaster's sounds need no bank read.)
+        if self.b.magic_file == Some(0x1fb) {
+            return;
+        }
+        let list = &mut self.b.sounds.effect_banks;
+        for s in sounds {
+            if list.len() < 0x20 && !list.iter().any(|e| e.0 == s.sequence) {
+                list.push((s.sequence, mask));
+            }
+        }
     }
-    fn sound_on(&mut self, _record: u32, _a: i32, _b: i32) {
-        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    fn sound_on(&mut self, sound: EffectSound, pan: i32, volume: i32) {
+        self.effect_sound(sound, pan, volume * 0x7f / 256);
     }
-    fn sound_play(&mut self, _record: u32, _place: [f32; 4], _volume: i32) {
-        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    fn sound_play(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) {
+        let view = self.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+        let (volume, pan) = crate::battle::sounds::volume_pan(&view, place, volume);
+        self.effect_sound(sound, pan, volume);
     }
-    fn sound_move(&mut self, _record: u32, _place: [f32; 4], _volume: i32) -> bool {
-        // SndIsSepPlay: with no sound playing, none follows its place.
-        false
+    fn sound_move(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) -> bool {
+        let view = self.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+        let (volume, pan) = crate::battle::sounds::volume_pan(&view, place, volume);
+        match sound.kind {
+            1 if sound.sequence >= 0 => {
+                if !self.st.sound.is_playing(sound.sequence) {
+                    return false;
+                }
+                self.ask_sound(SoundCall::Pan(sound.sequence, pan));
+                self.ask_sound(SoundCall::Volume(sound.sequence, volume));
+                true
+            }
+            2 => {
+                self.ask_sound(SoundCall::StreamVolume(volume));
+                self.ask_sound(SoundCall::StreamPan(pan));
+                true
+            }
+            _ => false,
+        }
     }
-    fn sounds_free(&mut self, _mask: u32) {
-        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    fn sounds_free(&mut self, mask: u32) {
+        crate::battle::sounds::effect_banks_free(self.b, mask);
     }
     fn sounds_loading(&self) -> bool {
         // TkSndReportStatus: with no bank loading, none is busy.
         false
     }
-    fn sound_stream(&mut self, _record: u32, _n: i32) {
-        gap_once("the effect files' sound streams (op_oef2_stream_cue) are not played");
+    fn sound_stream(&mut self, sound: EffectSound, n: i32) {
+        // op_oef2_stream_cue, and 800170's take of it (DAT c49498 the sequence, the slot's record).
+        if sound.kind == 2 {
+            let s = &mut self.b.sounds;
+            s.stream_sequence = sound.sequence;
+            s.streams[(n & 1) as usize] = sound.record;
+        }
     }
-    fn sound_fade(&mut self, _record: u32, _frames: i32) {
-        gap_once("the effect files' sounds (op_oef2_sound_cue_multi, SndSepPlay) are not played");
+    fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
+        if sound.kind == 1 {
+            self.ask_sound(SoundCall::Fade { sound: sound.sequence, frames, volume: 0 });
+        }
     }
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
@@ -348,10 +408,7 @@ impl EffectApi for BattleEngine<'_> {
         log::trace!("battle: the blur effect switch {v} (BlurEffectEx) is not drawn");
     }
     fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
-        if rgba[3] != 0.0 {
-            gap_once("the effects' screen fades (ScreenFadeDelegations) are not drawn");
-        }
-        log::trace!("battle: screen fade {rgba:?} blend {blend:#x}");
+        self.st.et.fades.push((rgba, blend));
     }
     fn vibration(&mut self, channel: i32, n: u32, _table: u32) {
         gap_once("the effects' pad vibration streams (875fb0, TkSetVibrateStream) are not played");
@@ -423,11 +480,10 @@ impl EffectApi for BattleEngine<'_> {
     fn body_hits(&mut self, slot: u8, on: u8) {
         crate::battle::bodies::set_shadow_part_all(self.b, usize::from(slot), 2, on);
     }
-    fn shade(&mut self, slot: u8, a: i32, _b: i32) {
+    fn shade(&mut self, slot: u8, a: i32, frames: i32) {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS {
-            self.b.records.get_mut(s).set_i32(0x40, a);
-            log::trace!("battle slot {slot:#x}: the shade alpha {a} (chr_set_shade_a) is not drawn");
+            crate::battle::bodies::transparency_all(self.b, s, f32::from_bits(a as u32), frames);
         }
     }
     fn battle_list(&self, kind: u32) -> Vec<u8> {
@@ -729,7 +785,6 @@ impl EffectApi for BattleEngine<'_> {
             c.set_f32(at + 4, v);
             c.set_u32(at + 8, 0);
         }
-        gap_once("the bodies' shade colours (the render instance's colour, 63d050) are not drawn");
     }
     fn set_part_hidden(&mut self, handle: u32, part: i32, hidden: i32) {
         if let Some(s) = handle_slot(handle) {
@@ -768,6 +823,11 @@ impl EffectApi for BattleEngine<'_> {
     fn element_count(&self, handle: u32) -> u32 {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0 };
         self.st.model_rigs.get(&body.model).cloned().flatten().map_or(0, |r| r.bones.len() as u32)
+    }
+    fn element_parent(&self, handle: u32, element: u32) -> Option<i16> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let rig = self.st.model_rigs.get(&body.model).cloned().flatten()?;
+        rig.bones.get(element as usize).map(|b| b.parent.map_or(-1, |p| p as i16))
     }
     fn radius_base(&self, handle: u32) -> f32 {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return 0.0 };
@@ -1050,6 +1110,9 @@ pub fn running_magic(g: &FieldState) -> Option<u32> {
 /// The geometry of what the battle's effect programs drew this frame: the event effect's, then each record's
 /// (those op_effect_run_after ran).
 pub fn frame_draw(g: &mut FieldState) {
+    if g.battle_state.is_some() {
+        super::effects::et_draw(g);
+    }
     let Some(mut battle) = g.battle_state.take() else { return };
     let event = matches!(battle.globals.event_effect_state, 4 | 5);
     let program = |g: &mut FieldState, p: &mut Effect| {
@@ -1088,6 +1151,8 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
         let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
         let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
         let mut et = std::mem::take(&mut e.st.et);
+        // (The battle's files are in before its first frame.)
+        et.battle_ready = true;
         let mut paused = e.st.particle_pause != 0;
         let mut vu = e.st.effects.vu;
         let mut crt = e.st.crt_rand;
@@ -1166,8 +1231,12 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
     }
     if matches!(phase, Phase::Draw) {
         // 7ec470 after op_effect_run_after(1): the ET's frame finals.
-        for inst in e.st.et.take_finals() {
-            if inst == 0 {
+        for call in e.st.et.take_finals() {
+            if let crate::et::Final::BrokenScreen { work, pc, face } = call {
+                e.st.et.eternal_broken_screen(work, pc, face);
+                continue;
+            }
+            if call == crate::et::Final::Instance(0) {
                 let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
                 let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
                 let mut et = std::mem::take(&mut e.st.et);

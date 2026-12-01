@@ -7,6 +7,7 @@
 //! particles and their render requests; the end it reports: state 6). An effect whose driver is not ported, or
 //! whose file is missing, signals on its first run and never ends.
 
+use crate::et::Final;
 use aerugo_script::natives::{Native, Natives};
 use aerugo_script::vm::Value;
 
@@ -420,6 +421,7 @@ pub fn et_frame(
     screen: crate::chr::elements::Mat,
 ) {
     let mut et = std::mem::take(&mut g.et);
+    et.battle_ready = false;
     let mut paused = g.particle_pause != 0;
     let mut vu = g.effects.vu;
     let mut crt = g.crt_rand;
@@ -441,6 +443,33 @@ pub fn et_frame(
         g.particle_pause = 1;
     }
     g.et = et;
+}
+
+/// What instance 0 drew this frame, and the screen effects it asked for.
+pub fn et_draw(g: &mut FieldState) {
+    if let Some(v) = g.et.motion_blur.take() {
+        g.screen.blur(v);
+    }
+    g.et.radial_lines.step();
+    if g.et.broken_screen.active {
+        g.et.broken_screen.light_corners();
+    }
+    let Some(mut e) = g.et.eternal.take() else { return };
+    let calls = std::mem::take(&mut e.render);
+    let finals = std::mem::take(&mut e.render_finals);
+    if !calls.is_empty() || !finals.is_empty() {
+        let scene = vfx_scene(g, u32::MAX, None);
+        let textures = texture_lookup(g, None, false);
+        let mut alpha_scale = g.vfx_alpha_scale;
+        let vfx = std::sync::Arc::make_mut(&mut g.vfx);
+        e.shape_entries.draws(vfx, &e.space, &calls, &scene, &textures, &mut alpha_scale);
+        let first = vfx.len();
+        e.shape_entries.draws(vfx, &e.space, &finals, &scene, &textures, &mut alpha_scale);
+        vfx[first..].iter_mut().for_each(|m| m.finals = true);
+        g.vfx_alpha_scale = alpha_scale;
+        ask_point_lights(&mut g.point_lights, &calls);
+    }
+    g.et.eternal = Some(e);
 }
 
 pub fn frame_after_scripts(g: &mut FieldState) {
@@ -503,32 +532,37 @@ pub fn frame_draw(g: &mut FieldState) {
         }
     }
     // 7ec470 after op_effect_run_after(1): the ET's frame finals.
-    for inst in g.et.take_finals() {
-        if inst == 0 {
-            log::trace!("ET: instance 0's frame final in the field runs with no battle");
-            let mut et = std::mem::take(&mut g.et);
-            let mut paused = g.particle_pause != 0;
-            let mut vu = g.effects.vu;
-            let mut crt = g.crt_rand;
-            {
-                let mut host = crate::et::eternal::EternalHost {
-                    paused: &mut paused,
-                    vu: &mut vu,
-                    crt: &mut crt,
-                    view,
-                    screen,
-                    map_id: g.map_id,
-                    event: u32::from(g.scene.unwrap_or(0)),
-                };
-                et.eternal_final(&mut host, None);
+    for call in g.et.take_finals() {
+        match call {
+            Final::Instance(0) => {
+                log::trace!("ET: instance 0's frame final in the field runs with no battle");
+                let mut et = std::mem::take(&mut g.et);
+                let mut paused = g.particle_pause != 0;
+                let mut vu = g.effects.vu;
+                let mut crt = g.crt_rand;
+                {
+                    let mut host = crate::et::eternal::EternalHost {
+                        paused: &mut paused,
+                        vu: &mut vu,
+                        crt: &mut crt,
+                        view,
+                        screen,
+                        map_id: g.map_id,
+                        event: u32::from(g.scene.unwrap_or(0)),
+                    };
+                    et.eternal_final(&mut host, None);
+                }
+                g.effects.vu = vu;
+                g.crt_rand = crt;
+                g.et = et;
             }
-            g.effects.vu = vu;
-            g.crt_rand = crt;
-            g.et = et;
-        } else {
-            with_driver(g, |e, h| e.et_final(h));
+            Final::Instance(_) => {
+                with_driver(g, |e, h| e.et_final(h));
+            }
+            Final::BrokenScreen { work, pc, face } => g.et.eternal_broken_screen(work, pc, face),
         }
     }
+    et_draw(g);
     if !running {
         return;
     }

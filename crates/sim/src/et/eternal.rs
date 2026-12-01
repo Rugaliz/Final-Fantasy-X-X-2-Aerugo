@@ -9,7 +9,9 @@
 //! 0x2343520 (0x80000), the zero script at 0x12e9654; et_ffx.bin and et_tex.bin at Aerugo's own bases.
 
 use super::{Hooks, Machine, PartMatrices, header};
-use crate::ppp::{Env, Part, Pool, Program, Region, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate};
+use crate::ppp::{
+    Env, Part, Pool, Program, Region, RenderCall, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate,
+};
 
 pub const HEADER: u32 = 0x022d_a070;
 const WORK_SIZE: u32 = 0x2_1200;
@@ -42,6 +44,11 @@ pub struct Eternal {
     pub keys: Vec<u32>,
     pub table: Vec<Program>,
     pub missing: Vec<&'static str>,
+    /// What its parts and objects asked the renderer for since the last draw (and what its frame finals asked),
+    /// and the render entries of them.
+    pub render: Vec<RenderCall>,
+    pub render_finals: Vec<RenderCall>,
+    pub shape_entries: crate::field::effects::ShapeEntries,
 }
 
 impl PartialEq for Eternal {
@@ -85,6 +92,9 @@ impl Eternal {
             keys: vec![0; PART_COUNT as usize],
             table,
             missing,
+            render: Vec::new(),
+            render_finals: Vec::new(),
+            shape_entries: crate::field::effects::ShapeEntries::default(),
         }
     }
 }
@@ -110,6 +120,7 @@ struct EternalHooks<'e, 'h, 'a> {
     env: &'e mut Env,
     table: &'e [Program],
     host: &'h mut EternalHost<'a>,
+    render: &'e mut Vec<RenderCall>,
 }
 
 impl EternalHooks<'_, '_, '_> {
@@ -160,9 +171,7 @@ impl EternalHooks<'_, '_, '_> {
             render: Vec::new(),
         };
         let out = f(&mut r, &mut part);
-        if !r.render.is_empty() {
-            log::trace!("ET instance 0: {} render requests of its parts are the renderer's", r.render.len());
-        }
+        self.render.append(&mut r.render);
         self.parts[i] = part;
         out
     }
@@ -427,7 +436,7 @@ impl Machine {
             log::error!("ET: op_et_astatus_effect_off while instance 0 is not at hand");
             return;
         };
-        let Eternal { space, parts, keys, env, table, .. } = &mut *e;
+        let Eternal { space, parts, keys, env, table, render, .. } = &mut *e;
         let mut paused = false;
         let mut vu = VuRand::default();
         let mut crt = crate::field::face::CrtRand::default();
@@ -440,7 +449,7 @@ impl Machine {
             map_id: 0,
             event: 0,
         };
-        let mut hooks = EternalHooks { parts, keys, env, table, host: &mut host };
+        let mut hooks = EternalHooks { parts, keys, env, table, host: &mut host, render };
         self.astatus_off_in(space, &mut hooks, id);
         self.eternal = Some(e);
     }
@@ -478,12 +487,21 @@ impl Machine {
     ) {
         let Some(mut e) = self.eternal.take() else { return };
         {
-            let Eternal { space, parts, keys, env, table, .. } = &mut *e;
-            let mut hooks = EternalHooks { parts, keys, env, table, host };
+            let Eternal { space, parts, keys, env, table, render_finals, .. } = &mut *e;
+            let mut hooks = EternalHooks { parts, keys, env, table, host, render: render_finals };
             self.inside_eternal = true;
             self.host(space, 0, 2, api, &mut hooks);
             self.inside_eternal = false;
         }
+        self.eternal = Some(e);
+    }
+
+    /// A frame final of instance 0's battle transition.
+    pub fn eternal_broken_screen(&mut self, work: u32, pc: u32, face: super::broken_screen::Face) {
+        let Some(mut e) = self.eternal.take() else { return };
+        self.inside_eternal = true;
+        self.broken_screen_final(&mut e.space, work, pc, face);
+        self.inside_eternal = false;
         self.eternal = Some(e);
     }
 
@@ -494,10 +512,16 @@ impl Machine {
         &mut self,
         draw: bool,
         host: &mut EternalHost,
-        api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+        mut api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
     ) {
         let Some(mut e) = self.eternal.take() else { return };
+        if !draw {
+            self.fades.clear();
+        }
         if draw {
+            self.radial_blur.on = false;
+            // The frame drawn last let the broken screen go, unless it is kept.
+            self.broken_screen.active &= self.broken_screen.keep_frame;
             self.tex_step();
             log::trace!(
                 "ET: the overlay texture reloads (7e4e80) and the sound cue (800170) are the renderer's and sound's"
@@ -506,18 +530,18 @@ impl Machine {
             self.screen = host.screen;
         }
         {
-            let Eternal { space, parts, keys, env, table, .. } = &mut *e;
+            let Eternal { space, parts, keys, env, table, render, .. } = &mut *e;
             let packets = space.u32(HEADER + 0x58);
             if packets != 0 {
                 space.set_u32(HEADER + 0x54, packets);
             }
-            let mut hooks = EternalHooks { parts, keys, env, table, host };
+            let mut hooks = EternalHooks { parts, keys, env, table, host, render };
             self.inside_eternal = true;
-            self.host(space, 0, u8::from(draw), api, &mut hooks);
+            self.host(space, 0, u8::from(draw), api.as_deref_mut(), &mut hooks);
+            if draw {
+                self.draw_main(space, 0, api, host.vu, render);
+            }
             self.inside_eternal = false;
-        }
-        if draw {
-            log::trace!("ET: opp_main(0), instance 0's draw, is the renderer's (not ported)");
         }
         self.eternal = Some(e);
     }

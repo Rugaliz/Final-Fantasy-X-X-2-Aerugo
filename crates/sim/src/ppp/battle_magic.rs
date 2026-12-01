@@ -246,9 +246,10 @@ impl Effect {
         self.overdrive_start(t, h);
         let Some(api) = h.api.as_deref_mut() else { return };
         log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
-        api.sounds_cue(self.layout.oef2, 0, 1000);
+        api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
         if t.layout.kind == Kind::Demi {
-            log::error!("GAP: effect {}: its sound stream (op_oef2_stream_cue) is not played", self.magic);
+            let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, 2);
+            api.sound_stream(super::sdk::EffectSound::of(&self.space, record), 0);
         }
         t.ready_sent = false;
         t.set_up = false;
@@ -267,12 +268,6 @@ impl Effect {
         api.set_fog_limit(t.kept.fog_limit);
         api.blur(0);
         api.screen_offset(0, 0);
-        if t.layout.kind == Kind::Demi {
-            log::trace!(
-                "effect {}: its sound stream's stop (TkSndReportStatus) has nothing playing",
-                self.magic
-            );
-        }
     }
 
     /// The run entry: nothing before the set-up; after it the kind-1 tasks between the shake offsets' reset and

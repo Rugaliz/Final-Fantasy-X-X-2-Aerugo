@@ -504,17 +504,40 @@ fn camera_step(r: &mut Run, a: u32, key: u32, shape: u32) {
 /// the field's one entry. The key's flags (+0xb2, +0xb3), work switch (+0xb4), work place (+0xc0), scale
 /// (+0xd0) and mode (+0xe0).
 fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
+    let (pool, history) = (r.m.u32(a + 0x40), r.m.u32(a + 0x4c));
+    sprites_draw(
+        r,
+        o,
+        key,
+        rf,
+        shape,
+        &SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false },
+    );
+}
+
+/// What a field's sprites are drawn from: their pool and colour history, their size (a sprite of 0xb0 bytes has
+/// its scale and turn 0x10 farther), where the key's draw values start, and whether they lie in the world alone
+/// (not in the part's frame).
+struct SpritesDraw {
+    pool: u32,
+    history: u32,
+    stride: u32,
+    keys: u32,
+    global: bool,
+}
+
+fn sprites_draw(r: &mut Run, o: u32, key: u32, rf: u32, shape: u32, d: &SpritesDraw) {
     use crate::chr::elements::IDENTITY;
     use crate::ppp::driver::rigid_inverse;
     let (_, _, wc) = super::works3(r, rf);
     let mut flags = 0u16;
-    if r.m.u8(key + 0xb2) != 0 {
+    if r.m.u8(key + d.keys) != 0 {
         flags = 0x800;
     }
-    if r.m.u8(key + 0xb3) != 0 {
+    if r.m.u8(key + d.keys + 1) != 0 {
         flags |= 0x400;
     }
-    let with_work = r.m.u8(key + 0xb4) != 0;
+    let with_work = r.m.u8(key + d.keys + 2) != 0;
     let mut world_turn = r.world;
     world_turn[12..15].fill(0.0);
     let mut frame_turn = r.frame;
@@ -528,32 +551,38 @@ fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
         frame_turn[c * 4..c * 4 + 4].copy_from_slice(&axis);
     }
     frame_turn[12..15].fill(0.0);
-    let unturn = mul(&rigid_inverse(&frame_turn), &rigid_inverse(&world_turn));
+    let unturn = if d.global {
+        rigid_inverse(&world_turn)
+    } else {
+        mul(&rigid_inverse(&frame_turn), &rigid_inverse(&world_turn))
+    };
     let mut offset = IDENTITY;
-    let key_scale = [r.m.f32(key + 0xd0), r.m.f32(key + 0xd4), r.m.f32(key + 0xd8)];
+    let key_scale =
+        [r.m.f32(key + d.keys + 0x1e), r.m.f32(key + d.keys + 0x22), r.m.f32(key + d.keys + 0x26)];
     if key_scale != [0.0; 3] {
         offset[0] = key_scale[0];
         offset[5] = key_scale[1];
         offset[10] = key_scale[2];
     }
-    offset[12] = r.m.f32(key + 0xc0);
-    offset[13] = r.m.f32(key + 0xc4);
-    offset[14] = r.m.f32(key + 0xc8);
-    let world_frame = mul(&r.world, &r.frame);
-    let (sprite_list, history, third) = (r.m.u32(a + 0x40), r.m.u32(a + 0x4c), super::at(o, wc));
+    offset[12] = r.m.f32(key + d.keys + 0xe);
+    offset[13] = r.m.f32(key + d.keys + 0x12);
+    offset[14] = r.m.f32(key + d.keys + 0x16);
+    let world_frame = if d.global { r.world } else { mul(&r.world, &r.frame) };
+    let (sprite_list, history, third) = (d.pool, d.history, super::at(o, wc));
+    let far = d.stride - 0xa0;
     let mut sprites = Vec::new();
     for i in 0..r.m.u32(key + 8) {
-        let p = sprite_list + i * 0xa0;
+        let p = sprite_list + i * d.stride;
         if r.m.u32(p) & 1 == 0 {
             continue;
         }
         let frame = r.m.u16(p + 6);
         let colour = super::packed_colour(r, history.wrapping_add(r.m.u32(p + 8).wrapping_mul(8)));
         let mut scaled = IDENTITY;
-        scaled[0] = r.m.f32(p + 0x30);
-        scaled[5] = r.m.f32(p + 0x34);
-        scaled[10] = r.m.f32(p + 0x38);
-        let own = mul(&super::get_mat(r, p + 0x60), &scaled);
+        scaled[0] = r.m.f32(p + 0x30 + far);
+        scaled[5] = r.m.f32(p + 0x34 + far);
+        scaled[10] = r.m.f32(p + 0x38 + far);
+        let own = mul(&super::get_mat(r, p + 0x60 + far), &scaled);
         let facing = mul(&unturn, &own);
         let mut place = IDENTITY;
         for k in 0..3 {
@@ -561,7 +590,7 @@ fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
         }
         let placed = mul(&place, &facing);
         let matrix = mul(&world_frame, &placed);
-        let work_matrix = with_work.then(|| match r.m.u8(key + 0xe0) {
+        let work_matrix = with_work.then(|| match r.m.u8(key + d.keys + 0x2e) {
             0 => mul(&world_frame, &mul(&place, &mul(&offset, &facing))),
             1 => mul(&offset, &mul(&r.world, &mul(&r.frame, &placed))),
             2 => mul(&r.world, &mul(&offset, &mul(&r.frame, &placed))),
@@ -581,6 +610,370 @@ fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
     let draw =
         crate::ppp::ShapeFieldDraw { object: o, ref_index: r.ref_index, shape, flags, create, sprites };
     r.render.push(crate::ppp::RenderCall::ShapeField(Box::new(draw)));
+}
+
+/// The three other fields' sprite pool, colour history and (for the one whose speed the key gives each frame)
+/// speeds, made on the first draw; false when there is no room.
+fn field_pool(r: &mut Run, a: u32, count: u32, stride: u32, extra: &[(u32, u32)]) -> bool {
+    if r.m.u32(a + 0x40) != 0 {
+        return true;
+    }
+    for (at, size) in std::iter::once((0x40, count.wrapping_mul(stride))).chain(extra.iter().copied()) {
+        let p = r.env.alloc(r.m, size);
+        r.m.set_u32(a + at, p);
+        if p == 0 {
+            return false;
+        }
+        for i in 0..size {
+            r.m.set_u8(p + i, 0);
+        }
+    }
+    true
+}
+
+/// The second work's colour into the history at the object's frame, while it is young; that frame.
+fn field_history(r: &mut Run, o: u32, b: u32, history: u32, life: u32, ended: u32) -> Option<u32> {
+    let age = r.m.u32(o + 0xc) as i32;
+    let t = ((age + (age >> 31 & 0xfff)) >> 12) as u32;
+    if ended != 0 || t >= life {
+        return None;
+    }
+    for i in 0..4 {
+        r.m.set_u16(history + t * 8 + 2 * i, r.m.u16(b + 2 * i));
+    }
+    Some(t)
+}
+
+/// At the definition's end the object's age held while sprites live, and the end's mark.
+fn field_end(r: &mut Run, o: u32, pool: u32, count: u32, stride: u32, mark: u32) {
+    let age = r.m.u32(o + 0xc) as i32;
+    let def = r.m.u32(r.m.u32(o + 8));
+    if (r.m.u32(def + 0x14).wrapping_sub(0x1000) as i32) <= age {
+        if (0..count).any(|i| r.m.u32(pool + i * stride) & 1 != 0) {
+            r.m.set_u32(o + 0xc, (age - 0x1000) as u32);
+        }
+        r.m.set_u32(mark, 1);
+    }
+}
+
+/// A sprite's values at its spawn: three of them from the key, the random ones, its turn from the random angle.
+struct SpawnKeys {
+    /// The sprite's values and the key's they start from.
+    copies: [(u32, u32); 4],
+    speed_spread: u32,
+    /// The scale and what spreads it.
+    scale: (u32, u32),
+    angle: (u32, u32),
+    turn: u32,
+}
+
+const PLAIN_SPAWN: SpawnKeys = SpawnKeys {
+    copies: [(0x20, 0x40), (0x30, 0x70), (0x40, 0x90), (0, 0)],
+    speed_spread: 0x50,
+    scale: (0x30, 0x80),
+    angle: (0x50, 0xb0),
+    turn: 0x60,
+};
+const SPEED_SPAWN: SpawnKeys = SpawnKeys {
+    copies: [(0x20, 0x40), (0x30, 0x60), (0x40, 0x80), (0, 0)],
+    speed_spread: 0x50,
+    scale: (0x30, 0x70),
+    angle: (0x50, 0xa0),
+    turn: 0x60,
+};
+const GLOBAL_SPAWN: SpawnKeys = SpawnKeys {
+    copies: [(0x20, 0x40), (0x30, 0x60), (0x40, 0x70), (0x50, 0x90)],
+    speed_spread: 0x50,
+    scale: (0x40, 0x80),
+    angle: (0x60, 0xb0),
+    turn: 0x70,
+};
+
+fn sprite_spawn(r: &mut Run, p: u32, key: u32, k: &SpawnKeys) {
+    r.m.set_u32(p, r.m.u32(p) | 1);
+    r.m.set_u32(p + 4, 0);
+    r.m.set_u32(p + 8, 0);
+    super::put_vec4(r, p + 0x10, [0.0, 0.0, 0.0, 1.0]);
+    for (n, (dst, src)) in k.copies.into_iter().enumerate() {
+        if dst == 0 {
+            continue;
+        }
+        for i in 0..3 {
+            r.m.set_u32(p + dst + 4 * i, r.m.u32(key + src + 4 * i));
+        }
+        r.m.set_u32(p + dst + 0xc, 0);
+        if n == 0 {
+            super::rand_add(r, p + dst, key + k.speed_spread, false);
+        }
+        if dst == k.scale.0 {
+            super::rand_spread(r, p + dst, key + k.scale.1);
+        }
+    }
+    super::put_vec4(r, p + k.angle.0, [0.0, 0.0, 0.0, 1.0]);
+    super::rand_add(r, p + k.angle.0, key + k.angle.1, false);
+    let angle = ((f64::from(r.m.f32(p + k.angle.0 + 8)) * 4096.0) / 360.0) as f32;
+    let turned = crate::et::ops::turn(&crate::chr::elements::IDENTITY, b'z', angle);
+    super::put_mat(r, p + k.turn, &turned);
+}
+
+/// The place in the key's spread, about `from`.
+fn sprite_place(r: &mut Run, p: u32, key: u32, from: [f32; 4]) {
+    super::put_vec4(r, p + 0x10, from);
+    let scaled = r.m.u8(key + 0x20) != 0;
+    super::rand_add(r, p + 0x10, key + 0x10, scaled);
+}
+
+/// The next sprite's number (work `at`), past the last back to 0.
+fn next_sprite(r: &mut Run, at: u32, count: u32) {
+    let next = r.m.u32(at) + 1;
+    r.m.set_u32(at, if count <= next { 0 } else { next });
+}
+
+/// The frame of a live sprite through the shape.
+fn sprite_frame(r: &mut Run, p: u32, key: u32, shape: u32, frame: u16) {
+    let t = r.m.u16(key + 0xc).wrapping_add(r.m.u16(p + 4));
+    r.m.set_u16(p + 4, t);
+    let rec = shape + 0x10 + 8 * u32::from(frame);
+    let dur = i32::from(r.m.u16(rec + 2) as i16);
+    if dur <= i32::from(t) {
+        let f = frame.wrapping_add(1);
+        r.m.set_u16(p + 4, t.wrapping_sub(dur as u16));
+        r.m.set_u16(p + 6, f);
+        if i32::from(r.m.u16(shape + 6) as i16) <= i32::from(f) {
+            if r.m.u8(rec + 4) & 0x80 == 0 {
+                r.m.set_u16(p + 4, 0);
+                r.m.set_u16(p + 6, frame);
+            } else {
+                r.m.set_u32(p + 4, 0);
+            }
+        }
+    }
+}
+
+/// `n` floats at `p` plus those at `q`.
+fn add_floats(r: &mut Run, p: u32, q: u32, n: u32) {
+    for i in 0..n {
+        let v = r.m.f32(q + 4 * i) + r.m.f32(p + 4 * i);
+        r.m.set_f32(p + 4 * i, v);
+    }
+}
+
+/// PppDrawShapeFieldRev: pppDrawShapeField whose sprites may be flipped when they come (key +0xf1 bit 1 across,
+/// bit 0 up and down: their scale and its rate, by a coin each).
+fn draw_shape_field_rev(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb) = super::works(r, rf);
+    let a = at(o, wa);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let shape = r.m.u32(r.env.lists[1].wrapping_add(4 * n));
+    if shape == 0 {
+        return;
+    }
+    let count = r.m.u32(key + 8);
+    let life = r.m.u32(a + 0x54);
+    if !field_pool(r, a, count, 0xa0, &[(0x44, 0xc), (0x50, life << 3)]) {
+        return;
+    }
+    let (history, ended) = (r.m.u32(a + 0x50), r.m.u32(a + 0x58));
+    field_history(r, o, at(o, wb), history, life, ended);
+    let pool = r.m.u32(a + 0x40);
+    field_end(r, o, pool, count, 0xa0, a + 0x58);
+    if !r.paused && !r.part_draining {
+        let mut wait = r.m.u32(a + 0x48);
+        if wait == 0 {
+            for _ in 0..r.m.u8(key + 0xc0) {
+                let p = pool + r.m.u32(a + 0x4c) * 0xa0;
+                sprite_spawn(r, p, key, &PLAIN_SPAWN);
+                for (bit, lane) in [(2, 0), (1, 4)] {
+                    if r.m.u8(key + 0xf1) & bit != 0 && r.vu_sym(1.0) > 0.0 {
+                        for at in [0x30, 0x40] {
+                            let v = -r.m.f32(p + at + lane);
+                            r.m.set_f32(p + at + lane, v);
+                        }
+                    }
+                }
+                sprite_place(r, p, key, [0.0, 0.0, 0.0, 1.0]);
+                next_sprite(r, a + 0x4c, count);
+            }
+            wait = u32::from(r.m.u8(key + 0xc1));
+        }
+        r.m.set_u32(a + 0x48, wait.wrapping_sub(1));
+    }
+    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xc2, global: false };
+    sprites_draw(r, o, key, rf, shape, &d);
+    if !r.paused {
+        super::field_step(r, a, key, shape);
+    }
+}
+
+/// PppDrawShapeFieldSpd: a field whose sprites all move by the speed the key gave at their age (kept a frame each,
+/// work +0x54; the life +0x58, the end's mark +0x5c).
+fn draw_shape_field_spd(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb) = super::works(r, rf);
+    let a = at(o, wa);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let shape = r.m.u32(r.env.lists[1].wrapping_add(4 * n));
+    if shape == 0 {
+        return;
+    }
+    let count = r.m.u32(key + 8);
+    let life = r.m.u32(a + 0x58);
+    if !field_pool(r, a, count, 0xa0, &[(0x44, 0xc), (0x50, life << 3), (0x54, life << 4)]) {
+        return;
+    }
+    let (history, speeds, ended) = (r.m.u32(a + 0x50), r.m.u32(a + 0x54), r.m.u32(a + 0x5c));
+    if let Some(t) = field_history(r, o, at(o, wb), history, life, ended) {
+        for i in 0..3 {
+            r.m.set_u32(speeds + t * 0x10 + 4 * i, r.m.u32(key + 0x40 + 4 * i));
+        }
+        r.m.set_u32(speeds + t * 0x10 + 0xc, 0);
+    }
+    let pool = r.m.u32(a + 0x40);
+    field_end(r, o, pool, count, 0xa0, a + 0x5c);
+    if !r.paused && !r.part_draining {
+        let mut wait = r.m.u32(a + 0x48);
+        if wait == 0 {
+            for _ in 0..r.m.u8(key + 0xb0) {
+                let p = pool + r.m.u32(a + 0x4c) * 0xa0;
+                sprite_spawn(r, p, key, &SPEED_SPAWN);
+                sprite_place(r, p, key, [0.0, 0.0, 0.0, 1.0]);
+                next_sprite(r, a + 0x4c, count);
+            }
+            wait = u32::from(r.m.u8(key + 0xb1));
+        }
+        r.m.set_u32(a + 0x48, wait.wrapping_sub(1));
+    }
+    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false };
+    sprites_draw(r, o, key, rf, shape, &d);
+    if r.paused {
+        return;
+    }
+    for i in 0..count {
+        let p = pool + i * 0xa0;
+        if r.m.u32(p) & 1 == 0 {
+            continue;
+        }
+        let frame = r.m.u16(p + 6);
+        let age = r.m.u32(p + 8);
+        add_floats(r, p + 0x10, speeds + age * 0x10, 4);
+        add_floats(r, p + 0x40, key + 0x90, 3);
+        add_floats(r, p + 0x30, p + 0x40, 3);
+        sprite_frame(r, p, key, shape, frame);
+        r.m.set_u32(p + 8, age.wrapping_add(1));
+        if r.m.u32(a + 0x58) <= age.wrapping_add(1) {
+            r.m.set_u32(p, r.m.u32(p) & !1);
+        }
+    }
+}
+
+fn draw_shape_field_spd_init(r: &mut Run, o: u32, rf: u32) {
+    draw_shape_camera_init(r, o, rf);
+    let (wa, _) = super::works(r, rf);
+    let a = at(o, wa);
+    let life = r.m.u32(a + 0x50);
+    set(r, a + 0x4c, &[0, 0, 0, life, 0]);
+}
+
+/// PppDrawShapeFieldGlobal: a field whose sprites stay in the world where they come (about the part's place, their
+/// speed and its change turned by it): sprites of 0xb0 bytes, the history at work +0x4c, the life +0x50, the end's
+/// mark +0x54.
+fn draw_shape_field_global(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, wb) = super::works(r, rf);
+    let a = at(o, wa);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let shape = r.m.u32(r.env.lists[1].wrapping_add(4 * n));
+    if shape == 0 {
+        return;
+    }
+    let count = r.m.u32(key + 8);
+    let life = r.m.u32(a + 0x50);
+    if !field_pool(r, a, count, 0xb0, &[(0x4c, life << 3)]) {
+        return;
+    }
+    let (history, ended) = (r.m.u32(a + 0x4c), r.m.u32(a + 0x54));
+    field_history(r, o, at(o, wb), history, life, ended);
+    let pool = r.m.u32(a + 0x40);
+    field_end(r, o, pool, count, 0xb0, a + 0x54);
+    if !r.paused && !r.part_draining {
+        let mut wait = r.m.u32(a + 0x44);
+        if wait == 0 {
+            let frame = r.frame;
+            let mut turn = frame;
+            turn[12..15].fill(0.0);
+            for _ in 0..r.m.u8(key + 0xc0) {
+                let p = pool + r.m.u32(a + 0x48) * 0xb0;
+                sprite_spawn(r, p, key, &GLOBAL_SPAWN);
+                sprite_place(r, p, key, [frame[12], frame[13], frame[14], frame[15]]);
+                for at in [0x20, 0x30] {
+                    let v = crate::chr::elements::apply4(&turn, super::vec4(r, p + at));
+                    super::put_vec4(r, p + at, v);
+                }
+                next_sprite(r, a + 0x48, count);
+            }
+            wait = u32::from(r.m.u8(key + 0xc1));
+        }
+        r.m.set_u32(a + 0x44, wait.wrapping_sub(1));
+    }
+    let d = SpritesDraw { pool, history, stride: 0xb0, keys: 0xc2, global: true };
+    sprites_draw(r, o, key, rf, shape, &d);
+    if r.paused {
+        return;
+    }
+    for i in 0..count {
+        let p = pool + i * 0xb0;
+        if r.m.u32(p) & 1 == 0 {
+            continue;
+        }
+        let frame = r.m.u16(p + 6);
+        let age = r.m.u32(p + 8).wrapping_add(1);
+        r.m.set_u32(p + 8, age);
+        if r.m.u32(a + 0x50) <= age {
+            r.m.set_u32(p, r.m.u32(p) & !1);
+        }
+        add_floats(r, p + 0x20, p + 0x30, 4);
+        add_floats(r, p + 0x10, p + 0x20, 4);
+        add_floats(r, p + 0x50, key + 0xa0, 3);
+        add_floats(r, p + 0x40, p + 0x50, 3);
+        sprite_frame(r, p, key, shape, frame);
+    }
+}
+
+fn draw_shape_field_global_init(r: &mut Run, o: u32, rf: u32) {
+    draw_shape_camera_init(r, o, rf);
+    let (wa, _) = super::works(r, rf);
+    let def = r.m.u32(r.m.u32(o + 8));
+    let span = r.m.u32(def + 0x1c).wrapping_sub(r.m.u32(def + 0x18)) as i32;
+    r.m.set_u32(at(o, wa) + 0x50, (((span + (span >> 31 & 0xfff)) >> 12) + 1) as u32);
+}
+
+/// The free: the field's render entry and its blocks.
+fn field_free<const BLOCKS: usize>(r: &mut Run, o: u32, rf: u32, blocks: [u32; BLOCKS]) {
+    let (wa, _) = super::works(r, rf);
+    let a = at(o, wa);
+    r.render.push(crate::ppp::RenderCall::Destroy { object: o, ref_index: r.ref_index });
+    for off in blocks {
+        let p = r.m.u32(a + off);
+        if p != 0 {
+            r.env.free(r.m, p);
+        }
+        r.m.set_u32(a + off, 0);
+    }
+}
+
+fn draw_shape_field_rev_free(r: &mut Run, o: u32, rf: u32) {
+    field_free(r, o, rf, [0x40, 0x44, 0x50]);
+}
+
+fn draw_shape_field_spd_free(r: &mut Run, o: u32, rf: u32) {
+    field_free(r, o, rf, [0x40, 0x44, 0x50, 0x54]);
 }
 
 /// The init (747410): the first work's matrix the identity, its pool and history none, the spawn's countdown
@@ -724,6 +1117,285 @@ fn draw_mdl_camera_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
     super::emit_model_placed(r, o, args, f & 4 != 0, matrix);
 }
 
+/// PppDrawMdlCamera: a scrolling model about the camera: turned by its third work's angles (+0x50) and placed from
+/// the camera's place by its +0x40, then its own matrix, in the world. Its scroll is at +0x70 (u, its speed and
+/// change; v's at +0x7c); with +0x8f the speeds are those of +0x60. Key +0x20 the map texture animation, +0x21 its
+/// frames (0 none), +0x22 the blend (0xff the model's), +0x24 flag 0x10, +0x25 facing the camera, +0x26 flag 0x200,
+/// +0x27 flag 8, +0x28 0 flag 0x20, +0x29 its switches (2 semi-transparent, 1 flag 0x80).
+fn draw_mdl_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _, wc) = works3(r, rf);
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    if model == 0 {
+        return;
+    }
+    let c = at(o, wc);
+    if r.m.u32(c + 0x88) == 0 {
+        super::put_mat(r, c, &crate::chr::elements::IDENTITY);
+        for v in [0x40, 0x50, 0x60] {
+            super::put_vec4(r, c + v, [0.0, 0.0, 0.0, 1.0]);
+        }
+        set(r, c + 0x70, &[0; 6]);
+        r.m.set_u32(c + 0x88, o);
+        r.m.set_u32(c + 0x8c, u32::from(r.m.u8(key + 0x21)));
+        if r.m.u8(key + 0x21) != 0 {
+            log::error!(
+                "GAP: map {:#x}: a camera-bound effect model steps the map's texture animation {} (the map's \
+                 texture animation objects are not ported)",
+                r.map_id,
+                r.m.u8(key + 0x20)
+            );
+        }
+    }
+    if !r.paused {
+        if r.m.u8(c + 0x8f) == 0 {
+            if r.m.u32(key) == r.m.u32(o + 0xc) {
+                add_floats(r, c + 0x70, key + 8, 6);
+            }
+            for base in [0x70, 0x7c] {
+                let speed = r.m.f32(c + base + 8) + r.m.f32(c + base + 4);
+                r.m.set_f32(c + base + 4, speed);
+                let v = speed + r.m.f32(c + base);
+                r.m.set_f32(c + base, v);
+            }
+        } else {
+            for (base, speed) in [(0x70, 0x60), (0x7c, 0x64)] {
+                let v = r.m.f32(c + speed) + r.m.f32(c + base);
+                r.m.set_f32(c + base, v);
+            }
+        }
+        for base in [0x70, 0x7c] {
+            let v = (f64::from(r.m.f32(c + base)) % 32768.0) as f32;
+            r.m.set_f32(c + base, v);
+        }
+    }
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let eye = crate::ppp::driver::rigid_inverse(&r.world);
+    let mut about = crate::chr::elements::IDENTITY;
+    for i in 0..3 {
+        about[12 + i] = r.m.f32(c + 0x40 + 4 * i as u32) + eye[12 + i];
+    }
+    for (axis, at) in [(b'y', 0x54), (b'x', 0x50), (b'z', 0x58)] {
+        let angle = (f64::from(r.m.f32(c + at)) * 651.898_620_605_468_8) as f32;
+        about = crate::et::ops::turn(&about, axis, angle);
+    }
+    super::put_mat(r, c, &about);
+    let matrix = mul(&r.world, &mul(&about, &get_mat(r, o + 0x10)));
+    let sw = r.m.u8(key + 0x29);
+    let mut f = if sw & 2 != 0 {
+        4
+    } else if sw & 1 != 0 {
+        0x80
+    } else {
+        0
+    };
+    if r.m.u8(key + 0x24) != 0 {
+        f |= 0x10;
+    }
+    if r.m.u8(key + 0x25) != 0 {
+        f = f & !0x10 | 0x2000;
+    }
+    for (k, flag) in [(0x26, 0x200), (0x27, 8)] {
+        if r.m.u8(key + k) != 0 {
+            f |= flag;
+        }
+    }
+    if r.m.u8(key + 0x28) == 0 {
+        f |= 0x20;
+    }
+    let blend = match r.m.u8(key + 0x22) {
+        0xff => r.m.u8(model + 0x16),
+        b => b,
+    };
+    let mut create = blend_state(blend);
+    if f & 8 != 0 {
+        create |= 0x40;
+    }
+    let scrolled = |v: f32| (f64::from(v) * 65536.0).trunc() as i32 as u32;
+    let args = ModelArgs {
+        model_no: n,
+        flags: f,
+        blend,
+        texture_word: 0,
+        offsets: (scrolled(r.m.f32(c + 0x70)), scrolled(r.m.f32(c + 0x7c))),
+        colour,
+        work: 0,
+        create,
+        finish: false,
+        fade: None,
+    };
+    super::emit_model_placed(r, o, args, false, matrix);
+}
+
+fn draw_mdl_camera_init(r: &mut Run, o: u32, rf: u32) {
+    let (_, _, wc) = works3(r, rf);
+    r.m.set_u32(at(o, wc) + 0x88, 0);
+}
+
+fn draw_mdl_camera_restart(r: &mut Run, o: u32, rf: u32) {
+    let (_, _, wc) = works3(r, rf);
+    let c = at(o, wc);
+    set(r, c + 0x74, &[0; 2]);
+    set(r, c + 0x80, &[0; 2]);
+}
+
+/// PppDrawMdl2: a model with switches (key +8: 2 semi-transparent, 1 flag 0x80, 4 alone flag 8), its entry sorted by
+/// its own matrix.
+fn draw_mdl2(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let (wa, _) = super::works(r, rf);
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    let byte = r.m.u8(model);
+    let sw = r.m.u8(key + 8);
+    let mut f = model_flags(sw & 2 != 0, sw & 1 != 0, byte | 2);
+    if sw == 4 {
+        f = 8;
+    }
+    if byte & 2 == 0 {
+        f |= 0x10;
+    }
+    let blend = r.m.u8(model + 0x16);
+    let mut create = blend_state(blend) | 1;
+    if f & 8 != 0 {
+        create |= 0x40;
+    }
+    let args = ModelArgs {
+        model_no: n,
+        flags: f,
+        blend,
+        texture_word: 0,
+        offsets: (0, 0),
+        colour,
+        work: o + 0x50,
+        create,
+        finish: false,
+        fade: None,
+    };
+    emit_model(r, o, args);
+}
+
+/// PppFpPointLightVsf: pppFpPointLight at every vertex of the group's vertex set key +0x10 (its falling-off 2 when
+/// the key's is 0).
+fn fp_point_light_vsf(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (_, wb, wc) = works3(r, rf);
+    let (colour, place) = (at(o, wb), at(o, wc));
+    let set = r.env.lists[2].wrapping_add((r.m.u16(key + 0x10) as i16 as i32 as u32).wrapping_mul(8));
+    let value = |r: &Run, off: u32| i32::from(r.m.u16(colour + off) as i16);
+    let vertices = match r.m.u32(o + 0x90) {
+        0 => {
+            let rec = (r.m.u16(set) as i16 as i32 as u32).wrapping_mul(0x20);
+            r.m.u32(r.env.lists[0].wrapping_add(rec) + 0x14)
+        }
+        v => v,
+    };
+    let alpha = value(r, 6) >> 7;
+    let rgb: [i32; 3] = std::array::from_fn(|i| (value(r, 2 * i as u32) * alpha) >> 14);
+    let from: [f32; 3] = std::array::from_fn(|i| r.m.f32(place + 4 * i as u32) + r.frame[12 + i]);
+    let attenuation = match r.m.f32(key + 0xc) {
+        0.0 => 2.0,
+        a => a,
+    };
+    let list = r.m.u32(set + 4);
+    for i in 0..i32::from(r.m.u16(set + 2) as i16).max(0) as u32 {
+        let v = vertices + u32::from(r.m.u16(list + i * 2)) * 6;
+        let request = crate::field::point_lights::Request {
+            place: std::array::from_fn(|k| f32::from(r.m.u16(v + 2 * k as u32) as i16) + from[k]),
+            radius: r.m.f32(key + 4),
+            colour: rgb,
+            attenuation,
+            slot: r.m.u8(key + 8),
+        };
+        r.render.push(crate::ppp::RenderCall::PointLight(request));
+    }
+}
+
+/// PppDrawShapeRev: pppDrawShapeX's shape, flipped by a coin each way when it first draws (key +0xf bit 0 up and
+/// down, bit 1 across), its draw matrix made of its scale and place works each frame.
+fn draw_shape_rev(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let list = r.m.u32(rf + 0xc);
+    let work = |r: &Run, k: u32| at(o, r.m.u32(list + 4 * k));
+    let (a, place, scale, colour_work) = (work(r, 0), work(r, 1), work(r, 2), work(r, 3));
+    if r.m.u8(a) == 0 {
+        r.m.set_u16(a, 1);
+        for bit in [1u8, 2] {
+            if r.m.u8(key + 0xf) & bit != 0 && r.vu_sym(1.0) > 0.0 {
+                let f = r.m.u8(a + 1);
+                r.m.set_u8(a + 1, f | bit);
+            }
+        }
+    }
+    let flips = r.m.u8(a + 1);
+    let mut own = crate::chr::elements::IDENTITY;
+    let part = r.part_scale;
+    for (i, bit) in [(0usize, 2u8), (1, 1), (2, 0)] {
+        let v = r.m.f32(scale + 4 * i as u32);
+        own[i * 5] = if flips & bit != 0 { -v } else { v };
+        own[12 + i] = r.m.f32(place + 4 * i as u32);
+    }
+    super::put_mat(r, o + 0x10, &own);
+    let at_place = crate::chr::elements::apply4(&r.camera, [own[12], own[13], own[14], own[15]]);
+    let mut drawn = own;
+    for i in 0..3 {
+        for c in 0..4 {
+            drawn[i * 4 + c] *= part[i];
+        }
+    }
+    drawn[12..16].copy_from_slice(&at_place);
+    super::put_mat(r, o + 0x50, &drawn);
+    let mut flags = 0x80u16;
+    if r.m.u8(key + 0xc) != 0 {
+        flags |= 0x800;
+    }
+    if r.m.u8(key + 0xd) != 0 {
+        flags |= 0x400;
+    }
+    let work_matrix = (r.m.u8(key + 0xe) != 0).then(|| super::get_mat(r, work(r, 4)));
+    let entry = r.env.lists[1].wrapping_add(4 * n);
+    let shape = r.m.u32(entry);
+    let frame = u32::from(r.m.u16(a + 4));
+    let colour = packed_colour(r, colour_work);
+    let (rec, blend) = super::shape_frame(r, shape, frame);
+    r.render.push(crate::ppp::RenderCall::Shape(Box::new(crate::ppp::ShapeDraw {
+        object: o,
+        ref_index: r.ref_index,
+        entry,
+        shape,
+        frame,
+        flags,
+        colour,
+        matrix: drawn,
+        work_matrix,
+        create: Some(blend_state(blend)),
+        path3: false,
+        age: 0,
+    })));
+    super::shape_step(r, a + 2, key, shape, rec);
+}
+
+fn draw_shape_rev_init(r: &mut Run, o: u32, rf: u32) {
+    let (wa, _) = super::works(r, rf);
+    let a = at(o, wa);
+    r.m.set_u32(a, 0);
+    r.m.set_u16(a + 4, 0);
+}
+
 pub(super) fn by_name(name: &'static str) -> Option<Program> {
     let second = |f: fn(&mut Run, u32, u32, u32)| Program { name, second: Some(f), ..Program::default() };
     let scrolling = |f: fn(&mut Run, u32, u32, u32)| Program {
@@ -734,6 +1406,43 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     Some(match name {
+        "pppDrawShapeFieldRev" => Program {
+            name,
+            second: Some(draw_shape_field_rev),
+            init: Some(super::draw_shape_field_init),
+            free: Some(draw_shape_field_rev_free),
+            ..Program::default()
+        },
+        "pppDrawShapeFieldSpd" => Program {
+            name,
+            second: Some(draw_shape_field_spd),
+            init: Some(draw_shape_field_spd_init),
+            free: Some(draw_shape_field_spd_free),
+            ..Program::default()
+        },
+        "pppDrawShapeFieldGlobal" => Program {
+            name,
+            second: Some(draw_shape_field_global),
+            init: Some(draw_shape_field_global_init),
+            free: Some(draw_shape_camera_free),
+            ..Program::default()
+        },
+        "pppFpPointLightVsf" => Program { name, update: Some(fp_point_light_vsf), ..Program::default() },
+        "pppDrawMdl2" => second(draw_mdl2),
+        "pppDrawMdlCamera" => Program {
+            name,
+            second: Some(draw_mdl_camera),
+            init: Some(draw_mdl_camera_init),
+            restart: Some(draw_mdl_camera_restart),
+            ..Program::default()
+        },
+        "pppDrawShapeRev" => Program {
+            name,
+            second: Some(draw_shape_rev),
+            init: Some(draw_shape_rev_init),
+            restart: Some(draw_shape_rev_init),
+            ..Program::default()
+        },
         "pppFpPointLight" => Program { name, update: Some(fp_point_light), ..Program::default() },
         "pppDrawMdlCameraLoop" => Program {
             name,

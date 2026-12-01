@@ -35,6 +35,10 @@ pub struct ScreenFx {
     pub channels: [Channel; 5],
     /// The motion blur is on, at this strength (value / 128).
     pub motion_blur: Option<f32>,
+    /// It was (re)started: the next frame is only kept, not blended (MotionBlur's +0x59), and whether the frame at
+    /// hand is such a one.
+    pub motion_blur_start: bool,
+    pub motion_blur_skip: bool,
     /// The accumulation trail draws from the current frame (4019).
     pub accumulation_current: bool,
     /// The accumulation alpha the trail last took (401a).
@@ -111,6 +115,7 @@ impl ScreenFx {
             ch.count = 1;
             ch.value = value;
             self.motion_blur = Some(f32::from(value) * 0.0078125);
+            self.motion_blur_start = true;
         }
     }
 
@@ -155,6 +160,7 @@ impl ScreenFx {
     /// at the alpha's value / 128, and off after it once the alpha's count is 0).
     pub fn frame(&mut self) {
         self.step_channels();
+        self.motion_blur_skip = std::mem::take(&mut self.motion_blur_start);
         if !self.passes.is_empty() || self.motion_blur.is_some() {
             log::trace!(
                 "screen: passes {:?} motion blur {:?}",

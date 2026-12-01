@@ -236,6 +236,12 @@ pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::Soun
         SoundCall::Stop(sound) => s.stop_sequence(sound),
         SoundCall::Volume(sound, v) => s.cmd(0x3b, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),
         SoundCall::Pan(sound, v) => s.cmd(0x3d, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),
+        SoundCall::Fade { sound, frames, volume } => sound_volume(s, sound, frames, volume),
+        SoundCall::Stream { sequence, volume, pan } => s.cmd(0x40, [sequence, volume, pan, 0]),
+        SoundCall::StreamVolume(v) => s.cmd(0x0e, [v, 0, 0, 0]),
+        SoundCall::StreamPan(v) => s.cmd(0x0c, [v, 0, 0, 0]),
+        SoundCall::Shout(n) => s.cmd(0x06, [i32::from(n), 0x3f, 0x7f, 0]),
+        SoundCall::StreamStop => s.cmd(0x0a, [0, 0, 0, 0]),
     }
 }
 

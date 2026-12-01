@@ -46,6 +46,32 @@ pub enum SceneRender {
     ClutKeep([f32; 3], [f32; 3]),
 }
 
+/// A sound record of an effect file (OEF2 kind 6): its kind (1 a sequence, 2 a stream) and the sequence its data
+/// names (−1 none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectSound {
+    pub record: u32,
+    pub kind: u8,
+    pub sequence: i32,
+}
+
+impl EffectSound {
+    pub fn of(m: &super::Space, record: u32) -> EffectSound {
+        let kind = if record == 0 { 0 } else { m.u8(record) };
+        let data = if matches!(kind, 1 | 2) { m.u32(record + 8) } else { 0 };
+        EffectSound { record, kind, sequence: if data != 0 { m.u32(data + 8) as i32 } else { -1 } }
+    }
+
+    /// The sequences among a file's records `from` ..= `to` (opu_texture_load).
+    pub fn sequences(m: &super::Space, file: u32, from: u32, to: u32) -> Vec<EffectSound> {
+        let count = u32::from(m.u16(file + 0x4c));
+        (from..count.min(to + 1))
+            .map(|n| EffectSound::of(m, relocate::oef2_get(m, file, 6, n)))
+            .filter(|s| s.kind == 1)
+            .collect()
+    }
+}
+
 pub trait EffectApi: std::fmt::Debug {
     /// 0x384 (7fce10): the effect system is busy (the battle's effect commands hold it).
     fn busy(&self) -> bool;
@@ -128,16 +154,16 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_view_off(&mut self);
     /// The effect file's sounds: 0x374 cue them (entries `from`..=`to`), 0x370 one on (record, a, b), 0x624 one
     /// that follows a place (record, place, volume), 0x660 move it (whether it still plays).
-    fn sounds_cue(&mut self, file: u32, from: u32, to: u32);
-    fn sound_on(&mut self, record: u32, a: i32, b: i32);
-    fn sound_play(&mut self, record: u32, place: [f32; 4], volume: i32);
-    fn sound_move(&mut self, record: u32, place: [f32; 4], volume: i32) -> bool;
+    fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32);
+    fn sound_on(&mut self, sound: EffectSound, pan: i32, volume: i32);
+    fn sound_play(&mut self, sound: EffectSound, place: [f32; 4], volume: i32);
+    fn sound_move(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) -> bool;
     /// op_oef2_sep_free_all(mask): the effect sound banks of `mask` let go; TkSndReportStatus: a bank still
     /// loading; op_oef2_stream_cue(record, n); op_oef2_se_fade_out(record, frames).
     fn sounds_free(&mut self, mask: u32);
     fn sounds_loading(&self) -> bool;
-    fn sound_stream(&mut self, record: u32, n: i32);
-    fn sound_fade(&mut self, record: u32, frames: i32);
+    fn sound_stream(&mut self, sound: EffectSound, n: i32);
+    fn sound_fade(&mut self, sound: EffectSound, frames: i32);
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
     /// MsResetBindEffect (7fbcd0): the body's ET status entry's flags 0..1 off, its binds' owners +0xb0 | 0x4000.
@@ -271,6 +297,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn chr_model(&self, handle: u32) -> u32;
     /// Ch_GetNbElem (8303f0): the body's element count.
     fn element_count(&self, handle: u32) -> u32;
+    /// 833cf0: an element's parent (−1 none).
+    fn element_parent(&self, handle: u32, element: u32) -> Option<i16>;
     /// 82ad70: the body's radius base (its model block's +0x1c: the character data's info block +4).
     fn radius_base(&self, handle: u32) -> f32;
     /// Ch_GetDataScale (82ab60): the body's model size (its info block's +0x30).
@@ -746,6 +774,7 @@ impl Effect {
         while n < s.playing.len() {
             let ev = s.playing[n];
             let record = relocate::oef2_get(&self.space, s.file, 6, self.space.u32(ev + 4));
+            let record = EffectSound::of(&self.space, record);
             if !api.sound_move(record, s.place, i32::from(self.space.u16(ev + 0xa) as i16)) {
                 s.playing.remove(n);
             } else {
@@ -756,7 +785,9 @@ impl Effect {
             loop {
                 let ev = s.events + s.at * 0xc;
                 s.at += 1;
-                let record = |e: &Effect| relocate::oef2_get(&e.space, s.file, 6, e.space.u32(ev + 4));
+                let record = |e: &Effect| {
+                    EffectSound::of(&e.space, relocate::oef2_get(&e.space, s.file, 6, e.space.u32(ev + 4)))
+                };
                 let a = i32::from(self.space.u16(ev + 8) as i16);
                 let b = i32::from(self.space.u16(ev + 0xa) as i16);
                 match self.space.u32(ev) {

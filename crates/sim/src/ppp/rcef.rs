@@ -1579,7 +1579,7 @@ impl Ctx<'_, '_, '_> {
     pub fn sound(&mut self, n: u32) {
         let record = relocate::oef2_get(&self.e.space, self.main(main::FILE), 6, n);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.sound_on(record, 0x40, 0x100);
+            api.sound_on(super::sdk::EffectSound::of(&self.e.space, record), 0x40, 0x100);
         }
     }
 
@@ -1595,7 +1595,7 @@ impl Ctx<'_, '_, '_> {
     pub fn stream_cue(&mut self, n: u32, m: u32) {
         let record = relocate::oef2_get(&self.e.space, self.main(main::FILE), 6, n);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.sound_stream(record, m as i32);
+            api.sound_stream(super::sdk::EffectSound::of(&self.e.space, record), m as i32);
         }
     }
 

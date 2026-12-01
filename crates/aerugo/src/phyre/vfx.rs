@@ -30,7 +30,7 @@ const ANISOTROPY: f32 = 4.0;
 /// that asks for none: the distance is 1, never the material's own 0, which the shaders divide by.
 const NO_CAMERA_FADEOUT: [f32; 2] = [0.0, 1.0];
 
-fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
+pub(super) fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
     while !out.len().is_multiple_of(16) {
         out.push(0);
     }

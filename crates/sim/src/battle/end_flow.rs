@@ -12,6 +12,7 @@ use super::{Battle, FieldCall};
 
 /// The phases MsVoiceStanby moves through (DAT a8e0).
 pub mod phase {
+    pub const STARTING: u8 = 0x16;
     pub const RUNNING: u8 = 1;
     pub const CHECK: u8 = 2;
     pub const WAIT_SOUNDS: u8 = 0x17;
@@ -294,10 +295,8 @@ fn result(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2
         let f = (f64::from(super::places::battle_facing(rec)) + f64::from(std::f32::consts::PI)) as f32;
         rec.set_f32(0x49c, f);
     }
-    super::natives::gap_once(
-        b,
-        "the effects' sounds let go at the end (MsEffectSepClearAll) have nothing playing",
-    );
+    // MsEffectSepClearAll.
+    super::sounds::effect_banks_free(b, 0xffff);
     let (event, entry, motions_frames, fade) = match b.globals.end_kind {
         1 => (Some(1), Some(0x43), 0x3c, 0x2d),
         2 => (Some(0), Some(0x42), 0x58, 10),

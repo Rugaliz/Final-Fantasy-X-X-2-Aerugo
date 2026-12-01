@@ -305,7 +305,7 @@ pub fn free(b: &mut Battle, slot: usize) -> Option<bool> {
     }
     if let Some(p) = b.programs[slot].take() {
         b.globals.effect_switch = b.globals.effect_switch_kept;
-        log::trace!("battle: the effect's sound stream stop (SndStopBattleStream) has nothing playing");
+        super::sounds::stream_stop(b);
         b.program_calls.push(ProgramCall::Stop(p));
         b.magic_file = None;
     }

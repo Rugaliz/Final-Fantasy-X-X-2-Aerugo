@@ -53,6 +53,10 @@ struct Session {
     snapshot: Option<Arc<crate::snapshot::FrameSnapshot>>,
     /// The accumulation captures the draw has taken (the snapshot's number once drawn).
     captures_seen: u32,
+    /// The broken screen's keepings, and the step whose frame the motion blur kept last.
+    broken_seen: u32,
+    blur_tick: u64,
+    lines_seen: u32,
     map: Option<ModelInfo>,
     /// The scene settings of the map a battle was last fought on (its model).
     battle_scene: Option<(String, Option<aerugo_formats::mesh::SceneSettings>)>,
@@ -535,6 +539,9 @@ impl FieldView {
             font: None,
             snapshot: None,
             captures_seen: 0,
+            broken_seen: 0,
+            blur_tick: 0,
+            lines_seen: 0,
         });
         self.last = None;
         self.previous = None;
@@ -1484,8 +1491,8 @@ impl FieldView {
             static REPORTED: std::sync::Once = std::sync::Once::new();
             REPORTED.call_once(|| {
                 log::error!(
-                    "GAP: a battle's bodies are drawn at their records' places with their motions' poses: their \
-                     shade and colours, part alphas, shadows and effects are not"
+                    "GAP: a battle's bodies are drawn without their parts' own alphas, the character light's \
+                     colour and their shadows"
                 );
             });
         }
@@ -1719,6 +1726,7 @@ impl FieldView {
             .collect();
         let msaa = renderer.msaa();
         let (hdao, unsharp, brightness) = renderer.post_settings();
+        use crate::phyre::post::MotionBlur;
         let post = crate::phyre::post::PostSettings {
             hdao,
             glow: settings.as_ref().map(|set| {
@@ -1735,6 +1743,17 @@ impl FieldView {
             accumulation_capture: std::mem::replace(&mut s.captures_seen, snap.accumulation_captures)
                 != snap.accumulation_captures,
             accumulation_blend: snap.accumulation_blend,
+            broken_screen: snap.broken_screen.clone(),
+            keep_last: std::mem::replace(&mut s.broken_seen, snap.broken_captures) != snap.broken_captures,
+            radial_blur: snap.radial_blur,
+            radial_lines: snap.radial_lines.clone().map(|l| {
+                let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
+                (l, fresh)
+            }),
+            motion_blur: snap.motion_blur.map(|(w, skip)| MotionBlur {
+                weight: (!skip).then_some(w),
+                keep: std::mem::replace(&mut s.blur_tick, snap.tick) != snap.tick,
+            }),
             glow_over_effects: geometry.magic == Some(0x2b9),
             keep_frame: geometry.magic.is_some_and(aerugo_sim::ppp::vfx::keeps_frame),
         };
@@ -1832,11 +1851,13 @@ impl FieldView {
             {
                 log::warn!("frame dump: {e}");
             }
-            // AERUGO_SHOTS=<dir>;<seconds>: the game frame written to <dir>/<n>.ppm every that many seconds
-            // (for looking at a run with no window shown).
-            if let Ok(spec) = std::env::var("AERUGO_SHOTS")
-                && let Some((dir, every)) = spec.split_once(';')
-                && let Ok(every) = every.parse::<f32>()
+            // AERUGO_SHOTS=<dir>;<seconds>[;<from>]: the game frame written to <dir>/<n>.ppm every that many seconds
+            // from a time on (for looking at a run with no window shown).
+            let spec = std::env::var("AERUGO_SHOTS").unwrap_or_default();
+            let mut fields = spec.split(';');
+            if let Some(dir) = fields.next()
+                && let Some(every) = fields.next().and_then(|e| e.parse::<f32>().ok())
+                && fields.next().and_then(|f| f.parse().ok()).unwrap_or(0.0) <= self.steps_run as f32 / 30.0
             {
                 // (Game time under AERUGO_TURBO: 30 steps a second.)
                 let seconds = match self.turbo {

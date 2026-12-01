@@ -133,6 +133,18 @@ impl VoiceState {
         Some((format!("{}00.fsb", aerugo_formats::fev::bank_prefix(&fev)), name))
     }
 
+    /// Where a battle shout's waveform is (FmodShout): its name from the id map, in the shouts' own bank.
+    pub fn locate_shout(&mut self, vfs: &Vfs, shout: i32) -> Option<(String, String)> {
+        let lang = self.lang();
+        if self.names.is_none() {
+            let d = vfs.read(&format!("{ROOT}/sound_pc/voice/voiceidmapper.txt")).ok();
+            self.names =
+                Some(d.and_then(|d| voice_map::parse_ml(&d)).unwrap_or_default().into_iter().collect());
+        }
+        let name = self.names.as_ref()?.get(&(shout as u32))?.clone();
+        Some((format!("{ROOT}/sound_pc/voice/{lang}/ffx_{lang}_voice_btl_iop_bank00.fsb"), name))
+    }
+
     /// A voice's length in ticks in `event`: its name, the event's project in the voice's slot, the project's
     /// bank sample of that name.
     pub fn length_ticks(&mut self, vfs: Option<&Vfs>, event: u16, voice: i32) -> u32 {

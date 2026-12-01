@@ -201,6 +201,19 @@ impl SceneSnapshot {
         if (self.roll - prev.roll).abs() <= CAMERA_TURN {
             self.roll = mix(prev.roll, self.roll);
         }
+        if let (Some(from), Some(to)) = (&prev.broken_screen, &mut self.broken_screen)
+            && from.captures == to.captures
+            && from.blocks.len() == to.blocks.len()
+        {
+            let to = Arc::make_mut(to);
+            to.opacity = mix(from.opacity, to.opacity);
+            for (a, b) in from.blocks.iter().flatten().zip(to.blocks.iter_mut().flatten()) {
+                for (v, w) in a.vertices.iter().zip(&mut b.vertices) {
+                    w.place = std::array::from_fn(|k| mix(v.place[k], w.place[k]));
+                    w.colour = std::array::from_fn(|k| mix(v.colour[k], w.colour[k]));
+                }
+            }
+        }
         if prev.fades.len() == self.fades.len() {
             for ((a, from), (b, to)) in prev.fades.iter().zip(&mut self.fades) {
                 if from == to {
@@ -229,6 +242,13 @@ pub struct SceneSnapshot {
     /// history) and this step's blend of the history over the picture (its weight), while it is on.
     pub accumulation_captures: u32,
     pub accumulation_blend: Option<f32>,
+    /// The broken screen (while it is drawn) and how often a frame was asked to be kept for it, the radial blur,
+    /// the motion blur (its weight and whether this step only keeps its frame).
+    pub broken_screen: Option<Arc<aerugo_sim::et::broken_screen::BrokenScreen>>,
+    pub broken_captures: u32,
+    pub radial_blur: Option<aerugo_sim::et::draw::RadialBlur>,
+    pub motion_blur: Option<(f32, bool)>,
+    pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
     /// The map a running battle is fought on when it is not the field's (its model and 2D layers).
@@ -254,7 +274,13 @@ impl SceneSnapshot {
                 .passes
                 .iter()
                 .map(|p| ([p.rgb[0], p.rgb[1], p.rgb[2], p.alpha], p.flags))
+                .chain(st.et.fades.iter().copied())
                 .collect(),
+            broken_screen: st.et.broken_screen.active.then(|| Arc::new(st.et.broken_screen.clone())),
+            broken_captures: st.et.broken_screen.captures,
+            radial_blur: Some(st.et.radial_blur).filter(|b| b.on),
+            radial_lines: st.et.radial_lines.on.then(|| Arc::new(st.et.radial_lines.clone())),
+            motion_blur: st.screen.motion_blur.map(|w| (w, st.screen.motion_blur_skip)),
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
             hidden_map_groups: st.hidden_map_groups,
@@ -441,9 +467,10 @@ impl BodiesSnapshot {
                 scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
                 event_motion: false,
                 shade_from_ground: false,
-                shade: 1.0,
-                rgb: [1.0; 3],
-                alpha: 1.0,
+                shade: ch.f32(0x360) * ch.f32(0x36c),
+                rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
+                    .map(|(own, set)| ch.f32(own) * ch.f32(set)),
+                alpha: ch.f32(0x354).min(1.0),
                 rig: st.model_rigs.get(&id).cloned().flatten(),
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: Vec::new(),
@@ -686,7 +713,7 @@ impl HostView {
             let waiting = event.battle_awaits_command();
             BattleView {
                 battle: b,
-                set_up: event.battle_state().is_some(),
+                set_up: event.battle_state().is_some() || event.state.transition_hold > 0,
                 name: event.battle_name(&b),
                 roster: event.battle_roster(),
                 waiting,

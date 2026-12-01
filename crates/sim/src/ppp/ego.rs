@@ -1440,6 +1440,7 @@ impl Ctx<'_, '_, '_> {
         self.run_node(m, w.frame);
         let at = apply4(&self.mat(m + mat::WORLD), self.vec(v + node::VALUE));
         let (record, volume, flags) = (self.u32(n + 0x24), self.u32(n + 0x28) as i32, self.u32(n + 0x2c));
+        let record = super::sdk::EffectSound::of(&self.e.space, record);
         if flags & 1 == 0 {
             if flags & 2 == 0
                 && let Some(api) = self.h.api.as_deref_mut()

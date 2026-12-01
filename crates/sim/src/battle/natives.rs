@@ -209,6 +209,8 @@ pub struct BattleGlobals {
     /// music (c94c), a victory (c9f2), the end waiting for the motions (c9f3), a game over (c9f4), its event
     /// effect (c9ef), the sounds faded (ca02) and the standing record that held the end (ca08).
     pub end_state: u8,
+    /// The frames the battle's transition still holds its start (DAT ca64).
+    pub start_wait: u8,
     pub end_kind: u8,
     pub end_frames: u8,
     pub end_fade_frames: u8,
@@ -373,6 +375,7 @@ impl Default for BattleGlobals {
             return_wait: false,
             regen_hold: false,
             end_state: 1,
+            start_wait: 0,
             end_kind: 0,
             end_frames: 0,
             end_fade_frames: 0,
@@ -2840,7 +2843,7 @@ pub fn near_angle(from: f32, to: f32) -> f32 {
 
 /// MsSetChrTransparentVisible(slot, from, to, frames, flags): with a body and flags bit 0, the shade alpha
 /// (+0x40) `to`, +0x423 cleared, shown (MsSetChrVisibleAppear 1), and so the records it carries (+0x43f, with
-/// +0x440); the shades' ramp from `from` over `frames` (chr_set_shade_a, the weapons' too) is not drawn.
+/// +0x440); the transparency from `from` over `frames`, its weapons' too.
 pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, frames: i32, flags: u32) -> bool {
     if slot >= r::FULL_SLOTS || b.bodies.get(slot).is_none() || flags & 1 == 0 {
         return false;
@@ -2848,7 +2851,16 @@ pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, fram
     b.records.get_mut(slot).set_f32(0x40, to);
     b.records.get_mut(slot).set_u8(0x423, 0);
     set_visible(b, slot, 1, 1);
-    log::trace!("battle: slot {slot:#x}'s shade from {from} to {to} over {frames} is not drawn");
+    super::bodies::set_transparency(b, slot, from, 0);
+    super::bodies::set_transparency(b, slot, to, frames);
+    for k in 0..2 {
+        let w = super::bodies::weapon_slot(slot, k);
+        if w < r::SLOTS && b.bodies.get(w).is_some() {
+            b.records.get_mut(w).set_f32(0x40, to);
+            super::bodies::set_transparency(b, w, from, 0);
+            super::bodies::set_transparency(b, w, to, frames);
+        }
+    }
     if b.records.get(slot).u8_at(0x440) != 0 {
         for s in 0..r::FULL_SLOTS {
             if usize::from(b.records.get(s).u8_at(0x43f)) == slot {
@@ -3413,7 +3425,13 @@ pub fn register(n: &mut Natives<Battle>) {
                     // Its shade 1, 1, 1 and alpha 1 (chr_set_shade_rgb / _a), no hide effect, its status look off
                     // (7fae90 with the third argument −1), then its status display (79eff0).
                     if b.bodies.get(s).is_some() {
-                        log::trace!("battle: slot {s:#x}'s shade and hide effect reset are the renderer's");
+                        if let Some(body) = b.bodies.get_mut(s) {
+                            for at in [0x330, 0x33c, 0x348] {
+                                super::bodies::move_value(&mut body.chr, at, 1.0, 0);
+                            }
+                            super::bodies::set_hide_bits(&mut body.chr, false, super::bodies::HIDE_EFFECT);
+                        }
+                        super::bodies::set_transparency(b, s, 1.0, 0);
                         b.et_calls.push(crate::et::status::EtCall::StatusLookOff(s as u8));
                     }
                     super::display::status_display(b, s);
@@ -3488,22 +3506,18 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int((d as i64 % i64::from(n)) as i32)
         }),
     );
-    // 7094(a, b, flags): MsSetChrTransparentVisible(slot, b, a, flags, +0x423): with +0x423 bit 0, the shade
-    // alpha +0x40 = a, +0x423 cleared, shown (MsSetChrVisibleAppear 1); the shades themselves are not drawn.
+    // 7094(a, b, frames): MsSetChrTransparentVisible(slot, b, a, frames, +0x423), with +0x423 bit 0.
     n.register(
         0x7094,
         call(|b, c| {
             let slot = own_slot(b, c);
-            let flags = c.stack.pop_int();
+            let frames = c.stack.pop_int();
             let a = c.stack.pop_float();
-            let _b = c.stack.pop_float();
+            let from = c.stack.pop_float();
             if slot != 0xff && b.bodies.get(usize::from(slot)).is_some() {
                 let s = usize::from(slot);
                 if b.records.get(s).u8_at(0x423) & 1 != 0 {
-                    b.records.get_mut(s).set_f32(0x40, a);
-                    b.records.get_mut(s).set_u8(0x423, 0);
-                    set_visible(b, s, 1, 1);
-                    log::trace!("battle: slot {s:#x}'s transparency {a} (flags {flags}) is not drawn");
+                    transparent_visible(b, s, from, a, frames, 1);
                 }
             }
             Value::Int(0)

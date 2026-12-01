@@ -142,7 +142,7 @@ pub fn equipment_change(b: &mut Battle, save: &mut [u8], slot: usize) {
     b.save_param_requests.push(slot);
     if before == after {
         b.records.get_mut(slot).set_u8(0xdfd, 0);
-        super::natives::gap_once(b, "a changed piece of equipment fading in over 8 frames is not drawn");
+        super::bodies::weapon_fade_in(b, slot, kind, 8);
         return;
     }
     b.records.get_mut(slot).set_u8(0xdfd, 1);

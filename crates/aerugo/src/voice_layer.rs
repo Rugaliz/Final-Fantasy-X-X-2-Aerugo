@@ -55,6 +55,19 @@ impl VoiceLayer {
         let mut rest = Vec::with_capacity(cmds.len());
         for c in cmds.drain(..) {
             match c.id {
+                // 707c10 → 706fd0 → 70b430 → 70e480: a battle shout, over whatever plays.
+                0x06 => {
+                    let found = voices.locate_shout(vfs, c.args[0]);
+                    match found.and_then(|(path, name)| self.waveform(vfs, &path, &name)) {
+                        Some(sound) => {
+                            log::debug!("voice: shout {} starts", c.args[0]);
+                            if let Some(a) = audio {
+                                a.play(sound, VoiceParams::default());
+                            }
+                        }
+                        None => log::error!("GAP: battle shout {} does not load", c.args[0]),
+                    }
+                }
                 // 707da0 → 707540 → 70b5c0: the event read starts.
                 0x0f => {
                     if let Some(sound) = &self.event {
@@ -82,6 +95,8 @@ impl VoiceLayer {
                     let frames = (c.args[0] as f32 * 0.5).ceil() as i32;
                     self.volume_over(audio, frames, c.args[1]);
                 }
+                // 707d70 → 707560 → 70b7f0: the volume at once.
+                0x0e => self.volume_over(audio, 0, c.args[0]),
                 0x07..=0x12 => {
                     if !self.gaps.contains(&c.id) {
                         self.gaps.push(c.id);
@@ -96,11 +111,16 @@ impl VoiceLayer {
 
     fn read(&mut self, vfs: &Vfs, event: u16, voices: &mut VoiceState, voice: i32) -> Option<Sound> {
         let (path, name) = voices.locate(vfs, event, voice)?;
-        let bank = self.banks.entry(path.clone()).or_insert_with(|| load_bank(vfs, &path)).as_ref()?;
-        let s = bank.samples.iter().find(|s| s.name == name)?;
-        let data = vfs.read_range(&path, s.data.start as u64, s.data.len() as u64).ok()?;
-        let pcm = bank.decode_data(s, &data).ok()?;
+        let sound = self.waveform(vfs, &path, &name)?;
         log::debug!("voice: {voice:#x} {name} read from {path}");
+        Some(sound)
+    }
+
+    fn waveform(&mut self, vfs: &Vfs, path: &str, name: &str) -> Option<Sound> {
+        let bank = self.banks.entry(path.to_owned()).or_insert_with(|| load_bank(vfs, path)).as_ref()?;
+        let s = bank.samples.iter().find(|s| s.name == name)?;
+        let data = vfs.read_range(path, s.data.start as u64, s.data.len() as u64).ok()?;
+        let pcm = bank.decode_data(s, &data).ok()?;
         Some(Sound::from_i16(&pcm, s.channels, s.rate, None))
     }
 

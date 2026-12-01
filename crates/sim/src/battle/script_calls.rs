@@ -1139,9 +1139,10 @@ pub fn register(n: &mut Natives<Battle>) {
                 let rec = b.records.get_mut(usize::from(s));
                 rec.set_u8(0xf65, 8);
                 super::display::clear_weapon_looks(b, usize::from(s));
-                log::error!(
-                    "GAP: battle weapon fade-out (MsBtlWeaponFadeOut: the weapon models) is not drawn"
-                );
+                for k in 0..2 {
+                    let w = super::bodies::weapon_slot(usize::from(s), k);
+                    super::bodies::set_transparency(b, w, 0.0, 8);
+                }
             }
             int(0)
         }),
@@ -2186,10 +2187,7 @@ fn register_more(n: &mut Natives<Battle>) {
     n.register(
         0x7066,
         call(|b, _| {
-            super::natives::gap_once(
-                b,
-                "streams (SndStopStream, the shout and voice streams) are not played",
-            );
+            super::sounds::stream_stop(b);
             int(0)
         }),
     );
@@ -2225,19 +2223,19 @@ fn register_more(n: &mut Natives<Battle>) {
                 c.scratch[0] = c.stack.pop_int();
                 c.scratch[1] = c.stack.pop_int();
             }),
-            wait: Some(|b, _| {
-                super::natives::gap_once(
-                    b,
-                    "streams (SndStopStream, the shout and voice streams) are not played",
-                );
-                5
-            }),
+            wait: Some(|_, _| 5),
             result: Some(|b, c| {
-                if b.special() {
+                use super::end_flow::phase;
+                let runs = matches!(
+                    b.globals.end_state,
+                    phase::RUNNING | phase::CHECK | phase::END_EVENT | phase::SETTLE | phase::RESULT_WAIT
+                );
+                if b.special() || !runs {
                     return int(1);
                 }
                 let slot = own_slot(b, c);
-                let _t = select_first(b, slot, c.scratch[1]);
+                let member = select_first(b, slot, c.scratch[1]);
+                super::sounds::shout(b, member, c.scratch[0]);
                 int(0)
             }),
         },

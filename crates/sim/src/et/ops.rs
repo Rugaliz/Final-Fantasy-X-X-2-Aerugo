@@ -4,7 +4,7 @@
 use super::{Hooks, Machine, PartMatrices, frame, header, object};
 use crate::chr::elements::{IDENTITY, Mat, mul};
 use crate::ppp::Space;
-use crate::ppp::sdk::EffectApi;
+use crate::ppp::sdk::{EffectApi, EffectSound};
 
 /// The s16 operand at `pc + at`.
 fn s16(m: &Space, pc: u32, at: u32) -> i32 {
@@ -769,7 +769,7 @@ pub fn run(
             let slot_f = u32::from(m.u8(obj + object::FILE));
             let file = m.u32(ctx + frame::HEADER + header::FILES + slot_f * 4);
             let mask = if word & 0x800 == 0 { 0x10000u32.wrapping_shl(slot_f) } else { 8 };
-            let rec = |m: &Space| oef2_get(m, file, 6, u32::from(m.u16(pc + 2)));
+            let rec = |m: &Space| EffectSound::of(m, oef2_get(m, file, 6, u32::from(m.u16(pc + 2))));
             let place = [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98), m.f32(obj + 0x9c)];
             let Some(a) = api.as_deref_mut() else {
                 log::error!("GAP: ET opcode 2b outside the battle (the field's sounds) is not ported");
@@ -782,7 +782,7 @@ pub fn run(
                 }
                 0x1000 => {
                     log::trace!("ET: opu_texture_load(file, 0, 1000, {mask:#x}): the sound banks cued");
-                    a.sounds_cue(file, 0, 1000);
+                    a.sounds_cue(&EffectSound::sequences(m, file, 0, 1000), mask);
                     pc + 2
                 }
                 0x2000 => {
@@ -3976,6 +3976,58 @@ pub fn run(
             put_mat(m, obj + 0xc0, &out);
             pc + 4
         }
+        // opu_encount (84): the battle transition's broken screen.
+        0x84 => return machine.encount(m, ctx, pc, hooks),
+        // 6f (81c4f0): the file's models' drawing words: 4 one's, 6 a range's, from the eight bytes at pc + s16.
+        0x6f => {
+            let file = m.u32(ctx + frame::HEADER + header::FILES + u32::from(m.u8(obj + object::FILE)) * 4);
+            let first = u32::from(m.u16(pc + 2));
+            match word & 0xf000 {
+                0x4000 => {
+                    let at = rel(pc, s16(m, pc, 4));
+                    let words = [m.u32(at), m.u32(at + 4)];
+                    model_words(machine, m, oef2_at(m, file, 4, first), words);
+                    pc + 6
+                }
+                0x6000 => {
+                    // The range's second word is the first one's sign.
+                    let at = rel(pc, s16(m, pc, 6));
+                    let word = m.u32(at);
+                    for n in first as i32..=s16(m, pc, 4) {
+                        let model = oef2_at(m, file, 4, n as u32);
+                        if model != 0 {
+                            model_words(machine, m, model, [word, ((word as i32) >> 31) as u32]);
+                        }
+                    }
+                    pc + 8
+                }
+                _ => {
+                    log::error!(
+                        "GAP: ET opcode 6f {:x} (a model copied, freed or drawn) is not ported",
+                        word >> 12
+                    );
+                    return None;
+                }
+            }
+        }
+        // ab (808380): the PS2's frame and depth buffer copies: nothing is left of them.
+        0xab => match word & 0xf000 {
+            0x1000 => {
+                if matches!(machine.magic, 0x11b | 0x1a6) {
+                    log::error!("GAP: ET opcode ab 1 of magics 0x11b / 0x1a6 (644c40) is not ported");
+                }
+                pc + 4
+            }
+            0x2000 | 0x6000 => pc + 2,
+            0x3000 => pc + 2,
+            0x4000 | 0x5000 => pc + 0x12,
+            0x7000 => pc + 4,
+            0 => {
+                m.set_u32(ctx + 0x354, 0);
+                pc + 10
+            }
+            _ => pc,
+        },
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -3983,6 +4035,21 @@ pub fn run(
             return None;
         }
     })
+}
+
+/// a69de0: the drawing words (+8, +0xc) of a model's batches (not for magics 0x94, 0x239 and 0xd0).
+fn model_words(machine: &Machine, m: &mut Space, model: u32, words: [u32; 2]) {
+    const VERTEX_SIZES: [u32; 8] = [20, 28, 32, 40, 24, 32, 40, 48];
+    if matches!(machine.magic, 0x94 | 0x239 | 0xd0) {
+        return;
+    }
+    let mut at = model + 0x20;
+    while m.u8(at + 1) != 0xff {
+        m.set_u32(at + 8, words[0]);
+        m.set_u32(at + 0xc, words[1]);
+        let n = i32::from(m.u16(at + 2) as i16) as u32;
+        at = at.wrapping_add(0x10).wrapping_add(n.wrapping_mul(VERTEX_SIZES[usize::from(m.u8(at + 1) & 7)]));
+    }
 }
 
 /// The frame's effect camera handle (+0x35c) and its two points: the eye at +0, the focus at +0x10.
@@ -3996,7 +4063,7 @@ fn angles3(m: &Space, at: u32) -> [f32; 3] {
 }
 
 /// op_rot_m (7e9530): `m` turned about z, then y, then x by the angles.
-fn rot_m(mx: &Mat, a: [f32; 3]) -> Mat {
+pub(super) fn rot_m(mx: &Mat, a: [f32; 3]) -> Mat {
     turn(&turn(&turn(mx, b'z', a[2]), b'y', a[1]), b'x', a[0])
 }
 
@@ -4075,7 +4142,7 @@ fn vector_m(place: [f32; 3], dir: [f32; 4]) -> Mat {
 }
 
 /// 16 floats at `at` as a matrix / a matrix put there.
-fn get_mat(m: &Space, at: u32) -> Mat {
+pub(super) fn get_mat(m: &Space, at: u32) -> Mat {
     std::array::from_fn(|i| m.f32(at + 4 * i as u32))
 }
 fn put_mat(m: &mut Space, at: u32, v: &Mat) {
@@ -4086,7 +4153,7 @@ fn put_mat(m: &mut Space, at: u32, v: &Mat) {
 
 /// 7e79a0 on values: the matrix applied to the point (w 1), each lane's three products summed (z, y, x) and
 /// stored, then the translation added.
-fn point_through(mx: &Mat, p: [f32; 3]) -> [f32; 4] {
+pub(super) fn point_through(mx: &Mat, p: [f32; 3]) -> [f32; 4] {
     let p = p.map(f64::from);
     std::array::from_fn(|i| {
         let s =
@@ -4127,7 +4194,13 @@ fn apply_point(m: &mut Space, out: u32, mat: u32, v: u32) {
 }
 
 /// 805400: the body's origin matrix (Ch_GetOrgMatrix, +0x10c) when it has one, else its root matrix (+0x1d0).
-fn root_matrix(machine: &Machine, m: &Space, ctx: u32, a: &(dyn EffectApi + '_), handle: u32) -> Mat {
+pub(super) fn root_matrix(
+    machine: &Machine,
+    m: &Space,
+    ctx: u32,
+    a: &(dyn EffectApi + '_),
+    handle: u32,
+) -> Mat {
     let slot = m.u16(ctx + frame::HEADER + header::SLOT);
     machine.org(m, slot, handle, a).or_else(|| a.chr_root(handle)).unwrap_or(IDENTITY)
 }
@@ -4135,7 +4208,7 @@ fn root_matrix(machine: &Machine, m: &Space, ctx: u32, a: &(dyn EffectApi + '_),
 /// opus_get_bone_matrix (805430)(out, body, bone): bone < 0x8000: the element's base matrix and a zero vector
 /// after it (out + 0x40); with 0x8000 option point (bone & 0xff)'s element's base matrix with its translation the
 /// point's offset through it (the vector after it kept).
-fn bone_matrix(m: &mut Space, out: u32, a: &(dyn EffectApi + '_), handle: u32, bone: u32) {
+pub(super) fn bone_matrix(m: &mut Space, out: u32, a: &(dyn EffectApi + '_), handle: u32, bone: u32) {
     if bone & 0x8000 == 0 {
         let b = a.element_base(handle, bone).unwrap_or_else(|| {
             log::error!("GAP: ET bone {bone:#x}: no element matrix (past the body's last element)");
@@ -4794,7 +4867,7 @@ pub fn kind_step_as(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, kind: 
 const VU_STEP: f64 = 1.887_241_363_525_390_6;
 
 /// op_deg_get (7e7ed0): the angle (4096 a turn, −a·2048/π − 1024) from (x2, z2) to (x1, z1), and the distance.
-fn deg_get(x1: f32, z1: f32, x2: f32, z2: f32) -> (f32, f32) {
+pub(super) fn deg_get(x1: f32, z1: f32, x2: f32, z2: f32) -> (f32, f32) {
     let dz = z1 - z2;
     let dx = x1 - x2;
     let len = (f64::from(dz) * f64::from(dz) + f64::from(dx) * f64::from(dx)).sqrt() as f32;
@@ -4804,8 +4877,20 @@ fn deg_get(x1: f32, z1: f32, x2: f32, z2: f32) -> (f32, f32) {
     ((ftol(a) & 0xfff) as f32, len)
 }
 
+/// The vector unit's stepped float (its seed turned; on from here).
+pub(super) fn vu_step(vu: &mut crate::ppp::VuRand) -> f32 {
+    let l = if vu.on {
+        let s = vu.seed;
+        f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
+    } else {
+        1.0
+    };
+    vu.on = true;
+    l
+}
+
 /// op_random (7e6700): a vector-unit draw (2l − 3) · p; the seed becomes 2l − 1.8872414.
-fn op_random(vu: &mut crate::ppp::VuRand, p: f32) -> f32 {
+pub(super) fn op_random(vu: &mut crate::ppp::VuRand, p: f32) -> f32 {
     let l = if vu.on {
         let s = vu.seed;
         f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
@@ -4887,7 +4972,7 @@ fn part_matrix(m: &Space, rec: u32) -> Mat {
 /// with that +0x1a in the draw, run or third list (else object 0) for a positive id, its own (0xff00), its
 /// parent's (0xffff), the bind owner's id with the low nibble (0xfeXX), else so many parents up; each object's
 /// matrix at +0xc0.
-fn parent_matrix(machine: &Machine, m: &Space, ctx: u32, obj: u32) -> u32 {
+pub(super) fn parent_matrix(machine: &Machine, m: &Space, ctx: u32, obj: u32) -> u32 {
     let head = ctx + frame::HEADER;
     let objects = m.u32(head + header::OBJECTS);
     let mut id = m.u16(obj + 0xb8);
@@ -4926,6 +5011,11 @@ fn parent_matrix(machine: &Machine, m: &Space, ctx: u32, obj: u32) -> u32 {
 }
 
 /// op_oef2_a_get (7e3810).
+/// op_oef2_a_get's kind-`kind` entry `n` (a byte).
+pub(super) fn oef2_at(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
+    oef2_get(m, file, kind, n & 0xff)
+}
+
 pub(super) fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
     crate::ppp::relocate::oef2_get(m, file, kind, n)
 }
@@ -5284,7 +5374,7 @@ fn bind_flags_eternal(machine: &mut Machine, m: &mut Space, id: u32, v: u16) {
 
 /// opus_en_index (7e35c0): a random whole number below `p`: the vector unit's stepped float l, (l − 1) · p
 /// truncated; the seed becomes l − 1.8872414.
-fn en_index(vu: &mut crate::ppp::VuRand, p: i32) -> i32 {
+pub(super) fn en_index(vu: &mut crate::ppp::VuRand, p: i32) -> i32 {
     let l = if vu.on {
         let s = vu.seed;
         f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)

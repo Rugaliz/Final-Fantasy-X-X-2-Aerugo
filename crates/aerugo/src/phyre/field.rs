@@ -825,6 +825,7 @@ impl FieldRenderer {
                 scene,
                 post,
                 effects,
+                &mut transient,
                 &mut ops,
             ),
             None => {

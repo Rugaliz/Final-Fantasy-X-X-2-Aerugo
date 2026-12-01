@@ -252,6 +252,56 @@ pub fn cue_weapons(b: &mut Battle, save: &[u8], slot: usize, mask: u32) {
     }
 }
 
+/// The bodies' moving draw values (the engine's value, target, frames): the shade, its colour, its id's and the
+/// transparency.
+const MOVING: [u32; 6] = [0x360, 0x330, 0x33c, 0x348, 0x36c, TRANSPARENCY];
+const TRANSPARENCY: u32 = 0x354;
+
+/// 82b990: a moving value to `target` over `frames` (at once with none).
+pub fn move_value(c: &mut crate::chr::Chr, at: u32, target: f32, frames: i32) {
+    c.set_f32(at + 4, target);
+    c.set_u32(at + 8, frames as u32);
+    if frames == 0 {
+        c.set_f32(at, target);
+    }
+}
+
+/// A frame of the moving values.
+fn step_values(c: &mut crate::chr::Chr) {
+    for at in MOVING {
+        let left = c.u32(at + 8) as i32;
+        if left > 0 {
+            let v = c.f32(at) + (c.f32(at + 4) - c.f32(at)) / left as f32;
+            c.set_f32(at, v);
+            c.set_u32(at + 8, (left - 1) as u32);
+        }
+    }
+}
+
+/// Ch_SetTransparent on the body of record `slot`.
+pub fn set_transparency(b: &mut Battle, slot: usize, to: f32, frames: i32) {
+    if let Some(body) = b.bodies.get_mut(slot) {
+        move_value(&mut body.chr, TRANSPARENCY, to, frames);
+    }
+}
+
+/// MsBtlWeaponFadeIn (7ad570): a weapon appears over `frames`.
+pub fn weapon_fade_in(b: &mut Battle, slot: usize, k: usize, frames: i32) {
+    let w = weapon_slot(slot, k);
+    set_transparency(b, w, 0.0, 0);
+    set_transparency(b, w, 1.0, frames);
+}
+
+/// 796480: a record's transparency (+0x40) and its body's, and its two weapons', to `to` over `frames`.
+pub fn transparency_all(b: &mut Battle, slot: usize, to: f32, frames: i32) {
+    for s in std::iter::once(slot).chain((0..2).map(|k| weapon_slot(slot, k))) {
+        if s < r::SLOTS {
+            b.records.get_mut(s).set_f32(0x40, to);
+            set_transparency(b, s, to, frames);
+        }
+    }
+}
+
 /// MsBtlWeaponRegist (7938e0)(slot, `keep`, `k`): the slot's weapon body for the piece the record wears
 /// (+0x592 + k; a body of another model is let go first; `data` the model's when it was read), the weapon
 /// record's engine set-up (796f70: off the walk mesh, height mode 1), the record's weapon flag (+0x4b5) and the
@@ -259,7 +309,7 @@ pub fn cue_weapons(b: &mut Battle, save: &[u8], slot: usize, mask: u32) {
 /// record's body too: the record is carried by the slot (+0x13 / +0x14), shown, and with a motion file starts
 /// motions 0x27 and 0; slot 0xe's stands at its own battle place and is not hung. A weapon whose owner's weapons
 /// are not shown (+0x1d) is hidden. Not ported: the model packet's rebuild (793d90), the weapon's push weight
-/// (Ch_SetWeight), a new weapon's shade fading in over 8 frames (chr_set_shade_a), the weapon's ET status entry
+/// (Ch_SetWeight), the weapon's ET status entry
 /// (Ch_Allocate's op_et_monster_init) and, without `keep`, the weapon effects' attributes (79ed40).
 pub fn register_weapon(
     b: &mut Battle,
@@ -373,7 +423,7 @@ pub fn register_weapon(
     let shown = hung && b.records.get(slot).u8_at(0x1d) != 0;
     if shown {
         if new {
-            log::trace!("battle slot {slot:#x}'s weapon {k}: its shade's fade-in is not drawn");
+            weapon_fade_in(b, slot, k, 8);
         }
     } else if let Some(body) = b.bodies.get_mut(w) {
         set_hide_bits(&mut body.chr, true, HIDE_BATTLE);
@@ -1349,6 +1399,7 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
     let mut fired = Vec::new();
     for (slot, body) in b.bodies.slots.iter_mut().enumerate() {
         let Some(body) = body else { continue };
+        step_values(&mut body.chr);
         body.player.frame(None);
         let mut events = Vec::new();
         body.player.events(&mut events);

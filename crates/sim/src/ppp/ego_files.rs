@@ -95,12 +95,12 @@ impl Ctx<'_, '_, '_> {
         self.set_u32(f.env + 0x14, 0);
         log::trace!("Ego effect {}: its textures (7e4830) are the renderer's", self.e.magic);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.sounds_cue(f.oef2, 0, 1000);
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, f.oef2, 0, 1000), 1);
         }
         if stream != u32::MAX {
             let s = relocate::oef2_get(&self.e.space, f.oef2, 6, stream);
             if let Some(api) = self.h.api.as_deref_mut() {
-                api.sound_stream(s, 0);
+                api.sound_stream(super::sdk::EffectSound::of(&self.e.space, s), 0);
             }
         }
         self.eg.group = g;

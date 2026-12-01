@@ -548,9 +548,9 @@ fn point_ap_init(r: &mut Run, o: u32, rf: u32) {
     r.m.set_u8(at(o, wb) + 1, 0);
 }
 
-/// A child in slot key +0xc at a mesh vertex (three i16) through the spawner's matrix, into the child's
-/// work at key +0x10.
-fn vertex_child(r: &mut Run, o: u32, key: u32, vtx: u32) {
+/// A child in slot key +0xc at a mesh vertex (three i16) through the spawner's matrix, less `from`, into the
+/// child's work at key +0x10.
+fn vertex_child_at(r: &mut Run, o: u32, key: u32, vtx: u32, from: [f32; 3]) {
     use crate::chr::elements::apply4;
     let slot = r.m.u32(key + 0xc);
     if slot == 0xffff_ffff {
@@ -564,7 +564,7 @@ fn vertex_child(r: &mut Run, o: u32, key: u32, vtx: u32) {
     let p = apply4(&get_mat(r, o + 0x10), [v[0], v[1], v[2], 1.0]);
     let w = at(c, r.m.u32(key + 0x10));
     for (i, x) in p.iter().take(3).enumerate() {
-        r.m.set_f32(w + 4 * i as u32, *x);
+        r.m.set_f32(w + 4 * i as u32, *x - from[i]);
     }
 }
 
@@ -572,6 +572,16 @@ fn vertex_child(r: &mut Run, o: u32, key: u32, vtx: u32) {
 /// group's mesh list: its packet record's vertices, or the object's own at +0x90, and its index list): in
 /// order from the cursor at A (mode key +8 = 0), or at random (mode 1).
 fn vertex_ap(r: &mut Run, o: u32, key: u32, rf: u32) {
+    vertex_ap_from(r, o, key, rf, [0.0; 3]);
+}
+
+/// PppVertexApDisPos: pppVertexAp with the children at their world places (the part's own taken off again).
+fn vertex_ap_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let f = r.frame;
+    vertex_ap_from(r, o, key, rf, [f[12], f[13], f[14]]);
+}
+
+fn vertex_ap_from(r: &mut Run, o: u32, key: u32, rf: u32, from: [f32; 3]) {
     let (wa, _) = works(r, rf);
     let wa = at(o, wa);
     let mesh = r.m.u16(key + 4) as i16;
@@ -599,7 +609,7 @@ fn vertex_ap(r: &mut Run, o: u32, key: u32, rf: u32) {
                     let cur = r.m.u16(wa);
                     let idx = u32::from(r.m.u16(list + u32::from(cur) * 2));
                     r.m.set_u16(wa, cur.wrapping_add(1));
-                    vertex_child(r, o, key, verts + idx * 6);
+                    vertex_child_at(r, o, key, verts + idx * 6, from);
                 }
             }
             1 => {
@@ -607,7 +617,7 @@ fn vertex_ap(r: &mut Run, o: u32, key: u32, rf: u32) {
                     let d = r.vu_draw();
                     let k = ftol(f64::from(count) * f64::from(d)) as u32;
                     let idx = u32::from(r.m.u16(list.wrapping_add(k.wrapping_mul(2))));
-                    vertex_child(r, o, key, verts + idx * 6);
+                    vertex_child_at(r, o, key, verts + idx * 6, from);
                 }
             }
             _ => {}
@@ -1449,7 +1459,7 @@ fn first_page(r: &Run, model: u32) -> u32 {
 }
 
 /// The render state a blend kind gives a new entry.
-pub(super) fn blend_state(blend: u8) -> u32 {
+pub(crate) fn blend_state(blend: u8) -> u32 {
     match blend {
         0x41 => 0x100,
         0x42 => 0x10,
@@ -2018,16 +2028,30 @@ fn loop_init(r: &mut Run, o: u32, rf: u32) {
 /// (0xff: the model's), +0x22 the switches (2 semi-transparent, 1 flag 0x80), +0x23 / +0x24 flags 0x200 /
 /// 0x100, +0x25 facing the camera (and not flag 0x10).
 fn draw_mdl_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
-    draw_mdl_loop_kind(r, o, key, rf, false)
+    draw_mdl_loop_kind(r, o, key, rf, LoopKind::Plain)
 }
 
 /// PppDrawMdlLoopZ: pppDrawMdlLoop with the fourth work as the entry's matrix (key +0x26), always a plain
 /// entry; some map effects of six events lose flag 0x10.
 fn draw_mdl_loop_z(r: &mut Run, o: u32, key: u32, rf: u32) {
-    draw_mdl_loop_kind(r, o, key, rf, true)
+    draw_mdl_loop_kind(r, o, key, rf, LoopKind::Work)
 }
 
-fn draw_mdl_loop_kind(r: &mut Run, o: u32, key: u32, rf: u32, z: bool) {
+/// PppDrawMdlLoopDisPos: pppDrawMdlLoop for an object at its world place (the part's own place undone).
+fn draw_mdl_loop_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
+    draw_mdl_loop_kind(r, o, key, rf, LoopKind::World)
+}
+
+/// Which of the scrolling model draws.
+#[derive(Clone, Copy, PartialEq)]
+enum LoopKind {
+    Plain,
+    Work,
+    World,
+}
+
+fn draw_mdl_loop_kind(r: &mut Run, o: u32, key: u32, rf: u32, kind: LoopKind) {
+    let z = kind == LoopKind::Work;
     let (wa, _, wc) = works3(r, rf);
     let n = r.m.u32(key + 4);
     if n == 0xffff {
@@ -2103,7 +2127,17 @@ fn draw_mdl_loop_kind(r: &mut Run, o: u32, key: u32, rf: u32, z: bool) {
         finish: false,
         fade: None,
     };
-    emit_model_as(r, o, args, semi);
+    if kind == LoopKind::World {
+        let mut back = IDENTITY_M;
+        for i in 0..3 {
+            back[12 + i] = -r.frame[12 + i];
+        }
+        let matrix =
+            crate::chr::elements::mul(&r.view, &crate::chr::elements::mul(&back, &get_mat(r, o + 0x10)));
+        emit_model_placed(r, o, args, semi, matrix);
+    } else {
+        emit_model_as(r, o, args, semi);
+    }
 }
 
 fn draw_mdl_loop_init(r: &mut Run, o: u32, rf: u32) {
@@ -2428,6 +2462,15 @@ fn ke_lns_lp(r: &mut Run, o: u32, key: u32, rf: u32) {
         r.m.set_u32(a + 0x80 + 4 * i, r.m.u32(o + 0x40 + 4 * i));
     }
     ke_th(r, a, o + 0x40);
+}
+
+/// PppKeLnsLpT: the light seen only where the depth behind it lets it. The PS2 read the depth buffer back round its
+/// place on the screen; the remaster's place is a stub that is never set (62fcd0), so its light shows nowhere, and
+/// with it the draws that follow it (pppKeLnsArndT, CrnT, ClmT, FlsT: the plain ones, drawn over everything).
+fn ke_lns_lp_t(r: &mut Run, o: u32, key: u32, rf: u32) {
+    ke_lns_lp(r, o, key, rf);
+    let (wa, _) = works(r, rf);
+    r.m.set_u32(at(o, wa) + 0x7c, 0);
 }
 
 fn ke_lns_lp_init(r: &mut Run, o: u32, rf: u32) {
@@ -2798,11 +2841,34 @@ fn ke_shp_tail2(r: &mut Run, o: u32, _key: u32, rf: u32) {
 /// PppKeShpTail2 (draw): the trail (its geometry built by the renderer from the ring), then the shape's frame
 /// step (timer u16 +2 by key i16 +8, frame u16 +4).
 fn ke_shp_tail2_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    ke_shp_tail_draw_kind(r, o, key, rf, TailKind::Two);
+}
+
+/// PppKeShpTail: the trail whose copies go from the colour work's colour and the full size to the key's (+0x10 its
+/// colour, +0x18 its size).
+fn ke_shp_tail_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    ke_shp_tail_draw_kind(r, o, key, rf, TailKind::One);
+}
+
+/// PppKeShpTail2X: pppKeShpTail2 with draw flags (key +0x23 0x800, +0x24 0x400) and, with key +0x25, the fourth
+/// work as the entry's matrix.
+fn ke_shp_tail2x_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    ke_shp_tail_draw_kind(r, o, key, rf, TailKind::TwoX);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TailKind {
+    One,
+    Two,
+    TwoX,
+}
+
+fn ke_shp_tail_draw_kind(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) {
     let n = r.m.u32(key + 4);
     if n == 0xffff {
         return;
     }
-    let draw = tail2_instances(r, o, key, rf);
+    let draw = tail_instances(r, o, key, rf, kind);
     r.render.push(super::RenderCall::ShapeField(Box::new(draw)));
     let (wa, _) = works(r, rf);
     let a = at(o, wa);
@@ -2856,7 +2922,7 @@ fn tail_transform(m: &crate::chr::elements::Mat, p: [f32; 4]) -> [f32; 4] {
 /// Each copy walks the history by arc length, its colour and scale stepping evenly from start to end; its
 /// matrix is the object's draw matrix with its first two axes scaled by the part's scale and the copy's, at
 /// the camera's transform of its point. All of them go to the object's one shape entry.
-fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldDraw {
+fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> super::ShapeFieldDraw {
     use crate::chr::elements::IDENTITY;
     let (wa, wb) = works(r, rf);
     let (a, colour_work) = (at(o, wa), at(o, wb));
@@ -2870,7 +2936,13 @@ fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
         object: o,
         ref_index: r.ref_index,
         shape,
-        flags: 0x80,
+        flags: match kind {
+            TailKind::TwoX => {
+                let f = if r.m.u8(key + 0x23) != 0 { 0x880 } else { 0x80 };
+                if r.m.u8(key + 0x24) != 0 { f | 0x400 } else { f }
+            }
+            _ => 0x80,
+        },
         create,
         sprites: Vec::new(),
     };
@@ -2880,10 +2952,24 @@ fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
     let tinted = |r: &Run, at: u32, c: usize| {
         ((u32::from(r.m.u8(at)) * u32::from(r.part_colour[c])) as i32 >> 12) as f32
     };
-    let mut colour: [f32; 4] = std::array::from_fn(|c| tinted(r, key + 0x14 + c as u32, c));
-    let mut end: [f32; 4] = std::array::from_fn(|c| tinted(r, key + 0x18 + c as u32, c));
-    colour[3] *= alpha;
-    end[3] *= alpha;
+    let shaded = |r: &Run, at: u32, c: usize| {
+        ((i32::from(r.m.u16(at + 2 * c as u32) as i16) * i32::from(r.part_colour[c])) >> 0x13) as f32
+    };
+    let (mut colour, mut end): ([f32; 4], [f32; 4]) = if kind == TailKind::One {
+        (
+            std::array::from_fn(|c| shaded(r, colour_work, c)),
+            std::array::from_fn(|c| shaded(r, key + 0x10, c)),
+        )
+    } else {
+        (
+            std::array::from_fn(|c| tinted(r, key + 0x14 + c as u32, c)),
+            std::array::from_fn(|c| tinted(r, key + 0x18 + c as u32, c)),
+        )
+    };
+    if kind != TailKind::One {
+        colour[3] *= alpha;
+        end[3] *= alpha;
+    }
     let colour_step: [f32; 4] = if steps == 0.0 {
         [0.0; 4]
     } else {
@@ -2896,11 +2982,17 @@ fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
         base[i] *= r.part_scale[0];
         base[4 + i] *= r.part_scale[1];
     }
-    let mut scale = r.m.f32(key + 0xc);
+    let (mut scale, scale_end) = if kind == TailKind::One {
+        (1.0, r.m.f32(key + 0x18))
+    } else {
+        (r.m.f32(key + 0xc), r.m.f32(key + 0x10))
+    };
+    let work_matrix = (kind == TailKind::TwoX && r.m.u8(key + 0x25) != 0)
+        .then(|| get_mat(r, at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc))));
     let scale_step = if steps == 0.0 {
         0.0
     } else {
-        ((f64::from(scale) - f64::from(r.m.f32(key + 0x10))) / f64::from(steps)) as f32
+        ((f64::from(scale) - f64::from(scale_end)) / f64::from(steps)) as f32
     };
     let mut spacing = r.m.f32(key + 0x1c);
     let spacing_step = if scale == 0.0 {
@@ -2935,12 +3027,12 @@ fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
             frame: frame_index,
             colour: packed,
             matrix,
-            work_matrix: None,
+            work_matrix,
             slot: draw.sprites.len() as u32,
             age: 0,
         });
     };
-    if r.m.u8(key + 0x22) != 0 {
+    if kind == TailKind::One || r.m.u8(key + 0x22) != 0 {
         place_copy(&mut draw, colour, scale, point);
     }
     loop {
@@ -3874,6 +3966,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(draw_mdl_loop_restart),
             ..Program::default()
         },
+        "pppDrawMdlLoopDisPos" => Program {
+            name,
+            second: Some(draw_mdl_loop_dis_pos),
+            init: Some(draw_mdl_loop_init),
+            restart: Some(draw_mdl_loop_restart),
+            ..Program::default()
+        },
         "pppDrawMdlLoopZ" => Program {
             name,
             second: Some(draw_mdl_loop_z),
@@ -3903,18 +4002,39 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(ke_lns_lp_restart),
             ..Program::default()
         },
-        "pppKeLnsArnd" => {
+        "pppKeLnsArnd" | "pppKeLnsArndT" => {
             Program { name, second: Some(ke_lns_arnd), init: Some(ke_lns_fls_init), ..Program::default() }
         }
-        "pppKeLnsCrn" => {
+        "pppKeLnsCrn" | "pppKeLnsCrnT" => {
             Program { name, second: Some(ke_lns_crn), init: Some(ke_lns_fls_init), ..Program::default() }
         }
-        "pppKeLnsClm" => {
+        "pppKeLnsClm" | "pppKeLnsClmT" => {
             Program { name, second: Some(ke_lns_clm), init: Some(ke_lns_clm_init), ..Program::default() }
         }
-        "pppKeLnsFls" => {
+        "pppKeLnsLpT" => Program {
+            name,
+            second: Some(ke_lns_lp_t),
+            init: Some(ke_lns_lp_init),
+            restart: Some(ke_lns_lp_restart),
+            ..Program::default()
+        },
+        "pppKeLnsFls" | "pppKeLnsFlsT" => {
             Program { name, second: Some(ke_lns_fls), init: Some(ke_lns_fls_init), ..Program::default() }
         }
+        "pppKeShpTail" => Program {
+            name,
+            update: Some(ke_shp_tail2),
+            second: Some(ke_shp_tail_draw),
+            init: Some(ke_shp_tail2_init),
+            ..Program::default()
+        },
+        "pppKeShpTail2X" => Program {
+            name,
+            update: Some(ke_shp_tail2),
+            second: Some(ke_shp_tail2x_draw),
+            init: Some(ke_shp_tail2_init),
+            ..Program::default()
+        },
         "pppKeShpTail2" => Program {
             name,
             update: Some(ke_shp_tail2),
@@ -4038,6 +4158,12 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppPointRAp" => {
             Program { name, update: Some(point_r_ap), init: Some(point_ap_init), ..Program::default() }
         }
+        "pppVertexApDisPos" => Program {
+            name,
+            update: Some(vertex_ap_dis_pos),
+            init: Some(vertex_ap_init),
+            ..Program::default()
+        },
         "pppVertexAp" => {
             Program { name, update: Some(vertex_ap), init: Some(vertex_ap_init), ..Program::default() }
         }

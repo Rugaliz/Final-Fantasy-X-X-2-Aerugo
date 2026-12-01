@@ -161,6 +161,8 @@ pub struct SfxLayer {
     waves: HashMap<(String, String), Sound>,
     /// +100: the sequences' instances.
     instances: BTreeMap<i32, Vec<Instance>>,
+    /// +200: the battle's stream (an event of its own, out of project 9999).
+    stream: Option<Instance>,
     /// +0xd0: the layer's volume.
     master: f32,
     gaps: Vec<u32>,
@@ -185,6 +187,7 @@ impl SfxLayer {
             banks: HashMap::new(),
             waves: HashMap::new(),
             instances: BTreeMap::new(),
+            stream: None,
             master: 1.0,
             gaps: Vec::new(),
         }
@@ -287,6 +290,23 @@ impl SfxLayer {
                         i.apply(audio, master);
                     }
                 }
+                // 70d190: the battle's stream: the one before stops.
+                0x40 => {
+                    if let Some(mut i) = self.stream.take() {
+                        i.stop(audio);
+                    }
+                    match self.create(vfs, sequence) {
+                        Some(mut i) => {
+                            log::debug!("sound effect: battle stream {sequence} starts");
+                            i.start(audio, master, a, b);
+                            self.stream = Some(i);
+                        }
+                        None => log::error!(
+                            "GAP: sound effect: battle stream {sequence} is in no project (the original logs \
+                             the same)"
+                        ),
+                    }
+                }
                 0x30..=0x3f => {
                     if !self.gaps.contains(&c.id) {
                         self.gaps.push(c.id);
@@ -309,6 +329,12 @@ impl SfxLayer {
             }
         }
         self.instances.retain(|_, l| !l.is_empty());
+        if let Some(i) = &mut self.stream {
+            i.update(audio, master, dt);
+            if !i.is_playing() {
+                self.stream = None;
+            }
+        }
     }
 
     /// 70ce90 for every sequence: the ones with an instance playing.
@@ -322,6 +348,9 @@ impl SfxLayer {
             i.stop(audio);
         }
         self.instances.clear();
+        if let Some(mut i) = self.stream.take() {
+            i.stop(audio);
+        }
     }
 }
 

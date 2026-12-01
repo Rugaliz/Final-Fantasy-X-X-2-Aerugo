@@ -1,0 +1,678 @@
+//! An instance's draw (opp_main): every object of its draw list by its kind: a shape of its own (1), a screen
+//! fade (4), a radial blur (7), a run of sprites each with its own script (9).
+
+use super::ops::{self, get_mat, point_through};
+use super::{FRAME, FRAMES, Machine, frame, header, object};
+use crate::chr::elements::Mat;
+use crate::ppp::sdk::EffectApi;
+use crate::ppp::{RenderCall, Space, SpriteDraw, VuRand};
+
+/// The remaster's radial blur (RadialBlurEx): the picture drawn over itself, scaled about a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadialBlur {
+    /// Drawn this frame.
+    pub on: bool,
+    pub colour: [f32; 4],
+    pub scale: [f32; 2],
+    pub centre: [f32; 2],
+    /// The blend (2 added).
+    pub blend: u32,
+}
+
+impl Default for RadialBlur {
+    fn default() -> Self {
+        RadialBlur { on: false, colour: [1.0, 1.0, 1.0, 0.5], scale: [1.0; 2], centre: [0.5; 2], blend: 0 }
+    }
+}
+
+/// A sprite's fields (0x50 bytes).
+mod sprite {
+    pub const PC: u32 = 0;
+    pub const SHAPE: u32 = 4;
+    pub const FLAGS: u32 = 8;
+    pub const WAIT: u32 = 9;
+    pub const FRAME_WAIT: u32 = 0xa;
+    pub const FRAME: u32 = 0xb;
+    pub const SIZE: u32 = 0xc;
+    pub const GROWTH: u32 = 0xe;
+    pub const PLACE: u32 = 0x10;
+    pub const COLOUR: u32 = 0x1c;
+    pub const SPEED: u32 = 0x20;
+    pub const COLOUR_STEP: u32 = 0x2c;
+    pub const PULL: u32 = 0x30;
+    pub const TURN: u32 = 0x3c;
+    pub const TURN_STEP: u32 = 0x3e;
+    pub const ORIGIN: u32 = 0x40;
+    pub const OBJECT: u32 = 0x4c;
+    pub const MODE: u32 = 0x4e;
+    pub const LOOPS: u32 = 0x4f;
+}
+
+/// The vectors of a sprite the set / add commands name, their scale, and its halfwords.
+const VECTORS: [u32; 3] = [sprite::PLACE, sprite::SPEED, sprite::PULL];
+const VECTOR_SCALES: [i32; 8] = [4096, 16, 1, 1 << 20, 0, 0, 0, 0];
+const HALFWORDS: [u32; 4] = [sprite::SIZE, sprite::GROWTH, sprite::TURN, sprite::TURN_STEP];
+
+fn s16(m: &Space, at: u32) -> i32 {
+    i32::from(m.u16(at) as i16)
+}
+
+/// op_mdc_pc_get: a symmetric whole draw.
+fn random_whole(vu: &mut VuRand, p: i32) -> i32 {
+    let l = ops::vu_step(vu);
+    vu.seed = (l - 1.887_241_4).to_bits();
+    ((p as f32) * (l * 2.0 - 3.0)) as i32
+}
+
+/// What a draw works on.
+struct Drawing<'a, 'b> {
+    m: &'a mut Space,
+    inst: u32,
+    ctx: u32,
+    api: Option<&'a mut (dyn EffectApi + 'b)>,
+    vu: &'a mut VuRand,
+    out: &'a mut Vec<RenderCall>,
+}
+
+impl Machine {
+    /// opp_main (80bd50).
+    pub fn draw_main(
+        &mut self,
+        m: &mut Space,
+        slot: u16,
+        api: Option<&mut (dyn EffectApi + '_)>,
+        vu: &mut VuRand,
+        out: &mut Vec<RenderCall>,
+    ) {
+        Self::ensure_frames(m);
+        let inst = self.instances[usize::from(slot) & 0xf];
+        if inst == 0 {
+            return;
+        }
+        let ctx = FRAMES + self.depth * FRAME;
+        self.depth += 1;
+        for k in 0..FRAME {
+            m.set_u8(ctx + k, 0);
+        }
+        for k in 0..0x100 {
+            let v = m.u8(inst + k);
+            m.set_u8(ctx + frame::HEADER + k, v);
+        }
+        for k in 0..16 {
+            m.set_f32(ctx + frame::VIEW + k * 4, self.view[k as usize]);
+            m.set_f32(ctx + frame::VIEW2 + k * 4, self.screen[k as usize]);
+        }
+        if api.is_some() {
+            m.set_u8(ctx + frame::IN_BATTLE, 1);
+        }
+        let objects = m.u32(inst + header::OBJECTS);
+        let list = m.u32(inst + header::LIST_D);
+        let mut d = Drawing { m, inst, ctx, api, vu, out };
+        let mut at = 0i32;
+        while let i @ 0.. = s16(d.m, list.wrapping_add((at * 2) as u32)) {
+            let obj = objects + i as u32 * 0x100;
+            d.m.set_u16(ctx + frame::OBJECT_INDEX, i as u16);
+            d.m.set_u16(ctx + frame::POSITION, at as u16);
+            d.m.set_u32(ctx + frame::OBJECT, obj);
+            match d.m.u8(obj + 0xbb) {
+                1 => {
+                    if !self.draw_shape_object(&mut d, obj) {
+                        at -= 1;
+                    }
+                }
+                4 => {
+                    let c: [f32; 4] = std::array::from_fn(|k| {
+                        let v = d.m.f32(obj + 0x40 + k as u32 * 4);
+                        if k == 3 { v / 255.0 } else { v * 0.007_812_5 }
+                    });
+                    let blend = crate::ppp::programs::blend_state(d.m.u8(obj + 0xa8));
+                    self.fades.push((c, blend));
+                }
+                7 => self.draw_radial_blur(&mut d, obj),
+                9 => self.draw_sprites(&mut d, obj),
+                kind => {
+                    if !self.kinds_seen.contains(&kind) {
+                        self.kinds_seen.push(kind);
+                        log::error!("GAP: ET instance {slot}: objects of draw kind {kind:#x} are not drawn");
+                    }
+                }
+            }
+            at += 1;
+        }
+        self.depth -= 1;
+    }
+
+    /// opp_blur.
+    fn draw_radial_blur(&mut self, d: &mut Drawing, obj: u32) {
+        if matches!(self.magic, 0x25c | 0x267) {
+            d.m.set_u32(obj + 0xc8, 0);
+        }
+        let b = &mut self.radial_blur;
+        b.on = true;
+        for k in 0..4 {
+            let v = f32::from(d.m.u8(obj + 0xc8 + k)) * 0.007_812_5;
+            if v > 0.0 {
+                b.colour[k as usize] = v;
+            }
+        }
+        b.scale = [0, 4].map(|k| d.m.f32(obj + 0x30 + k) * 2.0 * 0.001_953_125);
+        b.centre = [
+            d.m.f32(obj + 0x90) * 0.001_953_125 + 0.5,
+            (f64::from(d.m.f32(obj + 0x94)) / 416.0 + 0.5) as f32,
+        ];
+        b.blend = crate::ppp::programs::blend_state(d.m.u8(obj + 0xc2));
+    }
+
+    /// opp_anm: the object's own shape, turned and scaled at its place; false when its animation ended (the
+    /// object out of the draw list).
+    fn draw_shape_object(&mut self, d: &mut Drawing, obj: u32) -> bool {
+        let m = &mut *d.m;
+        let mut colour: [u8; 4] = std::array::from_fn(|k| m.u8(obj + 0xc8 + k as u32));
+        let mut size = s16(m, obj + 0xf2) as f32;
+        for (mode, at) in [(0xa8, 0x3c), (0xa9, 0x4c)] {
+            match m.u8(obj + mode) {
+                1 => size = m.f32(obj + at),
+                2 => colour[3] = m.f32(obj + at).clamp(0.0, 255.0).round_ties_even() as u8,
+                _ => {}
+            }
+        }
+        let flags = m.u16(obj + 0xc0);
+        let scale = (f64::from(size) * 0.000_244_140_625) as f32;
+        let mut mat: Mat = [0.0; 16];
+        mat[0] = scale;
+        mat[5] = scale;
+        mat[10] = scale;
+        mat[15] = 1.0;
+        if m.u8(obj + 0xaa) == 0 {
+            let turn = s16(m, obj + 0xf4);
+            if turn != 0 {
+                mat = ops::turn(&mat, b'z', turn as f32);
+            }
+        } else {
+            mat = ops::rot_m(&mat, std::array::from_fn(|k| m.f32(obj + 0x30 + k as u32 * 4)));
+        }
+        let parent = get_mat(m, ops::parent_matrix(self, m, d.ctx, obj));
+        let place = point_through(&parent, std::array::from_fn(|k| m.f32(obj + 0x90 + k as u32 * 4)));
+        mat[12..16].copy_from_slice(&place);
+        if flags & 0x100 != 0 {
+            for k in 0..3 {
+                mat[12 + k] += m.f32(obj + 0x30 + k as u32 * 4) * 0.0625;
+            }
+        }
+        let lift = s16(m, obj + 0xc6);
+        let work_matrix = (lift != 0).then(|| {
+            let mut w = mat;
+            w[14] += lift as f32 * 0.0625;
+            w
+        });
+        let shape = m.u32(obj + 0xe0);
+        let wait = m.u16(obj + 0xee).wrapping_sub(m.u16(obj + 0xf0));
+        m.set_u16(obj + 0xee, wait);
+        if wait == 0 {
+            let mut f = m.u16(obj + 0xec).wrapping_add(1);
+            if s16(m, shape + 4) <= i32::from(f) {
+                let last = m.u8(shape + 0x14 + u32::from(f.wrapping_sub(1)) * 8);
+                if last & 0x80 == 0 && flags & 0x8000 == 0 {
+                    ops::draw_off(m, d.inst, m.u16(d.ctx + frame::OBJECT_INDEX));
+                    let v = m.u16(obj + 0xb0);
+                    m.set_u16(obj + 0xb0, v | 0x8000);
+                    d.out.push(RenderCall::SpriteRelease { index: obj, shape });
+                    return false;
+                }
+                f = 0;
+            }
+            m.set_u16(obj + 0xec, f);
+            let at = shape + (u32::from(f) + 2) * 8;
+            m.set_u32(obj + 0xe4, at);
+            let v = shape.wrapping_add(s16(m, at) as u32);
+            m.set_u32(obj + 0xe8, v);
+            let v = m.u16(at + 2);
+            m.set_u16(obj + 0xee, v);
+        }
+        if m.u8(obj + 0xb3) & self.part_mask(m.u8(obj + object::TARGET)) == 0 {
+            let pieces = m.u32(obj + 0xe8);
+            let blend = m.u8(pieces.wrapping_add(m.u32(pieces + 4)) + 4);
+            d.out.push(RenderCall::Sprite(Box::new(SpriteDraw {
+                index: obj,
+                shape,
+                frame: m.u16(obj + 0xec),
+                param_flags: u32::from(flags) << 16,
+                colour,
+                matrix: mat,
+                work_matrix,
+                create: crate::ppp::programs::blend_state(blend),
+            })));
+        }
+        true
+    }
+
+    fn part_mask(&self, target: u8) -> u8 {
+        self.part_masks.get(usize::from(target)).copied().unwrap_or(0)
+    }
+
+    /// opp_anmm: the run's sprites stepped by their scripts and drawn facing the eye.
+    fn draw_sprites(&mut self, d: &mut Drawing, obj: u32) {
+        let rec = d.m.u32(obj + 0xa8);
+        let parent = get_mat(d.m, ops::parent_matrix(self, d.m, d.ctx, obj));
+        for k in 0..u32::from(d.m.u16(rec)) {
+            let e = rec + 0x20 + k * 0x50;
+            let mut pc = d.m.u32(e + sprite::PC);
+            if pc == 0 {
+                continue;
+            }
+            let owner = d.m.u32(d.inst + header::OBJECTS) + u32::from(d.m.u16(e + sprite::OBJECT)) * 0x100;
+            let wait = d.m.u8(e + sprite::WAIT).wrapping_sub(1);
+            d.m.set_u8(e + sprite::WAIT, wait);
+            if wait == 0 {
+                let shape = d.m.u32(e + sprite::SHAPE);
+                let mut guard = 0;
+                loop {
+                    guard += 1;
+                    let word = d.m.u16(pc);
+                    d.m.set_u16(d.ctx + frame::WORD, word);
+                    match self.sprite_command(d, obj, pc, word, e, owner) {
+                        Some(n) if guard < 0x1000 => pc = n,
+                        _ => {
+                            pc = 0;
+                            d.m.set_u8(d.ctx + frame::YIELD, 0xff);
+                        }
+                    }
+                    if d.m.u8(d.ctx + frame::YIELD) != 0 {
+                        break;
+                    }
+                }
+                let y = d.m.u8(d.ctx + frame::YIELD);
+                d.m.set_u8(e + sprite::WAIT, y);
+                d.m.set_u32(e + sprite::PC, pc);
+                d.m.set_u8(d.ctx + frame::YIELD, 0);
+                if pc == 0 {
+                    d.out.push(RenderCall::SpriteRelease { index: e, shape });
+                    continue;
+                }
+            }
+            self.step_and_draw_sprite(d, e, owner, &parent);
+        }
+    }
+
+    fn step_and_draw_sprite(&mut self, d: &mut Drawing, e: u32, owner: u32, parent: &Mat) {
+        let m = &mut *d.m;
+        let grown = m.u16(e + sprite::SIZE).wrapping_add(m.u16(e + sprite::GROWTH));
+        m.set_u16(e + sprite::SIZE, grown);
+        let mut colour = [0u8; 4];
+        for k in 0..4 {
+            let v = m.u8(e + sprite::COLOUR + k).wrapping_add(m.u8(e + sprite::COLOUR_STEP + k));
+            m.set_u8(e + sprite::COLOUR + k, v);
+            colour[k as usize] = v;
+        }
+        for k in (0..12).step_by(4) {
+            let v = f64::from(m.f32(e + sprite::SPEED + k));
+            let pull = f64::from(m.f32(e + sprite::PULL + k));
+            let p = f64::from(m.f32(e + sprite::PLACE + k));
+            m.set_f32(e + sprite::SPEED + k, (pull + v) as f32);
+            m.set_f32(e + sprite::PLACE + k, (pull + v + p) as f32);
+        }
+        let turned = m.u16(e + sprite::TURN).wrapping_add(m.u16(e + sprite::TURN_STEP));
+        m.set_u16(e + sprite::TURN, turned);
+        let sine = crate::traced_tables::sine();
+        let place: [f32; 3] = std::array::from_fn(|k| m.f32(e + sprite::PLACE + k as u32 * 4));
+        let origin: [f32; 3] = std::array::from_fn(|k| m.f32(e + sprite::ORIGIN + k as u32 * 4));
+        let around = || {
+            let a = (place[2] as i32) & 0xfff;
+            [sine[a as usize] * place[0], place[1], sine[((a + 0x400) & 0xfff) as usize] * place[0]]
+        };
+        let body = self.chrs.get(usize::from(m.u8(owner + object::TARGET))).copied().unwrap_or(0);
+        let at: Option<[f32; 3]> = match m.u8(e + sprite::MODE) {
+            0 => Some(place.map(|v| v * 0.0625)),
+            2 => {
+                let c = around();
+                Some(std::array::from_fn(|k| (origin[k] + c[k]) * 0.0625))
+            }
+            3 => Some(around().map(|v| v * 0.0625)),
+            4 => {
+                let (a, b) = match d.api.as_deref() {
+                    Some(api) => (
+                        api.element_place(body, origin[0] as i32 as u32),
+                        api.element_place(body, origin[1] as i32 as u32),
+                    ),
+                    None => {
+                        log::error!("GAP: ET sprites on a field body's bones are not ported");
+                        (None, None)
+                    }
+                };
+                let (a, b) = (a.unwrap_or_default(), b.unwrap_or_default());
+                Some(std::array::from_fn(|k| b[k] * origin[2] + place[k] * 0.0625 + a[k] * (1.0 - origin[2])))
+            }
+            5 => match d.api.as_deref() {
+                Some(api) => {
+                    let root = ops::root_matrix(self, m, d.ctx, api, body);
+                    for (k, v) in root.iter().enumerate() {
+                        m.set_f32(d.ctx + 0x100 + k as u32 * 4, *v);
+                    }
+                    ops::bone_matrix(m, d.ctx + 0x140, api, body, origin[0] as i32 as u32);
+                    let full = crate::chr::elements::mul(&root, &get_mat(m, d.ctx + 0x140));
+                    let k = (10.0 / f64::from(api.data_scale(body))) as f32;
+                    let r = point_through(&full, place.map(|v| v * k));
+                    Some([r[0], r[1], r[2]])
+                }
+                None => {
+                    log::error!("GAP: ET sprites on a field body's bone matrix are not ported");
+                    None
+                }
+            },
+            _ => Some(std::array::from_fn(|k| m.f32(d.ctx + 0xb0 + k as u32 * 4))),
+        };
+        if let Some(p) = at {
+            for (k, v) in p.iter().enumerate() {
+                m.set_f32(d.ctx + 0xb0 + k as u32 * 4, *v);
+            }
+        }
+        let p: [f32; 3] = std::array::from_fn(|k| m.f32(d.ctx + 0xb0 + k as u32 * 4));
+        let a = i32::from(turned as i16);
+        let (c, s) = (sine[((a + 0x400) & 0xfff) as usize], sine[(a & 0xfff) as usize]);
+        let size = (f64::from(grown as i16) * 0.000_244_140_625) as f32;
+        let mut mat: Mat = [0.0; 16];
+        mat[0] = size * c;
+        mat[1] = size * s;
+        mat[4] = -(size * s);
+        mat[5] = size * c;
+        mat[10] = size;
+        mat[12..16].copy_from_slice(&point_through(parent, p));
+        // The original keeps the last place it made for a mode with none of its own.
+        for k in 0..4 {
+            m.set_f32(d.ctx + 0xb0 + k * 4, mat[12 + k as usize]);
+        }
+        let shape = m.u32(e + sprite::SHAPE);
+        if shape == 0 {
+            return;
+        }
+        let wait = m.u8(e + sprite::FRAME_WAIT).wrapping_sub(1);
+        m.set_u8(e + sprite::FRAME_WAIT, wait);
+        if wait == 0 {
+            let mut f = m.u8(e + sprite::FRAME).wrapping_add(1);
+            m.set_u8(e + sprite::FRAME, f);
+            let count = s16(m, shape + 4);
+            if count <= i32::from(f) {
+                let last = m.u8(shape + 0x14 + u32::from(m.u8(shape + 4).wrapping_sub(1)) * 8);
+                if last & 0x80 == 0 && m.u16(e + sprite::FLAGS) & 0x80 == 0 {
+                    m.set_u32(e + sprite::PC, 0);
+                    d.out.push(RenderCall::SpriteRelease { index: e, shape });
+                    return;
+                }
+                f = 0;
+                m.set_u8(e + sprite::FRAME, 0);
+            }
+            let t = s16(m, shape + 0x12 + u32::from(f) * 8) / 512;
+            m.set_u8(e + sprite::FRAME_WAIT, t as u8);
+        }
+        if m.u8(owner + 0xb3) & self.part_mask(m.u8(owner + object::TARGET)) != 0 {
+            return;
+        }
+        let f = m.u8(e + sprite::FRAME);
+        let pieces = shape.wrapping_add(s16(m, shape + 0x10 + u32::from(f) * 8) as u32);
+        let blend = m.u8(pieces.wrapping_add(m.u32(pieces + 4)) + 4);
+        d.out.push(RenderCall::Sprite(Box::new(SpriteDraw {
+            index: e,
+            shape,
+            frame: u16::from(f),
+            param_flags: 0x80_0000,
+            colour,
+            matrix: mat,
+            work_matrix: Some(mat),
+            create: crate::ppp::programs::blend_state(blend),
+        })));
+    }
+
+    /// A sprite's script command (table c49318): the next pc; None ends the sprite.
+    fn sprite_command(
+        &mut self,
+        d: &mut Drawing,
+        obj: u32,
+        pc: u32,
+        word: u16,
+        e: u32,
+        owner: u32,
+    ) -> Option<u32> {
+        let m = &mut *d.m;
+        let high = (word >> 8) as u8;
+        let body = m.u8(owner + object::TARGET);
+        let in_battle = m.u8(d.ctx + frame::IN_BATTLE) != 0;
+        let size_of = |api: Option<&(dyn EffectApi + '_)>| -> Option<(f32, f32)> {
+            match api {
+                Some(a) if in_battle => Some((a.chr_height(body), a.chr_width(body))),
+                _ => {
+                    log::error!(
+                        "GAP: ET sprites: a field body's size (MsGetChrHeight, 82ad70) is not ported"
+                    );
+                    None
+                }
+            }
+        };
+        let vector = usize::from(word >> 8 & 7);
+        Some(match word as u8 {
+            0 => {
+                m.set_u8(d.ctx + frame::YIELD, 0xff);
+                return None;
+            }
+            1 => {
+                m.set_u8(d.ctx + frame::YIELD, high);
+                pc + 2
+            }
+            2 => pc.wrapping_add(s16(m, pc + 2) as u32),
+            3 => {
+                let n = ops::en_index(d.vu, i32::from(high));
+                m.set_u8(d.ctx + frame::YIELD, n as u8);
+                pc + 2
+            }
+            command @ 4..=6 => {
+                let Some(&base) = VECTORS.get(vector) else {
+                    log::error!("GAP: ET sprite command {command} of vector {vector}");
+                    return None;
+                };
+                let scale = VECTOR_SCALES[vector];
+                let mut draws = [0.0f32; 3];
+                if command == 5 {
+                    draws[0] = ops::vu_step(d.vu);
+                    d.vu.seed = (draws[0] - 1.887_241_4).to_bits();
+                    for v in &mut draws[1..] {
+                        *v = ops::vu_step(d.vu);
+                        d.vu.seed = (*v - 1.887_241_4).to_bits();
+                    }
+                }
+                let mut at = pc + 2;
+                let mut n = 0;
+                for k in 0..3u32 {
+                    if word & 0x1000 << k == 0 {
+                        continue;
+                    }
+                    let v = ((s16(m, at) * scale) as f32) * 0.000_244_140_62;
+                    at += 2;
+                    let a = e + base + k * 4;
+                    let old = m.f32(a);
+                    let new = match command {
+                        4 => v,
+                        5 => old + (draws[n] * 2.0 - 3.0) * v,
+                        _ => v + old,
+                    };
+                    n += 1;
+                    m.set_f32(a, new);
+                }
+                at
+            }
+            7 => {
+                let file = m.u32(d.inst + header::FILES + u32::from(m.u8(owner + object::FILE)) * 4);
+                let shape =
+                    m.u32(file.wrapping_add(m.u32(file + 0x10)).wrapping_add((s16(m, pc + 2) * 4) as u32));
+                m.set_u32(e + sprite::SHAPE, shape);
+                m.set_u32(e + sprite::FLAGS, 0xff01_0000);
+                let b = m.u8(owner + 0xb3);
+                m.set_u8(e + sprite::FLAGS, b);
+                m.set_u32(e + sprite::SIZE, 0x100);
+                m.set_u32(e + sprite::COLOUR, 0x8080_8080);
+                m.set_u32(e + sprite::COLOUR_STEP, 0);
+                m.set_u32(e + sprite::TURN, 0);
+                pc + 4
+            }
+            8 => {
+                if word & 0xf000 == 0 {
+                    let f = m.u8(e + sprite::FLAGS);
+                    m.set_u8(e + sprite::FLAGS, f | 0x80);
+                }
+                pc + 2
+            }
+            command @ (9 | 10) => {
+                let Some(&field) = HALFWORDS.get(usize::from(word >> 12 & 7)) else {
+                    log::error!("GAP: ET sprite command {command} of halfword {}", word >> 12 & 7);
+                    return None;
+                };
+                let v = m.u16(pc + 2);
+                let v = if command == 9 {
+                    v
+                } else {
+                    m.u16(e + field).wrapping_add(random_whole(d.vu, i32::from(v as i16)) as u16)
+                };
+                m.set_u16(e + field, v);
+                pc + 4
+            }
+            11 => {
+                let (a, b) = (m.u16(pc + 2), m.u16(pc + 4));
+                let field = if word & 0x1000 == 0 { sprite::COLOUR } else { sprite::COLOUR_STEP };
+                m.set_u16(e + field, a);
+                m.set_u16(e + field + 2, b);
+                pc + 6
+            }
+            12 => {
+                let mode = ((word as i16) >> 12) as u8;
+                m.set_u8(e + sprite::MODE, mode);
+                if mode == 2 {
+                    for k in (0..12).step_by(4) {
+                        let v = m.u32(e + sprite::PLACE + k);
+                        m.set_u32(e + sprite::ORIGIN + k, v);
+                    }
+                }
+                pc + 2
+            }
+            13 => {
+                let mut at = pc + 2;
+                for k in 0..4 {
+                    if word & 0x1000 << k != 0 {
+                        let v = m.u8(at);
+                        m.set_u8(e + sprite::COLOUR + k, v);
+                        at += 2;
+                    }
+                }
+                at
+            }
+            14 => {
+                let v = m.u8(pc + 2);
+                m.set_u8(e + sprite::LOOPS, v);
+                pc + 4
+            }
+            15 => {
+                let v = m.u8(e + sprite::LOOPS).wrapping_sub(1);
+                m.set_u8(e + sprite::LOOPS, v);
+                if v == 0 { pc + 4 } else { pc.wrapping_add(s16(m, pc + 2) as u32) }
+            }
+            16 => {
+                let r = random_whole(d.vu, 0x100) as i16;
+                if i32::from(r) < s16(m, pc + 2) { pc + u32::from(m.u16(pc + 4)) } else { pc + 6 }
+            }
+            17 => {
+                let at = e.wrapping_add(s16(m, pc + 2) as u32);
+                let (to, step) = (m.u8(pc + 4), m.u8(pc + 5));
+                m.set_u8(at + sprite::COLOUR_STEP, step);
+                let step = if step == 0 { 1 } else { (step as i8).unsigned_abs() };
+                let way = i32::from(to) - i32::from(m.u8(at + sprite::COLOUR));
+                m.set_u8(d.ctx + frame::YIELD, (way.abs() / i32::from(step)) as u8);
+                pc + 6
+            }
+            18 => {
+                let v = m.u32(owner + u32::from(m.u8(pc + 3)));
+                let to = e + u32::from(m.u8(pc + 2));
+                m.set_u32(to, v);
+                pc + 4
+            }
+            19 => {
+                let first = s16(m, pc + 2);
+                let mut n = s16(m, pc + 4);
+                if n == -1 {
+                    n = i32::from((s16(m, m.u32(e + sprite::SHAPE) + 4) - first) as i16);
+                }
+                let r = if n != 0 { ops::en_index(d.vu, n) } else { 0 };
+                m.set_u8(e + sprite::FRAME, (r + first) as u8);
+                m.set_u8(e + sprite::FRAME_WAIT, 1);
+                pc + 6
+            }
+            20 => {
+                let list = pc.wrapping_add(s16(m, pc + 2) as u32);
+                let count = s16(m, list);
+                let r = ops::en_index(d.vu, count).min(count - 1);
+                let bone = s16(m, list + 2 + r as u32 * 2);
+                let handle = self.chrs.get(usize::from(body)).copied().unwrap_or(0);
+                let Some(up) = d.api.as_deref().and_then(|a| a.element_parent(handle, bone as u32)) else {
+                    log::error!("GAP: ET sprite command 20: a body with no bones at hand");
+                    return None;
+                };
+                m.set_f32(e + sprite::ORIGIN, bone as f32);
+                m.set_f32(e + sprite::ORIGIN + 4, f32::from(up.max(0)));
+                let l = ops::vu_step(d.vu);
+                d.vu.seed = ((l - 1.0) - 1.887_241_4).to_bits();
+                m.set_f32(e + sprite::ORIGIN + 8, l - 1.0);
+                m.set_u8(e + sprite::MODE, 4);
+                pc + 4
+            }
+            21 => {
+                m.set_u8(e + sprite::MODE, 5);
+                let v = s16(m, pc + 2) as f32;
+                m.set_f32(e + sprite::ORIGIN, v);
+                pc + 4
+            }
+            22 => {
+                let Some(&field) = HALFWORDS.get(usize::from(word >> 12 & 7)) else {
+                    log::error!("GAP: ET sprite command 22 of halfword {}", word >> 12 & 7);
+                    return None;
+                };
+                let (h, w) = size_of(d.api.as_deref())?;
+                let v = match word & 0xe00 {
+                    0 => (f64::from(h.max(w)) / 18.0) as f32,
+                    0x400 => (f64::from(w) / 6.0) as f32,
+                    _ => {
+                        log::error!("GAP: ET sprite command 22 of size {:#x} is not ported", word & 0xe00);
+                        return None;
+                    }
+                };
+                let v = v * f32::from(m.u16(e + field) as i16);
+                let v = i32::from(v as i32 as i16).max(s16(m, pc + 2)).min(s16(m, pc + 4));
+                m.set_u16(e + field, v as u16);
+                pc + 6
+            }
+            23 => {
+                let at = e + u32::from(m.u8(pc + 2));
+                let slot = m.u8(obj + object::TARGET);
+                let handle = self.chrs.get(usize::from(slot)).copied().unwrap_or(0);
+                let Some(a) = d.api.as_deref() else {
+                    log::error!("GAP: ET sprite command 23 outside the battle is not ported");
+                    return None;
+                };
+                let k = a.chr_scale(handle, slot, in_battle)[1].abs();
+                let v = k * m.f32(at);
+                m.set_f32(at, v);
+                pc + 4
+            }
+            24 => {
+                log::error!("GAP: ET sprite command 24 (the weapons' counters) is not ported");
+                pc + 2
+            }
+            25 => {
+                let at = e + u32::from(m.u8(pc + 2));
+                let (_, w) = size_of(d.api.as_deref())?;
+                let v = m.f32(at) * ((f64::from(w) / 6.0) as f32);
+                m.set_f32(at, v);
+                pc + 4
+            }
+            other => {
+                log::error!("GAP: ET sprite command {other:#x} is not one the original has");
+                return None;
+            }
+        })
+    }
+}

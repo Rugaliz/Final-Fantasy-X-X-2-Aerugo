@@ -1087,7 +1087,7 @@ impl Effect {
                 let a = i32::from(self.space.u16(pc + 8) as i16);
                 let b = i32::from(self.space.u16(pc + 0xa) as i16);
                 if let Some(api) = h.api.as_deref_mut() {
-                    api.sound_on(record, a, b);
+                    api.sound_on(super::sdk::EffectSound::of(&self.space, record), a, b);
                 }
                 pc + 0xc
             }
@@ -1270,14 +1270,14 @@ impl Effect {
                 api.vibration(7, if od.limit { 1 } else { 2 }, table);
                 let n = if od.limit { 3 } else { 1 };
                 let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
-                api.sound_on(record, 0x40, 0x100);
+                api.sound_on(super::sdk::EffectSound::of(&self.space, record), 0x40, 0x100);
             }
             Handler::FinishSound => {
                 // 10004e20: a sound (entry 4 with the limit, else 2).
                 let Some(api) = h.api.as_deref_mut() else { return };
                 let n = if od.limit { 4 } else { 2 };
                 let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
-                api.sound_on(record, 0x40, 0x100);
+                api.sound_on(super::sdk::EffectSound::of(&self.space, record), 0x40, 0x100);
             }
             Handler::Flash => self.banishing_blade_flash(t, od, h),
             Handler::Glow => self.banishing_blade_glow(t, od, h),
@@ -2789,7 +2789,8 @@ impl Effect {
                     let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, 0);
                     if let Some(api) = h.api.as_deref_mut() {
                         let at = api.chr_position(t.frame.targets.attacker_handle);
-                        api.sound_play(record, [at[0], at[1], at[2], 1.0], 0x100);
+                        let sound = super::sdk::EffectSound::of(&self.space, record);
+                        api.sound_play(sound, [at[0], at[1], at[2], 1.0], 0x100);
                     }
                     od.slice.turn_to = od.slice.aim;
                     od.slice.turn = 10;

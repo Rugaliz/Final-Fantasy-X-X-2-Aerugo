@@ -1307,6 +1307,13 @@ pub struct FieldState {
     pub encounters_off: bool,
     /// A battle about to start or running (scripts hold while it runs), and whether it has started.
     pub battle: Option<(crate::encounter::Battle, bool)>,
+    /// How the battle starts (7002's flag: −1 without a transition, 1–3 a boss's, else the common one), and the
+    /// transitions so far.
+    pub battle_flag: i8,
+    pub transitions: u16,
+    /// The transition started for the battle to come, and the frames its picture may still take.
+    pub transition: Option<Transition>,
+    pub transition_hold: u8,
     /// The running battle once the host has read its files ([`Event::set_up_battle`]).
     pub battle_state: Option<Box<crate::battle::Battle>>,
     /// The summons' effect variant (DAT 1330830: native c05d sets it; 79d2f0 reads it through 887d00).
@@ -2638,6 +2645,26 @@ pub fn event_map_number(script: &[u8]) -> Option<u16> {
     u16::try_from(m).ok()
 }
 
+/// A battle transition under way: its effect, its sound and its bind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transition {
+    pub effect: u32,
+    pub sound: u32,
+    pub id: u32,
+}
+
+/// The transition (et_ffx.bin's effect) and its sound of a battle's start flag (7829b0), by whether the place is
+/// under water; none for −1.
+fn transition_of(flag: i8, under_water: bool) -> Option<(u32, u32)> {
+    match (flag, under_water) {
+        (-1, _) => None,
+        (1..=3, false) => Some((1, 0x65)),
+        (1..=3, true) => Some((3, 0x3f)),
+        (_, false) => Some((0, 0x31)),
+        (_, true) => Some((2, 0x31)),
+    }
+}
+
 /// The HD map of FFX map number `m`: the engine reads files 2m (textures) and 2m + 1 (the map package) of set
 /// 0x13 (a battle's own map, bit 10 of the number: of set 0x1a), whose folder (`map/<area>/<id>/`, or
 /// `btlmap/…`) names the map.
@@ -3450,6 +3477,7 @@ impl Event {
             if !*started {
                 self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
                 self.state.battle_start_field_side(&self.vm.memory.global[0]);
+                self.battle_transition();
             }
             let Some((_, started)) = &mut self.state.battle else { return };
             *started = true;
@@ -3467,6 +3495,16 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 std::mem::swap(&mut battle.cam, &mut self.state.cam);
                 crate::battle::camera::effect_switch_to_cameras(battle);
+                // Read step 0x16, while the transition holds the start.
+                if battle.globals.end_state == crate::battle::end_flow::phase::STARTING {
+                    battle.globals.start_wait = battle.globals.start_wait.saturating_sub(1);
+                    if battle.globals.start_wait == 0 {
+                        battle.globals.end_state = crate::battle::end_flow::phase::RUNNING;
+                        if crate::battle::scripts::request(scripts, battle, 0, None, 0x7c).is_none() {
+                            log::trace!("battle entry 0x7c: no script has it");
+                        }
+                    }
+                }
                 // How the message windows' texts stand, and confirm (TOMessync).
                 for (state, w) in battle.message_states.iter_mut().zip(&self.state.windows) {
                     *state = if w.to.text.on { w.to.text.state } else { 0 };
@@ -3662,6 +3700,10 @@ impl Event {
                 self.state.battle_field_call(call);
             }
             self.state.screen.frame();
+            // The battle is still to come: the transition's frames over the field.
+            if self.state.battle_state.is_none() {
+                effects::frame_after_scripts(&mut self.state);
+            }
             // The message windows the scripts asked for; then the message module's frame.
             let calls = self
                 .state
@@ -3691,6 +3733,11 @@ impl Event {
             self.state.map_animations();
             self.draw_map_effects();
             self.battle_programs(battle_effects::Phase::Draw);
+            if self.state.battle_state.is_none() {
+                effects::frame_draw(&mut self.state);
+                let held = self.state.transition_hold.saturating_sub(1);
+                self.state.transition_hold = if self.state.et.broken_screen.active { 0 } else { held };
+            }
             battle_effects::frame_draw(&mut self.state);
             // What the battle's scripts asked of the voice layer, and the voice's clock.
             let requests = self
@@ -3838,6 +3885,7 @@ impl Event {
         if let Some(b) =
             s.encounter_counters.walk(&table, area, usize::from(image[0x10]), distance, |k| random.next(k))
         {
+            s.battle_flag = 0;
             s.battle = Some((b, false));
         }
     }
@@ -3858,7 +3906,7 @@ impl Event {
     /// scripts). Once per battle; the battle's own frames are not ported yet.
     pub fn set_up_battle(&mut self, vfs: &Vfs) -> Result<(), String> {
         let Some(b) = self.running_battle() else { return Ok(()) };
-        if self.state.battle_state.is_some() {
+        if self.state.battle_state.is_some() || self.state.transition_hold > 0 {
             return Ok(());
         }
         let encounters = self.state.encounters.clone().ok_or("no encounter table")?;
@@ -3906,11 +3954,35 @@ impl Event {
         crate::battle::scripts::chr_init_cameras(&scripts, &mut battle);
         let globals = &mut self.vm.memory.global;
         crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
+        // Its sound and its bind; a boss's (above water) holds the battle's start for its 90 frames.
+        if let Some(t) = self.state.transition.take() {
+            crate::battle::sounds::reg_play_on(&mut battle, 0xff, t.sound);
+            battle.globals.encounter_effect = t.id;
+            if t.effect == 1 {
+                battle.globals.start_wait = 0x5a;
+            }
+        }
         self.battle_read_steps(&mut scripts, &mut battle);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);
         self.state.battle_state = Some(Box::new(battle));
         self.state.battle_scripts = Some(Box::new(scripts));
         Ok(())
+    }
+
+    /// MsBattleExe's transition (MsEtEffectEncount): its effect of et_ffx.bin under a bind of its own
+    /// (MsSetWeaponEffectAttribute's kind 10). The battle's set-up waits until a breaking screen has its picture of
+    /// the field.
+    fn battle_transition(&mut self) {
+        let under_water = self.vm.memory.global[0].get(0xd7).is_some_and(|&w| w != 0);
+        let Some((effect, sound)) = transition_of(self.state.battle_flag, under_water) else { return };
+        effects::et_boot(&mut self.state);
+        let id = crate::et::status::effect_attribute(self.state.transitions, 10, 0);
+        self.state.transitions = self.state.transitions.wrapping_add(1);
+        let file = self.state.et.ffx;
+        self.state.et.unit_from_file(file, 0, effect + 8, id, None);
+        log::debug!("battle transition {effect} (flag {})", self.state.battle_flag);
+        self.state.transition = Some(Transition { effect, sound, id });
+        self.state.transition_hold = if matches!(effect, 0 | 2) { 8 } else { 0 };
     }
 
     /// MsBattleExe's read steps from 10 (783020) as the read cue (MsBtlReadCueManage) loads at once: step 10's
@@ -3987,7 +4059,12 @@ impl Event {
                 crate::battle::bodies::read_player(scripts, battle, globals, slot as u8, 2, None);
             }
         }
-        event(scripts, battle, 0x7c);
+        // Step 0x16: the battle runs once the transition lets it.
+        if battle.globals.start_wait > 0 {
+            battle.globals.end_state = crate::battle::end_flow::phase::STARTING;
+        } else {
+            event(scripts, battle, 0x7c);
+        }
     }
 
     /// MsBtlReadCueManage (7ad190) with the reads at once: each entry's read (0 the chr data unless the slot has
@@ -5892,8 +5969,9 @@ fn register_menus(n: &mut Natives<FieldState>) {
         0x7002,
         Native {
             init: Some(|g, c| {
-                let _flag = c.stack.pop_int();
+                let flag = c.stack.pop_int();
                 let label = c.stack.pop_int() as u32;
+                g.battle_flag = flag as i8;
                 if let Some(b) = g.encounters.as_ref().and_then(|t| t.label(label)) {
                     g.battle = Some((b, false));
                 }

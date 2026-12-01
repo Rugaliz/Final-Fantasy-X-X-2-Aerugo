@@ -4,8 +4,9 @@
 //!
 //! Each post material keeps its parameter buffer between passes and frames, as Phyre's materials do; a new one
 //! starts zeroed. Every pass writes the values the manager's code writes (see the private notes for where each
-//! comes from) and draws one of Phyre's fullscreen geometries. Every copy clears its target first. Distortion
-//! and motion blur are event effects and are not part of this chain.
+//! comes from) and draws one of Phyre's fullscreen geometries. Every copy clears its target first. Between the
+//! glow and the unsharp mask come the effects of the moment: the battle transition's broken screen, the motion
+//! blur, the radial blur, the distortions, the accumulation.
 
 use std::collections::HashMap;
 
@@ -15,13 +16,26 @@ use aerugo_formats::mesh::SamplerState;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::TextureHandle;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameOp, ImageRef, Stage, TargetDesc, TargetHandle, TargetRef, VertexBinding,
+    BufferHandle, GameDraw, GameOp, ImageRef, IndexBinding, Stage, TargetDesc, TargetHandle, TargetRef,
+    VertexBinding,
 };
+use aerugo_sim::et::broken_screen::BrokenScreen;
+use aerugo_sim::et::draw::RadialBlur;
+use aerugo_sim::et::radial_lines::{Layer, RadialLines};
 use aerugo_vfs::Vfs;
 
 use super::model::d3d_sampler;
 use super::scene::SceneConstants;
+use super::vfx::push_aligned;
 use super::{ProgramKey, Programs, Value, fill, render_state};
+
+/// The motion blur's frame: the kept frame blended over this one at the weight (none: not this frame), and the
+/// result kept for the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    pub weight: Option<f32>,
+    pub keep: bool,
+}
 
 /// What the post chain does this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +58,14 @@ pub struct PostSettings {
     /// weight (BlendFrame: history × weight + picture × (1 − weight)) while the accumulation is on.
     pub accumulation_capture: bool,
     pub accumulation_blend: Option<f32>,
+    /// The last frame is kept for the broken screen; the broken screen while it is drawn (no HDAO, distortions
+    /// and unsharp mask then).
+    pub keep_last: bool,
+    pub broken_screen: Option<std::sync::Arc<BrokenScreen>>,
+    pub motion_blur: Option<MotionBlur>,
+    pub radial_blur: Option<RadialBlur>,
+    /// A boss's transition blur, and whether it starts with this frame.
+    pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
     /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
     /// whether this one has any or not (some magics).
     pub glow_over_effects: bool,
@@ -75,6 +97,13 @@ struct Targets {
     history: TargetHandle,
     /// The copy of the frame the distortions show.
     frame_copy: TargetHandle,
+    /// The frame kept for the broken screen, the radial blur's last picture, and the black the blocks fall before
+    /// has its own depth.
+    broken: TargetHandle,
+    radial: TargetHandle,
+    broken_depth: TargetHandle,
+    /// The transition blur's: the picture it shows and the one before, the gathered one, a copy at hand.
+    lines: [TargetHandle; 4],
     glow_x: [TargetHandle; GLOW_LEVELS],
     glow_y: [TargetHandle; GLOW_LEVELS],
     smaa_depth: TargetHandle,
@@ -88,6 +117,16 @@ struct Geometry {
     quad_uv: BufferHandle,
     smaa_pos: BufferHandle,
     smaa_uv: BufferHandle,
+}
+
+/// What a pass draws: its vertex streams (by the semantic they feed; an empty one feeds the rest), its indices'
+/// place in the frame's own data, and its count.
+#[derive(Debug)]
+struct PassMesh<'a> {
+    streams: &'a [(&'a str, BufferHandle, u64, u32)],
+    index: Option<u64>,
+    count: u32,
+    topology: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +149,13 @@ pub struct PostChain {
     /// The last frame had distortions, and the frame they show (kept until one asks for another).
     distorted: bool,
     frame_shown: u8,
+    /// The transition blur shows its second picture.
+    lines_flipped: bool,
+}
+
+/// Vertex data as the frame's own bytes.
+fn vertex_bytes<const N: usize>(v: &[[f32; N]]) -> Vec<u8> {
+    v.iter().flatten().flat_map(|f| f.to_le_bytes()).collect()
 }
 
 fn floats(v: &[f32]) -> Value {
@@ -169,21 +215,27 @@ impl PostChain {
                 old.usm,
                 old.history,
                 old.frame_copy,
+                old.broken,
+                old.radial,
+                old.broken_depth,
                 old.smaa_depth,
             ]
             .into_iter()
+            .chain(old.lines)
             .chain(old.glow_x)
             .chain(old.glow_y)
             {
                 renderer.destroy_target(t);
             }
         }
-        let mut make = |w: u32, h: u32, f: u32| {
+        let mut make_in = |w: u32, h: u32, f: u32, samples: u32| {
             renderer
-                .create_target(&TargetDesc { width: w.max(1), height: h.max(1), dxgi_format: f, samples: 1 })
+                .create_target(&TargetDesc { width: w.max(1), height: h.max(1), dxgi_format: f, samples })
                 .map_err(|e| log::warn!("post target: {e:#}"))
                 .ok()
         };
+        let broken_depth = make_in(w, h, 44, msaa)?;
+        let mut make = |w: u32, h: u32, f: u32| make_in(w, h, f, 1);
         // Glow levels: PLegacyGlowGPUBase::initialize(w·2, h·2) >> 2 for the first, halving after.
         let level = |i: u32| (w / (2 << i), h / (2 << i));
         let mut gx = Vec::new();
@@ -203,6 +255,10 @@ impl PostChain {
             usm: make(w, h, 28)?,
             history: make(w, h, 28)?,
             frame_copy: make(w, h, 28)?,
+            broken: make(w, h, 28)?,
+            radial: make(w, h, 28)?,
+            broken_depth,
+            lines: [make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?],
             glow_x: [gx[0], gx[1], gx[2]],
             glow_y: [gy[0], gy[1], gy[2]],
             smaa_depth: make(w, h, 44)?,
@@ -309,6 +365,40 @@ impl PostChain {
         anisotropy: f32,
         ops: &mut Vec<GameOp>,
     ) {
+        let Some(g) = self.geometry(renderer) else { return };
+        let (pos, uv, count) = match shape {
+            Shape::Triangle => (g.tri_pos, g.tri_uv, 3),
+            Shape::Quad => (g.quad_pos, g.quad_uv, 6),
+            Shape::SmaaQuad => (g.smaa_pos, g.smaa_uv, 6),
+        };
+        let streams = [("TEXCOORD", uv, 0, 8), ("", pos, 0, 12)];
+        let mesh = PassMesh { streams: &streams, index: None, count, topology: 4 };
+        self.draw_with(
+            vfs, renderer, programs, game, effect, pass, material, textures, target, depth, rect, &mesh,
+            scene, anisotropy, ops,
+        );
+    }
+
+    /// One pass over a mesh of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        effect: &str,
+        pass: &str,
+        material: &'static str,
+        textures: &[(&str, ImageRef)],
+        target: TargetRef,
+        depth: Option<TargetHandle>,
+        rect: [f32; 4],
+        mesh: &PassMesh,
+        scene: &SceneConstants,
+        anisotropy: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
         let root = match game {
             Game::Ffx => "ffx_data",
             Game::Ffx2 => "ffx-2_data",
@@ -320,7 +410,6 @@ impl PostChain {
             index: 0,
         };
         let Some(p) = programs.get(vfs, renderer, &key) else { return };
-        let Some(g) = self.geometry(renderer) else { return };
         let values = self.materials.entry(material).or_default().clone();
         let mut constants = Vec::new();
         let mut unused = Vec::new();
@@ -348,28 +437,27 @@ impl PostChain {
                 }
             }
         }
-        let (pos, uv, count) = match shape {
-            Shape::Triangle => (g.tri_pos, g.tri_uv, 3),
-            Shape::Quad => (g.quad_pos, g.quad_uv, 6),
-            Shape::SmaaQuad => (g.smaa_pos, g.smaa_uv, 6),
-        };
         let mut vertex_buffers = Vec::new();
         for e in &p.inputs {
-            let (buffer, stride) =
-                if e.semantic.eq_ignore_ascii_case("TEXCOORD") { (uv, 8) } else { (pos, 12) };
+            let found = mesh.streams.iter().find(|s| s.0.is_empty() || e.semantic.eq_ignore_ascii_case(s.0));
+            let Some(&(_, buffer, offset, stride)) = found else { continue };
             if !vertex_buffers.iter().any(|v: &VertexBinding| v.slot == e.slot) {
-                vertex_buffers.push(VertexBinding { slot: e.slot, buffer, offset: 0, stride });
+                vertex_buffers.push(VertexBinding { slot: e.slot, buffer, offset, stride });
             }
         }
         ops.push(GameOp::SetTargets { colors: vec![target], depth });
         ops.push(GameOp::Draw(Box::new(GameDraw {
             program: p.handle,
             state: render_state(&p.state),
-            topology: 4,
+            topology: mesh.topology,
             vertex_buffers,
             // Phyre's fullscreen draws are not indexed.
-            index: None,
-            count,
+            index: mesh.index.map(|offset| IndexBinding {
+                buffer: BufferHandle::TRANSIENT,
+                offset,
+                wide: false,
+            }),
+            count: mesh.count,
             first: 0,
             base_vertex: 0,
             instances: 1,
@@ -415,6 +503,291 @@ impl PostChain {
             Shape::Triangle,
             scene,
             anisotropy,
+            ops,
+        );
+    }
+
+    /// BlendFrame over the frame `m`: the history as its base texture, a copy of the frame as its target texture.
+    #[allow(clippy::too_many_arguments)]
+    fn blend_history(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        m: TargetRef,
+        t: &Targets,
+        full: (u32, u32),
+        weight: f32,
+        scene: &SceneConstants,
+        an: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let tex = ImageRef::Target;
+        let copy = TargetRef::Target(t.a);
+        self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
+        self.set("blendframe", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+        self.set("blendframe", "BlendWeight", floats(&[weight]));
+        self.pass(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "blendframe",
+            "BlendFrame",
+            "blendframe",
+            &[("BaseTexture", tex(t.history)), ("TargetTexture", tex(t.a))],
+            m,
+            None,
+            full,
+            Shape::Triangle,
+            scene,
+            an,
+            ops,
+        );
+    }
+
+    /// The broken screen over the frame `m`: the black behind it, every block's front with the kept picture, then
+    /// every block's shine.
+    #[allow(clippy::too_many_arguments)]
+    fn broken_screen(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        m: TargetRef,
+        t: &Targets,
+        full: (u32, u32),
+        b: &BrokenScreen,
+        scene: &SceneConstants,
+        an: f32,
+        transient: &mut Vec<u8>,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let depth = Some(t.broken_depth);
+        ops.push(GameOp::ClearDepth(t.broken_depth, 1.0, 0, 1));
+        self.set("broken", "OutputScale", floats(&[0.0, 0.0, 0.0, b.opacity]));
+        self.pass(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "phyrebrokenscreen",
+            "PaintColor",
+            "broken",
+            &[],
+            m,
+            depth,
+            full,
+            Shape::Triangle,
+            scene,
+            an,
+            ops,
+        );
+        // A block's alpha by the opacity; the shine's colour is its corners' alone.
+        let left = 1.0 - b.opacity;
+        let alpha = (1.25 - left * left).min(1.0);
+        self.set("broken", "OutputScale", floats(&[1.0, 1.0, 1.0, alpha]));
+        self.set("broken", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+        let rect = [0.0, 0.0, full.0 as f32, full.1 as f32];
+        for (face, pass) in [(0, "ApplyTextureWithColor"), (1, "AdditiveColor")] {
+            for p in b.blocks.iter().map(|b| &b[face]) {
+                let indices = p.indices();
+                if indices.is_empty() {
+                    log::error!("GAP: a block of the broken screen with {} corners", p.vertices.len());
+                    continue;
+                }
+                let place: Vec<[f32; 3]> = p.vertices.iter().map(|v| v.place).collect();
+                let colour: Vec<[f32; 4]> = p.vertices.iter().map(|v| v.colour).collect();
+                let uv: Vec<[f32; 2]> = p.vertices.iter().map(|v| v.uv).collect();
+                let index: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+                let frame = BufferHandle::TRANSIENT;
+                let streams = [
+                    ("COLOR", frame, push_aligned(transient, vertex_bytes(&colour).as_slice()), 16),
+                    ("TEXCOORD", frame, push_aligned(transient, vertex_bytes(&uv).as_slice()), 8),
+                    ("", frame, push_aligned(transient, vertex_bytes(&place).as_slice()), 12),
+                ];
+                let mesh = PassMesh {
+                    streams: &streams,
+                    index: Some(push_aligned(transient, &index)),
+                    count: indices.len() as u32,
+                    topology: 4,
+                };
+                self.draw_with(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "phyrebrokenscreen",
+                    pass,
+                    "broken",
+                    &[("ColorBuffer", ImageRef::Target(t.broken))],
+                    m,
+                    depth,
+                    rect,
+                    &mesh,
+                    scene,
+                    an,
+                    ops,
+                );
+            }
+        }
+    }
+
+    /// A layer of the transition blur: `src` grown about the middle, laid over `dst`.
+    #[allow(clippy::too_many_arguments)]
+    fn blur_layer(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        src: ImageRef,
+        dst: TargetRef,
+        full: (u32, u32),
+        layer: &Layer,
+        scene: &SceneConstants,
+        an: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let grown = layer.scale.map(|s| 1.0 / s);
+        let bias = [grown[0], grown[1], (1.0 - grown[0]) * 0.5, (1.0 - grown[1]) * 0.5];
+        self.set("lines", "OutputScale", floats(&layer.colour));
+        self.set("lines", "UvScaleBias", floats(&bias));
+        self.pass(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "phyreblur",
+            "ApplyBuffer",
+            "lines",
+            &[("ColorBuffer", src)],
+            dst,
+            None,
+            full,
+            Shape::Triangle,
+            scene,
+            an,
+            ops,
+        );
+    }
+
+    /// A boss's transition blur over the frame `m`: the frame gathered (growing) into its own picture, that with
+    /// the lines added and the last picture over it, then shown.
+    #[allow(clippy::too_many_arguments)]
+    fn radial_lines(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        m: TargetRef,
+        t: &Targets,
+        full: (u32, u32),
+        b: &RadialLines,
+        fresh: bool,
+        scene: &SceneConstants,
+        an: f32,
+        transient: &mut Vec<u8>,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let tex = ImageRef::Target;
+        self.lines_flipped = !self.lines_flipped;
+        let flip = usize::from(self.lines_flipped);
+        let (front, back, gathered, copy) = (t.lines[flip], t.lines[1 - flip], t.lines[2], t.lines[3]);
+        if fresh {
+            for dst in [gathered, back, front] {
+                let dst = TargetRef::Target(dst);
+                self.copy(vfs, renderer, programs, game, tex(t.resolved), dst, full, scene, an, ops);
+            }
+        }
+        // The layers' sources are copied aside first, as the original draws them.
+        let copied = TargetRef::Target(copy);
+        self.copy(vfs, renderer, programs, game, tex(t.resolved), copied, full, scene, an, ops);
+        let into = TargetRef::Target(gathered);
+        self.blur_layer(vfs, renderer, programs, game, tex(copy), into, full, &b.layers[0], scene, an, ops);
+        self.copy(vfs, renderer, programs, game, tex(gathered), copied, full, scene, an, ops);
+        let mut place = Vec::new();
+        let mut colour = Vec::new();
+        let mut uv = Vec::new();
+        for (p, c, u) in b.corners() {
+            place.extend(p);
+            colour.extend(c);
+            uv.extend(u);
+        }
+        let frame = BufferHandle::TRANSIENT;
+        let streams = [
+            ("COLOR", frame, push_aligned(transient, &vertex_bytes(&colour)), 16),
+            ("TEXCOORD", frame, push_aligned(transient, &vertex_bytes(&uv)), 8),
+            ("", frame, push_aligned(transient, &vertex_bytes(&place)), 12),
+        ];
+        let mesh = PassMesh { streams: &streams, index: None, count: place.len() as u32, topology: 2 };
+        let grown = b.layers[1].scale.map(|s| 1.0 / s);
+        let bias = [grown[0], grown[1], (1.0 - grown[0]) * 0.5, (1.0 - grown[1]) * 0.5];
+        self.set("lines", "OutputScale", floats(&b.layers[1].colour));
+        self.set("lines", "UvScaleBias", floats(&bias));
+        let shown = TargetRef::Target(front);
+        self.draw_with(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "phyreblur",
+            "ApplyBufferWithColor",
+            "lines",
+            &[("ColorBuffer", tex(copy))],
+            shown,
+            None,
+            [0.0, 0.0, full.0 as f32, full.1 as f32],
+            &mesh,
+            scene,
+            an,
+            ops,
+        );
+        self.copy(vfs, renderer, programs, game, tex(back), copied, full, scene, an, ops);
+        self.blur_layer(vfs, renderer, programs, game, tex(copy), shown, full, &b.layers[2], scene, an, ops);
+        let alpha = if b.time > 5.0 { 1.0 - (b.time - 5.0) * 0.25 } else { 1.0 };
+        let show = Layer { colour: [1.0, 1.0, 1.0, alpha], scale: [1.0; 2] };
+        self.blur_layer(vfs, renderer, programs, game, tex(front), m, full, &show, scene, an, ops);
+    }
+
+    /// The radial blur over the frame `m`: its last picture, scaled about the centre, laid over it.
+    #[allow(clippy::too_many_arguments)]
+    fn radial_blur(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        m: TargetRef,
+        t: &Targets,
+        full: (u32, u32),
+        b: &RadialBlur,
+        scene: &SceneConstants,
+        an: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        self.set("radial", "OutputScale", floats(&b.colour));
+        let [x, y] = b.scale;
+        let bias = [(1.0 - 1.0 / x) * b.centre[0], (1.0 - 1.0 / y) * b.centre[1]];
+        self.set("radial", "UvScaleBias", floats(&[1.0 / x, 1.0 / y, bias[0], bias[1]]));
+        self.pass(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "phyreblur",
+            if b.blend == 2 { "ApplyScratch" } else { "ApplyBuffer" },
+            "radial",
+            &[("ColorBuffer", ImageRef::Target(t.radial))],
+            m,
+            None,
+            full,
+            Shape::Triangle,
+            scene,
+            an,
             ops,
         );
     }
@@ -560,6 +933,7 @@ impl PostChain {
         scene: &SceneConstants,
         s: &PostSettings,
         mut effects: super::vfx::EffectOps,
+        transient: &mut Vec<u8>,
         ops: &mut Vec<GameOp>,
     ) {
         let (w, h) = size;
@@ -577,10 +951,33 @@ impl PostChain {
                 GameOp::Copy { src, dst: TargetRef::Target(dst) }
             }
         };
+        // The broken screen's frame: the last one as it was shown.
+        if s.keep_last {
+            let kept = TargetRef::Target(t.broken);
+            self.set("broken", "OutputScale", floats(&[1.0; 4]));
+            self.set("broken", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "phyrebrokenscreen",
+                "CopyTexture",
+                "broken",
+                &[("ColorBuffer", tex(t.resolved))],
+                kept,
+                None,
+                full,
+                Shape::Triangle,
+                scene,
+                an,
+                ops,
+            );
+        }
         ops.push(resolve(color, t.resolved));
         ops.push(resolve(normal_ms, t.normal));
         // HDAO, after the depth resolve (only with 2, 4 or 8 samples).
-        if s.hdao > 0 && matches!(msaa, 2 | 4 | 8) {
+        if s.hdao > 0 && s.broken_screen.is_none() && matches!(msaa, 2 | 4 | 8) {
             let depth_name = format!("DepthBuffer{msaa}");
             let depth_pass = format!("ResolveDepthBuffer{msaa}");
             self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
@@ -712,6 +1109,31 @@ impl PostChain {
         if s.glow_over_effects {
             self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
         }
+        if let Some(b) = &s.broken_screen {
+            self.broken_screen(vfs, renderer, programs, game, m, &t, full, b, scene, an, transient, ops);
+            ops.push(resolve(color, t.resolved));
+        }
+        if let Some(MotionBlur { weight: Some(weight), .. }) = s.motion_blur {
+            self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
+            ops.push(resolve(color, t.resolved));
+        }
+        if let Some((b, fresh)) = &s.radial_lines {
+            self.radial_lines(
+                vfs, renderer, programs, game, m, &t, full, b, *fresh, scene, an, transient, ops,
+            );
+            ops.push(resolve(color, t.resolved));
+            let kept = TargetRef::Target(t.lines[usize::from(self.lines_flipped)]);
+            self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+        }
+        if let Some(b) = &s.radial_blur {
+            self.radial_blur(vfs, renderer, programs, game, m, &t, full, b, scene, an, ops);
+            ops.push(resolve(color, t.resolved));
+            let kept = TargetRef::Target(t.radial);
+            self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+        }
+        if s.broken_screen.is_some() {
+            effects.distortions.clear();
+        }
         // The distortions, over a copy of the frame: taken anew for the first frame of a run of them and, in
         // mode 0, for every one; with the accumulation on or past mode 4 the copy stays what it is.
         self.frame_shown = effects.frame_shown.unwrap_or(self.frame_shown);
@@ -747,38 +1169,12 @@ impl PostChain {
         }
         if let Some(weight) = s.accumulation_blend {
             log::trace!("post: accumulation blend {weight} (capture {})", s.accumulation_capture);
-            self.copy(
-                vfs,
-                renderer,
-                programs,
-                game,
-                tex(t.resolved),
-                TargetRef::Target(t.a),
-                full,
-                scene,
-                an,
-                ops,
-            );
-            self.set("blendframe", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-            self.set("blendframe", "BlendWeight", floats(&[weight]));
-            self.pass(
-                vfs,
-                renderer,
-                programs,
-                game,
-                "blendframe",
-                "BlendFrame",
-                "blendframe",
-                &[("BaseTexture", tex(t.history)), ("TargetTexture", tex(t.a))],
-                m,
-                None,
-                full,
-                Shape::Triangle,
-                scene,
-                an,
-                ops,
-            );
+            self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
             ops.push(resolve(color, t.resolved));
+        }
+        if s.motion_blur.is_some_and(|b| b.keep) {
+            let kept = TargetRef::Target(t.history);
+            self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
         }
         // The frame kept for the next one's distortions (mode 1).
         if keep {
@@ -786,7 +1182,7 @@ impl PostChain {
             self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
         }
         // Unsharp mask: the picture copied down to a quarter, blurred both ways, applied.
-        if s.unsharp {
+        if s.unsharp && s.broken_screen.is_none() {
             let (q1, q2) = ((w / 2, h / 2), (w / 4, h / 4));
             self.copy(
                 vfs,

@@ -8,10 +8,31 @@ use crate::chr::elements::{IDENTITY, Mat, apply4};
 /// What the sound layer is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoundCall {
-    Play { sound: i32, pan: i32, volume: i32 },
+    Play {
+        sound: i32,
+        pan: i32,
+        volume: i32,
+    },
     Stop(i32),
     Volume(i32, i32),
     Pan(i32, i32),
+    /// A sequence's volume over frames.
+    Fade {
+        sound: i32,
+        frames: i32,
+        volume: i32,
+    },
+    /// The battle's stream: a sequence of its own started, and its volume and pan.
+    Stream {
+        sequence: i32,
+        volume: i32,
+        pan: i32,
+    },
+    StreamVolume(i32),
+    StreamPan(i32),
+    StreamStop,
+    /// A shout of the battle voices.
+    Shout(u8),
 }
 
 /// Which point of a record a sound sits on.
@@ -48,11 +69,23 @@ pub struct Sounds {
     pub view: Mat,
     /// The records sound 9 was asked on (MsChrSEplay: each once a battle).
     once: Vec<usize>,
+    /// The effect files' sequences cued, each with the masks that hold it (DAT 23c37a0).
+    pub effect_banks: Vec<(i32, u32)>,
+    /// The stream sequence cued last (−1 none) and the records of the two cued streams.
+    pub stream_sequence: i32,
+    pub streams: [u32; 2],
 }
 
 impl Default for Sounds {
     fn default() -> Self {
-        Sounds { list: Vec::new(), view: IDENTITY, once: Vec::new() }
+        Sounds {
+            list: Vec::new(),
+            view: IDENTITY,
+            once: Vec::new(),
+            effect_banks: Vec::new(),
+            stream_sequence: -1,
+            streams: [0; 2],
+        }
     }
 }
 
@@ -79,7 +112,7 @@ fn place(b: &Battle, at: At, slot: u8) -> [f32; 4] {
 }
 
 /// op_3d_vol_pan_get: the volume (times `share` of 256) and the pan of a place in the camera's view.
-fn volume_pan(view: &Mat, place: [f32; 4], share: i32) -> (i32, i32) {
+pub fn volume_pan(view: &Mat, place: [f32; 4], share: i32) -> (i32, i32) {
     let p = apply4(view, place);
     let far = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
     let volume = (far * -0.064_583_33 + 129.066_67).clamp(96.0, 127.0);
@@ -357,5 +390,51 @@ mod tests {
         assert_eq!(side(5.0) + side(-5.0), 127);
         assert!(side(5.0) < side(-5.0) || side(5.0) > side(-5.0));
         assert_eq!(volume_pan(&IDENTITY, [0.0, 0.0, 10.0, 1.0], 0x80).0, 63);
+    }
+}
+
+/// The shouts a party member (0–7) has (DAT c42510; 0xff none).
+const SHOUTS: [[u8; 8]; 8] = [
+    [1, 2, 3, 4, 5, 6, 7, 0xff],
+    [8, 9, 0xff, 0xff, 0xff, 10, 11, 0xff],
+    [12, 13, 14, 15, 16, 17, 18, 0xff],
+    [19, 20, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+    [21, 22, 23, 24, 25, 26, 27, 0xff],
+    [28, 29, 30, 31, 32, 33, 34, 0xff],
+    [35, 36, 37, 38, 39, 40, 41, 42],
+    [43, 44, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+];
+
+/// MsSoundStreamPlay: a member's shout, or shout `n` itself with none.
+pub fn shout(b: &mut Battle, member: i32, n: i32) {
+    if member < 0 {
+        ask(b, SoundCall::Shout(n as u8));
+    } else if let Some(&s) = SHOUTS.get(member as usize).and_then(|l| l.get(n as usize))
+        && s != 0xff
+    {
+        ask(b, SoundCall::Shout(s));
+    }
+}
+
+/// SndStopBattleStream, SndStopStream.
+pub fn stream_stop(b: &mut Battle) {
+    ask(b, SoundCall::StreamStop);
+}
+
+/// op_oef2_sep_free_all: the effect files' sounds cued under `mask` stopped and forgotten.
+pub fn effect_banks_free(b: &mut Battle, mask: u32) {
+    let mut stopped = Vec::new();
+    b.sounds.effect_banks.retain_mut(|(sequence, held)| {
+        if *held & mask == 0 {
+            return true;
+        }
+        *held &= !mask;
+        if *held == 0 {
+            stopped.push(*sequence);
+        }
+        *held != 0
+    });
+    for s in stopped {
+        ask(b, SoundCall::Stop(s));
     }
 }
