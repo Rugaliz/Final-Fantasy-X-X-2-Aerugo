@@ -58,8 +58,6 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
-    /// Pre-rendered backgrounds fill a wider window (showing less of their height) instead of keeping 16:9.
-    pub fill_backgrounds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,7 +155,6 @@ impl Default for GraphicsSettings {
             smooth_motion: true,
             render_scale: 100,
             wide_bars: false,
-            fill_backgrounds: false,
         }
     }
 }
@@ -211,7 +208,6 @@ impl GraphicsSettings {
             smooth_motion: self.smooth_motion,
             render_scale: self.render_scale.clamp(50, 200),
             wide_bars: self.wide_bars,
-            fill_backgrounds: self.fill_backgrounds,
         }
     }
 }

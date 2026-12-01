@@ -132,8 +132,6 @@ pub struct PictureSettings {
     pub render_scale: u32,
     /// The whole picture kept 16:9 in windows of another shape.
     pub wide_bars: bool,
-    /// Pre-rendered backgrounds fill a wider window, less of their height shown (else they keep 16:9).
-    pub fill_backgrounds: bool,
 }
 
 impl Default for PictureSettings {
@@ -147,7 +145,6 @@ impl Default for PictureSettings {
             smooth_motion: true,
             render_scale: 100,
             wide_bars: false,
-            fill_backgrounds: false,
         }
     }
 }

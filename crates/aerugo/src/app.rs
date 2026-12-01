@@ -860,12 +860,6 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pa
     frame_limit_combo(ui, settings);
     ui.add(egui::Slider::new(&mut settings.ui.scale, 0.5..=3.0).text("Interface scale"));
     ui.checkbox(&mut settings.graphics.wide_bars, "Keep the picture 16:9 (black bars)");
-    ui.add_enabled_ui(!settings.graphics.wide_bars, |ui| {
-        ui.checkbox(
-            &mut settings.graphics.fill_backgrounds,
-            "Pre-rendered backgrounds fill a wide window (top and bottom cut)",
-        );
-    });
 
     ui.separator();
     ui.heading("Picture");

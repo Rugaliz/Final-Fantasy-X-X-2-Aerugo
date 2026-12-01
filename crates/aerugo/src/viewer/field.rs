@@ -1693,7 +1693,6 @@ impl FieldView {
         };
         // The picture's crop, on it and on the 3D scene.
         let frame = centred_16_9(px);
-        let fill = picture.fill_backgrounds && px.0 > frame.0;
         // The frame's shift: a scene's own offset, the screen's shakes.
         let shift = Mat4::from_translation(Vec3::new(snap.screen_offset[0], snap.screen_offset[1], 0.0));
         // (A picture with no camera, a logo: the layers need only a depth.)
@@ -1723,7 +1722,7 @@ impl FieldView {
             };
             let window = [px.0 as f32, px.1 as f32];
             let frame = [frame.0 as f32, frame.1 as f32];
-            let placed = |bias: f32| backdrop_place(layer2d.prebg_cropped, bias, fill, frame, window);
+            let placed = |bias: f32| backdrop_place(layer2d.prebg_cropped, bias, frame, window);
             if layer2d.prebg_cropped {
                 scene.place(placed(bias + scene_bias(snap.map_id)) * shift);
             }
@@ -1996,7 +1995,7 @@ impl FieldView {
                 });
                 if let Some(font) = font.as_ref() {
                     let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
-                    let black = backdrop.is_some() && layer2d.prebg_cropped && !fill;
+                    let black = !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,
@@ -2194,14 +2193,10 @@ fn scaled(of: u32, percent: u32) -> u32 {
 }
 
 /// Where a pre-rendered picture's clip space goes on the screen: 336 of its 448 rows over the `frame` (pixels) in the
-/// middle of the `window`, moved down by `bias` of its height when it is cropped (all of them else). With `fill` it
-/// covers a wider window, less of its height around the same middle.
-fn backdrop_place(cropped: bool, bias: f32, fill: bool, frame: [f32; 2], window: [f32; 2]) -> Mat4 {
+/// middle of the `window`, moved down by `bias` of its height when it is cropped (all of them else).
+fn backdrop_place(cropped: bool, bias: f32, frame: [f32; 2], window: [f32; 2]) -> Mat4 {
     let (tall, down) = if cropped { (4.0 / 3.0, 1.0 / 3.0 - 2.0 * bias) } else { (1.0, 0.0) };
-    let (x, y) = match cropped && fill {
-        true => (1.0, window[0] / frame[0]),
-        false => (frame[0] / window[0], frame[1] / window[1]),
-    };
+    let (x, y) = (frame[0] / window[0], frame[1] / window[1]);
     Mat4::from_translation(Vec3::new(0.0, down * y, 0.0)) * Mat4::from_scale(Vec3::new(x, tall * y, 1.0))
 }
 
@@ -2241,7 +2236,7 @@ fn message_canvas(
         let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
         let [mx, my] = l.moved.map(|v| v as f32);
         let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, true);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0);
     }
     if black_margins {
         canvas.black_margins();

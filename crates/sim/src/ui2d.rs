@@ -184,21 +184,6 @@ impl Canvas {
         self.set_scissor(x, y, w, h);
     }
 
-    /// An image covering the whole window without changing its shape: the part `uv` of it for the frame, less of its
-    /// height or width in a wider or taller window.
-    pub fn cover(&mut self, image: Image, uv: [f32; 4], color: u32) {
-        let [x, y, w, h] = self.window();
-        let (across, down) = (w / PS2_W, h / PS2_H);
-        let most = across.max(down);
-        let part = |a: f32, b: f32, share: f32| {
-            let (mid, half) = ((a + b) * 0.5, (b - a) * 0.5 * share);
-            if share < 1.0 { (mid - half, mid + half) } else { (a, b) }
-        };
-        let (u0, u1) = part(uv[0], uv[2], across / most);
-        let (v0, v1) = part(uv[1], uv[3], down / most);
-        self.image_box(image, x, y, w, h, [u0, v0, u1, v1], color, color);
-    }
-
     /// Clip everything after this to the rectangle (PS2 units, x, y, width, height).
     pub fn set_scissor(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.scissor = Some([x, y, x + w, y + h]);
@@ -331,18 +316,8 @@ impl Canvas {
     /// with its texture coordinates at the top-left and bottom-right corners as the layer mesh holds them, at
     /// `alpha` (0x80 = opaque). The prerender scene's orthographic camera sees the whole frame; its picture is then
     /// made 4 / 3 as tall and moved, so that 336 of its 448 rows fill the screen: the last ones at `bias` 0, the first
-    /// ones at 1 / 3. The remaster's windows are never wider than the picture. In one that is, with `sides` a layer as wide as the picture goes on past it, fading out:
-    /// its left edge's colours to the left (the title's logo stands near that edge), mirrored to the right (the
-    /// title's carving runs off that one).
-    pub fn prebg_layer(
-        &mut self,
-        image: Image,
-        rect: [f32; 4],
-        uv: [[f32; 2]; 2],
-        alpha: u8,
-        bias: f32,
-        sides: bool,
-    ) {
+    /// ones at 1 / 3.
+    pub fn prebg_layer(&mut self, image: Image, rect: [f32; 4], uv: [[f32; 2]; 2], alpha: u8, bias: f32) {
         let hx = |x: f32| x * SCALE_X - HD_W / 2.0;
         let hy = |y: f32| {
             let clip = (1.0 - y / 224.0) * (4.0 / 3.0) + (1.0 / 3.0 - 2.0 * bias);
@@ -359,13 +334,6 @@ impl Canvas {
         let (left, right) = ((hx(x0), u0, c), (hx(x1), u1, c));
         let d = self.run_draw(Shading::Textured, Some(image));
         self.draws[d].quads.push(quad(left, right));
-        let half_w = HD_W / 2.0 + self.margin[0] * SCALE_X;
-        if sides && self.margin[0] > 0.0 && x0 <= 0.0 && x1 >= PS2_W {
-            let out = [0.0; 4];
-            self.draws[d].quads.push(quad((-half_w, u0, out), left));
-            let back = u1 - (u1 - u0) * (half_w - HD_W / 2.0) / HD_W;
-            self.draws[d].quads.push(quad(right, (half_w, back, out)));
-        }
     }
 
     /// Black over all of the window that is not the frame.
@@ -680,37 +648,13 @@ mod tests {
                 [[0.0, 1.0], [1.0, 0.0]],
                 0x80,
                 bias,
-                true,
             );
             c.finish();
             let q = c.draws[0].quads[0];
             assert!((q[3].pos[0] + 960.0).abs() < 1e-2 && (q[3].pos[1] + 540.0).abs() < 1e-2);
             assert!((q[1].pos[0] - 960.0).abs() < 1e-2 && (q[1].pos[1] - 540.0).abs() < 1e-2);
-            // In a wider window the edges go on to its sides and fade out.
-            let [_, l, r] = c.draws[0].quads[..] else { panic!("no sides") };
-            assert_eq!((l[0].pos[0], l[0].uv[0], l[0].color), (-1290.0, l[1].uv[0], [0.0; 4]));
-            assert_eq!((r[1].pos[0], r[1].color, r[0].uv[0]), (1290.0, [0.0; 4], q[1].uv[0]));
-            assert!((r[1].uv[0] - (1.0 - 330.0 / 1920.0)).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn covers_the_window_unstretched() {
-        for (window, size, uv) in [
-            ((2560, 1440), [1920.0, 1080.0], [0.0, 0.0, 0.9375, 1.0]),
-            ((3440, 1440), [2580.0, 1080.0], [0.0, 0.127_907, 0.9375, 0.872_093]),
-            ((2560, 1920), [1920.0, 1440.0], [0.117_187_5, 0.0, 0.820_312_5, 1.0]),
-        ] {
-            let mut c = Canvas::in_window((2560, 1440), window);
-            c.set_window_scissor();
-            c.cover(Image::MenuGround, [0.0, 0.0, 0.9375, 1.0], 0x8080_8080);
-            c.finish();
-            let q = c.draws[0].quads[0];
-            let (a, b) = (q[3], q[1]);
-            let near = |x: f32, y: f32| (x - y).abs() < 0.05;
-            assert!(near(b.pos[0] - a.pos[0], size[0]) && near(b.pos[1] - a.pos[1], size[1]));
-            let got = [a.uv[0], 1.0 - a.uv[1], b.uv[0], 1.0 - b.uv[1]];
-            assert!(got.iter().zip(uv).all(|(g, w)| (g - w).abs() < 1e-4), "{got:?}");
+            // Nothing of it goes on to a wider window's sides.
+            assert_eq!(c.draws[0].quads.len(), 1);
         }
     }
 
