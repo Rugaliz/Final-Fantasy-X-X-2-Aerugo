@@ -1135,10 +1135,11 @@ pub fn set_damage(
                     0x1b,
                     0x23,
                 );
-                let rec = b.records.get_mut(target);
-                if rec.u16_at(buffer + 8) as i16 > 0 {
-                    log::trace!("battle: the steal's look and sound (79ed00, 0x41) are not shown");
+                if b.records.get(target).u16_at(buffer + 8) as i16 > 0 {
+                    super::natives::gap_once(b, "the steal's look (79ed00) is not shown");
+                    super::sounds::reg_play_on(b, target as u8, 0x41);
                 }
+                let rec = b.records.get_mut(target);
                 let v = rec.u8_at(buffer + 5) | 1;
                 rec.set_u8(buffer + 5, v);
             }
@@ -1149,7 +1150,8 @@ pub fn set_damage(
                 super::notices::cue(b, super::notices::Notice::Gil(gil), 0x1b, 0x23);
                 if gil > 0 {
                     pay_gil(save, -gil);
-                    log::trace!("battle: the gil's look and sound (79ed20, 0x41) are not shown");
+                    super::natives::gap_once(b, "the gil's look (79ed20) is not shown");
+                    super::sounds::reg_play_on(b, target as u8, 0x41);
                 }
                 let rec = b.records.get_mut(target);
                 let v = rec.u8_at(buffer + 5) | 1;
@@ -1200,7 +1202,9 @@ pub fn set_damage(
                 // (79ee20, the hit's +0x18).
                 super::display::status_display(b, target);
                 let given = u32::from(b.records.get(target).u16_at(hit + 0x18));
-                super::display::hit_status_looks(b, target as u8, given);
+                if super::display::hit_status_looks(b, target as u8, given) != 0 {
+                    b.globals.looked_at = Some(target as u8);
+                }
             }
         }
         let rec = b.records.get(target);
@@ -1466,8 +1470,19 @@ pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngS
             let (code, flags, _, left) = damage_result(b, slot, first(b));
             let rec = b.records.get(slot);
             if left != 0 && !matches!(code, 0 | 1 | 0x11) && rec.u8_at(r::PLAYS_HIT_SOUND) != 0 {
-                log::trace!("battle: the hit's sound (MsChrSEplay3) is not played");
+                // (The command's own sound over the hit's: 1, 2 for code 4, 0 for code 6.)
+                let own = i32::from(rec.u16_at(0xe1a) as i16);
+                let n = match code {
+                    _ if own >= 0 => own,
+                    4 => 2,
+                    6 => 0,
+                    _ => 1,
+                };
+                if n != 0xff {
+                    super::sounds::chr_play(b, slot, n);
+                }
             }
+            let rec = b.records.get(slot);
             if left != 0 && flags & 7 != 0 && rec.u8_at(r::SHOWS_HIT_LOOK) != 0 && rec.u8_at(r::HIT_LOOK) != 0
             {
                 // A critical's look (MsEtCriticalEffect), then the hit look of the body's own ET data
@@ -1495,7 +1510,8 @@ pub fn motion_signal(b: &mut Battle, slot: usize, signal: i32, random: &mut RngS
             }
             let (code, _, _, left) = damage_result(b, slot, first(b));
             if left != 0 && (code == 1 || code == 0x11) {
-                log::trace!("battle: the miss's sound (MsChrSEplay3) is not played");
+                let n = if b.records.get(slot).u8_at(0x44a) == 0 { 3 } else { 0x1f };
+                super::sounds::chr_play(b, slot, n);
                 set_damage_all(b, slot as u8, -5, !2, random, save);
             } else {
                 // MsSetChrMoveFlagAll(+0xdc0): body hit part 2 off for every target.
@@ -1545,6 +1561,7 @@ pub fn set_damage_all(
     let command = super::commands::chr_command(b, attacker);
     let index = command[2];
     let slots = super::natives::select(b, attacker, target, true, true);
+    b.globals.looked_at = None;
     let mut left = 0;
     for t in 0..r::FULL_SLOTS {
         let more = if slots >> t & 1 == 0 {
@@ -1560,7 +1577,11 @@ pub fn set_damage_all(
         && rec.u8_at(r::INPUT_INDEX) != 0xff
         && command[3] <= index.wrapping_add(1)
     {
-        log::trace!("battle: the turn-end sound (MsRegSEplay 0x3a) is not played");
+        // (The sound of the last one whose status looks changed.)
+        if let Some(t) = b.globals.looked_at {
+            super::sounds::reg_play(b, t, 0x3a);
+        }
+        let rec = b.records.get(slot);
         if rec.u8_at(r::FALLS_AT_COMMAND) != 0 {
             let rec = b.records.get_mut(slot);
             let v = rec.u8_at(r::DAMAGE_FLAGS) | 4;
@@ -1832,7 +1853,7 @@ fn petrify_change(b: &mut Battle, slot: usize) -> bool {
         return false;
     }
     if b.records.get(slot).u16_at(r::STATUS) & 4 != 0 {
-        super::natives::reg_sound(b, slot as u8, 0x59);
+        super::sounds::reg_play(b, slot as u8, 0x59);
         if let Some(body) = b.bodies.get_mut(slot) {
             body.chr.set_f32(crate::chr::PUSH_WEIGHT, -1.0);
         }

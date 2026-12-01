@@ -1425,6 +1425,15 @@ impl FieldState {
                     self.hidden_map_groups &= !bit;
                 }
             }
+            FieldCall::Sound(call) => sound::battle_sound(self, call),
+            FieldCall::MapEffectGroup(group, v) => map_fx::set_group_flag_10(self, group, v == 0),
+            FieldCall::MapEffectsOn(on) => self.map_effects_on = map_fx::EffectsOn(on),
+            FieldCall::MotionBlur(v) => self.screen.blur(v),
+            FieldCall::MapAlpha(v) => self.chr_globals.map_alpha = v,
+            FieldCall::FogNear(v) => fog::set_near(self, v),
+            FieldCall::FogFar(v) => fog::set_far(self, v),
+            FieldCall::FogLimit(v) => fog::set_limit(self, v),
+            FieldCall::FogColour([r, g, b]) => fog::set_colour(self, [r, g, b, 0]),
             FieldCall::PageSwitch(page) => {
                 self.page_switch.0 = 2;
                 self.page_switch.2 = page as i8;
@@ -3582,6 +3591,12 @@ impl Event {
                         battle.random = random;
                     }
                 }
+                // MsSEP3Dprocess, with what the sound layer last said.
+                battle.sounds.view = self.state.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+                for s in &mut battle.sounds.list {
+                    s.playing = self.state.sound.is_playing(s.id as i32);
+                }
+                crate::battle::sounds::frame(battle);
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
@@ -3923,6 +3938,12 @@ impl Event {
         let entries = std::mem::take(&mut battle.read_cue);
         self.battle_read_entries(scripts, battle, entries);
         event(scripts, battle, 0x75);
+        // Step 0x12: the weapons' data files of everyone on the field.
+        for slot in 0..0x12 {
+            if battle.records.get(slot).u8_at(r::PRESENT) != 0 {
+                self.battle_weapon_data(battle, slot);
+            }
+        }
         // Step 0xe.
         battle.monster_numbers = [0; 3];
         for slot in r::FIRST_MONSTER..r::FIRST_MONSTER + r::MONSTERS {
@@ -3993,10 +4014,7 @@ impl Event {
                     loaded = Some((e.file, self.battle_model_data(e.file)))
                 }
                 2 => self.battle_motion_file(battle, slot, e.file),
-                3 => log::error!(
-                    "GAP: battle slot {slot:#x}'s weapon data file (MsCDreadWeapon: the weapon's effect and \
-                     sounds) is not read"
-                ),
+                3 => self.battle_weapon_data(battle, slot),
                 _ => {}
             }
             let globals = &mut self.vm.memory.global;
@@ -4081,6 +4099,39 @@ impl Event {
         }
         self.state.battle_state = Some(battle);
         self.state.battle_scripts = Some(scripts);
+    }
+
+    /// MsCDreadWeapon: a slot's weapon data file (the party's by the model of the weapon it holds, the others' their
+    /// own): its sounds. (The weapon's effect, the third part, MsEffectWeaponInit, is not ported.)
+    fn battle_weapon_data(&mut self, battle: &mut crate::battle::Battle, slot: usize) {
+        use crate::battle::records::Fields;
+        if battle.records.get(slot).u8_at(crate::battle::records::OWN_FILE) == 0 {
+            return;
+        }
+        let (set, index) = if slot < 7 {
+            let id = battle.records.get(slot).u8_at(0x592);
+            let Some(weapon) = crate::battle::setup::equipment(&self.vm.memory.global[0], id) else { return };
+            let model = usize::from(weapon.u8_at(0xc));
+            (0x28, (model - model / 10 * 2).checked_sub(1))
+        } else {
+            (0x2b, Some(slot - 7))
+        };
+        let Some(vfs) = self.state.vfs.clone() else { return };
+        let data = FileTable::load(&vfs)
+            .zip(index)
+            .and_then(|(files, i)| files.path(set, i))
+            .and_then(|p| vfs.read(&p).ok())
+            .and_then(crate::battle::ChunkFile::parse);
+        let Some(data) = data else {
+            log::error!(
+                "GAP: battle slot {slot:#x}'s weapon data file (set {set:#x}, {index:?}) is not there"
+            );
+            return;
+        };
+        if data.has_chunk(1) {
+            log::error!("GAP: battle: a weapon's own effect (MsEffectWeaponInit) is not ported");
+        }
+        crate::battle::sounds::register_data(battle, slot, data.chunk(0));
     }
 
     fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
@@ -6015,18 +6066,34 @@ fn register_queries(n: &mut Natives<FieldState>) {
             Value::Float(if a == 0.0 { 1e-6 } else { a })
         }),
     );
-    // Whether the player has control (or the scripts steer another worker).
+    // 019f(strict): whether the player has control (or took it through the alternate switch); with `strict`, not
+    // while control is held off.
     n.register(
         0x019F,
         Native::result(|g, c| {
-            c.stack.pop_int();
-            Value::Int(i32::from(g.user_control))
+            let strict = c.stack.pop_int() != 0;
+            let on = FieldState::had_control(g.workers.sys.state) && !(strict && g.control_blocked());
+            Value::Int(i32::from(on))
         }),
     );
-    // Sound effects (not played yet): the result is the sound.
-    for id in [0x00DFu16, 0x00E0] {
-        n.register(id, Native::result(|_, c| Value::Int(c.stack.pop_int())));
-    }
+    // 00df(sound): play a sequence sound, in the middle at full volume; 00e0(sound): stop it. The result is the
+    // sound.
+    n.register(
+        0x00DF,
+        Native::result(|g, c| {
+            let sound = c.stack.pop_int();
+            g.sound.play_simple_pub(sound, 0x3f, 0x7f);
+            Value::Int(sound)
+        }),
+    );
+    n.register(
+        0x00E0,
+        Native::result(|g, c| {
+            let sound = c.stack.pop_int();
+            g.sound.stop_sequence(sound);
+            Value::Int(sound)
+        }),
+    );
     // 00e9(on): the scripts' own switch in the message byte (00ea reads it; nothing else does); 0177(on): the
     // caller's +0x36 bit 6, and bit 15 when on (a run gate of atel_run_worker). The result is on ≠ 0.
     n.register(

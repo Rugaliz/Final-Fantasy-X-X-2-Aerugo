@@ -57,6 +57,17 @@ pub struct MapEffects(pub Vec<MapEffect>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectsOn(pub bool);
 
+/// The flag of a group's map effects.
+pub(super) fn set_group_flag_10(g: &mut FieldState, group: i32, on: bool) {
+    g.map_effects.each_group(group, |e| {
+        if on {
+            e.flags |= FLAG_10;
+        } else {
+            e.flags &= !FLAG_10;
+        }
+    });
+}
+
 impl Default for EffectsOn {
     fn default() -> Self {
         EffectsOn(true)
@@ -412,11 +423,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             let grp = c.stack.pop_int();
-            if v == 0 {
-                g.map_effects.each_group(grp, |e| e.flags |= FLAG_10);
-                return Value::Int(0);
-            }
-            g.map_effects.each_group(grp, |e| e.flags &= !FLAG_10);
+            set_group_flag_10(g, grp, v == 0);
             Value::Int(v)
         }),
     );

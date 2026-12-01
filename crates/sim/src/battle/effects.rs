@@ -1167,7 +1167,7 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
 /// 788f90(record, wait, own, +0x405): 7ac600 (the place indices back), +0x405, the second effect motion (+0xe01
 /// when `own` is 1, unless none; else 0x33) with `wait` as the motion's command wait, the reflections step
 /// (789030), +0x414 for a command on others, the command's camera again with +0xe14 (788f30), the effect's
-/// sound fade (7a00d0, not played).
+/// sound fade (7a00d0).
 fn second_motion(
     scripts: &mut BattleScripts,
     b: &mut Battle,
@@ -1197,7 +1197,8 @@ fn second_motion(
     if rec.u8_at(0xe14) != 0 {
         effect_camera(scripts, b, globals, slot);
     }
-    log::trace!("battle: the effect's sound fade (7a00d0) is not played");
+    let sound = b.records.get(slot).u16_at(0xf76);
+    super::sounds::reg_fade(b, u32::from(sound), 0x14);
 }
 
 /// 788f30: with a program, the command's camera with its second entries (+0xe06 / +0xe0a; +0xdfe its result);
@@ -1255,7 +1256,7 @@ fn reflections(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
                 head_target_reset(b, t);
                 super::overdrive::on_status(b, &mut globals[0], slot, t, 0, 2);
                 super::display::reflect(b, t as u8);
-                super::script_calls::reg_sound_again(b, 0x3b);
+                super::sounds::reg_play_on(b, t as u8, 0x3b);
             }
             super::commands::set_chr_command_byte(b, slot as u8, 5, 1);
         }

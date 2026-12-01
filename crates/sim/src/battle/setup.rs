@@ -125,6 +125,7 @@ pub fn start(
         summon_variant: 0,
         texts,
         field_calls: Vec::new(),
+        sounds: Default::default(),
         et_calls: Vec::new(),
         request_tables: None,
         monster_numbers: [0; 3],
@@ -588,7 +589,7 @@ fn character_params(rec: &mut [u8], save: &[u8], base: usize, tables: &BattleTab
 /// 007abbd0 for a save slot: the equipment record (0xff none; slots past 199 read slot 0). The battle asks only
 /// for the u8 slots its records hold, so 7abbd0's sets 7 (the spoils' drops) and 0xb (the field's equipment got,
 /// MsChangeWeaponWakka) never come up here.
-pub(super) fn equipment(save: &[u8], id: u8) -> Option<Vec<u8>> {
+pub(crate) fn equipment(save: &[u8], id: u8) -> Option<Vec<u8>> {
     if id == 0xff {
         return None;
     }
@@ -873,13 +874,13 @@ fn monster_texts(rec: &mut [u8], number: usize, renames: bool, tables: &BattleTa
 fn monster_file_read(b: &mut Battle, slot: usize, order: u8) {
     let Some(file) = b.monster_file(slot) else { return };
     let head = file.chunk(monster_chunk::HEAD).first().copied().unwrap_or(0);
-    let has_sounds = file.has_chunk(monster_chunk::SOUNDS);
+    let sounds = file.has_chunk(monster_chunk::SOUNDS).then(|| file.chunk(monster_chunk::SOUNDS).to_vec());
     let own = b.records.get(slot).u8_at(r::OWN_FILE) != 0;
     let rec = b.records.get_mut(slot);
     rec.set_u8(r::MONSTER_HEAD, head);
     rec.set_u8(r::FILE_ORDER, order);
-    if own && has_sounds {
-        log::trace!("battle slot {slot:#x}: the monster's sound data (MsRegistSEdata) is not registered");
+    if let Some(data) = sounds.filter(|_| own) {
+        super::sounds::register_data(b, slot, &data);
     }
 }
 

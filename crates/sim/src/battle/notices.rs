@@ -131,10 +131,7 @@ pub fn frame(b: &mut Battle, confirm: bool) {
     while let Some(&head) = b.notices.cue.first() {
         if b.notices.line.is_none() {
             if matches!(head.notice, Notice::Learned { .. } | Notice::Mode { .. }) {
-                super::natives::gap_once(
-                    b,
-                    "the sound of something learned (MsRegSEplay 0x39) is not played",
-                );
+                super::sounds::reg_play(b, 0xff, 0x39);
             }
             b.notices.line = Some(text(b, head.notice));
             b.notices.frames = head.frames;

@@ -166,13 +166,39 @@ pub(crate) fn back(g: &FieldState) -> [i32; 4] {
 }
 
 /// The PS2 block and, on event 0x140, the remaster's colour setter with the 0–255 values: the fog colour (alpha 0 from the natives).
-fn set_colour(g: &mut FieldState, c: [i32; 4]) {
+pub(super) fn set_colour(g: &mut FieldState, c: [i32; 4]) {
     g.ps_fog.rgba = c.map(|v| v as u8);
     if g.scene == Some(0xe0) {
         g.fog.colour = Some([c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]);
     }
     if g.scene == Some(0x140) {
         g.fog.colour = Some([c[0] as f32, c[1] as f32, c[2] as f32]);
+    }
+}
+
+/// One of the fog's distances or its limit, the other two as they read.
+pub(super) fn set_near(g: &mut FieldState, v: f32) {
+    let (_, far, limit) = values(g);
+    if !skipped(g) {
+        ps_set(g, v, far, limit);
+        g.fog.near = Some(v);
+    }
+}
+
+pub(super) fn set_far(g: &mut FieldState, v: f32) {
+    let (near, _, limit) = values(g);
+    if !skipped(g) {
+        ps_set(g, near, v, limit);
+        g.fog.far = Some(v);
+    }
+}
+
+pub(super) fn set_limit(g: &mut FieldState, v: f32) {
+    let (near, far, _) = values(g);
+    if !skipped(g) {
+        ps_set(g, near, far, v);
+        g.fog.limit_raw = v;
+        g.fog.limit = (f64::from(v) / 255.0) as f32;
     }
 }
 
@@ -205,37 +231,24 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x8038,
         Native::result(|g, c| {
-            let (_, far, limit) = values(g);
             let v = c.stack.pop_float();
-            if !skipped(g) {
-                ps_set(g, v, far, limit);
-                g.fog.near = Some(v);
-            }
+            set_near(g, v);
             Value::Int(1)
         }),
     );
     n.register(
         0x803A,
         Native::result(|g, c| {
-            let (near, _, limit) = values(g);
             let v = c.stack.pop_float();
-            if !skipped(g) {
-                ps_set(g, near, v, limit);
-                g.fog.far = Some(v);
-            }
+            set_far(g, v);
             Value::Int(1)
         }),
     );
     n.register(
         0x803C,
         Native::result(|g, c| {
-            let (near, far, _) = values(g);
             let v = c.stack.pop_float();
-            if !skipped(g) {
-                ps_set(g, near, far, v);
-                g.fog.limit_raw = v;
-                g.fog.limit = (f64::from(v) / 255.0) as f32;
-            }
+            set_limit(g, v);
             Value::Int(1)
         }),
     );

@@ -375,7 +375,7 @@ fn result_wait(b: &mut Battle) {
     }
     if b.globals.end_wait == 0 {
         b.globals.sounds_off = true;
-        super::natives::gap_once(b, "the battle's sounds fade at the end (7a08e0) with nothing playing");
+        super::sounds::fade_all(b, 10);
     }
     if b.globals.end_event == 0 {
         if b.globals.end_wait != 0 {

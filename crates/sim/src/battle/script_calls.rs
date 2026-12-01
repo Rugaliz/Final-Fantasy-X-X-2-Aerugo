@@ -403,15 +403,6 @@ fn ftol(v: f64) -> i32 {
     v.trunc() as i64 as i32
 }
 
-/// 70ca / MsRegSEplay2 (7a0140)(slot, sound): a battle sound that may repeat; its id with bit 31 (0 for none).
-pub(super) fn reg_sound_again(b: &mut Battle, sound: u32) -> u32 {
-    if sound == 0 {
-        return 0;
-    }
-    super::natives::gap_once(b, "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played");
-    sound | 0x8000_0000
-}
-
 /// Register these natives.
 pub fn register(n: &mut Natives<Battle>) {
     register_more(n);
@@ -2074,7 +2065,7 @@ fn effect_set_guard(b: &mut Battle, slot: u8) -> i32 {
         look = Some(0x4a);
     }
     if let Some(thread) = look {
-        super::natives::reg_sound(b, slot, 0x77);
+        super::sounds::reg_play(b, slot, 0x77);
         super::display::reg_hit(b, slot, 0, thread);
     }
     0
@@ -2217,10 +2208,7 @@ fn register_more(n: &mut Natives<Battle>) {
                 if lrec.u8_at(0xf2c) != 0 && k < 0x20 {
                     let v = lrec.u32_at(0xeac + k as usize * 4);
                     if v != 0 && b.globals.last_shout != v {
-                        super::natives::gap_once(
-                            b,
-                            "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played",
-                        );
+                        super::sounds::play(b, super::sounds::At::Center, false, t as u8, v, false);
                         b.globals.last_shout = v;
                     }
                 }
@@ -2368,7 +2356,7 @@ fn register_more(n: &mut Natives<Battle>) {
             if t < 0 {
                 return int(0);
             }
-            int(super::natives::reg_sound(b, t as u8, sound) as i32)
+            int(super::sounds::reg_play(b, t as u8, sound) as i32)
         }),
     );
     n.register(
@@ -2377,10 +2365,11 @@ fn register_more(n: &mut Natives<Battle>) {
             let sound = c.stack.pop_int() as u32;
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
-            if select_first(b, slot, target) < 0 {
+            let t = select_first(b, slot, target);
+            if t < 0 {
                 return int(0);
             }
-            int(reg_sound_again(b, sound) as i32)
+            int(super::sounds::reg_play_on(b, t as u8, sound) as i32)
         }),
     );
     n.register(
@@ -2393,22 +2382,21 @@ fn register_more(n: &mut Natives<Battle>) {
             if t < 0 || b.records.get(t as usize).u8_at(0x613) != 0 {
                 return int(0);
             }
-            int(super::natives::reg_sound(b, t as u8, sound) as i32)
+            int(super::sounds::reg_play(b, t as u8, sound) as i32)
         }),
     );
     // 7089(target, sound, frames): a sound's fade (MsRegSEfade); −1 for a sound, 0 for none.
     n.register(
         0x7089,
         call(|b, c| {
-            let _frames = c.stack.pop_int();
+            let frames = c.stack.pop_int();
             let sound = c.stack.pop_int();
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
-            if select_first(b, slot, target) < 0 || sound == 0 {
+            if select_first(b, slot, target) < 0 {
                 return int(0);
             }
-            super::natives::gap_once(b, "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played");
-            int(-1)
+            int(if super::sounds::reg_fade(b, sound as u32, frames) { -1 } else { 0 })
         }),
     );
     // 70c8(target, n): the first slot's own sound `n` (MsChrSEplay2: by the slot's sound table, 79fda0).
@@ -2422,15 +2410,7 @@ fn register_more(n: &mut Natives<Battle>) {
             if s < 0 {
                 return int(0);
             }
-            // 79fda0: the sound MsChrSEplay2 picks, played on the slot (7a0a30 kind 3).
-            let id = chr_sound(b, s as usize, n);
-            if id != 0 {
-                super::natives::gap_once(
-                    b,
-                    "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played",
-                );
-            }
-            int(id as i32)
+            int(super::sounds::chr_play_on(b, s as usize, n) as i32)
         }),
     );
     // 708a(label): the label's area's encounter weights reset (MsBattleLabelExe, MsInitBattleEncount); 708b(label)
@@ -2682,59 +2662,6 @@ fn register_more(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-}
-
-/// MsChrSEplay2 (79fe80)(slot, n): the slot's sound `n` (0–0x20; 6 only for a record with +0x40f that has not
-/// fallen) from its table (CHR_SOUNDS: the party's below 8, slots 0x14–0x1b their own, else the others'): the
-/// low byte plus a step of a four / two step counter (+0x410, flags 0x100 / 0x200) or of DAT c9ce (the
-/// formation's +3: bit 0 with 0x400, 8 with 0x800); kind 0x1000 the voice table's (DAT c02c by slot, while DAT
-/// c029 says it is read: the sound layer's, never here), 0x2000 the number itself with bit 31, else the lead's
-/// own sound list (+0xeac, while +0xf2c: MsRegistSEdata, the sound layer's).
-fn chr_sound(b: &mut Battle, slot: usize, n: i32) -> u32 {
-    let table = if slot < 8 {
-        0
-    } else if !(0x14..=0x1b).contains(&slot) {
-        1
-    } else {
-        2
-    };
-    let rec = b.records.get(slot);
-    if n == 6 {
-        if rec.u8_at(0x40f) == 0 || rec.u8_at(r::DEATH_STATE) != 0 {
-            return 0;
-        }
-    } else if !(0..=0x20).contains(&n) {
-        return 0;
-    }
-    let v = crate::traced_tables::CHR_SOUNDS[table][n as usize];
-    let mut step: u16 = 0;
-    if v & 0x100 != 0 {
-        let k = i32::from(rec.u8_at(0x410) as i8) % 4;
-        step = k as i16 as u16;
-        b.records.get_mut(slot).set_u8(0x410, (k + 1) as u8);
-    }
-    if v & 0x200 != 0 {
-        let k = i32::from(b.records.get(slot).u8_at(0x410) as i8) % 2;
-        step = k as i16 as u16;
-        b.records.get_mut(slot).set_u8(0x410, (k + 1) as u8);
-    }
-    let special = b.formation_byte(3);
-    if v & 0x400 != 0 {
-        step = u16::from(special & 1);
-    }
-    if v & 0x800 != 0 && special != 0 {
-        step = 8;
-    }
-    let k = (v & 0xff).wrapping_add(step);
-    match v & 0xf000 {
-        0x1000 => 0,
-        0x2000 => u32::from(k) | 0x8000_0000,
-        _ => {
-            let lead = usize::from(b.records.get(slot).u8_at(0x14));
-            let l = b.records.get(lead);
-            if l.u8_at(0xf2c) != 0 && k < 0x20 { l.u32_at(0xeac + 4 * usize::from(k)) } else { 0 }
-        }
-    }
 }
 
 /// 7981e0(entry, 2, worker): the battle event entry requested from a native (space 0x3e below 8, 0x3f for

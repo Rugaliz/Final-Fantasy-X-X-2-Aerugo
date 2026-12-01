@@ -220,6 +220,8 @@ pub struct BattleGlobals {
     pub game_over: bool,
     pub end_event: i8,
     pub sounds_off: bool,
+    /// The last record a hit's status looks came on, of the hits being done.
+    pub looked_at: Option<u8>,
     pub end_holder: u8,
     /// The ET instance's own hold (instance 0 header +0x3a, 7fb240), as the effect engine last gave it.
     pub et_hold: bool,
@@ -382,6 +384,7 @@ impl Default for BattleGlobals {
             game_over: false,
             end_event: 0,
             sounds_off: false,
+            looked_at: None,
             end_holder: 0xff,
             et_hold: false,
             battle_config_a900: 0,
@@ -2740,19 +2743,6 @@ pub(super) fn gap_once(b: &mut Battle, what: &'static str) {
     }
 }
 
-/// MsRegSEplay (7a0100)(slot, sound): a battle sound on the slot (7a0a30 kind 3), not twice in a row (DAT
-/// c8e4); its id with bit 31, 0 for none or a repeat. The sounds are not played.
-pub(super) fn reg_sound(b: &mut Battle, slot: u8, sound: u32) -> u32 {
-    let id = sound | 0x8000_0000;
-    if sound == 0 || b.globals.last_sound == id {
-        return 0;
-    }
-    gap_once(b, "sounds (7a0a30: SndSepPlay and the 3D sound list) are not played");
-    log::trace!("battle: sound {sound:#x} on slot {slot:#x}");
-    b.globals.last_sound = id;
-    id
-}
-
 /// A byte of the worker's own record (0 without one).
 fn own_byte(b: &Battle, c: &NativeCall<'_>, at: usize) -> Value {
     let slot = usize::from(own_slot(b, c));
@@ -2966,7 +2956,7 @@ pub fn magic_effect_start(b: &mut Battle, slot: u8, n: i32) -> i32 {
         0x34 | 0x35 => (0x3e, None),
         _ => (0, None),
     };
-    log::trace!("battle: slot {slot:#x}'s magic start sound {sound:#x} (MsRegSEplay) is not played");
+    super::sounds::reg_play(b, slot, u32::from(sound));
     let rec = b.records.get_mut(s);
     let counter = rec.u16_at(0xe24);
     let id = crate::et::status::effect_attribute(counter, 5, slot);
@@ -3169,7 +3159,7 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 7087(target, sound, frames): a sound's fade on the first slot (MsChrSEfade; not played).
+    // 7087(target, sound, frames): the fade of the first slot's own sound (MsChrSEfade).
     n.register(
         0x7087,
         call(|b, c| {
@@ -3178,7 +3168,9 @@ pub fn register(n: &mut Natives<Battle>) {
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
             let first = select_first(b, slot, target);
-            log::trace!("battle: the fade of sound {sound:#x} on slot {first} over {frames} (MsChrSEfade) is not played");
+            if first >= 0 {
+                super::sounds::chr_fade(b, first as usize, sound, frames);
+            }
             Value::Int(0)
         }),
     );
@@ -3235,6 +3227,71 @@ pub fn register(n: &mut Natives<Battle>) {
             let group = c.stack.pop_int();
             b.field_calls.push(super::FieldCall::MapGroup(group, on));
             Value::Int(group)
+        }),
+    );
+    n.register(
+        0x8036,
+        call(|b, c| {
+            let v = c.stack.pop_int();
+            let group = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::MapEffectGroup(group, v));
+            Value::Int(v)
+        }),
+    );
+    n.register(
+        0x800c,
+        call(|b, c| {
+            let on = c.stack.pop_int() != 0;
+            b.field_calls.push(super::FieldCall::MapEffectsOn(on));
+            Value::Int(i32::from(on))
+        }),
+    );
+    n.register(
+        0x400a,
+        call(|b, c| {
+            let v = c.stack.pop_int() as i16;
+            b.field_calls.push(super::FieldCall::MotionBlur(v));
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x4034,
+        call(|b, c| {
+            let v = c.stack.pop_int() as u8;
+            b.field_calls.push(super::FieldCall::MapAlpha(v));
+            Value::Float(0.0)
+        }),
+    );
+    for id in [0x8038u16, 0x803a, 0x803c] {
+        n.register(
+            id,
+            match id {
+                0x8038 => call(|b, c| {
+                    let v = c.stack.pop_float();
+                    b.field_calls.push(super::FieldCall::FogNear(v));
+                    Value::Int(1)
+                }),
+                0x803a => call(|b, c| {
+                    let v = c.stack.pop_float();
+                    b.field_calls.push(super::FieldCall::FogFar(v));
+                    Value::Int(1)
+                }),
+                _ => call(|b, c| {
+                    let v = c.stack.pop_float();
+                    b.field_calls.push(super::FieldCall::FogLimit(v));
+                    Value::Int(1)
+                }),
+            },
+        );
+    }
+    n.register(
+        0x803e,
+        call(|b, c| {
+            let blue = c.stack.pop_int();
+            let green = c.stack.pop_int();
+            let red = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::FogColour([red, green, blue]));
+            Value::Int(0)
         }),
     );
     n.register(
@@ -3504,21 +3561,35 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 707b(target, sound) / 70c9(target, sound): a battle sound on the first slot (MsChrSEplay3; 70c9 unless
-    // +0x613; 707b's sound 9 only once per frame list, MsChrSEplay). Sounds are not played; 0.
-    for id in [0x707bu16, 0x70c9] {
-        n.register(
-            id,
-            call(|b, c| {
-                let sound = c.stack.pop_int();
-                let target = c.stack.pop_int();
-                let slot = own_slot(b, c);
-                let first = select_first(b, slot, target);
-                log::trace!("battle: sound {sound:#x} on slot {first} (MsChrSEplay3) is not played");
-                Value::Int(0)
-            }),
-        );
-    }
+    // 707b(target, sound) / 70c9(target, sound): the first slot's own sound (MsChrSEplay3; 70c9 unless +0x613;
+    // 707b's sound 9 only once for a slot); its id.
+    n.register(
+        0x707b,
+        call(|b, c| {
+            let sound = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            if first < 0 || sound == 9 && !super::sounds::once(b, first as usize) {
+                return Value::Int(0);
+            }
+            Value::Int(super::sounds::chr_play(b, first as usize, sound) as i32)
+        }),
+    );
+    n.register(
+        0x70c9,
+        call(|b, c| {
+            let sound = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let slot = own_slot(b, c);
+            let first = select_first(b, slot, target);
+            if first < 0 || first as usize >= r::FULL_SLOTS || b.records.get(first as usize).u8_at(0x613) != 0
+            {
+                return Value::Int(0);
+            }
+            Value::Int(super::sounds::chr_play(b, first as usize, sound) as i32)
+        }),
+    );
     // 7040(n): MsMagicEffectStart on the worker's slot (none for 0xff): a magic start effect of the battle's ET
     // file unless one runs (+0xea0) or the record takes none (+0xe0f 0): kind 0x34 / 0x35 with +0x5c0, else
     // +0xe10 / +0xe11 by the formation's special flag or +0x505 (none at 0); n ≠ 0 kinds 0x20 / 0x21; its sound

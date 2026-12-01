@@ -598,7 +598,8 @@ fn positions_after_summon(b: &mut Battle, summoner: usize) {
         let v = rec.u8_at(0x4fc + k);
         rec.set_u8(0x509 + k, v);
     }
-    super::natives::gap_once(b, "the summoner's sound fade after the entrance (7a00d0) is not played");
+    let sound = b.records.get(summoner).u16_at(0xf76);
+    super::sounds::reg_fade(b, u32::from(sound), 0x14);
     super::bodies::set_push_weight(b, summoner, 1);
     let motion = if no_aeon {
         1

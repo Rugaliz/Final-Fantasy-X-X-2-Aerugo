@@ -176,7 +176,7 @@ pub fn stone(b: &mut Battle, slot: u8, kind: u32) -> bool {
         _ => return false,
     };
     if let Some(snd) = sound {
-        log::trace!("battle: slot {slot:#x}'s fall sound {snd:#x} (MsRegSEplay) is not played");
+        super::sounds::reg_play(b, slot, snd);
     }
     let id = next_id(b, s, 0xe1e, look_kind);
     b.records.get_mut(s).set_u8(0x3f7, 1);

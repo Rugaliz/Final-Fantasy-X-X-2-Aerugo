@@ -107,7 +107,7 @@ impl SoundState {
 
     /// Command 0x3f (a synchronous command): the sound layer plays the sound, or a play of it (0x33) is still
     /// queued.
-    fn is_playing(&self, sound: i32) -> bool {
+    pub(super) fn is_playing(&self, sound: i32) -> bool {
         let sound = sound & 0x7FFF_FFFF;
         self.sfx_playing.contains(&sound) || self.cmds.iter().any(|c| c.id == 0x33 && c.args[0] == sound)
     }
@@ -224,6 +224,18 @@ impl SoundState {
         if self.music_slot == n {
             self.music_slot = -1;
         }
+    }
+}
+
+/// A sound of the battle's.
+pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::SoundCall) {
+    use crate::battle::sounds::SoundCall;
+    let s = &mut g.sound;
+    match call {
+        SoundCall::Play { sound, pan, volume } => s.play_simple(sound, pan, volume),
+        SoundCall::Stop(sound) => s.stop_sequence(sound),
+        SoundCall::Volume(sound, v) => s.cmd(0x3b, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),
+        SoundCall::Pan(sound, v) => s.cmd(0x3d, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),
     }
 }
 

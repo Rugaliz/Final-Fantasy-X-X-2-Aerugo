@@ -45,6 +45,7 @@ pub mod records;
 pub mod script_calls;
 pub mod scripts;
 pub mod setup;
+pub mod sounds;
 pub mod status;
 pub mod turn_status;
 pub mod turns;
@@ -259,12 +260,25 @@ pub struct MenuEntry {
 }
 
 /// A field native the battle's scripts call on the stage's map.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldCall {
     /// 800d(id, v): the map effects' flag 0x10 (v 0 sets it).
     MapEffectFlag(i32, i32),
     /// 8000(group, on): a map group shown or hidden.
     MapGroup(i32, i32),
+    /// 8036(group, v): the same flag of a group's map effects. 800c(on): the map effects on or off.
+    MapEffectGroup(i32, i32),
+    MapEffectsOn(bool),
+    /// 400a(v): the motion blur. 4034(v): the map's alpha byte.
+    MotionBlur(i16),
+    MapAlpha(u8),
+    /// 8038, 803a, 803c, 803e: the fog's near and far distance, its limit and its colour.
+    FogNear(f32),
+    FogFar(f32),
+    FogLimit(f32),
+    FogColour([i32; 3]),
+    /// A sound of the battle's.
+    Sound(sounds::SoundCall),
     /// 0189(page): the walk mesh page switch.
     PageSwitch(i32),
     /// MsRegMotionRead: the registered motions (motion group (2, 0, 0)) read; their read's end sets DAT c9cf.
@@ -431,6 +445,7 @@ pub struct Battle {
     pub request_tables: Option<scripts::RequestTables>,
     /// The field calls the battle's scripts made (the stage's map), done by the field after the scripts.
     pub field_calls: Vec<FieldCall>,
+    pub sounds: sounds::Sounds,
     /// The ET machine calls the battle made (its status table, bind effects), done before the ET's frame.
     pub et_calls: Vec<crate::et::status::EtCall>,
     /// DAT 12fbbbb: the effect pause an overdrive's window sets (the characters' animation holds, Ch_Anim).
