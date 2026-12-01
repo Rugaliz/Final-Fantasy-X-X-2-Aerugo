@@ -369,6 +369,10 @@ pub fn pending_events(scripts: &mut BattleScripts, b: &mut Battle) {
             let targets = [(Target::BattleScript(1), space, entry)];
             scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets)
         } else {
+            // (The target help's own event, 0x84, shows nobody again.)
+            if entry != 0x84 {
+                super::natives::visibility_refresh(b);
+            }
             scripts::request(scripts, b, space, None, entry)
         };
         if asked.is_none() {
@@ -679,6 +683,7 @@ pub fn run(
     b.globals.chosen = slot;
     // MsBtlReadManage: an end camera put off until the cue emptied is asked for now (797bc0(0, slot, 0x1c)).
     if b.globals.end_camera_deferred {
+        super::natives::visibility_refresh(b);
         if scripts::request(scripts, b, 0, Some(usize::from(slot)), END_CAMERA).is_none() {
             log::trace!("battle: no script has the end camera event for slot {slot:#x}");
         }
@@ -988,8 +993,11 @@ fn end_camera(scripts: &mut BattleScripts, b: &mut Battle, slot: u8, summon_retu
         b.globals.camera_end_owed = false;
         if !b.commands.cue.is_empty() && !kept {
             b.globals.end_camera_deferred = true;
-        } else if scripts::request(scripts, b, 0, Some(usize::from(slot)), END_CAMERA).is_none() {
-            log::trace!("battle: no script has the end camera event for slot {slot:#x}");
+        } else {
+            super::natives::visibility_refresh(b);
+            if scripts::request(scripts, b, 0, Some(usize::from(slot)), END_CAMERA).is_none() {
+                log::trace!("battle: no script has the end camera event for slot {slot:#x}");
+            }
         }
     }
     b.globals.end_camera_kept = false;

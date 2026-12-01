@@ -987,6 +987,7 @@ fn open_title_window(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut 
     let rec = b.records.get(slot);
     let (command, entry, entry2) =
         (u32::from(rec.u16_at(0xf5c)), u32::from(rec.u16_at(0xe04)), u32::from(rec.u16_at(0xe08)));
+    super::natives::visibility_refresh(b);
     super::camera::request_magic_camera(scripts, b, globals, 0, s, command, entry, entry2);
 }
 
@@ -1216,6 +1217,7 @@ fn effect_camera(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
     if has_program(b, slot) {
         let rec = b.records.get(slot);
         let (id, e06, e0a) = (rec.u16_at(r::COMMAND_ID), rec.u16_at(0xe06), rec.u16_at(0xe0a));
+        super::natives::visibility_refresh(b);
         let asked = super::camera::request_magic_camera(
             scripts,
             b,

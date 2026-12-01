@@ -13,17 +13,22 @@
 //!   the motion blur and the screen offsets off.
 //!
 //! Ported: Demi (magic_0102: two parts on the targets' centre, the hits at frame 30 of the first, the scene
-//! brightened and back) and the Potion (magic_0108: one part per target, 15 frames apart, each target's hits at
-//! its part's frame 10).
+//! brightened and back), the Potion (magic_0108: one part per target, 15 frames apart, each target's hits at
+//! its part's frame 10), Blizzard (0074), Cure (0110), Life (0114, 0115).
 
 use super::driver::{Effect, Host};
-use super::sdk::{EffectApi, Frame, SoundSeq, Targets, TaskEnd};
+use super::sdk::{EffectApi, Frame, SdkPart, SoundSeq, Targets, TaskEnd};
 
 /// The toolkit drivers ported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Demi,
     Potion,
+    /// Cure and the Hi-Potion.
+    Cure,
+    /// Life and the Phoenix Down.
+    Life,
+    Blizzard,
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
@@ -157,6 +162,22 @@ impl Toolkit {
     }
 }
 
+/// The layout of a file that reads only its parts' scale and their sound events.
+const fn simple(kind: Kind, scale: u32, sounds: u32) -> ToolkitLayout {
+    ToolkitLayout {
+        kind,
+        ready_arg: 1,
+        scale,
+        sounds,
+        own_sounds: 0,
+        point_ids: 0,
+        own_ids: 0,
+        ground_drop: 0,
+        light_low: 0,
+        light_high: 0,
+    }
+}
+
 /// The toolkit driver and its layout for magic file `magic`, when ported.
 pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
     use super::driver::Layout;
@@ -190,6 +211,22 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
                 light_high: 0,
             },
             Layout { oef2: 0x1000_82a0, table: 0x1000_5080, work: 0x1004_a560, work_size: 0x4_0000 },
+        ),
+        74 => (
+            simple(Kind::Blizzard, 0x1000_41e8, 0x1000_5068),
+            Layout { oef2: 0x1000_6ca0, table: 0x1000_5080, work: 0x1004_41e0, work_size: 0x4_0000 },
+        ),
+        110 => (
+            simple(Kind::Cure, 0x1000_421c, 0x1000_5068),
+            Layout { oef2: 0x1000_82d0, table: 0x1000_5080, work: 0x1004_b7b0, work_size: 0x4_0000 },
+        ),
+        114 => (
+            simple(Kind::Life, 0x1000_426c, 0x1000_5068),
+            Layout { oef2: 0x1000_83e0, table: 0x1000_5080, work: 0x1007_da60, work_size: 0x4_0000 },
+        ),
+        115 => (
+            simple(Kind::Life, 0x1000_4270, 0x1000_50dc),
+            Layout { oef2: 0x1000_83e0, table: 0x1000_50f8, work: 0x1008_2230, work_size: 0x4_0000 },
         ),
         _ => {
             let (_, t, l) = super::overdrives::layout(magic)?;
@@ -304,6 +341,9 @@ impl Effect {
             match t.layout.kind {
                 Kind::Demi => self.demi_set_up(t, h),
                 Kind::Potion => self.potion_set_up(t, h),
+                Kind::Cure => self.cure_set_up(t, h),
+                Kind::Life => self.life_set_up(t, h),
+                Kind::Blizzard => self.blizzard_set_up(t, h),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -511,28 +551,97 @@ impl Effect {
         t.frame.tasks.add(0, Job::Parts);
     }
 
-    /// The Potion's set-up (10001370): a part per target (the group's first record), 15 frames apart, at the
-    /// target's option point 0x11, its frame 10 landing that target's hits, each with its sound events; the parts
-    /// task.
-    fn potion_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
-        let lay = t.layout;
-        let scale = self.file_f32(lay.scale);
-        for i in 0..t.frame.targets.slots.len() {
-            let mut p = self.start_sdk_part(h, 0, scale, 10, Some(Callback::TargetHits));
-            p.delay = 15 * i as i32;
-            let handle = t.frame.targets.handle(i as i32);
-            if let Some(api) = h.api.as_deref_mut() {
-                let at = api.chr_position(handle);
-                p.offset[..3].copy_from_slice(&at);
-                p.offset = api.chr_point(handle, 0x11);
-            }
-            p.offset[3] = 1.0;
-            p.value = u32::from(t.frame.targets.slots[i]);
-            t.frame.sounds.push(self.sdk_sound(lay.sounds));
+    /// A part over a target, at its option point 0x11: `record` of the group, its hits (with `hits`) on its frame
+    /// `at`.
+    #[allow(clippy::too_many_arguments)]
+    fn target_part(
+        &mut self,
+        t: &mut Toolkit,
+        h: &mut Host,
+        target: usize,
+        record: u32,
+        delay: i32,
+        at: i32,
+        hits: bool,
+    ) -> SdkPart<Callback> {
+        let scale = self.file_f32(t.layout.scale);
+        let mut p = self.start_sdk_part(h, record, scale, at, hits.then_some(Callback::TargetHits));
+        p.delay = delay;
+        let handle = t.frame.targets.handle(target as i32);
+        if let Some(api) = h.api.as_deref_mut() {
+            p.offset = api.chr_point(handle, 0x11);
+        }
+        p.offset[3] = 1.0;
+        p.value = u32::from(t.frame.targets.slots[target]);
+        p
+    }
+
+    /// The part into the parts' list, with the file's sound events when asked.
+    fn list_target_part(&mut self, t: &mut Toolkit, mut p: SdkPart<Callback>, sounds: bool) {
+        if sounds {
+            t.frame.sounds.push(self.sdk_sound(t.layout.sounds));
             p.sounds = Some(t.frame.sounds.len() - 1);
-            t.frame.parts.push(p);
-            let k = t.frame.parts.len() - 1;
-            t.frame.list_part(k);
+        }
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+    }
+
+    /// The Potion's set-up: a part per target (the group's first record), 15 frames apart, its frame 10 landing
+    /// that target's hits, each with its sound events; the parts task.
+    fn potion_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        for i in 0..t.frame.targets.slots.len() {
+            let p = self.target_part(t, h, i, 0, 15 * i as i32, 10, true);
+            self.list_target_part(t, p, true);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// Cure's set-up: a part per target from frame 8, 15 frames apart, its frame 18 landing that target's hits; the
+    /// scene dimmed to a half over 8 frames and back over 16 once the last part is 17 frames in.
+    fn cure_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let n = t.frame.targets.slots.len();
+        for i in 0..n {
+            let p = self.target_part(t, h, i, 0, 8 + 15 * i as i32, 0x12, true);
+            self.list_target_part(t, p, true);
+        }
+        self.add_light(t, 1.0, 0.5, 8, 0);
+        self.add_light(t, 0.5, 1.0, 0x10, 15 * n as i32 + 0x11);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// Life's set-up: two parts per target, 15 frames apart: the feather from above (90 over the ground, twice as
+    /// tall, with the sounds) and, 22 frames later, the light at the ground whose start lands the target's hits.
+    fn life_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        for i in 0..t.frame.targets.slots.len() {
+            let handle = t.frame.targets.handle(i as i32);
+            let ground = h.api.as_deref_mut().map_or(0.0, |api| api.chr_position(handle)[1]);
+            let delay = 15 * i as i32;
+            let mut feather = self.target_part(t, h, i, 1, delay, 0, false);
+            feather.offset[1] = ground - 90.0;
+            feather.part.place[9] *= 2.0;
+            feather.value = 0;
+            self.list_target_part(t, feather, true);
+            let mut light = self.target_part(t, h, i, 0, delay + 0x16, 0, true);
+            light.offset[1] = ground - 6.0;
+            self.list_target_part(t, light, false);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// Blizzard's set-up: a part for each hit of each target, 15 frames apart, its frame 18 landing that target's
+    /// hits, each with its sound events; the parts task.
+    fn blizzard_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let mut delay = 0;
+        for i in 0..t.frame.targets.slots.len() {
+            for _ in 0..t.frame.targets.hits[i][0] {
+                let p = self.target_part(t, h, i, 0, delay, 0x12, true);
+                self.list_target_part(t, p, true);
+                delay += 15;
+            }
         }
         t.frame.tasks.add(0, Job::Parts);
     }

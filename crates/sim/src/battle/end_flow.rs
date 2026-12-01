@@ -321,10 +321,11 @@ fn result(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2
         if !(b.globals.end_kind == 2 && b.globals.victory) {
             wait = 0;
         }
-    } else if let Some(entry) = entry
-        && scripts::request(scripts, b, 0, None, entry).is_none()
-    {
-        log::trace!("battle: no script has the end's battle event {entry:#x}");
+    } else if let Some(entry) = entry {
+        super::natives::visibility_refresh(b);
+        if scripts::request(scripts, b, 0, None, entry).is_none() {
+            log::trace!("battle: no script has the end's battle event {entry:#x}");
+        }
     }
     b.globals.end_frames = 0;
     b.globals.end_fade = fade;

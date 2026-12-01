@@ -1163,7 +1163,8 @@ impl FieldView {
                 });
             }
             // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
-            // enemy standing.
+            // enemy standing, or the command `AERUGO_BATTLE_COMMANDS` names for the character
+            // (`<slot>:<command>[:<target slot>]` separated by commas, all hexadecimal).
             if self.scripted.is_some()
                 && let Some(slot) = waiting
                 && self.battle_keys.as_ref().is_none_or(|k| k.over(self.battle_waited))
@@ -1174,7 +1175,18 @@ impl FieldView {
                     .flat_map(|(_, entries)| entries.iter().cloned())
                     .find(|e| e.window.is_none());
                 let target = roster.iter().find(|c| c.slot >= 0x14 && c.hp > 0);
-                if let (Some(e), Some(t)) = (command, target) {
+                let forced = std::env::var("AERUGO_BATTLE_COMMANDS").ok().and_then(|t| {
+                    t.split(',').find_map(|entry| {
+                        let mut v = entry.split(':').map(|x| u16::from_str_radix(x.trim(), 16));
+                        (v.next()?.ok()? == u16::from(slot)).then_some(())?;
+                        Some((v.next()?.ok()?, v.next().and_then(Result::ok)))
+                    })
+                });
+                if let (Some((id, on)), Some(t)) = (forced, target) {
+                    log::info!("scripted run: {slot:#04x} uses the command {id:#x}");
+                    pick = Some(([id, 0xff], String::new()));
+                    chosen = Some(on.unwrap_or(t.slot as u16));
+                } else if let (Some(e), Some(t)) = (command, target) {
                     log::info!("scripted run: {:#04x} uses {} on {:#04x}", slot, e.name, t.slot);
                     pick = Some(([e.id, 0xff], e.name.clone()));
                     chosen = Some(t.slot as u16);

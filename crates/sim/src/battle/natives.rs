@@ -2874,6 +2874,17 @@ pub fn transparent_visible(b: &mut Battle, slot: usize, from: f32, to: f32, fram
     true
 }
 
+/// The bodies the spells' cameras hid shown again, once any was hidden (a battle event or camera asked for next
+/// shows them first).
+pub fn visibility_refresh(b: &mut Battle) {
+    if !b.globals.visibility_refresh_owed {
+        return;
+    }
+    for s in 0..r::FULL_SLOTS {
+        set_visible(b, s, 3, 1);
+    }
+}
+
 /// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
 /// 797080: one of a record's four visibility parts (+0x16 + `part`) set; it shows (+0x15) only with all four
 /// (one waiting to, +0x36, then also marks +0x1f; 7fb290 on its model). The record it carries (+0x13) and those that follow it
