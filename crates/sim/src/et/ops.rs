@@ -1,10 +1,11 @@
 //! The ET opcodes (table c48ec8 by the word's low byte). Each takes the context frame and the pc and gives the
 //! next pc; None stops the thread (an opcode not ported, loud).
 
-use super::{Hooks, Machine, PartMatrices, frame, header, object};
+use super::{Final, Hooks, Machine, PartMatrices, frame, header, object};
 use crate::chr::elements::{IDENTITY, Mat, mul};
 use crate::ppp::Space;
 use crate::ppp::sdk::{EffectApi, EffectSound};
+use crate::ppp::vfx::Flash;
 
 /// The s16 operand at `pc + at`.
 fn s16(m: &Space, pc: u32, at: u32) -> i32 {
@@ -692,11 +693,44 @@ pub fn run(
                     );
                     pc + 2
                 }
-                0x1000 | 0x2000 => {
-                    log::error!(
-                        "GAP: ET opcode 27 {:x}: the monster texture swaps (DAT 0119fef0) are not ported",
-                        word >> 12
-                    );
+                0x1000 => {
+                    // One of two texture places taken for a body's own ET data.
+                    if let Some(k) = machine.monster_files.iter().position(|&f| f == file) {
+                        if machine.monster_places[k] == 0 {
+                            let taken = machine.monster_places.iter().fold(0, |a, b| a | b);
+                            let first = [15u8, 1, 3, 7].get(usize::from(first)).copied().unwrap_or(0);
+                            match [first, first << 1].into_iter().find(|b| taken & b == 0) {
+                                Some(b) => machine.monster_places[k] = b,
+                                None => log::error!("ET: no texture place left for a body's own textures"),
+                            }
+                        }
+                    } else {
+                        log::error!("ET: texture place asked for by no body's data (debug_exit_trace)");
+                    }
+                    pc + 4
+                }
+                0x2000 => {
+                    // Its texture and palette moved there (their records only: the remaster finds a body's
+                    // textures by the pages its shapes name).
+                    if let Some(k) = machine.monster_files.iter().position(|&f| f == file) {
+                        let place = machine.monster_places[k];
+                        if place & 0x80 == 0 && place != 0 {
+                            let i = if place & 1 != 0 { 0 } else { 2u32 };
+                            let t = oef2_at(m, file, 2, u32::from(first));
+                            let c = oef2_at(m, file, 3, u32::from(first));
+                            if t != 0 && m.u8(t + 0x1f) == 0 {
+                                let page = (i + 0xfd) * 0x40;
+                                let v = m.u32(t);
+                                m.set_u32(t, v & 0xffff_c000 | ((page & 0x3fff) + (v & 0xfc)));
+                                m.set_u8(t + 0x1f, 1);
+                                if c != 0 {
+                                    let v = m.u16(c);
+                                    m.set_u16(c, ((i * 8 + 0x3fc0) & 0x3fff) as u16 + (v & 0x3c));
+                                    m.set_u8(c + 0xf, 1);
+                                }
+                            }
+                        }
+                    }
                     pc + 4
                 }
                 _ => pc,
@@ -1471,12 +1505,70 @@ pub fn run(
                     }
                     if sub == 5 { pc + 10 } else { pc + 4 }
                 }
-                8 | 9 => {
-                    bone_gap("the bone matrices (opus_get_bone_matrix, Ch_GetRootGlobalMatrix)");
-                    if word >> 12 == 8 {
-                        let f = m.u8(obj + object::MOTION_FLAGS) | 4;
-                        m.set_u8(obj + object::MOTION_FLAGS, f);
+                8 => {
+                    // A bone with a point turning about it (+0x40 the distance, +0x44 the height, +0x48 the turn),
+                    // its axes in one of six orders; only the place's sixteenth is set.
+                    let f = m.u8(obj + object::MOTION_FLAGS) | 4;
+                    m.set_u8(obj + object::MOTION_FLAGS, f);
+                    let Some(a) = api.as_deref().filter(|a| a.chr_root(handle).is_some()) else {
+                        bone_gap("the bone matrices (no body, or none batched yet)");
                         return Some(pc + 6);
+                    };
+                    let turn = f64::from(ftol(m.f32(obj + 0x48)) & 0xfff) * std::f64::consts::TAU / 4096.0;
+                    let (sin, cos) = (f64::from(turn.sin() as f32), f64::from(turn.cos() as f32));
+                    let (far, high) = (f64::from(m.f32(obj + 0x40)), f64::from(m.f32(obj + 0x44)));
+                    let at = [
+                        (sin * far * 0.0625 / 0.001_000_000_047_497_451_3) as f32,
+                        (high * 0.0625 / 0.001_000_000_047_497_451_3) as f32,
+                        (cos * far * 0.0625 / 0.001_000_000_047_497_451_3) as f32,
+                    ];
+                    let orders = [
+                        [0, 1, 2],
+                        [1, 0, 2],
+                        [1, 2, 0],
+                        [0, 2, 1],
+                        [2, 1, 0],
+                        [2, 0, 1],
+                        [1, 0, 0],
+                        [2, 0, 0],
+                    ];
+                    let Some(order) = orders.get(usize::from(m.u16(pc + 4))) else {
+                        log::error!("GAP: ET opcode {op:#x} 8: axis order {} past the table", m.u16(pc + 4));
+                        return Some(pc + 6);
+                    };
+                    for (k, v) in order.iter().zip(at) {
+                        m.set_f32(ctx + 0xc0 + k * 4, v);
+                    }
+                    let k = (10.0 / f64::from(a.data_scale(handle))) as f32;
+                    put_mat(m, ctx, &root_matrix(machine, m, ctx, a, handle));
+                    bone_matrix(m, ctx + 0x40, a, handle, u32::from(operand));
+                    let r = mul(&get_mat(m, ctx), &get_mat(m, ctx + 0x40));
+                    put_mat(m, ctx, &r);
+                    xyz_scale(m, ctx + 0xc0, ctx + 0xc0, k);
+                    apply_point(m, obj + 0x90, ctx, ctx + 0xc0);
+                    return Some(pc + 6);
+                }
+                9 => {
+                    // Between two bones of the slot's weapon, the object's float at the operand / 256 of the way.
+                    let a = api.as_deref();
+                    let weapon = a.map_or(0, |a| a.weapon_handle(slot, 0));
+                    if weapon != 0 {
+                        match a.filter(|a| a.chr_root(weapon).is_some()) {
+                            Some(a) => {
+                                let t = m.f32(rel(obj, i32::from(operand as i16))) * 0.003_906_25;
+                                let root = root_matrix(machine, m, ctx, a, weapon);
+                                put_mat(m, ctx, &root);
+                                bone_matrix(m, ctx + 0x40, a, weapon, s16(m, pc, 4) as u32);
+                                bone_matrix(m, ctx + 0x80, a, weapon, s16(m, pc, 6) as u32);
+                                apply_point(m, ctx + 0xc0, ctx, ctx + 0x70);
+                                apply_point(m, ctx + 0xd0, ctx, ctx + 0xb0);
+                                for k in 0..4 {
+                                    let (p, q) = (m.f32(ctx + 0xc0 + k * 4), m.f32(ctx + 0xd0 + k * 4));
+                                    m.set_f32(obj + 0x40 + k * 4, (p + t * (q - p)) * 16.0);
+                                }
+                            }
+                            None => bone_gap("the bone matrices (no body, or none batched yet)"),
+                        }
                     }
                     pc + 8
                 }
@@ -1644,10 +1736,13 @@ pub fn run(
                     pc + 4
                 }
                 0xd => {
-                    log::error!(
-                        "GAP: ET opcode 52 0xd: the weapons' ET data (DAT 0119fea0 / 0119fefc) is not kept"
-                    );
-                    pc + 6
+                    let i = machine.weapon_index(m.u8(obj + object::TARGET));
+                    let (loaded, glow) = match i {
+                        Some(i) => (machine.weapon_files[i] != 0, machine.weapon_glow[i]),
+                        // (The places before the two tables.)
+                        None => (machine.weapon_slots != [0; 4], machine.weapon_counters[3] as i8),
+                    };
+                    if loaded && glow > 0x20 { rel(pc, s16(m, pc, 4)) } else { pc + 6 }
                 }
                 k @ 0xe..=0x12 => {
                     let bit: u16 = match k {
@@ -2051,12 +2146,25 @@ pub fn run(
         // 10 on its strength), 1 the wind off.
         0xc9 => match m.u16(pc + 2) {
             0 => {
+                let turn = (ftol(m.f32(obj + 0x34)).wrapping_add(0x400) & 0xfff) as f32;
+                let pitch = m.f32(obj + 0x38);
                 let r = op_random(hooks.vu(), 10.0);
-                log::trace!("ET: a body's cloth wind (824c90, draw {r}) is the renderer's");
+                let wind = [
+                    (f64::from(turn * 0.000_244_140_62) * 360.0 - 90.0) as f32,
+                    r + pitch,
+                    m.f32(obj + 0x30) * 0.003_906_25,
+                ];
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                if let Some(a) = api.as_deref_mut() {
+                    a.set_cloth_wind(handle, Some(wind));
+                }
                 pc + 4
             }
             1 => {
-                log::trace!("ET: a body's cloth wind off (Ch_WindSet) is the renderer's");
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                if let Some(a) = api.as_deref_mut() {
+                    a.set_cloth_wind(handle, None);
+                }
                 pc + 4
             }
             _ => pc,
@@ -2773,16 +2881,52 @@ pub fn run(
                     pc + 2
                 }
                 0 => {
-                    log::error!(
-                        "GAP: ET opcode 85 0: the weapon trail's buffer (op_2point_shadow) is the renderer's"
-                    );
+                    // A trail between two bones: its drawer, its length in frames (+0x44) and bones, its buffer.
+                    let kind = m.u8(pc + 2);
+                    m.set_u8(obj + 0xbb, kind);
+                    let length = match ftol(m.f32(obj + 0x44)) as u16 {
+                        0 => 8,
+                        n => n,
+                    };
+                    let (a, b) = (m.u16(pc + 4), m.u16(pc + 6));
+                    m.set_u16(obj + 0xd0, length);
+                    m.set_u16(obj + 0xd2, a);
+                    m.set_u16(obj + 0xd4, b);
+                    let heap = m.u32(ctx + frame::HEADER + 0xa8);
+                    let rec = op_malloc(m, heap, u32::from(length) * 0x200 + 0x120);
+                    m.set_u32(obj + 0xbc, rec);
+                    super::trail::start(m, rec, length);
+                    draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
                     pc + 8
                 }
-                // (1 runs each frame after 0, whose gap is loud.)
                 1 => {
-                    log::trace!(
-                        "ET: opcode 85 1: the weapon trail's frame (op_2point_shadow) is the renderer's"
-                    );
+                    if m.u16(ctx + 0x212) == 0 {
+                        let a = api.as_deref();
+                        let body = if slot < 0x14 {
+                            a.map_or(0, |a| a.weapon_handle(slot, 0))
+                        } else {
+                            machine.chr(slot, api)
+                        };
+                        if body != 0 {
+                            match a.filter(|a| a.chr_root(body).is_some()) {
+                                Some(a) => {
+                                    let root = a.chr_root(body).unwrap_or(IDENTITY);
+                                    put_mat(m, ctx, &root);
+                                    let bones = [m.u16(obj + 0xd2), m.u16(obj + 0xd4)];
+                                    let ends = bones.map(|bone| {
+                                        bone_matrix(m, ctx + 0x40, a, body, u32::from(bone));
+                                        let r = mul(&root, &get_mat(m, ctx + 0x40));
+                                        [r[12], r[13], r[14]]
+                                    });
+                                    let scratch = super::FRAMES + machine.depth * super::FRAME;
+                                    super::trail::step(m, m.u32(obj + 0xbc), ends, scratch);
+                                }
+                                None => log::error!(
+                                    "GAP: ET opcode 85 1: a trail's body (slot {slot:#x}) has no bones yet"
+                                ),
+                            }
+                        }
+                    }
                     pc + 2
                 }
                 4 | 5 => {
@@ -3228,12 +3372,20 @@ pub fn run(
                     m.set_u8(obj + object::TARGET, bind.caster);
                     pc + 2
                 }
-                9 | 10 => {
-                    log::error!(
-                        "GAP: ET opcode 64 {}: the body's weapon (MsGetWeaponHandle): the battle has no weapon models",
-                        word >> 12
-                    );
-                    rel(pc, s16(m, pc, 2))
+                k @ (9 | 10) => {
+                    // The body's weapon or shield, when the status table knows it.
+                    let h = api
+                        .as_deref()
+                        .map_or(0, |a| a.weapon_handle(m.u8(obj + object::TARGET), usize::from(k == 10)));
+                    if h == 0 {
+                        rel(pc, s16(m, pc, 2))
+                    } else {
+                        if let Ok(i) = usize::try_from(machine.status.find(h)) {
+                            let v = machine.status.index(i) as u8;
+                            m.set_u8(obj + object::TARGET, v);
+                        }
+                        pc + 4
+                    }
                 }
                 _ => pc,
             }
@@ -3494,19 +3646,14 @@ pub fn run(
                     draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
                 }
                 0x1000 => {
-                    let rgba: [u8; 4] = std::array::from_fn(|i| {
-                        ftol(m.f32(obj + 0x40 + 4 * i as u32).clamp(0.0, 255.0)) as u8
-                    });
-                    match api.as_deref_mut() {
-                        Some(a) => a.screen_flash(rgba, m.u8(pc + 2), m.u8(pc + 3)),
-                        None => log::error!(
-                            "GAP: ET opcode 4d 1 outside the battle (the field's flash) is not ported"
-                        ),
-                    }
+                    let rgba = flash_colour(m, obj);
+                    let magic = api.as_deref().and_then(|a| u32::try_from(a.magic_id()).ok());
+                    machine.flashes.push((Flash::new(rgba, m.u8(pc + 2), m.u8(pc + 3), magic), false));
                 }
-                0x2000 => log::error!(
-                    "GAP: ET opcode 4d 2: the frame-end flash (op_func_final_set 81c2a0) is not ported"
-                ),
+                0x2000 => {
+                    let eternal = machine.inside_eternal;
+                    machine.final_call(0x60, Final::Flash { eternal, obj, pc });
+                }
                 _ => {}
             }
             pc + 4
@@ -3795,7 +3942,7 @@ pub fn run(
                 0x3000 => (S::Dark, pc + 2),
                 0x4000 => (S::Scissor, pc + 2),
                 0x5000 => (S::Sky, pc + 2),
-                0x6000 => (S::Background, pc + 2),
+                0x6000 => (S::Background(std::array::from_fn(|k| f(m, 0x40 + 4 * k as u32))), pc + 2),
                 0x7000 => (S::DrawMask(true), pc + 2),
                 0x8000 => (S::DrawMask(false), pc + 2),
                 0x9000 => {
@@ -4252,7 +4399,7 @@ fn two_point_m(a: [f32; 4], b: [f32; 4]) -> Mat {
 /// 7ea2d0(coeffs, points, n): the path's knots at `coeffs` (0, then the running sum of the chord lengths between
 /// the points (0x10 apart), over the whole; all 0 for a path of no length) and after them the three axes' tables
 /// (op_spline_xyz_table), n floats each.
-fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
+pub(super) fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
     let count = n.max(0) as usize;
     let mut t = vec![0.0f32; count.max(1)];
     let p = |m: &Space, i: usize, axis: u32| m.f32(points + i as u32 * 0x10 + axis * 4);
@@ -4324,7 +4471,7 @@ fn spline_xyz_table(t: &[f32], y: &[f32]) -> Vec<f32> {
 
 /// op_spline_draw_path3 (7ea120)(out, s, points, coeffs, n): the path's place at `s` (0 to 1), each axis by
 /// op_spline_xyz over the knots and that axis's table.
-fn spline_point(m: &Space, s: f32, points: u32, coeffs: u32, n: i32) -> [f32; 3] {
+pub(super) fn spline_point(m: &Space, s: f32, points: u32, coeffs: u32, n: i32) -> [f32; 3] {
     let count = n.max(0) as usize;
     let read = |at: u32| (0..count).map(|i| m.f32(at + 4 * i as u32)).collect::<Vec<f32>>();
     let t = read(coeffs);
@@ -4917,7 +5064,7 @@ fn ch_get_rot(a: f32) -> f32 {
 }
 
 /// __ftol2: a float to a whole number, toward zero (0x80000000 when out of range).
-fn ftol(v: f32) -> i32 {
+pub(super) fn ftol(v: f32) -> i32 {
     if v.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&v) { i32::MIN } else { v as i32 }
 }
 
@@ -5363,6 +5510,16 @@ fn bind_flags(machine: &Machine, m: &mut Space, id: u32, v: u16) {
 }
 
 /// [`bind_flags`] for a bind owned in instance 0: on the space at hand while it runs, else on its own.
+/// An object's colour as a flash takes it: each component cut to 0..255, whole.
+fn flash_colour(m: &Space, obj: u32) -> [u8; 4] {
+    std::array::from_fn(|i| ftol(m.f32(obj + 0x40 + 4 * i as u32).clamp(0.0, 255.0)) as u8)
+}
+
+/// A flash asked for at the frame's end: the object's colour as it is by then.
+pub(crate) fn final_flash(m: &Space, obj: u32, pc: u32, magic: Option<u32>) -> Flash {
+    Flash::new(flash_colour(m, obj), m.u8(pc + 2), m.u8(pc + 3), magic)
+}
+
 fn bind_flags_eternal(machine: &mut Machine, m: &mut Space, id: u32, v: u16) {
     if machine.inside_eternal {
         bind_flags(machine, m, id, v);

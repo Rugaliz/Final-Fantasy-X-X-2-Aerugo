@@ -96,6 +96,7 @@ pub fn request_with(g: &mut FieldState, save: &mut [u8], target: i32, entrance: 
     // A battle asked for but not started is dropped (its keep switch is a debug setting).
     if matches!(g.battle, Some((_, false))) {
         g.battle = None;
+        g.battle_bodies_dispose();
         g.battle_state = None;
         g.battle_scripts = None;
     }

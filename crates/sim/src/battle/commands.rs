@@ -178,8 +178,8 @@ fn own_outcome(b: &Battle) -> u8 {
         }
     }
     if all_falling {
-        log::trace!("battle: the monsters are gone (DAT c9eb, which picks 2 over 4, is not tracked)");
-        4
+        // Won once a monster has fallen, else they all left.
+        if b.globals.monsters_fallen != 0 { 2 } else { 4 }
     } else {
         0
     }

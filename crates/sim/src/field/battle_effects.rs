@@ -26,6 +26,21 @@ pub struct BattleEngine<'a> {
 }
 
 impl BattleEngine<'_> {
+    /// opus_background_rgba_set: the background colour, the one before kept once.
+    fn background_kept(&mut self, c: [f32; 4]) {
+        if self.st.et.kept_background.is_none() {
+            self.st.et.kept_background = Some(EffectApi::back_colour(self));
+        }
+        EffectApi::set_back_colour(self, c.map(|v| v as i32));
+    }
+
+    /// The kept background colour back.
+    fn background_back(&mut self) {
+        if let Some(c) = self.st.et.kept_background.take() {
+            EffectApi::set_back_colour(self, c);
+        }
+    }
+
     /// The camera island where it is now.
     fn cam(&mut self) -> &mut crate::event_camera::CamMem {
         if self.battle_holds_cam { &mut self.b.cam } else { &mut self.st.cam }
@@ -50,7 +65,7 @@ fn body_listed(body: &crate::battle::bodies::Body, e: usize) -> bool {
 /// A handle names a slot's body (slot + 1; 0 none).
 fn handle_slot(h: u32) -> Option<usize> {
     let s = h.checked_sub(1)? as usize;
-    (s < r::FULL_SLOTS).then_some(s)
+    (s < r::SLOTS).then_some(s)
 }
 
 /// Report a gap once per kind.
@@ -117,7 +132,8 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn chr_handle(&self, slot: u8) -> u32 {
         let s = usize::from(slot);
-        if s < r::FULL_SLOTS && self.b.bodies.get(s).is_some() { s as u32 + 1 } else { 0 }
+        let at = self.b.bodies.slot_of(s);
+        if s < r::SLOTS && self.b.bodies.get(s).is_some() { at as u32 + 1 } else { 0 }
     }
     fn chr_position(&self, handle: u32) -> [f32; 3] {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or([0.0; 3], |body| body.chr.pos())
@@ -194,26 +210,55 @@ impl EffectApi for BattleEngine<'_> {
         self.st.fog.limit = v;
     }
     fn scene_render(&mut self, op: crate::ppp::sdk::SceneRender) {
-        gap_once(
-            "the effects' scene render state (opcode 90: colour scale, sky, map colours, clut effect) is not drawn",
-        );
-        log::trace!("battle: scene render {op:?}");
+        use crate::ppp::sdk::SceneRender as S;
+        match op {
+            S::ColourScale(c) => {
+                self.st.map_display |= 4;
+                self.st.globals.colour_mul = c;
+            }
+            S::MapColourFree => {
+                self.st.map_display &= !4;
+                self.st.globals.colour_mul = [1.0; 4];
+                self.background_back();
+            }
+            S::Bright => {
+                self.st.map_display = self.st.map_display & !4 | 1;
+                self.st.globals.colour_mul = [1.0; 4];
+                self.background_back();
+                self.set_light_colour([1.0; 3]);
+            }
+            S::Dark => {
+                self.st.map_display = self.st.map_display & !1 | 4;
+                self.st.globals.colour_mul = [0.0; 4];
+                self.background_kept([0.0; 4]);
+                self.set_light_colour([0.0; 3]);
+            }
+            S::Scissor => self.st.map_display |= 0x100,
+            S::Sky => self.st.map_display &= !0x100,
+            S::Background(c) => self.background_kept(c),
+            S::DrawMask(on) => {
+                if on {
+                    self.st.hidden_map_groups &= !4;
+                } else {
+                    self.st.hidden_map_groups |= 4;
+                }
+            }
+            S::Clut(scale, shift) => {
+                self.st.map_yiq.on = true;
+                self.st.map_yiq.effect = (scale, shift);
+            }
+            S::ClutOff => self.st.map_yiq.on = false,
+            S::ClutKeep(scale, shift) => self.st.map_yiq.own = (scale, shift),
+        }
     }
     fn set_light_colour(&mut self, c: [f32; 3]) {
-        self.st.chr_light_colour = c;
-        if c != [1.0; 3] {
-            gap_once("the character light colour (643670) is kept but the renderer does not apply it");
-        }
+        self.st.map_colour = Some(c);
     }
     fn blur(&mut self, v: i32) {
         self.st.screen.blur(v as i16);
     }
     fn screen_offset(&mut self, x: u32, y: u32) {
         self.cam().set_screen_shake([x, y]);
-    }
-    fn screen_flash(&mut self, rgba: [u8; 4], mode: u8, arg: u8) {
-        gap_once("the effects' screen flashes (op_flash_path3, 644d40) are not drawn");
-        log::trace!("battle: screen flash {rgba:?} mode {mode:#x} {arg:#x}");
     }
     fn magic_id(&self) -> i32 {
         self.b.magic_file.unwrap_or(-1)
@@ -494,6 +539,19 @@ impl EffectApi for BattleEngine<'_> {
         if let Some(body) = slot.and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
         }
+    }
+    fn set_cloth_wind(&mut self, handle: u32, wind: Option<[f32; 3]>) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let c = &mut body.chr;
+        for (k, v) in wind.into_iter().flatten().enumerate() {
+            c.set_f32(0x804 + 4 * k as u32, v);
+        }
+        let f = c.u32(crate::chr::FLAGS2);
+        c.set_u32(crate::chr::FLAGS2, if wind.is_some() { f | 2 } else { f & !2 });
+    }
+    fn weapon_handle(&self, slot: u8, k: usize) -> u32 {
+        let w = crate::battle::bodies::weapon_handle(self.b, usize::from(slot), k);
+        w.map_or(0, |w| self.b.bodies.slot_of(w) as u32 + 1)
     }
     fn detach_weapon(&mut self, slot: u8, k: usize) {
         crate::battle::bodies::detach_weapon(self.b, usize::from(slot), k);
@@ -801,6 +859,13 @@ impl EffectApi for BattleEngine<'_> {
             body.part_alpha.resize(body.data.parts, None);
         }
         body.part_alpha[p] = Some(alpha);
+        // (Its drawing is switched with it: off at 0, on above.)
+        if alpha >= 0.0 {
+            if body.part_hidden.len() < body.data.parts {
+                body.part_hidden.resize(body.data.parts, false);
+            }
+            body.part_hidden[p] = alpha == 0.0;
+        }
         true
     }
     fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)> {
@@ -1017,6 +1082,13 @@ fn et_calls(e: &mut BattleEngine) {
                     e.set_chr_effect_level(h, 1);
                 }
             }
+            EtCall::Dispose(slot) => {
+                if let Some(mask) = e.st.et.body_dispose(u32::from(slot) + 1) {
+                    crate::battle::sounds::effect_banks_free(e.b, mask);
+                }
+            }
+            EtCall::WeaponInit { slot, data } => e.st.et.weapon_init(slot, &data),
+            EtCall::WeaponFree(slot) => e.st.et.weapon_free(slot),
             EtCall::BattleBodies => {
                 let handles: [u32; 0x20] = std::array::from_fn(|s| e.chr_handle(s as u8));
                 e.st.et.battle_bodies(&handles);
@@ -1049,7 +1121,7 @@ fn et_calls(e: &mut BattleEngine) {
                     EtFile::Battle => e.st.et.battle_file,
                     EtFile::Body(slot) => {
                         let h = handle(e, slot);
-                        usize::try_from(e.st.et.status.find(h)).map_or(0, |i| e.st.et.status.file(i))
+                        e.st.et.record_file(slot, h)
                     }
                 };
                 e.st.et.bind_effect(f, n, thread, id);
@@ -1189,7 +1261,11 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                     e.b.commands.effect_id
                 );
             }
-            crate::battle::effects::ProgramCall::Stop(mut p) => with_engine(e, &mut p, |p, h| p.stop(h)),
+            crate::battle::effects::ProgramCall::Stop(mut p) => {
+                with_engine(e, &mut p, |p, h| p.stop(h));
+                // (The magic file's stop gives the map its colours back.)
+                e.st.map_colour = None;
+            }
             crate::battle::effects::ProgramCall::StartEvent(id) => {
                 let Some(mut p) = e.b.event_program.take() else { continue };
                 with_engine(e, &mut p, |p, h| p.start(h, id));
@@ -1234,6 +1310,15 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
         for call in e.st.et.take_finals() {
             if let crate::et::Final::BrokenScreen { work, pc, face } = call {
                 e.st.et.eternal_broken_screen(work, pc, face);
+                continue;
+            }
+            if let crate::et::Final::Flash { eternal, obj, pc } = call {
+                if eternal {
+                    e.st.et.eternal_flash(obj, pc);
+                } else if let Some(p) = e.b.programs.iter().flatten().find(|p| p.et_running()) {
+                    let flash = crate::et::ops::final_flash(&p.space, obj, pc, Some(p.magic));
+                    e.st.et.flashes.push((flash, true));
+                }
                 continue;
             }
             if call == crate::et::Final::Instance(0) {

@@ -163,6 +163,40 @@ impl Machine {
         }
     }
 
+    /// A body let go: its bind effects, its two looks and its origin off, its own ET data out of instance 0 (with
+    /// its objects and binds) while fewer than three bodies of its model are known, its status entry cleared.
+    /// The mask of its data's sounds, when that went.
+    pub fn body_dispose(&mut self, chr: u32) -> Option<u32> {
+        let i = usize::try_from(self.status.find(chr)).ok()?;
+        let n = i as u32;
+        self.status_flags(chr, 0, 0xfffc);
+        for k in [0x400, 0x500, 0x600, 0x700] {
+            self.astatus_off(0x4000_0000 + k + n);
+        }
+        self.status_flags(chr, 0, 0xf8cf);
+        self.astatus_off(0x5000_1800 + n);
+        self.astatus_off(STATUS_LOOK + n);
+        self.status.set_u32(i, 0x10, 0x8080_8080);
+        self.status.set_u32(i, 0x18, 0x8080_8080);
+        self.status.set_u8(i, 0x17, 0);
+        self.orgs.retain(|o| o.0 != chr);
+        let file = self.status.file(i);
+        let id = self.status.id(i);
+        let bodies = (0..ENTRIES).filter(|&k| self.status.id(k) == id).count();
+        let mut sounds = None;
+        if bodies < 3
+            && file != 0
+            && let Some(k) = self.monster_files.iter().position(|&f| f == file)
+        {
+            sounds = Some(0x1_0000u32.wrapping_shl(self.file_slot(file).unwrap_or(0xff)));
+            self.unit_free(file);
+            self.monster_files[k] = 0;
+            self.monster_places[k] = 0;
+        }
+        self.status_free(i);
+        sounds
+    }
+
     /// 7fee10: every entry cleared.
     pub fn status_clear(&mut self) {
         for i in 0..ENTRIES {
@@ -406,7 +440,19 @@ impl Machine {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EtCall {
     /// Ch_Allocate → op_et_monster_init(chr, model): the slot's new body, with its model's own ET data.
-    MonsterInit { slot: u8, model: u16, effect: Option<std::sync::Arc<Vec<u8>>> },
+    MonsterInit {
+        slot: u8,
+        model: u16,
+        effect: Option<std::sync::Arc<Vec<u8>>>,
+    },
+    /// Ch_Dispose: the slot's body let go.
+    Dispose(u8),
+    /// MsEffectWeaponInit: the ET data in the slot's weapon file; let go.
+    WeaponInit {
+        slot: u8,
+        data: std::sync::Arc<Vec<u8>>,
+    },
+    WeaponFree(u8),
     /// thunk 7fe200 (MsBtlChrRegist): the battle's bodies into the ET body table, the indices remapped.
     BattleBodies,
     /// 7fb290: the slot's body's four bind effects on.
@@ -421,14 +467,22 @@ pub enum EtCall {
     Pause(u8, bool),
     /// op_et_bindeff(file, n, thread, id): a bind effect from the battle's ET file (DAT 0112a95c) or a slot's
     /// body's own ET data (its record's +0x4c).
-    BindEffect { file: EtFile, n: u32, thread: u32, id: u32 },
+    BindEffect {
+        file: EtFile,
+        n: u32,
+        thread: u32,
+        id: u32,
+    },
     /// 7083 → op_et_weapon_afterimage: the slot's body's after-image (its id into the record's +0xea8).
     WeaponAfterImage(u8),
     /// The object owning the first bind of the id gets the flags on +0xb0: 0x4000 MsStatusEffectClear (7fc450,
     /// the look ends), 0x1000 7fc920 (op_et_prayeff_send_read_through: a magic start look lets go).
     BindFlags(u32, u16),
     /// 7faed0(the slot's body, look): its status-look object shows the look bits.
-    StatusLook { slot: u8, look: u32 },
+    StatusLook {
+        slot: u8,
+        look: u32,
+    },
     /// 7fae90 → 7fb000(the slot's body): its status-look object off (op_et_astatus_effect_off), its status
     /// colours back to 0x80808080 (opus_chara_rgba_set, opus_chara_status_rgb_set) and its palette let go.
     StatusLookOff(u8),
@@ -453,8 +507,14 @@ impl Machine {
     /// counter (DAT 0119fef8)) · 0x100 + the entry, thread 9 of its kind-1 entry 0. 0 without an entry.
     pub fn weapon_afterimage(&mut self, chr: u32) -> u32 {
         let Ok(i) = usize::try_from(self.status.find(chr)) else { return 0 };
-        let file = self.status.file(i);
-        let counter = &mut self.weapon_counters[0];
+        let weapon = u8::try_from(self.status.index(i))
+            .ok()
+            .and_then(|s| self.weapon_index(s))
+            .filter(|&k| self.weapon_files[k] != 0);
+        let file = weapon.map_or_else(|| self.status.file(i), |k| self.weapon_files[k]);
+        // (By the file's first place.)
+        let k = weapon.and_then(|_| self.weapon_files.iter().position(|&f| f == file)).unwrap_or(0);
+        let counter = &mut self.weapon_counters[k];
         let id = ((u32::from(*counter) + 0x30_0000) << 8) + i as u32;
         *counter = counter.wrapping_add(1);
         self.unit_from_file(file, 0, 9, id, None);
@@ -463,12 +523,99 @@ impl Machine {
 }
 
 impl Machine {
+    /// op_et_battle_effect_init: a battle's start: instance 0 waits for nothing.
+    pub fn battle_effect_init(&mut self) {
+        if let Some(e) = self.eternal.as_mut() {
+            e.space.set_u8(super::eternal::HEADER + 0x3a, 0);
+        }
+        self.overlay_flags = 0;
+    }
+
+    /// A battle's end: the weapons' data and the battle's own file out of instance 0, the file's main script
+    /// started again, every body's look off, the battle's bodies out of the first places of the body table. (The
+    /// effects' sounds are the caller's.)
+    pub fn battle_effect_free(&mut self) {
+        for k in 0..self.weapon_files.len() {
+            if self.weapon_files[k] != 0 {
+                self.weapon_free(self.weapon_slots[k]);
+            }
+        }
+        let file = self.battle_file;
+        if file != 0 {
+            self.unit_free(file);
+            self.unit_from_file(file, 0, 0, u32::MAX, None);
+        }
+        for i in 0..ENTRIES {
+            if self.status.chr(i) != 0 {
+                self.astatus_off(STATUS_LOOK + i as u32);
+                self.status.set_u32(i, 0x10, 0x8080_8080);
+                self.status.set_u32(i, 0x18, 0x8080_8080);
+                self.status.set_u8(i, 0x17, 0);
+            }
+        }
+        self.battle_bodies_out();
+    }
+
+    /// The place of the weapon data slot `slot` holds.
+    pub fn weapon_index(&self, slot: u8) -> Option<usize> {
+        self.weapon_slots.iter().position(|&s| s == slot)
+    }
+
+    /// op_et_weapon_init: the ET data of slot `slot`'s weapon into the first free of four places, its main script
+    /// started in instance 0.
+    pub fn weapon_init(&mut self, slot: u8, data: &[u8]) {
+        let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
+        if self.weapon_files.contains(&file) {
+            return;
+        }
+        let Some(k) = self.weapon_files.iter().position(|&f| f == 0) else { return };
+        let Some(e) = self.eternal.as_mut() else { return };
+        e.space.regions.retain(|r| r.base != file);
+        e.space.regions.push(crate::ppp::Region { base: file, bytes: data.to_vec() });
+        crate::ppp::relocate::oef2_set(&mut e.space, file);
+        self.weapon_files[k] = file;
+        self.weapon_counters[k] = 0;
+        self.weapon_glow[k] = 0;
+        self.weapon_slots[k] = slot;
+        self.unit_from_file(file, 0, 0, u32::MAX, None);
+    }
+
+    /// That data let go.
+    pub fn weapon_free(&mut self, slot: u8) {
+        let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
+        let Some(k) = self.weapon_files.iter().position(|&f| f == file) else { return };
+        self.unit_free(file);
+        self.weapon_files[k] = 0;
+        self.weapon_counters[k] = 0;
+        self.weapon_glow[k] = 0;
+        self.weapon_slots[k] = 0xff;
+    }
+
+    /// The ET data a record's bind effects come from: its weapon's, else its body's own.
+    pub fn record_file(&self, slot: u8, chr: u32) -> u32 {
+        let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
+        if self.weapon_files.contains(&file) {
+            return file;
+        }
+        usize::try_from(self.status.find(chr)).map_or(0, |i| self.status.file(i))
+    }
+
     /// The address of a model's own ET data in instance 0's space (copied in on first use; the block's +0x124).
     pub fn chr_file(&mut self, model: u16, data: &[u8]) -> u32 {
-        if let Some(&(_, at)) = self.chr_files.iter().find(|(m, _)| *m == model) {
+        let found = self.chr_files.iter().find(|(m, _)| *m == model).map(|f| f.1);
+        let used = |at| (0..ENTRIES).any(|i| self.status.chr(i) != 0 && self.status.file(i) == at);
+        let held = found.is_some_and(used);
+        let Some(e) = self.eternal.as_mut() else { return 0 };
+        if let Some(at) = found {
+            // Let go with the last body that had it: read anew.
+            if !held
+                && !self.monster_files.contains(&at)
+                && let Some(r) = e.space.regions.iter_mut().find(|r| r.base == at)
+            {
+                r.bytes = data.to_vec();
+            }
             return at;
         }
-        let Some(e) = self.eternal.as_mut() else { return 0 };
         let at = super::eternal::CHR_FILES + self.chr_files.len() as u32 * 0x10_0000;
         e.space.regions.push(crate::ppp::Region { base: at, bytes: data.to_vec() });
         self.chr_files.push((model, at));

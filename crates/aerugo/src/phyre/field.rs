@@ -88,6 +88,8 @@ pub struct ActorDraw<'a> {
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
     /// The model's parts hidden (Ch_ModelSetHide), by PS2 part: their segments are not drawn.
     pub parts_hidden: &'a [bool],
+    /// The parts' own alphas, where below 1.
+    pub parts_alpha: &'a [f32],
 }
 
 /// A casting character's values for the shadow manager: its body (the grid key), model name and id, the
@@ -149,6 +151,9 @@ pub struct Objects<'a> {
     pub actors: &'a [ActorDraw<'a>],
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
+    /// The map's colour scale and clut effect (YIQ scale and shift), where the effects set them.
+    pub map_colour: Option<[f32; 3]>,
+    pub map_yiq: ([f32; 3], [f32; 3]),
     /// The frame's effect geometry.
     pub vfx: &'a [aerugo_sim::ppp::vfx::Mesh],
     /// How the sorted ones are ordered.
@@ -493,8 +498,12 @@ impl FieldRenderer {
                     .and_then(|o| objects.map_poses.get(o))
                     .map_or(world, |p| posed_world(world, p));
                 let object = object_values(world, scene.view, scene.projection);
-                let values =
-                    |name: &str| scene.value(name).or_else(|| object(name)).or_else(|| shadow_value(name));
+                let values = |name: &str| {
+                    map_value(objects, name)
+                        .or_else(|| scene.value(name))
+                        .or_else(|| object(name))
+                        .or_else(|| shadow_value(name))
+                };
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
@@ -596,7 +605,12 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
-                    let fading = a.material[3] < 1.0;
+                    let own = usize::try_from(fseg.part).ok().and_then(|p| a.parts_alpha.get(p).copied());
+                    let own = own.filter(|&v| v < 1.0).map(|v| {
+                        let [r, g, b, alpha] = a.material;
+                        Value::Floats(vec![r, g, b, v * alpha])
+                    });
+                    let fading = a.material[3] < 1.0 || own.is_some();
                     let pass = match self.programs.fading_pass(vfs, model.game, material, 3) {
                         Some(p) if fading => p.to_owned(),
                         _ => pass,
@@ -668,8 +682,9 @@ impl FieldRenderer {
                     }
                     let filled = shown.map(<[FaceLayer]>::len);
                     let values = |name: &str| {
-                        scene
-                            .value(name)
+                        own.clone()
+                            .filter(|_| name == "MaterialColour")
+                            .or_else(|| scene.value(name))
                             .or_else(|| object(name))
                             .or_else(|| filled.and_then(|n| layer_value(name, n)))
                             .or_else(|| character_value(name, a, light, &bones))
@@ -916,4 +931,15 @@ pub fn posed_world(world: Mat4, pose: &aerugo_sim::field::map_objects::ObjectPos
         w.w_axis = glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
     }
     w
+}
+
+/// What the effects give every material of the map (none while they leave it as it is).
+fn map_value(objects: &Objects<'_>, name: &str) -> Option<Value> {
+    let four = |v: [f32; 3], w: f32| Some(Value::Floats(vec![v[0], v[1], v[2], w]));
+    match name {
+        "clrScaleFactor" => objects.map_colour.and_then(|c| four(c, 1.0)),
+        "YIQscale" if objects.map_yiq != ([1.0; 3], [0.0; 3]) => four(objects.map_yiq.0, 1.0),
+        "YIQshift" if objects.map_yiq != ([1.0; 3], [0.0; 3]) => four(objects.map_yiq.1, 0.0),
+        _ => None,
+    }
 }

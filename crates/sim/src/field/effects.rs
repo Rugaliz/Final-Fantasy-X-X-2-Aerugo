@@ -93,6 +93,7 @@ impl ShapeEntries {
                 RenderCall::Distort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Trail(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
                 RenderCall::Destroy { object, ref_index } => {
@@ -174,6 +175,10 @@ impl ShapeEntries {
             }
             RenderCall::ShapeDistort(d) => {
                 vfx.push(shape_distortion(d, scene));
+                return;
+            }
+            RenderCall::Trail(d) => {
+                vfx.push(crate::et::trail::mesh(d));
                 return;
             }
             // An emitter's first draw only makes its entry.
@@ -447,6 +452,11 @@ pub fn et_frame(
 
 /// What instance 0 drew this frame, and the screen effects it asked for.
 pub fn et_draw(g: &mut FieldState) {
+    let flashes = std::mem::take(&mut g.et.flashes);
+    if !flashes.is_empty() {
+        let vfx = std::sync::Arc::make_mut(&mut g.vfx);
+        vfx.extend(flashes.iter().map(|&(f, finals)| f.mesh(finals)));
+    }
     if let Some(v) = g.et.motion_blur.take() {
         g.screen.blur(v);
     }
@@ -459,7 +469,8 @@ pub fn et_draw(g: &mut FieldState) {
     let finals = std::mem::take(&mut e.render_finals);
     if !calls.is_empty() || !finals.is_empty() {
         let scene = vfx_scene(g, u32::MAX, None);
-        let textures = texture_lookup(g, None, false);
+        let mut textures = texture_lookup(g, None, false);
+        textures.bodies = body_textures(g);
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         e.shape_entries.draws(vfx, &e.space, &calls, &scene, &textures, &mut alpha_scale);
@@ -560,6 +571,13 @@ pub fn frame_draw(g: &mut FieldState) {
                 with_driver(g, |e, h| e.et_final(h));
             }
             Final::BrokenScreen { work, pc, face } => g.et.eternal_broken_screen(work, pc, face),
+            Final::Flash { eternal: true, obj, pc } => g.et.eternal_flash(obj, pc),
+            Final::Flash { eternal: false, obj, pc } => {
+                if let Some(e) = &g.effects.effect {
+                    let flash = crate::et::ops::final_flash(&e.space, obj, pc, Some(e.magic));
+                    g.et.flashes.push((flash, true));
+                }
+            }
         }
     }
     et_draw(g);
@@ -614,7 +632,25 @@ pub fn texture_lookup(g: &mut FieldState, magic: Option<u32>, own: bool) -> crat
         variant: g.et.texture_variant,
         boot_hidden: !g.et.shadow_switch,
         japanese: g.language_region == 0,
+        bodies: Vec::new(),
     }
+}
+
+/// The textures of the bodies' own ET data.
+fn body_textures(g: &mut FieldState) -> Vec<(std::ops::Range<u32>, crate::ppp::textures::Pages)> {
+    let Some(vfs) = g.vfs.clone() else { return Vec::new() };
+    let files = g.et.chr_files.clone();
+    files
+        .into_iter()
+        .map(|(model, at)| {
+            let pages = g.body_textures.entry(model).or_insert_with(|| {
+                super::model_path(aerugo_formats::Game::Ffx, model)
+                    .map(|p| crate::ppp::textures::body_textures(&vfs, &p).into())
+                    .unwrap_or_default()
+            });
+            (at..at + 0x10_0000, pages.clone())
+        })
+        .collect()
 }
 
 /// The scene the effect geometry is built in (the camera's screen matrix and inverse view, the ids).

@@ -91,6 +91,8 @@ pub struct BattleGlobals {
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
     pub guards_on: bool,
+    /// The number of the last text the scripts named (DAT c250).
+    pub system_text: i32,
     /// Monsters fallen in this battle (DAT c9eb).
     pub monsters_fallen: u8,
     /// The battle's kind (DAT c9e5; 0 at the start, 7113 sets 1, 7114 sets 2): any but 0 counts no overdrive
@@ -310,6 +312,7 @@ impl Default for BattleGlobals {
             first_monster_hit: false,
             mode_learned: false,
             learned_command: 0,
+            system_text: 0,
             monsters_fallen: 0,
             guards_on: true,
             event_running: 0,

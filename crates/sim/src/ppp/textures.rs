@@ -38,6 +38,9 @@ impl Loaded {
     }
 }
 
+/// Textures by page: each page's file.
+pub type Pages = Arc<[(u32, Arc<str>)]>;
+
 /// The textures of a folder's list, in its order (up to the first that is not there, as the remaster's load
 /// stops at it).
 pub fn read_list(vfs: &Vfs, folder: &str) -> Vec<Loaded> {
@@ -77,6 +80,21 @@ pub fn magic_folder(magic: u32, language: Option<u32>) -> String {
 pub fn map_folder(model: &str) -> Option<String> {
     let (root, _) = model.split_once("/mdl/")?;
     Some(format!("{}/fp/tex", root.strip_suffix("/2d").unwrap_or(root)))
+}
+
+/// A character model's own effect textures (at most two): their pages and files, as its asset header lists them.
+pub fn body_textures(vfs: &Vfs, model: &str) -> Vec<(u32, Arc<str>)> {
+    let Some((dir, _)) = model.rsplit_once("/mdl/") else { return Vec::new() };
+    let Some(name) = dir.rsplit('/').next() else { return Vec::new() };
+    let Ok(header) = vfs.read(&format!("{dir}/{name}.ahwin32")) else { return Vec::new() };
+    let (files, _) = crate::field::texture_animation::asset_header(&String::from_utf8_lossy(&header), "");
+    let page = |f: &str| f.rsplit('/').next()?.get(..5)?.parse::<u32>().ok();
+    files
+        .iter()
+        .filter(|f| f.contains("/fp/"))
+        .filter_map(|f| Some((page(f)?, Arc::from(f.as_str()))))
+        .take(2)
+        .collect()
 }
 
 /// The ET's own textures, loaded at the boot.
@@ -123,6 +141,8 @@ pub struct Lookup {
     pub boot_hidden: bool,
     /// The text is Japanese.
     pub japanese: bool,
+    /// The bodies' own effect textures: where the body's ET data lies, its pages and their files.
+    pub bodies: Vec<(std::ops::Range<u32>, Pages)>,
 }
 
 /// A line of the remaster's table: where it holds, what is asked for (a size of 0: any) and the file given.
@@ -325,6 +345,15 @@ impl Lookup {
     }
 
     /// The file of a packet's texture (said once when it is not loaded).
+    /// A body's own texture of a page from 0x3f00 up, for a shape or packet at `at` in its ET data.
+    pub fn body_file(&self, at: u32, page: u32) -> Option<Arc<str>> {
+        if page < 0x3f00 {
+            return None;
+        }
+        let (_, pages) = self.bodies.iter().find(|(r, _)| r.contains(&at))?;
+        pages.iter().find(|(p, _)| *p == page).map(|(_, f)| f.clone())
+    }
+
     pub fn file_of(&self, t: super::vfx::Texture, map_effect: Option<u32>) -> Option<Arc<str>> {
         let q = Query { page: t.page, format: t.format, width: t.width, height: t.height };
         let found = self.find(&q, map_effect);

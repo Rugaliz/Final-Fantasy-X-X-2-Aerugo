@@ -309,8 +309,7 @@ pub fn transparency_all(b: &mut Battle, slot: usize, to: f32, frames: i32) {
 /// record's body too: the record is carried by the slot (+0x13 / +0x14), shown, and with a motion file starts
 /// motions 0x27 and 0; slot 0xe's stands at its own battle place and is not hung. A weapon whose owner's weapons
 /// are not shown (+0x1d) is hidden. Not ported: the model packet's rebuild (793d90), the weapon's push weight
-/// (Ch_SetWeight), the weapon's ET status entry
-/// (Ch_Allocate's op_et_monster_init) and, without `keep`, the weapon effects' attributes (79ed40).
+/// (Ch_SetWeight) and, without `keep`, the weapon effects' attributes (79ed40).
 pub fn register_weapon(
     b: &mut Battle,
     save: &[u8],
@@ -326,7 +325,9 @@ pub fn register_weapon(
     let model = equipment_model(save, b.records.get(slot).u8_at(r::WEAPON + k));
     if b.records.get(w).u32_at(4) != u32::from(model) {
         b.records.get_mut(w).set_u32(4, u32::from(model));
-        b.bodies.slots[w] = None;
+        if b.bodies.slots[w].take().is_some() {
+            b.et_calls.push(crate::et::status::EtCall::Dispose(w as u8));
+        }
     }
     b.records.get_mut(w).set_u8(0x3a, 0);
     let mut new = false;
@@ -340,6 +341,11 @@ pub fn register_weapon(
         };
         new = true;
         let player = Player::new(data.joints);
+        b.et_calls.push(crate::et::status::EtCall::MonsterInit {
+            slot: w as u8,
+            model,
+            effect: data.effect.clone(),
+        });
         let chr = crate::chr::Chr::allocate(model, data.block);
         b.bodies.slots[w] = Some(Body {
             model,

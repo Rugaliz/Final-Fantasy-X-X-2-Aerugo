@@ -125,6 +125,16 @@ fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
     save.u16_at(at) >> (id & 0xf) & 1 != 0
 }
 
+/// The ET data in the record's weapon file let go.
+pub fn weapon_free(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    if rec.u32_at(0x4c) != 0 && rec.u8_at(0x35) != 0 {
+        rec.set_u32(0x4c, 0);
+        rec.set_u8(0x35, 0);
+        b.et_calls.push(crate::et::status::EtCall::WeaponFree(slot as u8));
+    }
+}
+
 /// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: the
 /// battle's camera state reset (MsAtelCamInit, not modelled), +0xdfe / +0xe0d cleared, state 1, the magic file
 /// read (+0xdfd 1 while it loads, at the loader's next tick: [`file_loaded`]). Nothing while an effect (or the
@@ -453,7 +463,7 @@ fn return_status(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
     rec.set_u8(0x425, 0);
     rec.set_u8(0x414, 0);
     rec.set_u16(0x404, 0);
-    log::trace!("battle: the bodies' specular (MsSetChrSpecular) is the renderer's");
+    // (The bodies' specular set to 1 again: nothing the remaster draws reads it.)
     super::natives::set_visible(b, s, 2, 1);
 }
 
@@ -1126,8 +1136,7 @@ fn start(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]
             o.set_u8(0x412, own);
             o.set_u8(0x404, 0);
         }
-        // 788e90: the specular off (MsSetChrSpecular, not drawn); with the move flag, body hit part 2 off.
-        log::trace!("battle: the bodies' specular (MsSetChrSpecular) is not drawn");
+        // The specular off (nothing the remaster draws reads it); with the move flag, body hit part 2 off.
         if own != 0 {
             for t in 0..r::FULL_SLOTS {
                 super::bodies::set_body_hit(b, t, 2, 0);

@@ -1025,6 +1025,8 @@ pub struct FieldState {
     pub vfx: std::sync::Arc<Vec<crate::ppp::vfx::Mesh>>,
     /// The effect texture lists read so far, and the field map's model or 2D layers (its effect textures are beside them).
     pub texture_lists: crate::ppp::textures::TextureLists,
+    /// The character models' own effect textures, as read.
+    pub body_textures: std::collections::HashMap<u16, crate::ppp::textures::Pages>,
     pub map_model: Option<String>,
     /// The engine's frame-wide effect alpha scale (256 at the frame's start; each model update sets it, the
     /// shape fields drawn after read it).
@@ -1155,8 +1157,10 @@ pub struct FieldState {
     pub ps_fog: fog::PsFog,
     pub hd_scene: Option<fog::HdScene>,
     pub background: Option<[f32; 3]>,
-    /// The scene's character light colour an effect sets (643670; 0 until one does).
-    pub chr_light_colour: [f32; 3],
+    /// The map's colour scale (the effects').
+    pub map_colour: Option<[f32; 3]>,
+    /// The map's clut effect.
+    pub map_yiq: MapYiq,
     /// Achievements the scripts unlocked (025b).
     pub achievements: Vec<i32>,
     /// The movie 01b0 asked the remaster to preload (number, mode & 0x80).
@@ -3500,9 +3504,7 @@ impl Event {
                     battle.globals.start_wait = battle.globals.start_wait.saturating_sub(1);
                     if battle.globals.start_wait == 0 {
                         battle.globals.end_state = crate::battle::end_flow::phase::RUNNING;
-                        if crate::battle::scripts::request(scripts, battle, 0, None, 0x7c).is_none() {
-                            log::trace!("battle entry 0x7c: no script has it");
-                        }
+                        crate::battle::end_flow::started(scripts, battle, &mut self.vm.memory.global);
                     }
                 }
                 // How the message windows' texts stand, and confirm (TOMessync).
@@ -3964,6 +3966,7 @@ impl Event {
         }
         self.battle_read_steps(&mut scripts, &mut battle);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);
+        self.state.et.battle_effect_init();
         self.state.battle_state = Some(Box::new(battle));
         self.state.battle_scripts = Some(Box::new(scripts));
         Ok(())
@@ -4011,7 +4014,8 @@ impl Event {
                     scripts, battle, globals, slot as u8, 0x3f, false, 0, 1,
                 );
             } else {
-                log::trace!("battle: slot {slot:#x}'s look (MsSetChrVisibleAppear) is not set");
+                // MsSetChrVisibleAppear.
+                crate::battle::natives::set_visible(battle, slot, 1, 0);
             }
         }
         // Step 0xb.
@@ -4063,7 +4067,7 @@ impl Event {
         if battle.globals.start_wait > 0 {
             battle.globals.end_state = crate::battle::end_flow::phase::STARTING;
         } else {
-            event(scripts, battle, 0x7c);
+            crate::battle::end_flow::started(scripts, battle, &mut self.vm.memory.global);
         }
     }
 
@@ -4199,7 +4203,7 @@ impl Event {
     }
 
     /// MsCDreadWeapon: a slot's weapon data file (the party's by the model of the weapon it holds, the others' their
-    /// own): its sounds. (The weapon's effect, the third part, MsEffectWeaponInit, is not ported.)
+    /// own): its sounds. its effect (the third part).
     fn battle_weapon_data(&mut self, battle: &mut crate::battle::Battle, slot: usize) {
         use crate::battle::records::Fields;
         if battle.records.get(slot).u8_at(crate::battle::records::OWN_FILE) == 0 {
@@ -4225,8 +4229,15 @@ impl Event {
             );
             return;
         };
-        if data.has_chunk(1) {
-            log::error!("GAP: battle: a weapon's own effect (MsEffectWeaponInit) is not ported");
+        if data.has_chunk(1) && battle.records.get(slot).u32_at(0x4c) == 0 {
+            let effect = data.chunk(1).to_vec();
+            let rec = battle.records.get_mut(slot);
+            rec.set_u32(0x4c, 1);
+            rec.set_u8(0x35, 1);
+            battle.et_calls.push(crate::et::status::EtCall::WeaponInit {
+                slot: slot as u8,
+                data: std::sync::Arc::new(effect),
+            });
         }
         crate::battle::sounds::register_data(battle, slot, data.chunk(0));
     }
@@ -4481,6 +4492,8 @@ impl Event {
         }
         self.state.battle_earned = self.state.battle_state.as_deref().map(crate::battle::end::earned);
         self.state.battle = None;
+        self.state.battle_bodies_dispose();
+        self.state.map_colour = None;
         self.state.battle_state = None;
         if let Some(event) = self.state.event_messages.take() {
             (self.state.windows, self.state.messages) = *event;
@@ -4654,6 +4667,32 @@ pub struct FieldMap {
     background: Option<[f32; 3]>,
 }
 
+/// The map's clut effect: its colours in YIQ scaled and shifted by its own values and, while on, an effect's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapYiq {
+    pub on: bool,
+    pub own: ([f32; 3], [f32; 3]),
+    pub effect: ([f32; 3], [f32; 3]),
+}
+
+impl Default for MapYiq {
+    fn default() -> Self {
+        let plain = ([1.0; 3], [0.0; 3]);
+        MapYiq { on: false, own: plain, effect: plain }
+    }
+}
+
+impl MapYiq {
+    /// The scale and shift the map's materials take.
+    pub fn value(&self) -> ([f32; 3], [f32; 3]) {
+        if !self.on {
+            return self.own;
+        }
+        let ((s, t), (u, v)) = (self.own, self.effect);
+        (std::array::from_fn(|k| u[k] * s[k]), std::array::from_fn(|k| u[k] * t[k] + v[k]))
+    }
+}
+
 /// A part of the battle's end not ported, reported once.
 fn battle_end_gap(what: &'static str) {
     static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
@@ -4665,6 +4704,20 @@ fn battle_end_gap(what: &'static str) {
 }
 
 impl FieldState {
+    /// The battle's bodies let go: what the ET keeps of each goes too.
+    pub(crate) fn battle_bodies_dispose(&mut self) {
+        let Some(b) = self.battle_state.as_mut() else { return };
+        self.et.battle_effect_free();
+        crate::battle::sounds::effect_banks_free(b, 0xffff);
+        for slot in 0..b.bodies.slots.len() {
+            if b.bodies.slots[slot].is_some()
+                && let Some(mask) = self.et.body_dispose(slot as u32 + 1)
+            {
+                crate::battle::sounds::effect_banks_free(b, mask);
+            }
+        }
+    }
+
     /// The message module's battle area: the battle's windows and texts take the event's place.
     fn enter_battle_messages(&mut self) {
         if self.event_messages.is_some() {
@@ -4852,6 +4905,8 @@ impl FieldState {
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
+        self.map_colour = None;
+        self.map_yiq = MapYiq::default();
         self.map_display = 0x11 | if self.pre_bg.main { 0x4000 } else { 0 };
         // Map setup attaches the objects' and texture slots' own tracks.
         self.map_objects = map_objects::MapObjects::from_map_package(&d).map(std::sync::Arc::new);

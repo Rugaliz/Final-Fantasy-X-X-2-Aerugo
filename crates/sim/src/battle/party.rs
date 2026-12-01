@@ -147,8 +147,11 @@ pub fn equipment_change(b: &mut Battle, save: &mut [u8], slot: usize) {
     }
     b.records.get_mut(slot).set_u8(0xdfd, 1);
     let w = super::bodies::weapon_slot(slot, kind);
-    if let Some(body) = b.bodies.slots.get_mut(w) {
-        *body = None;
+    if b.bodies.slots.get_mut(w).and_then(Option::take).is_some() {
+        b.et_calls.push(crate::et::status::EtCall::Dispose(w as u8));
+    }
+    if kind == 0 {
+        super::effects::weapon_free(b, slot);
     }
     b.records.get_mut(w).set_u32(4, u32::from(after));
     super::bodies::cue_weapons(b, save, slot, 1 << kind);
@@ -165,6 +168,7 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
     let out_present = out != 0xff && b.records.get(usize::from(out)).u8_at(r::IN_BATTLE) != 0;
     if out_present {
         let o = usize::from(out);
+        super::effects::weapon_free(b, o);
         let rec = b.records.get_mut(o);
         for (to, from) in [(0x501, 0x50a), (0x500, 0x509), (0x502, 0x50b)] {
             let v = rec.u8_at(from);

@@ -217,6 +217,7 @@ impl ModelBrowser {
                 cloth: None,
                 point_light: Default::default(),
                 parts_hidden: &[],
+                parts_alpha: &[],
                 path,
                 world: Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
                 parts: Vec::new(),
@@ -241,6 +242,8 @@ impl ModelBrowser {
             let objects = crate::phyre::field::Objects {
                 shadow: None,
                 hidden_map_groups: 0,
+                map_colour: None,
+                map_yiq: ([1.0; 3], [0.0; 3]),
                 map: None,
                 map_poses: &[],
                 texture_animations: None,

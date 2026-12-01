@@ -2,8 +2,8 @@
 //! (791760 → MsSetDeath), the stone queue's breaks (7a2690), and MsVoiceStanby, the battle's end by its phase
 //! (DAT a8e0: 1 running, 2 the end checked, 0x17–0x21 the end's steps; 0x21 the battle is over).
 //!
-//! The music and the screen's fade are the field's ([`FieldCall`]). The streams' and voices' states read idle,
-//! reported once. The system message windows are not drawn (none is ever open).
+//! The music and the screen's fade are the field's ([`FieldCall`]). The streams' states read idle
+//! but for the voice. The system message windows are never open.
 
 use super::commands::{action_request, outcome};
 use super::records::{self as r, Fields};
@@ -79,9 +79,9 @@ pub fn stone_breaks(b: &mut Battle) -> bool {
 }
 
 /// The sound layer's idle tests (SndIsReadStatus, a stub of the original's that is 0; SndGetStreamState;
-/// SndIsReadShoutVoiceStatus) and MsSystemMessageCheck: with no sound layer and no system messages, idle.
+/// SndIsReadShoutVoiceStatus: a shout counts in the frame it starts) and MsSystemMessageCheck (the system's
+/// messages need a development switch: none is ever open).
 fn sounds_and_messages_idle(b: &mut Battle) -> bool {
-    super::natives::gap_once(b, "the end's shout voices and system messages read idle (not ported)");
     !b.globals.voice_stream
 }
 
@@ -100,6 +100,14 @@ fn both_spaces(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
     let owner = if b.system_motions() { Target::BattleScript(0) } else { Target::BattleScript(1) };
     if let Some(w) = scripts::request_exe(scripts, b, owner, 0x89, &targets) {
         scripts::run_until_done(scripts, b, globals, w);
+    }
+}
+
+/// Read step 0x16, done: the battle's start entry (5) in both spaces, then event 0x7c.
+pub fn started(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    both_spaces(scripts, b, globals, 5);
+    if scripts::request(scripts, b, 0, None, 0x7c).is_none() {
+        log::trace!("battle entry 0x7c: no script has it");
     }
 }
 

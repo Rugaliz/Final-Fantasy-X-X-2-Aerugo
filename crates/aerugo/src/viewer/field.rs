@@ -500,6 +500,10 @@ impl FieldView {
             groups.remove_all_but_party();
             event.state.motion_groups = groups;
         }
+        if globals.is_none() && path != FFX_TITLE_EVENT {
+            // A start past the boot event (a save continued, an event opened): what it sets for the rest of the game.
+            event.state.globals.reveal_speed = [2.0; 2];
+        }
         if let Some(g) = globals {
             event.state.globals = g;
         }
@@ -1487,15 +1491,6 @@ impl FieldView {
             }
             None => s.map.as_ref().and_then(|m| m.scene),
         };
-        if frame_snapshot.bodies.actors.iter().any(|a| a.worker >= crate::snapshot::BATTLE_BODIES) {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| {
-                log::error!(
-                    "GAP: a battle's bodies are drawn without their parts' own alphas, the character light's \
-                     colour and their shadows"
-                );
-            });
-        }
         let scene_models = map_model.iter().chain(map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
         let size = ui.available_size();
@@ -1670,7 +1665,13 @@ impl FieldView {
                 k,
                 a.alpha,
                 (a.face.as_deref(), a.face_layers.as_slice()),
-                (a.caster.clone(), a.cloth.clone(), a.parts_hidden.clone(), a.point_light),
+                (
+                    a.caster.clone(),
+                    a.cloth.clone(),
+                    a.parts_hidden.clone(),
+                    a.parts_alpha.clone(),
+                    a.point_light,
+                ),
             ));
         }
         let poses: Vec<_> = paths
@@ -1702,7 +1703,7 @@ impl FieldView {
                         k,
                         alpha,
                         (face, layers),
-                        (caster, cloth, hidden, point_light),
+                        (caster, cloth, hidden, alphas, point_light),
                     ),
                     pose,
                 )| {
@@ -1720,6 +1721,7 @@ impl FieldView {
                         cloth: cloth.as_deref(),
                         point_light: *point_light,
                         parts_hidden: hidden,
+                        parts_alpha: alphas,
                     }
                 },
             )
@@ -1766,6 +1768,8 @@ impl FieldView {
             .collect();
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
+            map_colour: snap.map_colour,
+            map_yiq: snap.map_yiq,
             map: map_model.as_deref().filter(|_| !no_camera),
             map_poses: &geometry.map_poses,
             texture_animations: geometry.texture_animations.as_ref(),

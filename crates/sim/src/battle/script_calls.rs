@@ -2589,27 +2589,24 @@ fn register_more(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 7121(window, n) / 711f(window, n, a, b, c) / 7124(n) / 7120(n, _): the battle's message
-    // windows from its texts (DAT a9b8 / a998; TODrawAMES…, MsSystemMessageOpen).
+    // 7121(window, n) / 711f(window, n, a, b, c) / 7120(n, _) / 7124(n): the battle's message windows from the
+    // system's texts, which only a development switch shows (nothing turns it on): the text number is noted.
     n.register(
         0x7121,
         call(|b, c| {
-            let _n = c.stack.pop_int();
-            let _window = c.stack.pop_int();
-            super::natives::gap_once(b, "the system's message windows (7121, 711f) are not drawn");
+            b.globals.system_text = c.stack.pop_int();
+            c.stack.pop_int();
             int(0)
         }),
     );
     n.register(
         0x711F,
         call(|b, c| {
-            for _ in 0..5 {
+            for _ in 0..3 {
                 c.stack.pop_int();
             }
-            super::natives::gap_once(
-                b,
-                "message windows (89b140, 89b290, MsSystemMessageOpen) are not drawn",
-            );
+            b.globals.system_text = c.stack.pop_int();
+            c.stack.pop_int();
             int(0)
         }),
     );
@@ -2617,22 +2614,15 @@ fn register_more(n: &mut Natives<Battle>) {
         0x7124,
         call(|b, c| {
             let v = c.stack.pop_int();
-            super::natives::gap_once(
-                b,
-                "message windows (89b140, 89b290, MsSystemMessageOpen) are not drawn",
-            );
+            b.globals.system_text = v;
             int(v)
         }),
     );
     n.register(
         0x7120,
         call(|b, c| {
-            let _ = c.stack.pop_int();
-            let _ = c.stack.pop_int();
-            super::natives::gap_once(
-                b,
-                "message windows (89b140, 89b290, MsSystemMessageOpen) are not drawn",
-            );
+            b.globals.system_text = c.stack.pop_int();
+            c.stack.pop_int();
             int(0)
         }),
     );

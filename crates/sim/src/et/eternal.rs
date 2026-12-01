@@ -29,6 +29,8 @@ pub const ET_TEX: u32 = 0x6200_0000;
 pub const ET_BATTLE: u32 = 0x6300_0000;
 /// The models' own ET data (one 1 MiB place each, as they are first used).
 pub const CHR_FILES: u32 = 0x6800_0000;
+/// Where the weapons' ET data go (by slot).
+pub const WEAPON_FILES: u32 = 0x7800_0000;
 /// The engine's particle program table (Aerugo's key for it, as the map effects use).
 const ENGINE_TABLE: u32 = 0x6000_0000;
 /// The instance's hook table (header +0x50: c48d90 in the original).
@@ -477,6 +479,59 @@ impl Machine {
                 k += 1;
             }
         }
+    }
+
+    /// The place of an OEF2 among instance 0's files.
+    pub fn file_slot(&self, file: u32) -> Option<u32> {
+        let e = self.eternal.as_ref()?;
+        (0..16).find(|k| e.space.u32(HEADER + header::FILES + k * 4) == file)
+    }
+
+    /// opu_unit_free_by_oef2 on instance 0: the binds of `file`, its place among the files and its objects.
+    pub fn unit_free(&mut self, file: u32) {
+        let Some(slot) = self.file_slot(file) else { return };
+        let ids: Vec<u32> = self.binds.iter().filter(|b| u32::from(b.file) == slot).map(|b| b.id).collect();
+        for id in ids {
+            self.free_binds(id);
+        }
+        let Some(mut e) = self.eternal.take() else { return };
+        let Eternal { space: m, parts, keys, env, table, render, .. } = &mut *e;
+        let mut paused = false;
+        let mut vu = VuRand::default();
+        let mut crt = crate::field::face::CrtRand::default();
+        let mut host = EternalHost {
+            paused: &mut paused,
+            vu: &mut vu,
+            crt: &mut crt,
+            view: self.view,
+            screen: self.screen,
+            map_id: 0,
+            event: 0,
+        };
+        let mut hooks = EternalHooks { parts, keys, env, table, host: &mut host, render };
+        for k in 0..16 {
+            if m.u32(HEADER + header::FILES + k * 4) == file {
+                m.set_u32(HEADER + header::FILES + k * 4, 0);
+            }
+        }
+        let objects = m.u32(HEADER + header::OBJECTS);
+        for list in [header::RUN_LIST, header::DRAW_LIST, header::LIST_C] {
+            let mut k = 0u32;
+            loop {
+                let i = m.u16(m.u32(HEADER + list) + k * 2) as i16;
+                if i < 0 {
+                    break;
+                }
+                let o = i as u32 * 0x100 + objects;
+                if u32::from(m.u8(o + super::object::FILE)) == slot {
+                    super::ops::prog_off(m, &mut hooks, HEADER, i as u16);
+                    super::ops::draw_off(m, HEADER, i as u16);
+                    continue;
+                }
+                k += 1;
+            }
+        }
+        self.eternal = Some(e);
     }
 
     /// Instance 0's frame final (hook +0x74, 800a30): its third list (opu_main_host(0, 2)).

@@ -35,7 +35,7 @@ pub enum SceneRender {
     /// 5: sky 0x100.
     Sky,
     /// 6: the background colour.
-    Background,
+    Background([f32; 4]),
     /// 7 / 8: draw mask bit 2 on / off.
     DrawMask(bool),
     /// 9: the clut effect (YIQ) from the colour / 256 and the place / 16, on (643b10(1), 643b30(.., 0)).
@@ -127,9 +127,6 @@ pub trait EffectApi: std::fmt::Debug {
     fn blur(&mut self, v: i32);
     /// 0x3e8 (7bc0c0): the screen's shake offsets.
     fn screen_offset(&mut self, x: u32, y: u32);
-    /// op_flash_path3 (7eaad0)(rgba, mode, arg): a screen flash (the remaster's 644d40 and the packet); with magic
-    /// 0x182 the colour is scaled by the mode byte (bit 5: the arg's) / 128.
-    fn screen_flash(&mut self, rgba: [u8; 4], mode: u8, arg: u8);
     /// MagicFile_GetMagicId (9da3b0): the magic file playing (−1 none).
     fn magic_id(&self) -> i32;
     /// ET opcode 39 1: the effect camera taken: the special camera paused (MsBattleSpecialCameraPause(1)), effect
@@ -235,6 +232,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn detach_weapon(&mut self, slot: u8, k: usize) {
         let _ = (slot, k);
         log::error!("GAP: MsDetachWeapon has no engine here");
+    }
+    /// A body's own cloth wind (its heading, pitch and strength), or the scene's again.
+    fn set_cloth_wind(&mut self, _handle: u32, _wind: Option<[f32; 3]>) {}
+    /// MsGetWeaponHandle: the slot's weapon (or its `k`th) body's handle, 0 none.
+    fn weapon_handle(&self, _slot: u8, _k: usize) -> u32 {
+        0
     }
     /// 92eb70: the effect-hide bit of the slot's weapon (MsGetWeaponHandle(slot, 0), Ch_SetHideEffect).
     fn weapon_hide_effect(&mut self, slot: u8, hide: bool) {

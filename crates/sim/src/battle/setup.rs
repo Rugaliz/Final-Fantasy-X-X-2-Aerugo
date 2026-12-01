@@ -159,7 +159,15 @@ pub fn start(
             rec.set_u8(0x509 + k, v);
         }
     }
-    // Read step 10, then 0xb: who is in the battle.
+    // Read step 10: every record's battle facing, toward the other side.
+    for slot in 0..r::FULL_SLOTS {
+        let f = super::places::calc_chr_dir(&b, slot);
+        let rec = b.records.get_mut(slot);
+        rec.set_f32(r::DIRECTION, f);
+        rec.set_f32(r::HOME_DIRECTION, f);
+        rec.set_f32(0x49c, f);
+    }
+    // Then 0xb: who is in the battle.
     b.first_attack = first_attack(&b.records, save, random, FIRST_ATTACK_CHANCE);
     for slot in 0..r::PARTY_SLOTS {
         if b.records.get(slot).u8_at(r::ACTIVE) != 0 {

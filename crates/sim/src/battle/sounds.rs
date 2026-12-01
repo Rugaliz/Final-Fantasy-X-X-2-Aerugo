@@ -407,6 +407,8 @@ const SHOUTS: [[u8; 8]; 8] = [
 
 /// MsSoundStreamPlay: a member's shout, or shout `n` itself with none.
 pub fn shout(b: &mut Battle, member: i32, n: i32) {
+    // (Noted as a stream until the sound layer's next frame.)
+    b.globals.voice_stream = true;
     if member < 0 {
         ask(b, SoundCall::Shout(n as u8));
     } else if let Some(&s) = SHOUTS.get(member as usize).and_then(|l| l.get(n as usize))

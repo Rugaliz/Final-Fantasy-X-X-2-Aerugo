@@ -14,7 +14,7 @@ use aerugo_gfx::game::{
     TargetRef, VertexBinding,
 };
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
-use aerugo_sim::ppp::vfx::{Depth, Mesh, SortMode, ZCorrection, draw_order};
+use aerugo_sim::ppp::vfx::{Depth, Flash, Mesh, SortMode, ZCorrection, draw_order};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
 
@@ -334,6 +334,12 @@ impl VfxRenderer {
         out.frame_shown = meshes.iter().filter_map(|m| m.distortion).next_back().map(|d| d.mode);
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
+            if let Some(flash) = mesh.flash {
+                let draw =
+                    self.flash_draw(vfs, renderer, programs, flash, viewport, anisotropy, transient, missing);
+                out.effects.extend(draw.map(|d| GameOp::Draw(Box::new(d))));
+                continue;
+            }
             let Some(path) = self.effect_path(vfs, mesh.properties) else {
                 missing.push(format!("vfx shader for properties {:#x}", mesh.properties));
                 continue;
@@ -422,6 +428,41 @@ impl VfxRenderer {
         }
         out
     }
+    /// A screen flash over everything drawn so far.
+    #[allow(clippy::too_many_arguments)]
+    fn flash_draw(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        flash: Flash,
+        viewport: [f32; 6],
+        anisotropy: f32,
+        transient: &mut Vec<u8>,
+        missing: &mut Vec<String>,
+    ) -> Option<GameDraw> {
+        if flash.rgba[3] == 0.0 {
+            return None;
+        }
+        let path = format!("{SHADERS}/d3d11/screenfade.fx.phyre");
+        let pass = match flash.blend {
+            2 => "ScreenFadeAdditive",
+            0x10 => "ScreenFadeSubtract",
+            _ => "ScreenFade",
+        };
+        let key = ProgramKey { cluster: path.clone(), pass: pass.into(), shader: 0, index: 0 };
+        let p = programs.get(vfs, renderer, &key)?;
+        let seg = aerugo_sim::ppp::vfx::Segment {
+            positions: vec![[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            indices: vec![0, 1, 2, 3, 2, 1],
+            ..Default::default()
+        };
+        let value = |name: &str| (name == "ScreenFadeColor").then(|| Value::Floats(flash.rgba.to_vec()));
+        let sampler = super::model::d3d_sampler(&linear_sampler(false), anisotropy);
+        self.segment_draw(&path, &p, &seg, None, sampler, &value, viewport, transient, missing)
+    }
+
     /// One segment's draw with `p` (the vertex streams the program takes, its constants by `value`, the
     /// texture and the effect material's samplers).
     #[allow(clippy::too_many_arguments)]

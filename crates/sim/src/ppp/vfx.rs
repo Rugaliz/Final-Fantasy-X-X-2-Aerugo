@@ -103,6 +103,54 @@ pub enum Motion {
     Vertices,
 }
 
+/// A screen flash: its colour and its blend (the shader properties' blend bits).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flash {
+    pub rgba: [f32; 4],
+    pub blend: u32,
+}
+
+impl Flash {
+    /// op_flash_path3's flash: `mode` names the blend; with its bit 5 the alpha is `arg`. Magic 0x182 scales the
+    /// colour by the alpha.
+    pub fn new(mut rgba: [u8; 4], mode: u8, arg: u8, magic: Option<u32>) -> Flash {
+        if mode & 0x20 != 0 {
+            rgba[3] = arg;
+        }
+        if magic == Some(0x182) {
+            let k = f32::from(rgba[3]) * 0.007_812_5;
+            for c in &mut rgba[..3] {
+                *c = (k * f32::from(*c)).round_ties_even() as i32 as u8;
+            }
+        }
+        Flash {
+            rgba: rgba.map(|c| f32::from(c) * 0.007_812_5),
+            blend: crate::ppp::programs::blend_state(mode & !0x20),
+        }
+    }
+
+    /// Its place among the frame's effects: with the unsorted ones.
+    pub fn mesh(self, finals: bool) -> Mesh {
+        Mesh {
+            ref_index: 0,
+            object: 0,
+            properties: 0,
+            world: crate::chr::elements::IDENTITY,
+            z_matrix: None,
+            depth: Depth::Unsorted,
+            finals,
+            flash: Some(self),
+            segments: Vec::new(),
+            dim: false,
+            z_correction: None,
+            camera_fadeout: None,
+            distortion: None,
+            life: 0,
+            motion: Motion::Vertices,
+        }
+    }
+}
+
 /// One render entry's geometry for this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
@@ -126,6 +174,8 @@ pub struct Mesh {
     pub camera_fadeout: Option<f32>,
     /// Present when its texture is a copy of the frame.
     pub distortion: Option<Distortion>,
+    /// Not a mesh: the whole frame as it stands here takes a colour.
+    pub flash: Option<Flash>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
@@ -511,17 +561,16 @@ pub fn model_files(
             let mut t = Texture::from_words(m.u32(packet + 8), m.u32(packet + 0xc));
             if matches!(kind, 2 | 6) && s.magic == 0x122 && matches!(t.page, 0x3680 | 0x3420) {
                 t.page = 0x3a00;
-            } else if matches!(kind, 2 | 6) && s.magic != 0x122 && t.page >= 0x3f00 {
-                static ONCE: std::sync::Once = std::sync::Once::new();
-                ONCE.call_once(|| {
-                    log::error!(
-                        "GAP: an effect model names texture page {:#x}: a monster's own effect textures are not \
-                         ported",
-                        t.page
-                    );
-                });
             }
-            if t.is_frame_buffer() { None } else { Some(find(t)?) }
+            let own = matches!(kind, 2 | 6) && s.magic != 0x122;
+            let own = own.then(|| lookup.body_file(packet, t.page)).flatten();
+            if own.is_some() {
+                own
+            } else if t.is_frame_buffer() {
+                None
+            } else {
+                Some(find(t)?)
+            }
         } else if kind == 0 && s.map_id == 0x25b0 && m.u16(model + 0x10) == 0x96 {
             Some(find(Texture { page: 0x271a, format: 0x13, width: 0x80, height: 0x80 })?)
         } else {
@@ -775,6 +824,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         z_matrix,
         depth,
         finals: false,
+        flash: None,
         segments: Vec::new(),
         dim,
         z_correction: None,
@@ -882,14 +932,11 @@ pub fn shape_entry(
             t.page = 0x3721;
         }
         if (t.page, t.format) != last {
-            if t.page >= 0x3f00 {
-                log::error!(
-                    "GAP: shape {shape:#x} names texture page {:#x}: the remaster's named texture lookup is not ported",
-                    t.page
-                );
-            }
             texture = Some(t);
-            file = Some(lookup.file_of(t, s.map_part)?);
+            file = match lookup.body_file(shape, t.page) {
+                Some(own) => Some(own),
+                None => Some(lookup.file_of(t, s.map_part)?),
+            };
             last = (t.page, t.format);
         }
     }
@@ -1141,6 +1188,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             z_matrix: None,
             depth,
             finals: false,
+            flash: None,
             dim,
             z_correction,
             camera_fadeout: None,
@@ -1176,16 +1224,14 @@ pub fn shape_field_entry(
     }
     let first = shape_frame_pieces(m, shape, 0);
     let texture = Texture::from_words(m.u32(first + 0x10), m.u32(first + 0x14));
-    if texture.page >= 0x3f00 {
-        log::error!(
-            "GAP: shape field {shape:#x} names texture page {:#x}: the remaster's named texture lookup is not ported",
-            texture.page
-        );
-    }
     let mut file = None;
     for f in 0..(m.u16(shape + 6) as i16).max(0) as u32 {
         let p = shape_frame_pieces(m, shape, f);
-        let found = lookup.file_of(Texture::from_words(m.u32(p + 0x10), m.u32(p + 0x14)), s.map_part)?;
+        let t = Texture::from_words(m.u32(p + 0x10), m.u32(p + 0x14));
+        let found = match lookup.body_file(shape, t.page) {
+            Some(own) => own,
+            None => lookup.file_of(t, s.map_part)?,
+        };
         file = file.or(Some(found));
     }
     Some(ShapeEntry { groups: vec![properties], texture: Some(texture), file })
@@ -1285,6 +1331,7 @@ pub fn shape_field(
         z_matrix: None,
         depth,
         finals: false,
+        flash: None,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -1320,6 +1367,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         z_matrix: None,
         depth: Depth::Unsorted,
         finals: false,
+        flash: None,
         segments,
         dim: false,
         z_correction: None,
@@ -1734,6 +1782,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         z_matrix: None,
         depth: Depth::At(depth),
         finals: false,
+        flash: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,

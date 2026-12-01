@@ -251,6 +251,9 @@ pub struct SceneSnapshot {
     pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
+    /// The map's colour scale and clut effect.
+    pub map_colour: Option<[f32; 3]>,
+    pub map_yiq: ([f32; 3], [f32; 3]),
     /// The map a running battle is fought on when it is not the field's (its model and 2D layers).
     pub battle_map: Option<(String, Option<String>)>,
     /// The scene's map id and event number, and the story progress (the save image's u16 at 0xbec).
@@ -284,6 +287,8 @@ impl SceneSnapshot {
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
             hidden_map_groups: st.hidden_map_groups,
+            map_colour: st.map_colour,
+            map_yiq: st.map_yiq.value(),
             battle_map: st.battle_map.clone(),
             map_id: st.map_id,
             event: u32::from(st.scene.unwrap_or(0)),
@@ -333,6 +338,8 @@ pub struct BodySnapshot {
     pub cloth: Option<Arc<aerugo_sim::chr::cloth::ClothDraw>>,
     /// The model's parts hidden (Ch_ModelSetHide), by PS2 part.
     pub parts_hidden: Vec<bool>,
+    /// The parts' own alphas (none set past the last).
+    pub parts_alpha: Vec<f32>,
     /// What it takes from the effects' point lights.
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
 }
@@ -362,7 +369,10 @@ impl BodiesSnapshot {
         // Alpha 0 (native 5033) hides a character as the original does.
         for (w, a) in st.actors.iter().enumerate().filter(|(_, a)| a.visible && a.color[3].value > 0.0) {
             let (Some(id), Some(path)) = (a.model, a.model_path(event.game)) else { continue };
-            let caster = caster_source(st, w, id, path.as_str(), a.shade.value);
+            let caster = st.chrs.get(w).and_then(Option::as_ref).and_then(|ch| {
+                let root = st.chr_frames.get(w).and_then(Option::as_ref).map(|f| &f.world);
+                caster_source(ch, root, st.map_id, w, id, path.as_str(), a.shade.value)
+            });
             // A body hung on another (a ball in a hand) takes the character engine's world matrix.
             let hung =
                 st.chrs.get(w).and_then(Option::as_ref).is_some_and(|c| c.u32(aerugo_sim::chr::PARENT) != 0);
@@ -401,6 +411,7 @@ impl BodiesSnapshot {
                     world: Some(engine_world(&world, optpos)),
                     cloth: None,
                     parts_hidden: held.parts_hidden.clone(),
+                    parts_alpha: Vec::new(),
                     point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                     path,
                 });
@@ -424,6 +435,7 @@ impl BodiesSnapshot {
                 world,
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
+                parts_alpha: Vec::new(),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 path,
             });
@@ -458,6 +470,9 @@ impl BodiesSnapshot {
             };
             let id = body.model;
             let Some(path) = aerugo_sim::field::model_path(event.game, id) else { continue };
+            let shade = ch.f32(0x360) * ch.f32(0x36c);
+            let root = body.frame.as_ref().map(|f| &f.world);
+            let caster = caster_source(ch, root, st.map_id, BATTLE_BODIES + slot, id, &path, shade);
             actors.push(BodySnapshot {
                 worker: BATTLE_BODIES + slot,
                 pos: ch.pos(),
@@ -467,17 +482,18 @@ impl BodiesSnapshot {
                 scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
                 event_motion: false,
                 shade_from_ground: false,
-                shade: ch.f32(0x360) * ch.f32(0x36c),
+                shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
                     .map(|(own, set)| ch.f32(own) * ch.f32(set)),
                 alpha: ch.f32(0x354).min(1.0),
                 rig: st.model_rigs.get(&id).cloned().flatten(),
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: Vec::new(),
-                caster: None,
+                caster,
                 world,
                 cloth: body.cloth_draw.clone(),
                 parts_hidden: body.part_hidden.clone(),
+                parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),
                 point_light: body.point_light,
                 path,
             });
@@ -495,16 +511,25 @@ pub const BATTLE_BODIES: usize = 0x1_0000;
 /// Ids that never cast a shadow.
 const NO_SHADOW: [u16; 9] = [0x106a, 0x106d, 0x1077, 0x1088, 0x1083, 0x1089, 0x108c, 0x109f, 0x3016];
 
-/// A character's shadow-manager values when it casts this frame: in use and shown (+0x198 bit 0x10), not in
+/// A character's shadow-manager values when it casts this frame: in use and shown, not in
 /// motion modes 2 or 3, its shadow type (+0x183, after the hand-off's per-model rules for this map) 1 or 3,
 /// and not one of the ids that never cast. The scale is the root's second column's length × 1000.
-fn caster_source(st: &FieldState, w: usize, id: u16, path: &str, shade: f32) -> Option<CasterSource> {
-    let ch = st.chrs.get(w)?.as_ref()?;
-    if ch.u8(2) == 0 || ch.u32(0x198) & 0x10 == 0 || matches!(ch.u8(0x186), 2 | 3) || NO_SHADOW.contains(&id)
-    {
+fn caster_source(
+    ch: &aerugo_sim::chr::Chr,
+    root: Option<&[f32; 16]>,
+    map: u32,
+    key: usize,
+    id: u16,
+    path: &str,
+    shade: f32,
+) -> Option<CasterSource> {
+    // (The hand-off notes as shown each frame a body in use with no hide bit, not held back by its flags and not
+    // wholly transparent.)
+    let shown =
+        ch.u8(0x180) == 0 && ch.u32(0x198) & 0x20 == 0 && ch.u32(0x194) & 0x2000 == 0 && ch.f32(0x354) != 0.0;
+    if ch.u8(2) == 0 || !shown || matches!(ch.u8(0x186), 2 | 3) || NO_SHADOW.contains(&id) {
         return None;
     }
-    let map = st.map_id;
     let mut kind = ch.u8(0x183);
     let model = ch.u16(0);
     if matches!(model, 0x5009 | 0x500a | 0x501d | 0x5034 | 0x5055 | 0x5056)
@@ -516,13 +541,13 @@ fn caster_source(st: &FieldState, w: usize, id: u16, path: &str, shade: f32) -> 
     if kind != 1 && kind != 3 {
         return None;
     }
-    let root = st.chr_frames.get(w).cloned().flatten()?.world;
+    let root = root?;
     let scale = (((f64::from(root[4]) * f64::from(root[4]) + f64::from(root[5]) * f64::from(root[5]))
         + f64::from(root[6]) * f64::from(root[6]))
     .sqrt()
         * 1000.0) as f32;
     let name = path.rsplit('/').next()?.split('.').next()?.to_owned();
-    Some(CasterSource { key: w, name, id, scale, ground: ch.f32(0x16c), shade })
+    Some(CasterSource { key, name, id, scale, ground: ch.f32(0x16c), shade })
 }
 
 /// What the field shows at one tick: each actor's position and heading, and the camera.

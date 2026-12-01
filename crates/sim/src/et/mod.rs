@@ -14,6 +14,7 @@ pub mod ops;
 pub mod plane;
 pub mod radial_lines;
 pub mod status;
+pub mod trail;
 
 use crate::ppp::Space;
 use crate::ppp::sdk::EffectApi;
@@ -186,6 +187,8 @@ pub enum Final {
     Instance(u16),
     /// The battle transition's faces (instance 0).
     BrokenScreen { work: u32, pc: u32, face: broken_screen::Face },
+    /// A screen flash of an object's colour (`eternal`: of instance 0).
+    Flash { eternal: bool, obj: u32, pc: u32 },
 }
 
 /// The machine's state beside the address space.
@@ -258,6 +261,14 @@ pub struct Machine {
     pub camera_limit: i16,
     /// DAT 0119fef8: the weapons' after-image counters (four).
     pub weapon_counters: [u8; 4],
+    /// The background colour from before the effects set theirs.
+    pub kept_background: Option<[i32; 4]>,
+    /// The texture places the bodies' own ET data took.
+    pub monster_places: [u8; 8],
+    /// The weapons' own ET data (instance 0's addresses), the slots that hold them, how far each glows.
+    pub weapon_files: [u32; 4],
+    pub weapon_slots: [u8; 4],
+    pub weapon_glow: [i8; 4],
     /// The ET's frame finals (op_func_final_set lists 0 / 0x20 / 0x40 / 0x60 at DAT 011a0960 / 011a09e0, 32 each):
     /// the instance whose third list runs (hook +0x74: opu_main_host(slot, 2)) once after the draw.
     pub finals: [Vec<Final>; 4],
@@ -267,6 +278,8 @@ pub struct Machine {
     pub motion_blur: Option<i16>,
     /// The screen fades and the radial blur the objects asked for this frame; the draw kinds met with no port.
     pub fades: Vec<([f32; 4], u32)>,
+    /// The screen flashes asked for this frame, and whether by its finals.
+    pub flashes: Vec<(crate::ppp::vfx::Flash, bool)>,
     pub radial_blur: draw::RadialBlur,
     pub radial_lines: radial_lines::RadialLines,
     pub kinds_seen: Vec<u8>,
@@ -311,6 +324,11 @@ impl Default for Machine {
             chr_files: Vec::new(),
             bind_effects_off: false,
             weapon_counters: [0; 4],
+            kept_background: None,
+            monster_places: [0; 8],
+            weapon_files: [0; 4],
+            weapon_slots: [0xff; 4],
+            weapon_glow: [0; 4],
             inside_eternal: false,
             camera_limit: 0,
             orgs: Vec::new(),
@@ -321,6 +339,7 @@ impl Default for Machine {
             motion_blur: None,
             battle_ready: false,
             fades: Vec::new(),
+            flashes: Vec::new(),
             radial_blur: draw::RadialBlur::default(),
             radial_lines: radial_lines::RadialLines::default(),
             kinds_seen: Vec::new(),
@@ -405,6 +424,14 @@ impl Machine {
     /// once (its count of 1 used up).
     pub fn take_finals(&mut self) -> Vec<Final> {
         self.finals.iter_mut().flat_map(std::mem::take).collect()
+    }
+
+    /// A frame final's screen flash over instance 0's object.
+    pub fn eternal_flash(&mut self, obj: u32, pc: u32) {
+        if let Some(e) = &self.eternal {
+            let f = ops::final_flash(&e.space, obj, pc, None);
+            self.flashes.push((f, true));
+        }
     }
 
     /// 7fe920: every bind of `id` freed (−1, no owner, one target of its own, flags and file cleared).

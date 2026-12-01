@@ -128,6 +128,14 @@ impl Machine {
                     let blend = crate::ppp::programs::blend_state(d.m.u8(obj + 0xa8));
                     self.fades.push((c, blend));
                 }
+                5 => {
+                    let m = &*d.m;
+                    let colours = [m.u32(obj + 0xc8), m.u32(obj + 0xa8)];
+                    let offset = ops::ftol(m.f32(obj + 0x44));
+                    let blend = m.u16(obj + 0xc2) as u8;
+                    let trail = super::trail::draw(m, m.u32(obj + 0xbc), offset, colours, blend);
+                    d.out.extend(trail.map(|t| RenderCall::Trail(Box::new(t))));
+                }
                 7 => self.draw_radial_blur(&mut d, obj),
                 9 => self.draw_sprites(&mut d, obj),
                 kind => {
@@ -659,7 +667,16 @@ impl Machine {
                 pc + 4
             }
             24 => {
-                log::error!("GAP: ET sprite command 24 (the weapons' counters) is not ported");
+                // The glow of the body's weapon up, or down with the word's first bit.
+                let up = word & 0x1000 == 0;
+                let i = self.weapon_index(body);
+                // (Without one, the place before the table.)
+                let was = i.map_or(self.weapon_counters[3] as i8, |i| self.weapon_glow[i]);
+                let now = if up { was.saturating_add(1) } else { (i32::from(was) - 1).max(0) as i8 };
+                match i {
+                    Some(i) => self.weapon_glow[i] = now,
+                    None => self.weapon_counters[3] = now as u8,
+                }
                 pc + 2
             }
             25 => {

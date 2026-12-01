@@ -596,6 +596,8 @@ pub enum RenderCall {
     Sprite(Box<SpriteDraw>),
     ShapeField(Box<ShapeFieldDraw>),
     Threads(Box<ThreadsDraw>),
+    /// A weapon's trail.
+    Trail(Box<crate::et::trail::TrailDraw>),
     /// A point light for the characters.
     PointLight(crate::field::point_lights::Request),
     /// What follows is the map effect's of this index.

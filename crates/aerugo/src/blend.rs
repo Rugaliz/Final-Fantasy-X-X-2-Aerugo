@@ -288,6 +288,7 @@ mod tests {
             z_matrix: None,
             depth: aerugo_sim::ppp::vfx::Depth::Unsorted,
             finals: false,
+            flash: None,
             segments: vec![seg],
             dim: false,
             z_correction: None,
