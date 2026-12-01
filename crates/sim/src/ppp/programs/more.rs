@@ -567,7 +567,14 @@ fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
             2 => mul(&r.world, &mul(&offset, &mul(&r.frame, &placed))),
             _ => facing,
         });
-        sprites.push(crate::ppp::FieldSprite { frame, colour, matrix, work_matrix });
+        sprites.push(crate::ppp::FieldSprite {
+            frame,
+            colour,
+            matrix,
+            work_matrix,
+            slot: i,
+            age: r.m.u32(p + 8),
+        });
     }
     let pieces = shape.wrapping_add(r.m.u16(shape + 0x10) as i16 as i32 as u32);
     let create = super::blend_state(r.m.u8(pieces.wrapping_add(r.m.u32(pieces + 4)) + 4));

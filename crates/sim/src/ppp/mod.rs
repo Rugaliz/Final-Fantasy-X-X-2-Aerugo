@@ -429,6 +429,8 @@ pub struct ShapeDraw {
     pub create: Option<u32>,
     /// Drawn through the remaster's third path (pppDrawShape) rather than the plain one (pppDrawShapeX).
     pub path3: bool,
+    /// How old the thing drawn is, when it is one of a field's sprites (a younger one took its place).
+    pub age: u32,
 }
 
 /// A sprite a driver keeps and draws itself through the engine's shape entries (effect 688's rising sprites):
@@ -462,6 +464,9 @@ pub struct FieldSprite {
     /// Its draw matrix, and the work matrix the field's key asks for.
     pub matrix: crate::chr::elements::Mat,
     pub work_matrix: Option<crate::chr::elements::Mat>,
+    /// Which of the field's sprites it is, and how old (a younger one took its place).
+    pub slot: u32,
+    pub age: u32,
 }
 
 /// A shape field's draw (pppDrawShapeField): every live sprite's frame of the field's shape, all in the one
@@ -604,6 +609,10 @@ pub enum RenderCall {
     Destroy {
         object: u32,
         ref_index: u32,
+    },
+    /// The object starts its life again.
+    Restart {
+        object: u32,
     },
     /// The map texture animation `id` steps to its next frame (the remaster swaps the texture).
     TextureStep {
@@ -1017,6 +1026,7 @@ impl Part {
             if !self.drained && (r.m.u32(def + 0x1c) as i32) <= age as i32 {
                 r.m.set_u32(o + 0xc, r.m.u32(def + 0x18));
                 init_slots(r, o, |pg| pg.restart);
+                r.render.push(RenderCall::Restart { object: o });
                 link = Some(o);
             } else {
                 let end = r.m.u32(def + 0x14);

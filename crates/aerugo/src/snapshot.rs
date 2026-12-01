@@ -177,6 +177,40 @@ impl GeometrySnapshot {
     }
 }
 
+impl GeometrySnapshot {
+    /// The moving objects and the effects `t` of the way from where they were a step ago.
+    pub fn blended_from(&self, prev: &GeometrySnapshot, t: f32) -> GeometrySnapshot {
+        GeometrySnapshot {
+            map_poses: crate::blend::objects(&prev.map_poses, &self.map_poses, t),
+            texture_animations: self.texture_animations.clone(),
+            vfx: Arc::new(crate::blend::effects(&prev.vfx, &self.vfx, t)),
+            magic: self.magic,
+        }
+    }
+}
+
+impl SceneSnapshot {
+    /// The camera's lens and roll and the screen's fades `t` of the way from a step ago's.
+    pub fn blend_from(&mut self, prev: &SceneSnapshot, t: f32) {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        // (A lens set anew, or a roll.)
+        let near = |a: f32, b: f32| (b - a).abs() <= 0.2 * a.abs().min(b.abs());
+        if near(prev.screen_distance, self.screen_distance) {
+            self.screen_distance = mix(prev.screen_distance, self.screen_distance);
+        }
+        if (self.roll - prev.roll).abs() <= CAMERA_TURN {
+            self.roll = mix(prev.roll, self.roll);
+        }
+        if prev.fades.len() == self.fades.len() {
+            for ((a, from), (b, to)) in prev.fades.iter().zip(&mut self.fades) {
+                if from == to {
+                    *b = std::array::from_fn(|k| mix(a[k], b[k]));
+                }
+            }
+        }
+    }
+}
+
 /// The scene's settings of a step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneSnapshot {
@@ -493,10 +527,8 @@ fn blend_joint(a: [f32; 9], b: [f32; 9], t: f32) -> [f32; 9] {
 }
 
 fn blend_matrix(a: &[f32; 16], b: &[f32; 16], t: f32) -> [f32; 16] {
-    let parts = |m: &[f32; 16]| glam::Mat4::from_cols_array(m).to_scale_rotation_translation();
-    let ((s0, r0, p0), (s1, r1, p1)) = (parts(a), parts(b));
-    glam::Mat4::from_scale_rotation_translation(s0.lerp(s1, t), r0.slerp(r1, t), p0.lerp(p1, t))
-        .to_cols_array()
+    let m = glam::Mat4::from_cols_array;
+    crate::blend::matrix(&m(a), &m(b), t, std::f32::consts::PI).to_cols_array()
 }
 
 impl BodySnapshot {

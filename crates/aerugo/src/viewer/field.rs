@@ -1544,6 +1544,16 @@ impl FieldView {
         let view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
         let blended = previous.map(|p| bodies.blended_from(&p.bodies, alpha));
         let bodies = blended.as_ref().unwrap_or(bodies);
+        // (Another map's objects and effects are not the ones of a step ago.)
+        let previous =
+            previous.filter(|p| p.scene.map_id == snap.map_id && p.scene.battle_map == snap.battle_map);
+        let blended = previous.map(|p| geometry.blended_from(&p.geometry, alpha));
+        let geometry = blended.as_ref().unwrap_or(geometry);
+        let mut blended = snap.clone();
+        if let Some(p) = previous {
+            blended.blend_from(&p.scene, alpha);
+        }
+        let snap = &blended;
         let (cam_eye, cam_focus) = (view.eye, view.focus);
         // The game screen shows the scene's camera; the orbit camera only stands in until a script sets one.
         if self.game {

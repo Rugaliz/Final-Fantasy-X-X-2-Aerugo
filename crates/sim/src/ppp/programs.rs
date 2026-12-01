@@ -2261,6 +2261,7 @@ fn draw_shape_one(r: &mut Run, o: u32, key: u32, rf: u32, path3: bool) {
         work_matrix: (work != 0).then(|| get_mat(r, work)),
         create,
         path3,
+        age: 0,
     };
     r.render.push(super::RenderCall::Shape(Box::new(draw)));
     shape_step(r, a, key, shape, rec);
@@ -2538,6 +2539,7 @@ fn ke_lns_fls(r: &mut Run, o: u32, key: u32, rf: u32) {
         work_matrix: None,
         create: Some(blend_state(blend) | 0x800),
         path3: false,
+        age: 0,
     };
     r.render.push(super::RenderCall::Shape(Box::new(draw)));
 }
@@ -2721,6 +2723,8 @@ fn tail2_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
             colour: packed,
             matrix,
             work_matrix: None,
+            slot: draw.sprites.len() as u32,
+            age: 0,
         });
     };
     if r.m.u8(key + 0x22) != 0 {
@@ -2924,7 +2928,15 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
             matrix[12 + c] = (d(camera[12 + c]) + d(xyz)) as f32;
         }
         let packed = colour.map(|c| c.round_ties_even() as i32 as u8);
-        draw.sprites.push(super::FieldSprite { frame, colour: packed, matrix, work_matrix: None });
+        let slot = draw.sprites.len() as u32;
+        draw.sprites.push(super::FieldSprite {
+            frame,
+            colour: packed,
+            matrix,
+            work_matrix: None,
+            slot,
+            age: 0,
+        });
     };
     if r.m.u8(key + 0x1d) != 0 {
         place_copy(&mut draw, colour, scale, point);
@@ -3212,10 +3224,18 @@ fn draw_field_sprites(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, entry: u32
                 work_matrix,
                 create: Some(blend_state(first_blend(r, frame))),
                 path3: false,
+                age: r.m.u32(p + 8),
             };
             r.render.push(super::RenderCall::Shape(Box::new(draw)));
         } else {
-            sprites.push(super::FieldSprite { frame, colour, matrix, work_matrix });
+            sprites.push(super::FieldSprite {
+                frame,
+                colour,
+                matrix,
+                work_matrix,
+                slot: i,
+                age: r.m.u32(p + 8),
+            });
         }
     }
     if separate {

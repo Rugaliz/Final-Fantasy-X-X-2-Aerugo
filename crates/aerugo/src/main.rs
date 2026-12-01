@@ -2,6 +2,7 @@
 
 mod app;
 mod assets;
+mod blend;
 mod cli;
 #[cfg(test)]
 mod gameshot;

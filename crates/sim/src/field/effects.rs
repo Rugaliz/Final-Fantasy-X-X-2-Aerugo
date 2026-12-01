@@ -57,6 +57,14 @@ pub struct ShapeEntries {
     shapes: std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
     models: std::collections::BTreeMap<(u32, u32), ModelEntry>,
     threads: std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
+    /// The lives of the things drawn, numbered at their first draw.
+    lives: std::collections::BTreeMap<ShapeKey, u64>,
+}
+
+/// The number of a new life: no other has it, of whatever effect.
+fn new_life() -> u64 {
+    static LIVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    LIVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl ShapeEntries {
@@ -74,121 +82,164 @@ impl ShapeEntries {
         alpha_scale: &mut f32,
     ) {
         use crate::ppp::RenderCall;
+        let mut scene = *scene;
+        for c in calls {
+            let before = vfx.len();
+            self.draw(vfx, space, c, &mut scene, textures, alpha_scale);
+            let key = match c {
+                RenderCall::Model(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::ShapeField(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Distort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
+                RenderCall::Destroy { object, ref_index } => {
+                    self.lives.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
+                    continue;
+                }
+                RenderCall::SpriteRelease { index, shape } => {
+                    self.lives.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
+                    continue;
+                }
+                RenderCall::Restart { object } => {
+                    self.lives
+                        .retain(|k, _| !matches!(k, ShapeKey::Program { object: o, .. } if o == object));
+                    continue;
+                }
+                _ => continue,
+            };
+            if vfx.len() > before {
+                let life = *self.lives.entry(key).or_insert_with(new_life);
+                vfx[before..].iter_mut().for_each(|m| m.life = life);
+            }
+        }
+    }
+
+    /// One call's meshes.
+    fn draw(
+        &mut self,
+        vfx: &mut Vec<crate::ppp::vfx::Mesh>,
+        space: &crate::ppp::Space,
+        c: &crate::ppp::RenderCall,
+        scene: &mut crate::ppp::vfx::Scene,
+        textures: &crate::ppp::textures::Lookup,
+        alpha_scale: &mut f32,
+    ) {
+        use crate::ppp::RenderCall;
         use crate::ppp::vfx::{
             ShapeInput, model, model_alpha_scale, model_distortion, model_files, shape, shape_distortion,
             shape_entry, shape_field, shape_field_entry, threads, threads_entry,
         };
         use std::collections::btree_map::Entry;
-        let mut scene = *scene;
-        for c in calls {
-            let (key, input) = match c {
-                RenderCall::MapEffect(i) => {
-                    scene.map_part = Some(*i);
-                    continue;
+        let (key, input) = match c {
+            RenderCall::MapEffect(i) => {
+                scene.map_part = Some(*i);
+                return;
+            }
+            RenderCall::Model(d) => {
+                let key = (d.object, d.ref_index);
+                if self.models.get(&key).is_none_or(|e| e.model != d.model) {
+                    let Some(files) = model_files(space, d, scene, textures) else { return };
+                    self.models.insert(key, ModelEntry { model: d.model, files });
                 }
-                RenderCall::Model(d) => {
-                    let key = (d.object, d.ref_index);
-                    if self.models.get(&key).is_none_or(|e| e.model != d.model) {
-                        let Some(files) = model_files(space, d, &scene, textures) else { continue };
-                        self.models.insert(key, ModelEntry { model: d.model, files });
+                *alpha_scale = model_alpha_scale(space, d, scene);
+                let files = &self.models[&key].files;
+                for mut mesh in model(space, d, scene) {
+                    for (seg, file) in mesh.segments.iter_mut().zip(files) {
+                        seg.file.clone_from(file);
                     }
-                    *alpha_scale = model_alpha_scale(space, d, &scene);
-                    let files = &self.models[&key].files;
-                    for mut mesh in model(space, d, &scene) {
-                        for (seg, file) in mesh.segments.iter_mut().zip(files) {
-                            seg.file.clone_from(file);
-                        }
-                        vfx.push(mesh);
+                    vfx.push(mesh);
+                }
+                return;
+            }
+            RenderCall::ShapeField(d) => {
+                let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
+                let entry = match self.shapes.entry(key) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(v) => {
+                        let Some(e) = shape_field_entry(space, d.shape, d.create, scene, textures) else {
+                            return;
+                        };
+                        v.insert(e)
                     }
-                    continue;
+                };
+                vfx.extend(shape_field(space, d, entry, scene, *alpha_scale));
+                return;
+            }
+            RenderCall::Distort(d) => {
+                vfx.extend(model_distortion(space, d, scene));
+                return;
+            }
+            RenderCall::ShapeDistort(d) => {
+                vfx.push(shape_distortion(d, scene));
+                return;
+            }
+            // An emitter's first draw only makes its entry.
+            RenderCall::Threads(d) => {
+                if let Some(entry) = self.threads.get(&(d.object, d.ref_index)) {
+                    vfx.extend(threads(d, entry, scene));
+                } else {
+                    self.threads.insert((d.object, d.ref_index), threads_entry(d));
                 }
-                RenderCall::ShapeField(d) => {
-                    let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
-                    let entry = match self.shapes.entry(key) {
-                        Entry::Occupied(e) => e.into_mut(),
-                        Entry::Vacant(v) => {
-                            let Some(e) = shape_field_entry(space, d.shape, d.create, &scene, textures)
-                            else {
-                                continue;
-                            };
-                            v.insert(e)
-                        }
-                    };
-                    vfx.extend(shape_field(space, d, entry, &scene, *alpha_scale));
-                    continue;
+                return;
+            }
+            // Both shape programs' draws (pppDrawShape's own set-up included) end in the same entry
+            // update.
+            RenderCall::Shape(d) => {
+                let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
+                let input = ShapeInput {
+                    key: (d.object, d.ref_index),
+                    shape: d.shape,
+                    frame: d.frame,
+                    flags: d.flags,
+                    colour: d.colour,
+                    matrix: d.matrix,
+                    work_matrix: d.work_matrix,
+                    create: d.create.unwrap_or(0),
+                    age: d.age,
+                };
+                if d.create.is_none() && !self.shapes.contains_key(&key) {
+                    return;
                 }
-                RenderCall::Distort(d) => {
-                    vfx.extend(model_distortion(space, d, &scene));
-                    continue;
-                }
-                RenderCall::ShapeDistort(d) => {
-                    vfx.push(shape_distortion(d, &scene));
-                    continue;
-                }
-                // An emitter's first draw only makes its entry.
-                RenderCall::Threads(d) => {
-                    if let Some(entry) = self.threads.get(&(d.object, d.ref_index)) {
-                        vfx.extend(threads(d, entry, &scene));
-                    } else {
-                        self.threads.insert((d.object, d.ref_index), threads_entry(d));
-                    }
-                    continue;
-                }
-                // Both shape programs' draws (pppDrawShape's own set-up included) end in the same entry
-                // update.
-                RenderCall::Shape(d) => {
-                    let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
-                    let input = ShapeInput {
-                        key: (d.object, d.ref_index),
-                        shape: d.shape,
-                        frame: d.frame,
-                        flags: d.flags,
-                        colour: d.colour,
-                        matrix: d.matrix,
-                        work_matrix: d.work_matrix,
-                        create: d.create.unwrap_or(0),
-                    };
-                    if d.create.is_none() && !self.shapes.contains_key(&key) {
-                        continue;
-                    }
-                    (key, input)
-                }
-                RenderCall::Sprite(d) => (
-                    ShapeKey::Sprite { index: d.index, shape: d.shape },
-                    ShapeInput {
-                        key: (d.shape, d.index),
-                        shape: d.shape,
-                        frame: u32::from(d.frame),
-                        flags: (d.param_flags >> 16) as u16,
-                        colour: d.colour,
-                        matrix: d.matrix,
-                        work_matrix: d.work_matrix,
-                        create: d.create,
-                    },
-                ),
-                RenderCall::Destroy { object, ref_index } => {
-                    self.shapes.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
-                    self.models.remove(&(*object, *ref_index));
-                    self.threads.remove(&(*object, *ref_index));
-                    continue;
-                }
-                RenderCall::SpriteRelease { index, shape } => {
-                    self.shapes.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
-                    continue;
-                }
-                _ => continue,
-            };
-            let entry = match self.shapes.entry(key) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(v) => {
-                    let Some(e) = shape_entry(space, input.shape, input.create, &scene, textures) else {
-                        continue;
-                    };
-                    v.insert(e)
-                }
-            };
-            vfx.extend(shape(space, &input, entry, &scene));
-        }
+                (key, input)
+            }
+            RenderCall::Sprite(d) => (
+                ShapeKey::Sprite { index: d.index, shape: d.shape },
+                ShapeInput {
+                    key: (d.shape, d.index),
+                    shape: d.shape,
+                    frame: u32::from(d.frame),
+                    flags: (d.param_flags >> 16) as u16,
+                    colour: d.colour,
+                    matrix: d.matrix,
+                    work_matrix: d.work_matrix,
+                    create: d.create,
+                    age: 0,
+                },
+            ),
+            RenderCall::Destroy { object, ref_index } => {
+                self.shapes.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
+                self.models.remove(&(*object, *ref_index));
+                self.threads.remove(&(*object, *ref_index));
+                return;
+            }
+            RenderCall::SpriteRelease { index, shape } => {
+                self.shapes.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
+                return;
+            }
+            _ => return,
+        };
+        let entry = match self.shapes.entry(key) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(v) => {
+                let Some(e) = shape_entry(space, input.shape, input.create, scene, textures) else {
+                    return;
+                };
+                v.insert(e)
+            }
+        };
+        vfx.extend(shape(space, &input, entry, scene));
     }
 }
 

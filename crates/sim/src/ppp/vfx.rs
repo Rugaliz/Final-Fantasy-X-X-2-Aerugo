@@ -78,6 +78,31 @@ pub struct ZCorrection {
     pub hold_at_w: bool,
 }
 
+/// A part of a mesh that one matrix placed: where its vertices are, and through what they were (the engine's
+/// camera space; the work matrix too, for the depth correction).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// Which of the mesh's things it is, and how old (a younger one took its place).
+    pub slot: u32,
+    pub age: u32,
+    pub first: u32,
+    pub count: u32,
+    pub drawn: Mat,
+    pub work: Option<Mat>,
+}
+
+/// What moves a mesh from one step to the next (so that it can be drawn between two).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Motion {
+    /// Its world matrix.
+    World,
+    /// The matrices its parts' vertices (of its first segment) went through.
+    Parts(Vec<Placed>),
+    /// Its vertices.
+    #[default]
+    Vertices,
+}
+
 /// One render entry's geometry for this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
@@ -101,6 +126,9 @@ pub struct Mesh {
     pub camera_fadeout: Option<f32>,
     /// Present when its texture is a copy of the frame.
     pub distortion: Option<Distortion>,
+    /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
+    pub life: u64,
+    pub motion: Motion,
 }
 
 /// Where a mesh comes among the effects of its part of the frame.
@@ -753,6 +781,8 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         // The map effects' models of one texture page on map 0x25ca fade out near the camera.
         camera_fadeout: (s.map_id == 0x25ca && s.map_part.is_some() && first_page == 0x3600).then_some(10.0),
         distortion: None,
+        life: 0,
+        motion: Motion::World,
     };
     if !banded {
         return vec![Mesh { segments, ..mesh }];
@@ -792,6 +822,7 @@ pub struct ShapeInput {
     pub matrix: Mat,
     pub work_matrix: Option<Mat>,
     pub create: u32,
+    pub age: u32,
 }
 
 /// The draw-parameter flag that leaves a draw out of the sort.
@@ -1110,11 +1141,20 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             z_matrix: None,
             depth,
             finals: false,
-            segments: vec![seg],
             dim,
             z_correction,
             camera_fadeout: None,
             distortion: None,
+            life: 0,
+            motion: Motion::Parts(vec![Placed {
+                slot: 0,
+                age: d.age,
+                first: 0,
+                count: seg.positions.len() as u32,
+                drawn: matrix,
+                work: d.work_matrix,
+            }]),
+            segments: vec![seg],
         })
         .collect()
 }
@@ -1167,7 +1207,9 @@ pub fn shape_field(
     let mut dim = true;
     let mut work_used = None;
     let mut depth = None;
+    let mut parts = Vec::with_capacity(d.sprites.len());
     for sprite in &d.sprites {
+        let first = seg.positions.len() as u32;
         let frame = shape_frame_pieces(m, d.shape, u32::from(sprite.frame));
         let corners = m.u8(frame) & 8 != 0;
         let page = m.u32(frame + 0x10) & 0x3fff;
@@ -1225,6 +1267,14 @@ pub fn shape_field(
             push_quad(&mut seg, &placed, work, colour, piece.uvs(texels));
             work_used = work_used.or(sprite.work_matrix);
         }
+        parts.push(Placed {
+            slot: sprite.slot,
+            age: sprite.age,
+            first,
+            count: seg.positions.len() as u32 - first,
+            drawn: sprite.matrix,
+            work: sprite.work_matrix,
+        });
     }
     let depth = if d.flags & UNSORTED != 0 { Depth::Unsorted } else { depth.unwrap_or(Depth::Unsorted) };
     (!seg.indices.is_empty()).then(|| Mesh {
@@ -1240,6 +1290,8 @@ pub fn shape_field(
         z_correction: z_correction_for(work_used, s),
         camera_fadeout: None,
         distortion: None,
+        life: 0,
+        motion: Motion::Parts(parts),
     })
 }
 
@@ -1273,6 +1325,8 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         z_correction: None,
         camera_fadeout: None,
         distortion: None,
+        life: 0,
+        motion: Motion::Vertices,
     })
 }
 
@@ -1685,6 +1739,8 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         z_correction: None,
         camera_fadeout: None,
         distortion: Some(distortion),
+        life: 0,
+        motion: Motion::Vertices,
     }
 }
 
