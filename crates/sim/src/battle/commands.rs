@@ -1041,9 +1041,8 @@ pub mod hit_mode {
 
 /// MsInsertCommandCue's motion part by the command's motion kind (+0x15): the action entry 7 and 7ac600 for the
 /// kinds without an effect of their own, the costs paid at once (0078e5a0) for those that pay them now, the
-/// command's motion (7ab360 with its wait: 2 for an attack, 0x50 for kind 0x1e, 0x28 / 0x29 for 0xe / 0xf),
-/// then the battle event 0x3d. The effects (MsEffectRead), the special commands' motions, the message timer
-/// (78fea0), the camera (MsAtelRequestMagicCamera) and MsResetChrPos are not ported.
+/// command's motion (with its wait: 2 for an attack, 0x50 for kind 0x1e, 0x28 / 0x29 for 0xe / 0xf), then the
+/// battle event 0x3d.
 fn command_motion(
     scripts: &mut BattleScripts,
     b: &mut Battle,
