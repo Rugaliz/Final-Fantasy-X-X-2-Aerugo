@@ -67,8 +67,8 @@ impl UiRenderer {
         t
     }
 
-    /// Append the canvas's draws to `frame`, over its output (`size` in pixels). `lang` is the menu language
-    /// folder suffix.
+    /// Append the canvas's draws to `frame`, its HD screen over the middle of the output (`size` in pixels) at `area`
+    /// pixels. `lang` is the menu language folder suffix.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -78,11 +78,12 @@ impl UiRenderer {
         canvas: &Canvas,
         lang: &str,
         size: (u32, u32),
+        area: (u32, u32),
         frame: &mut GameFrame,
     ) {
         let mut set_target = true;
         for d in canvas.draws.iter().filter(|d| !d.quads.is_empty()) {
-            if let Some(draw) = self.one(vfs, renderer, programs, d, lang, size, frame) {
+            if let Some(draw) = self.one(vfs, renderer, programs, d, lang, size, area, frame) {
                 if set_target {
                     frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
                     set_target = false;
@@ -101,6 +102,7 @@ impl UiRenderer {
         d: &Draw,
         lang: &str,
         size: (u32, u32),
+        area: (u32, u32),
         frame: &mut GameFrame,
     ) -> Option<GameDraw> {
         let effect = match d.shading {
@@ -147,7 +149,8 @@ impl UiRenderer {
         let index_at = push_aligned(&mut frame.transient, &indices);
         // World flips x and y; the projection maps the HD space (y down) to clip space.
         let world = Mat4::from_diagonal(glam::vec4(-1.0, -1.0, 1.0, 1.0));
-        let wvp = Mat4::from_diagonal(glam::vec4(2.0 / HD_W, -2.0 / HD_H, 1.0 / 65536.0, 1.0));
+        let (sx, sy) = (area.0 as f32 / size.0 as f32, area.1 as f32 / size.1 as f32);
+        let wvp = Mat4::from_diagonal(glam::vec4(2.0 / HD_W * sx, -2.0 / HD_H * sy, 1.0 / 65536.0, 1.0));
         let value = |name: &str| match name {
             "World" => Some(Value::Matrix(world)),
             "WorldView" => Some(Value::Matrix(Mat4::IDENTITY)),

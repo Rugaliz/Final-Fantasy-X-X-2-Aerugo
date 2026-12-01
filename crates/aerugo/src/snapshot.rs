@@ -94,6 +94,10 @@ pub struct WindowSnapshot {
 /// are up, and the event's 2D shapes (the credits).
 #[derive(Debug, Clone, Default)]
 pub struct Layer2dSnapshot {
+    /// The event's number (the save image's word 0).
+    pub event: u16,
+    /// The player has a body (what the pre-rendered picture moves after).
+    pub player_body: bool,
     pub prebg_scene: usize,
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
@@ -138,6 +142,8 @@ impl Layer2dSnapshot {
             })
             .collect();
         Layer2dSnapshot {
+            event: image.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+            player_body: st.player.and_then(|p| st.actors.get(p)).is_some_and(|a| a.model.is_some()),
             prebg_scene: st.pre_bg.current,
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,

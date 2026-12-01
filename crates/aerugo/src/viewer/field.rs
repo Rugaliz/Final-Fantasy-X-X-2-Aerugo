@@ -1832,10 +1832,27 @@ impl FieldView {
                     .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()))
                 });
                 if let Some(font) = font.as_ref() {
+                    let picture = shown_prebg(layer2d, &s.prebg);
+                    // The 2D layer over a pre-rendered picture keeps the picture's shape in the middle of a wider
+                    // or taller window; elsewhere it covers the window.
+                    let area = match picture.is_empty() {
+                        true => px,
+                        false => centred_16_9(px),
+                    };
+                    if !picture.is_empty() && layer2d.player_body {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        ONCE.call_once(|| {
+                            log::error!(
+                                "GAP: a pre-rendered picture's bias (how far it moves after the player) and the \
+                                 crop of the 3D scene over it are not ported"
+                            );
+                        });
+                    }
                     let (canvas, drawn) = message_canvas(
                         layer2d,
-                        &s.prebg,
+                        &picture,
                         font,
+                        area,
                         px,
                         lang,
                         // The graphics clock (game time under AERUGO_TURBO, so that a run repeats exactly).
@@ -1855,7 +1872,16 @@ impl FieldView {
                             })
                         },
                     );
-                    s.ui.draw(vfs, renderer, &mut s.phyre.programs, &canvas, lang.code(), px, &mut frame);
+                    s.ui.draw(
+                        vfs,
+                        renderer,
+                        &mut s.phyre.programs,
+                        &canvas,
+                        lang.code(),
+                        px,
+                        area,
+                        &mut frame,
+                    );
                     drawn_windows = drawn;
                 }
             }
@@ -1992,17 +2018,35 @@ impl FieldView {
     }
 }
 
+/// The layers of the pre-rendered background's current scene that are shown, farthest first.
+fn shown_prebg<'a>(layer2d: &crate::snapshot::Layer2dSnapshot, prebg: &'a [PreBgQuad]) -> Vec<&'a PreBgQuad> {
+    let mut layers: Vec<&PreBgQuad> = prebg
+        .iter()
+        .filter(|q| q.scene == layer2d.prebg_scene)
+        .filter(|q| layer2d.prebg_layers.get(q.layer).is_some_and(|l| !l.hidden && l.material_visible))
+        .collect();
+    layers.sort_by(|a, b| b.z.total_cmp(&a.z));
+    layers
+}
+
+/// The size of the largest 16:9 rectangle in a `px` window, in whole pixels.
+fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
+    (px.0.min((px.1 * 16).div_ceil(9)), px.1.min((px.0 * 9).div_ceil(16)))
+}
+
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
 /// before.
 /// The frame of a game box: deep blue, half see-through, with a light edge (the look of FFX's windows).
-/// The open message windows as the game's 2D layer draws them, for an output of `px` pixels, and which windows
-/// those are. Frame types 0 (system windows), 1 and 2 (dialogue, no frame) are drawn; the shape-built frames of
+/// The open message windows as the game's 2D layer draws them, for an HD screen of `px` pixels in a `window`, and which
+/// windows those are. Frame types 0 (system windows), 1 and 2 (dialogue, no frame) are drawn; the shape-built frames of
 /// the other types are not ported yet.
+#[allow(clippy::too_many_arguments)]
 fn message_canvas(
     layer2d: &crate::snapshot::Layer2dSnapshot,
-    prebg: &[PreBgQuad],
+    picture: &[&PreBgQuad],
     font: &aerugo_formats::ftc::Ftc,
     px: (u32, u32),
+    window: (u32, u32),
     lang: Language,
     time: f32,
     project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>,
@@ -2010,20 +2054,14 @@ fn message_canvas(
     use aerugo_sim::msgwin;
     let mut canvas = aerugo_sim::ui2d::Canvas::new();
     let mut drawn = Vec::new();
-    // The pre-rendered background's layers of the current scene that are shown, farthest first (they go under the
-    // windows; the remaster draws them first, into its prerender scene).
-    let scene = layer2d.prebg_scene;
-    let mut layers: Vec<&PreBgQuad> = prebg.iter().filter(|q| q.scene == scene).collect();
-    layers.sort_by(|a, b| b.z.total_cmp(&a.z));
-    for q in layers {
+    let half_w = aerugo_sim::ui2d::HD_W / 2.0 * window.0 as f32 / px.0 as f32;
+    // (They go under the windows; the remaster draws them first, into its prerender scene.)
+    for q in picture {
         let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
-        if l.hidden || !l.material_visible {
-            continue;
-        }
         let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
         let [mx, my] = l.moved.map(|v| v as f32);
         let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0, half_w);
     }
     let metrics = msgwin::Metrics::new(px.0, px.1);
     // The battle's screen.
@@ -2048,7 +2086,11 @@ fn message_canvas(
         drawn.push(w.index);
         let kind = msgwin::TextKind::from_flags(w.flags as u16);
         let (tw, th) = msgwin::measure(page, font, &metrics, kind, frame_type);
-        let placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
+        let mut placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
+        let title_choice = msgwin::is_title_choice(layer2d.event, w.x, w.y);
+        if title_choice {
+            msgwin::place_title_choice(&mut placement, lang == Language::Spanish);
+        }
         let draw = msgwin::WindowDraw {
             bytes: page,
             placement,
@@ -2056,6 +2098,7 @@ fn message_canvas(
             kind,
             shown: if w.text_on { w.shown.max(0) as usize } else { 0 },
             choice: (w.choices && w.frame_state == 2).then_some(w.highlighted.max(0) as usize),
+            title_choice,
             time,
             frame_on: w.frame_on,
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },

@@ -285,6 +285,22 @@ pub fn place(
     }
 }
 
+/// The title's New Game / Load choice: the words are part of the title picture and the window's own text is only
+/// spaces, so the original places this one window apart (its event, and the script's position).
+pub fn is_title_choice(event: u16, x: i32, y: i32) -> bool {
+    event == 0x17 && (x, y) == (455, 199)
+}
+
+/// The title choice's text goes to a fixed place, a unit above the window's (`spanish`: further left, its words are
+/// longer).
+pub fn place_title_choice(p: &mut Placement, spanish: bool) {
+    p.text[0] = if spanish { 340.0 } else { 352.0 };
+    p.text[1] -= 1.0;
+}
+
+/// How much further down each choice of the title stands than its line.
+const TITLE_CHOICE_STEP: f32 = 21.5;
+
 /// What a window draws this frame.
 #[derive(Debug)]
 pub struct WindowDraw<'a> {
@@ -296,6 +312,8 @@ pub struct WindowDraw<'a> {
     pub shown: usize,
     /// The highlighted choice, for choice windows.
     pub choice: Option<usize>,
+    /// The title's choice (see [`is_title_choice`]).
+    pub title_choice: bool,
     /// Seconds of the graphics clock (the cursor sways with it).
     pub time: f32,
     /// The frame is up, and how far frame type 0 has opened (of 0x1000: its right edge is the left one plus
@@ -429,6 +447,11 @@ pub fn draw(c: &mut Canvas, font: &Ftc, m: &Metrics, w: &WindowDraw<'_>, languag
         i += step(&w.bytes[i..]).max(1);
     }
     c.finish();
+    if w.title_choice {
+        for (k, at) in choices.iter_mut().enumerate() {
+            *at = (0.0, (at.1 + k as f32 * TITLE_CHOICE_STEP).trunc());
+        }
+    }
     if let Some(k) = w.choice
         && let Some(&(cx, cy)) = choices.get(k)
     {
@@ -490,6 +513,7 @@ mod tests {
                 kind: TextKind::from_flags(0),
                 shown: 99,
                 choice: Some(1),
+                title_choice: false,
                 frame_on: true,
                 frame_t: 0x1000,
                 time: 0.0,
@@ -533,6 +557,45 @@ mod tests {
         assert_eq!(&p.text[1..], &[366.0, 202.0, 18.0]);
     }
 
+    /// The title's cursor stands at the picture's words, the second 37 lines under the first.
+    #[test]
+    fn title_choice_cursor() {
+        let mut text = vec![0x09, 0x30];
+        for k in 0..2 {
+            text.extend([0x10, 0x30 + k]);
+            text.extend([0x3a; 13]);
+            text.extend([0x10, 0xff, 0x03]);
+        }
+        let f = font();
+        let m = Metrics::new(1920, 1080);
+        let kind = TextKind::from_flags(0x2000);
+        let (w, h) = measure(&text, &f, &m, kind, 1);
+        let mut p = place(&m, 1, 2, 455, 199, w, h);
+        place_title_choice(&mut p, false);
+        assert_eq!(p.text[..2], [352.0, 210.0]);
+        for (k, line) in [(0, 16.0), (1, 53.0)] {
+            let mut c = Canvas::new();
+            let window = WindowDraw {
+                bytes: &text,
+                placement: p,
+                frame_type: 1,
+                kind,
+                shown: 0,
+                choice: Some(k),
+                title_choice: true,
+                time: 0.0,
+                frame_on: true,
+                frame_t: 0x1000,
+            };
+            draw(&mut c, &f, &m, &window, false);
+            let q = c.draws.last().unwrap().quads[0];
+            let x = 352.0 - hd_to_ps2_x(68.0) + 3.0;
+            let y = 210.0 + line - 14.0 - hd_to_ps2_y(5.0);
+            assert!((q[3].pos[0] - (x * 3.75 - 960.0)).abs() < 1e-3);
+            assert!((q[3].pos[1] - (y * crate::ui2d::SCALE_Y - 540.0)).abs() < 1e-3);
+        }
+    }
+
     #[test]
     fn reveal_limits_glyphs() {
         let text = [0x62, 0x70, 0x85, 0x74];
@@ -551,6 +614,7 @@ mod tests {
                 kind: TextKind::from_flags(0),
                 shown: 2,
                 choice: None,
+                title_choice: false,
                 frame_on: true,
                 frame_t: 0x1000,
                 time: 0.0,

@@ -288,23 +288,43 @@ impl Canvas {
 
     /// A layer of the map's pre-rendered background: a rectangle (x0, y0, x1, y1) of the PS2's 512 × 448 frame
     /// with its texture coordinates at the top-left and bottom-right corners as the layer mesh holds them, at
-    /// `alpha` (0x80 = opaque). The frame is laid over the whole HD screen as the 2D layer's frame is (x · 3.75,
-    /// y · 1080 / 448). (The remaster draws these meshes through its prerender scene's camera, not traced: this
-    /// placement is unverified.)
-    pub fn prebg_layer(&mut self, image: Image, rect: [f32; 4], uv: [[f32; 2]; 2], alpha: u8) {
+    /// `alpha` (0x80 = opaque). The prerender scene's orthographic camera sees the whole frame; its picture is then
+    /// made 4 / 3 as tall and moved, so that 336 of its 448 rows fill the screen: the last ones at `bias` 0, the first
+    /// ones at 1 / 3. `half_w`: half the window in HD units. The remaster's windows
+    /// are never wider than the picture; in one that is, a layer as wide as the picture goes on past it, fading out:
+    /// its left edge's colours to the left (the title's logo stands near that edge), mirrored to the right (the
+    /// title's carving runs off that one).
+    pub fn prebg_layer(
+        &mut self,
+        image: Image,
+        rect: [f32; 4],
+        uv: [[f32; 2]; 2],
+        alpha: u8,
+        bias: f32,
+        half_w: f32,
+    ) {
         let hx = |x: f32| x * SCALE_X - HD_W / 2.0;
-        let hy = |y: f32| (f64::from(y) * f64::from(HD_H) / 448.0) as f32 - HD_H / 2.0;
+        let hy = |y: f32| {
+            let clip = (1.0 - y / 224.0) * (4.0 / 3.0) + (1.0 / 3.0 - 2.0 * bias);
+            -clip * HD_H / 2.0
+        };
         let c = shade([0x80, 0x80, 0x80, alpha]);
         let [x0, y0, x1, y1] = rect;
         let [[u0, v0], [u1, v1]] = uv;
-        let quad = [
-            Vertex { pos: [hx(x0), hy(y1)], uv: [u0, v1], color: c },
-            Vertex { pos: [hx(x1), hy(y1)], uv: [u1, v1], color: c },
-            Vertex { pos: [hx(x1), hy(y0)], uv: [u1, v0], color: c },
-            Vertex { pos: [hx(x0), hy(y0)], uv: [u0, v0], color: c },
-        ];
+        // The corners' order is the quad bridge's: (x0, y1) (x1, y1) (x1, y0) (x0, y0).
+        let quad = |left: (f32, f32, [f32; 4]), right: (f32, f32, [f32; 4])| {
+            [(left, y1, v1), (right, y1, v1), (right, y0, v0), (left, y0, v0)]
+                .map(|((x, u, color), y, v)| Vertex { pos: [x, hy(y)], uv: [u, v], color })
+        };
+        let (left, right) = ((hx(x0), u0, c), (hx(x1), u1, c));
         let d = self.run_draw(Shading::Textured, Some(image));
-        self.draws[d].quads.push(quad);
+        self.draws[d].quads.push(quad(left, right));
+        if half_w > HD_W / 2.0 && x0 <= 0.0 && x1 >= PS2_W {
+            let out = [0.0; 4];
+            self.draws[d].quads.push(quad((-half_w, u0, out), left));
+            let back = u1 - (u1 - u0) * (half_w - HD_W / 2.0) / HD_W;
+            self.draws[d].quads.push(quad(right, (half_w, back, out)));
+        }
     }
 
     /// The glyph bridge: a glyph box in PS2 units, offset by (`sx`, `sy`) HD units and snapped to whole units;
@@ -591,6 +611,31 @@ mod tests {
         assert_eq!((q[2].pos[1], q[0].pos[1]), (541.0 - 540.0, 578.0 - 540.0));
         // Alpha 0x80 × tint alpha 0xff, both doubled.
         assert!(close(q[0].color[3], 128.0 * 2.0 / 255.0 * (255.0 * 2.0 / 255.0)));
+    }
+
+    /// The last 336 rows of a pre-rendered picture fill the screen, or the first ones at the far end of the bias.
+    #[test]
+    fn prebg_layers_crop_to_the_screen() {
+        for (bias, rows) in [(0.0, [112.0, 448.0]), (1.0 / 3.0, [0.0, 336.0])] {
+            let mut c = Canvas::new();
+            c.prebg_layer(
+                Image::Meswin,
+                [0.0, rows[0], 512.0, rows[1]],
+                [[0.0, 1.0], [1.0, 0.0]],
+                0x80,
+                bias,
+                1290.0,
+            );
+            c.finish();
+            let q = c.draws[0].quads[0];
+            assert!((q[3].pos[0] + 960.0).abs() < 1e-2 && (q[3].pos[1] + 540.0).abs() < 1e-2);
+            assert!((q[1].pos[0] - 960.0).abs() < 1e-2 && (q[1].pos[1] - 540.0).abs() < 1e-2);
+            // In a wider window the edges go on to its sides and fade out.
+            let [_, l, r] = c.draws[0].quads[..] else { panic!("no sides") };
+            assert_eq!((l[0].pos[0], l[0].uv[0], l[0].color), (-1290.0, l[1].uv[0], [0.0; 4]));
+            assert_eq!((r[1].pos[0], r[1].color, r[0].uv[0]), (1290.0, [0.0; 4], q[1].uv[0]));
+            assert!((r[1].uv[0] - (1.0 - 330.0 / 1920.0)).abs() < 1e-6);
+        }
     }
 
     #[test]
