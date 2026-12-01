@@ -14,7 +14,7 @@ use anyhow::Result;
 
 use crate::launcher::{EntryStatus, InstallSource, Launcher, LauncherAction, entry_status};
 use crate::scene::SceneState;
-use crate::settings::{MusicSet, Settings, VoiceLanguage};
+use crate::settings::{GraphicsSettings, MusicSet, Preset, Settings, VoiceLanguage};
 use crate::viewer::{Viewer, ViewerAction};
 
 const FRAME_LIMIT_PRESETS: [u32; 8] = [0, 30, 60, 120, 144, 165, 240, 360];
@@ -142,6 +142,7 @@ impl App {
         renderer.set_hdao(settings.graphics.hdao);
         renderer.set_brightness(settings.graphics.brightness);
         renderer.set_shadow(settings.graphics.shadow);
+        renderer.set_picture(settings.graphics.picture());
 
         let mut egui = EguiSdl::new();
         egui.ui_scale = settings.ui.scale;
@@ -304,6 +305,11 @@ impl App {
                         Keycode::Escape if !egui_wants => {
                             if self.ui.show_settings {
                                 self.ui.show_settings = false;
+                                if let Some(v) = &mut self.ui.viewer {
+                                    v.ignore_escape();
+                                }
+                            } else if self.ui.viewer.as_ref().is_some_and(|v| v.is_game()) {
+                                // (The game screen's own: its pause menu, or past a movie.)
                             } else if self.ui.screen != Screen::Launcher {
                                 self.handle_action(Action::BackToLauncher);
                             }
@@ -439,6 +445,7 @@ impl App {
         if new.graphics.shadow != old.graphics.shadow {
             self.renderer.set_shadow(new.graphics.shadow);
         }
+        self.renderer.set_picture(new.graphics.picture());
         if new.ui.scale != old.ui.scale {
             self.egui.ui_scale = new.ui.scale;
         }
@@ -503,6 +510,8 @@ fn without_untouched_overrides(current: &Settings, launch: &Settings, file: &Set
             &file.graphics.brightness,
         ),
         shadow: keep(&current.graphics.shadow, &launch.graphics.shadow, &file.graphics.shadow),
+        // (No command-line option changes the others.)
+        ..current.graphics.clone()
     };
     out.game.dir = keep(&current.game.dir, &launch.game.dir, &file.game.dir);
     out
@@ -524,8 +533,10 @@ fn draw_ui(
         }
         Screen::Viewer => {
             if let Some(viewer) = &mut state.viewer {
-                if viewer.ui(ui, renderer) == Some(ViewerAction::Back) {
-                    actions.push(Action::BackToLauncher);
+                match viewer.ui(ui, renderer) {
+                    Some(ViewerAction::Back) => actions.push(Action::BackToLauncher),
+                    Some(ViewerAction::Settings) => state.show_settings = true,
+                    None => {}
                 }
                 if state.settings.ui.viewer_tab != viewer.tab_name() {
                     state.settings.ui.viewer_tab = viewer.tab_name().to_owned();
@@ -575,12 +586,14 @@ fn draw_ui(
 
     if state.show_settings {
         let mut open = true;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(360.0).show(
-            &ctx,
-            |ui| {
-                settings_ui(ui, &mut state.settings, info);
-            },
-        );
+        // (Over the game screen's pause menu.)
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([400.0, 760.0])
+            .order(egui::Order::Foreground)
+            .vscroll(true)
+            .show(&ctx, |ui| settings_ui(ui, &mut state.settings, info));
         state.show_settings = open;
     }
 }
@@ -617,33 +630,85 @@ fn frame_limit_combo(ui: &mut egui::Ui, settings: &mut Settings) {
     });
 }
 
+/// A drop-down list of a setting's values.
+fn choice(ui: &mut egui::Ui, label: &str, value: &mut u32, values: &[(u32, &str)]) {
+    let now = values.iter().find(|v| v.0 == *value).map_or_else(|| value.to_string(), |v| v.1.to_owned());
+    egui::ComboBox::from_label(label).selected_text(now).show_ui(ui, |ui| {
+        for &(v, name) in values {
+            ui.selectable_value(value, v, name);
+        }
+    });
+}
+
+fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
+    let now = g.preset();
+    egui::ComboBox::from_label("Preset").selected_text(now.map_or("Custom", Preset::label)).show_ui(
+        ui,
+        |ui| {
+            for p in Preset::ALL {
+                if ui.selectable_label(now == Some(p), p.label()).clicked() {
+                    *g = g.with_preset(p);
+                }
+            }
+        },
+    );
+    choice(
+        ui,
+        "Texture filtering (anisotropic)",
+        &mut g.anisotropy,
+        &[(1, "Off"), (2, "2×"), (4, "4× (the remaster's)"), (8, "8×"), (16, "16×")],
+    );
+    choice(ui, "Anti-aliasing (MSAA)", &mut g.msaa, &[(1, "Off"), (2, "2×"), (4, "4×"), (8, "8×")]);
+    choice(
+        ui,
+        "Edge smoothing (SMAA)",
+        &mut g.smaa,
+        &[(0, "Off"), (1, "Low"), (2, "Medium"), (3, "High"), (4, "Ultra")],
+    );
+    choice(
+        ui,
+        "Shadows",
+        &mut g.shadow,
+        &[(0, "Off"), (3, "Low (1024)"), (2, "Medium (2048)"), (1, "High (4096)")],
+    );
+    ui.add_enabled_ui(g.msaa > 1, |ui| {
+        choice(
+            ui,
+            "Ambient occlusion (HDAO)",
+            &mut g.hdao,
+            &[(0, "Off"), (1, "Low"), (2, "Medium"), (3, "High")],
+        );
+    })
+    .response
+    .on_disabled_hover_text("The game's ambient occlusion needs MSAA.");
+    if g.msaa <= 1 && g.hdao > 0 {
+        ui.weak("Ambient occlusion is off without MSAA.");
+    }
+    ui.add(egui::Slider::new(&mut g.render_scale, 50..=200).step_by(5.0).suffix("%").text("3D resolution"));
+    ui.checkbox(&mut g.sharpen, "Sharpen (the remaster's unsharp mask)");
+    ui.checkbox(&mut g.glow, "Glow");
+    ui.checkbox(&mut g.motion_blur, "Motion blur");
+    ui.checkbox(&mut g.smooth_motion, "Smooth motion (more than the game's 30 pictures a second)");
+    ui.add(egui::Slider::new(&mut g.brightness, 0..=100).text("Brightness (50: as the game)"));
+}
+
 fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo) {
     ui.heading("Display");
     ui.checkbox(&mut settings.window.fullscreen, "Fullscreen (F11)");
     present_mode_combo(ui, settings, info);
     frame_limit_combo(ui, settings);
-    let label = |n: u32| if n <= 1 { "Off".to_owned() } else { format!("{n}×") };
-    egui::ComboBox::from_label("Anti-aliasing (MSAA)").selected_text(label(settings.graphics.msaa)).show_ui(
-        ui,
-        |ui| {
-            for n in [1, 2, 4, 8] {
-                ui.selectable_value(&mut settings.graphics.msaa, n, label(n));
-            }
-        },
-    );
-    ui.checkbox(&mut settings.graphics.sharpen, "Sharpen (the remaster's unsharp mask)");
-    let level = |n: u32| ["Off", "Low", "Medium", "High"][n.min(3) as usize];
-    egui::ComboBox::from_label("Ambient occlusion (HDAO)")
-        .selected_text(level(settings.graphics.hdao))
-        .show_ui(ui, |ui| {
-            for n in 0..4 {
-                ui.selectable_value(&mut settings.graphics.hdao, n, level(n));
-            }
-        });
-    ui.add(
-        egui::Slider::new(&mut settings.graphics.brightness, 0..=100).text("Brightness (50: as the game)"),
-    );
     ui.add(egui::Slider::new(&mut settings.ui.scale, 0.5..=3.0).text("Interface scale"));
+    ui.checkbox(&mut settings.graphics.wide_bars, "Keep the picture 16:9 (black bars)");
+    ui.add_enabled_ui(!settings.graphics.wide_bars, |ui| {
+        ui.checkbox(
+            &mut settings.graphics.fill_backgrounds,
+            "Pre-rendered backgrounds fill a wide window (top and bottom cut)",
+        );
+    });
+
+    ui.separator();
+    ui.heading("Picture");
+    quality_ui(ui, &mut settings.graphics);
 
     ui.separator();
     ui.heading("Language");

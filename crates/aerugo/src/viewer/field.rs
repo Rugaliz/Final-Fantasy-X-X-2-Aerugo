@@ -147,6 +147,9 @@ pub struct FieldView {
     game: bool,
     /// The pause menu is open (game screen).
     pause_menu: bool,
+    /// The pause menu's Settings was pressed; the next Escape is another window's.
+    open_settings: bool,
+    pub ignore_escape: bool,
     /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
     battle_keys: Option<BattleKeys>,
     battle_waited: u32,
@@ -372,6 +375,8 @@ impl FieldView {
             sfx: None,
             game: false,
             pause_menu: false,
+            open_settings: false,
+            ignore_escape: false,
             quit: false,
         }
     }
@@ -403,6 +408,10 @@ impl FieldView {
     }
 
     /// Whether the player chose to leave the game (cleared by asking).
+    pub fn take_settings(&mut self) -> bool {
+        std::mem::take(&mut self.open_settings)
+    }
+
     pub fn take_quit(&mut self) -> bool {
         std::mem::take(&mut self.quit)
     }
@@ -856,7 +865,8 @@ impl FieldView {
                 i.modifiers.shift,
             )
         });
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape =
+            ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
         // The buttons held, as the scripts' word has them: confirm 0x20 (with Start 0x800 on the game screen, so
         // Enter also skips the logos to the title), cancel 0x40, the second talk button 0x80, the d-pad.
         let game = self.game;
@@ -1226,9 +1236,22 @@ impl FieldView {
                 return;
             }
             let rect = ui.available_rect_before_wrap();
-            if !self.movie.show(ui, renderer, rect) {
-                self.viewport(ui, vfs, renderer);
+            // The game's picture keeps 16:9 in a window of another shape when asked to.
+            let shown = match self.game && renderer.picture().wide_bars {
+                true => {
+                    let w = rect.width().min(rect.height() * FIELD_FRAME);
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / FIELD_FRAME))
+                }
+                false => rect,
+            };
+            if shown != rect {
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
             }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| {
+                if !self.movie.show(ui, renderer, shown) {
+                    self.viewport(ui, vfs, renderer);
+                }
+            });
         });
         if self.pause_menu {
             self.pause_ui(ui);
@@ -1508,6 +1531,12 @@ impl FieldView {
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
         let px = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
+        // The 3D picture's size (the 2D layer is drawn at the window's).
+        let picture = renderer.picture();
+        let drawn_px = match self.game {
+            true => (scaled(px.0, picture.render_scale), scaled(px.1, picture.render_scale)),
+            false => px,
+        };
         let id = match renderer.viewport_texture(px) {
             Ok(id) => id,
             Err(e) => {
@@ -1552,7 +1581,8 @@ impl FieldView {
         // The heading the stick is relative to: where the drawn camera looks, on the ground plane.
         // Between the last two ticks: positions, headings and the camera blend by the share of the next tick
         // elapsed, except across jumps (teleports, camera cuts, new actors).
-        let alpha = if self.interpolate { self.alpha } else { 1.0 };
+        let smooth = self.interpolate && (!self.game || renderer.picture().smooth_motion);
+        let alpha = if smooth { self.alpha } else { 1.0 };
         let previous =
             self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
         let view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
@@ -1595,8 +1625,8 @@ impl FieldView {
                     Vec3::from(eye),
                     Vec3::from(focus),
                     snap.screen_distance,
-                    px.0 as f32,
-                    px.1 as f32,
+                    drawn_px.0 as f32,
+                    drawn_px.1 as f32,
                 )
             }
             _ => crate::phyre::scene::SceneConstants::from_view_proj(view_proj, px.0 as f32, px.1 as f32),
@@ -1740,18 +1770,18 @@ impl FieldView {
             .collect();
         let msaa = renderer.msaa();
         let (hdao, unsharp, brightness) = renderer.post_settings();
+        let anisotropy = picture.anisotropy as f32;
         use crate::phyre::post::MotionBlur;
         let post = crate::phyre::post::PostSettings {
             hdao,
-            glow: settings.as_ref().map(|set| {
+            glow: settings.as_ref().filter(|_| picture.glow).map(|set| {
                 let g = crate::assets::scene_glow(set);
                 [g.upper, g.lower, g.gain, g.spread]
             }),
             unsharp,
-            // The remaster's SMAA4 setting (quality 4) and anisotropy (the original holds 4 at run time).
-            smaa: 4,
+            smaa: picture.smaa,
             brightness,
-            anisotropy: 4.0,
+            anisotropy,
             fades: snap.fades.clone(),
             // (A capture is taken by the first frame drawn that has not seen its number.)
             accumulation_capture: std::mem::replace(&mut s.captures_seen, snap.accumulation_captures)
@@ -1764,7 +1794,7 @@ impl FieldView {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
                 (l, fresh)
             }),
-            motion_blur: snap.motion_blur.map(|(w, skip)| MotionBlur {
+            motion_blur: snap.motion_blur.filter(|_| picture.motion_blur).map(|(w, skip)| MotionBlur {
                 weight: (!skip).then_some(w),
                 keep: std::mem::replace(&mut s.blur_tick, snap.tick) != snap.tick,
             }),
@@ -1801,7 +1831,9 @@ impl FieldView {
         // Windows the game's 2D layer drew (the rest keep the stand-in).
         let mut drawn_windows: Vec<usize> = Vec::new();
         let frame_started = Instant::now();
-        let built = s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, msaa, post, 4.0, false);
+        let built = s
+            .phyre
+            .frame(vfs, renderer, &objects, &scene, &lighting, drawn_px, px, msaa, post, anisotropy, false);
         let (programs, programs_ms) = std::mem::take(&mut s.phyre.programs.built);
         crate::phyre::slow(
             "the frame's draw list",
@@ -1997,6 +2029,10 @@ impl FieldView {
                             self.pause_menu = false;
                         }
                         ui.add_space(6.0);
+                        if ui.button(egui::RichText::new("Settings").size(20.0)).clicked() {
+                            self.open_settings = true;
+                        }
+                        ui.add_space(6.0);
                         if ui.button(egui::RichText::new("Quit to launcher").size(20.0)).clicked() {
                             self.pause_menu = false;
                             self.quit = true;
@@ -2024,6 +2060,11 @@ fn shown_prebg<'a>(layer2d: &crate::snapshot::Layer2dSnapshot, prebg: &'a [PreBg
         .collect();
     layers.sort_by(|a, b| b.z.total_cmp(&a.z));
     layers
+}
+
+/// `of` pixels at a scale in percent.
+fn scaled(of: u32, percent: u32) -> u32 {
+    ((u64::from(of) * u64::from(percent) + 50) / 100).clamp(1, 16384) as u32
 }
 
 /// The size of the largest 16:9 rectangle in the middle of a `px` window, in whole pixels (and with whole pixels on both

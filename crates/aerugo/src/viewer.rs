@@ -98,6 +98,8 @@ pub struct Viewer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewerAction {
     Back,
+    /// The game screen's pause menu asks for the settings.
+    Settings,
 }
 
 impl Viewer {
@@ -193,6 +195,16 @@ impl Viewer {
         self.field.close(renderer, self.audio.as_ref());
     }
 
+    /// It is the game screen.
+    pub fn is_game(&self) -> bool {
+        self.game
+    }
+
+    /// This frame's Escape was the settings window's.
+    pub fn ignore_escape(&mut self) {
+        self.field.ignore_escape = true;
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) -> Option<ViewerAction> {
         if self.game {
             match &self.vfs {
@@ -202,6 +214,9 @@ impl Viewer {
                         ui.label(self.error.as_deref().unwrap_or("No data."));
                     });
                 }
+            }
+            if self.field.take_settings() {
+                return Some(ViewerAction::Settings);
             }
             return self.field.take_quit().then_some(ViewerAction::Back);
         }

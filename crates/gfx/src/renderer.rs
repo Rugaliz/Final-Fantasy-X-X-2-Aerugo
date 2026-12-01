@@ -117,6 +117,41 @@ struct FrameSlot {
     pending_frees: Vec<egui::TextureId>,
 }
 
+/// How the game's 3D picture is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PictureSettings {
+    /// Anisotropic filtering of the scene's textures, in samples (1: what each texture asks for).
+    pub anisotropy: u32,
+    /// The remaster's SMAA quality (0 off, 1–4).
+    pub smaa: u32,
+    pub glow: bool,
+    pub motion_blur: bool,
+    /// Bodies and the camera blended between the game's 30 steps a second.
+    pub smooth_motion: bool,
+    /// The 3D picture's size, in percent of the window's.
+    pub render_scale: u32,
+    /// The whole picture kept 16:9 in windows of another shape.
+    pub wide_bars: bool,
+    /// Pre-rendered backgrounds fill a wider window, less of their height shown (else they keep 16:9).
+    pub fill_backgrounds: bool,
+}
+
+impl Default for PictureSettings {
+    /// As the remaster's high preset.
+    fn default() -> Self {
+        Self {
+            anisotropy: 4,
+            smaa: 4,
+            glow: true,
+            motion_blur: true,
+            smooth_motion: true,
+            render_scale: 100,
+            wide_bars: false,
+            fill_backgrounds: false,
+        }
+    }
+}
+
 /// Owns everything needed to draw to the window. Drop order matters: the egui renderer and the pipelines
 /// are destroyed before the context (see `Drop`).
 pub struct Renderer {
@@ -136,6 +171,7 @@ pub struct Renderer {
     sharpen: bool,
     /// The remaster's shadow setting (0 none, 1–3 the map size).
     shadow: u32,
+    picture: PictureSettings,
     textures: HashMap<u64, TextureEntry>,
     next_texture: u64,
     wanted_size: (u32, u32),
@@ -242,6 +278,7 @@ impl Renderer {
             game: Default::default(),
             samples: vk::SampleCountFlags::TYPE_1,
             sharpen: false,
+            picture: PictureSettings::default(),
             shadow: 1,
             textures: HashMap::new(),
             next_texture: 1,
@@ -384,6 +421,14 @@ impl Renderer {
     /// The remaster's shadow setting (0 none, 1–3 the map size).
     pub fn set_shadow(&mut self, setting: u32) {
         self.shadow = setting;
+    }
+
+    pub fn set_picture(&mut self, p: PictureSettings) {
+        self.picture = p;
+    }
+
+    pub fn picture(&self) -> PictureSettings {
+        self.picture
     }
 
     /// The shadow setting.

@@ -45,6 +45,20 @@ pub struct GraphicsSettings {
     /// The remaster's shadow setting (its `Shadow` value): 1, 2, 3 → shadow maps of 4096, 2048, 1024 texels;
     /// 0 draws none. The high preset's 1 is the default.
     pub shadow: u32,
+    /// Anisotropic filtering, in samples (1 = off; the remaster's high setting is 4).
+    pub anisotropy: u32,
+    /// The remaster's SMAA quality (0 off, 1–4).
+    pub smaa: u32,
+    pub glow: bool,
+    pub motion_blur: bool,
+    /// Motion blended between the game's 30 steps a second.
+    pub smooth_motion: bool,
+    /// The 3D picture's size in percent of the window's.
+    pub render_scale: u32,
+    /// Keep the whole picture 16:9, with black bars in windows of another shape.
+    pub wide_bars: bool,
+    /// Pre-rendered backgrounds fill a wider window (showing less of their height) instead of keeping 16:9.
+    pub fill_backgrounds: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +135,68 @@ impl Default for GraphicsSettings {
             hdao: 3,
             brightness: 50,
             shadow: 1,
+            anisotropy: 4,
+            smaa: 4,
+            glow: true,
+            motion_blur: true,
+            smooth_motion: true,
+            render_scale: 100,
+            wide_bars: false,
+            fill_backgrounds: false,
+        }
+    }
+}
+
+/// Sets of the quality settings. The first three are the remaster's own presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Low,
+    Medium,
+    High,
+    Best,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 4] = [Preset::Low, Preset::Medium, Preset::High, Preset::Best];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Low => "Low",
+            Preset::Medium => "Medium",
+            Preset::High => "High (the remaster's)",
+            Preset::Best => "Best",
+        }
+    }
+}
+
+impl GraphicsSettings {
+    /// These settings with a preset's quality. (The remaster's medium uses FXAA, which Aerugo does not have: SMAA's
+    /// lowest stands for it. Best is High with 16× filtering.)
+    pub fn with_preset(&self, p: Preset) -> GraphicsSettings {
+        let (anisotropy, shadow, msaa, smaa, sharpen, hdao) = match p {
+            Preset::Low => (1, 0, 1, 0, false, 0),
+            Preset::Medium => (2, 3, 2, 1, true, 1),
+            Preset::High => (4, 1, 8, 4, true, 3),
+            Preset::Best => (16, 1, 8, 4, true, 3),
+        };
+        GraphicsSettings { anisotropy, shadow, msaa, smaa, sharpen, hdao, ..self.clone() }
+    }
+
+    /// The preset these settings are, if any.
+    pub fn preset(&self) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|&p| self.with_preset(p) == *self)
+    }
+
+    pub fn picture(&self) -> aerugo_gfx::PictureSettings {
+        aerugo_gfx::PictureSettings {
+            anisotropy: self.anisotropy.clamp(1, 16),
+            smaa: self.smaa.min(4),
+            glow: self.glow,
+            motion_blur: self.motion_blur,
+            smooth_motion: self.smooth_motion,
+            render_scale: self.render_scale.clamp(50, 200),
+            wide_bars: self.wide_bars,
+            fill_backgrounds: self.fill_backgrounds,
         }
     }
 }
@@ -209,6 +285,17 @@ mod tests {
         assert_eq!(s.graphics.frame_limit, 144);
         assert_eq!(s.graphics.present_mode, "fifo");
         assert_eq!(s.window, WindowSettings::default());
+    }
+
+    #[test]
+    fn presets() {
+        let s = GraphicsSettings { render_scale: 150, ..GraphicsSettings::default() };
+        assert_eq!(s.preset(), Some(Preset::High));
+        for p in Preset::ALL {
+            let set = s.with_preset(p);
+            assert_eq!((set.preset(), set.render_scale), (Some(p), 150));
+        }
+        assert_eq!(GraphicsSettings { msaa: 4, ..s }.preset(), None);
     }
 
     #[test]

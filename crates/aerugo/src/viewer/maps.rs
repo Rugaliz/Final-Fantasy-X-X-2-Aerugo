@@ -384,7 +384,7 @@ impl MapBrowser {
         let light = crate::phyre::field::Lighting::default();
         let msaa = renderer.msaa();
         if let Some(frame) =
-            self.phyre.frame(vfs, renderer, &objects, &scene, &light, px, msaa, None, 4.0, !self.culling)
+            self.phyre.frame(vfs, renderer, &objects, &scene, &light, px, px, msaa, None, 4.0, !self.culling)
         {
             renderer.submit_frame(frame);
         }

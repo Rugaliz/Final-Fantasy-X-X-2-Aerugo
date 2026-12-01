@@ -255,7 +255,7 @@ impl ModelBrowser {
             let msaa = renderer.msaa();
             let culling = self.culling;
             if let Some(frame) =
-                self.phyre.frame(vfs, renderer, &objects, &scene, &light, px, msaa, None, 4.0, !culling)
+                self.phyre.frame(vfs, renderer, &objects, &scene, &light, px, px, msaa, None, 4.0, !culling)
             {
                 renderer.submit_frame(frame);
             }
