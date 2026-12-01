@@ -101,7 +101,12 @@ impl CamMem {
             for i in 0..2u32 {
                 let side = rec + 0x30 + i * SIDE;
                 let filter = side + 0xc0 + sub * FILTER;
-                if env.battle_override() {
+                if let Some(scene) = self.scene_view {
+                    let v = if i == 0 { scene.focus } else { scene.eye };
+                    self.set_vec4(side + 0x50, v);
+                    self.set_vec4(side + 0x20, v);
+                    self.set_vec4(side + 0x10, v);
+                } else if env.battle_override() {
                     let v = self.vec4(BATTLE_TARGETS + i * 0x10);
                     self.set_vec4(side + 0x50, v);
                     self.set_vec4(side + 0x20, v);
@@ -598,10 +603,12 @@ impl CamMem {
         let roll = self.f32(rec + 0xc94);
         self.set_f32(rec + 0xc90, roll);
         self.set_f32(rec + 0xcd4 + sub * 0x30, roll);
-        // 7bea24: the effect view's distance, else the battle's.
+        // 7bea24: the effect view's distance, else the pre-rendered scene's, else the battle's.
         if self.effect_view {
             let v = self.effect_distance;
             self.set_f32(rec + 0xca0, v);
+        } else if let Some(scene) = self.scene_view {
+            self.set_f32(rec + 0xca0, scene.distance);
         } else if env.battle_override() {
             let v = self.f32(BATTLE_DISTANCE);
             self.set_f32(rec + 0xca0, v);

@@ -85,6 +85,12 @@ impl FieldState {
         self.camera.focus = Some([focus[0], focus[1], focus[2]]);
         self.camera.roll = roll;
         self.camera.screen_distance = self.cam.f32(rec + 0xc9c);
+        // (A pre-rendered scene's own matrices stay.)
+        if let Some(scene) = self.cam.scene_view.filter(|_| !self.cam.effect_view) {
+            self.cam_view = Some(scene.view);
+            self.cam_screen = Some(scene.screen);
+            return;
+        }
         self.cam_view = Some(crate::event_camera::view::view_matrix(eye, focus, up, roll));
         let cam = &self.cam;
         self.cam_screen = Some(crate::event_camera::view::screen_matrix(|o| cam.f32(SCREENS + o)));

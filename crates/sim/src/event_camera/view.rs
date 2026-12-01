@@ -52,6 +52,26 @@ pub fn screen_matrix(f: impl Fn(u32) -> f32) -> [f32; 16] {
     m
 }
 
+/// A projection on the PS2's screen (the lens `distance`, the scale, the middle, the depth buffer's range and the
+/// planes it is for).
+pub fn projection(
+    distance: f32,
+    scale: [f32; 2],
+    middle: [f32; 2],
+    [low, high]: [f32; 2],
+    [near, far]: [f32; 2],
+) -> [f32; 16] {
+    let (low, high, near, far) = (d(low), d(high), d(near), d(far));
+    let mut lens = [0.0; 16];
+    (lens[0], lens[5], lens[11], lens[14]) = (distance, distance, 1.0, 1.0);
+    let mut screen = crate::chr::elements::IDENTITY;
+    (screen[0], screen[5]) = (scale[0], scale[1]);
+    screen[10] = (near * far * (high - low) / (far - near)) as f32;
+    (screen[12], screen[13]) = (middle[0], middle[1]);
+    screen[14] = ((low * far - high * near) / (far - near)) as f32;
+    crate::chr::elements::mul(&screen, &lens)
+}
+
 /// The view matrix for an eye and a focus (view points, four lanes compared), an up vector and a roll.
 pub fn view_matrix(eye: [f32; 4], focus: [f32; 4], up: [f32; 4], roll: f32) -> [f32; 16] {
     if (0..4).all(|k| eye[k].to_bits() == focus[k].to_bits()) {

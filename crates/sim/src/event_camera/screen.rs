@@ -271,11 +271,21 @@ impl CamMem {
         [self.f32(s + 0x30), self.f32(s + 0x34)]
     }
 
+    /// The screen's own offset (a pre-rendered scene's).
+    pub fn set_screen_offset(&mut self, offset: [f32; 2]) {
+        self.set_f32(SCREEN_OFFSET, offset[0]);
+        self.set_f32(SCREEN_OFFSET + 4, offset[1]);
+    }
+
     /// The remaster's shift of the whole frame (in halves of it): the second rectangle's centre offset with the
     /// shake, from the rectangle's place, with the screen's own offset.
     pub fn screen_offset(&self) -> [f32; 2] {
         let s = self.screen_slot;
         let d = |at: u32| f64::from(self.f32(at));
+        if self.scene_view.is_some() && !self.effect_view {
+            let (x, y) = (d(SCREEN_OFFSET), d(SCREEN_OFFSET + 4));
+            return [(x * 2.0 * (1.0 / 512.0)) as f32, (y * 2.0 / 416.0) as f32];
+        }
         let x = ((d(s + 0x70) + d(s + 0x30)) - d(s + 0x50)) + d(SCREEN_OFFSET);
         let y = ((d(s + 0x74) - d(s + 0x34)) - d(s + 0x54)) + d(SCREEN_OFFSET + 4);
         [(x * 2.0 * (1.0 / 512.0)) as f32, (y * 2.0 / 416.0) as f32]

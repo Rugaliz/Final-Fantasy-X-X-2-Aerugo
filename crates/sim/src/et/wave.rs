@@ -55,16 +55,8 @@ fn set_matrix(m: &mut Space, at: u32, v: &Mat) {
 
 /// The transition's own projection, its middle at `middle`.
 fn projection(middle: [f32; 2]) -> Mat {
-    let (low, high, near, far) = (1.0f64, 16_777_215.0f64, 1.0f64, 65_536.0f64);
-    let mut lens: Mat = [0.0; 16];
-    (lens[0], lens[5], lens[11], lens[14]) = (512.0, 512.0, 1.0, 1.0);
-    let mut screen = crate::chr::elements::IDENTITY;
-    screen[0] = 0.8;
-    screen[5] = f32::from_bits(0x3f5f_7319);
-    screen[10] = (near * far * (high - low) / (far - near)) as f32;
-    (screen[12], screen[13]) = (middle[0], middle[1]);
-    screen[14] = ((low * far - high * near) / (far - near)) as f32;
-    mul(&screen, &lens)
+    let scale = [0.8, f32::from_bits(0x3f5f_7319)];
+    crate::event_camera::view::projection(512.0, scale, middle, [1.0, 16_777_215.0], [1.0, 65_536.0])
 }
 
 /// A whole number as a byte of it (what does not fit: 0).

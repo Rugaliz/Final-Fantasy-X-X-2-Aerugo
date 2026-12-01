@@ -22,6 +22,7 @@ use aerugo_script::natives::{Native, Natives};
 use aerugo_script::vm::Value;
 
 use super::FieldState;
+use crate::event_camera::SceneView;
 
 pub const LAYER: usize = 0xc0;
 pub const SCENE: usize = 0x110;
@@ -459,6 +460,38 @@ impl PreBg {
         let units = s.f32(0xf4);
         let v = |at: usize, k: f32| std::array::from_fn(|i| s.f32(at + i * 4) * k);
         (fov != 0.0).then(|| SceneCamera { eye: v(0x68, units), at: v(0x78, units), up: v(0x88, 1.0), fov })
+    }
+
+    /// What the engine's camera takes of the current scene's camera: its view (`screen` gives the first screen slot's
+    /// projection values) and the screen's offset.
+    pub fn engine_view(&self, screen: impl Fn(u32) -> f32) -> Option<(SceneView, [f32; 2])> {
+        let s = self.scene()?;
+        let fov = s.f32(0xa8);
+        if fov == 0.0 {
+            return None;
+        }
+        let v4 = |at: usize, k: f32| -> [f32; 4] { std::array::from_fn(|i| s.f32(at + i * 4) * k) };
+        let offset = [s.f32(0xb8), s.i32(0x64) as f32 + s.f32(0xbc)];
+        let tan = (f64::from(fov) * 0.5 * 0.017_453_292_384_743_69).tan() as f32;
+        let distance = screen(0x1c);
+        let sx = (512.0 / (tan * distance * 2.0)) as f32;
+        let sy = (f64::from(sx) * 1.166_666_626_930_236_8) as f32;
+        let middle = [screen(0x20) + offset[0], screen(0x24) + offset[1]];
+        // (A scene with layers in the PS2's own memory has deeper planes.)
+        let planes = match s.u32(0xfc) {
+            0 => [screen(8), screen(0xc)],
+            _ => [screen(8) * 10.0, screen(0xc) * 65536.0 * 2.0],
+        };
+        use crate::event_camera::view::{projection, view_matrix};
+        let units = s.f32(0xf4);
+        let view = SceneView {
+            focus: v4(0x78, 1.0),
+            eye: v4(0x68, 1.0),
+            distance: 256.0 / tan + 256.0,
+            view: view_matrix(v4(0x68, units), v4(0x78, units), v4(0x88, 1.0), s.f32(0xac)),
+            screen: projection(distance, [sx, sy], middle, [screen(0), screen(4)], planes),
+        };
+        Some((view, offset))
     }
 
     /// The scene step (once a frame after the scripts): the current scene's shakes and layers.

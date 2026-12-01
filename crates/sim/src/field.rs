@@ -3822,6 +3822,15 @@ impl Event {
         // The background layers step after the scripts, before the characters.
         {
             let st = &mut self.state;
+            // The scene's camera, then its shakes and layers.
+            let cam = &st.cam;
+            let seen = st.pre_bg.engine_view(|o| cam.f32(crate::event_camera::SCREENS + o));
+            if let Some((view, offset)) = seen {
+                st.cam.scene_view = Some(view);
+                st.cam.set_screen_offset(offset);
+                st.cam_view = Some(view.view);
+                st.cam_screen = Some(view.screen);
+            }
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
             if let Some(t) = &mut st.layer_animations {
                 let scene = st.pre_bg.current;

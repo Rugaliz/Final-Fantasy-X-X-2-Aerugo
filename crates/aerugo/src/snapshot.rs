@@ -257,6 +257,8 @@ pub struct SceneSnapshot {
     /// The camera's distance to the screen plane (its field of view; 0 until a script sets it) and its roll.
     pub screen_distance: f32,
     pub roll: f32,
+    /// The whole frame's shift (in halves of it, up positive): a scene's own offset, the screen's shakes.
+    pub screen_offset: [f32; 2],
     /// What the scripts set over the map's fog, and the background colour they set (none: the map's).
     pub fog: FogOverride,
     pub background: Option<[f32; 3]>,
@@ -294,6 +296,7 @@ impl SceneSnapshot {
             tick: event.tick,
             screen_distance: st.camera.screen_distance,
             roll: st.camera.roll,
+            screen_offset: st.cam.screen_offset(),
             fog: st.fog,
             background: st.background,
             lights: st.lights,

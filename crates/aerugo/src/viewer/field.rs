@@ -1653,6 +1653,8 @@ impl FieldView {
         // The picture's crop, on it and on the 3D scene.
         let frame = centred_16_9(px);
         let fill = picture.fill_backgrounds && px.0 > frame.0;
+        // The frame's shift: a scene's own offset, the screen's shakes.
+        let shift = Mat4::from_translation(Vec3::new(snap.screen_offset[0], snap.screen_offset[1], 0.0));
         // (A picture with no camera, a logo: the layers need only a depth.)
         let camera_set = matches!((cam_eye, cam_focus), (Some(eye), Some(focus)) if eye != focus);
         let backdrop_projection = backdrop.map(|_| {
@@ -1682,7 +1684,7 @@ impl FieldView {
             let frame = [frame.0 as f32, frame.1 as f32];
             let placed = |bias: f32| backdrop_place(layer2d.prebg_cropped, bias, fill, frame, window);
             if layer2d.prebg_cropped {
-                scene.place(placed(bias + scene_bias(snap.map_id)));
+                scene.place(placed(bias + scene_bias(snap.map_id)) * shift);
             }
             // The layers' 512 × 448 frame, y down.
             let flat = Mat4::from_cols_array(&[
@@ -1703,8 +1705,11 @@ impl FieldView {
                 0.5,
                 1.0,
             ]);
-            placed(bias) * flat
+            placed(bias) * shift * flat
         });
+        if self.game && snap.screen_offset != [0.0; 2] && !(backdrop.is_some() && layer2d.prebg_cropped) {
+            scene.place(shift);
+        }
         match settings.as_ref().filter(|_| self.game) {
             Some(set) => {
                 // The map's fog with what the scripts set (its limit stays 0, no fog, until they set one) and its

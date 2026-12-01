@@ -823,9 +823,12 @@ impl MapRuntime {
             };
             let mut camera_pos = [0.0; 4];
             let camera = match e.draw_kind {
+                // (Facing the camera: its rows as they are, its place through the view.)
                 1 => {
                     camera_pos = apply4(&world, [frame[12], frame[13], frame[14], frame[15]]);
-                    frame
+                    let mut m = frame;
+                    m[12..16].copy_from_slice(&camera_pos);
+                    m
                 }
                 2 => mul(&wood, &frame),
                 _ => mul(&world, &frame),

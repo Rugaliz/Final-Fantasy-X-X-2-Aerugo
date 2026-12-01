@@ -88,6 +88,19 @@ pub struct CamMem {
     pub effect_view: bool,
     /// The effect view's screen distance (DAT 2311428).
     pub effect_distance: f32,
+    /// A pre-rendered scene's own view (DAT 23114c4; none: off).
+    pub scene_view: Option<SceneView>,
+}
+
+/// A pre-rendered scene's own view: its focus and eye (in the scene's units) and its distance to the screen, which the
+/// records take for their own while it is on, and the matrices the engine uses in place of theirs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneView {
+    pub focus: [f32; 4],
+    pub eye: [f32; 4],
+    pub distance: f32,
+    pub view: [f32; 16],
+    pub screen: [f32; 16],
 }
 
 impl std::fmt::Debug for CamMem {
@@ -108,6 +121,7 @@ impl Default for CamMem {
             screen_slot: SCREENS,
             effect_view: false,
             effect_distance: 1024.0,
+            scene_view: None,
         };
         m.init();
         m
@@ -201,6 +215,7 @@ impl CamMem {
         self.screen_record = RECORDS;
         self.screen_slot = SCREENS;
         self.effect_view_reset();
+        self.scene_view = None;
         self.set_u32(PATH_COUNTS, 0);
         self.set_u32(PATH_COUNTS + 4, 0);
         for a in (HANDLES_K1..HANDLES_K7 + 12).step_by(4) {
