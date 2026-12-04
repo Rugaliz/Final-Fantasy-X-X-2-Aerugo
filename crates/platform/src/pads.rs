@@ -64,6 +64,9 @@ fn stick(x: i16, y: i16) -> [f32; 2] {
 pub struct Pads {
     system: sdl3::GamepadSubsystem,
     open: Vec<Gamepad>,
+    /// Each pad's sticks as it came, until they move: some pads read every axis at its end until their first report
+    /// (a Logitech Dual Action reads up-left on both), so their sticks count only once they have moved.
+    first_axes: Vec<Option<[i16; 4]>>,
     /// The one that was used last.
     used: usize,
     rumble: [u16; 2],
@@ -78,7 +81,7 @@ impl std::fmt::Debug for Pads {
 impl Pads {
     pub fn new(sdl: &sdl3::Sdl) -> Result<Pads> {
         let system = sdl.gamepad().map_err(|e| anyhow!("gamepads: {e}"))?;
-        let mut pads = Pads { system, open: Vec::new(), used: 0, rumble: [0; 2] };
+        let mut pads = Pads { system, open: Vec::new(), first_axes: Vec::new(), used: 0, rumble: [0; 2] };
         for id in pads.system.gamepads().unwrap_or_default() {
             pads.add(id);
         }
@@ -92,6 +95,7 @@ impl Pads {
         match self.system.open(id) {
             Ok(p) => {
                 log::info!("gamepad: {}", p.name().unwrap_or_default());
+                self.first_axes.push(Some(axes(&p)));
                 self.open.push(p);
             }
             Err(e) => log::warn!("gamepad: {e}"),
@@ -103,6 +107,9 @@ impl Pads {
         match event {
             Event::GamepadAdded { which, .. } => self.add(*which),
             Event::GamepadRemoved { .. } => {
+                let kept: Vec<bool> = self.open.iter().map(Gamepad::connected).collect();
+                let mut k = kept.iter();
+                self.first_axes.retain(|_| *k.next().unwrap_or(&false));
                 self.open.retain(Gamepad::connected);
                 self.used = 0;
             }
@@ -112,7 +119,23 @@ impl Pads {
 
     /// The state of the pad in use. `swap`: the right face button confirms and the bottom one cancels.
     pub fn state(&mut self, swap: bool) -> PadState {
-        let states: Vec<PadState> = self.open.iter().map(|p| read(p, swap)).collect();
+        for (p, first) in self.open.iter().zip(self.first_axes.iter_mut()) {
+            if first.is_some_and(|a| a != axes(p)) {
+                *first = None;
+            }
+        }
+        let states: Vec<PadState> = self
+            .open
+            .iter()
+            .zip(&self.first_axes)
+            .map(|(p, first)| {
+                let mut s = read(p, swap);
+                if first.is_some() {
+                    (s.left, s.right) = ([0.0; 2], [0.0; 2]);
+                }
+                s
+            })
+            .collect();
         if !states.get(self.used).is_some_and(PadState::active)
             && let Some(i) = states.iter().position(PadState::active)
         {
@@ -133,6 +156,11 @@ impl Pads {
             p.set_rumble(levels[0], levels[1], 500).ok();
         }
     }
+}
+
+/// A pad's stick axes.
+fn axes(p: &Gamepad) -> [i16; 4] {
+    [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY].map(|a| p.axis(a))
 }
 
 fn read(p: &Gamepad, swap: bool) -> PadState {

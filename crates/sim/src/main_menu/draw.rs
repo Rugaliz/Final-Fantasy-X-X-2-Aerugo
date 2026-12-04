@@ -1,0 +1,350 @@
+//! Drawing the main menu onto the 2D layer. Places are given in the remaster's 1920 × 1080 layout and drawn in the
+//! menu's 512 × 416 units. The textures go by the menu's numbers: −1 the battle frames (`battle_kuang`, its pixels),
+//! −2 the menus' ground (`ffx_bg`), −3 the menus' frames (`menu_new`, its pixels), and the window parts (`meswin`,
+//! coordinates 0–1) below 400.
+
+use super::{FULL, MainMenuView, RowView};
+use crate::menu_text::{MenuFont, ascii, colour, digits};
+use crate::ui2d::{Canvas, Corner, Fill, Image, hd_to_ps2_x as hx, hd_to_ps2_y as hy, rgba};
+
+/// Full brightness, opaque.
+const PLAIN: u32 = 0x8080_8080;
+/// The numbers' colour.
+const NUMBER: u8 = 0x25;
+
+/// The remaster's language types the menu moves words for.
+mod language {
+    pub const SPANISH: u32 = 3;
+    pub const ELEVENTH: u32 = 0xb;
+}
+
+/// The menus' easing (TkMenuGetRatio2: the way left falls by a tenth every 64th).
+fn ratio_back(v: i32) -> i32 {
+    let k = ((FULL - v) / 64).clamp(0, 64) as usize;
+    let mut r = FULL;
+    for _ in k..63 {
+        r = r * 9 / 10;
+    }
+    r
+}
+
+struct Draw<'a, 'b> {
+    c: &'a mut Canvas,
+    f: MenuFont<'b>,
+    v: &'a MainMenuView,
+    language: u32,
+}
+
+impl Draw<'_, '_> {
+    /// TOMkpShapeXYWHUV / TOMakePktBtlDamageNumRGBA: a part of a texture by the menu's number (the menu's units).
+    fn shape(&mut self, id: i32, at: [f32; 4], uv: [f32; 4], left: u32, right: u32) {
+        let (image, uv) = match id {
+            -1 => (Image::BattleFrame, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
+            -2 => (Image::MenuGround, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
+            -3 => (Image::MenuFrame, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
+            _ => (Image::Meswin, uv),
+        };
+        self.c.image_box(image, at[0], at[1], at[2], at[3], uv, left, right);
+    }
+
+    /// 8f4b20: a box shaded from left to right.
+    fn shaded_box(&mut self, at: [f32; 4], left: u32, right: u32) {
+        let [x, y, w, h] = at;
+        self.c.quad(
+            Corner { x, y, u: 0.0, v: 0.0, rgba: rgba(left) },
+            Corner { x: x + w, y: y + h, u: 0.0, v: 0.0, rgba: rgba(right) },
+            None,
+            Fill::Columns,
+        );
+    }
+
+    /// 8e7d30: the pattern running through a row (its pixel, its size, the pixels it runs a second).
+    fn pattern(&mut self, at: [f32; 4], from: [f32; 2], speed: [f32; 2], left: u32, right: u32) {
+        let part = |v: f32| v - v.trunc();
+        let u = part((self.v.clock * speed[0] + from[0]) / 512.0);
+        let v = part((self.v.clock * speed[1] + from[1]) / 256.0);
+        let uv = [u, v, u + 250.0 / 512.0, v + 64.0 / 256.0];
+        self.c.image_box(Image::Pattern, at[0], at[1], at[2], at[3], uv, left, right);
+    }
+
+    /// TkMn2DrawCrossCursor (the menus' hand), swaying.
+    fn hand(&mut self, x: f32, y: f32) {
+        let sway = (f64::from(self.v.clock) * 8.0).cos() as f32 * 3.0;
+        self.shape(
+            200,
+            [sway + x - hx(68.0), y - hy(5.0), hx(68.0), hy(45.0)],
+            [0.000_976_562_5, 0.760_742_2, 0.067_382_81, 0.804_687_5],
+            PLAIN,
+            PLAIN,
+        );
+    }
+
+    /// 8c13d0: the hand still.
+    fn still_hand(&mut self, x: f32, y: f32) {
+        self.shape(
+            200,
+            [x - hx(68.0), y - hy(5.0), hx(68.0), hy(45.0)],
+            [0.000_976_562_5, 0.760_742_2, 0.067_382_81, 0.804_687_5],
+            PLAIN,
+            PLAIN,
+        );
+    }
+
+    /// 8e0ba0: the top menu: the ground, the characters' rows, the gil and the time, the place.
+    fn top(&mut self) {
+        self.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
+        for (i, row) in self.v.rows.iter().enumerate() {
+            if row.way != 0 {
+                self.row(i, row);
+            }
+        }
+        self.c.finish();
+        self.shaded_box([hx(639.0), hy(870.0), hx(600.0), hy(32.0)], 0x00ff_ffff, 0x33c5_6870);
+        self.gil([hx(145.0), hy(870.0), hx(1108.0), hy(32.0)]);
+        self.shaded_box([hx(145.0), hy(870.0), hx(325.0), hy(32.0)], 0x40ff_ffff, 0x00ff_ffff);
+        self.c.finish();
+        let colon = if self.v.play_time & 1 != 0 { NUMBER } else { colour::GREY };
+        self.timer(hx(270.0), hy(878.0), colon);
+        // The place.
+        self.shape(
+            -1,
+            [hx(145.0), hy(951.0), hx(1130.0), hy(55.0)],
+            [0.0, 544.0, 1600.0, 599.0],
+            PLAIN,
+            0x0080_8080,
+        );
+        self.shape(
+            200,
+            [hx(145.0), hy(933.0), hx(360.0), hy(28.0)],
+            [0.529_296_9, 0.465_820_3, 0.880_859_4, 0.493_164_06],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        self.f.text(self.c, &self.v.place, [hx(235.0), hy(956.0)], colour::WHITE, 0.78);
+    }
+
+    /// A character's row.
+    fn row(&mut self, i: usize, row: &RowView) {
+        let x = (ratio_back(row.way) * -1024) as f32 / 12288.0 + hx(145.0);
+        let y = hy(90.0) * i as f32 + hy(200.0);
+        let k = i as f32 * 86.0;
+        self.shape(-3, [x, y, hx(1109.0), hy(72.0)], [0.0, k, 1109.0, k + 72.0], PLAIN, PLAIN);
+        if row.in_party {
+            let v = (i as f32 + 1.0) * 64.0;
+            let (w, h) = (hx(250.0), hy(64.0));
+            self.pattern([x, y, w, h], [0.0, v], [50.0, -20.0], 0x00c5_6870, 0x1ac5_6870);
+            self.pattern([x + w, y, w, h], [250.0, v], [50.0, -20.0], 0x1ac5_6870, 0x00c5_6870);
+            self.pattern([x, y, w, h], [300.0, v], [-80.0, -10.0], 0x00c5_6870, 0x33c5_6870);
+            self.pattern([x + w, y, w, h], [550.0, v], [-80.0, -10.0], 0x33c5_6870, 0x00c5_6870);
+        }
+        self.c.finish();
+        let f = self.f;
+        f.text(self.c, &row.name, [x + hx(160.0), y + hy(9.0)], row.colour, 0.82);
+        let eleventh = self.language == language::ELEVENTH;
+        let (dx, dy, dn) = if eleventh { (22.0, 1.0, 11.0) } else { (0.0, 0.0, 0.0) };
+        // HP.
+        self.shape(
+            0x21,
+            [x + hx(490.0), y + hy(5.0), hx(dx + 61.5), hy(dy + 23.0)],
+            [0.347_656_25, 0.014_648_437_5, (dx + 436.0) / 1024.0, (dy + 41.0) / 1024.0],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        let hp = ascii(&format!("{:5}/{:5}", row.hp, row.max_hp));
+        f.text_shadowed(self.c, &hp, [x + hx(604.0) + dn, y + hy(6.0)], NUMBER, 0.72);
+        // MP.
+        self.shape(
+            0x22,
+            [x + hx(540.0), y + hy(32.0), hx(dx + 49.0), hy(23.0)],
+            [0.498_046_88, 0.014_648_437_5, (dx + 570.0) / 1024.0, 0.040_039_062],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        let mp = ascii(&format!("{:4}/{:4}", row.mp, row.max_mp));
+        f.text_shadowed(self.c, &mp, [x + hx(625.0) + dn, y + hy(34.0)], NUMBER, 0.72);
+        // The sphere level.
+        self.shape(
+            -1,
+            [x + hx(844.0), y + hy(28.0), hx(208.0), hy(33.0)],
+            [0.0, 603.0, 208.0, 636.0],
+            PLAIN,
+            PLAIN,
+        );
+        self.shape(
+            0x3d,
+            [x + hx(1038.0), y - hy(3.0), hx(75.0), hy(75.0)],
+            [0.486_328_12, 0.588_866_7, 0.559_570_3, 0.662_109_4],
+            PLAIN,
+            PLAIN,
+        );
+        let (a, b, c, d) = if eleventh { (-35.0, 20.0, -10.0, 25.0) } else { (0.0, 0.0, 0.0, 0.0) };
+        self.shape(
+            0x3d,
+            [x + hx(c + 952.0), y + hy(35.0), hx(d + 117.0), hy(26.0)],
+            [(a + 834.0) / 1024.0, 0.082_031_25, (b + 978.0) / 1024.0, 0.113_281_25],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        let level = digits(row.level);
+        let width = f.width(&level, 0.68);
+        f.text_shadowed(self.c, &level, [x + hx(1076.0) - width * 0.5, y + hy(16.0)], colour::WHITE, 0.68);
+        // The hands: the character chosen, Formation's first and second.
+        let v = self.v;
+        if v.chosen == Some(row.chr) {
+            self.hand(x + hx(150.0), y + hy(14.0));
+        }
+        if v.formation.0 == Some(row.chr) {
+            if v.formation.1.is_none() {
+                self.hand(x + hx(150.0), y + hy(14.0));
+            } else if v.blink {
+                self.still_hand(x + hx(140.0), y + hy(9.0));
+            }
+        }
+        if v.formation.1.is_some() && v.formation.1 == Some(row.chr) {
+            self.hand(x + hx(150.0), y + hy(14.0));
+        }
+        self.c.finish();
+    }
+
+    /// setButtonData: the gil on its bar.
+    fn gil(&mut self, at: [f32; 4]) {
+        let [x, y, w, h] = at;
+        self.shape(
+            200,
+            [x, y, w - hx(207.0), h],
+            [0.017_578_125, 0.884_765_6, 0.303_710_94, 0.918_945_3],
+            PLAIN,
+            PLAIN,
+        );
+        self.shape(
+            200,
+            [x + w - hx(207.0), y, hx(207.0), h],
+            [0.303_710_94, 0.884_765_6, 0.505_859_4, 0.918_945_3],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        let right = if self.language == language::SPANISH { hx(110.0) } else { hx(95.0) };
+        let gil = digits(self.v.gil as i32);
+        let width = self.f.width(&gil, 0.68);
+        self.f.text_shadowed(self.c, &gil, [x + w - right - width, y + hy(-2.0)], NUMBER, 0.68);
+    }
+
+    /// TOMenuDrawTimer: the time played, hours (at most 999) and minutes, the colon blinking.
+    fn timer(&mut self, right: f32, y: f32, colon: u8) {
+        let f = self.f;
+        let seconds = self.v.play_time;
+        let minutes = ascii(&format!("{:02}", seconds / 60 % 60));
+        let hours = digits((seconds / 3600).min(999) as i32);
+        let y = y - hy(9.0);
+        let wm = f.width(&minutes, 0.63);
+        f.text(self.c, &minutes, [right - wm, y], NUMBER, 0.63);
+        let sign = ascii(":");
+        let wc = f.width(&sign, 0.63);
+        let wh = f.width(&hours, 0.63);
+        if colon == NUMBER {
+            f.text(self.c, &sign, [right - wm - wc, y], NUMBER, 0.63);
+        }
+        f.text_shadowed(self.c, &hours, [right - wm - wc - wh, y], NUMBER, 0.63);
+    }
+
+    /// TOBtlDrawChangePrim and 8e22a0: the command window: its line, then the commands coming in from above, the
+    /// cursor's last.
+    fn commands(&mut self) {
+        let w = self.v.window as f32;
+        self.shape(
+            -1,
+            [hx(1280.0), hy(w * 194.0 / 4096.0), hx(2.0), hy(w * 805.0 / 4096.0)],
+            [1879.0, 542.0, 1881.0, 662.0],
+            PLAIN,
+            PLAIN,
+        );
+        if self.v.window == 0 {
+            return;
+        }
+        for i in (0..self.v.commands.len()).filter(|&i| i != self.v.cursor) {
+            self.command(i);
+        }
+        self.command(self.v.cursor);
+    }
+
+    fn command(&mut self, i: usize) {
+        let t = self.v.window;
+        let alpha = (t / 32) as u32;
+        let shade = alpha << 24 | 0x0080_8080;
+        let k = i as f32;
+        let y = ((FULL - t) as f32 * 3.0 + (hy(194.0) + hy(75.0) * k) * t as f32) / 4096.0;
+        let x = hx(1304.0);
+        self.shape(
+            -3,
+            [x, y, hx(476.0), hy(60.0)],
+            [1118.0, k * 74.7, 1599.0, k * 74.7 + 67.0],
+            shade,
+            shade,
+        );
+        self.c.finish();
+        let Some((text, enabled)) = self.v.commands.get(i) else { return };
+        let width = self.f.width(text, 0.78);
+        let c = if *enabled { colour::WHITE } else { colour::GREY };
+        self.f.text_alpha(self.c, text, [(hx(476.0) - width) * 0.5 + x, y + hy(7.0)], c, 0.78, alpha as u8);
+        if i == self.v.cursor && t == FULL {
+            self.hand(hx(115.0) + x, y + hy(10.0));
+        }
+        self.c.finish();
+    }
+
+    /// 8a9350: the help line at the top.
+    fn help(&mut self) {
+        if self.v.help.is_empty() {
+            return;
+        }
+        self.shape(
+            -1,
+            [hx(145.0), hy(96.0), hx(1600.0), hy(55.0)],
+            [0.0, 544.0, 1600.0, 599.0],
+            PLAIN,
+            0x0080_8080,
+        );
+        self.shape(
+            0x3e,
+            [hx(145.0), hy(78.0), hx(95.0), hy(22.0)],
+            [0.653_320_3, 0.941_406_25, 0.754_882_8, 0.964_843_75],
+            PLAIN,
+            PLAIN,
+        );
+        self.c.finish();
+        self.f.text(self.c, &self.v.help, [hx(235.0), hy(101.0)], colour::WHITE, 0.78);
+    }
+}
+
+/// The main menu as the menu's loop draws it (8aa290): the scene's ground, the modules (the top menu), the windows
+/// by group (the help 6, the command window 7), then the shade over all.
+pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u32) {
+    c.set_window_scissor();
+    let mut d = Draw { c, f: font, v: view, language };
+    // 8f5c60: the ground darkened by the menu script's col_menubg0 / col_menubg1 (their alpha alone).
+    d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], 0x8000_0000, 0x8000_0000);
+    d.top();
+    d.help();
+    d.commands();
+    if view.shade > 0 {
+        let shade = (view.shade as u32) << 24;
+        d.c.column_box([0.0, 0.0, 512.0, 416.0], shade, shade);
+    }
+    d.c.finish();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_easing_is_the_results_screens() {
+        assert_eq!(ratio_back(0), 4096);
+        assert!(ratio_back(FULL) < 10);
+    }
+}

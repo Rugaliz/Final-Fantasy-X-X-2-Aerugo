@@ -111,6 +111,9 @@ pub struct Layer2dSnapshot {
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
     /// The running battle's screen.
     pub battle: Option<Box<aerugo_sim::battle::menu::view::MenuView>>,
+    /// The main menu while it is up, and the remaster's language type (the menus move some words for some).
+    pub main_menu: Option<Box<aerugo_sim::main_menu::MainMenuView>>,
+    pub language_type: u32,
     /// The results screen after one.
     pub results: Option<Box<aerugo_sim::results::ResultsView>>,
 }
@@ -171,6 +174,15 @@ impl Layer2dSnapshot {
                 .running_battle()
                 .and_then(|_| event.battle_state())
                 .map(|b| Box::new(aerugo_sim::battle::menu::view::view(b, image))),
+            main_menu: st.main_menu.as_ref().map(|m| {
+                let place = aerugo_sim::main_menu::place_name(
+                    st.texts.macrodic.as_deref().unwrap_or_default(),
+                    aerugo_sim::main_menu::place(image),
+                    image,
+                );
+                Box::new(m.view(st.battle_tables.as_deref(), image, place))
+            }),
+            language_type: st.language_type.unwrap_or(1),
             results: st.results.as_ref().and_then(|r| {
                 let (tables, items) = (st.battle_tables.as_ref()?, st.items.as_ref()?);
                 Some(Box::new(r.view(tables, items, image)))

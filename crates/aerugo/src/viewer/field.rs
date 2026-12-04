@@ -969,6 +969,10 @@ impl FieldView {
                 w
             });
         }
+        // T stands for Triangle (the main menu) on the game screen.
+        if self.game && !self.pause_menu && ui.input(|i| i.key_pressed(egui::Key::T)) {
+            self.window_pad |= 0x10;
+        }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
         if self.game && escape && !movie_playing {
@@ -1081,6 +1085,7 @@ impl FieldView {
             };
             let stick = if scripted.stick == [0.0, 0.0] { stick } else { scripted.stick };
             let held = held | scripted.held;
+            self.window_pad |= scripted.pad;
             self.confirm |= scripted.confirm;
             self.cancel |= scripted.cancel;
             let stick_pressed = stick != [0.0, 0.0] && self.last_stick == [0.0, 0.0];
@@ -1171,8 +1176,9 @@ impl FieldView {
         self.vibration = if self.pause_menu { [0; 2] } else { host.vibration };
         self.menu_up = host.open_menu.is_some()
             || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
-        // (The results screen is the game's own.)
-        if let Some(mode) = host.open_menu.filter(|&m| m != aerugo_sim::field::menu_mode::RESULTS) {
+        // (The results screen and the main menu are the game's own.)
+        use aerugo_sim::field::menu_mode;
+        if let Some(mode) = host.open_menu.filter(|&m| m != menu_mode::RESULTS && m != menu_mode::MAIN) {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
             if self.scripted.is_some()
@@ -2297,6 +2303,10 @@ fn message_canvas(
         };
         msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese);
     }
+    if let Some(menu) = &layer2d.main_menu {
+        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+        aerugo_sim::main_menu::draw::draw(&mut canvas, menu, font, layer2d.language_type);
+    }
     if let Some(results) = &layer2d.results {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
         aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
@@ -2519,6 +2529,8 @@ struct ScriptedStep {
     held: u32,
     confirm: bool,
     cancel: bool,
+    /// Buttons pressed this step for the pad word (Triangle: 'T'; the menus' up and down: '^', 'v').
+    pad: u32,
 }
 
 impl ScriptedInput {
@@ -2639,6 +2651,17 @@ impl ScriptedInput {
                     'B' => {
                         out.held |= 0x40;
                         out.cancel |= now == *first;
+                    }
+                    'T' | '^' | 'v' => {
+                        let bit = match k {
+                            'T' => 0x10,
+                            '^' => 0x1000,
+                            _ => 0x4000,
+                        };
+                        out.held |= bit;
+                        if now == *first {
+                            out.pad |= bit;
+                        }
                     }
                     _ => {}
                 }

@@ -1300,6 +1300,10 @@ pub struct FieldState {
     /// while it is open. The result scripts read afterwards.
     pub menu: Option<MenuRequest>,
     pub menu_result: i32,
+    /// The main menu while it is up, and Triangle's request for it (821750(0): it opens the next frame if the
+    /// menu's gate lets it).
+    pub main_menu: Option<Box<crate::main_menu::MainMenu>>,
+    pub main_menu_asked: bool,
     /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation).
     pub screen: screen_fx::ScreenFx,
     /// The screen copy entries (4015) and their switch bits.
@@ -2592,7 +2596,12 @@ pub struct MenuRequest {
     pub open: bool,
 }
 
+/// Triangle in the pad's word.
+const TRIANGLE: u32 = 0x10;
+
 pub mod menu_mode {
+    /// The main menu (Triangle).
+    pub const MAIN: u32 = 0;
     pub const SAVE: u32 = 0x4020_0000;
     pub const LOAD: u32 = 0x4010_0000;
     pub const ITEM_SHOP: u32 = 0x4002_0000;
@@ -3793,6 +3802,13 @@ impl Event {
             self.tick += 1;
             return;
         }
+        // Triangle's request from the frame before (820750 → TOMenuOpen(0)): the menu opens if its gate lets it.
+        if std::mem::take(&mut self.state.main_menu_asked)
+            && self.state.menu.is_none()
+            && self.main_menu_may_open()
+        {
+            self.state.menu = Some(MenuRequest { mode: menu_mode::MAIN, open: false });
+        }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
         if let Some(m) = &mut self.state.menu {
             if !m.open {
@@ -3805,8 +3821,14 @@ impl Event {
             self.state.screen.frame();
             if results {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
+            } else if self.state.menu.is_some_and(|m| m.mode == menu_mode::MAIN) {
+                self.main_menu_step(menu_held, (window_pad.0 & 0xffff) as u16);
             }
             return;
+        }
+        // 82d070 / 820750: Triangle (the pad's new presses) asks for the main menu.
+        if window_pad.0 & TRIANGLE != 0 {
+            self.state.main_menu_asked = true;
         }
         self.state.player_placed = false;
         // The effect loader's tick comes early in the game's frame, before the event step.
@@ -4586,6 +4608,60 @@ impl Event {
             sound::results_end(&mut self.state);
         }
         self.state.menu = None;
+    }
+
+    /// AtelGetHyoukaMenuEnable and TOMenuOpen's checks: the scripts' menu switch (00e9) on, the block running with
+    /// control, no choice up, nothing of a battle's end, the battle music's set-up or the system window held, the
+    /// scene's 0x20 clear, no battle, not one of the remaster's own events (393–399).
+    fn main_menu_may_open(&self) -> bool {
+        use crate::workers::{holds, message, state};
+        let s = &self.state.workers.sys;
+        let event =
+            i32::from(self.vm.memory.global[0].get(0..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])));
+        static NOTED: std::sync::Once = std::sync::Once::new();
+        NOTED.call_once(|| {
+            log::error!(
+                "GAP: the main menu's gate leaves out the field state byte [1326b80] (1 while an event effect or \
+                 movie task waits): it is not kept"
+            )
+        });
+        s.message & message::SCRIPT_SWITCH != 0
+            && s.state & (state::ON | state::CONTROL_ON) == state::ON | state::CONTROL_ON
+            && s.message & message::MESSAGE_UP == 0
+            && s.holds & (holds::BATTLE_END | holds::SYSTEM_WINDOW | holds::BATTLE_MUSIC) == 0
+            && s.scene & 0x20 == 0
+            && self.state.battle.is_none()
+            && !(393..=399).contains(&event)
+    }
+
+    /// A frame of the main menu: it opens on its first (TkMenuStart(0)), and when it has ended the field takes the
+    /// frames again (AtelRecoverFromMenuCallback: the save's kept place cleared).
+    fn main_menu_step(&mut self, held: u16, pressed: u16) {
+        let commands_off = self.state.workers.sys.menu_commands_off;
+        let image = &mut self.vm.memory.global[0];
+        let menu = self
+            .state
+            .main_menu
+            .get_or_insert_with(|| Box::new(crate::main_menu::MainMenu::open(image, commands_off)));
+        for ask in menu.step(image, (held, pressed), 1.0 / 30.0) {
+            use crate::main_menu::Ask;
+            match ask {
+                Ask::Play(n) => self.state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f),
+                Ask::Recompute => {
+                    if let Some(t) = self.state.stat_tables.clone() {
+                        crate::stats::recompute(&t, &mut self.vm.memory.global[0], &mut self.state.stats);
+                    }
+                }
+                Ask::Close => {
+                    self.state.main_menu = None;
+                    self.state.menu = None;
+                    self.state.menu_result = 0;
+                    if let Some(b) = self.vm.memory.global[0].get_mut(0xd6) {
+                        *b = 0;
+                    }
+                }
+            }
+        }
     }
 
     /// A frame of the results screen.

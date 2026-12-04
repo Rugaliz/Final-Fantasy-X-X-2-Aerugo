@@ -157,6 +157,8 @@ pub struct BattleTables {
     /// The menus' texts: btl_txt (the battle's), menu_txt (the menus').
     pub battle_text: Option<KernelTable>,
     pub menu_text: Option<KernelTable>,
+    /// The main menu's texts (mmain_txt: each command's name and help).
+    pub main_menu_text: Option<KernelTable>,
     /// The battle menu's script file (its layout values and scenes).
     pub menu_script: Option<aerugo_formats::menu_script::MenuScript>,
     /// The language the tables were read in (the battle's own texts are read in it).
@@ -193,6 +195,7 @@ impl BattleTables {
             motion_speeds: vfs.read("ffx_ps2/ffx/master/jppc/battle/mot/mot.bin").ok(),
             battle_text: table("btl_txt"),
             menu_text: table("menu_txt"),
+            main_menu_text: table("mmain_txt"),
             menu_script: vfs
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/battle_script.bin", lang)
                 .ok()
