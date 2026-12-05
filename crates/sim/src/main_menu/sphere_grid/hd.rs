@@ -96,7 +96,7 @@ impl Buffers {
         kinds[9] = vec![mesh(t("lines"))];
         kinds[10] = vec![mesh(t("14336_19"))];
         kinds[0xb] = vec![mesh(None), mesh(None), mesh(None), mesh(None)];
-        kinds[0xc] = vec![mesh(None)];
+        kinds[0xc] = vec![mesh(t("lines"))];
         kinds[0xd] = vec![mesh(None)];
         kinds[0xe] = vec![mesh(None)];
         kinds[PAD_ICONS] = vec![mesh(None)];

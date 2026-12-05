@@ -12,7 +12,8 @@ use std::collections::HashMap;
 
 use aerugo_formats::dxbc::ResourceKind;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetRef,
+    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetDesc, TargetHandle,
+    TargetRef,
     VertexBinding,
 };
 use aerugo_gfx::{Renderer, TextureHandle};
@@ -72,12 +73,126 @@ fn perspective(fov: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     )
 }
 
+/// The grid's own targets (DrawMiniMap's): colour (RGBA8) and depth-stencil (D24S8) with the anti-aliasing's
+/// samples, and the colour resolved; at the output's size.
+#[derive(Debug, Clone, Copy)]
+struct Targets {
+    size: (u32, u32, u32),
+    color: TargetHandle,
+    depth: TargetHandle,
+    resolved: TargetHandle,
+}
+
 #[derive(Debug, Default)]
 pub struct GridRenderer {
     textures: HashMap<String, Option<TextureHandle>>,
+    targets: Option<Targets>,
 }
 
 impl GridRenderer {
+    fn targets(&mut self, renderer: &mut Renderer, size: (u32, u32), samples: u32) -> Option<Targets> {
+        let key = (size.0.max(1), size.1.max(1), samples);
+        if let Some(t) = self.targets
+            && t.size == key
+        {
+            return Some(t);
+        }
+        if let Some(t) = self.targets.take() {
+            for h in [t.color, t.depth, t.resolved] {
+                renderer.destroy_target(h);
+            }
+        }
+        let mut make = |f: u32, n: u32| {
+            renderer.create_target(&TargetDesc { width: key.0, height: key.1, dxgi_format: f, samples: n }).map_err(
+                |e| log::error!("GAP: the sphere grid's targets: {e:#}"),
+            )
+        };
+        let t = Targets {
+            size: key,
+            color: make(28, samples).ok()?,
+            depth: make(44, samples).ok()?,
+            resolved: make(28, 1).ok()?,
+        };
+        self.targets = Some(t);
+        Some(t)
+    }
+
+    /// The copy of the grid's picture onto the output (copybuffer's CopyBuffer over a triangle covering it).
+    fn copy_out(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        src: TargetHandle,
+        size: (u32, u32),
+        frame: &mut GameFrame,
+    ) {
+        let key = ProgramKey {
+            cluster: format!("{SHADERS}/copybuffer.fx.phyre"),
+            pass: "CopyBuffer".into(),
+            shader: 0,
+            index: 0,
+        };
+        let Some(p) = programs.get(vfs, renderer, &key) else {
+            log::error!("GAP: the sphere grid's copy (copybuffer.fx) did not load");
+            return;
+        };
+        let pos = push_aligned(&mut frame.transient, &floats([-1.0, -1.0, 1.0, 3.0, -1.0, 1.0, -1.0, 3.0, 1.0]));
+        let uv = push_aligned(&mut frame.transient, &floats([0.0, 0.0, 2.0, 0.0, 0.0, 2.0]));
+        let mut vertex_buffers = Vec::new();
+        for e in &p.inputs {
+            let (offset, stride) = match e.semantic.to_ascii_uppercase().as_str() {
+                "POSITION" => (pos, 12),
+                "TEXCOORD" => (uv, 8),
+                _ => continue,
+            };
+            if !vertex_buffers.iter().any(|b: &VertexBinding| b.slot == e.slot) {
+                vertex_buffers.push(VertexBinding { slot: e.slot, buffer: BufferHandle::TRANSIENT, offset, stride });
+            }
+        }
+        let value = |name: &str| match name {
+            "UvScaleBias" => Some(Value::Floats(vec![1.0, 1.0, 0.0, 0.0])),
+            _ => None,
+        };
+        let mut constants = Vec::new();
+        let mut missing = Vec::new();
+        let mut images = Vec::new();
+        let mut samplers = Vec::new();
+        for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
+            for cb in &shader.constant_buffers {
+                let Some(r) = shader.resource(&cb.name) else { continue };
+                let mut lookup = |n: &str| value(n);
+                constants.push((stage, r.bind_point, fill(cb, &mut lookup, &mut missing)));
+            }
+            for r in &shader.resources {
+                match r.kind {
+                    ResourceKind::Texture => images.push((stage, r.bind_point, ImageRef::Target(src))),
+                    ResourceKind::Sampler => samplers.push((stage, r.bind_point, sampler())),
+                    _ => {}
+                }
+            }
+        }
+        frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
+        frame.ops.push(GameOp::Draw(Box::new(GameDraw {
+            program: p.handle,
+            state: render_state(&p.state),
+            topology: 4,
+            vertex_buffers,
+            index: None,
+            count: 3,
+            first: 0,
+            base_vertex: 0,
+            instances: 1,
+            constants,
+            images,
+            samplers,
+            viewport: [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0],
+            blend_factor: [1.0; 4],
+            sample_mask: u32::MAX,
+            stencil_ref: p.state.stencil_ref,
+        })));
+    }
+
     fn texture(&mut self, vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Option<TextureHandle> {
         if let Some(t) = self.textures.get(path) {
             return *t;
@@ -122,10 +237,25 @@ impl GridRenderer {
             Mat4::from_diagonal(Vec4::new(1.0, -1.0, -1.0, 1.0)),
             Mat4::from_diagonal(Vec4::new(-2.0 / width, -2.0 / 1080.0, -1.5e-5, 1.0)),
         );
-        let mut set_target = true;
-        let objects = OBJECTS.iter().enumerate().map(|(i, o)| (o, if i < 10 { (world, view, projection) } else { flat }));
-        for (&(kind, effect), matrices) in objects {
-            let (world, view, projection) = matrices;
+        // Objects 0–9 into the grid's own targets (cleared black, depth 1, stencil 0: the links' cone layer marks
+        // the stencil, the wave shows only where it is marked), resolved and copied onto the output; 10–14 onto
+        // the output.
+        let samples = renderer.msaa().max(1);
+        let Some(t) = self.targets(renderer, size, samples) else { return };
+        frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.color), [0.0, 0.0, 0.0, 1.0]));
+        frame.ops.push(GameOp::ClearDepth(t.depth, 1.0, 0, 3));
+        frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Target(t.color)], depth: Some(t.depth) });
+        for (i, &(kind, effect)) in OBJECTS.iter().enumerate() {
+            if i == 10 {
+                let shown = if samples > 1 {
+                    frame.ops.push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });
+                    t.resolved
+                } else {
+                    t.color
+                };
+                self.copy_out(vfs, renderer, programs, shown, size, frame);
+            }
+            let matrices = if i < 10 { (world, view, projection) } else { flat };
             for mesh in g.hd.kinds[usize::from(kind)].iter().filter(|m| !m.indices.is_empty()) {
                 for pass in ["Opaque", "Transparent"] {
                     let key = ProgramKey {
@@ -134,16 +264,9 @@ impl GridRenderer {
                         shader: 0,
                         index: 0,
                     };
-                    let Some(d) =
-                        self.one(vfs, renderer, programs, &key, mesh, (world, view, projection), size, frame)
-                    else {
-                        continue;
-                    };
-                    if set_target {
-                        frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
-                        set_target = false;
+                    if let Some(d) = self.one(vfs, renderer, programs, &key, mesh, matrices, size, frame) {
+                        frame.ops.push(GameOp::Draw(Box::new(d)));
                     }
-                    frame.ops.push(GameOp::Draw(Box::new(d)));
                 }
             }
         }
