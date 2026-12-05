@@ -100,7 +100,14 @@ impl Draw<'_, '_> {
                 let strip = (kind == 7).then_some(([86.0, 3.0, 554.0, 54.0], 0x4080_8080));
                 self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x4070_3140, strip);
             }
-            0xb => self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x8070_3140, Some(([456.0, 3.0, 504.0, 54.0], PLAIN))),
+            0xb => self.band(
+                at,
+                140.0,
+                4.0,
+                [0x0070_3140; 2],
+                0x8070_3140,
+                Some(([456.0, 3.0, 504.0, 54.0], PLAIN)),
+            ),
             0xd => self.band(at, 200.0, 4.0, [0x0063_2d0d; 2], 0x4063_2d0d, None),
             9 => {
                 let [x, y, w, h] = at;
@@ -124,7 +131,15 @@ impl Draw<'_, '_> {
 
     /// The plain plates: the shade under, the body, a strip over its right (its place in the plate, its colour),
     /// lit above and dark below.
-    fn band(&mut self, at: [f32; 4], end: f32, shadow: f32, ends: [u32; 2], body: u32, strip: Option<([f32; 4], u32)>) {
+    fn band(
+        &mut self,
+        at: [f32; 4],
+        end: f32,
+        shadow: f32,
+        ends: [u32; 2],
+        body: u32,
+        strip: Option<([f32; 4], u32)>,
+    ) {
         let [x, y, w, h] = at;
         let e = hx(end);
         self.faded([x, y + h, w, hy(shadow)], e, [0, 0], 0x2600_0000);
@@ -148,7 +163,16 @@ impl Draw<'_, '_> {
             (x + w - e, e, hw - end, hw, PLAIN, 0x0080_8080),
         ];
         for (px, pw, u0, u1, left, right) in parts {
-            self.c.image_box(Image::Stone, px, y, pw, h, [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0], left, right);
+            self.c.image_box(
+                Image::Stone,
+                px,
+                y,
+                pw,
+                h,
+                [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0],
+                left,
+                right,
+            );
         }
         self.faded([x, y + h, w, hy(6.0)], e, [0, 0], 0x2600_0000);
         self.faded(at, e, [0, 0], body << 24);
@@ -169,7 +193,16 @@ impl Draw<'_, '_> {
             (x + w - end, end, hw - 140.0, hw, a | 0x0080_8080, 0x0080_8080),
         ];
         for (px, pw, u0, u1, left, right) in parts {
-            self.c.image_box(Image::Stone, px, y, pw, h, [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0], left, right);
+            self.c.image_box(
+                Image::Stone,
+                px,
+                y,
+                pw,
+                h,
+                [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0],
+                left,
+                right,
+            );
         }
         let k = alpha as f32 / 128.0;
         let round = |v: f32| (v.round() as u32) << 24;
@@ -456,6 +489,9 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
         d.top();
     }
     // The Config screen's module draw (8cb320).
+    if let Some(v) = &view.overdrive {
+        d.overdrive_screen(v);
+    }
     if let Some(v) = &view.config {
         d.config(v);
     }

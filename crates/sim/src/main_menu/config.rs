@@ -36,13 +36,48 @@ struct Option_ {
 /// c5a44c, c5a478, c5a4d0).
 const OPTIONS: [Option_; 8] = [
     Option_ { label: 0, choices: [0, 0], store: Store::Music, needs_subtitles: false },
-    Option_ { label: 0xa, choices: [0xb, 0xc], store: Store::Bit { mask: 0x200, set_for_first: true }, needs_subtitles: true },
-    Option_ { label: 0xd, choices: [0xe, 0xf], store: Store::Bit { mask: 0x20, set_for_first: true }, needs_subtitles: true },
-    Option_ { label: 4, choices: [6, 5], store: Store::Bit { mask: 2, set_for_first: false }, needs_subtitles: false },
-    Option_ { label: 0x10, choices: [0x11, 0x12], store: Store::Bit { mask: 0x400, set_for_first: true }, needs_subtitles: false },
-    Option_ { label: 0x16, choices: [0x17, 0x18], store: Store::Bit { mask: 0x800, set_for_first: true }, needs_subtitles: false },
-    Option_ { label: 0x13, choices: [0x14, 0x15], store: Store::Bit { mask: 0x40, set_for_first: true }, needs_subtitles: false },
-    Option_ { label: 0x19, choices: [0x1a, 0x1b], store: Store::Bit { mask: 0x10, set_for_first: true }, needs_subtitles: false },
+    Option_ {
+        label: 0xa,
+        choices: [0xb, 0xc],
+        store: Store::Bit { mask: 0x200, set_for_first: true },
+        needs_subtitles: true,
+    },
+    Option_ {
+        label: 0xd,
+        choices: [0xe, 0xf],
+        store: Store::Bit { mask: 0x20, set_for_first: true },
+        needs_subtitles: true,
+    },
+    Option_ {
+        label: 4,
+        choices: [6, 5],
+        store: Store::Bit { mask: 2, set_for_first: false },
+        needs_subtitles: false,
+    },
+    Option_ {
+        label: 0x10,
+        choices: [0x11, 0x12],
+        store: Store::Bit { mask: 0x400, set_for_first: true },
+        needs_subtitles: false,
+    },
+    Option_ {
+        label: 0x16,
+        choices: [0x17, 0x18],
+        store: Store::Bit { mask: 0x800, set_for_first: true },
+        needs_subtitles: false,
+    },
+    Option_ {
+        label: 0x13,
+        choices: [0x14, 0x15],
+        store: Store::Bit { mask: 0x40, set_for_first: true },
+        needs_subtitles: false,
+    },
+    Option_ {
+        label: 0x19,
+        choices: [0x1a, 0x1b],
+        store: Store::Bit { mask: 0x10, set_for_first: true },
+        needs_subtitles: false,
+    },
 ];
 
 /// The LocKit lines of the Music option: its word, then each choice's word and help (Arranged, Original).
@@ -57,7 +92,9 @@ pub enum ConfigAsk {
     Play(u32),
     Help(Option<super::HelpRef>),
     /// The Music option was set (the soundtrack changes: 8cc170 → 679fe0).
-    Music { original: bool },
+    Music {
+        original: bool,
+    },
     End,
 }
 
@@ -263,7 +300,13 @@ impl super::draw::Draw<'_, '_> {
                     // 8bf830: the line under the choice.
                     let x = (hx(60.0) + at).trunc();
                     let y = (hy(38.0) + hy(top + 228.0)).trunc();
-                    self.shape(200, [x, y, hx(298.0), hy(8.0)], [0.0, 0.422_851_56, 0.291_015_62, 0.430_664_06], PLAIN, PLAIN);
+                    self.shape(
+                        200,
+                        [x, y, hx(298.0), hy(8.0)],
+                        [0.0, 0.422_851_56, 0.291_015_62, 0.430_664_06],
+                        PLAIN,
+                        PLAIN,
+                    );
                 }
             }
             self.c.finish();

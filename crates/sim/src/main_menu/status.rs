@@ -146,7 +146,9 @@ pub enum StatusAsk {
     /// TkMn2CheckNextPlayerEnable: the page closes.
     ClosePage(u8),
     /// The module ends (its sleep closes every page); the top menu wakes unless another module opened it.
-    End { wake_top: bool },
+    End {
+        wake_top: bool,
+    },
 }
 
 impl Status {
@@ -222,8 +224,11 @@ impl Status {
                 if trigger & pad::CONFIRM != 0 {
                     out.push(Play(sound::MOVE));
                     out.push(ClosePage(n));
-                    self.state =
-                        if usize::from(n) + 1 < PAGES.len() { State::OpenPage(n + 1) } else { State::LastPageClosed };
+                    self.state = if usize::from(n) + 1 < PAGES.len() {
+                        State::OpenPage(n + 1)
+                    } else {
+                        State::LastPageClosed
+                    };
                 } else if trigger & pad::CANCEL != 0 {
                     out.push(Play(sound::BACK));
                     out.push(ClosePage(n));
@@ -280,7 +285,7 @@ fn page_entries(menu: &MenuTables, save: &[u8], page: u8, chr: u8) -> Vec<u16> {
 }
 
 /// 7850b0: a command the party has seen (the save's command panel).
-fn command_seen(save: &[u8], id: u16) -> bool {
+pub(super) fn command_seen(save: &[u8], id: u16) -> bool {
     let id = u32::from(id);
     if id & 0xffff_f000 != 0x3000 {
         return false;
@@ -405,7 +410,11 @@ pub(super) fn equipment_view(t: &ViewTables, save: &[u8], slot: u8, second: bool
         .items
         .map(|i| i.equipment_name_text(u16::from_le_bytes([e[0], e[1]]), e[4], second))
         .unwrap_or_default();
-    Some(EquipmentView { icon: e[4].wrapping_mul(2).wrapping_add(1).wrapping_add(e[5]), others: e[4] == e[6], name })
+    Some(EquipmentView {
+        icon: e[4].wrapping_mul(2).wrapping_add(1).wrapping_add(e[5]),
+        others: e[4] == e[6],
+        name,
+    })
 }
 
 /// A page entry's icon and name: an auto-ability's (a_ability +0x68) or a command's (command +0x14).
@@ -454,7 +463,12 @@ pub fn view(
             i32::from(u8_at(save, rec + record::OVERDRIVE)),
             i32::from(u8_at(save, rec + record::OVERDRIVE_FULL)),
         ),
-        overdrive_mode: super::table_text(t.battle.menu_text.as_ref(), 0x1033 + u32::from(mode), false, second),
+        overdrive_mode: super::table_text(
+            t.battle.menu_text.as_ref(),
+            0x1033 + u32::from(mode),
+            false,
+            second,
+        ),
         stats: STATS
             .iter()
             .map(|&(label, at)| (status_text(label), i32::from(u8_at(save, rec + at))))
@@ -473,7 +487,10 @@ pub fn view(
                     title: PAGES[usize::from(page)].1,
                     way: w.way,
                     step: w.step,
-                    entries: page_entries(t.menu, save, page, chr).into_iter().map(|id| entry_view(t, page, id)).collect(),
+                    entries: page_entries(t.menu, save, page, chr)
+                        .into_iter()
+                        .map(|id| entry_view(t, page, id))
+                        .collect(),
                 }
             })
             .collect(),
@@ -483,7 +500,12 @@ pub fn view(
             .as_ref()
             .and_then(|s| s.numbers::<4>("rect_smojiplt"))
             .map_or(0, |r| i32::from(r[1])),
-        face_step: t.menu.script.as_ref().and_then(|s| s.numbers::<1>("num_face1")).map_or(0, |n| i32::from(n[0])),
+        face_step: t
+            .menu
+            .script
+            .as_ref()
+            .and_then(|s| s.numbers::<1>("num_face1"))
+            .map_or(0, |n| i32::from(n[0])),
     }
 }
 
@@ -590,7 +612,9 @@ mod paint {
         pub(in super::super) fn window_top(&mut self, s: &StatusView, dx: f32) -> bool {
             self.face(s, [hx(236.0), hy(282.0), hx(200.0), hy(200.0)]);
             if s.chr >= 8 {
-                log::error!("GAP: the Status window of an aeon (its plates by the menu script) is not ported");
+                log::error!(
+                    "GAP: the Status window of an aeon (its plates by the menu script) is not ported"
+                );
                 return false;
             }
             self.equipment(s, dx);
@@ -631,7 +655,13 @@ mod paint {
         fn equipment(&mut self, s: &StatusView, dx: f32) {
             for y in [352.0, 422.0] {
                 self.plate(0xd, [hx(470.0) + dx, hy(y), hx(1240.0), hy(60.0)]);
-                self.shape(-1, [hx(1036.0) + dx, hy(y + 3.0), hx(421.0), hy(55.0)], STRIP, 0x4080_8080, 0x4080_8080);
+                self.shape(
+                    -1,
+                    [hx(1036.0) + dx, hy(y + 3.0), hx(421.0), hy(55.0)],
+                    STRIP,
+                    0x4080_8080,
+                    0x4080_8080,
+                );
             }
             self.c.finish();
             let f = self.f;
@@ -644,7 +674,9 @@ mod paint {
             }
             match &s.armor {
                 Some(e) => self.equipment_name(e, hx(1032.0) + dx, hy(423.0)),
-                None => f.text_shadowed(self.c, &s.no_armor, [hx(1212.0) + dx, hy(433.0)], colour::WHITE, 0.78),
+                None => {
+                    f.text_shadowed(self.c, &s.no_armor, [hx(1212.0) + dx, hy(433.0)], colour::WHITE, 0.78)
+                }
             }
             self.c.finish();
         }
@@ -664,7 +696,13 @@ mod paint {
         /// 8d3d70: the overdrive's plate: its bar and its mode.
         fn overdrive(&mut self, s: &StatusView, dx: f32) {
             self.plate(0xd, [hx(470.0) + dx, hy(282.0), hx(1240.0), hy(60.0)]);
-            self.shape(-1, [hx(1036.0) + dx, hy(285.0), hx(421.0), hy(55.0)], STRIP, 0x4080_8080, 0x4080_8080);
+            self.shape(
+                -1,
+                [hx(1036.0) + dx, hy(285.0), hx(421.0), hy(55.0)],
+                STRIP,
+                0x4080_8080,
+                0x4080_8080,
+            );
             self.shape(
                 200,
                 [hx(1078.0) + dx, hy(289.0), hx(394.0), hy(28.0)],
@@ -672,7 +710,13 @@ mod paint {
                 PLAIN,
                 PLAIN,
             );
-            self.shape(-1, [hx(569.0) + dx, hy(290.0), hx(332.0), hy(32.0)], [274.0, 61.0, 606.0, 93.0], PLAIN, PLAIN);
+            self.shape(
+                -1,
+                [hx(569.0) + dx, hy(290.0), hx(332.0), hy(32.0)],
+                [274.0, 61.0, 606.0, 93.0],
+                PLAIN,
+                PLAIN,
+            );
             self.shape(
                 400,
                 [hx(603.0) + dx, hy(294.0), hx(201.0), hy(24.0)],
@@ -682,11 +726,17 @@ mod paint {
             );
             self.bar([hx(598.0) + dx, hy(326.0), hx(450.0), hy(8.0)], s.overdrive.0, s.overdrive.1);
             self.c.finish();
-            self.f.text_shadowed(self.c, &s.overdrive_mode, [hx(1454.0) + dx, hy(298.0)], colour::WHITE, 0.78);
+            self.f.text_shadowed(
+                self.c,
+                &s.overdrive_mode,
+                [hx(1454.0) + dx, hy(298.0)],
+                colour::WHITE,
+                0.78,
+            );
         }
 
         /// 8d3690: a gauge; full, it glows.
-        fn bar(&mut self, at: [f32; 4], value: i32, full: i32) {
+        pub(in super::super) fn bar(&mut self, at: [f32; 4], value: i32, full: i32) {
             let [x, y, w, h] = at;
             let is_full = full <= value;
             if is_full {
@@ -726,7 +776,13 @@ mod paint {
             } else {
                 self.shape(-3, [x, y, hx(1110.0), hy(72.0)], [0.0, 700.0, 1110.0, 772.0], PLAIN, PLAIN);
             }
-            self.shape(-3, [hx(1090.0) + x, y, hx(415.0), hy(70.0)], [689.0, 618.0, 1104.0, 688.0], PLAIN, PLAIN);
+            self.shape(
+                -3,
+                [hx(1090.0) + x, y, hx(415.0), hy(70.0)],
+                [689.0, 618.0, 1104.0, 688.0],
+                PLAIN,
+                PLAIN,
+            );
             self.c.finish();
             let f = self.f;
             f.text(self.c, &s.name, [hx(160.0) + x, hy(9.0) + y], s.name_colour, 0.82);
@@ -759,7 +815,13 @@ mod paint {
                 PLAIN,
                 PLAIN,
             );
-            self.shape(-1, [hx(844.0) + x, hy(28.0) + y, hx(208.0), hy(33.0)], [0.0, 603.0, 208.0, 636.0], PLAIN, PLAIN);
+            self.shape(
+                -1,
+                [hx(844.0) + x, hy(28.0) + y, hx(208.0), hy(33.0)],
+                [0.0, 603.0, 208.0, 636.0],
+                PLAIN,
+                PLAIN,
+            );
             self.shape(0x3d, [hx(1038.0) + x, y - hy(3.0), hx(75.0), hy(75.0)], SIGN, PLAIN, PLAIN);
             let (a, b, c, d) = if eleventh { (-35.0, 20.0, -10.0, 25.0) } else { (0.0, 0.0, 0.0, 0.0) };
             self.shape(
@@ -852,7 +914,8 @@ mod paint {
         /// closes).
         pub(in super::super) fn status_page(&mut self, s: &StatusView, p: &PageView) {
             let eased = if p.step < 0 { FULL - ratio_back(FULL - p.way) } else { ratio_back(p.way) };
-            let (aside, down) = if p.step < 1 { ((eased * 0x200 / 2) >> 12, 0) } else { (0, (eased * 0x1a0 / 2) >> 12) };
+            let (aside, down) =
+                if p.step < 1 { ((eased * 0x200 / 2) >> 12, 0) } else { (0, (eased * 0x1a0 / 2) >> 12) };
             let alpha = (p.way >> 5) as u32;
             self.titled_plate(p.title, hx(590.0), (down - 8 + s.title_top + 12) as f32, alpha);
             self.c.finish();
@@ -876,7 +939,13 @@ mod paint {
                     let y = y - hy(top);
                     self.icon(e.icon, [x + hx(icon_x), y + hy(7.0), hx(38.0), hy(46.0)], PLAIN);
                     self.c.finish();
-                    f.text_shadowed(self.c, &e.name, [x + hx(text_at[0]), y + hy(text_at[1])], colour::WHITE, 0.78);
+                    f.text_shadowed(
+                        self.c,
+                        &e.name,
+                        [x + hx(text_at[0]), y + hy(text_at[1])],
+                        colour::WHITE,
+                        0.78,
+                    );
                 }
                 self.c.finish();
             }

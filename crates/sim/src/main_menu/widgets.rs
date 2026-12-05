@@ -12,6 +12,8 @@ pub enum WindowAsk {
     Play(u32),
     /// TkMenuRefreshSubCmdHelp with the entry's help.
     Help,
+    /// TkMenuSetNextPlayer (−1) / TkMenuSetPrevPlayer (1): the bar's L1 / R1.
+    Turn(i8),
 }
 
 /// The command bar's slots in the underline table (+0x90 + 0xf).
@@ -127,8 +129,14 @@ impl CommandBar {
 
     /// 8e3880. `enabled` is the window's check of an entry (+0x1c); `choosable` how many characters may be
     /// chosen (L1 / R1 change the character the screen is on).
-    pub fn update(&mut self, input: &MenuPad, enabled: &dyn Fn(i16) -> bool, out: &mut Vec<WindowAsk>) {
-        let (rep, trg) = (input.repeat, input.pressed);
+    pub fn update(
+        &mut self,
+        input: &MenuPad,
+        enabled: &dyn Fn(i16) -> bool,
+        choosable: usize,
+        out: &mut Vec<WindowAsk>,
+    ) {
+        let (held, rep, trg) = (input.held, input.repeat, input.pressed);
         self.spread = (self.spread + self.spread_step).clamp(0, FULL);
         loop {
             match self.state {
@@ -183,8 +191,16 @@ impl CommandBar {
                             return;
                         }
                     }
-                    // (L1 / R1 change the character on screens that show one: none of those this bar is on
-                    // yet reads it.)
+                    // L1 / R1 change the character (+0x44 0; the aeons for 1 are not on the route).
+                    if self.turns == 0 && choosable >= 2 {
+                        if rep & pad::L1 != 0 && held == pad::L1 {
+                            out.push(WindowAsk::Play(sound::BACK));
+                            out.push(WindowAsk::Turn(-1));
+                        } else if rep & pad::R1 != 0 && held == pad::R1 {
+                            out.push(WindowAsk::Play(sound::BACK));
+                            out.push(WindowAsk::Turn(1));
+                        }
+                    }
                     return;
                 }
                 6 => {
@@ -505,7 +521,16 @@ pub struct TargetWindow {
 
 impl TargetWindow {
     pub fn new(aeons: bool, restores: u8, side: u8, cursor: u8) -> TargetWindow {
-        TargetWindow { state: 0, result: 0, cursor: i16::from(cursor), aeons, restores, side, way: 0, step: 0x155 }
+        TargetWindow {
+            state: 0,
+            result: 0,
+            cursor: i16::from(cursor),
+            aeons,
+            restores,
+            side,
+            way: 0,
+            step: 0x155,
+        }
     }
 
     /// 8c93c0: choosing again.
@@ -708,7 +733,8 @@ impl FileList {
                         self.state = 0x11;
                         return;
                     }
-                    let (rows, vis, top) = (i32::from(self.rows), i32::from(self.visible), i32::from(self.top));
+                    let (rows, vis, top) =
+                        (i32::from(self.rows), i32::from(self.visible), i32::from(self.top));
                     if rep & pad::UP != 0 && self.cursor >= 1 {
                         play(out, sound::MOVE);
                         self.cursor -= 1;
@@ -723,7 +749,11 @@ impl FileList {
                             return;
                         }
                         self.state = 0xb;
-                    } else if rep & pad::L2 != 0 && held == pad::L2 && self.cursor >= 1 && (top - vis).max(0) != top {
+                    } else if rep & pad::L2 != 0
+                        && held == pad::L2
+                        && self.cursor >= 1
+                        && (top - vis).max(0) != top
+                    {
                         self.next_top = (top - vis).max(0) as i16;
                         self.state = 8;
                     } else if rep & pad::R2 != 0 && held == pad::R2 && i32::from(self.cursor) < rows - 1 {

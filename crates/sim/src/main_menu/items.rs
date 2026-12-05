@@ -273,7 +273,7 @@ impl Items {
             self.relay(asks.drain(..), help.flatten(), out);
         }
         if let Some((w, texts)) = self.choice.as_mut() {
-            w.update(input, &|_| true, &mut asks);
+            w.update(input, &|_| true, 0, &mut asks);
             let help = Some(super::HelpRef::ItemTextHelp(texts[w.cursor as usize & 1]));
             self.relay(asks.drain(..), help, out);
         }
@@ -284,7 +284,7 @@ impl Items {
         let mut asks = Vec::new();
         let key_places = self.key_places;
         if let Some(w) = self.bar.as_mut() {
-            w.update(input, &|n| n != 3 || key_places != 0, &mut asks);
+            w.update(input, &|n| n != 3 || key_places != 0, 0, &mut asks);
             let help = Some(super::HelpRef::ItemTextHelp(BAR[w.cursor as usize & 3]));
             self.relay(asks.drain(..), help, out);
         }
@@ -313,6 +313,7 @@ impl Items {
             match a {
                 WindowAsk::Play(n) => out.push(ItemsAsk::Play(n)),
                 WindowAsk::Help => out.push(ItemsAsk::Help(help)),
+                WindowAsk::Turn(_) => {}
             }
         }
     }
@@ -530,7 +531,11 @@ impl Items {
                 0xf => {
                     crate::items::add_item(save, self.item, -1);
                     self.refresh(save, t, 0);
-                    let left = self.list.as_ref().and_then(|w| self.entry_at(w.entry())).is_some_and(|e| e.count != 0);
+                    let left = self
+                        .list
+                        .as_ref()
+                        .and_then(|w| self.entry_at(w.entry()))
+                        .is_some_and(|e| e.count != 0);
                     if left {
                         if let Some(w) = self.target.as_mut() {
                             w.again();
@@ -690,10 +695,10 @@ impl Items {
                     self.state = 0x18;
                 }
                 0x1e => {
-                        self.open_choice(SORT_EQUIPMENT);
-                        self.state = 0x1f;
-                        return;
-                    }
+                    self.open_choice(SORT_EQUIPMENT);
+                    self.state = 0x1f;
+                    return;
+                }
                 0x1f => {
                     self.state = 0x20;
                     return;
@@ -929,7 +934,8 @@ impl Items {
             }
         }
         // 8c9fb0: by owner.
-        let mut owners: Vec<u8> = ids.iter().map(|&id| equipment_record(save, id)[equipment::OWNER]).collect();
+        let mut owners: Vec<u8> =
+            ids.iter().map(|&id| equipment_record(save, id)[equipment::OWNER]).collect();
         let mut start = 0;
         for owner in 0..7u8 {
             let g = counts[usize::from(owner) * 2] + counts[usize::from(owner) * 2 + 1];
@@ -946,7 +952,8 @@ impl Items {
             start = end;
         }
         // 8ca1b0: weapons first (where it gives up, the abilities' order still runs).
-        let mut armor: Vec<bool> = ids.iter().map(|&id| equipment_record(save, id)[equipment::ARMOR] != 0).collect();
+        let mut armor: Vec<bool> =
+            ids.iter().map(|&id| equipment_record(save, id)[equipment::ARMOR] != 0).collect();
         let mut start = 0;
         'owners: for owner in 0..7 {
             let (weapons, armors) = (counts[owner * 2], counts[owner * 2 + 1]);
@@ -1006,7 +1013,8 @@ fn row(party: &PartyList, choosable: usize, i: usize) -> u8 {
 /// 8c6a70: the item may be used on the character (HP or MP short of the most).
 pub(super) fn may_use(restores: u8, save: &[u8], chr: u8) -> bool {
     let rec = record_at(chr);
-    let short = |cur: usize, most: usize| (u32_at(save, rec + cur) as i32) < (u32_at(save, rec + most) as i32);
+    let short =
+        |cur: usize, most: usize| (u32_at(save, rec + cur) as i32) < (u32_at(save, rec + most) as i32);
     let hp = short(super::record::HP, super::record::MAX_HP);
     let mp = short(super::record::MP, super::record::MAX_MP);
     match restores {
@@ -1106,7 +1114,8 @@ fn sort_group(save: &mut [u8], ids: &[u16]) {
         let r = equipment_record(save, id);
         let mut m = [0u32; 8];
         for k in 0..usize::from(r[equipment::SLOTS]).min(4) {
-            let a = u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
+            let a =
+                u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
             if a != 0xff {
                 m[usize::from((a & 0xff) >> 5)] |= 1 << (31 - (a & 0x1f));
             }
@@ -1198,7 +1207,8 @@ fn bar_layout(b: &CommandBar) -> Option<(i32, BarLayout)> {
 fn choice_layout(bar: &CommandBar, c: &CommandBar) -> Option<(i32, BarLayout)> {
     let (bw, bx, bn) = (f32::from(bar.w), f32::from(bar.x), f32::from(bar.count.max(1)));
     let right = bw + bx - crate::ui2d::hd_to_ps2_x(160.0);
-    let start = right - ((bw - crate::ui2d::hd_to_ps2_x(320.0)) * (bn - 1.0) / bn) * (4096 - bar.spread) as f32 / 4096.0;
+    let start = right
+        - ((bw - crate::ui2d::hd_to_ps2_x(320.0)) * (bn - 1.0) / bn) * (4096 - bar.spread) as f32 / 4096.0;
     let spacing = (right - start) / f32::from(c.count.max(1));
     let layout = BarLayout {
         spacing,
@@ -1221,6 +1231,32 @@ fn line_frame(line: &mut Underline, w: &CommandBar, x: Option<i32>) {
     } else if w.spread == FULL || !w.plain {
         line.clear();
     }
+}
+
+/// Another screen's bar (8e4930): its view and its underline's frame, as the Items screen's.
+pub(super) fn bar_view(b: &CommandBar, entries: Vec<(Vec<u8>, bool)>, line: Underline) -> Option<BarView> {
+    let (_, l) = bar_layout(b)?;
+    Some(BarView {
+        entries,
+        cursor: b.cursor,
+        result: b.result,
+        spread: b.spread,
+        plain: b.plain,
+        x: b.x,
+        y: b.y,
+        w: b.w,
+        h: b.h,
+        layout_spacing: l.spacing,
+        layout_start: l.start,
+        clip: (l.clip_x, l.clip_w),
+        text_y: l.text_y,
+        line,
+        mark_first: false,
+    })
+}
+
+pub(super) fn bar_line_frame(line: &mut Underline, b: &CommandBar) {
+    line_frame(line, b, bar_layout(b).map(|l| l.0));
 }
 
 fn bar_text_y(w: &CommandBar) -> f32 {
@@ -1364,13 +1400,17 @@ impl Items {
     fn slots(&self, t: Tables, save: &[u8], id: u16) -> SlotsView {
         let r = equipment_record(save, id);
         let abilities: [Option<(u8, Vec<u8>)>; 4] = std::array::from_fn(|k| {
-            let a = u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
+            let a =
+                u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
             if a == 0 || a == 0xff {
                 return None;
             }
             let table = t.abilities?;
             let rec = crate::battle::kernel_record(table, u32::from(a) & 0xfff)?;
-            Some((rec.bytes.get(0x68).copied().unwrap_or(0), table.text(&rec, 0).unwrap_or_default().to_vec()))
+            Some((
+                rec.bytes.get(0x68).copied().unwrap_or(0),
+                table.text(&rec, 0).unwrap_or_default().to_vec(),
+            ))
         });
         // (MsCalcWeaponCap: at least as many slots as abilities.)
         let held = abilities.iter().filter(|a| a.is_some()).count() as u8;
@@ -1404,13 +1444,19 @@ impl Items {
         }
         let owner = owner_chr.filter(|&c| c < 8).map(|chr| {
             let rec = record_at(chr);
-            let hp = (u32_at(save, rec + super::record::HP) as i32, u32_at(save, rec + super::record::MAX_HP) as i32);
+            let hp = (
+                u32_at(save, rec + super::record::HP) as i32,
+                u32_at(save, rec + super::record::MAX_HP) as i32,
+            );
             OwnerView {
                 in_party: party.list[..party.in_party.min(party.list.len())].contains(&chr),
                 name: super::character_name(save, chr),
                 colour: super::name_colour(save, chr, hp.0, hp.1),
                 hp,
-                mp: (u32_at(save, rec + super::record::MP) as i32, u32_at(save, rec + super::record::MAX_MP) as i32),
+                mp: (
+                    u32_at(save, rec + super::record::MP) as i32,
+                    u32_at(save, rec + super::record::MAX_MP) as i32,
+                ),
             }
         });
         Some(EquipmentListView {
@@ -1463,10 +1509,12 @@ impl Items {
         };
         let bar = self.bar.as_ref().and_then(|b| bar_view(b, &BAR, bar_layout(b), self.bar_line));
         let choice = match (&self.choice, &self.bar) {
-            (Some((c, texts)), Some(b)) => bar_view(c, texts, choice_layout(b, c), self.choice_line).map(|mut v| {
-                v.mark_first = b.cursor == b.count as i16 - 1;
-                v
-            }),
+            (Some((c, texts)), Some(b)) => {
+                bar_view(c, texts, choice_layout(b, c), self.choice_line).map(|mut v| {
+                    v.mark_first = b.cursor == b.count as i16 - 1;
+                    v
+                })
+            }
             _ => None,
         };
         let list_view = |w: &ListWindow| {
@@ -1527,8 +1575,10 @@ impl Items {
                         } else {
                             (super::record::HP, super::record::MAX_HP)
                         };
-                        let (hp, max_hp) =
-                            (u32_at(save, rec + super::record::HP) as i32, u32_at(save, rec + super::record::MAX_HP) as i32);
+                        let (hp, max_hp) = (
+                            u32_at(save, rec + super::record::HP) as i32,
+                            u32_at(save, rec + super::record::MAX_HP) as i32,
+                        );
                         let colour = if self.usable & 1 << i == 0 {
                             crate::menu_text::colour::GREY
                         } else {
@@ -1576,7 +1626,13 @@ mod paint {
         /// 8e71d0: the lines across the screen (under the bar, and at the bottom).
         pub(in super::super) fn rules(&mut self, n: u8) {
             let rule = |d: &mut Self, y: f32| {
-                d.shape(-1, [hx(210.0), hy(y), hx(1500.0), hy(2.0)], [1631.0, 567.0, 1829.0, 570.0], PLAIN, PLAIN);
+                d.shape(
+                    -1,
+                    [hx(210.0), hy(y), hx(1500.0), hy(2.0)],
+                    [1631.0, 567.0, 1829.0, 570.0],
+                    PLAIN,
+                    PLAIN,
+                );
             };
             match n {
                 1 => {}
@@ -1636,7 +1692,13 @@ mod paint {
                 match worn {
                     Err(none) => {
                         let w = self.f.width(none, 0.78);
-                        self.f.text_shadowed(self.c, none, [hx(1514.0) - w * 0.5, hy(243.0)], colour::WHITE, 0.78);
+                        self.f.text_shadowed(
+                            self.c,
+                            none,
+                            [hx(1514.0) - w * 0.5, hy(243.0)],
+                            colour::WHITE,
+                            0.78,
+                        );
                     }
                     Ok(s) => {
                         self.slot_plates(hx(1144.0), hy(363.0), s);
@@ -1672,7 +1734,12 @@ mod paint {
                 let y = (hy(77.0) * f32::from(e.cursor - e.top) + hy(332.0).trunc()).trunc();
                 self.hand(x, y);
             }
-            self.scroll_bar([hx(955.0), hy(317.0), hx(10.0), hy(683.0)], e.top, e.visible, e.rows.len() as u16);
+            self.scroll_bar(
+                [hx(955.0), hy(317.0), hx(10.0), hy(683.0)],
+                e.top,
+                e.visible,
+                e.rows.len() as u16,
+            );
             self.c.finish();
         }
 
@@ -1780,7 +1847,7 @@ mod paint {
         }
 
         /// 8e3cf0 / 8e4140: a command bar's entries (the two-choice window's to the right of the folded bar).
-        fn command_bar(&mut self, b: &BarView, choice: bool) {
+        pub(in super::super) fn command_bar(&mut self, b: &BarView, choice: bool) {
             if !b.plain {
                 self.plate(1, [f32::from(b.x), f32::from(b.y), f32::from(b.w), f32::from(b.h)]);
             }
@@ -1904,7 +1971,11 @@ mod paint {
                 end = y + h - hy(1.0);
             }
             self.shaded_box(at, 0x801a_1a1a, 0x801a_1a1a);
-            self.shaded_box([hx(1.0) + x, start, (x + w - hx(1.0)) - (hx(1.0) + x), end - start], 0x80bb_a09f, 0x8097_6c6f);
+            self.shaded_box(
+                [hx(1.0) + x, start, (x + w - hx(1.0)) - (hx(1.0) + x), end - start],
+                0x80bb_a09f,
+                0x8097_6c6f,
+            );
             self.c.finish();
         }
 
@@ -1957,12 +2028,19 @@ mod paint {
                         self.plate(7, [x, y, hx(740.0), hy(60.0)]);
                         self.icon(e.icon, [x + hx(180.0), y + hy(7.0), hx(38.0), hy(46.0)], PLAIN);
                         self.c.finish();
-                        self.f.text_shadowed(self.c, &e.name, [x + hx(240.0), y + hy(8.0)], colour::WHITE, 0.78);
+                        self.f.text_shadowed(
+                            self.c,
+                            &e.name,
+                            [x + hx(240.0), y + hy(8.0)],
+                            colour::WHITE,
+                            0.78,
+                        );
                     }
                 }
             }
             // Manual sort: the first pick's hand blinks.
-            if l.picks == 2 && l.result > 0 && l.columns[0] + i32::from(l.picked[0]) * 2 == i && self.v.blink {
+            if l.picks == 2 && l.result > 0 && l.columns[0] + i32::from(l.picked[0]) * 2 == i && self.v.blink
+            {
                 self.still_hand(hx(170.0) + x, hy(5.0) + y);
             }
             self.c.finish();
@@ -2020,7 +2098,13 @@ mod paint {
                 let x = if t.side == 1 { hx(-1000.0) * (1.0 - k) } else { hx(1920.0 - k * 1000.0) };
                 let y = hy(77.0) * i as f32 + y0;
                 self.plate(0xb, [x, y, hx(1000.0), hy(60.0)]);
-                self.shape(-1, [hx(524.0) + x, hy(29.0) + y, hx(440.0), hy(2.0)], [1631.0, 567.0, 1829.0, 570.0], PLAIN, PLAIN);
+                self.shape(
+                    -1,
+                    [hx(524.0) + x, hy(29.0) + y, hx(440.0), hy(2.0)],
+                    [1631.0, 567.0, 1829.0, 570.0],
+                    PLAIN,
+                    PLAIN,
+                );
                 let eleventh = self.language == 0xb;
                 let (dx, dy) = if eleventh { (22.0, 1.0) } else { (0.0, 0.0) };
                 if t.mp {
@@ -2044,7 +2128,13 @@ mod paint {
                 let f = self.f;
                 f.text(self.c, &digits(r.value.0), [hx(608.0) + x, hy(-3.0) + y], NUMBER, 0.68);
                 f.text(self.c, &digits(r.value.1), [hx(608.0) + x, hy(24.0) + y], NUMBER, 0.68);
-                f.text_shadowed(self.c, &crate::menu_text::ascii("/"), [hx(582.0) + x, hy(34.0) + y], NUMBER, 0.7);
+                f.text_shadowed(
+                    self.c,
+                    &crate::menu_text::ascii("/"),
+                    [hx(582.0) + x, hy(34.0) + y],
+                    NUMBER,
+                    0.7,
+                );
                 f.text(self.c, &r.name, [hx(200.0) + x, hy(8.0) + y], r.colour, 0.82);
                 let (on_row, shown) = if t.single {
                     (true, i as i16 == t.cursor)

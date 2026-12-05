@@ -9,6 +9,7 @@ pub mod config;
 pub mod draw;
 pub mod equip;
 pub mod items;
+pub mod overdrive;
 pub mod status;
 pub mod tables;
 pub mod widgets;
@@ -128,6 +129,11 @@ pub enum HelpRef {
     /// A config_txt entry's help, and a LocKit line.
     ConfigHelp(u16),
     LocKit(usize),
+    /// A menu_txt entry's help, a status_txt entry's help.
+    MenuTextHelp(u16),
+    StatusTextHelp(u16),
+    /// A ply_rom record's first text (an aeon's, MsGetMenuChrInfo out of battle).
+    PlyRom(u16),
 }
 
 /// The tables a frame of the menu reads.
@@ -347,7 +353,9 @@ pub enum Ask {
     /// The menu has ended.
     Close,
     /// The soundtrack chosen (Config's Music).
-    Music { original: bool },
+    Music {
+        original: bool,
+    },
 }
 
 /// The main menu.
@@ -403,6 +411,7 @@ pub struct MainMenu {
     pub abilities: Option<Box<abilities::Abilities>>,
     /// Module 4, the Equip screen.
     pub equip: Option<Box<equip::Equip>>,
+    pub overdrive: Option<Box<overdrive::Overdrive>>,
     /// Module 10, the Config screen.
     pub config: Option<Box<config::Config>>,
 }
@@ -450,6 +459,7 @@ impl MainMenu {
             items: None,
             abilities: None,
             equip: None,
+            overdrive: None,
             config: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
@@ -529,6 +539,9 @@ impl MainMenu {
         if self.status.is_some() {
             self.status_update(save, &mut out);
         }
+        if self.overdrive.is_some() {
+            self.overdrive_update(tables, save, &mut out);
+        }
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
             let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
@@ -553,6 +566,13 @@ impl MainMenu {
             self.status_window = None;
         }
         self.status_pages.retain_mut(|w| !w.update());
+        // The Overdrive screen's bar (group 1) and list (group 2).
+        if let Some(m) = self.overdrive.as_mut() {
+            let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
+            let mut asks = Vec::new();
+            m.windows_after(&self.pad, &mut self.party, choosable, &mut self.turn, &mut asks);
+            self.overdrive_asks(asks, save, &mut out);
+        }
         self.shade = (self.shade + self.shade_step).clamp(0, 0x80);
         self.fade = (self.fade + self.fade_step).clamp(0, 0x80);
         if self.state == State::Gone {
@@ -817,6 +837,15 @@ impl MainMenu {
         match id {
             command::SPHERE_GRID => self.state = State::ShadeOut(0x13),
             command::HELP => self.state = State::ShadeOut(0xb),
+            command::OVERDRIVE if tables.battle.is_some() && tables.menu.is_some() => {
+                // 8aa100(0x15, 0).
+                let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
+                let t = overdrive::Tables { menu, battle };
+                self.overdrive = Some(Box::new(overdrive::Overdrive::open(t, save, &self.party)));
+                self.overdrive_update(tables, save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             command::CONFIG => {
                 // 8aa100(10, 0).
                 self.config = Some(Box::new(config::Config::open(save)));
@@ -835,7 +864,8 @@ impl MainMenu {
                 // 8aa100(2, 0).
                 let (Some(t), Some(menu)) = (tables.battle, tables.menu) else { return };
                 let choosable = self.choosable();
-                self.abilities = Some(Box::new(abilities::Abilities::open(menu, t, save, &self.party, choosable)));
+                self.abilities =
+                    Some(Box::new(abilities::Abilities::open(menu, t, save, &self.party, choosable)));
                 self.abilities_update(tables, save, out);
                 self.active = false;
                 self.state = State::Module;
@@ -875,6 +905,37 @@ impl MainMenu {
         }
     }
 
+    /// Module 0x15's frame.
+    fn overdrive_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
+        let choosable = self.choosable();
+        let Some(m) = self.overdrive.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(
+            overdrive::Tables { menu, battle },
+            save,
+            &mut self.party,
+            choosable,
+            &self.pad,
+            &mut self.turn,
+            &mut asks,
+        );
+        self.overdrive_asks(asks, save, out);
+    }
+
+    fn overdrive_asks(&mut self, asks: Vec<overdrive::OverdriveAsk>, save: &mut [u8], out: &mut Vec<Ask>) {
+        for a in asks {
+            match a {
+                overdrive::OverdriveAsk::Play(n) => out.push(Ask::Play(n)),
+                overdrive::OverdriveAsk::Help(h) => self.refresh_help(h),
+                overdrive::OverdriveAsk::End => {
+                    self.overdrive = None;
+                    self.wake(save, out);
+                }
+            }
+        }
+    }
+
     /// Module 10's frame.
     fn config_update(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
         let Some(m) = self.config.as_mut() else { return };
@@ -894,7 +955,12 @@ impl MainMenu {
     }
 
     /// Module 4's frame.
-    fn equip_update(&mut self, save: &mut [u8], recompute: &mut dyn FnMut(&mut [u8], u8), out: &mut Vec<Ask>) {
+    fn equip_update(
+        &mut self,
+        save: &mut [u8],
+        recompute: &mut dyn FnMut(&mut [u8], u8),
+        out: &mut Vec<Ask>,
+    ) {
         let choosable = self.choosable();
         let Some(m) = self.equip.as_mut() else { return };
         let mut asks = Vec::new();
@@ -1037,6 +1103,13 @@ impl MainMenu {
                 table_text(menu.and_then(|m| m.config_text.as_ref()), u32::from(id), true, second)
             }
             HelpRef::LocKit(n) => menu.and_then(|m| m.lockit.get(n).cloned()).unwrap_or_default(),
+            HelpRef::MenuTextHelp(id) => {
+                table_text(tables.and_then(|t| t.menu_text.as_ref()), u32::from(id), true, second)
+            }
+            HelpRef::StatusTextHelp(id) => {
+                table_text(menu.and_then(|m| m.status_text.as_ref()), u32::from(id), true, second)
+            }
+            HelpRef::PlyRom(id) => table_text(tables.map(|t| &t.ply_rom), u32::from(id), false, second),
         }
     }
 
@@ -1054,20 +1127,21 @@ impl MainMenu {
         save: &[u8],
         place_name: Vec<u8>,
     ) -> MainMenuView {
-        let status = (self.status_window.is_some() || !self.status_pages.is_empty()).then_some(()).and_then(|_| {
-            let (battle, menu) = (tables?, menu?);
-            let t = status::ViewTables { battle, items, menu };
-            Some(status::view(
-                self.status.as_ref().map_or((status::Face::default(), 0), |s| (s.face, s.cover)),
-                self.status_window.as_ref(),
-                &self.status_pages,
-                &self.party,
-                self.choosable(),
-                self.reads_left == 0,
-                &t,
-                save,
-            ))
-        });
+        let status =
+            (self.status_window.is_some() || !self.status_pages.is_empty()).then_some(()).and_then(|_| {
+                let (battle, menu) = (tables?, menu?);
+                let t = status::ViewTables { battle, items, menu };
+                Some(status::view(
+                    self.status.as_ref().map_or((status::Face::default(), 0), |s| (s.face, s.cover)),
+                    self.status_window.as_ref(),
+                    &self.status_pages,
+                    &self.party,
+                    self.choosable(),
+                    self.reads_left == 0,
+                    &t,
+                    save,
+                ))
+            });
         let text = |id: u8, help: bool| {
             table_text(tables.and_then(|t| t.main_menu_text.as_ref()), u32::from(id), help, second_text(save))
         };
@@ -1121,6 +1195,9 @@ impl MainMenu {
                 let (battle, menu) = (tables?, menu?);
                 let t = status::ViewTables { battle, items, menu };
                 Some(m.view(&t, menu.arms_text.as_ref(), save, &self.party, self.choosable()))
+            }),
+            overdrive: self.overdrive.as_ref().and_then(|m| {
+                Some(m.view(overdrive::Tables { menu: menu?, battle: tables? }, &self.party, save))
             }),
             abilities: self
                 .abilities
@@ -1213,6 +1290,7 @@ pub struct MainMenuView {
     pub abilities: Option<abilities::AbilitiesView>,
     pub equip: Option<equip::EquipView>,
     pub config: Option<config::ConfigView>,
+    pub overdrive: Option<overdrive::OverdriveView>,
 }
 
 #[cfg(test)]

@@ -127,7 +127,9 @@ fn hp_mp(save: &[u8], chr: u8) -> (i32, i32) {
 /// 8c3070's end: HP and MP within the new most.
 fn clamp(save: &mut [u8], chr: u8) {
     let rec = record_at(chr);
-    for (cur, most) in [(super::record::HP, super::record::MAX_HP), (super::record::MP, super::record::MAX_MP)] {
+    for (cur, most) in
+        [(super::record::HP, super::record::MAX_HP), (super::record::MP, super::record::MAX_MP)]
+    {
         let m = u32_at(save, rec + most) as i32;
         if (u32_at(save, rec + cur) as i32) > m
             && let Some(b) = save.get_mut(rec + cur..rec + cur + 4)
@@ -488,7 +490,10 @@ impl Equip {
                 return None;
             }
             let rec = crate::battle::kernel_record(&t.battle.abilities, u32::from(a) & 0xfff)?;
-            Some((rec.bytes.get(0x68).copied().unwrap_or(0), t.battle.abilities.text(&rec, 0).unwrap_or_default().to_vec()))
+            Some((
+                rec.bytes.get(0x68).copied().unwrap_or(0),
+                t.battle.abilities.text(&rec, 0).unwrap_or_default().to_vec(),
+            ))
         });
         let held = abilities.iter().filter(|a| a.is_some()).count() as u8;
         Some((r[0xb].max(held), abilities))
@@ -565,7 +570,13 @@ mod paint {
                         let y = hy(599.0) + hy(79.0) * k as f32;
                         self.icon(*icon, [hx(970.0) + hx(170.0), y + hy(7.0), hx(38.0), hy(46.0)], PLAIN);
                         self.c.finish();
-                        self.f.text_shadowed(self.c, name, [hx(970.0) + hx(236.0), y + hy(10.0)], colour::WHITE, 0.78);
+                        self.f.text_shadowed(
+                            self.c,
+                            name,
+                            [hx(970.0) + hx(236.0), y + hy(10.0)],
+                            colour::WHITE,
+                            0.78,
+                        );
                     }
                 }
                 self.c.finish();

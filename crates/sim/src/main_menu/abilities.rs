@@ -110,7 +110,13 @@ fn current(party: &PartyList, choosable: usize) -> u8 {
 
 impl Abilities {
     /// 8c6520: the list, each character's place on its first ability that may be chosen.
-    pub fn open(menu: &MenuTables, t: &BattleTables, save: &[u8], party: &PartyList, choosable: usize) -> Abilities {
+    pub fn open(
+        menu: &MenuTables,
+        t: &BattleTables,
+        save: &[u8],
+        party: &PartyList,
+        choosable: usize,
+    ) -> Abilities {
         let mut list = ListWindow::new(2, 0);
         list.checked = true;
         list.again();
@@ -186,6 +192,7 @@ impl Abilities {
             match a {
                 WindowAsk::Play(n) => out.push(AbilitiesAsk::Play(n)),
                 WindowAsk::Help => out.push(AbilitiesAsk::Help(help)),
+                WindowAsk::Turn(_) => {}
             }
         }
     }
@@ -218,7 +225,15 @@ impl Abilities {
     /// 8c6d00: the ability heals the one chosen (by the caster's numbers), or all (the game reads the item table
     /// with the command's id for them).
     #[allow(clippy::too_many_arguments)]
-    fn heal(&self, t: &BattleTables, save: &mut [u8], party: &PartyList, choosable: usize, target: u8, caster: u8) {
+    fn heal(
+        &self,
+        t: &BattleTables,
+        save: &mut [u8],
+        party: &PartyList,
+        choosable: usize,
+        target: u8,
+        caster: u8,
+    ) {
         let r = record(&t.command, self.ability);
         let heal = |save: &mut [u8], chr: u8, amount: i32| {
             let rec = record_at(chr);
@@ -333,15 +348,20 @@ impl Abilities {
                 5 => self.state = 6,
                 6 => self.state = 0x10,
                 7 => {
-                    let Some(e) = self.list.as_ref().and_then(|w| self.entries.get(w.entry().max(0) as usize))
+                    let Some(e) =
+                        self.list.as_ref().and_then(|w| self.entries.get(w.entry().max(0) as usize))
                     else {
                         return;
                     };
                     self.ability = e.id;
                     let aeons = self.prepare(t, save, party, choosable);
                     let side = if self.list.as_ref().is_some_and(|w| w.columns[0] != 0) { 1 } else { 2 };
-                    self.target =
-                        Some(TargetWindow::new(aeons, self.restores, side, self.remembered[usize::from(aeons)]));
+                    self.target = Some(TargetWindow::new(
+                        aeons,
+                        self.restores,
+                        side,
+                        self.remembered[usize::from(aeons)],
+                    ));
                     self.state = 8;
                     return;
                 }
@@ -375,10 +395,9 @@ impl Abilities {
                     if let Some(b) = save.get_mut(rec + super::record::MP..rec + super::record::MP + 4) {
                         b.copy_from_slice(&(left as u32).to_le_bytes());
                     }
-                    let target = self
-                        .target
-                        .as_ref()
-                        .map_or(caster, |w| if w.aeons { 0 } else { row(party, choosable, w.cursor.max(0) as usize) });
+                    let target = self.target.as_ref().map_or(caster, |w| {
+                        if w.aeons { 0 } else { row(party, choosable, w.cursor.max(0) as usize) }
+                    });
                     if matches!(self.restores, 0 | 2) {
                         out.push(AbilitiesAsk::Play(HEALED));
                         self.heal(t, save, party, choosable, target, caster);
