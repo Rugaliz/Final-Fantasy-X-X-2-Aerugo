@@ -838,6 +838,9 @@ impl FieldView {
         let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let st = &mut locked.state;
         let event = u32::from(st.scene.unwrap_or(0));
+        if let Some(original) = st.music_original.take() {
+            self.original_music = original;
+        }
         music.set_original(vfs, audio, event, self.original_music);
         music.run(vfs, audio, event, &mut st.sound.cmds);
         let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);

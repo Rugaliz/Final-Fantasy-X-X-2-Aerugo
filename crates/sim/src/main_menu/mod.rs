@@ -5,6 +5,7 @@
 //! is the top menu's own.
 
 pub mod abilities;
+pub mod config;
 pub mod draw;
 pub mod equip;
 pub mod items;
@@ -124,6 +125,9 @@ pub enum HelpRef {
     KeyItem(u16),
     /// A command's help (command.bin).
     CommandHelp(u16),
+    /// A config_txt entry's help, and a LocKit line.
+    ConfigHelp(u16),
+    LocKit(usize),
 }
 
 /// The tables a frame of the menu reads.
@@ -342,6 +346,8 @@ pub enum Ask {
     Recompute,
     /// The menu has ended.
     Close,
+    /// The soundtrack chosen (Config's Music).
+    Music { original: bool },
 }
 
 /// The main menu.
@@ -397,6 +403,8 @@ pub struct MainMenu {
     pub abilities: Option<Box<abilities::Abilities>>,
     /// Module 4, the Equip screen.
     pub equip: Option<Box<equip::Equip>>,
+    /// Module 10, the Config screen.
+    pub config: Option<Box<config::Config>>,
 }
 
 /// The frames module 0's states take before its reads are done (8a8c10: states 0, 1, 5, 6, 7, 8, 9, 0xb, 0xd, 0xf,
@@ -442,6 +450,7 @@ impl MainMenu {
             items: None,
             abilities: None,
             equip: None,
+            config: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
             *d = i as i32 * 4;
@@ -508,6 +517,9 @@ impl MainMenu {
         }
         if self.equip.is_some() {
             self.equip_update(save, recompute, &mut out);
+        }
+        if self.config.is_some() {
+            self.config_update(save, &mut out);
         }
         if self.items.is_some()
             && let Some(t) = tables.items
@@ -805,6 +817,13 @@ impl MainMenu {
         match id {
             command::SPHERE_GRID => self.state = State::ShadeOut(0x13),
             command::HELP => self.state = State::ShadeOut(0xb),
+            command::CONFIG => {
+                // 8aa100(10, 0).
+                self.config = Some(Box::new(config::Config::open(save)));
+                self.config_update(save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             command::EQUIP => {
                 // 8aa100(4, 0) (its first frame waits for the window to come in).
                 self.equip = Some(Box::new(equip::Equip::open(save, &self.party)));
@@ -852,6 +871,24 @@ impl MainMenu {
                 self.module_not_ported(module);
                 self.state = State::Module;
                 let _ = out;
+            }
+        }
+    }
+
+    /// Module 10's frame.
+    fn config_update(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
+        let Some(m) = self.config.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(save, &self.pad, &mut asks);
+        for a in asks {
+            match a {
+                config::ConfigAsk::Play(n) => out.push(Ask::Play(n)),
+                config::ConfigAsk::Help(h) => self.refresh_help(h),
+                config::ConfigAsk::Music { original } => out.push(Ask::Music { original }),
+                config::ConfigAsk::End => {
+                    self.config = None;
+                    self.wake(save, out);
+                }
             }
         }
     }
@@ -996,6 +1033,10 @@ impl MainMenu {
             HelpRef::Item(id) => table_text(tables.map(|t| &t.items), u32::from(id), true, second),
             HelpRef::KeyItem(id) => table_text(items.map(|i| &i.key_items), u32::from(id), true, second),
             HelpRef::CommandHelp(id) => table_text(tables.map(|t| &t.command), u32::from(id), true, second),
+            HelpRef::ConfigHelp(id) => {
+                table_text(menu.and_then(|m| m.config_text.as_ref()), u32::from(id), true, second)
+            }
+            HelpRef::LocKit(n) => menu.and_then(|m| m.lockit.get(n).cloned()).unwrap_or_default(),
         }
     }
 
@@ -1072,6 +1113,10 @@ impl MainMenu {
             top_drawn: self.active,
             status,
             frames: self.frames,
+            config: self.config.as_ref().map(|m| {
+                let lockit = |n: usize| menu.and_then(|m| m.lockit.get(n).cloned()).unwrap_or_default();
+                m.view(menu.and_then(|m| m.config_text.as_ref()), &lockit, save)
+            }),
             equip: self.equip.as_ref().and_then(|m| {
                 let (battle, menu) = (tables?, menu?);
                 let t = status::ViewTables { battle, items, menu };
@@ -1167,6 +1212,7 @@ pub struct MainMenuView {
     pub items: Option<items::ItemsView>,
     pub abilities: Option<abilities::AbilitiesView>,
     pub equip: Option<equip::EquipView>,
+    pub config: Option<config::ConfigView>,
 }
 
 #[cfg(test)]

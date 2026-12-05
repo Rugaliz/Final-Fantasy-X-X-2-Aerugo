@@ -1304,6 +1304,8 @@ pub struct FieldState {
     /// menu's gate lets it).
     pub main_menu: Option<Box<crate::main_menu::MainMenu>>,
     pub main_menu_asked: bool,
+    /// The soundtrack the Config screen chose, for the sound layer to take.
+    pub music_original: Option<bool>,
     /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation).
     pub screen: screen_fx::ScreenFx,
     /// The screen copy entries (4015) and their switch bits.
@@ -4676,6 +4678,7 @@ impl Event {
                         crate::stats::recompute(&t, &mut self.vm.memory.global[0], &mut self.state.stats);
                     }
                 }
+                Ask::Music { original } => self.state.music_original = Some(original),
                 Ask::Close => {
                     self.state.main_menu = None;
                     self.state.menu = None;

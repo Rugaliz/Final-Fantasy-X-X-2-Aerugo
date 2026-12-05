@@ -26,8 +26,32 @@ pub struct MenuTables {
     pub item_text: Option<KernelTable>,
     /// Kernel text table 5 (arms_txt: the Equip screen's warnings).
     pub arms_text: Option<KernelTable>,
+    /// Kernel text table 7 (config_txt).
+    pub config_text: Option<KernelTable>,
+    /// The remaster's own words (LocKit/FFX_LOC_KIT_PS3_<lang>.BIN: a line each, LocalizationManager_getText).
+    pub lockit: Vec<Vec<u8>>,
     /// The menu script (TkMn2Seq*(1, …)).
     pub script: Option<MenuScript>,
+}
+
+/// readLocalizationKit: the language's line file.
+fn lockit(vfs: &Vfs, lang: Language) -> Vec<Vec<u8>> {
+    let suffix = match lang {
+        Language::Japanese => "jp",
+        Language::English => "us",
+        Language::French => "fr",
+        Language::Spanish => "sp",
+        Language::German => "de",
+        Language::Italian => "it",
+        Language::Korean => "kr",
+        Language::ChineseSimplified | Language::ChineseTraditional => "ch",
+    };
+    let path = format!("ffx_data/gamedata/ps3data/lockit/ffx_loc_kit_ps3_{suffix}.bin");
+    let Ok(d) = vfs.read(&path) else {
+        log::error!("GAP: the LocKit {path} did not read: the remaster's own words are missing");
+        return Vec::new();
+    };
+    d.split(|&b| b == b'\n').map(|l| l.iter().copied().filter(|&b| b != b'\r').collect()).collect()
 }
 
 impl MenuTables {
@@ -55,6 +79,8 @@ impl MenuTables {
             summon_text: kernel("summon_txt"),
             item_text: kernel("item_txt"),
             arms_text: kernel("arms_txt"),
+            config_text: kernel("config_txt"),
+            lockit: lockit(vfs, lang),
             script: vfs
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/menu_script.bin", lang)
                 .ok()

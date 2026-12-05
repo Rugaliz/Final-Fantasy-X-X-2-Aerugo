@@ -455,6 +455,10 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     if view.top_drawn {
         d.top();
     }
+    // The Config screen's module draw (8cb320).
+    if let Some(v) = &view.config {
+        d.config(v);
+    }
     // The Equip screen's module draw (8cf670), its list and yes / no window.
     if let Some(v) = &view.equip {
         d.equip(v);
