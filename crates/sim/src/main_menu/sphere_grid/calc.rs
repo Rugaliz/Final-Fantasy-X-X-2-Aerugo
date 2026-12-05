@@ -79,9 +79,12 @@ impl SphereGrid {
             match self.current {
                 None => self.run_mode(f, input),
                 Some(win::COMMAND) => {
+                    // a58ec0, then the glide it may start, else the window's own pick (a583e0).
                     self.change_character(f);
                     if self.mode == Mode::Glide {
                         self.run_mode(f, input);
+                    } else {
+                        self.pick(f, win::COMMAND);
                     }
                 }
                 Some(w) => self.pick(f, w),

@@ -300,7 +300,7 @@ impl SphereGrid {
                         (f(part::ROW_U.1), f(stripe.1)),
                     ];
                     self.hd.element(6, &quad(left, ya as f32, right, yb as f32, uv, [0x80; 4]), None);
-                    let rec = crate::battle::kernel_record(&t.battle.items, u32::from(item));
+                    let rec = crate::battle::kernel_record(&t.battle.items, u32::from(item) & 0xfff);
                     let icon = rec.as_ref().and_then(|r| r.bytes.get(0x14).copied()).unwrap_or(0);
                     let name = rec
                         .and_then(|r| t.battle.items.text(&r, if t.second { 4 } else { 0 }))
@@ -520,7 +520,7 @@ impl SphereGrid {
                         t.second,
                     ),
                     EntryHelp::Sphere => {
-                        let s = crate::battle::kernel_record(&t.battle.items, e.value & 0xffff)
+                        let s = crate::battle::kernel_record(&t.battle.items, e.value & 0xfff)
                             .and_then(|r| r.bytes.get(0x5d).copied())
                             .filter(|&s| s != 0xff);
                         match (s, t.sphere) {
