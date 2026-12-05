@@ -113,8 +113,19 @@ impl GridRenderer {
         let fov = 2.0 * (0.40625f64).atan() as f32;
         let projection = perspective(fov, 2.370_370_4 * wide.max(1.0), 1.0, 65536.0);
         let world = Mat4::from_diagonal(Vec4::new(-1.0, -1.0, 1.0, 1.0));
+        // Objects 10–14 under the menu's 2D camera (+0xa84): the UI space 1080 tall, as wide as the output, its
+        // centre the screen's (World flips x and y, WorldView y and z; WVP scales by 2 / width, −2 / 1080,
+        // 1.5e-5).
+        let width = 1080.0 * size.0 as f32 / size.1 as f32;
+        let flat = (
+            Mat4::from_diagonal(Vec4::new(-1.0, -1.0, 1.0, 1.0)),
+            Mat4::from_diagonal(Vec4::new(1.0, -1.0, -1.0, 1.0)),
+            Mat4::from_diagonal(Vec4::new(-2.0 / width, -2.0 / 1080.0, -1.5e-5, 1.0)),
+        );
         let mut set_target = true;
-        for &(kind, effect) in &OBJECTS[..10] {
+        let objects = OBJECTS.iter().enumerate().map(|(i, o)| (o, if i < 10 { (world, view, projection) } else { flat }));
+        for (&(kind, effect), matrices) in objects {
+            let (world, view, projection) = matrices;
             for mesh in g.hd.kinds[usize::from(kind)].iter().filter(|m| !m.indices.is_empty()) {
                 for pass in ["Opaque", "Transparent"] {
                     let key = ProgramKey {

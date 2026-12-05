@@ -888,6 +888,11 @@ impl SphereGrid {
         if self.state == 0 || self.first_frame {
             return;
         }
+        if !self.first_draw {
+            for k in hd::PER_FRAME {
+                self.hd.clear(k);
+            }
+        }
         if self.first_draw {
             self.first_draw = false;
             // a47630 / a497b0 / a4ce20 / a51340 / a4b4b0 / a49f10 / a505e0 (a4b260 the black ground).
@@ -909,6 +914,7 @@ impl SphereGrid {
             self.draw_grade(data);
             self.draw_glows(data);
             self.draw_rings(data);
+            self.draw_fade();
             return;
         }
         // a53510: the node changed (−1: all of them), then the move marks.
@@ -964,6 +970,7 @@ impl SphereGrid {
         self.draw_rings(data);
         // a4ac20.
         hd::wave_frame(&mut self.hd, self.frames);
+        self.draw_fade();
         self.changed_node = -2;
     }
 
@@ -1176,6 +1183,14 @@ impl SphereGrid {
         self.pulse_frame();
     }
 
+    /// The fade while the opening's fade (+0x115e8) is short of 1: a4c460(trunc((1 − fade) · 128)).
+    fn draw_fade(&mut self) {
+        if self.fade != 1.0 {
+            let level = ((1.0 - f64::from(self.fade)) * 128.0) as i32;
+            hd::fade(&mut self.hd, level, self.texture_set);
+        }
+    }
+
     /// a4c700: the grade under the grid (grade00, or grade01 for the Expert grid) into kind 8, flat at depth 7,
     /// a quarter bright.
     fn draw_grade(&mut self, data: &Data) {
@@ -1194,9 +1209,8 @@ impl SphereGrid {
     }
 
     /// a50290: the glow (SPH_HG, lit) round the nodes near the light (within its reach / √2; nearer than 16
-    /// none), the nearer the brighter; 25 at most. Kind 4, cleared first.
+    /// none), the nearer the brighter; 25 at most. Kind 4.
     fn draw_glows(&mut self, data: &Data) {
-        self.hd.clear(4);
         let Some(d) = data.files.get(3).and_then(|f| f.as_deref()) else {
             log::error!("GAP: the sphere grid's glow model (sph_hg.omd) did not read");
             return;

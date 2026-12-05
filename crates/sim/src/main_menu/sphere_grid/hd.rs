@@ -37,8 +37,10 @@ pub struct Corner {
     pub rgba: [i32; 4],
 }
 
-/// The kinds (graphicDrawUIElement 684cd0).
-pub const KINDS: usize = 15;
+/// The kinds (graphicDrawUIElement 684cd0), and the pad icons' own buffer (+0xac / +0xc4: kind 6's elements named
+/// "pad_icon" while a pad is in use, 6e6450) after them.
+pub const KINDS: usize = 16;
+pub const PAD_ICONS: usize = 15;
 
 /// The render objects in the order the renderer draws them, with their effect: the grid camera's (0–9), the
 /// orthographic camera's (10), the flat ones (11–14).
@@ -57,7 +59,7 @@ pub const OBJECTS: [(u8, &str); 15] = [
     (0xd, "optimizedfontshader"),
     (6, "menudefaultshader"),
     (0xe, "optimizedfontshader"),
-    (6, "menudefaultshader"),
+    (PAD_ICONS as u8, "menudefaultshader"),
 ];
 
 /// The buffers, a list of sub-meshes per kind.
@@ -97,6 +99,7 @@ impl Buffers {
         kinds[0xc] = vec![mesh(None)];
         kinds[0xd] = vec![mesh(None)];
         kinds[0xe] = vec![mesh(None)];
+        kinds[PAD_ICONS] = vec![mesh(None)];
         Buffers { kinds }
     }
 
@@ -973,4 +976,23 @@ pub fn model(b: &mut Buffers, kind: usize, d: &[u8], m: &ModelDraw) {
         left -= i32::from(count);
         at = p;
     }
+}
+
+/// The kinds emptied every frame (6390c0 → 6853d0, the half the frame writes): 4, 5, 6 (and 0xb), 0xd, 0xe, the
+/// pad icons.
+pub const PER_FRAME: [usize; 7] = [4, 5, 6, 0xb, 0xd, 0xe, PAD_ICONS];
+
+/// a4c460 (the remaster's half, 63eee0): the fade, a black quad over the whole 512 × 416 screen into kind 6
+/// (12288_19's corner u 0.76171875–0.830078, v 0.5175781–0.5859375), its alpha `level` · 2.
+pub fn fade(b: &mut Buffers, level: i32, set: u8) {
+    let (u0, v0, u1, v1) = (0.761_718_75, 0.517_578_1, f32::from_bits(0x3f54_8000), f32::from_bits(0x3f16_0000));
+    let rgba = [0, 0, 0, level * 2];
+    // 63eee0's corners: top-left, bottom-left, top-right, bottom-right.
+    let quad = [
+        Corner { x: 0.0, y: 0.0, u: u0, v: v0, rgba },
+        Corner { x: 0.0, y: 416.0, u: u0, v: v1, rgba },
+        Corner { x: 512.0, y: 0.0, u: u1, v: v0, rgba },
+        Corner { x: 512.0, y: 416.0, u: u1, v: v1, rgba },
+    ];
+    b.element(6, &quad, Some(&texture("12288_19", set)));
 }
