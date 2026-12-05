@@ -9,6 +9,7 @@
 //! teleport).
 
 pub mod calc;
+pub mod effects;
 pub mod hd;
 pub mod labels;
 pub mod layout;
@@ -486,8 +487,8 @@ pub struct SphereGrid {
     pub changed_node: i32,
     pub links_dirty: u8,
     pub far: i32,
-    /// The effect under way ([1a8607e], dna.pdt's part): its kind.
-    pub effect: Option<u8>,
+    /// The effect slot ([1a86060]: dna.pdt bound, its part, [1a8607e] running), made with the first effect.
+    pub effects: Option<Box<effects::GridEffects>>,
     pub windows: Vec<Window>,
     /// The remaster's buffers ([ccc838]) and the lattice the ground is built on (+0x116c0) with its cells
     /// (+0x12e60).
@@ -583,7 +584,7 @@ impl SphereGrid {
             glow_reach: 0.0,
             pulse_sine: 0.0,
             far: 0,
-            effect: None,
+            effects: None,
             windows: Vec::new(),
             hd: hd::Buffers::new(0, 0),
             lines: Vec::new(),
@@ -938,6 +939,10 @@ pub struct GridView {
     pub cos: f32,
     pub camera: [f32; 2],
     pub zoom: f32,
+    /// The effect's meshes (drawn into the grid's picture after its 3D objects, through the field's camera) and
+    /// how the renderer orders them.
+    pub effects: Vec<crate::ppp::vfx::Mesh>,
+    pub effect_sort: crate::ppp::vfx::SortMode,
 }
 
 impl SphereGrid {
@@ -959,12 +964,17 @@ impl SphereGrid {
             cos: sine[(((t + 0x4000) >> 4) & 0xfff) as usize],
             camera: [self.camera[0], self.camera[1]],
             zoom: self.zoom,
+            effects: self.effects.as_ref().map(|e| e.meshes.clone()).unwrap_or_default(),
+            effect_sort: self.effects.as_ref().map_or_else(Default::default, |e| e.sort),
         })
     }
 
     /// The grid's draw (8e2720 → a54560): its first draw builds the picture (a54660), the others run the jobs
     /// (a53510, a534c0, a53450, a534b0) and move what moves (a545a0).
-    pub fn draw_frame(&mut self, data: &Data, t: &ui::DrawTables) {
+    pub fn draw_frame(&mut self, data: &Data, t: &ui::DrawTables, mut e: Option<&mut effects::Engine>) {
+        if let Some(fx) = self.effects.as_mut() {
+            fx.meshes.clear();
+        }
         if self.state == 0 || self.first_frame {
             return;
         }
@@ -997,7 +1007,7 @@ impl SphereGrid {
             self.draw_fade();
             self.texts = self.draw_side(data.language_type);
             self.labels = self.draw_tags();
-            self.draw_ui(t, true);
+            self.draw_ui(t, true, e.as_deref_mut());
             return;
         }
         // a53510: the node changed (−1: all of them), then the move marks.
@@ -1056,7 +1066,7 @@ impl SphereGrid {
         self.draw_fade();
         self.texts = self.draw_side(data.language_type);
         self.labels = self.draw_tags();
-        self.draw_ui(t, false);
+        self.draw_ui(t, false, e);
         self.changed_node = -2;
     }
 

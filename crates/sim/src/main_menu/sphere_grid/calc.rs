@@ -906,7 +906,7 @@ impl SphereGrid {
 
     /// a48910: node `n` activated for the character: the effect, the save, the stats, the message.
     fn activate(&mut self, f: &mut Frame, k: Kernel, chr: u8, n: u16) {
-        self.start_effect(if self.grid_type == 2 { 4 } else { 0 });
+        self.start_effect(f, if self.grid_type == 2 { 4 } else { 0 }, self.node_pos(n));
         let i = usize::from(n);
         self.layout.nodes[i].activated |= 1 << chr;
         self.changed_node = i32::from(n);
@@ -1001,7 +1001,8 @@ impl SphereGrid {
 
     /// a48740: node `n` changes to panel `to` (the effect, the message).
     fn change_panel(&mut self, f: &mut Frame, k: Kernel, to: u16, n: u16) {
-        self.start_effect(if f.save_grid_type() == 2 { 5 } else { 3 });
+        let kind = if f.save_grid_type() == 2 { 5 } else { 3 };
+        self.start_effect(f, kind, self.node_pos(n));
         self.anim.radius_from = self.node_radius(n);
         let w = self.panel_sizes.get(usize::from(to)).map_or(0, |s| s.0);
         self.anim.radius_to = f32::from(w >> 1) + 3.0;
@@ -1070,7 +1071,7 @@ impl SphereGrid {
         self.anim.t = 0.0;
         self.anim.target = n;
         self.anim.chr = chr;
-        self.start_effect(2);
+        self.start_effect(f, 2, from);
         self.then_overlay(Overlay::TeleportMessage);
         self.then(Mode::Teleport);
     }
@@ -1099,7 +1100,7 @@ impl SphereGrid {
                     self.anim.phase_frames = 0;
                     f.play(sound::TELEPORT);
                     self.camera_target = to;
-                    self.start_effect(1);
+                    self.start_effect(f, 1, to);
                     let c = self.anim.chr;
                     self.tokens[usize::from(c) & 7].node = self.anim.target;
                     self.place_token(c);
@@ -1133,18 +1134,21 @@ impl SphereGrid {
         }
     }
 
-    /// a5bad0 on dna.pdt's part `kind` at the grid's effect slot ([1a86060]).
-    fn start_effect(&mut self, kind: u8) {
-        self.effect = Some(kind);
+    /// a5bad0 on dna.pdt's part `kind` at the grid's effect slot ([1a86060]), at grid point `at`.
+    fn start_effect(&mut self, f: &Frame, kind: u8, at: [f32; 4]) {
+        if self.effects.is_none() {
+            let dna = f.t.data.files.first().and_then(Option::as_deref);
+            self.effects = dna.and_then(super::effects::GridEffects::new).map(Box::new);
+        }
+        match self.effects.as_mut() {
+            Some(e) => e.start(kind, at[0], at[1]),
+            None => log::error!("GAP: the sphere grid's dna.pdt is missing: its effect {kind} is not run"),
+        }
     }
 
     /// [1a8607e]: the effect still runs.
     fn effect_running(&mut self) -> bool {
-        if self.effect.is_some() {
-            log::error!("GAP: the sphere grid's dna.pdt effects are not run yet: the effect ends at once");
-            self.effect = None;
-        }
-        false
+        self.effects.as_ref().is_some_and(|e| e.running)
     }
 }
 

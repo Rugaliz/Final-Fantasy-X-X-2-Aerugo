@@ -126,7 +126,7 @@ pub struct Query {
 }
 
 /// What the lookup reads of the scene, and the textures loaded.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Lookup {
     pub boot: Arc<[Loaded]>,
     pub map: Arc<[Loaded]>,
@@ -143,6 +143,8 @@ pub struct Lookup {
     pub japanese: bool,
     /// The bodies' own effect textures: where the body's ET data lies, its pages and their files.
     pub bodies: Vec<(std::ops::Range<u32>, Pages)>,
+    /// The Sphere Grid is up (its manager, [ccc838], exists): the table's lines for its own textures hold.
+    pub grid: bool,
 }
 
 /// A line of the remaster's table: where it holds, what is asked for (a size of 0: any) and the file given.
@@ -153,7 +155,7 @@ struct Fixed {
     file: &'static str,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum At {
     Map(u32),
     /// The map, for the magic's own draws.
@@ -161,6 +163,8 @@ enum At {
     /// The map, for its map effect of this index.
     MapEffect(u32, u32),
     Magic(u32),
+    /// The Sphere Grid is up (its own textures, which its manager loads: found whether listed or not).
+    Grid,
 }
 
 const fn fixed(at: At, page: u32, size: (u32, u32), file: &'static str) -> Fixed {
@@ -196,6 +200,9 @@ const FIXED: &[Fixed] = &[
     fixed(At::Map(0x125c), 0x3640, (0x80, 4), "map/luca/luca01/fp/tex/d3d11/13888_19_0_0_128_64"),
     fixed(At::Magic(0xa5), 0x3400, (0x80, 4), "magic/magic_0165/tex/d3d11/13312_19_0_0_128_64"),
     fixed(At::Magic(0xa5), 0x3420, (0x80, 4), "magic/magic_0165/tex/d3d11/13344_19_0_0_128_64"),
+    fixed(At::Grid, 0x3960, (0x80, 0x80), "menu/abmap/dat00/tex/d3d11/14688_19"),
+    fixed(At::Grid, 0x39a0, (0x80, 4), "menu/abmap/dat00/tex/d3d11/14752_19"),
+    fixed(At::Grid, 0x39c0, (0x80, 4), "menu/abmap/dat00/tex/d3d11/14784_19"),
     fixed(At::Magic(0x1f1), 0x3ac0, (0x80, 0x100), "magic/magic_0497/tex/d3d11/15040_19_0_0_128_256"),
     fixed(At::Magic(0x1f9), 0x3980, (0x80, 0x40), "magic/magic_0505/tex/d3d11/14720_19_0_0_128_64"),
     fixed(At::Magic(0x1b0), 0x3ac0, ANY, "magic/magic_0432/tex/d3d11/15040_19_0_0_128_64"),
@@ -387,10 +394,11 @@ impl Lookup {
                 At::OwnOnMap(m) => self.own && self.map_id == m,
                 At::MapEffect(m, e) => self.map_id == m && map_effect == Some(e),
                 At::Magic(m) => magic == m,
+                At::Grid => self.grid,
             };
             if holds && (f.size == ANY || f.size == (q.width, q.height)) {
                 let file = format!("{ROOT}/{}.dds.phyre", f.file);
-                return self.loaded(&file).then(|| file.into());
+                return (f.at == At::Grid || self.loaded(&file)).then(|| file.into());
             }
         }
         let boot = if self.boot_hidden { &[][..] } else { &self.boot[..] };

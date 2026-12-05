@@ -6,6 +6,7 @@
 //! - [`CAPTURE`]: the capture table (021a / 021b): 0x8b records (index from 1, area, species, 0).
 //! - [`WORDS_0221`]: the words 0221 reads, three per record (an id 0x02xxxxxx, two small values).
 //! - [`LEGEND`]: the legend weapons' ability sets (0215), u16 ability ids, four per set.
+//! - [`GRID_PROGRAMS`]: the sphere grid's particle program table, by index.
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
 
@@ -868,4 +869,17 @@ pub const ENGINE_PROGRAMS: [&str; 418] = [
     "pppttMatrixLookAtForwardShape", "pppDrawMatrixFrontLoop", "pppKeBornRnd5World", "pppDrawShapeXImm",
     "pppKeShpTail3XImm", "pppop_point_angle", "pppop_create_rnd1", "pppop_randfloat_once",
     "pppop_drawmatrix_2d", "pppop_the_world_nobirth",
+];
+
+/// The sphere grid's particle program table (its effects, menu/abmap/dna.pdt, bind to it), by index.
+#[rustfmt::skip]
+pub const GRID_PROGRAMS: [&str; 32] = [
+    "pppKeThRes48", "pppAccele", "pppAngAccele", "pppSclAccele",
+    "pppColAccele", "pppMove", "pppAngMove", "pppSclMove",
+    "pppColMove", "pppPoint", "pppAngle", "pppScale",
+    "pppColor", "pppRandFV", "pppRandIV", "pppSRandFV",
+    "pppSMatrix", "pppMatrixXYZ", "pppMatrixLoc", "pppMatrixScl",
+    "pppParMatrix", "pppDrawMatrix", "pppDrawMatrixFront", "pppKeDMat",
+    "pppKeZCrct", "pppKeZCrctShp", "pppDrawMdl3", "pppDrawShapeX",
+    "pppKeMdlDtt", "pppKeShpTail2X", "pppVertexAp", "pppVertexApLc",
 ];

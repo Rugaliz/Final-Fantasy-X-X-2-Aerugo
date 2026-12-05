@@ -4643,6 +4643,18 @@ impl Event {
     /// frames again (AtelRecoverFromMenuCallback: the save's kept place cleared).
     fn main_menu_step(&mut self, held: u16, pressed: u16) {
         let commands_off = self.state.workers.sys.menu_commands_off;
+        // The engine's state the grid's effects share (lent for the step, taken back after): the random
+        // generators, the pause, the effect camera and textures (the grid's own lines on), the alpha scale.
+        let mut textures = effects::texture_lookup(&mut self.state, None, false);
+        textures.grid = true;
+        let engine = crate::main_menu::sphere_grid::effects::Engine {
+            vu: self.state.effects.vu,
+            crt: self.state.crt_rand,
+            paused: self.state.particle_pause != 0,
+            scene: effects::vfx_scene(&self.state, u32::MAX, None),
+            textures,
+            alpha_scale: self.state.vfx_alpha_scale,
+        };
         let image = &mut self.vm.memory.global[0];
         let menu = self
             .state
@@ -4651,6 +4663,7 @@ impl Event {
         // The Sphere Grid reads the left stick as the pad has it (8be450: x, y; y down).
         let stick = self.state.input.stick;
         menu.stick = [pad::axis_byte(stick[0]), pad::axis_byte(-stick[1])];
+        menu.engine = Some(Box::new(engine));
         let (battle, items) = (self.state.battle_tables.clone(), self.state.items.clone());
         let menu_tables = self.state.menu_tables.clone();
         let tables = crate::main_menu::StepTables {
@@ -4672,7 +4685,13 @@ impl Event {
                 crate::stats::set_save_param(t, save, stats, usize::from(chr));
             }
         };
-        for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables, &mut recompute) {
+        let asks = menu.step(image, (held, pressed), 1.0 / 30.0, tables, &mut recompute);
+        if let Some(e) = menu.engine.take() {
+            self.state.effects.vu = e.vu;
+            self.state.crt_rand = e.crt;
+            self.state.vfx_alpha_scale = e.alpha_scale;
+        }
+        for ask in asks {
             use crate::main_menu::Ask;
             match ask {
                 Ask::Play(n) => self.state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f),

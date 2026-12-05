@@ -81,12 +81,25 @@ struct Targets {
     color: TargetHandle,
     depth: TargetHandle,
     resolved: TargetHandle,
+    /// The copy of the picture the effects' distortions show.
+    frame_copy: TargetHandle,
 }
 
 #[derive(Debug, Default)]
 pub struct GridRenderer {
     textures: HashMap<String, Option<TextureHandle>>,
     targets: Option<Targets>,
+    /// The grid's particle effects' renderer (dna.pdt's draws).
+    vfx: super::vfx::VfxRenderer,
+    /// What the effects could not draw, said once.
+    effects_missing: Vec<String>,
+}
+
+/// The camera the grid's particle effects are drawn through: the scene's main camera (the field's), and the
+/// effects' texture filtering.
+pub struct EffectCamera<'a> {
+    pub scene: &'a super::scene::SceneConstants,
+    pub anisotropy: f32,
 }
 
 impl GridRenderer {
@@ -98,7 +111,7 @@ impl GridRenderer {
             return Some(t);
         }
         if let Some(t) = self.targets.take() {
-            for h in [t.color, t.depth, t.resolved] {
+            for h in [t.color, t.depth, t.resolved, t.frame_copy] {
                 renderer.destroy_target(h);
             }
         }
@@ -112,18 +125,22 @@ impl GridRenderer {
             color: make(28, samples).ok()?,
             depth: make(44, samples).ok()?,
             resolved: make(28, 1).ok()?,
+            frame_copy: make(28, 1).ok()?,
         };
         self.targets = Some(t);
         Some(t)
     }
 
-    /// The copy of the grid's picture onto the output (copybuffer's CopyBuffer over a triangle covering it).
+    /// A copy of the grid's picture onto `dst` (copybuffer's CopyBuffer over a triangle covering it): onto the
+    /// output, or into the frame copy the distortions show.
+    #[allow(clippy::too_many_arguments)]
     fn copy_out(
         &mut self,
         vfs: &Vfs,
         renderer: &mut Renderer,
         programs: &mut Programs,
         src: TargetHandle,
+        dst: TargetRef,
         size: (u32, u32),
         frame: &mut GameFrame,
     ) {
@@ -172,7 +189,7 @@ impl GridRenderer {
                 }
             }
         }
-        frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
+        frame.ops.push(GameOp::SetTargets { colors: vec![dst], depth: None });
         frame.ops.push(GameOp::Draw(Box::new(GameDraw {
             program: p.handle,
             state: render_state(&p.state),
@@ -209,7 +226,8 @@ impl GridRenderer {
     }
 
     /// The render objects `objects` (of [`OBJECTS`]) into `frame` (`size` the output in pixels): from 0 the grid's
-    /// own targets set up, at 10 its picture copied onto the output first.
+    /// own targets set up, at 10 the particle effects drawn into its picture (through `effects`' camera), then
+    /// the picture copied onto the output.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -219,6 +237,7 @@ impl GridRenderer {
         g: &GridView,
         size: (u32, u32),
         objects: std::ops::Range<usize>,
+        effects: Option<EffectCamera>,
         frame: &mut GameFrame,
     ) {
         let k = 1080.0 * 1.230_769_3;
@@ -254,13 +273,37 @@ impl GridRenderer {
         }
         for (i, &(kind, effect)) in OBJECTS.iter().enumerate().filter(|(i, _)| objects.contains(i)) {
             if i == 10 {
+                // The effects (pppPartLoop's draws) into the grid's targets, after its 3D objects; then, when
+                // there are distortions, the picture resolved and copied (cleared first) for them to show, and
+                // they drawn over it (capture fx3: draws 41–49).
+                if let Some(c) = effects.as_ref().filter(|_| !g.effects.is_empty()) {
+                    let (plain, haze): (Vec<_>, Vec<_>) =
+                        g.effects.iter().cloned().partition(|m| m.distortion.is_none());
+                    self.effects(vfs, renderer, programs, &plain, g.effect_sort, None, c, size, frame);
+                    if !haze.is_empty() {
+                        let src = if samples > 1 {
+                            frame.ops.push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });
+                            t.resolved
+                        } else {
+                            t.color
+                        };
+                        frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.frame_copy), [0.0, 0.0, 0.0, 1.0]));
+                        self.copy_out(vfs, renderer, programs, src, TargetRef::Target(t.frame_copy), size, frame);
+                        frame.ops.push(GameOp::SetTargets {
+                            colors: vec![TargetRef::Target(t.color)],
+                            depth: Some(t.depth),
+                        });
+                        let copy = Some(t.frame_copy);
+                        self.effects(vfs, renderer, programs, &haze, g.effect_sort, copy, c, size, frame);
+                    }
+                }
                 let shown = if samples > 1 {
                     frame.ops.push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });
                     t.resolved
                 } else {
                     t.color
                 };
-                self.copy_out(vfs, renderer, programs, shown, size, frame);
+                self.copy_out(vfs, renderer, programs, shown, TargetRef::Output, size, frame);
             }
             let matrices = if i < 10 { (world, view, projection) } else { flat };
             for mesh in g.hd.kinds[usize::from(kind)].iter().filter(|m| !m.indices.is_empty()) {
@@ -275,6 +318,48 @@ impl GridRenderer {
                         frame.ops.push(GameOp::Draw(Box::new(d)));
                     }
                 }
+            }
+        }
+    }
+
+    /// Effect meshes into the targets set (`frame_copy` the picture their distortions show).
+    #[allow(clippy::too_many_arguments)]
+    fn effects(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        meshes: &[aerugo_sim::ppp::vfx::Mesh],
+        sort: aerugo_sim::ppp::vfx::SortMode,
+        frame_copy: Option<TargetHandle>,
+        c: &EffectCamera,
+        size: (u32, u32),
+        frame: &mut GameFrame,
+    ) {
+        if meshes.is_empty() {
+            return;
+        }
+        let mut missing = Vec::new();
+        let viewport = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
+        let ops = self.vfx.draws(
+            vfs,
+            renderer,
+            programs,
+            meshes,
+            sort,
+            frame_copy,
+            c.scene,
+            viewport,
+            c.anisotropy,
+            &mut frame.transient,
+            &mut missing,
+        );
+        frame.ops.extend(ops.effects);
+        frame.ops.extend(ops.distortions);
+        for m in missing {
+            if !self.effects_missing.contains(&m) {
+                log::error!("GAP: the sphere grid's effects: {m}");
+                self.effects_missing.push(m);
             }
         }
     }

@@ -640,6 +640,7 @@ pub fn texture_lookup(g: &mut FieldState, magic: Option<u32>, own: bool) -> crat
         boot_hidden: !g.et.shadow_switch,
         japanese: g.language_region == 0,
         bodies: Vec::new(),
+        grid: false,
     }
 }
 

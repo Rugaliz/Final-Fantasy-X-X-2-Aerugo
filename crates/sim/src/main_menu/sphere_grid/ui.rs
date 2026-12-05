@@ -537,8 +537,9 @@ impl SphereGrid {
         }
     }
 
-    /// The overlay while no window has the pad (+0x115ac): the cursor node's help, or the message.
-    fn draw_overlay(&mut self, t: &DrawTables) {
+    /// The overlay while no window has the pad (+0x115ac): the cursor node's help, or the message (a51700; at a
+    /// teleport's start and end a4c430) and the effect's step.
+    fn draw_overlay(&mut self, t: &DrawTables, e: Option<&mut super::effects::Engine>) {
         if self.current.is_some() {
             return;
         }
@@ -548,11 +549,27 @@ impl SphereGrid {
                 let text = panel.map(|p| crate::main_menu::table_text(t.panel, u32::from(p), true, t.second));
                 self.overlay_text(text, t);
             }
-            Some(Overlay::Message) => self.overlay_text(None, t),
+            Some(Overlay::Message) => {
+                self.overlay_text(None, t);
+                self.effect_step(e);
+            }
             Some(Overlay::TeleportMessage) if self.anim.phase == 0 || self.anim.phase == 2 => {
                 self.overlay_text(None, t);
+                self.effect_step(e);
             }
             Some(Overlay::TeleportMessage) | None => {}
+        }
+    }
+
+    /// pppPartLoop on the grid's effect slot, with the grid's world (+0x11420) and screen (+0x113a0).
+    fn effect_step(&mut self, e: Option<&mut super::effects::Engine>) {
+        let Some(e) = e else {
+            log::error!("GAP: the sphere grid's effect steps with no engine lent: it does not run");
+            return;
+        };
+        let world = super::effects::world_matrix(self.turn, self.zoom, self.camera);
+        if let Some(fx) = self.effects.as_mut() {
+            fx.step(&world, &super::effects::screen_matrix(), e);
         }
     }
 
@@ -580,13 +597,13 @@ impl SphereGrid {
 
     /// The windows and the overlay in the draw's order (a545a0: the windows, then the overlay; the first draw the
     /// other way round).
-    pub(super) fn draw_ui(&mut self, t: &DrawTables, first: bool) {
+    pub(super) fn draw_ui(&mut self, t: &DrawTables, first: bool, e: Option<&mut super::effects::Engine>) {
         if first {
-            self.draw_overlay(t);
+            self.draw_overlay(t, e);
             self.draw_windows(t);
         } else {
             self.draw_windows(t);
-            self.draw_overlay(t);
+            self.draw_overlay(t, e);
         }
     }
 }

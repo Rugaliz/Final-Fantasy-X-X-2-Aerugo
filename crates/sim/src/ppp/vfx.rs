@@ -36,6 +36,17 @@ impl Texture {
         }
     }
 
+    /// The texture a shape's entry asks the remaster's lookup for (createVFXRenderDataBufferShp,
+    /// updateVFXRenderDataShapeField): the word pair taken as the high word · 2³² plus the low word
+    /// sign-extended, so a low word with its top bit set takes one from the high word before the height is read
+    /// (a texture 64 tall asks as 4, one 128 tall as 8). The remaster's table has lines for those heights.
+    pub fn shape_query(lo: u32, hi: u32) -> Texture {
+        let mut t = Texture::from_words(lo, hi);
+        let v = (u64::from(hi) << 32).wrapping_add(i64::from(lo as i32) as u64);
+        t.height = 1 << ((v >> 30) & 0xf);
+        t
+    }
+
     /// Pages that name the frame buffer, not a texture.
     pub fn is_frame_buffer(&self) -> bool {
         self.page == 0x1a00 || self.page == 0xd00
@@ -380,7 +391,7 @@ pub struct Distortion {
 }
 
 /// What the builder reads from the engine.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scene {
     /// The PS2 screen matrix, the camera's view and its inverse.
     pub screen: Mat,
@@ -934,9 +945,10 @@ pub fn shape_entry(
         }
         if (t.page, t.format) != last {
             texture = Some(t);
+            let asked = Texture { height: Texture::shape_query(m.u32(p + 0x10), m.u32(p + 0x14)).height, ..t };
             file = match lookup.body_file(shape, t.page) {
                 Some(own) => Some(own),
-                None => Some(lookup.file_of(t, s.map_part)?),
+                None => Some(lookup.file_of(asked, s.map_part)?),
             };
             last = (t.page, t.format);
         }
@@ -1228,7 +1240,7 @@ pub fn shape_field_entry(
     let mut file = None;
     for f in 0..(m.u16(shape + 6) as i16).max(0) as u32 {
         let p = shape_frame_pieces(m, shape, f);
-        let t = Texture::from_words(m.u32(p + 0x10), m.u32(p + 0x14));
+        let t = Texture::shape_query(m.u32(p + 0x10), m.u32(p + 0x14));
         let found = match lookup.body_file(shape, t.page) {
             Some(own) => own,
             None => lookup.file_of(t, s.map_part)?,

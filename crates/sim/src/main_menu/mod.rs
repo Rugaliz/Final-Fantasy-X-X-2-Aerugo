@@ -414,6 +414,9 @@ pub struct MainMenu {
     pub equip: Option<Box<equip::Equip>>,
     pub overdrive: Option<Box<overdrive::Overdrive>>,
     pub sphere_grid: Option<Box<sphere_grid::SphereGrid>>,
+    /// The engine's state the field lends the menu for a step (the grid's effects run on it); none: no effects
+    /// run.
+    pub engine: Option<Box<sphere_grid::effects::Engine>>,
     /// The top menu's module closed (8aad70(1)): it, its help bar and the shade are not drawn.
     pub top_closed: bool,
     /// The left stick's bytes this frame (x, y; 0x80 at rest, y down) for the Sphere Grid's cursor.
@@ -467,6 +470,7 @@ impl MainMenu {
             equip: None,
             overdrive: None,
             sphere_grid: None,
+            engine: None,
             top_closed: false,
             stick: [0x80, 0x80],
             config: None,
@@ -951,7 +955,7 @@ impl MainMenu {
             save: &*save,
             second,
         };
-        g.draw_frame(&menu.sphere_grid, &dt);
+        g.draw_frame(&menu.sphere_grid, &dt, self.engine.as_deref_mut());
         for a in asks {
             match a {
                 sphere_grid::GridAsk::Play(n) => out.push(Ask::Play(n)),
