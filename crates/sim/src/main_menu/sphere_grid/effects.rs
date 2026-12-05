@@ -20,7 +20,9 @@
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul};
 use crate::field::effects::ShapeEntries;
 use crate::ppp::vfx::Mesh;
-use crate::ppp::{Env, Part, Program, Region, RenderCall, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate};
+use crate::ppp::{
+    Env, Part, Program, Region, RenderCall, Run, SCRATCH_VECTOR, Scene, Space, VuRand, relocate,
+};
 
 /// Where dna.pdt lies in the effect's space (Aerugo's place for the grid's file buffer).
 const DNA: u32 = 0x6400_0000;
@@ -127,20 +129,7 @@ impl GridEffects {
         self.with_run(&mut vu, &mut crt, false, 0, (IDENTITY, IDENTITY, IDENTITY, IDENTITY), |r| {
             part = Part::start(r, 0x1000, record);
         });
-        part.place = [
-            x,
-            y,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            f32::from_bits(1),
-            0.5,
-            0.5,
-            0.5,
-            1.0,
-        ];
+        part.place = [x, y, 0.0, 1.0, 0.0, 0.0, 0.0, f32::from_bits(1), 0.5, 0.5, 0.5, 1.0];
         self.part = part;
         self.running = true;
     }

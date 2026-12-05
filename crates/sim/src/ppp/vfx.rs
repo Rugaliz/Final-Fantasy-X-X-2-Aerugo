@@ -945,7 +945,8 @@ pub fn shape_entry(
         }
         if (t.page, t.format) != last {
             texture = Some(t);
-            let asked = Texture { height: Texture::shape_query(m.u32(p + 0x10), m.u32(p + 0x14)).height, ..t };
+            let asked =
+                Texture { height: Texture::shape_query(m.u32(p + 0x10), m.u32(p + 0x14)).height, ..t };
             file = match lookup.body_file(shape, t.page) {
                 Some(own) => Some(own),
                 None => Some(lookup.file_of(asked, s.map_part)?),

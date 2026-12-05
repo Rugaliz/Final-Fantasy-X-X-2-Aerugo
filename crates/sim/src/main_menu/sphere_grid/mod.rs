@@ -690,7 +690,9 @@ impl SphereGrid {
                 .map(|&pic| t.data.picture(PICTURES + usize::from(pic)).map_or((0x10, 0x10), |p| p.size()))
                 .collect();
             self.panel_rings = (0..0x82u32)
-                .map(|id| hd::ring(self.panel_sizes[id as usize].0, rules::word(rec(k.panel, id), panel::RAISES)))
+                .map(|id| {
+                    hd::ring(self.panel_sizes[id as usize].0, rules::word(rec(k.panel, id), panel::RAISES))
+                })
                 .collect();
         }
         // a45570: the layout.
@@ -1107,7 +1109,13 @@ impl SphereGrid {
     }
 
     /// DrawProfileMenu into kind 3's first sub-mesh: the picture fixed first if it is the one drawn 160 wide.
-    fn sheet_sprite(&self, data: &Data, panel: u16, activated: bool, place: hd::Place) -> Option<[hd::Vertex; 4]> {
+    fn sheet_sprite(
+        &self,
+        data: &Data,
+        panel: u16,
+        activated: bool,
+        place: hd::Place,
+    ) -> Option<[hd::Vertex; 4]> {
         let mut p = self.panel_picture(data, panel, activated)?;
         if p.needs_fix() {
             let pic = usize::from(self.panel_pictures[usize::from(panel)]);
@@ -1191,8 +1199,11 @@ impl SphereGrid {
                 hd::LinkLook::Plain
             } else {
                 let cell = hd::LINK_CELLS[usize::from(chr).min(6)];
-                let brightness =
-                    if self.travelled_link == Some(i) { (f64::from(self.anim.t) * 128.0) as f32 } else { 128.0 };
+                let brightness = if self.travelled_link == Some(i) {
+                    (f64::from(self.anim.t) * 128.0) as f32
+                } else {
+                    128.0
+                };
                 hd::LinkLook::Travelled { cell, brightness }
             };
             let Some(line) = self.lines.get(i) else { continue };
@@ -1325,8 +1336,9 @@ impl SphereGrid {
             let (x, y, z) = (f32::from(node.x), f32::from(node.y), f32::from(node.z));
             let l = self.lights[0];
             let (dy, dx, dz) = (l[1] - y, l[0] - x, l[2] - z);
-            let d2 = (f64::from(dx) * f64::from(dx) + f64::from(dy) * f64::from(dy) + f64::from(dz) * f64::from(dz))
-                as f32;
+            let d2 = (f64::from(dx) * f64::from(dx)
+                + f64::from(dy) * f64::from(dy)
+                + f64::from(dz) * f64::from(dz)) as f32;
             if near <= d2 {
                 continue;
             }

@@ -12,9 +12,8 @@ use std::collections::HashMap;
 
 use aerugo_formats::dxbc::ResourceKind;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetDesc, TargetHandle,
-    TargetRef,
-    VertexBinding,
+    BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetDesc,
+    TargetHandle, TargetRef, VertexBinding,
 };
 use aerugo_gfx::{Renderer, TextureHandle};
 use aerugo_sim::main_menu::sphere_grid::GridView;
@@ -116,9 +115,9 @@ impl GridRenderer {
             }
         }
         let mut make = |f: u32, n: u32| {
-            renderer.create_target(&TargetDesc { width: key.0, height: key.1, dxgi_format: f, samples: n }).map_err(
-                |e| log::error!("GAP: the sphere grid's targets: {e:#}"),
-            )
+            renderer
+                .create_target(&TargetDesc { width: key.0, height: key.1, dxgi_format: f, samples: n })
+                .map_err(|e| log::error!("GAP: the sphere grid's targets: {e:#}"))
         };
         let t = Targets {
             size: key,
@@ -154,7 +153,8 @@ impl GridRenderer {
             log::error!("GAP: the sphere grid's copy (copybuffer.fx) did not load");
             return;
         };
-        let pos = push_aligned(&mut frame.transient, &floats([-1.0, -1.0, 1.0, 3.0, -1.0, 1.0, -1.0, 3.0, 1.0]));
+        let pos =
+            push_aligned(&mut frame.transient, &floats([-1.0, -1.0, 1.0, 3.0, -1.0, 1.0, -1.0, 3.0, 1.0]));
         let uv = push_aligned(&mut frame.transient, &floats([0.0, 0.0, 2.0, 0.0, 0.0, 2.0]));
         let mut vertex_buffers = Vec::new();
         for e in &p.inputs {
@@ -164,7 +164,12 @@ impl GridRenderer {
                 _ => continue,
             };
             if !vertex_buffers.iter().any(|b: &VertexBinding| b.slot == e.slot) {
-                vertex_buffers.push(VertexBinding { slot: e.slot, buffer: BufferHandle::TRANSIENT, offset, stride });
+                vertex_buffers.push(VertexBinding {
+                    slot: e.slot,
+                    buffer: BufferHandle::TRANSIENT,
+                    offset,
+                    stride,
+                });
             }
         }
         let value = |name: &str| match name {
@@ -267,7 +272,9 @@ impl GridRenderer {
         if objects.start == 0 {
             frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.color), [0.0, 0.0, 0.0, 1.0]));
             frame.ops.push(GameOp::ClearDepth(t.depth, 1.0, 0, 3));
-            frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Target(t.color)], depth: Some(t.depth) });
+            frame
+                .ops
+                .push(GameOp::SetTargets { colors: vec![TargetRef::Target(t.color)], depth: Some(t.depth) });
         } else {
             frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
         }
@@ -282,13 +289,25 @@ impl GridRenderer {
                     self.effects(vfs, renderer, programs, &plain, g.effect_sort, None, c, size, frame);
                     if !haze.is_empty() {
                         let src = if samples > 1 {
-                            frame.ops.push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });
+                            frame
+                                .ops
+                                .push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });
                             t.resolved
                         } else {
                             t.color
                         };
-                        frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.frame_copy), [0.0, 0.0, 0.0, 1.0]));
-                        self.copy_out(vfs, renderer, programs, src, TargetRef::Target(t.frame_copy), size, frame);
+                        frame
+                            .ops
+                            .push(GameOp::ClearColor(TargetRef::Target(t.frame_copy), [0.0, 0.0, 0.0, 1.0]));
+                        self.copy_out(
+                            vfs,
+                            renderer,
+                            programs,
+                            src,
+                            TargetRef::Target(t.frame_copy),
+                            size,
+                            frame,
+                        );
                         frame.ops.push(GameOp::SetTargets {
                             colors: vec![TargetRef::Target(t.color)],
                             depth: Some(t.depth),

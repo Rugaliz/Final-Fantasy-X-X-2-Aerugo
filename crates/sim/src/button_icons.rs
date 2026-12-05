@@ -100,8 +100,20 @@ impl ButtonIcons {
     /// port's pad gives them; the pad's numbers less 11 are its cells: X, A, B, Y, LB, RB, LT, RT, back, start).
     fn pad_binding(&self, slot: usize) -> i32 {
         match slot {
-            18 => if self.swap { 13 } else { 12 },
-            19 => if self.swap { 12 } else { 13 },
+            18 => {
+                if self.swap {
+                    13
+                } else {
+                    12
+                }
+            }
+            19 => {
+                if self.swap {
+                    12
+                } else {
+                    13
+                }
+            }
             _ => KEY_BINDINGS.get(slot).copied().unwrap_or(0),
         }
     }
@@ -154,7 +166,8 @@ impl ButtonIcons {
             // A pair's next direction: up, down, right, left, the first of its bits not shown last.
             let last = LAST_DIRECTION.get();
             let shown = |bit: u32| 1u32.wrapping_shl(last as u32 & 0x1f) == bit;
-            let pick = [(1, 0), (2, 1), (8, 3), (4, 2)].into_iter().find(|&(bit, _)| slot & bit != 0 && !shown(bit));
+            let pick =
+                [(1, 0), (2, 1), (8, 3), (4, 2)].into_iter().find(|&(bit, _)| slot & bit != 0 && !shown(bit));
             if let Some((_, d)) = pick {
                 slot = d;
                 LAST_DIRECTION.set(d as i32);
@@ -236,7 +249,13 @@ fn moved(code: i32, pair: u32, counter: u32) -> (f32, f32) {
         },
         0x38 => (2.5, -2.0),
         0x39 => (0.0, -0.5),
-        0x43 => if pair == 2 { (7.0, -4.0) } else { (0.0, 0.0) },
+        0x43 => {
+            if pair == 2 {
+                (7.0, -4.0)
+            } else {
+                (0.0, 0.0)
+            }
+        }
         0x46 | 0x4c | 0x49 => match pair {
             3 => (-2.0, 0.0),
             2 => (5.0, -4.0),
@@ -280,7 +299,8 @@ mod tests {
     /// The defaults as the original shows them: triangle V, circle C, cross X; on the pad Y, A, B.
     #[test]
     fn default_pictures() {
-        let cell = |p: Vec<Picture>| p.first().map(|p| ((p.uv[0] * 12.0).round() as i32, (p.uv[1] * 8.0) as i32));
+        let cell =
+            |p: Vec<Picture>| p.first().map(|p| ((p.uv[0] * 12.0).round() as i32, (p.uv[1] * 8.0) as i32));
         let keys = ButtonIcons { pad: false, swap: false };
         // V is number 49: row 1, column 9; C 30: row 0, column 2; X 51: row 1, column 11.
         assert_eq!(cell(keys.text_button(0x30, [0.0; 2], 0.63)), Some((9, 1)));

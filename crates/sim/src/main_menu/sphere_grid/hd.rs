@@ -91,7 +91,12 @@ impl Buffers {
         kinds[4] = vec![mesh(None)];
         kinds[5] = vec![mesh(t("12288_19"))];
         let menu = |n: &str| Some(format!("ffx_data/gamedata/ps3data/menu/d3d11/{n}.dds.phyre"));
-        kinds[6] = vec![mesh(t("12288_19")), mesh(menu("icon")), mesh(menu("face_ply")), mesh(menu("keyboard_icon"))];
+        kinds[6] = vec![
+            mesh(t("12288_19")),
+            mesh(menu("icon")),
+            mesh(menu("face_ply")),
+            mesh(menu("keyboard_icon")),
+        ];
         kinds[7] = vec![mesh(None)];
         kinds[8] = vec![mesh(None)];
         kinds[9] = vec![mesh(t("lines"))];
@@ -532,7 +537,10 @@ fn ribbon_point(p: &LinePoint, zoom: f32) -> Option<[[i32; 2]; 7]> {
     let spread = |v: f32| (f64::from(whole(v) as f32) / f64::from(d)) as i32;
     // A normal through the projection without its place (+0x114e0) over the point's w.
     let side = |nx: f32, ny: f32| {
-        let n = [(f64::from(512.0 * nx) / f64::from(w)) as f32, (f64::from(512.0 * ay * ny) / f64::from(w)) as f32];
+        let n = [
+            (f64::from(512.0 * nx) / f64::from(w)) as f32,
+            (f64::from(512.0 * ay * ny) / f64::from(w)) as f32,
+        ];
         let n2 = [n[0] + n[0], n[1] + n[1]];
         let n4 = [n2[0] + n2[0], n2[1] + n2[1]];
         [
@@ -639,12 +647,18 @@ pub struct DotModel {
 impl DotModel {
     /// +4 the primitive (+0x10 colours, +0x1e / +0x20 the vertices' indices), +8 the vertices (6 bytes each).
     pub fn read(d: &[u8]) -> Option<DotModel> {
-        let u32_at = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        let u32_at =
+            |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
         let (prim, verts) = (u32_at(4)?, u32_at(8)?);
-        let c = |k: usize| -> Option<[u8; 4]> { d.get(prim + 0x10 + k * 4..prim + 0x14 + k * 4)?.try_into().ok() };
+        let c = |k: usize| -> Option<[u8; 4]> {
+            d.get(prim + 0x10 + k * 4..prim + 0x14 + k * 4)?.try_into().ok()
+        };
         let v = |i: usize| -> Option<[i16; 2]> {
             let at = verts + i * 6;
-            Some([i16::from_le_bytes([*d.get(at)?, *d.get(at + 1)?]), i16::from_le_bytes([*d.get(at + 2)?, *d.get(at + 3)?])])
+            Some([
+                i16::from_le_bytes([*d.get(at)?, *d.get(at + 1)?]),
+                i16::from_le_bytes([*d.get(at + 2)?, *d.get(at + 3)?]),
+            ])
         };
         Some(DotModel {
             colours: [c(0)?, c(1)?, c(2)?],
@@ -680,7 +694,12 @@ pub fn dot(b: &mut Buffers, model: &DotModel, slot: usize, d: &Dot) {
     let k = 0.007_812_5f32;
     let tint = d.rgba.map(|c| f32::from(c) * k);
     let colour = |c: [u8; 4]| -> [f32; 4] { std::array::from_fn(|i| f32::from(c[i]) * tint[i] / 255.0) };
-    let cs = [colour(model.colours[0]), colour(model.colours[1]), colour(model.colours[2]), colour(model.colours[2])];
+    let cs = [
+        colour(model.colours[0]),
+        colour(model.colours[1]),
+        colour(model.colours[2]),
+        colour(model.colours[2]),
+    ];
     let (w, h) = (1920.0f32, 1080.0f32);
     let (kx, ky) = (w * 0.001_953_125, h / 416.0);
     let sy = if d.scale == 0.0 { 1.0 } else { d.scale };
@@ -724,7 +743,8 @@ pub const DOT_OFF: [[u8; 4]; 7] = [
 
 /// The activated dots' pulse (a505e0 / a50ed0 / a50b50): 0x6c − trunc(−96 · 0.15 · sin(phase)).
 pub fn dot_brightness(order: u16, frames: u32) -> u8 {
-    let s = crate::traced_tables::sine()[(((frames << 11).wrapping_add(u32::from(order)) as i32 >> 4) & 0xfff) as usize];
+    let s = crate::traced_tables::sine()
+        [(((frames << 11).wrapping_add(u32::from(order)) as i32 >> 4) & 0xfff) as usize];
     let v = (-96.0 * (f64::from(0.15f32) * f64::from(s))) as i32;
     (0x6c - v) as u8
 }
@@ -757,7 +777,10 @@ pub fn ring(width: i16, raises: u16) -> Option<[[i16; 2]; 7]> {
         let k = a as i32;
         let s = sine[((k >> 4) & 0xfff) as usize];
         let c = sine[(((k + 0x4000) >> 4) & 0xfff) as usize];
-        *o = [(f64::from(s) * f64::from(r)) as i32 as i16, ((f64::from(c) * f64::from(r)) as i32 as i16).wrapping_neg()];
+        *o = [
+            (f64::from(s) * f64::from(r)) as i32 as i16,
+            ((f64::from(c) * f64::from(r)) as i32 as i16).wrapping_neg(),
+        ];
         a = (f64::from(a) + 9_362.286_132_812_5) as f32;
     }
     Some(out)
@@ -905,7 +928,8 @@ fn light_vertex(l: &Lighting, pos: [i16; 3], normal: [i16; 3]) -> [f32; 3] {
 pub fn model(b: &mut Buffers, kind: usize, d: &[u8], m: &ModelDraw) {
     let u32_at = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let (Some(groups), Some(verts), Some(normals), Some(total)) = (u32_at(4), u32_at(8), u32_at(0xc), u16_at(0x10))
+    let (Some(groups), Some(verts), Some(normals), Some(total)) =
+        (u32_at(4), u32_at(8), u32_at(0xc), u16_at(0x10))
     else {
         log::error!("GAP: a sphere grid model's head did not read");
         return;
@@ -991,7 +1015,8 @@ pub const PER_FRAME: [usize; 7] = [4, 5, 6, 0xb, 0xd, 0xe, PAD_ICONS];
 /// a4c460 (the remaster's half, 63eee0): the fade, a black quad over the whole 512 × 416 screen into kind 6
 /// (12288_19's corner u 0.76171875–0.830078, v 0.5175781–0.5859375), its alpha `level` · 2.
 pub fn fade(b: &mut Buffers, level: i32, set: u8) {
-    let (u0, v0, u1, v1) = (0.761_718_75, 0.517_578_1, f32::from_bits(0x3f54_8000), f32::from_bits(0x3f16_0000));
+    let (u0, v0, u1, v1) =
+        (0.761_718_75, 0.517_578_1, f32::from_bits(0x3f54_8000), f32::from_bits(0x3f16_0000));
     let rgba = [0, 0, 0, level * 2];
     // 63eee0's corners: top-left, bottom-left, top-right, bottom-right.
     let quad = [

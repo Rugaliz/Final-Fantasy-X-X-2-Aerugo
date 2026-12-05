@@ -97,7 +97,11 @@ impl MenuFont<'_> {
                         width += f32::from(p - 0xe0);
                     }
                 }
-                0x0b if bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)).is_some() => {
+                0x0b if bytes
+                    .get(i + 1)
+                    .and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE))
+                    .is_some() =>
+                {
                     width += crate::button_icons::advance(bytes[i + 1], BUTTON_SCALE).unwrap_or(0.0)
                         + self.metrics.spacing;
                 }
@@ -129,7 +133,15 @@ impl MenuFont<'_> {
     }
 
     /// A text with its drop shadow, at an alpha (0x80 = opaque; TOAddPktBaseMesFontLAbmap's one shadow glyph).
-    pub fn text_shadowed_alpha(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2], colour: u8, scale: f32, alpha: u8) {
+    pub fn text_shadowed_alpha(
+        &self,
+        c: &mut Canvas,
+        bytes: &[u8],
+        at: [f32; 2],
+        colour: u8,
+        scale: f32,
+        alpha: u8,
+    ) {
         let rgba = [0x80, 0x80, 0x80, alpha];
         self.draw(c, bytes, at, colour, scale, rgba, Back::Shadow, scale * 16.0);
     }
