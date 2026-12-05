@@ -4648,6 +4648,9 @@ impl Event {
             .state
             .main_menu
             .get_or_insert_with(|| Box::new(crate::main_menu::MainMenu::open(image, commands_off)));
+        // The Sphere Grid reads the left stick as the pad has it (8be450: x, y; y down).
+        let stick = self.state.input.stick;
+        menu.stick = [pad::axis_byte(stick[0]), pad::axis_byte(-stick[1])];
         let (battle, items) = (self.state.battle_tables.clone(), self.state.items.clone());
         let menu_tables = self.state.menu_tables.clone();
         let tables = crate::main_menu::StepTables {

@@ -31,7 +31,7 @@ pub struct PadBlock {
 }
 
 /// A stick axis (−1..1) as a byte.
-fn axis_byte(v: f32) -> u8 {
+pub fn axis_byte(v: f32) -> u8 {
     (0x80 + (127.0 * f64::from(v.clamp(-1.0, 1.0))) as i32) as u8
 }
 

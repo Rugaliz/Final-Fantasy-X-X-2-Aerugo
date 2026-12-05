@@ -10,6 +10,7 @@ pub mod draw;
 pub mod equip;
 pub mod items;
 pub mod overdrive;
+pub mod sphere_grid;
 pub mod status;
 pub mod tables;
 pub mod widgets;
@@ -412,6 +413,11 @@ pub struct MainMenu {
     /// Module 4, the Equip screen.
     pub equip: Option<Box<equip::Equip>>,
     pub overdrive: Option<Box<overdrive::Overdrive>>,
+    pub sphere_grid: Option<Box<sphere_grid::SphereGrid>>,
+    /// The top menu's module closed (8aad70(1)): it, its help bar and the shade are not drawn.
+    pub top_closed: bool,
+    /// The left stick's bytes this frame (x, y; 0x80 at rest, y down) for the Sphere Grid's cursor.
+    pub stick: [u8; 2],
     /// Module 10, the Config screen.
     pub config: Option<Box<config::Config>>,
 }
@@ -460,6 +466,9 @@ impl MainMenu {
             abilities: None,
             equip: None,
             overdrive: None,
+            sphere_grid: None,
+            top_closed: false,
+            stick: [0x80, 0x80],
             config: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
@@ -541,6 +550,9 @@ impl MainMenu {
         }
         if self.overdrive.is_some() {
             self.overdrive_update(tables, save, &mut out);
+        }
+        if self.sphere_grid.is_some() {
+            self.sphere_grid_update(tables, save, &mut out);
         }
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
@@ -791,6 +803,15 @@ impl MainMenu {
                     if self.shade < 0x80 {
                         return;
                     }
+                    if module == 0x13 && tables.battle.is_some() && tables.menu.is_some() {
+                        // 8aa100(0x13, 0) (8e2790: open, then its frame), then 8aad70(1): the top menu closed.
+                        self.sphere_grid = Some(Box::new(sphere_grid::SphereGrid::open()));
+                        self.active = false;
+                        self.top_closed = true;
+                        self.state = State::ShadeBack;
+                        self.sphere_grid_update(tables, save, out);
+                        return;
+                    }
                     self.module_not_ported(module);
                     self.state = State::ShadeBack;
                     return;
@@ -901,6 +922,38 @@ impl MainMenu {
                 self.module_not_ported(module);
                 self.state = State::Module;
                 let _ = out;
+            }
+        }
+    }
+
+    /// Module 0x13's frame.
+    fn sphere_grid_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
+        let choosable = self.choosable();
+        let reads_done = self.reads_left == 0;
+        let Some(g) = self.sphere_grid.as_mut() else { return };
+        let t = sphere_grid::Tables { data: &menu.sphere_grid, battle, menu };
+        let second = second_text(save);
+        let texts = |table: u8, id: u32| match table {
+            9 => table_text(battle.main_menu_text.as_ref(), id, false, second),
+            _ => table_text(menu.status_text.as_ref(), id, false, second),
+        };
+        let command_name = |id: u32| table_text(Some(&battle.command), id, false, second);
+        let mut asks = Vec::new();
+        let input = sphere_grid::calc::Input { held: self.pad.held, stick: self.stick };
+        let mut f = sphere_grid::calc::Frame { t, save, party: &mut self.party, choosable, out: &mut asks };
+        g.update(&mut f, input, reads_done, menu.narrow, &texts, &command_name);
+        for a in asks {
+            match a {
+                sphere_grid::GridAsk::Play(n) => out.push(Ask::Play(n)),
+                sphere_grid::GridAsk::Recompute => out.push(Ask::Recompute),
+                sphere_grid::GridAsk::End => {
+                    // 8e27e0: sound 1, the module closed (8e27b0), the top menu opened again and woken (8e1950).
+                    out.push(Ask::Play(sound::MOVE));
+                    self.sphere_grid = None;
+                    self.top_closed = false;
+                    self.wake(save, out);
+                }
             }
         }
     }
@@ -1196,6 +1249,7 @@ impl MainMenu {
                 let t = status::ViewTables { battle, items, menu };
                 Some(m.view(&t, menu.arms_text.as_ref(), save, &self.party, self.choosable()))
             }),
+            top_closed: self.top_closed,
             overdrive: self.overdrive.as_ref().and_then(|m| {
                 Some(m.view(overdrive::Tables { menu: menu?, battle: tables? }, &self.party, save))
             }),
@@ -1291,6 +1345,7 @@ pub struct MainMenuView {
     pub equip: Option<equip::EquipView>,
     pub config: Option<config::ConfigView>,
     pub overdrive: Option<overdrive::OverdriveView>,
+    pub top_closed: bool,
 }
 
 #[cfg(test)]

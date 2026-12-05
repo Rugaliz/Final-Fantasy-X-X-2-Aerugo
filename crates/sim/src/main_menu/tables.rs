@@ -32,6 +32,10 @@ pub struct MenuTables {
     pub lockit: Vec<Vec<u8>>,
     /// The menu script (TkMn2Seq*(1, …)).
     pub script: Option<MenuScript>,
+    /// The Sphere Grid's files.
+    pub sphere_grid: super::sphere_grid::Data,
+    /// The language type is 0 or 9–11 (the Sphere Grid's narrow windows, [1a85f74]).
+    pub narrow: bool,
 }
 
 /// readLocalizationKit: the language's line file.
@@ -85,6 +89,8 @@ impl MenuTables {
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/menu_script.bin", lang)
                 .ok()
                 .and_then(|d| MenuScript::parse(&d).ok()),
+            sphere_grid: super::sphere_grid::Data::load(vfs, lang),
+            narrow: crate::field::language_type(lang).is_some_and(|t| t == 0 || (9..0xc).contains(&t)),
         }))
     }
 

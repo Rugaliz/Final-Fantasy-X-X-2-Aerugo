@@ -526,11 +526,14 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     for n in 0..3 {
         page(&mut d, n);
     }
-    d.help();
+    // (The top menu's close stops its script layer, the help bar with it.)
+    if !view.top_closed {
+        d.help();
+    }
     page(&mut d, 3);
     d.commands();
     page(&mut d, 4);
-    if view.shade > 0 {
+    if view.shade > 0 && !view.top_closed {
         let shade = (view.shade as u32) << 24;
         d.c.column_box([0.0, 0.0, 512.0, 416.0], shade, shade);
     }
