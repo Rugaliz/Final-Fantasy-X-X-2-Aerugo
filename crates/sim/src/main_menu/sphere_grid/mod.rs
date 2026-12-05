@@ -1186,7 +1186,7 @@ impl SphereGrid {
                 hd::LinkLook::Travelled { cell, brightness }
             };
             let Some(line) = self.lines.get(i) else { continue };
-            hd::link(&mut self.hd, line, look);
+            hd::link(&mut self.hd, line, look, self.zoom);
         }
     }
 

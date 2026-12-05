@@ -522,23 +522,28 @@ pub fn lines(layout: &super::layout::Layout, radius: &dyn Fn(u16) -> f32) -> Vec
 
 /// A line point through the fixed projection (+0x113e0, then over its w) and its normals (+0x114e0: the view
 /// screen with no centre, over the point's w), as GS units ×16: the point, ±n, ±2n, ±4n.
-fn ribbon_point(p: &LinePoint) -> Option<[[i32; 2]; 7]> {
-    let w = 512.0f32;
+fn ribbon_point(p: &LinePoint, zoom: f32) -> Option<[[i32; 2]; 7]> {
     let g = project16(p[0], p[1], 0.0)?;
-    let side = |nx: f32, ny: f32, k: f32| {
-        let x = ((f64::from(512.0 * nx) / f64::from(w)) as f32) * k;
-        let y = ((f64::from(512.0 * ny) / f64::from(w)) as f32) * k;
-        [(f64::from(x) * 16.0) as i32 + g[0], (f64::from(y) * 16.0) as i32 + g[1]]
+    let ay = f32::from_bits(0x3f8a_aaab);
+    let w = 512.0f32;
+    // The far offsets are spread for the zoom (a51720 / a521a0: zoom · 0.6 + 0.1).
+    let d = (f64::from(zoom) * 0.600_000_023_841_857_9 + 0.100_000_001_490_116_1) as f32;
+    let whole = |v: f32| (f64::from(v) * 16.0) as i32;
+    let spread = |v: f32| (f64::from(whole(v) as f32) / f64::from(d)) as i32;
+    // A normal through the projection without its place (+0x114e0) over the point's w.
+    let side = |nx: f32, ny: f32| {
+        let n = [(f64::from(512.0 * nx) / f64::from(w)) as f32, (f64::from(512.0 * ay * ny) / f64::from(w)) as f32];
+        let n2 = [n[0] + n[0], n[1] + n[1]];
+        let n4 = [n2[0] + n2[0], n2[1] + n2[1]];
+        [
+            [whole(n[0]) + g[0], whole(n[1]) + g[1]],
+            [spread(n2[0]) + g[0], spread(n2[1]) + g[1]],
+            [spread(n4[0]) + g[0], spread(n4[1]) + g[1]],
+        ]
     };
-    Some([
-        g,
-        side(p[2], p[3], 1.0),
-        side(p[2], p[3], 2.0),
-        side(p[2], p[3], 4.0),
-        side(p[4], p[5], 1.0),
-        side(p[4], p[5], 2.0),
-        side(p[4], p[5], 4.0),
-    ])
+    let a = side(p[2], p[3]);
+    let b = side(p[4], p[5]);
+    Some([g, a[0], a[1], a[2], b[0], b[1], b[2]])
 }
 
 /// How a link is drawn (a4b4b0): not travelled by the character (a51720), or travelled (a521a0) in the
@@ -553,8 +558,8 @@ pub enum LinkLook {
 pub const LINK_CELLS: [(u8, u8); 7] = [(1, 0), (2, 0), (0, 0), (0, 1), (2, 1), (1, 1), (3, 0)];
 
 /// a51720 / a521a0: a link's ribbon, a quad a segment into kinds 9 and 0xc.
-pub fn link(b: &mut Buffers, line: &[LinePoint], look: LinkLook) {
-    let pts: Vec<[[i32; 2]; 7]> = line.iter().map_while(ribbon_point).collect();
+pub fn link(b: &mut Buffers, line: &[LinePoint], look: LinkLook, zoom: f32) {
+    let pts: Vec<[[i32; 2]; 7]> = line.iter().map_while(|p| ribbon_point(p, zoom)).collect();
     for s in pts.windows(2) {
         let (p, q) = (s[0], s[1]);
         let quad = |a: [i32; 2],
