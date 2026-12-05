@@ -1359,6 +1359,8 @@ pub struct FieldState {
     pub battle_returns: Vec<aerugo_formats::script::BattleReturn>,
     /// The kernel tables battles read.
     pub battle_tables: Option<Arc<crate::battle::BattleTables>>,
+    /// The main menu's own tables (the status table, its texts, the menu script, the faces' sizes).
+    pub menu_tables: Option<Arc<crate::main_menu::tables::MenuTables>>,
     /// The running battle's script machine.
     pub battle_scripts: Option<Box<crate::battle::scripts::BattleScripts>>,
     /// Values natives set for parts of the engine not ported yet, by (native, worker or actor).
@@ -3418,6 +3420,7 @@ impl Event {
             state.items = crate::items::ItemTables::load(vfs, lang);
             state.stat_tables = crate::stats::StatTables::load(vfs, lang);
             state.battle_tables = crate::battle::BattleTables::load(vfs, lang);
+            state.menu_tables = crate::main_menu::tables::MenuTables::load(vfs, lang);
             state.new_game_tables = crate::new_game::NewGameTables::load(vfs, lang);
             state.texts.commands = state.items.as_ref().map(|t| t.commands.data().into());
             state.texts.items = state.items.as_ref().map(|t| t.items.data().into());

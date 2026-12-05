@@ -503,6 +503,16 @@ impl Canvas {
         }
     }
 
+    /// 8f5f70's plain plates (kinds 7 / 0xe and 0xd): a shade under (`shadow` HD units high), the body in `body`
+    /// with its ends (`end` HD units) fading in from nothing, lit above and dark below.
+    pub fn band_plate(&mut self, at: [f32; 4], end: f32, shadow: f32, body: u32) {
+        let [x, y, w, h] = at;
+        let end = hd_to_ps2_x(end);
+        self.faded_box([x, y + h, w, hd_to_ps2_y(shadow)], end, [0, 0], 0x2600_0000);
+        self.faded_box(at, end, [body & 0x00ff_ffff, body & 0x00ff_ffff], body);
+        self.plate_edges(at, end);
+    }
+
     fn plate_edges(&mut self, at: [f32; 4], end: f32) {
         let [x, y, w, h] = at;
         let light = [x, y + hd_to_ps2_y(1.0), w, hd_to_ps2_y(2.0)];

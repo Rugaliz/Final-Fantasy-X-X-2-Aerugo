@@ -19,7 +19,7 @@ mod language {
 }
 
 /// The menus' easing (TkMenuGetRatio2: the way left falls by a tenth every 64th).
-fn ratio_back(v: i32) -> i32 {
+pub(super) fn ratio_back(v: i32) -> i32 {
     let k = ((FULL - v) / 64).clamp(0, 64) as usize;
     let mut r = FULL;
     for _ in k..63 {
@@ -28,27 +28,28 @@ fn ratio_back(v: i32) -> i32 {
     r
 }
 
-struct Draw<'a, 'b> {
-    c: &'a mut Canvas,
-    f: MenuFont<'b>,
-    v: &'a MainMenuView,
-    language: u32,
+pub(super) struct Draw<'a, 'b> {
+    pub(super) c: &'a mut Canvas,
+    pub(super) f: MenuFont<'b>,
+    pub(super) v: &'a MainMenuView,
+    pub(super) language: u32,
 }
 
 impl Draw<'_, '_> {
     /// TOMkpShapeXYWHUV / TOMakePktBtlDamageNumRGBA: a part of a texture by the menu's number (the menu's units).
-    fn shape(&mut self, id: i32, at: [f32; 4], uv: [f32; 4], left: u32, right: u32) {
+    pub(super) fn shape(&mut self, id: i32, at: [f32; 4], uv: [f32; 4], left: u32, right: u32) {
         let (image, uv) = match id {
             -1 => (Image::BattleFrame, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
             -2 => (Image::MenuGround, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
             -3 => (Image::MenuFrame, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0]),
+            400.. => (Image::Battle, uv),
             _ => (Image::Meswin, uv),
         };
         self.c.image_box(image, at[0], at[1], at[2], at[3], uv, left, right);
     }
 
     /// 8f4b20: a box shaded from left to right.
-    fn shaded_box(&mut self, at: [f32; 4], left: u32, right: u32) {
+    pub(super) fn shaded_box(&mut self, at: [f32; 4], left: u32, right: u32) {
         let [x, y, w, h] = at;
         self.c.quad(
             Corner { x, y, u: 0.0, v: 0.0, rgba: rgba(left) },
@@ -59,7 +60,7 @@ impl Draw<'_, '_> {
     }
 
     /// 8e7d30: the pattern running through a row (its pixel, its size, the pixels it runs a second).
-    fn pattern(&mut self, at: [f32; 4], from: [f32; 2], speed: [f32; 2], left: u32, right: u32) {
+    pub(super) fn pattern(&mut self, at: [f32; 4], from: [f32; 2], speed: [f32; 2], left: u32, right: u32) {
         let part = |v: f32| v - v.trunc();
         let u = part((self.v.clock * speed[0] + from[0]) / 512.0);
         let v = part((self.v.clock * speed[1] + from[1]) / 256.0);
@@ -67,8 +68,60 @@ impl Draw<'_, '_> {
         self.c.image_box(Image::Pattern, at[0], at[1], at[2], at[3], uv, left, right);
     }
 
+    /// DrawCrossMenuIconXYWHRGBA: an icon of the icon sheet (17 a row, 15 × 18 pixels).
+    pub(super) fn icon(&mut self, n: u8, at: [f32; 4], colour: u32) {
+        let (u, v) = (f32::from(n % 0x11) * 15.0, f32::from(n / 0x11) * 18.0);
+        let uv = [u / 256.0, v / 128.0, (u + 15.0) / 256.0, (v + 18.0) / 128.0];
+        self.c.image_box(Image::Icon, at[0], at[1], at[2], at[3], uv, colour, colour);
+    }
+
+    /// 8f5f70: a plate of a kind (2 the stone one, 0xd and 0xe plain).
+    pub(super) fn plate(&mut self, kind: u8, at: [f32; 4]) {
+        match kind {
+            2 => self.c.title_plate(at),
+            0xd => self.c.band_plate(at, 200.0, 4.0, 0x4063_2d0d),
+            0xe => self.c.band_plate(at, 140.0, 4.0, 0x4070_3140),
+            _ => log::error!("GAP: menu plate kind {kind:#x} is not ported"),
+        }
+    }
+
+    /// 8f9280: a page's title on its stone plate (740 × 48), shown by `alpha` (0–0x80), the title from strtex.
+    pub(super) fn titled_plate(&mut self, title: u8, x: f32, y: f32, alpha: u32) {
+        let (w, h) = (hx(740.0), hy(48.0));
+        let end = hx(140.0);
+        let hh = h * 1080.0 / 416.0;
+        let hw = w * 1920.0 / 512.0;
+        let a = alpha << 24;
+        let parts = [
+            (x, end, 0.0, 140.0, 0x0080_8080, a | 0x0080_8080),
+            (x + end, w - hx(280.0), 140.0, hw - 140.0, a | 0x0080_8080, a | 0x0080_8080),
+            (x + w - end, end, hw - 140.0, hw, a | 0x0080_8080, 0x0080_8080),
+        ];
+        for (px, pw, u0, u1, left, right) in parts {
+            self.c.image_box(Image::Stone, px, y, pw, h, [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0], left, right);
+        }
+        let k = alpha as f32 / 128.0;
+        let round = |v: f32| (v.round() as u32) << 24;
+        let faded = |d: &mut Self, at: [f32; 4], inner: u32| {
+            let [x, y, w, h] = at;
+            d.shaded_box([x, y, end, h], inner & 0x00ff_ffff, inner);
+            d.shaded_box([x + end, y, w - hx(280.0), h], inner, inner);
+            d.shaded_box([x + w - end, y, end, h], inner, inner & 0x00ff_ffff);
+        };
+        faded(self, [x, y + h, w, hy(6.0)], round(k * 38.0));
+        faded(self, [x, y, w, h], ((k * 90.0) as u32) << 24);
+        faded(self, [x, y + hy(1.0), w, hy(2.0)], round(k * 90.0) | 0x00ff_ffff);
+        faded(self, [x, y + h - hy(3.0), w, hy(3.0)], round(k * 128.0));
+        // 8f8d50: the title (strtex: nine a column of 170 × 14).
+        let n = usize::from(title);
+        let (u, v) = ((n / 9 * 170) as f32, (n % 9 * 14) as f32);
+        let uv = [u / 512.0, v / 128.0, (u + 170.0) / 512.0, (v + 14.0) / 128.0];
+        let c = a | 0x0080_8080;
+        self.c.image_box(Image::Titles, x + hx(155.0), y + hy(6.0), hx(430.0), hy(36.0), uv, c, c);
+    }
+
     /// TkMn2DrawCrossCursor (the menus' hand), swaying.
-    fn hand(&mut self, x: f32, y: f32) {
+    pub(super) fn hand(&mut self, x: f32, y: f32) {
         let sway = (f64::from(self.v.clock) * 8.0).cos() as f32 * 3.0;
         self.shape(
             200,
@@ -328,9 +381,28 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     let mut d = Draw { c, f: font, v: view, language };
     // 8f5c60: the ground darkened by the menu script's col_menubg0 / col_menubg1 (their alpha alone).
     d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], 0x8000_0000, 0x8000_0000);
-    d.top();
+    if view.top_drawn {
+        d.top();
+    }
+    // The windows by draw group: 2 the Status window, 3– its pages (the help with the fourth, the command window
+    // with the fifth).
+    if let Some(s) = &view.status {
+        d.status_window(s);
+    }
+    let page = |d: &mut Draw, n: u8| {
+        if let Some(s) = &view.status {
+            for p in s.pages.iter().filter(|p| p.page == n) {
+                d.status_page(s, p);
+            }
+        }
+    };
+    for n in 0..3 {
+        page(&mut d, n);
+    }
     d.help();
+    page(&mut d, 3);
     d.commands();
+    page(&mut d, 4);
     if view.shade > 0 {
         let shade = (view.shade as u32) << 24;
         d.c.column_box([0.0, 0.0, 512.0, 416.0], shade, shade);

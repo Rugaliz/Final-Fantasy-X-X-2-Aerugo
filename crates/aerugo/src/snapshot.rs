@@ -180,7 +180,13 @@ impl Layer2dSnapshot {
                     aerugo_sim::main_menu::place(image),
                     image,
                 );
-                Box::new(m.view(st.battle_tables.as_deref(), image, place))
+                Box::new(m.view(
+                    st.battle_tables.as_deref(),
+                    st.items.as_deref(),
+                    st.menu_tables.as_deref(),
+                    image,
+                    place,
+                ))
             }),
             language_type: st.language_type.unwrap_or(1),
             results: st.results.as_ref().and_then(|r| {

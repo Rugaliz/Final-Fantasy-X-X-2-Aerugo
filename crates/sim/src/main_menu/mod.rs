@@ -5,6 +5,8 @@
 //! is the top menu's own.
 
 pub mod draw;
+pub mod status;
+pub mod tables;
 
 use aerugo_formats::KernelTable;
 
@@ -16,6 +18,8 @@ const FULL: i32 = 0x1000;
 
 /// The pad bits the menu reads.
 mod pad {
+    pub const L1: u16 = 4;
+    pub const R1: u16 = 8;
     pub const CONFIRM: u16 = 0x20;
     pub const CANCEL: u16 = 0x40;
     pub const UP: u16 = 0x1000;
@@ -98,6 +102,12 @@ fn table_text(table: Option<&KernelTable>, id: u32, help: bool, second: bool) ->
     let Some(t) = table else { return Vec::new() };
     let field = if help { 8 } else { 0 } + if second { 4 } else { 0 };
     kernel_record(t, id & 0xfff).and_then(|k| t.text(&k, field)).unwrap_or_default().to_vec()
+}
+
+/// A character's name in the save (FUN_008ac850).
+fn character_name(save: &[u8], chr: u8) -> Vec<u8> {
+    let name = save.get(save::NAMES + usize::from(chr) * save::NAME_SLOT..).unwrap_or_default();
+    name[..name.iter().position(|&b| b == 0).unwrap_or(name.len()).min(save::NAME_SLOT)].to_vec()
 }
 
 /// The menu's party list (8a8f40): the party, then those out of it, then the others who joined (Seymour, 7, never);
@@ -344,6 +354,13 @@ pub struct MainMenu {
     pub clock: f32,
     /// The menu's frames (1840884; Formation's still hand blinks by its bit 1).
     frames: u32,
+    /// Which way the last change of character went (1840886: −1 back, 1 on).
+    turn: i8,
+    /// Module 6, the Status screen, with its window (186a838) and its pages' windows (in the order they were
+    /// made; they outlive the module while they close).
+    pub status: Option<status::Status>,
+    pub status_window: Option<status::SlideWindow>,
+    pub status_pages: Vec<status::SlideWindow>,
 }
 
 /// The frames module 0's states take before its reads are done (8a8c10: states 0, 1, 5, 6, 7, 8, 9, 0xb, 0xd, 0xf,
@@ -382,6 +399,10 @@ impl MainMenu {
             missing: None,
             clock: 0.0,
             frames: 1,
+            turn: 0,
+            status: None,
+            status_window: None,
+            status_pages: Vec::new(),
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
             *d = i as i32 * 4;
@@ -415,7 +436,21 @@ impl MainMenu {
         // The help window (8a91d0).
         self.help_time = (self.help_time + 0x555).min(FULL);
         self.command_window();
-        self.top(save, &mut out);
+        // The modules in their order: the top menu (1) while it is awake, then the Status screen (6) (one the top
+        // menu opened this frame runs a second time here).
+        if self.active {
+            self.top(save, &mut out);
+        }
+        if self.status.is_some() {
+            self.status_update(save, &mut out);
+        }
+        // The windows of update group 1 (the Status window and its pages): their ways, then those closing go.
+        if let Some(w) = self.status_window.as_mut()
+            && w.update()
+        {
+            self.status_window = None;
+        }
+        self.status_pages.retain_mut(|w| !w.update());
         self.shade = (self.shade + self.shade_step).clamp(0, 0x80);
         self.fade = (self.fade + self.fade_step).clamp(0, 0x80);
         if self.state == State::Gone {
@@ -486,7 +521,7 @@ impl MainMenu {
                             self.state = State::ChooseCharacter;
                             self.chosen = Some(self.party.at(self.party.current as i32));
                         } else {
-                            self.open_module(c.id, out);
+                            self.open_module(c.id, save, out);
                         }
                     } else if trigger & pad::CANCEL != 0 {
                         play(out, sound::BACK);
@@ -511,7 +546,7 @@ impl MainMenu {
                         }
                         play(out, sound::MOVE);
                         if let Some(c) = self.command() {
-                            self.open_module(c.id, out);
+                            self.open_module(c.id, save, out);
                         }
                     } else if trigger & pad::CANCEL != 0 {
                         play(out, sound::BACK);
@@ -520,10 +555,12 @@ impl MainMenu {
                         if repeat & pad::UP != 0 {
                             play(out, sound::MOVE);
                             self.party.previous();
+                            self.turn = -1;
                             self.chosen = Some(self.party.at(self.party.current as i32));
                         } else if repeat & pad::DOWN != 0 {
                             play(out, sound::MOVE);
                             self.party.next();
+                            self.turn = 1;
                             self.chosen = Some(self.party.at(self.party.current as i32));
                         }
                     }
@@ -617,6 +654,9 @@ impl MainMenu {
                     if !self.active {
                         return;
                     }
+                    // 8aa410(0) / 8aa410(3): the windows the module left (the Status pages and window) go.
+                    self.status_pages.clear();
+                    self.status_window = None;
                     self.state = State::Settle;
                     return;
                 }
@@ -670,11 +710,19 @@ impl MainMenu {
 
     /// 8e24c0: the command's module opens (the top menu sleeps until it gives the menu back). The Sphere Grid and
     /// Help open behind the shade.
-    fn open_module(&mut self, id: u8, out: &mut Vec<Ask>) {
+    fn open_module(&mut self, id: u8, save: &mut [u8], out: &mut Vec<Ask>) {
         self.chosen = None;
         match id {
             command::SPHERE_GRID => self.state = State::ShadeOut(0x13),
             command::HELP => self.state = State::ShadeOut(0xb),
+            command::STATUS => {
+                // 8aa100(6, 0): the module opens and runs a frame; the top menu sleeps (8e19b0).
+                self.status = Some(status::Status::open(&self.party, false));
+                self.status_window = Some(status::SlideWindow::status());
+                self.status_update_now(save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             _ => {
                 let module = match id {
                     command::ITEMS => 3,
@@ -694,6 +742,50 @@ impl MainMenu {
         }
     }
 
+    /// Module 6's frame.
+    fn status_update(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
+        self.status_update_now(save, out);
+    }
+
+    fn status_update_now(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
+        let choosable = self.choosable();
+        let reads_done = self.reads_left == 0;
+        let input = (self.pad.held, self.pad.repeat, self.pad.pressed);
+        let Some(s) = self.status.as_mut() else { return };
+        let asks = s.update(&mut self.party, choosable, reads_done, input, &mut self.turn);
+        for ask in asks {
+            match ask {
+                status::StatusAsk::Play(n) => out.push(Ask::Play(n)),
+                status::StatusAsk::FreePages => self.status_pages.clear(),
+                status::StatusAsk::OpenPage(n) => status::open_page(&mut self.status_pages, n),
+                status::StatusAsk::ClosePage(n) => status::close_page(&mut self.status_pages, n),
+                status::StatusAsk::End { wake_top } => {
+                    // The sleep (8d1dd0) closes every page; the window is let go; the top menu wakes.
+                    for n in 0..6 {
+                        status::close_page(&mut self.status_pages, n);
+                    }
+                    if let Some(w) = self.status_window.as_mut() {
+                        status::close_window(w);
+                    }
+                    self.status = None;
+                    if wake_top {
+                        self.wake(save, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 8aa100(1, 0): the top menu opens again (8e1950: the help of the command it is on, the pad, no Formation
+    /// rows, the menu's frame back) and runs a frame.
+    fn wake(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
+        self.set_help();
+        self.active = true;
+        self.formation = (None, None);
+        self.all_characters = false;
+        self.top(save, out);
+    }
+
     /// A module the menu does not have yet: said loudly, and the menu goes back to the top at once.
     fn module_not_ported(&mut self, module: u8) {
         log::error!("GAP: main menu module {module:#x} is not ported: the top menu stays");
@@ -707,7 +799,28 @@ impl MainMenu {
     }
 
     /// What the menu shows.
-    pub fn view(&self, tables: Option<&BattleTables>, save: &[u8], place_name: Vec<u8>) -> MainMenuView {
+    pub fn view(
+        &self,
+        tables: Option<&BattleTables>,
+        items: Option<&crate::items::ItemTables>,
+        menu: Option<&tables::MenuTables>,
+        save: &[u8],
+        place_name: Vec<u8>,
+    ) -> MainMenuView {
+        let status = (self.status_window.is_some() || !self.status_pages.is_empty()).then_some(()).and_then(|_| {
+            let (battle, menu) = (tables?, menu?);
+            let t = status::ViewTables { battle, items, menu };
+            Some(status::view(
+                self.status.as_ref(),
+                self.status_window.as_ref(),
+                &self.status_pages,
+                &self.party,
+                self.choosable(),
+                self.reads_left == 0,
+                &t,
+                save,
+            ))
+        });
         let text = |id: u8, help: bool| {
             table_text(tables.and_then(|t| t.main_menu_text.as_ref()), u32::from(id), help, second_text(save))
         };
@@ -718,10 +831,7 @@ impl MainMenu {
             .enumerate()
             .map(|(i, &chr)| {
                 let rec = record_at(chr);
-                let name = save.get(save::NAMES + usize::from(chr) * save::NAME_SLOT..).unwrap_or_default();
-                let name = name
-                    [..name.iter().position(|&b| b == 0).unwrap_or(name.len()).min(save::NAME_SLOT)]
-                    .to_vec();
+                let name = character_name(save, chr);
                 let hp = u32_at(save, rec + record::HP) as i32;
                 let max_hp = u32_at(save, rec + record::MAX_HP) as i32;
                 RowView {
@@ -753,6 +863,8 @@ impl MainMenu {
             shade: self.shade,
             clock: self.clock,
             blink: self.frames >> 1 & 1 != 0,
+            top_drawn: self.active,
+            status,
         }
     }
 }
@@ -822,6 +934,9 @@ pub struct MainMenuView {
     pub shade: i32,
     pub clock: f32,
     pub blink: bool,
+    /// The top menu is drawn (module 1 awake).
+    pub top_drawn: bool,
+    pub status: Option<status::StatusView>,
 }
 
 #[cfg(test)]
