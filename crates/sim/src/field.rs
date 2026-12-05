@@ -4647,13 +4647,18 @@ impl Event {
             .main_menu
             .get_or_insert_with(|| Box::new(crate::main_menu::MainMenu::open(image, commands_off)));
         let (battle, items) = (self.state.battle_tables.clone(), self.state.items.clone());
-        let tables = battle.as_deref().map(|b| crate::main_menu::items::Tables {
-            items: &b.items,
-            key_items: items.as_deref().map(|i| &i.key_items),
-            equipment_names: None,
-            abilities: None,
-            status_text: None,
-        });
+        let menu_tables = self.state.menu_tables.clone();
+        let tables = crate::main_menu::StepTables {
+            items: battle.as_deref().map(|b| crate::main_menu::items::Tables {
+                items: &b.items,
+                key_items: items.as_deref().map(|i| &i.key_items),
+                equipment_names: None,
+                abilities: None,
+                status_text: None,
+            }),
+            battle: battle.as_deref(),
+            menu: menu_tables.as_deref(),
+        };
         for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables) {
             use crate::main_menu::Ask;
             match ask {

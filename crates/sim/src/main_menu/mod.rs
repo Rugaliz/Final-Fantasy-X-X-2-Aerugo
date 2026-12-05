@@ -4,6 +4,7 @@
 //! party's rows, the commands, the time and gil, the place. The commands open the other modules (8e24c0); Formation
 //! is the top menu's own.
 
+pub mod abilities;
 pub mod draw;
 pub mod items;
 pub mod status;
@@ -120,6 +121,16 @@ pub enum HelpRef {
     /// An item's help (item.bin) and a key item's (important.bin).
     Item(u16),
     KeyItem(u16),
+    /// A command's help (command.bin).
+    CommandHelp(u16),
+}
+
+/// The tables a frame of the menu reads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StepTables<'a> {
+    pub items: Option<items::Tables<'a>>,
+    pub battle: Option<&'a BattleTables>,
+    pub menu: Option<&'a tables::MenuTables>,
 }
 
 /// A character's name in the save (FUN_008ac850).
@@ -381,6 +392,8 @@ pub struct MainMenu {
     pub status_pages: Vec<status::SlideWindow>,
     /// Module 3, the Items screen, with its windows.
     pub items: Option<Box<items::Items>>,
+    /// Module 2, the Abilities screen.
+    pub abilities: Option<Box<abilities::Abilities>>,
 }
 
 /// The frames module 0's states take before its reads are done (8a8c10: states 0, 1, 5, 6, 7, 8, 9, 0xb, 0xd, 0xf,
@@ -424,6 +437,7 @@ impl MainMenu {
             status_window: None,
             status_pages: Vec::new(),
             items: None,
+            abilities: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
             *d = i as i32 * 4;
@@ -458,7 +472,7 @@ impl MainMenu {
         save: &mut [u8],
         (held, pressed): (u16, u16),
         seconds: f32,
-        tables: Option<items::Tables>,
+        tables: StepTables,
     ) -> Vec<Ask> {
         let mut out = Vec::new();
         self.clock += seconds;
@@ -474,13 +488,21 @@ impl MainMenu {
             m.windows_first(&self.pad, &mut asks);
             self.items_asks(asks, save, &mut out);
         }
+        if let Some(m) = self.abilities.as_mut() {
+            let mut asks = Vec::new();
+            m.windows_first(&self.pad, &mut asks);
+            self.abilities_asks(asks, save, &mut out);
+        }
         // The modules in their order: the top menu (1) while it is awake, then the Status screen (6) (one the top
         // menu opened this frame runs a second time here).
         if self.active {
             self.top(save, &mut out, tables);
         }
+        if self.abilities.is_some() {
+            self.abilities_update(tables, save, &mut out);
+        }
         if self.items.is_some()
-            && let Some(t) = tables
+            && let Some(t) = tables.items
         {
             self.items_update(t, save, &mut out);
         }
@@ -492,6 +514,12 @@ impl MainMenu {
             let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
             m.windows_after(&self.pad, choosable, &mut asks);
             self.items_asks(asks, save, &mut out);
+        }
+        if let Some(m) = self.abilities.as_mut() {
+            let mut asks = Vec::new();
+            let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
+            m.windows_after(&self.pad, choosable, &mut asks);
+            self.abilities_asks(asks, save, &mut out);
         }
         // The windows of update group 1 (the Status window and its pages): their ways, then those closing go.
         if let Some(w) = self.status_window.as_mut()
@@ -529,7 +557,7 @@ impl MainMenu {
     }
 
     /// The top menu's update (8e0350).
-    fn top(&mut self, save: &mut [u8], out: &mut Vec<Ask>, tables: Option<items::Tables>) {
+    fn top(&mut self, save: &mut [u8], out: &mut Vec<Ask>, tables: StepTables) {
         if self.state == State::Gone {
             return;
         }
@@ -759,14 +787,23 @@ impl MainMenu {
 
     /// 8e24c0: the command's module opens (the top menu sleeps until it gives the menu back). The Sphere Grid and
     /// Help open behind the shade.
-    fn open_module(&mut self, id: u8, save: &mut [u8], out: &mut Vec<Ask>, tables: Option<items::Tables>) {
+    fn open_module(&mut self, id: u8, save: &mut [u8], out: &mut Vec<Ask>, tables: StepTables) {
         self.chosen = None;
         match id {
             command::SPHERE_GRID => self.state = State::ShadeOut(0x13),
             command::HELP => self.state = State::ShadeOut(0xb),
-            command::ITEMS if tables.is_some() => {
+            command::ABILITIES if tables.battle.is_some() && tables.menu.is_some() => {
+                // 8aa100(2, 0).
+                let (Some(t), Some(menu)) = (tables.battle, tables.menu) else { return };
+                let choosable = self.choosable();
+                self.abilities = Some(Box::new(abilities::Abilities::open(menu, t, save, &self.party, choosable)));
+                self.abilities_update(tables, save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
+            command::ITEMS if tables.items.is_some() => {
                 // 8aa100(3, 0): the module opens and runs a frame; the top menu sleeps.
-                let Some(t) = tables else { return };
+                let Some(t) = tables.items else { return };
                 self.items = Some(Box::new(items::Items::open(save, t)));
                 self.items_update(t, save, out);
                 self.active = false;
@@ -795,6 +832,29 @@ impl MainMenu {
                 self.module_not_ported(module);
                 self.state = State::Module;
                 let _ = out;
+            }
+        }
+    }
+
+    /// Module 2's frame.
+    fn abilities_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let (Some(t), Some(menu)) = (tables.battle, tables.menu) else { return };
+        let choosable = self.choosable();
+        let Some(m) = self.abilities.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(menu, t, save, &mut self.party, choosable, &self.pad, &mut self.turn, &mut asks);
+        self.abilities_asks(asks, save, out);
+    }
+
+    fn abilities_asks(&mut self, asks: Vec<abilities::AbilitiesAsk>, save: &mut [u8], out: &mut Vec<Ask>) {
+        for a in asks {
+            match a {
+                abilities::AbilitiesAsk::Play(n) => out.push(Ask::Play(n)),
+                abilities::AbilitiesAsk::Help(h) => self.refresh_help(h),
+                abilities::AbilitiesAsk::End => {
+                    self.abilities = None;
+                    self.wake(save, out);
+                }
             }
         }
     }
@@ -862,7 +922,7 @@ impl MainMenu {
         self.active = true;
         self.formation = (None, None);
         self.all_characters = false;
-        self.top(save, out, None);
+        self.top(save, out, StepTables::default());
     }
 
     /// A module the menu does not have yet: said loudly, and the menu goes back to the top at once.
@@ -891,6 +951,7 @@ impl MainMenu {
             }
             HelpRef::Item(id) => table_text(tables.map(|t| &t.items), u32::from(id), true, second),
             HelpRef::KeyItem(id) => table_text(items.map(|i| &i.key_items), u32::from(id), true, second),
+            HelpRef::CommandHelp(id) => table_text(tables.map(|t| &t.command), u32::from(id), true, second),
         }
     }
 
@@ -967,6 +1028,10 @@ impl MainMenu {
             top_drawn: self.active,
             status,
             frames: self.frames,
+            abilities: self
+                .abilities
+                .as_ref()
+                .and_then(|m| Some(m.view(tables?, save, &self.party, self.choosable()))),
             items: self.items.as_ref().and_then(|m| {
                 let t = items::Tables {
                     items: &tables?.items,
@@ -1051,6 +1116,7 @@ pub struct MainMenuView {
     pub status: Option<status::StatusView>,
     pub frames: u32,
     pub items: Option<items::ItemsView>,
+    pub abilities: Option<abilities::AbilitiesView>,
 }
 
 #[cfg(test)]

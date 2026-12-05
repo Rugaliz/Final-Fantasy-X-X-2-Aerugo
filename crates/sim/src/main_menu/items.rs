@@ -1004,7 +1004,7 @@ fn row(party: &PartyList, choosable: usize, i: usize) -> u8 {
 }
 
 /// 8c6a70: the item may be used on the character (HP or MP short of the most).
-fn may_use(restores: u8, save: &[u8], chr: u8) -> bool {
+pub(super) fn may_use(restores: u8, save: &[u8], chr: u8) -> bool {
     let rec = record_at(chr);
     let short = |cur: usize, most: usize| (u32_at(save, rec + cur) as i32) < (u32_at(save, rec + most) as i32);
     let hp = short(super::record::HP, super::record::MAX_HP);
@@ -1323,6 +1323,8 @@ pub struct ListView {
     pub picks: u8,
     pub result: i8,
     pub count: i32,
+    /// 186a408 clear: the list and its scroll bar lower (the Abilities screen).
+    pub low: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1342,6 +1344,7 @@ pub struct TargetView {
     pub cursor: i16,
     pub single: bool,
     pub usable: u32,
+    pub low: bool,
 }
 
 impl Items {
@@ -1508,6 +1511,7 @@ impl Items {
                 picks: w.picks,
                 result: w.result,
                 count: w.count,
+                low: false,
             }
         };
         let target = self.target.as_ref().map(|w| {
@@ -1544,6 +1548,7 @@ impl Items {
                 cursor: w.cursor,
                 single: self.single,
                 usable: self.usable,
+                low: false,
             }
         });
         ItemsView {
@@ -1838,9 +1843,9 @@ mod paint {
 
         /// 8c7750: the list: the lines, the scroll bar, the rows (a page turning wipes from one top to the
         /// other), the hand.
-        fn list_window(&mut self, l: &ListView, use_mode: u8) {
+        pub(in super::super) fn list_window(&mut self, l: &ListView, use_mode: u8) {
             self.rules(if l.kind == 2 { 4 } else { 2 });
-            let (bar_y, bar_h) = (240.0, 760.0);
+            let (bar_y, bar_h) = if l.low { (284.0, 687.0) } else { (240.0, 760.0) };
             self.scroll_bar([hx(955.0), hy(bar_y), hx(10.0), hy(bar_h)], l.top, l.visible, l.rows);
             let y0 = hy(if l.kind == 2 { 284.0 } else { 240.0 });
             let (left, right) = (hx(210.0), hx(978.0));
@@ -1925,6 +1930,28 @@ mod paint {
                         self.f.text_shadowed(self.c, &e.name, [x + hx(240.0), y + hy(8.0)], col, 0.78);
                     }
                 }
+                2 => {
+                    // A command: its plate and sign, its name, its MP in the sign.
+                    if let Some(e) = entry {
+                        let col = if e.enabled { colour::WHITE } else { colour::GREY };
+                        self.plate(0xe, [x, y, hx(740.0), hy(60.0)]);
+                        self.shape(
+                            200,
+                            [hx(602.0) + x, y - hy(2.0), hx(68.0), hy(68.0)],
+                            [0.486_328_12, 0.588_867_2, 0.559_570_3, 0.662_109_4],
+                            PLAIN,
+                            PLAIN,
+                        );
+                        self.icon(e.icon, [x + hx(180.0), y + hy(7.0), hx(38.0), hy(46.0)], PLAIN);
+                        self.c.finish();
+                        self.f.text_shadowed(self.c, &e.name, [x + hx(240.0), y + hy(8.0)], col, 0.78);
+                        if let Some(n) = e.count.filter(|&n| n != 0) {
+                            let n = digits(i32::from(n));
+                            let w = self.f.width(&n, 0.68);
+                            self.f.text(self.c, &n, [hx(636.0) + x - w * 0.5, hy(14.0) + y], col, 0.68);
+                        }
+                    }
+                }
                 _ => {
                     if let Some(e) = entry {
                         self.plate(7, [x, y, hx(740.0), hy(60.0)]);
@@ -1981,10 +2008,10 @@ mod paint {
         }
 
         /// 8c80b0: the characters an item is used on, each sliding in from its side.
-        fn targets(&mut self, t: &TargetView) {
+        pub(in super::super) fn targets(&mut self, t: &TargetView) {
             let n = t.rows.len() as i32;
             let way = if t.step >= 0 { 1.0 - ratio_back(t.way) as f32 / 4096.0 } else { 1.0 };
-            let mut y0 = hy(240.0);
+            let mut y0 = hy(if t.low { 284.0 } else { 240.0 });
             if n > 8 {
                 y0 -= hy(77.0) * (n - 9) as f32;
             }

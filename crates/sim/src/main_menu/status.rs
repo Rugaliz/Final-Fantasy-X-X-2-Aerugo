@@ -321,6 +321,34 @@ pub struct PageView {
     pub entries: Vec<Option<EntryView>>,
 }
 
+/// The character's plate (TOMenuDrawCrossStatusPlayerPlate): the Status and Abilities screens'.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerPlate {
+    pub in_party: bool,
+    pub name: Vec<u8>,
+    pub name_colour: u8,
+    pub hp: (i32, i32),
+    pub mp: (i32, i32),
+    pub level: i32,
+    pub ap_left: i32,
+}
+
+/// A character's plate as shown.
+pub fn player_plate(t: &BattleTables, save: &[u8], party: &PartyList, chr: u8) -> PlayerPlate {
+    let rec = record_at(chr);
+    let hp = (u32_at(save, rec + super::record::HP) as i32, u32_at(save, rec + super::record::MAX_HP) as i32);
+    PlayerPlate {
+        in_party: party.list[..party.in_party.min(party.list.len())].contains(&chr),
+        name: super::character_name(save, chr),
+        name_colour: super::name_colour(save, chr, hp.0, hp.1),
+        hp,
+        mp: (u32_at(save, rec + super::record::MP) as i32, u32_at(save, rec + super::record::MAX_MP) as i32),
+        level: i32::from(u8_at(save, rec + super::record::SPHERE_LEVEL)),
+        ap_left: crate::battle::end::ap_to_next(t, save, usize::from(chr)) as i32
+            - u32_at(save, rec + record::TOWARD_NEXT) as i32,
+    }
+}
+
 /// What the Status screen shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusView {
@@ -333,13 +361,7 @@ pub struct StatusView {
     pub faces_read: bool,
     /// Whether the face is an aeon's (face_smn) and its cell, for each of the two.
     pub face_cells: [(bool, u8); 2],
-    pub in_party: bool,
-    pub name: Vec<u8>,
-    pub name_colour: u8,
-    pub hp: (i32, i32),
-    pub mp: (i32, i32),
-    pub level: i32,
-    pub ap_left: i32,
+    pub plate: PlayerPlate,
     pub weapon: Option<EquipmentView>,
     pub armor: Option<EquipmentView>,
     pub overdrive: (i32, i32),
@@ -418,10 +440,7 @@ pub fn view(
     let rec = record_at(chr);
     let face = status.map(|s| s.face).unwrap_or_default();
     let (under, coming) = (row(face.under), row(face.coming));
-    let hp = (u32_at(save, rec + super::record::HP) as i32, u32_at(save, rec + super::record::MAX_HP) as i32);
     let mode = u8_at(save, rec + record::OVERDRIVE_MODE);
-    let ap_left = crate::battle::end::ap_to_next(t.battle, save, usize::from(chr)) as i32
-        - u32_at(save, rec + record::TOWARD_NEXT) as i32;
     StatusView {
         chr,
         way: window.map(|w| w.way),
@@ -429,13 +448,7 @@ pub fn view(
         face: (face.shift, under, coming),
         faces_read: reads_done,
         face_cells: [face_cell(save, under), face_cell(save, coming)],
-        in_party: party.list[..party.in_party.min(party.list.len())].contains(&chr),
-        name: super::character_name(save, chr),
-        name_colour: super::name_colour(save, chr, hp.0, hp.1),
-        hp,
-        mp: (u32_at(save, rec + super::record::MP) as i32, u32_at(save, rec + super::record::MAX_MP) as i32),
-        level: i32::from(u8_at(save, rec + super::record::SPHERE_LEVEL)),
-        ap_left,
+        plate: player_plate(t.battle, save, party, chr),
         weapon: equipment_view(t, save, u8_at(save, rec + record::WEAPON), second),
         armor: equipment_view(t, save, u8_at(save, rec + record::ARMOR), second),
         overdrive: (
@@ -572,7 +585,7 @@ mod paint {
             }
             self.equipment(s, dx);
             self.overdrive(s, dx);
-            self.player_plate(s, hx(210.0) + dx, hy(165.0));
+            self.player_plate(&s.plate, hx(210.0) + dx, hy(165.0));
             self.c.finish();
             self.stats(s, way);
             self.cover(s.cover);
@@ -694,7 +707,7 @@ mod paint {
 
         /// TOMenuDrawCrossStatusPlayerPlate (8ff490) for a character: the plate (with its running pattern in the
         /// party), the name, HP and MP, the sphere level and the AP to the next.
-        fn player_plate(&mut self, s: &StatusView, x: f32, y: f32) {
+        pub(in super::super) fn player_plate(&mut self, s: &super::PlayerPlate, x: f32, y: f32) {
             if s.in_party {
                 self.shape(-3, [x, y, hx(1110.0), hy(72.0)], [0.0, 0.0, 1110.0, 72.0], PLAIN, PLAIN);
                 let (w, h) = (hx(250.0), hy(64.0));

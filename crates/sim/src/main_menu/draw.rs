@@ -455,6 +455,10 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     if view.top_drawn {
         d.top();
     }
+    // The Abilities screen's module draw (8c64a0), its list and target window.
+    if let Some(v) = &view.abilities {
+        d.abilities(v);
+    }
     // The Items screen's module draw (8c5ee0: the ground), then its windows by group.
     if let Some(v) = &view.items {
         d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
