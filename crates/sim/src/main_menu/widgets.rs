@@ -639,3 +639,180 @@ mod tests {
         assert_eq!(l.grown(), 1.0);
     }
 }
+
+/// The one-column list of picks the save screen's file list uses too (TkMenuCtrlSelFileWindow: the Items
+/// screen's equipment, 8c9330).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileList {
+    pub state: u8,
+    pub result: i8,
+    pub picks: u8,
+    pub cursor: i16,
+    pub rows: u16,
+    pub top: i16,
+    pub next_top: i16,
+    pub visible: u16,
+    pub scroll: i32,
+    pub picked: [i16; 4],
+    /// +0x37: every confirm sounds (else the last pick leaves its sound to the screen).
+    pub always_sound: bool,
+    pub closing: bool,
+}
+
+impl FileList {
+    pub fn new(rows: u16, visible: u16, picks: u8) -> FileList {
+        FileList {
+            state: 0,
+            result: 0,
+            picks,
+            cursor: 0,
+            rows,
+            top: 0,
+            next_top: 0,
+            visible,
+            scroll: 0,
+            picked: [0; 4],
+            always_sound: false,
+            closing: false,
+        }
+    }
+
+    /// TkMenuCtrlSelFileWindow (8c7630: not once cancelled).
+    pub fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
+        let (held, rep, mut trg) = (input.held, input.repeat, input.pressed);
+        if self.result < 0 {
+            return;
+        }
+        let play = |out: &mut Vec<WindowAsk>, n| out.push(WindowAsk::Play(n));
+        loop {
+            match self.state {
+                0 => {
+                    self.state = 2;
+                    return;
+                }
+                1 => {
+                    self.result = 0;
+                    self.state = 2;
+                    return;
+                }
+                2 => {
+                    if trg & pad::CONFIRM != 0 {
+                        if i32::from(self.result) != i32::from(self.picks) - 1 || self.always_sound {
+                            play(out, sound::MOVE);
+                        }
+                        self.state = 0xf;
+                        return;
+                    }
+                    if trg & pad::CANCEL != 0 {
+                        play(out, sound::BACK);
+                        self.state = 0x11;
+                        return;
+                    }
+                    let (rows, vis, top) = (i32::from(self.rows), i32::from(self.visible), i32::from(self.top));
+                    if rep & pad::UP != 0 && self.cursor >= 1 {
+                        play(out, sound::MOVE);
+                        self.cursor -= 1;
+                        if self.top <= self.cursor {
+                            return;
+                        }
+                        self.state = 7;
+                    } else if rep & pad::DOWN != 0 && i32::from(self.cursor) < rows - 1 {
+                        play(out, sound::MOVE);
+                        self.cursor += 1;
+                        if i32::from(self.cursor) < vis + top {
+                            return;
+                        }
+                        self.state = 0xb;
+                    } else if rep & pad::L2 != 0 && held == pad::L2 && self.cursor >= 1 && (top - vis).max(0) != top {
+                        self.next_top = (top - vis).max(0) as i16;
+                        self.state = 8;
+                    } else if rep & pad::R2 != 0 && held == pad::R2 && i32::from(self.cursor) < rows - 1 {
+                        let last = rows - vis;
+                        let mut t = top + vis;
+                        if last <= t {
+                            t = last.max(0);
+                        }
+                        if t == top {
+                            return;
+                        }
+                        self.next_top = t as i16;
+                        self.state = 0xc;
+                    } else {
+                        return;
+                    }
+                }
+                7 => {
+                    play(out, sound::MOVE);
+                    self.top -= 1;
+                    self.next_top = self.top;
+                    self.scroll = 0x1000;
+                    self.state = 9;
+                    trg = 0;
+                }
+                8 => {
+                    play(out, sound::MOVE);
+                    self.scroll = 0x1000;
+                    self.state = 10;
+                    trg = 0;
+                }
+                9 | 10 => {
+                    self.scroll -= if self.state == 9 { 0x199 } else { 0x111 };
+                    if self.scroll > 0 && (self.state == 10 || trg & pad::UP == 0) {
+                        return;
+                    }
+                    self.land();
+                    trg = 0;
+                }
+                0xb => {
+                    play(out, sound::MOVE);
+                    self.top += 1;
+                    self.next_top = self.top;
+                    self.scroll = -0x1000;
+                    self.state = 0xd;
+                    trg = 0;
+                }
+                0xc => {
+                    play(out, sound::MOVE);
+                    self.scroll = -0x1000;
+                    self.state = 0xe;
+                    trg = 0;
+                }
+                0xd | 0xe => {
+                    self.scroll += if self.state == 0xd { 0x199 } else { 0x111 };
+                    if self.scroll < 0 && (self.state == 0xe || trg & pad::DOWN == 0) {
+                        return;
+                    }
+                    self.land();
+                    trg = 0;
+                }
+                0xf => {
+                    if let Some(p) = self.picked.get_mut(self.result.max(0) as usize) {
+                        *p = self.cursor;
+                    }
+                    self.result += 1;
+                    if (self.result as u8) < self.picks {
+                        self.state = 2;
+                        return;
+                    }
+                    self.state = 0x10;
+                }
+                0x11 => {
+                    self.result -= 1;
+                    if self.result >= 0 {
+                        self.state = 2;
+                        return;
+                    }
+                    self.state = 0x12;
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn land(&mut self) {
+        self.scroll = 0;
+        self.cursor += self.next_top - self.top;
+        self.top = self.next_top;
+        self.state = 2;
+    }
+}

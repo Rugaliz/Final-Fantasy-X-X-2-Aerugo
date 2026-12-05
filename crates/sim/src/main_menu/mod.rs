@@ -968,7 +968,13 @@ impl MainMenu {
             status,
             frames: self.frames,
             items: self.items.as_ref().and_then(|m| {
-                let t = items::Tables { items: &tables?.items, key_items: items.map(|i| &i.key_items) };
+                let t = items::Tables {
+                    items: &tables?.items,
+                    key_items: items.map(|i| &i.key_items),
+                    equipment_names: items,
+                    abilities: tables.map(|b| &b.abilities),
+                    status_text: menu.and_then(|m| m.status_text.as_ref()),
+                };
                 Some(m.view(t, menu.and_then(|m| m.item_text.as_ref()), save, &self.party, self.choosable()))
             }),
         }

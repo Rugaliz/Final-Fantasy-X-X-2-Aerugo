@@ -4650,6 +4650,9 @@ impl Event {
         let tables = battle.as_deref().map(|b| crate::main_menu::items::Tables {
             items: &b.items,
             key_items: items.as_deref().map(|i| &i.key_items),
+            equipment_names: None,
+            abilities: None,
+            status_text: None,
         });
         for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables) {
             use crate::main_menu::Ask;

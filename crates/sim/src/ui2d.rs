@@ -545,8 +545,12 @@ impl Canvas {
         } else {
             self.gradient_box(x, y, w, h, 0x608f_2c45, 0x6050_1826);
         }
-        // Border: corners 7 × 7 HD units, edges stretched between them; texture columns 385/393/441/450 and
-        // rows 415/424/471/480 of the 1024-texel window image.
+        self.window_border(x, y, w, h);
+    }
+
+    /// The window border (8f5f70 kinds 9 and 10): corners 7 × 7 HD units, edges stretched between them.
+    pub fn window_border(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        // Texture columns 385/393/441/450 and rows 415/424/471/480 of the 1024-texel window image.
         let (cw, ch) = (hd_to_ps2_x(7.0), hd_to_ps2_y(7.0));
         let us = [385.0 / 1024.0, 393.0 / 1024.0, 441.0 / 1024.0, 450.0 / 1024.0];
         let vs = [415.0 / 1024.0, 424.0 / 1024.0, 471.0 / 1024.0, 480.0 / 1024.0];

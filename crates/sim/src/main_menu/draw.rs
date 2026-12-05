@@ -82,9 +82,9 @@ impl Draw<'_, '_> {
         match kind {
             1 => self.stone_plate(at, 300.0, 0x5a),
             2 => self.stone_plate(at, 140.0, 0x66),
-            4 | 5 => {
+            4 => {
                 self.band(at, 160.0, 6.0, [0x007a_5255, 0x007d_4036], 0x407d_4036, None);
-                if kind == 4 {
+                {
                     let [x, y, ..] = at;
                     self.shape(
                         200,
@@ -95,12 +95,20 @@ impl Draw<'_, '_> {
                     );
                 }
             }
+            5 => self.band(at, 160.0, 6.0, [0x007a_5255, 0x007d_4036], 0x407d_4036, None),
             7 | 0xe => {
                 let strip = (kind == 7).then_some(([86.0, 3.0, 554.0, 54.0], 0x4080_8080));
                 self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x4070_3140, strip);
             }
             0xb => self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x8070_3140, Some(([456.0, 3.0, 504.0, 54.0], PLAIN))),
             0xd => self.band(at, 200.0, 4.0, [0x0063_2d0d; 2], 0x4063_2d0d, None),
+            9 => {
+                let [x, y, w, h] = at;
+                let (hw, hh) = (w * 1920.0 / 512.0, h * 1080.0 / 416.0);
+                self.c.image_box(Image::Stone, x, y, w, h, [0.0, 0.0, hw / 256.0, hh / 256.0], PLAIN, PLAIN);
+                self.c.gradient_box(x, y, w, h, 0x668f_4b2d, 0x6617_080a);
+                self.c.window_border(x, y, w, h);
+            }
             _ => log::error!("GAP: menu plate kind {kind:#x} is not ported"),
         }
         let _ = STRIP;
