@@ -561,6 +561,10 @@ mod paint {
         pub(in super::super) fn status_window(&mut self, s: &StatusView) {
             let Some(way) = s.way else { return };
             let dx = ((ratio_back(way) * 0x155) >> 12) as f32;
+            // 8f5c10 / 8e71d0(4): the ground and the lines across.
+            self.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
+            self.rules(4);
+            self.c.finish();
             self.face(s, [hx(236.0), hy(282.0), hx(200.0), hy(200.0)]);
             if s.chr >= 8 {
                 log::error!("GAP: the Status window of an aeon (its plates by the menu script) is not ported");

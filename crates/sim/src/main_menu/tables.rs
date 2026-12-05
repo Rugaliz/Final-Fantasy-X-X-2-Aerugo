@@ -22,6 +22,8 @@ pub struct MenuTables {
     /// Kernel text tables 0xb (status_txt) and 0xc (summon_txt).
     pub status_text: Option<KernelTable>,
     pub summon_text: Option<KernelTable>,
+    /// Kernel text table 8 (item_txt: the Items screen's commands).
+    pub item_text: Option<KernelTable>,
     /// The menu script (TkMn2Seq*(1, …)).
     pub script: Option<MenuScript>,
 }
@@ -49,6 +51,7 @@ impl MenuTables {
             status_lists,
             status_text: kernel("status_txt"),
             summon_text: kernel("summon_txt"),
+            item_text: kernel("item_txt"),
             script: vfs
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/menu_script.bin", lang)
                 .ok()

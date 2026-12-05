@@ -4646,7 +4646,12 @@ impl Event {
             .state
             .main_menu
             .get_or_insert_with(|| Box::new(crate::main_menu::MainMenu::open(image, commands_off)));
-        for ask in menu.step(image, (held, pressed), 1.0 / 30.0) {
+        let (battle, items) = (self.state.battle_tables.clone(), self.state.items.clone());
+        let tables = battle.as_deref().map(|b| crate::main_menu::items::Tables {
+            items: &b.items,
+            key_items: items.as_deref().map(|i| &i.key_items),
+        });
+        for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables) {
             use crate::main_menu::Ask;
             match ask {
                 Ask::Play(n) => self.state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f),

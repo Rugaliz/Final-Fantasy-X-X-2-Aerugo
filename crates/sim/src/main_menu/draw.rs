@@ -75,14 +75,77 @@ impl Draw<'_, '_> {
         self.c.image_box(Image::Icon, at[0], at[1], at[2], at[3], uv, colour, colour);
     }
 
-    /// 8f5f70: a plate of a kind (2 the stone one, 0xd and 0xe plain).
+    /// 8f5f70: a plate of a kind: 1 and 2 on stone (ends 300 / 140), 4 and 5 the list's (4 with the sign a count
+    /// stands in), 7 and 0xe plain (7 with a strip), 0xb the target window's, 0xd the Status window's.
     pub(super) fn plate(&mut self, kind: u8, at: [f32; 4]) {
+        const STRIP: [f32; 4] = [1515.0, 170.0, 1959.0, 228.0];
         match kind {
-            2 => self.c.title_plate(at),
-            0xd => self.c.band_plate(at, 200.0, 4.0, 0x4063_2d0d),
-            0xe => self.c.band_plate(at, 140.0, 4.0, 0x4070_3140),
+            1 => self.stone_plate(at, 300.0, 0x5a),
+            2 => self.stone_plate(at, 140.0, 0x66),
+            4 | 5 => {
+                self.band(at, 160.0, 6.0, [0x007a_5255, 0x007d_4036], 0x407d_4036, None);
+                if kind == 4 {
+                    let [x, y, ..] = at;
+                    self.shape(
+                        200,
+                        [hx(602.0) + x, y - hy(2.0), hx(68.0), hy(68.0)],
+                        [0.486_328_12, 0.588_867_2, 0.559_570_3, 0.662_109_4],
+                        PLAIN,
+                        PLAIN,
+                    );
+                }
+            }
+            7 | 0xe => {
+                let strip = (kind == 7).then_some(([86.0, 3.0, 554.0, 54.0], 0x4080_8080));
+                self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x4070_3140, strip);
+            }
+            0xb => self.band(at, 140.0, 4.0, [0x0070_3140; 2], 0x8070_3140, Some(([456.0, 3.0, 504.0, 54.0], PLAIN))),
+            0xd => self.band(at, 200.0, 4.0, [0x0063_2d0d; 2], 0x4063_2d0d, None),
             _ => log::error!("GAP: menu plate kind {kind:#x} is not ported"),
         }
+        let _ = STRIP;
+    }
+
+    /// Three boxes shaded across: the ends `end` wide from `outer` into `inner`.
+    fn faded(&mut self, at: [f32; 4], end: f32, outer: [u32; 2], inner: u32) {
+        let [x, y, w, h] = at;
+        self.shaded_box([x, y, end, h], outer[0], inner);
+        self.shaded_box([x + end, y, w - end * 2.0, h], inner, inner);
+        self.shaded_box([x + w - end, y, end, h], inner, outer[1]);
+    }
+
+    /// The plain plates: the shade under, the body, a strip over its right (its place in the plate, its colour),
+    /// lit above and dark below.
+    fn band(&mut self, at: [f32; 4], end: f32, shadow: f32, ends: [u32; 2], body: u32, strip: Option<([f32; 4], u32)>) {
+        let [x, y, w, h] = at;
+        let e = hx(end);
+        self.faded([x, y + h, w, hy(shadow)], e, [0, 0], 0x2600_0000);
+        self.faded(at, e, ends, body);
+        if let Some(([sx, sy, sw, sh], c)) = strip {
+            self.shape(-1, [hx(sx) + x, hy(sy) + y, hx(sw), hy(sh)], [1515.0, 170.0, 1959.0, 228.0], c, c);
+        }
+        self.faded([x, y + hy(1.0), w, hy(2.0)], e, [0x00ff_ffff; 2], 0x5aff_ffff);
+        self.faded([x, y + h - hy(3.0), w, hy(3.0)], e, [0, 0], 0x8000_0000);
+    }
+
+    /// The stone plates (kinds 1 and 2): the stone, its ends fading in, the shade under, the dark body, the
+    /// edges.
+    fn stone_plate(&mut self, at: [f32; 4], end: f32, body: u32) {
+        let [x, y, w, h] = at;
+        let e = hx(end);
+        let (hw, hh) = (w * 1920.0 / 512.0, h * 1080.0 / 416.0);
+        let parts = [
+            (x, e, 0.0, end, 0x0080_8080, PLAIN),
+            (x + e, w - e * 2.0, end, hw - end, PLAIN, PLAIN),
+            (x + w - e, e, hw - end, hw, PLAIN, 0x0080_8080),
+        ];
+        for (px, pw, u0, u1, left, right) in parts {
+            self.c.image_box(Image::Stone, px, y, pw, h, [u0 / 256.0, 0.0, u1 / 256.0, hh / 256.0], left, right);
+        }
+        self.faded([x, y + h, w, hy(6.0)], e, [0, 0], 0x2600_0000);
+        self.faded(at, e, [0, 0], body << 24);
+        self.faded([x, y + hy(1.0), w, hy(2.0)], e, [0x00ff_ffff; 2], 0x5aff_ffff);
+        self.faded([x, y + h - hy(3.0), w, hy(3.0)], e, [0, 0], 0x8000_0000);
     }
 
     /// 8f9280: a page's title on its stone plate (740 × 48), shown by `alpha` (0–0x80), the title from strtex.
@@ -133,7 +196,7 @@ impl Draw<'_, '_> {
     }
 
     /// 8c13d0: the hand still.
-    fn still_hand(&mut self, x: f32, y: f32) {
+    pub(super) fn still_hand(&mut self, x: f32, y: f32) {
         self.shape(
             200,
             [x - hx(68.0), y - hy(5.0), hx(68.0), hy(45.0)],
@@ -383,6 +446,14 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], 0x8000_0000, 0x8000_0000);
     if view.top_drawn {
         d.top();
+    }
+    // The Items screen's module draw (8c5ee0: the ground), then its windows by group.
+    if let Some(v) = &view.items {
+        d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
+        d.c.finish();
+        d.items_group(v, 1);
+        d.items_group(v, 2);
+        d.items_group(v, 3);
     }
     // The windows by draw group: 2 the Status window, 3– its pages (the help with the fourth, the command window
     // with the fifth).
