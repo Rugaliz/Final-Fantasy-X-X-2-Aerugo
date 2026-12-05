@@ -27,7 +27,8 @@ pub fn name_width(bytes: &[u8], font: &Ftc) -> i16 {
     let mut w = 0i32;
     let mut i = 0;
     while i < bytes.len() && bytes[i] != 0 {
-        let adv = glyph(&bytes[i..]).map_or(0.0, |(index, _)| m.advance(font.width(index).unwrap_or(0.0), scale));
+        let adv =
+            glyph(&bytes[i..]).map_or(0.0, |(index, _)| m.advance(font.width(index).unwrap_or(0.0), scale));
         w = (w as f32 + adv) as i32;
         i += step(&bytes[i..]).max(1);
     }
@@ -46,7 +47,9 @@ fn camera_matrix(sin: f32, cos: f32, cam: [f32; 2], zoom: f32) -> [[f32; 4]; 4] 
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         [v[0] / l, v[1] / l, v[2] / l]
     };
-    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    };
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let up = norm([0.0, cos, sin]);
     let f = norm([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);

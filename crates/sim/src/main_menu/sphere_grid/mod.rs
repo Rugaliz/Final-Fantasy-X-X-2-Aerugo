@@ -15,6 +15,7 @@ pub mod layout;
 pub mod pad;
 pub mod rules;
 pub mod side;
+pub mod ui;
 pub mod windows;
 
 use aerugo_formats::KernelTable;
@@ -467,6 +468,9 @@ pub struct SphereGrid {
     pub face_frame: u8,
     pub chr_levels: u8,
     pub second_face: bool,
+    /// +0x116b4 the window cursor's sway, +0x116b8 its swing's step.
+    pub cursor_sway: f32,
+    pub cursor_swing: i32,
     /// +0x11520 the grid's four lights (place, strength; a5b030 lights only the first, over the character's token),
     /// +0x11560 their colours, +0x115a0 the glow's reach, +0x115a4 the pulse's sine (a47440).
     pub lights: [[f32; 4]; 4],
@@ -572,7 +576,9 @@ impl SphereGrid {
             face_frame: 0,
             chr_levels: 0,
             second_face: false,
-            lights: [[0.0; 4]; 4],
+            cursor_sway: 0.0,
+            cursor_swing: 1,
+            lights: [[0.0, 0.0, 0.0, 1.0]; 4],
             light_colours: [[0.0; 4]; 4],
             glow_reach: 0.0,
             pulse_sine: 0.0,
@@ -958,7 +964,7 @@ impl SphereGrid {
 
     /// The grid's draw (8e2720 → a54560): its first draw builds the picture (a54660), the others run the jobs
     /// (a53510, a534c0, a53450, a534b0) and move what moves (a545a0).
-    pub fn draw_frame(&mut self, data: &Data) {
+    pub fn draw_frame(&mut self, data: &Data, t: &ui::DrawTables) {
         if self.state == 0 || self.first_frame {
             return;
         }
@@ -991,6 +997,7 @@ impl SphereGrid {
             self.draw_fade();
             self.texts = self.draw_side(data.language_type);
             self.labels = self.draw_tags();
+            self.draw_ui(t, true);
             return;
         }
         // a53510: the node changed (−1: all of them), then the move marks.
@@ -1049,6 +1056,7 @@ impl SphereGrid {
         self.draw_fade();
         self.texts = self.draw_side(data.language_type);
         self.labels = self.draw_tags();
+        self.draw_ui(t, false);
         self.changed_node = -2;
     }
 

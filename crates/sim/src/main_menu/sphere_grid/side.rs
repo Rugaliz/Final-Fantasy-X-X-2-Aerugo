@@ -13,6 +13,9 @@ pub struct GridText {
     pub scale: f32,
     pub alpha: u8,
     pub right: bool,
+    /// The font's colour (0 white, 1 grey) and the clip (x0, y0, x1, y1; TODrawScissorXYWH).
+    pub colour: u8,
+    pub clip: Option<[f32; 4]>,
 }
 
 /// The portraits' sheet (menu/D3D11/face_ply: four 100 × 100 faces a row on 512 × 256).
@@ -64,7 +67,11 @@ impl SphereGrid {
         let (u1, v1) = ((cu + 100.0) / FACE_SHEET.0, (cv + 100.0) / FACE_SHEET.1);
         let (x1, y1) = (x + 53.333_332, y + 77.037_04);
         let c = |x: f32, y: f32, u: f32, v: f32| hd::Corner { x, y, u, v, rgba };
-        self.hd.element(6, &[c(x, y, u0, v0), c(x, y1, u0, v1), c(x1, y, u1, v0), c(x1, y1, u1, v1)], Some("face"));
+        self.hd.element(
+            6,
+            &[c(x, y, u0, v0), c(x, y1, u0, v1), c(x1, y, u1, v0), c(x1, y1, u1, v1)],
+            Some("face"),
+        );
     }
 
     /// a461b0: the portrait at (x, y); for four frames after the character changes the one before stays and the
@@ -102,6 +109,8 @@ impl SphereGrid {
             scale: 0.78,
             alpha: self.alpha,
             right: false,
+            colour: 0,
+            clip: None,
         });
         // 905660: the sphere levels left, ending at the plate's right.
         let levels = i32::from(self.chr_levels) - self.moves;
@@ -112,6 +121,8 @@ impl SphereGrid {
             scale: 0.8,
             alpha: 0x80,
             right: true,
+            colour: 0,
+            clip: None,
         });
     }
 
@@ -120,11 +131,7 @@ impl SphereGrid {
         let mut out = Vec::new();
         let sliding = self.side_sliding;
         let at = if !sliding {
-            if self.side {
-                0
-            } else {
-                0xa0
-            }
+            if self.side { 0 } else { 0xa0 }
         } else {
             let f = self.side_frame;
             let n = if self.side { 3 - i32::from(f) } else { i32::from(f) };

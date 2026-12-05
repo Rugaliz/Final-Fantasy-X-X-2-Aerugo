@@ -80,15 +80,15 @@ fn u8_at(save: &[u8], at: usize) -> u8 {
     save.get(at).copied().unwrap_or(0)
 }
 
-fn u16_at(save: &[u8], at: usize) -> u16 {
+pub(super) fn u16_at(save: &[u8], at: usize) -> u16 {
     save.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
 }
 
-fn u32_at(save: &[u8], at: usize) -> u32 {
+pub(super) fn u32_at(save: &[u8], at: usize) -> u32 {
     save.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-fn record_at(chr: u8) -> usize {
+pub(super) fn record_at(chr: u8) -> usize {
     save::RECORDS + usize::from(chr) * save::RECORD_SIZE
 }
 
@@ -103,13 +103,13 @@ fn has_joined(save: &[u8], chr: u8) -> bool {
 }
 
 /// MsGetSaveConfigHiragana: the menus show the second text of each.
-fn second_text(save: &[u8]) -> bool {
+pub(super) fn second_text(save: &[u8]) -> bool {
     u32_at(save, save::SETTINGS) & SECOND_TEXT != 0
 }
 
 /// MsMenuGetText / MsMenuGetHelp of a kernel text table: a record's name (field 0) or help (field 8), the second
 /// text 4 on.
-fn table_text(table: Option<&KernelTable>, id: u32, help: bool, second: bool) -> Vec<u8> {
+pub(super) fn table_text(table: Option<&KernelTable>, id: u32, help: bool, second: bool) -> Vec<u8> {
     let Some(t) = table else { return Vec::new() };
     let field = if help { 8 } else { 0 } + if second { 4 } else { 0 };
     kernel_record(t, id & 0xfff).and_then(|k| t.text(&k, field)).unwrap_or_default().to_vec()
@@ -944,7 +944,14 @@ impl MainMenu {
         let mut f = sphere_grid::calc::Frame { t, save, party: &mut self.party, choosable, out: &mut asks };
         g.update(&mut f, input, reads_done, menu.narrow, &texts, &command_name);
         // 8e2720 (the module's draw, after the frame's updates): the grid's picture built or moved on.
-        g.draw_frame(&menu.sphere_grid);
+        let dt = sphere_grid::ui::DrawTables {
+            battle,
+            panel: menu.sphere_grid.panel.as_ref(),
+            sphere: menu.sphere_grid.sphere.as_ref(),
+            save: &*save,
+            second,
+        };
+        g.draw_frame(&menu.sphere_grid, &dt);
         for a in asks {
             match a {
                 sphere_grid::GridAsk::Play(n) => out.push(Ask::Play(n)),

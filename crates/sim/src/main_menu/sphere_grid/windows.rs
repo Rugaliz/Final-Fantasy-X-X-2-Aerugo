@@ -257,6 +257,7 @@ impl Window {
                     self.top = (self.top - self.rows).max(0);
                     self.cursor += self.top - self.prev_top;
                     self.scroll = 3;
+                    self.scroll_frame = 0;
                     return None;
                 }
             } else if rep & bit::R2 != 0 && self.top < count - self.rows {
@@ -268,6 +269,7 @@ impl Window {
                 }
                 self.cursor += self.top - self.prev_top;
                 self.scroll = 4;
+                self.scroll_frame = 0;
                 return None;
             }
         }
@@ -279,6 +281,7 @@ impl Window {
             if self.cursor < self.top {
                 self.top = self.cursor;
                 self.scroll = 1;
+                self.scroll_frame = 0;
             }
         } else if rep & bit::DOWN != 0 {
             if self.cursor < count - 1 {
@@ -291,6 +294,7 @@ impl Window {
             if self.top + self.rows <= self.cursor {
                 self.top = self.cursor - self.rows + 1;
                 self.scroll = 2;
+                self.scroll_frame = 0;
             }
         }
         let at = self.cursor.max(0) as usize;
