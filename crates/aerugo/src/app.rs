@@ -106,6 +106,8 @@ pub struct App {
     cjk_fonts: bool,
     pads: Option<Pads>,
     pad_presses: Presses,
+    /// The keyboard's keys held (as SDL reports them; the game reads them through the remaster's bindings).
+    keys_held: std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>,
     /// `AERUGO_PAD`: a pad played by a script.
     pad_script: Option<PadScript>,
     platform: Platform,
@@ -172,6 +174,7 @@ impl App {
         let mut app = Self {
             pads,
             pad_presses: Presses::default(),
+            keys_held: Default::default(),
             pad_script: PadScript::from_env(),
             platform,
             egui,
@@ -225,6 +228,11 @@ impl App {
 
             self.handle_events();
             self.pad_frame(elapsed.as_secs_f32());
+            // The keyboard as the game reads it (with or without a pad).
+            let swap = self.ui.settings.gamepad.swap_confirm;
+            if let Some(v) = &mut self.ui.viewer {
+                v.set_keys(&self.keys_held, swap);
+            }
             let settings = &self.ui.settings;
             if let Some(v) = &mut self.ui.viewer {
                 v.set_audio(
@@ -317,20 +325,27 @@ impl App {
                 Event::Quit { .. } | Event::Window { win_event: WindowEvent::CloseRequested, .. } => {
                     self.quit = true;
                 }
-                Event::KeyDown { keycode: Some(key), keymod, repeat: false, .. } => {
+                Event::KeyDown { keycode, scancode, keymod, repeat: false, .. } => {
+                    if let Some(s) = scancode {
+                        self.keys_held.insert(s);
+                    }
                     let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-                    match key {
-                        Keycode::F3 => self.ui.show_debug = !self.ui.show_debug,
-                        Keycode::F11 => {
+                    match keycode {
+                        Some(Keycode::F3) => self.ui.show_debug = !self.ui.show_debug,
+                        Some(Keycode::F11) => {
                             self.ui.settings.window.fullscreen = !self.ui.settings.window.fullscreen
                         }
-                        Keycode::Return if alt => {
+                        Some(Keycode::Return) if alt => {
                             self.ui.settings.window.fullscreen = !self.ui.settings.window.fullscreen;
                         }
-                        Keycode::Escape if !egui_wants => self.escape(),
+                        Some(Keycode::Escape) if !egui_wants => self.escape(),
                         _ => {}
                     }
                 }
+                Event::KeyUp { scancode: Some(s), .. } => {
+                    self.keys_held.remove(&s);
+                }
+                Event::Window { win_event: WindowEvent::FocusLost, .. } => self.keys_held.clear(),
                 _ => {}
             }
         }

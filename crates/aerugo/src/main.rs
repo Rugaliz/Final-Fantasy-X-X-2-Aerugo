@@ -6,6 +6,7 @@ mod blend;
 mod cli;
 #[cfg(test)]
 mod gameshot;
+mod keys;
 mod launcher;
 mod music_layer;
 mod phyre;

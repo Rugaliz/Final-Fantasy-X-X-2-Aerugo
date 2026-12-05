@@ -6,6 +6,7 @@
 
 pub mod auto_abilities;
 pub mod battle;
+pub mod button_icons;
 pub mod camera_move;
 pub mod chr;
 pub mod control;

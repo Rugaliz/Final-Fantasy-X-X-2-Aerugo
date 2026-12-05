@@ -6,6 +6,7 @@
 //! - [`CAPTURE`]: the capture table (021a / 021b): 0x8b records (index from 1, area, species, 0).
 //! - [`WORDS_0221`]: the words 0221 reads, three per record (an id 0x02xxxxxx, two small values).
 //! - [`LEGEND`]: the legend weapons' ability sets (0215), u16 ability ids, four per set.
+//! - [`KEY_BINDINGS`], [`KEY_SCANCODES`]: the default key bindings and the key numbers' scancodes.
 //! - [`GRID_PROGRAMS`]: the sphere grid's particle program table, by index.
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
@@ -761,6 +762,31 @@ pub const BUSHIDO_SEQUENCES: [[u16; 16]; 4] = [
     [0x20, 0x2000, 0x8, 0x8000, 0x4, 0x10, 0xffff, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0],
 ];
 pub const TIDUS_TIMES: [f32; 4] = [3.0, 3.0, 3.0, 2.0];
+
+/// The remaster's default key bindings for FFX (GameSetting.ini's ffxKeyBinding when it has none; c8a538), by
+/// slot: 0–13 the keyboard's pad buttons (up, down, left, right, circle, cross, triangle, square, L1, L2, R1,
+/// R2, start, select), 14–27 the pad's, 28–40 the remaster's own keys, 49–62 the keyboard's second keys. Values
+/// are the remaster's key numbers (28 + an index of [`KEY_SCANCODES`]) or, for the pad, its button numbers.
+#[rustfmt::skip]
+pub const KEY_BINDINGS: [i32; 81] = [
+    93, 94, 91, 92, 30, 51, 49, 53, 46, 97, 31, 98, 29, 41, 23, 25,
+    26, 24, 13, 12, 14, 11, 15, 17, 16, 18, 20, 19, 65, 68, 0, 69,
+    0, 66, 67, 0, 95, 96, 28, 44, 64, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 77, 78, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0,
+];
+
+/// The DirectInput scancode of each remaster key number less 28 (c30e90).
+#[rustfmt::skip]
+pub const KEY_SCANCODES: [u8; 96] = [
+    0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19,
+    0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x01, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57,
+    0x58, 0x1c, 0x0e, 0x0f, 0x39, 0x0c, 0x0d, 0x1a, 0x1b, 0x2b, 0x27, 0x28, 0x33, 0x34, 0x35, 0xcb,
+    0xcd, 0xc8, 0xd0, 0xc7, 0xcf, 0xc9, 0xd1, 0xd2, 0xd3, 0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47,
+    0x48, 0x49, 0x52, 0xb5, 0x37, 0x4a, 0x4e, 0x9c, 0x53, 0x1d, 0x2a, 0x38, 0x9d, 0x36, 0xb8, 0x29,
+];
 
 #[rustfmt::skip]
 pub const ENGINE_PROGRAMS: [&str; 418] = [

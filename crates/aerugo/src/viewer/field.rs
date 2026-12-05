@@ -161,6 +161,15 @@ pub struct FieldView {
     pad_covered: bool,
     menu_up: bool,
     pub vibration: [u8; 2],
+    /// The keyboard's keys held and the pad word they gave the frame before; the device used last (the input
+    /// manager's +0xa8: a pad button sets it, a bound key with the pad idle clears it) and the pad's confirm
+    /// button (the button pictures follow both).
+    keys: std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>,
+    keys_before: u32,
+    /// The pad's buttons pressed since the last frame.
+    pad_pressed: u32,
+    pad_in_use: bool,
+    pad_swap: bool,
     /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
     battle_keys: Option<BattleKeys>,
     battle_waited: u32,
@@ -394,6 +403,11 @@ impl FieldView {
             pad_covered: false,
             menu_up: false,
             vibration: [0; 2],
+            keys: Default::default(),
+            keys_before: 0,
+            pad_pressed: 0,
+            pad_in_use: false,
+            pad_swap: false,
             quit: false,
         }
     }
@@ -429,11 +443,18 @@ impl FieldView {
     pub fn set_pad(&mut self, pad: PadState, pressed: u32, covered: bool) {
         self.pad = pad;
         self.pad_covered = covered;
+        self.pad_pressed |= pressed;
         // (The keys stand for the others. Start is the pause menu's.)
         let keys = bit::CONFIRM | bit::CANCEL | bit::SQUARE | bit::DIRECTIONS | bit::START;
         if pressed & !keys != 0 && !self.pause_menu && !covered {
             self.window_pad |= pressed & !bit::START;
         }
+    }
+
+    /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
+    pub fn set_keys(&mut self, keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>, swap: bool) {
+        self.keys.clone_from(keys);
+        self.pad_swap = swap;
     }
 
     pub fn takes_directions(&self) -> bool {
@@ -902,81 +923,46 @@ impl FieldView {
             crate::phyre::slow("an event's open", &p, started);
         }
         // Input and timing.
-        // WASD or the arrow keys walk (Shift held: slower), Enter / Space confirms and talks, Backspace cancels, Q
-        // talks with the second button, Escape skips a movie (on the game screen, otherwise pauses).
-        let (stick, confirm_now, alt_now, cancel_now, walk) = ui.input(|i| {
-            let down = |a: egui::Key, b: egui::Key| i.key_down(a) || i.key_down(b);
-            let k = |pos: bool, neg: bool| f32::from(u8::from(pos)) - f32::from(u8::from(neg));
-            (
-                [
-                    k(down(egui::Key::D, egui::Key::ArrowRight), down(egui::Key::A, egui::Key::ArrowLeft)),
-                    k(down(egui::Key::W, egui::Key::ArrowUp), down(egui::Key::S, egui::Key::ArrowDown)),
-                ],
-                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::Q),
-                i.key_pressed(egui::Key::Backspace),
-                i.modifiers.shift,
-            )
-        });
+        // The keyboard through the remaster's bindings (crate::keys): the arrows walk (Shift held: slower), C or
+        // Enter confirms and talks, X or Backspace cancels, Z talks with the second button, Escape skips a movie
+        // (on the game screen, otherwise pauses).
+        let keys_word = crate::keys::pad_word(&self.keys);
+        let keys_pressed = keys_word & !self.keys_before;
+        self.keys_before = keys_word;
+        // The device used last (632a30): a pad button sets it; a bound key with the pad and its stick idle clears
+        // it.
+        if self.pad.buttons != 0 {
+            self.pad_in_use = true;
+        } else if keys_word != 0 && self.pad.left == [0.0; 2] {
+            self.pad_in_use = false;
+        }
+        let k = |pos: u32, neg: u32| {
+            f32::from(u8::from(keys_word & pos != 0)) - f32::from(u8::from(keys_word & neg != 0))
+        };
+        let stick = [k(bit::RIGHT, bit::LEFT), k(bit::UP, bit::DOWN)];
+        let now = keys_pressed | std::mem::take(&mut self.pad_pressed);
+        let (confirm_now, alt_now, cancel_now) =
+            (now & bit::CONFIRM != 0, now & bit::SQUARE != 0, now & bit::CANCEL != 0);
+        let walk = ui.input(|i| i.modifiers.shift);
         let stick = if self.pad.left == [0.0; 2] { stick } else { self.pad.left };
         let pad_held = self.pad.buttons & !bit::START;
         let escape =
             ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
-        // The buttons held, as the scripts' word has them: confirm 0x20 (with Start 0x800 on the game screen, so
-        // Enter also skips the logos to the title), cancel 0x40, the second talk button 0x80, the d-pad.
+        // The buttons held, as the scripts' word has them (confirm 0x20, with Start 0x800 on the game screen so
+        // that a key also skips the logos to the title; cancel 0x40; the second talk button 0x80; the d-pad).
         let game = self.game;
-        let held = ui.input(|i| {
-            let mut w = pad_held;
-            if i.key_down(egui::Key::Enter) || i.key_down(egui::Key::Space) {
-                w |= 0x20 | if game { 0x800 } else { 0 };
-            }
-            if i.key_down(egui::Key::Backspace) {
-                w |= 0x40;
-            }
-            if i.key_down(egui::Key::Q) {
-                w |= 0x80;
-            }
-            for (keys, bit) in [
-                ([egui::Key::W, egui::Key::ArrowUp], 0x1000),
-                ([egui::Key::D, egui::Key::ArrowRight], 0x2000),
-                ([egui::Key::S, egui::Key::ArrowDown], 0x4000),
-                ([egui::Key::A, egui::Key::ArrowLeft], 0x8000),
-            ] {
-                if keys.iter().any(|&k| i.key_down(k)) {
-                    w |= bit;
-                }
-            }
-            w
-        });
+        let held = pad_held
+            | keys_word
+            | if (pad_held | keys_word) & bit::CONFIRM != 0 && game { bit::START } else { 0 };
         // What the windows read of the game as the frame begins (before its steps).
         let before =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
         if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some()) {
-            self.window_pad |= ui.input(|i| {
-                let mut w = 0u32;
-                for (keys, bit) in [
-                    (&[egui::Key::Enter, egui::Key::Space][..], 0x20u32),
-                    (&[egui::Key::Backspace][..], 0x40),
-                    (&[egui::Key::Q][..], 0x80),
-                    (&[egui::Key::T][..], 0x10),
-                    (&[egui::Key::Z][..], 0x4),
-                    (&[egui::Key::C][..], 0x8),
-                    (&[egui::Key::H][..], 0x100),
-                    (&[egui::Key::W, egui::Key::ArrowUp][..], 0x1000),
-                    (&[egui::Key::D, egui::Key::ArrowRight][..], 0x2000),
-                    (&[egui::Key::S, egui::Key::ArrowDown][..], 0x4000),
-                    (&[egui::Key::A, egui::Key::ArrowLeft][..], 0x8000),
-                ] {
-                    if keys.iter().any(|&k| i.key_pressed(k)) {
-                        w |= bit;
-                    }
-                }
-                w
-            });
+            self.window_pad |= keys_pressed;
         }
-        // T stands for Triangle (the main menu) on the game screen.
-        if self.game && !self.pause_menu && ui.input(|i| i.key_pressed(egui::Key::T)) {
-            self.window_pad |= 0x10;
+        // Triangle (V) opens the main menu on the game screen.
+        if self.game && !self.pause_menu && keys_pressed & bit::TRIANGLE != 0 {
+            self.window_pad |= bit::TRIANGLE;
         }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
@@ -2021,6 +2007,7 @@ impl FieldView {
                 if let Some(font) = font.as_ref() {
                     let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
                     let black = !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
+                    let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use, swap: self.pad_swap };
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,
@@ -2034,6 +2021,7 @@ impl FieldView {
                             Some(_) => self.steps_run as f32 / 30.0,
                             None => self.started.elapsed().as_secs_f32(),
                         },
+                        icons,
                         &|p| {
                             // (The remaster projects the point and keeps whole pixels of the screen.)
                             let hd = scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
@@ -2065,7 +2053,7 @@ impl FieldView {
                         s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 0..11, Some(camera), &mut frame);
                         // The tags' names (the font's layer 0xd), then the rest.
                         let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
-                        let f = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+                        let f = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
                         let mut names = aerugo_sim::ui2d::Canvas::in_window(px, area);
                         for l in &g.labels {
                             f.text_shadowed_alpha(&mut names, &l.name, l.at, 0, 0.78, l.alpha);
@@ -2279,6 +2267,7 @@ fn message_canvas(
     window: (u32, u32),
     lang: Language,
     time: f32,
+    icons: aerugo_sim::button_icons::ButtonIcons,
     project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>,
 ) -> (aerugo_sim::ui2d::Canvas, Vec<usize>) {
     use aerugo_sim::msgwin;
@@ -2299,7 +2288,7 @@ fn message_canvas(
     // The battle's screen.
     if let Some(battle) = &layer2d.battle {
         let screen = aerugo_sim::battle::menu::draw::Screen {
-            font: aerugo_sim::menu_text::MenuFont { font, metrics: &metrics },
+            font: aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons },
             project,
         };
         aerugo_sim::battle::menu::draw::draw(&mut canvas, battle, &screen);
@@ -2338,11 +2327,11 @@ fn message_canvas(
         msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese);
     }
     if let Some(menu) = &layer2d.main_menu {
-        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
         aerugo_sim::main_menu::draw::draw(&mut canvas, menu, font, layer2d.language_type);
     }
     if let Some(results) = &layer2d.results {
-        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
         aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
     }
     (canvas, drawn)

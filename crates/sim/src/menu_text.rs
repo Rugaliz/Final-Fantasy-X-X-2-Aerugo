@@ -4,7 +4,7 @@
 use aerugo_formats::ftc::{self, Ftc};
 
 use crate::msgwin::{Metrics, glyph, step, tint};
-use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_x, hd_to_ps2_y};
+use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_y};
 
 /// The text colours the menus use (indices into the font tints).
 pub mod colour {
@@ -26,11 +26,12 @@ enum Back {
     Shadow,
 }
 
-/// The font and the output it is laid out for.
+/// The font, the output it is laid out for, and what the button pictures follow.
 #[derive(Debug, Clone, Copy)]
 pub struct MenuFont<'a> {
     pub font: &'a Ftc,
     pub metrics: &'a Metrics,
+    pub icons: crate::button_icons::ButtonIcons,
 }
 
 /// A number's digits in the game's text encoding.
@@ -62,39 +63,40 @@ pub fn ascii(text: &str) -> Vec<u8> {
 /// How far the pen goes past a button's picture.
 const BUTTON_ADVANCE: f32 = 9.0;
 
-/// A button's picture on the icon sheet (its 1024 × 512 pixels) and whether it is a shoulder button's.
-fn button(code: Option<&u8>) -> Option<([f32; 4], bool)> {
-    Some(match code? {
-        0x30 => ([0.0, 224.0, 43.0, 267.0], false),
-        0x31 => ([96.0, 224.0, 139.0, 267.0], false),
-        0x32 => ([192.0, 224.0, 236.0, 267.0], false),
-        0x33 => ([289.0, 224.0, 332.0, 267.0], false),
-        0x34 => ([511.0, 222.0, 559.0, 255.0], true),
-        0x35 => ([704.0, 222.0, 751.0, 255.0], true),
-        0x36 => ([608.0, 222.0, 656.0, 255.0], true),
-        0x37 => ([800.0, 222.0, 848.0, 255.0], true),
-        _ => return None,
-    })
+/// The button codes a menu text draws (the PS2 icons 0x30–0x37: the face buttons, then the shoulders'), and
+/// whether it is a shoulder button's (its icon sits lower).
+fn button(code: Option<&u8>) -> Option<bool> {
+    match code? {
+        0x30..=0x33 => Some(false),
+        0x34..=0x37 => Some(true),
+        _ => None,
+    }
 }
 
 /// What scale the buttons are drawn at whatever the text's.
 const BUTTON_SCALE: f32 = 0.63;
 
 impl MenuFont<'_> {
-    /// A button's picture in a text (the pen's place).
-    fn button(&self, c: &mut Canvas, (part, shoulder): ([f32; 4], bool), at: [f32; 2], scale: f32) {
+    /// A button's picture in a text (the pen's place): the PS2 icon's first corner (TOMkpCrossExtMesFontLClut's
+    /// 8f8ee0; shoulder buttons 2 higher), the remaster's picture of the key or pad button there (6e7050).
+    fn button(&self, c: &mut Canvas, code: u8, shoulder: bool, at: [f32; 2], scale: f32) {
         let [x, mut y] = at;
         // (The smallest texts have it on their line.)
         if scale != 0.64 {
             y += if self.metrics.y_offset == 0.0 { 2.5 } else { 1.5 };
         }
-        let whole = |v: f32| (0.5 + v * BUTTON_SCALE).trunc();
-        let (w, h) = if shoulder { (whole(64.0), whole(40.0)) } else { (whole(54.0), whole(54.0)) };
         if shoulder {
             y += hd_to_ps2_y(7.0 * BUTTON_SCALE) - 2.0;
         }
-        let uv = [part[0] / 1024.0, part[1] / 512.0, part[2] / 1024.0, part[3] / 512.0];
-        c.image_box(Image::Icon, x, y, hd_to_ps2_x(w), hd_to_ps2_y(h), uv, 0x8080_8080, 0x8080_8080);
+        let Some((sheet, [x, y, w, h], uv)) = self.icons.quad(code, [x, y]) else {
+            log::error!("GAP: the button picture of code {code:#x} in a menu text");
+            return;
+        };
+        let image = match sheet {
+            crate::button_icons::Sheet::Keyboard => Image::KeyboardIcon,
+            crate::button_icons::Sheet::Pad => Image::PadIcon,
+        };
+        c.image_box(image, x, y, w, h, uv, 0x8080_8080, 0x8080_8080);
     }
 
     /// A text's width at a scale (the space after the last glyph left out).
@@ -234,7 +236,7 @@ impl MenuFont<'_> {
                 }
                 0x0b => match button(bytes.get(i + 1)) {
                     Some(b) => {
-                        self.button(c, b, [x, y], scale);
+                        self.button(c, bytes[i + 1], b, [x, y], scale);
                         x += BUTTON_ADVANCE + m.spacing;
                     }
                     None => log::error!("GAP: a button icon in a menu text ({:02x?})", bytes.get(i + 1)),
@@ -286,7 +288,7 @@ mod tests {
     #[test]
     fn numbers_end_at_their_place() {
         let (font, metrics) = (font(), Metrics::new(1920, 1080));
-        let f = MenuFont { font: &font, metrics: &metrics };
+        let f = MenuFont { font: &font, metrics: &metrics, icons: Default::default() };
         let w = f.width(&digits(123), 0.78);
         assert!((w - (f.width(&digits(1), 0.78) + metrics.spacing) * 3.0 + metrics.spacing).abs() < 1e-3);
     }
@@ -294,7 +296,7 @@ mod tests {
     #[test]
     fn long_texts_are_cut() {
         let (font, metrics) = (font(), Metrics::new(1920, 1080));
-        let f = MenuFont { font: &font, metrics: &metrics };
+        let f = MenuFont { font: &font, metrics: &metrics, icons: Default::default() };
         let mut c = Canvas::new();
         f.text_limited(&mut c, &ascii("abcdefgh"), [0.0, 0.0], 30.0, 0, 0.78, false);
         let right = c.draws.iter().flat_map(|d| &d.quads).map(|q| q[1].pos[0]).fold(f32::MIN, f32::max);

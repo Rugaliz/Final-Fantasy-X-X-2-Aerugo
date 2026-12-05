@@ -43,6 +43,9 @@ pub enum Image {
     Pattern,
     /// The icons (`icon`, per language).
     Icon,
+    /// The remaster's button pictures: the keyboard's keys (`keyboard_icon`) and the pad's buttons (`pad_icon`).
+    KeyboardIcon,
+    PadIcon,
     /// Window background (`stonetexture`).
     Stone,
     /// The menus' frames (`menu_new`), their ground (`ffx_bg`) and their titles (`strtex`, per language).
@@ -68,6 +71,8 @@ impl Image {
             Image::BattleFrame => format!("{root}/menu/d3d11/battle_kuang.dds.phyre"),
             Image::Pattern => format!("{root}/menu/d3d11/texture.dds.phyre"),
             Image::Icon => format!("{root}/menu_{lang}/d3d11/icon.dds.phyre"),
+            Image::KeyboardIcon => format!("{root}/menu/d3d11/keyboard_icon.dds.phyre"),
+            Image::PadIcon => format!("{root}/menu/d3d11/pad_icon.dds.phyre"),
             Image::MenuFrame => format!("{root}/menu/d3d11/menu_new.dds.phyre"),
             Image::MenuGround => format!("{root}/menu/d3d11/ffx_bg.dds.phyre"),
             Image::Titles => format!("{root}/menu_{lang}/d3d11/strtex.dds.phyre"),

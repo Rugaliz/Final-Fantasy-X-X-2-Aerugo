@@ -46,8 +46,11 @@ In the launcher, **Final Fantasy X** starts a new game from the title screen (or
 talking, treasure, shops, save spheres, movies and map changes through the first chapter (Zanarkand, Baaj
 Temple, the Al Bhed ship). Battles are a placeholder that ends as won, and many maps still draw incompletely.
 
-Keys on the game screen: **arrows / WASD** move, **Enter / Space** confirm and talk, **Backspace** cancel,
-**Q** the second talk button, **Escape** skips a movie or opens the pause menu (resume or quit to the launcher).
+Keys on the game screen are the original PC version's defaults: **arrows** move (Shift: walk), **C** or
+**Enter** confirm and talk, **X** or **Backspace** cancel, **V** the menu (triangle), **Z** square, **S / D**
+L1 / R1, **Page Up / Page Down** L2 / R2, **B** start, **N** select; **Escape** skips a movie or opens the pause
+menu (resume or quit to the launcher). Button pictures in texts show the keys, or the pad's buttons once the pad
+is used.
 
 Useful options:
 
