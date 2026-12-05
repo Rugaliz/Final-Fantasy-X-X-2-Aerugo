@@ -99,8 +99,9 @@ impl SphereGrid {
     }
 
     /// a47440: the pulse of the marks (a sine of the frame count, scaled by the brightness).
-    fn pulse_frame(&mut self) {
+    pub(crate) fn pulse_frame(&mut self) {
         let s = crate::traced_tables::sine()[(self.frames & 0x1f) as usize * 0x80];
+        self.pulse_sine = s;
         let p = ((f64::from(s) + 1.0) * 8.0).round_ties_even() as i32 as u8;
         self.pulse = ((u32::from(self.brightness) * u32::from(p.wrapping_add(b'p'))) >> 7) as u8;
     }
@@ -405,6 +406,7 @@ impl SphereGrid {
             self.chr_turn = 2;
             f.party.current = if f.party.current == 0 { n - 1 } else { f.party.current - 1 };
         } else {
+            self.set_light();
             return;
         }
         self.prev_chr = self.chr;
@@ -420,6 +422,7 @@ impl SphereGrid {
         self.glide_setup(n, 0.25);
         self.then(Mode::Glide);
         self.refresh_command_entries(f);
+        self.set_light();
     }
 
     /// a5aca0 alone (the command window stays).
@@ -527,7 +530,7 @@ impl SphereGrid {
             }
             self.mode = Mode::AskMove;
             self.overlay = None;
-            self.choosing = false;
+            self.choosing = 0;
             // a48c80: the walk from the character's node to the cursor's.
             let chr = self.chr;
             let at = self.tokens[usize::from(chr) & 7].node;
@@ -543,7 +546,7 @@ impl SphereGrid {
                 l.marks &= 0xf0;
             }
             f.play(sound::BACK);
-            self.choosing = false;
+            self.choosing = 0;
             self.moves = 0;
             self.command_window(f);
             self.windows[win::COMMAND].shrink();
@@ -600,7 +603,7 @@ impl SphereGrid {
         self.title_in = false;
         self.mode = Mode::Free;
         self.overlay = Some(Overlay::NodeHelp);
-        self.choosing = false;
+        self.choosing = 0;
     }
 
     /// a598a0: the spheres window has the pad (those the character may not use anywhere from here greyed).
@@ -694,7 +697,7 @@ impl SphereGrid {
             self.next_mode = Some(self.mode);
             self.mode = Mode::Glide;
         }
-        self.choosing = true;
+        self.choosing = 1;
     }
 
     /// a560d0: the sphere chosen: the nodes it fits are marked and the cursor goes to the nearest.
@@ -731,7 +734,7 @@ impl SphereGrid {
                 self.mode = Mode::Glide;
             }
         }
-        self.choosing = true;
+        self.choosing = 1;
     }
 
     /// a56160: move here? Yes spends the levels; no walks back.
@@ -765,6 +768,7 @@ impl SphereGrid {
             self.tokens[usize::from(who) & 7].node = start;
             self.place_token(who);
             self.relayout = true;
+            self.set_light();
             self.glide_setup(start, 0.5);
             if self.next_mode.is_none() {
                 self.next_mode = Some(self.mode);
@@ -852,6 +856,7 @@ impl SphereGrid {
         tk.radius = ((f64::from(self.anim.radius_to) - f64::from(self.anim.radius_from)) * f64::from(t)
             + f64::from(self.anim.radius_from)) as f32;
         self.relayout = true;
+        self.set_light();
     }
 
     /// The walk's end: the token on the node it reached; the mode waiting comes back.
@@ -1088,6 +1093,7 @@ impl SphereGrid {
                     self.tokens[usize::from(c) & 7].node = self.anim.target;
                     self.place_token(c);
                     self.relayout = true;
+                    self.set_light();
                     return;
                 }
                 let t = self.anim.t;

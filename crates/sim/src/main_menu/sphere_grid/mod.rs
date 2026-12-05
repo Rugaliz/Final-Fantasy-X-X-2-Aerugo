@@ -99,8 +99,11 @@ pub const FILES: [&str; 0x46] = [
     "omd/grade01.omd",
 ];
 
-/// The first of the nodes' pictures among [`FILES`] (sphe000), and of their second pictures (ussphe000).
+/// The first of the nodes' pictures among [`FILES`] (sphe000), of their pictures not activated (ussphe000), and
+/// the small move mark (idou_s; idou_m and idou_l before it).
 const PICTURES: usize = 30;
+const USED_PICTURES: usize = 49;
+const MARKS: usize = 29;
 
 /// The cluster kinds' textures in the texture pack (DAT c86008).
 const CLUSTER_TEXTURES: [u8; 8] = [0x10, 0x11, 0, 0x12, 0x13, 0x14, 1, 0x15];
@@ -129,6 +132,10 @@ pub struct Data {
     /// The kernel's sphere.bin and panel.bin (eiAbmSetLang a54ab0).
     pub sphere: Option<KernelTable>,
     pub panel: Option<KernelTable>,
+    /// The language type (graphicGetCurrentLanguageType's +4).
+    pub language_type: u32,
+    /// The pictures DrawProfileMenu has fixed (into the files as loaded, which stay for the run).
+    pub fixed: std::sync::Arc<[std::sync::atomic::AtomicBool]>,
 }
 
 impl Data {
@@ -155,6 +162,22 @@ impl Data {
             files: FILES.iter().map(|f| read(&format!("ffx_ps2/ffx/eiichi_abmap_data/{f}"))).collect(),
             sphere: kernel("sphere"),
             panel: kernel("panel"),
+            language_type: crate::field::language_type(lang).unwrap_or(0),
+            fixed: FILES.iter().map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
+        }
+    }
+
+    /// File `i`'s an2 picture (as fixed, if it was).
+    pub fn picture(&self, i: usize) -> Option<hd::Picture> {
+        let p = self.file_data(i).and_then(hd::Picture::read)?;
+        let fixed = self.fixed.get(i).is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed));
+        Some(if fixed { p.fixed() } else { p })
+    }
+
+    /// File `i`'s picture fixed from now on.
+    pub fn fix(&self, i: usize) {
+        if let Some(f) = self.fixed.get(i) {
+            f.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -171,13 +194,6 @@ impl Data {
         let r = pack.get(table + usize::from(n) * 32..table + usize::from(n) * 32 + 32)?;
         (r[0x10..0x14] != [0; 4]).then_some(r)
     }
-}
-
-/// A node picture's size (a5b230: its an2 quad, in 1/16 units).
-fn picture_size(d: Option<&[u8]>) -> (i16, i16) {
-    let Some(d) = d else { return (0x10, 0x10) };
-    let s = |at: usize| i32::from(d.get(at..at + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]])));
-    (((s(0x2c) - s(0x20)) >> 4) as i16, ((s(0x2e) - s(0x22)) >> 4) as i16)
 }
 
 /// The modes (+0x115a8).
@@ -334,6 +350,10 @@ pub struct SphereGrid {
     /// +0xf808: the clusters' sizes by kind; +0xf834: the panels' picture sizes.
     pub cluster_sizes: [(i16, i16); 8],
     pub panel_sizes: Vec<(i16, i16)>,
+    /// panel.bin's +0x16 per panel: which sphe / ussphe picture.
+    pub panel_pictures: Vec<u8>,
+    /// +0xf838 the panels' dot scale (width · 7.8125e-5), +0xf83c their dot rings.
+    pub panel_rings: Vec<Option<[[i16; 2]; 7]>>,
     pub tokens: [Token; 8],
     /// +0x112b8 the cursor, +0x112f4 its ring's radius, +0x112fc its node.
     pub cursor: [f32; 4],
@@ -365,8 +385,8 @@ pub struct SphereGrid {
     pub side: bool,
     pub side_frame: u8,
     pub side_sliding: bool,
-    /// +0x115c3 a choice under way, +0x115c4 the title in, +0x115c5 the pulse, +0x115c6 the brightness.
-    pub choosing: bool,
+    /// +0x115c3 a choice under way (1; 0 just ended, the marks to clear; 2 none), +0x115c4 the title in, +0x115c5 the pulse, +0x115c6 the brightness.
+    pub choosing: u8,
     pub title_in: bool,
     pub pulse: u8,
     pub brightness: u8,
@@ -406,6 +426,14 @@ pub struct SphereGrid {
     pub frames: u32,
     pub frames_b: i32,
     pub frames_c: i32,
+    /// +0x11520 the grid's four lights (place, strength; a5b030 lights only the first, over the character's token),
+    /// +0x11560 their colours, +0x115a0 the glow's reach, +0x115a4 the pulse's sine (a47440).
+    pub lights: [[f32; 4]; 4],
+    pub light_colours: [[f32; 4]; 4],
+    pub glow_reach: f32,
+    pub pulse_sine: f32,
+    /// The dots drawn (kind 7's count, 6390d0(2) / (3) by the far view).
+    pub dots_shown: bool,
     /// +0x115f8: the link the walk has just travelled.
     pub travelled_link: Option<usize>,
     /// +0x116a8 the node just changed (−1 a character changed, −2 none), +0x116ac changed, +0x116b0 the far
@@ -439,6 +467,8 @@ impl SphereGrid {
             narrow: false,
             cluster_sizes: [(0, 0); 8],
             panel_sizes: Vec::new(),
+            panel_pictures: Vec::new(),
+            panel_rings: Vec::new(),
             tokens: [Token::default(); 8],
             cursor: [0.0; 4],
             cursor_radius: 0.0,
@@ -461,7 +491,7 @@ impl SphereGrid {
             side: false,
             side_frame: 0,
             side_sliding: false,
-            choosing: false,
+            choosing: 0,
             title_in: false,
             pulse: 0,
             brightness: 0x80,
@@ -493,10 +523,15 @@ impl SphereGrid {
             changed_node: -2,
             links_dirty: 0,
             travelled_link: None,
+            dots_shown: true,
+            lights: [[0.0; 4]; 4],
+            light_colours: [[0.0; 4]; 4],
+            glow_reach: 0.0,
+            pulse_sine: 0.0,
             far: 0,
             effect: None,
             windows: Vec::new(),
-            hd: hd::Buffers::new(0),
+            hd: hd::Buffers::new(0, 0),
             lines: Vec::new(),
             lattice: Vec::new(),
             cells: Vec::new(),
@@ -593,11 +628,14 @@ impl SphereGrid {
             }
         }
         if let Some(k) = t.kernel() {
-            self.panel_sizes = (0..0x82u32)
-                .map(|id| {
-                    let pic = usize::from(byte(rec(k.panel, id), panel::PICTURE));
-                    picture_size(t.data.file_data(PICTURES + pic))
-                })
+            self.panel_pictures = (0..0x82u32).map(|id| byte(rec(k.panel, id), panel::PICTURE)).collect();
+            self.panel_sizes = self
+                .panel_pictures
+                .iter()
+                .map(|&pic| t.data.picture(PICTURES + usize::from(pic)).map_or((0x10, 0x10), |p| p.size()))
+                .collect();
+            self.panel_rings = (0..0x82u32)
+                .map(|id| hd::ring(self.panel_sizes[id as usize].0, rules::word(rec(k.panel, id), panel::RAISES)))
                 .collect();
         }
         // a45570: the layout.
@@ -634,6 +672,7 @@ impl SphereGrid {
         self.cursor_radius = self.node_radius(self.cursor_node);
         self.camera_target = self.cursor;
         self.lines = hd::lines(&self.layout, &|n| self.line_radius(n));
+        self.set_light();
         self.setup_windows(save, t, texts, command_name);
     }
 
@@ -830,8 +869,12 @@ impl SphereGrid {
         }
         let sine = crate::traced_tables::sine();
         let t = self.turn;
+        let mut hd = self.hd.clone();
+        if !self.dots_shown {
+            hd.kinds[7].clear();
+        }
         Some(GridView {
-            hd: self.hd.clone(),
+            hd,
             sin: sine[((t >> 4) & 0xfff) as usize],
             cos: sine[(((t + 0x4000) >> 4) & 0xfff) as usize],
             camera: [self.camera[0], self.camera[1]],
@@ -839,30 +882,487 @@ impl SphereGrid {
         })
     }
 
-    /// The grid's draw (8e2720 → a54560): its first draw builds the picture (a54660), the others move what moves
-    /// (a545a0); the jobs' rebuilds come first.
+    /// The grid's draw (8e2720 → a54560): its first draw builds the picture (a54660), the others run the jobs
+    /// (a53510, a534c0, a53450, a534b0) and move what moves (a545a0).
     pub fn draw_frame(&mut self, data: &Data) {
         if self.state == 0 || self.first_frame {
             return;
         }
         if self.first_draw {
             self.first_draw = false;
-            // a47630 / a497b0 / a49f10 / a4b260.
+            // a47630 / a497b0 / a4ce20 / a51340 / a4b4b0 / a49f10 / a505e0 (a4b260 the black ground).
             self.lattice = hd::lattice();
             self.cells = vec![true; hd::CELLS.0 * hd::CELLS.1];
-            self.hd = hd::Buffers::new(self.texture_set);
+            self.hd = hd::Buffers::new(self.texture_set, data.language_type);
             hd::backdrop(&mut self.hd, (1920.0, 1080.0));
             hd::ground(&mut self.hd, &self.lattice, &self.cells);
-            // a4ce20: the clusters' pictures (maho00–07, files 6–13).
-            let pictures: Vec<Option<hd::Picture>> =
-                (0..8).map(|k| data.file_data(6 + k).and_then(hd::Picture::read)).collect();
+            let pictures: Vec<Option<hd::Picture>> = (0..8).map(|k| data.picture(6 + k)).collect();
             hd::clusters(&mut self.hd, &self.layout.clusters, &pictures);
+            self.draw_pictures(data);
+            self.draw_links();
             hd::wave(&mut self.hd, &self.lattice, &self.cells, self.frames);
+            if let Some(m) = dot_model(data) {
+                for n in 0..self.layout.nodes.len() {
+                    self.draw_dots(&m, n);
+                }
+            }
+            self.draw_grade(data);
+            self.draw_glows(data);
+            self.draw_rings(data);
             return;
         }
+        // a53510: the node changed (−1: all of them), then the move marks.
+        if self.changed_node != -2 {
+            if self.changed_node < 0 {
+                self.hd.clear(3);
+                self.draw_pictures(data);
+            } else {
+                self.draw_picture(data, self.changed_node as usize);
+            }
+        }
+        match self.choosing {
+            1 => self.draw_marks(data, true),
+            0 => {
+                self.draw_marks(data, false);
+                self.choosing = 2;
+            }
+            _ => {}
+        }
+        // a534c0: the node's dots, the far view's, the pulse.
+        let model = dot_model(data);
+        if self.changed_node >= 0
+            && let Some(m) = &model
+        {
+            self.draw_dots(m, self.changed_node as usize);
+        }
+        match self.far {
+            -2 => self.dots_shown = false,
+            2 => self.dots_shown = true,
+            _ => {}
+        }
+        if self.far > 0
+            && let Some(m) = &model
+        {
+            self.dots_pulse(m);
+        }
+        // a53450: the links again when they changed.
+        if self.changed_node != -1 {
+            match self.links_dirty {
+                1 => {
+                    self.hd.clear(9);
+                    self.hd.clear(0xc);
+                    self.draw_links();
+                    self.links_dirty = 2;
+                }
+                3 => self.links_dirty = 0,
+                0 => {}
+                d => self.links_dirty = d + 1,
+            }
+        }
+        // a534b0: the glows and the rings, each frame anew.
+        self.draw_glows(data);
+        self.draw_rings(data);
+        // a4ac20.
         hd::wave_frame(&mut self.hd, self.frames);
+        self.changed_node = -2;
+    }
+
+    /// Where DrawProfileMenu puts node `n`'s pictures (a5ad30(node, 1) through the fixed projection).
+    fn node_place(&self, n: usize) -> hd::Place {
+        let node = &self.layout.nodes[n];
+        hd::Place {
+            center: hd::project_menu_z(f32::from(node.x), f32::from(node.y), f32::from(node.z)),
+            scale: 1.0,
+        }
+    }
+
+    /// A panel's pictures (+0xf828 / +0xf82c: sphe / ussphe by panel.bin's +0x16; +0xf830 the move mark idou_s /
+    /// _m / _l by the picture's width, below 24 / 32 / beyond).
+    fn panel_picture(&self, data: &Data, panel: u16, activated: bool) -> Option<hd::Picture> {
+        let pic = usize::from(*self.panel_pictures.get(usize::from(panel))?);
+        let file = match (activated, pic) {
+            (true, 0..19) => PICTURES + pic,
+            (true, 19) => 14,
+            (false, 0..19) => USED_PICTURES + pic,
+            _ => {
+                log::error!("GAP: the sphere grid's picture {pic} (panel {panel:#x}) has no file");
+                return None;
+            }
+        };
+        data.picture(file)
+    }
+
+    fn mark_picture(&self, data: &Data, panel: u16) -> Option<hd::Picture> {
+        let w = self.panel_sizes.get(usize::from(panel))?.0;
+        data.picture(if w < 0x18 {
+            MARKS
+        } else if w < 0x20 {
+            MARKS - 1
+        } else {
+            MARKS - 2
+        })
+    }
+
+    /// DrawProfileMenu into kind 3's first sub-mesh: the picture fixed first if it is the one drawn 160 wide.
+    fn sheet_sprite(&self, data: &Data, panel: u16, activated: bool, place: hd::Place) -> Option<[hd::Vertex; 4]> {
+        let mut p = self.panel_picture(data, panel, activated)?;
+        if p.needs_fix() {
+            let pic = usize::from(self.panel_pictures[usize::from(panel)]);
+            data.fix(if activated { PICTURES + pic } else { USED_PICTURES + pic });
+            p = p.fixed();
+        }
+        Some(hd::sprite(&p, place, if activated { PICTURE_ON } else { PICTURE_OFF }, true))
+    }
+
+    /// a51340: every node's picture into kind 3 (activated by the character: sphe, grey; else ussphe, darker) and
+    /// its move mark unseen; a node off the grid two quads with nothing in them.
+    fn draw_pictures(&mut self, data: &Data) {
+        for n in 0..self.layout.nodes.len() {
+            let node = &self.layout.nodes[n];
+            if node.panel == NONE {
+                self.hd.append_quad(3, 0, None);
+                self.hd.append_quad(3, 1, None);
+                continue;
+            }
+            let place = self.node_place(n);
+            let on = node.activated & (1 << (self.chr & 7)) != 0;
+            let panel = node.panel;
+            let picture = self.sheet_sprite(data, panel, on, place);
+            self.hd.append_quad(3, 0, picture);
+            let mark = self.mark_picture(data, panel).map(|m| hd::sprite(&m, place, [0; 4], false));
+            self.hd.append_quad(3, 1, mark);
+        }
+    }
+
+    /// a51560: node `n`'s picture again (activated by anyone: sphe; else ussphe).
+    fn draw_picture(&mut self, data: &Data, n: usize) {
+        let Some(node) = self.layout.nodes.get(n) else { return };
+        if node.panel == NONE {
+            log::error!("GAP: the sphere grid redraws node {n}, which is off the grid");
+            return;
+        }
+        let place = self.node_place(n);
+        if let Some(v) = self.sheet_sprite(data, node.panel, node.activated != 0, place) {
+            self.hd.set_quad(3, 0, n, v);
+        }
+    }
+
+    /// a4fe40 (`pulse` false: every mark unseen) / a4ffd0 (the marks of the nodes that may be reached, in the
+    /// character's colour pulsing: (sin + 1) · 24 + 128, faded in over the first 16 frames, halved).
+    fn draw_marks(&mut self, data: &Data, pulse: bool) {
+        let tint = if pulse {
+            let sine = crate::traced_tables::sine();
+            let i = ((self.frames_b.wrapping_shl(11).wrapping_sub(0x3ff1) >> 4) & 0xfff) as usize;
+            let mut v = ((f64::from(sine[i]) + 1.0) * 24.0 + 128.0) as i32;
+            if self.frames_c < 0x10 {
+                v = v * self.frames_c / 16;
+            }
+            let v = (v & 0xff) as u32;
+            let c = MARK_COLOURS[usize::from(self.chr).min(6)];
+            Some(c.map(|b| (((u32::from(b) * v) >> 7) as u8) >> 1))
+        } else {
+            None
+        };
+        for n in 0..self.layout.nodes.len() {
+            let node = &self.layout.nodes[n];
+            if node.panel == NONE {
+                continue;
+            }
+            let rgba = match tint {
+                Some(t) if node.marks & 2 != 0 => t,
+                _ => [0; 4],
+            };
+            let place = self.node_place(n);
+            if let Some(m) = self.mark_picture(data, node.panel) {
+                self.hd.set_quad(3, 1, n, hd::sprite(&m, place, rgba, false));
+            }
+        }
+    }
+
+    /// a4b4b0: every link into kinds 9 and 0xc: not travelled by the character plain, travelled in its colour
+    /// (the link just walked brightening with the walk).
+    fn draw_links(&mut self) {
+        let chr = self.chr & 7;
+        for (i, l) in self.layout.links.iter().enumerate() {
+            let look = if l.travelled & (1 << chr) == 0 {
+                hd::LinkLook::Plain
+            } else {
+                let cell = hd::LINK_CELLS[usize::from(chr).min(6)];
+                let brightness =
+                    if self.travelled_link == Some(i) { (f64::from(self.anim.t) * 128.0) as f32 } else { 128.0 };
+                hd::LinkLook::Travelled { cell, brightness }
+            };
+            let Some(line) = self.lines.get(i) else { continue };
+            hd::link(&mut self.hd, line, look);
+        }
+    }
+
+    /// a505e0 (all, in order) / a50ed0: node `n`'s seven dots (kind 7, slots n · 7 + k): those the
+    /// characters joined activated in their colour pulsing at depth 1, the others dim at 6; a node with no ring
+    /// (or off the grid) seven unseen.
+    fn draw_dots(&mut self, model: &hd::DotModel, n: usize) {
+        let Some(node) = self.layout.nodes.get(n) else { return };
+        let slot = n * hd::DOTS;
+        let ring = if node.panel == NONE {
+            None
+        } else {
+            self.panel_rings.get(usize::from(node.panel)).copied().flatten()
+        };
+        let Some(ring) = ring else {
+            let unseen = hd::Dot { center: [0.0; 2], scale: 1.0, rgba: [0; 4], z: -1.0 };
+            for k in 0..hd::DOTS {
+                hd::dot(&mut self.hd, model, slot + k, &unseen);
+            }
+            return;
+        };
+        let mut on = self.joined & node.activated;
+        let v = if on != 0 { u32::from(hd::dot_brightness(node.order, self.frames)) } else { 0 };
+        for (k, r) in ring.iter().enumerate() {
+            let (rgba, z) = if on & 1 != 0 { (dot_on(k, v), 1.0) } else { (hd::DOT_OFF[k], 6.0) };
+            let d = hd::Dot {
+                center: hd::project_menu(
+                    f32::from(node.x) + f32::from(r[0]),
+                    f32::from(node.y) + f32::from(r[1]),
+                ),
+                scale: DOT_SCALE,
+                rgba,
+                z,
+            };
+            hd::dot(&mut self.hd, model, slot + k, &d);
+            on >>= 1;
+        }
+    }
+
+    /// a50b50 (near view): the activated dots pulse, all in step with the first node.
+    fn dots_pulse(&mut self, model: &hd::DotModel) {
+        let Some(first) = self.layout.nodes.first() else { return };
+        let v = u32::from(hd::dot_brightness(first.order, self.frames));
+        let colours: [[u8; 4]; 7] = std::array::from_fn(|k| dot_on(k, v));
+        for n in 0..self.layout.nodes.len() {
+            let node = &self.layout.nodes[n];
+            if node.panel == NONE {
+                continue;
+            }
+            let Some(Some(ring)) = self.panel_rings.get(usize::from(node.panel)).copied() else { continue };
+            let mut on = self.joined & node.activated;
+            for (k, r) in ring.iter().enumerate() {
+                if on & 1 != 0 {
+                    let d = hd::Dot {
+                        center: hd::project_menu(
+                            f32::from(node.x) + f32::from(r[0]),
+                            f32::from(node.y) + f32::from(r[1]),
+                        ),
+                        scale: DOT_SCALE,
+                        rgba: colours[k],
+                        z: 1.0,
+                    };
+                    hd::dot(&mut self.hd, model, n * hd::DOTS + k, &d);
+                }
+                on >>= 1;
+            }
+        }
     }
 }
+
+impl SphereGrid {
+    /// a5b030: the light over the character's token (32 nearer the eye, 512 strong; the glow's reach 256) in the
+    /// character's colour (DAT c86010); then a47440.
+    pub(crate) fn set_light(&mut self) {
+        self.glow_reach = 256.0;
+        let c = usize::from(self.chr) & 7;
+        let t = self.tokens[c].pos;
+        self.lights[0] = [t[0], t[1], t[2] - 32.0, self.glow_reach + self.glow_reach];
+        self.light_colours[0] = LIGHT_COLOURS[c.min(6)];
+        self.pulse_frame();
+    }
+
+    /// a4c700: the grade under the grid (grade00, or grade01 for the Expert grid) into kind 8, flat at depth 7,
+    /// a quarter bright.
+    fn draw_grade(&mut self, data: &Data) {
+        let file = if self.texture_set == 2 { 0x45 } else { 0x44 };
+        let Some(d) = data.files.get(file).and_then(|f| f.as_deref()) else {
+            log::error!("GAP: the sphere grid's grade model (file {file:#x}) did not read");
+            return;
+        };
+        let draw = hd::ModelDraw {
+            place: hd::Place { center: hd::project_menu(0.0, 0.0), scale: 1.0 },
+            tint: [0x40; 4],
+            z: 7.0,
+            lit: None,
+        };
+        hd::model(&mut self.hd, 8, d, &draw);
+    }
+
+    /// a50290: the glow (SPH_HG, lit) round the nodes near the light (within its reach / √2; nearer than 16
+    /// none), the nearer the brighter; 25 at most. Kind 4, cleared first.
+    fn draw_glows(&mut self, data: &Data) {
+        self.hd.clear(4);
+        let Some(d) = data.files.get(3).and_then(|f| f.as_deref()) else {
+            log::error!("GAP: the sphere grid's glow model (sph_hg.omd) did not read");
+            return;
+        };
+        let reach = self.glow_reach;
+        let k = (65536.0 / f64::from(reach)) as f32;
+        let near = (f64::from(reach * reach) * 0.5) as f32;
+        let mut shown = 0;
+        for n in 0..self.layout.nodes.len() {
+            let node = &self.layout.nodes[n];
+            if node.panel == NONE {
+                continue;
+            }
+            let w = self.panel_sizes.get(usize::from(node.panel)).map_or(0, |s| s.0);
+            let s = (f64::from(f32::from(w) * 7.8125e-5) * 1.299_999_952_316_284_2) as f32;
+            let (x, y, z) = (f32::from(node.x), f32::from(node.y), f32::from(node.z));
+            let l = self.lights[0];
+            let (dy, dx, dz) = (l[1] - y, l[0] - x, l[2] - z);
+            let d2 = (f64::from(dx) * f64::from(dx) + f64::from(dy) * f64::from(dy) + f64::from(dz) * f64::from(dz))
+                as f32;
+            if near <= d2 {
+                continue;
+            }
+            let dist = f64::from(d2.abs()).sqrt() as f32;
+            let mut e = (dist * k) as i32;
+            if e < 0x4000 {
+                e = (0x5000 - e) * 4;
+                if e >= 0x10000 {
+                    continue;
+                }
+            }
+            shown += 1;
+            if shown > 0x19 {
+                return;
+            }
+            let c = (((0x10000 - e) * 3) << 5 >> 16) as u8;
+            let draw = hd::ModelDraw {
+                place: hd::Place { center: hd::project_menu_z(x, y, z), scale: s },
+                tint: [0x80, 0x80, 0x80, c >> 3],
+                z: 5.0,
+                lit: Some(hd::Lighting {
+                    local: [s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, s, 0.0, x, y, z, 1.0],
+                    lights: self.lights,
+                    colours: self.light_colours,
+                    strength: c.wrapping_add(c),
+                }),
+            };
+            hd::model(&mut self.hd, 4, d, &draw);
+        }
+    }
+
+    /// a4c8d0: the light's ring (LIGHT1 at the light, breathing with the pulse, in the character's colour) and
+    /// each token's ring (CURSOR, its radius, pulsing; the others on the character's node left out; the eighth
+    /// the cursor's).
+    fn draw_rings(&mut self, data: &Data) {
+        let chr = usize::from(self.chr) & 7;
+        if let Some(d) = data.files.get(1).and_then(|f| f.as_deref()) {
+            let s = ((f64::from(self.pulse_sine) * 3.0 + 125.0) * 0.000_781_250_011_641_532_2) as f32;
+            let c = RING_COLOURS[chr];
+            let draw = hd::ModelDraw {
+                place: hd::Place { center: hd::project_menu(self.lights[0][0], self.lights[0][1]), scale: s },
+                tint: [c[0], c[1], c[2], self.pulse / 3],
+                z: 4.0,
+                lit: None,
+            };
+            hd::model(&mut self.hd, 4, d, &draw);
+        } else {
+            log::error!("GAP: the sphere grid's light model (light1.omd) did not read");
+        }
+        let Some(d) = data.files.get(2).and_then(|f| f.as_deref()) else {
+            log::error!("GAP: the sphere grid's cursor model (cursor.omd) did not read");
+            return;
+        };
+        let at = self.tokens[chr].node;
+        let sine = crate::traced_tables::sine();
+        let frames = u32::from((self.frames as u16) << 11);
+        for u in 0..8usize {
+            let t = self.tokens[u];
+            if t.radius <= 0.0 || (t.node == at && u != chr && u != 7) {
+                continue;
+            }
+            let s = sine[((((u as u32) << 13).wrapping_add(frames) as i32 >> 4) & 0xfff) as usize];
+            let mut a = (((f64::from(s) + 1.0) * 16.0) as i32 as u8).wrapping_add(0x60);
+            if self.fade_words < 1.0 {
+                a = (f64::from(self.fade_words) * f64::from(a)) as i32 as u8;
+            }
+            let c = CURSOR_COLOURS[u];
+            let draw = hd::ModelDraw {
+                place: hd::Place {
+                    center: hd::project_menu(t.pos[0], t.pos[1]),
+                    scale: (0.001_249_999_972_060_322_8 * f64::from(t.radius)) as f32,
+                },
+                tint: [c[0], c[1], c[2], a],
+                z: if u == 7 { 2.0 } else { 3.0 },
+                lit: None,
+            };
+            hd::model(&mut self.hd, 4, d, &draw);
+        }
+    }
+}
+
+/// The light's colours by character (DAT c86010: r, g, b, 1).
+const LIGHT_COLOURS: [[f32; 4]; 7] = [
+    [0.398_437_5, 0.796_875, 1.0, 1.0],
+    [0.820_312_5, 0.820_312_5, 1.0, 1.0],
+    [1.0, 0.398_437_5, 0.195_312_5, 1.0],
+    [0.398_437_5, 0.398_437_5, 1.0, 1.0],
+    [1.0, 0.796_875, 0.398_437_5, 1.0],
+    [0.796_875, 0.398_437_5, 1.0, 1.0],
+    [0.398_437_5, 1.0, 0.398_437_5, 1.0],
+];
+
+/// The light's ring colours (DAT c86580) and the tokens' rings' (c86660), by character (the eighth the cursor's).
+const RING_COLOURS: [[u8; 3]; 8] = [
+    [0x50, 0x70, 0x80],
+    [0x70, 0x70, 0x80],
+    [0x80, 0x50, 0x40],
+    [0x50, 0x50, 0x80],
+    [0x80, 0x70, 0x50],
+    [0x70, 0x50, 0x80],
+    [0x50, 0x80, 0x50],
+    [0x30, 0x90, 0xc0],
+];
+const CURSOR_COLOURS: [[u8; 3]; 8] = [
+    [0x30, 0x90, 0xc0],
+    [0x90, 0x90, 0xc0],
+    [0xc0, 0x30, 0x00],
+    [0x30, 0x30, 0xc0],
+    [0xc0, 0x90, 0x30],
+    [0x90, 0x30, 0xc0],
+    [0x30, 0xc0, 0x30],
+    [0xc0, 0xc0, 0xc0],
+];
+
+/// The dots' model (SPH_GETG.omd, file 5).
+fn dot_model(data: &Data) -> Option<hd::DotModel> {
+    let m = data.files.get(5).and_then(|f| f.as_deref()).and_then(hd::DotModel::read);
+    if m.is_none() {
+        log::error!("GAP: the sphere grid's dot model (sph_getg.omd) did not read");
+    }
+    m
+}
+
+/// An activated dot's colour: the character's (DAT c8659c) times the pulse / 128, alpha 0x80.
+fn dot_on(k: usize, v: u32) -> [u8; 4] {
+    let c = hd::DOT_ON[k];
+    [0, 1, 2, 3].map(|i| if i == 3 { 0x80 } else { ((u32::from(c[i]) * v) >> 7) as u8 })
+}
+
+/// The dots' scale (a5a360's 0x3a51b717).
+const DOT_SCALE: f32 = f32::from_bits(0x3a51_b717);
+
+/// The pictures' tints: activated (0x80454545) and not (0x80121212).
+const PICTURE_ON: [u8; 4] = [0x45, 0x45, 0x45, 0x80];
+const PICTURE_OFF: [u8; 4] = [0x12, 0x12, 0x12, 0x80];
+
+/// The move marks' colours by character (DAT c865bc, 0x14 apart).
+const MARK_COLOURS: [[u8; 4]; 7] = [
+    [0x20, 0x60, 0x80, 0x80],
+    [0x60, 0x60, 0x80, 0x80],
+    [0x80, 0x20, 0x00, 0x80],
+    [0x20, 0x20, 0x80, 0x80],
+    [0x80, 0x60, 0x20, 0x80],
+    [0x60, 0x20, 0x80, 0x80],
+    [0x20, 0x80, 0x20, 0x80],
+];
 
 /// TkMenuItemRefresh(6)'s count: the spheres held.
 fn spheres_held(save: &[u8], items: &KernelTable) -> usize {

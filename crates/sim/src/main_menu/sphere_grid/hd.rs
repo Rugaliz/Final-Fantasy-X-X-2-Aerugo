@@ -67,15 +67,25 @@ pub struct Buffers {
 }
 
 impl Buffers {
-    /// 681c10: each kind's sub-meshes and their textures (`set` the texture set).
-    pub fn new(set: u8) -> Buffers {
+    /// 681c10: each kind's sub-meshes and their textures (`set` the texture set; `language` the language type,
+    /// which picks the node pictures' sheet: AIO, AIO_fr (2), AIO_es (3), AIO_it (5), menu_cn's (0xb)).
+    pub fn new(set: u8, language: u32) -> Buffers {
         let t = |n: &str| Some(texture(n, set));
         let mesh = |texture: Option<String>| Mesh { texture, ..Mesh::default() };
         let mut kinds = vec![Vec::new(); KINDS];
         kinds[0] = vec![mesh(None)];
         kinds[1] = vec![mesh(t("13568_19"))];
         kinds[2] = vec![mesh(t("10000_19"))];
-        kinds[3] = vec![mesh(None), mesh(t("14400_19"))];
+        let cn = |p: String| p.replacen("ps3data/menu/", "ps3data/menu_cn/", 1);
+        let sheet = match language {
+            2 => texture("aio_fr", 0),
+            3 => texture("aio_es", 0),
+            5 => texture("aio_it", 0),
+            0xb => cn(texture("aio", 0)),
+            _ => texture("aio", 0),
+        };
+        let marks = if language == 0xb { cn(texture("14400_19", set)) } else { texture("14400_19", set) };
+        kinds[3] = vec![mesh(Some(sheet)), mesh(Some(marks))];
         kinds[4] = vec![mesh(None)];
         kinds[5] = vec![mesh(t("12288_19"))];
         kinds[6] = vec![mesh(t("12288_19")), mesh(None), mesh(None), mesh(None)];
@@ -179,6 +189,8 @@ pub struct Picture {
     pub quad: [[i16; 2]; 4],
     pub uv: [i16; 4],
     pub tex: u32,
+    /// Its colour (the data's +4 says where).
+    pub rgba: Option<[u8; 4]>,
 }
 
 impl Picture {
@@ -186,11 +198,32 @@ impl Picture {
     pub fn read(d: &[u8]) -> Option<Picture> {
         let s = |at: usize| d.get(at..at + 2).map(|b| i16::from_le_bytes([b[0], b[1]]));
         let tex = u32::from_le_bytes(d.get(0x10..0x14)?.try_into().ok()?);
+        let colour_at = u32::from_le_bytes(d.get(4..8)?.try_into().ok()?) as usize;
         Some(Picture {
             quad: [[s(0x20)?, s(0x22)?], [s(0x24)?, s(0x26)?], [s(0x28)?, s(0x2a)?], [s(0x2c)?, s(0x2e)?]],
             uv: [s(0x30)?, s(0x32)?, s(0x34)?, s(0x36)?],
             tex,
+            rgba: d.get(colour_at..colour_at + 4).and_then(|c| c.try_into().ok()),
         })
+    }
+
+    /// DrawProfileMenu's fix of the one picture drawn 160 wide (sphe001 / ussphe001; the game writes it into
+    /// the file as loaded, so it stays for the rest of the run): its right side to 180, its bottom to 186.
+    pub fn needs_fix(&self) -> bool {
+        self.quad[1][0] == 0xa0
+    }
+
+    pub fn fixed(mut self) -> Picture {
+        self.quad[1][0] = 0xb4;
+        self.quad[2][1] = 0xba;
+        self.quad[3] = [0xb4, 0xba];
+        self
+    }
+
+    /// Its size in pixels (+0xf834: the bottom-right corner less the top-left, / 16).
+    pub fn size(&self) -> (i16, i16) {
+        let d = |a: i16, b: i16| ((i32::from(a) - i32::from(b)) >> 4) as i16;
+        (d(self.quad[3][0], self.quad[0][0]), d(self.quad[3][1], self.quad[0][1]))
     }
 
     /// The UVs of its corners (1/4096 units).
@@ -582,5 +615,362 @@ pub fn link(b: &mut Buffers, line: &[LinePoint], look: LinkLook) {
                 );
             }
         }
+    }
+}
+
+/// An omd model as the dots use it (op1_md_draw_eiabm_sphe in the remaster: a quad, not the model): its first
+/// primitive's three vertex colours and the two vertices that make the quad's corners.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DotModel {
+    pub colours: [[u8; 4]; 3],
+    pub v0: [i16; 2],
+    pub v1: [i16; 2],
+}
+
+impl DotModel {
+    /// +4 the primitive (+0x10 colours, +0x1e / +0x20 the vertices' indices), +8 the vertices (6 bytes each).
+    pub fn read(d: &[u8]) -> Option<DotModel> {
+        let u32_at = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        let (prim, verts) = (u32_at(4)?, u32_at(8)?);
+        let c = |k: usize| -> Option<[u8; 4]> { d.get(prim + 0x10 + k * 4..prim + 0x14 + k * 4)?.try_into().ok() };
+        let v = |i: usize| -> Option<[i16; 2]> {
+            let at = verts + i * 6;
+            Some([i16::from_le_bytes([*d.get(at)?, *d.get(at + 1)?]), i16::from_le_bytes([*d.get(at + 2)?, *d.get(at + 3)?])])
+        };
+        Some(DotModel {
+            colours: [c(0)?, c(1)?, c(2)?],
+            v0: v(usize::from(*d.get(prim + 0x1e)?))?,
+            v1: v(usize::from(*d.get(prim + 0x20)?))?,
+        })
+    }
+}
+
+/// A dot's look (the parameter block op1_md_draw_eiabm_sphe reads): its colour (none: hidden) and depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dot {
+    pub center: [f32; 2],
+    pub scale: f32,
+    pub rgba: [u8; 4],
+    pub z: f32,
+}
+
+/// The dots' kind and slots: node · 7 + character.
+pub const DOTS: usize = 7;
+
+/// op1_md_draw_eiabm_sphe (the remaster's half): the dot as a quad in its slot of kind 7 (−10000 away when its
+/// alpha is 0); the corners from the model's two vertices scaled for the screen (1920 × 1080 over 512 × 416).
+pub fn dot(b: &mut Buffers, model: &DotModel, slot: usize, d: &Dot) {
+    let m = &mut b.kinds[7][0];
+    if m.verts.len() < (slot + 1) * 4 {
+        m.verts.resize((slot + 1) * 4, Vertex { pos: [0.0; 3], color: [0.0; 4], uv: [0.0; 2] });
+        while m.indices.len() < (slot + 1) * 6 {
+            let q = (m.indices.len() / 6 * 4) as u16;
+            m.indices.extend([q, q + 1, q + 2, q + 2, q + 1, q + 3]);
+        }
+    }
+    let k = 0.007_812_5f32;
+    let tint = d.rgba.map(|c| f32::from(c) * k);
+    let colour = |c: [u8; 4]| -> [f32; 4] { std::array::from_fn(|i| f32::from(c[i]) * tint[i] / 255.0) };
+    let cs = [colour(model.colours[0]), colour(model.colours[1]), colour(model.colours[2]), colour(model.colours[2])];
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let (kx, ky) = (w * 0.001_953_125, h / 416.0);
+    let sy = if d.scale == 0.0 { 1.0 } else { d.scale };
+    let sx = (ky * 4.0 * sy) / (kx * 3.0);
+    let (hx, hy) = (w * 0.5, h * 0.5);
+    let corner = |sign: f32, v: [i16; 2]| -> [f32; 3] {
+        if d.rgba[3] == 0 {
+            return [-10000.0, -10000.0, d.z];
+        }
+        [
+            kx * (d.center[0] + sign * f32::from(v[0]) * sx) - hx,
+            ky * (d.center[1] + sign * f32::from(v[1]) * sy) - hy,
+            d.z,
+        ]
+    };
+    let ps = [corner(1.0, model.v0), corner(-1.0, model.v1), corner(1.0, model.v1), corner(-1.0, model.v0)];
+    for (i, (p, c)) in ps.into_iter().zip(cs).enumerate() {
+        m.verts[slot * 4 + i] = Vertex { pos: p, color: c, uv: [0.0, 0.0] };
+    }
+}
+
+/// The colours of the dots (DAT c8659c activated, c86644 not), by character.
+pub const DOT_ON: [[u8; 4]; 7] = [
+    [0x30, 0x90, 0xc0, 0x80],
+    [0x90, 0x90, 0xc0, 0x80],
+    [0xc0, 0x30, 0x00, 0x80],
+    [0x30, 0x30, 0xc0, 0x80],
+    [0xc0, 0x90, 0x30, 0x80],
+    [0x90, 0x30, 0xc0, 0x80],
+    [0x30, 0xc0, 0x30, 0x80],
+];
+pub const DOT_OFF: [[u8; 4]; 7] = [
+    [0x1e, 0x2b, 0x31, 0x80],
+    [0x2b, 0x2b, 0x31, 0x80],
+    [0x31, 0x1e, 0x18, 0x80],
+    [0x1e, 0x1e, 0x31, 0x80],
+    [0x31, 0x2b, 0x1e, 0x80],
+    [0x2b, 0x1e, 0x31, 0x80],
+    [0x1e, 0x31, 0x1e, 0x80],
+];
+
+/// The activated dots' pulse (a505e0 / a50ed0 / a50b50): 0x6c − trunc(−96 · 0.15 · sin(phase)).
+pub fn dot_brightness(order: u16, frames: u32) -> u8 {
+    let s = crate::traced_tables::sine()[(((frames << 11).wrapping_add(u32::from(order)) as i32 >> 4) & 0xfff) as usize];
+    let v = (-96.0 * (f64::from(0.15f32) * f64::from(s))) as i32;
+    (0x6c - v) as u8
+}
+
+/// A grid point through the fixed projection, in the 2D layer's frame (the matrix's place over its w).
+pub fn project_menu(x: f32, y: f32) -> [f32; 2] {
+    project_menu_z(x, y, 0.0)
+}
+
+/// The same at height `z` (w = z + 512).
+pub fn project_menu_z(x: f32, y: f32, z: f32) -> [f32; 2] {
+    let ay = f32::from_bits(0x3f8a_aaab);
+    let w = f64::from(z) + 512.0;
+    let px = 512.0 * f64::from(x) + 2048.0 * w;
+    let py = f64::from(512.0 * ay) * f64::from(y) + 2048.0 * w;
+    [((px / w) - 2048.0 + 256.0) as f32, ((py / w) - 2048.0 + 208.0) as f32]
+}
+
+/// a5b230: a panel's seven dot places round it (its picture's half width + 3 away, a seventh of a turn apart);
+/// none (0x1000) for a panel that raises nothing or is a lock.
+pub fn ring(width: i16, raises: u16) -> Option<[[i16; 2]; 7]> {
+    if raises == 0 || raises & 0x8000 != 0 {
+        return None;
+    }
+    let r = (f64::from(width >> 1) + 3.0) as f32;
+    let sine = crate::traced_tables::sine();
+    let mut a = 0.0f32;
+    let mut out = [[0i16; 2]; 7];
+    for o in out.iter_mut() {
+        let k = a as i32;
+        let s = sine[((k >> 4) & 0xfff) as usize];
+        let c = sine[(((k + 0x4000) >> 4) & 0xfff) as usize];
+        *o = [(f64::from(s) * f64::from(r)) as i32 as i16, ((f64::from(c) * f64::from(r)) as i32 as i16).wrapping_neg()];
+        a = (f64::from(a) + 9_362.286_132_812_5) as f32;
+    }
+    Some(out)
+}
+
+/// 684b00: a PS2 texture page's UVs in the node pictures' sheet (kind 3's first sub-mesh); any other page (0, 0).
+fn sheet_uv(page: u32, u: f32, v: f32) -> (f32, f32) {
+    match page {
+        0x3700 => (u * 0.5, v * 0.25),
+        0x3720 => (u * 0.5, v * 0.25 + 0.25),
+        0x3740 => (u * 0.5 + 0.5, v * 0.25),
+        0x3760 => (u * 0.5, v * 0.5 + 0.5),
+        0x37a0 => (u * 0.5 + 0.5, v * 0.5 + 0.5),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Where DrawProfileMenu puts a picture: its matrix's place over w in the 2D layer's frame, and its +0x2c (0: 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    pub center: [f32; 2],
+    pub scale: f32,
+}
+
+/// DrawProfileMenu (7f49e0): an an2 picture as a quad at `place` (its corners / 15, x narrowed for the screen),
+/// its colour times `tint` / 128 (alpha / 128 again), z 1; the UVs moved into the node pictures' sheet when
+/// `sheet`.
+pub fn sprite(p: &Picture, place: Place, tint: [u8; 4], sheet: bool) -> [Vertex; 4] {
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let (kx, ky) = (w * 0.001_953_125, h / 416.0);
+    let sy = if place.scale == 0.0 { 1.0 } else { place.scale };
+    let sx = (ky * 4.0 * sy) / (kx * 3.0);
+    let (hx, hy) = (w * 0.5, h * 0.5);
+    let pic = p.rgba.unwrap_or_else(|| {
+        log::error!("GAP: a sphere grid picture has no colour");
+        [0; 4]
+    });
+    let k = 0.007_812_5f32;
+    let c = |i: usize| f32::from(pic[i]) * f32::from(tint[i]) * k;
+    let color = [c(0) / 255.0, c(1) / 255.0, c(2) / 255.0, c(3) * k];
+    let q = 0.000_244_140_62f32;
+    let u0 = f32::from(p.uv[0]) * q;
+    let v0 = 1.0 - f32::from(p.uv[1]) * q;
+    let u1 = f32::from(p.uv[2]) * q + u0;
+    let v1 = v0 - f32::from(p.uv[3]) * q;
+    let uvs = [(u0, v0), (u1, v0), (u0, v1), (u1, v1)];
+    let page = p.tex & 0x3fff;
+    std::array::from_fn(|i| {
+        let [ax, ay] = p.quad[i];
+        let x = kx * (place.center[0] + (sx * f32::from(ax)) / 15.0) - hx;
+        let y = ky * (place.center[1] + (f32::from(ay) * sy) / 15.0) - hy;
+        let (u, v) = if sheet { sheet_uv(page, uvs[i].0, uvs[i].1) } else { uvs[i] };
+        Vertex { pos: [x, y, 1.0], color, uv: [u, v] }
+    })
+}
+
+impl Buffers {
+    /// A quad's indices on a sub-mesh's vertex count, the count up by four (`verts` written there, else the
+    /// vertices left as they were: here zeros).
+    pub fn append_quad(&mut self, kind: usize, sub: usize, verts: Option<[Vertex; 4]>) {
+        let m = &mut self.kinds[kind][sub];
+        let base = m.verts.len() as u16;
+        m.indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+        m.verts.extend(verts.unwrap_or([Vertex { pos: [0.0; 3], color: [0.0; 4], uv: [0.0; 2] }; 4]));
+    }
+
+    /// A quad's vertices into slot `slot` of a sub-mesh (its indices as they are).
+    pub fn set_quad(&mut self, kind: usize, sub: usize, slot: usize, verts: [Vertex; 4]) {
+        let m = &mut self.kinds[kind][sub];
+        match m.verts.get_mut(slot * 4..slot * 4 + 4) {
+            Some(v) => v.copy_from_slice(&verts),
+            None => log::error!("GAP: the sphere grid's kind {kind} has no quad {slot} to write"),
+        }
+    }
+}
+
+/// The light a lit model gets (a657c0 with flag 0x40): the model's own matrix (row-vector, 16 floats: its rows'
+/// directions normalised turn the normals), the grid's four lights (+0x11520: place, strength), their colours
+/// (+0x11560, a row each) and the strength of it all / 128 (the parameter block's +0x4d).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lighting {
+    pub local: [f32; 16],
+    pub lights: [[f32; 4]; 4],
+    pub colours: [[f32; 4]; 4],
+    pub strength: u8,
+}
+
+/// How a657c0 draws a model: at `place` (its x, y times the scale, x narrowed for the screen), its colours times
+/// `tint` / 128, at depth `z`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelDraw {
+    pub place: Place,
+    pub tint: [u8; 4],
+    pub z: f32,
+    pub lit: Option<Lighting>,
+}
+
+/// FFXVu0ApplyMatrix: a row vector through a matrix (out[i] = Σ v[j] · m[j][i]).
+fn apply(m: &[f32; 16], v: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i] * v[3])
+}
+
+/// The lit colour of one vertex (a657c0's light block): the four lights' pull on the turned normal (each light's
+/// way over its distance squared, times its strength), none below 0, through the colours, none below 0, times
+/// the strength / 128.
+fn light_vertex(l: &Lighting, pos: [i16; 3], normal: [i16; 3]) -> [f32; 3] {
+    let p = apply(&l.local, [f32::from(pos[0]), f32::from(pos[1]), f32::from(pos[2]), 1.0]);
+    // The model's turn: its rows normalised (the place row as it is).
+    let mut turn = [0.0f32; 16];
+    for j in 0..3 {
+        let r = &l.local[j * 4..j * 4 + 4];
+        let inv = 1.0 / ((f64::from(r[0] * r[0] + r[1] * r[1] + r[2] * r[2])).sqrt() as f32);
+        turn[j * 4..j * 4 + 4].copy_from_slice(&[inv * r[0], inv * r[1], inv * r[2], r[3]]);
+    }
+    let pull: [[f32; 4]; 4] = std::array::from_fn(|c| {
+        let li = l.lights[c];
+        let (dx, dy, dz) = (li[0] - p[0], li[1] - p[1], li[2] - p[2]);
+        let q = dz * dz + dy * dy + dx * dx + 0.0;
+        [(li[3] * dx) / q, (dy * li[3]) / q, (dz * li[3]) / q, 0.0]
+    });
+    let mut m = [0.0f32; 16];
+    for j in 0..3 {
+        for (c, t) in pull.iter().enumerate() {
+            m[j * 4 + c] = turn[j * 4 + 2] * t[2] + t[0] * turn[j * 4] + t[1] * turn[j * 4 + 1];
+        }
+    }
+    m[12..16].copy_from_slice(&l.local[12..16]);
+    let k = 0.000_244_140_62f32;
+    let n = [f32::from(normal[0]) * k, f32::from(normal[1]) * k, f32::from(normal[2]) * k, 0.0];
+    let each = apply(&m, n).map(|v| v.max(0.0));
+    let mut colours = [0.0f32; 16];
+    for (c, row) in l.colours.iter().enumerate() {
+        colours[c * 4..c * 4 + 4].copy_from_slice(row);
+    }
+    let s = f32::from(l.strength) * 0.007_812_5;
+    let out = apply(&colours, each).map(|v| v.max(0.0) * s);
+    [out[0], out[1], out[2]]
+}
+
+/// a657c0: an omd model into a kind's first sub-mesh ("NoTexture"): +4 its groups (a 16-byte head: +1 the
+/// primitives' kind, +2 how many), +8 its vertices (x, y, z: 6 bytes), +0xc its normals (the same, / 4096), +0x10
+/// how many primitives in all. Kinds 0 / 1 triangles (20 / 28 bytes: three colours, three vertices; 1 three
+/// normals and lit), 4 / 5 quads (24 / 32 bytes: four colours, four vertices; 5 four normals and lit); 2, 3, 6, 7
+/// passed over (32, 40, 40, 48 bytes). Positions are x, y only, flat at `z`.
+pub fn model(b: &mut Buffers, kind: usize, d: &[u8], m: &ModelDraw) {
+    let u32_at = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let (Some(groups), Some(verts), Some(normals), Some(total)) = (u32_at(4), u32_at(8), u32_at(0xc), u16_at(0x10))
+    else {
+        log::error!("GAP: a sphere grid model's head did not read");
+        return;
+    };
+    let vec3 = |table: usize, i: u16| -> [i16; 3] {
+        let at = table + usize::from(i) * 6;
+        let s = |o: usize| d.get(at + o..at + o + 2).map_or(0, |b| i16::from_le_bytes([b[0], b[1]]));
+        [s(0), s(2), s(4)]
+    };
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let (kx, ky) = (w * 0.001_953_125, h / 416.0);
+    let sy = if m.place.scale == 0.0 { 1.0 } else { m.place.scale };
+    let sx = (ky * 4.0 * sy) / (kx * 3.0);
+    let (hx, hy) = (w * 0.5, h * 0.5);
+    let tint = m.tint.map(|c| f32::from(c) * 0.007_812_5);
+    let lit = m.lit;
+    let mut left = i32::from(total as i16);
+    let mut at = groups;
+    let mesh = &mut b.kinds[kind][0];
+    while left > 0 {
+        let (Some(&kind_of), Some(count)) = (d.get(at + 1), u16_at(at + 2)) else {
+            log::error!("GAP: a sphere grid model's group at {at:#x} did not read");
+            return;
+        };
+        let count = count as i16;
+        let mut p = at + 0x10;
+        let (corners, stride, lit_kind): (usize, usize, bool) = match kind_of {
+            0 => (3, 0x14, false),
+            1 => (3, 0x1c, true),
+            4 => (4, 0x18, false),
+            5 => (4, 0x20, true),
+            2 => (0, 0x20, false),
+            3 | 6 => (0, 0x28, false),
+            7 => (0, 0x30, false),
+            _ => {
+                log::error!("GAP: a sphere grid model has primitives of kind {kind_of}");
+                return;
+            }
+        };
+        for _ in 0..count.max(0) {
+            if corners > 0 {
+                let base = mesh.verts.len() as u16;
+                let idx_at = p + corners * 4;
+                for c in 0..corners {
+                    let vi = u16_at(idx_at + c * 2).unwrap_or(0);
+                    let v = vec3(verts, vi);
+                    let col = d.get(p + c * 4..p + c * 4 + 4).unwrap_or(&[0; 4]);
+                    let mut colour: [f32; 4] = std::array::from_fn(|i| f32::from(col[i]) * tint[i]);
+                    if lit_kind && let Some(l) = &lit {
+                        let n = vec3(normals, u16_at(idx_at + 8 + c * 2).unwrap_or(0));
+                        let light = light_vertex(l, v, n);
+                        for i in 0..3 {
+                            colour[i] *= light[i];
+                        }
+                    }
+                    mesh.verts.push(Vertex {
+                        pos: [
+                            kx * (m.place.center[0] + f32::from(v[0]) * sx) - hx,
+                            ky * (m.place.center[1] + sy * f32::from(v[1])) - hy,
+                            m.z,
+                        ],
+                        color: colour.map(|c| c / 255.0),
+                        uv: [0.0, 0.0],
+                    });
+                }
+                if corners == 3 {
+                    mesh.indices.extend([base, base + 1, base + 2]);
+                } else {
+                    mesh.indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+                }
+            }
+            p += stride;
+        }
+        left -= i32::from(count);
+        at = p;
     }
 }
