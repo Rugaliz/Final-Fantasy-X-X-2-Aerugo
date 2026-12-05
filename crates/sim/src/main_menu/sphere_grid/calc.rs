@@ -170,7 +170,9 @@ impl SphereGrid {
             if self.zoom > 0.375 && self.far < 1 {
                 self.far = 2;
             }
-            self.changed = true;
+            if self.links_dirty == 0 {
+                self.links_dirty = 1;
+            }
         }
     }
 
@@ -410,7 +412,7 @@ impl SphereGrid {
         if self.prev_chr == self.chr {
             self.chr_turn = 0;
         } else {
-            self.changed = true;
+            self.links_dirty = 1;
             self.changed_node = -1;
             f.play(sound::BACK);
         }
@@ -755,7 +757,7 @@ impl SphereGrid {
             for l in self.layout.links.iter_mut() {
                 if l.marks & 8 != 0 {
                     l.travelled &= !(1 << chr);
-                    self.changed = true;
+                    self.links_dirty = 1;
                 }
             }
             let who = self.anim.chr;
@@ -805,9 +807,12 @@ impl SphereGrid {
         let chr = self.anim.chr;
         let ti = usize::from(chr) & 7;
         self.anim.t += self.anim.speed;
-        self.changed = true;
+        if self.links_dirty == 0 {
+            self.links_dirty = 1;
+        }
         let mut to = self.node_pos(self.anim.at);
         while self.anim.t >= 1.0 {
+            self.travelled_link = None;
             if self.anim.at == self.anim.target {
                 return self.arrive(ti, to);
             }
@@ -822,6 +827,7 @@ impl SphereGrid {
                 if l.travelled & (1 << chr) == 0 {
                     l.travelled |= 1 << chr;
                     l.marks |= 8;
+                    self.travelled_link = Some(k);
                 }
             }
             self.tokens[ti].node = next;
@@ -1021,7 +1027,9 @@ impl SphereGrid {
             f.out.push(GridAsk::Recompute);
             self.layout.nodes[usize::from(n)].panel = self.anim.phase;
             self.changed_node = i32::from(n);
-            self.changed = true;
+            // (The line buffer from its start, a5a800: the links' lines again.)
+            self.lines = super::hd::lines(&self.layout, &|n| self.line_radius(n));
+            self.links_dirty = 1;
         }
         self.anim.frames = self.anim.frames.wrapping_add(1);
         if !self.effect_running() {

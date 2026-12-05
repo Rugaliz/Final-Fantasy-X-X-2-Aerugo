@@ -75,6 +75,7 @@ struct Session {
     phyre: crate::phyre::field::FieldRenderer,
     /// The 2D layer (message windows) and the base font it lays text out with.
     ui: crate::phyre::ui::UiRenderer,
+    grid: crate::phyre::sphere_grid::GridRenderer,
     font: Option<Option<aerugo_formats::ftc::Ftc>>,
 }
 
@@ -586,6 +587,7 @@ impl FieldView {
             notes,
             phyre,
             ui: Default::default(),
+            grid: Default::default(),
             font: None,
             snapshot: None,
             captures_seen: 0,
@@ -2056,6 +2058,10 @@ impl FieldView {
                         &mut frame,
                     );
                     drawn_windows = drawn;
+                    // The Sphere Grid (the layer manager's lists, DrawMiniMap 652a10), over the 2D layer.
+                    if let Some(g) = layer2d.main_menu.as_ref().and_then(|m| m.sphere_grid.as_ref()) {
+                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, &mut frame);
+                    }
                 }
             }
             // AERUGO_FRAME_DUMP=<file>: the frame is written in the oracle's capture form whenever the file does not

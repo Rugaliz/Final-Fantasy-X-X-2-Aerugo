@@ -943,6 +943,8 @@ impl MainMenu {
         let input = sphere_grid::calc::Input { held: self.pad.held, stick: self.stick };
         let mut f = sphere_grid::calc::Frame { t, save, party: &mut self.party, choosable, out: &mut asks };
         g.update(&mut f, input, reads_done, menu.narrow, &texts, &command_name);
+        // 8e2720 (the module's draw, after the frame's updates): the grid's picture built or moved on.
+        g.draw_frame(&menu.sphere_grid);
         for a in asks {
             match a {
                 sphere_grid::GridAsk::Play(n) => out.push(Ask::Play(n)),
@@ -1250,6 +1252,7 @@ impl MainMenu {
                 Some(m.view(&t, menu.arms_text.as_ref(), save, &self.party, self.choosable()))
             }),
             top_closed: self.top_closed,
+            sphere_grid: self.sphere_grid.as_ref().and_then(|g| g.view()),
             overdrive: self.overdrive.as_ref().and_then(|m| {
                 Some(m.view(overdrive::Tables { menu: menu?, battle: tables? }, &self.party, save))
             }),
@@ -1346,6 +1349,7 @@ pub struct MainMenuView {
     pub config: Option<config::ConfigView>,
     pub overdrive: Option<overdrive::OverdriveView>,
     pub top_closed: bool,
+    pub sphere_grid: Option<sphere_grid::GridView>,
 }
 
 #[cfg(test)]

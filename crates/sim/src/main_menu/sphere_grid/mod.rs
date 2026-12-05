@@ -9,6 +9,7 @@
 //! teleport).
 
 pub mod calc;
+pub mod hd;
 pub mod layout;
 pub mod pad;
 pub mod rules;
@@ -157,10 +158,10 @@ impl Data {
         }
     }
 
-    /// A file's data (its +0x10 is where the data starts).
+    /// A file's data (its +0x10, a 16-bit word, is where the data starts).
     pub fn file_data(&self, i: usize) -> Option<&[u8]> {
         let f = self.files.get(i)?.as_deref()?;
-        let at = f.get(0x10..0x14).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)?;
+        let at = f.get(0x10..0x12).map(|b| i16::from_le_bytes([b[0], b[1]]) as usize)?;
         f.get(at..)
     }
 
@@ -405,14 +406,23 @@ pub struct SphereGrid {
     pub frames: u32,
     pub frames_b: i32,
     pub frames_c: i32,
+    /// +0x115f8: the link the walk has just travelled.
+    pub travelled_link: Option<usize>,
     /// +0x116a8 the node just changed (−1 a character changed, −2 none), +0x116ac changed, +0x116b0 the far
     /// view (2 near, −2 far).
     pub changed_node: i32,
-    pub changed: bool,
+    pub links_dirty: u8,
     pub far: i32,
     /// The effect under way ([1a8607e], dna.pdt's part): its kind.
     pub effect: Option<u8>,
     pub windows: Vec<Window>,
+    /// The remaster's buffers ([ccc838]) and the lattice the ground is built on (+0x116c0) with its cells
+    /// (+0x12e60).
+    pub hd: hd::Buffers,
+    /// The links' lines (the buffer at +0x11668, a5a800).
+    pub lines: Vec<Vec<hd::LinePoint>>,
+    pub lattice: Vec<[i32; 2]>,
+    pub cells: Vec<bool>,
     /// +0x2700 the window that has the pad, +0x2704 who hears it.
     pub current: Option<usize>,
     pub answer: Answer,
@@ -481,10 +491,15 @@ impl SphereGrid {
             frames_b: 0,
             frames_c: 0,
             changed_node: -2,
-            changed: false,
+            links_dirty: 0,
+            travelled_link: None,
             far: 0,
             effect: None,
             windows: Vec::new(),
+            hd: hd::Buffers::new(0),
+            lines: Vec::new(),
+            lattice: Vec::new(),
+            cells: Vec::new(),
             current: None,
             answer: Answer::Command,
         }
@@ -506,6 +521,13 @@ impl SphereGrid {
         let p = self.layout.nodes.get(usize::from(n)).map_or(NONE, |n| n.panel);
         let w = self.panel_sizes.get(usize::from(p)).map_or(0, |s| s.0);
         f32::from(w >> 1) + 3.0
+    }
+
+    /// a5b4c0: a node's picture's half width (whole units).
+    fn line_radius(&self, n: u16) -> f32 {
+        let p = self.layout.nodes.get(usize::from(n)).map_or(NONE, |n| n.panel);
+        let w = self.panel_sizes.get(usize::from(p)).map_or(0, |s| s.0);
+        (i32::from(w) / 2) as f32
     }
 
     /// The characters' nodes (abmap_get_chr_point).
@@ -611,6 +633,7 @@ impl SphereGrid {
         self.cursor = self.node_pos(self.cursor_node);
         self.cursor_radius = self.node_radius(self.cursor_node);
         self.camera_target = self.cursor;
+        self.lines = hd::lines(&self.layout, &|n| self.line_radius(n));
         self.setup_windows(save, t, texts, command_name);
     }
 
@@ -786,6 +809,58 @@ impl SphereGrid {
                 w.add(Vec::new(), u32::from(id));
             }
         }
+    }
+}
+
+/// What the renderer draws of the grid: the buffers and the cameras' inputs (66ca60: the turn's sine and cosine,
+/// the camera's place, the zoom).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GridView {
+    pub hd: hd::Buffers,
+    pub sin: f32,
+    pub cos: f32,
+    pub camera: [f32; 2],
+    pub zoom: f32,
+}
+
+impl SphereGrid {
+    pub fn view(&self) -> Option<GridView> {
+        if self.state == 0 {
+            return None;
+        }
+        let sine = crate::traced_tables::sine();
+        let t = self.turn;
+        Some(GridView {
+            hd: self.hd.clone(),
+            sin: sine[((t >> 4) & 0xfff) as usize],
+            cos: sine[(((t + 0x4000) >> 4) & 0xfff) as usize],
+            camera: [self.camera[0], self.camera[1]],
+            zoom: self.zoom,
+        })
+    }
+
+    /// The grid's draw (8e2720 → a54560): its first draw builds the picture (a54660), the others move what moves
+    /// (a545a0); the jobs' rebuilds come first.
+    pub fn draw_frame(&mut self, data: &Data) {
+        if self.state == 0 || self.first_frame {
+            return;
+        }
+        if self.first_draw {
+            self.first_draw = false;
+            // a47630 / a497b0 / a49f10 / a4b260.
+            self.lattice = hd::lattice();
+            self.cells = vec![true; hd::CELLS.0 * hd::CELLS.1];
+            self.hd = hd::Buffers::new(self.texture_set);
+            hd::backdrop(&mut self.hd, (1920.0, 1080.0));
+            hd::ground(&mut self.hd, &self.lattice, &self.cells);
+            // a4ce20: the clusters' pictures (maho00–07, files 6–13).
+            let pictures: Vec<Option<hd::Picture>> =
+                (0..8).map(|k| data.file_data(6 + k).and_then(hd::Picture::read)).collect();
+            hd::clusters(&mut self.hd, &self.layout.clusters, &pictures);
+            hd::wave(&mut self.hd, &self.lattice, &self.cells, self.frames);
+            return;
+        }
+        hd::wave_frame(&mut self.hd, self.frames);
     }
 }
 

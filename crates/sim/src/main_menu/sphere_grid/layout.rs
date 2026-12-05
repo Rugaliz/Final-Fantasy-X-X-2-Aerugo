@@ -15,6 +15,8 @@ pub const NONE: u16 = 0xffff;
 pub struct Cluster {
     pub x: i16,
     pub y: i16,
+    /// The third word (the cluster's height).
+    pub z: i16,
     /// The kind (its size and picture: 0–7).
     pub kind: u16,
 }
@@ -94,7 +96,12 @@ impl Layout {
         let clusters = (0..nc)
             .map(|i| {
                 let r = at + i * 16;
-                Cluster { x: i16_at(d, r), y: i16_at(d, r + 2), kind: i16_at(d, r + 6) as u16 }
+                Cluster {
+                    x: i16_at(d, r),
+                    y: i16_at(d, r + 2),
+                    z: i16_at(d, r + 4),
+                    kind: i16_at(d, r + 6) as u16,
+                }
             })
             .collect();
         at += nc * 16;
