@@ -95,6 +95,8 @@ impl SphereGrid {
         self.frames_b += 1;
         self.frames_c = (self.frames_c + 1).min(100);
         self.camera_frame();
+        self.chr_levels = super::levels(f.save, self.chr);
+        self.second_face = crate::main_menu::u8_at(f.save, 0xd1) == 1;
         // (eiAbmCalc's end: the tags laid out again when asked.)
         if self.relayout {
             self.relayout_tags();
@@ -414,6 +416,7 @@ impl SphereGrid {
             self.set_light();
             return;
         }
+        self.face_frame = 0;
         self.prev_chr = self.chr;
         self.chr = f.party.at(f.party.current as i32);
         if self.prev_chr == self.chr {

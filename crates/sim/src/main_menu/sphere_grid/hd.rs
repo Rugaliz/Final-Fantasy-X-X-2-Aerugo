@@ -90,7 +90,8 @@ impl Buffers {
         kinds[3] = vec![mesh(Some(sheet)), mesh(Some(marks))];
         kinds[4] = vec![mesh(None)];
         kinds[5] = vec![mesh(t("12288_19"))];
-        kinds[6] = vec![mesh(t("12288_19")), mesh(None), mesh(None), mesh(None)];
+        let menu = |n: &str| Some(format!("ffx_data/gamedata/ps3data/menu/d3d11/{n}.dds.phyre"));
+        kinds[6] = vec![mesh(t("12288_19")), mesh(menu("icon")), mesh(menu("face_ply")), mesh(menu("keyboard_icon"))];
         kinds[7] = vec![mesh(None)];
         kinds[8] = vec![mesh(None)];
         kinds[9] = vec![mesh(t("lines"))];

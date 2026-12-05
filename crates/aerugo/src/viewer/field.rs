@@ -2069,7 +2069,15 @@ impl FieldView {
                             f.text_shadowed_alpha(&mut names, &l.name, l.at, 0, 0.78, l.alpha);
                         }
                         s.ui.draw(vfs, renderer, &mut s.phyre.programs, &names, lang.code(), px, area, &mut frame);
-                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 11..15, &mut frame);
+                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 11..13, &mut frame);
+                        // The other texts (the font's layer 0xe), after kind 6.
+                        let mut texts = aerugo_sim::ui2d::Canvas::in_window(px, area);
+                        for t in &g.texts {
+                            let x = if t.right { t.at[0] - f.width(&t.bytes, t.scale) } else { t.at[0] };
+                            f.text_shadowed_alpha(&mut texts, &t.bytes, [x, t.at[1]], 0, t.scale, t.alpha);
+                        }
+                        s.ui.draw(vfs, renderer, &mut s.phyre.programs, &texts, lang.code(), px, area, &mut frame);
+                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 13..15, &mut frame);
                     }
                 }
             }

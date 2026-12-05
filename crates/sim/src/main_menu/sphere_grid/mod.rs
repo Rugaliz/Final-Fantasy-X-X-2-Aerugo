@@ -14,6 +14,7 @@ pub mod labels;
 pub mod layout;
 pub mod pad;
 pub mod rules;
+pub mod side;
 pub mod windows;
 
 use aerugo_formats::KernelTable;
@@ -362,7 +363,7 @@ impl std::fmt::Debug for Tables<'_> {
 const SAVE_GRID: usize = 0x21ec;
 
 /// A character record's sphere levels (+0x3b) and the levels used (+0x3c).
-fn levels(save: &[u8], chr: u8) -> u8 {
+pub(super) fn levels(save: &[u8], chr: u8) -> u8 {
     super::u8_at(save, super::record_at(chr) + 0x3b)
 }
 
@@ -458,8 +459,14 @@ pub struct SphereGrid {
     /// The characters' names (+0x2c, 8ac850) and their widths as the text measures them (8b7130).
     pub names: [Vec<u8>; 7],
     pub name_text_widths: [i32; 7],
-    /// The tags' names this frame (a4b790's text).
+    /// The tags' names this frame (a4b790's text) and the other texts (the side panel's …).
     pub labels: Vec<labels::LabelText>,
+    pub texts: Vec<side::GridText>,
+    /// +0x115bf the portraits' slide frame; the character's sphere levels (7853e0) and whether Rikku's slot shows
+    /// the second face (the save's +0xd1), as the last update read them.
+    pub face_frame: u8,
+    pub chr_levels: u8,
+    pub second_face: bool,
     /// +0x11520 the grid's four lights (place, strength; a5b030 lights only the first, over the character's token),
     /// +0x11560 their colours, +0x115a0 the glow's reach, +0x115a4 the pulse's sine (a47440).
     pub lights: [[f32; 4]; 4],
@@ -561,6 +568,10 @@ impl SphereGrid {
             names: Default::default(),
             name_text_widths: [0; 7],
             labels: Vec::new(),
+            texts: Vec::new(),
+            face_frame: 0,
+            chr_levels: 0,
+            second_face: false,
             lights: [[0.0; 4]; 4],
             light_colours: [[0.0; 4]; 4],
             glow_reach: 0.0,
@@ -914,8 +925,9 @@ impl SphereGrid {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridView {
     pub hd: hd::Buffers,
-    /// The tags' names (drawn after kind 5, in the font's layer 0xd).
+    /// The tags' names (drawn after kind 5, the font's layer 0xd) and the other texts (after kind 6, 0xe).
     pub labels: Vec<labels::LabelText>,
+    pub texts: Vec<side::GridText>,
     pub sin: f32,
     pub cos: f32,
     pub camera: [f32; 2],
@@ -936,6 +948,7 @@ impl SphereGrid {
         Some(GridView {
             hd,
             labels: self.labels.clone(),
+            texts: self.texts.clone(),
             sin: sine[((t >> 4) & 0xfff) as usize],
             cos: sine[(((t + 0x4000) >> 4) & 0xfff) as usize],
             camera: [self.camera[0], self.camera[1]],
@@ -976,6 +989,7 @@ impl SphereGrid {
             self.draw_glows(data);
             self.draw_rings(data);
             self.draw_fade();
+            self.texts = self.draw_side(data.language_type);
             self.labels = self.draw_tags();
             return;
         }
@@ -1033,6 +1047,7 @@ impl SphereGrid {
         // a4ac20.
         hd::wave_frame(&mut self.hd, self.frames);
         self.draw_fade();
+        self.texts = self.draw_side(data.language_type);
         self.labels = self.draw_tags();
         self.changed_node = -2;
     }
