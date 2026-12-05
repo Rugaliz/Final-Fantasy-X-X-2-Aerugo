@@ -8,6 +8,7 @@
 //! - [`LEGEND`]: the legend weapons' ability sets (0215), u16 ability ids, four per set.
 //! - [`KEY_BINDINGS`], [`KEY_SCANCODES`]: the default key bindings and the key numbers' scancodes.
 //! - [`GRID_PROGRAMS`]: the sphere grid's particle program table, by index.
+//! - [`NAME_DEFAULTS`] … [`NAME_GRID_JP`]: the name entry's names, column and grid (name_txt texts).
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
 
@@ -908,4 +909,59 @@ pub const GRID_PROGRAMS: [&str; 32] = [
     "pppParMatrix", "pppDrawMatrix", "pppDrawMatrixFront", "pppKeDMat",
     "pppKeZCrct", "pppKeZCrctShp", "pppDrawMdl3", "pppDrawShapeX",
     "pppKeMdlDtt", "pppKeShpTail2X", "pppVertexAp", "pppVertexApLc",
+];
+
+/// The name entry's names: (name_txt text, most places) for each of 18 (c5a120; Japanese c5a0d8), the save's own
+/// (c5a168; Japanese c5a0d4).
+#[rustfmt::skip]
+pub const NAME_DEFAULTS: [(u16, u16); 18] = [
+    (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8),
+    (0x200d, 8), (0x200d, 8), (0x200e, 8), (0x200f, 8), (0x2010, 8), (0x2011, 8),
+    (0x2012, 8), (0x2013, 8), (0x2014, 8), (0x2015, 8), (0x2016, 8), (0x2017, 8),
+];
+#[rustfmt::skip]
+pub const NAME_DEFAULTS_JP: [(u16, u16); 18] = [
+    (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8), (0x200d, 8),
+    (0x200d, 8), (0x200d, 8), (0x200e, 8), (0x200f, 8), (0x2010, 8), (0x2011, 8),
+    (0x2012, 8), (0x2013, 8), (0x2014, 8), (0x2015, 8), (0x2016, 8), (0x2017, 8),
+];
+pub const SAVE_NAME: (u16, u16) = (0x200d, 10);
+pub const SAVE_NAME_JP: (u16, u16) = (0x200d, 8);
+
+/// The name entry's column: (name_txt text, action: 0–2 a page, 3 confirm, 4 delete, 5 the default name) for a
+/// name (c5a188), the save's (c5a1e4), and in Japanese (c5a19c, c5a1cc).
+pub const NAME_COLUMN: [(u16, u16); 4] = [(0x2000, 0), (0x2003, 3), (0x2004, 4), (0x2005, 5)];
+pub const NAME_COLUMN_SAVE: [(u16, u16); 3] = [(0x2000, 0), (0x2003, 3), (0x2004, 4)];
+pub const NAME_COLUMN_JP: [(u16, u16); 6] =
+    [(0x2000, 0), (0x2001, 1), (0x2002, 2), (0x2003, 3), (0x2004, 4), (0x2005, 5)];
+pub const NAME_COLUMN_JP_SAVE: [(u16, u16); 5] =
+    [(0x2000, 0), (0x2001, 1), (0x2002, 2), (0x2003, 3), (0x2004, 4)];
+
+/// The name entry's grid: name_txt texts, three a row (c5a2c8 US English, c5a288 the other western languages,
+/// c5a260 Korean / Chinese, the three Japanese pages through c5a2f0).
+#[rustfmt::skip]
+pub const NAME_GRID_US: [u16; 18] = [
+    0x2018, 0x2019, 0x201a, 0x201b, 0x201c, 0x201d,
+    0x201e, 0x201f, 0x2020, 0x2021, 0x2022, 0x2023,
+    0x2030, 0x2031, 0x2032, 0x2033, 0x2034, 0x2035,
+];
+#[rustfmt::skip]
+pub const NAME_GRID: [u16; 30] = [
+    0x2018, 0x2019, 0x201a, 0x201b, 0x201c, 0x201d,
+    0x201e, 0x201f, 0x2020, 0x2021, 0x2022, 0x2023,
+    0x2024, 0x2025, 0x2026, 0x2027, 0x2028, 0x2029,
+    0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x202f,
+    0x2030, 0x2031, 0x2032, 0x2033, 0x2034, 0x2035,
+];
+#[rustfmt::skip]
+pub const NAME_GRID_ASIAN: [u16; 18] = [
+    0x203c, 0x203d, 0x203e, 0x203f, 0x2040, 0x2041,
+    0x2048, 0x2049, 0x204a, 0x204b, 0x204c, 0x204d,
+    0x2042, 0x2043, 0x2044, 0x2045, 0x2046, 0x2047,
+];
+#[rustfmt::skip]
+pub const NAME_GRID_JP: [&[u16]; 3] = [
+    &[0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x202f, 0x2030, 0x2031, 0x2032, 0x2033, 0x2034, 0x2035, 0x2036, 0x2037, 0x2038, 0x2039, 0x203a, 0x203b],
+    &[0x2018, 0x2019, 0x201a, 0x201b, 0x201c, 0x201d, 0x201e, 0x201f, 0x2020, 0x2021, 0x2022, 0x2023, 0x2024, 0x2025, 0x2026, 0x2027, 0x2028, 0x2029],
+    &[0x203c, 0x203d, 0x203e, 0x203f, 0x2040, 0x2041, 0x2042, 0x2043, 0x2044, 0x2045, 0x2046, 0x2047],
 ];

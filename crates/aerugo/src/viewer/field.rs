@@ -452,7 +452,11 @@ impl FieldView {
     }
 
     /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
-    pub fn set_keys(&mut self, keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>, swap: bool) {
+    pub fn set_keys(
+        &mut self,
+        keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>,
+        swap: bool,
+    ) {
         self.keys.clone_from(keys);
         self.pad_swap = swap;
     }
@@ -747,8 +751,6 @@ impl FieldView {
         egui::Window::new("Menu").collapsible(false).resizable(true).show(ui.ctx(), |ui| {
             let mut event = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let ev = &mut *event;
-            let tables = ev.state.items.clone();
-            let rate = ev.state.shop_rate.unwrap_or(100);
             let image = &mut ev.vm.memory.global[0];
             ui.label(format!("Gil: {}", items::gil(image)));
             match menu_mode::kind(mode) {
@@ -778,63 +780,6 @@ impl FieldView {
                             }
                         }
                     });
-                }
-                menu_mode::ITEM_SHOP => {
-                    let Some(t) = tables else { return };
-                    let variant = items::text_variant(image);
-                    ui.label("Buy");
-                    for id in t.item_shop((mode & 0xFFFF) as u16) {
-                        ui.horizontal(|ui| {
-                            let price = t.item_buy_price(id, rate);
-                            ui.label(format!(
-                                "{} — {price} gil (have {})",
-                                t.item_name(id, variant),
-                                items::item_count(image, id)
-                            ));
-                            if ui.button("Buy").clicked() && !t.buy_item(image, id, 1, rate) {
-                                s.notes.push("cannot buy".into());
-                            }
-                        });
-                    }
-                    ui.separator();
-                    ui.label("Sell");
-                    let held: Vec<u16> = (0..items::ITEM_SLOTS)
-                        .map(|i| {
-                            let at = items::offset::ITEM_IDS + i * 2;
-                            u16::from_le_bytes([image[at], image[at + 1]])
-                        })
-                        .filter(|&id| id != 0xFF && id != 0 && items::item_count(image, id) > 0)
-                        .collect();
-                    for id in held {
-                        ui.horizontal(|ui| {
-                            let price = t.item_sell_price(id);
-                            ui.label(format!(
-                                "{} ×{} — {price} gil",
-                                t.item_name(id, variant),
-                                items::item_count(image, id)
-                            ));
-                            if ui.button("Sell").clicked() {
-                                t.sell_item(image, id, 1);
-                            }
-                        });
-                    }
-                }
-                menu_mode::WEAPON_SHOP => {
-                    let Some(t) = tables else { return };
-                    let variant = items::text_variant(image);
-                    for e in t.weapon_shop((mode & 0xFFFF) as u16) {
-                        ui.horizontal(|ui| {
-                            let name = t.equipment_name(u16::from_le_bytes([e[0], e[1]]), e[4], variant);
-                            let price = t.equipment_buy_price(&e, rate);
-                            ui.label(format!("{name} — {price} gil"));
-                            if ui.button("Buy").clicked() && !t.buy_equipment(image, &e, rate) {
-                                s.notes.push("cannot buy".into());
-                            }
-                        });
-                    }
-                }
-                menu_mode::NAME_ENTRY => {
-                    ui.label("Name entry: the default name is kept.");
                 }
                 _ => {
                     ui.label(format!("Menu {mode:#010x} is not implemented yet."));
@@ -1021,7 +966,16 @@ impl FieldView {
             // AERUGO_INPUT: the scripted buttons of this step, over the keyboard's.
             let scripted = match (&mut self.scripted, &self.session) {
                 (Some(script), Some(s)) => {
-                    let event = s.event();
+                    let mut event = s.event();
+                    // `menu=<mode>@<step>`: the menu asked for once the player has control from that step on.
+                    if let Some((mode, at)) = script.menu
+                        && script.step >= at
+                        && event.state.user_control
+                        && event.state.menu.is_none()
+                    {
+                        event.state.menu = Some(aerugo_sim::field::MenuRequest { mode, open: false });
+                        script.menu = None;
+                    }
                     // Where a scripted run stands, every five seconds (for a run nobody watches).
                     if script.step.is_multiple_of(150) {
                         let st = &event.state;
@@ -1169,7 +1123,12 @@ impl FieldView {
             || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
         // (The results screen and the main menu are the game's own.)
         use aerugo_sim::field::menu_mode;
-        if let Some(mode) = host.open_menu.filter(|&m| m != menu_mode::RESULTS && m != menu_mode::MAIN) {
+        // (The main menu, the results, the shops and the name entry are the game's own screens; the others
+        // stand-ins.)
+        if let Some(mode) = host
+            .open_menu
+            .filter(|&m| m != menu_mode::RESULTS && m != menu_mode::MAIN && !menu_mode::is_module_alone(m))
+        {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
             if self.scripted.is_some()
@@ -2007,7 +1966,8 @@ impl FieldView {
                 if let Some(font) = font.as_ref() {
                     let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
                     let black = !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
-                    let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use, swap: self.pad_swap };
+                    let icons =
+                        aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use, swap: self.pad_swap };
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,
@@ -2050,7 +2010,16 @@ impl FieldView {
                     if let Some(g) = layer2d.main_menu.as_ref().and_then(|m| m.sphere_grid.as_ref()) {
                         // (Its particle effects through the scene's main camera, the field's: PhyreScene's view projection.)
                         let camera = crate::phyre::sphere_grid::EffectCamera { scene: &scene, anisotropy };
-                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 0..11, Some(camera), &mut frame);
+                        s.grid.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            g,
+                            px,
+                            0..11,
+                            Some(camera),
+                            &mut frame,
+                        );
                         // The tags' names (the font's layer 0xd), then the rest.
                         let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
                         let f = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
@@ -2058,7 +2027,16 @@ impl FieldView {
                         for l in &g.labels {
                             f.text_shadowed_alpha(&mut names, &l.name, l.at, 0, 0.78, l.alpha);
                         }
-                        s.ui.draw(vfs, renderer, &mut s.phyre.programs, &names, lang.code(), px, area, &mut frame);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &names,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
                         s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 11..13, None, &mut frame);
                         // The other texts (the font's layer 0xe), after kind 6.
                         let mut texts = aerugo_sim::ui2d::Canvas::in_window(px, area);
@@ -2067,12 +2045,28 @@ impl FieldView {
                             if let Some(c) = t.clip {
                                 texts.set_scissor(c[0], c[1], c[2] - c[0], c[3] - c[1]);
                             }
-                            f.text_shadowed_alpha(&mut texts, &t.bytes, [x, t.at[1]], t.colour, t.scale, t.alpha);
+                            f.text_shadowed_alpha(
+                                &mut texts,
+                                &t.bytes,
+                                [x, t.at[1]],
+                                t.colour,
+                                t.scale,
+                                t.alpha,
+                            );
                             if t.clip.is_some() {
                                 texts.set_window_scissor();
                             }
                         }
-                        s.ui.draw(vfs, renderer, &mut s.phyre.programs, &texts, lang.code(), px, area, &mut frame);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &texts,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
                         s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 13..15, None, &mut frame);
                     }
                 }
@@ -2525,7 +2519,8 @@ impl BattleKeys {
 /// `^` / `V` the menus' up and down, `[` / `]` L1 / R1; a button is
 /// pressed on the first step and held to the last), `auto=<n>` (confirm pressed every n steps, not on the
 /// title) or `title=<n>` / `title=<n>d` (once the title's choice has been up n steps: confirm, after a push
-/// down with `d` — New Game). Steps count from the view's start.
+/// down with `d` — New Game), `menu=<mode>@<step>` (the menu of that mode, hexadecimal, asked for once the
+/// player has control from that step on: shops, name entry). Steps count from the view's start.
 ///
 /// With `AERUGO_WALK_MAP` = `a,b` and `AERUGO_WALK` = `route a|route b`, the player walks a route while it has
 /// control in an event whose path contains the map's name: waypoints `x,z` separated by `;`, or
@@ -2539,6 +2534,8 @@ struct ScriptedInput {
     /// `title`: the steps to wait on the title, whether to push down first, and the steps it has been up.
     title: Option<(u32, bool)>,
     title_up: u32,
+    /// `menu`: the mode to ask for and the step from which.
+    menu: Option<(u32, u32)>,
     /// The routes by map name, the event the walk is in, its next waypoint and the steps left to stay.
     routes: Vec<(String, Vec<[f32; 5]>)>,
     walking_in: String,
@@ -2563,6 +2560,9 @@ impl ScriptedInput {
         for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
             if let Some(n) = entry.strip_prefix("auto=") {
                 out.auto = n.parse().ok().filter(|&n| n > 0);
+            } else if let Some(m) = entry.strip_prefix("menu=") {
+                let (mode, at) = m.split_once('@').unwrap_or((m, "0"));
+                out.menu = u32::from_str_radix(mode.trim_start_matches("0x"), 16).ok().zip(at.parse().ok());
             } else if let Some(n) = entry.strip_prefix("title=") {
                 let down = n.ends_with('d');
                 out.title = n.trim_end_matches('d').parse().ok().map(|n| (n, down));

@@ -2610,12 +2610,17 @@ pub mod menu_mode {
     pub const LOAD: u32 = 0x4010_0000;
     pub const ITEM_SHOP: u32 = 0x4002_0000;
     pub const WEAPON_SHOP: u32 = 0x4004_0000;
-    pub const NAME_ENTRY: u32 = 0x4001_0000;
+    /// The name entry of who `n` is (8aa780 kind 0x80000: module 0xe).
+    pub const NAME_ENTRY: u32 = 0x4008_0000;
     /// The battle's results screen (menu module 0x11), asked for at a battle's end.
     pub const RESULTS: u32 = 0x4001_0002;
     /// The kind of a mode (its high half).
     pub fn kind(mode: u32) -> u32 {
         mode & 0xFFFF_0000
+    }
+    /// The menus 8aa780 starts as one module alone: the shops and the name entry.
+    pub fn is_module_alone(mode: u32) -> bool {
+        matches!(kind(mode), ITEM_SHOP | WEAPON_SHOP | NAME_ENTRY)
     }
 }
 
@@ -3826,7 +3831,11 @@ impl Event {
             self.state.screen.frame();
             if results {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
-            } else if self.state.menu.is_some_and(|m| m.mode == menu_mode::MAIN) {
+            } else if self
+                .state
+                .menu
+                .is_some_and(|m| m.mode == menu_mode::MAIN || menu_mode::is_module_alone(m.mode))
+            {
                 self.main_menu_step(menu_held, (window_pad.0 & 0xffff) as u16);
             }
             return;
@@ -4656,10 +4665,30 @@ impl Event {
             alpha_scale: self.state.vfx_alpha_scale,
         };
         let image = &mut self.vm.memory.global[0];
-        let menu = self
-            .state
-            .main_menu
-            .get_or_insert_with(|| Box::new(crate::main_menu::MainMenu::open(image, commands_off)));
+        // The menu's mode: the main menu, or a shop (8aa780 starts the shop's module alone).
+        let mode = self.state.menu.map_or(menu_mode::MAIN, |m| m.mode);
+        let language = self.state.language_type.unwrap_or_else(|| {
+            log::error!("GAP: the language type is unknown; the name entry reads US English's tables");
+            1
+        });
+        // (The price rate [01326b6c] is 100 from the script callers' registration until 0225 sets it.)
+        let rate = self.state.shop_rate.unwrap_or(100);
+        let menu = self.state.main_menu.get_or_insert_with(|| {
+            Box::new(match menu_mode::kind(mode) {
+                menu_mode::ITEM_SHOP => {
+                    crate::main_menu::MainMenu::open_item_shop(image, (mode & 0xffff) as u16, rate)
+                }
+                menu_mode::WEAPON_SHOP => {
+                    crate::main_menu::MainMenu::open_weapon_shop(image, (mode & 0xffff) as u16, rate)
+                }
+                menu_mode::NAME_ENTRY => crate::main_menu::MainMenu::open_name_entry(
+                    image,
+                    i32::from((mode & 0xffff) as u16),
+                    language,
+                ),
+                _ => crate::main_menu::MainMenu::open(image, commands_off),
+            })
+        });
         // The Sphere Grid reads the left stick as the pad has it (8be450: x, y; y down).
         let stick = self.state.input.stick;
         menu.stick = [pad::axis_byte(stick[0]), pad::axis_byte(-stick[1])];
@@ -4676,6 +4705,7 @@ impl Event {
             }),
             battle: battle.as_deref(),
             menu: menu_tables.as_deref(),
+            shops: items.as_deref(),
         };
         let stat_tables = self.state.stat_tables.clone();
         let stats = &mut self.state.stats;

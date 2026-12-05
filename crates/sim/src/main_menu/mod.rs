@@ -9,10 +9,13 @@ pub mod config;
 pub mod draw;
 pub mod equip;
 pub mod items;
+pub mod name_entry;
 pub mod overdrive;
+pub mod shop;
 pub mod sphere_grid;
 pub mod status;
 pub mod tables;
+pub mod weapon_shop;
 pub mod widgets;
 
 use aerugo_formats::KernelTable;
@@ -31,6 +34,8 @@ mod pad {
     pub const R1: u16 = 8;
     pub const CONFIRM: u16 = 0x20;
     pub const CANCEL: u16 = 0x40;
+    pub const SELECT: u16 = 0x100;
+    pub const START: u16 = 0x800;
     pub const UP: u16 = 0x1000;
     pub const RIGHT: u16 = 0x2000;
     pub const DOWN: u16 = 0x4000;
@@ -103,6 +108,25 @@ fn has_joined(save: &[u8], chr: u8) -> bool {
 }
 
 /// MsGetSaveConfigHiragana: the menus show the second text of each.
+/// [0x12, 0x30 + k] in a menu text: its variable k (8b84f0 / 8b8510 set them), its bytes in place.
+pub(super) fn expand_vars(text: &[u8], vars: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == 0x12
+            && let Some(&k) = text.get(i + 1)
+            && let Some(v) = k.checked_sub(0x30).and_then(|k| vars.get(usize::from(k)))
+        {
+            out.extend_from_slice(v);
+            i += 2;
+            continue;
+        }
+        out.push(text[i]);
+        i += 1;
+    }
+    out
+}
+
 pub(super) fn second_text(save: &[u8]) -> bool {
     u32_at(save, save::SETTINGS) & SECOND_TEXT != 0
 }
@@ -133,6 +157,8 @@ pub enum HelpRef {
     /// A menu_txt entry's help, a status_txt entry's help.
     MenuTextHelp(u16),
     StatusTextHelp(u16),
+    /// A name_txt text (MsMenuGetText(10, …)).
+    NameText(u16),
     /// A ply_rom record's first text (an aeon's, MsGetMenuChrInfo out of battle).
     PlyRom(u16),
 }
@@ -143,6 +169,8 @@ pub struct StepTables<'a> {
     pub items: Option<items::Tables<'a>>,
     pub battle: Option<&'a BattleTables>,
     pub menu: Option<&'a tables::MenuTables>,
+    /// The shops' tables (their items, the prices).
+    pub shops: Option<&'a crate::items::ItemTables>,
 }
 
 /// A character's name in the save (FUN_008ac850).
@@ -414,6 +442,12 @@ pub struct MainMenu {
     pub equip: Option<Box<equip::Equip>>,
     pub overdrive: Option<Box<overdrive::Overdrive>>,
     pub sphere_grid: Option<Box<sphere_grid::SphereGrid>>,
+    /// Module 0xd, the Item Shop (a shop's menu has no other module).
+    pub shop: Option<Box<shop::ItemShop>>,
+    /// Module 0xc, the Weapon Shop (alone too).
+    pub weapon_shop: Option<Box<weapon_shop::WeaponShop>>,
+    /// Module 0xe's window, the name entry (alone too).
+    pub name_entry: Option<Box<name_entry::NameEntry>>,
     /// The engine's state the field lends the menu for a step (the grid's effects run on it); none: no effects
     /// run.
     pub engine: Option<Box<sphere_grid::effects::Engine>>,
@@ -470,6 +504,9 @@ impl MainMenu {
             equip: None,
             overdrive: None,
             sphere_grid: None,
+            shop: None,
+            weapon_shop: None,
+            name_entry: None,
             engine: None,
             top_closed: false,
             stick: [0x80, 0x80],
@@ -479,6 +516,40 @@ impl MainMenu {
             *d = i as i32 * 4;
         }
         m.set_help();
+        m
+    }
+
+    /// TkMenuStart(0x4008_00nn): 8aa780 starts the name entry of `n` alone (module 0xe; module 0 reads).
+    pub fn open_name_entry(save: &[u8], n: i32, language: u32) -> MainMenu {
+        let mut m = MainMenu::open(save, 0);
+        m.state = State::Module;
+        m.active = false;
+        m.window = 0;
+        m.help = None;
+        m.name_entry = Some(Box::new(name_entry::NameEntry::open(n, language, save)));
+        m
+    }
+
+    /// TkMenuStart(0x4004_00nn): 8aa780 starts the Weapon Shop alone (module 0xc with the shop `n`).
+    pub fn open_weapon_shop(save: &[u8], n: u16, rate: i32) -> MainMenu {
+        let mut m = MainMenu::open(save, 0);
+        m.state = State::Module;
+        m.active = false;
+        m.window = 0;
+        m.help = None;
+        m.weapon_shop = Some(Box::new(weapon_shop::WeaponShop::open(n, rate)));
+        m
+    }
+
+    /// TkMenuStart(0x4002_00nn): 8aa780 starts the Item Shop alone (module 0xd with the shop `n`;
+    /// TkMenuAppearMainCmdWindow(0, 0xd) gives the command list one entry, 0xc). `rate` the price rate.
+    pub fn open_item_shop(save: &[u8], n: u16, rate: i32) -> MainMenu {
+        let mut m = MainMenu::open(save, 0);
+        m.state = State::Module;
+        m.active = false;
+        m.window = 0;
+        m.help = None;
+        m.shop = Some(Box::new(shop::ItemShop::open(n, rate)));
         m
     }
 
@@ -557,6 +628,15 @@ impl MainMenu {
         }
         if self.sphere_grid.is_some() {
             self.sphere_grid_update(tables, save, &mut out);
+        }
+        if self.shop.is_some() {
+            self.shop_update(tables, save, &mut out);
+        }
+        if self.weapon_shop.is_some() {
+            self.weapon_shop_update(tables, save, recompute, &mut out);
+        }
+        if self.name_entry.is_some() {
+            self.name_entry_update(tables, save, &mut out);
         }
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
@@ -971,6 +1051,76 @@ impl MainMenu {
         }
     }
 
+    /// Module 0xd's frame: its count window (group 0), the module, its bar, lists and message (group 1).
+    fn shop_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let Some(t) = tables.shops else { return };
+        let Some(m) = self.shop.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.windows_first(&self.pad, save, &mut asks);
+        m.update(t, save, &mut asks);
+        m.windows_after(&self.pad, &mut asks);
+        for a in asks {
+            match a {
+                shop::ShopAsk::Play(n) => out.push(Ask::Play(n)),
+                shop::ShopAsk::Help(h) => self.refresh_help(h),
+                shop::ShopAsk::End => {
+                    // (The menu's loop ends with its only module.)
+                    self.shop = None;
+                    self.state = State::Gone;
+                }
+            }
+        }
+    }
+
+    /// Module 0xe's frame: the name entry window (group 0, before the module, which ends once it is done) and its
+    /// message (group 1).
+    fn name_entry_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let Some(m) = self.name_entry.as_mut() else { return };
+        let names = tables.menu.and_then(|t| t.name_text.as_ref());
+        let second = second_text(save);
+        let text = |id: u32| table_text(names, id & 0xfff, false, second);
+        let mut asks = Vec::new();
+        m.update(&self.pad, self.reads_left == 0, self.fade, save, &text, &mut asks);
+        m.windows_after(&self.pad, &mut asks);
+        for a in asks {
+            match a {
+                name_entry::NameAsk::Play(n) => out.push(Ask::Play(n)),
+                name_entry::NameAsk::Help(id) => self.refresh_help(Some(HelpRef::NameText(id as u16))),
+                name_entry::NameAsk::Fade(step) => self.fade_step = step,
+                name_entry::NameAsk::End => {
+                    self.name_entry = None;
+                    self.state = State::Gone;
+                }
+            }
+        }
+    }
+
+    /// Module 0xc's frame: its confirm window (group 0), the module, its bar, lists and message (group 1).
+    fn weapon_shop_update(
+        &mut self,
+        tables: StepTables,
+        save: &mut [u8],
+        recompute: &mut dyn FnMut(&mut [u8], u8),
+        out: &mut Vec<Ask>,
+    ) {
+        let Some(t) = tables.shops else { return };
+        let Some(m) = self.weapon_shop.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.windows_first(save, &mut asks);
+        m.update(t, save, recompute, &mut asks);
+        m.windows_after(&self.pad, save, &mut asks);
+        for a in asks {
+            match a {
+                weapon_shop::WeaponShopAsk::Play(n) => out.push(Ask::Play(n)),
+                weapon_shop::WeaponShopAsk::Help(h) => self.refresh_help(h),
+                weapon_shop::WeaponShopAsk::End => {
+                    self.weapon_shop = None;
+                    self.state = State::Gone;
+                }
+            }
+        }
+    }
+
     /// Module 0x15's frame.
     fn overdrive_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
         let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
@@ -1176,6 +1326,9 @@ impl MainMenu {
                 table_text(menu.and_then(|m| m.status_text.as_ref()), u32::from(id), true, second)
             }
             HelpRef::PlyRom(id) => table_text(tables.map(|t| &t.ply_rom), u32::from(id), false, second),
+            HelpRef::NameText(id) => {
+                table_text(menu.and_then(|m| m.name_text.as_ref()), u32::from(id) & 0xfff, false, second)
+            }
         }
     }
 
@@ -1264,6 +1417,47 @@ impl MainMenu {
             }),
             top_closed: self.top_closed,
             sphere_grid: self.sphere_grid.as_ref().and_then(|g| g.view()),
+            shop: self.shop.as_ref().and_then(|m| {
+                let (t, battle) = (items?, tables?);
+                let text = |id: u32| table_text(battle.main_menu_text.as_ref(), id, false, second_text(save));
+                Some(m.view(t, &battle.items, &text, save))
+            }),
+            name_entry: self.name_entry.as_ref().map(|m| {
+                let names = menu.and_then(|t| t.name_text.as_ref());
+                let second = second_text(save);
+                // (TkMn2SeqGetNum("num_name1").)
+                let cell_step = menu
+                    .and_then(|t| t.script.as_ref())
+                    .and_then(|s| s.value("num_name1"))
+                    .and_then(|v| v.first().copied());
+                if cell_step.is_none() {
+                    log::error!("GAP: the menu script has no num_name1 (the name's centring)");
+                }
+                m.view(
+                    &|id: u32| table_text(names, id & 0xfff, false, second),
+                    save,
+                    cell_step.unwrap_or(0) as i32,
+                    self.clock,
+                )
+            }),
+            weapon_shop: self.weapon_shop.as_ref().and_then(|m| {
+                let (shops, battle) = (items?, tables?);
+                let second = second_text(save);
+                let text = |id: u32| table_text(battle.main_menu_text.as_ref(), id, false, second);
+                let t = weapon_shop::ViewTables {
+                    shops,
+                    items: items::Tables {
+                        items: &battle.items,
+                        key_items: Some(&shops.key_items),
+                        equipment_names: Some(shops),
+                        abilities: Some(&battle.abilities),
+                        status_text: menu.and_then(|m| m.status_text.as_ref()),
+                    },
+                    text: &text,
+                    nothing: table_text(menu.and_then(|m| m.status_text.as_ref()), 0x17, false, second),
+                };
+                Some(m.view(&t, save, &self.party))
+            }),
             overdrive: self.overdrive.as_ref().and_then(|m| {
                 Some(m.view(overdrive::Tables { menu: menu?, battle: tables? }, &self.party, save))
             }),
@@ -1361,6 +1555,9 @@ pub struct MainMenuView {
     pub overdrive: Option<overdrive::OverdriveView>,
     pub top_closed: bool,
     pub sphere_grid: Option<sphere_grid::GridView>,
+    pub shop: Option<shop::ShopView>,
+    pub weapon_shop: Option<weapon_shop::WeaponShopView>,
+    pub name_entry: Option<name_entry::NameEntryView>,
 }
 
 #[cfg(test)]

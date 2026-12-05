@@ -28,6 +28,8 @@ pub struct MenuTables {
     pub arms_text: Option<KernelTable>,
     /// Kernel text table 7 (config_txt).
     pub config_text: Option<KernelTable>,
+    /// Kernel text table 10 (name_txt: the name entry's).
+    pub name_text: Option<KernelTable>,
     /// The remaster's own words (LocKit/FFX_LOC_KIT_PS3_<lang>.BIN: a line each, LocalizationManager_getText).
     pub lockit: Vec<Vec<u8>>,
     /// The menu script (TkMn2Seq*(1, …)).
@@ -84,6 +86,7 @@ impl MenuTables {
             item_text: kernel("item_txt"),
             arms_text: kernel("arms_txt"),
             config_text: kernel("config_txt"),
+            name_text: kernel("name_txt"),
             lockit: lockit(vfs, lang),
             script: vfs
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/menu_script.bin", lang)

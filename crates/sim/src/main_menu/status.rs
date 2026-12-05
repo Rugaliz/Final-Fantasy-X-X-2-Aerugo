@@ -393,6 +393,10 @@ pub struct ViewTables<'a> {
 
 /// 8c0250's face cell: an aeon's (8 on, five a row) or a character's (four a row; Seymour's second face when the
 /// save's +0xd1 is 1).
+pub(super) fn face_cell_of(save: &[u8], chr: u8) -> (bool, u8) {
+    face_cell(save, chr)
+}
+
 fn face_cell(save: &[u8], chr: u8) -> (bool, u8) {
     if chr > 6 {
         return (true, chr.wrapping_sub(8));
@@ -643,7 +647,7 @@ mod paint {
         }
 
         /// 8c0250: a face of 100 × 100 pixels out of face_ply (four a row) or face_smn (five a row).
-        fn face_picture(&mut self, (aeon, n): (bool, u8), at: [f32; 4], colour: u32) {
+        pub(in super::super) fn face_picture(&mut self, (aeon, n): (bool, u8), at: [f32; 4], colour: u32) {
             use super::super::tables::{FACE_PLAYER, FACE_SHEET as size, FACE_SUMMON};
             let (path, a_row) = if aeon { (FACE_SUMMON, 5) } else { (FACE_PLAYER, 4) };
             let (u, v) = (f32::from(n % a_row) * 100.0, f32::from(n / a_row) * 100.0);
@@ -895,11 +899,15 @@ mod paint {
 
         /// 8d4170: the ground over the stats while the pages are up.
         fn cover(&mut self, cover: i32) {
+            self.cover_from(cover, hy(254.0).trunc());
+        }
+
+        /// 8d4170 with its top (kind 4: 0x25; others HD 254, kind 1 HD 310).
+        pub(in super::super) fn cover_from(&mut self, cover: i32, top: f32) {
             let c = ((cover as u32) >> 5) << 24;
             if c == 0 {
                 return;
             }
-            let top = hy(254.0).trunc();
             let c = c | 0x0080_8080;
             self.shape(
                 -2,

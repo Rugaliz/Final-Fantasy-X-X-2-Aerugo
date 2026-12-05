@@ -219,7 +219,8 @@ impl ItemTables {
     /// A shop record: a word, then up to 16 entries (0 ends the list).
     fn shop_entries(&self, table: &KernelTable, shop: u16) -> Vec<u16> {
         let Some(r) = table.record(u32::from(shop)) else { return Vec::new() };
-        (0..16).map_while(|i| r.u16_at(2 + i * 2).filter(|&v| v != 0)).collect()
+        // (8db440: up to the first 0 or 0xff, at most 16.)
+        (0..16).map_while(|i| r.u16_at(2 + i * 2).filter(|&v| v != 0 && v != 0xff)).collect()
     }
 
     fn item_price(&self, id: u16) -> i32 {

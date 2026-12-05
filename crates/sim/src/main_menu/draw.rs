@@ -76,7 +76,8 @@ impl Draw<'_, '_> {
     }
 
     /// 8f5f70: a plate of a kind: 1 and 2 on stone (ends 300 / 140), 4 and 5 the list's (4 with the sign a count
-    /// stands in), 7 and 0xe plain (7 with a strip), 0xb the target window's, 0xd the Status window's.
+    /// stands in), 7 and 0xe plain (7 with a strip), 9 and 10 the windows', 0xb the target window's, 0xd the
+    /// Status window's.
     pub(super) fn plate(&mut self, kind: u8, at: [f32; 4]) {
         const STRIP: [f32; 4] = [1515.0, 170.0, 1959.0, 228.0];
         match kind {
@@ -115,6 +116,11 @@ impl Draw<'_, '_> {
                 self.c.image_box(Image::Stone, x, y, w, h, [0.0, 0.0, hw / 256.0, hh / 256.0], PLAIN, PLAIN);
                 self.c.gradient_box(x, y, w, h, 0x668f_4b2d, 0x6617_080a);
                 self.c.window_border(x, y, w, h);
+            }
+            // The message windows' plate (its second colours with TODrawBoxXYWHC2, as the two-choice window).
+            10 => {
+                let [x, y, w, h] = at;
+                self.c.plate_10(x, y, w, h, false);
             }
             _ => log::error!("GAP: menu plate kind {kind:#x} is not ported"),
         }
@@ -222,6 +228,55 @@ impl Draw<'_, '_> {
         let uv = [u / 512.0, v / 128.0, (u + 170.0) / 512.0, (v + 14.0) / 128.0];
         let c = a | 0x0080_8080;
         self.c.image_box(Image::Titles, x + hx(155.0), y + hy(6.0), hx(430.0), hy(36.0), uv, c, c);
+    }
+
+    /// TODrawMenuPlateXYWHType 0: a border three units wide, nothing inside (shape 200's frame parts).
+    pub(super) fn frame_plate(&mut self, at: [f32; 4]) {
+        let [x, y, w, h] = at;
+        let (tx, ty, sx, sy) = (hx(3.0), hy(3.0), hx(6.0), hy(6.0));
+        let (u, v) = (
+            [0.375, 0.378_906_25, 0.434_570_3, 0.438_476_56],
+            [0.328_125, 0.332_031_25, 0.387_695_3, 0.391_601_56],
+        );
+        let parts = [
+            ([x, y, tx, ty], [u[0], v[0], u[1], v[1]]),
+            ([x + tx, y, w - sx, ty], [u[1], v[0], u[2], v[1]]),
+            ([x + w - tx, y, tx, ty], [u[2], v[0], u[3], v[1]]),
+            ([x, y + ty, tx, h - sy], [u[0], v[1], u[1], v[2]]),
+            ([x, y + h - ty, tx, ty], [u[0], v[2], u[1], v[3]]),
+            ([x + tx, y + h - ty, w - sx, ty], [u[1], v[2], u[2], v[3]]),
+            ([x + w - tx, y + ty, tx, h - sy], [u[2], v[1], u[3], v[2]]),
+            ([x + w - tx, y + h - ty, tx, ty], [u[2], v[2], u[3], v[3]]),
+        ];
+        for (at, uv) in parts {
+            self.shape(200, at, uv, PLAIN, PLAIN);
+        }
+    }
+
+    /// 902ef0 with the battle frames' sheet (−1): a part of it on a box given in the HD layout, turned by `angle`
+    /// (radians) about its middle; `uv` in the sheet's pixels.
+    pub(super) fn turned_shape(&mut self, at: [f32; 4], uv: [f32; 4], angle: f32, colour: u32) {
+        let [x, y, w, h] = at;
+        let (hw, hh) = (w * 0.5, h * 0.5);
+        let (cx, cy) = (x + hw, y + hh);
+        let (c, s) = (angle.cos(), angle.sin());
+        let (u0, v0, u1, v1) = (uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0);
+        let corner = |dx: f32, dy: f32, u: f32, v: f32| Corner {
+            x: hx(cx + dx * c - dy * s),
+            y: hy(cy + dx * s + dy * c),
+            u,
+            v,
+            rgba: rgba(colour),
+        };
+        self.c.quad_corners(
+            [
+                corner(-hw, hh, u0, v1),
+                corner(hw, hh, u1, v1),
+                corner(hw, -hh, u1, v0),
+                corner(-hw, -hh, u0, v0),
+            ],
+            Some(Image::BattleFrame),
+        );
     }
 
     /// TkMn2DrawCrossCursor (the menus' hand), swaying.
@@ -369,6 +424,11 @@ impl Draw<'_, '_> {
 
     /// setButtonData: the gil on its bar.
     fn gil(&mut self, at: [f32; 4]) {
+        self.button_data(at, self.v.gil as i32);
+    }
+
+    /// setButtonData: a value on the gil's bar.
+    pub(super) fn button_data(&mut self, at: [f32; 4], value: i32) {
         let [x, y, w, h] = at;
         self.shape(
             200,
@@ -386,7 +446,7 @@ impl Draw<'_, '_> {
         );
         self.c.finish();
         let right = if self.language == language::SPANISH { hx(110.0) } else { hx(95.0) };
-        let gil = digits(self.v.gil as i32);
+        let gil = digits(value);
         let width = self.f.width(&gil, 0.68);
         self.f.text_shadowed(self.c, &gil, [x + w - right - width, y + hy(-2.0)], NUMBER, 0.68);
     }
@@ -487,6 +547,16 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], 0x8000_0000, 0x8000_0000);
     if view.top_drawn {
         d.top();
+    }
+    // The Item Shop's windows (its module draw 8d9aa0 draws nothing of its own).
+    if let Some(v) = &view.shop {
+        d.item_shop(v);
+    }
+    if let Some(v) = &view.weapon_shop {
+        d.weapon_shop(v);
+    }
+    if let Some(v) = &view.name_entry {
+        d.name_entry(v);
     }
     // The Config screen's module draw (8cb320).
     if let Some(v) = &view.overdrive {

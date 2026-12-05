@@ -32,7 +32,7 @@ pub struct Entry {
     pub kind: u8,
 }
 
-/// The list (8d0eb0): two columns, the cursor on an entry.
+/// The list (8d0eb0): two columns, the cursor on an entry (the Item Shop's sell list uses it too).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OdList {
     pub state: u8,
@@ -47,10 +47,12 @@ pub struct OdList {
     pub sounds: bool,
     /// +0x5c: 1 the View list, 0 Set Mode.
     pub view: bool,
+    /// +0x1c: whether each entry may be picked (a refused confirm sounds 3); none: every entry.
+    pub pickable: Option<Vec<bool>>,
 }
 
 impl OdList {
-    fn new(view: bool, count: u16) -> OdList {
+    pub(super) fn new(view: bool, count: u16) -> OdList {
         OdList {
             state: 0,
             result: -1,
@@ -62,17 +64,18 @@ impl OdList {
             scroll: 0,
             sounds: view,
             view,
+            pickable: None,
         }
     }
 
     /// 8d1b70 / 8d1b50: picking again.
-    fn again(&mut self) {
+    pub(super) fn again(&mut self) {
         self.state = 0;
         self.result = 0;
     }
 
     /// 8d0e90 → 8d0eb0 (only while picking).
-    fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
+    pub(super) fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
         if self.result != 0 {
             return;
         }
@@ -97,6 +100,12 @@ impl OdList {
                 }
                 3 => {
                     if trg & pad::CONFIRM != 0 {
+                        if let Some(p) = &self.pickable
+                            && !p.get(self.cursor as usize).copied().unwrap_or(false)
+                        {
+                            play(out, sound::REFUSED);
+                            return;
+                        }
                         if self.sounds {
                             play(out, sound::MOVE);
                         }

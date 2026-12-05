@@ -60,21 +60,7 @@ fn clip_box(x0: f32, y0: f32, x1: f32, y1: f32, uv: [f32; 4], c: Clip) -> Option
 
 /// [0x12, 0x30 + k] in a text: slot 7's variable k (8b84f0 / 8b8510), its bytes in place.
 fn expand(text: &[u8], vars: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if text[i] == 0x12
-            && let Some(&k) = text.get(i + 1)
-            && let Some(v) = k.checked_sub(0x30).and_then(|k| vars.get(usize::from(k)))
-        {
-            out.extend_from_slice(v);
-            i += 2;
-            continue;
-        }
-        out.push(text[i]);
-        i += 1;
-    }
-    out
+    super::super::expand_vars(text, vars)
 }
 
 impl SphereGrid {

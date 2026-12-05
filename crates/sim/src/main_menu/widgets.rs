@@ -682,6 +682,8 @@ pub struct FileList {
     /// +0x37: every confirm sounds (else the last pick leaves its sound to the screen).
     pub always_sound: bool,
     pub closing: bool,
+    /// +0x1c: which rows may be picked (none: every one); a refused pick sounds and stays.
+    pub enabled: Option<Vec<bool>>,
 }
 
 impl FileList {
@@ -699,15 +701,13 @@ impl FileList {
             picked: [0; 4],
             always_sound: false,
             closing: false,
+            enabled: None,
         }
     }
 
-    /// TkMenuCtrlSelFileWindow (8c7630: not once cancelled).
+    /// TkMenuCtrlSelFileWindow.
     pub fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
         let (held, rep, mut trg) = (input.held, input.repeat, input.pressed);
-        if self.result < 0 {
-            return;
-        }
         let play = |out: &mut Vec<WindowAsk>, n| out.push(WindowAsk::Play(n));
         loop {
             match self.state {
@@ -722,6 +722,12 @@ impl FileList {
                 }
                 2 => {
                     if trg & pad::CONFIRM != 0 {
+                        if let Some(e) = &self.enabled
+                            && !e.get(self.cursor.max(0) as usize).copied().unwrap_or(false)
+                        {
+                            play(out, sound::REFUSED);
+                            return;
+                        }
                         if i32::from(self.result) != i32::from(self.picks) - 1 || self.always_sound {
                             play(out, sound::MOVE);
                         }

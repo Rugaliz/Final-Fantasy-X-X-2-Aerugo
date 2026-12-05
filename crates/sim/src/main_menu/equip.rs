@@ -48,15 +48,19 @@ pub struct YesNo {
     pub cursor: i16,
     pub chosen: i16,
     pub text: u32,
+    /// +0x37: a confirm sounds.
+    pub sounds: bool,
+    /// +0x60: how far below the middle it stands (the menu's units).
+    pub lower: i32,
 }
 
 impl YesNo {
-    fn new(text: u32) -> YesNo {
-        YesNo { state: 0, result: 0, cursor: 1, chosen: 0, text }
+    pub(super) fn new(text: u32) -> YesNo {
+        YesNo { state: 0, result: 0, cursor: 1, chosen: 0, text, sounds: true, lower: 0 }
     }
 
     /// 8e2e20.
-    fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
+    pub(super) fn update(&mut self, input: &MenuPad, out: &mut Vec<WindowAsk>) {
         loop {
             match self.state {
                 0 => {
@@ -67,8 +71,9 @@ impl YesNo {
                 }
                 1 => {
                     if input.pressed & pad::CONFIRM != 0 {
-                        // (+0x37 set: it sounds.)
-                        out.push(WindowAsk::Play(sound::MOVE));
+                        if self.sounds {
+                            out.push(WindowAsk::Play(sound::MOVE));
+                        }
                         self.state = 4;
                     } else if input.pressed & pad::CANCEL != 0 {
                         out.push(WindowAsk::Play(sound::BACK));
@@ -476,6 +481,8 @@ impl Equip {
                 yes: super::table_text(arms_text, text::YES, false, second),
                 no: super::table_text(arms_text, text::NO, false, second),
                 cursor: w.cursor,
+                choices: true,
+                lower: w.lower as f32,
             }),
         }
     }
@@ -516,6 +523,10 @@ pub struct YesNoView {
     pub yes: Vec<u8>,
     pub no: Vec<u8>,
     pub cursor: i16,
+    /// +0x58 set: yes and no under the message (none: the message alone, 8e33a0's).
+    pub choices: bool,
+    /// +0x60: how far below the middle.
+    pub lower: f32,
 }
 
 /// What the Equip screen shows.
@@ -598,7 +609,7 @@ mod paint {
         }
 
         /// TkMn2DrawCrossCmdCursor: swaying, or still and hidden every other two frames.
-        fn cmd_hand(&mut self, x: f32, y: f32, still: bool) {
+        pub(in super::super) fn cmd_hand(&mut self, x: f32, y: f32, still: bool) {
             if still && self.v.frames & 2 != 0 {
                 return;
             }
@@ -652,13 +663,13 @@ mod paint {
         }
 
         /// TOMenuDrawYesNoWindow: the message, its sign, yes and no under it, in a window in the middle.
-        fn yes_no(&mut self, w: &YesNoView) {
+        pub(in super::super) fn yes_no(&mut self, w: &YesNoView) {
             let f = self.f;
             let lines: Vec<&[u8]> = w.text.split(|&b| b == 3).collect();
             let text_w = lines.iter().map(|l| f.width(l, 0.78)).fold(0.0, f32::max);
             let text_h = (16.0 * lines.len() as f32 + 2.0) * 0.78;
             let no_w = f.width(&w.no, 0.78);
-            let mut h = hy(48.0) * 2.0 + text_h;
+            let mut h = if w.choices { hy(48.0) * 2.0 + text_h } else { text_h };
             let (mut px, mut py) = (hx(34.0), hy(15.0));
             let mut wide = text_w + px * 2.0;
             let pad_y = py * 2.0;
@@ -673,7 +684,7 @@ mod paint {
                 py = (h - text_h) * 0.5;
             }
             let x0 = (512.0 - wide) * 0.5;
-            let y0 = (416.0 - h) * 0.5;
+            let y0 = (416.0 - h) * 0.5 + w.lower;
             self.c.plate_10(x0, y0, wide, h, false);
             self.shape(
                 0xf3,
@@ -684,6 +695,11 @@ mod paint {
             );
             self.c.finish();
             let (tx, ty) = (x0 + px, y0 + py);
+            if !w.choices {
+                f.text(self.c, &w.text, [tx, ty - hy(3.0)], colour::WHITE, 0.78);
+                self.c.finish();
+                return;
+            }
             f.text(self.c, &w.text, [tx, ty], colour::WHITE, 0.78);
             let ox = (512.0 - no_w) * 0.5;
             let mut oy = ty + text_h + hy(9.0);

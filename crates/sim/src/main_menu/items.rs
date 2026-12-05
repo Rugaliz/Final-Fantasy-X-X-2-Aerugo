@@ -22,7 +22,7 @@ const SORT_EQUIPMENT: [u8; 2] = [0xd, 0xc];
 /// An equipment record's bytes (22 a record in the save): +0..2 its name, +2 in use, +3 flags (2 hidden, 1 / 4 /
 /// 8 kept from moving), +4 its owner, +5 armour, +6 who wears it (0xff none), +0xb its slots, +0xe four
 /// abilities.
-mod equipment {
+pub(super) mod equipment {
     pub const IN_USE: usize = 2;
     pub const FLAGS: usize = 3;
     pub const OWNER: usize = 4;
@@ -33,7 +33,7 @@ mod equipment {
 }
 
 /// The character records' weapon and armour (their equipment slots).
-const WORN: [usize; 2] = [0x2d, 0x2e];
+pub(super) const WORN: [usize; 2] = [0x2d, 0x2e];
 /// The character records 7ab9f0 goes through.
 const RECORDS: u8 = 18;
 
@@ -108,6 +108,12 @@ impl std::fmt::Debug for Tables<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Tables")
     }
+}
+
+/// DrawCrossMenuIconItemName's icon and name of an item (item.bin: +0x14, its first text).
+pub(super) fn item_icon_name(t: &aerugo_formats::KernelTable, id: u16) -> (u8, Vec<u8>) {
+    let k = crate::battle::kernel_record(t, u32::from(id) & 0xfff);
+    (byte(item_record(t, id), item::ICON), k.and_then(|k| t.text(&k, 0)).unwrap_or_default().to_vec())
 }
 
 fn item_record(t: &aerugo_formats::KernelTable, id: u16) -> &[u8] {
@@ -288,7 +294,8 @@ impl Items {
             let help = Some(super::HelpRef::ItemTextHelp(BAR[w.cursor as usize & 3]));
             self.relay(asks.drain(..), help, out);
         }
-        if let Some(w) = self.equipment_list.as_mut() {
+        // 8c7630: not once cancelled.
+        if let Some(w) = self.equipment_list.as_mut().filter(|w| w.result >= 0) {
             w.update(input, &mut asks);
             self.relay(asks.drain(..), None, out);
         }
@@ -1053,7 +1060,7 @@ fn set_u32(save: &mut [u8], at: usize, v: u32) {
 }
 
 /// An equipment record by its id (7abbd0: past the last the first; none for 0xff).
-fn equipment_record(save: &[u8], id: u16) -> [u8; crate::items::EQUIPMENT_SIZE] {
+pub(super) fn equipment_record(save: &[u8], id: u16) -> [u8; crate::items::EQUIPMENT_SIZE] {
     let mut out = [0u8; crate::items::EQUIPMENT_SIZE];
     if let Some(at) = crate::stats::equipment_at(u32::from(id))
         && let Some(b) = save.get(at..at + crate::items::EQUIPMENT_SIZE)
@@ -1185,7 +1192,7 @@ pub struct BarLayout {
     pub text_y: f32,
 }
 
-fn bar_layout(b: &CommandBar) -> Option<(i32, BarLayout)> {
+pub(super) fn bar_layout(b: &CommandBar) -> Option<(i32, BarLayout)> {
     let t = b.spread as f32;
     let (x0, n) = (f32::from(b.x), f32::from(b.count.max(1)));
     let wide = f32::from(b.w) - crate::ui2d::hd_to_ps2_x(320.0);
@@ -1222,7 +1229,7 @@ fn choice_layout(bar: &CommandBar, c: &CommandBar) -> Option<(i32, BarLayout)> {
 }
 
 /// A frame of an underline: placed and grown under a chosen entry, off under the hand.
-fn line_frame(line: &mut Underline, w: &CommandBar, x: Option<i32>) {
+pub(super) fn line_frame(line: &mut Underline, w: &CommandBar, x: Option<i32>) {
     let Some(x) = x else { return };
     if w.result > 0 {
         let y = bar_text_y(w) + crate::ui2d::hd_to_ps2_y(34.0);
@@ -1383,38 +1390,55 @@ pub struct TargetView {
     pub low: bool,
 }
 
+/// DrawCrossMenuIconWeaponName2's piece: its icon (owner · 2 + 1 + armour), whether its owner wears it, its name.
+pub(super) fn piece_of(t: Tables, save: &[u8], r: &[u8; crate::items::EQUIPMENT_SIZE]) -> PieceView {
+    let second = super::second_text(save);
+    PieceView {
+        icon: r[equipment::OWNER].wrapping_mul(2).wrapping_add(1).wrapping_add(r[equipment::ARMOR]),
+        worn_by_owner: r[equipment::OWNER] == r[equipment::WORN_BY],
+        name: t
+            .equipment_names
+            .map(|i| i.equipment_name_text(u16::from_le_bytes([r[0], r[1]]), r[equipment::OWNER], second))
+            .unwrap_or_default(),
+    }
+}
+
+/// 8d8aa0's piece: its slots and the abilities in them.
+pub(super) fn slots_of(t: Tables, save: &[u8], r: &[u8; crate::items::EQUIPMENT_SIZE]) -> SlotsView {
+    let abilities: [Option<(u8, Vec<u8>)>; 4] = std::array::from_fn(|k| {
+        let a = u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
+        if a == 0 || a == 0xff {
+            return None;
+        }
+        let table = t.abilities?;
+        let rec = crate::battle::kernel_record(table, u32::from(a) & 0xfff)?;
+        Some((rec.bytes.get(0x68).copied().unwrap_or(0), table.text(&rec, 0).unwrap_or_default().to_vec()))
+    });
+    // (MsCalcWeaponCap: at least as many slots as abilities.)
+    let held = abilities.iter().filter(|a| a.is_some()).count() as u8;
+    SlotsView { piece: piece_of(t, save, r), slots: r[equipment::SLOTS].max(held), abilities }
+}
+
+/// 8f51e0's character: in the party or not, the name and its colour, HP and MP.
+pub(super) fn owner_view(save: &[u8], party: &PartyList, chr: u8) -> OwnerView {
+    let rec = record_at(chr);
+    let hp = (u32_at(save, rec + super::record::HP) as i32, u32_at(save, rec + super::record::MAX_HP) as i32);
+    OwnerView {
+        in_party: party.list[..party.in_party.min(party.list.len())].contains(&chr),
+        name: super::character_name(save, chr),
+        colour: super::name_colour(save, chr, hp.0, hp.1),
+        hp,
+        mp: (u32_at(save, rec + super::record::MP) as i32, u32_at(save, rec + super::record::MAX_MP) as i32),
+    }
+}
+
 impl Items {
     fn piece(&self, t: Tables, save: &[u8], id: u16) -> PieceView {
-        let r = equipment_record(save, id);
-        let second = super::second_text(save);
-        PieceView {
-            icon: r[equipment::OWNER].wrapping_mul(2).wrapping_add(1).wrapping_add(r[equipment::ARMOR]),
-            worn_by_owner: r[equipment::OWNER] == r[equipment::WORN_BY],
-            name: t
-                .equipment_names
-                .map(|i| i.equipment_name_text(u16::from_le_bytes([r[0], r[1]]), r[equipment::OWNER], second))
-                .unwrap_or_default(),
-        }
+        piece_of(t, save, &equipment_record(save, id))
     }
 
     fn slots(&self, t: Tables, save: &[u8], id: u16) -> SlotsView {
-        let r = equipment_record(save, id);
-        let abilities: [Option<(u8, Vec<u8>)>; 4] = std::array::from_fn(|k| {
-            let a =
-                u16::from_le_bytes([r[equipment::ABILITIES + k * 2], r[equipment::ABILITIES + k * 2 + 1]]);
-            if a == 0 || a == 0xff {
-                return None;
-            }
-            let table = t.abilities?;
-            let rec = crate::battle::kernel_record(table, u32::from(a) & 0xfff)?;
-            Some((
-                rec.bytes.get(0x68).copied().unwrap_or(0),
-                table.text(&rec, 0).unwrap_or_default().to_vec(),
-            ))
-        });
-        // (MsCalcWeaponCap: at least as many slots as abilities.)
-        let held = abilities.iter().filter(|a| a.is_some()).count() as u8;
-        SlotsView { piece: self.piece(t, save, id), slots: r[equipment::SLOTS].max(held), abilities }
+        slots_of(t, save, &equipment_record(save, id))
     }
 
     fn equipment_view(&self, t: Tables, save: &[u8], party: &PartyList) -> Option<EquipmentListView> {
@@ -1442,23 +1466,7 @@ impl Items {
             };
             details = Some((worn, self.slots(t, save, id)));
         }
-        let owner = owner_chr.filter(|&c| c < 8).map(|chr| {
-            let rec = record_at(chr);
-            let hp = (
-                u32_at(save, rec + super::record::HP) as i32,
-                u32_at(save, rec + super::record::MAX_HP) as i32,
-            );
-            OwnerView {
-                in_party: party.list[..party.in_party.min(party.list.len())].contains(&chr),
-                name: super::character_name(save, chr),
-                colour: super::name_colour(save, chr, hp.0, hp.1),
-                hp,
-                mp: (
-                    u32_at(save, rec + super::record::MP) as i32,
-                    u32_at(save, rec + super::record::MAX_MP) as i32,
-                ),
-            }
-        });
+        let owner = owner_chr.filter(|&c| c < 8).map(|chr| owner_view(save, party, chr));
         Some(EquipmentListView {
             rows,
             top: w.top,
@@ -1765,11 +1773,16 @@ mod paint {
         }
 
         /// DrawCrossMenuIconWeaponName2.
-        fn piece(&mut self, p: &super::PieceView, x: f32, y: f32) {
+        pub(in super::super) fn piece(&mut self, p: &super::PieceView, x: f32, y: f32) {
+            self.piece_coloured(p, x, y, colour::WHITE);
+        }
+
+        /// DrawCrossMenuIconWeaponName2 with the name's colour (greyed in the shops).
+        pub(in super::super) fn piece_coloured(&mut self, p: &super::PieceView, x: f32, y: f32, col: u8) {
             let at = [x + hx(180.0), y + hy(7.0), hx(38.0), hy(46.0)];
             self.icon(p.icon, at, PLAIN);
             self.c.finish();
-            self.f.text_shadowed(self.c, &p.name, [x + hx(240.0), y + hy(8.0)], colour::WHITE, 0.78);
+            self.f.text_shadowed(self.c, &p.name, [x + hx(240.0), y + hy(8.0)], col, 0.78);
             if p.worn_by_owner {
                 self.icon(0x31, at, PLAIN);
             }
@@ -1777,7 +1790,7 @@ mod paint {
         }
 
         /// 8d8aa0: a plate a slot, the abilities in them.
-        fn slot_plates(&mut self, x: f32, y: f32, s: &super::SlotsView) {
+        pub(in super::super) fn slot_plates(&mut self, x: f32, y: f32, s: &super::SlotsView) {
             for i in 0..s.slots {
                 self.plate(7, [x, y + hy(68.0) * f32::from(i), hx(740.0), hy(60.0)]);
             }
@@ -1794,7 +1807,7 @@ mod paint {
         }
 
         /// TODrawMenuStrTex: a title of strtex.
-        fn title_picture(&mut self, n: u8, at: [f32; 4]) {
+        pub(in super::super) fn title_picture(&mut self, n: u8, at: [f32; 4]) {
             let n = usize::from(n);
             let (u, v) = ((n / 9 * 170) as f32, (n % 9 * 14) as f32);
             let uv = [u / 512.0, v / 128.0, (u + 170.0) / 512.0, (v + 14.0) / 128.0];
@@ -1802,7 +1815,7 @@ mod paint {
         }
 
         /// 8f51e0: the owner's plate (none: the plain plate with the HP and MP words).
-        fn owner_plate(&mut self, o: Option<&super::OwnerView>, x: f32, y: f32) {
+        pub(in super::super) fn owner_plate(&mut self, o: Option<&super::OwnerView>, x: f32, y: f32) {
             let eleventh = self.language == 0xb;
             let (dx, dy, dn) = if eleventh { (22.0, 1.0, 11.0) } else { (0.0, 0.0, 0.0) };
             match o {
