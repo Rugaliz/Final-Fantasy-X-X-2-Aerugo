@@ -71,8 +71,8 @@ impl SphereGrid {
     /// new one slides in beside it.
     fn side_faces(&mut self, x: i32, y: i32) {
         let dx = match self.chr_turn {
-            1 => Some((i32::from(self.face_frame) * 0x5b >> 2) - 0x50),
-            2 => Some(0x50 - (i32::from(self.face_frame) * 0x5b >> 2)),
+            1 => Some(((i32::from(self.face_frame) * 0x5b) >> 2) - 0x50),
+            2 => Some(0x50 - ((i32::from(self.face_frame) * 0x5b) >> 2)),
             _ => None,
         };
         if let Some(dx) = dx {
