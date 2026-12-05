@@ -4,7 +4,7 @@
 use aerugo_formats::ftc::{self, Ftc};
 
 use crate::msgwin::{Metrics, glyph, step, tint};
-use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_y};
+use crate::ui2d::{Canvas, Corner, Image};
 
 /// The text colours the menus use (indices into the font tints).
 pub mod colour {
@@ -60,43 +60,30 @@ pub fn ascii(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// How far the pen goes past a button's picture.
-const BUTTON_ADVANCE: f32 = 9.0;
+/// What scale the buttons are drawn at whatever the text's (TOMkpCrossExtMesFontLClut: b66864).
+const BUTTON_SCALE: f32 = 0.63;
 
-/// The button codes a menu text draws (the PS2 icons 0x30–0x37: the face buttons, then the shoulders'), and
-/// whether it is a shoulder button's (its icon sits lower).
-fn button(code: Option<&u8>) -> Option<bool> {
-    match code? {
-        0x30..=0x33 => Some(false),
-        0x34..=0x37 => Some(true),
-        _ => None,
+/// Where the pictures go: the PS2 icons' and the remaster's swap of them (the image of a sheet).
+pub(crate) fn sheet_image(sheet: crate::button_icons::Sheet) -> Image {
+    match sheet {
+        crate::button_icons::Sheet::Keyboard => Image::KeyboardIcon,
+        crate::button_icons::Sheet::Pad => Image::PadIcon,
     }
 }
 
-/// What scale the buttons are drawn at whatever the text's.
-const BUTTON_SCALE: f32 = 0.63;
-
 impl MenuFont<'_> {
-    /// A button's picture in a text (the pen's place): the PS2 icon's first corner (TOMkpCrossExtMesFontLClut's
-    /// 8f8ee0; shoulder buttons 2 higher), the remaster's picture of the key or pad button there (6e7050).
-    fn button(&self, c: &mut Canvas, code: u8, shoulder: bool, at: [f32; 2], scale: f32) {
+    /// A button in a text at the pen: TOMkpCrossExtMesFontLClut draws its PS2 icon at the pen (3 lower, less
+    /// half a unit in Japanese text or one and a half in the others; the smallest texts on their line) at 0.63,
+    /// which the remaster swaps for its pictures (crate::button_icons).
+    fn button(&self, c: &mut Canvas, code: u8, at: [f32; 2], scale: f32) {
         let [x, mut y] = at;
-        // (The smallest texts have it on their line.)
         if scale != 0.64 {
             y += if self.metrics.y_offset == 0.0 { 2.5 } else { 1.5 };
         }
-        if shoulder {
-            y += hd_to_ps2_y(7.0 * BUTTON_SCALE) - 2.0;
+        for p in self.icons.text_button(code, [x, y], BUTTON_SCALE) {
+            let [x, y, w, h] = p.rect;
+            c.image_box(sheet_image(p.sheet), x, y, w, h, p.uv, 0x8080_8080, 0x8080_8080);
         }
-        let Some((sheet, [x, y, w, h], uv)) = self.icons.quad(code, [x, y]) else {
-            log::error!("GAP: the button picture of code {code:#x} in a menu text");
-            return;
-        };
-        let image = match sheet {
-            crate::button_icons::Sheet::Keyboard => Image::KeyboardIcon,
-            crate::button_icons::Sheet::Pad => Image::PadIcon,
-        };
-        c.image_box(image, x, y, w, h, uv, 0x8080_8080, 0x8080_8080);
     }
 
     /// A text's width at a scale (the space after the last glyph left out).
@@ -110,7 +97,10 @@ impl MenuFont<'_> {
                         width += f32::from(p - 0xe0);
                     }
                 }
-                0x0b if button(bytes.get(i + 1)).is_some() => width += BUTTON_ADVANCE + self.metrics.spacing,
+                0x0b if bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)).is_some() => {
+                    width += crate::button_icons::advance(bytes[i + 1], BUTTON_SCALE).unwrap_or(0.0)
+                        + self.metrics.spacing;
+                }
                 _ => {
                     if let Some((index, _)) = glyph(&bytes[i..]) {
                         width += self.metrics.advance(self.font.width(index).unwrap_or(0.0), scale);
@@ -234,10 +224,10 @@ impl MenuFont<'_> {
                         }
                     }
                 }
-                0x0b => match button(bytes.get(i + 1)) {
-                    Some(b) => {
-                        self.button(c, bytes[i + 1], b, [x, y], scale);
-                        x += BUTTON_ADVANCE + m.spacing;
+                0x0b => match bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)) {
+                    Some(advance) => {
+                        self.button(c, bytes[i + 1], [x, y], scale);
+                        x += advance + m.spacing;
                     }
                     None => log::error!("GAP: a button icon in a menu text ({:02x?})", bytes.get(i + 1)),
                 },

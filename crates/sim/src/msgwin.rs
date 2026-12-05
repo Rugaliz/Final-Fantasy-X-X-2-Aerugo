@@ -185,6 +185,7 @@ pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type
                 Some(&p @ 0xe1..0xf0) => line += f32::from(p - 0xe0),
                 _ => {}
             },
+            0x0b => line += button_advance(bytes.get(i + 1)),
             _ => {
                 if let Some((index, _)) = glyph(&bytes[i..]) {
                     line += m.advance(font.width(index).unwrap_or(0.0), kind.scale()) * wide;
@@ -196,6 +197,14 @@ pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type
     widest = widest.max(line);
     max_height = max_height.max(height);
     (widest as i32, max_height as i32 + 2)
+}
+
+/// The scale message windows draw their buttons at (TOSetDrawInfo: 0.65).
+const BUTTON_SCALE: f32 = 0.65;
+
+/// How far a button moves the pen in a message window (_TOGetMessageWH / TOSetDrawInfo: its width and 1).
+fn button_advance(code: Option<&u8>) -> f32 {
+    code.and_then(|&c| crate::button_icons::advance(c, BUTTON_SCALE)).map_or(0.0, |a| a + 1.0)
 }
 
 /// The width of the text from `bytes` to the end of its line (how centred and right-aligned lines are placed).
@@ -210,6 +219,7 @@ fn line_width(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, wide: f32) 
                 Some(&p @ 0xe1..0xf0) => width += f32::from(p - 0xe0),
                 _ => {}
             },
+            0x0b => width += button_advance(bytes.get(i + 1)),
             _ => {
                 if let Some((index, _)) = glyph(&bytes[i..]) {
                     width += m.advance(font.width(index).unwrap_or(0.0), kind.scale()) * wide;
@@ -326,7 +336,14 @@ pub struct WindowDraw<'a> {
 }
 
 /// Draw a window: its frame (frame type 0), its revealed text and the choice cursor.
-pub fn draw(c: &mut Canvas, font: &Ftc, m: &Metrics, w: &WindowDraw<'_>, language_jp: bool) {
+pub fn draw(
+    c: &mut Canvas,
+    font: &Ftc,
+    m: &Metrics,
+    w: &WindowDraw<'_>,
+    language_jp: bool,
+    icons: crate::button_icons::ButtonIcons,
+) {
     let [fx, fy, fw, fh] = w.placement.frame;
     let fw = (fw as i32 * i32::from(w.frame_t) / 0x1000) as f32;
     c.set_scissor(0.0, 0.0, 512.0, 416.0);
@@ -395,6 +412,26 @@ pub fn draw(c: &mut Canvas, font: &Ftc, m: &Metrics, w: &WindowDraw<'_>, languag
                     }
                 }
             }
+            // A button (TOSetDrawInfo, text size 0): its PS2 icon at the pen, 3 lower less half a unit in Japanese
+            // text or one and a half in the others, shoulders 2 lower still, at 0.65, swapped for the remaster's
+            // pictures; the pen past its width and 1. It counts as one of the characters shown.
+            0x0b => match w.bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)) {
+                Some(advance) => {
+                    if drawn < w.shown {
+                        drawn += 1;
+                        let code = w.bytes[i + 1];
+                        let shoulder = if (0x34..0x38).contains(&code) { 2.0 } else { 0.0 };
+                        let at = [x, y + shoulder + 3.0 + if language_jp { -0.5 } else { -1.5 }];
+                        for p in icons.text_button(code, at, BUTTON_SCALE) {
+                            let [px, py, pw, ph] = p.rect;
+                            let image = crate::menu_text::sheet_image(p.sheet);
+                            c.image_box(image, px, py, pw, ph, p.uv, 0x8080_8080, 0x8080_8080);
+                        }
+                        x += advance + 1.0;
+                    }
+                }
+                None => log::error!("GAP: a button icon in a message window ({:02x?})", w.bytes.get(i + 1)),
+            },
             0x10 => {
                 if let Some(&p) = w.bytes.get(i + 1)
                     && (0x30..0x50).contains(&p)
@@ -522,6 +559,7 @@ mod tests {
                 time: 0.0,
             },
             false,
+            Default::default(),
         );
         // Plate (4 draws), glyphs grouped by pass and page, then the cursor.
         assert_eq!(c.draws.len(), 4 + 4 + 1);
@@ -590,7 +628,7 @@ mod tests {
                 frame_on: true,
                 frame_t: 0x1000,
             };
-            draw(&mut c, &f, &m, &window, false);
+            draw(&mut c, &f, &m, &window, false, Default::default());
             let q = c.draws.last().unwrap().quads[0];
             let x = 352.0 - hd_to_ps2_x(68.0) + 3.0;
             let y = 210.0 + line - 14.0 - hd_to_ps2_y(5.0);
@@ -623,8 +661,46 @@ mod tests {
                 time: 0.0,
             },
             false,
+            Default::default(),
         );
         let glyphs: usize = c.draws.iter().map(|d| d.quads.len()).sum();
         assert_eq!(glyphs, 2 * 2);
+    }
+
+    /// A button in a message window: the keyboard's picture (C for circle) 9 × 12 at the pen, 3 − 1.5 lower;
+    /// the next glyph 10 further on; the text one button wider (the measure counts it too); one shown
+    /// character.
+    #[test]
+    fn button_in_a_window() {
+        let text = [0x62, 0x0b, 0x31, 0x62];
+        let f = font();
+        let m = Metrics::new(1920, 1080);
+        let kind = TextKind::from_flags(0);
+        let (with, _) = measure(&text, &f, &m, kind, 3);
+        let (without, _) = measure(&[0x62, 0x62], &f, &m, kind, 3);
+        assert_eq!(with - without, 10);
+        let p = place(&m, 0, 0, 100, 100, with, 18);
+        let mut c = Canvas::new();
+        let window = WindowDraw {
+            bytes: &text,
+            placement: p,
+            frame_type: 3,
+            kind,
+            shown: 2,
+            choice: None,
+            title_choice: false,
+            frame_on: true,
+            frame_t: 0x1000,
+            time: 0.0,
+        };
+        draw(&mut c, &f, &m, &window, false, Default::default());
+        let keys: Vec<_> = c.draws.iter().filter(|d| d.image == Some(Image::KeyboardIcon)).collect();
+        assert_eq!(keys.len(), 1);
+        let q = keys[0].quads[0];
+        let [tx, ty] = [p.text[0], p.text[1]];
+        let x0 = tx + m.advance(f.width(0x32).unwrap_or(0.0), kind.scale());
+        assert!((q[0].pos[0] - (x0 * 3.75 - 960.0)).abs() < 0.5, "{:?} {x0}", q[0].pos);
+        let top = q.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+        assert!((top - ((ty + 1.5) * crate::ui2d::SCALE_Y - 540.0)).abs() < 0.5, "{top} {ty}");
     }
 }

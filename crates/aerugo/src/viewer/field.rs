@@ -2324,7 +2324,7 @@ fn message_canvas(
             frame_on: w.frame_on,
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
         };
-        msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese);
+        msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
     }
     if let Some(menu) = &layer2d.main_menu {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
