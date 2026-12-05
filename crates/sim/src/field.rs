@@ -4659,7 +4659,15 @@ impl Event {
             battle: battle.as_deref(),
             menu: menu_tables.as_deref(),
         };
-        for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables) {
+        let stat_tables = self.state.stat_tables.clone();
+        let stats = &mut self.state.stats;
+        // MsSetSaveParam of one character (the Equip screen weighs a piece by it).
+        let mut recompute = |save: &mut [u8], chr: u8| {
+            if let Some(t) = stat_tables.as_deref() {
+                crate::stats::set_save_param(t, save, stats, usize::from(chr));
+            }
+        };
+        for ask in menu.step(image, (held, pressed), 1.0 / 30.0, tables, &mut recompute) {
             use crate::main_menu::Ask;
             match ask {
                 Ask::Play(n) => self.state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f),

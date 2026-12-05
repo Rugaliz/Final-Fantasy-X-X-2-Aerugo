@@ -6,6 +6,7 @@
 
 pub mod abilities;
 pub mod draw;
+pub mod equip;
 pub mod items;
 pub mod status;
 pub mod tables;
@@ -394,6 +395,8 @@ pub struct MainMenu {
     pub items: Option<Box<items::Items>>,
     /// Module 2, the Abilities screen.
     pub abilities: Option<Box<abilities::Abilities>>,
+    /// Module 4, the Equip screen.
+    pub equip: Option<Box<equip::Equip>>,
 }
 
 /// The frames module 0's states take before its reads are done (8a8c10: states 0, 1, 5, 6, 7, 8, 9, 0xb, 0xd, 0xf,
@@ -438,6 +441,7 @@ impl MainMenu {
             status_pages: Vec::new(),
             items: None,
             abilities: None,
+            equip: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
             *d = i as i32 * 4;
@@ -473,6 +477,7 @@ impl MainMenu {
         (held, pressed): (u16, u16),
         seconds: f32,
         tables: StepTables,
+        recompute: &mut dyn FnMut(&mut [u8], u8),
     ) -> Vec<Ask> {
         let mut out = Vec::new();
         self.clock += seconds;
@@ -501,6 +506,9 @@ impl MainMenu {
         if self.abilities.is_some() {
             self.abilities_update(tables, save, &mut out);
         }
+        if self.equip.is_some() {
+            self.equip_update(save, recompute, &mut out);
+        }
         if self.items.is_some()
             && let Some(t) = tables.items
         {
@@ -520,6 +528,11 @@ impl MainMenu {
             let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
             m.windows_after(&self.pad, choosable, &mut asks);
             self.abilities_asks(asks, save, &mut out);
+        }
+        if let Some(m) = self.equip.as_mut() {
+            let mut asks = Vec::new();
+            m.windows_after(&self.pad, &mut asks);
+            self.equip_asks(asks, save, &mut out);
         }
         // The windows of update group 1 (the Status window and its pages): their ways, then those closing go.
         if let Some(w) = self.status_window.as_mut()
@@ -792,6 +805,13 @@ impl MainMenu {
         match id {
             command::SPHERE_GRID => self.state = State::ShadeOut(0x13),
             command::HELP => self.state = State::ShadeOut(0xb),
+            command::EQUIP => {
+                // 8aa100(4, 0) (its first frame waits for the window to come in).
+                self.equip = Some(Box::new(equip::Equip::open(save, &self.party)));
+                self.equip_update(save, &mut |_: &mut [u8], _| {}, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             command::ABILITIES if tables.battle.is_some() && tables.menu.is_some() => {
                 // 8aa100(2, 0).
                 let (Some(t), Some(menu)) = (tables.battle, tables.menu) else { return };
@@ -832,6 +852,30 @@ impl MainMenu {
                 self.module_not_ported(module);
                 self.state = State::Module;
                 let _ = out;
+            }
+        }
+    }
+
+    /// Module 4's frame.
+    fn equip_update(&mut self, save: &mut [u8], recompute: &mut dyn FnMut(&mut [u8], u8), out: &mut Vec<Ask>) {
+        let choosable = self.choosable();
+        let Some(m) = self.equip.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(save, &mut self.party, choosable, &self.pad, &mut self.turn, recompute, &mut asks);
+        self.equip_asks(asks, save, out);
+    }
+
+    fn equip_asks(&mut self, asks: Vec<equip::EquipAsk>, save: &mut [u8], out: &mut Vec<Ask>) {
+        for a in asks {
+            match a {
+                equip::EquipAsk::Play(n) => out.push(Ask::Play(n)),
+                equip::EquipAsk::CommandHelp => self.refresh_help(Some(HelpRef::Command(command::EQUIP))),
+                equip::EquipAsk::End => {
+                    // 786900 and TkMn2ArmsRefreshArms (the field's weapon models: the field reads the save's).
+                    out.push(Ask::Recompute);
+                    self.equip = None;
+                    self.wake(save, out);
+                }
             }
         }
     }
@@ -973,7 +1017,7 @@ impl MainMenu {
             let (battle, menu) = (tables?, menu?);
             let t = status::ViewTables { battle, items, menu };
             Some(status::view(
-                self.status.as_ref(),
+                self.status.as_ref().map_or((status::Face::default(), 0), |s| (s.face, s.cover)),
                 self.status_window.as_ref(),
                 &self.status_pages,
                 &self.party,
@@ -1028,6 +1072,11 @@ impl MainMenu {
             top_drawn: self.active,
             status,
             frames: self.frames,
+            equip: self.equip.as_ref().and_then(|m| {
+                let (battle, menu) = (tables?, menu?);
+                let t = status::ViewTables { battle, items, menu };
+                Some(m.view(&t, menu.arms_text.as_ref(), save, &self.party, self.choosable()))
+            }),
             abilities: self
                 .abilities
                 .as_ref()
@@ -1117,6 +1166,7 @@ pub struct MainMenuView {
     pub frames: u32,
     pub items: Option<items::ItemsView>,
     pub abilities: Option<abilities::AbilitiesView>,
+    pub equip: Option<equip::EquipView>,
 }
 
 #[cfg(test)]

@@ -1874,7 +1874,7 @@ mod paint {
         }
 
         /// TkMn2DrawMenuWindowScissor.
-        fn list_clip(&mut self, mut y: i32, mut h: i32, mode: u8, t: i32) {
+        pub(in super::super) fn list_clip(&mut self, mut y: i32, mut h: i32, mode: u8, t: i32) {
             let k = (t.abs() * h) >> 12;
             if mode == 1 {
                 if t >= 0 {
@@ -1892,7 +1892,7 @@ mod paint {
         }
 
         /// MsBattleCursorCalc: the scroll bar.
-        fn scroll_bar(&mut self, at: [f32; 4], top: i16, visible: u16, rows: u16) {
+        pub(in super::super) fn scroll_bar(&mut self, at: [f32; 4], top: i16, visible: u16, rows: u16) {
             let [x, y, w, h] = at;
             if visible >= rows {
                 return;

@@ -63,11 +63,11 @@ pub struct Face {
     pub shift: i32,
     pub under: usize,
     pub coming: usize,
-    last: usize,
+    pub(super) last: usize,
 }
 
 impl Face {
-    fn step(&mut self, current: usize, turn: i8) {
+    pub(super) fn step(&mut self, current: usize, turn: i8) {
         let s = self.shift;
         let settled = if s < 1 {
             s != 0 && {
@@ -398,7 +398,7 @@ fn face_cell(save: &[u8], chr: u8) -> (bool, u8) {
     (false, chr)
 }
 
-fn equipment_view(t: &ViewTables, save: &[u8], slot: u8, second: bool) -> Option<EquipmentView> {
+pub(super) fn equipment_view(t: &ViewTables, save: &[u8], slot: u8, second: bool) -> Option<EquipmentView> {
     let at = crate::stats::equipment_at(u32::from(slot))?;
     let e = save.get(at..at + crate::items::EQUIPMENT_SIZE)?;
     let name = t
@@ -423,7 +423,7 @@ fn entry_view(t: &ViewTables, page: u8, id: u16) -> Option<EntryView> {
 
 #[allow(clippy::too_many_arguments)]
 pub fn view(
-    status: Option<&Status>,
+    (face, cover): (Face, i32),
     window: Option<&SlideWindow>,
     pages: &[SlideWindow],
     party: &PartyList,
@@ -438,13 +438,12 @@ pub fn view(
     let row = |i: usize| party.list.get(i.min(choosable.saturating_sub(1))).copied().unwrap_or(0);
     let chr = party.at(party.current as i32);
     let rec = record_at(chr);
-    let face = status.map(|s| s.face).unwrap_or_default();
     let (under, coming) = (row(face.under), row(face.coming));
     let mode = u8_at(save, rec + record::OVERDRIVE_MODE);
     StatusView {
         chr,
         way: window.map(|w| w.way),
-        cover: status.map_or(0, |s| s.cover),
+        cover,
         face: (face.shift, under, coming),
         faces_read: reads_done,
         face_cells: [face_cell(save, under), face_cell(save, coming)],
@@ -578,18 +577,27 @@ mod paint {
             self.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
             self.rules(4);
             self.c.finish();
+            if !self.window_top(s, dx) {
+                return;
+            }
+            self.stats(s, way);
+            self.cover(s.cover);
+            self.c.finish();
+        }
+
+        /// TkMenuGetWindowPosRatio's kind 0 (the Status and Equip screens): the face, the weapon and armour, the
+        /// overdrive, the character's plate (all but the face `dx` in from the right).
+        pub(in super::super) fn window_top(&mut self, s: &StatusView, dx: f32) -> bool {
             self.face(s, [hx(236.0), hy(282.0), hx(200.0), hy(200.0)]);
             if s.chr >= 8 {
                 log::error!("GAP: the Status window of an aeon (its plates by the menu script) is not ported");
-                return;
+                return false;
             }
             self.equipment(s, dx);
             self.overdrive(s, dx);
             self.player_plate(&s.plate, hx(210.0) + dx, hy(165.0));
             self.c.finish();
-            self.stats(s, way);
-            self.cover(s.cover);
-            self.c.finish();
+            true
         }
 
         /// 8d32b0: the face, and while the character changes the next one sliding in over it.
@@ -642,7 +650,7 @@ mod paint {
         }
 
         /// DrawCrossMenuIconWeaponName: the icon (another's has a second over it) and the name.
-        fn equipment_name(&mut self, e: &super::EquipmentView, x: f32, y: f32) {
+        pub(in super::super) fn equipment_name(&mut self, e: &super::EquipmentView, x: f32, y: f32) {
             let at = [x + hx(180.0), y + hy(7.0), hx(38.0), hy(46.0)];
             self.icon(e.icon, at, PLAIN);
             self.c.finish();
