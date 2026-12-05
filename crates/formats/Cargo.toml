@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 aerugo-vfs.workspace = true
+flate2.workspace = true
+jpeg-decoder.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

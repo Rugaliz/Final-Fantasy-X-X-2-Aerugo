@@ -59,7 +59,15 @@ pub enum Image {
     },
     /// A texture of the game data by its archive path (the pre-rendered background's layers).
     Asset(String),
+    /// A bitmap of a Flash movie of the game data (the remaster's Iggy screens): the movie's path, the bitmap's id.
+    Movie {
+        path: String,
+        bitmap: u16,
+    },
 }
+
+/// How a movie bitmap's key starts ([`Image::Movie`]'s path).
+pub const MOVIE_PREFIX: &str = "swf:";
 
 impl Image {
     /// The image's path in the game data; `lang` is the menu language folder suffix (e.g. `us`).
@@ -82,6 +90,7 @@ impl Image {
                 format!("{root}/menu_{lang}/base_ftc/d3d11/{kind}_0_{page}.dds.phyre")
             }
             Image::Asset(path) => path.clone(),
+            Image::Movie { path, bitmap } => format!("{MOVIE_PREFIX}{path}#{bitmap}"),
         }
     }
 }

@@ -73,6 +73,18 @@ pub fn documents_dir() -> Option<PathBuf> {
     dirs::document_dir()
 }
 
+/// Whether the app runs portable (`--portable`: settings and saves next to the executable).
+static PORTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_portable(portable: bool) {
+    PORTABLE.store(portable, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The folder of Aerugo's saves (the user folder's, or the portable one's).
+pub fn saves_dir() -> PathBuf {
+    user_dir(PORTABLE.load(std::sync::atomic::Ordering::Relaxed)).join("saves")
+}
+
 pub fn user_dir(portable: bool) -> PathBuf {
     if portable {
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
@@ -153,4 +165,32 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(50));
         assert_eq!(FrameLimiter::new(Some(0)).limit(), None);
     }
+}
+
+/// A moment as the local calendar has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+    pub second: i32,
+}
+
+/// `t` in local time (SDL's calendar: the system's time zone).
+pub fn local_time(t: std::time::SystemTime) -> Option<LocalTime> {
+    let nanos = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let ticks = i64::try_from(nanos).ok()?;
+    let mut dt = sdl3::sys::time::SDL_DateTime::default();
+    // SAFETY: SDL_TimeToDateTime only writes the date-time it is given, which lives through the call.
+    let ok = unsafe { sdl3::sys::time::SDL_TimeToDateTime(ticks, &mut dt, true) };
+    ok.then_some(LocalTime {
+        year: dt.year,
+        month: dt.month,
+        day: dt.day,
+        hour: dt.hour,
+        minute: dt.minute,
+        second: dt.second,
+    })
 }

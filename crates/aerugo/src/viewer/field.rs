@@ -127,6 +127,8 @@ pub struct FieldView {
     pending_open_number: Option<i32>,
     /// The Load Game screen's list, read when the screen opens (dropped when it closes).
     load_slots: Option<Vec<(String, SaveGame)>>,
+    /// The remaster's save / load screen while a save sphere's or the load's menu is up.
+    save_screen: Option<super::save_screen::SaveScreen>,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -383,6 +385,7 @@ impl FieldView {
             pending_open: None,
             pending_open_number: None,
             load_slots: None,
+            save_screen: None,
             file_table: None,
             pending_restore: None,
             slot: 0,
@@ -650,7 +653,7 @@ impl FieldView {
         // Aerugo's saves (the remaster's file format, ffx_NNN, and older slotN.aesv files), then the original
         // game's; read once while the screen is up.
         let slots = self.load_slots.take().unwrap_or_else(|| {
-            let dir = aerugo_platform::user_dir(false).join("saves");
+            let dir = aerugo_platform::saves_dir();
             let mut slots: Vec<(String, SaveGame)> = Vec::new();
             for n in 1..=9 {
                 if let Some(s) = std::fs::read(dir.join(format!("slot{n}.aesv")))
@@ -734,6 +737,63 @@ impl FieldView {
         }
     }
 
+    /// The save / load screen's frame: opened with the menu, a step each game step since; its end closes the menu
+    /// (saved or left) or loads the file chosen.
+    fn save_screen_frame(&mut self, vfs: &Arc<Vfs>, mode: u32) {
+        use aerugo_sim::field::menu_mode;
+        let Some(s) = &mut self.session else { return };
+        if self.save_screen.is_none() {
+            let mut event = s.event();
+            self.save_screen = super::save_screen::SaveScreen::open(
+                vfs,
+                &mut event,
+                menu_mode::kind(mode) == menu_mode::SAVE,
+            );
+            if self.save_screen.is_none() {
+                SimCommand::CloseMenu.apply(&mut event, None);
+                return;
+            }
+        }
+        // A step of the screen for each game step the menu held (their pads, as the field recorded them).
+        let mut ended = None;
+        let mut event = s.event();
+        let pads = std::mem::take(&mut event.state.menu_pads);
+        for pad in pads {
+            let Some(screen) = self.save_screen.as_mut() else { break };
+            ended = screen.step(&mut event, pad);
+            if ended.is_some() {
+                break;
+            }
+        }
+        drop(event);
+        match ended {
+            Some(super::save_screen::Ended::Closed) => {
+                self.save_screen = None;
+                SimCommand::CloseMenu.apply(&mut s.event(), None);
+            }
+            Some(super::save_screen::Ended::Load(bytes)) => {
+                self.save_screen = None;
+                match SaveGame::import_steam(aerugo_formats::Game::Ffx, &bytes) {
+                    Ok(save) => self.restore(save),
+                    Err(e) => log::error!("load: the file chosen does not read: {e}"),
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A save resumes at the event its image names (+0), as game_from_steam does.
+    fn restore(&mut self, save: SaveGame) {
+        let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
+        match save.event.clone().or_else(|| self.event_path(number)) {
+            Some(ev) => {
+                self.pending_open = Some(ev);
+                self.pending_restore = Some(save);
+            }
+            None => log::error!("load: event {number} of the save is not in the game's file table"),
+        }
+    }
+
     /// The menu the scripts asked for: saving (save spheres), shops; others just close.
     fn menu_window(&mut self, ui: &mut egui::Ui, mode: u32) {
         if self.game && mode == LOAD_GAME_MENU {
@@ -766,7 +826,7 @@ impl FieldView {
                             let counter = ev.state.globals.save_counter;
                             let lang = ev.state.language_type.unwrap_or(0) as u8;
                             let bytes = ev.save().export_steam(counter, lang);
-                            let mut dirs = vec![aerugo_platform::user_dir(false).join("saves")];
+                            let mut dirs = vec![aerugo_platform::saves_dir()];
                             if *save_to_original && let Some(o) = original.clone() {
                                 dirs.push(o);
                             }
@@ -975,6 +1035,7 @@ impl FieldView {
                     {
                         event.state.menu = Some(aerugo_sim::field::MenuRequest { mode, open: false });
                         script.menu = None;
+                        script.opened_menu = Some(mode);
                     }
                     // Where a scripted run stands, every five seconds (for a run nobody watches).
                     if script.step.is_multiple_of(150) {
@@ -1123,12 +1184,25 @@ impl FieldView {
             || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
         // (The results screen and the main menu are the game's own.)
         use aerugo_sim::field::menu_mode;
-        // (The main menu, the results, the shops and the name entry are the game's own screens; the others
-        // stand-ins.)
-        if let Some(mode) = host
-            .open_menu
-            .filter(|&m| m != menu_mode::RESULTS && m != menu_mode::MAIN && !menu_mode::is_module_alone(m))
-        {
+        // The save / load screen (the remaster's own) on the game screen: a step of it a game step. A scripted run
+        // leaves save spheres at once unless it asked for the menu itself (`menu=`).
+        let save_mode = host.open_menu.filter(|&m| {
+            self.game
+                && matches!(menu_mode::kind(m), menu_mode::SAVE | menu_mode::LOAD)
+                && self.scripted.as_ref().is_none_or(|s| s.opened_menu == Some(m))
+        });
+        match save_mode {
+            Some(mode) => self.save_screen_frame(vfs, mode),
+            None => self.save_screen = None,
+        }
+        // (The main menu, the results, the shops, the name entry and the save screen are the game's own screens; the
+        // others stand-ins.)
+        if let Some(mode) = host.open_menu.filter(|&m| {
+            m != menu_mode::RESULTS
+                && m != menu_mode::MAIN
+                && !menu_mode::is_module_alone(m)
+                && save_mode != Some(m)
+        }) {
             self.menu_window(ui, mode);
             // A scripted run closes the stand-in menu itself (its Close button), nobody being there to.
             if self.scripted.is_some()
@@ -1384,7 +1458,7 @@ impl FieldView {
         }
         ui.checkbox(&mut self.follow_jumps, "Follow map changes");
         // Saves: own container per slot; import of a Steam release save's image.
-        let dir = aerugo_platform::user_dir(false).join("saves");
+        let dir = aerugo_platform::saves_dir();
         let path = dir.join(format!("slot{}.aesv", self.slot));
         ui.horizontal(|ui| {
             ui.label("Slot");
@@ -2006,6 +2080,21 @@ impl FieldView {
                         &mut frame,
                     );
                     drawn_windows = drawn;
+                    // The save / load screen's movie over the rest.
+                    if let Some(screen) = &self.save_screen {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        screen.screen.view.draw(&mut c);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &c,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
                     // The Sphere Grid (the layer manager's lists, DrawMiniMap 652a10), over the 2D layer.
                     if let Some(g) = layer2d.main_menu.as_ref().and_then(|m| m.sphere_grid.as_ref()) {
                         // (Its particle effects through the scene's main camera, the field's: PhyreScene's view projection.)
@@ -2534,8 +2623,10 @@ struct ScriptedInput {
     /// `title`: the steps to wait on the title, whether to push down first, and the steps it has been up.
     title: Option<(u32, bool)>,
     title_up: u32,
-    /// `menu`: the mode to ask for and the step from which.
+    /// `menu`: the mode to ask for and the step from which; the mode once asked for (its screen then runs on the
+    /// run's input instead of closing at once).
     menu: Option<(u32, u32)>,
+    opened_menu: Option<u32>,
     /// The routes by map name, the event the walk is in, its next waypoint and the steps left to stay.
     routes: Vec<(String, Vec<[f32; 5]>)>,
     walking_in: String,

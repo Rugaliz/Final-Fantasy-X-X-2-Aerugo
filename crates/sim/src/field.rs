@@ -1304,6 +1304,9 @@ pub struct FieldState {
     /// menu's gate lets it).
     pub main_menu: Option<Box<crate::main_menu::MainMenu>>,
     pub main_menu_asked: bool,
+    /// While a save or load menu is up: each step's pad as the menus read it (the host's save screen takes them,
+    /// a step each).
+    pub menu_pads: Vec<(u16, [f32; 2])>,
     /// The soundtrack the Config screen chose, for the sound layer to take.
     pub music_original: Option<bool>,
     /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation).
@@ -3837,6 +3840,15 @@ impl Event {
                 .is_some_and(|m| m.mode == menu_mode::MAIN || menu_mode::is_module_alone(m.mode))
             {
                 self.main_menu_step(menu_held, (window_pad.0 & 0xffff) as u16);
+            } else if self
+                .state
+                .menu
+                .is_some_and(|m| matches!(menu_mode::kind(m.mode), menu_mode::SAVE | menu_mode::LOAD))
+            {
+                let s = self.state.input.stick;
+                if self.state.menu_pads.len() < 256 {
+                    self.state.menu_pads.push((menu_held, [s[0], -s[1]]));
+                }
             }
             return;
         }
@@ -4608,6 +4620,11 @@ impl Event {
     }
 
     /// The menu the scripts are waiting on (its mode), once open.
+    /// Where the party's leader stands (Sg_GetPlayerPos), none without one.
+    pub fn player_position(&self) -> Option<[f32; 3]> {
+        self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos)
+    }
+
     pub fn open_menu(&self) -> Option<u32> {
         self.state.menu.filter(|m| m.open).map(|m| m.mode)
     }

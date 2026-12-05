@@ -32,10 +32,11 @@ fn sampler() -> SamplerDesc {
     }
 }
 
-/// Textures the 2D layer has loaded (failures remembered).
+/// Textures the 2D layer has loaded (failures remembered), and the Flash movies their bitmaps come from.
 #[derive(Debug, Default)]
 pub struct UiRenderer {
     textures: HashMap<String, Option<TextureHandle>>,
+    movies: HashMap<String, Option<aerugo_formats::swf::Swf>>,
 }
 
 fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
@@ -56,7 +57,11 @@ impl UiRenderer {
         if let Some(t) = self.textures.get(path) {
             return *t;
         }
-        let t = match crate::assets::load_texture(vfs, renderer, path) {
+        let loaded = match path.strip_prefix(aerugo_sim::ui2d::MOVIE_PREFIX) {
+            Some(rest) => self.movie_bitmap(vfs, renderer, rest),
+            None => crate::assets::load_texture(vfs, renderer, path),
+        };
+        let t = match loaded {
             Ok(t) => Some(t),
             Err(e) => {
                 log::warn!("2D layer: {path}: {e}");
@@ -65,6 +70,36 @@ impl UiRenderer {
         };
         self.textures.insert(path.to_owned(), t);
         t
+    }
+
+    /// A Flash movie's bitmap (`<movie path>#<id>`) as an RGBA texture.
+    fn movie_bitmap(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        key: &str,
+    ) -> Result<TextureHandle, String> {
+        let (path, id) = key.rsplit_once('#').ok_or("no bitmap id")?;
+        let id: u16 = id.parse().map_err(|_| "bad bitmap id")?;
+        let movie = self.movies.entry(path.to_owned()).or_insert_with(|| {
+            let parsed = vfs
+                .read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|d| aerugo_formats::swf::Swf::parse(&d).map_err(|e| e.to_string()));
+            parsed.map_err(|e| log::error!("GAP: the movie {path} did not read: {e}")).ok()
+        });
+        let px = movie.as_ref().ok_or("the movie did not read")?.decode_bitmap(id).ok_or("not a bitmap")?;
+        let desc = aerugo_gfx::TextureDesc {
+            format: aerugo_gfx::TexFormat::Rgba8,
+            width: px.width,
+            height: px.height,
+            levels: 1,
+            layers: 1,
+            cube: false,
+            data: vec![&px.rgba],
+            name: key,
+        };
+        renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))
     }
 
     /// Append the canvas's draws to `frame`, its HD screen over the middle of the output (`size` in pixels) at `area`

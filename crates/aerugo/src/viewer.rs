@@ -5,6 +5,7 @@ mod filelist;
 mod maps;
 mod models;
 pub(crate) mod movies;
+mod save_screen;
 mod scripts;
 mod sounds;
 mod tables;

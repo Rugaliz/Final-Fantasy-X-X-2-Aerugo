@@ -15,6 +15,7 @@ pub mod motion;
 pub mod phyre;
 pub mod script;
 pub mod skeleton;
+pub mod swf;
 pub mod text;
 pub mod texture;
 pub mod vfx_shader;

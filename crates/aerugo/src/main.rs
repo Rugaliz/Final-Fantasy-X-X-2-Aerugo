@@ -42,6 +42,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    aerugo_platform::set_portable(cli.portable);
     let user_dir = aerugo_platform::user_dir(cli.portable);
     let settings_path = user_dir.join(SETTINGS_FILE);
     let settings = Settings::load(&settings_path);
