@@ -208,7 +208,9 @@ impl GridRenderer {
         t
     }
 
-    /// The 3D pass into `frame` (`size` the output in pixels).
+    /// The render objects `objects` (of [`OBJECTS`]) into `frame` (`size` the output in pixels): from 0 the grid's
+    /// own targets set up, at 10 its picture copied onto the output first.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         vfs: &Vfs,
@@ -216,6 +218,7 @@ impl GridRenderer {
         programs: &mut Programs,
         g: &GridView,
         size: (u32, u32),
+        objects: std::ops::Range<usize>,
         frame: &mut GameFrame,
     ) {
         let k = 1080.0 * 1.230_769_3;
@@ -242,10 +245,14 @@ impl GridRenderer {
         // the output.
         let samples = renderer.msaa().max(1);
         let Some(t) = self.targets(renderer, size, samples) else { return };
-        frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.color), [0.0, 0.0, 0.0, 1.0]));
-        frame.ops.push(GameOp::ClearDepth(t.depth, 1.0, 0, 3));
-        frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Target(t.color)], depth: Some(t.depth) });
-        for (i, &(kind, effect)) in OBJECTS.iter().enumerate() {
+        if objects.start == 0 {
+            frame.ops.push(GameOp::ClearColor(TargetRef::Target(t.color), [0.0, 0.0, 0.0, 1.0]));
+            frame.ops.push(GameOp::ClearDepth(t.depth, 1.0, 0, 3));
+            frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Target(t.color)], depth: Some(t.depth) });
+        } else {
+            frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
+        }
+        for (i, &(kind, effect)) in OBJECTS.iter().enumerate().filter(|(i, _)| objects.contains(i)) {
             if i == 10 {
                 let shown = if samples > 1 {
                     frame.ops.push(GameOp::Resolve { src: t.color, dst: TargetRef::Target(t.resolved) });

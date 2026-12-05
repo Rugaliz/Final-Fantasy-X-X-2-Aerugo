@@ -95,6 +95,11 @@ impl SphereGrid {
         self.frames_b += 1;
         self.frames_c = (self.frames_c + 1).min(100);
         self.camera_frame();
+        // (eiAbmCalc's end: the tags laid out again when asked.)
+        if self.relayout {
+            self.relayout_tags();
+            self.relayout = false;
+        }
         self.first_frame = false;
     }
 

@@ -119,7 +119,7 @@ impl TextKind {
         matches!(self.size_type, 1 | 3)
     }
 
-    fn scale(self) -> f32 {
+    pub(crate) fn scale(self) -> f32 {
         if self.full_size() { 1.0 } else { GLYPH_SCALE }
     }
 

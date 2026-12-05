@@ -136,6 +136,12 @@ impl MenuFont<'_> {
         self.draw(c, bytes, at, colour, scale, [0x80; 4], Back::Shadow, scale * 16.0);
     }
 
+    /// A text with its drop shadow, at an alpha (0x80 = opaque; TOAddPktBaseMesFontLAbmap's one shadow glyph).
+    pub fn text_shadowed_alpha(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2], colour: u8, scale: f32, alpha: u8) {
+        let rgba = [0x80, 0x80, 0x80, alpha];
+        self.draw(c, bytes, at, colour, scale, rgba, Back::Shadow, scale * 16.0);
+    }
+
     /// A text in a width: cut with an ellipsis when it is wider; `centred` places it around `at`'s x.
     #[allow(clippy::too_many_arguments)]
     pub fn text_limited(

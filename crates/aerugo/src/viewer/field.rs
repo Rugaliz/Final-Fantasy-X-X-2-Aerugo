@@ -2060,7 +2060,16 @@ impl FieldView {
                     drawn_windows = drawn;
                     // The Sphere Grid (the layer manager's lists, DrawMiniMap 652a10), over the 2D layer.
                     if let Some(g) = layer2d.main_menu.as_ref().and_then(|m| m.sphere_grid.as_ref()) {
-                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, &mut frame);
+                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 0..11, &mut frame);
+                        // The tags' names (the font's layer 0xd), then the rest.
+                        let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
+                        let f = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics };
+                        let mut names = aerugo_sim::ui2d::Canvas::in_window(px, area);
+                        for l in &g.labels {
+                            f.text_shadowed_alpha(&mut names, &l.name, l.at, 0, 0.78, l.alpha);
+                        }
+                        s.ui.draw(vfs, renderer, &mut s.phyre.programs, &names, lang.code(), px, area, &mut frame);
+                        s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 11..15, &mut frame);
                     }
                 }
             }

@@ -146,7 +146,7 @@ pub struct StepTables<'a> {
 }
 
 /// A character's name in the save (FUN_008ac850).
-fn character_name(save: &[u8], chr: u8) -> Vec<u8> {
+pub(super) fn character_name(save: &[u8], chr: u8) -> Vec<u8> {
     let name = save.get(save::NAMES + usize::from(chr) * save::NAME_SLOT..).unwrap_or_default();
     name[..name.iter().position(|&b| b == 0).unwrap_or(name.len()).min(save::NAME_SLOT)].to_vec()
 }

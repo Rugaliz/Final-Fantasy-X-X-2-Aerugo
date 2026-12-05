@@ -10,6 +10,7 @@
 
 pub mod calc;
 pub mod hd;
+pub mod labels;
 pub mod layout;
 pub mod pad;
 pub mod rules;
@@ -132,6 +133,8 @@ pub struct Data {
     /// The kernel's sphere.bin and panel.bin (eiAbmSetLang a54ab0).
     pub sphere: Option<KernelTable>,
     pub panel: Option<KernelTable>,
+    /// The menu font (menu/base.ftc), for the names' widths.
+    pub font: Option<aerugo_formats::ftc::Ftc>,
     /// The language type (graphicGetCurrentLanguageType's +4).
     pub language_type: u32,
     /// The pictures DrawProfileMenu has fixed (into the files as loaded, which stay for the run).
@@ -163,6 +166,19 @@ impl Data {
             sphere: kernel("sphere"),
             panel: kernel("panel"),
             language_type: crate::field::language_type(lang).unwrap_or(0),
+            font: {
+                let code = lang.master_code();
+                let f = [
+                    format!("ffx_ps2/ffx/master/{code}pc/menu/base.ftc"),
+                    format!("ffx_ps2/ffx/master/new_{code}pc/menu/base.ftc"),
+                ]
+                .iter()
+                .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()));
+                if f.is_none() {
+                    log::error!("GAP: the sphere grid's font (menu/base.ftc) did not read");
+                }
+                f
+            },
             fixed: FILES.iter().map(|_| std::sync::atomic::AtomicBool::new(false)).collect(),
         }
     }
@@ -255,8 +271,21 @@ pub struct Token {
     pub size: f32,
     /// +0x44.
     pub node: u16,
-    /// +0x4e: the name's corner (a5a4b0).
+    /// +0x4e: the name's corner (a5a4b0; 0–3 the sides, 4 on further out).
     pub corner: u8,
+    /// +0x30 the name's width (8b70c0), +0x32 its height (16), +0x34 / +0x36 the tag's half height and height on
+    /// the screen, +0x38 the tag's ends (18).
+    pub name_w: i16,
+    pub name_h: i16,
+    pub box_half: i16,
+    pub box_h: i16,
+    pub ends: i16,
+    /// +0x10 the tag's anchor (a58080).
+    pub anchor: [f32; 4],
+    /// +0x46 / +0x48 the tag's offset from the token (1/16 units), +0x4a, +0x4c the name's drop.
+    pub off: [i16; 2],
+    pub off_4a: i16,
+    pub text_dy: i16,
 }
 
 /// The message line (+0x11654…): the head, two lines (or a name and a line), a value, its kind, its frames.
@@ -426,6 +455,11 @@ pub struct SphereGrid {
     pub frames: u32,
     pub frames_b: i32,
     pub frames_c: i32,
+    /// The characters' names (+0x2c, 8ac850) and their widths as the text measures them (8b7130).
+    pub names: [Vec<u8>; 7],
+    pub name_text_widths: [i32; 7],
+    /// The tags' names this frame (a4b790's text).
+    pub labels: Vec<labels::LabelText>,
     /// +0x11520 the grid's four lights (place, strength; a5b030 lights only the first, over the character's token),
     /// +0x11560 their colours, +0x115a0 the glow's reach, +0x115a4 the pulse's sine (a47440).
     pub lights: [[f32; 4]; 4],
@@ -524,6 +558,9 @@ impl SphereGrid {
             links_dirty: 0,
             travelled_link: None,
             dots_shown: true,
+            names: Default::default(),
+            name_text_widths: [0; 7],
+            labels: Vec::new(),
             lights: [[0.0; 4]; 4],
             light_colours: [[0.0; 4]; 4],
             glow_reach: 0.0,
@@ -654,6 +691,27 @@ impl SphereGrid {
                 tk.node = 0;
                 tk.size = 2.0;
                 tk.radius = 1.0;
+                // a57f80: the name, its width (8b70c0, 32 at least) and height.
+                let name = super::character_name(save, c);
+                let (w, tw) = match t.data.font.as_ref() {
+                    Some(font) => (
+                        labels::name_width(&name, font),
+                        crate::msgwin::measure(
+                            &name,
+                            font,
+                            &crate::msgwin::Metrics::new(1920, 1080),
+                            crate::msgwin::TextKind::from_flags(0),
+                            0,
+                        )
+                        .0,
+                    ),
+                    None => (0, 0),
+                };
+                let tk = self.token_mut(c);
+                tk.name_w = w.max(32);
+                tk.name_h = 0x10;
+                self.names[usize::from(c)] = name;
+                self.name_text_widths[usize::from(c)] = tw;
             }
         }
         self.read_save(save);
@@ -856,6 +914,8 @@ impl SphereGrid {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GridView {
     pub hd: hd::Buffers,
+    /// The tags' names (drawn after kind 5, in the font's layer 0xd).
+    pub labels: Vec<labels::LabelText>,
     pub sin: f32,
     pub cos: f32,
     pub camera: [f32; 2],
@@ -875,6 +935,7 @@ impl SphereGrid {
         }
         Some(GridView {
             hd,
+            labels: self.labels.clone(),
             sin: sine[((t >> 4) & 0xfff) as usize],
             cos: sine[(((t + 0x4000) >> 4) & 0xfff) as usize],
             camera: [self.camera[0], self.camera[1]],
@@ -915,6 +976,7 @@ impl SphereGrid {
             self.draw_glows(data);
             self.draw_rings(data);
             self.draw_fade();
+            self.labels = self.draw_tags();
             return;
         }
         // a53510: the node changed (−1: all of them), then the move marks.
@@ -971,6 +1033,7 @@ impl SphereGrid {
         // a4ac20.
         hd::wave_frame(&mut self.hd, self.frames);
         self.draw_fade();
+        self.labels = self.draw_tags();
         self.changed_node = -2;
     }
 
@@ -1288,7 +1351,13 @@ impl SphereGrid {
         let sine = crate::traced_tables::sine();
         let frames = u32::from((self.frames as u16) << 11);
         for u in 0..8usize {
-            let t = self.tokens[u];
+            // (The eighth record is the cursor's: +0x112b8 its place, +0x112f4 its radius, +0x112fc its node.)
+            let mut t = self.tokens[u];
+            if u == 7 {
+                t.pos = self.cursor;
+                t.radius = self.cursor_radius;
+                t.node = self.cursor_node;
+            }
             if t.radius <= 0.0 || (t.node == at && u != chr && u != 7) {
                 continue;
             }
