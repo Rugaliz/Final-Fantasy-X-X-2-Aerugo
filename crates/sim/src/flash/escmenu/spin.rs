@@ -400,12 +400,25 @@ impl EscView {
         if matches!(self.state, page::AUDIO | page::VIDEO) {
             self.current = Some(self.state);
         }
+        let mut back = true;
         if let Some(p) = self.current {
             let values = self.row_values(p);
-            self.confirm_rows(p);
+            // The key rows: every row needs its first key, else the game warns and the page stays.
+            let complete = !matches!(p, page::KEYBOARD | page::CONTROLLER)
+                || self.key_values(p).iter().all(|v| !v.split('\n').next().unwrap_or("").is_empty());
+            if complete {
+                self.confirm_rows(p);
+            }
             match p {
                 page::AUDIO | page::VIDEO => self.next_frame.push(Call::SettingRefresh(p, values)),
-                page::KEYBOARD | page::CONTROLLER => self.list_gap(p),
+                page::KEYBOARD | page::CONTROLLER if complete => {
+                    let keys = self.key_values(p);
+                    self.next_frame.push(Call::KeyRefresh(p, keys));
+                }
+                page::KEYBOARD | page::CONTROLLER => {
+                    back = false;
+                    self.next_frame.push(Call::KeyIncomplete(p));
+                }
                 // (EscMenuChangeParamRefresh: no native answers it.)
                 _ => {}
             }
@@ -415,7 +428,9 @@ impl EscView {
                 self.unfocus(Btn::DefaultSetting);
             }
         }
-        self.on_return(1);
+        if back {
+            self.on_return(1);
+        }
     }
 }
 

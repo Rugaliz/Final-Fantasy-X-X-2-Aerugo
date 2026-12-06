@@ -120,6 +120,9 @@ pub struct GameSettings {
     pub music: MusicSet,
     /// Text language code (us, jp, de, fr, it, es, kr, cn, ch).
     pub text_language: String,
+    /// The key and pad bindings (GameSetting.ini's ffxKeyBinding: a key number a slot), as the Esc menu sets
+    /// them; the remaster's defaults until changed.
+    pub key_bindings: Vec<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +266,7 @@ impl Default for GameSettings {
             voice: VoiceLanguage::English,
             music: MusicSet::Arranged,
             text_language: "us".into(),
+            key_bindings: aerugo_sim::traced_tables::KEY_BINDINGS.to_vec(),
         }
     }
 }
@@ -291,6 +295,9 @@ impl Settings {
         words[w::POST_AA] = if g.smaa > 0 { g.smaa as i32 + 1 } else { i32::from(g.fxaa) };
         words[w::UNSHARP] = i32::from(g.sharpen);
         words[w::HDAO] = g.hdao as i32;
+        for (k, &b) in self.game.key_bindings.iter().take(w::BINDING_SLOTS).enumerate() {
+            words[w::BINDINGS + k] = b;
+        }
         words
     }
 
@@ -342,6 +349,13 @@ impl Settings {
             }
             w::UNSHARP => g.sharpen = v != 0,
             w::HDAO => g.hdao = u.min(3),
+            n if (w::BINDINGS..w::COUNT).contains(&n) => {
+                let b = &mut self.game.key_bindings;
+                if b.len() < w::BINDING_SLOTS {
+                    b.resize(w::BINDING_SLOTS, 0);
+                }
+                b[n - w::BINDINGS] = v;
+            }
             other => log::error!("GAP: the Esc menu's settings word {other} has no setting here"),
         }
     }

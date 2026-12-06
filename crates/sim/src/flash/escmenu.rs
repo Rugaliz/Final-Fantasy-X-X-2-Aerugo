@@ -12,10 +12,12 @@ use aerugo_formats::swf::{ColorTransform, Matrix};
 
 use super::list::{ListBox, Paddings, Parts};
 
+mod keys;
 mod spin;
 use super::text::{Align, TextField, set_text};
 use super::{FrameAction, Movie, Node};
 use crate::ui2d::Canvas;
+use keys::KeyRow;
 use spin::{SpinRow, video_looks};
 
 /// The movie's path in the game data (all languages).
@@ -70,6 +72,12 @@ pub enum Call {
     VideoConfirm(Vec<i32>),
     /// EscMenuAudioSettingRefresh / EscMenuVideoSettingRefresh(the rows' values) after onConfirmKey.
     SettingRefresh(u32, Vec<i32>),
+    /// EscMenuStartKeyEditing (the keyboard page) / EscMenuStartControllerEditing.
+    StartKeyEditing(u32),
+    /// EscMenuKeyboardSettingRefresh / EscMenuControllerSettingRefresh(the rows' "first\nsecond").
+    KeyRefresh(u32, Vec<String>),
+    /// EscMenuKeyboardSettingIncomplete / EscMenuControllerSettingIncomplete: a row without its first key.
+    KeyIncomplete(u32),
 }
 
 /// The buttons EscPage keeps.
@@ -191,12 +199,20 @@ fn has_list(p: u32) -> bool {
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32); 4] = [
-    (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0),
-    (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0),
-    (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0),
-    (page::VIDEO, "escScreen.videoPage.body.itemList", 360.0),
+const LISTS: [(u32, &str, f32, Parts); 5] = [
+    (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0, Parts::LIST),
+    (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0, Parts::LIST),
+    (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0, Parts::LIST),
+    (page::VIDEO, "escScreen.videoPage.body.itemList", 360.0, Parts::LIST),
+    (page::KEYBOARD, "escScreen.keyboardPage.body.keylist", 302.0, KEY_LIST),
 ];
+/// KeyBindingList's parts.
+const KEY_LIST: Parts = Parts { items: "thelistitems", mask: "thelistmask", list_box: "thelistframe" };
+
+/// The pages of key binding rows (their focus is the rows' own: [`keys`]).
+fn key_page(p: u32) -> bool {
+    matches!(p, page::KEYBOARD | page::CONTROLLER)
+}
 
 /// SpinnerWithBar: its range, the hold's first repeat.
 const BAR_MAX: i32 = 100;
@@ -347,6 +363,8 @@ pub struct EscView {
     /// The spinner rows, the drop-down that is the current list (its row), videoSettingMSAAHDAOPopUpMessageInit's
     /// switch and messages, the calls made the next frame (nextFrameCall).
     spins: Vec<SpinRow>,
+    /// The key binding rows.
+    keys: Vec<KeyRow>,
     drop_current: Option<(u32, String)>,
     msaa_hdao: (bool, String, String),
     next_frame: Vec<Call>,
@@ -395,6 +413,7 @@ impl EscView {
             bar_hold: None,
             focus_target: None,
             spins: Vec::new(),
+            keys: Vec::new(),
             drop_current: None,
             msaa_hdao: (false, String::new(), String::new()),
             next_frame: Vec::new(),
@@ -430,8 +449,8 @@ impl EscView {
         v.set_field(&format!("{SUB_TITLE}.body.title.textField"), Align::Left, 560.0, false, "");
         // The lists: their boxes, masks and scroll bars, then focused (onReceiveFocus with nothing selected).
         let m = v.movie();
-        for (p, path, h) in LISTS {
-            let mut l = ListBox::set_up(&mut v.root, &m, path, h, LIST_PADDINGS, Parts::LIST);
+        for (p, path, h, parts) in LISTS {
+            let mut l = ListBox::set_up(&mut v.root, &m, path, h, LIST_PADDINGS, parts);
             l.receive_focus(&mut v.root, &m, &row_looks(p));
             v.lists.push((p, l));
         }
@@ -611,6 +630,7 @@ impl EscView {
             self.bar_set_value(p, &id, v);
         }
         self.refresh_spins(p);
+        self.refresh_keys(p);
     }
 
     /// The rows' onConfirm (a bar or spinner row keeps its value as its initValue).
@@ -619,6 +639,7 @@ impl EscView {
             b.init_value = b.value;
         }
         self.confirm_spins(p);
+        self.confirm_keys(p);
     }
 
     /// onDefaultKey (the game's answer to the Default pop-up): the audio or video list's rows to their defaults
@@ -638,6 +659,7 @@ impl EscView {
                 self.bar_set_value(p, &id, v);
             }
             self.default_spins(p);
+            self.default_keys(p);
         }
         if self.control_bar_selected {
             self.focus(Btn::DefaultSetting);
@@ -949,7 +971,7 @@ impl EscView {
                     self.calls.push(Call::ButtonClick(self.state, item));
                 }
             }
-            page::AUDIO | page::VIDEO => {}
+            page::AUDIO | page::VIDEO | page::KEYBOARD | page::CONTROLLER => {}
             _ => self.list_gap(p),
         }
     }
@@ -1064,6 +1086,11 @@ impl EscView {
                 self.list_gap(to);
             }
             self.refresh_rows(to);
+            if key_page(to)
+                && let Some(k) = self.focused_key(to)
+            {
+                self.key_receive(k);
+            }
         }
         if to != page::HOME && before != title {
             if let Some(n) = self.root.path_mut(SUB_TITLE) {
@@ -1137,7 +1164,8 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            match self.list_step(p, true) {
+            let step = if key_page(p) { self.key_list_step(p, true) } else { self.list_step(p, true) };
+            match step {
                 Some(true) => {
                     let item = self.list_focus_item(p);
                     self.call_text_refresh(self.state, item);
@@ -1146,6 +1174,11 @@ impl EscView {
                     // Past the last row: the control bar (OK when shown, else Cancel).
                     let looks = row_looks(p);
                     self.with_list(p, |l, root, m| l.lose_focus(root, m, &looks));
+                    if key_page(p)
+                        && let Some(k) = self.focused_key(p)
+                    {
+                        self.key_lose(k);
+                    }
                     self.control_bar_selected = true;
                     let item = if self.button_visible(Btn::Confirm) {
                         self.focus(Btn::Confirm);
@@ -1192,7 +1225,8 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            if self.list_step(p, false) == Some(true) {
+            let step = if key_page(p) { self.key_list_step(p, false) } else { self.list_step(p, false) };
+            if step == Some(true) {
                 let item = self.list_focus_item(p);
                 self.call_text_refresh(self.state, item);
             }
@@ -1207,6 +1241,11 @@ impl EscView {
                 Some(p) => {
                     let looks = row_looks(p);
                     if self.with_list(p, |l, root, m| l.receive_focus(root, m, &looks)).is_some() {
+                        if key_page(p)
+                            && let Some(k) = self.focused_key(p)
+                        {
+                            self.key_receive(k);
+                        }
                         let item = self.list_focus_item(p);
                         self.call_text_refresh(self.state, item);
                     } else {
@@ -1261,7 +1300,14 @@ impl EscView {
                 .list(p)
                 .and_then(|l| l.focus_id())
                 .is_some_and(|id| self.bars.iter().any(|b| b.page == p && b.id == id));
-            if bar_row {
+            if key_page(p) {
+                // KeyBindingList.leftItem / rightItem: the focused row's button.
+                if self.list(p).is_some_and(|l| l.focused)
+                    && let Some(k) = self.focused_key(p)
+                {
+                    self.key_side(k, right);
+                }
+            } else if bar_row {
                 self.bar_arrow(p, right);
             } else if p == page::VIDEO {
                 // Spinner / SpinnerWithList: onIncrease / onDecrease, the click.
@@ -1314,9 +1360,13 @@ impl EscView {
             return;
         }
         self.play_sound("cancel");
-        // An open drop-down closes (its page's list current again); else back.
+        // An open drop-down closes (its page's list current again); editing a key stops; else back.
         if let Some(k) = self.drop_row() {
             self.close_drop_down(k, None);
+            return;
+        }
+        if let Some(p) = self.current.filter(|&p| key_page(p) && self.key_editing(p)) {
+            self.key_stop_editing(p);
             return;
         }
         self.on_return(0);
@@ -1351,6 +1401,10 @@ impl EscView {
                     } else {
                         self.open_drop_down(k);
                     }
+                }
+                _ if key_page(p) && self.list(p).is_some_and(|l| l.focused) => {
+                    self.play_sound("click");
+                    self.key_start_editing(p);
                 }
                 _ => self.list_row_action(p, true),
             }

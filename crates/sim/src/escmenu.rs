@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::flash::Movie;
 use crate::flash::escmenu::{Call, EscView};
 use crate::traced_tables::{
-    ESC_AUDIO, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK, KEY_BINDINGS,
-    KEY_NAMES,
+    ESC_AUDIO, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYBOARD, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK,
+    KEY_BINDINGS, KEY_NAME_LINES, KEY_NAMES,
 };
 
 /// The settings object's words the menu reads and writes ([22fb504]: word n at +4n): 4 the mute, 5 the master
@@ -35,8 +35,11 @@ pub mod setting {
     pub const POST_AA: usize = 16;
     pub const UNSHARP: usize = 17;
     pub const HDAO: usize = 18;
-    /// The words kept (up to the key bindings at +0x60).
-    pub const COUNT: usize = 0x18;
+    /// The key and pad bindings (+0x60: one word a slot, the slot's key number).
+    pub const BINDINGS: usize = 0x18;
+    pub const BINDING_SLOTS: usize = 81;
+    /// The words kept.
+    pub const COUNT: usize = BINDINGS + BINDING_SLOTS;
 }
 
 /// The help texts' wait (68e560: the text is set five updates later).
@@ -68,7 +71,7 @@ mod line {
 }
 
 /// The keyboard and pad as the menu reads them this frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct EscInput {
     /// The Esc key went down.
     pub esc_pressed: bool,
@@ -78,6 +81,8 @@ pub struct EscInput {
     pub held_before: u32,
     /// The left stick: x right, y down (−1..1).
     pub stick: [f32; 2],
+    /// The key numbers held now (0–0x7f, the remaster's: [`crate::traced_tables::KEY_NAMES`]).
+    pub keys_down: Vec<u8>,
 }
 
 /// What the menu reads of the game.
@@ -148,12 +153,31 @@ pub struct EscMenu {
     game: EscGame,
     /// The settings object's words ([`setting`]).
     settings: Vec<i32>,
+    /// The key numbers held last frame (for the key hook's start).
+    held_keys: Vec<u8>,
     /// The display modes (6fedf0: sorted, no two alike; +0xdc), the one in use (+0xd8), the video rows' values as
     /// last kept (+0xa4..).
     modes: Vec<(u32, u32)>,
     mode: usize,
     video_kept: [i32; 12],
+    /// The key numbers' names as the menu has them (405af0's table with 6ffc80's LocKit names).
+    key_names: Vec<String>,
+    /// A key being taken for the keyboard page (7013e0's hook: 701190 each frame).
+    key_edit: Option<KeyEdit>,
 }
+
+/// The key hook's state: the key pressed (+0xf8: −1 none), the help line said (+0xfc), the keys held when it
+/// began (setKeyDown cleared them: they count once let go).
+#[derive(Debug, Clone, PartialEq)]
+struct KeyEdit {
+    page: u32,
+    key: i32,
+    said: bool,
+    cleared: Vec<u8>,
+}
+
+/// The key number of Esc.
+const ESC_KEY: i32 = 0x40;
 
 impl EscMenu {
     /// FFEscMenu::FFEscMenu: the movie, its pages' texts (`lockit`: the LocKit's lines as read), the settings
@@ -180,13 +204,18 @@ impl EscMenu {
             asks: Vec::new(),
             game: EscGame::default(),
             settings,
+            held_keys: Vec::new(),
             modes,
             mode: 0,
             video_kept: [0; 12],
+            key_names: Vec::new(),
+            key_edit: None,
         };
+        m.key_names = KEY_NAMES.iter().map(|s| (*s).to_owned()).collect();
         m.initialize_main_setting_page();
         m.initialize_video_setting_page();
         m.initialize_audio_setting_page();
+        m.initialize_keyboard_setting_page();
         m.update_special_feature_page();
         m.initialize_parameter_change_page();
         Some(m)
@@ -214,15 +243,96 @@ impl EscMenu {
             let tip = if tip != 0 { self.raw_text(tip) } else { String::new() };
             let (tip1, tip2) =
                 tip.split_once("@el@").map_or((tip.clone(), String::new()), |(a, b)| (a.into(), b.into()));
-            let key = KEY_BINDINGS
-                .get(slot)
-                .and_then(|&n| usize::try_from(n).ok())
-                .and_then(|n| KEY_NAMES.get(n))
-                .copied()
-                .unwrap_or("");
-            let active = active.replacen("$key$", key, 1);
+            let key = self.key_name(self.binding(slot));
+            let active = active.replacen("$key$", &key, 1);
             self.view.add_special_feature_page_item(k as i32, &title, &active, &tip1, &tip2);
         }
+    }
+
+    /// A slot's key number (the settings' bindings; the defaults when the host gave none).
+    fn binding(&self, slot: usize) -> i32 {
+        self.settings
+            .get(setting::BINDINGS + slot)
+            .copied()
+            .or_else(|| KEY_BINDINGS.get(slot).copied())
+            .unwrap_or(0)
+    }
+
+    /// 405af0: a key number's name ("" none).
+    fn key_name(&self, n: i32) -> String {
+        usize::try_from(n).ok().and_then(|n| self.key_names.get(n)).cloned().unwrap_or_default()
+    }
+
+    /// 405a90: a key number with a name.
+    fn key_valid(&self, n: usize) -> bool {
+        self.key_names.get(n).is_some_and(|s| !s.is_empty())
+    }
+
+    /// The key number of a name (701680: the first named key equal to it; 0x80 none).
+    fn key_of_name(&self, name: &str) -> i32 {
+        (0..0x80).find(|&n| self.key_valid(n) && self.key_names[n] == name).map_or(0x80, |n| n as i32)
+    }
+
+    /// initializeKeyboardSettingPage (700da0): first the key names from the LocKit (6ffc80), then a
+    /// "keyboardBindingItem" row a slot pair (c399ec): its label, the keys bound now and the defaults by name, the
+    /// editing text "[ ]".
+    fn initialize_keyboard_setting_page(&mut self) {
+        for &(key, line) in &KEY_NAME_LINES {
+            let name = self.raw_text(usize::from(line));
+            if let Some(slot) = self.key_names.get_mut(usize::from(key)) {
+                *slot = name;
+            }
+        }
+        for (k, &(a, b, label)) in ESC_KEYBOARD.iter().enumerate() {
+            let label = self.text(usize::from(label));
+            let now = [self.key_name(self.binding(a.into())), self.key_name(self.binding(b.into()))];
+            let default = |s: u8| KEY_BINDINGS.get(usize::from(s)).copied().unwrap_or(0);
+            let defaults = [self.key_name(default(a)), self.key_name(default(b))];
+            self.view.add_keyboard_page_item(
+                crate::flash::escmenu::page::KEYBOARD,
+                k as i32,
+                "keyboardBindingItem",
+                &label,
+                [&now[0], &now[1]],
+                "[ ]",
+                [&defaults[0], &defaults[1]],
+            );
+        }
+    }
+
+    /// 701190, each frame while a key is being taken: the help line (0x277) once; Esc held then let go cancels
+    /// (the movie's onCancelKey); another key let go is the one (setKeyBinding with its name, the help line
+    /// 0x276, the hook off); else the first named key held is noted.
+    fn key_hook(&mut self, keys_down: &[u8]) {
+        let Some(mut e) = self.key_edit.take() else { return };
+        e.cleared.retain(|k| keys_down.contains(k));
+        let down = |n: i32| u8::try_from(n).is_ok_and(|n| keys_down.contains(&n) && !e.cleared.contains(&n));
+        if !e.said {
+            let help = self.text(0x277);
+            self.view.set_help_text(&help);
+            e.said = true;
+        }
+        if down(ESC_KEY) {
+            e.key = ESC_KEY;
+        }
+        if e.key == ESC_KEY {
+            if !down(ESC_KEY) {
+                self.view.on_cancel_key();
+                return;
+            }
+        } else {
+            if e.key != -1 && !down(e.key) {
+                let name = self.key_name(e.key);
+                self.view.set_key_binding(&name);
+                let help = self.text(0x276);
+                self.view.set_help_text(&help);
+                return;
+            }
+            if let Some(n) = (0..0x80).find(|&n| self.key_valid(n) && down(n as i32)) {
+                e.key = n as i32;
+            }
+        }
+        self.key_edit = Some(e);
     }
 
     /// A LocKit line as the menu shows it (6e9700: "@el@" a line break).
@@ -259,7 +369,7 @@ impl EscMenu {
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
         log::error!(
             "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported; the \
-             keyboard and controller pages' lists are not ported yet"
+             controller page's list is not ported yet"
         );
     }
 
@@ -328,7 +438,13 @@ impl EscMenu {
     /// FFEscMenu::update (68ffb0) and the movie's frame, `ms` milliseconds on.
     pub fn frame(&mut self, input: EscInput, game: &EscGame, ms: f64) {
         self.game = *game;
-        if input.esc_pressed {
+        // While a key is being taken the hook has the input (Esc and the menu's keys included).
+        let hooked = self.key_edit.is_some();
+        if hooked {
+            self.key_hook(&input.keys_down);
+        }
+        self.held_keys = input.keys_down.clone();
+        if input.esc_pressed && !hooked {
             if !self.shown {
                 self.opening = 0;
             } else {
@@ -350,7 +466,7 @@ impl EscMenu {
                 self.click(CLICK_OPEN);
             }
         }
-        if self.shown {
+        if self.shown && !hooked {
             let pressed = input.held & !input.held_before;
             let released = input.held_before & !input.held;
             for &(on_release, bit, name) in &ESC_KEYS {
@@ -476,6 +592,30 @@ impl EscMenu {
                 }
             }
             Call::SettingRefresh(_, values) => self.video_setting_refresh(&values),
+            // EscMenuStartKeyEditing (7013e0): the key hook on, nothing pressed yet, the keys held forgotten.
+            Call::StartKeyEditing(page) => {
+                self.key_edit = Some(KeyEdit { page, key: -1, said: false, cleared: self.held_keys.clone() });
+            }
+            // EscMenuKeyboardSettingRefresh (701680): each row's keys by name into its slots (the second none
+            // when empty; a name not found 0x80), then the special features again (their keys' names).
+            Call::KeyRefresh(page, values) if page == crate::flash::escmenu::page::KEYBOARD => {
+                for (&(a, b, _), v) in ESC_KEYBOARD.iter().zip(&values) {
+                    let (first, second) = v.split_once('\n').unwrap_or((v.as_str(), ""));
+                    let fa = self.key_of_name(first);
+                    let fb = if second.is_empty() { 0 } else { self.key_of_name(second) };
+                    self.set_setting(setting::BINDINGS + usize::from(a), fa);
+                    self.set_setting(setting::BINDINGS + usize::from(b), fb);
+                }
+                self.update_special_feature_page();
+            }
+            Call::KeyRefresh(page, _) => {
+                log::error!("GAP: the Esc menu's page {page} bindings refresh is not ported yet")
+            }
+            // 701470 / 701c50: a row without its first key: the one-button pop-up (0x301, its button 0x302).
+            Call::KeyIncomplete(_) => {
+                let (title, ok) = (self.text(0x301), self.text(0x302));
+                self.view.show_popup_with_btn(&title, &ok, "", true);
+            }
         }
     }
 
@@ -911,5 +1051,59 @@ mod tests {
         assert!(m.asks.contains(&EscAsk::Setting(setting::RESOLUTION, 2560 << 16 | 1440)), "{:?}", m.asks);
         assert!(m.asks.contains(&EscAsk::Setting(setting::SCREEN_MODE, 1)), "{:?}", m.asks);
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
+    }
+
+    #[test]
+    fn a_key_is_taken_and_bound() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let mut settings = vec![0; setting::COUNT];
+        settings[setting::BINDINGS..].copy_from_slice(&KEY_BINDINGS);
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, Vec::new()).unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        // System setting → Key bindings → Keyboard.
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        press(&mut m, &game, CONFIRM);
+        let page = crate::flash::escmenu::page::KEYBOARD;
+        assert_eq!(m.view.focus_state().0, page);
+        assert_eq!(m.view.list_state(page).unwrap().0.len(), 22);
+        // The first row's second key: editing, Esc cancels it.
+        press(&mut m, &game, RIGHT);
+        press(&mut m, &game, CONFIRM);
+        let keys = |m: &mut EscMenu, k: &[u8]| {
+            m.frame(EscInput { keys_down: k.to_vec(), ..EscInput::default() }, &game, 33.0)
+        };
+        keys(&mut m, &[0x40]);
+        keys(&mut m, &[]);
+        assert!(!m.view.key_editing_now(page), "Esc stops the editing");
+        // Again: G (key 0x22, bound to no row) pressed and let go is taken.
+        press(&mut m, &game, CONFIRM);
+        keys(&mut m, &[]);
+        keys(&mut m, &[0x22]);
+        keys(&mut m, &[]);
+        assert!(!m.view.key_editing_now(page));
+        // Down past the last row to OK: the bindings written.
+        for _ in 0..22 {
+            press(&mut m, &game, DOWN);
+        }
+        m.asks.clear();
+        press(&mut m, &game, CONFIRM);
+        m.frame(EscInput::default(), &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        assert!(m.asks.contains(&EscAsk::Setting(setting::BINDINGS + 0x31, 0x22)), "{:?}", m.asks);
+        assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::KEY_BINDINGS);
     }
 }

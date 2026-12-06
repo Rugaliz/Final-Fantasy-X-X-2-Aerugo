@@ -11,6 +11,27 @@
 
 use crate::traced_tables::KEY_BINDINGS;
 
+/// The settings object's bindings ([22fb504] + 0x60: a key number a slot), as the app's settings have them (the
+/// Esc menu's keyboard page changes them); the defaults until the app sets them.
+static BINDINGS: std::sync::RwLock<Option<Vec<i32>>> = std::sync::RwLock::new(None);
+
+/// The bindings in use from now on.
+pub fn set_bindings(b: &[i32]) {
+    let mut w = BINDINGS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if w.as_deref() != Some(b) {
+        *w = Some(b.to_vec());
+    }
+}
+
+/// A slot's binding (6311b0).
+pub fn binding(slot: usize) -> i32 {
+    let r = BINDINGS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match r.as_deref() {
+        Some(b) => b.get(slot).copied().unwrap_or(0),
+        None => KEY_BINDINGS.get(slot).copied().unwrap_or(0),
+    }
+}
+
 /// A text's button codes and the binding slot each stands for (6e6730).
 pub const CODE_SLOTS: [(u8, u32); 22] = [
     (0x41, 0),
@@ -114,7 +135,7 @@ impl ButtonIcons {
                     13
                 }
             }
-            _ => KEY_BINDINGS.get(slot).copied().unwrap_or(0),
+            _ => binding(slot),
         }
     }
 
@@ -181,7 +202,7 @@ impl ButtonIcons {
             self.pad_cell(slot)
         } else {
             // (The slot · 4 is a 32-bit offset: the whole d-pad's slot reads slot 0.)
-            keyboard_cell(KEY_BINDINGS.get((slot & 0x3fff_ffff) as usize).copied().unwrap_or(0))
+            keyboard_cell(binding((slot & 0x3fff_ffff) as usize))
         };
         let code = m.pending;
         m.pending = -1;

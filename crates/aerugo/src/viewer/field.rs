@@ -968,6 +968,7 @@ impl FieldView {
             held,
             held_before: std::mem::replace(&mut self.esc_held_before, held),
             stick: [self.pad.left[0], -self.pad.left[1]],
+            keys_down: crate::keys::numbers_held(&self.keys),
         };
         menu.frame(input, &game, ms);
         self.pause_menu = menu.is_up();

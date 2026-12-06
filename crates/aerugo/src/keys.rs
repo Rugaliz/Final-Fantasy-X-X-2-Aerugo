@@ -1,4 +1,4 @@
-//! The keyboard as the remaster reads it: its default bindings ([`KEY_BINDINGS`], GameSetting.ini's
+//! The keyboard as the remaster reads it: its bindings (the settings', the defaults `KEY_BINDINGS` until changed; GameSetting.ini's
 //! ffxKeyBinding when it has none), each a key number whose DirectInput scancode the remaster keeps
 //! ([`KEY_SCANCODES`] at number − 28), and the pad word bit each binding slot gives (6315c0: slots 0–13, the
 //! second keys 49–62 in the same order). The keys are the physical ones SDL reports (not egui's, which the pad's
@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use aerugo_platform::sdl3::keyboard::Scancode;
 use aerugo_sim::button_icons::{SECOND_KEYS, SLOT_BITS};
-use aerugo_sim::traced_tables::{KEY_BINDINGS, KEY_SCANCODES};
+use aerugo_sim::traced_tables::KEY_SCANCODES;
 
 /// SDL's scancode of a DirectInput scancode (the ones the remaster's key numbers have).
 fn scancode_of_dik(dik: u8) -> Option<Scancode> {
@@ -114,11 +114,20 @@ fn scancode_of_dik(dik: u8) -> Option<Scancode> {
     })
 }
 
-/// The key bound to a slot (none when the slot has none).
-fn bound(slot: usize) -> Option<Scancode> {
-    let number = *KEY_BINDINGS.get(slot)?;
+/// A key number's key (none for numbers without a scancode).
+fn key_of_number(number: i32) -> Option<Scancode> {
     let dik = *KEY_SCANCODES.get(usize::try_from(number.checked_sub(28)?).ok()?)?;
     scancode_of_dik(dik)
+}
+
+/// The key bound to a slot (none when the slot has none): the bindings in use (the settings').
+fn bound(slot: usize) -> Option<Scancode> {
+    key_of_number(aerugo_sim::button_icons::binding(slot))
+}
+
+/// The key numbers of the keys held (0x1c–0x7f: the ones with a scancode), for the Esc menu's key taking.
+pub fn numbers_held(held: &HashSet<Scancode>) -> Vec<u8> {
+    (0x1c..0x80).filter(|&n| key_of_number(n).is_some_and(|s| held.contains(&s))).map(|n| n as u8).collect()
 }
 
 /// The pad word the keys held give (the bound keys' slot bits).

@@ -251,6 +251,7 @@ impl App {
                 {
                     log::warn!("{e:#}");
                 }
+                aerugo_sim::button_icons::set_bindings(&self.ui.settings.game.key_bindings);
                 let modes = self.display_modes.get_or_insert_with(|| self.platform.display_modes()).clone();
                 v.set_esc_settings(self.ui.settings.esc_words(), modes);
             }
