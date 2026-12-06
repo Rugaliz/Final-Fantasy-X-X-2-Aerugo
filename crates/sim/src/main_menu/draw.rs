@@ -562,6 +562,10 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     if let Some(v) = &view.overdrive {
         d.overdrive_screen(v);
     }
+    // The Customize screen (module 9).
+    if let Some(v) = &view.customize {
+        d.customize_screen(v);
+    }
     // The Aeons screen (module 7).
     if let Some(v) = &view.aeons {
         d.aeons_screen(v);

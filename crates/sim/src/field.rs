@@ -4990,7 +4990,8 @@ impl Event {
                 // menu's shared buffer (1640870), whose bytes past the file are whatever an earlier use left
                 // there. They lie past the names (to +0x6514), where nothing the game reads in a lesson is: the
                 // image's own stay.
-                let Some(data) = lesson.file.as_ref().and_then(|f| f.get(0x40..)).filter(|d| !d.is_empty()) else {
+                let Some(data) = lesson.file.as_ref().and_then(|f| f.get(0x40..)).filter(|d| !d.is_empty())
+                else {
                     log::error!("GAP: lesson {}'s save does not read; the lesson ends", lesson.number);
                     lesson.state = 9;
                     return;

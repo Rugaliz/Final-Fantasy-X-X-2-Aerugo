@@ -7,6 +7,7 @@
 pub mod abilities;
 pub mod aeons;
 pub mod config;
+pub mod customize;
 pub mod draw;
 pub mod equip;
 pub mod items;
@@ -164,6 +165,8 @@ pub enum HelpRef {
     PlyRom(u16),
     /// A summon_txt entry's help (MsMenuGetHelp(0xc, …)).
     SummonTextHelp(u16),
+    /// An auto-ability's help (a_ability, 8c1960).
+    AbilityHelp(u16),
 }
 
 /// The tables a frame of the menu reads.
@@ -463,6 +466,8 @@ pub struct MainMenu {
     /// Module 7, the Aeons screen, and the aeons the menu lists (8a9090, read when first needed).
     pub aeons: Option<Box<aeons::Aeons>>,
     pub aeon_list: Option<aeons::AeonList>,
+    /// Module 9, the Customize screen.
+    pub customize: Option<Box<customize::Customize>>,
     /// A lesson's menu (kind 0x800000): no top menu, 8aa100(1) wakes save_apply (module 0x16) instead.
     pub lesson: bool,
     /// The dummy controller ([186a430] on): the word the pad reads this frame in place of the pad's (8be500:
@@ -524,6 +529,7 @@ impl MainMenu {
             config: None,
             aeons: None,
             aeon_list: None,
+            customize: None,
             lesson: false,
             dummy: None,
         };
@@ -583,6 +589,10 @@ impl MainMenu {
                 self.sphere_grid = Some(Box::new(sphere_grid::SphereGrid::open()));
                 self.sphere_grid_update(tables, save, &mut out);
             }
+            9 => {
+                self.customize = Some(Box::new(customize::Customize::open(save)));
+                self.customize_update(tables, save, &mut out);
+            }
             7 => {
                 let Some(menu) = tables.menu else { return false };
                 let list = self.aeon_list.get_or_insert_with(|| aeons::AeonList::read(menu, save));
@@ -605,7 +615,10 @@ impl MainMenu {
 
     /// The lesson's module still runs (8aa460's bit of it).
     pub fn lesson_module_running(&self) -> bool {
-        self.sphere_grid.is_some() || self.overdrive.is_some() || self.aeons.is_some()
+        self.sphere_grid.is_some()
+            || self.overdrive.is_some()
+            || self.aeons.is_some()
+            || self.customize.is_some()
     }
 
     /// eiAbmIsRun ([1a85f70]): the Sphere Grid is set up and calculating.
@@ -719,6 +732,9 @@ impl MainMenu {
         }
         if self.aeons.is_some() {
             self.aeons_update(tables, save, &mut out);
+        }
+        if self.customize.is_some() {
+            self.customize_update(tables, save, &mut out);
         }
         if self.sphere_grid.is_some() {
             self.sphere_grid_update(tables, save, &mut out);
@@ -1077,6 +1093,13 @@ impl MainMenu {
                 self.active = false;
                 self.state = State::Module;
             }
+            command::CUSTOMIZE if tables.battle.is_some() && tables.menu.is_some() => {
+                // 8aa100(9, 0).
+                self.customize = Some(Box::new(customize::Customize::open(save)));
+                self.customize_update(tables, save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             command::AEONS if tables.battle.is_some() && tables.menu.is_some() => {
                 // 8aa100(7, 0).
                 let Some(menu) = tables.menu else { return };
@@ -1225,6 +1248,26 @@ impl MainMenu {
     }
 
     /// Module 0x15's frame.
+    /// Module 9's frame.
+    fn customize_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
+        let t = customize::Tables { menu, battle, items: tables.shops };
+        let Some(m) = self.customize.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(t, save, &self.pad, &mut asks);
+        for a in asks {
+            match a {
+                customize::CustomizeAsk::Play(n) => out.push(Ask::Play(n)),
+                customize::CustomizeAsk::Help(h) => self.refresh_help(h),
+                customize::CustomizeAsk::Recompute => out.push(Ask::Recompute),
+                customize::CustomizeAsk::End => {
+                    self.customize = None;
+                    self.wake(save, out);
+                }
+            }
+        }
+    }
+
     /// Module 7's frame: its update, then its windows'.
     fn aeons_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
         let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
@@ -1458,6 +1501,7 @@ impl MainMenu {
                 table_text(menu.and_then(|m| m.status_text.as_ref()), u32::from(id), true, second)
             }
             HelpRef::PlyRom(id) => table_text(tables.map(|t| &t.ply_rom), u32::from(id), false, second),
+            HelpRef::AbilityHelp(id) => table_text(tables.map(|t| &t.abilities), u32::from(id), true, second),
             HelpRef::SummonTextHelp(id) => {
                 table_text(menu.and_then(|m| m.summon_text.as_ref()), u32::from(id), true, second)
             }
@@ -1595,6 +1639,11 @@ impl MainMenu {
                 };
                 Some(m.view(&t, save, &self.party))
             }),
+            customize: self.customize.as_ref().and_then(|m| {
+                let (battle, menu) = (tables?, menu?);
+                let t = status::ViewTables { battle, items, menu };
+                Some(m.view(&t, save, &self.party))
+            }),
             aeons: self.aeons.as_ref().and_then(|m| {
                 let (battle, menu) = (tables?, menu?);
                 let t = status::ViewTables { battle, items, menu };
@@ -1705,6 +1754,7 @@ pub struct MainMenuView {
     pub config: Option<config::ConfigView>,
     pub overdrive: Option<overdrive::OverdriveView>,
     pub aeons: Option<aeons::AeonsView>,
+    pub customize: Option<customize::CustomizeView>,
     pub top_closed: bool,
     pub sphere_grid: Option<sphere_grid::GridView>,
     pub shop: Option<shop::ShopView>,

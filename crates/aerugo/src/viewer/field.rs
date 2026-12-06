@@ -2391,7 +2391,8 @@ impl FieldView {
                                 Some(_) => self.steps_run as f32 / 30.0,
                                 None => self.started.elapsed().as_secs_f32(),
                             };
-                            drawn_windows = message_windows(&mut windows, layer2d, font, &metrics, lang, time, icons);
+                            drawn_windows =
+                                message_windows(&mut windows, layer2d, font, &metrics, lang, time, icons);
                             s.ui.draw(
                                 vfs,
                                 renderer,

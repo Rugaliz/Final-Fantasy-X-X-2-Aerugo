@@ -114,7 +114,8 @@ fn set_value(save: &mut [u8], aeon: u8, a: &Attribute, now: bool, v: u32) {
     }
 }
 
-/// The aeons the menu lists (8a9090): status table list 5 / 1 in order, each that is in the party; the entry 100
+/// The aeons the menu lists (8a9090: TkMenuGetCommandMax(·, 5, 1, 0), its 5 only a flag): status table list 1 /
+/// 0 in order, each that is in the party; the entry 100
 /// stands for the Magus Sisters (0xf–0x11, all three with 0xf). Which one the menu is on (1841c54).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AeonList {
@@ -126,7 +127,7 @@ impl AeonList {
     pub fn read(menu: &super::tables::MenuTables, save: &[u8]) -> AeonList {
         let joined = |c: u8| u8_at(save, record_at(c) + super::record::PARTY_FLAGS) & 1 != 0;
         let mut list = Vec::new();
-        for id in menu.list(5, 1) {
+        for id in menu.list(1, 0) {
             if id == 100 {
                 if joined(0xf) {
                     list.extend([0xf, 0x10, 0x11]);
@@ -423,11 +424,10 @@ impl Aeons {
         if let Some(w) = self.learn.as_mut() {
             w.update(input, &mut asks);
             self.cover = (self.cover + self.cover_step).clamp(0, FULL);
-            if w.result == 0
-                && let Some(e) = self.learnable.get(w.cursor.max(0) as usize)
-                && e.command != 0
-            {
-                out.push(AeonsAsk::Help(Some(HelpRef::CommandHelp(e.command))));
+            if w.result == 0 {
+                // 8d1a20: the command's help (none for the blank entry).
+                let e = self.learnable.get(w.cursor.max(0) as usize).copied().unwrap_or_default();
+                out.push(AeonsAsk::Help((e.command != 0).then_some(HelpRef::CommandHelp(e.command))));
             }
         }
         if let Some(w) = self.attributes.as_mut() {
@@ -1439,7 +1439,7 @@ mod paint {
         }
 
         /// TkMn2ItemRequireWindow: the item, how many are held and how many are left (or the words for too few).
-        fn require_window(&mut self, r: &RequireView, x: f32, y: f32) {
+        pub(in super::super) fn require_window(&mut self, r: &RequireView, x: f32, y: f32) {
             self.plate(5, [x, y, hx(740.0), hy(134.0)]);
             self.shape(
                 -1,
