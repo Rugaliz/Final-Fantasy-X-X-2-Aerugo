@@ -254,6 +254,25 @@ fn text_len(bytes: &[u8]) -> i32 {
     bytes.iter().take_while(|&&b| b != 0).filter(|&&b| !matches!(b, 0x04 | 0x2C..=0x2F)).count() as i32
 }
 
+/// TOIntToMes (8b8290) without a cap: the value (0 when negative) as `digits` digits: its last `digits` when it
+/// has more, padded in front when it has fewer (Japanese ']' — the English-name option, MsGetSaveConfigEnglish,
+/// is always off —, language types 9 and 10 ':', the others 0xfe).
+fn int_to_text(value: i32, digits: u32, language_type: Option<u32>) -> Vec<u8> {
+    let v = value.max(0);
+    let mut s = v.to_string().into_bytes();
+    if s.len() > digits as usize {
+        s = (v % 10i32.pow(digits)).to_string().into_bytes();
+    }
+    let pad = match language_type {
+        Some(0) => 0x5d,
+        Some(9 | 10) => 0x3a,
+        _ => 0xfe,
+    };
+    let mut out = vec![pad; (digits as usize).saturating_sub(s.len())];
+    out.extend(s);
+    out
+}
+
 /// A text from `bytes` up to its NUL.
 fn to_nul(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().copied().take_while(|&b| b != 0).collect()
@@ -264,7 +283,9 @@ fn to_nul(bytes: &[u8]) -> Vec<u8> {
 /// - {13:30+n}: n ≤ 0x13 the save's name n (TOGetSaveChrName), else MsGetComData (not ported).
 /// - {12:30+n} below 0x50: value slot n by its active type: 0xff nothing (the static empty text), 0 the
 ///   text at the value's address, 1 the value as "%d", 2 the same with an 'F' before every group of three digits
-///   after the first; the other types (0x13–0x23, '+'–'7') are not ported.
+///   after the first; 0x13–0x23 the macro {type + value / 0xd0 : value % 0xd0 + 0x30} (the original keeps the
+///   new type and value in the slot, which gives the same text the next time); '+'–'2' the value as 1–8 digits
+///   (TOIntToMes, padded); '3'–'7' are not ported.
 /// - {16:30+n} / {17:30+n}: item n's name (kernel_item, field 0); {23:30+n}: key item n's name (field
 ///   variant · 4).
 /// - {19:30+n}–{22:30+n}: the macro dictionary's tables 6–15 (the code − 0x13, the first dictionary: the
@@ -315,6 +336,19 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
                         out.push(d);
                     }
                     Ok(out)
+                }
+                0x13..=0x23 | 0x2b..=0x32 => {
+                    let (mut t, mut value) = (ty, value);
+                    let mut out = Err(format!("value {{12:{arg:02x}}} of type {ty:#x}: no text"));
+                    if (0x13..=0x23).contains(&t) {
+                        t = t.wrapping_add((value / 0xd0) as u8);
+                        value %= 0xd0;
+                        out = macro_text(g, image, w, t, (value as u8).wrapping_add(0x30));
+                    }
+                    if (0x2b..=0x32).contains(&t) {
+                        out = Ok(int_to_text(value, u32::from(t - 0x2a), g.language_type));
+                    }
+                    out
                 }
                 t => Err(format!("value {{12:{arg:02x}}} of type {t:#x} is not ported")),
             }
@@ -848,5 +882,18 @@ impl Window {
     /// The text state the waits read.
     pub fn text_state(&self) -> u16 {
         self.to.text.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::int_to_text;
+
+    #[test]
+    fn numbers_are_padded_or_cut_to_their_digits() {
+        assert_eq!(int_to_text(7, 2, Some(1)), vec![0xfe, b'7']);
+        assert_eq!(int_to_text(7, 2, Some(0)), vec![0x5d, b'7']);
+        assert_eq!(int_to_text(1234, 2, Some(1)), b"34".to_vec());
+        assert_eq!(int_to_text(-5, 1, Some(1)), b"0".to_vec());
     }
 }
