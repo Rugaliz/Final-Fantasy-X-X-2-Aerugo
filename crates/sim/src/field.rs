@@ -1313,6 +1313,14 @@ pub struct FieldState {
     pub help: Option<Box<crate::smonitor::SMonitor>>,
     pub help_pad: crate::battle::menu::MenuPad,
     pub help_shown: Vec<crate::smonitor::Shown>,
+    /// A lesson (menu kind 0x800000: save_apply, module 0x16) while it runs.
+    pub lesson: Option<Box<Lesson>>,
+    /// The menu's dummy controller (01f5 / 01f6 / 0232).
+    pub menu_dummy: MenuDummy,
+    /// eiAbmIsRun as the lesson's script sees it: the Sphere Grid set up and calculating.
+    pub grid_running: bool,
+    /// 0233's fade step for the menu (8ab260), taken by the menu's frame.
+    pub menu_fade_step: Option<i32>,
     /// The pause (Start) and what it tells its movie.
     pub pause: pause::Pause,
     /// While a save or load menu is up: each step's pad as the menus read it (the host's save screen takes them,
@@ -2193,6 +2201,22 @@ pub struct Event {
     pub arrived: bool,
     /// Another event came before it (its sound driver went on: `follow`).
     follows: bool,
+    /// The menu's script while a lesson's menu runs (atel control 6: menu/menumain.bin).
+    pub menu_machine: Option<Box<MenuMachine>>,
+}
+
+/// Atel control 6 (AtelCommonSetUp(6, …), 8be3a0): the menu's script machine with its own workers and their
+/// bodies' slots, which take the field's place while it runs.
+pub struct MenuMachine {
+    pub vm: Vm,
+    workers: crate::workers::Workers,
+    actors: Vec<Actor>,
+}
+
+impl std::fmt::Debug for MenuMachine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MenuMachine").field("workers", &self.workers.list.len()).finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Event {
@@ -2620,6 +2644,34 @@ pub fn walk_mesh_path(map_model: &str) -> Option<String> {
     Some(format!("ffx_ps2/ffx/master/jppc/{folder}/{area}/{map}/bin/mapout.vpa"))
 }
 
+/// The menu's dummy controller: on ([186a430]: the menu reads it in place of the pad), the buttons asked for
+/// ([186a424]) and those latched for this frame ([186a420], 8ca490).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MenuDummy {
+    pub on: bool,
+    pub keys: u32,
+    pub latched: u32,
+}
+
+/// eiAbmGetKeyWaitFrame (a54750): how many frames 0232 holds its button.
+const KEY_WAIT_FRAMES: i32 = 2;
+
+/// A lesson of the tutorial spheres (save_apply 8db4e0, module 0x16): its number (01fa), its state, the save
+/// kept while the lesson's own is in, the lesson's file once read, and the field's windows and texts while the
+/// menu's (menumain) are in their place.
+#[derive(Debug, Clone, Default)]
+pub struct Lesson {
+    pub number: usize,
+    pub state: u8,
+    pub kept: Vec<u8>,
+    pub file: Option<Vec<u8>>,
+    pub field_messages: Option<Box<([Window; 8], Vec<Message>)>>,
+}
+
+/// The lessons (c5a868: the module each opens, the menu script's entry; their saves are file set 0x2a files
+/// 4 + n).
+const LESSONS: [(u8, u16); 7] = [(7, 5), (0x13, 2), (0x13, 3), (9, 4), (7, 5), (7, 6), (0x15, 7)];
+
 /// A menu request: the mode (0x40200000 save, 0x40100000 load, 0x4002_00nn item shop nn, 0x4004_00nn
 /// weapon shop nn, 0x4001_xxxx name entry, ...) and whether the host has opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2643,6 +2695,8 @@ pub mod menu_mode {
     /// The help screens (8aa780 kind 0x400000: module 0xb, 770430 with the low byte's kind (3 the sphere
     /// monitor) and bit 0x8000 (775ce0: back to the page kept)).
     pub const HELP: u32 = 0x4040_0000;
+    /// A tutorial sphere's lesson n (8aa780 kind 0x800000: module 0x16, save_apply).
+    pub const LESSON: u32 = 0x4080_0000;
     /// The battle's results screen (menu module 0x11), asked for at a battle's end.
     pub const RESULTS: u32 = 0x4001_0002;
     /// The kind of a mode (its high half).
@@ -3523,6 +3577,7 @@ impl Event {
             sets_up_battles: false,
             arrived: false,
             follows: false,
+            menu_machine: None,
         })
     }
 
@@ -3875,6 +3930,8 @@ impl Event {
             self.state.screen.frame();
             if results {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
+            } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::LESSON) {
+                self.lesson_step(menu_held, (window_pad.0 & 0xffff) as u16);
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::HELP) {
                 self.help_step(menu_held, (window_pad.0 & 0xffff) as u16);
             } else if self
@@ -4798,6 +4855,219 @@ impl Event {
                     self.state.menu_result = 0;
                     return;
                 }
+            }
+        }
+    }
+
+    /// A frame of a lesson's menu in 8a9ca0's order: the pad read (with the dummy controller on, its buttons
+    /// latched for the frame: 8ca490), control 6's frame (menumain) and the message windows', then the modules:
+    /// the lesson's, then save_apply's.
+    fn lesson_step(&mut self, held: u16, pressed: u16) {
+        let Some(mode) = self.state.menu.map(|m| m.mode) else { return };
+        if self.state.lesson.is_none() && !self.lesson_open(mode) {
+            self.state.menu = None;
+            self.state.menu_result = 0;
+            return;
+        }
+        let dummy = &mut self.state.menu_dummy;
+        if dummy.on {
+            dummy.latched = std::mem::take(&mut dummy.keys);
+        }
+        if let Some(mm) = self.menu_machine.as_mut() {
+            std::mem::swap(&mut self.state.workers, &mut mm.workers);
+            std::mem::swap(&mut self.state.actors, &mut mm.actors);
+            mm.vm.frame(&mut self.natives.host(&mut self.state));
+            std::mem::swap(&mut self.state.workers, &mut mm.workers);
+            std::mem::swap(&mut self.state.actors, &mut mm.actors);
+        }
+        msg_to::status(&mut self.state);
+        msg_to::step(&mut self.state, u32::from(held), &self.vm.memory.global[0]);
+        let dummy = self.state.menu_dummy;
+        let fade = self.state.menu_fade_step.take();
+        if let Some(m) = self.state.main_menu.as_mut() {
+            m.dummy = dummy.on.then_some(dummy.latched as u16);
+            if let Some(step) = fade {
+                m.set_fade_step(step);
+            }
+        }
+        self.main_menu_step(held, pressed);
+        self.state.grid_running = self.state.main_menu.as_ref().is_some_and(|m| m.grid_running());
+        self.save_apply_step();
+    }
+
+    /// The lesson's menu opens (TkMenuStart(0x4080_00nn)): the menu's script and texts read (8a8cfc: set 0x12
+    /// file 0xc; TKMallocAndReadMenuMessage("menumain"): new_<lang>pc/menu/menumain.bin), control 6 set up,
+    /// the menu's windows and texts in the field's place. False when it cannot.
+    fn lesson_open(&mut self, mode: u32) -> bool {
+        let number = (mode & 0xffff) as usize;
+        if LESSONS.get(number).is_none() {
+            log::error!("GAP: lesson {number} is not in save_apply's table (c5a868 has 7)");
+            return false;
+        }
+        let Some(vfs) = self.state.vfs.clone() else { return false };
+        let script = FieldState::file_table(&vfs)
+            .and_then(|t| t.path(0x12, 0xc))
+            .and_then(|p| vfs.read(&p).ok())
+            .and_then(|d| aerugo_formats::script::Script::parse_raw(&d).ok());
+        let Some(script) = script else {
+            log::error!("GAP: the menu's script (file set 0x12 file 0xc, menumain.bin) does not read");
+            return false;
+        };
+        let code = match self.state.language_type.unwrap_or(1) {
+            0 => "jp",
+            2 => "fr",
+            3 => "sp",
+            4 => "de",
+            5 => "it",
+            9 => "kr",
+            10 => "ch",
+            _ => "us",
+        };
+        let texts = vfs.read(&format!("ffx_ps2/ffx/master/new_{code}pc/menu/menumain.bin")).ok();
+        let messages = match (texts, self.state.charset.as_deref()) {
+            (Some(t), Some(cs)) => decode_event_text(&t, cs),
+            _ => {
+                log::error!("GAP: the menu's texts (new_{code}pc/menu/menumain.bin) do not read");
+                Vec::new()
+            }
+        };
+        let kinds: Vec<u8> = script.workers.iter().map(|w| w.kind).collect();
+        let workers = crate::workers::Workers {
+            list: kinds
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| crate::workers::Worker::setup(k, i as u16))
+                .collect(),
+            ..Default::default()
+        };
+        let actors = vec![Actor::default(); kinds.len()];
+        self.menu_machine =
+            Some(Box::new(MenuMachine { vm: Vm::new(std::sync::Arc::new(script)), workers, actors }));
+        let windows = std::mem::take(&mut self.state.windows);
+        let field_texts = std::mem::replace(&mut self.state.messages, messages);
+        self.state.lesson = Some(Box::new(Lesson {
+            number,
+            field_messages: Some(Box::new((windows, field_texts))),
+            ..Lesson::default()
+        }));
+        self.state.main_menu =
+            Some(Box::new(crate::main_menu::MainMenu::open_lesson(&self.vm.memory.global[0])));
+        true
+    }
+
+    /// save_apply (8db4e0), a state a frame: the dummy controller on; after the menu's first reads the save
+    /// kept and the lesson's read (set 0x2a file 4 + n) and put in its place (from +0x40) with the player's
+    /// names; the lesson's script entry asked for (TOMenuAtelReq(1, 0, entry): control 6's worker 0, level 1,
+    /// not twice), the menu out of black, the lesson's module open; once it has ended the fade to black, the
+    /// save back, the menu closed.
+    fn save_apply_step(&mut self) {
+        const SAVE: usize = 0x68c0;
+        let Some(lesson) = self.state.lesson.as_mut() else { return };
+        let Some(&(module, entry)) = LESSONS.get(lesson.number) else { return };
+        let image = &mut self.vm.memory.global[0];
+        let Some(menu) = self.state.main_menu.as_mut() else { return };
+        match lesson.state {
+            0 => {
+                self.state.menu_dummy.on = true;
+                lesson.state = 1;
+            }
+            1 => lesson.state = 2,
+            2 => {
+                if menu.reads_done() {
+                    lesson.state = 3;
+                }
+            }
+            3 => {
+                lesson.kept = image.get(..SAVE).unwrap_or_default().to_vec();
+                lesson.file = self.state.vfs.as_ref().and_then(|vfs| {
+                    let path = FieldState::file_table(vfs)?.path(0x2a, 4 + lesson.number)?;
+                    vfs.read(&path).ok()
+                });
+                lesson.state = 4;
+            }
+            4 => {
+                // The PS2's lesson saves hold 0x64b8 bytes after their 0x40 header; the copy takes 0x68c0 from the
+                // menu's shared buffer (1640870), whose bytes past the file are whatever an earlier use left
+                // there. They lie past the names (to +0x6514), where nothing the game reads in a lesson is: the
+                // image's own stay.
+                let Some(data) = lesson.file.as_ref().and_then(|f| f.get(0x40..)).filter(|d| !d.is_empty()) else {
+                    log::error!("GAP: lesson {}'s save does not read; the lesson ends", lesson.number);
+                    lesson.state = 9;
+                    return;
+                };
+                if image.len() < SAVE || lesson.kept.len() < SAVE {
+                    return;
+                }
+                let n = data.len().min(SAVE);
+                image[..n].copy_from_slice(&data[..n]);
+                // TOSwapInternationalEnvInit(MsGetSaveConfigEnglish() = 0): the settings' bit 16 off.
+                let at = crate::items::offset::TEXT_VARIANT;
+                let w = u32::from_le_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]);
+                image[at..at + 4].copy_from_slice(&(w & !0x1_0000).to_le_bytes());
+                // 8db7e0: the player's names (and +0xd1) in the lesson's save.
+                for k in 0..0x12 {
+                    let at = NAMES + k * NAME_SLOT;
+                    let name = &lesson.kept[at..at + NAME_SLOT];
+                    let n = name.iter().position(|&b| b == 0).map_or(NAME_SLOT, |p| p + 1);
+                    image[at..at + n].copy_from_slice(&name[..n]);
+                }
+                image[0xd1] = lesson.kept[0xd1];
+                menu.refresh_party(image);
+                if let Some(t) = self.state.stat_tables.clone() {
+                    crate::stats::recompute(&t, image, &mut self.state.stats);
+                }
+                lesson.state = 5;
+            }
+            5 => {
+                if let Some(mm) = self.menu_machine.as_mut() {
+                    mm.vm.request_with(
+                        None,
+                        0,
+                        RequestMode::Plain,
+                        1,
+                        entry,
+                        aerugo_script::vm::Refuse::SameEntry,
+                    );
+                }
+                menu.set_fade_step(-16);
+                let (battle, menu_tables) =
+                    (self.state.battle_tables.clone(), self.state.menu_tables.clone());
+                let tables = crate::main_menu::StepTables {
+                    battle: battle.as_deref(),
+                    menu: menu_tables.as_deref(),
+                    ..Default::default()
+                };
+                menu.open_lesson_module(module, image, tables);
+                lesson.state = 6;
+            }
+            6 | 7 => {
+                if !menu.lesson_module_running() {
+                    lesson.state = 8;
+                }
+            }
+            8 => {
+                // SndSepLock(0): the menu's sounds on again.
+                self.state.sound.seq_off = false;
+                menu.set_fade_step(0x10);
+                lesson.state = 9;
+            }
+            _ => {
+                self.state.menu_dummy.on = false;
+                if lesson.kept.len() >= SAVE && image.len() >= SAVE {
+                    image[..SAVE].copy_from_slice(&lesson.kept[..SAVE]);
+                }
+                if let Some(t) = self.state.stat_tables.clone() {
+                    crate::stats::recompute(&t, image, &mut self.state.stats);
+                }
+                if let Some(back) = lesson.field_messages.take() {
+                    (self.state.windows, self.state.messages) = *back;
+                }
+                self.state.lesson = None;
+                self.menu_machine = None;
+                self.state.main_menu = None;
+                self.state.grid_running = false;
+                self.state.menu = None;
+                self.state.menu_result = 0;
             }
         }
     }
@@ -6568,8 +6838,94 @@ fn register_queries(n: &mut Natives<FieldState>) {
     n.register(
         0x022D,
         Native {
+            // 85f600: done (5) once the bound pad's pressed word has the bits, else on waiting (0).
             init: Some(|_, c| c.scratch[0] = c.stack.pop_int()),
-            wait: Some(|g, c| if pad_word(g) & (c.scratch[0] as u32) & 0xFFFF == 0 { WAIT_DONE } else { 0 }),
+            wait: Some(|g, c| {
+                if pad_word(g) & (c.scratch[0] as u32) & 0xFFFF != 0 {
+                    WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+                } else {
+                    0
+                }
+            }),
+            result: None,
+        },
+    );
+    // The menu's lesson script (control 6, menu/menumain.bin) and its dummy controller.
+    // 01f5(on): TkMenuSetDummyControlerFlag(on ≠ 0); the result is that.
+    n.register(
+        0x01F5,
+        Native::result(|g, c| {
+            let on = c.stack.pop_int() != 0;
+            g.menu_dummy.on = on;
+            Value::Int(i32::from(on))
+        }),
+    );
+    // 01f6(bit): TkMenuSetDummyControler(1 << bit): the button the menu reads next frame.
+    n.register(
+        0x01F6,
+        Native::result(|g, c| {
+            let bit = c.stack.pop_int();
+            g.menu_dummy.keys = 1 << (bit & 31);
+            Value::Int(bit)
+        }),
+    );
+    // 0232(bit): the button held for eiAbmGetKeyWaitFrame() (2) frames (85a4b0 / 85a5f0: each wait sets it; done
+    // when the count runs out).
+    n.register(
+        0x0232,
+        Native {
+            init: Some(|_, c| {
+                let bit = c.stack.pop_int();
+                c.scratch[0] = 1 << (bit & 31);
+                c.scratch[1] = KEY_WAIT_FRAMES;
+            }),
+            wait: Some(|g, c| {
+                let done = c.scratch[1] - 1 < 1;
+                c.scratch[1] -= 1;
+                g.menu_dummy.keys = c.scratch[0] as u32;
+                if done { WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE } else { 0 }
+            }),
+            result: None,
+        },
+    );
+    // 023e(on): SndSepLock(on ≠ 0): the sounds SndSepPlaySimple plays (the menus' among them) held off.
+    n.register(
+        0x023E,
+        Native::result(|g, c| {
+            let on = c.stack.pop_int();
+            g.sound.seq_off = on != 0;
+            Value::Int(on)
+        }),
+    );
+    // 0233(step): 8ab260: the menu's fade step.
+    n.register(
+        0x0233,
+        Native::result(|g, c| {
+            let step = c.stack.pop_int();
+            g.menu_fade_step = Some(step);
+            Value::Int(step)
+        }),
+    );
+    // 022b: ten frames, then until the Sphere Grid runs (eiAbmIsRun, 85efb0).
+    n.register(
+        0x022B,
+        Native {
+            init: Some(|_, c| {
+                c.scratch[0] = 0;
+                c.scratch[1] = 10;
+            }),
+            wait: Some(|g, c| match c.scratch[0] {
+                0 if c.scratch[1] != 0 => {
+                    c.scratch[1] -= 1;
+                    0
+                }
+                0 => {
+                    c.scratch[0] = 1;
+                    0
+                }
+                _ if g.grid_running => WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE,
+                _ => 0,
+            }),
             result: None,
         },
     );

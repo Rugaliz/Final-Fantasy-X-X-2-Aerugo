@@ -1373,13 +1373,13 @@ impl FieldView {
             Some(mode) => self.save_screen_frame(vfs, mode),
             None => self.save_screen = None,
         }
-        // (The main menu, the results, the shops, the name entry, the help screens and the save screen are the game's
-        // own screens; the others stand-ins.)
+        // (The main menu, the results, the shops, the name entry, the help screens, the lessons and the save screen are
+        // the game's own screens; the others stand-ins.)
         if let Some(mode) = host.open_menu.filter(|&m| {
             !menu_mode::is_results(m)
                 && m != menu_mode::MAIN
                 && !menu_mode::is_module_alone(m)
-                && menu_mode::kind(m) != menu_mode::HELP
+                && !matches!(menu_mode::kind(m), menu_mode::HELP | menu_mode::LESSON)
                 && save_mode != Some(m)
         }) {
             self.menu_window(ui, mode);
@@ -2383,6 +2383,26 @@ impl FieldView {
                             &mut frame,
                         );
                         s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 13..15, None, &mut frame);
+                        // A lesson's windows over the grid (TODrawMessageWindowForMenu).
+                        if layer2d.windows_over_menu {
+                            let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
+                            let mut windows = aerugo_sim::ui2d::Canvas::in_window(px, area);
+                            let time = match self.turbo {
+                                Some(_) => self.steps_run as f32 / 30.0,
+                                None => self.started.elapsed().as_secs_f32(),
+                            };
+                            drawn_windows = message_windows(&mut windows, layer2d, font, &metrics, lang, time, icons);
+                            s.ui.draw(
+                                vfs,
+                                renderer,
+                                &mut s.phyre.programs,
+                                &windows,
+                                lang.code(),
+                                px,
+                                area,
+                                &mut frame,
+                            );
+                        }
                     }
                 }
             }
@@ -2562,6 +2582,55 @@ fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
 
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
 /// before.
+/// The message windows' frames and texts (TODrawMessageWindow); which windows those are.
+fn message_windows(
+    canvas: &mut aerugo_sim::ui2d::Canvas,
+    layer2d: &crate::snapshot::Layer2dSnapshot,
+    font: &aerugo_formats::ftc::Ftc,
+    metrics: &aerugo_sim::msgwin::Metrics,
+    lang: Language,
+    time: f32,
+    icons: aerugo_sim::button_icons::ButtonIcons,
+) -> Vec<usize> {
+    use aerugo_sim::msgwin;
+    let metrics = *metrics;
+    let mut drawn = Vec::new();
+    let drawn = &mut drawn;
+    for w in &layer2d.windows {
+        if w.text_hidden || !(w.frame_on || w.text_on) {
+            continue;
+        }
+        // The current page with its macros as their texts.
+        let Some(page) = w.page.as_deref() else { continue };
+        let frame_type = usize::from(w.style.unwrap_or(0));
+        if frame_type > 2 {
+            continue;
+        }
+        drawn.push(w.index);
+        let kind = msgwin::TextKind::from_flags(w.flags as u16);
+        let (tw, th) = msgwin::measure(page, font, &metrics, kind, frame_type);
+        let mut placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
+        let title_choice = msgwin::is_title_choice(layer2d.event, w.x, w.y);
+        if title_choice {
+            msgwin::place_title_choice(&mut placement, lang == Language::Spanish);
+        }
+        let draw = msgwin::WindowDraw {
+            bytes: page,
+            placement,
+            frame_type,
+            kind,
+            shown: if w.text_on { w.shown.max(0) as usize } else { 0 },
+            choice: (w.choices && w.frame_state == 2).then_some(w.highlighted.max(0) as usize),
+            title_choice,
+            time,
+            frame_on: w.frame_on,
+            frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
+        };
+        msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
+    }
+    std::mem::take(drawn)
+}
+
 /// The frame of a game box: deep blue, half see-through, with a light edge (the look of FFX's windows).
 /// The open message windows as the game's 2D layer draws them, for an HD screen of `px` pixels in a `window`, and which
 /// windows those are. Frame types 0 (system windows), 1 and 2 (dialogue, no frame) are drawn; the shape-built frames of
@@ -2602,38 +2671,12 @@ fn message_canvas(
         };
         aerugo_sim::battle::menu::draw::draw(&mut canvas, battle, &screen);
     }
-    // TODrawMessageWindow: each window's frame (while up), then its text (while on) — the current page.
-    for w in &layer2d.windows {
-        if w.text_hidden || !(w.frame_on || w.text_on) {
-            continue;
-        }
-        // The current page with its macros as their texts.
-        let Some(page) = w.page.as_deref() else { continue };
-        let frame_type = usize::from(w.style.unwrap_or(0));
-        if frame_type > 2 {
-            continue;
-        }
-        drawn.push(w.index);
-        let kind = msgwin::TextKind::from_flags(w.flags as u16);
-        let (tw, th) = msgwin::measure(page, font, &metrics, kind, frame_type);
-        let mut placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
-        let title_choice = msgwin::is_title_choice(layer2d.event, w.x, w.y);
-        if title_choice {
-            msgwin::place_title_choice(&mut placement, lang == Language::Spanish);
-        }
-        let draw = msgwin::WindowDraw {
-            bytes: page,
-            placement,
-            frame_type,
-            kind,
-            shown: if w.text_on { w.shown.max(0) as usize } else { 0 },
-            choice: (w.choices && w.frame_state == 2).then_some(w.highlighted.max(0) as usize),
-            title_choice,
-            time,
-            frame_on: w.frame_on,
-            frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
-        };
-        msgwin::draw(&mut canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
+    // TODrawMessageWindow: each window's frame (while up), then its text (while on) — the current page. In a
+    // lesson's menu the menu's windows come over it (TODrawMessageWindowForMenu); over the Sphere Grid they are
+    // drawn after the grid's own layers.
+    let grid_up = layer2d.main_menu.as_ref().is_some_and(|m| m.sphere_grid.is_some());
+    if !layer2d.windows_over_menu {
+        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons);
     }
     if let Some(menu) = &layer2d.main_menu {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
@@ -2642,6 +2685,9 @@ fn message_canvas(
     if let Some(results) = &layer2d.results {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
         aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
+    }
+    if layer2d.windows_over_menu && !grid_up {
+        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons);
     }
     if let Some(help) = &layer2d.help {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
@@ -2676,7 +2722,9 @@ fn help_draw(
                 let uv = [0.0, 0.0, 1.0 - 0.002, 1.0 - 0.002];
                 canvas.image_box(Image::Asset(path.clone()), *x, *y, *w, *h, uv, 0x8080_8080, 0x8080_8080);
             }
-            Shown::Number { .. } => log::error!("GAP: a help text's number (TOAdpValueFontMClutRight) is not drawn"),
+            Shown::Number { .. } => {
+                log::error!("GAP: a help text's number (TOAdpValueFontMClutRight) is not drawn")
+            }
         }
     }
     canvas.finish();

@@ -352,6 +352,16 @@ impl Script {
         if base == 0 || base >= data.len() {
             return Err(ScriptError::NotAScript);
         }
+        Script::parse_at(data, base)
+    }
+
+    /// Parse a script with no container: its header at the start (the menu's `menu/menumain.bin`, read by
+    /// 8abab0 into the buffer AtelCommonSetUp(6, …) runs).
+    pub fn parse_raw(data: &[u8]) -> Result<Script> {
+        Script::parse_at(data, 0)
+    }
+
+    fn parse_at(data: &[u8], base: usize) -> Result<Script> {
         let d = &data[base..];
         let code = u32_at(d, 0x30)? as usize;
         // The section after the code starts at +0x2C; scripts without one leave it zero.

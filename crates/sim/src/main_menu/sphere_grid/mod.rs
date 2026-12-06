@@ -754,6 +754,11 @@ impl SphereGrid {
         self.setup_windows(save, t, texts, command_name);
     }
 
+    /// eiAbmIsRun: eiAbmCalc has run (it sets [1a85f70] each frame; the open clears it).
+    pub fn running(&self) -> bool {
+        self.state == 1
+    }
+
     /// 8e26d0: a frame of the module: once the menu's reads are done the grid is set up (and runs the same
     /// frame); then eiAbmCalc.
     #[allow(clippy::too_many_arguments)]

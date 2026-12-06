@@ -457,6 +457,11 @@ pub struct MainMenu {
     pub stick: [u8; 2],
     /// Module 10, the Config screen.
     pub config: Option<Box<config::Config>>,
+    /// A lesson's menu (kind 0x800000): no top menu, 8aa100(1) wakes save_apply (module 0x16) instead.
+    pub lesson: bool,
+    /// The dummy controller ([186a430] on): the word the pad reads this frame in place of the pad's (8be500:
+    /// held, pressed and repeat alike, the sticks at rest).
+    pub dummy: Option<u16>,
 }
 
 /// The frames module 0's states take before its reads are done (8a8c10: states 0, 1, 5, 6, 7, 8, 9, 0xb, 0xd, 0xf,
@@ -511,6 +516,8 @@ impl MainMenu {
             top_closed: false,
             stick: [0x80, 0x80],
             config: None,
+            lesson: false,
+            dummy: None,
         };
         for (i, d) in m.delays.iter_mut().enumerate() {
             *d = i as i32 * 4;
@@ -528,6 +535,67 @@ impl MainMenu {
         m.help = None;
         m.name_entry = Some(Box::new(name_entry::NameEntry::open(n, language, save)));
         m
+    }
+
+    /// TkMenuStart(0x4080_00nn): the lesson's menu, save_apply (module 0x16) its only module at first; the menu
+    /// comes out of black once it opens the lesson's module.
+    pub fn open_lesson(save: &[u8]) -> MainMenu {
+        let mut m = MainMenu::open(save, 0);
+        m.state = State::Module;
+        m.active = false;
+        m.window = 0;
+        m.help = None;
+        m.top_closed = true;
+        m.lesson = true;
+        m
+    }
+
+    /// Module 0's reads are done (TOMenuGetFirstReadEndFlag).
+    pub fn reads_done(&self) -> bool {
+        self.reads_left == 0
+    }
+
+    /// 8ab260: the fade's step.
+    pub fn set_fade_step(&mut self, step: i32) {
+        self.fade_step = step;
+    }
+
+    /// TkMenuRefreshPartyList (8a8f40(0), 8a9090): the party list read again.
+    pub fn refresh_party(&mut self, save: &[u8]) {
+        self.party = PartyList::read(save);
+    }
+
+    /// 8aa100(module, 0) for a lesson: the Sphere Grid (0x13) or the Overdrive screen (0x15) opens and runs its
+    /// first frame. False for a module the menu does not have.
+    pub fn open_lesson_module(&mut self, module: u8, save: &mut [u8], tables: StepTables) -> bool {
+        let mut out = Vec::new();
+        match module {
+            0x13 => {
+                self.sphere_grid = Some(Box::new(sphere_grid::SphereGrid::open()));
+                self.sphere_grid_update(tables, save, &mut out);
+            }
+            0x15 => {
+                let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return false };
+                let t = overdrive::Tables { menu, battle };
+                self.overdrive = Some(Box::new(overdrive::Overdrive::open(t, save, &self.party)));
+                self.overdrive_update(tables, save, &mut out);
+            }
+            _ => {
+                log::error!("GAP: the lesson's module {module:#x} is not ported");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The lesson's module still runs (8aa460's bit of it).
+    pub fn lesson_module_running(&self) -> bool {
+        self.sphere_grid.is_some() || self.overdrive.is_some()
+    }
+
+    /// eiAbmIsRun ([1a85f70]): the Sphere Grid is set up and calculating.
+    pub fn grid_running(&self) -> bool {
+        self.sphere_grid.as_ref().is_some_and(|g| g.running())
     }
 
     /// TkMenuStart(0x4004_00nn): 8aa780 starts the Weapon Shop alone (module 0xc with the shop `n`).
@@ -585,7 +653,15 @@ impl MainMenu {
         let mut out = Vec::new();
         self.clock += seconds;
         self.frames = self.frames.wrapping_add(1);
-        self.pad.read(held, pressed, seconds);
+        match self.dummy {
+            Some(word) => {
+                self.pad.held = word;
+                self.pad.pressed = word;
+                self.pad.repeat = word;
+                self.stick = [0x80, 0x80];
+            }
+            None => self.pad.read(held, pressed, seconds),
+        }
         self.reads_left = self.reads_left.saturating_sub(1);
         // The help window (8a91d0).
         self.help_time = (self.help_time + 0x555).min(FULL);
@@ -1281,6 +1357,10 @@ impl MainMenu {
     /// 8aa100(1, 0): the top menu opens again (8e1950: the help of the command it is on, the pad, no Formation
     /// rows, the menu's frame back) and runs a frame.
     fn wake(&mut self, save: &mut [u8], out: &mut Vec<Ask>) {
+        if self.lesson {
+            // (8aa100(1) in a lesson's menu wakes module 0x16, which is already running.)
+            return;
+        }
         self.set_help();
         self.active = true;
         self.formation = (None, None);

@@ -445,7 +445,11 @@ impl SMonitor {
         self.mixed = input.repeat & 0xff0f | input.trigger & 0xf0;
         loop {
             // An object of kind 2 still blinking takes the input away.
-            if self.objects(self.page).into_iter().any(|o| self.u8(o, field::KIND) == 2 && self.i16(o, field::BLINK) != 0) {
+            if self
+                .objects(self.page)
+                .into_iter()
+                .any(|o| self.u8(o, field::KIND) == 2 && self.i16(o, field::BLINK) != 0)
+            {
                 self.held = 0;
                 self.trigger = 0;
                 self.mixed = 0;
@@ -546,7 +550,10 @@ impl SMonitor {
                     v -= step;
                 }
             }
-            let (lo, hi) = (i32::from(self.i16(o, field::CONTROL_MIN) as u16), i32::from(self.i16(o, field::CONTROL_MAX) as u16));
+            let (lo, hi) = (
+                i32::from(self.i16(o, field::CONTROL_MIN) as u16),
+                i32::from(self.i16(o, field::CONTROL_MAX) as u16),
+            );
             v = if flags & 2 == 0 {
                 if v < lo {
                     v = lo;
@@ -877,7 +884,10 @@ impl SMonitor {
             } else {
                 let sx = self.f32_at(o, field::SCROLL_X).trunc() as i32;
                 let sy = self.f32_at(o, field::SCROLL_Y).trunc() as i32;
-                (o16(self, field::X) + o16(self, field::DX) + dx + sx, o16(self, field::Y) + o16(self, field::DY) + dy + sy)
+                (
+                    o16(self, field::X) + o16(self, field::DX) + dx + sx,
+                    o16(self, field::Y) + o16(self, field::DY) + dy + sy,
+                )
             };
             let (w, h) = (o16(self, field::W), o16(self, field::H));
             match self.u8(o, field::MOTION) {
@@ -942,8 +952,12 @@ impl SMonitor {
                     }
                     let colour = if run.small_numbers { 0x25 } else { 0 };
                     match run.number {
-                        Some((1, value)) => shown.push(Shown::Number { value, right: at[0] + 60.0, y: at[1], colour }),
-                        Some((how, _)) => log::error!("GAP: a sphere monitor text's number drawn by kind {how} (8f3390)"),
+                        Some((1, value)) => {
+                            shown.push(Shown::Number { value, right: at[0] + 60.0, y: at[1], colour })
+                        }
+                        Some((how, _)) => {
+                            log::error!("GAP: a sphere monitor text's number drawn by kind {how} (8f3390)")
+                        }
                         None => {}
                     }
                 }

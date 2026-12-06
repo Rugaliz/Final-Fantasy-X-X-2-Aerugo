@@ -83,6 +83,44 @@ fn save_round_trips_through_an_event() {
     assert_eq!(fresh.tick, save.ticks);
 }
 
+/// A tutorial sphere's lesson (menu 0x4080_0002: the second Sphere Grid lesson) plays its script over the grid
+/// with the lesson's save in place, runs to its end on confirms and puts the player's save back.
+#[test]
+fn a_lesson_runs_and_gives_the_save_back() {
+    use aerugo_sim::field::MenuRequest;
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let path = "ffx_ps2/ffx/master/jppc/event/obj/bs/bsvr0200/bsvr0200.ebp";
+    let mut ev = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+    for _ in 0..60 {
+        ev.step(Input::default());
+    }
+    if let Some(t) = ev.state.stat_tables.clone() {
+        aerugo_sim::stats::recompute(&t, &mut ev.vm.memory.global[0], &mut ev.state.stats);
+    }
+    let before = ev.vm.memory.global[0][..0x68c0].to_vec();
+    ev.state.menu = Some(MenuRequest { mode: 0x4080_0002, open: false });
+    let mut texts = std::collections::BTreeSet::new();
+    let mut steps = 0;
+    while ev.state.menu.is_some() && steps < 3000 {
+        let mut i = Input::default();
+        i.confirm = steps % 40 == 39;
+        ev.step(i);
+        for w in ev.state.windows.iter().filter(|w| w.to.text.on) {
+            texts.extend(w.message);
+        }
+        steps += 1;
+    }
+    assert!(ev.state.menu.is_none(), "the lesson did not end");
+    assert!(texts.len() > 5, "the lesson showed {} texts", texts.len());
+    assert_eq!(&ev.vm.memory.global[0][..0x68c0], &before[..]);
+    assert!(ev.state.lesson.is_none() && ev.menu_machine.is_none());
+}
+
 /// With `AERUGO_RECORD_OUT` set, writes Aerugo's own run of an event as a recording (for checking the comparison
 /// tool: comparing it must report no difference).
 #[test]

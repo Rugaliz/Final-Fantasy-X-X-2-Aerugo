@@ -104,7 +104,8 @@ impl MenuFont<'_> {
         let y = if self.metrics.y_offset == 0.0 {
             y + 3.5
         } else {
-            let high = matches!(code, 0x34..=0x37 | 0x20..=0x22 | 0x42) || (y < 350.0 && matches!(code, 0x30 | 0x48));
+            let high = matches!(code, 0x34..=0x37 | 0x20..=0x22 | 0x42)
+                || (y < 350.0 && matches!(code, 0x30 | 0x48));
             (if high { y - 2.5 } else { y }) + 5.0
         };
         for p in self.icons.text_button(code, [x, y], HELP_BUTTON_SCALE) {
