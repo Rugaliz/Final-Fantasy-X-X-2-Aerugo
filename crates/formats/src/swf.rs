@@ -17,6 +17,8 @@ pub enum SwfError {
     Truncated,
     #[error("the compressed SWF does not inflate: {0}")]
     Inflate(std::io::Error),
+    #[error("not read: {0}")]
+    Unsupported(&'static str),
 }
 
 /// A 2D matrix: x' = a·x + c·y + tx, y' = b·x + d·y + ty (tx, ty in twips).
@@ -182,6 +184,7 @@ impl Timeline {
 pub enum Character {
     Bitmap(BitmapData),
     Shape(Shape),
+    MorphShape(MorphShape),
     Sprite(Timeline),
     /// A character the screens do not draw (text, fonts, buttons, sounds…): its tag code.
     Other(u16),
@@ -469,6 +472,11 @@ fn shape(d: &[u8], version: u8) -> Result<(u16, Shape), SwfError> {
             }
         }
     }
+    Ok((id, Shape { bounds, fills, polygons: outlines(&edges) }))
+}
+
+/// Each fill's edges chained into closed outlines.
+fn outlines(edges: &[(usize, [f32; 2], [f32; 2])]) -> Vec<Polygon> {
     let mut polygons = Vec::new();
     let mut fill_ids: Vec<usize> = edges.iter().map(|e| e.0).collect();
     fill_ids.sort_unstable();
@@ -486,7 +494,313 @@ fn shape(d: &[u8], version: u8) -> Result<(u16, Shape), SwfError> {
             polygons.push(Polygon { fill, points });
         }
     }
-    Ok((id, Shape { bounds, fills, polygons }))
+    polygons
+}
+
+/// A quadratic curve's points after its start, in eight steps (as the shapes are flattened).
+fn curve_points(from: [f32; 2], control: [f32; 2], anchor: [f32; 2]) -> Vec<[f32; 2]> {
+    let mut pts: Vec<[f32; 2]> = (1..8)
+        .map(|k| {
+            let t = k as f32 / 8.0;
+            let u = 1.0 - t;
+            std::array::from_fn(|i| u * u * from[i] + 2.0 * u * t * control[i] + t * t * anchor[i])
+        })
+        .collect();
+    pts.push(anchor);
+    pts
+}
+
+/// A morph shape (DefineMorphShape 1–2): a start and an end outline with the same edges and fills, drawn
+/// between them by the ratio the object is placed with (0–65535).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MorphShape {
+    pub start_bounds: Rect,
+    pub end_bounds: Rect,
+    /// Each fill at the start and at the end.
+    pub fills: Vec<(Fill, Fill)>,
+    records: Vec<MorphRecord>,
+}
+
+/// The outlines' records with both ends' points (twips; a straight edge's control point its middle).
+#[derive(Debug, Clone, PartialEq)]
+enum MorphRecord {
+    Move {
+        start: [f32; 2],
+        end: [f32; 2],
+    },
+    /// New fills on each side (0 none, else the fill's index + 1).
+    Fills {
+        fill0: Option<usize>,
+        fill1: Option<usize>,
+    },
+    Edge {
+        start: [[f32; 2]; 2],
+        end: [[f32; 2]; 2],
+        straight: bool,
+    },
+}
+
+impl MorphShape {
+    /// The shape at `ratio` (0 the start, 65535 the end).
+    pub fn at(&self, ratio: u16) -> Shape {
+        let t = f32::from(ratio) / 65535.0;
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let mix2 = |a: [f32; 2], b: [f32; 2]| [mix(a[0], b[0]), mix(a[1], b[1])];
+        let fills = self.fills.iter().map(|(a, b)| mix_fill(a, b, t)).collect();
+        let mut edges = Vec::new();
+        let (mut at, mut f0, mut f1) = ([0.0f32; 2], 0usize, 0usize);
+        for rec in &self.records {
+            match rec {
+                MorphRecord::Move { start, end } => at = mix2(*start, *end),
+                MorphRecord::Fills { fill0, fill1 } => {
+                    if let Some(f) = fill0 {
+                        f0 = *f;
+                    }
+                    if let Some(f) = fill1 {
+                        f1 = *f;
+                    }
+                }
+                MorphRecord::Edge { start, end, straight } => {
+                    let (control, anchor) = (mix2(start[0], end[0]), mix2(start[1], end[1]));
+                    let pts = if *straight { vec![anchor] } else { curve_points(at, control, anchor) };
+                    let mut from = at;
+                    for to in pts {
+                        if f1 != 0 {
+                            edges.push((f1 - 1, from, to));
+                        }
+                        if f0 != 0 {
+                            edges.push((f0 - 1, to, from));
+                        }
+                        from = to;
+                    }
+                    at = anchor;
+                }
+            }
+        }
+        let (a, b) = (&self.start_bounds, &self.end_bounds);
+        let mixi = |x: i32, y: i32| mix(x as f32, y as f32).round() as i32;
+        let bounds = Rect {
+            x_min: mixi(a.x_min, b.x_min),
+            x_max: mixi(a.x_max, b.x_max),
+            y_min: mixi(a.y_min, b.y_min),
+            y_max: mixi(a.y_max, b.y_max),
+        };
+        Shape { bounds, fills, polygons: outlines(&edges) }
+    }
+}
+
+/// A morph fill between its two ends (colours, matrices and gradient stops each in proportion).
+fn mix_fill(a: &Fill, b: &Fill, t: f32) -> Fill {
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let colour = |x: [u8; 4], y: [u8; 4]| -> [u8; 4] {
+        std::array::from_fn(|i| mix(f32::from(x[i]), f32::from(y[i])).round() as u8)
+    };
+    let matrix = |x: &Matrix, y: &Matrix| Matrix {
+        a: mix(x.a, y.a),
+        b: mix(x.b, y.b),
+        c: mix(x.c, y.c),
+        d: mix(x.d, y.d),
+        tx: mix(x.tx, y.tx),
+        ty: mix(x.ty, y.ty),
+    };
+    match (a, b) {
+        (Fill::Solid(x), Fill::Solid(y)) => Fill::Solid(colour(*x, *y)),
+        (Fill::Gradient { kind, matrix: ma, stops: sa }, Fill::Gradient { matrix: mb, stops: sb, .. }) => {
+            Fill::Gradient {
+                kind: *kind,
+                matrix: matrix(ma, mb),
+                stops: sa
+                    .iter()
+                    .zip(sb)
+                    .map(|(x, y)| (mix(f32::from(x.0), f32::from(y.0)).round() as u8, colour(x.1, y.1)))
+                    .collect(),
+            }
+        }
+        (Fill::Bitmap { id, matrix: ma, clipped, smoothed }, Fill::Bitmap { matrix: mb, .. }) => {
+            Fill::Bitmap { id: *id, matrix: matrix(ma, mb), clipped: *clipped, smoothed: *smoothed }
+        }
+        _ => a.clone(),
+    }
+}
+
+/// A morph fill style: its start and end.
+fn morph_fill_style(r: &mut Bits) -> Result<(Fill, Fill), SwfError> {
+    let kind = r.u8()?;
+    Ok(match kind {
+        0x00 => (Fill::Solid(r.rgb(true)?), Fill::Solid(r.rgb(true)?)),
+        0x10 | 0x12 | 0x13 => {
+            let (ma, mb) = (r.matrix()?, r.matrix()?);
+            let n = r.u8()? & 0xf;
+            let mut sa = Vec::new();
+            let mut sb = Vec::new();
+            for _ in 0..n {
+                sa.push((r.u8()?, r.rgb(true)?));
+                sb.push((r.u8()?, r.rgb(true)?));
+            }
+            if kind == 0x13 {
+                r.u16()?;
+                r.u16()?;
+            }
+            (Fill::Gradient { kind, matrix: ma, stops: sa }, Fill::Gradient { kind, matrix: mb, stops: sb })
+        }
+        _ => {
+            let id = r.u16()?;
+            let (ma, mb) = (r.matrix()?, r.matrix()?);
+            let (clipped, smoothed) = (kind & 1 != 0, kind & 2 == 0);
+            (
+                Fill::Bitmap { id, matrix: ma, clipped, smoothed },
+                Fill::Bitmap { id, matrix: mb, clipped, smoothed },
+            )
+        }
+    })
+}
+
+/// A shape's records without new styles (a morph's outlines): moves, fill changes, edges as (control, anchor)
+/// relative to the pen (a straight edge's control none).
+enum EdgeRecord {
+    Move(i32, i32),
+    Fills(Option<usize>, Option<usize>),
+    Edge(Option<(i32, i32)>, (i32, i32)),
+}
+
+fn edge_records(r: &mut Bits) -> Result<Vec<EdgeRecord>, SwfError> {
+    r.align();
+    let (fill_bits, line_bits) = (r.ub(4)?, r.ub(4)?);
+    let mut out = Vec::new();
+    loop {
+        if r.ub(1)? == 0 {
+            let flags = r.ub(5)?;
+            if flags == 0 {
+                break;
+            }
+            if flags & 1 != 0 {
+                let n = r.ub(5)?;
+                out.push(EdgeRecord::Move(r.sb(n)?, r.sb(n)?));
+            }
+            let f0 = if flags & 2 != 0 { Some(r.ub(fill_bits)? as usize) } else { None };
+            let f1 = if flags & 4 != 0 { Some(r.ub(fill_bits)? as usize) } else { None };
+            if f0.is_some() || f1.is_some() {
+                out.push(EdgeRecord::Fills(f0, f1));
+            }
+            if flags & 8 != 0 {
+                r.ub(line_bits)?;
+            }
+            if flags & 16 != 0 {
+                return Err(SwfError::Unsupported("new styles in a morph shape's outline"));
+            }
+        } else if r.ub(1)? == 1 {
+            let n = r.ub(4)? + 2;
+            let d = if r.ub(1)? == 1 {
+                (r.sb(n)?, r.sb(n)?)
+            } else if r.ub(1)? == 1 {
+                (0, r.sb(n)?)
+            } else {
+                (r.sb(n)?, 0)
+            };
+            out.push(EdgeRecord::Edge(None, d));
+        } else {
+            let n = r.ub(4)? + 2;
+            let c = (r.sb(n)?, r.sb(n)?);
+            let a = (r.sb(n)?, r.sb(n)?);
+            out.push(EdgeRecord::Edge(Some(c), a));
+        }
+    }
+    Ok(out)
+}
+
+/// DefineMorphShape (`v2`: DefineMorphShape2): the fills at both ends and the two outlines' records paired (the
+/// end's only moves and edges, an edge for each of the start's).
+fn morph_shape(d: &[u8], v2: bool) -> Result<(u16, MorphShape), SwfError> {
+    let mut r = Bits::new(d);
+    let id = r.u16()?;
+    let start_bounds = r.rect()?;
+    let end_bounds = r.rect()?;
+    if v2 {
+        r.rect()?;
+        r.rect()?;
+        r.u8()?;
+    }
+    let offset = r.u32()? as usize;
+    let end_at = r.pos + offset;
+    let mut n = usize::from(r.u8()?);
+    if n == 0xff {
+        n = usize::from(r.u16()?);
+    }
+    let fills = (0..n).map(|_| morph_fill_style(&mut r)).collect::<Result<Vec<_>, _>>()?;
+    let mut lines = usize::from(r.u8()?);
+    if lines == 0xff {
+        lines = usize::from(r.u16()?);
+    }
+    for _ in 0..lines {
+        r.u16()?;
+        r.u16()?;
+        if v2 {
+            let flags = r.u16()?;
+            if flags >> 12 & 3 == 2 {
+                r.u16()?;
+            }
+            if flags >> 11 & 1 == 1 {
+                morph_fill_style(&mut r)?;
+            } else {
+                r.rgb(true)?;
+                r.rgb(true)?;
+            }
+        } else {
+            r.rgb(true)?;
+            r.rgb(true)?;
+        }
+    }
+    let start = edge_records(&mut r)?;
+    let end = edge_records(&mut Bits::new(d.get(end_at..).ok_or(SwfError::Truncated)?))?;
+    // The pens of both outlines; each start edge with the end's next edge (end moves taken as they come).
+    let mut records = Vec::new();
+    let (mut a, mut b) = ((0i32, 0i32), (0i32, 0i32));
+    let mut ends = end.into_iter().peekable();
+    let end_move = |ends: &mut std::iter::Peekable<std::vec::IntoIter<EdgeRecord>>, b: &mut (i32, i32)| {
+        while let Some(EdgeRecord::Move(..) | EdgeRecord::Fills(..)) = ends.peek() {
+            if let Some(EdgeRecord::Move(x, y)) = ends.next() {
+                *b = (x, y);
+            }
+        }
+    };
+    for rec in start {
+        match rec {
+            EdgeRecord::Move(x, y) => {
+                a = (x, y);
+                end_move(&mut ends, &mut b);
+                let p = |q: (i32, i32)| [q.0 as f32, q.1 as f32];
+                records.push(MorphRecord::Move { start: p(a), end: p(b) });
+            }
+            EdgeRecord::Fills(f0, f1) => records.push(MorphRecord::Fills { fill0: f0, fill1: f1 }),
+            EdgeRecord::Edge(c, d) => {
+                end_move(&mut ends, &mut b);
+                let Some(EdgeRecord::Edge(ec, ed)) = ends.next() else {
+                    return Err(SwfError::Unsupported("a morph shape's outlines of different edges"));
+                };
+                // (Absolute points: a curve's control then its anchor; a straight edge's control its middle.)
+                let ends_of = |pen: (i32, i32), c: Option<(i32, i32)>, d: (i32, i32)| -> [[f32; 2]; 2] {
+                    match c {
+                        Some((cx, cy)) => {
+                            let ctrl = (pen.0 + cx, pen.1 + cy);
+                            [[ctrl.0 as f32, ctrl.1 as f32], [(ctrl.0 + d.0) as f32, (ctrl.1 + d.1) as f32]]
+                        }
+                        None => {
+                            let to = (pen.0 + d.0, pen.1 + d.1);
+                            [
+                                [(pen.0 + to.0) as f32 / 2.0, (pen.1 + to.1) as f32 / 2.0],
+                                [to.0 as f32, to.1 as f32],
+                            ]
+                        }
+                    }
+                };
+                let (s, e) = (ends_of(a, c, d), ends_of(b, ec, ed));
+                records.push(MorphRecord::Edge { start: s, end: e, straight: c.is_none() && ec.is_none() });
+                a = (s[1][0] as i32, s[1][1] as i32);
+                b = (e[1][0] as i32, e[1][1] as i32);
+            }
+        }
+    }
+    Ok((id, MorphShape { start_bounds, end_bounds, fills, records }))
 }
 
 fn place(d: &[u8], version: u8) -> Result<Place, SwfError> {
@@ -577,6 +891,10 @@ fn tags(d: &[u8], swf: &mut Swf, t: &mut Timeline) -> Result<(), SwfError> {
                 };
                 let (id, s) = shape(body, v)?;
                 swf.characters.insert(id, Character::Shape(s));
+            }
+            46 | 84 => {
+                let (id, m) = morph_shape(body, code == 84)?;
+                swf.characters.insert(id, Character::MorphShape(m));
             }
             6 => {
                 let id = b.u16()?;

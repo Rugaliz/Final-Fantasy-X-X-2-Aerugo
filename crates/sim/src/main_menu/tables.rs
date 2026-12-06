@@ -41,7 +41,7 @@ pub struct MenuTables {
 }
 
 /// readLocalizationKit: the language's line file.
-fn lockit(vfs: &Vfs, lang: Language) -> Vec<Vec<u8>> {
+pub fn lockit(vfs: &Vfs, lang: Language) -> Vec<Vec<u8>> {
     let suffix = match lang {
         Language::Japanese => "jp",
         Language::English => "us",

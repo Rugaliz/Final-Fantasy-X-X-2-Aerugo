@@ -28,6 +28,7 @@ pub mod map_objects;
 pub mod motion_engine;
 pub mod msg_to;
 pub mod pad;
+pub mod pause;
 pub mod point_lights;
 pub mod pos_sound;
 pub mod pre_bg;
@@ -1304,6 +1305,8 @@ pub struct FieldState {
     /// menu's gate lets it).
     pub main_menu: Option<Box<crate::main_menu::MainMenu>>,
     pub main_menu_asked: bool,
+    /// The pause (Start) and what it tells its movie.
+    pub pause: pause::Pause,
     /// While a save or load menu is up: each step's pad as the menus read it (the host's save screen takes them,
     /// a step each).
     pub menu_pads: Vec<(u16, [f32; 2])>,
@@ -2621,6 +2624,13 @@ pub mod menu_mode {
     pub fn kind(mode: u32) -> u32 {
         mode & 0xFFFF_0000
     }
+    /// The results screen: kind 0x10000 starts module 0x11 alone with nothing of the mode's low half
+    /// (8aa780: TkBtlEndInit shows the battle's spoils kept); the battle's own (…0002) and the scripts' after a
+    /// scripted battle (…0100, …0900, …1100, …1900). (0x0001_0001, a full bag's, has no 0x4000_0000 and is the
+    /// same module's discarding, not ported.)
+    pub fn is_results(mode: u32) -> bool {
+        kind(mode) == kind(RESULTS)
+    }
     /// The menus 8aa780 starts as one module alone: the shops and the name entry.
     pub fn is_module_alone(mode: u32) -> bool {
         matches!(kind(mode), ITEM_SHOP | WEAPON_SHOP | NAME_ENTRY)
@@ -3536,6 +3546,12 @@ impl Event {
         // frames, which is not modelled).
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
+        // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
+        // from PhyreScene's update).
+        if self.state.pause.pausing {
+            pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
+            return;
+        }
         if let Some((_, started)) = &mut self.state.battle {
             if !*started {
                 self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
@@ -3829,7 +3845,7 @@ impl Event {
                 self.state.menu_result = 0;
             }
             // The menu's loop steps the callback queue too; the results screen takes its frame.
-            let results = m.mode == menu_mode::RESULTS;
+            let results = menu_mode::is_results(m.mode);
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
             self.state.screen.frame();
             if results {
@@ -3876,6 +3892,23 @@ impl Event {
             self.state.shapes.step(&self.vm.memory);
         }
         self.state.vibration.frame();
+        // AtelCtrl: Start asks for the pause when the field lets the player act.
+        {
+            let header = |at: usize| i32::from(self.vm.script.header_u16(at).unwrap_or(0));
+            let gates = pause::Gates {
+                pressed: pad_word(&self.state),
+                held: held_word(&self.state),
+                battle: self.state.battle.is_some(),
+                effect_idle: self
+                    .state
+                    .battle_state
+                    .as_ref()
+                    .is_none_or(|b| b.globals.event_effect_state == 0),
+                full_workers: header(0x36) - header(0x1c) - header(0x16) - header(0x14) != 0,
+                not_loading: true,
+            };
+            pause::ctrl(&mut self.state, gates);
+        }
         // The positional sounds: the listeners, the fade level, every slot.
         {
             let st = &mut self.state;
@@ -3890,7 +3923,14 @@ impl Event {
         // The block's press check before its workers (a press while a window waits sets the advance bit).
         let pressed = pad_word(&self.state);
         msg_to::press(&mut self.state, pressed);
+        let initialising = self.vm.phase == aerugo_script::vm::Phase::Init;
         self.vm.frame(&mut self.natives.host(&mut self.state));
+        // 8677a0's end ("EVENT START"): every worker's setup has run — the state's bit 8 says so, and the play word
+        // takes bit 0x10 (the pause and the main menu wait for both).
+        if initialising && self.vm.phase == aerugo_script::vm::Phase::Running {
+            self.state.workers.sys.state |= crate::workers::state::COUNT_FRAMES;
+            self.state.workers.sys.play |= crate::workers::play::SAVE_CHECKED;
+        }
         // After the workers the callback queue's head takes its step (867740).
         sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
         // After the workers the windows' states follow their frames; then the message module's frame.
@@ -3949,6 +3989,13 @@ impl Event {
             && let Err(e) = self.set_up_battle(&vfs)
         {
             log::error!("GAP: battle set-up failed: {e}");
+        }
+        // The main loop's menu request at its frame's end (820750), then PhyreScene's update runs the pause
+        // (8ab340).
+        let battle = self.state.battle.is_some();
+        pause::take_request(&mut self.state, battle);
+        if self.state.pause.asked {
+            pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
         }
     }
 

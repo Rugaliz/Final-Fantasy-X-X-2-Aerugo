@@ -5,6 +5,7 @@ mod filelist;
 mod maps;
 mod models;
 pub(crate) mod movies;
+mod opening;
 mod save_screen;
 mod scripts;
 mod sounds;
@@ -234,6 +235,11 @@ impl Viewer {
     /// The directions go to a menu now.
     pub fn takes_directions(&self) -> bool {
         self.field.takes_directions()
+    }
+
+    /// The pad's Start is the game's (its pause), not the app's Escape.
+    pub fn takes_start(&self) -> bool {
+        self.game && self.field.takes_start()
     }
 
     /// The levels the game drives the pad's motors at.

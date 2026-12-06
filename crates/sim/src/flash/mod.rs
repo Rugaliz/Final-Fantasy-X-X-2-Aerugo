@@ -1,8 +1,11 @@
 //! The remaster's Iggy (Flash) screens: a movie of the game data ([`aerugo_formats::swf`]) as a display tree the
 //! screens' hand-ported ActionScript drives, and its drawing onto the 2D layer. Positions are the movie's twips;
-//! its 1280 × 720 stage covers the HD screen.
+//! its stage (1280 × 720 for the menus, 1920 × 1080 for the opening) covers the HD screen.
 
+pub mod opening;
+pub mod pause;
 pub mod saveload;
+pub mod text;
 
 use std::sync::Arc;
 
@@ -12,6 +15,12 @@ use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_x, hd_to_ps2_y};
 
 /// Children a script adds sit above the timeline's (Flash's dynamic depths).
 pub const DYNAMIC_DEPTH: i32 = 0x10000;
+
+/// A game text's "@el@" marks as line breaks, as the screens' text calls convert them before handing the
+/// text to the movie (6e9700; the plain pop-up and the opening's notice do, the two-button pop-up does not).
+pub fn line_breaks(text: &str) -> String {
+    text.replace("@el@", "\n")
+}
 
 /// A movie and its bitmaps' sizes.
 #[derive(Debug)]
@@ -99,6 +108,8 @@ pub struct Node {
     /// The sibling (by name) masking this object (`mask = …`); this object masks its parent's other child.
     pub mask: Option<String>,
     pub is_mask: bool,
+    /// A morph shape's place between its ends (0–65535).
+    pub ratio: u16,
 }
 
 impl Node {
@@ -118,6 +129,7 @@ impl Node {
             actions: Vec::new(),
             mask: None,
             is_mask: false,
+            ratio: 0,
         }
     }
 
@@ -138,10 +150,25 @@ impl Node {
     /// The display list at `frame` from the timeline's start (the script's children kept).
     fn build(&mut self, movie: &Movie, frame: usize) {
         let Some(t) = self.character.and_then(|id| movie.swf.sprite(id)) else { return };
-        let dynamic: Vec<Node> = self.children.drain(..).filter(|c| c.depth >= DYNAMIC_DEPTH).collect();
+        let (dynamic, mut before): (Vec<Node>, Vec<Node>) =
+            self.children.drain(..).partition(|c| c.depth >= DYNAMIC_DEPTH);
         for f in t.frames.iter().take(frame + 1) {
             for op in f {
                 self.apply(movie, op);
+            }
+        }
+        // An object the frame still has at its depth, of the same character, stays as it was (its own frame, its
+        // children, what scripts did to it); only its placement is the frame's.
+        for c in &mut self.children {
+            if let Some(k) = before.iter().position(|b| b.depth == c.depth && b.character == c.character) {
+                let mut kept = before.swap_remove(k);
+                kept.matrix = c.matrix;
+                kept.color = c.color;
+                kept.name = std::mem::take(&mut c.name);
+                kept.clip_depth = c.clip_depth;
+                kept.visible = c.visible;
+                kept.ratio = c.ratio;
+                *c = kept;
             }
         }
         self.children.extend(dynamic);
@@ -193,8 +220,31 @@ impl Node {
                 if let Some(v) = p.visible {
                     node.visible = v;
                 }
+                if let Some(r) = p.ratio {
+                    node.ratio = r;
+                }
             }
         }
+    }
+
+    /// The shape this object draws: its shape, or its morph shape at its ratio.
+    fn shape<'a>(&self, movie: &'a Movie) -> Option<std::borrow::Cow<'a, aerugo_formats::swf::Shape>> {
+        match movie.swf.characters.get(&self.character?)? {
+            Character::Shape(s) => Some(std::borrow::Cow::Borrowed(s)),
+            Character::MorphShape(m) => Some(std::borrow::Cow::Owned(m.at(self.ratio))),
+            _ => None,
+        }
+    }
+
+    /// The movie's main timeline entering `frame` (this node standing for the stage's root): its places and
+    /// removals.
+    pub fn enter_root_frame(&mut self, movie: &Movie, frame: usize) {
+        if let Some(ops) = movie.swf.root.frames.get(frame) {
+            for op in ops {
+                self.apply(movie, op);
+            }
+        }
+        self.frame = frame;
     }
 
     /// gotoAndPlay / gotoAndStop by frame (from 0); the frame's scripts run.
@@ -301,7 +351,7 @@ impl Node {
                 Some(r) => [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])],
             });
         };
-        if let Some(Character::Shape(s)) = self.character.and_then(|id| movie.swf.characters.get(&id)) {
+        if let Some(s) = self.shape(movie) {
             let r = s.bounds;
             add([r.x_min as f32, r.y_min as f32]);
             add([r.x_max as f32, r.y_max as f32]);
@@ -372,9 +422,18 @@ impl Node {
         }
         let m = m.then(&self.matrix);
         let c = c.then(&self.color);
-        if let Some(Character::Shape(s)) = self.character.and_then(|id| movie.swf.characters.get(&id)) {
+        if let Some(s) = self.shape(movie) {
+            // Each fill with all its outlines (holes are outlines of the same fill), in the order of first use.
+            let mut order: Vec<usize> = Vec::new();
             for p in &s.polygons {
-                draw_polygon(movie, canvas, &m, &c, s.fills.get(p.fill), &p.points);
+                if !order.contains(&p.fill) {
+                    order.push(p.fill);
+                }
+            }
+            for fill in order {
+                let outlines: Vec<&[[f32; 2]]> =
+                    s.polygons.iter().filter(|p| p.fill == fill).map(|p| p.points.as_slice()).collect();
+                draw_fill(movie, canvas, &m, &c, s.fills.get(fill), &outlines);
             }
         }
         // Masks: an object with a clip depth limits those above it up to that depth to its bounds; a script's mask
@@ -421,7 +480,7 @@ impl Node {
 /// An object's bounds through `m` on the 2D layer (x0, y0, x1, y1).
 fn screen_rect(movie: &Movie, m: &Matrix, n: &Node) -> Option<[f32; 4]> {
     let [x0, y0, x1, y1] = n.bounds(movie)?;
-    let pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|p| stage_to_ps2(m.apply(p)));
+    let pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|p| stage_to_ps2(movie, m.apply(p)));
     let (xs, ys) = (pts.map(|p| p[0]), pts.map(|p| p[1]));
     Some([
         xs.iter().copied().fold(f32::MAX, f32::min),
@@ -431,9 +490,12 @@ fn screen_rect(movie: &Movie, m: &Matrix, n: &Node) -> Option<[f32; 4]> {
     ])
 }
 
-/// Stage twips to the 2D layer's units (the 1280 × 720 stage over the 1920 × 1080 screen).
-fn stage_to_ps2([x, y]: [f32; 2]) -> [f32; 2] {
-    [hd_to_ps2_x(x / 20.0 * 1.5), hd_to_ps2_y(y / 20.0 * 1.5)]
+/// Stage twips to the 2D layer's units: the movie's stage over the whole 1920 × 1080 screen (the screens are
+/// made with the screen's corners as their view, IggyMenu::CreateIggyUi's 0–1 rectangle).
+fn stage_to_ps2(movie: &Movie, [x, y]: [f32; 2]) -> [f32; 2] {
+    let s = &movie.swf.stage;
+    let (w, h) = ((s.x_max - s.x_min) as f32, (s.y_max - s.y_min) as f32);
+    [hd_to_ps2_x((x - s.x_min as f32) * 1920.0 / w), hd_to_ps2_y((y - s.y_min as f32) * 1080.0 / h)]
 }
 
 /// A colour through a transform as the 2D layer takes it (0x80 full).
@@ -464,83 +526,177 @@ fn gradient_at(stops: &[(u8, [u8; 4])], t: f32) -> [u8; 4] {
     stops.last().map_or([0; 4], |s| s.1)
 }
 
-fn draw_polygon(
+/// How a fill paints a point of the shape (twips): its image, the image's place, its colour; whether it changes
+/// faster than straight across (a radial gradient: drawn in small pieces).
+struct Paint<'a> {
+    image: Option<Image>,
+    uv: Box<dyn Fn([f32; 2]) -> [f32; 2] + 'a>,
+    colour: Box<dyn Fn([f32; 2]) -> [u8; 4] + 'a>,
+    curved: bool,
+}
+
+fn paint<'a>(movie: &'a Movie, c: &'a ColorTransform, fill: Option<&'a Fill>) -> Option<Paint<'a>> {
+    match fill? {
+        Fill::Bitmap { id, matrix, .. } => {
+            let &(w, h) = movie.sizes.get(id)?;
+            let inv = matrix.inverse()?;
+            let (w, h) = (w as f32, h as f32);
+            Some(Paint {
+                image: Some(Image::Movie { path: movie.path.clone(), bitmap: *id }),
+                // (The bitmaps go up top row first; the layer flips v for the game's bottom-up textures.)
+                uv: Box::new(move |p| {
+                    let q = inv.apply(p);
+                    [q[0] / w, 1.0 - q[1] / h]
+                }),
+                colour: Box::new(|_| shaded(c, [0xff; 4])),
+                curved: false,
+            })
+        }
+        Fill::Solid(rgba) => Some(Paint {
+            image: None,
+            uv: Box::new(|_| [0.0, 0.0]),
+            colour: Box::new(|_| shaded(c, *rgba)),
+            curved: false,
+        }),
+        // A linear gradient: a point's colour at its place along the gradient's square (−16384 to 16384 twips
+        // through the gradient's matrix), the stops by ratio; a radial one by its distance from the square's
+        // middle (16384 the last stop).
+        Fill::Gradient { kind: kind @ (0x10 | 0x12), matrix, stops } => {
+            let inv = matrix.inverse()?;
+            let radial = *kind == 0x12;
+            Some(Paint {
+                image: None,
+                uv: Box::new(|_| [0.0, 0.0]),
+                colour: Box::new(move |p| {
+                    let [x, y] = inv.apply(p);
+                    let along =
+                        if radial { (x * x + y * y).sqrt() / 16384.0 } else { (x + 16384.0) / 32768.0 };
+                    shaded(c, gradient_at(stops, (along * 255.0).clamp(0.0, 255.0)))
+                }),
+                curved: radial,
+            })
+        }
+        Fill::Gradient { kind, .. } => {
+            gap_once(&format!("Flash gradient fill {kind:#x} (focal) is not drawn"));
+            None
+        }
+    }
+}
+
+/// A GAP said once a run (a screen draws every frame).
+fn gap_once(what: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !said.iter().any(|s| s == what) {
+        log::error!("GAP: {what}");
+        said.push(what.to_owned());
+    }
+}
+
+/// A fill's outlines (twips) filled: an upright rectangle as one quad; anything else in horizontal bands between
+/// its corners' heights, each band's spans where the outlines wind around (the edges' directions: fill 1 forward,
+/// fill 0 back), each span a four-cornered piece.
+fn draw_fill(
     movie: &Movie,
     canvas: &mut Canvas,
     m: &Matrix,
     c: &ColorTransform,
     fill: Option<&Fill>,
-    pts: &[[f32; 2]],
+    outlines: &[&[[f32; 2]]],
 ) {
-    if pts.len() < 3 {
-        return;
-    }
-    type Colour<'a> = Box<dyn Fn([f32; 2]) -> [u8; 4] + 'a>;
-    type Uv = Box<dyn Fn([f32; 2]) -> [f32; 2]>;
-    let (image, uv_of, colour): (Option<Image>, Uv, Colour) = match fill {
-        Some(Fill::Bitmap { id, matrix, .. }) => {
-            let Some(&(w, h)) = movie.sizes.get(id) else { return };
-            let Some(inv) = matrix.inverse() else { return };
-            let (w, h) = (w as f32, h as f32);
-            (
-                Some(Image::Movie { path: movie.path.clone(), bitmap: *id }),
-                // (The bitmaps go up top row first; the layer flips v for the game's bottom-up textures.)
-                Box::new(move |p| {
-                    let q = inv.apply(p);
-                    [q[0] / w, 1.0 - q[1] / h]
-                }),
-                Box::new(|_| shaded(c, [0xff; 4])),
-            )
-        }
-        Some(Fill::Solid(rgba)) => (None, Box::new(|_| [0.0, 0.0]), Box::new(|_| shaded(c, *rgba))),
-        // A linear gradient: each corner its colour at its place along the gradient's square (−16384 to 16384 twips
-        // through the gradient's matrix), the stops by ratio.
-        Some(Fill::Gradient { kind: 0x10, matrix, stops }) => {
-            let Some(inv) = matrix.inverse() else { return };
-            (
-                None,
-                Box::new(|_| [0.0, 0.0]),
-                Box::new(move |p| {
-                    let t = ((inv.apply(p)[0] + 16384.0) / 32768.0 * 255.0).clamp(0.0, 255.0);
-                    shaded(c, gradient_at(stops, t))
-                }),
-            )
-        }
-        Some(Fill::Gradient { kind, .. }) => {
-            log::error!("GAP: Flash gradient fill {kind:#x} (not linear) is not drawn");
-            return;
-        }
-        None => return,
-    };
+    let Some(paint) = paint(movie, c, fill) else { return };
     let corner = |p: [f32; 2]| {
-        let [x, y] = stage_to_ps2(m.apply(p));
-        let [u, v] = uv_of(p);
-        Corner { x, y, u, v, rgba: colour(p) }
+        let [x, y] = stage_to_ps2(movie, m.apply(p));
+        let [u, v] = (paint.uv)(p);
+        Corner { x, y, u, v, rgba: (paint.colour)(p) }
     };
     // An upright rectangle on the screen (nearly every shape) goes through the clipping quad: its top-left and
     // bottom-right corners, its colours across or down.
-    if pts.len() == 4 {
+    if let [pts] = outlines
+        && pts.len() == 4
+        && !paint.curved
+    {
         let cs = [corner(pts[0]), corner(pts[1]), corner(pts[2]), corner(pts[3])];
-        let xs: Vec<f32> = cs.iter().map(|c| c.x).collect();
-        let ys: Vec<f32> = cs.iter().map(|c| c.y).collect();
         let on = |v: f32, a: f32, b: f32| (v - a).abs() < 1e-3 || (v - b).abs() < 1e-3;
-        let (x0, x1) =
-            (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
-        let (y0, y1) =
-            (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
+        let (x0, x1) = (
+            cs.iter().map(|c| c.x).fold(f32::MAX, f32::min),
+            cs.iter().map(|c| c.x).fold(f32::MIN, f32::max),
+        );
+        let (y0, y1) = (
+            cs.iter().map(|c| c.y).fold(f32::MAX, f32::min),
+            cs.iter().map(|c| c.y).fold(f32::MIN, f32::max),
+        );
         if cs.iter().all(|c| on(c.x, x0, x1) && on(c.y, y0, y1)) && x1 > x0 && y1 > y0 {
             let near = |x: f32, y: f32| *cs.iter().find(|c| on(c.x, x, x) && on(c.y, y, y)).unwrap_or(&cs[0]);
             let (tl, br, tr) = (near(x0, y0), near(x1, y1), near(x1, y0));
             let fill = if tl.rgba != tr.rgba { crate::ui2d::Fill::Columns } else { crate::ui2d::Fill::Rows };
-            canvas.quad(tl, br, image, fill);
+            canvas.quad(tl, br, paint.image, fill);
             return;
         }
     }
-    // A fan of quads (the last corner doubled for a triangle).
-    let mut k = 1;
-    while k + 1 < pts.len() {
-        let d = if k + 2 < pts.len() { pts[k + 2] } else { pts[k + 1] };
-        canvas.quad_corners([corner(pts[0]), corner(pts[k]), corner(pts[k + 1]), corner(d)], image.clone());
-        k += 2;
+    // The edges going up or down (+1 down, −1 up), and the heights where one starts or ends.
+    let mut edges: Vec<([f32; 2], [f32; 2], i32)> = Vec::new();
+    let mut ys: Vec<f32> = Vec::new();
+    for pts in outlines {
+        for k in 0..pts.len() {
+            let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+            ys.push(a[1]);
+            if a[1] != b[1] {
+                edges.push(if a[1] < b[1] { (a, b, 1) } else { (b, a, -1) });
+            }
+        }
+    }
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    // (A radial gradient's pieces at most this many twips a side, so its rings stay round.)
+    const PIECE: f32 = 40.0;
+    let x_at =
+        |e: &([f32; 2], [f32; 2], i32), y: f32| e.0[0] + (e.1[0] - e.0[0]) * (y - e.0[1]) / (e.1[1] - e.0[1]);
+    for band in ys.windows(2) {
+        let (y0, y1) = (band[0], band[1]);
+        let mid = (y0 + y1) / 2.0;
+        let mut crossing: Vec<(f32, f32, f32, i32)> = edges
+            .iter()
+            .filter(|e| e.0[1] <= y0 && e.1[1] >= y1)
+            .map(|e| (x_at(e, mid), x_at(e, y0), x_at(e, y1), e.2))
+            .collect();
+        crossing.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0;
+        let mut from: Option<(f32, f32)> = None;
+        for &(_, top, bottom, dir) in &crossing {
+            let was = winding;
+            winding += dir;
+            if was == 0 && winding != 0 {
+                from = Some((top, bottom));
+            } else if was != 0
+                && winding == 0
+                && let Some((left_top, left_bottom)) = from.take()
+            {
+                let rows = if paint.curved { ((y1 - y0) / PIECE).ceil().max(1.0) as usize } else { 1 };
+                let wide = (top - left_top).max(bottom - left_bottom);
+                let cols = if paint.curved { (wide / PIECE).ceil().max(1.0) as usize } else { 1 };
+                for i in 0..rows {
+                    let (t0, t1) = (i as f32 / rows as f32, (i + 1) as f32 / rows as f32);
+                    let (ya, yb) = (y0 + (y1 - y0) * t0, y0 + (y1 - y0) * t1);
+                    let (la, lb) =
+                        (left_top + (left_bottom - left_top) * t0, left_top + (left_bottom - left_top) * t1);
+                    let (ra, rb) = (top + (bottom - top) * t0, top + (bottom - top) * t1);
+                    for j in 0..cols {
+                        let (s0, s1) = (j as f32 / cols as f32, (j + 1) as f32 / cols as f32);
+                        let xa = |s: f32| la + (ra - la) * s;
+                        let xb = |s: f32| lb + (rb - lb) * s;
+                        canvas.flash_piece(
+                            [
+                                corner([xa(s0), ya]),
+                                corner([xa(s1), ya]),
+                                corner([xb(s1), yb]),
+                                corner([xb(s0), yb]),
+                            ],
+                            paint.image.clone(),
+                        );
+                    }
+                }
+            }
+        }
     }
 }

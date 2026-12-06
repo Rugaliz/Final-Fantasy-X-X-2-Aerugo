@@ -124,6 +124,8 @@ pub struct Draw {
 /// Quads a reused mesh instance takes before a new one starts (a first quad, then an upgraded instance
 /// counted from 3 up to 12).
 const RUN_LIMIT: usize = 11;
+/// Quads one Flash draw takes (four corners each under 16-bit indices).
+const FLASH_RUN_LIMIT: usize = 0x3fff;
 /// Textures one glyph group holds, and quads per texture.
 const GROUP_TEXTURES: usize = 6;
 const GROUP_QUADS: usize = 12;
@@ -227,11 +229,15 @@ impl Canvas {
 
     /// The draw an ungrouped quad on `image` goes to.
     fn run_draw(&mut self, shading: Shading, image: Option<Image>) -> usize {
+        self.run_draw_up_to(shading, image, RUN_LIMIT)
+    }
+
+    fn run_draw_up_to(&mut self, shading: Shading, image: Option<Image>, limit: usize) -> usize {
         self.close_group();
         if let Some(i) = self.run
             && self.draws[i].image == image
             && self.draws[i].shading == shading
-            && self.draws[i].quads.len() < RUN_LIMIT
+            && self.draws[i].quads.len() < limit
         {
             return i;
         }
@@ -316,13 +322,23 @@ impl Canvas {
     /// A quad of four corners in PS2 units, in the quads' order (0, 1, 3 and 3, 1, 2 are its triangles). Nothing
     /// clips it.
     pub fn quad_corners(&mut self, corners: [Corner; 4], image: Option<Image>) {
+        self.corners_up_to(corners, image, RUN_LIMIT);
+    }
+
+    /// A piece of a Flash screen's picture (Iggy draws it, not the game's mesh batches): a draw takes as many as
+    /// its 16-bit indices reach.
+    pub fn flash_piece(&mut self, corners: [Corner; 4], image: Option<Image>) {
+        self.corners_up_to(corners, image, FLASH_RUN_LIMIT);
+    }
+
+    fn corners_up_to(&mut self, corners: [Corner; 4], image: Option<Image>, limit: usize) {
         let vertex = |c: Corner| Vertex {
             pos: [c.x * SCALE_X - HD_W / 2.0, c.y * SCALE_Y - HD_H / 2.0],
             uv: [c.u, 1.0 - c.v],
             color: shade(c.rgba),
         };
         let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
-        let d = self.run_draw(shading, image);
+        let d = self.run_draw_up_to(shading, image, limit);
         self.draws[d].quads.push(corners.map(vertex));
     }
 

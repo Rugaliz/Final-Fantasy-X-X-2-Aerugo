@@ -129,6 +129,12 @@ pub struct FieldView {
     load_slots: Option<Vec<(String, SaveGame)>>,
     /// The remaster's save / load screen while a save sphere's or the load's menu is up.
     save_screen: Option<super::save_screen::SaveScreen>,
+    /// The opening screen the game plays at boot, before any game step (due: read at the first frame).
+    opening: Option<aerugo_sim::flash::opening::OpeningView>,
+    opening_due: bool,
+    /// The pause screen's movie (made with the game screen; none when it did not read).
+    pause_screen: Option<aerugo_sim::flash::pause::PauseView>,
+    pause_screen_due: bool,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -386,6 +392,10 @@ impl FieldView {
             pending_open_number: None,
             load_slots: None,
             save_screen: None,
+            opening: None,
+            opening_due: false,
+            pause_screen: None,
+            pause_screen_due: true,
             file_table: None,
             pending_restore: None,
             slot: 0,
@@ -423,6 +433,7 @@ impl FieldView {
         v.follow_player = true;
         v.movie.full_volume();
         v.open_later(FFX_TITLE_EVENT.to_owned());
+        v.opening_due = true;
         v
     }
 
@@ -431,6 +442,8 @@ impl FieldView {
     pub fn game_from_steam(lang: Language, data: &[u8]) -> Result<FieldView, String> {
         let save = SaveGame::import_steam(Game::Ffx, data).map_err(|e| e.to_string())?;
         let mut v = FieldView::game(lang);
+        // (Resuming a file straight away is the viewer's own start, not the game's boot: no opening.)
+        v.opening_due = false;
         v.pending_open = None;
         v.pending_open_number = Some(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])));
         v.pending_restore = Some(save);
@@ -452,6 +465,10 @@ impl FieldView {
         if pressed & !keys != 0 && !self.pause_menu && !covered {
             self.window_pad |= pressed & !bit::START;
         }
+        // Start is the game's own on its screen (the pause).
+        if self.takes_start() && !covered && pressed & bit::START != 0 {
+            self.window_pad |= bit::START;
+        }
     }
 
     /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
@@ -462,6 +479,11 @@ impl FieldView {
     ) {
         self.keys.clone_from(keys);
         self.pad_swap = swap;
+    }
+
+    /// Start goes to the game (its pause), unless the app's own menu is up.
+    pub fn takes_start(&self) -> bool {
+        self.game && !self.pause_menu
     }
 
     pub fn takes_directions(&self) -> bool {
@@ -912,6 +934,17 @@ impl FieldView {
         if self.file_table.is_none() {
             self.file_table = aerugo_sim::field::FileTable::load(vfs);
         }
+        if std::mem::take(&mut self.opening_due) {
+            self.opening = super::opening::start(vfs, self.lang);
+        }
+        if self.game && self.pause_screen.is_none() && std::mem::take(&mut self.pause_screen_due) {
+            self.pause_screen = super::opening::pause_screen(vfs);
+        }
+        // The opening's last frame (Finish called) has been drawn: the game's steps begin.
+        if self.opening.as_ref().is_some_and(|o| o.finished) {
+            log::info!("the opening screen finished");
+            self.opening = None;
+        }
         if let Some(n) = self.pending_open_number.take() {
             match self.event_path(n) {
                 Some(p) => self.pending_open = Some(p),
@@ -950,7 +983,7 @@ impl FieldView {
             (now & bit::CONFIRM != 0, now & bit::SQUARE != 0, now & bit::CANCEL != 0);
         let walk = ui.input(|i| i.modifiers.shift);
         let stick = if self.pad.left == [0.0; 2] { stick } else { self.pad.left };
-        let pad_held = self.pad.buttons & !bit::START;
+        let pad_held = if self.takes_start() { self.pad.buttons } else { self.pad.buttons & !bit::START };
         let escape =
             ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
         // The buttons held, as the scripts' word has them (confirm 0x20, with Start 0x800 on the game screen so
@@ -965,13 +998,16 @@ impl FieldView {
         if before.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some()) {
             self.window_pad |= keys_pressed;
         }
-        // Triangle (V) opens the main menu on the game screen.
+        // Triangle (V) opens the main menu on the game screen; the Start key pauses the game.
         if self.game && !self.pause_menu && keys_pressed & bit::TRIANGLE != 0 {
             self.window_pad |= bit::TRIANGLE;
         }
+        if self.takes_start() && keys_pressed & bit::START != 0 {
+            self.window_pad |= bit::START;
+        }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
-        if self.game && escape && !movie_playing {
+        if self.game && escape && !movie_playing && self.opening.is_none() {
             self.pause_menu = !self.pause_menu;
         }
         let (stick, confirm_now, alt_now, cancel_now) = if self.pause_menu {
@@ -995,6 +1031,11 @@ impl FieldView {
         };
         // The game screen never draws a scene whose scripts have not run yet (the original's first frame of an
         // event runs them before its draw): a scene just opened takes its first step now.
+        // (The opening's frames go by the clock alone, or the fast-forward's count.)
+        let clock_steps = match self.turbo {
+            Some(n) if !self.paused && !self.pause_menu => n,
+            _ => steps,
+        };
         let unstepped = self.game && self.session.as_ref().is_some_and(|s| !s.event().arrived);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
         // AERUGO_TURBO=<n>: n steps every drawn frame, whatever the clock says (a scripted run nobody watches;
@@ -1011,6 +1052,20 @@ impl FieldView {
         // the thread the buttons and takes in what it has published.
         let threaded = self.sim_thread && self.game && self.scripted.is_none() && self.turbo.is_none();
         let steps = if threaded { u32::from(unstepped && !self.paused && !self.pause_menu) } else { steps };
+        // While the opening plays the game takes no steps (initscene's loop only draws it): a movie frame for each
+        // of the clock's.
+        let steps = match &mut self.opening {
+            Some(o) => {
+                for _ in 0..clock_steps {
+                    o.advance();
+                    if o.finished {
+                        break;
+                    }
+                }
+                0
+            }
+            None => steps,
+        };
         for _ in 0..steps {
             // (A fast-forward run draws the steps as they are.)
             if let Some(s) = &mut self.session {
@@ -1136,7 +1191,9 @@ impl FieldView {
                 }
                 None => stepper.set_event(None, None),
             }
-            stepper.set_running(self.session.is_some() && !self.paused && !self.pause_menu);
+            stepper.set_running(
+                self.session.is_some() && !self.paused && !self.pause_menu && self.opening.is_none(),
+            );
             stepper.push_input(crate::stepper::StepInput {
                 stick,
                 walk,
@@ -1176,6 +1233,20 @@ impl FieldView {
             SimCommand::SkipMovie.apply(&mut s.event(), None);
         }
         self.sync_movie(vfs, renderer, audio);
+        // The pause screen: what the game's pause told it, then its frames (one a clock tick, shown or not).
+        if let (Some(view), Some(s)) = (&mut self.pause_screen, &self.session) {
+            let calls = std::mem::take(&mut s.event().state.pause.calls);
+            for c in calls {
+                match c {
+                    aerugo_sim::field::pause::Call::Show(word) => view.show(word),
+                    aerugo_sim::field::pause::Call::Hide => view.hide(),
+                    aerugo_sim::field::pause::Call::Off => view.shown = false,
+                }
+            }
+            for _ in 0..clock_steps {
+                view.advance();
+            }
+        }
         // What the windows read of the game after the frame's steps.
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
@@ -1198,7 +1269,7 @@ impl FieldView {
         // (The main menu, the results, the shops, the name entry and the save screen are the game's own screens; the
         // others stand-ins.)
         if let Some(mode) = host.open_menu.filter(|&m| {
-            m != menu_mode::RESULTS
+            !menu_mode::is_results(m)
                 && m != menu_mode::MAIN
                 && !menu_mode::is_module_alone(m)
                 && save_mode != Some(m)
@@ -2080,6 +2151,38 @@ impl FieldView {
                         &mut frame,
                     );
                     drawn_windows = drawn;
+                    // The opening screen over black (its clear colour) and nothing else.
+                    if let Some(o) = &self.opening {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        let [x, y, w, h] = c.window();
+                        c.fill_box(x, y, w, h, 0x8000_0000);
+                        o.draw(&mut c);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &c,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
+                    // The pause screen's movie over the scene.
+                    if let Some(view) = self.pause_screen.as_ref().filter(|v| v.shown) {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        view.draw(&mut c);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &c,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
                     // The save / load screen's movie over the rest.
                     if let Some(screen) = &self.save_screen {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
@@ -2605,7 +2708,7 @@ impl BattleKeys {
 
 /// Buttons by step from `AERUGO_INPUT`, for runs with nobody at the keyboard: entries separated by `;`, each
 /// `<first step>-<last step>:<keys>` (keys: `U` `D` `L` `R` the stick, `E` confirm, `B` cancel, `T` Triangle,
-/// `^` / `V` the menus' up and down, `[` / `]` L1 / R1; a button is
+/// `^` / `V` the menus' up and down, `[` / `]` L1 / R1, `S` Start; a button is
 /// pressed on the first step and held to the last), `auto=<n>` (confirm pressed every n steps, not on the
 /// title) or `title=<n>` / `title=<n>d` (once the title's choice has been up n steps: confirm, after a push
 /// down with `d` — New Game), `menu=<mode>@<step>` (the menu of that mode, hexadecimal, asked for once the
@@ -2767,9 +2870,10 @@ impl ScriptedInput {
                         out.held |= 0x40;
                         out.cancel |= now == *first;
                     }
-                    'T' | '^' | 'V' | '[' | ']' => {
+                    'T' | '^' | 'V' | '[' | ']' | 'S' => {
                         let bit = match k {
                             'T' => 0x10,
+                            'S' => 0x800,
                             '^' => 0x1000,
                             '[' => 4,
                             ']' => 8,

@@ -385,7 +385,12 @@ impl App {
             buttons |= state.stick_directions();
         }
         let (released, pressed) = self.pad_presses.step(buttons, dt);
+        let game_start = !self.ui.show_settings && self.ui.viewer.as_ref().is_some_and(|v| v.takes_start());
         for (bit, key) in PAD_KEYS {
+            // (On the game screen Start is the game's pause, not the app's Escape.)
+            if bit == bit::START && game_start {
+                continue;
+            }
             if released & bit != 0 {
                 self.egui.push_key(key, false);
             }

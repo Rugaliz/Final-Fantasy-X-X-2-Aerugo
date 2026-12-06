@@ -35,6 +35,8 @@ pub struct VoiceLayer {
     target: f32,
     /// The banks' headers read so far.
     banks: HashMap<String, Option<Bank>>,
+    /// +0x54: the state word command 8 sets (the pause's 0 / 1).
+    state_word: i32,
     gaps: Vec<u32>,
 }
 
@@ -101,6 +103,18 @@ impl VoiceLayer {
                 }
                 // 707d70 → 707560 → 70b7f0: the volume at once.
                 0x0e => self.volume_over(audio, 0, c.args[0]),
+                // 707c40 → 707520 → 70b370: with an event read, the state word; a change to a word with bit 8
+                // would pause the event (FMOD setPaused), which the game's words (the pause's 0 / 1) never have.
+                0x08 => {
+                    let word = c.args[0];
+                    if self.event.is_some() {
+                        if word != self.state_word && word & 8 != 0 && !self.gaps.contains(&c.id) {
+                            self.gaps.push(c.id);
+                            log::error!("GAP: voice state word {word:#x} would pause the voice: not ported");
+                        }
+                        self.state_word = word;
+                    }
+                }
                 0x07..=0x12 => {
                     if !self.gaps.contains(&c.id) {
                         self.gaps.push(c.id);

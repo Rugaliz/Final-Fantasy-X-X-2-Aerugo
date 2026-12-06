@@ -134,7 +134,7 @@ impl SaveLoad {
     pub fn open(mode: Mode, data: Vec<u8>, mut view: SaveLoadView, words: &Words) -> SaveLoad {
         view.clear();
         view.show();
-        view.popup(&(words.lockit)(text::LOADING));
+        view.popup(&crate::flash::line_breaks(&(words.lockit)(text::LOADING)));
         SaveLoad {
             state: match mode {
                 Mode::Save => 1,
@@ -374,7 +374,7 @@ impl SaveLoad {
             7 if self.yes => {
                 out.push(SaveLoadAsk::Play(sound::MOVE));
                 self.state = next;
-                self.view.popup(&(words.lockit)(wait_text));
+                self.view.popup(&crate::flash::line_breaks(&(words.lockit)(wait_text)));
                 self.view.hide_popup_with_buttons();
             }
             7 | 8 => {
@@ -455,7 +455,7 @@ impl SaveLoad {
                     out.push(SaveLoadAsk::Play(sound::SAVED));
                     self.view.hide_popup();
                     self.view.clear();
-                    self.view.popup(&(words.lockit)(text::LOADING));
+                    self.view.popup(&crate::flash::line_breaks(&(words.lockit)(text::LOADING)));
                     self.state = 1;
                 }
             }
@@ -466,7 +466,7 @@ impl SaveLoad {
             0xb | 0x15 => {
                 self.build(files, words, text::SELECT_DATA);
                 if self.files == 0 {
-                    self.view.popup(&(words.lockit)(text::NO_DATA));
+                    self.view.popup(&crate::flash::line_breaks(&(words.lockit)(text::NO_DATA)));
                 }
                 self.state = if self.state == 0xb { 0xc } else { 0x16 };
             }
@@ -519,10 +519,10 @@ impl SaveLoad {
                     self.view.hide_popup();
                     if !check(&self.data) {
                         self.data.clear();
-                        self.view.popup(&(words.lockit)(text::CORRUPT));
+                        self.view.popup(&crate::flash::line_breaks(&(words.lockit)(text::CORRUPT)));
                         self.state = 0x10;
                     } else if self.rename {
-                        self.view.popup(&(words.lockit)(text::NAMES_RESET));
+                        self.view.popup(&crate::flash::line_breaks(&(words.lockit)(text::NAMES_RESET)));
                         self.state = 0x10;
                     } else {
                         self.state = 0x11;

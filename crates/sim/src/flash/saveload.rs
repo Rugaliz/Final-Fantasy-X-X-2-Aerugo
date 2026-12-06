@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use aerugo_formats::swf::{ColorTransform, Matrix};
 
+use super::text::{Align, TextField, set_text};
 use super::{FrameAction, Movie, Node};
 use crate::ui2d::Canvas;
 
@@ -26,11 +27,10 @@ const SCROLLBAR_HEIGHT_PADDING: f32 = 16.0;
 /// Scrollbar's arrows' height, its thumb's least height.
 const ARROW_HEIGHT: f32 = 1.0;
 const MIN_THUMB_HEIGHT: f32 = 40.0;
-/// BitmapTextField: a glyph's scale a point of font size, the default size.
-const GLYPH_SCALE: f32 = 0.0185;
+/// BitmapTextField's default size.
 const FONT_SIZE: f32 = 22.0;
-/// Environment.font_preffix for every language but Korean and Chinese.
-const FONT_PREFIX: &str = "s";
+/// "_" and Environment.font_preffix for every language but Korean and Chinese.
+const FONT_SUFFIX: &str = "_s";
 /// SaveLoadItem: the autosave row's place moves right.
 const AUTOSAVE_PLACE_SHIFT: f32 = 115.0;
 
@@ -99,130 +99,16 @@ fn instance(movie: &Movie, class: &str) -> Option<Node> {
     Some(n)
 }
 
-/// A BitmapTextField (its node holds textRoot and textFrame) and its settings.
-#[derive(Debug, Clone, PartialEq)]
-struct TextField {
-    align: Align,
-    font_size: f32,
-    width: f32,
-    need_scroll: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Align {
-    Left,
-    Center,
-    Right,
-}
-
-/// BitmapTextField.text: each character's glyph class, the space a third of the widest, lines wrapped at the
-/// width (unless it scrolls), then the alignment.
-fn set_text(movie: &Movie, node: &mut Node, f: &TextField, text: &str) {
-    let scale = GLYPH_SCALE * f.font_size;
-    let glyph = |ch: char| -> Option<Node> {
-        let mut g = Node::of_class(movie, &format!("{}_{FONT_PREFIX}", ch as u32))?;
-        g.set_scale(scale, scale);
-        Some(g)
-    };
-    let mut widest = 0i32;
-    let mut tallest = 0i32;
-    for ch in text.chars().filter(|&c| c != ' ' && c != '\n') {
-        if let Some(g) = glyph(ch) {
-            widest = widest.max(g.width(movie) as i32);
-            tallest = tallest.max(g.height(movie) as i32);
-        }
-    }
-    let space = (widest / 3) as f32;
-    let line = tallest as f32;
-    let mut placed: Vec<Node> = Vec::new();
-    let mut word: Vec<usize> = Vec::new();
-    let (mut x, mut y) = (0f32, 0f32);
-    for ch in text.chars() {
-        if ch == ' ' {
-            x += space;
-            word.clear();
-        } else if ch == '\n' {
-            x = 0.0;
-            y += line;
-            word.clear();
-        } else if let Some(mut g) = glyph(ch) {
-            let w = g.width(movie);
-            g.set_x(x);
-            g.set_y(y);
-            placed.push(g);
-            word.push(placed.len() - 1);
-            if x + w > f.width && !f.need_scroll {
-                // The word goes down a line (unless it starts the line), its letters as they fit.
-                x = 0.0;
-                if placed[word[0]].x() != 0.0 {
-                    y += line;
-                }
-                let letters = word.clone();
-                for &k in &letters {
-                    let lw = placed[k].width(movie);
-                    if x + lw > f.width {
-                        x = 0.0;
-                        y += line;
-                        placed[k].set_x(x);
-                        placed[k].set_y(y);
-                        word = vec![k];
-                        x += lw;
-                        break;
-                    }
-                    placed[k].set_x(x);
-                    placed[k].set_y(y);
-                    x += lw;
-                }
-            } else {
-                x += w;
-            }
-        } else {
-            x += space;
-            word.clear();
-        }
-    }
-    let Some(root) = node.child_mut("textRoot") else {
-        log::error!("GAP: a BitmapTextField without its textRoot");
-        return;
-    };
-    root.children.retain(|c| c.depth < super::DYNAMIC_DEPTH);
-    for g in placed {
-        root.add_child(g);
-    }
-    align(movie, node, f);
-}
-
-/// BitmapTextField.realizeAlign.
-fn align(movie: &Movie, node: &mut Node, f: &TextField) {
-    let frame_w = node.child("textFrame").map_or(f.width, |t| t.width(movie));
-    let Some(root) = node.child_mut("textRoot") else { return };
-    match f.align {
-        Align::Center => {
-            // Each line (by its y) moved to the middle of the width.
-            let mut ends: Vec<(i32, f32)> = Vec::new();
-            for g in root.children.iter().filter(|c| c.depth >= super::DYNAMIC_DEPTH) {
-                let key = g.y() as i32;
-                let end = g.x() + g.width(movie);
-                match ends.iter_mut().find(|e| e.0 == key) {
-                    Some(e) => e.1 = e.1.max(end),
-                    None => ends.push((key, end)),
-                }
-            }
-            for g in root.children.iter_mut().filter(|c| c.depth >= super::DYNAMIC_DEPTH) {
-                let key = g.y() as i32;
-                let end = ends.iter().find(|e| e.0 == key).map_or(0.0, |e| e.1);
-                g.set_x(g.x() + (f.width - end) / 2.0);
-            }
-            node.set_x(-f.width / 2.0);
-        }
-        Align::Right => {
-            let w = root.width(movie);
-            root.set_x(frame_w - w);
-        }
-        Align::Left => {
-            root.set_x(0.0);
-            root.set_alpha(1.0);
-        }
+/// One of the movie's BitmapTextFields (components.BitmapTextField: its glyphs "<code>_" and the font prefix; a
+/// lone glyph centred too).
+fn text_field(align: Align, width: f32, need_scroll: bool) -> TextField {
+    TextField {
+        align,
+        font_size: FONT_SIZE,
+        width,
+        need_scroll,
+        suffix: FONT_SUFFIX,
+        lone_glyph_centred: true,
     }
 }
 
@@ -346,12 +232,12 @@ impl SaveLoadView {
     /// setSaveLoadHelpText(text, "n/200").
     pub fn set_help(&mut self, text: &str, limit: &str) {
         let m = self.movie();
-        let wide = TextField { align: Align::Left, font_size: FONT_SIZE, width: 800.0, need_scroll: false };
+        let wide = text_field(Align::Left, 800.0, false);
         if let Some(n) = self.root.path_mut("saveLoadScreen.helpInform.textInform.textField") {
             set_text(&m, n, &wide, text);
         }
         if let Some(n) = self.root.path_mut("saveLoadScreen.helpInform.textSaveLimit.textField") {
-            let f = TextField { align: Align::Left, font_size: FONT_SIZE, width: 560.0, need_scroll: false };
+            let f = text_field(Align::Left, 560.0, false);
             set_text(&m, n, &f, limit);
         }
     }
@@ -367,12 +253,7 @@ impl SaveLoadView {
         row.name = format!("item_{}", d.index);
         let autosave = !d.autosave.is_empty();
         let id = if autosave { d.autosave.clone() } else { d.id.clone() };
-        let field = |align: Align, need_scroll: bool, width: f32| TextField {
-            align,
-            font_size: FONT_SIZE,
-            width,
-            need_scroll,
-        };
+        let field = |align: Align, need_scroll: bool, width: f32| text_field(align, width, need_scroll);
         let id_width = row.child("idTextMask").map_or(0.0, |k| k.width(&m)) - 4.0;
         if let Some(a) = row.child_mut("Arrow") {
             a.visible = false;
@@ -574,13 +455,11 @@ impl SaveLoadView {
         let m = self.movie();
         let Some(p) = self.root.child_mut("popupbig") else { return };
         p.visible = true;
-        let centered =
-            TextField { align: Align::Center, font_size: FONT_SIZE, width: 460.0, need_scroll: false };
+        let centered = text_field(Align::Center, 460.0, false);
         if let Some(t) = p.path_mut("title.textField") {
             set_text(&m, t, &centered, title);
         }
-        let button_text =
-            TextField { align: Align::Center, font_size: FONT_SIZE, width: 560.0, need_scroll: false };
+        let button_text = text_field(Align::Center, 560.0, false);
         for (name, t) in [("yesBtn", yes), ("noBtn", no)] {
             if let Some(f) = p.path_mut(&format!("{name}.textfield.textField")) {
                 set_text(&m, f, &button_text, t);
@@ -634,7 +513,7 @@ impl SaveLoadView {
         let m = self.movie();
         let Some(p) = self.root.child_mut("popupsmall") else { return };
         p.visible = true;
-        let f = TextField { align: Align::Center, font_size: FONT_SIZE, width: 800.0, need_scroll: false };
+        let f = text_field(Align::Center, 800.0, false);
         let mut text_w = 0.0;
         if let Some(t) = p.path_mut("title.textField") {
             set_text(&m, t, &f, text);
