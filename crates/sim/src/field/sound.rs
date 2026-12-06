@@ -119,6 +119,11 @@ impl SoundState {
         self.cmds.push(SoundCmd { id, args });
     }
 
+    /// A sound command the host's own screens send (the Esc menu's pauses: iMusicTempoDirect).
+    pub fn host_command(&mut self, id: u32, args: [i32; 4]) {
+        self.cmd(id, args);
+    }
+
     /// Command 0x3f (a synchronous command): the sound layer plays the sound, or a play of it (0x33) is still
     /// queued.
     pub(super) fn is_playing(&self, sound: i32) -> bool {

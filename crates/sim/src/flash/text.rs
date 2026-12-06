@@ -19,6 +19,9 @@ pub struct TextField {
     pub suffix: &'static str,
     /// The save screen's copy: a text of one glyph is centred too (the opening's leaves it at 0).
     pub lone_glyph_centred: bool,
+    /// The widest and tallest glyphs (the space and the line) kept in whole pixels (int); the Esc menu's copy
+    /// keeps them as they are (Number).
+    pub whole_measures: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,16 +40,17 @@ pub fn set_text(movie: &Movie, node: &mut Node, f: &TextField, text: &str) {
         g.set_scale(scale, scale);
         Some(g)
     };
-    let mut widest = 0i32;
-    let mut tallest = 0i32;
+    let measure = |v: f32| if f.whole_measures { v.trunc() } else { v };
+    let mut widest = 0f32;
+    let mut tallest = 0f32;
     for ch in text.chars().filter(|&c| c != ' ' && c != '\n') {
         if let Some(g) = glyph(ch) {
-            widest = widest.max(g.width(movie) as i32);
-            tallest = tallest.max(g.height(movie) as i32);
+            widest = widest.max(measure(g.width(movie)));
+            tallest = tallest.max(measure(g.height(movie)));
         }
     }
-    let space = (widest / 3) as f32;
-    let line = tallest as f32;
+    let space = measure(widest / 3.0);
+    let line = tallest;
     let mut placed: Vec<Node> = Vec::new();
     let mut word: Vec<usize> = Vec::new();
     let (mut x, mut y) = (0f32, 0f32);

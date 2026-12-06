@@ -110,6 +110,8 @@ struct StreamVoice {
     buf: Vec<f32>,
     base: i64,
     pos: f64,
+    /// Held where it is, silent (its stream not read on), until let go.
+    paused: bool,
 }
 
 #[derive(Debug)]
@@ -201,6 +203,7 @@ impl Mixer {
             buf: Vec::new(),
             base: 0,
             pos: 0.0,
+            paused: false,
         });
     }
 
@@ -217,6 +220,11 @@ impl Mixer {
     pub fn set_params(&mut self, id: VoiceId, params: VoiceParams) {
         if let Some(v) = self.voices.iter_mut().find(|v| v.id == id) {
             v.params = params;
+        }
+        // A stream takes its gain and pause.
+        if let Some(s) = self.streams.iter_mut().find(|s| s.id == id) {
+            s.gain = params.gain;
+            s.paused = params.paused;
         }
     }
 
@@ -310,7 +318,7 @@ impl Mixer {
         let half = crate::resample::HALF_TAPS as i64;
         let table = &self.table;
         let mut ended = Vec::new();
-        for s in &mut self.streams {
+        for s in self.streams.iter_mut().filter(|s| !s.paused) {
             let ch = s.channels;
             let step = f64::from(s.rate) / rate;
             let need_frames = (s.pos + step * frames as f64).ceil() as i64 + half + 1 - s.base;

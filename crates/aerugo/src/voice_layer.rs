@@ -49,6 +49,11 @@ impl VoiceLayer {
         VoiceLayer::default()
     }
 
+    /// +0x54: the state word (sound command 0x12 reads it; the pauses set it to 1).
+    pub fn state_word(&self) -> i32 {
+        self.state_word
+    }
+
     /// Take the voice commands out of the sound queue and run them (the queue's other commands stay).
     pub fn run(
         &mut self,

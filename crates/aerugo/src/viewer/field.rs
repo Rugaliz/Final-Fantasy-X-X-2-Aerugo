@@ -135,6 +135,13 @@ pub struct FieldView {
     /// The pause screen's movie (made with the game screen; none when it did not read).
     pause_screen: Option<aerugo_sim::flash::pause::PauseView>,
     pause_screen_due: bool,
+    /// The Esc menu (the remaster's, on the game screen) and the input word it saw last frame.
+    esc_menu: Option<aerugo_sim::escmenu::EscMenu>,
+    esc_held_before: u32,
+    /// `AERUGO_ESC`: Escape pressed at these seconds of wall time (runs with nobody at the keyboard), and the time
+    /// looked at last.
+    esc_script: Vec<f32>,
+    esc_script_at: f32,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -396,6 +403,14 @@ impl FieldView {
             opening_due: false,
             pause_screen: None,
             pause_screen_due: true,
+            esc_menu: None,
+            esc_held_before: 0,
+            esc_script: std::env::var("AERUGO_ESC")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|t| t.trim().parse().ok())
+                .collect(),
+            esc_script_at: 0.0,
             file_table: None,
             pending_restore: None,
             slot: 0,
@@ -906,6 +921,75 @@ impl FieldView {
         st.sound.sfx_playing = sfx.playing();
     }
 
+    /// The Esc menu's frame: its input, what it asks (sounds, pauses, quitting); the game held while it is up.
+    fn esc_menu_frame(
+        &mut self,
+        vfs: &Arc<Vfs>,
+        audio: Option<&AudioOutput>,
+        esc_pressed: bool,
+        held: u32,
+        ms: f64,
+    ) {
+        let Some(menu) = &mut self.esc_menu else {
+            if esc_pressed {
+                log::error!("GAP: no Esc menu (its movie did not read)");
+            }
+            return;
+        };
+        let game = match &self.session {
+            Some(s) => {
+                let e = s.event();
+                let image = &e.vm.memory.global[0];
+                aerugo_sim::escmenu::EscGame {
+                    story: image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+                    menu_running: e.state.menu.is_some(),
+                    event: i32::from(e.state.scene.unwrap_or(0)),
+                    sound_effects_paused: self.sfx.as_ref().is_some_and(crate::sfx_layer::SfxLayer::paused),
+                    voice_paused: self.voices.as_ref().is_some_and(|v| v.state_word() != 0),
+                    movie_playing: self.movie.is_playing(),
+                }
+            }
+            None => aerugo_sim::escmenu::EscGame::default(),
+        };
+        let input = aerugo_sim::escmenu::EscInput {
+            esc_pressed,
+            held,
+            held_before: std::mem::replace(&mut self.esc_held_before, held),
+            stick: [self.pad.left[0], -self.pad.left[1]],
+        };
+        menu.frame(input, &game, ms);
+        self.pause_menu = menu.is_up();
+        let asks = std::mem::take(&mut menu.asks);
+        let mut sounds = false;
+        for a in asks {
+            use aerugo_sim::escmenu::EscAsk;
+            match a {
+                EscAsk::Click(n) => {
+                    if let Some(s) = &self.session {
+                        s.event().state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f);
+                        sounds = true;
+                    }
+                }
+                EscAsk::SoundEffectsPaused(on) | EscAsk::VoicePaused(on) => {
+                    let id = if matches!(a, EscAsk::SoundEffectsPaused(_)) { 0x3a } else { 8 };
+                    if let Some(s) = &self.session {
+                        s.event().state.sound.host_command(id, [i32::from(on), 0, 0, 0]);
+                        sounds = true;
+                    }
+                }
+                EscAsk::MoviePaused(on) => self.movie.set_paused(on, audio),
+                EscAsk::Quit => {
+                    self.pause_menu = false;
+                    self.quit = true;
+                }
+            }
+        }
+        // (The game is held: its sound commands run now.)
+        if sounds {
+            self.sound_step(vfs, audio, 0);
+        }
+    }
+
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
@@ -939,6 +1023,7 @@ impl FieldView {
         }
         if self.game && self.pause_screen.is_none() && std::mem::take(&mut self.pause_screen_due) {
             self.pause_screen = super::opening::pause_screen(vfs);
+            self.esc_menu = super::opening::esc_menu(vfs, self.lang);
         }
         // The opening's last frame (Finish called) has been drawn: the game's steps begin.
         if self.opening.as_ref().is_some_and(|o| o.finished) {
@@ -986,6 +1071,9 @@ impl FieldView {
         let pad_held = if self.takes_start() { self.pad.buttons } else { self.pad.buttons & !bit::START };
         let escape =
             ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
+        let now_s = self.started.elapsed().as_secs_f32();
+        let from = std::mem::replace(&mut self.esc_script_at, now_s);
+        let escape = escape || self.esc_script.iter().any(|&t| from < t && t <= now_s);
         // The buttons held, as the scripts' word has them (confirm 0x20, with Start 0x800 on the game screen so
         // that a key also skips the logos to the title; cancel 0x40; the second talk button 0x80; the d-pad).
         let game = self.game;
@@ -1007,8 +1095,13 @@ impl FieldView {
         }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
-        if self.game && escape && !movie_playing && self.opening.is_none() {
-            self.pause_menu = !self.pause_menu;
+        // The Esc menu (the keyboard's Esc; during a movie Esc still skips it, Aerugo's own). While it is up the
+        // game is held: no steps, its input withheld (the original skips the game's update).
+        if self.game {
+            let esc_pressed = escape && !movie_playing && self.opening.is_none();
+            let held = keys_word | self.pad.buttons;
+            let ms = self.last.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            self.esc_menu_frame(vfs, audio, esc_pressed, held, ms);
         }
         let (stick, confirm_now, alt_now, cancel_now) = if self.pause_menu {
             ([0.0, 0.0], false, false, false)
@@ -1409,7 +1502,8 @@ impl FieldView {
                 }
             });
         });
-        if self.pause_menu {
+        // (The app's own pause menu is off the game screen: the Esc menu stands there.)
+        if self.pause_menu && !self.game {
             self.pause_ui(ui);
         }
         ui.ctx().request_repaint();
@@ -2187,6 +2281,21 @@ impl FieldView {
                     if let Some(screen) = &self.save_screen {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         screen.screen.view.draw(&mut c);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &c,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
+                    // The Esc menu over everything.
+                    if let Some(menu) = self.esc_menu.as_ref().filter(|m| m.view.shown()) {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        menu.view.draw(&mut c);
                         s.ui.draw(
                             vfs,
                             renderer,

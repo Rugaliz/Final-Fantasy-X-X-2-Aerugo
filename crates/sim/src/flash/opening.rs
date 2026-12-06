@@ -100,6 +100,7 @@ impl OpeningView {
             need_scroll: false,
             suffix: self.suffix,
             lone_glyph_centred: false,
+            whole_measures: true,
         };
         // align = "center" (no glyphs yet: only the field moves left by half its width).
         super::text::align(&m, field, &f);

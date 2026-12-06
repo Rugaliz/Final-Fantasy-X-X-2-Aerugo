@@ -9,6 +9,7 @@
 //! - [`KEY_BINDINGS`], [`KEY_SCANCODES`]: the default key bindings and the key numbers' scancodes.
 //! - [`GRID_PROGRAMS`]: the sphere grid's particle program table, by index.
 //! - [`NAME_DEFAULTS`] … [`NAME_GRID_JP`]: the name entry's names, column and grid (name_txt texts).
+//! - [`ESC_HELP`] … [`ESC_STICK`]: the Esc menu's help texts, special features, keys and stick directions.
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
 
@@ -965,3 +966,40 @@ pub const NAME_GRID_JP: [&[u16]; 3] = [
     &[0x2018, 0x2019, 0x201a, 0x201b, 0x201c, 0x201d, 0x201e, 0x201f, 0x2020, 0x2021, 0x2022, 0x2023, 0x2024, 0x2025, 0x2026, 0x2027, 0x2028, 0x2029],
     &[0x203c, 0x203d, 0x203e, 0x203f, 0x2040, 0x2041, 0x2042, 0x2043, 0x2044, 0x2045, 0x2046, 0x2047],
 ];
+
+/// The Esc menu's help texts (c33dc0): (LocKit line, page, item); the key pages' items below 100 take
+/// [`ESC_HELP_KEY_PAGES`] (c33db8).
+#[rustfmt::skip]
+pub const ESC_HELP: [(u16, i16, i16); 35] = [
+    (0x218, 1, 0), (0x21a, 1, 1), (0x21c, 1, 2), (0x21e, 1, 3),
+    (0x220, 1, 4), (0x222, 11, 0), (0x224, 11, 1), (0x226, 11, 2),
+    (0x230, 110, 0), (0x22a, 110, 1), (0x22c, 110, 2), (0x22e, 110, 3),
+    (0x232, 111, 0), (0x234, 111, 1), (0x239, 111, 2), (0x23b, 111, 3),
+    (0x23f, 111, 5), (0x245, 111, 6), (0x24a, 111, 4), (0x24f, 111, 7),
+    (0x255, 111, 8), (0x259, 111, 9), (0x261, 111, 10), (0x265, 111, 11),
+    (0x26f, 112, 0), (0x271, 112, 1), (0x273, 112, 102), (0x2b7, 13, 0),
+    (0x2be, 13, 1), (0x2c5, 13, 2), (0x2c7, 13, 3), (0x20f, 0, 100),
+    (0x214, 0, 101), (0x216, 0, 102), (0x37e, 110, 102),
+];
+pub const ESC_HELP_KEY_PAGES: u16 = 0x276;
+/// The Esc menu's special features (c3a2c0): key binding slot, title, key text ("$key$"), tip (0 none), 0, help.
+#[rustfmt::skip]
+pub const ESC_SPECIAL_FEATURES: [[u16; 6]; 5] = [
+    [28, 657, 656, 658, 0, 659],
+    [33, 660, 656, 661, 0, 662],
+    [34, 663, 656, 664, 0, 665],
+    [29, 666, 656, 667, 0, 669],
+    [31, 676, 656, 677, 0, 678],
+];
+/// The Esc menu's keys while it is up (c33ed8): (on release, else on press; the input bit; the movie's call).
+pub const ESC_KEYS: [(bool, u32, &str); 6] = [
+    (false, 0x1000, "prevItem"),
+    (false, 0x4000, "nextItem"),
+    (false, 0x8000, "leftItem"),
+    (false, 0x2000, "rightItem"),
+    (true, 0x40, "onCancelKey"),
+    (true, 0x20, "confirmSelect"),
+];
+/// The Esc menu's stick directions (c33f20): (id, axis 0 x / 1 y, sign, the movie's call).
+pub const ESC_STICK: [(u32, u32, f32, &str); 4] =
+    [(3, 0, -1.0, "leftItem"), (4, 0, 1.0, "rightItem"), (1, 1, -1.0, "prevItem"), (2, 1, 1.0, "nextItem")];

@@ -53,21 +53,7 @@ pub struct ItemData {
 fn scripts(movie: &Movie, n: &mut Node) {
     let is = |class: &str| movie.class(class).is_some() && n.character == movie.class(class);
     let button = |arrow: bool| {
-        let mut a = vec![
-            (4, FrameAction::Stop),
-            (9, FrameAction::Stop),
-            (14, FrameAction::GotoPlay("_Down".into())),
-            (19, FrameAction::Stop),
-            // (bMouseIsHovering stays false: the mouse is not shown.)
-            (24, FrameAction::GotoPlay("_Up".into())),
-            (29, FrameAction::Stop),
-            (34, FrameAction::Stop),
-            (44, FrameAction::Stop),
-            (49, FrameAction::GotoPlay("_SelectedUp".into())),
-            (54, FrameAction::Stop),
-            (59, FrameAction::Stop),
-            (74, FrameAction::GotoPlay("_DisabledUp".into())),
-        ];
+        let mut a = super::button_actions();
         if arrow {
             a.push((25, FrameAction::ChildPlay("arrow".into())));
         }
@@ -109,6 +95,7 @@ fn text_field(align: Align, width: f32, need_scroll: bool) -> TextField {
         need_scroll,
         suffix: FONT_SUFFIX,
         lone_glyph_centred: true,
+        whole_measures: true,
     }
 }
 

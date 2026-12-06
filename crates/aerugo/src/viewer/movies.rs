@@ -130,6 +130,28 @@ impl MoviePlayer {
         }
     }
 
+    /// Pause or go on (graphicVideoPause): the clock held, the sound held where it is.
+    pub fn set_paused(&mut self, on: bool, audio: Option<&AudioOutput>) {
+        let Some(p) = &mut self.playing else { return };
+        if on == p.paused_at.is_some() {
+            return;
+        }
+        if on {
+            p.paused_at = Some(Self::clock(p));
+        } else if let Some(t) = p.paused_at.take() {
+            p.started = Instant::now() - std::time::Duration::from_secs_f64(t);
+        }
+        if let (Some(a), Some((_, id))) = (audio, &p.stream) {
+            let params = aerugo_audio::VoiceParams { gain: self.volume, paused: on, ..Default::default() };
+            a.set_params(*id, params);
+        }
+    }
+
+    /// Whether a movie plays and is not paused.
+    pub fn is_playing(&self) -> bool {
+        self.playing.as_ref().is_some_and(|p| p.paused_at.is_none())
+    }
+
     /// Playback position in seconds: the audio clock when there is audio, else wall time.
     fn clock(p: &Playing) -> f64 {
         if let Some(t) = p.paused_at {

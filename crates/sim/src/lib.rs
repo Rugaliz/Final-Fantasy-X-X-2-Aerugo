@@ -11,6 +11,7 @@ pub mod camera_move;
 pub mod chr;
 pub mod control;
 pub mod encounter;
+pub mod escmenu;
 pub mod et;
 pub mod event_camera;
 pub mod field;

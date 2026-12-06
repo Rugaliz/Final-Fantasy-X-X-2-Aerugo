@@ -2,6 +2,7 @@
 //! screens' hand-ported ActionScript drives, and its drawing onto the 2D layer. Positions are the movie's twips;
 //! its stage (1280 × 720 for the menus, 1920 × 1080 for the opening) covers the HD screen.
 
+pub mod escmenu;
 pub mod opening;
 pub mod pause;
 pub mod saveload;
@@ -84,8 +85,29 @@ fn bitmap_size(b: &aerugo_formats::swf::BitmapData) -> Option<(u32, u32)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameAction {
     Stop,
+    /// stop(); visible = false (a page's hide animation ending).
+    StopHidden,
     GotoPlay(String),
     ChildPlay(String),
+}
+
+/// The frame scripts of the screens' buttons' clips (escButtonMC / escButtonShortMC): each phase's run stops at its
+/// end, the press runs into its down phase, the release back to up (the mouse never hovers: it is not used).
+pub fn button_actions() -> Vec<(usize, FrameAction)> {
+    vec![
+        (4, FrameAction::Stop),
+        (9, FrameAction::Stop),
+        (14, FrameAction::GotoPlay("_Down".into())),
+        (19, FrameAction::Stop),
+        (24, FrameAction::GotoPlay("_Up".into())),
+        (29, FrameAction::Stop),
+        (34, FrameAction::Stop),
+        (44, FrameAction::Stop),
+        (49, FrameAction::GotoPlay("_SelectedUp".into())),
+        (54, FrameAction::Stop),
+        (59, FrameAction::Stop),
+        (74, FrameAction::GotoPlay("_DisabledUp".into())),
+    ]
 }
 
 /// A display object: a character placed (or a script's empty container), its children by depth.
@@ -110,6 +132,8 @@ pub struct Node {
     pub is_mask: bool,
     /// A morph shape's place between its ends (0–65535).
     pub ratio: u16,
+    /// The filters placed on it (their ids: 0 drop shadow, 2 glow, …), not drawn yet.
+    pub filters: Vec<u8>,
 }
 
 impl Node {
@@ -130,6 +154,7 @@ impl Node {
             mask: None,
             is_mask: false,
             ratio: 0,
+            filters: Vec::new(),
         }
     }
 
@@ -168,6 +193,7 @@ impl Node {
                 kept.clip_depth = c.clip_depth;
                 kept.visible = c.visible;
                 kept.ratio = c.ratio;
+                kept.filters = std::mem::take(&mut c.filters);
                 *c = kept;
             }
         }
@@ -223,6 +249,9 @@ impl Node {
                 if let Some(r) = p.ratio {
                     node.ratio = r;
                 }
+                if !p.filters.is_empty() {
+                    node.filters.clone_from(&p.filters);
+                }
             }
         }
     }
@@ -261,6 +290,10 @@ impl Node {
         for a in here {
             match a {
                 FrameAction::Stop => self.playing = false,
+                FrameAction::StopHidden => {
+                    self.playing = false;
+                    self.visible = false;
+                }
                 FrameAction::GotoPlay(label) if deep < 4 => {
                     if let Some(f) =
                         self.character.and_then(|id| movie.swf.sprite(id)).and_then(|t| t.label(&label))
@@ -422,6 +455,9 @@ impl Node {
         }
         let m = m.then(&self.matrix);
         let c = c.then(&self.color);
+        for f in &self.filters {
+            gap_once(&format!("Flash filter {f} (0 drop shadow, 2 glow, …) is not drawn"));
+        }
         if let Some(s) = self.shape(movie) {
             // Each fill with all its outlines (holes are outlines of the same fill), in the order of first use.
             let mut order: Vec<usize> = Vec::new();

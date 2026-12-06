@@ -474,6 +474,11 @@ impl SfxLayer {
         }
     }
 
+    /// +0: paused (sound command 0x41 reads it).
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
     /// 70ce90 for every sequence: the ones with an instance playing.
     pub fn playing(&self) -> Vec<i32> {
         self.instances.iter().filter(|(_, l)| l.iter().any(Instance::is_playing)).map(|(&s, _)| s).collect()
