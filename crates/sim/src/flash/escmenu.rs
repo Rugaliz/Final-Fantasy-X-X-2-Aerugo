@@ -3,13 +3,14 @@
 //! as [`Call`]s. Trace: re/spec/escmenu.md.
 //!
 //! Ported so far: the home page, the system setting page, the key bindings page, the control bar, the sub-title,
-//! the help line and the pop-ups. The pages built on lists (special features, change parameters, audio, video,
-//! keyboard, controller) show their frame only: their lists are not ported yet (logged).
+//! the help line, the pop-ups and the special features' list (components.List: [`super::list`]). The other list
+//! pages (change parameters, audio, video, keyboard, controller) show their frame only (logged).
 
 use std::sync::Arc;
 
 use aerugo_formats::swf::{ColorTransform, Matrix};
 
+use super::list::{ListBox, Paddings};
 use super::text::{Align, TextField, set_text};
 use super::{FrameAction, Movie, Node};
 use crate::ui2d::Canvas;
@@ -163,7 +164,7 @@ impl ButtonState {
     }
 }
 
-/// The list pages, not ported yet.
+/// The pages built on lists (realizeSubTitle's currentList).
 fn has_list(p: u32) -> bool {
     matches!(
         p,
@@ -174,6 +175,29 @@ fn has_list(p: u32) -> bool {
             | page::KEYBOARD
             | page::CONTROLLER
     )
+}
+
+/// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
+const LISTS: [(u32, &str, f32); 1] =
+    [(page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0)];
+const LIST_PADDINGS: Paddings = Paddings::with_mask_height(0.0);
+
+/// SpecialFeatureItem: its tips' width and size, its background with no tip, its height past its click area.
+const FEATURE_TIP_WIDTH: f32 = 570.0;
+const FEATURE_TIP_SIZE: f32 = 16.0;
+const FEATURE_BG_ONE_LINE: f32 = 32.0;
+const FEATURE_EXTRA_HEIGHT: f32 = 32.0;
+
+/// A list row's focus as it shows (SpecialFeatureItem.onReceiveFocus / onLoseFocus: its background).
+fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
+    match p {
+        page::SPECIAL_FEATURE => |_, n, on| {
+            if let Some(bg) = n.child_mut("bg") {
+                bg.visible = on;
+            }
+        },
+        _ => |_, _, _| {},
+    }
 }
 
 /// A page's clip.
@@ -205,9 +229,20 @@ fn scripts(movie: &Movie, n: &mut Node) {
         "Menus_X_fla.controlBar_9",
         "Menus_X_fla.subTitleMC_39",
     ];
+    let lists = [
+        "Menus_X_fla.specialFeaturePage_35",
+        "Menus_X_fla.changeParaPage_33",
+        "Menus_X_fla.audioPage_31",
+        "Menus_X_fla.videoPage_28",
+        "Menus_X_fla.keyboardPage_21",
+        "Menus_X_fla.controllerPage_15",
+    ];
     if twelve.iter().any(|c| is(c)) {
         // Shown at frame 7 (stop), hidden at 12 (stop, invisible).
         n.actions = vec![(6, FrameAction::Stop), (11, FrameAction::StopHidden)];
+    } else if lists.iter().any(|c| is(c)) {
+        // The list pages: shown at frame 5 (stop), hidden at 8 (stop, invisible).
+        n.actions = vec![(4, FrameAction::Stop), (7, FrameAction::StopHidden)];
     } else if is("Menus_X_fla.escButtonMC_26") || is("Menus_X_fla.escButtonShortMC_12") {
         n.actions = super::button_actions();
     }
@@ -242,6 +277,9 @@ pub struct EscView {
     updated_at: f64,
     /// The list pages' gaps said once.
     gaps: Vec<u32>,
+    /// The pages' lists and the one the keys move in (currentList, by its page).
+    lists: Vec<(u32, ListBox)>,
+    current: Option<u32>,
     /// What the movie asked of the game since last taken.
     pub calls: Vec<Call>,
 }
@@ -281,6 +319,8 @@ impl EscView {
             delay_from: 0.0,
             updated_at: 0.0,
             gaps: Vec::new(),
+            lists: Vec::new(),
+            current: None,
             calls: Vec::new(),
         };
         // Main(): the mouse, the screen and the pop-ups hidden.
@@ -311,7 +351,114 @@ impl EscView {
             }
         }
         v.set_field(&format!("{SUB_TITLE}.body.title.textField"), Align::Left, 560.0, false, "");
+        // The lists: their boxes, masks and scroll bars, then focused (onReceiveFocus with nothing selected).
+        let m = v.movie();
+        for (p, path, h) in LISTS {
+            let mut l = ListBox::set_up(&mut v.root, &m, path, h, LIST_PADDINGS, "thelistbox");
+            l.receive_focus(&mut v.root, &m, &row_looks(p));
+            v.lists.push((p, l));
+        }
         Some(v)
+    }
+
+    /// `f` on page `p`'s list (none while its list is not ported).
+    fn with_list<T>(&mut self, p: u32, f: impl FnOnce(&mut ListBox, &mut Node, &Movie) -> T) -> Option<T> {
+        let m = self.movie();
+        let k = self.lists.iter().position(|e| e.0 == p)?;
+        let mut l = std::mem::take(&mut self.lists[k].1);
+        let out = f(&mut l, &mut self.root, &m);
+        self.lists[k].1 = l;
+        Some(out)
+    }
+
+    /// A text holder's BitmapTextField (the holder's class sets its size and alignment: SpecialTextLeft15 16,
+    /// SpecialTextLeft19 19.5 → 19, SpecialTextCenter19 19 centred), its width its frame's unless given, its
+    /// size unless given; the text's height (textHeight: its glyphs' bounds).
+    fn set_holder_text(&self, holder: &mut Node, text: &str, width: Option<f32>, size: Option<f32>) -> f32 {
+        let m = self.movie();
+        let class = |c: &str| m.class(c).is_some() && holder.character == m.class(c);
+        let (class_size, align) = if class("Menus_X_fla.SpecialTextLeft15_1236") {
+            (16.0, Align::Left)
+        } else if class("Menus_X_fla.SpecialTextCenter19_14") {
+            (FONT_SIZE, Align::Center)
+        } else {
+            (FONT_SIZE, Align::Left)
+        };
+        let Some(field) = holder.child_mut("textField") else {
+            log::error!("GAP: the Esc menu's text holder {} has no textField", holder.name);
+            return 0.0;
+        };
+        let frame_w = field.child("textFrame").map_or(560.0, |t| t.width(&m));
+        let mut f = self.field(align, width.unwrap_or(frame_w), false);
+        f.font_size = size.unwrap_or(class_size);
+        set_text(&m, field, &f, text);
+        field.child("textRoot").map_or(0.0, |r| r.height(&m))
+    }
+
+    /// addSpecialFeaturePageItem(index, title, how to switch it on, tip, second tip line) → a
+    /// "specialFeatureItem" row (SpecialFeatureItem.onLoaded: its texts, its background sized to them, the key
+    /// text centred on it, the background hidden until the row is focused).
+    pub fn add_special_feature_page_item(
+        &mut self,
+        index: i32,
+        title: &str,
+        active: &str,
+        tip1: &str,
+        tip2: &str,
+    ) {
+        let m = self.movie();
+        let Some(mut row) = Node::of_class(&m, "specialFeatureItem") else {
+            log::error!("GAP: the Esc menu's movie has no specialFeatureItem");
+            return;
+        };
+        scripts(&m, &mut row);
+        let mut put = |name: &str, text: &str, width: Option<f32>, size: Option<f32>| {
+            row.child_mut(name).map_or(0.0, |h| self.set_holder_text(h, text, width, size))
+        };
+        put("title", title, None, None);
+        put("howToActive", active, None, None);
+        let tip1_h = put("tip1", tip1, Some(FEATURE_TIP_WIDTH), Some(FEATURE_TIP_SIZE));
+        let tip2_h = put("tip2", tip2, Some(FEATURE_TIP_WIDTH), Some(FEATURE_TIP_SIZE));
+        let y = |row: &Node, n: &str| row.child(n).map_or(0.0, Node::y);
+        let bg_h = if tip1.is_empty() {
+            for n in ["tip1", "tip2"] {
+                if let Some(t) = row.path_mut(&format!("{n}.textField")) {
+                    t.visible = false;
+                }
+            }
+            FEATURE_BG_ONE_LINE
+        } else if tip2.is_empty() {
+            if let Some(t) = row.path_mut("tip2.textField") {
+                t.visible = false;
+            }
+            y(&row, "tip1") + tip1_h + 4.0
+        } else {
+            let t2 = y(&row, "tip1") + tip1_h;
+            if let Some(t) = row.child_mut("tip2") {
+                t.set_y(t2);
+            }
+            t2 + tip2_h + 4.0
+        };
+        let active_h = row.child("howToActive").map_or(0.0, |n| n.height(&m));
+        let (bg_h, active_y) = if active_h - 15.0 > bg_h {
+            (active_h - 15.0, (active_h - 15.0 - active_h + 15.0) / 2.0)
+        } else {
+            (bg_h, (bg_h - active_h) / 2.0)
+        };
+        if let Some(bg) = row.child_mut("bg") {
+            bg.set_height(&m, bg_h);
+            bg.visible = false;
+        }
+        if let Some(n) = row.child_mut("howToActive") {
+            n.set_y(active_y);
+        }
+        if let Some(n) = row.child_mut("clickArea") {
+            n.set_height(&m, bg_h);
+        }
+        let height = row.child("clickArea").map_or(bg_h, |n| n.height(&m)) + FEATURE_EXTRA_HEIGHT;
+        self.with_list(page::SPECIAL_FEATURE, |l, root, m| {
+            l.add(root, m, &index.to_string(), row, height, false);
+        });
     }
 
     fn movie(&self) -> Arc<Movie> {
@@ -480,6 +627,12 @@ impl EscView {
         (self.state, self.current_selection, self.control_bar_selected)
     }
 
+    /// A page's list: its rows' ids and the focused one (for tests and logs).
+    pub fn list_state(&self, p: u32) -> Option<(Vec<String>, Option<String>)> {
+        let l = &self.lists.iter().find(|e| e.0 == p)?.1;
+        Some((l.rows.iter().map(|r| r.id.clone()).collect(), l.focus_id().map(str::to_owned)))
+    }
+
     /// Whether the screen shows (Main's escScreen).
     pub fn shown(&self) -> bool {
         self.root.child("escScreen").is_some_and(|n| n.visible)
@@ -512,9 +665,41 @@ impl EscView {
         }
     }
 
-    /// The page's list, while it has one (currentList).
+    /// The list the keys move in (currentList).
     fn current_list(&self) -> Option<u32> {
-        has_list(self.state).then_some(self.state)
+        self.current
+    }
+
+    /// currentList.onReceiveFocus, then its next / previous row: whether the focus moved; none while the list is
+    /// not ported (said once).
+    fn list_step(&mut self, p: u32, next: bool) -> Option<bool> {
+        let looks = row_looks(p);
+        let moved = self.with_list(p, |l, root, m| {
+            l.receive_focus(root, m, &looks);
+            l.step(root, m, next, &looks)
+        });
+        if moved.is_none() {
+            self.list_gap(p);
+        }
+        moved
+    }
+
+    /// What left, right and confirm do on a list's row: a special feature's row nothing (it is no spinner or
+    /// button); the other lists' rows are not ported yet.
+    fn list_row_action(&mut self, p: u32) {
+        if p != page::SPECIAL_FEATURE {
+            self.list_gap(p);
+        }
+    }
+
+    /// The focused row's id as a number (getFocus().getId().split("_")[1]).
+    fn list_focus_item(&self, p: u32) -> i32 {
+        self.lists
+            .iter()
+            .find(|e| e.0 == p)
+            .and_then(|e| e.1.focus_id())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or(0)
     }
 
     pub fn show_page(&mut self, to: u32) {
@@ -588,9 +773,18 @@ impl EscView {
             self.set_field(&format!("{SUB_TITLE}.body.title.textField"), Align::Left, 560.0, false, &title);
             self.sub_title = title.clone();
         }
+        // currentList: the page's list (none on the others); focused, its row 0 focused again, each row's
+        // onRefresh (a special feature row's does nothing).
+        self.current = has_list(to).then_some(to);
         if has_list(to) {
-            // (currentList.onReceiveFocus, setFocus("0"), each item's onRefresh.)
-            self.list_gap(to);
+            let looks = row_looks(to);
+            let ported = self.with_list(to, |l, root, m| {
+                l.receive_focus(root, m, &looks);
+                l.set_focus(root, m, "0", true, &looks);
+            });
+            if ported.is_none() {
+                self.list_gap(to);
+            }
         }
         if to != page::HOME && before != title {
             if let Some(n) = self.root.path_mut(SUB_TITLE) {
@@ -645,8 +839,32 @@ impl EscView {
         if self.check_popup_show() {
             return;
         }
+        if matches!(self.state, page::HOME | page::SYSTEM_SETTING | page::KEY_BINDINGS) {
+            self.current = None;
+        }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_gap(p);
+            // (The SpinnerList and SpinnerWithList cases are the video and audio pages', not ported yet.)
+            match self.list_step(p, true) {
+                Some(true) => {
+                    let item = self.list_focus_item(p);
+                    self.call_text_refresh(self.state, item);
+                }
+                Some(false) => {
+                    // Past the last row: the control bar (OK when shown, else Cancel).
+                    let looks = row_looks(p);
+                    self.with_list(p, |l, root, m| l.lose_focus(root, m, &looks));
+                    self.control_bar_selected = true;
+                    let item = if self.button_visible(Btn::Confirm) {
+                        self.focus(Btn::Confirm);
+                        ITEM_CONFIRM
+                    } else {
+                        self.focus(Btn::Cancel);
+                        ITEM_CANCEL
+                    };
+                    self.call_text_refresh(self.state, item);
+                }
+                None => {}
+            }
         } else if !self.control_bar_selected {
             self.current_selection += 1;
             if self.current_selection == page::SPECIAL_FEATURE as i32
@@ -670,15 +888,31 @@ impl EscView {
         if self.check_popup_show() {
             return;
         }
+        if matches!(self.state, page::HOME | page::SYSTEM_SETTING | page::KEY_BINDINGS) {
+            self.current = None;
+        }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_gap(p);
+            if self.list_step(p, false) == Some(true) {
+                let item = self.list_focus_item(p);
+                self.call_text_refresh(self.state, item);
+            }
         } else if self.control_bar_selected {
             self.control_bar_selected = false;
             for b in [Btn::Confirm, Btn::Cancel, Btn::DefaultSetting] {
                 self.unfocus(b);
             }
+            // Back from the bar: the page's list again, focused, its row's help.
+            self.current = has_list(self.state).then_some(self.state);
             match self.current_list() {
-                Some(p) => self.list_gap(p),
+                Some(p) => {
+                    let looks = row_looks(p);
+                    if self.with_list(p, |l, root, m| l.receive_focus(root, m, &looks)).is_some() {
+                        let item = self.list_focus_item(p);
+                        self.call_text_refresh(self.state, item);
+                    } else {
+                        self.list_gap(p);
+                    }
+                }
                 None => {
                     self.current_selection -= 1;
                     if self.current_selection == page::KEY_BINDINGS as i32
@@ -719,7 +953,7 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_gap(p);
+            self.list_row_action(p);
             return;
         }
         if !self.control_bar_selected {
@@ -775,7 +1009,7 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_gap(p);
+            self.list_row_action(p);
         } else if self.control_bar_selected {
             if self.button_visible(Btn::Confirm) && self.button(Btn::Confirm).focused {
                 self.unfocus(Btn::Confirm);

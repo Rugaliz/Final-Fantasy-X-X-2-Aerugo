@@ -9,7 +9,8 @@
 //! - [`KEY_BINDINGS`], [`KEY_SCANCODES`]: the default key bindings and the key numbers' scancodes.
 //! - [`GRID_PROGRAMS`]: the sphere grid's particle program table, by index.
 //! - [`NAME_DEFAULTS`] … [`NAME_GRID_JP`]: the name entry's names, column and grid (name_txt texts).
-//! - [`ESC_HELP`] … [`ESC_STICK`]: the Esc menu's help texts, special features, keys and stick directions.
+//! - [`ESC_HELP`] … [`ESC_STICK`]: the Esc menu's help texts, special features, keys and stick directions;
+//!   [`KEY_NAMES`]: the key numbers' names.
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
 
@@ -1003,3 +1004,23 @@ pub const ESC_KEYS: [(bool, u32, &str); 6] = [
 /// The Esc menu's stick directions (c33f20): (id, axis 0 x / 1 y, sign, the movie's call).
 pub const ESC_STICK: [(u32, u32, f32, &str); 4] =
     [(3, 0, -1.0, "leftItem"), (4, 0, 1.0, "rightItem"), (1, 1, -1.0, "prevItem"), (2, 1, 1.0, "nextItem")];
+/// The key numbers' names (405af0: c8abe0, 0x80 entries; "" none).
+#[rustfmt::skip]
+pub const KEY_NAMES: [&str; 128] = [
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "A", "B", "C", "D",
+    "E", "F", "G", "H", "I", "J", "K", "L",
+    "M", "N", "O", "P", "Q", "R", "S", "T",
+    "U", "V", "W", "X", "Y", "Z", "1", "2",
+    "3", "4", "5", "6", "7", "8", "9", "0",
+    "Esc", "F1", "F2", "F3", "F4", "F5", "F6", "F7",
+    "F8", "F9", "F10", "F11", "F12", "Enter", "Backspace", "Tab",
+    "Space", "-", "=", "[", "]", "\\", ";", ",",
+    ",", ".", "/", "Left", "Right", "Up", "Down", "Home",
+    "End", "PageUp", "PageDown", "Insert", "Delete", "Numpad 1", "Numpad 2", "Numpad 3",
+    "Numpad 4", "Numpad 5", "Numpad 6", "Numpad 7", "Numpad 8", "Numpad 9", "Numpad 0", "Numpad /",
+    "Numpad *", "Numpad -", "Numpad +", "", "Numpad .", "Control", "Shift", "Alt",
+    "", "", "", "", "", "", "", "",
+];

@@ -3,6 +3,7 @@
 //! its stage (1280 × 720 for the menus, 1920 × 1080 for the opening) covers the HD screen.
 
 pub mod escmenu;
+pub mod list;
 pub mod opening;
 pub mod pause;
 pub mod saveload;
@@ -373,6 +374,18 @@ impl Node {
     pub fn add_child(&mut self, mut c: Node) {
         c.depth = self.children.iter().map(|c| c.depth + 1).max().unwrap_or(0).max(DYNAMIC_DEPTH);
         self.children.push(c);
+    }
+
+    /// A script's child under the others it added (addChildAt(c, 0) in a container the timeline leaves empty).
+    pub fn add_child_under(&mut self, mut c: Node) {
+        for k in &mut self.children {
+            if k.depth >= DYNAMIC_DEPTH {
+                k.depth += 1;
+            }
+        }
+        c.depth = DYNAMIC_DEPTH;
+        let at = self.children.iter().position(|k| k.depth >= DYNAMIC_DEPTH).unwrap_or(self.children.len());
+        self.children.insert(at, c);
     }
 
     /// The bounds of this object's content in its own space (twips): x0, y0, x1, y1; none when empty.

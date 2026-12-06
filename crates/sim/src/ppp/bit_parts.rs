@@ -186,7 +186,10 @@ impl Effect {
         for i in 0..2 {
             self.schedule_end(b, i, h);
         }
-        log::trace!("effect {}: the second OEF2's textures (0xb38 / 0x378 / 0x5e8) are the renderer's", self.magic);
+        log::trace!(
+            "effect {}: the second OEF2's textures (0xb38 / 0x378 / 0x5e8) are the renderer's",
+            self.magic
+        );
         s.done = true;
         s
     }
@@ -345,7 +348,7 @@ impl Effect {
                 for k in 0..4 {
                     s.place[k] += s.velocity[k];
                 }
-                    true
+                true
             };
             if alive {
                 s.velocity[1] += GRAVITY;

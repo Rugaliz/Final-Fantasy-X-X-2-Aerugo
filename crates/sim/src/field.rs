@@ -15,6 +15,7 @@ use aerugo_script::{Natives, Phase, RequestMode, Vm};
 use aerugo_vfs::{Language, Vfs};
 
 pub mod battle_effects;
+pub mod blitz_shot;
 pub mod cam_natives;
 pub mod chr_cache;
 pub mod collision;
@@ -29,7 +30,6 @@ pub mod motion_engine;
 pub mod msg_to;
 pub mod pad;
 pub mod pause;
-pub mod blitz_shot;
 pub mod point_lights;
 pub mod pos_sound;
 pub mod pre_bg;

@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use crate::flash::Movie;
 use crate::flash::escmenu::{Call, EscView};
-use crate::traced_tables::{ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK};
+use crate::traced_tables::{
+    ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK, KEY_BINDINGS, KEY_NAMES,
+};
 
 /// The help texts' wait (68e560: the text is set five updates later).
 const HELP_DELAY: i32 = 5;
@@ -121,7 +123,41 @@ impl EscMenu {
             asks: Vec::new(),
         };
         m.initialize_main_setting_page();
+        m.update_special_feature_page();
         Some(m)
+    }
+
+    /// A LocKit line as it is (TODrawCrossBoxXYWHC2FW alone, without 6e9700's line breaks).
+    fn raw_text(&self, n: usize) -> String {
+        match self.lockit.get(n) {
+            Some(l) => l.clone(),
+            None => {
+                log::error!("GAP: LocKit line {n:#x} (the Esc menu's) is missing");
+                String::new()
+            }
+        }
+    }
+
+    /// updateSpecialFeaturePage (702660): for each special feature, its title (the line as it is), how to switch
+    /// it on (the line with its line breaks, "$key$" the name of the key bound to its slot: 405af0 of the
+    /// binding, [22fb504]+0x60 + slot·4), its tip cut at "@el@" into two lines (nothing without one).
+    fn update_special_feature_page(&mut self) {
+        for (k, f) in ESC_SPECIAL_FEATURES.iter().enumerate() {
+            let [slot, title, active, tip, ..] = f.map(usize::from);
+            let title = if title != 0 { self.raw_text(title) } else { String::new() };
+            let active = if active != 0 { self.text(active) } else { String::new() };
+            let tip = if tip != 0 { self.raw_text(tip) } else { String::new() };
+            let (tip1, tip2) =
+                tip.split_once("@el@").map_or((tip.clone(), String::new()), |(a, b)| (a.into(), b.into()));
+            let key = KEY_BINDINGS
+                .get(slot)
+                .and_then(|&n| usize::try_from(n).ok())
+                .and_then(|n| KEY_NAMES.get(n))
+                .copied()
+                .unwrap_or("");
+            let active = active.replacen("$key$", key, 1);
+            self.view.add_special_feature_page_item(k as i32, &title, &active, &tip1, &tip2);
+        }
     }
 
     /// A LocKit line as the menu shows it (6e9700: "@el@" a line break).
@@ -135,7 +171,7 @@ impl EscMenu {
         }
     }
 
-    /// 68e6f0 (the pages built on lists take their texts with their lists, not ported yet).
+    /// 68e6f0 (the pages built on lists take their texts with their lists).
     fn initialize_main_setting_page(&mut self) {
         let t = |n| self.text(n);
         let home =
@@ -158,7 +194,7 @@ impl EscMenu {
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
         log::error!(
             "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported; the \
-             audio, video, keyboard, controller, special feature and parameter pages' lists are not ported yet"
+             audio, video, keyboard, controller and parameter pages' lists are not ported yet"
         );
     }
 
@@ -411,5 +447,41 @@ mod tests {
         press(&mut m, &game, LEFT);
         press(&mut m, &game, CONFIRM);
         assert!(m.asks.contains(&EscAsk::Quit), "{:?}", m.asks);
+    }
+
+    #[test]
+    fn the_special_features_list_steps_through_its_rows() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit).unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        // Resume → System setting → Special features, in: row 0 focused.
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        let page = crate::flash::escmenu::page::SPECIAL_FEATURE;
+        assert_eq!(m.view.focus_state().0, page);
+        let (rows, focus) = m.view.list_state(page).unwrap();
+        assert_eq!(rows, ["0", "1", "2", "3", "4"]);
+        assert_eq!(focus.as_deref(), Some("0"));
+        // Down to the last row, then past it to the control bar's Cancel.
+        for k in 1..5 {
+            press(&mut m, &game, DOWN);
+            assert_eq!(m.view.list_state(page).unwrap().1.as_deref(), Some(k.to_string().as_str()));
+        }
+        press(&mut m, &game, DOWN);
+        assert!(m.view.focus_state().2, "the control bar has the focus");
+        press(&mut m, &game, 0x1000);
+        assert!(!m.view.focus_state().2);
+        assert_eq!(m.view.list_state(page).unwrap().1.as_deref(), Some("4"));
     }
 }

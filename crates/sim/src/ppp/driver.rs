@@ -61,7 +61,10 @@ const ET_PART_COUNT: u32 = 0x40;
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
     let work_size = 0x8_0000;
     Some(match magic {
-        505 => (Shape::BitParts, Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size }),
+        505 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size },
+        ),
         662 => (
             Shape::LoopingPart,
             Layout { oef2: 0x1000_4020, table: 0x100c_0768, work: 0x100c_1340, work_size },
@@ -492,7 +495,9 @@ impl Effect {
             Effect::rcef_regions(&mut space);
         }
         if shape == Shape::BitParts {
-            space.regions.push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
+            space
+                .regions
+                .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
         }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
