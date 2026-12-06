@@ -4907,6 +4907,26 @@ impl Event {
     }
 
     /// The map number in the script's header.
+    /// The Esc menu's change parameter confirmed (6fc970): 0 every item (7849d0; TkMenuItemRefresh is the menus'
+    /// own, MsDebugFullItem only acts in a battle), 1 achievements 0x19 and 0x18 and every command
+    /// (MsDebugFullCommand; its battle refresh only in a battle), 2 the most gil (MsDebugFullGill).
+    pub fn esc_change_parameter(&mut self, k: i32) {
+        let save = &mut self.vm.memory.global[0];
+        match k {
+            0 => sys_natives::full_items_in(save, self.state.language_type),
+            1 => {
+                self.state.achievements.extend([0x19, 0x18]);
+                sys_natives::full_commands_in(save, self.state.stat_tables.as_deref());
+            }
+            2 => {
+                if let Some(b) = save.get_mut(crate::items::offset::GIL..crate::items::offset::GIL + 4) {
+                    b.copy_from_slice(&(crate::items::MAX_GIL as u32).to_le_bytes());
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn map_number(&self) -> Option<i16> {
         self.vm.script.map_number()
     }

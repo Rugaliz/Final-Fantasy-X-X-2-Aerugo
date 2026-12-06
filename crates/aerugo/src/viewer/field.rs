@@ -982,6 +982,11 @@ impl FieldView {
                     self.pause_menu = false;
                     self.quit = true;
                 }
+                EscAsk::ChangeParameter(k) => {
+                    if let Some(s) = &self.session {
+                        s.event().esc_change_parameter(k);
+                    }
+                }
             }
         }
         // (The game is held: its sound commands run now.)

@@ -77,12 +77,17 @@ pub enum EscAsk {
     MoviePaused(bool),
     /// Quit confirmed (the app ends; Aerugo goes back to its launcher).
     Quit,
+    /// A change parameter confirmed (6fc970): 0 every item, 99 of each (7849d0); 1 achievements 0x19 and 0x18,
+    /// every command learned (MsDebugFullCommand); 2 the most gil (MsDebugFullGill).
+    ChangeParameter(i32),
 }
 
 /// The pop-up waiting for an answer and what its yes does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
     Quit,
+    /// A change parameters row's button (6fc970 with the row).
+    Parameter(i32),
 }
 
 #[derive(Debug)]
@@ -103,6 +108,8 @@ pub struct EscMenu {
     /// The stick's direction last sent (+0x88: 0 none).
     stick: u32,
     pub asks: Vec<EscAsk>,
+    /// The game as the last update read it (what the movie's calls, answered in the update, read).
+    game: EscGame,
 }
 
 impl EscMenu {
@@ -121,9 +128,11 @@ impl EscMenu {
             pending: None,
             stick: 0,
             asks: Vec::new(),
+            game: EscGame::default(),
         };
         m.initialize_main_setting_page();
         m.update_special_feature_page();
+        m.initialize_parameter_change_page();
         Some(m)
     }
 
@@ -194,7 +203,7 @@ impl EscMenu {
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
         log::error!(
             "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported; the \
-             audio, video, keyboard, controller and parameter pages' lists are not ported yet"
+             audio, video, keyboard and controller pages' lists are not ported yet"
         );
     }
 
@@ -262,6 +271,7 @@ impl EscMenu {
 
     /// FFEscMenu::update (68ffb0) and the movie's frame, `ms` milliseconds on.
     pub fn frame(&mut self, input: EscInput, game: &EscGame, ms: f64) {
+        self.game = *game;
         if input.esc_pressed {
             if !self.shown {
                 self.opening = 0;
@@ -361,11 +371,48 @@ impl EscMenu {
                     self.shown = false;
                     self.asks.push(EscAsk::Quit);
                 }
+                Some(Pending::Parameter(k)) if yes && (0..=2).contains(&k) => {
+                    self.asks.push(EscAsk::ChangeParameter(k));
+                }
                 _ => {}
             },
+            // 68f610: page 13's buttons → onParameterButtonClicked (6fc7b0).
+            Call::ButtonClick(page, item) => {
+                if page == 13 {
+                    self.on_parameter_button_clicked(item);
+                }
+            }
             Call::DefaultKey => {
                 log::error!("GAP: the Esc menu's Default (68f710) belongs to the list pages, not ported yet")
             }
+        }
+    }
+
+    /// The change parameters' gate (6fc9b0 / 6fc7b0): a story begun, no menu running, not an Eternal Calm scene.
+    fn parameters_allowed(&self) -> bool {
+        let eternal_calm = (0..=6).contains(&(self.game.event - ETERNAL_CALM_FIRST));
+        self.game.story != 0 && !self.game.menu_running && !eternal_calm
+    }
+
+    /// onParameterButtonClicked (6fc7b0): allowed, the yes / no pop-up (0x2c9, its yes 0x2ca, no 0x2cb) waiting
+    /// with the row; else the plain pop-up (a literal English line).
+    fn on_parameter_button_clicked(&mut self, item: i32) {
+        if self.parameters_allowed() {
+            let (title, yes, no) = (self.text(0x2c9), self.text(0x2ca), self.text(0x2cb));
+            self.view.show_popup_with_btn(&title, &yes, &no, false);
+            self.pending = Some(Pending::Parameter(item));
+        } else {
+            self.view.show_popup_std("Function not Available now!");
+        }
+    }
+
+    /// initializeParameterChangePage (6fc3f0): three "spinnerButton" rows, each button "Get" (0x2c8): every item
+    /// (0x2b6), every skill (0x2bd), the most gil (0x2c4).
+    fn initialize_parameter_change_page(&mut self) {
+        let get = self.text(0x2c8);
+        for (k, label) in [0x2b6, 0x2bd, 0x2c4].into_iter().enumerate() {
+            let label = self.text(label);
+            self.view.add_change_para_page_item(k as i32, "spinnerButton", &label, &get);
         }
     }
 
@@ -483,5 +530,38 @@ mod tests {
         press(&mut m, &game, 0x1000);
         assert!(!m.view.focus_state().2);
         assert_eq!(m.view.list_state(page).unwrap().1.as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn a_change_parameter_asks_first_then_changes() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit).unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        for _ in 0..3 {
+            press(&mut m, &game, DOWN);
+        }
+        press(&mut m, &game, CONFIRM);
+        let page = crate::flash::escmenu::page::CHANGE_PARAMETER;
+        assert_eq!(m.view.focus_state().0, page);
+        assert_eq!(m.view.list_state(page).unwrap().0, ["0", "1", "2"]);
+        // The third row (the most gil): its button, the pop-up (No focused), Yes.
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        assert!(m.view.root.child("popupbig").is_some_and(|p| p.visible));
+        m.asks.clear();
+        press(&mut m, &game, LEFT);
+        press(&mut m, &game, CONFIRM);
+        assert!(m.asks.contains(&EscAsk::ChangeParameter(2)), "{:?}", m.asks);
     }
 }

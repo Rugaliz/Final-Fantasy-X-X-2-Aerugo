@@ -3,8 +3,8 @@
 //! as [`Call`]s. Trace: re/spec/escmenu.md.
 //!
 //! Ported so far: the home page, the system setting page, the key bindings page, the control bar, the sub-title,
-//! the help line, the pop-ups and the special features' list (components.List: [`super::list`]). The other list
-//! pages (change parameters, audio, video, keyboard, controller) show their frame only (logged).
+//! the help line, the pop-ups, the special features' and the change parameters' lists (components.List:
+//! [`super::list`]). The other list pages (audio, video, keyboard, controller) show their frame only (logged).
 
 use std::sync::Arc;
 
@@ -57,6 +57,8 @@ pub enum Call {
     PopUpConfirmed(bool),
     /// EscMenuOnDefaultKey.
     DefaultKey,
+    /// EscMenuButtonClick([page, row]): a list row's button clicked.
+    ButtonClick(u32, i32),
 }
 
 /// The buttons EscPage keeps.
@@ -178,8 +180,10 @@ fn has_list(p: u32) -> bool {
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32); 1] =
-    [(page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0)];
+const LISTS: [(u32, &str, f32); 2] = [
+    (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0),
+    (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0),
+];
 const LIST_PADDINGS: Paddings = Paddings::with_mask_height(0.0);
 
 /// SpecialFeatureItem: its tips' width and size, its background with no tip, its height past its click area.
@@ -188,12 +192,25 @@ const FEATURE_TIP_SIZE: f32 = 16.0;
 const FEATURE_BG_ONE_LINE: f32 = 32.0;
 const FEATURE_EXTRA_HEIGHT: f32 = 32.0;
 
-/// A list row's focus as it shows (SpecialFeatureItem.onReceiveFocus / onLoseFocus: its background).
+/// SpinnerButton.getHeight.
+const SPINNER_BUTTON_HEIGHT: f32 = 40.0;
+
+/// A list row's focus as it shows: SpecialFeatureItem's background; SpinnerButton's highlight and its button
+/// (Button.onReceiveFocus: focused and selected, "_SelectedUp"; onLoseFocus: "_Up").
 fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
     match p {
         page::SPECIAL_FEATURE => |_, n, on| {
             if let Some(bg) = n.child_mut("bg") {
                 bg.visible = on;
+            }
+        },
+        page::CHANGE_PARAMETER => |m, n, on| {
+            if let Some(h) = n.child_mut("selectionHighlightMC") {
+                h.visible = on;
+            }
+            let label = ButtonState { focused: on, selected: on, disabled: false }.label();
+            if let Some(b) = n.path_mut("displayButton.theButton") {
+                b.goto_label(m, label, true);
             }
         },
         _ => |_, _, _| {},
@@ -371,6 +388,10 @@ impl EscView {
         Some(out)
     }
 
+    fn list(&self, p: u32) -> Option<&ListBox> {
+        self.lists.iter().find(|e| e.0 == p).map(|e| &e.1)
+    }
+
     /// A text holder's BitmapTextField (the holder's class sets its size and alignment: SpecialTextLeft15 16,
     /// SpecialTextLeft19 19.5 → 19, SpecialTextCenter19 19 centred), its width its frame's unless given, its
     /// size unless given; the text's height (textHeight: its glyphs' bounds).
@@ -393,6 +414,31 @@ impl EscView {
         f.font_size = size.unwrap_or(class_size);
         set_text(&m, field, &f, text);
         field.child("textRoot").map_or(0.0, |r| r.height(&m))
+    }
+
+    /// addChangeParaPageItem(index, class, label, button text): a row of the class (the game's: "spinnerButton";
+    /// SpinnerButton.onLoaded: its label, its button's text, the highlight hidden).
+    pub fn add_change_para_page_item(&mut self, index: i32, class: &str, label: &str, value: &str) {
+        let m = self.movie();
+        let Some(mut row) = Node::of_class(&m, class) else {
+            log::error!("GAP: the Esc menu's movie has no {class}");
+            return;
+        };
+        scripts(&m, &mut row);
+        if let Some(h) = row.child_mut("selectionHighlightMC") {
+            h.visible = false;
+        }
+        if let Some(h) = row.child_mut("displayLabel") {
+            self.set_holder_text(h, label, None, None);
+        }
+        let button = self.field(Align::Center, 560.0, false);
+        if let Some(t) = row.path_mut("displayButton.textfield.textField") {
+            set_text(&m, t, &button, value);
+        }
+        row_looks(page::CHANGE_PARAMETER)(&m, &mut row, false);
+        self.with_list(page::CHANGE_PARAMETER, |l, root, m| {
+            l.add(root, m, &index.to_string(), row, SPINNER_BUTTON_HEIGHT, false);
+        });
     }
 
     /// addSpecialFeaturePageItem(index, title, how to switch it on, tip, second tip line) → a
@@ -684,11 +730,21 @@ impl EscView {
         moved
     }
 
-    /// What left, right and confirm do on a list's row: a special feature's row nothing (it is no spinner or
-    /// button); the other lists' rows are not ported yet.
-    fn list_row_action(&mut self, p: u32) {
-        if p != page::SPECIAL_FEATURE {
-            self.list_gap(p);
+    /// What left, right (`confirm` false) and confirm do on a list's row: a special feature's row nothing (it
+    /// is no spinner or button); confirm on a SpinnerButton's row clicks its button (OnChildMouseEvent of
+    /// displayButton, mouse up: the click sound, EscMenuButtonClick([page, row])); the other lists' rows are not
+    /// ported yet.
+    fn list_row_action(&mut self, p: u32, confirm: bool) {
+        match p {
+            page::SPECIAL_FEATURE => {}
+            page::CHANGE_PARAMETER => {
+                if confirm && self.list(p).is_some_and(|l| l.focused) {
+                    let item = self.list_focus_item(p);
+                    self.play_sound("click");
+                    self.calls.push(Call::ButtonClick(self.state, item));
+                }
+            }
+            _ => self.list_gap(p),
         }
     }
 
@@ -953,7 +1009,7 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_row_action(p);
+            self.list_row_action(p, false);
             return;
         }
         if !self.control_bar_selected {
@@ -1009,7 +1065,7 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_row_action(p);
+            self.list_row_action(p, true);
         } else if self.control_bar_selected {
             if self.button_visible(Btn::Confirm) && self.button(Btn::Confirm).focused {
                 self.unfocus(Btn::Confirm);

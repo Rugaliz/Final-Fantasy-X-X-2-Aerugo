@@ -38,7 +38,11 @@ fn distortion_switch(d: &mut super::Distortion, on: bool) {
 /// Item slot i holds item 0x2000 + i, 99 of it (a slot already holding that item gets 99 first); the
 /// menus then refresh.
 fn full_items(g: &mut FieldState, c: &mut NativeCall) {
-    let save = &mut c.memory.global[0];
+    full_items_in(&mut c.memory.global[0], g.language_type);
+}
+
+/// 7849d0 on a save image (language type 0xb: item 0x2065 becomes 10 of 0x2000).
+pub fn full_items_in(save: &mut [u8], language_type: Option<u32>) {
     for i in 0..0x70usize {
         for k in 0..0x70usize {
             let id = save.get(0x3ecc + k * 2..0x3ecc + k * 2 + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
@@ -48,14 +52,14 @@ fn full_items(g: &mut FieldState, c: &mut NativeCall) {
                 }
                 break;
             }
-            if g.language_type == Some(0xb) && id == Some(0x2065) {
+            if language_type == Some(0xb) && id == Some(0x2065) {
                 save[0x3ecc + k * 2..0x3ecc + k * 2 + 2].copy_from_slice(&0x2000u16.to_le_bytes());
                 save[0x40cc + k] = 10;
                 break;
             }
         }
         let (mut id, mut n) = (0x2000 + i as u16, 99u8);
-        if g.language_type == Some(0xb) && id == 0x2065 {
+        if language_type == Some(0xb) && id == 0x2065 {
             (id, n) = (0x2000, 10);
         }
         if let Some(b) = save.get_mut(0x3ecc + i * 2..0x3ecc + i * 2 + 2) {
@@ -64,6 +68,31 @@ fn full_items(g: &mut FieldState, c: &mut NativeCall) {
         if let Some(x) = save.get_mut(0x40cc + i) {
             *x = n;
         }
+    }
+}
+
+/// MsDebugFullCommand (7848b0) on a save image: every character but 7 gets the commands of full-command record
+/// 0x12 (characters) or 0x13 (aeons) of ply_save, and every shared command (0–0x82) is learned.
+pub fn full_commands_in(save: &mut [u8], tables: Option<&crate::stats::StatTables>) {
+    if let Some(t) = tables {
+        for chr in 0..0x12usize {
+            if chr == 7 {
+                continue;
+            }
+            let rec = t.ply_save.record(if chr > 7 { 0x13 } else { 0x12 }).map(|r| r.bytes.to_vec());
+            let rec = rec.unwrap_or_default();
+            for k in 0..6 {
+                let at = crate::stats::record(chr) + 0x3e + k * 2;
+                let add = rec.get(0x3e + k * 2..0x40 + k * 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                if let Some(b) = save.get_mut(at..at + 2) {
+                    let v = u16::from_le_bytes([b[0], b[1]]) | add;
+                    b.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+    }
+    for k in 0..0x83u32 {
+        crate::stats::set_command(save, 0, 0x3060 + k, true);
     }
 }
 
@@ -345,29 +374,7 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0xC03C,
         Native::result(|g, c| {
-            let save = &mut c.memory.global[0];
-            if let Some(t) = g.stat_tables.clone() {
-                for chr in 0..0x12usize {
-                    if chr == 7 {
-                        continue;
-                    }
-                    let rec = t.ply_save.record(if chr > 7 { 0x13 } else { 0x12 }).map(|r| r.bytes.to_vec());
-                    let rec = rec.unwrap_or_default();
-                    for k in 0..6 {
-                        let at = crate::stats::record(chr) + 0x3e + k * 2;
-                        let add = rec
-                            .get(0x3e + k * 2..0x40 + k * 2)
-                            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-                        if let Some(b) = save.get_mut(at..at + 2) {
-                            let v = u16::from_le_bytes([b[0], b[1]]) | add;
-                            b.copy_from_slice(&v.to_le_bytes());
-                        }
-                    }
-                }
-            }
-            for k in 0..0x83u32 {
-                crate::stats::set_command(save, 0, 0x3060 + k, true);
-            }
+            full_commands_in(&mut c.memory.global[0], g.stat_tables.as_deref());
             Value::Int(1)
         }),
     );
