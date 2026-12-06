@@ -266,12 +266,41 @@ impl Default for GameSettings {
             voice: VoiceLanguage::English,
             music: MusicSet::Arranged,
             text_language: "us".into(),
-            key_bindings: aerugo_sim::traced_tables::KEY_BINDINGS.to_vec(),
+            key_bindings: default_bindings(),
         }
     }
 }
 
+/// The remaster's default bindings, but the pad's bottom face button confirms and the right one cancels (the
+/// user's decision for Aerugo, 2026-12-01: slots 18 / 19 take A / B where the remaster has B / A).
+pub fn default_bindings() -> Vec<i32> {
+    let mut b = aerugo_sim::traced_tables::KEY_BINDINGS.to_vec();
+    b[crate::keys::PAD_CONFIRM] = PAD_A;
+    b[crate::keys::PAD_CANCEL] = PAD_B;
+    b
+}
+
+/// The pad's bottom and right face buttons (the remaster's numbers).
+const PAD_A: i32 = 12;
+const PAD_B: i32 = 13;
+
 impl Settings {
+    /// The launcher's "the right face button confirms" from the bindings, and back: setting it puts B on confirm
+    /// and A on cancel (or the other way round).
+    pub fn sync_swap(&mut self, swap_changed: bool) {
+        let b = &mut self.game.key_bindings;
+        if b.len() <= crate::keys::PAD_CANCEL {
+            return;
+        }
+        if swap_changed {
+            let (c, x) = if self.gamepad.swap_confirm { (PAD_B, PAD_A) } else { (PAD_A, PAD_B) };
+            b[crate::keys::PAD_CONFIRM] = c;
+            b[crate::keys::PAD_CANCEL] = x;
+        } else {
+            self.gamepad.swap_confirm = b[crate::keys::PAD_CONFIRM] == PAD_B;
+        }
+    }
+
     /// The settings as the remaster's settings object's words, for its Esc menu
     /// ([`aerugo_sim::escmenu::setting`]).
     pub fn esc_words(&self) -> Vec<i32> {
@@ -398,6 +427,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_swap_option_follows_the_pad_bindings() {
+        let mut s = Settings::default();
+        assert!(!s.gamepad.swap_confirm);
+        s.gamepad.swap_confirm = true;
+        s.sync_swap(true);
+        assert_eq!(&s.game.key_bindings[18..20], &[13, 12]);
+        s.game.key_bindings[18] = 12;
+        s.sync_swap(false);
+        assert!(!s.gamepad.swap_confirm);
+    }
 
     #[test]
     fn the_esc_menu_words_go_back_to_the_same_settings() {

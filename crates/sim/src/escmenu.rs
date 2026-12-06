@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::flash::Movie;
 use crate::flash::escmenu::{Call, EscView};
 use crate::traced_tables::{
-    ESC_AUDIO, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYBOARD, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK,
-    KEY_BINDINGS, KEY_NAME_LINES, KEY_NAMES,
+    ESC_AUDIO, ESC_CONTROLLER, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYBOARD, ESC_KEYS, ESC_SPECIAL_FEATURES,
+    ESC_STICK, KEY_BINDINGS, KEY_NAME_LINES, KEY_NAMES, PAD_NAME_LINES, PAD_NAMES,
 };
 
 /// The settings object's words the menu reads and writes ([22fb504]: word n at +4n): 4 the mute, 5 the master
@@ -81,6 +81,8 @@ pub struct EscInput {
     pub held_before: u32,
     /// The left stick: x right, y down (−1..1).
     pub stick: [f32; 2],
+    /// The pad buttons held now (their numbers: [`crate::traced_tables::PAD_NAMES`]).
+    pub pad_down: Vec<u8>,
     /// The key numbers held now (0–0x7f, the remaster's: [`crate::traced_tables::KEY_NAMES`]).
     pub keys_down: Vec<u8>,
 }
@@ -160,8 +162,10 @@ pub struct EscMenu {
     modes: Vec<(u32, u32)>,
     mode: usize,
     video_kept: [i32; 12],
-    /// The key numbers' names as the menu has them (405af0's table with 6ffc80's LocKit names).
+    /// The key numbers' names as the menu has them (405af0's table with 6ffc80's LocKit names), the pad buttons'
+    /// (405b10's with 702250's).
     key_names: Vec<String>,
+    pad_names: Vec<String>,
     /// A key being taken for the keyboard page (7013e0's hook: 701190 each frame).
     key_edit: Option<KeyEdit>,
 }
@@ -209,12 +213,15 @@ impl EscMenu {
             mode: 0,
             video_kept: [0; 12],
             key_names: Vec::new(),
+            pad_names: Vec::new(),
             key_edit: None,
         };
         m.key_names = KEY_NAMES.iter().map(|s| (*s).to_owned()).collect();
+        m.pad_names = PAD_NAMES.iter().map(|s| (*s).to_owned()).collect();
         m.initialize_main_setting_page();
         m.initialize_video_setting_page();
         m.initialize_audio_setting_page();
+        m.initialize_controller_setting_page();
         m.initialize_keyboard_setting_page();
         m.update_special_feature_page();
         m.initialize_parameter_change_page();
@@ -268,6 +275,41 @@ impl EscMenu {
         self.key_names.get(n).is_some_and(|s| !s.is_empty())
     }
 
+    /// 405b10 / 405ac0: a pad button's name ("" none); a button with a name.
+    fn pad_name(&self, n: i32) -> String {
+        usize::try_from(n).ok().and_then(|n| self.pad_names.get(n)).cloned().unwrap_or_default()
+    }
+
+    fn pad_valid(&self, n: usize) -> bool {
+        self.pad_names.get(n).is_some_and(|s| !s.is_empty())
+    }
+
+    /// initializeControllerSettingPage (701fa0): first the pad buttons' names from the LocKit (702250), then a
+    /// "controllerBindingItem" row a pad slot (c39ebc): its label, the button bound now and the default by name,
+    /// the editing text "[ ]".
+    fn initialize_controller_setting_page(&mut self) {
+        for &(button, line) in &PAD_NAME_LINES {
+            let name = self.raw_text(usize::from(line));
+            if let Some(slot) = self.pad_names.get_mut(usize::from(button)) {
+                *slot = name;
+            }
+        }
+        for (k, &(slot, label)) in ESC_CONTROLLER.iter().enumerate() {
+            let label = self.text(usize::from(label));
+            let now = self.pad_name(self.binding(slot.into()));
+            let default = self.pad_name(KEY_BINDINGS.get(usize::from(slot)).copied().unwrap_or(0));
+            self.view.add_controller_page_item(
+                crate::flash::escmenu::page::CONTROLLER,
+                k as i32,
+                "controllerBindingItem",
+                &label,
+                &now,
+                "[ ]",
+                &default,
+            );
+        }
+    }
+
     /// The key number of a name (701680: the first named key equal to it; 0x80 none).
     fn key_of_name(&self, name: &str) -> i32 {
         (0..0x80).find(|&n| self.key_valid(n) && self.key_names[n] == name).map_or(0x80, |n| n as i32)
@@ -303,32 +345,40 @@ impl EscMenu {
     /// 701190, each frame while a key is being taken: the help line (0x277) once; Esc held then let go cancels
     /// (the movie's onCancelKey); another key let go is the one (setKeyBinding with its name, the help line
     /// 0x276, the hook off); else the first named key held is noted.
-    fn key_hook(&mut self, keys_down: &[u8]) {
+    /// (On the controller page, 7019b0: the same with the pad's buttons; Esc still the keyboard's.)
+    fn key_hook(&mut self, keys_down: &[u8], pad_down: &[u8]) {
         let Some(mut e) = self.key_edit.take() else { return };
+        let pad = e.page == crate::flash::escmenu::page::CONTROLLER;
         e.cleared.retain(|k| keys_down.contains(k));
-        let down = |n: i32| u8::try_from(n).is_ok_and(|n| keys_down.contains(&n) && !e.cleared.contains(&n));
+        let esc_down = keys_down.contains(&(ESC_KEY as u8)) && !e.cleared.contains(&(ESC_KEY as u8));
+        let down = |n: i32| {
+            u8::try_from(n).is_ok_and(|n| {
+                if pad { pad_down.contains(&n) } else { keys_down.contains(&n) && !e.cleared.contains(&n) }
+            })
+        };
         if !e.said {
             let help = self.text(0x277);
             self.view.set_help_text(&help);
             e.said = true;
         }
-        if down(ESC_KEY) {
+        if esc_down {
             e.key = ESC_KEY;
         }
         if e.key == ESC_KEY {
-            if !down(ESC_KEY) {
+            if !esc_down {
                 self.view.on_cancel_key();
                 return;
             }
         } else {
             if e.key != -1 && !down(e.key) {
-                let name = self.key_name(e.key);
+                let name = if pad { self.pad_name(e.key) } else { self.key_name(e.key) };
                 self.view.set_key_binding(&name);
                 let help = self.text(0x276);
                 self.view.set_help_text(&help);
                 return;
             }
-            if let Some(n) = (0..0x80).find(|&n| self.key_valid(n) && down(n as i32)) {
+            let valid = |n: usize| if pad { self.pad_valid(n) } else { self.key_valid(n) };
+            if let Some(n) = (0..0x80).find(|&n| valid(n) && down(n as i32)) {
                 e.key = n as i32;
             }
         }
@@ -368,8 +418,7 @@ impl EscMenu {
         v.set_control_bar(&bar[0], &bar[1], &bar[2]);
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
         log::error!(
-            "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported; the \
-             controller page's list is not ported yet"
+            "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported"
         );
     }
 
@@ -441,7 +490,7 @@ impl EscMenu {
         // While a key is being taken the hook has the input (Esc and the menu's keys included).
         let hooked = self.key_edit.is_some();
         if hooked {
-            self.key_hook(&input.keys_down);
+            self.key_hook(&input.keys_down, &input.pad_down);
         }
         self.held_keys = input.keys_down.clone();
         if input.esc_pressed && !hooked {
@@ -608,12 +657,23 @@ impl EscMenu {
                 }
                 self.update_special_feature_page();
             }
-            Call::KeyRefresh(page, _) => {
-                log::error!("GAP: the Esc menu's page {page} bindings refresh is not ported yet")
+            // EscMenuControllerSettingRefresh (701e60): each row's button by name into its slot (0x80 none).
+            Call::KeyRefresh(_, values) => {
+                for (&(slot, _), v) in ESC_CONTROLLER.iter().zip(&values) {
+                    let n = (0..0x80)
+                        .find(|&n| self.pad_valid(n) && self.pad_names[n] == *v)
+                        .map_or(0x80, |n| n as i32);
+                    self.set_setting(setting::BINDINGS + usize::from(slot), n);
+                }
             }
-            // 701470 / 701c50: a row without its first key: the one-button pop-up (0x301, its button 0x302).
-            Call::KeyIncomplete(_) => {
-                let (title, ok) = (self.text(0x301), self.text(0x302));
+            // 701470 / 701c50: a row without its key: the one-button pop-up (keyboard 0x301 / 0x302, controller
+            // 0x37a / 0x37b).
+            Call::KeyIncomplete(page) => {
+                let (title, ok) = if page == crate::flash::escmenu::page::CONTROLLER {
+                    (self.text(0x37a), self.text(0x37b))
+                } else {
+                    (self.text(0x301), self.text(0x302))
+                };
                 self.view.show_popup_with_btn(&title, &ok, "", true);
             }
         }
@@ -1105,5 +1165,52 @@ mod tests {
         m.frame(EscInput::default(), &game, 33.0);
         assert!(m.asks.contains(&EscAsk::Setting(setting::BINDINGS + 0x31, 0x22)), "{:?}", m.asks);
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::KEY_BINDINGS);
+    }
+
+    #[test]
+    fn a_pad_button_is_taken_and_bound() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let mut settings = vec![0; setting::COUNT];
+        settings[setting::BINDINGS..].copy_from_slice(&KEY_BINDINGS);
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, Vec::new()).unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        // System setting → Key bindings → Controller.
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        let page = crate::flash::escmenu::page::CONTROLLER;
+        assert_eq!(m.view.focus_state().0, page);
+        assert_eq!(m.view.list_state(page).unwrap().0.len(), 14);
+        // The first row: editing; LS (button 21, bound to no row) pressed and let go is taken.
+        press(&mut m, &game, CONFIRM);
+        assert!(m.view.key_editing_now(page));
+        let pad = |m: &mut EscMenu, b: &[u8]| {
+            m.frame(EscInput { pad_down: b.to_vec(), ..EscInput::default() }, &game, 33.0)
+        };
+        pad(&mut m, &[21]);
+        pad(&mut m, &[]);
+        assert!(!m.view.key_editing_now(page));
+        for _ in 0..14 {
+            press(&mut m, &game, DOWN);
+        }
+        m.asks.clear();
+        press(&mut m, &game, CONFIRM);
+        m.frame(EscInput::default(), &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        assert!(m.asks.contains(&EscAsk::Setting(setting::BINDINGS + 0xe, 21)), "{:?}", m.asks);
     }
 }

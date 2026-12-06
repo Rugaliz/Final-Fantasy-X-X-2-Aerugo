@@ -73,12 +73,10 @@ pub enum Sheet {
     Pad,
 }
 
-/// What the pictures follow: the device last used, and the pad's confirm button (the port's pad gives circle
-/// with its bottom face button, cross with its right one, or the other way round with `swap`).
+/// What the pictures follow: the device last used (the buttons and keys are the bindings': [`binding`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ButtonIcons {
     pub pad: bool,
-    pub swap: bool,
 }
 
 /// One cell's width and height on the sheets (6e6f20: 1 / 12 and 0.125).
@@ -120,23 +118,7 @@ impl ButtonIcons {
     /// The pad's button number in binding slot `slot` (14–27: the remaster's defaults, circle and cross as the
     /// port's pad gives them; the pad's numbers less 11 are its cells: X, A, B, Y, LB, RB, LT, RT, back, start).
     fn pad_binding(&self, slot: usize) -> i32 {
-        match slot {
-            18 => {
-                if self.swap {
-                    13
-                } else {
-                    12
-                }
-            }
-            19 => {
-                if self.swap {
-                    12
-                } else {
-                    13
-                }
-            }
-            _ => binding(slot),
-        }
+        binding(slot)
     }
 
     /// 6e6460: a slot's cell on the pad's sheet (its pad slot 14 on; the three remaster buttons' slots moved;
@@ -317,27 +299,28 @@ pub fn keyboard_cell(key: i32) -> (i32, i32) {
 mod tests {
     use super::*;
 
-    /// The defaults as the original shows them: triangle V, circle C, cross X; on the pad Y, A, B.
+    /// The defaults as the original has them: triangle V, circle C, cross X; on the pad Y, B, A (the remaster's
+    /// table; Aerugo's own settings bind A to circle and B to cross).
     #[test]
     fn default_pictures() {
         let cell =
             |p: Vec<Picture>| p.first().map(|p| ((p.uv[0] * 12.0).round() as i32, (p.uv[1] * 8.0) as i32));
-        let keys = ButtonIcons { pad: false, swap: false };
+        let keys = ButtonIcons { pad: false };
         // V is number 49: row 1, column 9; C 30: row 0, column 2; X 51: row 1, column 11.
         assert_eq!(cell(keys.text_button(0x30, [0.0; 2], 0.63)), Some((9, 1)));
         assert_eq!(cell(keys.text_button(0x31, [0.0; 2], 0.63)), Some((2, 0)));
         assert_eq!(cell(keys.text_button(0x32, [0.0; 2], 0.63)), Some((11, 1)));
-        let pad = ButtonIcons { pad: true, swap: false };
+        let pad = ButtonIcons { pad: true };
         assert_eq!(cell(pad.text_button(0x30, [0.0; 2], 0.63)), Some((3, 0)));
-        assert_eq!(cell(pad.text_button(0x31, [0.0; 2], 0.63)), Some((1, 0)));
-        assert_eq!(cell(pad.text_button(0x32, [0.0; 2], 0.63)), Some((2, 0)));
+        assert_eq!(cell(pad.text_button(0x31, [0.0; 2], 0.63)), Some((2, 0)));
+        assert_eq!(cell(pad.text_button(0x32, [0.0; 2], 0.63)), Some((1, 0)));
     }
 
     /// The direction codes: one arrow shows its key (the next three hidden), a pair shows two keys, the whole
     /// d-pad four pictures (the up key on the keyboard, the d-pad's cell on the pad, the last one up).
     #[test]
     fn direction_codes() {
-        let keys = ButtonIcons { pad: false, swap: false };
+        let keys = ButtonIcons { pad: false };
         let up = keys.text_button(0x41, [100.0, 50.0], 0.63);
         assert_eq!(up.len(), 1);
         // The up arrow, number 93: row 5, column 5; moved 3 left from the first arrow (54 · 0.63 → 34 HD).
@@ -345,7 +328,7 @@ mod tests {
         assert!((up[0].rect[0] - (100.0 + 34.0 * 512.0 / 1920.0 * 0.305 - 3.0)).abs() < 1e-4);
         let pair = keys.text_button(0x43, [100.0, 50.0], 0.63);
         assert_eq!(pair.len(), 2);
-        let pad = ButtonIcons { pad: true, swap: false };
+        let pad = ButtonIcons { pad: true };
         let all = pad.text_button(0x40, [100.0, 50.0], 0.63);
         assert_eq!(all.len(), 4);
         assert_eq!(((all[0].uv[0] * 12.0).round() as i32, (all[0].uv[1] * 8.0) as i32), (4, 1));

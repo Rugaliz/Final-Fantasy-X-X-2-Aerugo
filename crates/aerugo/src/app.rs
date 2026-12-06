@@ -232,9 +232,8 @@ impl App {
             self.handle_events();
             self.pad_frame(elapsed.as_secs_f32());
             // The keyboard as the game reads it (with or without a pad).
-            let swap = self.ui.settings.gamepad.swap_confirm;
             if let Some(v) = &mut self.ui.viewer {
-                v.set_keys(&self.keys_held, swap);
+                v.set_keys(&self.keys_held);
             }
             // The Esc menu's settings words: what it changed goes into the settings (saved with them), and it
             // starts from them.
@@ -395,7 +394,8 @@ impl App {
         }
         let Some(pads) = &mut self.pads else { return };
         let settings = &self.ui.settings.gamepad;
-        let state = pads.state(settings.swap_confirm);
+        let mut state = pads.state();
+        state.buttons = crate::keys::pad_buttons(state.held);
         let game = self.ui.viewer.as_ref().filter(|v| v.is_game());
         let levels = game.map(|v| v.vibration()).filter(|_| settings.vibration).unwrap_or_default();
         // (The event step hands both levels on doubled.)
@@ -533,6 +533,8 @@ impl App {
 
     /// Apply settings the user edited this frame.
     fn apply_settings(&mut self) {
+        let swap_changed = self.ui.settings.gamepad.swap_confirm != self.applied.gamepad.swap_confirm;
+        self.ui.settings.sync_swap(swap_changed);
         let new = self.ui.settings.clone();
         let old = &self.applied;
         if new.window.fullscreen != old.window.fullscreen

@@ -188,7 +188,6 @@ pub struct FieldView {
     /// The pad's buttons pressed since the last frame.
     pad_pressed: u32,
     pad_in_use: bool,
-    pad_swap: bool,
     /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
     battle_keys: Option<BattleKeys>,
     battle_waited: u32,
@@ -442,7 +441,6 @@ impl FieldView {
             keys_before: 0,
             pad_pressed: 0,
             pad_in_use: false,
-            pad_swap: false,
             quit: false,
         }
     }
@@ -494,13 +492,8 @@ impl FieldView {
     }
 
     /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
-    pub fn set_keys(
-        &mut self,
-        keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>,
-        swap: bool,
-    ) {
+    pub fn set_keys(&mut self, keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>) {
         self.keys.clone_from(keys);
-        self.pad_swap = swap;
     }
 
     /// Start goes to the game (its pause), unless the app's own menu is up.
@@ -968,6 +961,7 @@ impl FieldView {
             held,
             held_before: std::mem::replace(&mut self.esc_held_before, held),
             stick: [self.pad.left[0], -self.pad.left[1]],
+            pad_down: self.pad.held_numbers(),
             keys_down: crate::keys::numbers_held(&self.keys),
         };
         menu.frame(input, &game, ms);
@@ -2225,8 +2219,7 @@ impl FieldView {
                 if let Some(font) = font.as_ref() {
                     let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
                     let black = !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
-                    let icons =
-                        aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use, swap: self.pad_swap };
+                    let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use };
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,

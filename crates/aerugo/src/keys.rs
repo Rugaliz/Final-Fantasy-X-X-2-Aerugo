@@ -125,6 +125,25 @@ fn bound(slot: usize) -> Option<Scancode> {
     key_of_number(aerugo_sim::button_icons::binding(slot))
 }
 
+/// The pad word the pad's buttons held give: each pad slot (14–27, in the keyboard slots' order) bound to a
+/// button held sets the slot's bit (6315c0's map).
+pub fn pad_buttons(held: u32) -> u32 {
+    let mut w = 0;
+    for (k, &bit) in SLOT_BITS.iter().enumerate() {
+        let n = aerugo_sim::button_icons::binding(PAD_SLOTS + k);
+        if (0..32).contains(&n) && held & (1 << n) != 0 {
+            w |= u32::from(bit);
+        }
+    }
+    w
+}
+
+/// The first pad slot.
+pub const PAD_SLOTS: usize = 14;
+/// The pad slots of confirm and cancel.
+pub const PAD_CONFIRM: usize = 18;
+pub const PAD_CANCEL: usize = 19;
+
 /// The key numbers of the keys held (0x1c–0x7f: the ones with a scancode), for the Esc menu's key taking.
 pub fn numbers_held(held: &HashSet<Scancode>) -> Vec<u8> {
     (0x1c..0x80).filter(|&n| key_of_number(n).is_some_and(|s| held.contains(&s))).map(|n| n as u8).collect()

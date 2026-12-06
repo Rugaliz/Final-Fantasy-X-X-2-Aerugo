@@ -1130,6 +1130,62 @@ pub const ESC_KEYBOARD: [(u8, u8, u16); 22] = [
     (0x22, 0x45, 0x28c),
     (0x1d, 0x40, 0x287),
 ];
+/// The pad buttons' names (405b10: c8a680, 0x80 entries; "" none) and the ones the Esc menu takes from the LocKit
+/// (702250): (button, line).
+#[rustfmt::skip]
+pub const PAD_NAMES: [&str; 128] = [
+    "", "", "", "", "", "", "", "",
+    "", "", "", "X", "A", "B", "Y", "LB",
+    "RB", "LT", "RT", "Back", "Start", "LS", "RS", "Up",
+    "Right", "Down", "Left", "TouchPad", "Last", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+    "", "", "", "", "", "", "", "",
+];
+pub const PAD_NAME_LINES: [(u8, u16); 16] = [
+    (0x0b, 0x367),
+    (0x0c, 0x368),
+    (0x0d, 0x369),
+    (0x0e, 0x36a),
+    (0x0f, 0x36b),
+    (0x10, 0x36c),
+    (0x11, 0x36d),
+    (0x12, 0x36e),
+    (0x13, 0x36f),
+    (0x14, 0x370),
+    (0x15, 0x371),
+    (0x16, 0x372),
+    (0x17, 0x373),
+    (0x19, 0x375),
+    (0x1a, 0x376),
+    (0x18, 0x374),
+];
+/// The Esc menu's controller rows (c39ebc): the binding slot, the label line.
+pub const ESC_CONTROLLER: [(u8, u16); 14] = [
+    (0x0e, 0x278),
+    (0x0f, 0x279),
+    (0x10, 0x27a),
+    (0x11, 0x27b),
+    (0x12, 0x27c),
+    (0x13, 0x27d),
+    (0x14, 0x27e),
+    (0x15, 0x27f),
+    (0x16, 0x280),
+    (0x17, 0x281),
+    (0x18, 0x282),
+    (0x19, 0x283),
+    (0x1a, 0x284),
+    (0x1b, 0x285),
+];
 /// The key numbers' names (405af0: c8abe0, 0x80 entries; "" none).
 #[rustfmt::skip]
 pub const KEY_NAMES: [&str; 128] = [

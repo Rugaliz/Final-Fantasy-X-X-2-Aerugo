@@ -199,12 +199,13 @@ fn has_list(p: u32) -> bool {
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32, Parts); 5] = [
+const LISTS: [(u32, &str, f32, Parts); 6] = [
     (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0, Parts::LIST),
     (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0, Parts::LIST),
     (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0, Parts::LIST),
     (page::VIDEO, "escScreen.videoPage.body.itemList", 360.0, Parts::LIST),
     (page::KEYBOARD, "escScreen.keyboardPage.body.keylist", 302.0, KEY_LIST),
+    (page::CONTROLLER, "escScreen.controllerPage.body.keylist", 302.0, KEY_LIST),
 ];
 /// KeyBindingList's parts.
 const KEY_LIST: Parts = Parts { items: "thelistitems", mask: "thelistmask", list_box: "thelistframe" };

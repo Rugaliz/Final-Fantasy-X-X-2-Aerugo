@@ -235,12 +235,8 @@ impl Viewer {
     }
 
     /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
-    pub fn set_keys(
-        &mut self,
-        keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>,
-        swap: bool,
-    ) {
-        self.field.set_keys(keys, swap);
+    pub fn set_keys(&mut self, keys: &std::collections::HashSet<aerugo_platform::sdl3::keyboard::Scancode>) {
+        self.field.set_keys(keys);
     }
 
     /// The directions go to a menu now.

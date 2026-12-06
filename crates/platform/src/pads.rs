@@ -35,7 +35,11 @@ const HELD: f32 = 0.5;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PadState {
     pub connected: bool,
+    /// The game's pad word (the held buttons through the bindings: the app fills it from `held`).
     pub buttons: u32,
+    /// The buttons held, by the remaster's pad button numbers (bit n: 11 X, 12 A, 13 B, 14 Y, 15 LB, 16 RB, 17 LT,
+    /// 18 RT, 19 Back, 20 Start, 21 LS, 22 RS, 23 up, 24 right, 25 down, 26 left).
+    pub held: u32,
     /// The sticks, −1..1 (x right, y up).
     pub left: [f32; 2],
     pub right: [f32; 2],
@@ -50,7 +54,12 @@ impl PadState {
     }
 
     fn active(&self) -> bool {
-        self.buttons != 0 || self.left != [0.0; 2] || self.right != [0.0; 2]
+        self.held != 0 || self.left != [0.0; 2] || self.right != [0.0; 2]
+    }
+
+    /// The pad button numbers held.
+    pub fn held_numbers(&self) -> Vec<u8> {
+        (0..32).filter(|&n| self.held & (1 << n) != 0).collect()
     }
 }
 
@@ -117,8 +126,8 @@ impl Pads {
         }
     }
 
-    /// The state of the pad in use. `swap`: the right face button confirms and the bottom one cancels.
-    pub fn state(&mut self, swap: bool) -> PadState {
+    /// The state of the pad in use (its buttons held; the pad word is the bindings' to make).
+    pub fn state(&mut self) -> PadState {
         for (p, first) in self.open.iter().zip(self.first_axes.iter_mut()) {
             if first.is_some_and(|a| a != axes(p)) {
                 *first = None;
@@ -129,7 +138,7 @@ impl Pads {
             .iter()
             .zip(&self.first_axes)
             .map(|(p, first)| {
-                let mut s = read(p, swap);
+                let mut s = read(p);
                 if first.is_some() {
                     (s.left, s.right) = ([0.0; 2], [0.0; 2]);
                 }
@@ -163,33 +172,33 @@ fn axes(p: &Gamepad) -> [i16; 4] {
     [Axis::LeftX, Axis::LeftY, Axis::RightX, Axis::RightY].map(|a| p.axis(a))
 }
 
-fn read(p: &Gamepad, swap: bool) -> PadState {
-    let (confirm, cancel) = if swap { (Button::East, Button::South) } else { (Button::South, Button::East) };
+fn read(p: &Gamepad) -> PadState {
     let buttons = [
-        (Button::LeftShoulder, bit::L1),
-        (Button::RightShoulder, bit::R1),
-        (Button::North, bit::TRIANGLE),
-        (confirm, bit::CONFIRM),
-        (cancel, bit::CANCEL),
-        (Button::West, bit::SQUARE),
-        (Button::Back, bit::SELECT),
-        (Button::LeftStick, bit::L3),
-        (Button::RightStick, bit::R3),
-        (Button::Start, bit::START),
-        (Button::DPadUp, bit::UP),
-        (Button::DPadRight, bit::RIGHT),
-        (Button::DPadDown, bit::DOWN),
-        (Button::DPadLeft, bit::LEFT),
+        (Button::West, 11),
+        (Button::South, 12),
+        (Button::East, 13),
+        (Button::North, 14),
+        (Button::LeftShoulder, 15),
+        (Button::RightShoulder, 16),
+        (Button::Back, 19),
+        (Button::Start, 20),
+        (Button::LeftStick, 21),
+        (Button::RightStick, 22),
+        (Button::DPadUp, 23),
+        (Button::DPadRight, 24),
+        (Button::DPadDown, 25),
+        (Button::DPadLeft, 26),
     ];
-    let mut word = buttons.into_iter().filter(|b| p.button(b.0)).fold(0, |w, b| w | b.1);
-    for (axis, b) in [(Axis::TriggerLeft, bit::L2), (Axis::TriggerRight, bit::R2)] {
+    let mut held = buttons.into_iter().filter(|b| p.button(b.0)).fold(0u32, |w, b| w | 1 << b.1);
+    for (axis, n) in [(Axis::TriggerLeft, 17), (Axis::TriggerRight, 18)] {
         if f32::from(p.axis(axis)) / 32767.0 > HELD {
-            word |= b;
+            held |= 1 << n;
         }
     }
     PadState {
         connected: true,
-        buttons: word,
+        buttons: 0,
+        held,
         left: stick(p.axis(Axis::LeftX), p.axis(Axis::LeftY)),
         right: stick(p.axis(Axis::RightX), p.axis(Axis::RightY)),
     }

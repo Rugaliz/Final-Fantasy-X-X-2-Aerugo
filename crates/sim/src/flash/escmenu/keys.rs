@@ -21,6 +21,8 @@ pub(super) struct KeyRow {
     pub editing_text: String,
     pub right: bool,
     pub editing: bool,
+    /// Two buttons (KeyboardBindingItem) or one (ControllerBindingItem).
+    pub pair: bool,
 }
 
 impl EscView {
@@ -126,11 +128,68 @@ impl EscView {
             editing_text: editing.to_owned(),
             right: false,
             editing: false,
+            pair: true,
         });
         self.with_list(p, |l, root, m| l.add(root, m, &id, row, text_h, false));
         let k = self.keys.len() - 1;
         self.key_button(k, false, Some(values[0]), Some(false));
         self.key_button(k, true, Some(values[1]), Some(false));
+    }
+
+    /// addControllerPageItem(index, class, label, button, editing text, default): a "controllerBindingItem" row
+    /// (ControllerBindingItem.onLoaded: as the keyboard's with one button; its line count (text height + 10) / a
+    /// line's height).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_controller_page_item(
+        &mut self,
+        p: u32,
+        index: i32,
+        class: &str,
+        label: &str,
+        value: &str,
+        editing: &str,
+        default: &str,
+    ) {
+        let m = self.movie();
+        let Some(mut row) = Node::of_class(&m, class) else {
+            log::error!("GAP: the Esc menu's movie has no {class}");
+            return;
+        };
+        scripts(&m, &mut row);
+        if let Some(h) = row.child_mut("selectionHighlightMC") {
+            h.visible = false;
+        }
+        let single = row.path("displayLabel.textField.textFrame").map_or(1.0, |f| f.height(&m)).max(1.0);
+        let text_h = row
+            .child_mut("displayLabel")
+            .map_or(0.0, |h| self.set_holder_text(h, label, None, Some(LABEL_SIZE)));
+        let lines = ((text_h + 10.0) / single).trunc();
+        if let Some(h) = row.child_mut("selectionHighlightMC") {
+            h.set_height(&m, text_h + lines);
+        }
+        if let Some(c) = row.child_mut("clickArea") {
+            c.set_height(&m, text_h + lines);
+        }
+        let button_h = row.child("displayButton").map_or(0.0, |b| b.height(&m));
+        if let Some(b) = row.child_mut("displayButton") {
+            b.set_y((text_h - button_h) / 2.0);
+        }
+        let id = index.to_string();
+        self.keys.retain(|r| !(r.page == p && r.id == id));
+        self.keys.push(KeyRow {
+            page: p,
+            id: id.clone(),
+            values: [value.to_owned(), String::new()],
+            init: [value.to_owned(), String::new()],
+            defaults: [default.to_owned(), String::new()],
+            editing_text: editing.to_owned(),
+            right: false,
+            editing: false,
+            pair: false,
+        });
+        self.with_list(p, |l, root, m| l.add(root, m, &id, row, text_h, false));
+        let k = self.keys.len() - 1;
+        self.key_button(k, false, Some(value), Some(false));
     }
 
     /// onReceiveFocus: the highlight, the current button focused.
@@ -146,11 +205,16 @@ impl EscView {
         self.key_highlight(k, false);
         let v = self.keys[k].values.clone();
         self.key_button(k, false, Some(&v[0]), Some(false));
-        self.key_button(k, true, Some(&v[1]), Some(false));
+        if self.keys[k].pair {
+            self.key_button(k, true, Some(&v[1]), Some(false));
+        }
     }
 
     /// leftItem / rightItem: that button current and focused, the other let go with its value.
     pub(super) fn key_side(&mut self, k: usize, right: bool) {
+        if !self.keys[k].pair {
+            return;
+        }
         self.keys[k].right = right;
         self.keys[k].editing = false;
         self.key_button(k, right, None, Some(true));
@@ -175,7 +239,9 @@ impl EscView {
             }
             if let Some(k) = self.focused_key(p) {
                 self.key_receive(k);
-                self.key_side(k, right);
+                if self.keys[k].pair {
+                    self.key_side(k, right);
+                }
             }
         }
         Some(moved)
@@ -252,7 +318,9 @@ impl EscView {
             self.keys[k].values = self.keys[k].init.clone();
             let v = self.keys[k].values.clone();
             self.key_button(k, false, Some(&v[0]), None);
-            self.key_button(k, true, Some(&v[1]), None);
+            if self.keys[k].pair {
+                self.key_button(k, true, Some(&v[1]), None);
+            }
         }
     }
 
@@ -268,7 +336,9 @@ impl EscView {
             self.keys[k].values = self.keys[k].defaults.clone();
             let v = self.keys[k].values.clone();
             self.key_button(k, false, Some(&v[0]), None);
-            self.key_button(k, true, Some(&v[1]), None);
+            if self.keys[k].pair {
+                self.key_button(k, true, Some(&v[1]), None);
+            }
         }
     }
 
@@ -278,7 +348,10 @@ impl EscView {
         l.rows
             .iter()
             .filter_map(|r| self.key_row(p, &r.id))
-            .map(|k| format!("{}\n{}", self.keys[k].values[0], self.keys[k].values[1]))
+            .map(|k| {
+                let r = &self.keys[k];
+                if r.pair { format!("{}\n{}", r.values[0], r.values[1]) } else { r.values[0].clone() }
+            })
             .collect()
     }
 }
