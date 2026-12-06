@@ -327,6 +327,8 @@ pub enum MessageCall {
         al_bhed: bool,
     },
     Close(usize),
+    /// 8ab7b0: every window's frame and text that are on begin to close (the battle's end).
+    CloseAll,
 }
 
 /// One read cue entry (7ad3f0's arguments: the kind, the slot, the other slot, the file, the process).

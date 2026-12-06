@@ -152,8 +152,9 @@ pub struct BattleGlobals {
     pub forced_roll: u32,
     /// The move-away state 7a8f20 clears (DAT 11363c0..11363e4).
     pub away_state: [u32; 10],
-    /// The shout state (DAT c022; 7081 waits for 1).
-    pub shout_state: u8,
+    /// The battle has begun to run (DAT c022: 1 from the start's step into the running phase, 783020; 7081 waits
+    /// for it, the overdrive modes' learning needs it).
+    pub running_started: u8,
     /// The record whose command the cue last read (DAT c9e2, MsBtlReadManage; −1 at the start).
     pub last_read: u8,
     /// The battle voice's id (DAT c8f0, MsVoiceSetID).
@@ -351,7 +352,7 @@ impl Default for BattleGlobals {
             item_in_use: 0,
             forced_roll: 0,
             away_state: [0; 10],
-            shout_state: 0,
+            running_started: 0,
             last_read: 0xff,
             voice_id: 0,
             target_display: false,

@@ -502,8 +502,8 @@ pub struct Globals {
     /// The save menu's counter (the save menu's set-up resets it to 0; each save adds one and writes it into the file's
     /// header, capped at 0x80000000).
     pub save_counter: u32,
-    /// The text reveal speeds (0259; the message reveal reads entry 0): zero at boot (BSS), kept across
-    /// events.
+    /// The text reveal speeds (0259; the message reveal reads entry 0): both 2.0 from the event system's start
+    /// (86d6d0, from Sg_MainInit, once), kept across events.
     pub reveal_speed: [f32; 2],
 }
 
@@ -516,7 +516,7 @@ impl Default for Globals {
             save_read_arg: 0,
             colour_mul: [1.0; 4],
             colour_add: [0.0; 4],
-            reveal_speed: [0.0; 2],
+            reveal_speed: [2.0; 2],
             save_counter: 0,
         }
     }
@@ -2072,6 +2072,20 @@ impl FieldState {
         let a = self.actors.get_mut(w)?;
         let r = a.player.as_mut()?.set_motion(groups, model, relations, id);
         a.motion = Some(id);
+        // 837ac0's marks on the body: a motion found and set waits for the motion waits (+0x736 = 1) and plays
+        // as many times as its data says (+0x737 = 0xff, +0x738 = 0); one not found leaves +0x736 clear (the same
+        // motion again changes nothing).
+        if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
+            match r {
+                motion_engine::SetMotion::Set => {
+                    ch.set_u8(0x736, 1);
+                    ch.set_u8(0x737, 0xff);
+                    ch.set_u8(0x738, 0);
+                }
+                motion_engine::SetMotion::Missing => ch.set_u8(0x736, 0),
+                motion_engine::SetMotion::Same => {}
+            }
+        }
         Some(r)
     }
 
@@ -5020,6 +5034,12 @@ impl FieldState {
             MessageCall::Subtitle { window, text, al_bhed } => {
                 (window, text, 4, [0x100, 0x1c0], 1, if al_bhed { 0x6002 } else { 0x2002 })
             }
+            MessageCall::CloseAll => {
+                for w in 0..self.windows.len() {
+                    msg_to::close_frame_and_text(self, w);
+                }
+                return;
+            }
             MessageCall::Close(w) => {
                 if let Some(win) = self.windows.get_mut(w) {
                     win.atel_state = 2;
@@ -7128,7 +7148,9 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         );
     }
-    // A motion over a frame range (motion, a value not used here, plays, first frame, last frame or −1).
+    // A motion over a frame range (motion, a value Ch_MotionSetLow2 does not read, plays, first frame, last frame or
+    // −1): 8373e0 stops the body's motion, and when the motion is found starts it and marks the body (+0x736 the
+    // waits 5003 / 501e hold on, +0x738).
     n.register(
         0x501A,
         Native::result(|g, c| {
@@ -7141,10 +7163,16 @@ pub fn register(n: &mut Natives<FieldState>) {
             if let Some(model) = g.actors.get(w).and_then(|a| a.model) {
                 let groups = &g.motion_groups;
                 let relations = g.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
-                if let Some(p) = g.actors[w].player.as_mut() {
-                    p.play_range(groups, model, relations, motion, loops as i16, start, end, false, false);
-                }
+                let started = g.actors[w].player.as_mut().is_some_and(|p| {
+                    p.play_range(groups, model, relations, motion, loops as i16, start, end, false, false)
+                });
                 g.actors[w].motion = Some(motion);
+                if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
+                    ch.set_u8(0x736, u8::from(started));
+                    if started {
+                        ch.set_u8(0x738, 1);
+                    }
+                }
             }
             Value::Int(0)
         }),

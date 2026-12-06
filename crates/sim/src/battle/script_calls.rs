@@ -985,12 +985,12 @@ pub fn register(n: &mut Natives<Battle>) {
             })
         }),
     );
-    // 7081: wait for the shout state (DAT c022) to be 1.
+    // 7081: wait until the battle has begun to run (DAT c022 1).
     n.register(
         0x7081,
         Native {
             init: None,
-            wait: Some(|b, _| if b.globals.shout_state == 1 { 5 } else { 0 }),
+            wait: Some(|b, _| if b.globals.running_started == 1 { 5 } else { 0 }),
             result: None,
         },
     );

@@ -518,6 +518,20 @@ pub fn close(g: &mut FieldState, w: usize) {
     }
 }
 
+/// The frame's and the text's closing, whatever the script side's state (906ba0 / 8b5810: each that is on goes to
+/// its state 3 and that handler).
+pub fn close_frame_and_text(g: &mut FieldState, w: usize) {
+    let to = &mut g.windows[w].to;
+    if to.frame.on {
+        to.frame.state = 3;
+        to.frame.step = FrameStep::Close;
+    }
+    if to.text.on {
+        to.text.phase = 3;
+        to.text.step = TextStep::Closing;
+    }
+}
+
 /// The confirm button in the pressed word (the other talk button is 0x80, which only starts talks).
 const CONFIRM: u32 = 0x20;
 

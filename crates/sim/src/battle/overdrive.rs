@@ -547,12 +547,12 @@ pub fn tidus_learn(b: &mut Battle, save: &mut [u8], slot: u8) {
     }
 }
 
-/// MsLimitTypeProcess (each battle frame, no event running, the announcement flag set, no effect running
+/// MsLimitTypeProcess (each battle frame, no event running, the battle running (c022), the announcement flag set, no effect running
 /// (+0xdf0)): each front-line character learns the overdrive modes whose counts reached 0 (save record +0x88;
 /// their message 7 cued); then Tidus's technique (message 6) is learned (MsSetSaveCommand: the save's bit,
 /// his command lists again), each once its message has room in the cue.
 pub fn learning(b: &mut Battle, save: &mut [u8]) {
-    if b.globals.event_running != 0 || !b.globals.mode_learned {
+    if b.globals.event_running != 0 || b.globals.running_started != 1 || !b.globals.mode_learned {
         return;
     }
     if (0..r::FULL_SLOTS).any(|s| b.records.get(s).u8_at(0xdf0) != 0) {

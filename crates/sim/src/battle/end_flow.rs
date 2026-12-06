@@ -105,6 +105,8 @@ fn both_spaces(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
 
 /// Read step 0x16, done: the battle's start entry (5) in both spaces, then event 0x7c.
 pub fn started(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
+    // 783020's step into the running phase: the battle has begun to run (DAT c022).
+    b.globals.running_started = 1;
     both_spaces(scripts, b, globals, 5);
     if scripts::request(scripts, b, 0, None, 0x7c).is_none() {
         log::trace!("battle entry 0x7c: no script has it");
@@ -229,13 +231,13 @@ fn aeon_lost(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>
     }
 }
 
-/// MsVoiceStanby 0x18: no battle event running and the sounds idle: the battle menu's windows close (8ab7b0,
-/// the menu's), then the outcome picks what follows.
+/// MsVoiceStanby 0x18: no battle event running and the sounds idle: the message windows close (8ab7b0), then the
+/// outcome picks what follows.
 fn end_event(b: &mut Battle) {
     if b.globals.event_running != 0 || !sounds_and_messages_idle(b) {
         return;
     }
-    super::natives::gap_once(b, "the battle menu's windows at the end (8ab7b0) are the menu's");
+    b.message_calls.push(super::MessageCall::CloseAll);
     let mode = b.globals.return_mode;
     let g = &mut b.globals;
     match g.end_result {

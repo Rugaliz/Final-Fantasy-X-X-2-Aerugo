@@ -91,12 +91,13 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         b.globals.positions_wait = false;
         log::trace!("battle: 795c40's places are not modelled");
     }
+    // 790c10: the settle wait counts down every battle frame, whatever the battle's phase (the end's check waits
+    // on it too).
+    b.globals.settle_frames = b.globals.settle_frames.saturating_sub(1);
     // 790fb0 runs only while the battle runs (a8e0 1).
     if b.globals.end_state != super::end_flow::phase::RUNNING {
         return None;
     }
-    // 790c10: the settle wait counts down.
-    b.globals.settle_frames = b.globals.settle_frames.saturating_sub(1);
     // 791190: nothing while the frame is held (a settle wait, a battle event, a stone, ...); 790fb0 itself
     // waits while the turn order is held or inputs wait.
     if !super::end_flow::frame_free(b) || b.turns.held || !b.turns.input_cue.is_empty() {
