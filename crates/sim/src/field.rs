@@ -1308,6 +1308,11 @@ pub struct FieldState {
     /// menu's gate lets it).
     pub main_menu: Option<Box<crate::main_menu::MainMenu>>,
     pub main_menu_asked: bool,
+    /// The help screens (menu kind 0x400000, module 0xb) while up: the sphere monitor, the pad as its menu reads
+    /// it, and what its frame shows.
+    pub help: Option<Box<crate::smonitor::SMonitor>>,
+    pub help_pad: crate::battle::menu::MenuPad,
+    pub help_shown: Vec<crate::smonitor::Shown>,
     /// The pause (Start) and what it tells its movie.
     pub pause: pause::Pause,
     /// While a save or load menu is up: each step's pad as the menus read it (the host's save screen takes them,
@@ -2635,6 +2640,9 @@ pub mod menu_mode {
     pub const WEAPON_SHOP: u32 = 0x4004_0000;
     /// The name entry of who `n` is (8aa780 kind 0x80000: module 0xe).
     pub const NAME_ENTRY: u32 = 0x4008_0000;
+    /// The help screens (8aa780 kind 0x400000: module 0xb, 770430 with the low byte's kind (3 the sphere
+    /// monitor) and bit 0x8000 (775ce0: back to the page kept)).
+    pub const HELP: u32 = 0x4040_0000;
     /// The battle's results screen (menu module 0x11), asked for at a battle's end.
     pub const RESULTS: u32 = 0x4001_0002;
     /// The kind of a mode (its high half).
@@ -3867,6 +3875,8 @@ impl Event {
             self.state.screen.frame();
             if results {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
+            } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::HELP) {
+                self.help_step(menu_held, (window_pad.0 & 0xffff) as u16);
             } else if self
                 .state
                 .menu
@@ -4733,6 +4743,65 @@ impl Event {
 
     /// A frame of the main menu: it opens on its first (TkMenuStart(0)), and when it has ended the field takes the
     /// frames again (AtelRecoverFromMenuCallback: the save's kept place cleared).
+    /// A frame of the help screens (module 0xb: 76f470's step and 76f850's draw). They open on the first
+    /// (770430: the files of the kind); their exit leaves its mode and value for 01fb / 01fa
+    /// (TOMenuHelpSetExtMode) and closes them (TOMenuTermHelp: sound 0x6c).
+    fn help_step(&mut self, held: u16, pressed: u16) {
+        let Some(mode) = self.state.menu.map(|m| m.mode) else { return };
+        if self.state.help.is_none() {
+            let language = self.state.language_type.unwrap_or_else(|| {
+                log::error!("GAP: the language type is unknown; the help screens read US English's files");
+                1
+            });
+            let opened = match (mode & 0xff, self.state.vfs.as_ref()) {
+                (3, Some(vfs)) => crate::smonitor::SMonitor::open(vfs, language),
+                (3, None) => Err("no game files".to_owned()),
+                (kind, _) => Err(format!("help kind {kind} (770430) is not ported")),
+            };
+            match opened {
+                Ok(mut s) => {
+                    if mode & 0x8000 != 0 {
+                        s.resume();
+                    }
+                    self.state.help = Some(Box::new(s));
+                    self.state.help_pad = Default::default();
+                }
+                Err(e) => {
+                    log::error!("GAP: help menu {mode:#010x}: {e}; it closes");
+                    self.state.menu = None;
+                    self.state.menu_result = 0;
+                    return;
+                }
+            }
+        }
+        self.state.help_pad.read(held, pressed, 1.0 / 30.0);
+        let pad = &self.state.help_pad;
+        let input = crate::smonitor::Input { held: pad.held, trigger: pad.pressed, repeat: pad.repeat };
+        let tables = self.state.battle_tables.clone();
+        let ctx = crate::smonitor::Context {
+            save: &self.vm.memory.global[0],
+            monsters: tables.as_deref().map_or(&[], |t| &t.monsters[..]),
+        };
+        let Some(help) = self.state.help.as_mut() else { return };
+        help.step(input, &ctx, 1.0 / 30.0);
+        self.state.help_shown = help.draw(&ctx);
+        for ask in std::mem::take(&mut help.asks) {
+            match ask {
+                crate::smonitor::Ask::Sound(n) => self.state.sound.play_simple_pub(n | i32::MIN, 0x3f, 0x7f),
+                crate::smonitor::Ask::Exit { mode, value } => {
+                    self.state.menu_exit_value = mode;
+                    self.state.globals.menu_value_fa = value;
+                    self.state.sound.play_simple_pub(0x6c | i32::MIN, 0x3f, 0x7f);
+                    self.state.help = None;
+                    self.state.help_shown.clear();
+                    self.state.menu = None;
+                    self.state.menu_result = 0;
+                    return;
+                }
+            }
+        }
+    }
+
     fn main_menu_step(&mut self, held: u16, pressed: u16) {
         let commands_off = self.state.workers.sys.menu_commands_off;
         // The engine's state the grid's effects share (lent for the step, taken back after): the random

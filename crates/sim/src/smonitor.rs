@@ -235,6 +235,15 @@ impl SMonitor {
         Ok(s)
     }
 
+    /// 775ce0 (opened with bit 0x8000): back to the object kept ([112a0a0]). The PC keeps the page less the
+    /// project's address there (76f470, 776110) and adds the new project's back, which names no object: none is
+    /// current, page 0 (reset) shows, as a fresh start without a marked object.
+    pub fn resume(&mut self) {
+        self.page = 0;
+        self.current = None;
+        self.reset_page();
+    }
+
     pub fn new(project: Vec<u8>, texts: Vec<u8>) -> SMonitor {
         let mut s = SMonitor {
             project,
@@ -1079,6 +1088,21 @@ pub struct TextRun {
     pub number: Option<(u8, i32)>,
     pub small_numbers: bool,
     pub window: bool,
+}
+
+/// The sprite sheet (texture 0x2f04: 67cf39's file by the language type; none for 6–8).
+pub fn sheet_path(language_type: u32) -> Option<&'static str> {
+    Some(match language_type {
+        0 => "ffx_data/gamedata/ps3data/help/s_monitor/d3d11/0.dds.phyre",
+        1 => "ffx_data/gamedata/ps3data/help_us/s_monitor/d3d11/0.dds.phyre",
+        2 => "ffx_data/gamedata/ps3data/help_fr/s_monitor/d3d11/0.dds.phyre",
+        3 => "ffx_data/gamedata/ps3data/help_es/s_monitor/d3d11/0.dds.phyre",
+        4 => "ffx_data/gamedata/ps3data/help_de/s_monitor/d3d11/0.dds.phyre",
+        5 => "ffx_data/gamedata/ps3data/help_it/s_monitor/d3d11/0.dds.phyre",
+        9 => "ffx_data/gamedata/ps3data/help_kr/s_monitor/d3d11/0.dds.phyre",
+        10 => "ffx_data/gamedata/ps3data/help_ch/s_monitor/d3d11/0.dds.phyre",
+        _ => return None,
+    })
 }
 
 /// 775820 (module 0xb): a help picture's size by the page and the picture (the others keep the object's own).

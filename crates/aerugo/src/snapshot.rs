@@ -116,6 +116,8 @@ pub struct Layer2dSnapshot {
     pub language_type: u32,
     /// The results screen after one.
     pub results: Option<Box<aerugo_sim::results::ResultsView>>,
+    /// The help screens' frame while they are up.
+    pub help: Option<Vec<aerugo_sim::smonitor::Shown>>,
 }
 
 impl Layer2dSnapshot {
@@ -189,6 +191,7 @@ impl Layer2dSnapshot {
                 ))
             }),
             language_type: st.language_type.unwrap_or(1),
+            help: st.help.is_some().then(|| st.help_shown.clone()),
             results: st.results.as_ref().and_then(|r| {
                 let (tables, items) = (st.battle_tables.as_ref()?, st.items.as_ref()?);
                 Some(Box::new(r.view(tables, items, image)))

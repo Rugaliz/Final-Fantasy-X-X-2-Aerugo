@@ -1373,12 +1373,13 @@ impl FieldView {
             Some(mode) => self.save_screen_frame(vfs, mode),
             None => self.save_screen = None,
         }
-        // (The main menu, the results, the shops, the name entry and the save screen are the game's own screens; the
-        // others stand-ins.)
+        // (The main menu, the results, the shops, the name entry, the help screens and the save screen are the game's
+        // own screens; the others stand-ins.)
         if let Some(mode) = host.open_menu.filter(|&m| {
             !menu_mode::is_results(m)
                 && m != menu_mode::MAIN
                 && !menu_mode::is_module_alone(m)
+                && menu_mode::kind(m) != menu_mode::HELP
                 && save_mode != Some(m)
         }) {
             self.menu_window(ui, mode);
@@ -2642,7 +2643,43 @@ fn message_canvas(
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
         aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
     }
+    if let Some(help) = &layer2d.help {
+        let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
+        help_draw(&mut canvas, help, font, layer2d.language_type);
+    }
     (canvas, drawn)
+}
+
+/// The help screens' frame (76f850's draws, in order): texts (8e52e0), the sprite sheet's cells (774cb0 through
+/// 63eee0), the help pictures (774520: the file whole, less 0.002 of it at the right and bottom).
+fn help_draw(
+    canvas: &mut aerugo_sim::ui2d::Canvas,
+    shown: &[aerugo_sim::smonitor::Shown],
+    font: aerugo_sim::menu_text::MenuFont,
+    language_type: u32,
+) {
+    use aerugo_sim::smonitor::Shown;
+    use aerugo_sim::ui2d::Image;
+    let sheet = aerugo_sim::smonitor::sheet_path(language_type);
+    for s in shown {
+        match s {
+            Shown::Text { bytes, at } => font.help_text(canvas, bytes, *at),
+            Shown::Sprite { corners: [x0, y0, x1, y1], uv, rgba } => {
+                let Some(sheet) = sheet else {
+                    log::error!("GAP: no help sprite sheet for language type {language_type}");
+                    continue;
+                };
+                let colour = u32::from_le_bytes(*rgba);
+                canvas.image_box(Image::Asset(sheet.into()), *x0, *y0, x1 - x0, y1 - y0, *uv, colour, colour);
+            }
+            Shown::Picture { rect: [x, y, w, h], path } => {
+                let uv = [0.0, 0.0, 1.0 - 0.002, 1.0 - 0.002];
+                canvas.image_box(Image::Asset(path.clone()), *x, *y, *w, *h, uv, 0x8080_8080, 0x8080_8080);
+            }
+            Shown::Number { .. } => log::error!("GAP: a help text's number (TOAdpValueFontMClutRight) is not drawn"),
+        }
+    }
+    canvas.finish();
 }
 
 /// The remaster's save files in a folder (`ffx_NNN`, the checksum checked), in file order.
