@@ -1004,6 +1004,13 @@ pub const ESC_KEYS: [(bool, u32, &str); 6] = [
 /// The Esc menu's stick directions (c33f20): (id, axis 0 x / 1 y, sign, the movie's call).
 pub const ESC_STICK: [(u32, u32, f32, &str); 4] =
     [(3, 0, -1.0, "leftItem"), (4, 0, 1.0, "rightItem"), (1, 1, -1.0, "prevItem"), (2, 1, 1.0, "nextItem")];
+/// The Esc menu's audio rows (c39628): index, label line, default, settings slot, the movie's preview call.
+pub const ESC_AUDIO: [(u32, u16, i32, u32, &str); 4] = [
+    (0, 0x22f, 100, 5, "onMasterVolumeChanged"),
+    (1, 0x229, 100, 6, "onVoiceVolumeChanged"),
+    (2, 0x22b, 100, 7, "onMusicVolumeChanged"),
+    (3, 0x22d, 100, 8, "onSfxVolumeChanged"),
+];
 /// The key numbers' names (405af0: c8abe0, 0x80 entries; "" none).
 #[rustfmt::skip]
 pub const KEY_NAMES: [&str; 128] = [

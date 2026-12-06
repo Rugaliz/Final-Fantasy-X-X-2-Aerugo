@@ -137,6 +137,9 @@ pub struct FieldView {
     pause_screen_due: bool,
     /// The Esc menu (the remaster's, on the game screen) and the input word it saw last frame.
     esc_menu: Option<aerugo_sim::escmenu::EscMenu>,
+    /// The app's settings as the Esc menu's settings words (its volumes …), and the words it changed.
+    pub esc_settings: Vec<i32>,
+    setting_changes: Vec<(usize, i32)>,
     esc_held_before: u32,
     /// `AERUGO_ESC`: Escape pressed at these seconds of wall time (runs with nobody at the keyboard), and the time
     /// looked at last.
@@ -404,6 +407,8 @@ impl FieldView {
             pause_screen: None,
             pause_screen_due: true,
             esc_menu: None,
+            esc_settings: Vec::new(),
+            setting_changes: Vec::new(),
             esc_held_before: 0,
             esc_script: std::env::var("AERUGO_ESC")
                 .unwrap_or_default()
@@ -511,6 +516,11 @@ impl FieldView {
 
     pub fn take_quit(&mut self) -> bool {
         std::mem::take(&mut self.quit)
+    }
+
+    /// The settings words the Esc menu changed (word, value), for the app's settings.
+    pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {
+        std::mem::take(&mut self.setting_changes)
     }
 
     pub fn close(&mut self, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
@@ -982,6 +992,7 @@ impl FieldView {
                     self.pause_menu = false;
                     self.quit = true;
                 }
+                EscAsk::Setting(n, v) => self.setting_changes.push((n, v)),
                 EscAsk::ChangeParameter(k) => {
                     if let Some(s) = &self.session {
                         s.event().esc_change_parameter(k);
@@ -1028,7 +1039,7 @@ impl FieldView {
         }
         if self.game && self.pause_screen.is_none() && std::mem::take(&mut self.pause_screen_due) {
             self.pause_screen = super::opening::pause_screen(vfs);
-            self.esc_menu = super::opening::esc_menu(vfs, self.lang);
+            self.esc_menu = super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone());
         }
         // The opening's last frame (Finish called) has been drawn: the game's steps begin.
         if self.opening.as_ref().is_some_and(|o| o.finished) {

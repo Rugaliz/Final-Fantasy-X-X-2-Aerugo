@@ -59,6 +59,10 @@ pub enum Call {
     DefaultKey,
     /// EscMenuButtonClick([page, row]): a list row's button clicked.
     ButtonClick(u32, i32),
+    /// A row's own call (SpinnerWithBar's callBackFunc) with its new value.
+    External(String, i32),
+    /// ExitAudioMenu(how): 1 after a confirm, else 0.
+    ExitAudioMenu(i32),
 }
 
 /// The buttons EscPage keeps.
@@ -180,10 +184,35 @@ fn has_list(p: u32) -> bool {
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32); 2] = [
+const LISTS: [(u32, &str, f32); 3] = [
     (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0),
     (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0),
+    (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0),
 ];
+
+/// SpinnerWithBar: its range, the hold's first repeat.
+const BAR_MAX: i32 = 100;
+const BAR_REPEAT_AFTER_MS: f64 = 500.0;
+
+/// A SpinnerWithBar row (initValue, the value shown, initDefault, callBackFunc).
+#[derive(Debug, Clone, PartialEq)]
+struct BarRow {
+    page: u32,
+    id: String,
+    init_value: i32,
+    value: i32,
+    default: i32,
+    callback: String,
+}
+
+/// A bar's arrow held (SpinnerWithBar._currentTarget with its delay timer): the row, up or down, since (ms).
+#[derive(Debug, Clone, PartialEq)]
+struct BarHold {
+    page: u32,
+    id: String,
+    increase: bool,
+    since: f64,
+}
 const LIST_PADDINGS: Paddings = Paddings::with_mask_height(0.0);
 
 /// SpecialFeatureItem: its tips' width and size, its background with no tip, its height past its click area.
@@ -202,6 +231,11 @@ fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
         page::SPECIAL_FEATURE => |_, n, on| {
             if let Some(bg) = n.child_mut("bg") {
                 bg.visible = on;
+            }
+        },
+        page::AUDIO => |_, n, on| {
+            if let Some(h) = n.child_mut("selectionHighlightMC") {
+                h.visible = on;
             }
         },
         page::CHANGE_PARAMETER => |m, n, on| {
@@ -297,6 +331,10 @@ pub struct EscView {
     /// The pages' lists and the one the keys move in (currentList, by its page).
     lists: Vec<(u32, ListBox)>,
     current: Option<u32>,
+    /// The bar rows, the arrow held on one, the row the left / right keys hold (_focusTarget).
+    bars: Vec<BarRow>,
+    bar_hold: Option<BarHold>,
+    focus_target: Option<(u32, String)>,
     /// What the movie asked of the game since last taken.
     pub calls: Vec<Call>,
 }
@@ -338,6 +376,9 @@ impl EscView {
             gaps: Vec::new(),
             lists: Vec::new(),
             current: None,
+            bars: Vec::new(),
+            bar_hold: None,
+            focus_target: None,
             calls: Vec::new(),
         };
         // Main(): the mouse, the screen and the pop-ups hidden.
@@ -439,6 +480,133 @@ impl EscView {
         self.with_list(page::CHANGE_PARAMETER, |l, root, m| {
             l.add(root, m, &index.to_string(), row, SPINNER_BUTTON_HEIGHT, false);
         });
+    }
+
+    /// addAudioPageItem(index, class, label, value, default, call): a row of the class (the game's:
+    /// "spinnerWithBar"; SpinnerWithBar.onLoaded: its label, its value shown and on its bar, the highlight
+    /// hidden).
+    pub fn add_audio_page_item(
+        &mut self,
+        index: i32,
+        class: &str,
+        label: &str,
+        value: &str,
+        default: i32,
+        call: &str,
+    ) {
+        let m = self.movie();
+        let Some(mut row) = Node::of_class(&m, class) else {
+            log::error!("GAP: the Esc menu's movie has no {class}");
+            return;
+        };
+        scripts(&m, &mut row);
+        if let Some(h) = row.child_mut("selectionHighlightMC") {
+            h.visible = false;
+        }
+        if let Some(h) = row.child_mut("displayLabel") {
+            self.set_holder_text(h, label, None, None);
+        }
+        let id = index.to_string();
+        let v = value.parse().unwrap_or(0);
+        self.bars.retain(|b| !(b.page == page::AUDIO && b.id == id));
+        self.bars.push(BarRow {
+            page: page::AUDIO,
+            id: id.clone(),
+            init_value: v,
+            value: v,
+            default,
+            callback: call.to_owned(),
+        });
+        self.show_bar_value(&mut row, value, v);
+        self.with_list(page::AUDIO, |l, root, m| l.add(root, m, &id, row, SPINNER_BUTTON_HEIGHT, false));
+    }
+
+    /// A bar row's value shown: its text, its bar (Bar.setValue: frame value + 1).
+    fn show_bar_value(&self, row: &mut Node, text: &str, v: i32) {
+        let m = self.movie();
+        if let Some(h) = row.child_mut("displayValue") {
+            self.set_holder_text(h, text, None, None);
+        }
+        if let Some(b) = row.child_mut("barItem") {
+            b.goto(&m, v.max(0) as usize, false);
+        }
+    }
+
+    /// SpinnerWithBar.setValue: its call when the value changes, then the value shown.
+    fn bar_set_value(&mut self, p: u32, id: &str, v: i32) {
+        let Some(k) = self.bars.iter().position(|b| b.page == p && b.id == id) else { return };
+        if !self.bars[k].callback.is_empty() && self.bars[k].value != v {
+            self.calls.push(Call::External(self.bars[k].callback.clone(), v));
+        }
+        self.bars[k].value = v;
+        let Some(row) = self.lists.iter().position(|e| e.0 == p).and_then(|i| {
+            let r = self.lists[i].1.rows.iter().position(|r| r.id == id)?;
+            Some((i, r))
+        }) else {
+            return;
+        };
+        let l = std::mem::take(&mut self.lists[row.0].1);
+        if let Some(mut node) =
+            l.row_node(&mut self.root, row.1).map(|n| std::mem::replace(n, Node::empty("")))
+        {
+            self.show_bar_value(&mut node, &v.to_string(), v);
+            if let Some(n) = l.row_node(&mut self.root, row.1) {
+                *n = node;
+            }
+        }
+        self.lists[row.0].1 = l;
+    }
+
+    /// SpinnerWithBar.updateKeyDown: one step up or down within 0..100.
+    fn bar_step(&mut self, h: &BarHold) {
+        let Some(v) = self.bars.iter().find(|b| b.page == h.page && b.id == h.id).map(|b| b.value) else {
+            return;
+        };
+        if h.increase && v < BAR_MAX {
+            self.bar_set_value(h.page, &h.id, v + 1);
+        } else if !h.increase && v > 0 {
+            self.bar_set_value(h.page, &h.id, v - 1);
+        }
+    }
+
+    /// The rows' onRefresh (a bar row shows its initValue again; the others do nothing).
+    fn refresh_rows(&mut self, p: u32) {
+        let rows: Vec<(String, i32)> =
+            self.bars.iter().filter(|b| b.page == p).map(|b| (b.id.clone(), b.init_value)).collect();
+        for (id, v) in rows {
+            self.bar_set_value(p, &id, v);
+        }
+    }
+
+    /// The rows' onConfirm (a bar row keeps its value as its initValue).
+    fn confirm_rows(&mut self, p: u32) {
+        for b in self.bars.iter_mut().filter(|b| b.page == p) {
+            b.init_value = b.value;
+        }
+    }
+
+    /// onDefaultKey (the game's answer to the Default pop-up): the audio or video list's rows to their defaults
+    /// (setAsDefault: a default other than −1); Default focused again when the bar has the focus.
+    pub fn on_default_key(&mut self) {
+        if matches!(self.state, page::AUDIO | page::VIDEO) {
+            self.current = Some(self.state);
+        }
+        if let Some(p) = self.current {
+            let rows: Vec<(String, i32)> = self
+                .bars
+                .iter()
+                .filter(|b| b.page == p && b.default != -1)
+                .map(|b| (b.id.clone(), b.default))
+                .collect();
+            for (id, v) in rows {
+                self.bar_set_value(p, &id, v);
+            }
+        }
+        if self.control_bar_selected {
+            self.focus(Btn::DefaultSetting);
+            self.unfocus(Btn::Cancel);
+            self.unfocus(Btn::Confirm);
+        }
     }
 
     /// addSpecialFeaturePageItem(index, title, how to switch it on, tip, second tip line) → a
@@ -744,8 +912,25 @@ impl EscView {
                     self.calls.push(Call::ButtonClick(self.state, item));
                 }
             }
+            page::AUDIO => {}
             _ => self.list_gap(p),
         }
+    }
+
+    /// leftItem / rightItem on a bar row: the arrow held (onDecrease / onIncrease: one step now, then every
+    /// frame after 500 ms), the row kept as the key's target and the list let go until the key comes up
+    /// (keyUpCallBack), the click.
+    fn bar_arrow(&mut self, p: u32, increase: bool) {
+        if !self.list(p).is_some_and(|l| l.focused) {
+            return;
+        }
+        let Some(id) = self.list(p).and_then(|l| l.focus_id()).map(str::to_owned) else { return };
+        let hold = BarHold { page: p, id: id.clone(), increase, since: self.clock_ms };
+        self.bar_step(&hold);
+        self.bar_hold = Some(hold);
+        self.focus_target = Some((p, id));
+        self.current = None;
+        self.play_sound("click");
     }
 
     /// The focused row's id as a number (getFocus().getId().split("_")[1]).
@@ -841,6 +1026,7 @@ impl EscView {
             if ported.is_none() {
                 self.list_gap(to);
             }
+            self.refresh_rows(to);
         }
         if to != page::HOME && before != title {
             if let Some(n) = self.root.path_mut(SUB_TITLE) {
@@ -854,6 +1040,13 @@ impl EscView {
 
     pub fn key_up(&mut self) {
         self.pressed = None;
+        // The bar row the left / right key held: its keyUp (the hold ends, keyUpCallBack: its list current
+        // again).
+        if let Some((p, _)) = self.focus_target.take()
+            && self.bar_hold.take().is_some()
+        {
+            self.current = Some(p);
+        }
     }
 
     /// prevItem / nextItem: the direction held, its first step at once, then updateUpDownKey each frame.
@@ -1009,7 +1202,11 @@ impl EscView {
             return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_row_action(p, false);
+            if p == page::AUDIO {
+                self.bar_arrow(p, right);
+            } else {
+                self.list_row_action(p, false);
+            }
             return;
         }
         if !self.control_bar_selected {
@@ -1050,12 +1247,16 @@ impl EscView {
             return;
         }
         self.play_sound("cancel");
-        self.on_return();
+        self.on_return(0);
     }
 
-    fn on_return(&mut self) {
+    /// onReturn(how): leaving the audio page keeps its rows' values (onConfirm) and tells the game
+    /// (ExitAudioMenu); back to the page above.
+    fn on_return(&mut self, how: i32) {
         if self.state == page::AUDIO {
-            self.list_gap(page::AUDIO);
+            self.current = Some(page::AUDIO);
+            self.confirm_rows(page::AUDIO);
+            self.calls.push(Call::ExitAudioMenu(how));
         }
         self.show_page(self.state / 10);
     }
@@ -1263,6 +1464,12 @@ impl EscView {
         self.clock_ms += ms;
         if self.pressed.is_some() {
             self.update_up_down(true);
+        }
+        // A bar's arrow held: a step every frame once 500 ms have gone.
+        if let Some(h) = self.bar_hold.clone()
+            && self.clock_ms - h.since >= BAR_REPEAT_AFTER_MS
+        {
+            self.bar_step(&h);
         }
         let m = self.movie();
         self.root.advance(&m);

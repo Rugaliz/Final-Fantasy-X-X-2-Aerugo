@@ -171,6 +171,16 @@ impl Viewer {
         v
     }
 
+    /// The settings words the Esc menu starts from (its volumes: [`aerugo_sim::escmenu::setting`]), and the ones
+    /// it changed since.
+    pub fn set_esc_settings(&mut self, words: Vec<i32>) {
+        self.field.esc_settings = words;
+    }
+
+    pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {
+        self.field.take_setting_changes()
+    }
+
     /// The sound options.
     pub fn set_audio(&mut self, volumes: aerugo_audio::Volumes, japanese_voices: bool, original_music: bool) {
         if self.volumes != Some(volumes) {

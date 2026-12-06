@@ -7,8 +7,21 @@ use std::sync::Arc;
 use crate::flash::Movie;
 use crate::flash::escmenu::{Call, EscView};
 use crate::traced_tables::{
-    ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK, KEY_BINDINGS, KEY_NAMES,
+    ESC_AUDIO, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK, KEY_BINDINGS,
+    KEY_NAMES,
 };
+
+/// The settings object's words the menu reads and writes ([22fb504]: word n at +4n): 4 the mute, 5 the master
+/// volume, 6 the voices', 7 the music's, 8 the sound effects' (0–100).
+pub mod setting {
+    pub const MUTE: usize = 4;
+    pub const MASTER: usize = 5;
+    pub const VOICE: usize = 6;
+    pub const MUSIC: usize = 7;
+    pub const SFX: usize = 8;
+    /// The words kept (up to the key bindings at +0x60).
+    pub const COUNT: usize = 0x18;
+}
 
 /// The help texts' wait (68e560: the text is set five updates later).
 const HELP_DELAY: i32 = 5;
@@ -80,6 +93,9 @@ pub enum EscAsk {
     /// A change parameter confirmed (6fc970): 0 every item, 99 of each (7849d0); 1 achievements 0x19 and 0x18,
     /// every command learned (MsDebugFullCommand); 2 the most gil (MsDebugFullGill).
     ChangeParameter(i32),
+    /// A settings word changed (402a00) and, for a volume, heard at once (the preview's iMusicTempoDirect 0x42
+    /// master, 0x43 music, 0x44 voice, 0x45 sound effects).
+    Setting(usize, i32),
 }
 
 /// The pop-up waiting for an answer and what its yes does.
@@ -88,6 +104,8 @@ enum Pending {
     Quit,
     /// A change parameters row's button (6fc970 with the row).
     Parameter(i32),
+    /// Default's question (68f6b0: yes → the movie's onDefaultKey).
+    Default,
 }
 
 #[derive(Debug)]
@@ -110,11 +128,18 @@ pub struct EscMenu {
     pub asks: Vec<EscAsk>,
     /// The game as the last update read it (what the movie's calls, answered in the update, read).
     game: EscGame,
+    /// The settings object's words ([`setting`]).
+    settings: Vec<i32>,
 }
 
 impl EscMenu {
     /// FFEscMenu::FFEscMenu: the movie, its pages' texts (`lockit`: the LocKit's lines as read).
-    pub fn new(movie: Arc<Movie>, language_type: u32, lockit: Vec<String>) -> Option<EscMenu> {
+    pub fn new(
+        movie: Arc<Movie>,
+        language_type: u32,
+        lockit: Vec<String>,
+        settings: Vec<i32>,
+    ) -> Option<EscMenu> {
         let view = EscView::new(movie, language_type)?;
         let mut m = EscMenu {
             view,
@@ -129,8 +154,10 @@ impl EscMenu {
             stick: 0,
             asks: Vec::new(),
             game: EscGame::default(),
+            settings,
         };
         m.initialize_main_setting_page();
+        m.initialize_audio_setting_page();
         m.update_special_feature_page();
         m.initialize_parameter_change_page();
         Some(m)
@@ -203,7 +230,7 @@ impl EscMenu {
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
         log::error!(
             "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported; the \
-             audio, video, keyboard and controller pages' lists are not ported yet"
+             video, keyboard and controller pages' lists are not ported yet"
         );
     }
 
@@ -374,6 +401,7 @@ impl EscMenu {
                 Some(Pending::Parameter(k)) if yes && (0..=2).contains(&k) => {
                     self.asks.push(EscAsk::ChangeParameter(k));
                 }
+                Some(Pending::Default) if yes => self.view.on_default_key(),
                 _ => {}
             },
             // 68f610: page 13's buttons → onParameterButtonClicked (6fc7b0).
@@ -382,10 +410,30 @@ impl EscMenu {
                     self.on_parameter_button_clicked(item);
                 }
             }
+            // 68f710: Default asks first (0x210, yes 0x211, no 0x212); yes → onDefaultKey (68f6b0 → 68f6d0).
             Call::DefaultKey => {
-                log::error!("GAP: the Esc menu's Default (68f710) belongs to the list pages, not ported yet")
+                let (title, yes, no) = (self.text(0x210), self.text(0x211), self.text(0x212));
+                self.view.show_popup_with_btn(&title, &yes, &no, false);
+                self.pending = Some(Pending::Default);
             }
+            // The audio rows' previews (6ff5b0 / 6ff4f0 / 6ff530 / 6ff570): the settings word and the volume now.
+            Call::External(name, v) => match ESC_AUDIO.iter().find(|a| a.4 == name) {
+                Some(&(_, _, _, slot, _)) => self.set_setting(slot as usize, v),
+                None => log::error!("GAP: the Esc menu's call {name}({v}) is not one of the game's"),
+            },
+            // 6ff5f0: leaving the audio page (not after a confirm) sets every volume from the settings again
+            // (67a600: all 0 when muted); the host hears its settings' volumes every frame already.
+            Call::ExitAudioMenu(_) => {}
         }
+    }
+
+    /// 402a00: a settings word, told to the host.
+    fn set_setting(&mut self, n: usize, v: i32) {
+        if self.settings.len() <= n {
+            self.settings.resize(n + 1, 0);
+        }
+        self.settings[n] = v;
+        self.asks.push(EscAsk::Setting(n, v));
     }
 
     /// The change parameters' gate (6fc9b0 / 6fc7b0): a story begun, no menu running, not an Eternal Calm scene.
@@ -403,6 +451,21 @@ impl EscMenu {
             self.pending = Some(Pending::Parameter(item));
         } else {
             self.view.show_popup_std("Function not Available now!");
+        }
+    }
+
+    /// A settings word (0 past the ones kept).
+    fn setting(&self, n: usize) -> i32 {
+        self.settings.get(n).copied().unwrap_or(0)
+    }
+
+    /// initializeAudioSettingPage (6ff770): the four volumes, "spinnerWithBar" rows of their settings words
+    /// ("%d"), their defaults and preview calls (c39628).
+    fn initialize_audio_setting_page(&mut self) {
+        for &(index, label, default, slot, call) in &ESC_AUDIO {
+            let label = self.text(usize::from(label));
+            let value = self.setting(slot as usize).to_string();
+            self.view.add_audio_page_item(index as i32, "spinnerWithBar", &label, &value, default, call);
         }
     }
 
@@ -470,7 +533,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit).unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, vec![0, 0, 0, 0, 0, 100, 100, 100, 100]).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         assert!(m.is_up() && !m.view.shown());
@@ -507,7 +571,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit).unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, vec![0, 0, 0, 0, 0, 100, 100, 100, 100]).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -543,7 +608,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit).unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, vec![0, 0, 0, 0, 0, 100, 100, 100, 100]).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -563,5 +629,48 @@ mod tests {
         press(&mut m, &game, LEFT);
         press(&mut m, &game, CONFIRM);
         assert!(m.asks.contains(&EscAsk::ChangeParameter(2)), "{:?}", m.asks);
+    }
+
+    #[test]
+    fn an_audio_bar_steps_and_says_its_volume() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let settings = vec![0, 0, 0, 0, 0, 80, 100, 100, 100];
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings).unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.frame(EscInput::default(), &game, 33.0);
+        // System setting, then Audio.
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, CONFIRM);
+        press(&mut m, &game, CONFIRM);
+        let page = crate::flash::escmenu::page::AUDIO;
+        assert_eq!(m.view.focus_state().0, page);
+        assert_eq!(m.view.list_state(page).unwrap().0, ["0", "1", "2", "3"]);
+        m.asks.clear();
+        press(&mut m, &game, LEFT);
+        assert!(m.asks.contains(&EscAsk::Setting(setting::MASTER, 79)), "{:?}", m.asks);
+        // Held: one step at once, then a step every frame once half a second has gone.
+        m.asks.clear();
+        for f in 0..30 {
+            let before = if f == 0 { 0 } else { LEFT };
+            m.frame(
+                EscInput { held: LEFT, held_before: before, ..EscInput::default() },
+                &game,
+                1000.0 / 30.0,
+            );
+        }
+        let steps = m.asks.iter().filter(|a| matches!(a, EscAsk::Setting(setting::MASTER, _))).count();
+        assert!((14..=17).contains(&steps), "{steps} steps: {:?}", m.asks);
+        m.frame(EscInput { held: 0, held_before: LEFT, ..EscInput::default() }, &game, 33.0);
+        press(&mut m, &game, CANCEL);
+        assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
     }
 }

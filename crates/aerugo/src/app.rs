@@ -233,6 +233,30 @@ impl App {
             if let Some(v) = &mut self.ui.viewer {
                 v.set_keys(&self.keys_held, swap);
             }
+            // The Esc menu's settings words: what it changed goes into the settings (saved with them), and it
+            // starts from them.
+            if let Some(v) = &mut self.ui.viewer {
+                use aerugo_sim::escmenu::setting;
+                for (n, value) in v.take_setting_changes() {
+                    let a = &mut self.ui.settings.audio;
+                    let value = value.clamp(0, 100) as u32;
+                    match n {
+                        setting::MASTER => a.master = value,
+                        setting::VOICE => a.voice = value,
+                        setting::MUSIC => a.music = value,
+                        setting::SFX => a.sfx = value,
+                        other => log::error!("GAP: the Esc menu's settings word {other} has no setting here"),
+                    }
+                }
+                let a = &self.ui.settings.audio;
+                let mut words = vec![0; setting::COUNT];
+                words[setting::MUTE] = i32::from(a.mute);
+                words[setting::MASTER] = a.master as i32;
+                words[setting::VOICE] = a.voice as i32;
+                words[setting::MUSIC] = a.music as i32;
+                words[setting::SFX] = a.sfx as i32;
+                v.set_esc_settings(words);
+            }
             let settings = &self.ui.settings;
             if let Some(v) = &mut self.ui.viewer {
                 v.set_audio(
