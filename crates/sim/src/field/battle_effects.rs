@@ -1061,6 +1061,7 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
             bodies: &NoBodies,
             api: Some(e),
             et: Some(&mut et),
+            streams: None,
         };
         f(program, &mut h);
     }

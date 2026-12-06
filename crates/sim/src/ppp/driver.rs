@@ -41,7 +41,13 @@ pub enum Shape {
     Rcef(super::rcef::RcefLayout),
     /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
     Ego(super::ego::EgoLayout),
+    /// Two parts and a spark pool switched by the event bits (effect 505, see [`super::bit_parts`]).
+    BitParts,
 }
+
+/// Effect 505's work buffer (0xc8c(0x1000000, 0x10)): the particle instance's first half megabyte, the second
+/// pool after it.
+pub const BIT_PARTS_WORK: u32 = 0x7c00_0000;
 
 /// The ET overlay's work buffer in the effect's address space (0xc8c(0xfa000, 0x10)).
 pub const ET_WORK: u32 = 0x7e00_0000;
@@ -55,6 +61,7 @@ const ET_PART_COUNT: u32 = 0x40;
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
     let work_size = 0x8_0000;
     Some(match magic {
+        505 => (Shape::BitParts, Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size }),
         662 => (
             Shape::LoopingPart,
             Layout { oef2: 0x1000_4020, table: 0x100c_0768, work: 0x100c_1340, work_size },
@@ -150,6 +157,24 @@ pub struct Host<'a> {
     pub api: Option<&'a mut dyn super::sdk::EffectApi>,
     /// The engine's ET machine (its globals and instance table), lent for the frame.
     pub et: Option<&'a mut crate::et::Machine>,
+    /// The random streams (their master generator) where no engine calls answer for them (the field).
+    pub streams: Option<&'a mut crate::field::rng_streams::RngStreams>,
+}
+
+impl Host<'_> {
+    /// 0x510 (7989a0): the random streams' master generator.
+    pub fn master_random(&mut self) -> u32 {
+        if let Some(api) = self.api.as_deref_mut() {
+            return api.effect_random();
+        }
+        match self.streams.as_deref_mut() {
+            Some(s) => s.next_master(),
+            None => {
+                log::error!("GAP: an effect draws from the master generator with no random streams lent");
+                0
+            }
+        }
+    }
 }
 
 /// What a driver reads of the characters' bodies.
@@ -230,6 +255,8 @@ pub struct Effect {
     pub rcef: Option<Box<super::rcef::Rcef>>,
     /// An Ego-toolkit file's state.
     pub ego: Option<Box<super::ego::Ego>>,
+    /// Effect 505's state.
+    pub bit_parts: Option<Box<super::bit_parts::BitParts>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -464,6 +491,9 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
+        if shape == Shape::BitParts {
+            space.regions.push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
+        }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
         let table = names
@@ -492,7 +522,15 @@ impl Effect {
         } else {
             [space.u32(group + 0x14), space.u32(group + 0x18), space.u32(group + 0x1c)]
         };
-        let env = Env::new(&mut space, group, lists, layout.work, layout.work_size);
+        let mut env = Env::new(&mut space, group, lists, layout.work, layout.work_size);
+        // Effect 505: the second pool after the first (its size the group's byte +1 · 0x2000, as the map
+        // effects' runtime reads it).
+        let second = if et_shape { 0 } else { u32::from(space.u8(group + 1)) << 13 };
+        if shape == Shape::BitParts && second != 0 {
+            let at = layout.work + layout.work_size;
+            space.regions.push(super::Region { base: at, bytes: vec![0; second as usize] });
+            env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
+        }
         Some(Effect {
             magic,
             header: dll.overlay_table.unwrap_or(0),
@@ -522,6 +560,7 @@ impl Effect {
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
                 Shape::LoopingPart
+                | Shape::BitParts
                 | Shape::Toolkit(_)
                 | Shape::EtOverlay { .. }
                 | Shape::Rcef(_)
@@ -546,6 +585,7 @@ impl Effect {
                 Shape::Ego(l) => Some(Box::new(super::ego::Ego::new(l))),
                 _ => None,
             },
+            bit_parts: (shape == Shape::BitParts).then(|| Box::new(super::bit_parts::BitParts::new())),
         })
     }
 
@@ -685,6 +725,10 @@ impl Effect {
             self.screen_shake = out.shake;
             return s;
         }
+        if let Some(mut b) = self.bit_parts.take() {
+            self.bit_parts_set_up(&mut b, h);
+            self.bit_parts = Some(b);
+        }
         let mut s = Signals::default();
         if !h.ticking {
             return s;
@@ -740,6 +784,11 @@ impl Effect {
         if matches!(self.shape, Shape::Timeline(_)) {
             self.render.clear();
             return self.timeline_draw(h);
+        }
+        if let Some(mut b) = self.bit_parts.take() {
+            let s = self.bit_parts_draw(&mut b, h);
+            self.bit_parts = Some(b);
+            return s;
         }
         let mut s = Signals::default();
         if !self.ready {

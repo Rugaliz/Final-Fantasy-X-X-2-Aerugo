@@ -311,6 +311,7 @@ fn with_driver<T>(
     let mut vu = g.effects.vu;
     let mut crt = g.crt_rand;
     let mut et = std::mem::take(&mut g.et);
+    let mut streams = g.rng_streams.clone();
     let out = {
         let field: &FieldState = g;
         let mut h = crate::ppp::driver::Host {
@@ -327,9 +328,11 @@ fn with_driver<T>(
             bodies: field,
             api: None,
             et: Some(&mut et),
+            streams: Some(&mut streams),
         };
         f(&mut e, &mut h)
     };
+    g.rng_streams = streams;
     g.et = et;
     g.crt_rand = crt;
     if paused {
