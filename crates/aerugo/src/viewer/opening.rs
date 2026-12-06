@@ -57,7 +57,12 @@ pub fn pause_screen(vfs: &Vfs) -> Option<aerugo_sim::flash::pause::PauseView> {
 }
 
 /// The Esc menu as the game makes it at boot (FFEscMenu: its movie, its pages' texts from the LocKit).
-pub fn esc_menu(vfs: &Vfs, lang: Language, settings: Vec<i32>) -> Option<aerugo_sim::escmenu::EscMenu> {
+pub fn esc_menu(
+    vfs: &Vfs,
+    lang: Language,
+    settings: Vec<i32>,
+    modes: Vec<(u32, u32)>,
+) -> Option<aerugo_sim::escmenu::EscMenu> {
     use aerugo_sim::flash::escmenu::PATH;
     let swf = match vfs
         .read(PATH)
@@ -75,7 +80,8 @@ pub fn esc_menu(vfs: &Vfs, lang: Language, settings: Vec<i32>) -> Option<aerugo_
         .map(|l| String::from_utf8_lossy(l).into_owned())
         .collect();
     let language_type = aerugo_sim::field::language_type(lang).unwrap_or(0);
-    let menu = aerugo_sim::escmenu::EscMenu::new(Movie::new(PATH, swf), language_type, lockit, settings);
+    let menu =
+        aerugo_sim::escmenu::EscMenu::new(Movie::new(PATH, swf), language_type, lockit, settings, modes);
     if menu.is_none() {
         log::error!("GAP: the Esc menu's movie has no screen");
     }

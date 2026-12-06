@@ -39,6 +39,26 @@ impl Paddings {
     }
 }
 
+/// The names of a list's parts: its rows' container, its mask, its box (List: theitems / themask / thelistbox;
+/// SpinnerList: theItems / theListMask / theListbox).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub items: &'static str,
+    pub mask: &'static str,
+    pub list_box: &'static str,
+}
+
+impl Parts {
+    pub const LIST: Parts = Parts { items: "theitems", mask: "themask", list_box: "thelistbox" };
+    pub const SPINNER_LIST: Parts = Parts { items: "theItems", mask: "theListMask", list_box: "theListbox" };
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Parts::LIST
+    }
+}
+
 /// A row: its name in the list ("item_<id>"), the id the navigator keeps, its height (getHeight).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -55,8 +75,9 @@ impl Row {
 /// A list's state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ListBox {
-    /// The List clip's path from the view's root.
+    /// The List clip's path from the view's root, and its parts' names.
     pub path: String,
+    pub parts: Parts,
     pub rows: Vec<Row>,
     /// The navigator's selection and the focused row (−1 / none: nothing).
     pub selected: Option<usize>,
@@ -83,9 +104,10 @@ impl ListBox {
         path: &str,
         listbox_height: f32,
         pads: Paddings,
-        box_name: &str,
+        parts: Parts,
     ) -> ListBox {
-        let mut l = ListBox { path: path.to_owned(), thumb_percent: -1.0, ..ListBox::default() };
+        let box_name = parts.list_box;
+        let mut l = ListBox { path: path.to_owned(), parts, thumb_percent: -1.0, ..ListBox::default() };
         let Some(list) = root.path_mut(path) else {
             log::error!("GAP: the movie has no list {path}");
             return l;
@@ -97,7 +119,7 @@ impl ListBox {
             list.child(box_name).map_or((0.0, 0.0, 0.0, 0.0), |b| (b.x(), b.y(), b.width(m), b.height(m)));
         // enableScrollbar: "ScrollBar" at (box width + x padding, the rows' y + y padding), its height the box's
         // less the height padding (Bind sets them before the bar's onLoaded).
-        let items_y = list.child("theitems").map_or(0.0, Node::y);
+        let items_y = list.child(parts.items).map_or(0.0, Node::y);
         if let Some(mut bar) = Node::of_class(m, "ScrollBar") {
             bar.name = "theScrollbar".into();
             bar.set_x(bw + pads.scrollbar_x);
@@ -123,23 +145,23 @@ impl ListBox {
             list.add_child(bar);
         }
         // setMaskAndRootSize.
-        if let Some(mask) = list.child_mut("themask") {
+        if let Some(mask) = list.child_mut(parts.mask) {
             mask.set_x(bx + pads.mask_x);
             mask.set_y(by + pads.mask_y);
             mask.set_width(m, bw - pads.mask_width);
             mask.set_height(m, bh - pads.mask_height);
             mask.is_mask = true;
         }
-        if let Some(items) = list.child_mut("theitems") {
-            items.mask = Some("themask".into());
+        if let Some(items) = list.child_mut(parts.items) {
+            items.mask = Some(parts.mask.into());
         }
-        let mask_h = list.child("themask").map_or(0.0, |k| k.height(m));
+        let mask_h = list.child(parts.mask).map_or(0.0, |k| k.height(m));
         l.display_height = mask_h - pads.mask_y - pads.mask_height;
         l
     }
 
     fn items<'a>(&self, root: &'a mut Node) -> Option<&'a mut Node> {
-        root.path_mut(&format!("{}.theitems", self.path))
+        root.path_mut(&format!("{}.{}", self.path, self.parts.items))
     }
 
     /// The row node of row `k`.
@@ -216,6 +238,34 @@ impl ListBox {
             if let Some(n) = self.row_node(root, k) {
                 looks(m, n, true);
             }
+            self.notify_selected_index_changed(root, m);
+            return true;
+        }
+        self.realize_positions(root);
+        false
+    }
+
+    /// SpinnerList.confirmSelect(id, force): as setFocus, but the row newly focused is not shown focused (its
+    /// ConfirmSelect follows, the caller's). Whether the row was confirmed.
+    pub fn confirm_select(
+        &mut self,
+        root: &mut Node,
+        m: &Movie,
+        id: &str,
+        force: bool,
+        looks: &dyn Fn(&Movie, &mut Node, bool),
+    ) -> bool {
+        let Some(k) = self.rows.iter().position(|r| r.id == id) else {
+            self.focus_cache = Some(id.to_owned());
+            return false;
+        };
+        if self.focus != Some(k) || force {
+            self.selected = Some(k);
+            if let Some(n) = self.focus.and_then(|o| self.row_node(root, o)) {
+                looks(m, n, false);
+            }
+            self.focus = Some(k);
+            self.focus_cache = Some(id.to_owned());
             self.notify_selected_index_changed(root, m);
             return true;
         }

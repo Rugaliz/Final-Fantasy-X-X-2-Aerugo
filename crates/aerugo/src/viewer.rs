@@ -173,8 +173,9 @@ impl Viewer {
 
     /// The settings words the Esc menu starts from (its volumes: [`aerugo_sim::escmenu::setting`]), and the ones
     /// it changed since.
-    pub fn set_esc_settings(&mut self, words: Vec<i32>) {
+    pub fn set_esc_settings(&mut self, words: Vec<i32>, modes: Vec<(u32, u32)>) {
         self.field.esc_settings = words;
+        self.field.esc_modes = modes;
     }
 
     pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {

@@ -10,10 +10,13 @@ use std::sync::Arc;
 
 use aerugo_formats::swf::{ColorTransform, Matrix};
 
-use super::list::{ListBox, Paddings};
+use super::list::{ListBox, Paddings, Parts};
+
+mod spin;
 use super::text::{Align, TextField, set_text};
 use super::{FrameAction, Movie, Node};
 use crate::ui2d::Canvas;
+use spin::{SpinRow, video_looks};
 
 /// The movie's path in the game data (all languages).
 pub const PATH: &str = "ffx_data/gamedata/ps3data/flash/escmenu.swf";
@@ -63,6 +66,10 @@ pub enum Call {
     External(String, i32),
     /// ExitAudioMenu(how): 1 after a confirm, else 0.
     ExitAudioMenu(i32),
+    /// EscMenuOnConfirmKey(the video rows' values): OK on the video page.
+    VideoConfirm(Vec<i32>),
+    /// EscMenuAudioSettingRefresh / EscMenuVideoSettingRefresh(the rows' values) after onConfirmKey.
+    SettingRefresh(u32, Vec<i32>),
 }
 
 /// The buttons EscPage keeps.
@@ -184,10 +191,11 @@ fn has_list(p: u32) -> bool {
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32); 3] = [
+const LISTS: [(u32, &str, f32); 4] = [
     (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0),
     (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0),
     (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0),
+    (page::VIDEO, "escScreen.videoPage.body.itemList", 360.0),
 ];
 
 /// SpinnerWithBar: its range, the hold's first repeat.
@@ -233,6 +241,7 @@ fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
                 bg.visible = on;
             }
         },
+        page::VIDEO => video_looks,
         page::AUDIO => |_, n, on| {
             if let Some(h) = n.child_mut("selectionHighlightMC") {
                 h.visible = on;
@@ -335,6 +344,12 @@ pub struct EscView {
     bars: Vec<BarRow>,
     bar_hold: Option<BarHold>,
     focus_target: Option<(u32, String)>,
+    /// The spinner rows, the drop-down that is the current list (its row), videoSettingMSAAHDAOPopUpMessageInit's
+    /// switch and messages, the calls made the next frame (nextFrameCall).
+    spins: Vec<SpinRow>,
+    drop_current: Option<(u32, String)>,
+    msaa_hdao: (bool, String, String),
+    next_frame: Vec<Call>,
     /// What the movie asked of the game since last taken.
     pub calls: Vec<Call>,
 }
@@ -379,6 +394,10 @@ impl EscView {
             bars: Vec::new(),
             bar_hold: None,
             focus_target: None,
+            spins: Vec::new(),
+            drop_current: None,
+            msaa_hdao: (false, String::new(), String::new()),
+            next_frame: Vec::new(),
             calls: Vec::new(),
         };
         // Main(): the mouse, the screen and the pop-ups hidden.
@@ -412,7 +431,7 @@ impl EscView {
         // The lists: their boxes, masks and scroll bars, then focused (onReceiveFocus with nothing selected).
         let m = v.movie();
         for (p, path, h) in LISTS {
-            let mut l = ListBox::set_up(&mut v.root, &m, path, h, LIST_PADDINGS, "thelistbox");
+            let mut l = ListBox::set_up(&mut v.root, &m, path, h, LIST_PADDINGS, Parts::LIST);
             l.receive_focus(&mut v.root, &m, &row_looks(p));
             v.lists.push((p, l));
         }
@@ -494,6 +513,21 @@ impl EscView {
         default: i32,
         call: &str,
     ) {
+        self.add_bar_row(page::AUDIO, index, class, label, value, default, call);
+    }
+
+    /// A SpinnerWithBar row on page `p`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_bar_row(
+        &mut self,
+        p: u32,
+        index: i32,
+        class: &str,
+        label: &str,
+        value: &str,
+        default: i32,
+        call: &str,
+    ) {
         let m = self.movie();
         let Some(mut row) = Node::of_class(&m, class) else {
             log::error!("GAP: the Esc menu's movie has no {class}");
@@ -508,9 +542,9 @@ impl EscView {
         }
         let id = index.to_string();
         let v = value.parse().unwrap_or(0);
-        self.bars.retain(|b| !(b.page == page::AUDIO && b.id == id));
+        self.bars.retain(|b| !(b.page == p && b.id == id));
         self.bars.push(BarRow {
-            page: page::AUDIO,
+            page: p,
             id: id.clone(),
             init_value: v,
             value: v,
@@ -518,7 +552,7 @@ impl EscView {
             callback: call.to_owned(),
         });
         self.show_bar_value(&mut row, value, v);
-        self.with_list(page::AUDIO, |l, root, m| l.add(root, m, &id, row, SPINNER_BUTTON_HEIGHT, false));
+        self.with_list(p, |l, root, m| l.add(root, m, &id, row, SPINNER_BUTTON_HEIGHT, false));
     }
 
     /// A bar row's value shown: its text, its bar (Bar.setValue: frame value + 1).
@@ -576,13 +610,15 @@ impl EscView {
         for (id, v) in rows {
             self.bar_set_value(p, &id, v);
         }
+        self.refresh_spins(p);
     }
 
-    /// The rows' onConfirm (a bar row keeps its value as its initValue).
+    /// The rows' onConfirm (a bar or spinner row keeps its value as its initValue).
     fn confirm_rows(&mut self, p: u32) {
         for b in self.bars.iter_mut().filter(|b| b.page == p) {
             b.init_value = b.value;
         }
+        self.confirm_spins(p);
     }
 
     /// onDefaultKey (the game's answer to the Default pop-up): the audio or video list's rows to their defaults
@@ -601,6 +637,7 @@ impl EscView {
             for (id, v) in rows {
                 self.bar_set_value(p, &id, v);
             }
+            self.default_spins(p);
         }
         if self.control_bar_selected {
             self.focus(Btn::DefaultSetting);
@@ -912,7 +949,7 @@ impl EscView {
                     self.calls.push(Call::ButtonClick(self.state, item));
                 }
             }
-            page::AUDIO => {}
+            page::AUDIO | page::VIDEO => {}
             _ => self.list_gap(p),
         }
     }
@@ -1090,9 +1127,16 @@ impl EscView {
         }
         if matches!(self.state, page::HOME | page::SYSTEM_SETTING | page::KEY_BINDINGS) {
             self.current = None;
+            self.drop_current = None;
+        }
+        // An open drop-down (a SpinnerList): its next row, the "change" sound; at its end nothing.
+        if let Some(k) = self.drop_row().filter(|_| !self.control_bar_selected) {
+            if self.drop_step(k, true) {
+                self.play_sound("change");
+            }
+            return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            // (The SpinnerList and SpinnerWithList cases are the video and audio pages', not ported yet.)
             match self.list_step(p, true) {
                 Some(true) => {
                     let item = self.list_focus_item(p);
@@ -1139,6 +1183,13 @@ impl EscView {
         }
         if matches!(self.state, page::HOME | page::SYSTEM_SETTING | page::KEY_BINDINGS) {
             self.current = None;
+            self.drop_current = None;
+        }
+        if let Some(k) = self.drop_row().filter(|_| !self.control_bar_selected) {
+            if self.drop_step(k, false) {
+                self.play_sound("change");
+            }
+            return;
         }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
             if self.list_step(p, false) == Some(true) {
@@ -1201,9 +1252,25 @@ impl EscView {
         if self.change_selected_btn() {
             return;
         }
+        // (In an open drop-down left and right do nothing: its rows are no spinners.)
+        if self.drop_row().is_some() && !self.control_bar_selected {
+            return;
+        }
         if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            if p == page::AUDIO {
+            let bar_row = self
+                .list(p)
+                .and_then(|l| l.focus_id())
+                .is_some_and(|id| self.bars.iter().any(|b| b.page == p && b.id == id));
+            if bar_row {
                 self.bar_arrow(p, right);
+            } else if p == page::VIDEO {
+                // Spinner / SpinnerWithList: onIncrease / onDecrease, the click.
+                if self.list(p).is_some_and(|l| l.focused)
+                    && let Some(k) = self.focused_spin(p)
+                {
+                    self.spin_step(k, right);
+                    self.play_sound("click");
+                }
             } else {
                 self.list_row_action(p, false);
             }
@@ -1247,6 +1314,11 @@ impl EscView {
             return;
         }
         self.play_sound("cancel");
+        // An open drop-down closes (its page's list current again); else back.
+        if let Some(k) = self.drop_row() {
+            self.close_drop_down(k, None);
+            return;
+        }
         self.on_return(0);
     }
 
@@ -1265,12 +1337,31 @@ impl EscView {
         if self.confirm_popup_select() {
             return;
         }
-        if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
-            self.list_row_action(p, true);
+        if let Some(k) = self.drop_row().filter(|_| !self.control_bar_selected) {
+            // SpinnerList: the click, the focused row confirmed (the list closes on it).
+            self.play_sound("click");
+            self.drop_confirm(k);
+        } else if let Some(p) = self.current_list().filter(|_| !self.control_bar_selected) {
+            match self.focused_spin(p).filter(|&k| self.spins[k].drop_down.is_some()) {
+                // SpinnerWithList: the click, its drop-down opened or closed.
+                Some(k) if self.list(p).is_some_and(|l| l.focused) => {
+                    self.play_sound("click");
+                    if self.drop_open(k) {
+                        self.close_drop_down(k, None);
+                    } else {
+                        self.open_drop_down(k);
+                    }
+                }
+                _ => self.list_row_action(p, true),
+            }
         } else if self.control_bar_selected {
             if self.button_visible(Btn::Confirm) && self.button(Btn::Confirm).focused {
                 self.unfocus(Btn::Confirm);
-                self.list_gap(self.state);
+                if self.state == page::VIDEO {
+                    self.check_video_confirm();
+                } else {
+                    self.on_confirm_key();
+                }
             } else if self.button_visible(Btn::Cancel) && self.button(Btn::Cancel).focused {
                 self.unfocus(Btn::Cancel);
                 self.on_cancel_key();
@@ -1462,6 +1553,9 @@ impl EscView {
     /// A frame of the movie, `ms` milliseconds on (its clips, and the held direction's repeats).
     pub fn advance(&mut self, ms: f64) {
         self.clock_ms += ms;
+        // nextFrameCall's calls, then the frame's own work.
+        self.calls.append(&mut self.next_frame);
+        self.check_mutual_msaa_hdao();
         if self.pressed.is_some() {
             self.update_up_down(true);
         }

@@ -139,6 +139,7 @@ pub struct FieldView {
     esc_menu: Option<aerugo_sim::escmenu::EscMenu>,
     /// The app's settings as the Esc menu's settings words (its volumes …), and the words it changed.
     pub esc_settings: Vec<i32>,
+    pub esc_modes: Vec<(u32, u32)>,
     setting_changes: Vec<(usize, i32)>,
     esc_held_before: u32,
     /// `AERUGO_ESC`: Escape pressed at these seconds of wall time (runs with nobody at the keyboard), and the time
@@ -408,6 +409,7 @@ impl FieldView {
             pause_screen_due: true,
             esc_menu: None,
             esc_settings: Vec::new(),
+            esc_modes: Vec::new(),
             setting_changes: Vec::new(),
             esc_held_before: 0,
             esc_script: std::env::var("AERUGO_ESC")
@@ -1039,7 +1041,8 @@ impl FieldView {
         }
         if self.game && self.pause_screen.is_none() && std::mem::take(&mut self.pause_screen_due) {
             self.pause_screen = super::opening::pause_screen(vfs);
-            self.esc_menu = super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone());
+            self.esc_menu =
+                super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone(), self.esc_modes.clone());
         }
         // The opening's last frame (Finish called) has been drawn: the game's steps begin.
         if self.opening.as_ref().is_some_and(|o| o.finished) {

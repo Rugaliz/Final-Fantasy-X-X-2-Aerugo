@@ -84,6 +84,8 @@ enum Action {
 /// Fields drop in declaration order: GPU objects (including the window surface) first, then egui (which owns an
 /// SDL cursor), and the SDL platform last.
 pub struct App {
+    /// The display's full screen modes (read once, for the Esc menu's resolutions).
+    display_modes: Option<Vec<(u32, u32)>>,
     renderer: Renderer,
     egui: EguiSdl,
     limiter: FrameLimiter,
@@ -187,6 +189,7 @@ impl App {
             saved: opts.file_settings,
             settings_path: opts.settings_path,
             last_save: Instant::now(),
+            display_modes: None,
             last_frame: Instant::now(),
             frame_log: std::env::var_os("AERUGO_FRAME_LOG").map(|_| FrameLog::default()),
             quit: false,
@@ -236,26 +239,20 @@ impl App {
             // The Esc menu's settings words: what it changed goes into the settings (saved with them), and it
             // starts from them.
             if let Some(v) = &mut self.ui.viewer {
-                use aerugo_sim::escmenu::setting;
+                let resolution = self.ui.settings.window.width << 16 | self.ui.settings.window.height;
                 for (n, value) in v.take_setting_changes() {
-                    let a = &mut self.ui.settings.audio;
-                    let value = value.clamp(0, 100) as u32;
-                    match n {
-                        setting::MASTER => a.master = value,
-                        setting::VOICE => a.voice = value,
-                        setting::MUSIC => a.music = value,
-                        setting::SFX => a.sfx = value,
-                        other => log::error!("GAP: the Esc menu's settings word {other} has no setting here"),
-                    }
+                    self.ui.settings.set_esc_word(n, value);
                 }
-                let a = &self.ui.settings.audio;
-                let mut words = vec![0; setting::COUNT];
-                words[setting::MUTE] = i32::from(a.mute);
-                words[setting::MASTER] = a.master as i32;
-                words[setting::VOICE] = a.voice as i32;
-                words[setting::MUSIC] = a.music as i32;
-                words[setting::SFX] = a.sfx as i32;
-                v.set_esc_settings(words);
+                // A new resolution sizes the window (62bf00; full screen keeps the desktop's).
+                let w = &self.ui.settings.window;
+                if w.width << 16 | w.height != resolution
+                    && !w.fullscreen
+                    && let Err(e) = self.platform.set_window_size(w.width, w.height)
+                {
+                    log::warn!("{e:#}");
+                }
+                let modes = self.display_modes.get_or_insert_with(|| self.platform.display_modes()).clone();
+                v.set_esc_settings(self.ui.settings.esc_words(), modes);
             }
             let settings = &self.ui.settings;
             if let Some(v) = &mut self.ui.viewer {

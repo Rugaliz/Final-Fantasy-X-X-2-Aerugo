@@ -65,6 +65,19 @@ impl Platform {
     pub fn set_fullscreen(&mut self, on: bool) -> Result<()> {
         self.window.set_fullscreen(on).map_err(|e| anyhow!("fullscreen: {e}"))
     }
+
+    /// The window's size (its client area).
+    pub fn set_window_size(&mut self, width: u32, height: u32) -> Result<()> {
+        self.window.set_size(width, height).map_err(|e| anyhow!("window size: {e}"))
+    }
+
+    /// The full screen modes of the window's display (width, height), as the system lists them.
+    pub fn display_modes(&self) -> Vec<(u32, u32)> {
+        let Ok(d) = self.window.get_display() else { return Vec::new() };
+        d.get_fullscreen_modes()
+            .map(|ms| ms.iter().map(|m| (m.w.max(0) as u32, m.h.max(0) as u32)).collect())
+            .unwrap_or_default()
+    }
 }
 
 /// Folder for settings and saves. With `portable`, a folder next to the executable.

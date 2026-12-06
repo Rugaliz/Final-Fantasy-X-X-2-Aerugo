@@ -59,6 +59,11 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
+    /// The remaster's texture quality (0 high, 1 medium, 2 low), its colour correction and its FXAA post filter,
+    /// as its Esc menu sets them (kept; Aerugo draws with the high textures, colour correction on, no FXAA).
+    pub texture_quality: u32,
+    pub color_correction: bool,
+    pub fxaa: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +190,9 @@ impl Default for GraphicsSettings {
             smooth_motion: true,
             render_scale: 100,
             wide_bars: false,
+            texture_quality: 0,
+            color_correction: true,
+            fxaa: false,
         }
     }
 }
@@ -260,6 +268,84 @@ impl Default for GameSettings {
 }
 
 impl Settings {
+    /// The settings as the remaster's settings object's words, for its Esc menu
+    /// ([`aerugo_sim::escmenu::setting`]).
+    pub fn esc_words(&self) -> Vec<i32> {
+        use aerugo_sim::escmenu::setting as w;
+        let (a, g) = (&self.audio, &self.graphics);
+        let mut words = vec![0; w::COUNT];
+        words[w::RESOLUTION] = ((self.window.width as i32) << 16) | (self.window.height as i32 & 0xffff);
+        words[w::SCREEN_MODE] = if self.window.fullscreen { 2 } else { 0 };
+        words[w::MUTE] = i32::from(a.mute);
+        words[w::MASTER] = a.master as i32;
+        words[w::VOICE] = a.voice as i32;
+        words[w::MUSIC] = a.music as i32;
+        words[w::SFX] = a.sfx as i32;
+        words[w::BRIGHTNESS] = g.brightness as i32;
+        words[w::VSYNC] = i32::from(g.present_mode.starts_with("fifo"));
+        words[w::ANISOTROPY] = g.anisotropy.clamp(1, 16).ilog2() as i32;
+        words[w::SHADOW] = g.shadow as i32;
+        words[w::TEXTURE_QUALITY] = g.texture_quality as i32;
+        words[w::MSAA] = if g.msaa > 1 { g.msaa as i32 } else { 0 };
+        words[w::COLOR_CORRECTION] = i32::from(g.color_correction);
+        words[w::POST_AA] = if g.smaa > 0 { g.smaa as i32 + 1 } else { i32::from(g.fxaa) };
+        words[w::UNSHARP] = i32::from(g.sharpen);
+        words[w::HDAO] = g.hdao as i32;
+        words
+    }
+
+    /// A word the Esc menu changed, into the settings (what Aerugo cannot do is said).
+    pub fn set_esc_word(&mut self, n: usize, v: i32) {
+        use aerugo_sim::escmenu::setting as w;
+        let u = v.max(0) as u32;
+        let (a, g) = (&mut self.audio, &mut self.graphics);
+        match n {
+            w::RESOLUTION => {
+                self.window.width = (v >> 16) as u32 & 0xffff;
+                self.window.height = v as u32 & 0xffff;
+            }
+            w::SCREEN_MODE => {
+                if v == 1 {
+                    log::error!(
+                        "GAP: exclusive full screen (the Esc menu's screen mode 1) is shown borderless"
+                    );
+                }
+                self.window.fullscreen = v != 0;
+            }
+            w::MASTER => a.master = u.min(100),
+            w::VOICE => a.voice = u.min(100),
+            w::MUSIC => a.music = u.min(100),
+            w::SFX => a.sfx = u.min(100),
+            w::BRIGHTNESS => g.brightness = u.min(100),
+            w::VSYNC => g.present_mode = if v != 0 { "fifo" } else { "immediate" }.into(),
+            w::ANISOTROPY => g.anisotropy = 1 << u.min(4),
+            w::SHADOW => g.shadow = u.min(3),
+            w::TEXTURE_QUALITY => {
+                if u != 0 {
+                    log::error!("GAP: texture quality {u} (lower than high) is kept, not drawn");
+                }
+                g.texture_quality = u.min(2);
+            }
+            w::MSAA => g.msaa = u.max(1),
+            w::COLOR_CORRECTION => {
+                if v == 0 {
+                    log::error!("GAP: colour correction off is kept, not drawn");
+                }
+                g.color_correction = v != 0;
+            }
+            w::POST_AA => {
+                g.fxaa = v == 1;
+                if v == 1 {
+                    log::error!("GAP: the FXAA post filter is kept, not drawn");
+                }
+                g.smaa = if v >= 2 { (u - 1).min(4) } else { 0 };
+            }
+            w::UNSHARP => g.sharpen = v != 0,
+            w::HDAO => g.hdao = u.min(3),
+            other => log::error!("GAP: the Esc menu's settings word {other} has no setting here"),
+        }
+    }
+
     /// Load settings. A missing file gives defaults; an unreadable one is kept aside as `.bad` and replaced
     /// by defaults so a broken file never prevents start-up.
     pub fn load(path: &Path) -> Settings {
@@ -298,6 +384,25 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_esc_menu_words_go_back_to_the_same_settings() {
+        let mut s = Settings::default();
+        s.graphics.msaa = 4;
+        s.graphics.smaa = 2;
+        s.graphics.anisotropy = 16;
+        s.window.fullscreen = true;
+        let words = s.esc_words();
+        let mut back = Settings::default();
+        for (n, &v) in words.iter().enumerate().skip(1) {
+            if n != aerugo_sim::escmenu::setting::MUTE && n < 19 && !(3..5).contains(&n) {
+                back.set_esc_word(n, v);
+            }
+        }
+        assert_eq!(back.graphics, s.graphics);
+        assert_eq!(back.window, s.window);
+        assert_eq!(back.audio, s.audio);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("aerugo-settings-{name}-{}", std::process::id()));
