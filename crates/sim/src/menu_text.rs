@@ -62,6 +62,17 @@ pub fn ascii(text: &str) -> Vec<u8> {
 
 /// What scale the buttons are drawn at whatever the text's (TOMkpCrossExtMesFontLClut: b66864).
 const BUTTON_SCALE: f32 = 0.63;
+/// The help screens' buttons (8e4e60).
+const HELP_BUTTON_SCALE: f32 = 0.73;
+
+/// Whose rule a text's buttons follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Buttons {
+    /// The menus' (TOMkpCrossExtMesFontLClut).
+    Menu,
+    /// The help screens' (8e4e60: the sphere monitor's texts).
+    Help,
+}
 
 /// Where the pictures go: the PS2 icons' and the remaster's swap of them (the image of a sheet).
 pub(crate) fn sheet_image(sheet: crate::button_icons::Sheet) -> Image {
@@ -84,6 +95,35 @@ impl MenuFont<'_> {
             let [x, y, w, h] = p.rect;
             c.image_box(sheet_image(p.sheet), x, y, w, h, p.uv, 0x8080_8080, 0x8080_8080);
         }
+    }
+
+    /// 8e4e60's button: at 0.73, the pen's y + 3.5 in Japanese (4 + 8e5280's −0.5), else + 5 (2.5 higher for
+    /// the shoulders, the directions' codes, 0x42, and 0x30 / 0x48 above y 350); the pen then goes 1 past it.
+    fn help_button(&self, c: &mut Canvas, code: u8, at: [f32; 2]) -> f32 {
+        let [x, y] = at;
+        let y = if self.metrics.y_offset == 0.0 {
+            y + 3.5
+        } else {
+            let high = matches!(code, 0x34..=0x37 | 0x20..=0x22 | 0x42) || (y < 350.0 && matches!(code, 0x30 | 0x48));
+            (if high { y - 2.5 } else { y }) + 5.0
+        };
+        for p in self.icons.text_button(code, [x, y], HELP_BUTTON_SCALE) {
+            let [x, y, w, h] = p.rect;
+            c.image_box(sheet_image(p.sheet), x, y, w, h, p.uv, 0x8080_8080, 0x8080_8080);
+        }
+        match crate::button_icons::advance(code, HELP_BUTTON_SCALE) {
+            Some(a) => 1.0 + a,
+            None => {
+                log::error!("GAP: a button icon in a help text ({code:02x})");
+                0.0
+            }
+        }
+    }
+
+    /// 8e4e60 (by 8e52e0, the sphere monitor's): a help text at its place, glyphs at 0.78 with their drop shadow,
+    /// lines 16 apart, its buttons by the help rule.
+    pub fn help_text(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2]) {
+        self.draw_with(c, bytes, at, colour::WHITE, 0.78, [0x80; 4], Back::Shadow, 16.0, Buttons::Help);
     }
 
     /// A text's width at a scale (the space after the last glyph left out).
@@ -208,6 +248,22 @@ impl MenuFont<'_> {
         back: Back,
         line: f32,
     ) {
+        self.draw_with(c, bytes, at, colour, scale, rgba, back, line, Buttons::Menu);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with(
+        &self,
+        c: &mut Canvas,
+        bytes: &[u8],
+        at: [f32; 2],
+        colour: u8,
+        scale: f32,
+        rgba: [u8; 4],
+        back: Back,
+        line: f32,
+        buttons: Buttons,
+    ) {
         let m = self.metrics;
         let (img_w, img_h) = (f32::from(self.font.image_w), f32::from(self.font.image_h));
         let outline_div = (m.width / 1920.0).max(1.0);
@@ -234,6 +290,11 @@ impl MenuFont<'_> {
                         if p & 0xf0 > 0x3f {
                             colour = colour & 0xf | ((p & 0xf0) - 0x40);
                         }
+                    }
+                }
+                0x0b if buttons == Buttons::Help => {
+                    if let Some(&code) = bytes.get(i + 1) {
+                        x += self.help_button(c, code, [x, y]);
                     }
                 }
                 0x0b => match bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)) {

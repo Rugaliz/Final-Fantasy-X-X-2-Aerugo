@@ -26,6 +26,7 @@ pub mod ppp;
 pub mod results;
 pub mod save;
 pub mod saveload;
+pub mod smonitor;
 pub mod snapshot;
 pub mod stats;
 pub mod test_scene;
