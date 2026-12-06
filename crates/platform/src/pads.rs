@@ -332,10 +332,10 @@ mod tests {
         pad.axis(Axis::LeftY, -32768);
         pad.axis(Axis::TriggerRight, 32767);
         pump(&mut pads);
-        let s = pads.state(false);
-        assert_eq!(s.buttons, bit::CONFIRM | bit::LEFT | bit::R2, "{s:?}");
+        // (The pad word is the bindings' to make: the state gives the remaster's pad numbers held.)
+        let s = pads.state();
+        assert_eq!(s.held, 1 << 12 | 1 << 26 | 1 << 18, "{s:?}");
         assert_eq!((s.connected, s.left), (true, [0.0, 1.0]));
-        assert_eq!(pads.state(true).buttons, bit::CANCEL | bit::LEFT | bit::R2);
         drop(pad);
         pump(&mut pads);
         assert_eq!(pads.open.len(), before);
