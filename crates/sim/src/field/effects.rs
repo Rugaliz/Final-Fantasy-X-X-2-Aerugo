@@ -788,13 +788,23 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 8067(a, b, c, _): the blitzball special shot effect (the effect runtime: not ported); returns 1.
+    // 8067(shooter, target, kind, _): the stadium's special shot starts (919a80); 8068: it is marked ended
+    // (919ab0). Both return 1.
     n.register(
         0x8067,
-        Native::result(|_, c| {
-            for _ in 0..4 {
-                c.stack.pop_int();
-            }
+        Native::result(|g, c| {
+            let _ = c.stack.pop_int();
+            let kind = c.stack.pop_int();
+            let target = c.stack.pop_int();
+            let shooter = c.stack.pop_int();
+            super::blitz_shot::start(g, &c.memory.global[0], shooter, target, kind);
+            Value::Int(1)
+        }),
+    );
+    n.register(
+        0x8068,
+        Native::result(|g, c| {
+            super::blitz_shot::end(g, &c.memory.global[0]);
             Value::Int(1)
         }),
     );

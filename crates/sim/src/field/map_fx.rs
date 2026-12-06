@@ -33,12 +33,14 @@ pub struct MapEffect {
     /// stopped, 2 set by 8003).
     pub state: u32,
     pub mode: u8,
-    /// The second record: the bind flags (+0), what the effect is bound to (+4: the worker for a body bind, the
-    /// part for binds 4 and 5) and the body's element (+8), and the place 805b gives (+0x3c).
+    /// The second record: the bind flags (+0: 1 a body's element, 2 / 8 a map object, 0x20 the bind's axes made
+    /// unit, 0x40 the stick taken as it is with the scale read back, 0x100 the stick alone), what the effect is
+    /// bound to (+4: the worker for a body bind, the part for binds 4 and 5), the body's element (+8), and the
+    /// stick matrix (+0xc; its translation +0x3c the place 805b gives).
     pub flags: u32,
     pub bind_target: u32,
     pub bind_element: u32,
-    pub place: [f32; 3],
+    pub stick: Mat,
 }
 
 impl MapEffect {
@@ -110,7 +112,7 @@ impl MapEffects {
                         flags: 0,
                         bind_target: 0,
                         bind_element: 0,
-                        place: [0.0; 3],
+                        stick: IDENTITY,
                     })
                 })
                 .collect(),
@@ -121,7 +123,7 @@ impl MapEffects {
         self.0.iter_mut().filter(|e| e.group == group as i16).for_each(f);
     }
 
-    fn each(&mut self, id: i32, f: impl Fn(&mut MapEffect)) {
+    pub(super) fn each(&mut self, id: i32, f: impl Fn(&mut MapEffect)) {
         self.0.iter_mut().filter(|e| e.id == id as i16).for_each(f);
     }
 
@@ -168,7 +170,7 @@ impl MapEffects {
     }
 
     /// The first record with the id (by the u16 id, as the lookups compare it).
-    fn first(&mut self, id: i32) -> Option<&mut MapEffect> {
+    pub(super) fn first(&mut self, id: i32) -> Option<&mut MapEffect> {
         self.0.iter_mut().find(|e| e.id as u16 == id as u16)
     }
 }
@@ -314,7 +316,9 @@ pub fn register(n: &mut Natives<FieldState>) {
             let d = c.stack.pop_float();
             let id = c.stack.pop_int();
             if let Some(e) = g.map_effects.first(id) {
-                e.place = [a, b, d];
+                // (pppFpSetStickPos: the stick a unit matrix, then its translation.)
+                e.stick = IDENTITY;
+                e.stick[12..15].copy_from_slice(&[a, b, d]);
             }
             Value::Int(1)
         }),
@@ -509,6 +513,17 @@ pub fn frame_draw(g: &mut FieldState) {
     }
     let Some(mut rt) = g.map_runtime.take() else { return };
     let magic = super::battle_effects::running_magic(g);
+    // The bound bodies' elements as the character engine's batch left them (833c30).
+    let bound: Vec<Option<Mat>> = g
+        .map_effects
+        .0
+        .iter()
+        .map(|e| {
+            (e.flags & 1 != 0 && e.bind_target != 0)
+                .then(|| g.body_element_matrix(e.bind_target as usize, e.bind_element as i32))
+                .flatten()
+        })
+        .collect();
     let mut h = MapHost {
         view: g.cam_view.unwrap_or(IDENTITY),
         screen: g.cam_screen.unwrap_or(IDENTITY),
@@ -519,6 +534,7 @@ pub fn frame_draw(g: &mut FieldState) {
         magic: magic.unwrap_or(u32::MAX),
         colour: g.globals.colour_mul,
         map_id: g.map_id,
+        bound,
     };
     g.point_lights.begin();
     rt.frame(&mut g.map_effects, &mut h);
@@ -595,6 +611,8 @@ pub struct MapHost<'a> {
     pub colour: [f32; 4],
     /// The remaster's map id.
     pub map_id: u32,
+    /// Each effect's bound body element's world matrix (833c30), for the effects bound to one (flag 1).
+    pub bound: Vec<Option<Mat>>,
 }
 
 /// The screen-quadrant code of a projected point (x beyond ±0.1 / 2; y beyond ±0.5: 4 / 8).
@@ -638,6 +656,65 @@ fn culled(world: &Mat, pos: [f32; 4], cull: [f32; 3]) -> u32 {
 }
 
 /// The record's frame matrix: its angles turned in its order, rows scaled by its scale, at its position.
+/// 728ac0: an effect's frame matrix. Without a bind the record's frame, or the stick alone with flag 0x100. With
+/// one: the bind's matrix (a body's element: its axes · 1000; map objects (flags 2 / 8) are not ported), its axes
+/// made unit with flag 0x20, then the frame = bind · stick · record frame, or with flag 0x40 bind · stick and the
+/// part's scale read back from its axes.
+fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
+    if e.flags & 0xf == 0 {
+        return if e.flags & 0x100 != 0 { e.stick } else { record_frame(e) };
+    }
+    let mut local = IDENTITY;
+    if e.bind_target != 0 {
+        if e.flags & 1 != 0 {
+            if let Some(m) = bound {
+                local = m;
+                for col in 0..3 {
+                    for row in 0..3 {
+                        local[col * 4 + row] *= 1000.0;
+                    }
+                }
+            }
+        } else if e.flags & 0xa != 0 {
+            gap_once("a map effect bound to a map object (flags 2 / 8: 908e30 / 908df0) is placed unbound");
+        }
+    }
+    if e.flags & 0x20 != 0 {
+        for col in 0..3 {
+            let v = [local[col * 4], local[col * 4 + 1], local[col * 4 + 2]];
+            let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if n != 0.0 {
+                for row in 0..3 {
+                    local[col * 4 + row] = v[row] / n;
+                }
+            }
+        }
+    }
+    if e.flags & 0x40 == 0 {
+        mul(&local, &mul(&e.stick, &record_frame(e)))
+    } else {
+        let frame = mul(&local, &e.stick);
+        // (72ab20: each axis's length, + a tiny constant, as the part's scale.)
+        for col in 0..3 {
+            let v = [frame[col * 4], frame[col * 4 + 1], frame[col * 4 + 2]];
+            e.part.place[8 + col] = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() + AXIS_LENGTH_BIAS;
+        }
+        frame
+    }
+}
+
+/// 72ab20's constant added to an axis's length ([c0a004]).
+const AXIS_LENGTH_BIAS: f32 = 0.0;
+
+fn gap_once(what: &'static str) {
+    static SAID: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !said.contains(&what) {
+        log::error!("GAP: {what}");
+        said.push(what);
+    }
+}
+
 fn record_frame(e: &MapEffect) -> Mat {
     let p = &e.part.place;
     let ang = [p[4].to_bits(), p[5].to_bits(), p[6].to_bits()];
@@ -813,14 +890,9 @@ impl MapRuntime {
                 e.part = part;
                 e.mode = if mode == 2 { 1 } else { 0 };
             }
-            // The placement: the frame matrix (or the stick matrix, flag 0x100) and the draw matrices.
-            let frame = if e.flags & 0xf == 0 && e.flags & 0x100 != 0 {
-                let mut m = IDENTITY;
-                m[12..15].copy_from_slice(&e.place);
-                m
-            } else {
-                record_frame(&e)
-            };
+            // The placement (728ac0): the record's frame, the stick alone (flag 0x100), or a bind's matrix with the
+            // stick and the frame.
+            let frame = placement(&mut e, h.bound.get(i).copied().flatten());
             let mut camera_pos = [0.0; 4];
             let camera = match e.draw_kind {
                 // (Facing the camera: its rows as they are, its place through the view.)

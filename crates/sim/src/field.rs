@@ -29,6 +29,7 @@ pub mod motion_engine;
 pub mod msg_to;
 pub mod pad;
 pub mod pause;
+pub mod blitz_shot;
 pub mod point_lights;
 pub mod pos_sound;
 pub mod pre_bg;
@@ -1124,6 +1125,8 @@ pub struct FieldState {
     pub map_fog: Option<MapFog>,
     /// The map's particle effects as natives switch them.
     pub map_effects: map_fx::MapEffects,
+    /// The stadium's special shot object (map 0xad's background object 0x20008), made at the map's load.
+    pub special_shot: Option<blitz_shot::SpecialShot>,
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
@@ -3969,6 +3972,8 @@ impl Event {
                 st.cam_screen = Some(view.screen);
             }
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
+            // The background's objects: the stadium's special shot.
+            blitz_shot::frame(st);
             if let Some(t) = &mut st.layer_animations {
                 let scene = st.pre_bg.current;
                 for (i, l) in st.pre_bg.remaster.iter().enumerate() {
@@ -5199,6 +5204,7 @@ impl FieldState {
         self.map_fog = MapFog::from_map_package(&d);
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
+        self.special_shot = None;
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
         self.map_colour = None;
         self.map_yiq = MapYiq::default();
@@ -5248,6 +5254,7 @@ impl FieldState {
         self.map_fog = m.fog;
         self.ps_fog = m.ps_fog;
         self.map_effects = m.effects;
+        self.special_shot = None;
         self.map_runtime = m.runtime;
         self.map_display = m.display;
         self.map_objects = m.objects;
