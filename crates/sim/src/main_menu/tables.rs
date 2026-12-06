@@ -38,6 +38,10 @@ pub struct MenuTables {
     pub sphere_grid: super::sphere_grid::Data,
     /// The language type is 0 or 9–11 (the Sphere Grid's narrow windows, [1a85f74]).
     pub narrow: bool,
+    /// The aeons' learning and growth (sum_grow: [112a960], set 0x2f file 6) and the Customize recipes (kaizou:
+    /// [112a964], file 5), read at the battle's start-up.
+    pub sum_grow: Option<KernelTable>,
+    pub kaizou: Option<KernelTable>,
 }
 
 /// readLocalizationKit: the language's line file.
@@ -87,6 +91,8 @@ impl MenuTables {
             arms_text: kernel("arms_txt"),
             config_text: kernel("config_txt"),
             name_text: kernel("name_txt"),
+            sum_grow: kernel("sum_grow"),
+            kaizou: kernel("kaizou"),
             lockit: lockit(vfs, lang),
             script: vfs
                 .read_localized("ffx_ps2/ffx/master/jppc/menu/menu_script.bin", lang)

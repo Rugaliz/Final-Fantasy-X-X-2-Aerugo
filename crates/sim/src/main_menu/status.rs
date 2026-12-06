@@ -13,6 +13,8 @@ use crate::battle::{BattleTables, kernel_record};
 
 /// The status table's lists the pages after the first show, and the title each page has (strtex).
 const PAGES: [(u8, u8); 5] = [(0, 1), (0x40, 2), (0x41, 3), (0x45, 5), (0x44, 4)];
+/// The aeons' pages' lists (the Aeons screen's 8ccb60: pages 1–4).
+const AEON_PAGES: [u8; 5] = [0, 0x42, 0x43, 0x47, 0x46];
 
 /// The status texts the screen uses (status_txt).
 mod text {
@@ -110,20 +112,22 @@ pub struct SlideWindow {
     pub way: i32,
     pub step: i32,
     /// +0x41: to be freed (once its check passes).
-    closing: bool,
+    pub(super) closing: bool,
     /// The page's number (−1 the Status window).
     pub page: i8,
+    /// +0x64: an aeon's page (its lists are the aeons').
+    pub aeon: bool,
 }
 
 impl SlideWindow {
     /// The Status window (8d3100).
     pub fn status() -> SlideWindow {
-        SlideWindow { way: 0, step: 0x155, closing: false, page: -1 }
+        SlideWindow { way: 0, step: 0x155, closing: false, page: -1, aeon: false }
     }
 
     /// A page (TkMenuCloseStatusPageWindow(0, page, list, 0)).
     fn page(page: u8) -> SlideWindow {
-        SlideWindow { way: 0, step: 0xaa, closing: false, page: page as i8 }
+        SlideWindow { way: 0, step: 0xaa, closing: false, page: page as i8, aeon: false }
     }
 
     /// A frame of its update (8d26c0 TkMn2CalcRatio / 8d26d0); whether it is freed after (8d31f0: the Status
@@ -256,8 +260,8 @@ impl Status {
 /// The page's entries (TkMenuGetDispCommand): the equipment's abilities for the first (eight places), else the
 /// list's commands the character has learned, an empty place for one seen but not learned (characters only), none
 /// for the rest.
-fn page_entries(menu: &MenuTables, save: &[u8], page: u8, chr: u8) -> Vec<u16> {
-    let (list, _) = PAGES[usize::from(page)];
+fn page_entries(menu: &MenuTables, save: &[u8], page: u8, chr: u8, aeon: bool) -> Vec<u16> {
+    let list = if aeon { AEON_PAGES[usize::from(page).min(4)] } else { PAGES[usize::from(page)].0 };
     if page == 0 {
         let mut out = Vec::new();
         for slot in [record::WEAPON, record::ARMOR] {
@@ -320,6 +324,8 @@ pub struct EntryView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageView {
     pub page: u8,
+    /// +0x64: an aeon's page (the title 0x23 under the top, rows from 375 every 58).
+    pub aeon: bool,
     pub title: u8,
     pub way: i32,
     pub step: i32,
@@ -488,10 +494,11 @@ pub fn view(
                 let page = w.page as u8;
                 PageView {
                     page,
+                    aeon: w.aeon,
                     title: PAGES[usize::from(page)].1,
                     way: w.way,
                     step: w.step,
-                    entries: page_entries(t.menu, save, page, chr)
+                    entries: page_entries(t.menu, save, page, chr, w.aeon)
                         .into_iter()
                         .map(|id| entry_view(t, page, id))
                         .collect(),
@@ -516,6 +523,11 @@ pub fn view(
 /// The menu's helpers this module uses from the module above.
 pub(super) fn open_page(pages: &mut Vec<SlideWindow>, page: u8) {
     pages.push(SlideWindow::page(page));
+}
+
+/// TkMenuCloseStatusPageWindow(1, page, list, 0): an aeon's page.
+pub(super) fn open_aeon_page(pages: &mut Vec<SlideWindow>, page: u8) {
+    pages.push(SlideWindow { aeon: true, ..SlideWindow::page(page) });
 }
 
 /// TkMn2CheckNextPlayerEnable: the page's window (the one not yet closing) closes.
@@ -925,12 +937,14 @@ mod paint {
             let (aside, down) =
                 if p.step < 1 { ((eased * 0x200 / 2) >> 12, 0) } else { (0, (eased * 0x1a0 / 2) >> 12) };
             let alpha = (p.way >> 5) as u32;
-            self.titled_plate(p.title, hx(590.0), (down - 8 + s.title_top + 12) as f32, alpha);
+            let title_top = s.title_top + if p.aeon { 0x23 } else { 0xc };
+            self.titled_plate(p.title, hx(590.0), (down - 8 + title_top) as f32, alpha);
             self.c.finish();
             let f = self.f;
             for (i, entry) in p.entries.iter().enumerate() {
                 let row = (i >> 1) as i32;
-                let y = move_down(down, row) as f32 + (hy(316.0) + hy(63.0) * row as f32);
+                let (top, step) = if p.aeon { (375.0, 58.0) } else { (316.0, 63.0) };
+                let y = move_down(down, row) as f32 + (hy(top) + hy(step) * row as f32);
                 let x = if i & 1 == 0 {
                     hx(210.0) - move_aside(aside, row) as f32
                 } else {

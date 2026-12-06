@@ -5,6 +5,7 @@
 //! is the top menu's own.
 
 pub mod abilities;
+pub mod aeons;
 pub mod config;
 pub mod draw;
 pub mod equip;
@@ -161,6 +162,8 @@ pub enum HelpRef {
     NameText(u16),
     /// A ply_rom record's first text (an aeon's, MsGetMenuChrInfo out of battle).
     PlyRom(u16),
+    /// A summon_txt entry's help (MsMenuGetHelp(0xc, …)).
+    SummonTextHelp(u16),
 }
 
 /// The tables a frame of the menu reads.
@@ -457,6 +460,9 @@ pub struct MainMenu {
     pub stick: [u8; 2],
     /// Module 10, the Config screen.
     pub config: Option<Box<config::Config>>,
+    /// Module 7, the Aeons screen, and the aeons the menu lists (8a9090, read when first needed).
+    pub aeons: Option<Box<aeons::Aeons>>,
+    pub aeon_list: Option<aeons::AeonList>,
     /// A lesson's menu (kind 0x800000): no top menu, 8aa100(1) wakes save_apply (module 0x16) instead.
     pub lesson: bool,
     /// The dummy controller ([186a430] on): the word the pad reads this frame in place of the pad's (8be500:
@@ -516,6 +522,8 @@ impl MainMenu {
             top_closed: false,
             stick: [0x80, 0x80],
             config: None,
+            aeons: None,
+            aeon_list: None,
             lesson: false,
             dummy: None,
         };
@@ -563,6 +571,7 @@ impl MainMenu {
     /// TkMenuRefreshPartyList (8a8f40(0), 8a9090): the party list read again.
     pub fn refresh_party(&mut self, save: &[u8]) {
         self.party = PartyList::read(save);
+        self.aeon_list = None;
     }
 
     /// 8aa100(module, 0) for a lesson: the Sphere Grid (0x13) or the Overdrive screen (0x15) opens and runs its
@@ -573,6 +582,12 @@ impl MainMenu {
             0x13 => {
                 self.sphere_grid = Some(Box::new(sphere_grid::SphereGrid::open()));
                 self.sphere_grid_update(tables, save, &mut out);
+            }
+            7 => {
+                let Some(menu) = tables.menu else { return false };
+                let list = self.aeon_list.get_or_insert_with(|| aeons::AeonList::read(menu, save));
+                self.aeons = Some(Box::new(aeons::Aeons::open(save, list)));
+                self.aeons_update(tables, save, &mut out);
             }
             0x15 => {
                 let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return false };
@@ -590,7 +605,7 @@ impl MainMenu {
 
     /// The lesson's module still runs (8aa460's bit of it).
     pub fn lesson_module_running(&self) -> bool {
-        self.sphere_grid.is_some() || self.overdrive.is_some()
+        self.sphere_grid.is_some() || self.overdrive.is_some() || self.aeons.is_some()
     }
 
     /// eiAbmIsRun ([1a85f70]): the Sphere Grid is set up and calculating.
@@ -701,6 +716,9 @@ impl MainMenu {
         }
         if self.overdrive.is_some() {
             self.overdrive_update(tables, save, &mut out);
+        }
+        if self.aeons.is_some() {
+            self.aeons_update(tables, save, &mut out);
         }
         if self.sphere_grid.is_some() {
             self.sphere_grid_update(tables, save, &mut out);
@@ -1059,6 +1077,15 @@ impl MainMenu {
                 self.active = false;
                 self.state = State::Module;
             }
+            command::AEONS if tables.battle.is_some() && tables.menu.is_some() => {
+                // 8aa100(7, 0).
+                let Some(menu) = tables.menu else { return };
+                let list = self.aeon_list.get_or_insert_with(|| aeons::AeonList::read(menu, save));
+                self.aeons = Some(Box::new(aeons::Aeons::open(save, list)));
+                self.aeons_update(tables, save, out);
+                self.active = false;
+                self.state = State::Module;
+            }
             command::STATUS => {
                 // 8aa100(6, 0): the module opens and runs a frame; the top menu sleeps (8e19b0).
                 self.status = Some(status::Status::open(&self.party, false));
@@ -1198,6 +1225,31 @@ impl MainMenu {
     }
 
     /// Module 0x15's frame.
+    /// Module 7's frame: its update, then its windows'.
+    fn aeons_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
+        let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
+        let t = aeons::Tables { menu, battle };
+        let list = self.aeon_list.get_or_insert_with(|| aeons::AeonList::read(menu, save));
+        let Some(m) = self.aeons.as_mut() else { return };
+        let mut asks = Vec::new();
+        m.update(t, save, list, &mut asks);
+        m.windows(t, save, list, &self.pad, &mut self.turn, &mut asks);
+        for a in asks {
+            match a {
+                aeons::AeonsAsk::Play(n) => out.push(Ask::Play(n)),
+                aeons::AeonsAsk::Help(h) => self.refresh_help(h),
+                aeons::AeonsAsk::Recompute(_) => out.push(Ask::Recompute),
+                aeons::AeonsAsk::OpenPage(n) => status::open_aeon_page(&mut self.status_pages, n),
+                aeons::AeonsAsk::ClosePage(n) => status::close_page(&mut self.status_pages, n),
+                aeons::AeonsAsk::End => {
+                    self.aeons = None;
+                    self.status_pages.clear();
+                    self.wake(save, out);
+                }
+            }
+        }
+    }
+
     fn overdrive_update(&mut self, tables: StepTables, save: &mut [u8], out: &mut Vec<Ask>) {
         let (Some(battle), Some(menu)) = (tables.battle, tables.menu) else { return };
         let choosable = self.choosable();
@@ -1406,6 +1458,9 @@ impl MainMenu {
                 table_text(menu.and_then(|m| m.status_text.as_ref()), u32::from(id), true, second)
             }
             HelpRef::PlyRom(id) => table_text(tables.map(|t| &t.ply_rom), u32::from(id), false, second),
+            HelpRef::SummonTextHelp(id) => {
+                table_text(menu.and_then(|m| m.summon_text.as_ref()), u32::from(id), true, second)
+            }
             HelpRef::NameText(id) => {
                 table_text(menu.and_then(|m| m.name_text.as_ref()), u32::from(id) & 0xfff, false, second)
             }
@@ -1426,21 +1481,23 @@ impl MainMenu {
         save: &[u8],
         place_name: Vec<u8>,
     ) -> MainMenuView {
-        let status =
-            (self.status_window.is_some() || !self.status_pages.is_empty()).then_some(()).and_then(|_| {
-                let (battle, menu) = (tables?, menu?);
-                let t = status::ViewTables { battle, items, menu };
-                Some(status::view(
-                    self.status.as_ref().map_or((status::Face::default(), 0), |s| (s.face, s.cover)),
-                    self.status_window.as_ref(),
-                    &self.status_pages,
-                    &self.party,
-                    self.choosable(),
-                    self.reads_left == 0,
-                    &t,
-                    save,
-                ))
-            });
+        let status = (self.status_window.is_some()
+            || (!self.status_pages.is_empty() && self.aeons.is_none()))
+        .then_some(())
+        .and_then(|_| {
+            let (battle, menu) = (tables?, menu?);
+            let t = status::ViewTables { battle, items, menu };
+            Some(status::view(
+                self.status.as_ref().map_or((status::Face::default(), 0), |s| (s.face, s.cover)),
+                self.status_window.as_ref(),
+                &self.status_pages,
+                &self.party,
+                self.choosable(),
+                self.reads_left == 0,
+                &t,
+                save,
+            ))
+        });
         let text = |id: u8, help: bool| {
             table_text(tables.and_then(|t| t.main_menu_text.as_ref()), u32::from(id), help, second_text(save))
         };
@@ -1538,6 +1595,20 @@ impl MainMenu {
                 };
                 Some(m.view(&t, save, &self.party))
             }),
+            aeons: self.aeons.as_ref().and_then(|m| {
+                let (battle, menu) = (tables?, menu?);
+                let t = status::ViewTables { battle, items, menu };
+                let list = self.aeon_list.clone().unwrap_or_else(|| aeons::AeonList::read(menu, save));
+                Some(m.view(
+                    &t,
+                    save,
+                    &list,
+                    &self.party,
+                    &self.status_pages,
+                    self.reads_left == 0,
+                    self.frames,
+                ))
+            }),
             overdrive: self.overdrive.as_ref().and_then(|m| {
                 Some(m.view(overdrive::Tables { menu: menu?, battle: tables? }, &self.party, save))
             }),
@@ -1633,6 +1704,7 @@ pub struct MainMenuView {
     pub equip: Option<equip::EquipView>,
     pub config: Option<config::ConfigView>,
     pub overdrive: Option<overdrive::OverdriveView>,
+    pub aeons: Option<aeons::AeonsView>,
     pub top_closed: bool,
     pub sphere_grid: Option<sphere_grid::GridView>,
     pub shop: Option<shop::ShopView>,
