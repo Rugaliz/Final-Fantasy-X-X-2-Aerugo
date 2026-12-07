@@ -458,9 +458,11 @@ impl EffectApi for BattleEngine<'_> {
     fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
         self.st.et.fades.push((rgba, blend));
     }
-    fn vibration(&mut self, channel: i32, n: u32, _table: u32) {
-        gap_once("the effects' pad vibration streams (875fb0, TkSetVibrateStream) are not played");
-        log::trace!("battle: vibration stream {channel} entry {n}");
+    fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
+        self.st.vibration.play_from(channel, n, table);
+    }
+    fn vibration_stop(&mut self, channel: i32) {
+        self.st.vibration.stop(channel);
     }
     fn after_image(&mut self, handle: u32) -> u32 {
         // op_et_weapon_afterimage (7fc9b0): the body's after-image from the ET machine; its id.

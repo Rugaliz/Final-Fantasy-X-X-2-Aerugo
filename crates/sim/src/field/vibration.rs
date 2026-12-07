@@ -40,11 +40,21 @@ pub struct Vibration {
     pub levels: [u8; 2],
     /// The vibration data file.
     pub data: Option<std::sync::Arc<[u8]>>,
+    /// The data a channel plays when an effect file's table gave it (875fb0 keeps a pointer into that table;
+    /// none: the data file).
+    pub sources: [Option<std::sync::Arc<[u8]>>; 8],
 }
 
 impl Default for Vibration {
     fn default() -> Self {
-        Vibration { channels: [Channel::default(); 8], off: 0, mask: 0xff, levels: [0; 2], data: None }
+        Vibration {
+            channels: [Channel::default(); 8],
+            off: 0,
+            mask: 0xff,
+            levels: [0; 2],
+            data: None,
+            sources: Default::default(),
+        }
     }
 }
 
@@ -89,9 +99,14 @@ impl Vibration {
         }
     }
 
-    /// A segment from the data at `at`: level, hold, and the next level.
-    fn segment(&self, s: &mut Stream, at: usize) {
-        let d = self.data.as_deref().unwrap_or(&[]);
+    /// The data channel `ci` plays from.
+    fn source(&self, ci: usize) -> &[u8] {
+        self.sources[ci].as_deref().or(self.data.as_deref()).unwrap_or(&[])
+    }
+
+    /// A segment from channel `ci`'s data at `at`: level, hold, and the next level.
+    fn segment(&self, ci: usize, s: &mut Stream, at: usize) {
+        let d = self.source(ci);
         let b = |i: usize| d.get(at + i).copied().unwrap_or(0);
         s.pos = 0;
         s.end = ((u16::from(b(1)) + 1) * 2) as i16;
@@ -100,15 +115,26 @@ impl Vibration {
         s.data = Some(at + 2);
     }
 
-    /// Channel `c` plays data entry `n`.
+    /// Channel `c` plays data entry `n` of the data file.
     pub fn play(&mut self, c: i32, n: u32) {
+        self.sources[ch(c)] = None;
+        self.play_entry(c, n);
+    }
+
+    /// Channel `c` plays entry `n` of an effect file's table (its bytes from the table's start).
+    pub fn play_from(&mut self, c: i32, n: u32, table: std::sync::Arc<[u8]>) {
+        self.sources[ch(c)] = Some(table);
+        self.play_entry(c, n);
+    }
+
+    fn play_entry(&mut self, c: i32, n: u32) {
         let ci = ch(c);
         {
             let c = &mut self.channels[ci];
             c.counter = c.counter.wrapping_add(1);
             c.state = 0;
         }
-        let d = self.data.clone();
+        let d = self.sources[ci].clone().or_else(|| self.data.clone());
         let d = d.as_deref().unwrap_or(&[]);
         let u16_at = |a: usize| d.get(a..a + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let entry = (n < 0x40)
@@ -128,7 +154,7 @@ impl Vibration {
                     s.to = 0;
                     s.data = None;
                 }
-                Some(at) => self.segment(s, at),
+                Some(at) => self.segment(ci, s, at),
             }
         }
         let c = &mut self.channels[ci];
@@ -137,7 +163,7 @@ impl Vibration {
     }
 
     /// One frame of a stream; its level.
-    fn stream_level(&self, state: u8, s: &mut Stream) -> u8 {
+    fn stream_level(&self, ci: usize, state: u8, s: &mut Stream) -> u8 {
         let end = i32::from(s.end);
         if end < 0 {
             return s.from;
@@ -146,7 +172,7 @@ impl Vibration {
         if end <= i32::from(s.pos) {
             if state == 1 {
                 if let Some(at) = s.data {
-                    self.segment(s, at);
+                    self.segment(ci, s, at);
                 }
             } else if state == 2 {
                 s.from = s.to;
@@ -160,7 +186,7 @@ impl Vibration {
         (((e - p) * i32::from(s.from) + i32::from(s.to) * p) / e) as u8
     }
 
-    fn level(&self, state: u8, s: &mut Stream) -> u8 {
+    fn level(&self, ci: usize, state: u8, s: &mut Stream) -> u8 {
         let end = i32::from(s.end);
         let l = if !(1..=2).contains(&state) {
             0
@@ -169,7 +195,7 @@ impl Vibration {
         } else if state == 1 && end > 0x1ff {
             0
         } else {
-            self.stream_level(state, s)
+            self.stream_level(ci, state, s)
         };
         s.level = l;
         l
@@ -193,8 +219,8 @@ impl Vibration {
             }
             let state = self.channels[i].state;
             let mut s = self.channels[i].streams;
-            let l0 = self.level(state, &mut s[0]);
-            let l1 = self.level(state, &mut s[1]);
+            let l0 = self.level(i, state, &mut s[0]);
+            let l1 = self.level(i, state, &mut s[1]);
             self.channels[i].streams = s;
             a = a.max(l0);
             b = b.max(l1);
@@ -267,5 +293,32 @@ mod tests {
         }
         assert_eq!(seen[..4], [25, 50, 75, 100]);
         assert_eq!(v.channels[3].state, 0);
+    }
+
+    /// An effect file's table (875fb0's): entry 0 at 4; the second motor's stream 4 bytes long, the first's
+    /// flag set; each stream (level, hold) pairs ending at a hold of 0xff.
+    fn table() -> std::sync::Arc<[u8]> {
+        let mut t = vec![4, 0, 0, 0];
+        t.extend([4, 0, 1, 0]);
+        t.extend([0x40, 0x01, 0x00, 0xff]);
+        t.extend([0x7f, 0x02, 0x00, 0xff, 0x00]);
+        std::sync::Arc::from(t)
+    }
+
+    #[test]
+    fn effect_table_plays_and_ends() {
+        let mut v = Vibration::default();
+        v.play_from(7, 0, table());
+        v.frame();
+        assert_eq!(v.channels[7].state, 1);
+        assert!(v.levels[0] > 0x40 && v.levels[1] > 0x10, "{:?}", v.levels);
+        for _ in 0..16 {
+            v.frame();
+        }
+        assert_eq!(v.channels[7].state, 0);
+        assert_eq!(v.levels, [0, 0]);
+        // The data file's entries are not the table's.
+        v.play(7, 0);
+        assert!(v.sources[7].is_none());
     }
 }

@@ -3649,8 +3649,10 @@ impl Event {
             }
             // The effect loader's tick: the effect files the battle asked for come in.
             self.battle_effect_loads();
-            // The event step's page switch (872bd0 runs in a battle too, before the scripts).
+            // The event step's page switch (872bd0 runs in a battle too, before the scripts); its vibration
+            // channels' step (875b40) after it.
             self.state.apply_page_switch();
+            self.state.vibration.frame();
             if let (Some(scripts), Some(battle)) =
                 (self.state.battle_scripts.as_mut(), self.state.battle_state.as_mut())
             {

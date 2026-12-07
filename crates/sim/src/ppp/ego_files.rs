@@ -2863,6 +2863,7 @@ fn job_rising_camera(c: &mut Ctx, task: u32) {
         0x3c => {
             c.rising_se(SE_CAMERA, parts, 3, 7);
             let b = relocate::oef2_get(&c.e.space, OEF2_B, 5, 0);
+            let b = super::sdk::vibration_bytes(&c.e.space, b, 2);
             if let Some(api) = c.h.api.as_deref_mut() {
                 api.vibration(7, 2, b);
             }
@@ -3160,6 +3161,7 @@ fn job_rising_event(c: &mut Ctx, task: u32, d: u32) {
                     return;
                 }
                 let b = relocate::oef2_get(&c.e.space, OEF2_B, 5, 0);
+                let b = super::sdk::vibration_bytes(&c.e.space, b, 1);
                 if let Some(api) = c.h.api.as_deref_mut() {
                     api.vibration(7, 1, b);
                 }

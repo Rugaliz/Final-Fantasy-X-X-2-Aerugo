@@ -163,6 +163,12 @@ impl EffectApi for FieldEngine<'_> {
             _ => false,
         }
     }
+    fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
+        self.st.vibration.play_from(channel, n, table);
+    }
+    fn vibration_stop(&mut self, channel: i32) {
+        self.st.vibration.stop(channel);
+    }
     fn sounds_free(&mut self, mask: u32) {
         super::sound::effect_banks_free(self.st, mask);
     }

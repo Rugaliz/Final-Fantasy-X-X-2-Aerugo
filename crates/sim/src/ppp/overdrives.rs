@@ -1619,7 +1619,7 @@ impl Effect {
                     super::relocate::oef2_entry(&self.space, word(self, 1), 9, u32::from(arg as i16 as u16));
                 let n = word(self, 2);
                 if let Some(api) = h.api.as_deref_mut() {
-                    api.vibration(7, n, table);
+                    api.vibration(7, n, super::sdk::vibration_bytes(&self.space, table, n));
                 }
                 pc + 0xc
             }
@@ -1821,7 +1821,7 @@ impl Effect {
                     && let Some(api) = h.api.as_deref_mut()
                 {
                     let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
-                    api.vibration(7, 0, table);
+                    api.vibration(7, 0, super::sdk::vibration_bytes(&self.space, table, 0));
                 }
             }
             Handler::Strikes => self.dragon_fang_strikes(t, od, h),
@@ -1833,7 +1833,8 @@ impl Effect {
                 // 10004d90: the vibration stream (entry 1 with the limit, else 2), a sound (entry 3 / 1).
                 let Some(api) = h.api.as_deref_mut() else { return };
                 let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
-                api.vibration(7, if od.limit { 1 } else { 2 }, table);
+                let n = if od.limit { 1 } else { 2 };
+                api.vibration(7, n, super::sdk::vibration_bytes(&self.space, table, n));
                 let n = if od.limit { 3 } else { 1 };
                 let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
                 api.sound_on(super::sdk::EffectSound::of(&self.space, record), 0x40, 0x100);
@@ -2228,7 +2229,8 @@ impl Effect {
         od.home = api.home_place(t.frame.targets.attacker);
         od.count = 0xe;
         let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
-        api.vibration(7, if od.limit { 1 } else { 2 }, table);
+        let n = if od.limit { 1 } else { 2 };
+        api.vibration(7, n, super::sdk::vibration_bytes(&self.space, table, n));
     }
 
     /// Shooting Star's return (10005ad0, a callback): 14 frames along the curve from the landing back to the
@@ -2902,7 +2904,7 @@ impl Effect {
                 let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0);
                 if let Some(api) = h.api.as_deref_mut() {
                     api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
-                    api.vibration(7, 3, table);
+                    api.vibration(7, 3, super::sdk::vibration_bytes(&self.space, table, 3));
                 }
             }
             _ => self.toolkit_callback(f, h, i, c),
@@ -3598,7 +3600,7 @@ impl Effect {
         t.frame.list_part(k);
         let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
         let Some(api) = h.api.as_deref_mut() else { return };
-        api.vibration(7, 0, table);
+        api.vibration(7, 0, super::sdk::vibration_bytes(&self.space, table, 0));
         let at = api.chr_position(t.frame.targets.attacker_handle);
         let s = &mut od.slice;
         s.from = [at[0], at[1], at[2], 1.0];

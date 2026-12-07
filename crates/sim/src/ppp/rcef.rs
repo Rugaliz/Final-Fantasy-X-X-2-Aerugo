@@ -1026,8 +1026,9 @@ impl Ctx<'_, '_, '_> {
     /// 0x828 rcefVibrate(n, m): pad vibration stream `m` from the file's entry `n` (OEF2 kind 5) on channel 7.
     pub fn vibrate(&mut self, n: u32, m: u32) {
         let record = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 5, n);
+        let bytes = super::sdk::vibration_bytes(&self.e.space, record, m);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.vibration(7, m, record);
+            api.vibration(7, m, bytes);
         }
     }
 

@@ -84,6 +84,40 @@ impl EffectSound {
     }
 }
 
+/// A vibration table of an effect file (875fb0's third argument: a u32 offset per entry from the table, an entry
+/// the second motor's data length and the first's flag, then the streams of (level, hold) pairs, a hold of 0xff
+/// their end) copied from the table's start as far as entry `n`'s streams reach (with the level after each end,
+/// which the last segment reads). Empty for no table or an entry past 0x40.
+pub fn vibration_bytes(m: &super::Space, table: u32, n: u32) -> std::sync::Arc<[u8]> {
+    if table == 0 || n >= 0x40 {
+        return std::sync::Arc::from(&[][..]);
+    }
+    let mut end = 4 * (n + 1);
+    let o = m.u32(table + 4 * n);
+    if o != 0 {
+        let entry = table.wrapping_add(o);
+        let scan = |start: u32| {
+            let mut at = start;
+            for _ in 0..0x8000 {
+                if m.u8(at + 1) == 0xff {
+                    break;
+                }
+                at += 2;
+            }
+            at + 3 - table
+        };
+        end = end.max(o + 4);
+        let second = u32::from(m.u16(entry));
+        if second != 0 {
+            end = end.max(scan(entry + 4));
+        }
+        if m.u16(entry + 2) != 0 {
+            end = end.max(scan(entry + 4 + second));
+        }
+    }
+    (0..end).map(|i| m.u8(table + i)).collect()
+}
+
 /// An engine call a host does not answer (the field's, for the effect toolkit's event effects): reported once.
 pub fn outside_battle(name: &'static str) {
     static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
@@ -417,9 +451,16 @@ pub trait EffectApi: std::fmt::Debug {
     fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
         outside_battle("screen_fade");
     }
-    /// 0x4c8 (875fb0): pad vibration stream `channel` from entry `n` of a table (OEF2 kind 9).
-    fn vibration(&mut self, channel: i32, n: u32, table: u32) {
+    /// 0x4c8 (875fb0): pad vibration channel `channel` plays entry `n` of an effect file's table (its bytes as far
+    /// as the entry reaches: [`vibration_bytes`]).
+    fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
+        let _ = (channel, n, table);
         outside_battle("vibration");
+    }
+    /// TkStopVibrate (876290): a pad vibration channel stopped.
+    fn vibration_stop(&mut self, channel: i32) {
+        let _ = channel;
+        outside_battle("vibration_stop");
     }
     /// 0x9bc op_et_weapon_afterimage(handle) / 0x9c0 MsResetAfterImage(handle).
     fn after_image(&mut self, handle: u32) -> u32 {

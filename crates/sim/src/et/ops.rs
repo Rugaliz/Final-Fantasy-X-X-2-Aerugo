@@ -540,9 +540,11 @@ pub fn run(
             }
             let file = m.u32(ctx + frame::HEADER + header::FILES + u32::from(m.u8(obj + object::FILE)) * 4);
             let table = oef2_get(m, file, 5, s16(m, pc, 2) as u32);
+            let n = s16(m, pc, 4) as u32;
+            let bytes = crate::ppp::sdk::vibration_bytes(m, table, n);
             if let Some(a) = api.as_deref_mut() {
-                log::trace!("ET: TkStopVibrate(7) before the new stream");
-                a.vibration(7, s16(m, pc, 4) as u32, table);
+                a.vibration_stop(7);
+                a.vibration(7, n, bytes);
             }
             pc + 6
         }
