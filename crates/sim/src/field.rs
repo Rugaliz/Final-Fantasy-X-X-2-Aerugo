@@ -6174,7 +6174,7 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             };
             let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
             for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                store_float_var(c, areas, desc, v);
+                store_float_var(c, areas, g.shared_data, desc, v);
             }
             Value::Int(0)
         }),
@@ -6262,7 +6262,7 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             let p = crate::chr::elements::point(&f.points, part.max(0) as usize, body);
             let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
             for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                store_float_var(c, areas, desc, v);
+                store_float_var(c, areas, g.shared_data, desc, v);
             }
         }
     }
@@ -6294,7 +6294,7 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
                 let p = [m[12], m[13], m[14]];
                 let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
                 for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                    store_float_var(c, areas, desc, v);
+                    store_float_var(c, areas, g.shared_data, desc, v);
                 }
             }
             Value::Int(0)
@@ -6363,8 +6363,8 @@ fn register_worker_switches(n: &mut Natives<FieldState>) {
 }
 
 /// Store a float into the variable a descriptor names (type bits 28–31, area 25–27, offset 0–23), as the calling
-/// worker sees it (the shared area is not reachable from here and is left alone).
-fn store_float_var(c: &mut NativeCall<'_>, areas: [u32; 3], desc: i32, v: f32) {
+/// worker sees it (areas 6 and 7: the script's shared data at `shared`).
+fn store_float_var(c: &mut NativeCall<'_>, areas: [u32; 3], shared: u32, desc: i32, v: f32) {
     use aerugo_formats::script::{Var, VarType};
     let d = desc as u32;
     let var = Var {
@@ -6373,10 +6373,7 @@ fn store_float_var(c: &mut NativeCall<'_>, areas: [u32; 3], desc: i32, v: f32) {
         offset: d & 0xFF_FFFF,
         count: 1,
     };
-    if var.area == 6 {
-        return;
-    }
-    let place = c.memory.place(&var, 0, c.worker, 0, areas, 0);
+    let place = c.memory.place(&var, 0, c.worker, 0, areas, shared);
     c.memory.store_float(place, var.ty, v, false);
 }
 
