@@ -18,6 +18,8 @@ pub struct Effects {
     /// The loader's state (see the module notes) and the effect loaded.
     pub state: u8,
     pub id: i32,
+    /// The event effects started so far (DAT 1133358: the start count in the effect's id).
+    pub starts: u16,
     /// The event system's effect flags: `hold` (an effect holds the event), `effect_flag`, `request` (the
     /// loader's request: 1 load, 4 freed).
     pub hold: u32,
@@ -301,7 +303,8 @@ fn load_effect(g: &FieldState, id: i32) -> Option<Box<crate::ppp::driver::Effect
     crate::ppp::driver::Effect::load(magic, &dll).map(Box::new)
 }
 
-/// Run `f` on the running effect's driver with the engine around it.
+/// Run `f` on the running effect's driver with the engine around it. The effect toolkit's and the Ego
+/// library's files make their engine calls through the field's engine ([`super::field_engine`]).
 fn with_driver<T>(
     g: &mut FieldState,
     f: impl FnOnce(&mut crate::ppp::driver::Effect, &mut crate::ppp::driver::Host) -> T,
@@ -311,28 +314,58 @@ fn with_driver<T>(
     let mut vu = g.effects.vu;
     let mut crt = g.crt_rand;
     let mut et = std::mem::take(&mut g.et);
-    let mut streams = g.rng_streams.clone();
-    let out = {
-        let field: &FieldState = g;
+    let (event_bits, view, screen, event, map_id) = (
+        g.engine.event_bits,
+        g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
+        g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
+        u32::from(g.scene.unwrap_or(0)),
+        g.map_id,
+    );
+    let toolkit = e.toolkit.is_some() || e.ego.is_some();
+    let out = if toolkit {
+        let mut engine = super::field_engine::FieldEngine { st: g, rcef: Vec::new() };
         let mut h = crate::ppp::driver::Host {
             ticking: true,
             busy: false,
-            event_bits: field.engine.event_bits,
-            view: field.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
-            screen: field.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
+            event_bits,
+            view,
+            screen,
             paused: &mut paused,
             vu: &mut vu,
             crt: &mut crt,
-            event: u32::from(field.scene.unwrap_or(0)),
-            map_id: field.map_id,
-            bodies: field,
-            api: None,
+            event,
+            map_id,
+            bodies: &crate::ppp::driver::NoBodies,
+            api: Some(&mut engine),
             et: Some(&mut et),
-            streams: Some(&mut streams),
+            streams: None,
         };
         f(&mut e, &mut h)
+    } else {
+        let mut streams = g.rng_streams.clone();
+        let out = {
+            let field: &FieldState = g;
+            let mut h = crate::ppp::driver::Host {
+                ticking: true,
+                busy: false,
+                event_bits,
+                view,
+                screen,
+                paused: &mut paused,
+                vu: &mut vu,
+                crt: &mut crt,
+                event,
+                map_id,
+                bodies: field,
+                api: None,
+                et: Some(&mut et),
+                streams: Some(&mut streams),
+            };
+            f(&mut e, &mut h)
+        };
+        g.rng_streams = streams;
+        out
     };
-    g.rng_streams = streams;
     g.et = et;
     g.crt_rand = crt;
     if paused {
@@ -519,6 +552,8 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         }
     }
     if g.effects.state == 6 {
+        // MsEventEffectProcess (788c00): the overlay's second entry, then the free.
+        with_driver(g, |e, h| e.stop(h));
         if g.effects.effect.is_some() {
             effect_free(g);
         }
@@ -698,10 +733,14 @@ pub(super) fn load(g: &mut FieldState, id: i32) {
 
 /// 8633e0 (00dc's wait): a loaded effect started (state 3 → 4; 0); once it signals (state 5) the event's hold
 /// let go and 5; else 0.
-pub(super) fn start_wait(g: &mut FieldState) -> u32 {
+pub(super) fn start_wait(g: &mut FieldState, worker: u8) -> u32 {
     match g.effects.state {
         3 => {
             g.effects.effect = load_effect(g, g.effects.id);
+            // AtelCheckEventEffectStart (788d60): the overlay's first entry with MsSetWeaponEffectAttribute(count,
+            // 0x80, worker), the count up.
+            let id = (u32::from(g.effects.starts) << 16 | 0x8000 | u32::from(worker)) & 0x0fff_ffff;
+            g.effects.starts = g.effects.starts.wrapping_add(1);
             let timeline = g.effects.effect.as_ref().is_some_and(|e| e.timeline.is_some());
             g.effects.display_kept = timeline.then(|| KeptDisplay::keep(g));
             if g.effects.effect.is_none() {
@@ -711,6 +750,7 @@ pub(super) fn start_wait(g: &mut FieldState) -> u32 {
                 );
             }
             g.effects.state = 4;
+            with_driver(g, |e, h| e.start(h, id));
             0
         }
         5 => {
@@ -758,7 +798,17 @@ pub fn register(n: &mut Natives<FieldState>) {
         },
     );
     // 00dc: start the loaded effect (state 3 → 4) and wait until it signals (state 5).
-    n.register(0x00DC, Native { init: None, wait: Some(|g, _| start_wait(g)), result: None });
+    n.register(
+        0x00DC,
+        Native {
+            init: None,
+            wait: Some(|g, c| {
+                let worker = g.workers.list.get(c.worker).map_or(0, |w| w.u16(crate::workers::ID) as u8);
+                start_wait(g, worker)
+            }),
+            result: None,
+        },
+    );
     // 00de: wait until the effect is gone (state 0 or 6).
     n.register(0x00DE, Native { init: None, wait: Some(|g, _| gone_wait(g)), result: None });
     // 01ce / 01cf: the body's effects shown (+0x38 |= 0x10) / hidden (&= ~0x10); return 1. 0205 / 0207 /

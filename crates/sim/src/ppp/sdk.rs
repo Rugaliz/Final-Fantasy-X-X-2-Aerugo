@@ -408,6 +408,16 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("after_image_off");
     }
     /// 0x510 (7989a0): the random streams' master generator (DAT c42200).
+    /// 0x674 (86ae90): the body of the worker playing `actor` when it is bound (0: none).
+    fn actor_handle(&self, actor: i32) -> u32 {
+        outside_battle("actor_handle");
+        Default::default()
+    }
+    /// 0x58 (839860): the body's motion clock (+0x740, 1/256 frames).
+    fn motion_clock(&self, handle: u32) -> i32 {
+        outside_battle("motion_clock");
+        Default::default()
+    }
     fn effect_random(&mut self) -> u32 {
         outside_battle("effect_random");
         Default::default()

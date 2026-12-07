@@ -351,7 +351,7 @@ pub enum Callback {
     /// A battle's end with an event effect after it (return modes 3 and 4: 861550 → task 861f90): the effect
     /// `id` loaded (the loader's request 1, 788c60), then started and waited on (8633e0) until it signals; at
     /// once for effect 0x121. The event is held (hold 1) unless it is 0x121.
-    EventEffect { id: i32 },
+    EventEffect { id: i32, worker: u8 },
     /// "EFFDONE" (861f20, return mode 3): done once the event effect is gone (788bd0 state 0 or 6; the loader's
     /// request 4).
     EffectGone,
@@ -412,13 +412,13 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
             let save28 = save.get(0x28).copied().unwrap_or(0);
             super::sound_sets::register_again(&mut g.sound, script, save28, &mut state)
         }
-        Callback::EventEffect { id } => {
+        Callback::EventEffect { id, worker } => {
             if state == 0 {
                 super::effects::load(g, id);
                 state = 1;
                 false
             } else {
-                super::effects::start_wait(g) & 1 != 0 || id == 0x121
+                super::effects::start_wait(g, worker) & 1 != 0 || id == 0x121
             }
         }
         Callback::EffectGone => {

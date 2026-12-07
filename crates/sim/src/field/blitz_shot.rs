@@ -201,7 +201,7 @@ fn option_point_element(g: &FieldState, w: usize, key: u16) -> i16 {
 
 /// Ch_OptposGet: option point `key` of the body; a point that is all zero gives point 0, or the body's place
 /// when point 0's w is 0.
-fn option_point(g: &FieldState, w: usize, key: usize) -> [f32; 4] {
+pub(crate) fn option_point(g: &FieldState, w: usize, key: usize) -> [f32; 4] {
     let Some(f) = g.chr_frames.get(w).and_then(Option::as_ref) else { return [0.0; 4] };
     let p = f.points.get(key).copied().unwrap_or([0.0; 4]);
     if p != [0.0; 4] {

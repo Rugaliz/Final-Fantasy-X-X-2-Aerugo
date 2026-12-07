@@ -21,6 +21,7 @@ pub mod chr_cache;
 pub mod collision;
 pub mod effects;
 pub mod face;
+pub mod field_engine;
 pub mod fog;
 pub mod footsteps;
 pub mod map_change;
@@ -5682,7 +5683,7 @@ impl FieldState {
             let mut plain = !scripted;
             let mut after = None;
             if scripted {
-                let [_, a, _] = self.workers.sys.battle_return_params;
+                let [_, a, b] = self.workers.sys.battle_return_params;
                 match kind {
                     2 => {
                         // A movie (873d00, the MOVIE task).
@@ -5695,7 +5696,7 @@ impl FieldState {
                         if a != 0x121 {
                             self.effects.hold = 1;
                         }
-                        after = Some(sound::Callback::EventEffect { id: a });
+                        after = Some(sound::Callback::EventEffect { id: a, worker: b as u8 });
                     }
                     1 => {}
                     _ => plain = true,
