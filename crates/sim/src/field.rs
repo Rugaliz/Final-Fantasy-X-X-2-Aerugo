@@ -5656,10 +5656,16 @@ impl FieldState {
         self.forget_triangles();
     }
 
-    /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, pppFpLoadStat,
-    /// yiSetDrawMask). When the battle had its own map the original reads the field's again and then does this;
-    /// here it was put aside.
-    fn map_after_battle(&mut self) {
+    /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, AtelSetMapIdPage,
+    /// pppFpLoadStat, yiSetDrawMask). When the battle had its own map the original reads the field's again and
+    /// then does this; here it was put aside. AtelSetMapIdPage (873e60) asks for the walk mesh page of the map
+    /// the save image names (TkGetNowEventJumpMapNo: its word +8), so a page the battle's scripts switched to
+    /// (0189: Luca's stadium floor, page 7) gives way to the field's again.
+    fn map_after_battle(&mut self, save: &[u8]) {
+        if let Some(&page) = save.get(8) {
+            self.page_switch.0 = 2;
+            self.page_switch.2 = page as i8;
+        }
         let Some(mut kept) = self.map_before_battle.take() else { return };
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
@@ -5711,7 +5717,7 @@ impl FieldState {
                 let flags = w.flags();
                 w.set_u16(crate::workers::FLAGS, flags | 4);
             }
-            self.map_after_battle();
+            self.map_after_battle(save);
             sound::foot_status_back(self);
             battle_end_gap(
                 "the tasks after a battle but the music's and the sounds' (guide map, bodies' effects)",
