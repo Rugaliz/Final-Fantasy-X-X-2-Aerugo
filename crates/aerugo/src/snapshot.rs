@@ -386,6 +386,8 @@ pub struct BodySnapshot {
     /// The remaster's World for it when the character engine gives it one of its own (a body hung on another:
     /// a weapon): used in place of the one from its place and facing.
     pub world: Option<[f32; 16]>,
+    /// Its scale in the remaster's World when it has none of its own (the model's size and the body's scale).
+    pub size: [f32; 3],
     /// The frame of its cloth (none: its model has none).
     pub cloth: Option<Arc<aerugo_sim::chr::cloth::ClothDraw>>,
     /// The model's parts hidden (Ch_ModelSetHide), by PS2 part.
@@ -397,14 +399,21 @@ pub struct BodySnapshot {
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it: the engine's matrix in the
-/// remaster's space (x and y negated) without the model's own scale (its size over its motion unit over 100),
-/// which the remaster's models already have.
-fn engine_world(world: &[f32; 16], optpos: Option<&aerugo_sim::field::OptPos>) -> [f32; 16] {
-    let (size, unit) = optpos.map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
-    let s = size / unit * 0.01;
+/// remaster's space (x and y negated), over 0.001. The remaster's meshes are at the model's base size (s007,
+/// size 4: 34 units tall where its data says 138; c001, size 1: 18 and 18), and the engine's matrix scales a
+/// model by its size over its motion unit times 0.01 (body_world): 0.001 for most.
+fn engine_world(world: &[f32; 16]) -> [f32; 16] {
     let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
-    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1.0 / s)))
-        .to_cols_array()
+    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0))).to_cols_array()
+}
+
+/// A free body's scale in the remaster's World: the engine's model scale (size over motion unit times 0.01, as
+/// body_world makes it) times the body's scale (+0x5c / +0x60 / +0x64), over 0.001 (see [`engine_world`]).
+fn body_size(ch: Option<&aerugo_sim::chr::Chr>, optpos: Option<&aerugo_sim::field::OptPos>) -> [f32; 3] {
+    let (size, unit) = optpos.map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
+    let s = ((f64::from(size) / f64::from(unit)) * 0.01) as f32;
+    let k = ch.map_or([1.0; 3], |c| [c.f32(0x5c), c.f32(0x60), c.f32(0x64)]);
+    k.map(|v| (f64::from(s) * f64::from(v) / 0.001) as f32)
 }
 
 /// The shown characters of a step, and the ground (the walk mesh's shades).
@@ -430,12 +439,12 @@ impl BodiesSnapshot {
                 st.chrs.get(w).and_then(Option::as_ref).is_some_and(|c| c.u32(aerugo_sim::chr::PARENT) != 0);
             let world = match (hung, st.chr_frames.get(w).and_then(Option::as_ref)) {
                 (true, Some(f)) => {
-                    Some(engine_world(&f.world, st.model_optpos.get(&id).and_then(Option::as_deref)))
+                    Some(engine_world(&f.world))
                 }
                 (true, None) => continue,
                 // A body an effect's origin matrix draws (Ch_SetOrgMatrix) stands where that matrix puts it.
                 (false, Some(f)) if a.org.is_some() => {
-                    Some(engine_world(&f.world, st.model_optpos.get(&id).and_then(Option::as_deref)))
+                    Some(engine_world(&f.world))
                 }
                 (false, _) => None,
             };
@@ -447,7 +456,6 @@ impl BodiesSnapshot {
                 else {
                     continue;
                 };
-                let optpos = st.model_optpos.get(&held.model).and_then(Option::as_deref);
                 actors.push(BodySnapshot {
                     worker: HELD_BODIES + w * 2 + k,
                     pos: a.pos,
@@ -464,7 +472,8 @@ impl BodiesSnapshot {
                     face: None,
                     face_layers: Vec::new(),
                     caster: None,
-                    world: Some(engine_world(&world, optpos)),
+                    world: Some(engine_world(&world)),
+                    size: [1.0; 3],
                     cloth: None,
                     parts_hidden: held.parts_hidden.clone(),
                     parts_alpha: Vec::new(),
@@ -489,6 +498,7 @@ impl BodiesSnapshot {
                 face_layers: a.face_layers.clone(),
                 caster,
                 world,
+                size: body_size(st.chrs.get(w).and_then(Option::as_ref), st.model_optpos.get(&id).and_then(Option::as_deref)),
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
                 parts_alpha: Vec::new(),
@@ -520,7 +530,7 @@ impl BodiesSnapshot {
             }
             let hung = ch.u32(aerugo_sim::chr::PARENT) != 0;
             let world = match (&body.frame, hung) {
-                (Some(frame), true) => Some(engine_world(&frame.world, body.data.optpos.as_deref())),
+                (Some(frame), true) => Some(engine_world(&frame.world)),
                 (None, true) => continue,
                 _ => None,
             };
@@ -547,6 +557,7 @@ impl BodiesSnapshot {
                 face_layers: Vec::new(),
                 caster,
                 world,
+                size: body_size(Some(ch), body.data.optpos.as_deref()),
                 cloth: body.cloth_draw.clone(),
                 parts_hidden: body.part_hidden.clone(),
                 parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),

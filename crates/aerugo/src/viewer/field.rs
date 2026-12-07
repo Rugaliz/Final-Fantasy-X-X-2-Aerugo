@@ -2019,7 +2019,7 @@ impl FieldView {
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
             let pose = a.pose.clone().map(|p| (p, a.scale));
             let drawn = [pos[0] + a.draw_offset[0], pos[1] + a.draw_offset[1], pos[2] + a.draw_offset[2]];
-            let place = character_place(drawn, yaw);
+            let place = character_place(drawn, yaw) * Mat4::from_scale(Vec3::from(a.size));
             // The walk-mesh shade is taken where the character is drawn: for an event motion that is where its
             // root (joint 1) has carried it, not the actor's own position.
             let shade = pose
@@ -2036,7 +2036,9 @@ impl FieldView {
             let k = shade * 0.85 + 0.15;
             let world = match &a.world {
                 Some(w) => Mat4::from_cols_array(w),
-                None => crate::phyre::field::character_world(drawn, yaw),
+                None => {
+                    crate::phyre::field::character_world(drawn, yaw) * Mat4::from_scale(Vec3::from(a.size))
+                }
             };
             let (parts, all_skinned) = match &a.rig {
                 Some(r) => (rig_parts(r, pose.as_ref(), world), r.skinned.iter().all(|&s| s)),
