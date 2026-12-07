@@ -41,7 +41,7 @@ pub enum Shape {
     Rcef(super::rcef::RcefLayout),
     /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
     Ego(super::ego::EgoLayout),
-    /// Two parts and a spark pool switched by the event bits (effect 505, see [`super::bit_parts`]).
+    /// Particle parts on schedules switched by the event bits (effects 505 and 490, see [`super::bit_parts`]).
     BitParts,
 }
 
@@ -64,6 +64,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         505 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size },
+        ),
+        490 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1003_8bc8, work: BIT_PARTS_WORK, work_size },
         ),
         662 => (
             Shape::LoopingPart,
@@ -536,6 +540,9 @@ impl Effect {
             space.regions.push(super::Region { base: at, bytes: vec![0; second as usize] });
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
+        let bit_parts = super::bit_parts::layout(magic)
+            .filter(|_| shape == Shape::BitParts)
+            .map(|l| Box::new(super::bit_parts::BitParts::new(l, &space)));
         Some(Effect {
             magic,
             header: dll.overlay_table.unwrap_or(0),
@@ -590,7 +597,7 @@ impl Effect {
                 Shape::Ego(l) => Some(Box::new(super::ego::Ego::new(l))),
                 _ => None,
             },
-            bit_parts: (shape == Shape::BitParts).then(|| Box::new(super::bit_parts::BitParts::new())),
+            bit_parts,
         })
     }
 
@@ -735,7 +742,9 @@ impl Effect {
             self.bit_parts = Some(b);
         }
         let mut s = Signals::default();
-        if !h.ticking {
+        // (505's run waits for a ticking frame; 0490's does not.)
+        let gate = self.bit_parts.as_ref().is_none_or(|b| b.layout.ticking_gate);
+        if gate && !h.ticking {
             return s;
         }
         if !self.checked {

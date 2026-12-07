@@ -1,5 +1,9 @@
-//! Effect 505 (the blitzball events, bltz…): two particle parts and a pool of sparks, switched by the event
-//! bits the scripts set. Its driver is the only one of its shape.
+//! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
+//! events, bltz…: two parts and a pool of sparks) and 0490 (the S.S. Liki, slik0200: one part). Each file
+//! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
+//! and draw wait for a ticking frame ([`BitPartsLayout`]).
+//!
+//! 505:
 //!
 //! - Set-up (the overlay's first entry): the file's OEF2 and its particle group bound to its program table, the
 //!   particle instance over the first half megabyte of a 16 MB work buffer (the second pool after it), two
@@ -11,9 +15,15 @@
 //!   (each part freed), switches to the file's second OEF2 (its textures: the renderer's) and reports the effect
 //!   done.
 //!
-//! A schedule (10002e40) keeps a frame count and its entries (start frame, length, start / update / end
-//! functions): an entry starts on its start frame and updates every step; an entry of length −1 ends when its
-//! update returns 0, which none of this file's does, so they run until bit 2.
+//! A schedule (10002e40 in 505, 10001cb0 in 0490; 0x110 bytes: +0 the frame, +4 the entry count, +8 the live
+//! count, +0xc + 8·i entry i live, +0x10c the entry table) keeps a frame count and its entries (start frame,
+//! length, start / update / end functions, an argument; 6 words each, in the file): from its start frame an
+//! entry updates every step (started on that frame); an entry of length −1 ends when its update returns 0, the
+//! others on their last frame (its end function then runs); the frame moves on on ticking frames. 505's
+//! updates always return 1, so its entries run until bit 2.
+//!
+//! 0490: its part (record 0) at (77.0, 1.88, 289.7) turned −0x4e00 about Y, scaled 0.121, from frame 0x28 of
+//! the schedule bit 0 steps, until it ends (its update returns 0 then) or bit 1 ends it and the effect.
 //!
 //! The parts (10001180 / 10001380 start, 10001210 / 10001410 update): placed at a fixed point under the
 //! stadium's middle and scaled small, through the engine's part matrix (pppSetMatrix): world = the camera view,
@@ -45,42 +55,111 @@ const SPARK_SIZE: [f32; 2] = [0.0625, 0.1];
 const GRAVITY: f32 = 0.1;
 /// The draw parameters' flags word (the parameter block cleared, its byte +2 0x80).
 const PARAM_FLAGS: u32 = 0x0080_0000;
-/// The first and the second particle part: which record of the group's first list, where it is placed and its
-/// scale.
-const PARTS: [PartPlace; 2] = [
-    PartPlace { record: 0, at: [0.0, -503.5, 0.0], scale: [0.01875, 0.01875, 0.01875] },
-    PartPlace { record: 1, at: [0.0, -505.0, 0.0], scale: [0.03125, 0.0375, 0.03125] },
-];
-
-/// Where the driver puts a part.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PartPlace {
-    record: u32,
-    at: [f32; 3],
-    scale: [f32; 3],
-}
-
 /// What a schedule entry runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Job {
+pub enum Job {
     Part(usize),
     Sparks,
 }
 
-/// A schedule: its frame count and its entries (start frame 0, length −1), each on until it ends.
+/// A part's placing: the record of the group's first list, the place block its start writes (place, angles as
+/// integers, scale), the point its update puts it at again (505's), and whether its update reports the part's
+/// end (0490's returns 0 once the part is done; 505's always 1).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartDef {
+    pub record: u32,
+    pub place: [f32; 4],
+    pub angles: [u32; 4],
+    pub scale: [f32; 4],
+    pub at: Option<[f32; 3]>,
+    pub update_ends: bool,
+}
+
+/// One file's layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BitPartsLayout {
+    /// Whether the run and the draw wait for a ticking frame (0x3f4).
+    pub ticking_gate: bool,
+    /// Each schedule's entry table and entry count (schedule `i` steps while event bit `i` is set).
+    pub schedules: &'static [(u32, u32)],
+    /// The bit that ends every schedule and the effect.
+    pub end_bit: u32,
+    /// The jobs by their start functions.
+    pub jobs: &'static [(u32, Job)],
+    pub parts: &'static [PartDef],
+    /// The OEF2 whose textures the end switches to (505's second file).
+    pub end_oef2: bool,
+}
+
+const LAYOUT_505: BitPartsLayout = BitPartsLayout {
+    ticking_gate: true,
+    schedules: &[(0x1004_6590, 1), (0x1004_6560, 2)],
+    end_bit: 2,
+    jobs: &[(0x1000_1180, Job::Part(0)), (0x1000_1380, Job::Part(1)), (0x1000_1580, Job::Sparks)],
+    parts: &[
+        PartDef {
+            record: 0,
+            place: [0.0, 0.0, 0.0, 1.0],
+            angles: [0, 0, 0, 1],
+            scale: [0.018_75, 0.018_75, 0.018_75, 1.0],
+            at: Some([0.0, -503.5, 0.0]),
+            update_ends: false,
+        },
+        PartDef {
+            record: 1,
+            place: [0.0, 0.0, 0.0, 1.0],
+            angles: [0, 0, 0, 1],
+            scale: [0.031_25, 0.0375, 0.031_25, 1.0],
+            at: Some([0.0, -505.0, 0.0]),
+            update_ends: false,
+        },
+    ],
+    end_oef2: true,
+};
+
+const LAYOUT_490: BitPartsLayout = BitPartsLayout {
+    ticking_gate: false,
+    schedules: &[(0x1003_8b70, 1)],
+    end_bit: 1,
+    jobs: &[(0x1000_1000, Job::Part(0))],
+    parts: &[PartDef {
+        record: 0,
+        place: [f32::from_bits(0x4299_f9f4), f32::from_bits(0x3ff0_8fe2), f32::from_bits(0x4390_d46d), 1.0],
+        angles: [0, 0xffff_b200, 0, 1],
+        scale: [f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), 1.0],
+        at: None,
+        update_ends: true,
+    }],
+    end_oef2: false,
+};
+
+/// The layout of event effect `magic`, when it is of this shape.
+pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
+    match magic {
+        505 => Some(&LAYOUT_505),
+        490 => Some(&LAYOUT_490),
+        _ => None,
+    }
+}
+
+/// A schedule entry as the file holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Entry {
+    start: u32,
+    length: i32,
+    job: Option<Job>,
+}
+
+/// A schedule: its frame count and its entries, each live until it ends.
 #[derive(Debug, Clone, PartialEq)]
 struct Schedule {
     frame: u32,
-    jobs: Vec<(Job, bool)>,
+    entries: Vec<(Entry, bool)>,
 }
 
 impl Schedule {
-    fn new(jobs: &[Job]) -> Schedule {
-        Schedule { frame: 0, jobs: jobs.iter().map(|&j| (j, true)).collect() }
-    }
-
     fn live(&self) -> usize {
-        self.jobs.iter().filter(|j| j.1).count()
+        self.entries.iter().filter(|j| j.1).count()
     }
 }
 
@@ -110,8 +189,9 @@ pub struct Spark {
 /// The driver's state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BitParts {
-    schedules: [Schedule; 2],
-    parts: [Part; 2],
+    pub layout: &'static BitPartsLayout,
+    schedules: Vec<Schedule>,
+    parts: Vec<Part>,
     pub sparks: Vec<Spark>,
     /// The worker whose body the sparks start at (looked up once, at the first run), and the spark shape.
     pub set_up: bool,
@@ -122,22 +202,33 @@ pub struct BitParts {
 }
 
 impl BitParts {
-    pub fn new() -> BitParts {
+    /// The set-up's schedules (their entries read from the file) and parts.
+    pub fn new(layout: &'static BitPartsLayout, space: &super::Space) -> BitParts {
+        let schedules = layout
+            .schedules
+            .iter()
+            .map(|&(table, count)| Schedule {
+                frame: 0,
+                entries: (0..count)
+                    .map(|i| {
+                        let e = table + i * 0x18;
+                        let start_fn = space.u32(e + 8);
+                        let job = layout.jobs.iter().find(|j| j.0 == start_fn).map(|j| j.1);
+                        (Entry { start: space.u32(e), length: space.u32(e + 4) as i32, job }, true)
+                    })
+                    .collect(),
+            })
+            .collect();
         BitParts {
-            schedules: [Schedule::new(&[Job::Part(0)]), Schedule::new(&[Job::Part(1), Job::Sparks])],
-            parts: [Part::default(); 2],
+            layout,
+            schedules,
+            parts: vec![Part::default(); layout.parts.len()],
             sparks: vec![Spark::default(); SPARKS],
             set_up: false,
             body: None,
             shape: 0,
             idle: 0,
         }
-    }
-}
-
-impl Default for BitParts {
-    fn default() -> Self {
-        BitParts::new()
     }
 }
 
@@ -167,83 +258,120 @@ impl Effect {
         b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
     }
 
-    /// The draw entry (10001a20).
+    /// The draw entry (505's 10001a20, 0490's 10001370): once ready (505: on a ticking frame), each schedule
+    /// steps while its bit is set; the end bit ends them all and reports the effect done.
     pub(super) fn bit_parts_draw(&mut self, b: &mut BitParts, h: &mut Host) -> Signals {
         let mut s = Signals::default();
-        if !h.ticking || !self.ready {
+        if (b.layout.ticking_gate && !h.ticking) || !self.ready {
             return s;
         }
         self.render.clear();
-        for (i, bit) in [1, 2].into_iter().enumerate() {
-            if h.event_bits & bit != 0 {
+        for i in 0..b.schedules.len() {
+            if h.event_bits & (1 << i) != 0 {
                 self.schedule_step(b, i, h);
             }
         }
-        if h.event_bits & 4 == 0 {
+        if h.event_bits & (1 << b.layout.end_bit) == 0 {
             b.idle = b.idle.wrapping_add(1);
             return s;
         }
-        for i in 0..2 {
+        for i in 0..b.schedules.len() {
             self.schedule_end(b, i, h);
         }
-        log::trace!(
-            "effect {}: the second OEF2's textures (0xb38 / 0x378 / 0x5e8) are the renderer's",
-            self.magic
-        );
+        if b.layout.end_oef2 {
+            log::trace!(
+                "effect {}: the second OEF2's textures (0xb38 / 0x378 / 0x5e8) are the renderer's",
+                self.magic
+            );
+        }
         s.done = true;
         s
     }
 
-    /// 10002e40: the live entries' starts (on their start frame) and updates; the frame count moves on.
+    /// 10002e40 / 10001cb0: from its start frame each live entry updates (started on that frame); an entry
+    /// ends when its update returns 0 (length −1) or on its last frame, its end run; the frame count moves on
+    /// on ticking frames.
     fn schedule_step(&mut self, b: &mut BitParts, i: usize, h: &mut Host) {
         if b.schedules[i].live() == 0 {
             return;
         }
         let frame = b.schedules[i].frame;
-        for k in 0..b.schedules[i].jobs.len() {
-            let (job, live) = b.schedules[i].jobs[k];
-            if !live {
+        for k in 0..b.schedules[i].entries.len() {
+            let (e, live) = b.schedules[i].entries[k];
+            if !live || frame < e.start {
                 continue;
             }
-            if frame == 0 {
+            let Some(job) = e.job else {
+                log::error!("GAP: effect {}: a schedule entry runs a function not ported", self.magic);
+                continue;
+            };
+            if frame == e.start {
                 self.job_start(b, job, h);
             }
-            self.job_update(b, job, h);
+            let more = self.job_update(b, job, h);
+            let ended = if e.length == -1 { !more } else { frame == e.start + e.length as u32 - 1 };
+            if ended {
+                self.job_end(b, job, h);
+                b.schedules[i].entries[k].1 = false;
+                if b.schedules[i].live() == 0 {
+                    return;
+                }
+            }
         }
         if h.ticking {
             b.schedules[i].frame += 1;
         }
     }
 
-    /// 10002f20: each live entry's end, the entry off.
+    /// 10002f20 / 10001da0: each live entry's end, the entry off.
     fn schedule_end(&mut self, b: &mut BitParts, i: usize, h: &mut Host) {
-        for k in 0..b.schedules[i].jobs.len() {
-            let (job, live) = b.schedules[i].jobs[k];
+        for k in 0..b.schedules[i].entries.len() {
+            let (e, live) = b.schedules[i].entries[k];
             if live {
-                if let Job::Part(p) = job {
-                    // 10001350 / 10001550: the part freed.
-                    let mut part = b.parts[p];
-                    self.run_part(h, false, &mut part, |r, part| part.free(r));
-                    b.parts[p] = part;
+                if let Some(job) = e.job {
+                    self.job_end(b, job, h);
                 }
-                b.schedules[i].jobs[k].1 = false;
+                b.schedules[i].entries[k].1 = false;
             }
+        }
+    }
+
+    /// An entry's end function: a part freed (505's 10001350 / 10001550, 0490's 10001100); the sparks have none.
+    fn job_end(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
+        if let Job::Part(p) = job {
+            let mut part = b.parts[p];
+            self.run_part(h, false, &mut part, |r, part| part.free(r));
+            b.parts[p] = part;
         }
     }
 
     fn job_start(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
         match job {
             Job::Part(p) => {
-                // 10001180 / 10001380: the part from its record (the own flag up), its place and scale.
+                // 505's 10001180 / 10001380, 0490's 10001000: the part from its record (the own flag up), its
+                // place block.
                 let group = self.group;
-                let place = PARTS[p];
+                let def = b.layout.parts[p];
                 let mut part = Part::default();
                 self.run_part(h, true, &mut part, |r, part| {
-                    let record = r.m.u32(r.m.u32(group + 0x10) + 4 * place.record);
+                    let record = r.m.u32(r.m.u32(group + 0x10) + 4 * def.record);
                     *part = Part::start(r, 0x1000, record);
                 });
-                let [x, y, z] = place.scale;
-                part.place = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, f32::from_bits(1), x, y, z, 1.0];
+                let a = def.angles.map(f32::from_bits);
+                part.place = [
+                    def.place[0],
+                    def.place[1],
+                    def.place[2],
+                    def.place[3],
+                    a[0],
+                    a[1],
+                    a[2],
+                    a[3],
+                    def.scale[0],
+                    def.scale[1],
+                    def.scale[2],
+                    def.scale[3],
+                ];
                 b.parts[p] = part;
             }
             Job::Sparks => {
@@ -254,17 +382,25 @@ impl Effect {
         }
     }
 
-    fn job_update(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
+    /// An entry's update; what it returns (0: the entry ends, when its length is −1).
+    fn job_update(&mut self, b: &mut BitParts, job: Job, h: &mut Host) -> bool {
         match job {
             Job::Part(p) => self.bit_part_update(b, p, h),
-            Job::Sparks => self.sparks_update(b, h),
+            Job::Sparks => {
+                self.sparks_update(b, h);
+                true
+            }
         }
     }
 
-    /// 10001210 / 10001410: the part at its point, its matrices (pppSetMatrix), its step with the own flag.
-    fn bit_part_update(&mut self, b: &mut BitParts, p: usize, h: &mut Host) {
+    /// 505's 10001210 / 10001410, 0490's 10001070: the part (505: at its point again), its matrices
+    /// (pppSetMatrix), its step with the own flag; 505's returns 1, 0490's whether the part goes on.
+    fn bit_part_update(&mut self, b: &mut BitParts, p: usize, h: &mut Host) -> bool {
+        let def = b.layout.parts[p];
         let mut part = b.parts[p];
-        part.place[0..3].copy_from_slice(&PARTS[p].at);
+        if let Some(at) = def.at {
+            part.place[0..3].copy_from_slice(&at);
+        }
         let angles = [part.place[4].to_bits(), part.place[5].to_bits(), part.place[6].to_bits()];
         let mut frame = super::programs::set_matrix(0, angles);
         for row in 0..3 {
@@ -277,8 +413,9 @@ impl Effect {
         self.frame = frame;
         self.camera = mul(&self.world, &self.frame);
         self.view = self.camera;
-        self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
+        let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         b.parts[p] = part;
+        !def.update_ends || !done
     }
 
     /// 10001600: six sparks at the body's element 0, the pool's step, every live spark drawn.
