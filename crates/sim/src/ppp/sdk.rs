@@ -413,6 +413,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("actor_handle");
         Default::default()
     }
+    /// 0x9b4 (8356b0): the world matrix of the element the body's option point `point` hangs on.
+    fn point_element_matrix(&self, handle: u32, point: u32) -> Option<crate::chr::elements::Mat> {
+        outside_battle("point_element_matrix");
+        Default::default()
+    }
     /// 0x58 (839860): the body's motion clock (+0x740, 1/256 frames).
     fn motion_clock(&self, handle: u32) -> i32 {
         outside_battle("motion_clock");

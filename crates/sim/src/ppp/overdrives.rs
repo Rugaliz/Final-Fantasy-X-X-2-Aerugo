@@ -29,6 +29,9 @@ pub enum Overdrive {
     SpiralCut,
     SliceDice,
     EnergyRain,
+    /// 0367 (Baaj Temple, bjyt0400): an event effect on the toolkit; sparks at the actor's hands as it strikes
+    /// (its motion's frames 2 and 8), two parts on the element its option point 2 hangs on, a glow, a fire.
+    FlintSparks,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -38,6 +41,8 @@ pub struct OverdriveLayout {
     pub script: u32,
     /// The window dim's alpha scale (a float of the file).
     pub dim_scale: u32,
+    /// An event effect's attacker: the actor whose body it plays on (0x674); none for a battle's.
+    pub actor: Option<i32>,
 }
 
 /// The file's own functions its script names (op 7 runs one, op 8 hands it the frames, op 9 sets it as the
@@ -94,6 +99,12 @@ pub enum Handler {
     RainFlash,
     RainBeams,
     RainFinale,
+    /// 0367: two parts on the actor's option point 2's element (10001410), the glow part (100014a0), the fire
+    /// part on the ground before the actor (100014d0), the sparks by the actor's motion (100018e0, per frame).
+    SparkParts,
+    GlowPart,
+    FirePart,
+    SparkWatch,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -171,6 +182,10 @@ impl Overdrive {
             (Overdrive::EnergyRain, 0x1000_2530) => RainFlash,
             (Overdrive::EnergyRain, 0x1000_2950) => RainBeams,
             (Overdrive::EnergyRain, 0x1000_3400) => RainFinale,
+            (Overdrive::FlintSparks, 0x1000_1410) => SparkParts,
+            (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
+            (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
+            (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             _ => return None,
         })
     }
@@ -184,7 +199,12 @@ pub fn layout(
     use super::driver::Layout;
     Some(match magic {
         395 => (
-            OverdriveLayout { kind: Overdrive::DragonFang, script: 0x1000_86a8, dim_scale: 0x1000_729c },
+            OverdriveLayout {
+                kind: Overdrive::DragonFang,
+                script: 0x1000_86a8,
+                dim_scale: 0x1000_729c,
+                actor: None,
+            },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -200,7 +220,12 @@ pub fn layout(
             Layout { oef2: 0x1000_9430, table: 0x1000_81a8, work: 0x100d_3b50, work_size: 0x4_0000 },
         ),
         394 => (
-            OverdriveLayout { kind: Overdrive::ShootingStar, script: 0x1000_9598, dim_scale: 0x1000_8230 },
+            OverdriveLayout {
+                kind: Overdrive::ShootingStar,
+                script: 0x1000_9598,
+                dim_scale: 0x1000_8230,
+                actor: None,
+            },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -216,7 +241,12 @@ pub fn layout(
             Layout { oef2: 0x1000_ab60, table: 0x1000_91b0, work: 0x1008_7350, work_size: 0x4_0000 },
         ),
         396 => (
-            OverdriveLayout { kind: Overdrive::BanishingBlade, script: 0x1000_b788, dim_scale: 0x1000_a2fc },
+            OverdriveLayout {
+                kind: Overdrive::BanishingBlade,
+                script: 0x1000_b788,
+                dim_scale: 0x1000_a2fc,
+                actor: None,
+            },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -232,7 +262,12 @@ pub fn layout(
             Layout { oef2: 0x1000_cd90, table: 0x1000_b170, work: 0x100e_05c0, work_size: 0x4_0000 },
         ),
         390 => (
-            OverdriveLayout { kind: Overdrive::SpiralCut, script: 0x1000_86e0, dim_scale: 0x1000_7308 },
+            OverdriveLayout {
+                kind: Overdrive::SpiralCut,
+                script: 0x1000_86e0,
+                dim_scale: 0x1000_7308,
+                actor: None,
+            },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -248,7 +283,7 @@ pub fn layout(
             Layout { oef2: 0x1000_9740, table: 0x1000_80a0, work: 0x100c_2b80, work_size: 0x4_0000 },
         ),
         391 => (
-            OverdriveLayout { kind: Overdrive::SliceDice, script: 0x1000_a240, dim_scale: 0 },
+            OverdriveLayout { kind: Overdrive::SliceDice, script: 0x1000_a240, dim_scale: 0, actor: None },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -264,7 +299,7 @@ pub fn layout(
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
         ),
         392 => (
-            OverdriveLayout { kind: Overdrive::EnergyRain, script: 0x1000_a7f0, dim_scale: 0 },
+            OverdriveLayout { kind: Overdrive::EnergyRain, script: 0x1000_a7f0, dim_scale: 0, actor: None },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -280,7 +315,12 @@ pub fn layout(
             Layout { oef2: 0x1000_c940, table: 0x1000_a028, work: 0x100d_6a90, work_size: 0x4_0000 },
         ),
         397 => (
-            OverdriveLayout { kind: Overdrive::Tornado, script: 0x1000_96f0, dim_scale: 0x1000_82b8 },
+            OverdriveLayout {
+                kind: Overdrive::Tornado,
+                script: 0x1000_96f0,
+                dim_scale: 0x1000_82b8,
+                actor: None,
+            },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -294,6 +334,27 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_b670, table: 0x1000_91a0, work: 0x1010_1c50, work_size: 0x4_0000 },
+        ),
+        367 => (
+            OverdriveLayout {
+                kind: Overdrive::FlintSparks,
+                script: 0x1000_75c8,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7db0, table: 0x1000_7068, work: 0x1008_67f0, work_size: 0x4_0000 },
         ),
         _ => return None,
     })
@@ -637,6 +698,19 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::FlintSparks {
+            // 100019b0: the timeline (its pc, running, no per-frame callback), the sprite parameters' task
+            // (kind 1), the sprite pool of 0x100 and its task (kind 0), the timeline and parts task (kind 2).
+            od.ended = false;
+            od.motions.done = true;
+            od.script = Script { pc: od.layout.script, ..Script::default() };
+            od.sprites = Some(super::timeline::SpritePool::with_size(0x100));
+            t.frame.tasks.add(1, Job::SpriteParams);
+            t.frame.tasks.add(0, Job::Sprites);
+            t.frame.tasks.add(2, Job::EventTimeline);
+            t.overdrive = Some(od);
+            return;
+        }
         let Some(api) = h.api.as_deref_mut() else { return };
         let handle = t.frame.targets.attacker_handle;
         let p = api.chr_position(handle);
@@ -720,6 +794,8 @@ impl Effect {
             // 10003d60: the group's programs patched (10004070, kind 0x3520), the limit read now, the attacker's
             // turn toward its target (0x864: mode 2 over 10, slowing 4), the timeline task (100013c0), the parts
             // task (10001460).
+            // (Set up before the battle's shared start.)
+            Overdrive::FlintSparks => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -821,6 +897,75 @@ impl Effect {
 
     /// The parts task (Dragon Fang 100041b0): unless paused, the part list's step; with none left and the
     /// timeline over, the effect is done.
+    /// A toolkit event effect's timeline and parts task (0367's 10001370): the timeline's frame, then the parts'
+    /// (with the overdrive callbacks); true once both are done.
+    pub(super) fn event_timeline(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
+        let Some(mut od) = t.overdrive.take() else { return false };
+        let ended = self.step_overdrive_script(t, &mut od, h);
+        let aim = od.aim;
+        t.overdrive = Some(od);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none =
+            self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
+        t.frame = frame;
+        ended && none
+    }
+
+    /// 0367's sparks (100015c0) at `at`: one to three (the C runtime's rand() % 3 + 1) of OEF2 kind 9's entry 0
+    /// (moving up to 0.4 each way, turned at random, (1 + up to 0.5) × 0.1 the size, frames to their end, its
+    /// colour to alpha 0x20), then three of entry 1 (up to 2 sideways, 2 down, (1 + up to 0.5) × 0.005 the size,
+    /// 16 frames fading to alpha 0); each lifted −10 in the work matrix. A full pool ends the spawning.
+    fn flint_sparks(&mut self, od: &mut OverdriveState, h: &mut Host, at: [f32; 4]) {
+        let Some(mut pool) = od.sprites.take() else { return };
+        let shapes = [
+            super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 0),
+            super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 1),
+        ];
+        let mut dummy = super::Part::default();
+        self.run_part(h, false, &mut dummy, |r, _| {
+            let first = r.crt.rand() % 3 + 1;
+            let mut spawn = |r: &mut super::Run, kind: usize| -> bool {
+                let Some(i) = pool.take() else { return false };
+                let (vx, vy, vz) = if kind == 0 {
+                    (r.vu_sym(0.4) as f32, r.vu_sym(0.4) as f32, r.vu_sym(0.4) as f32)
+                } else {
+                    let vx = r.vu_sym(2.0) as f32;
+                    (vx, 2.0, r.vu_sym(2.0) as f32)
+                };
+                let angle = r.vu_sym(std::f32::consts::TAU) as f32;
+                let size = r.vu_unit(0.5) as f32;
+                let s = &mut pool.sprites[i];
+                s.colour_from = [0x80; 4];
+                s.colour_to = [0x80, 0x80, 0x80, if kind == 0 { 0x20 } else { 0 }];
+                s.faded = 0;
+                s.shape = shapes[kind];
+                s.frame = -1;
+                s.animating = true;
+                s.frame_time = 0x200;
+                s.position = at;
+                s.velocity = [vx, vy, vz];
+                s.angle = angle;
+                s.life = if kind == 0 { -1 } else { 0x10 };
+                s.fade_frames = if kind == 0 { 0 } else { 0x10 };
+                s.scale = (size + 1.0) * if kind == 0 { 0.1 } else { 0.005 };
+                s.flags = 1;
+                s.lift = -10.0;
+                true
+            };
+            for _ in 0..first {
+                if !spawn(r, 0) {
+                    return;
+                }
+            }
+            for _ in 0..3 {
+                if !spawn(r, 1) {
+                    return;
+                }
+            }
+        });
+        od.sprites = Some(pool);
+    }
+
     pub(super) fn overdrive_parts(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
         // Spiral Cut's and Slice & Dice's parts tasks (100013f0, 10001380) have no pause test.
@@ -1372,6 +1517,67 @@ impl Effect {
             }
             Handler::RainBeams => self.rain_beams(t, od, h),
             Handler::RainFinale => self.rain_finale(t, od, h),
+            Handler::SparkParts => {
+                // Record 2 twice, scale 1000_62b4, on option point 2's element; their origins (3000, 100, ±650).
+                let scale = self.space.f32(0x1000_62b4);
+                for z in [650.0, -650.0] {
+                    let mut p = self.start_sdk_part(h, 2, scale, 0, None);
+                    p.each_frame = Some(Callback::PointElement(2));
+                    p.origin = [3000.0, 100.0, z, 1.0];
+                    t.frame.parts.push(p);
+                    let k = t.frame.parts.len() - 1;
+                    t.frame.list_part(k);
+                }
+            }
+            Handler::GlowPart => {
+                let scale = self.space.f32(0x1000_62b8);
+                let mut p = self.start_sdk_part(h, 4, scale, 0, None);
+                p.origin = [0.0, 0.0, 0.0, 1.0];
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+            Handler::FirePart => {
+                // Record 0 at the actor's place on its ground less 0.5, turned 3π/2 less its facing (wrapped),
+                // its origin (−5, 0, −5).
+                let scale = self.space.f32(0x1000_62b8);
+                let mut p = self.start_sdk_part(h, 0, scale, 0, None);
+                let handle = t.frame.targets.attacker_handle;
+                if let Some(api) = h.api.as_deref() {
+                    let at = api.chr_position(handle);
+                    let ground = api.chr_ground(handle) - 0.5;
+                    p.offset = [at[0], ground, at[2], 1.0];
+                    let mut a = 4.712_389 - api.chr_facing(handle);
+                    if a <= std::f32::consts::PI {
+                        if a < -std::f32::consts::PI {
+                            a += std::f32::consts::TAU;
+                        }
+                    } else {
+                        a -= std::f32::consts::TAU;
+                    }
+                    p.turn[1] = a;
+                }
+                p.origin[0] = -5.0;
+                p.origin[2] = -5.0;
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+            Handler::SparkWatch => {
+                // By the actor's motion frame: 2 → sparks at option points 5 and 7, 8 → at 4 and 8.
+                let handle = t.frame.targets.attacker_handle;
+                let frame = h.api.as_deref().map_or(0, |a| a.motion_clock(handle)) >> 8;
+                let points = match frame {
+                    2 => [5, 7],
+                    8 => [4, 8],
+                    _ => return,
+                };
+                for k in points {
+                    let mut at = h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, k));
+                    at[3] = 1.0;
+                    self.flint_sparks(od, h, at);
+                }
+            }
             Handler::SliceStart => self.slice_start(t, od, h),
             Handler::SliceRun => self.slice_run(t, od, h),
             Handler::Blades => {
@@ -2183,6 +2389,15 @@ impl Effect {
         match c {
             // 10004660: for its first 192 frames on the attacker's element 1 (x and z), then 1.5 a frame away
             // along the facing.
+            Callback::PointElement(n) => {
+                let handle = f.targets.attacker_handle;
+                if let Some(m) = h.api.as_deref().and_then(|a| a.point_element_matrix(handle, n)) {
+                    let p = &mut f.parts[i];
+                    p.matrix = m;
+                    p.mode = 2;
+                    p.offset = [m[12], m[13], m[14], m[15]];
+                }
+            }
             Callback::TornadoFollow => {
                 let p = &mut f.parts[i];
                 if p.frames < 0xc0 {

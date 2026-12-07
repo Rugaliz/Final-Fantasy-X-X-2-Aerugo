@@ -193,7 +193,7 @@ fn elem_pos(g: &mut FieldState, id: i32, worker: u32, elem: u32) {
 }
 
 /// Ch_OptposGetElement: the element option point `key` hangs on (0 without one).
-fn option_point_element(g: &FieldState, w: usize, key: u16) -> i16 {
+pub(crate) fn option_point_element(g: &FieldState, w: usize, key: u16) -> i16 {
     let Some(model) = g.actors.get(w).and_then(|a| a.model) else { return 0 };
     let Some(opt) = g.model_optpos.get(&model).cloned().flatten() else { return 0 };
     opt.entries.iter().find(|(k, ..)| k & 0x3fff == key).map_or(0, |&(_, e, _)| e)

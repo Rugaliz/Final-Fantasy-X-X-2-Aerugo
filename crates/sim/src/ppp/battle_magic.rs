@@ -90,6 +90,11 @@ pub enum Job {
     /// Energy Rain: the beams (100025e0) and the targets' bounce (10003180).
     RainBeams,
     RainBounce,
+    /// A toolkit event effect's sprite parameters (0367's 10001340: the block cleared, its flags word bit 23).
+    SpriteParams,
+    /// A toolkit event effect's timeline and parts (0367's 10001370: the timeline's frame (10002f40), the parts'
+    /// (10003800); once both are done, three frames more and the effect is done (10001310)).
+    EventTimeline,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -116,6 +121,9 @@ pub enum Callback {
     TargetHitsRumble,
     /// Spiral Cut: once, the part at the attacker's element 3 by its matrix (100015f0).
     ElementOnce,
+    /// 0367's 100013a0, every frame: the part by the matrix of the element the attacker's option point `n` hangs
+    /// on (0x9b4), placed by that matrix (mode 2), its offset the matrix's place.
+    PointElement(u32),
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -308,7 +316,14 @@ impl Effect {
             return;
         };
         t.id = id;
-        t.frame.targets = Targets::read(api, id);
+        // A toolkit event effect has no targets: its attacker is an actor's body (10001c20: 0x674).
+        let actor = t.overdrive.as_ref().and_then(|od| od.layout.actor);
+        t.frame.targets = match actor {
+            Some(a) => {
+                Targets { attacker: a as u8, attacker_handle: api.actor_handle(a), ..Targets::default() }
+            }
+            None => Targets::read(api, id),
+        };
         t.kept = Kept {
             colour_mul: api.colour_mul(),
             colour_add: api.colour_add(),
@@ -444,6 +459,19 @@ impl Effect {
                 Job::Drop => e.tornado_drop(t, h),
                 Job::RainBeams => e.rain_beams_step(t, h),
                 Job::RainBounce => e.rain_bounce_step(t, h),
+                Job::SpriteParams => {
+                    if let Some(pool) = t.overdrive.as_mut().and_then(|od| od.sprites.as_mut()) {
+                        pool.param_flags = 0x0080_0000;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::EventTimeline => {
+                    if e.event_timeline(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
             }
         });
         // Tasks the jobs added go after the ones that were there.
@@ -500,7 +528,10 @@ impl Effect {
                 f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
                 f.parts[i].each_frame = None;
             }
-            Callback::TornadoFollow | Callback::FollowTarget | Callback::TargetHitsRumble => {
+            Callback::TornadoFollow
+            | Callback::FollowTarget
+            | Callback::TargetHitsRumble
+            | Callback::PointElement(_) => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {

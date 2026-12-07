@@ -69,6 +69,16 @@ impl EffectApi for FieldEngine<'_> {
     fn back_colour(&self) -> [i32; 4] {
         super::fog::back(self.st)
     }
+    fn set_back_colour(&mut self, c: [i32; 4]) {
+        // 90a040: the bytes, and the remaster's background (r, g, b / 255) unless magic 0x2c2 is loaded (the
+        // magic file the event effect loaded).
+        self.st.ps_fog.back = c.map(|v| v as u8);
+        if self.st.effects.id != 0x2c2 {
+            let h = self.st.hd_scene.get_or_insert_with(super::fog::HdScene::default);
+            h.back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+            self.st.background = Some(h.back);
+        }
+    }
     fn display_clear(&mut self, bits: u32) {
         self.st.map_display &= !bits;
     }
@@ -129,6 +139,19 @@ impl EffectApi for FieldEngine<'_> {
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         crate::ppp::sdk::outside_battle("rcef_main");
         &mut self.rcef
+    }
+    fn screen_offset(&mut self, x: u32, y: u32) {
+        // 0x3e8 (7bc0c0): the screen's shake offsets.
+        self.st.cam.set_screen_shake([x, y]);
+    }
+    fn effect_pause(&self) -> bool {
+        // DAT 12fbbbb: the battle's effect pause; none in the field.
+        false
+    }
+    fn point_element_matrix(&self, handle: u32, point: u32) -> Option<crate::chr::elements::Mat> {
+        let w = (handle as usize).checked_sub(1)?;
+        let element = super::blitz_shot::option_point_element(self.st, w, point as u16);
+        self.st.body_element_matrix(w, i32::from(element))
     }
     fn motion_clock(&self, handle: u32) -> i32 {
         self.body(handle).map_or(0, |c| c.i32(0x740))

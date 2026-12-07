@@ -125,6 +125,11 @@ impl SpritePool {
         SpritePool { sprites: vec![Sprite::default(); SPRITE_POOL], ..SpritePool::default() }
     }
 
+    /// A pool of `n` sprites.
+    pub(super) fn with_size(n: usize) -> SpritePool {
+        SpritePool { sprites: vec![Sprite::default(); n], ..SpritePool::default() }
+    }
+
     /// A free sprite (searching on from the cursor, round past the end at most once), reset: no growth or
     /// fade, grow-to 1, colours 0x80 grey, no delay or flags. Coming round past the end keeps every sprite's
     /// shape first.
