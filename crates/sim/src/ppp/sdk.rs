@@ -413,6 +413,26 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("actor_handle");
         Default::default()
     }
+    /// The character engine's motion calls on a body (an event effect's actor): 0x78 chr_motion_stop (82b080),
+    /// 0x90 chr_set_motion (837ac0), 0x48 (836af0) the motion sequence's length, 0x5c (82b010) the motion's
+    /// repeat count (+0x73c).
+    fn chr_motion_stop(&mut self, handle: u32) {
+        outside_battle("chr_motion_stop");
+    }
+    fn chr_set_motion(&mut self, handle: u32, motion: u32) {
+        outside_battle("chr_set_motion");
+    }
+    fn chr_motion_length(&self, handle: u32) -> i32 {
+        outside_battle("chr_motion_length");
+        Default::default()
+    }
+    fn chr_motion_repeat(&mut self, handle: u32, n: i32) {
+        outside_battle("chr_motion_repeat");
+    }
+    /// 0x98 chr_set_shade_a (82b900): the body's transparency (+0x354) to `to` over `frames` (82b990).
+    fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
+        outside_battle("chr_transparency");
+    }
     /// 0x930 Sg_LightGetDir / 0x938 Sg_LightSetDir3: light `i`'s direction (0–2).
     fn light_dir(&self, i: i32) -> [f32; 4] {
         outside_battle("light_dir");

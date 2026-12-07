@@ -35,6 +35,10 @@ pub enum Overdrive {
     /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before the actor, the scene's lights turned and
     /// dimmed (their ramps, put back at the end).
     TempleLights,
+    /// 0318 (the salvage ship, after the battle with return mode 0x10504): no timeline; two parts at the actor,
+    /// its motion sequence (the character engine's) and a sound sequence following it; at frame 0x98 of the
+    /// first part its body fades out.
+    SalvageReturn,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -364,6 +368,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_7db0, table: 0x1000_7068, work: 0x1008_67f0, work_size: 0x4_0000 },
+        ),
+        318 => (
+            OverdriveLayout { kind: Overdrive::SalvageReturn, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5c50, table: 0x1000_5090, work: 0x100b_dd40, work_size: 0x4_0000 },
         ),
         480 => (
             OverdriveLayout {
@@ -775,6 +795,50 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::SalvageReturn {
+            // 10001340: part record 0 (scale 1000_4280, its callback at frame 0x98) at the actor's place; part
+            // record 1 (scale 1000_427c) there with the height of its option point 6 less 5; the sound sequence
+            // (1000_5078) following the actor (kind 0); its motion sequence (1000_5024, the character engine's);
+            // the end task (kind 0).
+            od.ended = false;
+            let handle = t.frame.targets.attacker_handle;
+            let (at, point) = h
+                .api
+                .as_deref()
+                .map_or(([0.0; 3], [0.0; 4]), |a| (a.chr_position(handle), a.chr_point(handle, 6)));
+            let mut first =
+                self.start_sdk_part(h, 0, self.space.f32(0x1000_4280), 0x98, Some(Callback::ShadeFade));
+            first.offset = [at[0], at[1], at[2], 1.0];
+            t.frame.parts.push(first);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            let mut second = self.start_sdk_part(h, 1, self.space.f32(0x1000_427c), 0, None);
+            second.offset = [at[0], point[1] - 5.0, at[2], 1.0];
+            t.frame.parts.push(second);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: 0x1000_5078,
+                ..SoundSeq::default()
+            });
+            let n = t.frame.sounds.len() - 1;
+            t.frame.tasks.add(0, Job::FollowSounds(n));
+            od.motions = MotionSeq {
+                list: 0x1000_5024,
+                target: -1,
+                slot: 0x14,
+                handle,
+                at: -1,
+                done: false,
+                wait: 1,
+                mode: 1,
+                ..MotionSeq::default()
+            };
+            t.frame.tasks.add(0, Job::MotionEnd);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::TempleLights {
             // 10004630: the timeline (register 0 set by its first opcode), the lights and their task (kind 1;
             // 100023d0), the timeline and parts task (kind 0, 100043a0).
@@ -884,7 +948,7 @@ impl Effect {
             // turn toward its target (0x864: mode 2 over 10, slowing 4), the timeline task (100013c0), the parts
             // task (10001460).
             // (Set up before the battle's shared start.)
-            Overdrive::FlintSparks | Overdrive::TempleLights => {}
+            Overdrive::FlintSparks | Overdrive::TempleLights | Overdrive::SalvageReturn => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -1011,6 +1075,26 @@ impl Effect {
             }
         }
         done
+    }
+
+    /// 0318's end task (100014d0): the motion sequence's frame, the parts'; once both are done, the actor's
+    /// effects hidden (0x404 with 1). True then.
+    pub(super) fn motion_end(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
+        let Some(mut od) = t.overdrive.take() else { return false };
+        let moved = self.step_motions(t, &mut od, h);
+        let aim = od.aim;
+        t.overdrive = Some(od);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none =
+            self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
+        t.frame = frame;
+        if moved && none {
+            if let Some(api) = h.api.as_deref_mut() {
+                api.hide_effect(t.frame.targets.attacker_handle, true);
+            }
+            return true;
+        }
+        false
     }
 
     /// 0480's light set-up (100023d0): each light's direction and colour (and the ambient's) kept; each light's
@@ -1437,12 +1521,8 @@ impl Effect {
         let go = if m.wait == 0 {
             m.count = m.count.wrapping_add(1);
             if m.mode != 0 {
-                log::error!(
-                    "GAP: effect {}: a motion sequence of the character engine (mode {}) is not ported",
-                    self.magic,
-                    m.mode
-                );
-                true
+                // The character engine's: on once its motion wait is over (Ch_GetWaitMotion).
+                api.wait_motion(m.handle) == 0
             } else {
                 api.motion_check(m.slot) != 0
             }
@@ -1472,7 +1552,8 @@ impl Effect {
                     };
                     api.cloth_reset(handle);
                 }
-                -3 | -2 => {
+                -3 => api.chr_motion_repeat(m.handle, 0),
+                -2 => {
                     log::error!("GAP: effect {}: motion sequence code {code} is not ported", self.magic);
                 }
                 -1 => {
@@ -1480,7 +1561,23 @@ impl Effect {
                     break;
                 }
                 motion => {
-                    length = if m.mode == 0 { api.effect_motion(m.slot, motion as u32) } else { 1 };
+                    length = match m.mode {
+                        0 => api.effect_motion(m.slot, motion as u32),
+                        1 => {
+                            // chr_motion_stop, chr_set_motion, the sequence's length.
+                            api.chr_motion_stop(m.handle);
+                            api.chr_set_motion(m.handle, motion as u32);
+                            api.chr_motion_length(m.handle)
+                        }
+                        _ => {
+                            log::error!(
+                                "GAP: effect {}: a motion sequence's mode {} (0x94) is not ported",
+                                self.magic,
+                                m.mode
+                            );
+                            1
+                        }
+                    };
                     break;
                 }
             }
@@ -2609,6 +2706,13 @@ impl Effect {
         match c {
             // 10004660: for its first 192 frames on the attacker's element 1 (x and z), then 1.5 a frame away
             // along the facing.
+            Callback::ShadeFade => {
+                let handle = f.targets.attacker_handle;
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.chr_transparency(handle, 0.0, 0x14);
+                    api.reset_bind_effect(handle);
+                }
+            }
             Callback::PointElement(n) => {
                 let handle = f.targets.attacker_handle;
                 if let Some(m) = h.api.as_deref().and_then(|a| a.point_element_matrix(handle, n)) {

@@ -92,6 +92,9 @@ pub enum Job {
     RainBounce,
     /// 0480's light ramps (100029a0).
     LightRamps,
+    /// 0318's end task (100014d0): the actor's motion sequence and the parts; once both are done, the actor's
+    /// effects hidden (0x404) and three frames more.
+    MotionEnd,
     /// A toolkit event effect's sprite parameters (0367's 10001340: the block cleared, its flags word bit 23).
     SpriteParams,
     /// A toolkit event effect's timeline and parts (0367's 10001370: the timeline's frame (10002f40), the parts'
@@ -126,6 +129,9 @@ pub enum Callback {
     /// 0367's 100013a0, every frame: the part by the matrix of the element the attacker's option point `n` hangs
     /// on (0x9b4), placed by that matrix (mode 2), its offset the matrix's place.
     PointElement(u32),
+    /// 0318's 10001540 (at frame 0x98): the actor's body fades out over 20 frames (0x98) and its bind effect is
+    /// reset (0x834).
+    ShadeFade,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -462,6 +468,13 @@ impl Effect {
                 Job::RainBeams => e.rain_beams_step(t, h),
                 Job::RainBounce => e.rain_bounce_step(t, h),
                 Job::LightRamps => e.temple_lights_step(t, h),
+                Job::MotionEnd => {
+                    if e.motion_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::SpriteParams => {
                     if let Some(pool) = t.overdrive.as_mut().and_then(|od| od.sprites.as_mut()) {
                         pool.param_flags = 0x0080_0000;
@@ -534,7 +547,8 @@ impl Effect {
             Callback::TornadoFollow
             | Callback::FollowTarget
             | Callback::TargetHitsRumble
-            | Callback::PointElement(_) => {
+            | Callback::PointElement(_)
+            | Callback::ShadeFade => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {

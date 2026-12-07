@@ -171,6 +171,52 @@ impl EffectApi for FieldEngine<'_> {
             l.color_w = c[3];
         }
     }
+    fn chr_motion_stop(&mut self, handle: u32) {
+        if let Some(c) = self.body_mut(handle) {
+            c.set_u32(0x730, 1);
+            c.set_u8(0x736, 0);
+            c.set_u16(0x728, 0);
+        }
+    }
+    fn chr_set_motion(&mut self, handle: u32, motion: u32) {
+        if let Some(w) = (handle as usize).checked_sub(1).filter(|&w| self.body(w as u32 + 1).is_some()) {
+            self.st.set_motion(w, motion as i32);
+        }
+    }
+    fn chr_motion_length(&self, handle: u32) -> i32 {
+        let w = (handle as usize).wrapping_sub(1);
+        self.st.actors.get(w).and_then(|a| a.player.as_ref()).map_or(-1, |p| p.sequence_length())
+    }
+    fn chr_motion_repeat(&mut self, handle: u32, n: i32) {
+        if let Some(c) = self.body_mut(handle) {
+            let v = match n {
+                -1 => 0,
+                0 => 1,
+                n => n,
+            };
+            c.set_u16(0x73c, v as u16);
+        }
+    }
+    fn wait_motion(&self, handle: u32) -> i32 {
+        // Ch_GetWaitMotion (+0x736): its sequence's end (Ch_SeqFrame) clears it; Aerugo's motion player does not
+        // keep the byte, so (as the field's motion waits do) a set motion waits while the player plays.
+        let w = (handle as usize).wrapping_sub(1);
+        let playing = self.st.actors.get(w).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
+        self.body(handle).map_or(0, |c| i32::from(c.i8(0x736) != 0 && playing))
+    }
+    fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
+        if let Some(c) = self.body_mut(handle) {
+            crate::battle::bodies::move_value(c, 0x354, to, frames);
+        }
+        log::error!(
+            "GAP: field bodies' moving values (+0x354 transparency, 82b990) are not stepped by the field"
+        );
+    }
+    fn hide_effect(&mut self, handle: u32, hide: bool) {
+        if let Some(c) = self.body_mut(handle) {
+            crate::battle::bodies::set_hide_bits(c, hide, crate::battle::bodies::HIDE_EFFECT);
+        }
+    }
     fn effect_pause(&self) -> bool {
         // DAT 12fbbbb: the battle's effect pause; none in the field.
         false

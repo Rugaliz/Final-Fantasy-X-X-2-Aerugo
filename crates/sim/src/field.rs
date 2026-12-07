@@ -2090,7 +2090,7 @@ impl FieldState {
         }
     }
 
-    fn set_motion(&mut self, w: usize, id: i32) -> Option<motion_engine::SetMotion> {
+    pub(crate) fn set_motion(&mut self, w: usize, id: i32) -> Option<motion_engine::SetMotion> {
         let model = self.actors.get(w)?.model?;
         let groups = &self.motion_groups;
         let relations = self.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
