@@ -221,6 +221,8 @@ pub enum Dll {
     Strike,
     /// A file whose start adds one task (the job its own; 0405's shape).
     Task,
+    /// 0178: the attacker turns to the first target, plays its motion 0xb2 and throws a model at it.
+    Throw,
 }
 
 /// The ported files.
@@ -230,6 +232,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let dll = match magic {
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
+        178 => Dll::Throw,
         // A task file whose job is ported.
         _ if file.task != 0
             && (super::ego_files::burst_a_values(magic).is_some()
@@ -1083,6 +1086,98 @@ impl Ctx<'_, '_, '_> {
         self.set_vec(p, out);
     }
 
+    /// EgoTrwGdHit's construction (10005e20 in 0178): a throw from the parent's place (`parent`, a vector node)
+    /// to the vector at `aim` under gravity `gravity`: the launch speed tried from 5 down by 0.5 (32 tries) until
+    /// a root of the fall's equation lasts more than `min_frames` (`high`: the later root first, else the
+    /// earlier; 1 frame when none does); its speeds per frame across (+0x1c, +0x24) and up (+0x20), its frames
+    /// (+0x3c), the gravity (+0x34) and the ground (+0x38); the launch speed also at `speed_out`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn throw_init(
+        &mut self,
+        n: u32,
+        parent: u32,
+        aim: u32,
+        ground: f32,
+        gravity: f32,
+        high: bool,
+        min_frames: f32,
+        speed_out: u32,
+    ) {
+        self.node_init(n, Class::TrwGdHit, parent);
+        let from = self.vec(parent + node::VALUE);
+        let to = self.vec(aim);
+        let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+        let fall = gravity * 0.5 * 4.0 * -(to[1] - from[1]);
+        let mut speed = 5.0f32;
+        let mut tries = 0;
+        let mut frames = 0.0f32;
+        loop {
+            let disc = speed * speed - fall;
+            if 0.0 <= disc {
+                let root = f64::from(disc).sqrt() as f32;
+                let k = 1.0 / (gravity * 0.5 * 2.0);
+                let a = (root - speed) * k;
+                let b = (-speed - root) * k;
+                // The first choice: the earlier root (or, `high`, the later), when it is ahead.
+                let b_first = if high { !(a > b) } else { !(b > a) };
+                let pick = if b_first {
+                    if 0.0 < b {
+                        Some(b)
+                    } else if 0.0 < a {
+                        Some(a)
+                    } else {
+                        None
+                    }
+                } else if 0.0 < a {
+                    Some(a)
+                } else if 0.0 < b {
+                    Some(b)
+                } else {
+                    None
+                };
+                if let Some(t) = pick {
+                    frames = t;
+                    if t > min_frames {
+                        break;
+                    }
+                }
+            }
+            speed -= 0.5;
+            tries += 1;
+            if tries >= 0x20 {
+                break;
+            }
+        }
+        if tries == 0x20 {
+            frames = 1.0;
+        }
+        self.set_f32(speed_out, speed);
+        self.set_f32(n + node::VALUE, dx / frames);
+        self.set_f32(n + 0x3c, frames);
+        self.set_u32(n + 0x40, 0);
+        self.set_u16(n + 0x44, 0);
+        self.set_f32(n + 0x24, dz / frames);
+        self.set_f32(n + 0x20, speed);
+        self.set_f32(n + 0x34, gravity);
+        self.set_f32(n + 0x38, ground);
+    }
+
+    /// EgoOmd's construction (as 0178 makes it): a model of the file (OEF2 kind 4 entry), drawn by the matrix
+    /// node `mat` in the colour `colour` (+0x24; its top byte the alpha).
+    pub fn omd_init(&mut self, n: u32, parent: u32, mat: u32, model: u32, colour: u32) {
+        self.node_init(n, Class::Omd, parent);
+        self.set_u32(n + 0x20, model);
+        self.set_u32(n + 0x1c, mat);
+        self.set_u32(n + 0x24, colour);
+    }
+
+    /// EgoOmd's end (10003e30 in 0178): out of the tree, the model's render data reset (0xc2c
+    /// InitVFXRenderDataShp, the renderer's).
+    pub fn omd_end(&mut self, n: u32) {
+        self.unlink(n);
+        log::trace!("Ego effect {}: the model's render data reset (0xc2c) is the renderer's", self.e.magic);
+    }
+
     /// EgoTrwGdHit (10005db0): a throw (+0x34 the gravity, +0x3c its frames) bouncing off the ground (+0x38).
     fn throw_ground_hit(&mut self, n: u32) {
         let p = self.u32(n + node::PARENT) + node::VALUE;
@@ -1738,6 +1833,15 @@ impl Effect {
         match c.eg.layout.dll {
             Dll::Fire | Dll::Strike => super::ego_files::fire_start(&mut c, id),
             Dll::Task => super::ego_files::task_start(&mut c, id),
+            Dll::Throw => super::ego_files::throw_start(&mut c, id),
+        }
+    }
+
+    /// The overlay's stop entry (MsEffectFree): nothing in Fire's shape; 0178 ends its two characters.
+    pub(super) fn ego_stop(&mut self, eg: &mut Ego, h: &mut Host) {
+        let mut c = Ctx { e: self, eg, h };
+        if c.eg.layout.dll == Dll::Throw {
+            super::ego_files::throw_stop(&mut c);
         }
     }
 
@@ -1745,6 +1849,7 @@ impl Effect {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
             Dll::Fire | Dll::Strike | Dll::Task => super::ego_files::ready(&mut c, 1),
+            Dll::Throw => super::ego_files::throw_ready(&mut c),
         }
     }
 
@@ -1752,7 +1857,7 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task => super::ego_files::draw(&mut c),
+            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw => super::ego_files::draw(&mut c),
         }
     }
 }

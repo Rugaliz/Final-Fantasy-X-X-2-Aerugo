@@ -929,6 +929,10 @@ impl Effect {
             self.rcef_stop(&mut rc, h);
             self.rcef = Some(rc);
         }
+        if let Some(mut eg) = self.ego.take() {
+            self.ego_stop(&mut eg, h);
+            self.ego = Some(eg);
+        }
     }
 
     fn end_timeline(&mut self, h: &mut Host) {

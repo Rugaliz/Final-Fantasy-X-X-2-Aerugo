@@ -369,6 +369,13 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if c.eg.layout.dll == super::ego::Dll::Strike && job == STRIKE_JOB {
         return strike(c, task, data);
     }
+    if c.eg.layout.dll == super::ego::Dll::Throw {
+        match job {
+            m0178::JOB => return job_0178(c, task),
+            m0178::THROWN_JOB => return job_thrown_0178(c, task, data),
+            _ => {}
+        }
+    }
     if job == c.eg.layout.file.job {
         if let Some(v) = burst_a_values(m) {
             return job_burst_a(c, v, task, data);
@@ -2108,4 +2115,319 @@ fn hit_burst_end_late(c: &mut Ctx, task: u32, s: u32, late: f32) {
         }
         _ => {}
     }
+}
+
+// 0178: the attacker throws a model at the first target.
+
+mod m0178 {
+    /// The attacker's and the first target's character nodes.
+    pub const ATTACKER: u32 = 0x102e_f5a0;
+    pub const TARGET: u32 = 0x102e_f638;
+    /// The attacker's place, angles, scale and matrix (EgoChrPos, EgoChrAng, EgoChrScl, EgoStdMat).
+    pub const ATTACKER_PLACE: u32 = 0x102e_f200;
+    pub const ATTACKER_ANGLES: u32 = 0x102e_f1a0;
+    pub const ATTACKER_SCALE: u32 = 0x102e_f920;
+    pub const ATTACKER_MAT: u32 = 0x102e_f280;
+    /// The target's option point 0x11 (an EgoVec), its angles, scale and matrix.
+    pub const TARGET_POINT: u32 = 0x102e_f3e0;
+    pub const TARGET_ANGLES: u32 = 0x102e_f980;
+    pub const TARGET_SCALE: u32 = 0x102e_fa00;
+    pub const TARGET_MAT: u32 = 0x102e_f040;
+    /// The landing part's scale (1, 1, 1, 0.8).
+    pub const LANDING_SCALE: u32 = 0x102e_faa0;
+    /// The task and its job; the job's time.
+    pub const TASK: u32 = 0x102e_f1e0;
+    pub const JOB: u32 = 0x1000_7020;
+    pub const TIME: u32 = 0x102e_f964;
+    /// The hand: its place (the attacker's matrix by (0, −7.5, −10)), scale, matrix and part.
+    pub const HAND: u32 = 0x1006_e830;
+    pub const HAND_SCALE: u32 = 0x1006_e85c;
+    pub const HAND_MAT: u32 = 0x1006_e888;
+    pub const HAND_PART: u32 = 0x1006_e730;
+    /// The thrown model: its place, scale, angles (and their spin), matrix, its aim, the throw, the launch speed
+    /// kept, the model node, its task and job.
+    pub const THROWN_PLACE: u32 = 0x1006_ea14;
+    pub const THROWN_SCALE: u32 = 0x1006_ea40;
+    pub const THROWN_ANGLES: u32 = 0x1006_ea6c;
+    pub const THROWN_SPIN: u32 = 0x1006_ea98;
+    pub const THROWN_MAT: u32 = 0x1006_eac4;
+    pub const AIM: u32 = 0x1006_ec58;
+    pub const THROW: u32 = 0x1006_ec10;
+    pub const SPEED: u32 = 0x1006_ef18;
+    pub const MODEL: u32 = 0x1006_e9ec;
+    pub const THROWN_TASK: u32 = 0x1006_e9d4;
+    pub const THROWN_JOB: u32 = 0x1000_66e0;
+    /// The thrown task's fields, from the hand part (its data): the time, the state, the landing place,
+    /// angles, matrix and part.
+    pub const THROWN_TIME: u32 = 0x7e4;
+    pub const THROWN_STATE: u32 = 0x538;
+    pub const LANDING_PLACE: u32 = 0x640;
+    pub const LANDING_ANGLES: u32 = 0x66c;
+    pub const LANDING_MAT: u32 = 0x698;
+    pub const LANDING_PART: u32 = 0x540;
+    /// The sounds: the throw's at the target (0) and at the hand (2), the landing's at the target (1).
+    pub const THROW_SOUND: u32 = 0x102e_f898;
+    pub const HAND_SOUND: u32 = 0x102e_f860;
+    pub const LANDING_SOUND: u32 = 0x102e_f8d0;
+}
+
+/// The arc tangent 0178's start inlines (of (x, z)): 2π at the origin.
+fn angle_0178(x: f32, z: f32) -> f32 {
+    let pi = f32::from_bits(0x4049_0fdb);
+    let half = f32::from_bits(0x3fc9_0fdb);
+    if x * z > 0.0 {
+        let base = if x > 0.0 { 0.0 } else { -pi };
+        return (f64::from(z / x).atan() as f32) + base;
+    }
+    if x * z < 0.0 {
+        let base = if z > 0.0 { half } else { -half };
+        return base - f64::from(x / z).atan() as f32;
+    }
+    if x == 0.0 {
+        return if z == 0.0 {
+            f32::from_bits(0x40c9_0fdb)
+        } else if z > 0.0 {
+            half
+        } else {
+            -half
+        };
+    }
+    if x > 0.0 { 0.0 } else { pi }
+}
+
+/// A character's angle and scale nodes (EgoChrAng / EgoChrScl of `slot`: angles 0, scale 1) under the first root.
+fn chr_angles_scale(c: &mut Ctx, angles: u32, scale: u32, slot: u8) {
+    let root = c.eg.layout.file.roots[0];
+    c.node_init(angles, Class::ChrAng, root);
+    c.set_ints(angles + 0x1c, [0, 0, 0, c.u32(angles + 0x28)]);
+    c.set_u32(angles + 0x2c, 0);
+    c.set_u8(angles + 0x30, slot);
+    c.node_init(scale, Class::ChrScl, root);
+    c.set_vec(scale + 0x2c, [1.0; 4]);
+    c.set_u8(scale + 0x3c, slot);
+}
+
+/// 0178's start (10007100): the targets (10006530), the task tag and the roots; the attacker's and the first
+/// target's characters; the attacker's place, angles, scale and matrix; the target's option point 0x11, its
+/// angles, scale and matrix; the attacker turned to face the target (0xa68 MsSetChrDir by the arc tangent of
+/// their places' difference); the landing scale; the file; the task.
+pub fn throw_start(c: &mut Ctx, id: u32) {
+    use m0178::*;
+    let f = c.eg.layout.file;
+    c.set_u32(f.id, id);
+    c.targets_init(id);
+    c.tag_init();
+    c.root_init(f.roots[0], true);
+    c.root_init(f.roots[1], false);
+    let attacker = c.u32(f.attacker);
+    let target = u32::from(c.u8(f.targets));
+    c.chr_init(ATTACKER, f.roots[0], attacker, 0);
+    c.chr_init(TARGET, f.roots[0], target, 0);
+    c.node_init(ATTACKER_PLACE, Class::ChrPos, f.roots[0]);
+    c.set_f32(ATTACKER_PLACE + 0x28, 1.0);
+    c.set_u8(ATTACKER_PLACE + 0x2d, 0);
+    chr_angles_scale(c, ATTACKER_ANGLES, ATTACKER_SCALE, attacker as u8);
+    c.set_u8(ATTACKER_PLACE + 0x2c, attacker as u8);
+    c.std_mat_init(ATTACKER_MAT, f.roots[0], f.parts_mat, ATTACKER_PLACE, ATTACKER_ANGLES, ATTACKER_SCALE);
+    c.node_init(TARGET_POINT, Class::Vec, f.roots[0]);
+    let h = c.u32(TARGET + 0x54);
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    c.set_vec(TARGET_POINT + 0x1c, [p[0], p[1], p[2], 1.0]);
+    chr_angles_scale(c, TARGET_ANGLES, TARGET_SCALE, target as u8);
+    c.std_mat_init(TARGET_MAT, f.roots[0], f.parts_mat, TARGET_POINT, TARGET_ANGLES, TARGET_SCALE);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        let a = api.home_place_now(attacker as u8);
+        let t = api.home_place_now(target as u8);
+        let d: [f32; 4] = std::array::from_fn(|i| a[i] - t[i]);
+        let angle = angle_0178(d[0], d[2]);
+        // MsSetChrDir: the slot's body's facing, when it has one.
+        let handle = api.chr_handle(attacker as u8);
+        if handle != 0 {
+            api.set_chr_facing(handle, angle);
+        }
+    }
+    c.vec_init(LANDING_SCALE, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(0x3f4c_cccd)]);
+    c.file_init();
+    c.task_add(TASK, JOB, 0);
+    c.set_u32(f.id + 4, 0);
+}
+
+/// 0178's run (10007990): the effect system free (0x384), the textures in (0x4e4), the sounds in (0x894), then
+/// MsEffectReady(id, 0) — with no wait on the motion level.
+pub fn throw_ready(c: &mut Ctx) {
+    let f = c.eg.layout.file;
+    let id = c.u32(f.id);
+    loop {
+        match c.u32(f.state) {
+            0 => {
+                if c.h.api.as_deref().is_some_and(|x| x.busy()) {
+                    return;
+                }
+            }
+            1 => log::trace!("Ego effect {}: its palettes (0x4e4) are the renderer's", c.e.magic),
+            2 => {
+                if c.h.api.as_deref().is_some_and(|x| x.sounds_loading()) {
+                    return;
+                }
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.effect_ready(id, 0);
+                }
+                c.set_u32(f.state, 4);
+                return;
+            }
+            _ => return,
+        }
+        let s = c.u32(f.state);
+        c.set_u32(f.state, s + 1);
+    }
+}
+
+/// 0178's stop (10007950): the target's and the attacker's characters end (100024b0).
+pub fn throw_stop(c: &mut Ctx) {
+    c.chr_end(m0178::TARGET);
+    c.chr_end(m0178::ATTACKER);
+}
+
+/// 0178's task (10007020): the attacker's motion 0xb2 (0xae0), then 0.85 s later the throw; once the motion
+/// ends (0x3c0), MsEffectEndMotion(attacker, 0) and the task ends.
+fn job_0178(c: &mut Ctx, task: u32) {
+    use m0178::*;
+    let f = c.eg.layout.file;
+    let attacker = c.u32(f.attacker) as u8;
+    let state = f.id + 4;
+    match c.u32(state) {
+        0 => {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.effect_motion(attacker, 0xb2);
+            }
+            c.set_f32(TIME, 0.0);
+            c.set_u32(state, 2);
+        }
+        2 => {
+            let t = c.f32(TIME) + 0.033_333_335;
+            c.set_f32(TIME, t);
+            if 0.85 <= t {
+                throw_0178(c);
+                c.set_u32(state, 3);
+            }
+        }
+        3 => {
+            if c.h.api.as_deref().map_or(0, |x| x.motion_check(attacker)) != 0 {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.end_motion(attacker, 0);
+                }
+                c.item_remove(task);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 0178's throw (100069a0): the hand (the attacker's matrix by (0, −7.5, −10)) with its part (record 1, scale
+/// 0.6); the thrown model from there (scale 0.002, spun 0x2000 / 0x1000 a frame) on a throw to the target's
+/// option point (gravity 0.63, longer than 3 frames, ground the target's, bounces halved) drawn as the file's
+/// model 0 (colour 0x80808080), its task; the throw's sounds 0 (at the target) and 2 (at the hand).
+fn throw_0178(c: &mut Ctx) {
+    use m0178::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    c.node_init(HAND, Class::Vec, root);
+    let at = crate::chr::elements::apply4(&c.mat(ATTACKER_MAT + 0x9c), [0.0, -7.5, -10.0, 1.0]);
+    c.set_vec(HAND + 0x1c, at);
+    c.vec_init(HAND_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3f19_999a)]);
+    c.std_mat_init(HAND_MAT, root, f.parts_mat, HAND, ATTACKER_ANGLES, HAND_SCALE);
+    let (group, env) = (c.eg.group, f.env);
+    c.part_init(HAND_PART, f.roots[1], HAND_MAT, group, env, 1);
+    c.node_init(THROWN_PLACE, Class::Vec, root);
+    c.set_vec(THROWN_PLACE + 0x1c, at);
+    c.vec_init(THROWN_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3b03_126f)]);
+    c.node_init(THROWN_ANGLES, Class::IVec, root);
+    c.set_u32(THROWN_ANGLES + 0x1c, 0);
+    c.set_u32(THROWN_ANGLES + 0x24, 0);
+    c.node_init(THROWN_SPIN, Class::AddIVec, THROWN_ANGLES);
+    c.set_u32(THROWN_SPIN + 0x24, 0);
+    c.set_u32(THROWN_SPIN + 0x1c, 0x2000);
+    c.set_u32(THROWN_SPIN + 0x20, 0x1000);
+    c.std_mat_init(THROWN_MAT, root, f.parts_mat, THROWN_PLACE, THROWN_ANGLES, THROWN_SCALE);
+    let aim = c.vec(TARGET_POINT + 0x1c);
+    c.set_vec(AIM, aim);
+    let target = c.u8(f.targets);
+    let ground = c.h.api.as_deref().map_or(0.0, |x| match x.chr_handle(target) {
+        0 => 0.0,
+        h => x.chr_ground(h),
+    });
+    c.throw_init(THROW, THROWN_PLACE, AIM, ground, f32::from_bits(0x3f21_47ae), false, 3.0, SPEED);
+    c.set_f32(THROW + 0x2c, 0.5);
+    c.set_f32(THROW + 0x30, 0.5);
+    let model = relocate::oef2_get(&c.e.space, f.oef2, 4, 0);
+    c.omd_init(MODEL, f.roots[1], THROWN_MAT, model, 0x8080_8080);
+    c.task_add(THROWN_TASK, THROWN_JOB, HAND_PART);
+    c.set_u16(HAND_PART + THROWN_STATE, 0);
+    for (se, mat, index) in [(THROW_SOUND, TARGET_MAT, 0), (HAND_SOUND, HAND_MAT, 2)] {
+        c.se_init(se, root, mat, f.parts_place, f.oef2, index);
+        let fl = c.u32(se + 0x2c) | 1;
+        c.set_u32(se + 0x2c, fl);
+        c.set_u32(se + 0x30, 0);
+    }
+    c.set_f32(HAND_PART + THROWN_TIME, 0.0);
+}
+
+/// The thrown model's task (100066e0, its data the hand part): after 3 s (or once it lands, state 0) the
+/// landing: a part (record 0, scale 0.8) at the target's option point turned as the attacker plus a half turn,
+/// the throw's speeds across × −0.2, the landing sound (1, at the target) and the hits (0x3bc(attacker, −5,
+/// 0)); then, once it has bounced, the model fades (its alpha 16 less a frame) and ends with the task.
+fn job_thrown_0178(c: &mut Ctx, task: u32, o: u32) {
+    use m0178::*;
+    let f = c.eg.layout.file;
+    let t = c.f32(o + THROWN_TIME) + 0.033_333_335;
+    c.set_f32(o + THROWN_TIME, t);
+    if 3.0 <= t {
+        c.set_u16(o + THROWN_STATE, 2);
+    }
+    match c.u16(o + THROWN_STATE) {
+        0 if c.u16(THROW + 0x44) == 0 => return,
+        0 | 1 => {}
+        2 => {
+            if c.u16(THROW + 0x40) == 0 {
+                return;
+            }
+            let alpha = c.u8(MODEL + 0x27).wrapping_sub(0x10);
+            c.set_u8(MODEL + 0x27, alpha);
+            if alpha == 0 {
+                c.omd_end(MODEL);
+                c.item_remove(task);
+            }
+            return;
+        }
+        _ => return,
+    }
+    let root = f.roots[0];
+    let place = o + LANDING_PLACE;
+    c.node_init(place, Class::Vec, root);
+    let p = c.vec(TARGET_POINT + 0x1c);
+    c.set_vec(place + 0x1c, p);
+    let angles = o + LANDING_ANGLES;
+    c.node_init(angles, Class::IVec, root);
+    let a = c.ints(ATTACKER_ANGLES + 0x1c);
+    c.set_u32(angles + 0x1c, a[0]);
+    c.set_u32(angles + 0x20, a[1].wrapping_add(0x8000));
+    c.set_u32(angles + 0x24, a[2]);
+    let mat = o + LANDING_MAT;
+    c.std_mat_init(mat, root, f.parts_mat, place, angles, LANDING_SCALE);
+    let (group, env) = (c.eg.group, f.env);
+    c.part_init(o + LANDING_PART, f.roots[1], mat, group, env, 0);
+    let k = f32::from_bits(0xbe4c_cccd);
+    for at in [0x1c, 0x24] {
+        let v = c.f32(THROW + at) * k;
+        c.set_f32(THROW + at, v);
+    }
+    c.se_init(LANDING_SOUND, root, TARGET_MAT, f.parts_place, f.oef2, 1);
+    let fl = c.u32(LANDING_SOUND + 0x2c) | 1;
+    c.set_u32(LANDING_SOUND + 0x2c, fl);
+    c.set_u32(LANDING_SOUND + 0x30, 0);
+    let attacker = c.u32(f.attacker) as u8;
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_damage_all(attacker, -5, 0);
+    }
+    c.set_u16(o + THROWN_STATE, 2);
 }
