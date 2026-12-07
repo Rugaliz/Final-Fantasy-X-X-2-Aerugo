@@ -986,6 +986,17 @@ pub struct GuideMap {
     pub max_camera_dist: Option<f32>,
 }
 
+impl FieldState {
+    /// The guide map (the field's mini-map, [193bf80] +4) for a native that works on it. Aerugo never builds it:
+    /// rcbgGuideNew and the remaster's DrawMiniMap are not ported, so each such native is a loud GAP until then.
+    pub(crate) fn guide_map_for(&mut self, native: &str) -> Option<&mut GuideMap> {
+        if self.guide_map.is_none() {
+            log::error!("GAP: native {native} works on the field's mini-map (guide map), which is not ported");
+        }
+        self.guide_map.as_mut()
+    }
+}
+
 impl GuideMap {
     pub fn set_mode(&mut self, mode: i32) {
         self.mode = mode;
@@ -2214,7 +2225,8 @@ pub struct Event {
     pub vm: Vm,
     pub natives: Natives<FieldState>,
     pub state: FieldState,
-    /// The map model the event most likely belongs to, and its pre-rendered layers.
+    /// The map model of the event (an FFX event's header names its map number; FFX-2 still goes by the event's
+    /// name), and its pre-rendered layers.
     pub map_model: Option<String>,
     pub map_layers: Option<String>,
     pub tick: u64,
@@ -8212,7 +8224,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x00F3,
         Native::result(|g, c| {
             let mode = c.stack.pop_int();
-            if let Some(m) = g.guide_map.as_mut() {
+            if let Some(m) = g.guide_map_for("00f3") {
                 m.set_mode(mode);
             }
             Value::Int(mode)

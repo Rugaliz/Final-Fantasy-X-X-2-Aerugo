@@ -1041,7 +1041,7 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
     let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
     let event = u32::from(e.st.scene.unwrap_or(0));
     let map_id = e.st.map_id;
-    let mut et = std::mem::take(&mut e.st.et);
+    let mut et = crate::et::lend(&mut e.st.et);
     {
         let mut h = Host {
             ticking: true,
@@ -1061,7 +1061,7 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
         };
         f(program, &mut h);
     }
-    e.st.et = et;
+    crate::et::give_back(&mut e.st.et, et, "battle program host");
     e.st.crt_rand = crt;
     if paused {
         e.st.particle_pause = 1;
@@ -1222,7 +1222,7 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
     {
         let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
         let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
-        let mut et = std::mem::take(&mut e.st.et);
+        let mut et = crate::et::lend(&mut e.st.et);
         // (The battle's files are in before its first frame.)
         et.battle_ready = true;
         let mut paused = e.st.particle_pause != 0;
@@ -1246,7 +1246,7 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
         if paused {
             e.st.particle_pause = 1;
         }
-        e.st.et = et;
+        crate::et::give_back(&mut e.st.et, et, "battle ET frame");
     }
     for call in std::mem::take(&mut e.b.program_calls) {
         match call {
@@ -1342,7 +1342,7 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
             if call == crate::et::Final::Instance(0) {
                 let view = e.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
                 let screen = e.st.cam_screen.unwrap_or(crate::chr::elements::IDENTITY);
-                let mut et = std::mem::take(&mut e.st.et);
+                let mut et = crate::et::lend(&mut e.st.et);
                 let mut paused = e.st.particle_pause != 0;
                 let mut vu = e.st.effects.vu;
                 let mut crt = e.st.crt_rand;
@@ -1361,7 +1361,7 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                 }
                 e.st.effects.vu = vu;
                 e.st.crt_rand = crt;
-                e.st.et = et;
+                crate::et::give_back(&mut e.st.et, et, "battle ET final");
                 continue;
             }
             for slot in 0..r::FULL_SLOTS {

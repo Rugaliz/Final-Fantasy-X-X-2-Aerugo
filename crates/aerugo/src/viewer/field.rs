@@ -234,12 +234,12 @@ const FFX_EVENTS: &[(i32, &str)] = &[
 /// The frame the remaster draws the field in (16:9; wider windows get bars or crop around it).
 pub const FIELD_FRAME: f32 = 16.0 / 9.0;
 
-/// The vertical field of view for a script's screen distance as the remaster draws it: half the frame height is
-/// 240 at that distance (fitted to captures of the original on three maps), and the distance is 1024 until a
-/// script sets one.
-pub fn field_fov_y(screen_distance: f32) -> f32 {
+/// The vertical field of view as the remaster builds it (setCameraMatrixToPhyreScene): 2·atan(the lens half height
+/// / the screen distance), the half height from the screen slot (CamMem::lens_half_height, 240 for its starting
+/// values); the distance is 1024 until a script sets one.
+pub fn field_fov_y(screen_distance: f32, half_height: f32) -> f32 {
     let d = if screen_distance > 1.0 { screen_distance } else { 1024.0 };
-    2.0 * (240.0 / d).atan()
+    (2.0 * (f64::from(half_height) / f64::from(d)).atan()) as f32
 }
 
 /// Where a map model goes in game space: map models are a tenth of game scale and turned half round the Z axis
@@ -1886,7 +1886,7 @@ impl FieldView {
         let view_proj = match (self.camera_mode, cam_eye, cam_focus, map_camera) {
             (CameraMode::Script, Some(eye), Some(focus), _) => {
                 let extent = s.map.as_ref().map_or(0.0, |m| (m.max - m.min).length() * 10.0);
-                let fov = field_fov_y(snap.screen_distance);
+                let fov = field_fov_y(snap.screen_distance, snap.lens_half_height);
                 policy(script_camera(eye, focus, fov, snap.roll, extent), FIELD_FRAME)
             }
             (CameraMode::Map, _, _, Some(vp)) => vp,
@@ -1908,10 +1908,10 @@ impl FieldView {
                 )
             }
             (true, CameraMode::Script, Some(eye), Some(focus)) => {
-                crate::phyre::scene::SceneConstants::camera(
+                crate::phyre::scene::SceneConstants::camera_lens(
                     Vec3::from(eye),
                     Vec3::from(focus),
-                    snap.screen_distance,
+                    field_fov_y(snap.screen_distance, snap.lens_half_height),
                     drawn_px.0 as f32,
                     drawn_px.1 as f32,
                 )
@@ -1935,7 +1935,7 @@ impl FieldView {
                 );
             }
             if layer2d.prebg_cropped && own_camera.is_none() && self.camera_mode == CameraMode::Script {
-                scene.lens(field_fov_y(snap.screen_distance), 4.0 / 3.0);
+                scene.lens(field_fov_y(snap.screen_distance, snap.lens_half_height), 4.0 / 3.0);
             }
             let player = layer2d.player.and_then(|p| view.actors.get(p)).map(|a| {
                 let p = scene.projection * scene.view * glam::Vec4::new(-a.0[0], -a.0[1], a.0[2], 1.0);

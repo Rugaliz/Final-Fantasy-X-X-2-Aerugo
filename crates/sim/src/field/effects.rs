@@ -313,7 +313,7 @@ fn with_driver<T>(
     let mut paused = g.particle_pause != 0;
     let mut vu = g.effects.vu;
     let mut crt = g.crt_rand;
-    let mut et = std::mem::take(&mut g.et);
+    let mut et = crate::et::lend(&mut g.et);
     let (event_bits, view, screen, event, map_id) = (
         g.engine.event_bits,
         g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
@@ -366,7 +366,7 @@ fn with_driver<T>(
         g.rng_streams = streams;
         out
     };
-    g.et = et;
+    crate::et::give_back(&mut g.et, et, "field effect host");
     g.crt_rand = crt;
     if paused {
         g.particle_pause = 1;
@@ -471,7 +471,7 @@ pub fn et_frame(
     view: crate::chr::elements::Mat,
     screen: crate::chr::elements::Mat,
 ) {
-    let mut et = std::mem::take(&mut g.et);
+    let mut et = crate::et::lend(&mut g.et);
     et.battle_ready = false;
     let mut paused = g.particle_pause != 0;
     let mut vu = g.effects.vu;
@@ -493,7 +493,7 @@ pub fn et_frame(
     if paused {
         g.particle_pause = 1;
     }
-    g.et = et;
+    crate::et::give_back(&mut g.et, et, "field ET frame");
 }
 
 /// What instance 0 drew this frame, and the screen effects it asked for.
@@ -598,7 +598,7 @@ pub fn frame_draw(g: &mut FieldState) {
         match call {
             Final::Instance(0) => {
                 log::trace!("ET: instance 0's frame final in the field runs with no battle");
-                let mut et = std::mem::take(&mut g.et);
+                let mut et = crate::et::lend(&mut g.et);
                 let mut paused = g.particle_pause != 0;
                 let mut vu = g.effects.vu;
                 let mut crt = g.crt_rand;
@@ -616,7 +616,7 @@ pub fn frame_draw(g: &mut FieldState) {
                 }
                 g.effects.vu = vu;
                 g.crt_rand = crt;
-                g.et = et;
+                crate::et::give_back(&mut g.et, et, "field ET final");
             }
             Final::Instance(_) => {
                 with_driver(g, |e, h| e.et_final(h));

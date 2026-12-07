@@ -347,6 +347,82 @@ impl Default for Machine {
     }
 }
 
+/// The ET machine lent to an effect host for a call: taken out of the state, a fresh stand-in left in its place.
+/// Nothing may write to the stand-in (what does is lost when the machine comes back); [`give_back`] says so
+/// loudly, naming what was written.
+pub fn lend(slot: &mut Machine) -> Machine {
+    std::mem::take(slot)
+}
+
+/// The lent machine back in its place; a GAP for each part of the stand-in something wrote to meanwhile.
+pub fn give_back(slot: &mut Machine, machine: Machine, place: &str) {
+    let stand_in = std::mem::replace(slot, machine);
+    let fresh = Machine::default();
+    if stand_in != fresh {
+        let written = stand_in.written_fields(&fresh);
+        log::error!("GAP: {place}: written to the ET machine's stand-in while it was lent (lost): {written:?}");
+    }
+}
+
+impl Machine {
+    /// The fields that differ from `fresh`.
+    fn written_fields(&self, fresh: &Machine) -> Vec<&'static str> {
+        [
+            ("instances", self.instances != fresh.instances),
+            ("binds", self.binds != fresh.binds),
+            ("bind_owners", self.bind_owners != fresh.bind_owners),
+            ("depth", self.depth != fresh.depth),
+            ("debug", self.debug != fresh.debug),
+            ("trace", self.trace != fresh.trace),
+            ("chrs", self.chrs != fresh.chrs),
+            ("latch", self.latch != fresh.latch),
+            ("view", self.view != fresh.view),
+            ("screen", self.screen != fresh.screen),
+            ("part_masks", self.part_masks != fresh.part_masks),
+            ("mark", self.mark != fresh.mark),
+            ("tex_queue", self.tex_queue != fresh.tex_queue),
+            ("texture_variant", self.texture_variant != fresh.texture_variant),
+            ("magic", self.magic != fresh.magic),
+            ("overlay_flags", self.overlay_flags != fresh.overlay_flags),
+            ("shadow_switch", self.shadow_switch != fresh.shadow_switch),
+            ("flag_6b", self.flag_6b != fresh.flag_6b),
+            ("status", self.status != fresh.status),
+            ("remaster_flags", self.remaster_flags != fresh.remaster_flags),
+            ("overlay_mode", self.overlay_mode != fresh.overlay_mode),
+            ("eternal", self.eternal != fresh.eternal),
+            ("ffx", self.ffx != fresh.ffx),
+            ("battle_file", self.battle_file != fresh.battle_file),
+            ("last_unit", self.last_unit != fresh.last_unit),
+            ("last_bind_effect", self.last_bind_effect != fresh.last_bind_effect),
+            ("monster_files", self.monster_files != fresh.monster_files),
+            ("chr_files", self.chr_files != fresh.chr_files),
+            ("bind_effects_off", self.bind_effects_off != fresh.bind_effects_off),
+            ("inside_eternal", self.inside_eternal != fresh.inside_eternal),
+            ("orgs", self.orgs != fresh.orgs),
+            ("camera_limit", self.camera_limit != fresh.camera_limit),
+            ("weapon_counters", self.weapon_counters != fresh.weapon_counters),
+            ("monster_places", self.monster_places != fresh.monster_places),
+            ("weapon_files", self.weapon_files != fresh.weapon_files),
+            ("weapon_slots", self.weapon_slots != fresh.weapon_slots),
+            ("weapon_glow", self.weapon_glow != fresh.weapon_glow),
+            ("finals", self.finals != fresh.finals),
+            ("broken_screen", self.broken_screen != fresh.broken_screen),
+            ("shards_start", self.shards_start != fresh.shards_start),
+            ("motion_blur", self.motion_blur != fresh.motion_blur),
+            ("fades", self.fades != fresh.fades),
+            ("flashes", self.flashes != fresh.flashes),
+            ("radial_blur", self.radial_blur != fresh.radial_blur),
+            ("radial_lines", self.radial_lines != fresh.radial_lines),
+            ("kinds_seen", self.kinds_seen != fresh.kinds_seen),
+            ("battle_ready", self.battle_ready != fresh.battle_ready),
+            ("packet_reset", self.packet_reset != fresh.packet_reset),
+        ]
+        .into_iter()
+        .filter_map(|(name, differs)| differs.then_some(name))
+        .collect()
+    }
+}
+
 impl Machine {
     /// The frames' region in the address space (added once).
     pub fn ensure_frames(m: &mut Space) {

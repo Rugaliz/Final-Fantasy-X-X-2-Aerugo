@@ -1076,7 +1076,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x8032,
         Native::result(|g, c| {
             let v = c.stack.pop_float();
-            if let Some(m) = g.guide_map.as_mut() {
+            if let Some(m) = g.guide_map_for("8032") {
                 m.max_camera_dist = Some(v);
             }
             Value::Int(1)
@@ -1101,7 +1101,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x805E,
         Native::result(|g, c| {
             let page = c.stack.pop_int();
-            let guide = g.guide_map.is_some();
+            let guide = g.guide_map_for("805e").is_some();
             if guide
                 && let Some(s) = g.pre_bg.scene_mut()
                 && page >= 0

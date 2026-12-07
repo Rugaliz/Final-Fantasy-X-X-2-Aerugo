@@ -2395,7 +2395,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let y = c.stack.pop_int();
             let x = c.stack.pop_int();
-            if let Some(m) = g.guide_map.as_mut() {
+            if let Some(m) = g.guide_map_for("0145") {
                 m.pos = (x, y);
             }
             Value::Int(1)
@@ -2405,7 +2405,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         0x0146,
         Native::result(|g, c| {
             let v = c.stack.pop_int();
-            if let Some(m) = g.guide_map.as_mut() {
+            if let Some(m) = g.guide_map_for("0146") {
                 m.size = v;
             }
             Value::Int(v)

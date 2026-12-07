@@ -280,6 +280,8 @@ pub struct SceneSnapshot {
     pub tick: u64,
     /// The camera's distance to the screen plane (its field of view; 0 until a script sets it) and its roll.
     pub screen_distance: f32,
+    /// The half height the lens is built on: tan(fov_y / 2) = this / the screen distance (CamMem::lens_half_height).
+    pub lens_half_height: f32,
     pub roll: f32,
     /// The whole frame's shift (in halves of it, up positive): a scene's own offset, the screen's shakes.
     pub screen_offset: [f32; 2],
@@ -319,6 +321,7 @@ impl SceneSnapshot {
         SceneSnapshot {
             tick: event.tick,
             screen_distance: st.camera.screen_distance,
+            lens_half_height: st.cam.lens_half_height(0),
             roll: st.camera.roll,
             screen_offset: st.cam.screen_offset(),
             fog: st.fog,

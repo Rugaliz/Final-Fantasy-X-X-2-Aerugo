@@ -247,6 +247,15 @@ impl CamMem {
         self.set_u8(SCREENS + 0xc0, 1);
     }
 
+    /// The half height the remaster's lens is built on for screen slot `i` (setCameraMatrixToPhyreScene 7bc980:
+    /// fov_y = 2·atan(this / the slot's distance +0x1c)): 448 / (2 · the slot's y factor +0x14), 240 for the
+    /// factor every slot starts with (448/480). (Its other branch, × 0.75 inside the atan, is the debug section
+    /// menu's lens mode [1136fc0] = 2.)
+    pub fn lens_half_height(&self, i: u32) -> f32 {
+        let s = SCREENS + i.min(2) * SCREEN;
+        (448.0 / (f64::from(self.f32(s + 0x14)) * 2.0)) as f32
+    }
+
     /// A screen's distance, two factors, the screen centre and the depth range values.
     pub fn set_screen_projection(
         &mut self,

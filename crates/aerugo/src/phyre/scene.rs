@@ -45,9 +45,14 @@ impl SceneConstants {
     /// Camera constants from a script camera in game space (eye, focus, screen distance) for a `width`×`height`
     /// frame. A screen distance of 0 means the default 1024.
     pub fn camera(eye: Vec3, focus: Vec3, screen_distance: f32, width: f32, height: f32) -> SceneConstants {
-        let (eye, focus) = (to_hd(eye), to_hd(focus));
+        // (The lens of a screen slot as it starts: half height 240; the game screen takes its slot's, camera_lens.)
         let d = if screen_distance > 1.0 { screen_distance } else { 1024.0 };
-        let fov_y = 2.0 * (240.0 / d).atan();
+        SceneConstants::camera_lens(eye, focus, 2.0 * (240.0 / d).atan(), width, height)
+    }
+
+    /// Camera constants for a look from `eye` at `focus` (game space) with a vertical field of view `fov_y`.
+    pub fn camera_lens(eye: Vec3, focus: Vec3, fov_y: f32, width: f32, height: f32) -> SceneConstants {
+        let (eye, focus) = (to_hd(eye), to_hd(focus));
         let aspect = width / height.max(1.0);
         SceneConstants {
             eye,
