@@ -149,6 +149,8 @@ pub struct MusicLayer {
     start_pending: bool,
     /// +0x24: the musics are silent.
     mute: bool,
+    /// The voice layer's single project (DAT cec174, the events 0x189–0x18e): no battle theme is read then.
+    pub voice_single_project: bool,
     /// +0x2c: the PS2 music.
     original: bool,
     /// The project's event names in order, its bank and the bank's path.
@@ -170,6 +172,7 @@ impl MusicLayer {
             current: 0,
             start_pending: false,
             mute: false,
+            voice_single_project: false,
             original,
             events,
             props,
@@ -191,6 +194,8 @@ impl MusicLayer {
             match c.id {
                 // 707b90 → 7072f0(on, which): which 1 the musics' mute (709520); 2 is the voice layer's.
                 0x00 if c.args[1] == 1 => self.set_mute(audio, c.args[0] == 1),
+                // 707e20 → 706a20 → 708a00 (SndMusicStandby before a battle): the battle theme made ready.
+                0x15 => self.battle_standby(vfs, audio),
                 // 707e60 → 708900.
                 0x17 => self.event_play(vfs, audio, event, m, a),
                 // 706b30: the current music is held.
@@ -482,6 +487,30 @@ impl MusicLayer {
                 let kept = self.musics[m].kept_volume;
                 self.set_volume(audio, m as u32, kept, 0);
             }
+        }
+    }
+
+    /// 708a00 (sound command 0x15: SndMusicStandby, AtelForceMusicAllStop's state 6 before a battle): the battle
+    /// theme (music 0x10): one still fading out is stopped and freed at once; its level 1; its event (the
+    /// project's event 6) read when it has none, unless the voice layer's single project is on ([cec174]), and
+    /// then no start pending.
+    fn battle_standby(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>) {
+        const BATTLE_THEME: u32 = 0x10;
+        let m = BATTLE_THEME as usize;
+        if self.musics[m].stopping {
+            self.musics[m].stopping = false;
+            self.stop(audio, BATTLE_THEME);
+            self.free(audio, BATTLE_THEME);
+            self.musics[m].clear_fade();
+        }
+        self.musics[m].level = 1.0;
+        if self.musics[m].event.is_none() && !self.voice_single_project && self.bank.is_some() {
+            let event = self.load(vfs, 6);
+            if event.is_none() {
+                log::error!("GAP: the battle theme's event (6 of the music project) does not load");
+            }
+            self.musics[m].event = event;
+            self.start_pending = false;
         }
     }
 

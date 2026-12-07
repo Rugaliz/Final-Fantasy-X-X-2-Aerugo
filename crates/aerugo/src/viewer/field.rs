@@ -925,6 +925,7 @@ impl FieldView {
             self.original_music = original;
         }
         music.set_original(vfs, audio, event, self.original_music);
+        music.voice_single_project = st.voice.single_project;
         music.run(vfs, audio, event, &mut st.sound.cmds);
         let voices = self.voices.get_or_insert_with(crate::voice_layer::VoiceLayer::new);
         voices.run(vfs, audio, st.scene.unwrap_or(0), &mut st.voice, &mut st.sound.cmds);

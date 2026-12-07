@@ -399,16 +399,6 @@ pub enum Callback {
 const BATTLE_MUSIC: i32 = 0x10;
 const FANFARE: i32 = 0x8a;
 
-/// A sound part of the battle's start or end not ported, reported once.
-fn battle_sound_gap(what: &'static str) {
-    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !seen.contains(&what) {
-        seen.push(what);
-        log::error!("GAP: battle sound: {what} is not ported");
-    }
-}
-
 /// SndPushFootStatus, SndClearFootStatus: the event's steps are silent in a battle.
 pub(super) fn foot_status_kept(g: &mut FieldState) {
     let s = &mut g.sound;
@@ -524,10 +514,15 @@ fn battle_music_step(g: &mut FieldState, script: &[u8], save: &[u8], state: &mut
             }
             *state = 5;
         }
-        5 | 6 => {
-            battle_sound_gap("the battle music's standby (SndMusicStandby of the kept list)");
+        // 5: the loader idle (at once here); 6: SndMusicStandby (886a00: sound command 0x15, the battle theme
+        // made ready by the music layer).
+        5 => *state = 6,
+        6 => {
+            g.sound.cmd(0x15, [0; 4]);
             *state = 7;
         }
+        // 7: sound command 0x14 (709d80) until the battle theme's event is no longer loading: Aerugo's music layer
+        // starts a music whose event is still loading once it has loaded (the pending start), so the battle goes on.
         7 => *state = 8,
         8 => {
             let s = &mut g.sound;
