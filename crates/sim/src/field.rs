@@ -1136,6 +1136,8 @@ pub struct FieldState {
     pub ground: Option<std::sync::Arc<Ground>>,
     /// The character engine's walk mesh (the map package's, page by page).
     pub walk_mesh: Option<walk_mesh::WalkMesh>,
+    /// The walk-mesh shade switch (DAT_013034b8): set from each walk mesh loaded, kept when a map has none.
+    pub walk_mesh_shade: bool,
     /// The map's fog from its PS2 map package (the scripts may change it).
     pub map_fog: Option<MapFog>,
     /// The map's particle effects as natives switch them.
@@ -1587,18 +1589,23 @@ impl FieldState {
 
     /// Advance movements and turns by one tick, then player control.
     fn update(&mut self) {
-        for a in &mut self.actors {
+        // Ch_CalcMiddle_Batch's shade step, for the bodies in use, shown and not hung on another, with the
+        // walk-mesh shade switch on and flag bit 0x40000: the shade from the body's own walk-mesh triangle, eased
+        // over three frames (re-aimed every frame).
+        let switch = self.walk_mesh_shade;
+        for (w, a) in self.actors.iter_mut().enumerate() {
             a.shade.tick();
             for c in &mut a.color {
                 c.tick();
             }
-            // Characters take their shade from the walk mesh where they stand, unless a script switched it off,
-            // closing a third of the gap each tick (the original eases to it over three frames, re-aimed every
-            // frame).
-            if a.shade_from_ground
-                && a.model.is_some()
-                && let Some(s) = self.ground.as_ref().and_then(|g| g.shade_at(a.pos))
+            if switch
+                && let Some(ch) = self.chrs.get(w).and_then(Option::as_ref)
+                && ch.u8(2) != 0
+                && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0)
+                && ch.u32(crate::chr::PARENT) == 0
+                && ch.u32(crate::chr::FLAGS) & 0x40000 != 0
             {
+                let s = walk_mesh::id_shade(ch);
                 a.shade = Eased::new(a.shade.value + (s - a.shade.value) / 3.0);
             }
         }
@@ -3089,6 +3096,7 @@ impl FieldState {
         {
             self.ground = Some(std::sync::Arc::new(g));
             self.walk_mesh = walk_mesh::WalkMesh::from_map_package(d, p as usize);
+            self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
             self.forget_triangles();
         }
         self.page_switch.0 = 0;
@@ -5572,6 +5580,7 @@ impl FieldState {
         self.map_id = map_id(&path);
         self.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
         self.walk_mesh = walk_mesh::WalkMesh::from_map_package(&d, 0);
+        self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
         self.forget_triangles();
         self.map_fog = MapFog::from_map_package(&d);
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
@@ -5623,6 +5632,8 @@ impl FieldState {
         self.map_id = m.id;
         self.ground = m.ground;
         self.walk_mesh = m.walk_mesh;
+        // The original reads the field's map again after a battle on its own map (Sg_MapInit sets the switch).
+        self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
         self.map_fog = m.fog;
         self.ps_fog = m.ps_fog;
         self.map_effects = m.effects;

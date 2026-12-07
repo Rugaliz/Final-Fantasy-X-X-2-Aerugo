@@ -31,6 +31,8 @@ pub struct WalkMesh {
     pub scale: f32,
     pub verts: Vec<[i16; 3]>,
     pub tris: Vec<Tri>,
+    /// The walk-mesh shade switch: the mesh's version (the section's short at +4) is over 0x1202 (Sg_MapInit).
+    pub shade: bool,
 }
 
 /// The body record's fields the ground step uses.
@@ -76,6 +78,7 @@ impl WalkMesh {
         }
         let d = vpa.get(u32_at(vpa, 0x18 + 4 * page).filter(|&o| o != 0)? as usize..)?;
         let scale = (f64::from(f32::from_bits(u32_at(d, 0xc)?)) / 10.0) as f32;
+        let shade = i16_at(d, 4)? > 0x1202;
         let verts_at = u32_at(d, 0x18)? as usize;
         let group = u32_at(d, 0x1c)? as usize;
         let count = i16_at(d, group + 8)?.max(0) as usize;
@@ -98,7 +101,7 @@ impl WalkMesh {
                 Some([i16_at(d, at)?, i16_at(d, at + 2)?, i16_at(d, at + 4)?])
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(WalkMesh { scale, verts, tris })
+        Some(WalkMesh { scale, verts, tris, shade })
     }
 
     fn vert(&self, i: i16) -> [i16; 3] {
@@ -364,4 +367,23 @@ pub fn ground_step(
     body.set_f32(GROUND, h);
     body.set_f32(POS, (d(target[0]) / d(s)) as f32);
     body.set_f32(POS + 8, (d(target[2]) / d(s)) as f32);
+}
+
+/// A body's shade from the walk mesh (Ch_IdShadeCalc with the walk-mesh shade switch on, for bodies with flag
+/// bit 0x40000 of +0x194): with d the distances from its mesh position (+0x3c) to its triangle's corners (+0x8c…)
+/// and w = normalize(1 − normalize(d)), |w ⊙ shades / 31|, the shades being 5-bit fields of the attribute word's
+/// bits 17–31 (+0x828). With no triangle (0xfffe0000) all three are 31, so the body is fully lit.
+pub fn id_shade(body: &Chr) -> f32 {
+    let p = [body.f32(MESH_POS), body.f32(MESH_POS + 4), body.f32(MESH_POS + 8)];
+    let dist = |k: u32| {
+        let at = TRI_VERTS + k * 0x10;
+        let v = [body.f32(at) - p[0], body.f32(at + 4) - p[1], body.f32(at + 8) - p[2]];
+        (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    };
+    let d = normalize([dist(0), dist(1), dist(2), 0.0]);
+    let w = normalize([1.0 - d[0], 1.0 - d[1], 1.0 - d[2], d[3]]);
+    let bits = (body.u32(ATTR) as i32 >> 17) & 0x7fff;
+    let s = [0, 5, 10].map(|k| (bits >> k & 0x1f) as f32 / 31.0);
+    let v = [w[0] * s[0], w[1] * s[1], w[2] * s[2]];
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
