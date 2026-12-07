@@ -247,6 +247,21 @@ pub trait EffectApi: std::fmt::Debug {
     fn scene_render(&mut self, op: SceneRender) {
         outside_battle("scene_render");
     }
+    /// 0x8b8 (908980): the fog colour as the getters see it (natives 8042–8044's).
+    fn fog_colour(&self) -> [i32; 4] {
+        outside_battle("fog_colour");
+        Default::default()
+    }
+    /// 0xa74 (90a2c0): the fog colour set (native 803e's).
+    fn set_fog_colour(&mut self, c: [i32; 4]) {
+        let _ = c;
+        outside_battle("set_fog_colour");
+    }
+    /// 0xc84 (643630 → 66d3b0): the scene's colour scale (the map materials' clrScaleFactor, 0xe94's) times `k`.
+    fn scale_light_colour(&mut self, k: [f32; 3]) {
+        let _ = k;
+        outside_battle("scale_light_colour");
+    }
     /// 0xe94 (643670): the scene's character light colour.
     fn set_light_colour(&mut self, c: [f32; 3]) {
         outside_battle("set_light_colour");

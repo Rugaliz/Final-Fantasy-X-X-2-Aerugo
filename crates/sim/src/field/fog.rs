@@ -136,7 +136,7 @@ fn values(g: &FieldState) -> (f32, f32, f32) {
 
 /// The fog colour as the getters see it: alpha from the block (transformed with the display flags' bit 2), the
 /// colour from the remaster's (+0x50 with the transform, else its fog colour) × 255.
-fn colour(g: &FieldState) -> [i32; 4] {
+pub(super) fn colour(g: &FieldState) -> [i32; 4] {
     let f = &g.ps_fog;
     let (mul, add) = (g.globals.colour_mul, g.globals.colour_add);
     let transform = g.map_display & 4 != 0;

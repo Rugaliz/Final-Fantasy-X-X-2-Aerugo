@@ -251,6 +251,17 @@ impl EffectApi for BattleEngine<'_> {
             S::ClutKeep(scale, shift) => self.st.map_yiq.own = (scale, shift),
         }
     }
+    fn fog_colour(&self) -> [i32; 4] {
+        super::fog::colour(self.st)
+    }
+    fn set_fog_colour(&mut self, c: [i32; 4]) {
+        super::fog::set_colour(self.st, c);
+    }
+    fn scale_light_colour(&mut self, k: [f32; 3]) {
+        // 66d3b0: the scale kept (+0xfc78) times k (1 until an effect sets one).
+        let c = self.st.map_colour.unwrap_or([1.0; 3]);
+        self.st.map_colour = Some([c[0] * k[0], c[1] * k[1], c[2] * k[2]]);
+    }
     fn set_light_colour(&mut self, c: [f32; 3]) {
         self.st.map_colour = Some(c);
     }

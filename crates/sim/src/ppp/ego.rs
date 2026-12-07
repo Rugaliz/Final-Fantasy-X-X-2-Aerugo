@@ -1834,10 +1834,10 @@ impl Ctx<'_, '_, '_> {
         for (k, v) in back.iter().enumerate() {
             self.set_u32(n + 0x8c + 4 * k as u32, *v as u32);
         }
-        // 0x8b8 (908980): the scene's second colour (DAT 18df140, 0xa74's), kept as floats.
-        self.gap("0x8b8 (908980): the scene's second colour (DAT 18df140) kept by a colour ramp");
-        for k in 0..4 {
-            self.set_f32(n + 0x7c + 4 * k, 0.0);
+        // 0x8b8 (908980): the fog colour (DAT 18df140), kept as floats.
+        let fog = self.h.api.as_deref().map_or([0; 4], |x| x.fog_colour());
+        for (k, v) in fog.iter().enumerate() {
+            self.set_f32(n + 0x7c + 4 * k as u32, *v as f32);
         }
         for k in 0..4 {
             let at = 4 * k;
@@ -1980,8 +1980,10 @@ impl Ctx<'_, '_, '_> {
             api.set_colour_mul(m);
             api.set_back_colour(back);
         }
-        self.gap("0xa74 (90a2c0): the scene's second colour (DAT 18df140)");
-        let _ = add;
+        // 0xa74 (90a2c0): the fog colour, the kept one times the second values.
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_fog_colour(add);
+        }
         self.light_level(m);
         let limit = self.f32(n + 0xa8);
         let flags = self.u32(n + 0xac);
@@ -2014,7 +2016,10 @@ impl Ctx<'_, '_, '_> {
             api.display_clear(4);
             api.display_set(1);
         }
-        self.gap("0xa74 (90a2c0): the scene's second colour (DAT 18df140)");
+        let fog: [i32; 4] = std::array::from_fn(|c| self.f32(n + 0x7c + 4 * c as u32) as i32);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_fog_colour(fog);
+        }
         self.light_level([1.0; 4]);
         let fog = self.f32(self.eg.layout.file.fog);
         if let Some(api) = self.h.api.as_deref_mut() {
@@ -2035,8 +2040,12 @@ impl Ctx<'_, '_, '_> {
         if top <= r[2] {
             top = r[2];
         }
+        // 0xc84 (643630): the scene's colour scale times the ratios (its other arguments, the alpha's ratio and
+        // the largest one twice, are not read).
         let _ = top;
-        self.gap("0xc84 (643630): the scene's lights scaled (the renderer's)");
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.scale_light_colour([r[0], r[1], r[2]]);
+        }
         let at = self.eg.layout.file.light;
         self.set_vec(at, v);
     }
