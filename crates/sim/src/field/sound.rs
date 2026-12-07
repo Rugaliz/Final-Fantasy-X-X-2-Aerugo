@@ -252,6 +252,40 @@ impl SoundState {
     }
 }
 
+/// The effect files' sounds outside a battle (one list in the original, DAT 23c37a0, which a battle's effect start,
+/// op_ovl_effect_init 7fcdd0, frees whole; a battle keeps its own from there): the sequences cued with the masks
+/// that hold each, and the stream cued (DAT c49498, −1 none) with the records of the two streams.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectSounds {
+    pub banks: Vec<(i32, u32)>,
+    pub stream_sequence: i32,
+    pub streams: [u32; 2],
+}
+
+impl Default for EffectSounds {
+    fn default() -> Self {
+        EffectSounds { banks: Vec::new(), stream_sequence: -1, streams: [0; 2] }
+    }
+}
+
+/// op_oef2_sep_free_all (7fff30): the field's effect sequences cued under `mask` stopped and forgotten.
+pub(super) fn effect_banks_free(g: &mut FieldState, mask: u32) {
+    let mut stopped = Vec::new();
+    g.effect_sounds.banks.retain_mut(|(sequence, held)| {
+        if *held & mask == 0 {
+            return true;
+        }
+        *held &= !mask;
+        if *held == 0 {
+            stopped.push(*sequence);
+        }
+        *held != 0
+    });
+    for s in stopped {
+        g.sound.stop_sequence(s);
+    }
+}
+
 /// A sound of the battle's.
 pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::SoundCall) {
     use crate::battle::sounds::SoundCall;

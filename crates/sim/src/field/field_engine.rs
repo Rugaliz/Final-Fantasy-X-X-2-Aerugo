@@ -32,6 +32,26 @@ impl FieldEngine<'_> {
     }
 }
 
+impl FieldEngine<'_> {
+    /// op_oef2_se_3d_on (7ffe10): a sequence starts; a stream stops the one playing and starts when it is one of
+    /// the two cued.
+    fn effect_sound(&mut self, sound: EffectSound, pan: i32, volume: i32) {
+        let s = &mut self.st.sound;
+        match sound.kind {
+            1 if sound.sequence >= 0 => s.play_simple(sound.sequence, pan, volume),
+            2 => {
+                s.cmd(0x0a, [0, 0, 0, 0]);
+                let e = &self.st.effect_sounds;
+                if e.streams.contains(&sound.record) && e.stream_sequence != -1 {
+                    let sequence = e.stream_sequence;
+                    self.st.sound.cmd(0x40, [sequence, volume, pan, 0]);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl EffectApi for FieldEngine<'_> {
     fn busy(&self) -> bool {
         // 7fce10: the battle's effect commands hold the effect system; no battle runs.
@@ -101,8 +121,63 @@ impl EffectApi for FieldEngine<'_> {
         // TkSndReportStatus: with no bank loading, none is busy.
         false
     }
-    fn sounds_cue(&mut self, _sounds: &[EffectSound], _mask: u32) {
-        log::trace!("field effect: its sound banks' cue (op_oef2_sound_cue) is the event's sound system's");
+    fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32) {
+        // 7ffeb0: each sequence's project loaded, the sequence kept under the mask (0x20 at most).
+        for project in sounds.iter().flat_map(|s| s.projects).flatten() {
+            self.st.sound.load_projects(&[i32::from(project)]);
+        }
+        let list = &mut self.st.effect_sounds.banks;
+        for s in sounds {
+            if list.len() < 0x20 && !list.iter().any(|e| e.0 == s.sequence) {
+                list.push((s.sequence, mask));
+            }
+        }
+    }
+    fn sound_on(&mut self, sound: EffectSound, pan: i32, volume: i32) {
+        self.effect_sound(sound, pan, volume * 0x7f / 256);
+    }
+    fn sound_play(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) {
+        let view = self.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+        let (volume, pan) = crate::battle::sounds::volume_pan(&view, place, volume);
+        self.effect_sound(sound, pan, volume);
+    }
+    fn sound_move(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) -> bool {
+        // op_oef2_se_3d_move (7ffc60): a sequence still playing follows its place; a stream always.
+        let view = self.st.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
+        let (volume, pan) = crate::battle::sounds::volume_pan(&view, place, volume);
+        let s = &mut self.st.sound;
+        match sound.kind {
+            1 if sound.sequence >= 0 => {
+                if !s.is_playing(sound.sequence) {
+                    return false;
+                }
+                s.cmd(0x3d, [sound.sequence & 0x7FFF_FFFF, pan & 0x7f, 0, 0]);
+                s.cmd(0x3b, [sound.sequence & 0x7FFF_FFFF, volume & 0x7f, 0, 0]);
+                true
+            }
+            2 => {
+                s.cmd(0x0e, [volume, 0, 0, 0]);
+                s.cmd(0x0c, [pan, 0, 0, 0]);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn sounds_free(&mut self, mask: u32) {
+        super::sound::effect_banks_free(self.st, mask);
+    }
+    fn sound_stream(&mut self, sound: EffectSound, n: i32) {
+        // op_oef2_stream_cue: the stream's sequence (DAT c49498) and the slot's record.
+        if sound.kind == 2 {
+            let e = &mut self.st.effect_sounds;
+            e.stream_sequence = sound.sequence;
+            e.streams[(n & 1) as usize] = sound.record;
+        }
+    }
+    fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
+        if sound.kind == 1 {
+            super::sound::sound_volume(&mut self.st.sound, sound.sequence, frames, 0);
+        }
     }
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()

@@ -1107,6 +1107,8 @@ pub struct FieldState {
     pub attachments: Vec<[Option<Attachment>; 2]>,
     /// The music side of the sound driver and the commands for the remaster's sound layer.
     pub sound: sound::SoundState,
+    /// The effect files' sounds cued outside a battle.
+    pub effect_sounds: sound::EffectSounds,
     /// The guide map (the field's small map), when the field has one.
     pub guide_map: Option<GuideMap>,
     /// The event machine's 32-entry table that native 1000 fills (8 bytes each: x / 8 with bit 7, y / 4, the
@@ -4206,6 +4208,8 @@ impl Event {
         }
         self.battle_read_steps(&mut scripts, &mut battle);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);
+        // op_ovl_effect_init (7fcdd0): every effect sequence cued so far stopped and forgotten.
+        sound::effect_banks_free(&mut self.state, 0xffff);
         self.state.et.battle_effect_init();
         self.state.battle_state = Some(Box::new(battle));
         self.state.battle_scripts = Some(Box::new(scripts));
