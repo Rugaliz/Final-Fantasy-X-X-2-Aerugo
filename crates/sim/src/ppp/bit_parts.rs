@@ -55,89 +55,443 @@ const SPARK_SIZE: [f32; 2] = [0.0625, 0.1];
 const GRAVITY: f32 = 0.1;
 /// The draw parameters' flags word (the parameter block cleared, its byte +2 0x80).
 const PARAM_FLAGS: u32 = 0x0080_0000;
-/// What a schedule entry runs.
+/// What a schedule entry runs: a part (its index in the layout's parts) or the file's sprite pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     Part(usize),
-    Sparks,
+    Pool,
 }
 
-/// A part's placing: the record of the group's first list, the place block its start writes (place, angles as
-/// integers, scale), the point its update puts it at again (505's), and whether its update reports the part's
-/// end (0490's returns 0 once the part is done; 505's always 1).
+/// What a part's update returns, which ends an entry of length −1 when it is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Update {
+    /// 1 always (505's).
+    Always,
+    /// Whether the part goes on (0490's 10001070, 0375's 10001870).
+    UntilDone,
+    /// Whether the part goes on and the event bit is clear (0375's 100010a0).
+    UntilDoneOrBit(u32),
+    /// 1, the part started again from its record once it is done (0375's 100019a0).
+    Restart,
+}
+
+/// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
+/// start takes none), the record of the group's first list, the place block its start writes (place, angles as
+/// integers, scale), the point its update puts it at again (505's) and what its update returns.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PartDef {
+    pub start: u32,
+    pub block: u32,
     pub record: u32,
     pub place: [f32; 4],
     pub angles: [u32; 4],
     pub scale: [f32; 4],
     pub at: Option<[f32; 3]>,
-    pub update_ends: bool,
+    pub update: Update,
+}
+
+/// The sprite pool's kind: 505's sparks (six a frame at element 0 of actor 0x14, falling, fading by their life)
+/// or 0375's motes (around element 1 of actor 0; see [`Effect::motes_update`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolKind {
+    Sparks,
+    Motes,
 }
 
 /// One file's layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BitPartsLayout {
     /// Whether the run and the draw wait for a ticking frame (0x3f4).
-    pub ticking_gate: bool,
+    pub run_ticking_gate: bool,
+    pub draw_ticking_gate: bool,
     /// Each schedule's entry table and entry count (schedule `i` steps while event bit `i` is set).
     pub schedules: &'static [(u32, u32)],
     /// The bit that ends every schedule and the effect.
     pub end_bit: u32,
-    /// The jobs by their start functions.
-    pub jobs: &'static [(u32, Job)],
     pub parts: &'static [PartDef],
+    /// The sprite pool: the entry start that sets it up, its kind and its size.
+    pub pool: Option<(u32, PoolKind, usize)>,
     /// The OEF2 whose textures the end switches to (505's second file).
     pub end_oef2: bool,
 }
 
 const LAYOUT_505: BitPartsLayout = BitPartsLayout {
-    ticking_gate: true,
+    run_ticking_gate: true,
+    draw_ticking_gate: true,
     schedules: &[(0x1004_6590, 1), (0x1004_6560, 2)],
     end_bit: 2,
-    jobs: &[(0x1000_1180, Job::Part(0)), (0x1000_1380, Job::Part(1)), (0x1000_1580, Job::Sparks)],
     parts: &[
         PartDef {
+            start: 0x1000_1180,
+            block: 0,
             record: 0,
             place: [0.0, 0.0, 0.0, 1.0],
             angles: [0, 0, 0, 1],
             scale: [0.018_75, 0.018_75, 0.018_75, 1.0],
             at: Some([0.0, -503.5, 0.0]),
-            update_ends: false,
+            update: Update::Always,
         },
         PartDef {
+            start: 0x1000_1380,
+            block: 0,
             record: 1,
             place: [0.0, 0.0, 0.0, 1.0],
             angles: [0, 0, 0, 1],
             scale: [0.031_25, 0.0375, 0.031_25, 1.0],
             at: Some([0.0, -505.0, 0.0]),
-            update_ends: false,
+            update: Update::Always,
         },
     ],
+    pool: Some((0x1000_1580, PoolKind::Sparks, SPARKS)),
     end_oef2: true,
 };
 
 const LAYOUT_490: BitPartsLayout = BitPartsLayout {
-    ticking_gate: false,
+    run_ticking_gate: false,
+    draw_ticking_gate: false,
     schedules: &[(0x1003_8b70, 1)],
     end_bit: 1,
-    jobs: &[(0x1000_1000, Job::Part(0))],
     parts: &[PartDef {
+        start: 0x1000_1000,
+        block: 0,
         record: 0,
         place: [f32::from_bits(0x4299_f9f4), f32::from_bits(0x3ff0_8fe2), f32::from_bits(0x4390_d46d), 1.0],
         angles: [0, 0xffff_b200, 0, 1],
         scale: [f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), 1.0],
         at: None,
-        update_ends: true,
+        update: Update::UntilDone,
     }],
+    pool: None,
     end_oef2: false,
 };
+
+/// 0375 (Baaj Temple, bjyt0300): four schedules (bits 0–3), the end on bit 4; its parts (re/tools/
+/// bit_parts_defs.py over its decompile; 10001c80 and 10001bc0 place by their block's index) and its motes.
+const LAYOUT_375: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1006_1ec0, 3), (0x1006_1828, 2), (0x1006_1750, 9), (0x1006_1e90, 2)],
+    end_bit: 4,
+    parts: &[
+        PartDef {
+            start: 0x10001f10,
+            block: 0x10062820,
+            record: 8,
+            place: [
+                f32::from_bits(0xc0e00000),
+                f32::from_bits(0xc1280000),
+                f32::from_bits(0xc1f80000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x7e00, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d906035),
+                f32::from_bits(0x3d906035),
+                f32::from_bits(0x3d906035),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDoneOrBit(1),
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x100629a0,
+            record: 9,
+            place: [
+                f32::from_bits(0x41300000),
+                f32::from_bits(0xc1780000),
+                f32::from_bits(0x3f800000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x7c00, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3dad0bb7),
+                f32::from_bits(0x3dad0bb7),
+                f32::from_bits(0x3dad0bb7),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDoneOrBit(1),
+        },
+        PartDef {
+            start: 0x10001e70,
+            block: 0x10062590,
+            record: 5,
+            place: [
+                f32::from_bits(0x41600000),
+                f32::from_bits(0xc1840000),
+                f32::from_bits(0x428e0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d494462),
+                f32::from_bits(0x3d494462),
+                f32::from_bits(0x3d494462),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001dd0,
+            block: 0x10062920,
+            record: 7,
+            place: [
+                f32::from_bits(0x41700000),
+                f32::from_bits(0xc1780000),
+                f32::from_bits(0x429a0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffff2000, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d020ab7),
+                f32::from_bits(0x3d020ab7),
+                f32::from_bits(0x3d020ab7),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001c80,
+            block: 0x10062310,
+            record: 1,
+            place: [
+                f32::from_bits(0x41200000),
+                f32::from_bits(0xc16ffff7),
+                f32::from_bits(0x42920000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001c80,
+            block: 0x10062390,
+            record: 1,
+            place: [
+                f32::from_bits(0x40800000),
+                f32::from_bits(0xc16ffff7),
+                f32::from_bits(0x42580000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3ce14163),
+                f32::from_bits(0x3ce14163),
+                f32::from_bits(0x3ce14163),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001c80,
+            block: 0x10062410,
+            record: 1,
+            place: [
+                f32::from_bits(0xc07999a2),
+                f32::from_bits(0xc1719985),
+                f32::from_bits(0x4119994f),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffffb000, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d0d4cba),
+                f32::from_bits(0x3d0d4cba),
+                f32::from_bits(0x3d0d4cba),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001c80,
+            block: 0x10062490,
+            record: 1,
+            place: [
+                f32::from_bits(0x41319994),
+                f32::from_bits(0xc1719985),
+                f32::from_bits(0x41a26620),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001c80,
+            block: 0x10062510,
+            record: 1,
+            place: [
+                f32::from_bits(0x41319994),
+                f32::from_bits(0xc1719985),
+                f32::from_bits(0x41a26620),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3d199674),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001b20,
+            block: 0x100628a0,
+            record: 6,
+            place: [
+                f32::from_bits(0x40c00000),
+                f32::from_bits(0xc1bc0000),
+                f32::from_bits(0x41b80000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffff0800, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3e4310dc),
+                f32::from_bits(0x3e4310dc),
+                f32::from_bits(0x3e4310dc),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001a80,
+            block: 0x10062610,
+            record: 3,
+            place: [
+                f32::from_bits(0x41000000),
+                f32::from_bits(0xc20a0000),
+                f32::from_bits(0x41d00000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffff0800, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3de249a1),
+                f32::from_bits(0x3de249a1),
+                f32::from_bits(0x3de249a1),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001bc0,
+            block: 0x10062690,
+            record: 0,
+            place: [
+                f32::from_bits(0x41400000),
+                f32::from_bits(0xc1380000),
+                f32::from_bits(0x42080000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001bc0,
+            block: 0x10062710,
+            record: 0,
+            place: [
+                f32::from_bits(0xc1100000),
+                f32::from_bits(0xc1480000),
+                f32::from_bits(0xc1d00000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0x0, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3d8c4828),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001900,
+            block: 0x10062290,
+            record: 10,
+            place: [
+                f32::from_bits(0xbf800000),
+                f32::from_bits(0xc2220000),
+                f32::from_bits(0x41900000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffff2000, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3dbd6e8b),
+                f32::from_bits(0x3dbd6e8b),
+                f32::from_bits(0x3dbd6e8b),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::Restart,
+        },
+        PartDef {
+            start: 0x100017d0,
+            block: 0x100627a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0xc1780000),
+                f32::from_bits(0x41c80000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0x0, 0xffff2000, 0x0, 0x1],
+            scale: [
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3c7de721),
+                f32::from_bits(0x3f800000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+    ],
+    pool: Some((0x1000_1670, PoolKind::Motes, MOTES)),
+    end_oef2: false,
+};
+
+/// 0375's motes: the actor whose body they start at (0x410(0)), the pool's size, the shape (OEF2 kind 4 entry 2), the alpha by the frames left (a table of
+/// the file read backwards from here: 4 · frames left before it) and the schedules' frames that gate the two
+/// kinds' spawns.
+const MOTE_ACTOR: i32 = 0;
+const MOTES: usize = 500;
+const MOTE_SHAPE: u32 = 2;
+const MOTE_ALPHAS: u32 = 0x1006_1e90;
 
 /// The layout of event effect `magic`, when it is of this shape.
 pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
     match magic {
         505 => Some(&LAYOUT_505),
         490 => Some(&LAYOUT_490),
+        375 => Some(&LAYOUT_375),
         _ => None,
     }
 }
@@ -212,8 +566,16 @@ impl BitParts {
                 entries: (0..count)
                     .map(|i| {
                         let e = table + i * 0x18;
-                        let start_fn = space.u32(e + 8);
-                        let job = layout.jobs.iter().find(|j| j.0 == start_fn).map(|j| j.1);
+                        let (start_fn, arg) = (space.u32(e + 8), space.u32(e + 0x14));
+                        let job = if layout.pool.is_some_and(|p| p.0 == start_fn) {
+                            Some(Job::Pool)
+                        } else {
+                            layout
+                                .parts
+                                .iter()
+                                .position(|d| d.start == start_fn && d.block == arg)
+                                .map(Job::Part)
+                        };
                         (Entry { start: space.u32(e), length: space.u32(e + 4) as i32, job }, true)
                     })
                     .collect(),
@@ -223,7 +585,7 @@ impl BitParts {
             layout,
             schedules,
             parts: vec![Part::default(); layout.parts.len()],
-            sparks: vec![Spark::default(); SPARKS],
+            sparks: vec![Spark::default(); layout.pool.map_or(0, |p| p.2)],
             set_up: false,
             body: None,
             shape: 0,
@@ -247,22 +609,28 @@ fn radians(deg: f32) -> f32 {
 }
 
 impl Effect {
-    /// The set-up's own part, at the first run (the rest is [`Effect::load`]'s): the body the sparks start at
-    /// and the spark shape.
+    /// The set-up's own part, at the first run (the rest is [`Effect::load`]'s): the body the pool's sprites
+    /// start at (0x410: actor 0x14's for 505's sparks, actor 0's for 0375's motes) and 505's spark shape.
     pub(super) fn bit_parts_set_up(&mut self, b: &mut BitParts, h: &Host) {
         if b.set_up {
             return;
         }
         b.set_up = true;
-        b.body = h.bodies.actor_body(SPARK_ACTOR);
-        b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
+        match b.layout.pool.map(|p| p.1) {
+            Some(PoolKind::Sparks) => {
+                b.body = h.bodies.actor_body(SPARK_ACTOR);
+                b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
+            }
+            Some(PoolKind::Motes) => b.body = h.bodies.actor_body(MOTE_ACTOR),
+            None => {}
+        }
     }
 
     /// The draw entry (505's 10001a20, 0490's 10001370): once ready (505: on a ticking frame), each schedule
     /// steps while its bit is set; the end bit ends them all and reports the effect done.
     pub(super) fn bit_parts_draw(&mut self, b: &mut BitParts, h: &mut Host) -> Signals {
         let mut s = Signals::default();
-        if (b.layout.ticking_gate && !h.ticking) || !self.ready {
+        if (b.layout.draw_ticking_gate && !h.ticking) || !self.ready {
             return s;
         }
         self.render.clear();
@@ -374,10 +742,16 @@ impl Effect {
                 ];
                 b.parts[p] = part;
             }
-            Job::Sparks => {
-                // 10001580: the pool cleared (its old entries are not given back), gravity on.
-                b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
-                b.sparks = vec![Spark::default(); SPARKS];
+            Job::Pool => {
+                // 505's 10001580 (gravity on) / 0375's 10001670 (no gravity, no drag): the pool cleared (its old
+                // entries are not given back), its shape.
+                let (kind, entry, n) = match b.layout.pool {
+                    Some((_, PoolKind::Sparks, n)) => (SPARK_SHAPE_KIND, 0, n),
+                    Some((_, PoolKind::Motes, n)) => (SPARK_SHAPE_KIND, MOTE_SHAPE, n),
+                    None => return,
+                };
+                b.shape = relocate::oef2_get(&self.space, self.layout.oef2, kind, entry);
+                b.sparks = vec![Spark::default(); n];
             }
         }
     }
@@ -386,15 +760,20 @@ impl Effect {
     fn job_update(&mut self, b: &mut BitParts, job: Job, h: &mut Host) -> bool {
         match job {
             Job::Part(p) => self.bit_part_update(b, p, h),
-            Job::Sparks => {
-                self.sparks_update(b, h);
-                true
-            }
+            Job::Pool => match b.layout.pool.map(|p| p.1) {
+                Some(PoolKind::Sparks) => {
+                    self.sparks_update(b, h);
+                    true
+                }
+                Some(PoolKind::Motes) => self.motes_update(b, h),
+                None => true,
+            },
         }
     }
 
-    /// 505's 10001210 / 10001410, 0490's 10001070: the part (505: at its point again), its matrices
-    /// (pppSetMatrix), its step with the own flag; 505's returns 1, 0490's whether the part goes on.
+    /// 505's 10001210 / 10001410, 0490's 10001070, 0375's 100010a0 / 10001870 / 100019a0: the part (505: at
+    /// its point again), its matrices (pppSetMatrix), its step with the own flag; what it returns by
+    /// [`Update`] (100019a0 frees a finished part and starts it again from its record, its placing kept).
     fn bit_part_update(&mut self, b: &mut BitParts, p: usize, h: &mut Host) -> bool {
         let def = b.layout.parts[p];
         let mut part = b.parts[p];
@@ -414,8 +793,98 @@ impl Effect {
         self.camera = mul(&self.world, &self.frame);
         self.view = self.camera;
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
+        let more = match def.update {
+            Update::Always => true,
+            Update::UntilDone => !done,
+            Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
+            Update::Restart => {
+                if done {
+                    self.run_part(h, false, &mut part, |r, part| part.free(r));
+                    let place = part.place;
+                    let group = self.group;
+                    self.run_part(h, true, &mut part, |r, part| {
+                        let record = r.m.u32(r.m.u32(group + 0x10) + 4 * def.record);
+                        *part = Part::start(r, 0x1000, record);
+                    });
+                    part.place = place;
+                }
+                true
+            }
+        };
         b.parts[p] = part;
-        !def.update_ends || !done
+        more
+    }
+
+    /// 0375's motes (100016c0): at the place of element 1 of actor 0's body (0x3b4), 12 motes a frame while
+    /// schedule 0 is before its frame 0x50 (10001180: within ±7.5 each axis, still) and, while bit 1 is set and
+    /// schedule 1 is before its frame 0x19, 15 more (10001390: within ±4.55, drifting up to ±0.5 a frame);
+    /// each a random turn, a random size (0.001 up to 0.006625 / 0.006), grey, 32 frames; every live mote's
+    /// alpha from the file's table by its frames left; the pool's step (no gravity, no drag) and draw. Goes on
+    /// until bit 2 is set.
+    fn motes_update(&mut self, b: &mut BitParts, h: &mut Host) -> bool {
+        let base = match b.body.and_then(|w| h.bodies.body_element_matrix(w, 1)) {
+            Some(m) => [m[12], m[13], m[14]],
+            None => {
+                log::error!(
+                    "GAP: effect {}: actor {MOTE_ACTOR:#x} has no body for the motes (the original reads through a null body)",
+                    self.magic
+                );
+                [0.0; 3]
+            }
+        };
+        if b.schedules[0].frame < 0x50 {
+            for _ in 0..12 {
+                self.mote_spawn(b, h, base, false);
+            }
+        }
+        if h.event_bits & 2 != 0 && b.schedules.get(1).is_some_and(|s| s.frame < 0x19) {
+            for _ in 0..15 {
+                self.mote_spawn(b, h, base, true);
+            }
+        }
+        for s in b.sparks.iter_mut().filter(|s| s.live) {
+            s.alpha = self.space.f32(MOTE_ALPHAS.wrapping_sub(4 * s.left as u32));
+        }
+        self.sparks_step(b, None);
+        self.sparks_draw(b, &*h);
+        h.event_bits & 4 == 0
+    }
+
+    /// 10001180 / 10001390 (`drift`) over the pool's taking of a free slot (10003810: live, 60 frames, its
+    /// shape's first frame, at the origin, still).
+    fn mote_spawn(&mut self, b: &mut BitParts, h: &mut Host, base: [f32; 3], drift: bool) {
+        let Some(i) = b.sparks.iter().position(|s| !s.live) else { return };
+        let shape = b.shape;
+        let mut unit = || (h.master_random() & 0x7fff) as f32 / 32767.0;
+        let spread = if drift { f32::from_bits(0x4091_9999) } else { 7.5 };
+        let mut place = [0.0, 0.0, 0.0, 1.0];
+        for (k, p) in place.iter_mut().take(3).enumerate() {
+            *p = (unit() - 0.5) * 2.0 * spread + base[k];
+        }
+        let mut velocity =
+            [f32::from_bits(0xbd48_fb87) * 0.0, 0.0 * 0.0, f32::from_bits(0x3f7f_b107) * 0.0, 0.0];
+        if drift {
+            for v in velocity.iter_mut().take(3) {
+                *v += (unit() - 0.5) * 2.0 * 0.5;
+            }
+        }
+        let angle = radians(unit() * 360.0);
+        let size = if drift { unit() * 0.005 + 0.001 } else { unit() * 0.005_625 + 0.001 };
+        b.sparks[i] = Spark {
+            live: true,
+            place,
+            velocity,
+            life: 0,
+            left: 0x20,
+            flags: 0,
+            shape,
+            frame: 0,
+            frame_time: self.space.u16(shape + 0x12) as i16,
+            size,
+            angle,
+            colour: [0x80; 3],
+            alpha: 0.0,
+        };
     }
 
     /// 10001600: six sparks at the body's element 0, the pool's step, every live spark drawn.
@@ -433,7 +902,7 @@ impl Effect {
         for _ in 0..6 {
             self.spark_spawn(b, h, base);
         }
-        self.sparks_step(b);
+        self.sparks_step(b, Some(GRAVITY));
         self.sparks_draw(b, &*h);
     }
 
@@ -468,7 +937,7 @@ impl Effect {
 
     /// 10002b70 (10002960): each live spark's frame (its life runs down, its alpha fades, it moves); a spent
     /// spark's shape entry is given back, the others fall.
-    fn sparks_step(&mut self, b: &mut BitParts) {
+    fn sparks_step(&mut self, b: &mut BitParts, gravity: Option<f32>) {
         for (i, s) in b.sparks.iter_mut().enumerate() {
             if !s.live {
                 continue;
@@ -488,7 +957,9 @@ impl Effect {
                 true
             };
             if alive {
-                s.velocity[1] += GRAVITY;
+                if let Some(g) = gravity {
+                    s.velocity[1] += g;
+                }
             } else {
                 self.render.push(RenderCall::SpriteRelease { index: i as u32, shape: s.shape });
                 *s = Spark::default();

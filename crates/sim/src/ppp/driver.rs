@@ -41,7 +41,7 @@ pub enum Shape {
     Rcef(super::rcef::RcefLayout),
     /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
     Ego(super::ego::EgoLayout),
-    /// Particle parts on schedules switched by the event bits (effects 505 and 490, see [`super::bit_parts`]).
+    /// Particle parts on schedules switched by the event bits (effects 505, 490 and 375, see [`super::bit_parts`]).
     BitParts,
 }
 
@@ -61,6 +61,10 @@ const ET_PART_COUNT: u32 = 0x40;
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
     let work_size = 0x8_0000;
     Some(match magic {
+        375 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_6020, table: 0x1006_1898, work: BIT_PARTS_WORK, work_size },
+        ),
         505 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size },
@@ -743,7 +747,7 @@ impl Effect {
         }
         let mut s = Signals::default();
         // (505's run waits for a ticking frame; 0490's does not.)
-        let gate = self.bit_parts.as_ref().is_none_or(|b| b.layout.ticking_gate);
+        let gate = self.bit_parts.as_ref().is_none_or(|b| b.layout.run_ticking_gate);
         if gate && !h.ticking {
             return s;
         }
