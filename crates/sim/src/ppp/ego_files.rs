@@ -193,19 +193,31 @@ impl Ctx<'_, '_, '_> {
     }
 }
 
-// Fire (0076).
+// Fire (0076) and Blizzard (0077): the same code at each file's addresses.
 
 mod fire {
-    /// The bursts' task (its object: +0x420 + i·0x2c the places, +0x4fc + i·0x2c the scales, +0x5ac + i·0x14c
-    /// the matrices, +0x20 + i·0x100 the parts, +0xadc the time, +0xae0 the bursts made).
-    pub const TASK: u32 = 0x1005_9590;
+    /// The bursts' job and their times (four floats), at the same place in both files.
     pub const JOB: u32 = 0x1000_6470;
-    /// The first target's character and its option point 0x11; the two sounds.
-    pub const CHR: u32 = 0x102d_a360;
-    pub const POINT: u32 = 0x1005_9a60;
-    pub const SOUNDS: [u32; 2] = [0x102d_a5a0, 0x102d_a5d8];
-    /// The bursts' times (four floats).
     pub const TIMES: u32 = 0x1000_9594;
+
+    /// A file's addresses: the bursts' task (its object: +0x420 + i·0x2c the places, +0x4fc + i·0x2c the scales,
+    /// +0x5ac + i·0x14c the matrices, +0x20 + i·0x100 the parts, +0xadc the time, +0xae0 the bursts made), the first
+    /// target's character, its option point 0x11, the two sounds.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Addrs {
+        pub task: u32,
+        pub chr: u32,
+        pub point: u32,
+        pub sounds: [u32; 2],
+    }
+
+    pub fn addrs(magic: u32) -> Option<Addrs> {
+        Some(match magic {
+            76 => Addrs { task: 0x1005_9590, chr: 0x102d_a360, point: 0x1005_9a60, sounds: [0x102d_a5a0, 0x102d_a5d8] },
+            77 => Addrs { task: 0x1005_9110, chr: 0x102d_9ee0, point: 0x1005_95e0, sounds: [0x102d_a120, 0x102d_a158] },
+            _ => return None,
+        })
+    }
 }
 
 /// Fire's start (100069d0): the targets (100062c0), the task tag and the roots, the file, then its set-up
@@ -228,21 +240,22 @@ pub fn fire_start(c: &mut Ctx, id: u32) {
 /// sounds (OEF2 sounds 0 and 1 at that point, started at once).
 fn fire_setup(c: &mut Ctx) {
     let f = c.eg.layout.file;
-    c.task_add(fire::TASK, fire::JOB, fire::TASK);
+    let Some(a) = fire::addrs(c.eg.layout.magic) else { return };
+    c.task_add(a.task, fire::JOB, a.task);
     let first = u32::from(c.u8(f.targets));
-    c.chr_init(fire::CHR, f.roots[0], first, 0);
-    c.node_init(fire::POINT, Class::Vec, f.roots[0]);
-    let h = c.u32(fire::CHR + 0x54);
+    c.chr_init(a.chr, f.roots[0], first, 0);
+    c.node_init(a.point, Class::Vec, f.roots[0]);
+    let h = c.u32(a.chr + 0x54);
     let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
-    c.set_vec(fire::POINT + 0x1c, [p[0], p[1], p[2], 1.0]);
-    for (i, &se) in fire::SOUNDS.iter().enumerate() {
-        c.se_init(se, f.roots[0], f.parts_mat, fire::POINT, f.oef2, i as u32);
+    c.set_vec(a.point + 0x1c, [p[0], p[1], p[2], 1.0]);
+    for (i, &se) in a.sounds.iter().enumerate() {
+        c.se_init(se, f.roots[0], f.parts_mat, a.point, f.oef2, i as u32);
         let fl = c.u32(se + 0x2c) | 1;
         c.set_u32(se + 0x2c, fl);
         c.set_u32(se + 0x30, 0);
     }
-    c.set_u32(fire::TASK + 0xadc, 0);
-    c.set_u32(fire::TASK + 0xae0, 0);
+    c.set_u32(a.task + 0xadc, 0);
+    c.set_u32(a.task + 0xae0, 0);
 }
 
 /// Thunder and Water: their one job.
@@ -340,7 +353,7 @@ pub fn task_start(c: &mut Ctx, id: u32) {
 /// The files' task jobs.
 pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     let m = c.eg.layout.magic;
-    if m == 76 && job == fire::JOB {
+    if fire::addrs(m).is_some() && job == fire::JOB {
         return fire_bursts(c, task, data);
     }
     if c.eg.layout.dll == super::ego::Dll::Strike && job == STRIKE_JOB {
@@ -422,7 +435,8 @@ fn fire_bursts(c: &mut Ctx, task: u32, o: u32) {
     }
     let place = o + (i + 0x18) * 0x2c;
     c.node_init(place, Class::Vec, f.roots[0]);
-    let at = c.vec(fire::POINT + 0x1c);
+    let Some(a) = fire::addrs(c.eg.layout.magic) else { return };
+    let at = c.vec(a.point + 0x1c);
     c.set_vec(place + 0x1c, at);
     let mut r = || c.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
     let rf = |r: u32| f32::from_bits((r & 0x7f_ffff) + 0x3f80_0000);

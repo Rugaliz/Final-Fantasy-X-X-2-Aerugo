@@ -215,7 +215,7 @@ pub const TARGET_LISTS: u32 = 0x7e90_0000;
 /// The files whose own code is ported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dll {
-    /// 0076 Fire.
+    /// 0076 Fire, 0077 Blizzard (the same code).
     Fire,
     /// One part at the first target (0078, 0079 Thunder; 0080, 0081 Water).
     Strike,
@@ -228,7 +228,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
     let file = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
     let dll = match magic {
-        76 => Dll::Fire,
+        76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         // A task file whose job is ported.
         _ if file.task != 0
