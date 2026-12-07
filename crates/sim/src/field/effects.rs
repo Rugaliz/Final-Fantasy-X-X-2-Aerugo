@@ -680,6 +680,51 @@ pub fn vfx_scene(g: &FieldState, magic: u32, map_part: Option<u32>) -> crate::pp
     }
 }
 
+/// 788c60: the event effect `id` asked for (the loader's request 1); a load starts when none is (state 0 → 1).
+pub(super) fn load(g: &mut FieldState, id: i32) {
+    g.effects.request = 1;
+    if g.effects.state == 0 {
+        g.effects.id = id;
+        g.effects.state = 1;
+    }
+}
+
+/// 8633e0 (00dc's wait): a loaded effect started (state 3 → 4; 0); once it signals (state 5) the event's hold
+/// let go and 5; else 0.
+pub(super) fn start_wait(g: &mut FieldState) -> u32 {
+    match g.effects.state {
+        3 => {
+            g.effects.effect = load_effect(g, g.effects.id);
+            let timeline = g.effects.effect.as_ref().is_some_and(|e| e.timeline.is_some());
+            g.effects.display_kept = timeline.then(|| KeptDisplay::keep(g));
+            if g.effects.effect.is_none() {
+                log::error!(
+                    "GAP: event effect {} has no ported driver (or no file): it signals at once and never ends",
+                    g.effects.id
+                );
+            }
+            g.effects.state = 4;
+            0
+        }
+        5 => {
+            g.effects.hold = 0;
+            5
+        }
+        _ => 0,
+    }
+}
+
+/// 863350 (00de's wait): 5 once the effect is gone (state 0 or 6; the loader's request 4), else 0.
+pub(super) fn gone_wait(g: &mut FieldState) -> u32 {
+    match g.effects.state {
+        0 | 6 => {
+            g.effects.request = 4;
+            5
+        }
+        _ => 0,
+    }
+}
+
 pub fn register(n: &mut Natives<FieldState>) {
     // 00db(id): load event effect `id`; the wait is done once it is loaded (state 3; 1 on scene 0x10e).
     n.register(
@@ -706,48 +751,9 @@ pub fn register(n: &mut Natives<FieldState>) {
         },
     );
     // 00dc: start the loaded effect (state 3 → 4) and wait until it signals (state 5).
-    n.register(
-        0x00DC,
-        Native {
-            init: None,
-            wait: Some(|g, _| match g.effects.state {
-                3 => {
-                    g.effects.effect = load_effect(g, g.effects.id);
-                    let timeline = g.effects.effect.as_ref().is_some_and(|e| e.timeline.is_some());
-                    g.effects.display_kept = timeline.then(|| KeptDisplay::keep(g));
-                    if g.effects.effect.is_none() {
-                        log::error!(
-                            "GAP: event effect {} has no ported driver (or no file): it signals at once and never ends",
-                            g.effects.id
-                        );
-                    }
-                    g.effects.state = 4;
-                    0
-                }
-                5 => {
-                    g.effects.hold = 0;
-                    5
-                }
-                _ => 0,
-            }),
-            result: None,
-        },
-    );
+    n.register(0x00DC, Native { init: None, wait: Some(|g, _| start_wait(g)), result: None });
     // 00de: wait until the effect is gone (state 0 or 6).
-    n.register(
-        0x00DE,
-        Native {
-            init: None,
-            wait: Some(|g, _| match g.effects.state {
-                0 | 6 => {
-                    g.effects.request = 4;
-                    5
-                }
-                _ => 0,
-            }),
-            result: None,
-        },
-    );
+    n.register(0x00DE, Native { init: None, wait: Some(|g, _| gone_wait(g)), result: None });
     // 01ce / 01cf: the body's effects shown (+0x38 |= 0x10) / hidden (&= ~0x10); return 1. 0205 / 0207 /
     // 0209 and 0206 / 020a: part effects on / off.
     n.register(

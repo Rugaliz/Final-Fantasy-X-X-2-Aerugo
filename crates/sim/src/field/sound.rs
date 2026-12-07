@@ -348,6 +348,13 @@ pub enum Callback {
     MusicBack,
     /// "SNDREG" (MsVoiceStart 862220): the event's sound sets and background sounds back.
     SoundSets,
+    /// A battle's end with an event effect after it (return modes 3 and 4: 861550 → task 861f90): the effect
+    /// `id` loaded (the loader's request 1, 788c60), then started and waited on (8633e0) until it signals; at
+    /// once for effect 0x121. The event is held (hold 1) unless it is 0x121.
+    EventEffect { id: i32 },
+    /// "EFFDONE" (861f20, return mode 3): done once the event effect is gone (788bd0 state 0 or 6; the loader's
+    /// request 4).
+    EffectGone,
     /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
     /// back (their other parts — the system block's two return bits, the camera block kept, 872b60, the guide
     /// map's switch 919d70 — are not ported).
@@ -404,6 +411,23 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
         Callback::SoundSets => {
             let save28 = save.get(0x28).copied().unwrap_or(0);
             super::sound_sets::register_again(&mut g.sound, script, save28, &mut state)
+        }
+        Callback::EventEffect { id } => {
+            if state == 0 {
+                super::effects::load(g, id);
+                state = 1;
+                false
+            } else {
+                super::effects::start_wait(g) & 1 != 0 || id == 0x121
+            }
+        }
+        Callback::EffectGone => {
+            if matches!(g.effects.state, 0 | 6) {
+                g.effects.request = 4;
+                true
+            } else {
+                false
+            }
         }
         Callback::Done => {
             // AtelBGSepFade(0x78, 0x7f, 1).

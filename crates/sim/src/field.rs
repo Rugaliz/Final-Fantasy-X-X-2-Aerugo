@@ -5687,16 +5687,25 @@ impl FieldState {
             );
             let kind = mode & 0xff;
             let mut plain = !scripted;
+            let mut after = None;
             if scripted {
-                if (2..=4).contains(&kind) {
-                    // 2: a movie (873d00, the MOVIE task); 3 / 4: an event effect (861550 → 788c60(a), the
-                    // field waiting on 8633e0(b) bit 0).
-                    let [_, a, b] = self.workers.sys.battle_return_params;
-                    log::error!(
-                        "GAP: the battle's return mode {mode:#x} ({a:#x}, {b:#x}: a movie or event effect after it) is not ported"
-                    );
-                } else if kind != 1 {
-                    plain = true;
+                let [_, a, _] = self.workers.sys.battle_return_params;
+                match kind {
+                    2 => {
+                        // A movie (873d00, the MOVIE task).
+                        log::error!(
+                            "GAP: the battle's return mode {mode:#x} (movie {a:#x} after it) is not ported"
+                        );
+                    }
+                    3 | 4 => {
+                        // An event effect (861550): its task (861f90); the event held unless it is 0x121.
+                        if a != 0x121 {
+                            self.effects.hold = 1;
+                        }
+                        after = Some(sound::Callback::EventEffect { id: a });
+                    }
+                    1 => {}
+                    _ => plain = true,
                 }
             } else {
                 self.battle_mode_copy = 0;
@@ -5704,8 +5713,14 @@ impl FieldState {
             if !scripted || mode & 0x4000 == 0 {
                 self.callbacks.push_back((sound::Callback::Camera, 0));
             }
+            if let Some(task) = after {
+                self.callbacks.push_back((task, 0));
+            }
             self.callbacks.push_back((sound::Callback::MusicBack, 0));
             self.callbacks.push_back((sound::Callback::SoundSets, 0));
+            if scripted && kind == 3 {
+                self.callbacks.push_back((sound::Callback::EffectGone, 0));
+            }
             // DONE, and DONE2 when no results screen follows.
             self.callbacks.push_back((sound::Callback::Done, 0));
             if !plain {
