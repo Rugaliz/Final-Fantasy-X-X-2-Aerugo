@@ -129,8 +129,8 @@ pub enum Callback {
     /// 0367's 100013a0, every frame: the part by the matrix of the element the attacker's option point `n` hangs
     /// on (0x9b4), placed by that matrix (mode 2), its offset the matrix's place.
     PointElement(u32),
-    /// 0318's 10001540 (at frame 0x98): the actor's body fades out over 20 frames (0x98) and its bind effect is
-    /// reset (0x834).
+    /// 0318's 10001540 (its part's first frame, 0x98 frames in): the actor's body fades out over 20 frames (0x98)
+    /// and its bind effect is reset (0x834).
     ShadeFade,
 }
 

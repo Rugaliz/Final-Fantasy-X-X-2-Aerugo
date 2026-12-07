@@ -796,7 +796,8 @@ impl Effect {
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
         if od.layout.kind == Overdrive::SalvageReturn {
-            // 10001340: part record 0 (scale 1000_4280, its callback at frame 0x98) at the actor's place; part
+            // 10001340: part record 0 (scale 1000_4280, starting after 0x98 frames, its callback on its first frame:
+            // 10002200 puts the frame argument in the delay +0x114) at the actor's place; part
             // record 1 (scale 1000_427c) there with the height of its option point 6 less 5; the sound sequence
             // (1000_5078) following the actor (kind 0); its motion sequence (1000_5024, the character engine's);
             // the end task (kind 0).
@@ -807,7 +808,8 @@ impl Effect {
                 .as_deref()
                 .map_or(([0.0; 3], [0.0; 4]), |a| (a.chr_position(handle), a.chr_point(handle, 6)));
             let mut first =
-                self.start_sdk_part(h, 0, self.space.f32(0x1000_4280), 0x98, Some(Callback::ShadeFade));
+                self.start_sdk_part(h, 0, self.space.f32(0x1000_4280), 0, Some(Callback::ShadeFade));
+            first.delay = 0x98;
             first.offset = [at[0], at[1], at[2], 1.0];
             t.frame.parts.push(first);
             let k = t.frame.parts.len() - 1;
@@ -2704,8 +2706,6 @@ impl Effect {
         aim: f32,
     ) {
         match c {
-            // 10004660: for its first 192 frames on the attacker's element 1 (x and z), then 1.5 a frame away
-            // along the facing.
             Callback::ShadeFade => {
                 let handle = f.targets.attacker_handle;
                 if let Some(api) = h.api.as_deref_mut() {
@@ -2722,6 +2722,8 @@ impl Effect {
                     p.offset = [m[12], m[13], m[14], m[15]];
                 }
             }
+            // 10004660: for its first 192 frames on the attacker's element 1 (x and z), then 1.5 a frame away
+            // along the facing.
             Callback::TornadoFollow => {
                 let p = &mut f.parts[i];
                 if p.frames < 0xc0 {
