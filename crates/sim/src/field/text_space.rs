@@ -146,7 +146,8 @@ mod tests {
         let t = TextSpace { macrodic: Some(d.into()), ..Default::default() };
         assert_eq!(t.macro_text(26, 1), Some(MACRODIC + 0x46));
         assert_eq!(t.bytes_at(MACRODIC + 0x44).map(|b| b[0]), Some(b'A'));
-        // The English special codes: {12:50} ":" and 4 units, {12:51} the same, {12:52} Tidus's name.
+        // uspc's special codes (the English game reads jppc's: ":" alone): {12:50} ":" and 4 units, {12:51} the
+        // same, {12:52} Tidus's name.
         let sp = [8, 0, 8, 0, 0xc, 0, 0xc, 0, 0x4a, 0x07, 0xe4, 0, 0x13, 0x30, 0, 0];
         let t = TextSpace { spcodedic: Some(sp.as_slice().into()), ..Default::default() };
         assert_eq!(t.special_code(0, 0x50), Some([0x4a, 0x07, 0xe4].as_slice()));

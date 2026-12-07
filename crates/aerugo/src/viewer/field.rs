@@ -2365,7 +2365,7 @@ impl FieldView {
                             &mut frame,
                         );
                         // The tags' names (the font's layer 0xd), then the rest.
-                        let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
+                        let metrics = aerugo_sim::msgwin::Metrics::font_screen();
                         let f = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
                         let mut names = aerugo_sim::ui2d::Canvas::in_window(px, area);
                         for l in &g.labels {
@@ -2414,7 +2414,7 @@ impl FieldView {
                         s.grid.draw(vfs, renderer, &mut s.phyre.programs, g, px, 13..15, None, &mut frame);
                         // A lesson's windows over the grid (TODrawMessageWindowForMenu).
                         if layer2d.windows_over_menu {
-                            let metrics = aerugo_sim::msgwin::Metrics::new(px.0, px.1);
+                            let metrics = aerugo_sim::msgwin::Metrics::font_screen();
                             let mut windows = aerugo_sim::ui2d::Canvas::in_window(px, area);
                             let time = match self.turbo {
                                 Some(_) => self.steps_run as f32 / 30.0,
@@ -2723,7 +2723,7 @@ fn message_canvas(
     if black_margins {
         canvas.black_margins();
     }
-    let metrics = msgwin::Metrics::new(px.0, px.1);
+    let metrics = msgwin::Metrics::font_screen();
     // The battle's screen.
     if let Some(battle) = &layer2d.battle {
         let screen = aerugo_sim::battle::menu::draw::Screen {

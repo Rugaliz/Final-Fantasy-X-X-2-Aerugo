@@ -3558,9 +3558,14 @@ impl Event {
         }
         state.texts.macrodic =
             vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/macrodic.dcp", lang).ok().map(Into::into);
-        // TOInit's special codes (file set 0x12 file 6, set 4 for language types 9 and 0x11; the same name).
-        state.texts.spcodedic =
-            vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/spcodedic.bin", lang).ok().map(Into::into);
+        // TOInit's special codes: TODVDFileRead(set, 6), set 0x12 (4 for language types 9 and 0x11), read by the
+        // file table's own path — the English game reads jppc's (":" alone; a probe of the running original
+        // confirmed it), not the uspc copy.
+        let special_set = if matches!(language_type(lang), Some(9 | 0x11)) { 4 } else { 0x12 };
+        state.texts.spcodedic = FileTable::load(vfs)
+            .and_then(|t| t.path(special_set, 6))
+            .and_then(|p| vfs.read(&p).ok())
+            .map(Into::into);
         if state.texts.spcodedic.is_none() {
             log::error!(
                 "GAP: menu/spcodedic.bin (the {{12:50+}} macros, the subtitles' name separator) does not read"

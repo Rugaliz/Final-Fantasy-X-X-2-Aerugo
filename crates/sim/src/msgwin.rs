@@ -1,8 +1,9 @@
 //! Message windows on the 2D layer: text measured and placed as the PS2 text module does, the window frame,
 //! the text with its shadow, and the choice cursor, drawn into a [`Canvas`].
 //!
-//! Text metrics snap to the output resolution (the original measures in render pixels), so a layout depends on
-//! the screen size it is made for.
+//! Text metrics snap to the font screen: graphicFontGetScreenWH (640db0) is a constant 1920 × 1080, whatever the
+//! window, so the measures (8b9330 and its caches 18716a8–b8), the glyph steps, frame type 1's widescreen scale and
+//! the safe area (TOSwapRenewMessage) are those of a 1920 × 1080 screen ([`Metrics::font_screen`]).
 
 use aerugo_formats::ftc::{self, Ftc};
 
@@ -69,6 +70,11 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// The font screen's metrics (graphicFontGetScreenWH: 1920 × 1080).
+    pub fn font_screen() -> Metrics {
+        Metrics::new(1920, 1080)
+    }
+
     /// Metrics for a `width` × `height` output, for the Western languages.
     pub fn new(width: u32, height: u32) -> Metrics {
         let k = (width as f32) * (1.0 / 512.0);
@@ -280,7 +286,8 @@ pub struct Dialogue<'a> {
     /// The name shows (the text's +0x22, TOSetMessageAuto: the settings' names option, or the Japanese
     /// versions' per-message switch).
     pub names: bool,
-    /// The separator ({12:50}: spcodedic.bin's first entry; ":" and 4 units in English).
+    /// The separator ({12:50}: spcodedic.bin's first entry; ":" — the game reads jppc's copy in every language
+    /// but Korean and Chinese).
     pub separator: &'a [u8],
     /// The remaster's language type: a space before the separator in type 2 (French), after it in types 1–5
     /// (8df4f0).
@@ -1003,7 +1010,7 @@ mod tests {
     }
 
     /// A subtitle with the speaker's name (text type 2, size type 1, frame type 1): "Tidus" then {03} and the
-    /// line. With names on the line follows the name, ":" and 4 units and a space on the same line, the window
+    /// line. With names on the line follows the name, ":" and a space on the same line, the window
     /// sized for all of it and the page centred in it; with names off the name is counted but not drawn and the
     /// line starts at the text's left.
     #[test]
@@ -1013,7 +1020,7 @@ mod tests {
         let mut text = name.to_vec();
         text.push(0x03);
         text.extend(words);
-        let separator = [0x4au8, 0x07, 0xe4];
+        let separator = [0x4au8];
         let f = font();
         let m = Metrics::new(1920, 1080);
         let kind = TextKind::from_flags(0x2002);
@@ -1023,7 +1030,7 @@ mod tests {
         let wide = m.widescreen_scale();
         let d =
             Dialogue { names: true, separator: &separator, language_type: Some(1), event: 0, al_bhed: false };
-        let sep = width(&[0x4a], 1.0) + 4.0;
+        let sep = width(&[0x4a], 1.0);
         let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d);
         let expect = (width(&words, wide) as f64 + f64::from((width(&name, wide) + sep) as i32)) as i32;
         assert_eq!((w, h), (expect, 18));
