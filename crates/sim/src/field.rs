@@ -874,25 +874,34 @@ impl Eased {
     }
 }
 
-/// One light of the field light set: a colour (0–1) and the direction it shines in as yaw and pitch (degrees;
-/// the ambient, index 3, has none).
+/// One light of the field light set as the character engine keeps it (Sg_LightGetColor / Sg_LightGetDir): a
+/// colour (0–1, its fourth value kept as set) and the direction it shines in (the ambient, index 3, has none).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldLight {
     pub color: [f32; 3],
-    pub yaw: f32,
-    pub pitch: f32,
+    pub color_w: f32,
+    pub dir: [f32; 4],
 }
 
 impl FieldLight {
-    /// A light from the 0–255 colour and the angles scripts pass.
+    /// A light from the 0–255 colour and the angles (degrees) scripts pass (836520): the colour / 255, the
+    /// direction (sin yaw · cos pitch, sin pitch, cos yaw · cos pitch) from the angles · 3.141592 / 180, each
+    /// wrapped (Ch_SetRotX).
     pub fn from_script(r: i32, g: i32, b: i32, yaw: i32, pitch: i32) -> FieldLight {
-        FieldLight { color: [r, g, b].map(|c| c as f32 / 255.0), yaw: yaw as f32, pitch: pitch as f32 }
+        let radians = |deg: i32| crate::chr::wrap((f64::from(deg as f32) * 3.141_592 / 180.0) as f32);
+        let (p, y) = (radians(pitch), radians(yaw));
+        let (sp, cp) = (f64::from(p).sin() as f32, f64::from(p).cos() as f32);
+        let (sy, cy) = (f64::from(y).sin() as f32, f64::from(y).cos() as f32);
+        FieldLight {
+            color: [r, g, b].map(|c| c as f32 / 255.0),
+            color_w: 0.0,
+            dir: [sy * cp, sp, cy * cp, 0.0],
+        }
     }
 
-    /// The direction the light shines in (game space): (sin yaw · cos pitch, sin pitch, cos yaw · cos pitch).
+    /// The direction the light shines in (game space).
     pub fn direction(&self) -> [f32; 3] {
-        let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
-        [y.sin() * p.cos(), p.sin(), y.cos() * p.cos()]
+        [self.dir[0], self.dir[1], self.dir[2]]
     }
 }
 

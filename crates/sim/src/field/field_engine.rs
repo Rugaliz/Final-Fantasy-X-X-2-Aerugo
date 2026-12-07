@@ -144,6 +144,33 @@ impl EffectApi for FieldEngine<'_> {
         // 0x3e8 (7bc0c0): the screen's shake offsets.
         self.st.cam.set_screen_shake([x, y]);
     }
+    fn light_dir(&self, i: i32) -> [f32; 4] {
+        // (Only lights 0–2 have one; others leave the vector as it was: zero here.)
+        match i {
+            0..=2 => self.st.lights.0[i as usize].dir,
+            _ => [0.0; 4],
+        }
+    }
+    fn set_light_dir(&mut self, i: i32, v: [f32; 4]) {
+        if (0..=2).contains(&i) {
+            self.st.lights.0[i as usize].dir = v;
+        }
+    }
+    fn light_colour(&self, i: i32) -> [f32; 4] {
+        match i {
+            0..=3 => {
+                let l = &self.st.lights.0[i as usize];
+                [l.color[0], l.color[1], l.color[2], l.color_w]
+            }
+            _ => [0.0; 4],
+        }
+    }
+    fn set_light_colour3(&mut self, i: i32, c: [f32; 4]) {
+        if let Some(l) = usize::try_from(i).ok().and_then(|i| self.st.lights.0.get_mut(i)) {
+            l.color = [c[0], c[1], c[2]];
+            l.color_w = c[3];
+        }
+    }
     fn effect_pause(&self) -> bool {
         // DAT 12fbbbb: the battle's effect pause; none in the field.
         false

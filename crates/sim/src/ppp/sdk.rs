@@ -413,6 +413,22 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("actor_handle");
         Default::default()
     }
+    /// 0x930 Sg_LightGetDir / 0x938 Sg_LightSetDir3: light `i`'s direction (0–2).
+    fn light_dir(&self, i: i32) -> [f32; 4] {
+        outside_battle("light_dir");
+        Default::default()
+    }
+    fn set_light_dir(&mut self, i: i32, v: [f32; 4]) {
+        outside_battle("set_light_dir");
+    }
+    /// 0x880 Sg_LightGetColor / 0x934 Sg_LightSetColor3: light `i`'s colour (0–3, 3 the ambient).
+    fn light_colour(&self, i: i32) -> [f32; 4] {
+        outside_battle("light_colour");
+        Default::default()
+    }
+    fn set_light_colour3(&mut self, i: i32, c: [f32; 4]) {
+        outside_battle("set_light_colour3");
+    }
     /// 0x9b4 (8356b0): the world matrix of the element the body's option point `point` hangs on.
     fn point_element_matrix(&self, handle: u32, point: u32) -> Option<crate::chr::elements::Mat> {
         outside_battle("point_element_matrix");
