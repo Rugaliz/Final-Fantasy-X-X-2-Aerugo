@@ -874,9 +874,9 @@ impl Ctx<'_, '_, '_> {
             let c = self.vec(n + 0x1c).map(|v| v * 0.007_812_5);
             let scale = self.f32(n + 0x4c) + 1.0;
             let p = self.vec(self.u32(n + 0x6c) + node::VALUE);
-            if let Some(api) = self.h.api.as_deref_mut() {
-                api.blur_effect(0);
-                api.blur_params(c, [scale, scale], [p[0], p[1], p[2], 1.0]);
+            if let Some(m) = self.h.et.as_deref_mut() {
+                m.blur_effect(0);
+                m.blur_params(c, [scale, scale], [p[0], p[1], p[2], 1.0]);
             }
         }
         let k = self.f32(n + 0x4c);
@@ -1467,7 +1467,9 @@ impl Ctx<'_, '_, '_> {
         api.set_body_scale(h, 7, s);
         api.set_chr_facing(h, facing);
         if flags & 0x800 != 0 {
-            api.reset_bind_effect(h);
+            if let Some(m) = self.h.et.as_deref_mut() {
+                m.reset_bind_effect(h);
+            }
             api.set_draw_situation(h, 0);
             if flags & 1 == 0 {
                 self.gap("0x36c MsGetWeaponHandle (the weapons' draw situation)");

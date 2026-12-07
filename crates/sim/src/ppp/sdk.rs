@@ -374,10 +374,6 @@ pub trait EffectApi: std::fmt::Debug {
     }
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
-    /// MsResetBindEffect (7fbcd0): the body's ET status entry's flags 0..1 off, its binds' owners +0xb0 | 0x4000.
-    fn reset_bind_effect(&mut self, handle: u32) {
-        outside_battle("reset_bind_effect");
-    }
     /// 830160 (slot 0x450): the body's draw situation (+0x187; its render instance's).
     fn set_draw_situation(&mut self, handle: u32, v: u8) {
         outside_battle("set_draw_situation");
@@ -458,21 +454,6 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_menu_dim(&mut self, v: i32) {
         outside_battle("set_menu_dim");
     }
-    /// 0xcd4 (639110): the remaster's radial blur (BlurEffectEx) on this frame.
-    fn blur_effect(&mut self, v: i32) {
-        let _ = v;
-        outside_battle("blur_effect");
-    }
-    /// 0xcd8 / 0xcdc / 0xce0: the radial blur's colour (components above 0 kept), scale, and centre (a screen
-    /// place with w 0, else a point of the scene).
-    fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
-        let _ = (colour, scale, centre);
-        outside_battle("blur_params");
-    }
-    /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
-    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
-        outside_battle("screen_fade");
-    }
     /// 0x4c8 (875fb0): pad vibration channel `channel` plays entry `n` of an effect file's table (its bytes as far
     /// as the entry reaches: [`vibration_bytes`]).
     fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
@@ -483,14 +464,6 @@ pub trait EffectApi: std::fmt::Debug {
     fn vibration_stop(&mut self, channel: i32) {
         let _ = channel;
         outside_battle("vibration_stop");
-    }
-    /// 0x9bc op_et_weapon_afterimage(handle) / 0x9c0 MsResetAfterImage(handle).
-    fn after_image(&mut self, handle: u32) -> u32 {
-        outside_battle("after_image");
-        Default::default()
-    }
-    fn after_image_off(&mut self, h: u32) {
-        outside_battle("after_image_off");
     }
     /// 0x510 (7989a0): the random streams' master generator (DAT c42200).
     /// 0x674 (86ae90): the body of the worker playing `actor` when it is bound (0: none).

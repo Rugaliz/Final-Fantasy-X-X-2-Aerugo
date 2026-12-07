@@ -1244,8 +1244,8 @@ impl Ctx<'_, '_, '_> {
 
     /// 0x834 MsResetBindEffect(handle).
     pub fn reset_bind_effect(&mut self, h: u32) {
-        if let Some(api) = self.h.api.as_deref_mut() {
-            api.reset_bind_effect(h);
+        if let Some(m) = self.h.et.as_deref_mut() {
+            m.reset_bind_effect(h);
         }
     }
 
@@ -1819,8 +1819,8 @@ impl Ctx<'_, '_, '_> {
         };
         let a = if (round_int(c[3]) as u8) == 0 { 0.0 } else { c[3] * 0.007_812_5 };
         let rgba = [(d(c[0]) / 255.0) as f32, (d(c[1]) / 255.0) as f32, (d(c[2]) / 255.0) as f32, a];
-        if let Some(api) = self.h.api.as_deref_mut() {
-            api.screen_fade(rgba, 0);
+        if let Some(m) = self.h.et.as_deref_mut() {
+            m.screen_fade(rgba, 0);
         }
         if self.main(main::RAMP_RUNNING) != 0 {
             let n = count + 1;

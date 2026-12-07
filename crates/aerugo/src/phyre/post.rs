@@ -63,7 +63,9 @@ pub struct PostSettings {
     pub keep_last: bool,
     pub broken_screen: Option<std::sync::Arc<BrokenScreen>>,
     pub motion_blur: Option<MotionBlur>,
-    pub radial_blur: Option<RadialBlur>,
+    /// The radial blur, and whether this is the first frame of its run (the frame becomes its last picture
+    /// first).
+    pub radial_blur: Option<(RadialBlur, bool)>,
     /// A boss's transition blur, and whether it starts with this frame.
     pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
     /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
@@ -1125,7 +1127,12 @@ impl PostChain {
             let kept = TargetRef::Target(t.lines[usize::from(self.lines_flipped)]);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
         }
-        if let Some(b) = &s.radial_blur {
+        if let Some((b, first)) = &s.radial_blur {
+            if *first {
+                ops.push(resolve(color, t.resolved));
+                let kept = TargetRef::Target(t.radial);
+                self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+            }
             self.radial_blur(vfs, renderer, programs, game, m, &t, full, b, scene, an, ops);
             ops.push(resolve(color, t.resolved));
             let kept = TargetRef::Target(t.radial);

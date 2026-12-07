@@ -574,7 +574,6 @@ impl Machine {
             self.fades.clear();
         }
         if draw {
-            self.radial_blur.on = false;
             // The frame drawn last let the broken screen go, unless it is kept.
             self.broken_screen.active &= self.broken_screen.keep_frame;
             self.tex_step();

@@ -20,6 +20,9 @@ pub struct RadialBlur {
     /// A centre given as a point of the scene (BlurEffectEx +0x74 with w 1): the draw projects it (x and y
     /// negated, the remaster's view-projection) in place of `centre`.
     pub point: Option<[f32; 3]>,
+    /// The frames it has been on in a row (BlurEffectEx +0x3c): on the first the draw takes the frame itself as
+    /// its last picture before laying it over.
+    pub run: u32,
 }
 
 impl Default for RadialBlur {
@@ -31,6 +34,7 @@ impl Default for RadialBlur {
             centre: [0.5; 2],
             blend: 0,
             point: None,
+            run: 0,
         }
     }
 }
@@ -40,6 +44,15 @@ impl RadialBlur {
     pub fn switch(&mut self, v: u32) {
         self.on = true;
         self.blend = v;
+    }
+
+    /// BlurEffectEx's update (6c4e00), after the frame's requests and before its draw: off while the radial
+    /// lines run (BlurEffect +0xc); the frames on in a row counted, 0 when off.
+    pub fn update(&mut self, lines_on: bool) {
+        if lines_on {
+            self.on = false;
+        }
+        self.run = if self.on { self.run + 1 } else { 0 };
     }
 
     /// 0xcd8 (643830 → 6c4620): each colour component above 0 kept.

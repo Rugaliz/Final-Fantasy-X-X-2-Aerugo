@@ -502,6 +502,36 @@ pub fn effect_attribute(counter: u16, kind: u8, slot: u8) -> u32 {
 }
 
 impl Machine {
+    /// 0xcd4 (639110 → 6c4a90): the remaster's radial blur on this frame, with blend `v`. (The remaster's screen
+    /// effects live with the ET machine here: an effect's calls reach them through the machine its host lends.)
+    pub fn blur_effect(&mut self, v: i32) {
+        self.radial_blur.switch(v as u32);
+    }
+
+    /// 0xcd8 / 0xcdc / 0xce0: the radial blur's colour (components above 0 kept), scale, and centre (a screen
+    /// place with w 0, else a point of the scene).
+    pub fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
+        let b = &mut self.radial_blur;
+        b.set_colour(colour);
+        b.scale = scale;
+        b.set_centre(centre);
+    }
+
+    /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
+    pub fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
+        self.fades.push((rgba, blend));
+    }
+
+    /// 0x834 MsResetBindEffect: the body's bind effects reset.
+    pub fn reset_bind_effect(&mut self, handle: u32) {
+        self.status_bind_flags(handle, 0x4000, true);
+    }
+
+    /// MsResetAfterImage (7fca40): the bind serving the after-image `id` ends (its owner's +0xb0 bit 15).
+    pub fn after_image_off(&mut self, id: u32) {
+        self.bind_owner_flags(id, 0x8000);
+    }
+
     /// op_et_weapon_afterimage (7fc9b0): an after-image of the body: from its weapon's ET data (DAT 0119fea0 by
     /// body index; none kept: the battle has no weapon models) else its own, id (0x300000 + the weapon's
     /// counter (DAT 0119fef8)) · 0x100 + the entry, thread 9 of its kind-1 entry 0. 0 without an entry.

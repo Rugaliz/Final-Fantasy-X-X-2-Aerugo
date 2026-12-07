@@ -1790,13 +1790,13 @@ impl Effect {
         };
         match handler {
             Handler::AfterImageOn => {
-                if let Some(api) = h.api.as_deref_mut() {
-                    od.after_image = api.after_image(t.frame.targets.attacker_handle);
+                if let Some(m) = h.et.as_deref_mut() {
+                    od.after_image = m.weapon_afterimage(t.frame.targets.attacker_handle);
                 }
             }
             Handler::AfterImageOff => {
-                if let Some(api) = h.api.as_deref_mut() {
-                    api.after_image_off(od.after_image);
+                if let Some(m) = h.et.as_deref_mut() {
+                    m.after_image_off(od.after_image);
                 }
                 od.after_image = u32::MAX;
             }
@@ -2352,9 +2352,11 @@ impl Effect {
                         api.set_effect_pause(true);
                         od.paused = true;
                     }
-                    api.blur_effect(1);
                     let alpha = ((10 - od.counter) << 6) / 10;
-                    api.screen_fade([0.0, 0.0, 0.0, alpha as f32 * self.file_f32(od.layout.dim_scale)], 0x44);
+                    if let Some(m) = h.et.as_deref_mut() {
+                        m.blur_effect(1);
+                        m.screen_fade([0.0, 0.0, 0.0, alpha as f32 * self.file_f32(od.layout.dim_scale)], 0x44);
+                    }
                     api.set_menu_dim(((10 - od.counter) << 7) / 10);
                 }
             }
@@ -2600,8 +2602,8 @@ impl Effect {
             0x88 => 0x200,
             _ => 0,
         };
-        if let Some(api) = h.api.as_deref_mut() {
-            api.screen_fade(rgba, blend);
+        if let Some(m) = h.et.as_deref_mut() {
+            m.screen_fade(rgba, blend);
         }
         TaskEnd::Keep
     }
@@ -2860,7 +2862,9 @@ impl Effect {
                     } else {
                         api.chr_transparency(handle, 0.0, frames);
                     }
-                    api.reset_bind_effect(handle);
+                    if let Some(m) = h.et.as_deref_mut() {
+                        m.reset_bind_effect(handle);
+                    }
                 }
             }
             Callback::PointElement(n) => {
@@ -4215,8 +4219,8 @@ impl Effect {
         if let Some(l) = t.lights.last_mut() {
             l.from[0] = 0.6;
         }
-        if let Some(api) = h.api.as_deref_mut() {
-            api.after_image_off(od.after_image);
+        if let Some(m) = h.et.as_deref_mut() {
+            m.after_image_off(od.after_image);
         }
         od.after_image = u32::MAX;
     }

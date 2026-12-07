@@ -379,9 +379,6 @@ impl EffectApi for BattleEngine<'_> {
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
     }
-    fn reset_bind_effect(&mut self, handle: u32) {
-        self.st.et.status_bind_flags(handle, 0x4000, true);
-    }
     fn set_draw_situation(&mut self, handle: u32, v: u8) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             body.chr.set_u8(0x187, v);
@@ -463,31 +460,11 @@ impl EffectApi for BattleEngine<'_> {
     fn set_menu_dim(&mut self, v: i32) {
         log::trace!("battle: DAT c59f38 = {v} (8ab570) is not read by anything ported");
     }
-    fn blur_effect(&mut self, v: i32) {
-        self.st.et.radial_blur.switch(v as u32);
-    }
-    fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
-        let b = &mut self.st.et.radial_blur;
-        b.set_colour(colour);
-        b.scale = scale;
-        b.set_centre(centre);
-    }
-    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
-        self.st.et.fades.push((rgba, blend));
-    }
     fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
         self.st.vibration.play_from(channel, n, table);
     }
     fn vibration_stop(&mut self, channel: i32) {
         self.st.vibration.stop(channel);
-    }
-    fn after_image(&mut self, handle: u32) -> u32 {
-        // op_et_weapon_afterimage (7fc9b0): the body's after-image from the ET machine; its id.
-        self.st.et.weapon_afterimage(handle)
-    }
-    fn after_image_off(&mut self, h: u32) {
-        // MsResetAfterImage (7fca40): the bind serving the id ends (its owner's +0xb0 bit 15).
-        self.st.et.bind_owner_flags(h, 0x8000);
     }
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()

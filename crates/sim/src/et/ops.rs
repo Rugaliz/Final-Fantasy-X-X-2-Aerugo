@@ -2860,7 +2860,7 @@ pub fn run(
             match word >> 12 {
                 2 => {
                     let handle = machine.chr(slot, api);
-                    let id = api.as_deref_mut().map_or(0, |a| a.after_image(handle));
+                    let id = machine.weapon_afterimage(handle);
                     m.set_u32(obj + 0xa8, id);
                     let head = ctx + frame::HEADER;
                     if m.u32(head + header::SELF) == machine.instances[0] {
@@ -2871,9 +2871,7 @@ pub fn run(
                 }
                 3 => {
                     let id = m.u32(obj + 0xa8);
-                    if let Some(a) = api.as_deref_mut() {
-                        a.after_image_off(id);
-                    }
+                    machine.after_image_off(id);
                     pc + 2
                 }
                 6 | 7 => {

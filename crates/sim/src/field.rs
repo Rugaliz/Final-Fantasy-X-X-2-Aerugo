@@ -3625,6 +3625,9 @@ impl Event {
             self.start_sounds();
         }
         self.state.input = input;
+        // The radial blur asked for last frame was drawn: BlurEffectEx::render (6c4cf0) clears its on byte (+0x28)
+        // after the draw, so a request made anywhere in a frame (an effect's run or its draw) is drawn that frame.
+        self.state.et.radial_blur.on = false;
         let image = &self.vm.memory.global[0];
         if let Some(p) = image.get(PARTY_SLOTS..PARTY_SLOTS + 3) {
             self.state.party = [p[0], p[1], p[2]];
@@ -3926,6 +3929,8 @@ impl Event {
             }
             self.state.voice.tick();
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
+            let lines = self.state.et.radial_lines.on;
+            self.state.et.radial_blur.update(lines);
             self.tick += 1;
             return;
         }
@@ -4080,6 +4085,9 @@ impl Event {
         // The message draw's effects on the reveal (late in the frame).
         msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
         self.walk_encounters(before);
+        // BlurEffectEx's update (6c4e00), before the frame's draw.
+        let lines = self.state.et.radial_lines.on;
+        self.state.et.radial_blur.update(lines);
         self.tick += 1;
         // The next frame's map change check (it comes before that frame's scripts; nothing runs in between).
         if let Some(next) = map_change::frame(&mut self.state, &self.vm.memory.global[0]) {

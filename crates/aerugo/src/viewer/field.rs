@@ -58,6 +58,8 @@ struct Session {
     broken_seen: u32,
     blur_tick: u64,
     lines_seen: u32,
+    /// The radial blur's run count the last drawn frame saw (its first frame copies the picture once).
+    radial_seen: u32,
     map: Option<ModelInfo>,
     /// The scene settings of the map a battle was last fought on (its model).
     battle_scene: Option<(String, Option<aerugo_formats::mesh::SceneSettings>)>,
@@ -664,6 +666,7 @@ impl FieldView {
             broken_seen: 0,
             blur_tick: 0,
             lines_seen: 0,
+            radial_seen: 0,
         });
         self.last = None;
         self.previous = None;
@@ -2137,11 +2140,13 @@ impl FieldView {
             // A centre given as a point of the scene (6c4290): (−x, −y, z, 1) through the view-projection,
             // ((x / w + 1) / 2, (y / w + 1) / 2).
             radial_blur: snap.radial_blur.map(|mut b| {
+                // The first frame of a run (BlurEffectEx +0x3c = 1) takes the picture itself first, once.
+                let first = std::mem::replace(&mut s.radial_seen, b.run) != b.run && b.run == 1;
                 if let Some(p) = b.point {
                     let c = scene.projection * scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
                     b.centre = [(c.x / c.w + 1.0) * 0.5, (c.y / c.w + 1.0) * 0.5];
                 }
-                b
+                (b, first)
             }),
             radial_lines: snap.radial_lines.clone().map(|l| {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
