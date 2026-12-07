@@ -84,146 +84,338 @@ impl EffectSound {
     }
 }
 
+/// An engine call a host does not answer (the field's, for the effect toolkit's event effects): reported once.
+pub fn outside_battle(name: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&name) {
+        seen.push(name);
+        log::error!("GAP: effect engine call {name} has no answer outside the battle");
+    }
+}
+
+#[allow(unused_variables)]
 pub trait EffectApi: std::fmt::Debug {
     /// 0x384 (7fce10): the effect system is busy (the battle's effect commands hold it).
-    fn busy(&self) -> bool;
+    fn busy(&self) -> bool {
+        outside_battle("busy");
+        Default::default()
+    }
     /// 0x388 MsEffectReady(id, n).
-    fn effect_ready(&mut self, id: u32, n: i32);
+    fn effect_ready(&mut self, id: u32, n: i32) {
+        outside_battle("effect_ready");
+    }
     /// 0x38c MsEffectMotionLevel(id).
-    fn motion_level(&self, id: u32) -> i32;
+    fn motion_level(&self, id: u32) -> i32 {
+        outside_battle("motion_level");
+        Default::default()
+    }
     /// 0x358 btl_on_event_done(id).
-    fn effect_done(&mut self, id: u32);
+    fn effect_done(&mut self, id: u32) {
+        outside_battle("effect_done");
+    }
     /// 0x368 MsGetTargetList(slot): the attacker's targets in the order the battle lists them.
-    fn target_list(&mut self, slot: u8) -> Vec<u8>;
+    fn target_list(&mut self, slot: u8) -> Vec<u8> {
+        outside_battle("target_list");
+        Default::default()
+    }
     /// MsGetTargetSortList(slot, &n, mode): the targets nearest the line between the two sides first.
-    fn target_sort_list(&mut self, slot: u8, mode: i32) -> Vec<u8>;
+    fn target_sort_list(&mut self, slot: u8, mode: i32) -> Vec<u8> {
+        outside_battle("target_sort_list");
+        Default::default()
+    }
     /// MsGetTargetRandomList(slot, list, 0): the targets, each once per hit it takes (MsGetDamageInfo), up to 0x40.
-    fn target_random_list(&mut self, slot: u8) -> Vec<u8>;
+    fn target_random_list(&mut self, slot: u8) -> Vec<u8> {
+        outside_battle("target_random_list");
+        Default::default()
+    }
     /// 0x35c MsGetChrHandle(slot): a handle for the slot's character (0: none).
-    fn chr_handle(&self, slot: u8) -> u32;
+    fn chr_handle(&self, slot: u8) -> u32 {
+        outside_battle("chr_handle");
+        Default::default()
+    }
     /// 0x418 Sg_GetPlayerPos(handle).
-    fn chr_position(&self, handle: u32) -> [f32; 3];
+    fn chr_position(&self, handle: u32) -> [f32; 3] {
+        outside_battle("chr_position");
+        Default::default()
+    }
     /// 0x430 (8354f0): the character's option point `point`.
-    fn chr_point(&self, handle: u32, point: u32) -> [f32; 4];
+    fn chr_point(&self, handle: u32, point: u32) -> [f32; 4] {
+        outside_battle("chr_point");
+        Default::default()
+    }
     /// 0x30 MsGetChrGround(handle).
-    fn chr_ground(&self, handle: u32) -> f32;
+    fn chr_ground(&self, handle: u32) -> f32 {
+        outside_battle("chr_ground");
+        Default::default()
+    }
     /// 0x618 (795610): the slot's character id (record +4).
-    fn chr_id(&self, slot: u8) -> u32;
+    fn chr_id(&self, slot: u8) -> u32 {
+        outside_battle("chr_id");
+        Default::default()
+    }
     /// 0x48c MsGetDamageInfo(attacker, target): (hits, and the three sums).
-    fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4];
+    fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4] {
+        outside_battle("damage_info");
+        Default::default()
+    }
     /// 0x5bc (79aa50): whether the attacker's queued hits fell the target (and the statuses they change).
-    fn damage_status(&self, attacker: u8, target: u8) -> crate::battle::effects::DamageStatus;
+    fn damage_status(&self, attacker: u8, target: u8) -> crate::battle::effects::DamageStatus {
+        outside_battle("damage_status");
+        Default::default()
+    }
     /// 0x3bc (78d980): the hits of the attacker's command on `target` land.
-    fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32;
+    fn set_damage_all(&mut self, attacker: u8, target: i32, flags: u32) -> i32 {
+        outside_battle("set_damage_all");
+        Default::default()
+    }
     /// 0x8b0 / 0x584: the scene's colour multipliers.
-    fn colour_mul(&self) -> [f32; 4];
-    fn set_colour_mul(&mut self, c: [f32; 4]);
+    fn colour_mul(&self) -> [f32; 4] {
+        outside_battle("colour_mul");
+        Default::default()
+    }
+    fn set_colour_mul(&mut self, c: [f32; 4]) {
+        outside_battle("set_colour_mul");
+    }
     /// 0x8ac / 0x634: the colour offsets as 0–255 values (offset + 128).
-    fn colour_add(&self) -> [i32; 4];
-    fn set_colour_add(&mut self, c: [i32; 4]);
+    fn colour_add(&self) -> [i32; 4] {
+        outside_battle("colour_add");
+        Default::default()
+    }
+    fn set_colour_add(&mut self, c: [i32; 4]) {
+        outside_battle("set_colour_add");
+    }
     /// 0x52c / 0x530: the background colour bytes (as the display flags transform them) / set.
-    fn back_colour(&self) -> [i32; 4];
-    fn set_back_colour(&mut self, c: [i32; 4]);
+    fn back_colour(&self) -> [i32; 4] {
+        outside_battle("back_colour");
+        Default::default()
+    }
+    fn set_back_colour(&mut self, c: [i32; 4]) {
+        outside_battle("set_back_colour");
+    }
     /// 0x42c / 0x43c: the display flags cleared / set.
-    fn display_clear(&mut self, bits: u32);
-    fn display_set(&mut self, bits: u32);
+    fn display_clear(&mut self, bits: u32) {
+        outside_battle("display_clear");
+    }
+    fn display_set(&mut self, bits: u32) {
+        outside_battle("display_set");
+    }
     /// 0xc58 / 0xc44: the remaster's fog limit.
-    fn fog_limit(&self) -> f32;
-    fn set_fog_limit(&mut self, v: f32);
+    fn fog_limit(&self) -> f32 {
+        outside_battle("fog_limit");
+        Default::default()
+    }
+    fn set_fog_limit(&mut self, v: f32) {
+        outside_battle("set_fog_limit");
+    }
     /// Opcode 90 (opu_rgba_map)'s scene render state for the remaster's renderer (colour scale, render and sky
     /// switches, the map and background colours, the draw mask, the clut effect).
-    fn scene_render(&mut self, op: SceneRender);
+    fn scene_render(&mut self, op: SceneRender) {
+        outside_battle("scene_render");
+    }
     /// 0xe94 (643670): the scene's character light colour.
-    fn set_light_colour(&mut self, c: [f32; 3]);
+    fn set_light_colour(&mut self, c: [f32; 3]) {
+        outside_battle("set_light_colour");
+    }
     /// 0x87c (82bee0): the motion blur.
-    fn blur(&mut self, v: i32);
+    fn blur(&mut self, v: i32) {
+        outside_battle("blur");
+    }
     /// 0x3e8 (7bc0c0): the screen's shake offsets.
-    fn screen_offset(&mut self, x: u32, y: u32);
+    fn screen_offset(&mut self, x: u32, y: u32) {
+        outside_battle("screen_offset");
+    }
     /// MagicFile_GetMagicId (9da3b0): the magic file playing (−1 none).
-    fn magic_id(&self) -> i32;
+    fn magic_id(&self) -> i32 {
+        outside_battle("magic_id");
+        Default::default()
+    }
     /// ET opcode 39 1: the effect camera taken: the special camera paused (MsBattleSpecialCameraPause(1)), effect
     /// camera 0 (7877d0(4, 0, 7)) with both sides' moves stopped (cam_move_stop); its handle.
-    fn effect_camera_open(&mut self) -> u32;
+    fn effect_camera_open(&mut self) -> u32 {
+        outside_battle("effect_camera_open");
+        Default::default()
+    }
     /// ET opcode 39 2: the effect camera let go: with a handle, the special camera unpaused and, when no battle
     /// runs (MsBattleGetStatus), MsEffectCameraEnd(0).
-    fn effect_camera_close(&mut self, handle: u32);
+    fn effect_camera_close(&mut self, handle: u32) {
+        outside_battle("effect_camera_close");
+    }
     /// cam_set_vec (7bf940): a handle's side fixed at a point.
-    fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]);
+    fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
+        outside_battle("camera_set_vec");
+    }
     /// cam_set_roll (7bfa80).
-    fn camera_set_roll(&mut self, handle: u32, roll: f32);
+    fn camera_set_roll(&mut self, handle: u32, roll: f32) {
+        outside_battle("camera_set_roll");
+    }
     /// cam_set_scr_dpt (7bfbd0).
-    fn camera_set_distance(&mut self, handle: u32, distance: f32);
+    fn camera_set_distance(&mut self, handle: u32, distance: f32) {
+        outside_battle("camera_set_distance");
+    }
     /// MsCameraGetPosNow (7bd470): a side's output of the record shown.
-    fn camera_shown(&self, side: u32) -> [f32; 3];
+    fn camera_shown(&self, side: u32) -> [f32; 3] {
+        outside_battle("camera_shown");
+        Default::default()
+    }
     /// 7bd510: the shown record's screen distance (+0xc9c).
-    fn camera_distance(&self) -> f32;
+    fn camera_distance(&self) -> f32 {
+        outside_battle("camera_distance");
+        Default::default()
+    }
     /// 7bbb10(focus, eye, distance, roll): the effect's own view on.
-    fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32);
+    fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32) {
+        outside_battle("effect_view");
+    }
     /// 7bbb00: the effect's own view off.
-    fn effect_view_off(&mut self);
+    fn effect_view_off(&mut self) {
+        outside_battle("effect_view_off");
+    }
     /// The effect file's sounds: 0x374 cue them (entries `from`..=`to`), 0x370 one on (record, a, b), 0x624 one
     /// that follows a place (record, place, volume), 0x660 move it (whether it still plays).
-    fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32);
-    fn sound_on(&mut self, sound: EffectSound, pan: i32, volume: i32);
-    fn sound_play(&mut self, sound: EffectSound, place: [f32; 4], volume: i32);
-    fn sound_move(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) -> bool;
+    fn sounds_cue(&mut self, sounds: &[EffectSound], mask: u32) {
+        outside_battle("sounds_cue");
+    }
+    fn sound_on(&mut self, sound: EffectSound, pan: i32, volume: i32) {
+        outside_battle("sound_on");
+    }
+    fn sound_play(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) {
+        outside_battle("sound_play");
+    }
+    fn sound_move(&mut self, sound: EffectSound, place: [f32; 4], volume: i32) -> bool {
+        outside_battle("sound_move");
+        Default::default()
+    }
     /// op_oef2_sep_free_all(mask): the effect sound banks of `mask` let go; TkSndReportStatus: a bank still
     /// loading; op_oef2_stream_cue(record, n); op_oef2_se_fade_out(record, frames).
-    fn sounds_free(&mut self, mask: u32);
-    fn sounds_loading(&self) -> bool;
-    fn sound_stream(&mut self, sound: EffectSound, n: i32);
-    fn sound_fade(&mut self, sound: EffectSound, frames: i32);
+    fn sounds_free(&mut self, mask: u32) {
+        outside_battle("sounds_free");
+    }
+    fn sounds_loading(&self) -> bool {
+        outside_battle("sounds_loading");
+        Default::default()
+    }
+    fn sound_stream(&mut self, sound: EffectSound, n: i32) {
+        outside_battle("sound_stream");
+    }
+    fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
+        outside_battle("sound_fade");
+    }
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
     /// MsResetBindEffect (7fbcd0): the body's ET status entry's flags 0..1 off, its binds' owners +0xb0 | 0x4000.
-    fn reset_bind_effect(&mut self, handle: u32);
+    fn reset_bind_effect(&mut self, handle: u32) {
+        outside_battle("reset_bind_effect");
+    }
     /// 830160 (slot 0x450): the body's draw situation (+0x187; its render instance's).
-    fn set_draw_situation(&mut self, handle: u32, v: u8);
+    fn set_draw_situation(&mut self, handle: u32, v: u8) {
+        outside_battle("set_draw_situation");
+    }
     /// Ch_GetScale (82ad00, slot 0x38): the body's scale (chr +0x5c..).
-    fn body_scale(&self, handle: u32) -> [f32; 3];
+    fn body_scale(&self, handle: u32) -> [f32; 3] {
+        outside_battle("body_scale");
+        Default::default()
+    }
     /// 0x8c (82b560): the body's scale set (chr +0x5c / +0x60 / +0x64 by the mask's bits 1 / 2 / 4).
-    fn set_body_scale(&mut self, handle: u32, mask: u32, v: [f32; 3]);
+    fn set_body_scale(&mut self, handle: u32, mask: u32, v: [f32; 3]) {
+        outside_battle("set_body_scale");
+    }
     /// 7956e0: the slot's body's place (796ea0; zero for a slot with no record).
-    fn home_place_now(&self, slot: u8) -> [f32; 4];
+    fn home_place_now(&self, slot: u8) -> [f32; 4] {
+        outside_battle("home_place_now");
+        Default::default()
+    }
     /// MsMoveSpline (794d20): the slot's body's facing; none without a body.
-    fn facing(&self, slot: u8) -> Option<f32>;
+    fn facing(&self, slot: u8) -> Option<f32> {
+        outside_battle("facing");
+        Default::default()
+    }
     /// 0x534 (82ace0): the character's facing.
-    fn chr_facing(&self, handle: u32) -> f32;
+    fn chr_facing(&self, handle: u32) -> f32 {
+        outside_battle("chr_facing");
+        Default::default()
+    }
     /// 0x858 (794f70): the slot's height mode (record +0x505, signed).
-    fn height_mode(&self, slot: u8) -> i32;
+    fn height_mode(&self, slot: u8) -> i32 {
+        outside_battle("height_mode");
+        Default::default()
+    }
     /// 0x390 MsEffectSetMotion(slot, motion): the record plays an effect motion; its length.
-    fn effect_motion(&mut self, slot: u8, motion: u32) -> i32;
+    fn effect_motion(&mut self, slot: u8, motion: u32) -> i32 {
+        outside_battle("effect_motion");
+        Default::default()
+    }
     /// 0x354 MsEffectEndMotion(slot, how).
-    fn end_motion(&mut self, slot: u8, how: i32);
+    fn end_motion(&mut self, slot: u8, how: i32) {
+        outside_battle("end_motion");
+    }
     /// 0x844 (787c30): the effect's second motion for the id's record.
-    fn second_motion(&mut self, id: u32);
+    fn second_motion(&mut self, id: u32) {
+        outside_battle("second_motion");
+    }
     /// 0x66c (787840): 0 while the slot's body plays its motion, else −1.
-    fn motion_check(&self, slot: u8) -> i32;
+    fn motion_check(&self, slot: u8) -> i32 {
+        outside_battle("motion_check");
+        Default::default()
+    }
     /// 0xc Ch_ClothReset(handle).
-    fn cloth_reset(&mut self, handle: u32);
+    fn cloth_reset(&mut self, handle: u32) {
+        outside_battle("cloth_reset");
+    }
     /// 0x9b8 MsGetDamageLimit(attacker, target).
-    fn damage_limit(&self, attacker: u8, target: u8) -> i32;
+    fn damage_limit(&self, attacker: u8, target: u8) -> i32 {
+        outside_battle("damage_limit");
+        Default::default()
+    }
     /// 0x9d8 TOBtlOpenLuluLimitWindow(id) / 0x9d4 MsEffectLimitSync(slot).
-    fn open_limit_window(&mut self, id: u32);
-    fn limit_sync(&self, slot: u8) -> i32;
+    fn open_limit_window(&mut self, id: u32) {
+        outside_battle("open_limit_window");
+    }
+    fn limit_sync(&self, slot: u8) -> i32 {
+        outside_battle("limit_sync");
+        Default::default()
+    }
     /// 0x9d0 / 0x8c4: the effect pause (DAT 12fbbbb; the characters' animation holds while it is set).
-    fn set_effect_pause(&mut self, on: bool);
-    fn effect_pause(&self) -> bool;
+    fn set_effect_pause(&mut self, on: bool) {
+        outside_battle("set_effect_pause");
+    }
+    fn effect_pause(&self) -> bool {
+        outside_battle("effect_pause");
+        Default::default()
+    }
     /// 0xc88 (8ab570): DAT c59f38.
-    fn set_menu_dim(&mut self, v: i32);
+    fn set_menu_dim(&mut self, v: i32) {
+        outside_battle("set_menu_dim");
+    }
     /// 0xcd4 (639110): the blur effect's switch.
-    fn blur_effect(&mut self, v: i32);
+    fn blur_effect(&mut self, v: i32) {
+        outside_battle("blur_effect");
+    }
     /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
-    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32);
+    fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
+        outside_battle("screen_fade");
+    }
     /// 0x4c8 (875fb0): pad vibration stream `channel` from entry `n` of a table (OEF2 kind 9).
-    fn vibration(&mut self, channel: i32, n: u32, table: u32);
+    fn vibration(&mut self, channel: i32, n: u32, table: u32) {
+        outside_battle("vibration");
+    }
     /// 0x9bc op_et_weapon_afterimage(handle) / 0x9c0 MsResetAfterImage(handle).
-    fn after_image(&mut self, handle: u32) -> u32;
-    fn after_image_off(&mut self, h: u32);
+    fn after_image(&mut self, handle: u32) -> u32 {
+        outside_battle("after_image");
+        Default::default()
+    }
+    fn after_image_off(&mut self, h: u32) {
+        outside_battle("after_image_off");
+    }
     /// 0x510 (7989a0): the random streams' master generator (DAT c42200).
-    fn effect_random(&mut self) -> u32;
+    fn effect_random(&mut self) -> u32 {
+        outside_battle("effect_random");
+        Default::default()
+    }
     /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
-    fn set_place(&mut self, slot: u8, p: [f32; 4]);
+    fn set_place(&mut self, slot: u8, p: [f32; 4]) {
+        outside_battle("set_place");
+    }
     /// 82ba30(handle, on, 1): a body's hold bit 0 (+0x180; letting go also re-blends, +0x820 bit 2); the old bit.
     fn chr_hold(&mut self, handle: u32, on: bool) -> bool {
         let _ = (handle, on);
@@ -262,128 +454,284 @@ pub trait EffectApi: std::fmt::Debug {
         log::error!("GAP: MsSetChrPos (a body's x / z) has no engine here");
     }
     /// 0x84c MsGetChrBtlPos: the slot's battle place.
-    fn home_place(&self, slot: u8) -> [f32; 4];
+    fn home_place(&self, slot: u8) -> [f32; 4] {
+        outside_battle("home_place");
+        Default::default()
+    }
     /// 0x3ec MsVectorLen(slot): the record's width × its scale (+0x4e4 · +0x3a8; 0 without a body).
-    fn reach(&self, slot: u8) -> f32;
+    fn reach(&self, slot: u8) -> f32 {
+        outside_battle("reach");
+        Default::default()
+    }
     /// 0x3b8 MsSetChrVisibleAppear / 0x4a0 MsSetMonVisible: a part (1 / 2) of the slot's shown state (797080).
-    fn set_visible(&mut self, slot: u8, part: usize, on: u8);
+    fn set_visible(&mut self, slot: u8, part: usize, on: u8) {
+        outside_battle("set_visible");
+    }
     /// 0x49c (7962d0): the slot's body hits (Ch_EnBodyHit).
-    fn body_hits(&mut self, slot: u8, on: u8);
+    fn body_hits(&mut self, slot: u8, on: u8) {
+        outside_battle("body_hits");
+    }
     /// 0x874 MsWeaponRead(slot, a, b): the slot's (and its weapons') shade alpha.
-    fn shade(&mut self, slot: u8, a: i32, b: i32);
+    fn shade(&mut self, slot: u8, a: i32, b: i32) {
+        outside_battle("shade");
+    }
     /// 100014e0 (0x364 / 0x348 / 0x34c): the slot's body held by the effect's own matrix.
-    fn hold_body(&mut self, slot: u8, held: bool);
+    fn hold_body(&mut self, slot: u8, held: bool) {
+        outside_battle("hold_body");
+    }
     /// 0x88 (82b520): the character's facing set (+0x158; 0 when it is not a rotation).
-    fn set_chr_facing(&mut self, handle: u32, f: f32);
+    fn set_chr_facing(&mut self, handle: u32, f: f32) {
+        outside_battle("set_chr_facing");
+    }
     /// 0x820 (782970, native 7024): the battle's label (area id << 16 | formation).
-    fn battle_label(&self) -> u32;
+    fn battle_label(&self) -> u32 {
+        outside_battle("battle_label");
+        Default::default()
+    }
     /// 0x850 (794d70): the slot's record keeps its body in place (+0x41f, stat 0x7e).
-    fn fixed_body(&self, slot: u8) -> bool;
+    fn fixed_body(&self, slot: u8) -> bool {
+        outside_battle("fixed_body");
+        Default::default()
+    }
     /// 0x840 MsChrSEfoot: the slot's footstep sounds (+0x40f).
-    fn set_footsteps(&mut self, slot: u8, on: u8);
+    fn set_footsteps(&mut self, slot: u8, on: u8) {
+        outside_battle("set_footsteps");
+    }
     /// 0x3b4 (833d10): the place of element `element` of the character's body (its matrix times the element's);
     /// none while the battle bodies' element matrices are not computed.
-    fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]>;
+    fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]> {
+        outside_battle("element_place");
+        Default::default()
+    }
     /// Ch_ElemGetBaseMatrix (833b80): element `element`'s matrix in the body's model space (a listed element's
     /// translation × 1000, Ch_ElemGetMatrix); none past the last element or before the body's first batch.
-    fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat>;
+    fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
+        outside_battle("element_base");
+        Default::default()
+    }
     /// opus_chara_root_m_get (833f80): the body's world matrix (+0x1d0); none before its first batch.
-    fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
+    fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        outside_battle("chr_root");
+        Default::default()
+    }
     /// Ch_SetShadeColEffect (82b6e0): the body's shade effect colour (chr +0xbc.. and +0x334 / +0x340 / +0x34c).
-    fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]);
+    fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
+        outside_battle("set_shade_effect");
+    }
     /// The body's origin matrix (Ch_SetOrgMatrix's, chr +0x10c) as the effect machine last read it; none: off.
-    fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>);
-    fn chr_org(&self, handle: u32) -> Option<crate::chr::elements::Mat>;
+    fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {
+        outside_battle("set_org");
+    }
+    fn chr_org(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        outside_battle("chr_org");
+        Default::default()
+    }
     /// Ch_EnClip (82aa30): the body's clip flag (+0x194 bit 11).
-    fn set_chr_clip(&mut self, handle: u32, on: bool);
+    fn set_chr_clip(&mut self, handle: u32, on: bool) {
+        outside_battle("set_chr_clip");
+    }
     /// opus_rt_m_chara's scale: in a battle a record slot's (+0x3a0..), else the body's (chr +0x5c..).
-    fn chr_scale(&self, handle: u32, slot: u8, in_battle: bool) -> [f32; 3];
+    fn chr_scale(&self, handle: u32, slot: u8, in_battle: bool) -> [f32; 3] {
+        outside_battle("chr_scale");
+        Default::default()
+    }
     /// opus_chara_rgba_set (80a560): the body's shade colour (Ch_SetShadeCol, cut so the largest is at most 1.3)
     /// and alpha (Ch_SetTransparent), at once.
-    fn set_chr_rgba(&mut self, handle: u32, rgba: [f32; 4]);
+    fn set_chr_rgba(&mut self, handle: u32, rgba: [f32; 4]) {
+        outside_battle("set_chr_rgba");
+    }
     /// Ch_ModelSetHide (82aea0): a part's hide bit (refused past the model's part count).
-    fn set_part_hidden(&mut self, handle: u32, part: i32, hidden: i32);
+    fn set_part_hidden(&mut self, handle: u32, part: i32, hidden: i32) {
+        outside_battle("set_part_hidden");
+    }
     /// Ch_ModelSetAlpha (82ae30): a part's alpha; false past the model's part count ("VIRTUOS ERROR").
-    fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool;
+    fn set_part_alpha(&mut self, handle: u32, part: i32, alpha: f32) -> bool {
+        outside_battle("set_part_alpha");
+        Default::default()
+    }
     /// Ch_DrawCalcShade (82eaf0) and Ch_DrawGetModelAlpha(0) (82eba0): the body's drawn shade and part 0's alpha
     /// times its transparency; none without a body, or with part 0's alpha never set.
-    fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)>;
+    fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)> {
+        outside_battle("drawn_shade");
+        Default::default()
+    }
     /// Ch_GetId: the body's model id.
-    fn chr_model(&self, handle: u32) -> u32;
+    fn chr_model(&self, handle: u32) -> u32 {
+        outside_battle("chr_model");
+        Default::default()
+    }
     /// Ch_GetNbElem (8303f0): the body's element count.
-    fn element_count(&self, handle: u32) -> u32;
+    fn element_count(&self, handle: u32) -> u32 {
+        outside_battle("element_count");
+        Default::default()
+    }
     /// 833cf0: an element's parent (−1 none).
-    fn element_parent(&self, handle: u32, element: u32) -> Option<i16>;
+    fn element_parent(&self, handle: u32, element: u32) -> Option<i16> {
+        outside_battle("element_parent");
+        Default::default()
+    }
     /// 82ad70: the body's radius base (its model block's +0x1c: the character data's info block +4).
-    fn radius_base(&self, handle: u32) -> f32;
+    fn radius_base(&self, handle: u32) -> f32 {
+        outside_battle("radius_base");
+        Default::default()
+    }
     /// Ch_GetDataScale (82ab60): the body's model size (its info block's +0x30).
-    fn data_scale(&self, handle: u32) -> f32;
+    fn data_scale(&self, handle: u32) -> f32 {
+        outside_battle("data_scale");
+        Default::default()
+    }
     /// Ch_OptposGetElement: option point `point`'s element and offset (x, y, z, 1).
-    fn option_element(&self, handle: u32, point: u32) -> Option<(i32, [f32; 4])>;
+    fn option_element(&self, handle: u32, point: u32) -> Option<(i32, [f32; 4])> {
+        outside_battle("option_element");
+        Default::default()
+    }
     /// 0x9f0 (7b7e20) / 0x9ec MsEffectChrMotionIn: a party member steps out of the effect's way and back; 0x9f4
     /// (7b7e80) whether its motion script still runs (+0x432).
-    fn step_out(&mut self, slot: u8);
-    fn step_in(&mut self, slot: u8);
-    fn motion_running(&self, slot: u8) -> bool;
+    fn step_out(&mut self, slot: u8) {
+        outside_battle("step_out");
+    }
+    fn step_in(&mut self, slot: u8) {
+        outside_battle("step_in");
+    }
+    fn motion_running(&self, slot: u8) -> bool {
+        outside_battle("motion_running");
+        Default::default()
+    }
     /// 0x868 (796070): the slot's gravity mode (+0x34, its body's height mode +0x182); the old one.
-    fn set_gravity(&mut self, slot: u8, mode: i32) -> i32;
+    fn set_gravity(&mut self, slot: u8, mode: i32) -> i32 {
+        outside_battle("set_gravity");
+        Default::default()
+    }
     /// 0x878 (7968e0): the slot's body's push weight (Ch_SetWeight): its record's (+0x4dc) for a mode above 0,
     /// 0 for 0, −1 below.
-    fn set_weight(&mut self, slot: u8, mode: i32);
+    fn set_weight(&mut self, slot: u8, mode: i32) {
+        outside_battle("set_weight");
+    }
     /// 0x9c4 (795da0): body hit part 2 of every record; 0x9c8 (788e90): every record's move flag (+0x412) and
     /// +0x404 cleared, the specular off, body hit part 2 off with a flag; 0x870 MsSetChrMoveFlag (+0x412).
-    fn body_hit_all(&mut self, on: i32);
-    fn move_flags(&mut self, flag: u8);
-    fn set_move_flag(&mut self, slot: u8, flag: u8);
+    fn body_hit_all(&mut self, on: i32) {
+        outside_battle("body_hit_all");
+    }
+    fn move_flags(&mut self, flag: u8) {
+        outside_battle("move_flags");
+    }
+    fn set_move_flag(&mut self, slot: u8, flag: u8) {
+        outside_battle("set_move_flag");
+    }
     /// 0x490 (782ae0): the battle's centre (native 70a5's, else MsGetMapCenter).
-    fn battle_centre(&self) -> [f32; 4];
+    fn battle_centre(&self) -> [f32; 4] {
+        outside_battle("battle_centre");
+        Default::default()
+    }
     /// 0x82c (7b7f30): word `i` of the effect camera's buffer (DAT 1136b18).
-    fn set_camera_buf(&mut self, i: u32, v: i32);
+    fn set_camera_buf(&mut self, i: u32, v: i32) {
+        outside_battle("set_camera_buf");
+    }
     /// 0x864 (795eb0): the slot's facing turn (moves::turn).
-    fn turn(&mut self, slot: u8, mode: u8, delay: u8, other: u8, frames: i32, slow: i32);
+    fn turn(&mut self, slot: u8, mode: u8, delay: u8, other: u8, frames: i32, slow: i32) {
+        outside_battle("turn");
+    }
     /// 0x610 (78ca20): the slot's damage motion.
-    fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32);
+    fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32) {
+        outside_battle("damage_motion");
+    }
     /// 0x480 MsGetBattleList(kind).
-    fn battle_list(&self, kind: u32) -> Vec<u8>;
+    fn battle_list(&self, kind: u32) -> Vec<u8> {
+        outside_battle("battle_list");
+        Default::default()
+    }
     /// 0x404 Ch_SetHideEffect(handle, hide): a body's effect-hide bit (a handle not in the battle's records).
-    fn hide_effect(&mut self, handle: u32, hide: bool);
+    fn hide_effect(&mut self, handle: u32, hide: bool) {
+        outside_battle("hide_effect");
+    }
     /// Ch_EffectGetEffectLevel / Ch_EffectSetEffectLevel: a body's effect level (+0x408).
-    fn chr_effect_level(&self, handle: u32) -> u32;
-    fn set_chr_effect_level(&mut self, handle: u32, level: u32);
+    fn chr_effect_level(&self, handle: u32) -> u32 {
+        outside_battle("chr_effect_level");
+        Default::default()
+    }
+    fn set_chr_effect_level(&mut self, handle: u32, level: u32) {
+        outside_battle("set_chr_effect_level");
+    }
     /// MsGetChrMotionSignal(slot): the motion signals the record's scripts sent (+0x39c).
-    fn motion_signals(&self, slot: u8) -> u32;
+    fn motion_signals(&self, slot: u8) -> u32 {
+        outside_battle("motion_signals");
+        Default::default()
+    }
     /// Ch_GetWaitMotion(handle): the body plays a motion a script set (+0x736).
-    fn wait_motion(&self, handle: u32) -> i32;
+    fn wait_motion(&self, handle: u32) -> i32 {
+        outside_battle("wait_motion");
+        Default::default()
+    }
     /// 7878a0: 0 while the slot's body plays a motion a script set (its speed set, no motion starting), else −1.
-    fn wait_motion_check(&mut self, slot: u8) -> i32;
+    fn wait_motion_check(&mut self, slot: u8) -> i32 {
+        outside_battle("wait_motion_check");
+        Default::default()
+    }
     /// MsGetSummonerNum(slot): the record's summoner (+0x6d1).
-    fn summoner(&self, slot: u8) -> u8;
+    fn summoner(&self, slot: u8) -> u8 {
+        outside_battle("summoner");
+        Default::default()
+    }
     /// Sg_EnableDrawMap / Chr / Menu / Gui together.
-    fn enable_draw(&mut self, on: bool);
+    fn enable_draw(&mut self, on: bool) {
+        outside_battle("enable_draw");
+    }
     /// MsSetChrHeight(slot): the body's height (its model's +0x4f0 × the record's y scale +0x3a4); 0 without one.
-    fn chr_height(&self, slot: u8) -> f32;
+    fn chr_height(&self, slot: u8) -> f32 {
+        outside_battle("chr_height");
+        Default::default()
+    }
     /// MsVectorLen(slot): the body's width (+0x4e4 × the record's z scale +0x3a8); 0 without one.
-    fn chr_width(&self, slot: u8) -> f32;
+    fn chr_width(&self, slot: u8) -> f32 {
+        outside_battle("chr_width");
+        Default::default()
+    }
     /// AtelSetEffectFlag / AtelGetEffectFlag: the engine's event bits ([1326b70]).
-    fn set_event_bit(&mut self, bit: u8);
-    fn event_bit(&self, bit: u8) -> bool;
+    fn set_event_bit(&mut self, bit: u8) {
+        outside_battle("set_event_bit");
+    }
+    fn event_bit(&self, bit: u8) -> bool {
+        outside_battle("event_bit");
+        Default::default()
+    }
     /// 795a60: the record's +0x3f4 byte (its motion ended); 0 for a slot not in the battle.
-    fn motion_done(&self, slot: u8) -> u8;
+    fn motion_done(&self, slot: u8) -> u8 {
+        outside_battle("motion_done");
+        Default::default()
+    }
     /// 788b20: the battle's DAT 112c9d6 switch.
-    fn set_hold_switch(&mut self, on: bool);
+    fn set_hold_switch(&mut self, on: bool) {
+        outside_battle("set_hold_switch");
+    }
     /// btl_get_chr(slot)[at]: a byte of the slot's battle record (0 for a slot not in the battle).
-    fn record_u8(&self, slot: u8, at: usize) -> u8;
+    fn record_u8(&self, slot: u8, at: usize) -> u8 {
+        outside_battle("record_u8");
+        Default::default()
+    }
     /// 787be0: the effect number the battle read last (DAT 112c8e8).
-    fn effect_number(&self) -> u32;
+    fn effect_number(&self) -> u32 {
+        outside_battle("effect_number");
+        Default::default()
+    }
     /// MsGetDamageResult(attacker, target): the result code of the next hit, and how many buffers still hold hits.
-    fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32);
+    fn damage_result(&self, attacker: u8, target: u8) -> (i32, u32) {
+        outside_battle("damage_result");
+        Default::default()
+    }
     /// Ch_SetMotionSpeed(handle, v): the body's +0x750.
-    fn set_chr_motion_speed(&mut self, handle: u32, v: u16);
+    fn set_chr_motion_speed(&mut self, handle: u32, v: u16) {
+        outside_battle("set_chr_motion_speed");
+    }
     /// 83d7e0: the body's effect index (mode 2 bodies: 8 | not +0x194 bit 29; else the engine's character ID effect
     /// byte of its table, +0x828 bits 9..10, in the current set).
-    fn chr_effect_index(&self, handle: u32) -> u32;
+    fn chr_effect_index(&self, handle: u32) -> u32 {
+        outside_battle("chr_effect_index");
+        Default::default()
+    }
     /// MsSetBtlPosReset(slot, f): the slot's body faces `f` and heads that way.
-    fn face(&mut self, slot: u8, f: f32);
+    fn face(&mut self, slot: u8, f: f32) {
+        outside_battle("face");
+    }
     /// 7ab540: a timed move of the slot (kind, other, start, frames, speed-up / slow-down 128ths, short, extra,
     /// lower, rise).
     #[allow(clippy::too_many_arguments)]
@@ -400,23 +748,48 @@ pub trait EffectApi: std::fmt::Debug {
         extra: f32,
         lower: f32,
         rise: f32,
-    );
+    ) {
+        outside_battle("timed_move");
+    }
     /// msMoveReset (7aaff0 on the record): +0x415 and +0x417 cleared.
-    fn move_reset(&mut self, slot: u8);
+    fn move_reset(&mut self, slot: u8) {
+        outside_battle("move_reset");
+    }
     /// MsGetChrBtlPosHeight: the record's battle height (+0x534) when it keeps one, else 0.
-    fn home_height(&self, slot: u8) -> f32;
+    fn home_height(&self, slot: u8) -> f32 {
+        outside_battle("home_height");
+        Default::default()
+    }
     /// A byte of the body's character record (Ch_GetFieldMode +0x185, 82abd0 +0x180, ...); 0 without one.
-    fn chr_u8(&self, handle: u32, at: u32) -> u8;
+    fn chr_u8(&self, handle: u32, at: u32) -> u8 {
+        outside_battle("chr_u8");
+        Default::default()
+    }
     /// 834000: the body's step: its previous place (+0x1c) less its place (+0xc).
-    fn chr_step(&self, handle: u32) -> [f32; 3];
+    fn chr_step(&self, handle: u32) -> [f32; 3] {
+        outside_battle("chr_step");
+        Default::default()
+    }
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).
-    fn water_height(&self) -> f32;
+    fn water_height(&self) -> f32 {
+        outside_battle("water_height");
+        Default::default()
+    }
     /// 7948a0: the record's battle facing (+0x514 by its +0x511).
-    fn battle_facing(&self, slot: u8) -> f32;
+    fn battle_facing(&self, slot: u8) -> f32 {
+        outside_battle("battle_facing");
+        Default::default()
+    }
     /// 7821e0: the formation's special flag (DAT 112c9ce).
-    fn formation_special(&self) -> bool;
+    fn formation_special(&self) -> bool {
+        outside_battle("formation_special");
+        Default::default()
+    }
     /// 787c10: the record's +0xdda (a target the command chose).
-    fn chosen(&self, slot: u8) -> bool;
+    fn chosen(&self, slot: u8) -> bool {
+        outside_battle("chosen");
+        Default::default()
+    }
 }
 
 /// One task: its kind (the pass that runs it), its job (the driver's), and the count it keeps (+0x14).
