@@ -3675,6 +3675,7 @@ impl Event {
         });
         state.language_type = language_type(lang);
         state.language_region = language_region(lang);
+        state.voice.master_version = state.language_region;
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
         if file_base != 0

@@ -90,12 +90,14 @@ impl Project {
     }
 }
 
-/// A simple event of a project: its name (its waveform's too), its group and whether its sound loops.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A simple event of a project: its name (its waveform's too), its group, whether its sound loops and its volume
+/// (linear; the game's Event::setVolume scales it).
+#[derive(Debug, Clone, PartialEq)]
 pub struct SimpleEvent {
     pub name: String,
     pub group: String,
     pub looping: bool,
+    pub volume: f32,
 }
 
 /// Reads the project chunk (`LGCY`) in order.
@@ -161,10 +163,13 @@ pub fn simple_events(d: &[u8]) -> Result<Vec<SimpleEvent>, FevError> {
                 return Err(FevError::Truncated("an event that is not a simple one"));
             }
             let name = string(r.u32()?)?;
-            // The GUID, then the event's properties: 0xa2 the sound's loop mode (0 loops, 1 plays once).
+            // The GUID, then the event's properties: 0 its volume (f32), 0x94 its index, 0xa2 the sound's loop mode
+            // (0 loops, 1 plays once).
             r.skip(16);
             let mode = lgcy.get(r.at + 0xa2..r.at + 0xa4).ok_or(FevError::Truncated("event"))?;
-            events.push(SimpleEvent { name, group: group.clone(), looping: mode == [0, 0] });
+            let volume = lgcy.get(r.at..r.at + 4).ok_or(FevError::Truncated("event"))?;
+            let volume = f32::from_le_bytes([volume[0], volume[1], volume[2], volume[3]]);
+            events.push(SimpleEvent { name, group: group.clone(), looping: mode == [0, 0], volume });
             r.skip(206);
             for _ in 0..r.u32()? {
                 r.skip_string()?;

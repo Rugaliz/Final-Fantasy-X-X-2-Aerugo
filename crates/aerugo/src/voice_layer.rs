@@ -37,15 +37,18 @@ pub struct VoiceLayer {
     banks: HashMap<String, Option<Bank>>,
     /// +0x54: the state word command 8 sets (the pause's 0 / 1).
     state_word: i32,
+    /// +0x80: the voice is silent (sound command 0 with which 2: Sg_SetMuteSound, from the remaster's speed-up,
+    /// SpdCtrl_ScaleElapsedTime).
+    mute: bool,
     gaps: Vec<u32>,
 }
 
+/// The voices the Japanese version leaves out (70add0: while the layer's +8, the language's master version
+/// (707080), is 0).
+const LEFT_OUT_IN_JAPANESE: [i32; 4] = [0x290_d1c1, 0x290_e1c1, 0x290_f1c1, 0x291_01c1];
+
 impl VoiceLayer {
     pub fn new() -> VoiceLayer {
-        log::error!(
-            "GAP: the voice layer's mute (+0x80) and the voices it leaves out (ids 0x290d1c1–0x29101c1 unless \
-             its +8 is set) are not ported"
-        );
         VoiceLayer::default()
     }
 
@@ -79,19 +82,29 @@ impl VoiceLayer {
                         None => log::error!("GAP: battle shout {} does not load", c.args[0]),
                     }
                 }
+                // 707b90 → 7072f0(on, which): which 2 the voice's mute (70b330: +0x80; on → volume 0, off → the
+                // kept volume, neither kept).
+                0x00 if c.args[1] == 2 => {
+                    self.mute = c.args[0] == 1;
+                    let v = if self.mute { 0.0 } else { self.kept };
+                    self.set_volume(audio, v, false);
+                }
                 // 707da0 → 707540 → 70b5c0: the event read starts.
                 0x0f => {
                     if let Some(sound) = &self.event {
                         let seconds = sound.frames() as f64 / f64::from(sound.rate);
                         log::debug!("voice: starts ({seconds:.2} s)");
-                        self.voice = audio.map(|a| a.play(sound.clone(), voice_params(1.0)));
+                        // (Its volume 127, 0 while muted, not kept: 70b7f0(127 / 0, 0).)
+                        let level = if self.mute { 0.0 } else { 1.0 };
+                        self.voice = audio.map(|a| a.play(sound.clone(), voice_params(level)));
                         self.left = (seconds * 30.0).ceil() as u32;
-                        // (Its volume 127, not kept: 70b7f0(127, 0).)
-                        self.level = 1.0;
+                        self.level = level;
                         self.fading = false;
                     }
                 }
-                // 7074f0 → 70add0: the voice before stops (70b6b0); the voice's event is read.
+                // 7074f0 → 70add0: the Japanese version leaves four voices out; the voice before stops (70b6b0);
+                // the voice's event is read.
+                0x10 if voices.master_version == 0 && LEFT_OUT_IN_JAPANESE.contains(&c.args[0]) => {}
                 0x10 => {
                     self.stop(audio);
                     self.event = self.read(vfs, event, voices, c.args[0]);
@@ -106,8 +119,20 @@ impl VoiceLayer {
                     let frames = (c.args[0] as f32 * 0.5).ceil() as i32;
                     self.volume_over(audio, frames, c.args[1]);
                 }
-                // 707d70 → 707560 → 70b7f0: the volume at once.
-                0x0e => self.volume_over(audio, 0, c.args[0]),
+                // 707d70 → 707560 → 70b7f0(volume, keep): the volume at once, kept when asked.
+                0x0e => self.set_volume(audio, c.args[0] as f32, c.args[1] != 0),
+                // 707c30 → 707510 → 70b0b0: the voice stops and the event's projects are let go (Aerugo reads a
+                // voice's bank header when it is asked for: nothing to let go).
+                0x07 => self.stop(audio),
+                // 707c60 → 707480 → 70a630 (TK:Init Scene, 88e070, at each event change): the event's voice
+                // projects (Aerugo finds a voice's project when it is read: VoiceState::locate) and the music
+                // layer's event number (+0x28; the music layer takes the field's).
+                0x09 => {}
+                // 707c90 → 7074d0, 707cf0 → 7074c0: nothing.
+                0x0b | 0x0c => {}
+                // 707de0 → 7074e0, 707df0 → 7074b0: the playing flags and the state word, read by the game
+                // ([`VoiceLayer::state_word`]).
+                0x11 | 0x12 => {}
                 // 707c40 → 707520 → 70b370: with an event read, the state word; a change to a word with bit 8
                 // would pause the event (FMOD setPaused), which the game's words (the pause's 0 / 1) never have.
                 0x08 => {
@@ -118,12 +143,6 @@ impl VoiceLayer {
                             log::error!("GAP: voice state word {word:#x} would pause the voice: not ported");
                         }
                         self.state_word = word;
-                    }
-                }
-                0x07..=0x12 => {
-                    if !self.gaps.contains(&c.id) {
-                        self.gaps.push(c.id);
-                        log::error!("GAP: voice command {:#x} is not ported", c.id);
                     }
                 }
                 _ => rest.push(c),

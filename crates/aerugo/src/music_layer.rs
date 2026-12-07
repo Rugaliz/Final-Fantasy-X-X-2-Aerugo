@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use aerugo_audio::{AudioOutput, Bus, Sound, VoiceId, VoiceParams};
-use aerugo_formats::fev::{Project, bank_prefix};
+use aerugo_formats::fev::{Project, bank_prefix, simple_events};
 use aerugo_formats::fsb::Bank;
 use aerugo_sim::field::sound::SoundCmd;
 use aerugo_vfs::Vfs;
@@ -57,6 +57,8 @@ struct Event {
     active: bool,
     paused: bool,
     volume: f32,
+    /// The event's own volume in the project (the layer's volume scales it).
+    base: f32,
     /// A waveform with no loop ends by itself: the update ticks it has left.
     left: Option<u32>,
 }
@@ -151,6 +153,9 @@ pub struct MusicLayer {
     original: bool,
     /// The project's event names in order, its bank and the bank's path.
     events: Vec<String>,
+    /// Each event's own properties in the project (by name): its volume (the game's Event::setVolume scales it)
+    /// and whether it loops (else it plays once).
+    props: std::collections::HashMap<String, (f32, bool)>,
     bank: Option<(String, Bank)>,
     gaps: Vec<u32>,
     /// Updates so far (for the debug log).
@@ -159,12 +164,7 @@ pub struct MusicLayer {
 
 impl MusicLayer {
     pub fn new(vfs: &Arc<Vfs>, original: bool) -> MusicLayer {
-        let (events, bank) = load_project(vfs, original);
-        log::error!(
-            "GAP: music events play their waveform at the layer's volume, looped when the waveform has loop \
-             points: the project's own event properties (volume, loop mode) are not read; the layer's event \
-             number (+0x28) is the field's, its writer is not traced"
-        );
+        let (events, props, bank) = load_project(vfs, original);
         MusicLayer {
             musics: (0..MUSICS).map(|_| Music::default()).collect(),
             current: 0,
@@ -172,6 +172,7 @@ impl MusicLayer {
             mute: false,
             original,
             events,
+            props,
             bank,
             gaps: Vec::new(),
             ticks: 0,
@@ -188,6 +189,8 @@ impl MusicLayer {
                 log::debug!("music: command {:#x} {:?} (event {event:#x})", c.id, c.args);
             }
             match c.id {
+                // 707b90 → 7072f0(on, which): which 1 the musics' mute (709520); 2 is the voice layer's.
+                0x00 if c.args[1] == 1 => self.set_mute(audio, c.args[0] == 1),
                 // 707e60 → 708900.
                 0x17 => self.event_play(vfs, audio, event, m, a),
                 // 706b30: the current music is held.
@@ -239,7 +242,7 @@ impl MusicLayer {
             *r = Music::default();
         }
         self.original = original;
-        (self.events, self.bank) = load_project(vfs, original);
+        (self.events, self.props, self.bank) = load_project(vfs, original);
         for m in read {
             self.read(vfs, audio, event, m);
         }
@@ -253,7 +256,7 @@ impl MusicLayer {
             a.set_params(
                 v,
                 VoiceParams {
-                    gain: e.volume,
+                    gain: e.volume * e.base,
                     looping: e.looping(),
                     paused: e.paused,
                     bus: Bus::Music,
@@ -275,7 +278,7 @@ impl MusicLayer {
             .is_none()
             .then(|| (sound.frames() as f64 / f64::from(sound.rate) * 30.0).ceil() as u32);
         let params = VoiceParams {
-            gain: e.volume,
+            gain: e.volume * e.base,
             looping: sound.looping.is_some(),
             bus: Bus::Music,
             ..VoiceParams::default()
@@ -332,6 +335,13 @@ impl MusicLayer {
         let name = self.events.get(index)?.clone();
         let (path, bank) = self.bank.as_ref()?;
         let sample = bank.samples.iter().find(|s| s.name == name)?.clone();
+        let Some(&(base, loops)) = self.props.get(&name) else {
+            log::error!("GAP: music event {name}: its properties (volume, loop mode) are not in the project");
+            return None;
+        };
+        // A looping event loops by its waveform's loop points, or the whole waveform; one that plays once does not.
+        let looping =
+            if loops { sample.looping.or(Some((0, sample.frames.saturating_sub(1)))) } else { None };
         let (path, bank, vfs) = (path.clone(), bank.clone(), vfs.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -339,13 +349,13 @@ impl MusicLayer {
                 .read_range(&path, sample.data.start as u64, sample.data.len() as u64)
                 .ok()
                 .and_then(|data| bank.decode_data(&sample, &data).ok())
-                .map(|pcm| Sound::from_i16(&pcm, sample.channels, sample.rate, sample.looping));
+                .map(|pcm| Sound::from_i16(&pcm, sample.channels, sample.rate, looping));
             log::info!(
-                "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?})",
+                "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?}, volume {base})",
                 sample.rate,
                 sample.channels,
                 f64::from(sample.frames) / f64::from(sample.rate.max(1)),
-                sample.looping
+                looping
             );
             let _ = tx.send(sound);
         });
@@ -355,6 +365,7 @@ impl MusicLayer {
             active: false,
             paused: false,
             volume: 1.0,
+            base,
             left: None,
         })
     }
@@ -447,6 +458,31 @@ impl MusicLayer {
         r.target = volume as f32;
         r.step = (volume as f32 - r.level * 127.0) / frames as f32;
         r.fading = true;
+    }
+
+    /// 709520 (sound command 0, which 1): the musics' mute. On: every music playing is silent at once (a volume
+    /// waiting for it dropped), every other one takes silence once it plays; off: each its kept volume again.
+    /// (Only Sg_SetMuteSound sends command 0, with which 2: nothing in the game turns this one on.)
+    fn set_mute(&mut self, audio: Option<&AudioOutput>, on: bool) {
+        self.mute = on;
+        if on {
+            for r in &mut self.musics {
+                let Some(e) = &mut r.event else { continue };
+                if r.playing {
+                    r.pending = None;
+                    r.level = 0.0;
+                    e.volume = 0.0;
+                    Self::apply(audio, e);
+                } else {
+                    r.pending = Some((0.0, 0));
+                }
+            }
+        } else {
+            for m in 0..self.musics.len() {
+                let kept = self.musics[m].kept_volume;
+                self.set_volume(audio, m as u32, kept, 0);
+            }
+        }
     }
 
     /// 709dd0: a music's volume (0–127; kept with `keep` 1); one not playing takes it once it does.
@@ -643,15 +679,24 @@ impl MusicLayer {
 }
 
 /// A music project's event names, its bank and the bank's path.
-fn load_project(vfs: &Arc<Vfs>, original: bool) -> (Vec<String>, Option<(String, Bank)>) {
+fn load_project(
+    vfs: &Arc<Vfs>,
+    original: bool,
+) -> (Vec<String>, std::collections::HashMap<String, (f32, bool)>, Option<(String, Bank)>) {
     let path = PROJECTS[usize::from(original)];
-    let project = vfs.read(path).ok().and_then(|d| Project::parse(&d).ok());
+    let data = vfs.read(path).ok();
+    let project = data.as_deref().and_then(|d| Project::parse(d).ok());
+    let props = data
+        .as_deref()
+        .and_then(|d| simple_events(d).ok())
+        .map(|ev| ev.into_iter().map(|e| (e.name, (e.volume, e.looping))).collect())
+        .unwrap_or_default();
     let bank_path = format!("{}00.fsb", bank_prefix(path));
     let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
     if project.is_none() || bank.is_none() {
         log::error!("GAP: the music project {path} or its bank does not load: no music");
     }
-    (project.map(|p| p.events).unwrap_or_default(), bank)
+    (project.map(|p| p.events).unwrap_or_default(), props, bank)
 }
 
 /// A bank's header (the sample data stays in the archive until an event is read).

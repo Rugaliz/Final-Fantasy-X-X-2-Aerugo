@@ -47,6 +47,9 @@ pub struct VoiceState {
     pub start_delay: i32,
     /// Japanese voices (else English).
     pub japanese: bool,
+    /// The language's master version (the language type's +0: 0 Japanese, 1 the western versions, 3 Korean /
+    /// Chinese; the voice layer's +8, 707080).
+    pub master_version: u32,
     /// Events 0x189–0x18e put every voice in one project from then on.
     pub single_project: bool,
     sync_list: Option<Vec<SyncEntry>>,
@@ -67,6 +70,8 @@ impl Default for VoiceState {
             playing: 0,
             start_delay: -1,
             japanese: false,
+            // (Set from the text's language at each event's load.)
+            master_version: 1,
             single_project: false,
             sync_list: None,
             names: None,

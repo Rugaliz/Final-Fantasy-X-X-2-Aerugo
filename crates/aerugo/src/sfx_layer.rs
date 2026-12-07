@@ -254,8 +254,9 @@ pub struct SfxLayer {
 impl SfxLayer {
     pub fn new(japanese: bool) -> SfxLayer {
         log::error!(
-            "GAP: the sound-effect layer does not limit a sequence's events to their projects' playbacks (5, 30 for \
-             sequence 114)"
+            "GAP: the sound-effect layer does not limit an event to its max playbacks (the FEV event's +0x14: 5, 1, 30 \
+             for sequence 114): what FMOD does past it (the +0x10 mode word 0x80 / 0x100 / 0x200) is fmod_event.dll's, \
+             not traced"
         );
         SfxLayer {
             japanese,
