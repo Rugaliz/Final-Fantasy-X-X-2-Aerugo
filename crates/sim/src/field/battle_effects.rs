@@ -453,7 +453,13 @@ impl EffectApi for BattleEngine<'_> {
         log::trace!("battle: DAT c59f38 = {v} (8ab570) is not read by anything ported");
     }
     fn blur_effect(&mut self, v: i32) {
-        log::trace!("battle: the blur effect switch {v} (BlurEffectEx) is not drawn");
+        self.st.et.radial_blur.switch(v as u32);
+    }
+    fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
+        let b = &mut self.st.et.radial_blur;
+        b.set_colour(colour);
+        b.scale = scale;
+        b.set_centre(centre);
     }
     fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
         self.st.et.fades.push((rgba, blend));

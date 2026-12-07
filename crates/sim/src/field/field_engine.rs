@@ -163,6 +163,15 @@ impl EffectApi for FieldEngine<'_> {
             _ => false,
         }
     }
+    fn blur_effect(&mut self, v: i32) {
+        self.st.et.radial_blur.switch(v as u32);
+    }
+    fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
+        let b = &mut self.st.et.radial_blur;
+        b.set_colour(colour);
+        b.scale = scale;
+        b.set_centre(centre);
+    }
     fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
         self.st.vibration.play_from(channel, n, table);
     }

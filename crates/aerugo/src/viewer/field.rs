@@ -2132,7 +2132,15 @@ impl FieldView {
             accumulation_blend: snap.accumulation_blend,
             broken_screen: snap.broken_screen.clone(),
             keep_last: std::mem::replace(&mut s.broken_seen, snap.broken_captures) != snap.broken_captures,
-            radial_blur: snap.radial_blur,
+            // A centre given as a point of the scene (6c4290): (−x, −y, z, 1) through the view-projection,
+            // ((x / w + 1) / 2, (y / w + 1) / 2).
+            radial_blur: snap.radial_blur.map(|mut b| {
+                if let Some(p) = b.point {
+                    let c = scene.projection * scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
+                    b.centre = [(c.x / c.w + 1.0) * 0.5, (c.y / c.w + 1.0) * 0.5];
+                }
+                b
+            }),
             radial_lines: snap.radial_lines.clone().map(|l| {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
                 (l, fresh)

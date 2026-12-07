@@ -443,9 +443,16 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_menu_dim(&mut self, v: i32) {
         outside_battle("set_menu_dim");
     }
-    /// 0xcd4 (639110): the blur effect's switch.
+    /// 0xcd4 (639110): the remaster's radial blur (BlurEffectEx) on this frame.
     fn blur_effect(&mut self, v: i32) {
+        let _ = v;
         outside_battle("blur_effect");
+    }
+    /// 0xcd8 / 0xcdc / 0xce0: the radial blur's colour (components above 0 kept), scale, and centre (a screen
+    /// place with w 0, else a point of the scene).
+    fn blur_params(&mut self, colour: [f32; 4], scale: [f32; 2], centre: [f32; 4]) {
+        let _ = (colour, scale, centre);
+        outside_battle("blur_params");
     }
     /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
     fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {

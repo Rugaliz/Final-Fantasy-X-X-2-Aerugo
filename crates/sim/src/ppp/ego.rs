@@ -747,7 +747,9 @@ impl Ctx<'_, '_, '_> {
                     let (h, element) = (self.u32(n + 0x3c), self.u32(n + 0x40));
                     match self.h.api.as_deref().and_then(|x| x.element_place(h, element)) {
                         Some(p) => self.set_vec(n + node::VALUE, [p[0], p[1], p[2], self.f32(n + 0x28)]),
-                        None => self.gap("0x3b4: a body's element place (the bodies' element matrices)"),
+                        None => {
+                            self.gap("0x3b4: a body's element place (none before a held body's first batch)")
+                        }
                     }
                     let v = add4(self.vec(n + node::VALUE), self.vec(n + 0x2c));
                     self.set_vec(n + node::VALUE, v);
@@ -808,24 +810,17 @@ impl Ctx<'_, '_, '_> {
             }
             Class::Omd => {
                 if self.children_first(w) {
-                    self.gap("EgoOmd: a model drawn through the VFX renderer (0xc14 / 0xccc / 0xcd0)");
+                    self.omd_draw(n);
                 }
             }
-            Class::EgdBlur => {
-                if self.children_first(w) && self.u8(w.node + 0x1c) != 0 {
-                    self.gap("EgdBlur: the screen blur's GS packets (0x3d4 / 0x914) are not drawn");
-                }
+            // EgdBlur (100010b0) builds GS packets for op_ot_add (0x914), and EgoDttTail (10004c90) only works
+            // out its points: neither draws in the remaster (op_ot_add is an empty function).
+            Class::EgdBlur | Class::DttTail => {
+                self.children_first(w);
             }
             Class::EgdBlur2 => {
                 if self.children_first(w) {
-                    self.gap("EgdBlur2: the radial screen blur's GS packets (100016c0) are not drawn");
-                }
-            }
-            Class::DttTail => {
-                if self.children_first(w) {
-                    self.gap(
-                        "EgoDttTail: a vector stack's trail drawn as GS packets (10004c90) is not drawn",
-                    );
+                    self.blur2_run(n);
                 }
             }
             Class::Bs2 | Class::ListTag => self.gap("a run of a class without one"),
@@ -866,6 +861,61 @@ impl Ctx<'_, '_, '_> {
         if let Some(api) = self.h.api.as_deref_mut() {
             api.camera_set_vec(cam, 0, at);
         }
+    }
+
+    /// EgdBlur2's run (10001350; its GS packets go to 0x8cc, empty in the remaster): with flag +0x68 bit 0 and
+    /// an alpha (+0x28) above 0, the remaster's radial blur on (0xcd4(0)) at the colour +0x1c.. / 128, scale
+    /// +0x4c + 1 both ways, centred on the point node +0x6c's place (w 1). Then its colour steps: flag bit 1 eases
+    /// it toward +0x2c.. by +0x4c (and +0x5c toward +0x60 by +0x54); else it moves by +0x3c.. · +0x4c until
+    /// +0x50 (adding +0x4c) reaches 1, there set to +0x2c.., and +0x5c by +0x64 · +0x54 while +0x58 (adding +0x54)
+    /// is under 1, then +0x60.
+    fn blur2_run(&mut self, n: u32) {
+        if self.u32(n + 0x68) & 1 != 0 && 0.0 < self.f32(n + 0x28) {
+            let c = self.vec(n + 0x1c).map(|v| v * 0.007_812_5);
+            let scale = self.f32(n + 0x4c) + 1.0;
+            let p = self.vec(self.u32(n + 0x6c) + node::VALUE);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.blur_effect(0);
+                api.blur_params(c, [scale, scale], [p[0], p[1], p[2], 1.0]);
+            }
+        }
+        let k = self.f32(n + 0x4c);
+        if self.u32(n + 0x68) & 2 != 0 {
+            for i in 0..4 {
+                let at = n + 0x1c + 4 * i;
+                let v = (self.f32(n + 0x2c + 4 * i) - self.f32(at)) * k + self.f32(at);
+                self.set_f32(at, v);
+            }
+            let v = (self.f32(n + 0x60) - self.f32(n + 0x5c)) * self.f32(n + 0x54) + self.f32(n + 0x5c);
+            self.set_f32(n + 0x5c, v);
+            return;
+        }
+        let mut reached = 1.0 <= self.f32(n + 0x50);
+        if !reached {
+            for i in 0..4 {
+                let at = n + 0x1c + 4 * i;
+                let v = self.f32(n + 0x3c + 4 * i) * k + self.f32(at);
+                self.set_f32(at, v);
+            }
+            let t = self.f32(n + 0x50) + k;
+            self.set_f32(n + 0x50, t);
+            reached = 1.0 <= t;
+        }
+        if reached {
+            let to = self.vec(n + 0x2c);
+            self.set_vec(n + 0x1c, to);
+        }
+        if self.f32(n + 0x58) < 1.0 {
+            let step = self.f32(n + 0x54);
+            self.set_f32(n + 0x58, self.f32(n + 0x58) + step);
+            let v = self.f32(n + 0x64) * step + self.f32(n + 0x5c);
+            self.set_f32(n + 0x5c, v);
+            if self.f32(n + 0x50) < 1.0 {
+                return;
+            }
+        }
+        let v = self.f32(n + 0x60);
+        self.set_f32(n + 0x5c, v);
     }
 
     /// A vector stack's push of `count` entries (100019c0; EgoVecStk: +0x1c its capacity, +0x1e an entry's
@@ -1297,7 +1347,45 @@ impl Ctx<'_, '_, '_> {
     /// InitVFXRenderDataShp, the renderer's).
     pub fn omd_end(&mut self, n: u32) {
         self.unlink(n);
-        log::trace!("Ego effect {}: the model's render data reset (0xc2c) is the renderer's", self.e.magic);
+        let model = self.u32(n + 0x20);
+        self.e.render.push(super::RenderCall::Destroy { object: model, ref_index: 0 });
+    }
+
+    /// EgoOmd's draw (10005ac0): the model (+0x20) through the VFX renderer under its entry (model, 0) — made
+    /// with the model's blend (0xcd0) or updated (0xccc) — with the view times its matrix node's world (+0x1c),
+    /// the colour +0x24, flags 0x80 for the model's byte bit 0 and 0x10 without its bit 1, the model's own
+    /// vertices. (The block's texture word and part word are left unset or global there; the draw reads neither.)
+    fn omd_draw(&mut self, n: u32) {
+        let model = self.u32(n + 0x20);
+        let mat = self.u32(n + 0x1c);
+        let view = self.mat(self.eg.layout.file.view);
+        let matrix = mul(&view, &self.mat(mat + mat::WORLD));
+        let b0 = self.u8(model);
+        let flags = u32::from(b0 & 1) << 7 | if b0 & 2 == 0 { 0x10 } else { 0 };
+        let blend = self.u8(model + 0x16);
+        let c = self.u32(n + 0x24).to_le_bytes();
+        let draw = super::ModelDraw {
+            object: model,
+            ref_index: 0,
+            record: 0,
+            model,
+            flags,
+            blend,
+            texture_word: 0,
+            offsets: (0, 0),
+            colour: c,
+            matrix,
+            work: 0,
+            work_matrix: None,
+            vertices: 0,
+            second: 0,
+            part_word: 0,
+            create: super::programs::blend_state(blend),
+            semi: false,
+            finish: false,
+            fade: None,
+        };
+        self.e.render.push(super::RenderCall::Model(Box::new(draw)));
     }
 
     /// EgoTrwGdHit (10005db0): a throw (+0x34 the gravity, +0x3c its frames) bouncing off the ground (+0x38).

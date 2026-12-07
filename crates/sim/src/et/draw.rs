@@ -17,11 +17,48 @@ pub struct RadialBlur {
     pub centre: [f32; 2],
     /// The blend (2 added).
     pub blend: u32,
+    /// A centre given as a point of the scene (BlurEffectEx +0x74 with w 1): the draw projects it (x and y
+    /// negated, the remaster's view-projection) in place of `centre`.
+    pub point: Option<[f32; 3]>,
 }
 
 impl Default for RadialBlur {
     fn default() -> Self {
-        RadialBlur { on: false, colour: [1.0, 1.0, 1.0, 0.5], scale: [1.0; 2], centre: [0.5; 2], blend: 0 }
+        RadialBlur {
+            on: false,
+            colour: [1.0, 1.0, 1.0, 0.5],
+            scale: [1.0; 2],
+            centre: [0.5; 2],
+            blend: 0,
+            point: None,
+        }
+    }
+}
+
+impl RadialBlur {
+    /// 0xcd4 (639110 → 6c4a90): on this frame, with `v` (+0x2c).
+    pub fn switch(&mut self, v: u32) {
+        self.on = true;
+        self.blend = v;
+    }
+
+    /// 0xcd8 (643830 → 6c4620): each colour component above 0 kept.
+    pub fn set_colour(&mut self, c: [f32; 4]) {
+        for (k, v) in c.iter().enumerate() {
+            if 0.0 < *v {
+                self.colour[k] = *v;
+            }
+        }
+    }
+
+    /// 0xce0 (643860 → 6c46e0): the centre: a screen place (w 0) or a point of the scene (w not 0).
+    pub fn set_centre(&mut self, v: [f32; 4]) {
+        if v[3] == 0.0 {
+            self.centre = [v[0], v[1]];
+            self.point = None;
+        } else {
+            self.point = Some([v[0], v[1], v[2]]);
+        }
     }
 }
 
@@ -169,6 +206,7 @@ impl Machine {
             (f64::from(d.m.f32(obj + 0x94)) / 416.0 + 0.5) as f32,
         ];
         b.blend = crate::ppp::programs::blend_state(d.m.u8(obj + 0xc2));
+        b.point = None;
     }
 
     /// opp_anm: the object's own shape, turned and scaled at its place; false when its animation ended (the
