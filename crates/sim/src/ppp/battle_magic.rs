@@ -100,6 +100,8 @@ pub enum Job {
     /// A toolkit event effect's timeline and parts (0367's 10001370: the timeline's frame (10002f40), the parts'
     /// (10003800); once both are done, three frames more and the effect is done (10001310)).
     EventTimeline,
+    /// 0260's shots (10001f20, then 10002140 once there): its record.
+    Shot(usize),
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -472,6 +474,7 @@ impl Effect {
                 Job::RainBeams => e.rain_beams_step(t, h),
                 Job::RainBounce => e.rain_bounce_step(t, h),
                 Job::LightRamps => e.temple_lights_step(t, h),
+                Job::Shot(n) => e.shot_step(t, h, n),
                 Job::MotionEnd => {
                     if e.motion_end(t, h) {
                         task.count = 3;

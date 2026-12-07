@@ -42,6 +42,10 @@ pub enum Overdrive {
     /// 0252 (mihn02_00): a part before the attacker after 30 frames (it then fades out), the attacker's motion
     /// sequence and the part's sounds; at the end the attacker hidden (0x3b8).
     FadeAway,
+    /// 0260 (slik02_00): a part before the attacker, then five shots from just before it to its first target,
+    /// each trailing 64 sprites along its last 32 places, a part where each lands (the first's: every target's
+    /// hits and sounds); the attacker's motion sequence; the part's sounds.
+    TrailShots,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -388,6 +392,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_5c50, table: 0x1000_5090, work: 0x100b_dd40, work_size: 0x4_0000 },
         ),
+        260 => (
+            OverdriveLayout { kind: Overdrive::TrailShots, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6c80, table: 0x1000_6098, work: 0x1005_9b70, work_size: 0x4_0000 },
+        ),
         252 => (
             OverdriveLayout { kind: Overdrive::FadeAway, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -524,6 +544,46 @@ pub struct OverdriveState {
     pub rain: Rain,
     /// 0480's light ramps (none once put back).
     pub lights: Option<Box<LightRamps>>,
+    /// 0260's shots.
+    pub shots: Vec<Shot>,
+}
+
+/// One of 0260's shots (0x3a0 bytes from 1005_85c0): its part (record 2; the part's offset +0xd0 is where the
+/// shot is, its turns +0xc0 / +0xc4 the way it flies), where it goes (+0x358), its step a frame (+0x368) and
+/// speed (+0x384: also how near counts as there), the frames before it starts (+0x38c; −1 once moving), its
+/// index (+0x390), its flags (+0x394: 1 trailing; 2 keeps its part when there; 0x8000 ended), the trail's
+/// width (+0x388), whether it is there (its task 10002140), its trail (+0x130).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shot {
+    pub part: usize,
+    pub target: [f32; 4],
+    pub step: [f32; 4],
+    pub speed: f32,
+    pub wait: i32,
+    pub index: u32,
+    pub flags: u16,
+    pub width: f32,
+    pub there: bool,
+    pub trail: Trail,
+}
+
+/// A shot's trail (10001080's block): the shape its sprites draw and the frame it plays (+0, +4, +8, +0xa),
+/// the last 32 places (+0xc), the colours from the head to the tail (+0x20c, +0x210), the widths (+0x214,
+/// +0x218), the step along the places (+0x21c), the newest place (+0x220) and the sprites drawn (+0x224).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trail {
+    pub shape: u32,
+    pub animating: bool,
+    pub frame: i16,
+    pub frame_time: i16,
+    pub places: [[f32; 4]; 32],
+    pub colour_from: [u8; 4],
+    pub colour_to: [u8; 4],
+    pub width_from: f32,
+    pub width_to: f32,
+    pub spacing: f32,
+    pub head: usize,
+    pub count: i32,
 }
 
 /// One ramp of 0480's light task (0x38 bytes): the current value, the one it ramps from and to, the frames left
@@ -747,6 +807,7 @@ impl OverdriveState {
             slice: Slice::default(),
             rain: Rain::default(),
             lights: None,
+            shots: Vec::new(),
         }
     }
 }
@@ -814,6 +875,11 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::TrailShots {
+            self.trail_shots_set_up(t, &mut od, h);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::FadeAway {
             // 100013a0: part record 0 (scale 1000_427c) 30 frames on, its callback on its first frame (10001ee0),
             // at the attacker's place, turned 3π/2 less its facing, its origin 5 back, the sound sequence
@@ -1011,7 +1077,8 @@ impl Effect {
             Overdrive::FlintSparks
             | Overdrive::TempleLights
             | Overdrive::SalvageReturn
-            | Overdrive::FadeAway => {}
+            | Overdrive::FadeAway
+            | Overdrive::TrailShots => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -1154,6 +1221,11 @@ impl Effect {
         if moved && none {
             let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
             let tg = &t.frame.targets;
+            if kind == Some(Overdrive::TrailShots) {
+                // 10003bf0: the trails' sprites given back (100021f0).
+                self.release_trails(t);
+                return true;
+            }
             if let Some(api) = h.api.as_deref_mut() {
                 if kind == Some(Overdrive::FadeAway) {
                     // 0x3b8 MsSetChrVisibleAppear(attacker, 0).
@@ -4253,5 +4325,308 @@ fn circle_edge(from: [f32; 4], to: [f32; 4], c: [f32; 4], r: f32) -> Option<[f32
         Some([c[0] + x2, 0.0, c[2] + z2, 1.0])
     } else {
         Some([ex, 0.0, ez, 1.0])
+    }
+}
+
+/// An angle turned half round, wrapped into ±π.
+fn half_turned(a: f32) -> f32 {
+    let v = a + std::f32::consts::PI;
+    if v <= std::f32::consts::PI {
+        if v < -std::f32::consts::PI { v + std::f32::consts::TAU } else { v }
+    } else {
+        v - std::f32::consts::TAU
+    }
+}
+
+impl Effect {
+    /// 0260's set-up (10003d40): part record 1 (scale 1000_5294) after 0x12 frames, 10 below the attacker
+    /// turned its facing's way and 12 on toward the first target (its place at the height of its option point
+    /// 6), the sound sequence (1000_6104) on it; five shots (1000_5290 their parts' scale, record 2) leaving
+    /// 0x14 frames on plus 1000_6620's count from there, each shaken by the same random offset (±1, ±2.2, −2,
+    /// turned from the target's way back) at both ends; the attacker's motion sequence (1000_60f4); the sprite
+    /// parameters' task (kind 1, 10003bc0) and the end task (kind 2, 10003bf0).
+    fn trail_shots_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
+        od.ended = false;
+        let tg = t.frame.targets.clone();
+        let Some(api) = h.api.as_deref() else { return };
+        let at = api.chr_position(tg.attacker_handle);
+        let facing = api.chr_facing(tg.attacker_handle);
+        let target = tg.handle(0);
+        let to = api.chr_position(target);
+        let point = api.chr_point(target, 6);
+        let to = [to[0], point[1], to[2], 1.0];
+        let big = self.space.f32(0x1000_5294);
+        let small = self.space.f32(0x1000_5290);
+        let speed = self.space.f32(0x1000_52ac);
+        let mut first = self.start_sdk_part(h, 1, big, 0, None);
+        first.delay = 0x12;
+        first.turn[1] = facing_turn(facing);
+        let mut place = [at[0], at[1] - 10.0, at[2], 1.0];
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_6104, ..SoundSeq::default() });
+        first.sounds = Some(t.frame.sounds.len() - 1);
+        let aim = facing_turn(f64::from(to[2] - place[2]).atan2(f64::from(to[0] - place[0])) as f32);
+        let ahead = apply4(&rot_y(&rot_x(&IDENTITY, 0.0), aim), [0.0, 0.0, -12.0, 1.0]);
+        for c in 0..3 {
+            place[c] += ahead[c];
+        }
+        first.offset = place;
+        t.frame.parts.push(first);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        let back = facing_turn(f64::from(place[2] - to[2]).atan2(f64::from(place[0] - to[0])) as f32);
+        let turn = rot_y(&IDENTITY, back);
+        let shape = self.space.u32(self.space.u32(self.group + 0x18));
+        for k in 0..5u32 {
+            let delay = self.space.u32(0x1000_6620 + k * 4).wrapping_add(0x14) as i32;
+            let mut p = self.start_sdk_part(h, 2, small, 0, None);
+            p.delay = delay;
+            let mut dummy = super::Part::default();
+            let (x, y) =
+                self.run_part(h, false, &mut dummy, |r, _| (r.vu_sym(1.0) as f32, r.vu_sym(2.2) as f32));
+            let off = apply4(&turn, [x, y, -2.0, 1.0]);
+            let from = [place[0] + off[0], place[1] + off[1], place[2] + off[2], 1.0];
+            let dest = [to[0] + off[0], to[1] + off[1], to[2] + off[2], 1.0];
+            // 10001ce0: the step `speed` along the way to the target (pitch atan2(dy, √(dx² + dz²)), yaw the
+            // facing turn of atan2(dz, dx); X then Y of (0, 0, −speed)), the part turned the same.
+            let (dx, dy, dz) = (dest[0] - from[0], dest[1] - from[1], dest[2] - from[2]);
+            let level = f64::from(dz * dz + dx * dx).sqrt();
+            let pitch = f64::from(dy).atan2(level) as f32;
+            let yaw = facing_turn(f64::from(dz).atan2(f64::from(dx)) as f32);
+            let way = rot_y(&rot_x(&IDENTITY, pitch), yaw);
+            let step = apply4(&way, [0.0, 0.0, -speed, 0.0]);
+            p.offset = from;
+            p.turn[0] = pitch;
+            p.turn[1] = yaw;
+            t.frame.parts.push(p);
+            let part = t.frame.parts.len() - 1;
+            t.frame.list_part(part);
+            od.shots.push(Shot {
+                part,
+                target: dest,
+                step,
+                speed,
+                wait: delay,
+                index: k,
+                flags: 1,
+                width: f32::from_bits(0x3cf5_c28f),
+                there: false,
+                trail: Trail {
+                    shape,
+                    animating: true,
+                    frame: -1,
+                    frame_time: 0x200,
+                    places: [from; 32],
+                    colour_from: [0x20, 0x40, 0xc0, 0x80],
+                    colour_to: [0; 4],
+                    width_from: 1.0,
+                    width_to: 1.0,
+                    spacing: 0.5,
+                    head: 0,
+                    count: 0x40,
+                },
+            });
+            t.frame.tasks.add(0, Job::Shot(od.shots.len() - 1));
+        }
+        let slot = tg.attacker;
+        od.motions = MotionSeq {
+            list: 0x1000_60f4,
+            target: -1,
+            slot,
+            handle: tg.attacker_handle,
+            at: -1,
+            done: false,
+            wait: 1,
+            mode: 0,
+            ..MotionSeq::default()
+        };
+        od.sprites = Some(super::timeline::SpritePool::with_size(0));
+        t.frame.tasks.add(1, Job::SpriteParams);
+        t.frame.tasks.add(2, Job::MotionEnd);
+    }
+
+    /// A shot's task (10001f20): its wait; then (moving from the second frame) one step on, or, once within a
+    /// step of where it goes, there: the part where it lands (10003c30), its own part stopped, and from then the
+    /// trail shrinking at the place (10002140: the count halved each frame, ended under 1); the trail drawn
+    /// each frame.
+    pub(super) fn shot_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
+        let end = self.shot_frame(t, &mut od, h, n);
+        t.overdrive = Some(od);
+        end
+    }
+
+    fn shot_frame(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, n: usize) -> TaskEnd {
+        let s = &mut od.shots[n];
+        if s.there {
+            if s.trail.count < 1 {
+                s.flags |= 0x8000;
+                return TaskEnd::Free;
+            }
+            s.trail.count = (s.trail.count as f32 * 0.5) as i32;
+            let at = s.target;
+            self.draw_trail(od, n, at, h);
+            return TaskEnd::Keep;
+        }
+        if s.wait > 0 {
+            s.wait -= 1;
+            return TaskEnd::Keep;
+        }
+        let pos = t.frame.parts[s.part].offset;
+        let next = if s.wait == 0 { pos } else { std::array::from_fn(|c| pos[c] + s.step[c]) };
+        let (dx, dy, dz) = (next[0] - s.target[0], next[1] - s.target[1], next[2] - s.target[2]);
+        let dist = f64::from(dy * dy + dx * dx + dz * dz).sqrt() as f32;
+        if dist <= s.speed {
+            let target = s.target;
+            let (part, flags) = (s.part, s.flags);
+            t.frame.parts[part].offset = [target[0], target[1], target[2], 1.0];
+            self.shot_lands(t, od, h, n);
+            if flags & 2 == 0 {
+                let mut frame = std::mem::take(&mut t.frame);
+                self.free_sdk_part(&mut frame, h, part);
+                t.frame = frame;
+            }
+            let s = &mut od.shots[n];
+            if flags & 1 == 0 {
+                s.flags |= 0x8000;
+                return TaskEnd::Free;
+            }
+            s.there = true;
+        } else if s.wait == 0 {
+            s.wait = -1;
+        } else {
+            let o = &mut t.frame.parts[s.part].offset;
+            for (v, d) in o.iter_mut().zip(s.step) {
+                *v += d;
+            }
+        }
+        if od.shots[n].flags & 1 != 0 {
+            let at = t.frame.parts[od.shots[n].part].offset;
+            self.draw_trail(od, n, at, h);
+        }
+        TaskEnd::Keep
+    }
+
+    /// Where a shot lands (10003c30): part record 0 (scale 1000_5294) at the place, turned half round from the
+    /// shot's way; the first shot's with every target's hits on its first frame (10002c00) and the sound
+    /// sequence (1000_60dc).
+    fn shot_lands(&mut self, t: &mut Toolkit, od: &OverdriveState, h: &mut Host, n: usize) {
+        let s = &od.shots[n];
+        let first = s.index == 0;
+        let mut p =
+            self.start_sdk_part(h, 0, self.space.f32(0x1000_5294), 0, first.then_some(Callback::AllHits));
+        p.offset = s.target;
+        p.turn[1] = half_turned(t.frame.parts[s.part].turn[1]);
+        if first {
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: 0x1000_60dc,
+                ..SoundSeq::default()
+            });
+            p.sounds = Some(t.frame.sounds.len() - 1);
+        }
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+    }
+
+    /// A shot's trail drawn (10001080) with `at` its newest place: the shape's frame stepped; then from the
+    /// newest place back, up to 32 places, a sprite every `spacing` along the way, `count` in all (a place
+    /// as far as the one before it starts no sprite), each coloured from the head's colour to the tail's,
+    /// sized the shot's width times its own (from the head's to the tail's) and drawn at its point through the
+    /// camera view when its alpha is not 0.
+    fn draw_trail(&mut self, od: &mut OverdriveState, n: usize, at: [f32; 4], h: &Host) {
+        use crate::chr::elements::{IDENTITY, apply4};
+        let param_flags = od.sprites.as_ref().map_or(0, |p| p.param_flags);
+        let s = &mut od.shots[n];
+        let width = s.width;
+        let tr = &mut s.trail;
+        let record = super::timeline::shape_frame_step(
+            &self.space,
+            tr.shape,
+            &mut tr.animating,
+            &mut tr.frame,
+            &mut tr.frame_time,
+        );
+        tr.head = if tr.head + 1 > 0x1f { 0 } else { tr.head + 1 };
+        tr.places[tr.head] = at;
+        let count = tr.count;
+        let mut idx = tr.head;
+        let mut budget = 0x20;
+        let (mut length, mut along) = (0.0f32, 0.0f32);
+        let mut base = [0.0f32; 4];
+        let mut delta = [0.0f32; 3];
+        let mut draws = Vec::new();
+        let mut i = 0;
+        while i < count {
+            let draw = if along < length {
+                true
+            } else {
+                let prev = if idx == 0 { 0x1f } else { idx - 1 };
+                along -= length;
+                base = tr.places[idx];
+                let q = tr.places[prev];
+                delta = [q[0] - base[0], q[1] - base[1], q[2] - base[2]];
+                length =
+                    f64::from(delta[1] * delta[1] + delta[0] * delta[0] + delta[2] * delta[2]).sqrt() as f32;
+                idx = prev;
+                budget -= 1;
+                if budget < 1 {
+                    break;
+                }
+                length != 0.0
+            };
+            if draw {
+                let colour: [u8; 4] = std::array::from_fn(|c| {
+                    ((u32::from(tr.colour_from[c]) as i32 * (count - i)
+                        + u32::from(tr.colour_to[c]) as i32 * i)
+                        / count) as u8
+                });
+                let p = if along < length {
+                    let f = along / length;
+                    along += tr.spacing;
+                    [f * delta[0] + base[0], f * delta[1] + base[1], f * delta[2] + base[2]]
+                } else {
+                    [base[0], base[1], base[2]]
+                };
+                let k = (i + 1) as f32 / count as f32;
+                let size = ((1.0 - k) * tr.width_from + tr.width_to * k) * width;
+                if colour[3] != 0 {
+                    let mut matrix = IDENTITY;
+                    matrix[0] = size;
+                    matrix[5] = size;
+                    matrix[10] = size;
+                    matrix[12..16].copy_from_slice(&apply4(&h.view, [p[0], p[1], p[2], 1.0]));
+                    let sprites = tr.shape.wrapping_add(self.space.u16(record) as i16 as i32 as u32);
+                    let blend = self.space.u8(sprites.wrapping_add(self.space.u32(sprites + 4)) + 4);
+                    draws.push(super::RenderCall::Sprite(Box::new(super::SpriteDraw {
+                        index: n as u32 * 0x40 + i as u32,
+                        shape: tr.shape,
+                        frame: tr.frame as u16,
+                        param_flags,
+                        colour,
+                        matrix,
+                        work_matrix: None,
+                        create: super::programs::blend_state(blend),
+                    })));
+                }
+            }
+            i += 1;
+        }
+        self.render.extend(draws);
+    }
+
+    /// The trails' sprites given back (100021f0: each trail's count 0x40 and its 0x40 entries).
+    fn release_trails(&mut self, t: &mut Toolkit) {
+        let Some(od) = t.overdrive.as_mut() else { return };
+        for (n, s) in od.shots.iter_mut().enumerate() {
+            s.trail.count = 0x40;
+            for i in 0..0x40u32 {
+                self.render.push(super::RenderCall::SpriteRelease {
+                    index: n as u32 * 0x40 + i,
+                    shape: s.trail.shape,
+                });
+            }
+        }
     }
 }

@@ -724,24 +724,36 @@ impl Effect {
 /// A sprite's frame step (one 0x200 step of its frame's time; past the time, the next frame — past the last,
 /// the first again when the frame loops, else the frames stop on it): the record of the frame to draw.
 fn sprite_frame_step(m: &Space, s: &mut Sprite) -> u32 {
-    let shape = s.shape;
+    shape_frame_step(m, s.shape, &mut s.animating, &mut s.frame, &mut s.frame_time)
+}
+
+/// A shape's frame step for anything that plays one (a sprite's; 0260's trails' 10001000): the frame's time
+/// goes down by 0x200; past it, the next frame (past the last, the first again when the frame loops, else the
+/// frames stop on it). The record of the frame to draw.
+pub(super) fn shape_frame_step(
+    m: &Space,
+    shape: u32,
+    animating: &mut bool,
+    frame_at: &mut i16,
+    frame_time: &mut i16,
+) -> u32 {
     let record = |frame: i16| shape.wrapping_add(((i32::from(frame) + 2) * 8) as u32);
-    let frame = s.frame;
+    let frame = *frame_at;
     let mut at = record(frame);
-    if s.animating {
-        s.frame_time = s.frame_time.wrapping_sub(0x200);
-        if s.frame_time < 1 {
-            s.frame = frame.wrapping_add(1);
-            if m.u16(shape + 6) as i16 <= s.frame {
+    if *animating {
+        *frame_time = frame_time.wrapping_sub(0x200);
+        if *frame_time < 1 {
+            *frame_at = frame.wrapping_add(1);
+            if m.u16(shape + 6) as i16 <= *frame_at {
                 if m.u8(at + 4) & 0x80 == 0 {
-                    s.frame = frame;
-                    s.animating = false;
+                    *frame_at = frame;
+                    *animating = false;
                     return at;
                 }
-                s.frame = 0;
+                *frame_at = 0;
             }
-            at = record(s.frame);
-            s.frame_time = m.u16(at + 2) as i16;
+            at = record(*frame_at);
+            *frame_time = m.u16(at + 2) as i16;
         }
     }
     at
