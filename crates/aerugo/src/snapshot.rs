@@ -87,6 +87,9 @@ pub struct WindowSnapshot {
     /// (what the window is sized by).
     pub page: Option<Vec<u8>>,
     pub whole: Option<Vec<u8>>,
+    /// Where the macros' texts lie in the page and in the whole message.
+    pub page_macros: Vec<std::ops::Range<usize>>,
+    pub whole_macros: Vec<std::ops::Range<usize>>,
     /// The text type (2 and 3: the dialogue layouts) and their speaker line: the name shows, the separator after
     /// it, an Al Bhed subtitle (flags 0x4000), the page is the name alone (its text is not drawn).
     pub text_type: u16,
@@ -131,6 +134,9 @@ pub struct Layer2dSnapshot {
     pub windows_over_menu: bool,
     /// The event's name, which sets the full-size text scale at its load ([c5d784], msgwin::event_text_scale).
     pub event_name: String,
+    /// The Al Bhed letters' table and the letters known (the save's primers, +0x3d10).
+    pub albheddic: Option<std::sync::Arc<[u8]>>,
+    pub al_bhed_known: u32,
 }
 
 impl Layer2dSnapshot {
@@ -146,6 +152,8 @@ impl Layer2dSnapshot {
             .map(|(i, w)| {
                 let (f, t) = (&w.to.frame, &w.to.text);
                 let message = w.message.and_then(|m| st.messages.get(m));
+                let page = message.map(|_| aerugo_sim::field::msg_to::page_expanded(st, image, i));
+                let whole = message.map(|_| aerugo_sim::field::msg_to::text_expanded(st, image, i));
                 WindowSnapshot {
                     index: i,
                     style: w.style,
@@ -161,8 +169,10 @@ impl Layer2dSnapshot {
                     shown: t.shown,
                     choices: t.choices,
                     highlighted: w.to.choice.highlighted,
-                    page: message.map(|_| aerugo_sim::field::msg_to::page_bytes(st, image, i)),
-                    whole: message.map(|_| aerugo_sim::field::msg_to::text_bytes(st, image, i)),
+                    page: page.as_ref().map(|p| p.0.clone()),
+                    whole: whole.as_ref().map(|p| p.0.clone()),
+                    page_macros: page.map(|p| p.1).unwrap_or_default(),
+                    whole_macros: whole.map(|p| p.1).unwrap_or_default(),
                     text_type: t.kind,
                     names: t.names,
                     separator: if aerugo_sim::field::msg_to::is_dialogue(t.kind) && message.is_some() {
@@ -217,6 +227,10 @@ impl Layer2dSnapshot {
             help: st.help.is_some().then(|| st.help_shown.clone()),
             windows_over_menu: st.lesson.is_some(),
             event_name: event.name.clone(),
+            albheddic: st.texts.albheddic.clone(),
+            al_bhed_known: image
+                .get(aerugo_sim::items::offset::PRIMERS..aerugo_sim::items::offset::PRIMERS + 4)
+                .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
             results: st.results.as_ref().and_then(|r| {
                 let (tables, items) = (st.battle_tables.as_ref()?, st.items.as_ref()?);
                 Some(Box::new(r.view(tables, items, image)))

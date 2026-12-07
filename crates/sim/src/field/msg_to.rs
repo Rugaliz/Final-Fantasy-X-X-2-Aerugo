@@ -411,43 +411,54 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
 /// The current page of window `w` with every macro element replaced by its text (what the draw shows and the
 /// reveal counts); macros Aerugo does not resolve are left out.
 pub fn page_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
+    page_expanded(g, image, w).0
+}
+
+/// [`page_bytes`] and where each macro's text lies in it.
+pub fn page_expanded(g: &FieldState, image: &[u8], w: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
     let bytes = bytes_of(g, w);
     let t = &g.windows[w].to.text;
     let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
-    let mut at = t.start.min(end);
-    let mut out = Vec::new();
+    expand(g, image, w, &bytes, t.start.min(end), end)
+}
+
+/// `bytes[from..end]` with its macros as their texts, and where each lies in the result.
+fn expand(
+    g: &FieldState,
+    image: &[u8],
+    w: usize,
+    bytes: &[u8],
+    from: usize,
+    end: usize,
+) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+    let mut at = from;
+    let (mut out, mut macros) = (Vec::new(), Vec::new());
     while at < end {
         let len = step_len(&bytes[at..]).max(1).min(end - at);
         if kind(bytes[at]) == 3 {
             if let Ok(text) = macro_text(g, image, w, bytes[at], bytes.get(at + 1).copied().unwrap_or(0)) {
+                let start = out.len();
                 out.extend(text);
+                macros.push(start..out.len());
             }
         } else {
             out.extend_from_slice(&bytes[at..at + len]);
         }
         at += len;
     }
-    out
+    (out, macros)
 }
 
 /// The whole message of window `w` with its macros as their texts (what the size handlers measure).
 pub fn text_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
+    text_expanded(g, image, w).0
+}
+
+/// [`text_bytes`] and where each macro's text lies in it.
+pub fn text_expanded(g: &FieldState, image: &[u8], w: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
     let bytes = bytes_of(g, w);
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    let mut at = 0;
-    let mut out = Vec::new();
-    while at < end {
-        let len = step_len(&bytes[at..]).max(1).min(end - at);
-        if kind(bytes[at]) == 3 {
-            if let Ok(text) = macro_text(g, image, w, bytes[at], bytes.get(at + 1).copied().unwrap_or(0)) {
-                out.extend(text);
-            }
-        } else {
-            out.extend_from_slice(&bytes[at..at + len]);
-        }
-        at += len;
-    }
-    out
+    expand(g, image, w, &bytes, 0, end)
 }
 
 /// The dialogue layouts' separator after the speaker's name: {12:50} (the special codes' first entry).

@@ -2646,8 +2646,24 @@ fn message_windows(
             separator: &w.separator,
             language_type: Some(layer2d.language_type),
             event: layer2d.event,
-            al_bhed: w.al_bhed,
         });
+        // An Al Bhed text (flags 0x4000): its letters through the known ones, in the page and in the whole text.
+        let al_bhed = |macros| {
+            let table = layer2d.albheddic.as_deref()?;
+            w.al_bhed.then_some(msgwin::AlBhed {
+                table,
+                known: layer2d.al_bhed_known,
+                language_type: Some(layer2d.language_type),
+                macros,
+            })
+        };
+        if w.al_bhed && layer2d.albheddic.is_none() {
+            static NO_TABLE: std::sync::Once = std::sync::Once::new();
+            NO_TABLE.call_once(|| {
+                log::error!("GAP: an Al Bhed text without the albheddic table: drawn as written")
+            });
+        }
+        let (page_ab, whole_ab) = (al_bhed(&w.page_macros[..]), al_bhed(&w.whole_macros[..]));
         let (text, page_size) = match &dialogue {
             Some(d) => {
                 if matches!(layer2d.event, 0xd4 | 0x15b) && matches!((w.x, w.y), (-200, 0xb4) | (-0x1e, 0xb4))
@@ -2660,13 +2676,21 @@ fn message_windows(
                     });
                 }
                 (
-                    msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d),
-                    msgwin::measure_dialogue_page(page, font, &metrics, kind, frame_type, d),
+                    msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d, whole_ab.as_ref()),
+                    msgwin::measure_dialogue_page(
+                        page,
+                        font,
+                        &metrics,
+                        kind,
+                        frame_type,
+                        d,
+                        page_ab.as_ref(),
+                    ),
                 )
             }
             None => (
-                msgwin::measure(whole, font, &metrics, kind, frame_type),
-                msgwin::measure_page(page, font, &metrics, kind, frame_type),
+                msgwin::measure(whole, font, &metrics, kind, frame_type, whole_ab.as_ref()),
+                msgwin::measure_page(page, font, &metrics, kind, frame_type, page_ab.as_ref()),
             ),
         };
         let mut placement = msgwin::place_page(&metrics, frame_type, w.align, w.x, w.y, text, page_size);
@@ -2686,6 +2710,7 @@ fn message_windows(
             frame_on: w.frame_on,
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
             dialogue,
+            al_bhed: page_ab,
         };
         msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
     }

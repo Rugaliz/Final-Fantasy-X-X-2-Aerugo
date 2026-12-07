@@ -187,6 +187,75 @@ pub(crate) fn step(bytes: &[u8]) -> usize {
     }
 }
 
+/// An Al Bhed text's letters (a text whose flags carry 0x4000: its +0x10): 906780 swaps each letter not yet known
+/// for its Al Bhed one, from the albheddic table (new_<lang>pc/menu/albheddic.bin, read to 18763e8: four bytes a
+/// letter, +1 the Al Bhed letter, +2 the letter's bit in the known word), the known word being the save's primers
+/// (+0x3d10; [18763e0], which can force none or all, is set only by the remaster's debug tweak screen).
+#[derive(Debug, Clone, Copy)]
+pub struct AlBhed<'a> {
+    pub table: &'a [u8],
+    pub known: u32,
+    /// The remaster's language type (0 Japanese: its own letter range; 9 and 10 Korean / Chinese).
+    pub language_type: Option<u32>,
+    /// Where the bytes hold a macro's text (start..end): macros are drawn and measured as they are
+    /// (TODrawChangeMacro2, 8b6a30), in colour 0x56.
+    pub macros: &'a [std::ops::Range<usize>],
+}
+
+/// What 906780 made of a glyph: not a letter (0), a letter shown in Al Bhed (1), a known letter (2; also anything
+/// once all 26 are known).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlBhedGlyph {
+    Other,
+    Translated,
+    Known,
+}
+
+impl AlBhed<'_> {
+    /// Whether byte `at` is in a macro's text.
+    fn in_macro(&self, at: usize) -> bool {
+        self.macros.iter().any(|r| r.contains(&at))
+    }
+
+    /// 906780 on the glyph at `bytes`: the bytes to draw and what it was. The draws give 0x60 to Other and
+    /// Translated, 0x56 to Known.
+    pub fn glyph(&self, bytes: &[u8]) -> (Vec<u8>, AlBhedGlyph) {
+        let b = bytes.first().copied().unwrap_or(0);
+        let end = if self.known == 0x3ff_ffff { AlBhedGlyph::Known } else { AlBhedGlyph::Other };
+        let letter = |k: usize| match (self.table.get(4 * k + 1), self.table.get(4 * k + 2)) {
+            (Some(&sub), Some(&bit)) if self.known & (1 << (bit & 31)) == 0 => {
+                (vec![sub], AlBhedGlyph::Translated)
+            }
+            _ => (vec![b], AlBhedGlyph::Known),
+        };
+        match self.language_type.unwrap_or(0) {
+            0 => {
+                if b > 0xae {
+                    return (vec![b], AlBhedGlyph::Other);
+                }
+                if (0x5f..0xaf).contains(&b) {
+                    return letter(usize::from(b - 0x5f));
+                }
+                let out = if b < 0x30 { vec![b, bytes.get(1).copied().unwrap_or(0)] } else { vec![b] };
+                (out, end)
+            }
+            9 | 10 => {
+                static KR: std::sync::Once = std::sync::Once::new();
+                KR.call_once(|| {
+                    log::error!("GAP: Korean / Chinese Al Bhed letters (906780's two-byte path, 9066f0) are not ported")
+                });
+                (bytes[..step(bytes).max(1).min(bytes.len())].to_vec(), AlBhedGlyph::Other)
+            }
+            _ => {
+                if (0x50..0x6a).contains(&b) || (0x70..0x8a).contains(&b) {
+                    return letter(usize::from(b - 0x50));
+                }
+                (vec![b], end)
+            }
+        }
+    }
+}
+
 /// _TOGetMessageWH (8b9650) over `bytes` (their end reads as the text's end): the widest line, the height (16 a
 /// line, the tallest page, plus 2) and the offset past where it stopped. `stop` is the flags' low nibble: 0 runs
 /// to the end, 3 stops past the first line break (03), any other stops at the first page break. Size type 3 lines
@@ -200,6 +269,7 @@ fn message_wh(
     kind: TextKind,
     wide: f32,
     stop: u16,
+    al_bhed: Option<(&AlBhed<'_>, usize)>,
 ) -> (f32, i32, usize) {
     let mut wider = kind.size_type == 3;
     let (mut widest, mut line, mut tallest, mut height) = (0f32, 0f32, 0i32, LINE as i32);
@@ -252,7 +322,12 @@ fn message_wh(
             },
             0x0b => line += button_advance(bytes.get(i + 1)) + if kind.full_size() { 0.5 } else { 0.0 },
             _ => {
-                if let Some((index, _)) = glyph(&bytes[i..]) {
+                // An Al Bhed text is measured by the letters it shows (not its macros').
+                let shown = match al_bhed {
+                    Some((ab, origin)) if !ab.in_macro(origin + i) => Some(ab.glyph(&bytes[i..]).0),
+                    _ => None,
+                };
+                if let Some((index, _)) = glyph(shown.as_deref().unwrap_or(&bytes[i..])) {
                     line += m.advance(font.width(index).unwrap_or(0.0), kind.scale()) * wide;
                 }
             }
@@ -268,14 +343,28 @@ fn wide_of(m: &Metrics, frame_type: usize) -> f32 {
 
 /// The text's size (8de210, the text types 0 and 1): the widest line of the whole text (whole units) and its
 /// tallest page.
-pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type: usize) -> (i32, i32) {
-    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 0);
+pub fn measure(
+    bytes: &[u8],
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    frame_type: usize,
+    al_bhed: Option<&AlBhed<'_>>,
+) -> (i32, i32) {
+    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 0, al_bhed.map(|a| (a, 0)));
     (w as i32, h)
 }
 
 /// A page's size (8de370): its widest line and its height.
-pub fn measure_page(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type: usize) -> (i32, i32) {
-    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 1);
+pub fn measure_page(
+    bytes: &[u8],
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    frame_type: usize,
+    al_bhed: Option<&AlBhed<'_>>,
+) -> (i32, i32) {
+    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 1, al_bhed.map(|a| (a, 0)));
     (w as i32, h)
 }
 
@@ -294,8 +383,6 @@ pub struct Dialogue<'a> {
     pub language_type: Option<u32>,
     /// The event (0xd4 and 0x15b have their own line steps and macro places).
     pub event: u16,
-    /// An Al Bhed subtitle (the text's +0x10 is 0x4000): its letters go through the known letters (906780).
-    pub al_bhed: bool,
 }
 
 impl Dialogue<'_> {
@@ -342,18 +429,19 @@ pub fn measure_dialogue(
     kind: TextKind,
     frame_type: usize,
     d: &Dialogue<'_>,
+    al_bhed: Option<&AlBhed<'_>>,
 ) -> (i32, i32) {
     let wide = wide_of(m, frame_type);
     let (mut w, mut h, mut at) = (0i32, 0i32, 0usize);
     loop {
-        let (name, _, next) = message_wh(&bytes[at..], font, m, kind, wide, 3);
+        let (name, _, next) = message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)));
         at += next;
         let lead = if d.names {
             (if name > 0.0 { name + d.separator_width(font, m, kind) } else { name }) as i32
         } else {
             0
         };
-        let (text, text_h, next) = message_wh(&bytes[at..], font, m, kind, wide, 3);
+        let (text, text_h, next) = message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)));
         at += next;
         let sum = f64::from(text) + f64::from(lead);
         if f64::from(w) < sum {
@@ -375,10 +463,11 @@ pub fn measure_dialogue_page(
     kind: TextKind,
     frame_type: usize,
     d: &Dialogue<'_>,
+    al_bhed: Option<&AlBhed<'_>>,
 ) -> (i32, i32) {
     let wide = wide_of(m, frame_type);
-    let (name, _, next) = message_wh(bytes, font, m, kind, wide, 3);
-    let (text, h, _) = message_wh(&bytes[next..], font, m, kind, wide, 3);
+    let (name, _, next) = message_wh(bytes, font, m, kind, wide, 3, al_bhed.map(|a| (a, 0)));
+    let (text, h, _) = message_wh(&bytes[next..], font, m, kind, wide, 3, al_bhed.map(|a| (a, next)));
     if !d.names {
         return (text as i32, h);
     }
@@ -572,6 +661,8 @@ pub struct WindowDraw<'a> {
     pub frame_t: i16,
     /// The dialogue layouts' speaker line (text types 2 and 3).
     pub dialogue: Option<Dialogue<'a>>,
+    /// An Al Bhed text's letters (its macros' places in `bytes`).
+    pub al_bhed: Option<AlBhed<'a>>,
 }
 
 /// One glyph of a window's text at the pen (`x`, `y`): its shadow (full sizes: an outline of ten) and its face, in
@@ -659,14 +750,6 @@ pub fn draw(
     // speaker's line has anything to count (+0x24, 8b8140 up to the first byte of 3 or less).
     let (mut line, mut indent) = (0usize, tx);
     let named = w.bytes.iter().position(|&b| b <= 3).is_some_and(|end| line_count(&w.bytes[..end]) > 0);
-    if w.dialogue.is_some_and(|d| d.al_bhed) {
-        static AL_BHED: std::sync::Once = std::sync::Once::new();
-        AL_BHED.call_once(|| {
-            log::error!(
-                "GAP: an Al Bhed subtitle's letters (8dee00 → 906780, the known letters) are drawn as written"
-            )
-        });
-    }
     let mut i = 0;
     while i < w.bytes.len() {
         let b = w.bytes[i];
@@ -777,7 +860,25 @@ pub fn draw(
                 }
             }
             _ => {
-                if let Some((index, _)) = glyph(&w.bytes[i..])
+                // An Al Bhed text (8dee00 / 8dea40 case 4): a dialogue's name line keeps its letters in colour 0;
+                // a macro's text keeps them, from its start in 0x56; other letters go through 906780, in 0x60 (in
+                // Al Bhed, or not a letter) or 0x56 (known).
+                let mut shown: Option<Vec<u8>> = None;
+                if let Some(ab) = &w.al_bhed {
+                    let name_line = w.dialogue.is_some() && line == 0;
+                    if ab.in_macro(i) {
+                        if !name_line && ab.macros.iter().any(|r| r.start == i) {
+                            color = 0x56;
+                        }
+                    } else if name_line {
+                        color = 0;
+                    } else {
+                        let (out, kind) = ab.glyph(&w.bytes[i..]);
+                        color = if kind == AlBhedGlyph::Known { 0x56 } else { 0x60 };
+                        shown = Some(out);
+                    }
+                }
+                if let Some((index, _)) = glyph(shown.as_deref().unwrap_or(&w.bytes[i..]))
                     && drawn < w.shown
                 {
                     drawn += 1;
@@ -831,7 +932,7 @@ mod tests {
         ];
         let f = font();
         let m = Metrics::new(1920, 1080);
-        let (w, h) = measure(&text, &f, &m, TextKind::from_flags(0), 0);
+        let (w, h) = measure(&text, &f, &m, TextKind::from_flags(0), 0, None);
         assert_eq!(h, 34);
         let expect: f32 = [0x52u8, 0x70, 0x7d, 0x72, 0x74, 0x7b]
             .iter()
@@ -859,6 +960,7 @@ mod tests {
                 frame_t: 0x1000,
                 time: 0.0,
                 dialogue: None,
+                al_bhed: None,
             },
             false,
             Default::default(),
@@ -912,7 +1014,7 @@ mod tests {
         let f = font();
         let m = Metrics::new(1920, 1080);
         let kind = TextKind::from_flags(0x2000);
-        let (w, h) = measure(&text, &f, &m, kind, 1);
+        let (w, h) = measure(&text, &f, &m, kind, 1, None);
         let mut p = place(&m, 1, 2, 455, 199, w, h);
         place_title_choice(&mut p, false);
         assert_eq!(p.text[..2], [352.0, 210.0]);
@@ -930,6 +1032,7 @@ mod tests {
                 frame_on: true,
                 frame_t: 0x1000,
                 dialogue: None,
+                al_bhed: None,
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             let q = c.draws.last().unwrap().quads[0];
@@ -963,6 +1066,7 @@ mod tests {
                 frame_t: 0x1000,
                 time: 0.0,
                 dialogue: None,
+                al_bhed: None,
             },
             false,
             Default::default(),
@@ -980,8 +1084,8 @@ mod tests {
         let f = font();
         let m = Metrics::new(1920, 1080);
         let kind = TextKind::from_flags(0);
-        let (with, _) = measure(&text, &f, &m, kind, 3);
-        let (without, _) = measure(&[0x62, 0x62], &f, &m, kind, 3);
+        let (with, _) = measure(&text, &f, &m, kind, 3, None);
+        let (without, _) = measure(&[0x62, 0x62], &f, &m, kind, 3, None);
         assert_eq!(with - without, 10);
         let p = place(&m, 0, 0, 100, 100, with, 18);
         let mut c = Canvas::new();
@@ -997,6 +1101,7 @@ mod tests {
             frame_t: 0x1000,
             time: 0.0,
             dialogue: None,
+            al_bhed: None,
         };
         draw(&mut c, &f, &m, &window, false, Default::default());
         let keys: Vec<_> = c.draws.iter().filter(|d| d.image == Some(Image::KeyboardIcon)).collect();
@@ -1028,13 +1133,12 @@ mod tests {
             bytes.iter().map(|&b| m.advance(f.width(u32::from(b - 0x30)).unwrap(), kind.scale()) * wide).sum()
         };
         let wide = m.widescreen_scale();
-        let d =
-            Dialogue { names: true, separator: &separator, language_type: Some(1), event: 0, al_bhed: false };
+        let d = Dialogue { names: true, separator: &separator, language_type: Some(1), event: 0 };
         let sep = width(&[0x4a], 1.0);
-        let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d);
+        let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d, None);
         let expect = (width(&words, wide) as f64 + f64::from((width(&name, wide) + sep) as i32)) as i32;
         assert_eq!((w, h), (expect, 18));
-        let (pw, ph) = measure_dialogue_page(&text, &f, &m, kind, 1, &d);
+        let (pw, ph) = measure_dialogue_page(&text, &f, &m, kind, 1, &d, None);
         assert_eq!((pw, ph), ((width(&words, wide) as i32 as f32 + width(&name, wide) + sep) as i32, 18));
         let p = place_page(&m, 1, 4, 256, 448, (w, h), (pw, ph));
         let draw_with = |d: Dialogue<'_>| {
@@ -1051,6 +1155,7 @@ mod tests {
                 frame_on: true,
                 frame_t: 0x1000,
                 dialogue: Some(d),
+                al_bhed: None,
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             // The face pass's glyph quads: their left edges and tops.
@@ -1072,5 +1177,22 @@ mod tests {
         let off = draw_with(Dialogue { names: false, ..d });
         assert_eq!(off.len(), words.len());
         assert!((off[0].0 - on[0].0).abs() < 1e-3 && (off[0].1 - on[0].1).abs() < 1e-3);
+    }
+
+    /// 906780 (Western): a letter whose primer is not known shows its Al Bhed letter, a known one stays (Known),
+    /// anything else stays (Other, or Known once all 26 are known).
+    #[test]
+    fn al_bhed_letters() {
+        // A → Y (bit 0), B → P (bit 1), a → y (bit 0).
+        let mut table = vec![0u8; 240];
+        table[..8].copy_from_slice(&[0x50, 0x68, 0, 0, 0x51, 0x5f, 1, 0]);
+        table[4 * 0x20..4 * 0x20 + 4].copy_from_slice(&[0x70, 0x88, 0, 0]);
+        let ab = |known| AlBhed { table: &table, known, language_type: Some(1), macros: &[] };
+        assert_eq!(ab(0).glyph(&[0x50]), (vec![0x68], AlBhedGlyph::Translated));
+        assert_eq!(ab(0).glyph(&[0x70]), (vec![0x88], AlBhedGlyph::Translated));
+        assert_eq!(ab(1).glyph(&[0x50]), (vec![0x50], AlBhedGlyph::Known));
+        assert_eq!(ab(1).glyph(&[0x51]), (vec![0x5f], AlBhedGlyph::Translated));
+        assert_eq!(ab(0).glyph(&[0x3a]), (vec![0x3a], AlBhedGlyph::Other));
+        assert_eq!(ab(0x3ff_ffff).glyph(&[0x3a]), (vec![0x3a], AlBhedGlyph::Known));
     }
 }

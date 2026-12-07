@@ -591,18 +591,21 @@ impl Machine {
         self.weapon_slots.iter().position(|&s| s == slot)
     }
 
-    /// op_et_weapon_init: the ET data of slot `slot`'s weapon into the first free of four places, its main script
-    /// started in instance 0.
+    /// MsEffectWeaponInit → op_et_weapon_init (7fcb60): the ET data of slot `slot`'s weapon into the first free of
+    /// four places (DAT 0119fea0: its counters, glow and slot), its main script started in instance 0. The data
+    /// itself stays the record's (+0x4c, MsCDreadWeapon) with or without a place: the record's looks bind to it
+    /// (MsSetChrEffect → op_et_bindeff → 7fd7f0 takes it into one of the instance's 16 file slots then), so it
+    /// is kept in the space either way ([`Machine::record_file`]).
     pub fn weapon_init(&mut self, slot: u8, data: &[u8]) {
         let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
         if self.weapon_files.contains(&file) {
             return;
         }
-        let Some(k) = self.weapon_files.iter().position(|&f| f == 0) else { return };
         let Some(e) = self.eternal.as_mut() else { return };
         e.space.regions.retain(|r| r.base != file);
         e.space.regions.push(crate::ppp::Region { base: file, bytes: data.to_vec() });
         crate::ppp::relocate::oef2_set(&mut e.space, file);
+        let Some(k) = self.weapon_files.iter().position(|&f| f == 0) else { return };
         self.weapon_files[k] = file;
         self.weapon_counters[k] = 0;
         self.weapon_glow[k] = 0;
@@ -610,10 +613,18 @@ impl Machine {
         self.unit_from_file(file, 0, 0, u32::MAX, None);
     }
 
-    /// That data let go.
+    /// That data let go (with or without a place).
     pub fn weapon_free(&mut self, slot: u8) {
         let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
-        let Some(k) = self.weapon_files.iter().position(|&f| f == file) else { return };
+        let Some(k) = self.weapon_files.iter().position(|&f| f == file) else {
+            if self.weapon_data(file) {
+                self.unit_free(file);
+                if let Some(e) = self.eternal.as_mut() {
+                    e.space.regions.retain(|r| r.base != file);
+                }
+            }
+            return;
+        };
         self.unit_free(file);
         self.weapon_files[k] = 0;
         self.weapon_counters[k] = 0;
@@ -621,10 +632,16 @@ impl Machine {
         self.weapon_slots[k] = 0xff;
     }
 
-    /// The ET data a record's bind effects come from: its weapon's, else its body's own.
+    /// Whether a weapon's ET data is in the space (placed or not).
+    fn weapon_data(&self, file: u32) -> bool {
+        self.eternal.as_ref().is_some_and(|e| e.space.regions.iter().any(|r| r.base == file))
+    }
+
+    /// The ET data a record's bind effects come from (its +0x4c): its weapon's (placed among the four or not),
+    /// else its body's own.
     pub fn record_file(&self, slot: u8, chr: u32) -> u32 {
         let file = super::eternal::WEAPON_FILES + u32::from(slot) * 0x10_0000;
-        if self.weapon_files.contains(&file) {
+        if self.weapon_files.contains(&file) || self.weapon_data(file) {
             return file;
         }
         usize::try_from(self.status.find(chr)).map_or(0, |i| self.status.file(i))

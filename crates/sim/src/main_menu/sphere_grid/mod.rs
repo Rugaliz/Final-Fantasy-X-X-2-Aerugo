@@ -722,6 +722,7 @@ impl SphereGrid {
                             &crate::msgwin::Metrics::new(1920, 1080),
                             crate::msgwin::TextKind::from_flags(0),
                             0,
+                            None,
                         )
                         .0,
                     ),

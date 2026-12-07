@@ -24,6 +24,9 @@ pub const SAVE: u32 = 0x7000_0000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextSpace {
     pub macrodic: Option<Arc<[u8]>>,
+    /// The Al Bhed letters (`new_<lang>pc/menu/albheddic.bin`, TKMallocAndReadMenuMessage("albheddic") to
+    /// 18763e8): four bytes a letter, +1 its Al Bhed letter, +2 its bit in the known word.
+    pub albheddic: Option<Arc<[u8]>>,
     /// The special-code dictionary (`menu/spcodedic.bin`, TOInit: [25d16c4]): u16 offsets to its texts, the
     /// {12:50+} macros.
     pub spcodedic: Option<Arc<[u8]>>,

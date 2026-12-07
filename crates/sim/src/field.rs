@@ -3615,6 +3615,16 @@ impl Event {
             .and_then(|t| t.path(special_set, 6))
             .and_then(|p| vfs.read(&p).ok())
             .map(Into::into);
+        state.texts.albheddic = vfs
+            .read(&format!("ffx_ps2/ffx/master/new_{}pc/menu/albheddic.bin", lang.master_code()))
+            .ok()
+            .map(Into::into);
+        if state.texts.albheddic.is_none() {
+            log::error!(
+                "GAP: new_{}pc/menu/albheddic.bin (the Al Bhed letters) does not read",
+                lang.master_code()
+            );
+        }
         if state.texts.spcodedic.is_none() {
             log::error!(
                 "GAP: menu/spcodedic.bin (the {{12:50+}} macros, the subtitles' name separator) does not read"
