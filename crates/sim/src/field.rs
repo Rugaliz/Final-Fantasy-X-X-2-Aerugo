@@ -288,6 +288,8 @@ pub struct Actor {
     pub radius: Option<f32>,
     /// The model's own collision radius (from its PS2 character data, once loaded).
     pub model_radius: Option<f32>,
+    /// The origin matrix an effect gives the body (Ch_SetOrgMatrix, chr +0x10c): it is drawn by that matrix.
+    pub org: Option<crate::chr::elements::Mat>,
     /// The heading a move goes along (scripts set and read it).
     pub move_heading: f32,
     /// The worker's first pass of this tick is over (its moves and turns have had their update).
@@ -401,6 +403,7 @@ impl Default for Actor {
             flags: 0,
             radius: None,
             model_radius: None,
+            org: None,
             move_heading: 0.0,
             first_pass_done: false,
             started_late: false,
@@ -1883,7 +1886,7 @@ impl FieldState {
             player: self.actors[w].player.as_ref(),
             draw_offset: self.actors[w].draw_offset,
             last: self.chr_frames[w].clone(),
-            org: None,
+            org: self.actors[w].org,
         };
         let (face_frame, frame) = batch_body(body, &world, &mut self.crt_rand);
         self.chrs[w] = ch;

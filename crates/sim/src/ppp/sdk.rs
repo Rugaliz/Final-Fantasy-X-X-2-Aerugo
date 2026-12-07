@@ -263,6 +263,28 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("camera_distance");
         Default::default()
     }
+    /// cam_active_handle (7bd300): the handle of a camera record's active sub-camera (0 when it is suspended or
+    /// held).
+    fn camera_active(&self, record: u32) -> u32 {
+        let _ = record;
+        outside_battle("camera_active");
+        Default::default()
+    }
+    /// Ch_MotionSetHokan (82afb0, slot 0xa78): the frames a body's next motion blends over (+0x73a); 0 also
+    /// blends every channel again.
+    fn chr_motion_blend(&mut self, handle: u32, frames: i32) {
+        let _ = (handle, frames);
+        outside_battle("chr_motion_blend");
+    }
+    /// TkSetMapGroupDrawStatus (908960, slot 0x8b4) / 90a2b0 (slot 0x8c0): the map groups drawn (a bit each).
+    fn map_groups(&self) -> u32 {
+        outside_battle("map_groups");
+        Default::default()
+    }
+    fn set_map_groups(&mut self, v: u32) {
+        let _ = v;
+        outside_battle("set_map_groups");
+    }
     /// 7bbb10(focus, eye, distance, roll): the effect's own view on.
     fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32) {
         outside_battle("effect_view");

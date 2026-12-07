@@ -229,4 +229,91 @@ impl EffectApi for FieldEngine<'_> {
     fn motion_clock(&self, handle: u32) -> i32 {
         self.body(handle).map_or(0, |c| c.i32(0x740))
     }
+    fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
+        self.st.cam.set_vec(handle, side, v);
+    }
+    fn camera_set_roll(&mut self, handle: u32, roll: f32) {
+        self.st.cam.set_roll(handle, roll);
+    }
+    fn camera_set_distance(&mut self, handle: u32, distance: f32) {
+        self.st.cam.set_screen_distance(handle, distance);
+    }
+    fn camera_shown(&self, side: u32) -> [f32; 3] {
+        self.st.cam.shown_output(side)
+    }
+    fn camera_active(&self, record: u32) -> u32 {
+        self.st.cam.active_handle(record)
+    }
+    fn body_scale(&self, handle: u32) -> [f32; 3] {
+        self.body(handle).map_or([0.0; 3], |c| [c.f32(0x5c), c.f32(0x60), c.f32(0x64)])
+    }
+    fn set_body_scale(&mut self, handle: u32, mask: u32, v: [f32; 3]) {
+        if let Some(c) = self.body_mut(handle) {
+            for (k, x) in v.iter().enumerate() {
+                if mask >> k & 1 != 0 {
+                    c.set_f32(0x5c + 4 * k as u32, *x);
+                }
+            }
+        }
+    }
+    fn data_scale(&self, handle: u32) -> f32 {
+        // Ch_GetDataScale (82ab60): the model's size (its info block's +0x30).
+        let model =
+            (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get(w)).and_then(|a| a.model);
+        model.and_then(|m| self.st.model_optpos.get(&m).cloned().flatten()).map_or(1.0, |o| o.size)
+    }
+    fn set_chr_clip(&mut self, handle: u32, on: bool) {
+        if let Some(c) = self.body_mut(handle) {
+            let f = c.u32(crate::chr::FLAGS);
+            c.set_u32(crate::chr::FLAGS, f & !0x800 | u32::from(on) << 11);
+        }
+    }
+    fn chr_hold(&mut self, handle: u32, on: bool) -> bool {
+        // 82ba30(handle, on, 1) (0xa7c's map exception is a battle's: 782970 is 0 in the field).
+        let Some(c) = self.body_mut(handle) else { return false };
+        let held = c.u8(0x180);
+        if on {
+            c.set_u8(0x180, held | 1);
+        } else {
+            let v = c.u32(0x820) | 4;
+            c.set_u32(0x820, v);
+            c.set_u8(0x180, held & !1);
+        }
+        held & 1 != 0
+    }
+    fn chr_motion_blend(&mut self, handle: u32, frames: i32) {
+        if let Some(c) = self.body_mut(handle) {
+            let f = c.u32(crate::chr::FLAGS) & !0x1_0000;
+            c.set_u32(crate::chr::FLAGS, f);
+        }
+        let w = (handle as usize).wrapping_sub(1);
+        if let Some(p) = self.st.actors.get_mut(w).and_then(|a| a.player.as_mut()) {
+            p.blend = frames as i16;
+            if frames == 0 {
+                p.unblend();
+            }
+        }
+    }
+    fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {
+        let w = (handle as usize).wrapping_sub(1);
+        if let Some(a) = self.st.actors.get_mut(w) {
+            a.org = m;
+        }
+    }
+    fn chr_org(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        let w = (handle as usize).checked_sub(1)?;
+        self.st.actors.get(w)?.org
+    }
+    fn element_place(&self, handle: u32, element: u32) -> Option<[f32; 3]> {
+        let w = (handle as usize).checked_sub(1)?;
+        let m = self.st.body_element_matrix(w, element as i32)?;
+        Some([m[12], m[13], m[14]])
+    }
+    fn map_groups(&self) -> u32 {
+        // DAT 18ded0c: a bit per group drawn (Aerugo keeps the groups not drawn).
+        !self.st.hidden_map_groups
+    }
+    fn set_map_groups(&mut self, v: u32) {
+        self.st.hidden_map_groups = !v;
+    }
 }

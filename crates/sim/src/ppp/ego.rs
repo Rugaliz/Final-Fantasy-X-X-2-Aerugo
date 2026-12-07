@@ -46,6 +46,9 @@ pub enum Class {
     CirPos,
     Ctrl,
     DttTail,
+    /// The screen blurs some summon files draw ("Egd": the draw classes; their GS packets are the renderer's).
+    EgdBlur,
+    EgdBlur2,
     FixMat,
     Flash,
     G,
@@ -223,13 +226,20 @@ pub enum Dll {
     Task,
     /// 0178: the attacker turns to the first target, plays its motion 0xb2 and throws a model at it.
     Throw,
+    /// 0042 (Luca, an event effect): a body carried up out of the ground before the actor on the effect's own
+    /// matrix, four models trailing about it, the camera driven by the effect's script.
+    RisingSummon,
 }
 
 /// The ported files.
 pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
-    let file = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
+    let file = match magic {
+        42 => super::ego_files::RISING_FILE,
+        _ => super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
+    };
     let dll = match magic {
+        42 => Dll::RisingSummon,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 => Dll::Throw,
@@ -271,11 +281,13 @@ pub struct Ego {
     pub gaps: Vec<String>,
     /// The particle group the start bound.
     pub group: u32,
+    /// The bodies an origin matrix of the file's memory draws (Ch_SetOrgMatrix's pointer): body, matrix.
+    pub orgs: Vec<(u32, u32)>,
 }
 
 impl Ego {
     pub fn new(layout: EgoLayout) -> Ego {
-        Ego { layout, gaps: Vec::new(), group: 0 }
+        Ego { layout, gaps: Vec::new(), group: 0, orgs: Vec::new() }
     }
 }
 
@@ -712,6 +724,22 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             Class::StdMat => self.std_mat(w, 1.0, 1.0),
+            Class::CamMat => {
+                self.std_mat(w, 1.0, 1.0);
+                if w.ran {
+                    self.cam_mat(n, w.frame);
+                }
+            }
+            Class::VecStk => {
+                if self.children_first(w) {
+                    let src = self.u32(n + 0x38);
+                    self.run_node(src, w.frame);
+                    if let Some(slot) = self.vec_stk_push(n, 1) {
+                        let v = self.vec(src + node::VALUE);
+                        self.set_vec(slot, v);
+                    }
+                }
+            }
             Class::ChrMat => self.std_mat(w, 0.001, 1000.0),
             Class::BoneMat => self.bone_mat(w),
             Class::BonePos => {
@@ -783,12 +811,106 @@ impl Ctx<'_, '_, '_> {
                     self.gap("EgoOmd: a model drawn through the VFX renderer (0xc14 / 0xccc / 0xcd0)");
                 }
             }
+            Class::EgdBlur => {
+                if self.children_first(w) && self.u8(w.node + 0x1c) != 0 {
+                    self.gap("EgdBlur: the screen blur's GS packets (0x3d4 / 0x914) are not drawn");
+                }
+            }
+            Class::EgdBlur2 => {
+                if self.children_first(w) {
+                    self.gap("EgdBlur2: the radial screen blur's GS packets (100016c0) are not drawn");
+                }
+            }
+            Class::DttTail => {
+                if self.children_first(w) {
+                    self.gap(
+                        "EgoDttTail: a vector stack's trail drawn as GS packets (10004c90) is not drawn",
+                    );
+                }
+            }
             Class::Bs2 | Class::ListTag => self.gap("a run of a class without one"),
             other => {
                 self.gap(&format!("class Ego{other:?} is not ported"));
                 self.children_first(w);
             }
         }
+    }
+
+    /// EgoCamMat's run after its matrix (10003b30): its focus and eye values run (+0x164, +0x168), then their
+    /// matrices (+0x15c, +0x160); the eye (side 1) is the eye matrix's world · the eye value; the focus (side
+    /// 0, kept at +0x14c) moves by +0x16c of the way toward the focus matrix's world · the focus value (flag
+    /// +0x178 bit 0: the eye plus this matrix's world · (0, 0, +0x174)); both set on the camera handle +0x170
+    /// (cam_set_vec).
+    fn cam_mat(&mut self, n: u32, frame: u8) {
+        let (focus_mat, eye_mat) = (self.u32(n + 0x15c), self.u32(n + 0x160));
+        let (focus_v, eye_v) = (self.u32(n + 0x164), self.u32(n + 0x168));
+        self.run_node(focus_v, frame);
+        self.run_node(eye_v, frame);
+        self.run_node(focus_mat, frame);
+        self.run_node(eye_mat, frame);
+        let eye = apply4(&self.mat(eye_mat + mat::WORLD), self.vec(eye_v + node::VALUE));
+        let cam = self.u32(n + 0x170);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.camera_set_vec(cam, 1, eye);
+        }
+        let aim = if self.u8(n + 0x178) & 1 == 0 {
+            apply4(&self.mat(focus_mat + mat::WORLD), self.vec(focus_v + node::VALUE))
+        } else {
+            let ahead = apply4(&self.mat(n + mat::WORLD), [0.0, 0.0, self.f32(n + 0x174), 1.0]);
+            add4(eye, ahead)
+        };
+        let at = self.vec(n + 0x14c);
+        let d = scale4(sub4(aim, at), self.f32(n + 0x16c));
+        let at = add4(at, d);
+        self.set_vec(n + 0x14c, at);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.camera_set_vec(cam, 0, at);
+        }
+    }
+
+    /// A vector stack's push of `count` entries (100019c0; EgoVecStk: +0x1c its capacity, +0x1e an entry's
+    /// size, +0x20 its buffer, +0x30 the next entry, +0x32 the entries kept, +0x34 the oldest; +0x24 / +0x2c
+    /// and +0x28 / +0x2e the kept entries as two runs, the second from the buffer's start when they wrap): where
+    /// the first new entry goes. None (nothing written) for a stack smaller than the count.
+    pub fn vec_stk_push(&mut self, n: u32, count: u16) -> Option<u32> {
+        let cap = self.u16(n + 0x1c);
+        let size = u32::from(self.u16(n + 0x1e));
+        let buffer = self.u32(n + 0x20);
+        if cap < count {
+            self.gap("a vector stack smaller than its push (100019c0 leaves the entry unset)");
+            return None;
+        }
+        let at = self.u16(n + 0x30);
+        let end = count + at;
+        let slot = u32::from(at) * size + buffer;
+        if cap < end {
+            self.set_u16(n + 0x30, end - cap);
+        } else if end == cap {
+            self.set_u16(n + 0x30, 0);
+        } else {
+            self.set_u16(n + 0x30, end);
+        }
+        let kept = self.u16(n + 0x32);
+        if kept < cap {
+            let k = count + kept;
+            self.set_u16(n + 0x32, k.min(cap));
+        } else {
+            let next = self.u16(n + 0x30);
+            self.set_u16(n + 0x34, next);
+        }
+        let (oldest, kept) = (self.u16(n + 0x34), self.u16(n + 0x32));
+        self.set_u32(n + 0x24, u32::from(oldest) * size + buffer);
+        if cap < oldest.wrapping_add(kept) {
+            let first = cap.wrapping_sub(oldest);
+            self.set_u16(n + 0x2c, first);
+            self.set_u16(n + 0x2e, kept.wrapping_sub(first));
+            self.set_u32(n + 0x28, buffer);
+        } else {
+            self.set_u16(n + 0x2c, kept);
+            self.set_u16(n + 0x2e, 0);
+            self.set_u32(n + 0x28, size * u32::from(kept) + buffer);
+        }
+        Some(slot)
     }
 
     /// The frames are held (the engine's frames not running: 0x3f4 0).
@@ -1222,8 +1344,8 @@ impl Ctx<'_, '_, '_> {
         let h = if flags & 1 == 0 {
             self.h.api.as_deref().map_or(0, |x| x.chr_handle(slot as u8))
         } else {
-            self.gap("0x674 (86ae90): an actor's character");
-            0
+            // 0x674 (86ae90): the actor's worker's body.
+            self.h.api.as_deref().map_or(0, |x| x.actor_handle(slot as i32))
         };
         self.set_u32(n + 0x54, h);
         let s = self.h.api.as_deref().map_or([0.0; 3], |x| x.body_scale(h));
@@ -1252,6 +1374,7 @@ impl Ctx<'_, '_, '_> {
         }
         if flags & 0x10 != 0 {
             api.set_org(h, None);
+            self.eg.orgs.retain(|o| o.0 != h);
         }
         api.set_body_scale(h, 7, s);
         api.set_chr_facing(h, facing);
@@ -1280,8 +1403,8 @@ impl Ctx<'_, '_, '_> {
         }
         if flags & 0x100 != 0 {
             let ended = if monster {
-                self.gap("0x50 Ch_GetWaitMotion");
-                0
+                // 0x50 Ch_GetWaitMotion(body): the actor's branch runs while its body waits on a motion.
+                self.h.api.as_deref().map_or(0, |x| x.wait_motion(h))
             } else {
                 self.h.api.as_deref().map_or(0, |x| x.motion_check(slot))
             };
@@ -1298,7 +1421,11 @@ impl Ctx<'_, '_, '_> {
                         api.effect_motion(slot, m);
                     }
                 } else {
-                    self.gap("0x90 chr_set_motion");
+                    // 0x90 chr_set_motion(body, +0x60).
+                    let m = self.u32(n + 0x60);
+                    if let Some(api) = self.h.api.as_deref_mut() {
+                        api.chr_set_motion(h, m);
+                    }
                 }
             }
         }
@@ -1834,21 +1961,24 @@ impl Effect {
             Dll::Fire | Dll::Strike => super::ego_files::fire_start(&mut c, id),
             Dll::Task => super::ego_files::task_start(&mut c, id),
             Dll::Throw => super::ego_files::throw_start(&mut c, id),
+            Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
         }
     }
 
     /// The overlay's stop entry (MsEffectFree): nothing in Fire's shape; 0178 ends its two characters.
     pub(super) fn ego_stop(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
-        if c.eg.layout.dll == Dll::Throw {
-            super::ego_files::throw_stop(&mut c);
+        match c.eg.layout.dll {
+            Dll::Throw => super::ego_files::throw_stop(&mut c),
+            Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
+            _ => {}
         }
     }
 
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task => super::ego_files::ready(&mut c, 1),
+            Dll::Fire | Dll::Strike | Dll::Task | Dll::RisingSummon => super::ego_files::ready(&mut c, 1),
             Dll::Throw => super::ego_files::throw_ready(&mut c),
         }
     }
@@ -1857,7 +1987,9 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw => super::ego_files::draw(&mut c),
+            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw | Dll::RisingSummon => {
+                super::ego_files::draw(&mut c)
+            }
         }
     }
 }

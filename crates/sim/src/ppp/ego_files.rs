@@ -173,6 +173,13 @@ impl Ctx<'_, '_, '_> {
             let mut w = W { node: n, frame, ran: false };
             self.run(&mut w);
         }
+        // Ch_SetOrgMatrix keeps a pointer into the file's memory: the bodies read the matrix as it now is.
+        for (body, at) in self.eg.orgs.clone() {
+            let m = self.mat(at);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.set_org(body, Some(m));
+            }
+        }
         if self.u32(f.tag + 0x10) & 1 != 0 && self.u16(f.roots[1] + 0x18) == 0 {
             let id = self.u32(f.id);
             if let Some(api) = self.h.api.as_deref_mut() {
@@ -368,6 +375,13 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     }
     if c.eg.layout.dll == super::ego::Dll::Strike && job == STRIKE_JOB {
         return strike(c, task, data);
+    }
+    if c.eg.layout.dll == super::ego::Dll::RisingSummon {
+        match job {
+            m0042::CAMERA_JOB => return job_rising_camera(c, task),
+            m0042::EVENT_JOB => return job_rising_event(c, task, data),
+            _ => {}
+        }
     }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {
@@ -2430,4 +2444,942 @@ fn job_thrown_0178(c: &mut Ctx, task: u32, o: u32) {
         api.set_damage_all(attacker, -5, 0);
     }
     c.set_u16(o + THROWN_STATE, 2);
+}
+
+/// 0042's globals (its shared code differs from Fire's, so the generator reads none; traced in the private repo's
+/// re/spec/effect-0042.md). Two OEF2s: the particle group's (A) and the sounds', models' and vibrations' (B).
+pub const RISING_FILE: super::ego::EgoFile = super::ego::EgoFile {
+    oef2: 0x1000_ee20,
+    table: 0x1000_e708,
+    env: 0x1011_9034,
+    heap: 0x1011_9070,
+    heap_size: 0x10_0000,
+    group: 0,
+    stream: u32::MAX,
+    tag: 0x1039_9d20,
+    roots: [0x1039_97e0, 0x1039_9d40],
+    parts_mat: 0x1039_9bc0,
+    frame: 0x1039_aeac,
+    held: 0x1011_6404,
+    state: 0x1011_6408,
+    id: 0x1039_9d34,
+    screen: 0x1039_b0c0,
+    view: 0x1039_b080,
+    view_copy: 0x1039_b100,
+    fog: 0x1039_b170,
+    light: 0x1039_b140,
+    lights: [0x1039_b140, 0x1039_b150, 0x1039_b160],
+    parts_place: 0x1039_9800,
+    parts_angles: 0x1039_a3e0,
+    parts_scale: 0x1039_98c0,
+    attacker: 0,
+    target_count: 0,
+    targets: 0,
+    places: 0,
+    ground: 0,
+    task: 0,
+    job: 0,
+};
+
+mod m0042 {
+    /// OEF2 B: the sounds, the models (kind 4) and the vibrations (kind 5).
+    pub const OEF2_B: u32 = 0x100e_3e50;
+    /// The actor's character (actor 0x14) and the one carried up (actor 0x15); their bodies (+0x54).
+    pub const ACTOR: u32 = 0x1039_99c0;
+    pub const CARRIED: u32 = 0x1039_9a58;
+    /// The actor's place as the start read it (a plain vector).
+    pub const PLACE_KEPT: u32 = 0x1039_9e40;
+    /// 600 below the actor; the actor's place; its matrix.
+    pub const BELOW: u32 = 0x1039_a360;
+    pub const ACTOR_PLACE: u32 = 0x1039_97a0;
+    pub const ACTOR_MAT: u32 = 0x1039_a0a0;
+    /// The actor's place, scale (w its model size / 1000), facing and their matrix; the point on its element 0x6b.
+    pub const PLACE2: u32 = 0x1039_ae00;
+    pub const SCALE2: u32 = 0x1039_ae40;
+    pub const ANGLES2: u32 = 0x1039_ae80;
+    pub const MAT2: u32 = 0x1039_aca0;
+    pub const BONE: u32 = 0x1039_b020;
+    /// The facing and its matrix; the rising body's spin, scale, rise (and its sum with `BELOW`) and matrix.
+    pub const FACING: u32 = 0x1039_9720;
+    pub const FACING_MAT: u32 = 0x1039_9f40;
+    pub const SPIN: u32 = 0x1039_9760;
+    pub const BODY_SCALE: u32 = 0x1039_9980;
+    pub const RISE: u32 = 0x1039_a3a0;
+    pub const RISE_SUM: u32 = 0x1039_9680;
+    pub const RISE_MAT: u32 = 0x1039_a200;
+    /// The camera task (its data is itself) and its job; its nodes; the camera script's state.
+    pub const CAMERA_TASK: u32 = 0x1039_90e0;
+    pub const CAMERA_JOB: u32 = 0x1000_85b0;
+    pub const CAMERA_STATE: u32 = 0x1039_97fc;
+    pub const CAM_ANGLES: u32 = 0x1039_93a4;
+    pub const CAM_EYE_MAT: u32 = 0x1039_9258;
+    pub const CAM_EYE: u32 = 0x1039_93fc;
+    pub const CAM_FOCUS: u32 = 0x1039_9428;
+    pub const CAM: u32 = 0x1039_9480;
+    pub const BLUR: u32 = 0x1039_9454;
+    pub const BLUR2: u32 = 0x1039_9840;
+    pub const BGVAL: u32 = 0x1039_9b00;
+    /// The camera task's own matrix (0x3c), spin (0xb) and fields.
+    pub const CAM_OWN_MAT: u32 = 0x2c;
+    pub const CAM_SPIN: u32 = 0x2f0;
+    /// The event task, its job and its data.
+    pub const EVENT_TASK: u32 = 0x1011_8f80;
+    pub const EVENT_JOB: u32 = 0x1000_9490;
+    pub const DATA: u32 = 0x1011_6510;
+    /// The event's sounds.
+    pub const SE_START: u32 = 0x1039_9d60;
+    pub const SE_RISE: u32 = 0x1039_9d98;
+    pub const SE_LAND: u32 = 0x1039_9dd0;
+    pub const SE_CAMERA: u32 = 0x1039_9e08;
+    /// 0xca's matrix.
+    pub const LATE_MAT: u32 = 0x1039_aec0;
+    /// The trail chains (two): offset vectors, sums, placed points, stacks, trails.
+    pub const CHAIN_VEC: u32 = 0x1039_96c0;
+    pub const CHAIN_SUM: u32 = 0x1039_ac20;
+    pub const CHAIN_POINT: u32 = 0x1039_9900;
+    pub const CHAIN_STACK: u32 = 0x1039_9ec0;
+    pub const CHAIN_BUFFER: u32 = 0x1039_a420;
+    pub const CHAIN_TRAIL: u32 = 0x1039_9e60;
+}
+
+/// 3π/2 less a facing in the sine table's turn units (10003de0).
+fn facing_units(facing: f32) -> u32 {
+    ((((4.712_389 - facing) * 32768.0) / std::f32::consts::PI) as i32) as u32
+}
+
+impl Ctx<'_, '_, '_> {
+    /// An IVec node with three ints (w left as it was).
+    fn ivec_init(&mut self, n: u32, parent: u32, v: [u32; 3]) {
+        self.node_init(n, Class::IVec, parent);
+        for (k, x) in v.iter().enumerate() {
+            self.set_u32(n + 0x1c + 4 * k as u32, *x);
+        }
+    }
+
+    /// 10008400: an actor character's motion (0x78 stop, 0x90 set; +0x90 |= 0x300, +0x60 the motion).
+    fn chr_motion(&mut self, chr: u32, motion: u32) {
+        let body = self.u32(chr + 0x54);
+        if self.u16(chr + 0x90) & 1 == 0 {
+            self.gap("10008400 for a slot's character (0x390 MsEffectSetMotion)");
+        } else if let Some(api) = self.h.api.as_deref_mut() {
+            api.chr_motion_stop(body);
+            api.chr_set_motion(body, motion);
+        }
+        let f = self.u16(chr + 0x90) | 0x300;
+        self.set_u16(chr + 0x90, f);
+        self.set_u32(chr + 0x60, motion);
+    }
+
+    /// A sound of OEF2 B (10008570) under root 0 at a matrix and place, its flags or'd.
+    fn rising_se(&mut self, n: u32, mat: u32, index: u32, flags: u32) {
+        let (root, place) = (self.eg.layout.file.roots[0], self.eg.layout.file.parts_place);
+        self.se_init(n, root, mat, place, m0042::OEF2_B, index);
+        let f = self.u32(n + 0x2c) | flags;
+        self.set_u32(n + 0x2c, f);
+        self.set_u32(n + 0x30, 0);
+    }
+
+    /// A part of the group (100083c0) under root 1 at a matrix.
+    fn rising_part(&mut self, n: u32, mat: u32, record: u32) {
+        let f = self.eg.layout.file;
+        let group = self.eg.group;
+        self.part_init(n, f.roots[1], mat, group, f.env, record);
+    }
+
+    fn body_of(&self, chr: u32) -> u32 {
+        self.u32(chr + 0x54)
+    }
+}
+
+/// 0042's start (1000a610): the parts' matrix (10007e90), the file (OEF2s A and B, the group of A with its
+/// programs, the environment; A's textures, B's sounds cued with mask 2), the task tag and the roots; the actor's
+/// character (actor 0x14) and the nodes around it (its place 600 lower, its matrix, its scale and facing, the
+/// point on its element 0x6b, the rising body's place, spin, scale and matrix); the camera task (10009040) and the
+/// event task (1000a580).
+pub fn rising_start(c: &mut Ctx, id: u32) {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    c.set_u32(f.id, id);
+    c.vec_init(f.parts_place, Class::Vec, 0, [0.0, 0.0, 0.0, 1.0]);
+    c.ivec_init(f.parts_angles, 0, [0; 3]);
+    c.vec_init(f.parts_scale, Class::Vec, 0, [1.0; 4]);
+    c.std_mat_init(f.parts_mat, 0, 0, f.parts_place, f.parts_angles, f.parts_scale);
+    relocate::oef2_set(&mut c.e.space, f.oef2);
+    relocate::oef2_set(&mut c.e.space, OEF2_B);
+    let g = relocate::oef2_get(&c.e.space, f.oef2, 8, f.group);
+    relocate::bind(&mut c.e.space, g, f.table);
+    let lists = [c.u32(g + 0x14), c.u32(g + 0x18), c.u32(g + 0x1c)];
+    for (k, v) in lists.iter().enumerate() {
+        c.set_u32(f.env + 0x20 + 4 * k as u32, *v);
+    }
+    c.e.env = super::Env::new(&mut c.e.space, g, lists, f.heap, f.heap_size);
+    c.set_u32(f.env + 0x14, 0);
+    c.eg.group = g;
+    log::trace!("Ego effect {}: its textures (0x378, OEF2 A 0..0xb) are the renderer's", c.e.magic);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.sounds_cue(&super::sdk::EffectSound::sequences(&c.e.space, OEF2_B, 0, 1000), 2);
+    }
+    c.tag_init();
+    c.root_init(f.roots[0], true);
+    c.root_init(f.roots[1], false);
+    let root = f.roots[0];
+    c.chr_init(ACTOR, root, 0x14, 1);
+    let body = c.body_of(ACTOR);
+    let at = c.h.api.as_deref().map_or([0.0; 3], |x| x.chr_position(body));
+    c.set_vec(PLACE_KEPT, [at[0], at[1], at[2], 1.0]);
+    c.vec_init(BELOW, Class::Vec, root, [at[0], at[1] - 600.0, at[2], 1.0]);
+    c.vec_init(ACTOR_PLACE, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+    c.std_mat_init(ACTOR_MAT, root, f.parts_mat, ACTOR_PLACE, f.parts_angles, f.parts_scale);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_chr_clip(body, false);
+    }
+    c.vec_init(PLACE2, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+    // 10003d30: the body's scale (an actor's: 0x3c / 0x40 / 0x44), w its model size / 1000 (0x454).
+    let (s, size) = c.h.api.as_deref().map_or(([0.0; 3], 0.0), |x| (x.body_scale(body), x.data_scale(body)));
+    c.vec_init(SCALE2, Class::Vec, root, [s[0], s[1], s[2], size * 0.001]);
+    let facing = c.h.api.as_deref().map_or(0.0, |x| x.chr_facing(body));
+    c.ivec_init(ANGLES2, root, [0, facing_units(facing), 0]);
+    c.std_mat_init(MAT2, root, f.parts_mat, PLACE2, ANGLES2, SCALE2);
+    c.set_u8(MAT2 + 0x148, 1);
+    c.node_init(BONE, Class::BonePos, root);
+    c.set_f32(BONE + 0x28, 1.0);
+    c.set_vec(BONE + 0x2c, [0.0; 4]);
+    c.set_u32(BONE + 0x3c, body);
+    c.set_u32(BONE + 0x40, 0x6b);
+    let a = c.ints(ANGLES2 + 0x1c);
+    c.ivec_init(FACING, root, [a[0], a[1], a[2]]);
+    c.std_mat_init(FACING_MAT, root, f.parts_mat, ACTOR_PLACE, FACING, f.parts_scale);
+    c.ivec_init(SPIN, root, [0; 3]);
+    let s2 = c.vec(SCALE2 + 0x1c);
+    c.vec_init(BODY_SCALE, Class::Vec, root, s2);
+    c.vec_init(RISE, Class::Vec, root, [0.0, s2[1] * -350.0, 0.0, 0.0]);
+    c.node_init(RISE_SUM, Class::SumVec, root);
+    c.set_u32(RISE_SUM + 0x2c, RISE);
+    c.set_u32(RISE_SUM + 0x30, BELOW);
+    c.std_mat_init(RISE_MAT, root, f.parts_mat, RISE_SUM, SPIN, BODY_SCALE);
+    c.set_u8(RISE_MAT + 0x148, 1);
+    rising_camera_init(c);
+    c.task_add(EVENT_TASK, EVENT_JOB, DATA);
+    c.set_u32(EVENT_TASK + 0x18, 0);
+    c.set_u32(EVENT_TASK + 0x20, 0);
+    c.set_u32(EVENT_TASK + 0x1c, 0);
+}
+
+/// 10009040: the camera task (first in the list; its data is itself); the eye's turn and matrix (on the actor's
+/// matrix), the camera's eye and focus as they are now (0xa80), the camera matrix (10003960); the blur on root 1
+/// (strength 1), the radial blur (10008470: the bone point and the parts' matrix, flags 2); map group 2 not drawn;
+/// the colour ramps (root 1); the camera script at 0.
+fn rising_camera_init(c: &mut Ctx) {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    let (root, root1) = (f.roots[0], f.roots[1]);
+    c.task_add(CAMERA_TASK, CAMERA_JOB, CAMERA_TASK);
+    c.ivec_init(CAM_ANGLES, root, [0; 3]);
+    c.std_mat_init(CAM_EYE_MAT, root, ACTOR_MAT, f.parts_place, CAM_ANGLES, f.parts_scale);
+    c.set_u8(CAM_EYE_MAT + 0x148, 1);
+    let (eye, focus) =
+        c.h.api.as_deref().map_or(([0.0; 3], [0.0; 3]), |x| (x.camera_shown(1), x.camera_shown(0)));
+    c.vec_init(CAM_EYE, Class::Vec, root, [eye[0], eye[1], eye[2], 1.0]);
+    c.vec_init(CAM_FOCUS, Class::Vec, root, [focus[0], focus[1], focus[2], 1.0]);
+    // 10003960: the camera matrix with its own place, scale and turn nodes as children.
+    c.std_mat_init(CAM, root, f.parts_mat, CAM + 0x17c, CAM + 0x1d4, CAM + 0x1a8);
+    let d = c.descriptor(Class::CamMat);
+    c.set_u32(CAM, d);
+    c.ivec_init(CAM + 0x1d4, CAM, [0; 3]);
+    c.set_u32(CAM + 0x1fc, 1);
+    c.vec_init(CAM + 0x1a8, Class::Vec, CAM, [1.0; 4]);
+    c.vec_init(CAM + 0x17c, Class::Vec, CAM, [0.0, 0.0, 0.0, 1.0]);
+    c.set_u32(CAM + 0x15c, RISE_MAT);
+    c.set_u32(CAM + 0x164, CAM_FOCUS);
+    c.set_u32(CAM + 0x160, f.parts_mat);
+    c.set_u32(CAM + 0x168, CAM_EYE);
+    c.set_u8(CAM + 0x178, 0);
+    let cam = c.h.api.as_deref().map_or(0, |x| x.camera_active(0));
+    c.set_u32(CAM + 0x170, cam);
+    c.set_f32(CAM + 0x16c, 1.0);
+    c.node_init(BLUR, Class::EgdBlur, root1);
+    c.set_u8(BLUR + 0x1c, 1);
+    c.set_u32(BLUR + 0x24, 0);
+    c.node_init(BLUR2, Class::EgdBlur2, root1);
+    c.set_u32(BLUR2 + 0x70, f.parts_mat);
+    c.set_u32(BLUR2 + 0x6c, BONE);
+    c.set_u32(BLUR2 + 0x74, 0);
+    c.set_u32(BLUR2 + 0x68, 2);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        let v = api.map_groups() & !4;
+        api.set_map_groups(v);
+    }
+    c.colour_init(BGVAL, root1);
+    c.set_u32(CAMERA_STATE, 0);
+    c.set_u32(CAMERA_TASK + 0x18, 0);
+    c.set_u32(CAMERA_TASK + 0x1c, 0);
+}
+
+/// 0042's stop (1000b060): the actor's clip flag back on (0x28(body, 1)); both characters end.
+pub fn rising_stop(c: &mut Ctx) {
+    use m0042::*;
+    let body = c.body_of(ACTOR);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_chr_clip(body, true);
+    }
+    c.chr_end(ACTOR);
+    c.chr_end(CARRIED);
+}
+
+/// A frame's time (1/30 s as the files add it).
+const FRAME_TIME: f32 = 0.033_333_335;
+
+impl Ctx<'_, '_, '_> {
+    fn set_xyz(&mut self, at: u32, v: [f32; 3]) {
+        for (k, x) in v.iter().enumerate() {
+            self.set_f32(at + 4 * k as u32, *x);
+        }
+    }
+
+    /// The camera matrix's focus and eye: their matrices and values (x, y, z).
+    fn rising_view(&mut self, focus_mat: u32, focus: [f32; 3], eye_mat: u32, eye: [f32; 3]) {
+        use m0042::*;
+        self.set_u32(CAM + 0x15c, focus_mat);
+        self.set_xyz(CAM_FOCUS + 0x1c, focus);
+        self.set_u32(CAM + 0x160, eye_mat);
+        self.set_xyz(CAM_EYE + 0x1c, eye);
+    }
+
+    fn rising_camera_call(&mut self, f: impl FnOnce(&mut dyn super::sdk::EffectApi, u32)) {
+        let cam = self.u32(m0042::CAM + 0x170);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            f(api, cam);
+        }
+    }
+
+    /// The colour ramps' targets (+0x2c.. the colour, +0x5c.. the light): the ones given.
+    fn bgval_targets(&mut self, at: &[(u32, f32)]) {
+        for &(o, v) in at {
+            self.set_f32(m0042::BGVAL + o, v);
+        }
+    }
+}
+
+/// 0042's camera script (100085b0; the state at 1039_97fc, set by the event task): each frame its time and
+/// frame count; per state the camera matrix's focus and eye (their matrices and points), its ease, the roll and
+/// screen distance, the blurs, the colour ramps, the screen shake and the vibration; 10000 ends it.
+fn job_rising_camera(c: &mut Ctx, task: u32) {
+    use m0042::*;
+    let d = task;
+    let frames = c.u32(d + 0x20).wrapping_add(1);
+    c.set_u32(d + 0x20, frames);
+    let t = c.f32(d + 0x1c) + FRAME_TIME;
+    c.set_f32(d + 0x18, c.f32(d + 0x18) + FRAME_TIME);
+    c.set_f32(d + 0x1c, t);
+    let state = c.u32(CAMERA_STATE);
+    if state > 10000 {
+        return;
+    }
+    if state == 10000 {
+        c.item_remove(task);
+        return;
+    }
+    let parts = c.eg.layout.file.parts_mat;
+    let eye = CAM_EYE + 0x1c;
+    let focus = CAM_FOCUS + 0x1c;
+    let blur_strength = BLUR + 0x1c;
+    // The eye's sway (0xb, 100): y −40 − (1 − d)·20, z (1 − d)·90 + 80, the decay d × 0.85.
+    let sway = |c: &mut Ctx| {
+        let k = c.f32(d + 0x28);
+        c.set_f32(eye + 4, -40.0 - (1.0 - k) * 20.0);
+        c.set_f32(eye + 8, (1.0 - k) * 90.0 + 80.0);
+        k
+    };
+    match state {
+        0 => {
+            c.set_u32(CAM + 0x15c, parts);
+            c.set_u32(CAM + 0x160, parts);
+            c.set_f32(CAM + 0x16c, 1.0);
+            c.bgval_targets(&[
+                (0x68, 0.0),
+                (0x64, 0.0),
+                (0x60, 0.0),
+                (0x5c, 0.0),
+                (0x34, 0.0),
+                (0x30, 0.0),
+                (0x2c, 0.0),
+            ]);
+            c.colour_ramp(BGVAL, 0.02);
+            c.set_u32(CAMERA_STATE, 1);
+            c.set_u32(d + 0x20, 0);
+        }
+        1 => {
+            if frames > 0x27 {
+                c.set_u32(CAMERA_STATE, 2);
+            }
+        }
+        2 => {
+            let y = c.f32(focus + 4) - 4.0;
+            c.set_f32(focus + 4, y);
+        }
+        10 | 0xb => {
+            if state == 10 {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    let v = api.map_groups() | 4;
+                    api.set_map_groups(v);
+                }
+                c.set_u32(CAM + 0x15c, ACTOR_MAT);
+                c.set_xyz(focus, [0.0, -5.0, 0.0]);
+                c.set_u32(CAM + 0x160, ACTOR_MAT);
+                c.set_f32(eye, 0.0);
+                c.set_f32(CAM + 0x16c, 1.0);
+                c.rising_camera_call(|api, cam| api.camera_set_roll(cam, 0.0));
+                c.set_u32(CAM_ANGLES + 0x20, 0x1800);
+                c.set_f32(d + 0x28, 1.0);
+                c.set_f32(d + 0x24, 30.0);
+                c.set_f32(d + 0x1c, 0.0);
+                c.set_u8(blur_strength, 1);
+                c.set_f32(BLUR + 0x20, 1.0);
+            }
+            c.node_init(d + CAM_SPIN, Class::AddIVec, CAM_ANGLES);
+            c.set_u32(CAM + 0x160, CAM_EYE_MAT);
+            c.set_u32(CAMERA_STATE, if state == 10 { 12 } else { 0xc });
+            let k = sway(c);
+            c.set_u8(blur_strength, 0x55);
+            c.set_f32(d + 0x28, k * 0.85);
+        }
+        0x14 => {
+            c.rising_camera_call(|api, cam| {
+                api.camera_set_roll(cam, f32::from_bits(0x3e20_d97c));
+                api.camera_set_distance(cam, 400.0);
+            });
+            c.rising_view(ACTOR_MAT, [-18.0, -55.0, 0.0], ACTOR_MAT, [18.0, -50.0, 68.0]);
+            c.set_f32(CAM + 0x16c, 1.0);
+            c.set_u32(CAMERA_STATE, 0x15);
+            c.set_u8(blur_strength, 0x70);
+            c.set_u32(BLUR + 0x24, 1);
+        }
+        0x15 => {
+            let x = c.f32(focus) - 0.05;
+            c.set_f32(focus, x);
+            let x = c.f32(eye) + 0.05;
+            c.set_f32(eye, x);
+        }
+        0x3c => {
+            c.rising_se(SE_CAMERA, parts, 3, 7);
+            let b = relocate::oef2_get(&c.e.space, OEF2_B, 5, 0);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.vibration(7, 2, b);
+            }
+            c.unlink(BLUR);
+            c.rising_camera_call(|api, cam| {
+                api.camera_set_roll(cam, 0.0);
+                api.camera_set_distance(cam, 1024.0);
+            });
+            let (root, scale) = (c.eg.layout.file.roots[0], c.eg.layout.file.parts_scale);
+            c.std_mat_init(d + CAM_OWN_MAT, root, parts, BONE, ANGLES2, scale);
+            c.set_u32(CAM + 0x15c, d + CAM_OWN_MAT);
+            c.set_xyz(focus, [0.0; 3]);
+            c.set_u32(CAM_EYE_MAT + 0x144, ANGLES2);
+            c.set_u32(CAM + 0x160, CAM_EYE_MAT);
+            c.set_u32(CAMERA_STATE, 0x3d);
+            c.set_xyz(eye, [60.0, -90.0, -50.0]);
+            c.set_f32(CAM + 0x16c, 1.0);
+        }
+        0x3d | 0x3e => {
+            let f = c.u32(BLUR2 + 0x68) | 3;
+            c.set_u32(BLUR2 + 0x68, f);
+            c.set_u32(BLUR2 + 0x74, 0);
+            c.set_vec(BLUR2 + 0x1c, [128.0, 128.0, 128.0, 0.0]);
+            c.set_vec(BLUR2 + 0x2c, [128.0, 128.0, 128.0, 78.0]);
+            c.set_f32(BLUR2 + 0x5c, 1.0);
+            c.set_f32(BLUR2 + 0x60, f32::from_bits(0x3f79_999a));
+            c.set_f32(BLUR2 + 0x4c, 0.05);
+            c.set_f32(BLUR2 + 0x54, 0.05);
+            c.set_u32(CAMERA_STATE, 0x3f);
+        }
+        0x46 => {
+            c.set_f32(focus + 4, 0.0);
+            c.set_xyz(eye, [30.0, -20.0, -80.0]);
+            c.set_u32(CAMERA_STATE, 0x47);
+        }
+        0x50 => {
+            let all = [0x68, 0x64, 0x60, 0x5c, 0x38, 0x34, 0x30, 0x2c].map(|o| (o, 1.0));
+            c.bgval_targets(&all);
+            c.colour_ramp_end(BGVAL, f32::from_bits(0x3da3_d70a), 1.0);
+            let f = c.u32(BLUR2 + 0x68) & !1;
+            c.set_u32(BLUR2 + 0x68, f);
+            c.unlink(BLUR2);
+            c.rising_view(ACTOR_MAT, [0.0, -90.0, 0.0], ACTOR_MAT, [80.0, 50.0, -100.0]);
+            c.set_u32(CAMERA_STATE, 0x51);
+        }
+        0x51 => c.set_u32(CAMERA_STATE, 0x52),
+        0x5a => {
+            c.rising_view(RISE_MAT, [0.0, 90000.0, 0.0], ACTOR_MAT, [0.0, -500.0, -35.0]);
+            let f = c.u32(BGVAL + 0xac) | 1;
+            c.set_u32(BGVAL + 0xac, f);
+            c.bgval_targets(&[
+                (0x5c, 0.6),
+                (0x2c, 0.6),
+                (0x64, 0.5),
+                (0x34, 0.5),
+                (0x68, 0.45),
+                (0x60, 0.45),
+                (0x30, 0.45),
+            ]);
+            c.set_f32(BGVAL + 0x9c, 0.01);
+            c.set_f32(BGVAL + 0xa0, 0.0);
+            c.set_f32(CAM + 0x16c, 1.0);
+            c.set_u32(CAMERA_STATE, 0x5b);
+        }
+        0x5b => {
+            c.set_f32(CAM + 0x16c, 0.2);
+            c.set_f32(d + 0x1c, 0.0);
+            c.rising_camera_call(|api, cam| api.camera_set_roll(cam, f32::from_bits(0x3ef1_463b)));
+            c.set_u32(CAMERA_STATE, 0x5c);
+            c.set_f32(BLUR + 0x20, f32::from_bits(0x3f73_3333));
+        }
+        0x5c => {
+            let y = c.f32(eye + 4) + 2.2;
+            c.set_f32(eye + 4, y);
+            if 2.0 <= t {
+                c.set_u8(blur_strength, ((t - 2.0) * 37.0) as i32 as u8);
+                if 3.0 <= t {
+                    c.set_u32(CAMERA_STATE, 0x5d);
+                }
+            }
+        }
+        100 | 0x65 => {
+            let mut next = state;
+            if state == 100 {
+                let k = sway(c);
+                c.set_f32(d + 0x28, k * 0.85);
+                let spin = c.u32(d + 0x310).wrapping_add(1);
+                c.set_u32(d + 0x310, spin);
+                let strength = c.u8(blur_strength);
+                if 2 < strength {
+                    let v = (random_unit(c) - f32::from_bits(0x3fbe_b852)) * c.f32(d + 0x24);
+                    if let Some(api) = c.h.api.as_deref_mut() {
+                        api.screen_offset(v.to_bits(), v.to_bits());
+                    }
+                    c.set_u8(blur_strength, (f32::from(strength) * f32::from_bits(0x3f7a_e148)) as i32 as u8);
+                    let s = c.f32(d + 0x24) * f32::from_bits(0x3f66_6666);
+                    c.set_f32(d + 0x24, s);
+                    return;
+                }
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.screen_offset(0, 0);
+                }
+                next = 101;
+                c.set_u8(blur_strength, 1);
+                c.set_u32(CAMERA_STATE, next);
+            }
+            let spin = c.u32(d + 0x310).wrapping_add(1);
+            c.set_u32(d + 0x310, spin);
+            if 0x7f < spin as i32 {
+                c.set_u32(CAMERA_STATE, next + 1);
+            }
+        }
+        0x6e => {
+            c.rising_camera_call(|api, cam| api.camera_set_distance(cam, 1024.0));
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.screen_offset(0, 0);
+            }
+            c.rising_view(ACTOR_MAT, [0.0, -70.0, 0.0], ACTOR_MAT, [40.0, -120.0, -50.0]);
+            c.set_f32(CAM + 0x16c, 0.1);
+            c.set_u32(CAMERA_STATE, 0x6f);
+            c.set_f32(d + 0x28, 1.0);
+            c.set_u32(d + 0x20, 0);
+        }
+        0x6f => {
+            if frames > 0xe {
+                let k = c.f32(d + 0x28);
+                c.set_f32(eye + 8, k * 75.0 - 125.0);
+                c.set_f32(d + 0x28, k * 0.9);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 0042's event task (10009490, its data 1011_6510: +0x2a88 its state, +0x2a8c / +0x2a90 two times, +0x2a94 the
+/// models made, +0x2a98 its frames): the actor's motions and parts, the body carried up out of the ground on the
+/// rising matrix with four models trailing about it, its landing, and the camera script's states; 10000 ends it
+/// (and the camera script).
+fn job_rising_event(c: &mut Ctx, task: u32, d: u32) {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    let (root, parts) = (f.roots[0], f.parts_mat);
+    let t2 = c.f32(d + 0x2a90) + FRAME_TIME;
+    let frames = c.u32(d + 0x2a98).wrapping_add(1);
+    c.set_u32(d + 0x2a98, frames);
+    c.set_f32(d + 0x2a8c, c.f32(d + 0x2a8c) + FRAME_TIME);
+    c.set_f32(d + 0x2a90, t2);
+    let state_at = d + 0x2a88;
+    let next = |c: &mut Ctx| {
+        let s = c.u32(state_at) + 1;
+        c.set_u32(state_at, s);
+    };
+    let actor_body = c.body_of(ACTOR);
+    loop {
+        let state = c.u32(state_at);
+        if state > 10000 {
+            return;
+        }
+        if state == 10000 {
+            c.set_u32(CAMERA_STATE, 10000);
+            c.item_remove(task);
+            return;
+        }
+        match state {
+            0 => c.set_u32(state_at, 100),
+            0x1e => {
+                next(c);
+                return;
+            }
+            0x1f => {
+                if c.f32(RISE + 0x20) < c.f32(PLACE2 + 0x20) {
+                    return;
+                }
+                c.set_f32(RISE + 0x20, 0.0);
+                c.set_f32(d + 0x4c, 0.0);
+                c.set_f32(d + 0x20, 0.0);
+                let p = c.vec(PLACE_KEPT);
+                c.set_vec(d + 0xed8, p);
+                c.set_f32(d + 0xf10, f32::from_bits(0x3e4c_cccd));
+                let y = c.f32(d + 0xedc) - 0.1;
+                c.set_f32(d + 0xedc, y);
+                c.part_free(d + 0xc70);
+                c.rising_part(d + 0xc70, d + 0xd70, 1);
+                c.rising_se(SE_RISE, d + 0xd70, 1, 7);
+                next(c);
+                c.set_u32(CAMERA_STATE, 100);
+                return;
+            }
+            0x20 => {
+                if 0 <= c.u32(d + 0x78) as i32 {
+                    let v = c.u32(d + 0x78).wrapping_sub(0x40);
+                    c.set_u32(d + 0x78, v);
+                    return;
+                }
+                let carried = c.body_of(CARRIED);
+                if c.h.api.as_deref().map_or(0, |x| x.wait_motion(carried)) != 0 {
+                    return;
+                }
+                c.unlink(d + 0x58);
+                let y = c.f32(RISE + 0x20) - c.f32(SCALE2 + 0x20) * 150.0;
+                c.set_f32(RISE + 0x20, y);
+                c.set_f32(d + 0x4c, f32::from_bits(0xbc13_74bc));
+                c.set_f32(d + 0x20, 0.0);
+                c.chr_motion(CARRIED, 0x300f_1000);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.chr_motion_blend(carried, 0);
+                }
+                c.rising_se(SE_LAND, d + 0xd70, 2, 7);
+                c.set_u32(CAMERA_STATE, 0x14);
+                c.set_f32(d + 0x2a90, 0.0);
+                c.set_u32(state_at, 0x28);
+                return;
+            }
+            0x28 | 0x32 => {
+                if state == 0x28 {
+                    if t2 < 1.6 {
+                        return;
+                    }
+                    c.unlink(d + 0x2c);
+                    c.set_f32(d + 0x20, f32::from_bits(0xbf33_3333));
+                    c.part_free(d + 0xc70);
+                    c.rising_part(d + 0xc70, d + 0xd70, 3);
+                    c.set_u32(state_at, 0x32);
+                }
+                if !c.h.api.as_deref().is_some_and(|x| x.sounds_loading()) {
+                    c.set_u32(state_at, 200);
+                }
+                return;
+            }
+            0x46..=0x48 => {
+                if state == 0x46 {
+                    next(c);
+                    c.set_f32(d + 0x2a90, 0.0);
+                }
+                if state <= 0x47 {
+                    next(c);
+                    c.set_u32(CAMERA_STATE, 0x50);
+                }
+                if c.h.api.as_deref().map_or(0, |x| x.wait_motion(actor_body)) != 0 {
+                    return;
+                }
+                if !c.h.api.as_deref().is_some_and(|x| x.sounds_loading()) {
+                    c.chr_motion(ACTOR, 0x3007_105b);
+                    if let Some(api) = c.h.api.as_deref_mut() {
+                        api.chr_motion_blend(actor_body, 0);
+                    }
+                    c.set_u32(CAMERA_STATE, 0x6e);
+                    c.set_u32(state_at, 0x50);
+                }
+                return;
+            }
+            0x50 | 0x51 => {
+                if state == 0x50 {
+                    next(c);
+                    c.set_f32(d + 0x2a90, 0.0);
+                }
+                if c.f32(d + 0x2a90) < 4.0 {
+                    return;
+                }
+                c.set_u32(state_at, 10000);
+            }
+            0x5a | 0x5b => {
+                if state == 0x5a {
+                    let below = c.vec(BELOW + 0x1c);
+                    c.vec_init(d + 0xebc, Class::Vec, root, below);
+                    c.vec_init(d + 0xee8, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3f66_6666)]);
+                    c.std_mat_init(d + 0xd70, root, parts, d + 0xebc, f.parts_angles, d + 0xee8);
+                    c.rising_part(d + 0xc70, d + 0xd70, 4);
+                    next(c);
+                    c.set_u32(CAMERA_STATE, 0x5a);
+                }
+                if c.f32(d + 0x2a8c) < 2.2 {
+                    return;
+                }
+                rising_carry(c, d);
+            }
+            0x14 => {
+                if !rising_models(c, d) {
+                    return;
+                }
+            }
+            100 => {
+                c.rising_se(SE_START, ACTOR_MAT, 0, 1);
+                let at = c.h.api.as_deref().map_or([0.0; 3], |x| x.chr_position(x.actor_handle(0x16)));
+                c.vec_init(d + 0x9c4, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+                c.vec_init(d + 0x9f0, Class::Vec, root, [1.0; 4]);
+                c.std_mat_init(d + 0xa1c, root, parts, d + 0x9c4, f.parts_angles, d + 0x9f0);
+                c.rising_part(d + 0xb70, d + 0xa1c, 5);
+                c.set_u32(d + 0x2a98, 0);
+                next(c);
+                return;
+            }
+            0x65 => {
+                if (frames as i32) < 0x19 {
+                    return;
+                }
+                let b = relocate::oef2_get(&c.e.space, OEF2_B, 5, 0);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.vibration(7, 1, b);
+                }
+                next(c);
+                return;
+            }
+            0x66 => {
+                if (frames as i32) < 0x55 {
+                    return;
+                }
+                c.set_f32(d + 0x2a8c, 0.0);
+                c.set_u32(state_at, 0x5a);
+            }
+            200 => {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.chr_hold(actor_body, false);
+                }
+                c.chr_motion(ACTOR, 0x3007_105a);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.chr_motion_blend(actor_body, 0);
+                }
+                c.set_f32(d + 0x2a90, 0.0);
+                c.set_u32(d + 0x2a98, 0);
+                next(c);
+                return;
+            }
+            0xc9 => {
+                if (frames as i32) < 2 {
+                    return;
+                }
+                c.set_u32(CAMERA_STATE, 0x3c);
+                next(c);
+                return;
+            }
+            0xca..=0xcc => {
+                if state == 0xca {
+                    rising_late(c, d);
+                }
+                if state <= 0xcb {
+                    if c.f32(d + 0x2a90) < 2.0 {
+                        return;
+                    }
+                    c.set_u32(state_at, 0xcc);
+                    c.set_u32(CAMERA_STATE, 0x46);
+                }
+                if c.f32(d + 0x2a90) < f32::from_bits(0x4089_999a) {
+                    return;
+                }
+                c.set_f32(d + 0x24, f32::from_bits(0xbecc_cccd));
+                c.set_f32(d + 0x20, -1.0);
+                c.set_u32(state_at, 0x46);
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// 0042's 0x5b (2.2 s on): the carried character (actor 0x15) drawn by the rising matrix (its motion stopped,
+/// clip off, origin matrix 1039_a200's world, hold off, motion 0x300f1002, blend 0); the rise (3 a frame, more by
+/// 0.45 each frame) and the spin (0x400 a frame); the two trails about it; → 0x14 (the same frame).
+fn rising_carry(c: &mut Ctx, d: u32) {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    let (root, root1) = (f.roots[0], f.roots[1]);
+    c.chr_init(CARRIED, root, 0x15, 1);
+    let body = c.body_of(CARRIED);
+    let org = c.mat(RISE_MAT + 0x9c);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.chr_motion_stop(body);
+        api.set_chr_clip(body, false);
+        api.set_org(body, Some(org));
+    }
+    c.eg.orgs.push((body, RISE_MAT + 0x9c));
+    let fl = c.u16(CARRIED + 0x90) | 0x10;
+    c.set_u16(CARRIED + 0x90, fl);
+    c.set_u32(CARRIED + 0x4c, RISE_MAT);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.chr_hold(body, false);
+    }
+    c.chr_motion(CARRIED, 0x300f_1002);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.chr_motion_blend(body, 0);
+    }
+    c.node_init(d + 0x58, Class::AddIVec, SPIN);
+    c.set_ints(d + 0x74, [0, 0x400, 0, c.u32(d + 0x80)]);
+    c.node_init(d, Class::AddVec, RISE);
+    c.set_vec(d + 0x1c, [0.0, 3.0, 0.0, 0.0]);
+    c.node_init(d + 0x2c, Class::AddVec, d);
+    c.set_vec(d + 0x48, [0.0, f32::from_bits(0x3ee6_6667), 0.0, 0.0]);
+    for k in 0..2u32 {
+        let v = CHAIN_VEC + k * 0x2c;
+        c.node_init(v, Class::Vec, root);
+        c.set_f32(v + 0x20, f32::from_bits(0x479e_b100));
+        c.set_f32(v + 0x28, 1.0);
+        let sum = CHAIN_SUM + k * 0x34;
+        c.node_init(sum, Class::SumVec, root);
+        c.set_u32(sum + 0x2c, v);
+        c.set_u32(sum + 0x30, RISE_SUM);
+        let point = CHAIN_POINT + k * 0x34;
+        c.node_init(point, Class::RtPos, root);
+        c.set_u32(point + 0x2c, v);
+        c.set_u32(point + 0x30, RISE_MAT);
+        let stack = CHAIN_STACK + k * 0x3c;
+        c.node_init(stack, Class::VecStk, root);
+        c.set_u32(stack + 0x20, CHAIN_BUFFER + k * 0x400);
+        c.set_u32(stack + 0x30, 0);
+        c.set_u16(stack + 0x34, 0);
+        c.set_u32(stack + 0x1c, 0x10_0040);
+        c.set_u32(stack + 0x38, point);
+        let trail = CHAIN_TRAIL + k * 0x24;
+        c.node_init(trail, Class::DttTail, root1);
+        c.set_u32(trail + 0x1c, stack);
+        c.set_u16(trail + 0x20, (k * 3 + 4) as u16);
+    }
+    c.set_f32(CHAIN_VEC + 0x1c, -6000.0);
+    c.set_f32(CHAIN_VEC + 0x24, 3000.0);
+    c.set_f32(CHAIN_VEC + 0x2c + 0x1c, 4000.0);
+    c.set_f32(CHAIN_VEC + 0x2c + 0x24, 0.0);
+    c.set_u32(d + 0x2a94, 0);
+    c.set_u32(d + 0x2a98, 0);
+    c.set_f32(d + 0x2a90, 0.0);
+    c.set_u32(d + 0x2a88, 0x14);
+}
+
+/// 0042's 0x14: a model every 0.17 s (four): its place 320 above the rising matrix's, its scale (1, 2, 1) growing
+/// by a random w, its turn (half round on X, random on Y) spinning, its matrix and the model (OEF2 B kind 4 entry
+/// 0, alpha 0x40). Once the carried body's motion is done: the rise from 200 below the parts' place, the camera
+/// script at 10, the rising matrix on the actor's, motion 0x300f1003, the four models and the two trails gone;
+/// → 0x1e.
+/// False while it waits.
+fn rising_models(c: &mut Ctx, d: u32) -> bool {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    let (root, root1, parts) = (f.roots[0], f.roots[1], f.parts_mat);
+    let k = c.u32(d + 0x2a94);
+    if (k as i32) < 4 && f32::from_bits(0x3e2e_147b) <= c.f32(d + 0x2a90) {
+        let rnd = c.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
+        let place = d + (k + 3) * 0x2c;
+        let p = c.vec(RISE_MAT + 0xcc);
+        c.vec_init(place, Class::Vec, root, [p[0], p[1] + 320.0, p[2], p[3]]);
+        let size = d + (k + 7) * 0x2c;
+        let s = c.vec(f.parts_scale + 0x1c);
+        c.vec_init(size, Class::Vec, root, [s[0], 2.0, s[2], 0.0]);
+        let turn = d + (k + 0xf) * 0x2c;
+        c.ivec_init(turn, root, [0x8000, rnd & 0xffff, 0]);
+        let spin = d + (k + 0x13) * 0x2c;
+        c.node_init(spin, Class::AddIVec, turn);
+        c.set_u32(spin + 0x1c, 0);
+        c.set_u32(spin + 0x20, (rnd & 0x400) + 0x200);
+        c.set_u32(spin + 0x24, 0);
+        let grow = d + (k + 0xb) * 0x2c;
+        c.node_init(grow, Class::AddVec, size);
+        let pp = c.vec(f.parts_place + 0x1c);
+        let w = (random_unit(c) - f32::from_bits(0x3f7d_70a4)) * f32::from_bits(0x39d1_b717)
+            + f32::from_bits(0x38d1_b717);
+        c.set_vec(grow + 0x1c, [pp[0], pp[1], pp[2], w]);
+        let mat = d + 0x3f4 + k * 0x14c;
+        c.std_mat_init(mat, root, parts, place, turn, size);
+        let model = relocate::oef2_get(&c.e.space, OEF2_B, 4, 0);
+        let omd = d + 0x924 + k * 0x28;
+        c.omd_init(omd, root1, mat, model, 0x8080_8080);
+        c.set_u8(omd + 0x27, 0x40);
+        c.set_u32(d + 0x2a94, k + 1);
+        c.set_f32(d + 0x2a90, 0.0);
+    }
+    let carried = c.body_of(CARRIED);
+    if c.h.api.as_deref().map_or(0, |x| x.wait_motion(carried)) != 0 {
+        return false;
+    }
+    let pp = c.vec(f.parts_place + 0x1c);
+    c.set_f32(RISE + 0x1c, pp[0]);
+    c.set_f32(RISE + 0x24, pp[2]);
+    c.set_f32(RISE + 0x20, pp[1] - 200.0);
+    c.set_u32(CAMERA_STATE, 10);
+    c.set_u32(RISE_SUM + 0x30, f.parts_place);
+    c.set_u32(RISE_MAT + 0x128, ACTOR_MAT);
+    c.chr_motion(CARRIED, 0x300f_1003);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.chr_motion_blend(carried, 0);
+    }
+    for k in 0..4 {
+        c.omd_end(d + 0x924 + k * 0x28);
+    }
+    for k in 0..2 {
+        c.unlink(CHAIN_VEC + k * 0x2c);
+        c.unlink(CHAIN_SUM + k * 0x34);
+        c.unlink(CHAIN_POINT + k * 0x34);
+        c.unlink(CHAIN_STACK + k * 0x3c);
+        c.unlink(CHAIN_TRAIL + k * 0x24);
+    }
+    c.set_f32(d + 0x2a90, 0.0);
+    c.set_u32(d + 0x2a98, 0);
+    c.set_u32(d + 0x2a88, 0x1e);
+    true
+}
+
+/// 0042's 0xca: a matrix at the actor's element point (1039_aec0) the rising matrix now hangs on, the spin off, the
+/// rise at (scale x·2, scale y·−317, scale z·15) from the parts' place, motion 0x300f1001 (blend 0), the part
+/// again (record 2), A's texture 0xc cued.
+fn rising_late(c: &mut Ctx, d: u32) {
+    use m0042::*;
+    let f = c.eg.layout.file;
+    c.std_mat_init(LATE_MAT, f.roots[0], f.parts_mat, BONE, ANGLES2, f.parts_scale);
+    c.set_u32(SPIN + 0x20, 0);
+    c.set_u32(RISE_MAT + 0x128, LATE_MAT);
+    c.set_f32(d + 0x20, 0.0);
+    let s = c.vec(SCALE2 + 0x1c);
+    c.set_f32(RISE + 0x1c, s[0] * 2.0);
+    c.set_f32(RISE + 0x24, s[2] * 15.0);
+    c.set_u32(RISE_SUM + 0x30, f.parts_place);
+    c.set_f32(RISE + 0x20, s[1] * -317.0);
+    c.chr_motion(CARRIED, 0x300f_1001);
+    let carried = c.body_of(CARRIED);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.chr_motion_blend(carried, 0);
+    }
+    c.set_f32(d + 0xf10, f32::from_bits(0x3eb3_3333));
+    c.part_free(d + 0xc70);
+    c.rising_part(d + 0xc70, d + 0xd70, 2);
+    log::trace!("Ego effect {}: texture 0xc of OEF2 A cued (0x378) is the renderer's", c.e.magic);
+    c.set_u32(d + 0x2a88, 0xcb);
 }
