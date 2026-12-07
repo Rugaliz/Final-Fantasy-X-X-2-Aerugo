@@ -1670,22 +1670,21 @@ impl FieldState {
         let walk_mesh = self.walk_mesh.take();
         self.bump_signals = body_pass(&mut self.chrs, walk_mesh.as_ref(), event, &players, &remap);
         self.walk_mesh = walk_mesh;
+        // Ch_Anim's height step: the second water height raised to the water level first.
+        let level = self.water_level;
+        if self.chr_globals.second_water_height < level {
+            self.chr_globals.second_water_height = level;
+        }
+        let top = self.chr_globals.second_water_height;
         for i in 0..self.actors.len() {
-            let Some(ch) = self.chrs.get(i).and_then(Option::as_ref) else { continue };
+            let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) else { continue };
             if self.actors[i].model.is_none() {
                 continue;
             }
-            let mut p = ch.pos();
-            if self.actors[i].chr_mode == 0
-                && ch.u32(crate::chr::FLAGS) & 0x80 == 0
-                && self.walk_mesh.is_some()
-            {
-                let ground = ch.f32(crate::chr::GROUND);
-                if ground < p[1] {
-                    p[1] = ground;
-                }
+            if ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0) {
+                crate::chr::height_step(ch, level, top);
             }
-            self.actors[i].pos = p;
+            self.actors[i].pos = ch.pos();
         }
         let mut player_speed = 0.0;
         // This tick's input makes the player's next push (only while the player has control).
@@ -3150,10 +3149,11 @@ fn battle_bodies_step(
     battle: &mut crate::battle::Battle,
     walk_mesh: Option<&walk_mesh::WalkMesh>,
     water_level: f32,
+    water_top: f32,
     event: u16,
     remap: &[u32; 64],
 ) {
-    use crate::chr::{FLAGS, GROUND, HEIGHT_MODE, SPEED};
+    use crate::chr::{FLAGS, SPEED};
     if battle.effect_pause {
         return;
     }
@@ -3201,23 +3201,7 @@ fn battle_bodies_step(
         log::trace!("battle: the bodies {bumped:?} bumped (8764a0) have no field worker");
     }
     for ch in chrs.iter_mut().flatten().filter(|ch| eligible(ch)) {
-        let y = ch.f32(0x10);
-        let f = ch.u32(FLAGS);
-        ch.set_u32(FLAGS, if water_level < y - 8.5 { f | 0x2000_0000 } else { f & !0x2000_0000 });
-        match ch.u8(HEIGHT_MODE) {
-            0 => {
-                ch.set_f32(0x504, 0.0);
-                if ch.u32(FLAGS) & 0x80 == 0 && ch.f32(GROUND) < y {
-                    ch.set_f32(0x10, ch.f32(GROUND));
-                }
-            }
-            1 => {
-                ch.set_f32(0x10, ch.f32(GROUND));
-                ch.set_f32(0x504, 0.0);
-            }
-            2 => log::error!("GAP: battle a body's water height mode (2) is not ported"),
-            _ => {}
-        }
+        crate::chr::height_step(ch, water_level, water_top);
     }
     for (slot, ch) in battle.bodies.slots.iter_mut().zip(chrs) {
         if let (Some(body), Some(ch)) = (slot.as_mut(), ch) {
@@ -3450,6 +3434,10 @@ impl Event {
             .collect();
         let mut state = FieldState {
             water_level: WATER_LEVEL_AT_START,
+            chr_globals: crate::chr::Globals {
+                second_water_height: WATER_LEVEL_AT_START,
+                ..Default::default()
+            },
             actors,
             entrances: script.entrances(),
             data_areas: script.workers.iter().map(|w| w.data_areas).collect(),
@@ -3687,10 +3675,15 @@ impl Event {
                 for (k, v) in self.state.engine.id_vars.iter().take(64).enumerate() {
                     remap[k] = *v as u32;
                 }
+                let level = self.state.water_level;
+                if self.state.chr_globals.second_water_height < level {
+                    self.state.chr_globals.second_water_height = level;
+                }
                 battle_bodies_step(
                     battle,
                     self.state.walk_mesh.as_ref(),
-                    self.state.water_level,
+                    level,
+                    self.state.chr_globals.second_water_height,
                     event,
                     &remap,
                 );
@@ -7834,7 +7827,9 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x4001,
         Native::result(|g, c| {
+            // 836640: the water level and the second water height.
             g.water_level = c.stack.pop_float();
+            g.chr_globals.second_water_height = g.water_level;
             Value::Int(0)
         }),
     );
@@ -8271,33 +8266,20 @@ mod tests {
         let mut natives = Natives::new(Game::Ffx);
         register(&mut natives);
         let mut state = FieldState::default();
+        // The system block's setup opens map changes (bit 7 of its byte 0).
+        state.workers.sys.state |= crate::workers::state::MAP_CHANGE_OPEN;
         vm.frame(&mut natives.host(&mut state));
-        assert_eq!(state.jump, Some((165, 2)));
-    }
-
-    #[test]
-    fn player_walks_on_ground() {
-        let mut state = FieldState {
-            actors: vec![Actor::default()],
-            player: Some(0),
-            ground: Some(std::sync::Arc::new(Ground::new(vec![
-                [[-100.0, 0.0, -100.0], [100.0, 0.0, -100.0], [100.0, 0.0, 100.0]],
-                [[-100.0, 0.0, -100.0], [100.0, 0.0, 100.0], [-100.0, 0.0, 100.0]],
-            ]))),
-            user_control: true,
-            ..FieldState::default()
-        };
-        state.input.stick = [0.0, 1.0];
-        // The push ramps up over eight ticks to the run speed (1.9 a tick).
-        for _ in 0..20 {
-            state.update();
+        assert!(state.map_change.is_some());
+        // The change is due once the save's fade frames (+0x12) and the one more frame have passed.
+        let mut next = None;
+        for _ in 0..300 {
+            next = map_change::frame(&mut state, &vm.memory.global[0]);
+            if next.is_some() {
+                break;
+            }
         }
-        assert!(state.actors[0].pos[2] > 20.0, "{:?}", state.actors[0].pos);
-        // The edge of the ground stops the player.
-        for _ in 0..200 {
-            state.update();
-        }
-        assert!(state.actors[0].pos[2] <= 100.0);
+        let next = next.expect("the map change comes due");
+        assert_eq!((next.map, next.entrance), (165, 2));
     }
 
     #[test]

@@ -70,6 +70,71 @@ pub struct Globals {
     pub swim_dive: u8,
 }
 
+/// Ch_Anim's height step (832e10, after the body step) for one body in use: the under-water flag (+0x194 bit
+/// 0x20000000: `level` < y − 8.5), then by the height mode (+0x182): 0 kept from going below its ground (+0x16c)
+/// unless off the walk mesh (bit 0x80), 1 on its ground, 2 floating: a water depth offset (+0x504) that sinks
+/// the body above the water (0.32688832 a frame) and lifts it back (0.16344416 a frame, at half weight; below
+/// `top` it rises a tenth of the way to it), never more than twice its depth ratio, a depth (+0x4fc) easing
+/// over 30 frames toward the larger of +0x4e4 and +0x514, the ground keeping it that far up. `top` is the larger
+/// of the second water height and the water level ([13009dc], raised to [13009d8] first).
+pub fn height_step(ch: &mut Chr, level: f32, top: f32) {
+    let y = ch.f32(POS + 4);
+    let below = y - 8.5;
+    let f = ch.u32(FLAGS);
+    ch.set_u32(FLAGS, if level < below { f | 0x2000_0000 } else { f & !0x2000_0000 });
+    match ch.u8(HEIGHT_MODE) {
+        0 => {
+            ch.set_f32(0x504, 0.0);
+            if ch.u32(FLAGS) & 0x80 == 0 && ch.f32(GROUND) < y {
+                ch.set_f32(POS + 4, ch.f32(GROUND));
+            }
+        }
+        1 => {
+            ch.set_f32(POS + 4, ch.f32(GROUND));
+            ch.set_f32(0x504, 0.0);
+        }
+        2 => {
+            let mut y = y;
+            let mut ratio = 0.0f32;
+            let lifting = if below <= level {
+                if level < y {
+                    ratio = (y - level) / 8.5;
+                }
+                ratio != 0.0
+            } else {
+                ratio = 1.0;
+                true
+            };
+            let weight = if lifting {
+                let v = ch.f32(0x504) - 0.163_444_16;
+                ch.set_f32(0x504, v);
+                if y < top {
+                    y = (top - y) / 10.0 + y;
+                    if v < 0.0 {
+                        ch.set_f32(0x504, 0.0);
+                    }
+                }
+                0.5
+            } else {
+                ch.set_f32(0x504, ch.f32(0x504) + 0.326_888_32);
+                1.0
+            };
+            if ch.f32(0x504) < ratio * -2.0 {
+                ch.set_f32(0x504, ratio * -2.0);
+            }
+            let r = if ch.f32(0x4e4) <= ch.f32(0x514) { ch.f32(0x514) } else { ch.f32(0x4e4) };
+            let depth = (r - ch.f32(0x4fc)) / 30.0 + ch.f32(0x4fc);
+            ch.set_f32(0x4fc, depth);
+            if ch.f32(GROUND) < ch.f32(0x504) + y + depth {
+                y = ch.f32(GROUND) - depth;
+                ch.set_f32(0x504, 0.0);
+            }
+            ch.set_f32(POS + 4, ch.f32(0x504) * weight + y);
+        }
+        _ => {}
+    }
+}
+
 /// One character record.
 #[derive(Clone, PartialEq)]
 pub struct Chr {
@@ -219,4 +284,43 @@ pub fn wrap(mut x: f32) -> f32 {
         x = (f64::from(x) + tau) as f32;
     }
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(mode: u8, y: f32, ground: f32) -> Chr {
+        let mut c = Chr::allocate(1, Block::default());
+        c.set_u8(HEIGHT_MODE, mode);
+        c.set_pos([0.0, y, 0.0]);
+        c.set_f32(GROUND, ground);
+        c
+    }
+
+    #[test]
+    fn a_body_on_its_ground_follows_it_down_and_up() {
+        // Y points down: −10 is above −5.
+        let mut c = body(1, -10.0, -5.0);
+        height_step(&mut c, 1.0e6, 1.0e6);
+        assert_eq!(c.pos()[1], -5.0);
+        let mut c = body(1, -5.0, -10.0);
+        height_step(&mut c, 1.0e6, 1.0e6);
+        assert_eq!(c.pos()[1], -10.0);
+    }
+
+    #[test]
+    fn mode_0_only_keeps_a_body_from_sinking_below_its_ground() {
+        let mut c = body(0, -10.0, -5.0);
+        height_step(&mut c, 1.0e6, 1.0e6);
+        assert_eq!(c.pos()[1], -10.0);
+        let mut c = body(0, -5.0, -10.0);
+        height_step(&mut c, 1.0e6, 1.0e6);
+        assert_eq!(c.pos()[1], -10.0);
+        // Off the walk mesh (flag 0x80) the ground does not hold it.
+        let mut c = body(0, -5.0, -10.0);
+        c.set_u32(FLAGS, c.u32(FLAGS) | 0x80);
+        height_step(&mut c, 1.0e6, 1.0e6);
+        assert_eq!(c.pos()[1], -5.0);
+    }
 }
