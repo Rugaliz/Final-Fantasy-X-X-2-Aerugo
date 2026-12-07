@@ -129,9 +129,10 @@ pub enum Callback {
     /// 0367's 100013a0, every frame: the part by the matrix of the element the attacker's option point `n` hangs
     /// on (0x9b4), placed by that matrix (mode 2), its offset the matrix's place.
     PointElement(u32),
-    /// 0318's 10001540 (its part's first frame, 0x98 frames in): the actor's body fades out over 20 frames (0x98)
-    /// and its bind effect is reset (0x834).
-    ShadeFade,
+    /// 0318's 10001540 / 0252's 10001340 (their part's first frame): the attacker fades out over `frames` (a
+    /// battle slot below 0x20: 0x874 MsWeaponRead, its weapons too; else its body: 0x98) and its bind effect is
+    /// reset (0x834).
+    ShadeFade(i32),
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -327,9 +328,12 @@ impl Effect {
         // A toolkit event effect has no targets: its attacker is an actor's body (10001c20: 0x674).
         let actor = t.overdrive.as_ref().and_then(|od| od.layout.actor);
         t.frame.targets = match actor {
-            Some(a) => {
-                Targets { attacker: a as u8, attacker_handle: api.actor_handle(a), ..Targets::default() }
-            }
+            Some(a) => Targets {
+                attacker: a as u8,
+                actor: true,
+                attacker_handle: api.actor_handle(a),
+                ..Targets::default()
+            },
             None => Targets::read(api, id),
         };
         t.kept = Kept {
@@ -548,7 +552,7 @@ impl Effect {
             | Callback::FollowTarget
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
-            | Callback::ShadeFade => {
+            | Callback::ShadeFade(_) => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {

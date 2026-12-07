@@ -987,6 +987,8 @@ pub struct SoundSeq {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Targets {
     pub attacker: u8,
+    /// The attacker is an event actor's body (a toolkit event effect's), not a battle slot.
+    pub actor: bool,
     pub attacker_handle: u32,
     pub slots: Vec<u8>,
     pub handles: [u32; 0x20],

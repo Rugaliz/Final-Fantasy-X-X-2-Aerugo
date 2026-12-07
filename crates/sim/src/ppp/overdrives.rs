@@ -39,6 +39,9 @@ pub enum Overdrive {
     /// its motion sequence (the character engine's) and a sound sequence following it; at frame 0x98 of the
     /// first part its body fades out.
     SalvageReturn,
+    /// 0252 (mihn02_00): a part before the attacker after 30 frames (it then fades out), the attacker's motion
+    /// sequence and the part's sounds; at the end the attacker hidden (0x3b8).
+    FadeAway,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -384,6 +387,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_5c50, table: 0x1000_5090, work: 0x100b_dd40, work_size: 0x4_0000 },
+        ),
+        252 => (
+            OverdriveLayout { kind: Overdrive::FadeAway, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5cf0, table: 0x1000_5090, work: 0x1007_f4b0, work_size: 0x4_0000 },
         ),
         480 => (
             OverdriveLayout {
@@ -795,6 +814,45 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::FadeAway {
+            // 100013a0: part record 0 (scale 1000_427c) 30 frames on, its callback on its first frame (10001ee0),
+            // at the attacker's place, turned 3π/2 less its facing, its origin 5 back, the sound sequence
+            // (1000_5078) on it; the attacker's motion sequence (1000_5024); the end task (kind 0, 10001540).
+            od.ended = false;
+            let handle = t.frame.targets.attacker_handle;
+            let (at, facing) =
+                h.api.as_deref().map_or(([0.0; 3], 0.0), |a| (a.chr_position(handle), a.chr_facing(handle)));
+            let mut p =
+                self.start_sdk_part(h, 0, self.space.f32(0x1000_427c), 0, Some(Callback::ShadeFade(0x28)));
+            p.delay = 0x1e;
+            p.offset = [at[0], at[1], at[2], 1.0];
+            p.turn[1] = facing_turn(facing);
+            p.origin[2] = -5.0;
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: 0x1000_5078,
+                ..SoundSeq::default()
+            });
+            p.sounds = Some(t.frame.sounds.len() - 1);
+            t.frame.parts.push(p);
+            let k = t.frame.parts.len() - 1;
+            t.frame.list_part(k);
+            let slot = t.frame.targets.attacker;
+            od.motions = MotionSeq {
+                list: 0x1000_5024,
+                target: -1,
+                slot,
+                handle,
+                at: -1,
+                done: false,
+                wait: 1,
+                mode: 0,
+                ..MotionSeq::default()
+            };
+            t.frame.tasks.add(0, Job::MotionEnd);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::SalvageReturn {
             // 10001340: part record 0 (scale 1000_4280, starting after 0x98 frames, its callback on its first frame:
             // 10002200 puts the frame argument in the delay +0x114) at the actor's place; part
@@ -808,7 +866,7 @@ impl Effect {
                 .as_deref()
                 .map_or(([0.0; 3], [0.0; 4]), |a| (a.chr_position(handle), a.chr_point(handle, 6)));
             let mut first =
-                self.start_sdk_part(h, 0, self.space.f32(0x1000_4280), 0, Some(Callback::ShadeFade));
+                self.start_sdk_part(h, 0, self.space.f32(0x1000_4280), 0, Some(Callback::ShadeFade(0x14)));
             first.delay = 0x98;
             first.offset = [at[0], at[1], at[2], 1.0];
             t.frame.parts.push(first);
@@ -950,7 +1008,10 @@ impl Effect {
             // turn toward its target (0x864: mode 2 over 10, slowing 4), the timeline task (100013c0), the parts
             // task (10001460).
             // (Set up before the battle's shared start.)
-            Overdrive::FlintSparks | Overdrive::TempleLights | Overdrive::SalvageReturn => {}
+            Overdrive::FlintSparks
+            | Overdrive::TempleLights
+            | Overdrive::SalvageReturn
+            | Overdrive::FadeAway => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -1091,8 +1152,18 @@ impl Effect {
             self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
         t.frame = frame;
         if moved && none {
+            let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
+            let tg = &t.frame.targets;
             if let Some(api) = h.api.as_deref_mut() {
-                api.hide_effect(t.frame.targets.attacker_handle, true);
+                if kind == Some(Overdrive::FadeAway) {
+                    // 0x3b8 MsSetChrVisibleAppear(attacker, 0).
+                    api.set_visible(tg.attacker, 1, 0);
+                } else if !tg.actor && tg.attacker < 0x20 {
+                    // 0x4a0 MsSetMonVisible(attacker, 0).
+                    api.set_visible(tg.attacker, 2, 0);
+                } else {
+                    api.hide_effect(tg.attacker_handle, true);
+                }
             }
             return true;
         }
@@ -2706,10 +2777,15 @@ impl Effect {
         aim: f32,
     ) {
         match c {
-            Callback::ShadeFade => {
+            Callback::ShadeFade(frames) => {
                 let handle = f.targets.attacker_handle;
+                let actor = f.targets.actor;
                 if let Some(api) = h.api.as_deref_mut() {
-                    api.chr_transparency(handle, 0.0, 0x14);
+                    if !actor && f.targets.attacker < 0x20 {
+                        api.shade(f.targets.attacker, 0, frames);
+                    } else {
+                        api.chr_transparency(handle, 0.0, frames);
+                    }
                     api.reset_bind_effect(handle);
                 }
             }
