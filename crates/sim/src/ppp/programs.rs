@@ -2859,8 +2859,16 @@ fn ke_shp_tail2x_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
 #[derive(Clone, Copy, PartialEq)]
 enum TailKind {
     One,
+    /// PppKeShpTailX (74d570): pppKeShpTail with the draw flags (key +0x22 0x880, +0x23 0x400) and, with key
+    /// +0x24, the fourth work as the entry's matrix.
+    OneX,
     Two,
     TwoX,
+}
+
+/// PppKeShpTailX: see [`TailKind::OneX`].
+fn ke_shp_tailx_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    ke_shp_tail_draw_kind(r, o, key, rf, TailKind::OneX);
 }
 
 fn ke_shp_tail_draw_kind(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) {
@@ -2941,6 +2949,10 @@ fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> sup
                 let f = if r.m.u8(key + 0x23) != 0 { 0x880 } else { 0x80 };
                 if r.m.u8(key + 0x24) != 0 { f | 0x400 } else { f }
             }
+            TailKind::OneX => {
+                let f = if r.m.u8(key + 0x22) != 0 { 0x880 } else { 0x80 };
+                if r.m.u8(key + 0x23) != 0 { f | 0x400 } else { f }
+            }
             _ => 0x80,
         },
         create,
@@ -2955,7 +2967,7 @@ fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> sup
     let shaded = |r: &Run, at: u32, c: usize| {
         ((i32::from(r.m.u16(at + 2 * c as u32) as i16) * i32::from(r.part_colour[c])) >> 0x13) as f32
     };
-    let (mut colour, mut end): ([f32; 4], [f32; 4]) = if kind == TailKind::One {
+    let (mut colour, mut end): ([f32; 4], [f32; 4]) = if matches!(kind, TailKind::One | TailKind::OneX) {
         (
             std::array::from_fn(|c| shaded(r, colour_work, c)),
             std::array::from_fn(|c| shaded(r, key + 0x10, c)),
@@ -2966,7 +2978,7 @@ fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> sup
             std::array::from_fn(|c| tinted(r, key + 0x18 + c as u32, c)),
         )
     };
-    if kind != TailKind::One {
+    if !matches!(kind, TailKind::One | TailKind::OneX) {
         colour[3] *= alpha;
         end[3] *= alpha;
     }
@@ -2982,12 +2994,13 @@ fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> sup
         base[i] *= r.part_scale[0];
         base[4 + i] *= r.part_scale[1];
     }
-    let (mut scale, scale_end) = if kind == TailKind::One {
+    let (mut scale, scale_end) = if matches!(kind, TailKind::One | TailKind::OneX) {
         (1.0, r.m.f32(key + 0x18))
     } else {
         (r.m.f32(key + 0xc), r.m.f32(key + 0x10))
     };
-    let work_matrix = (kind == TailKind::TwoX && r.m.u8(key + 0x25) != 0)
+    let work_matrix = ((kind == TailKind::TwoX && r.m.u8(key + 0x25) != 0)
+        || (kind == TailKind::OneX && r.m.u8(key + 0x24) != 0))
         .then(|| get_mat(r, at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc))));
     let scale_step = if steps == 0.0 {
         0.0
@@ -3032,7 +3045,7 @@ fn tail_instances(r: &mut Run, o: u32, key: u32, rf: u32, kind: TailKind) -> sup
             age: 0,
         });
     };
-    if kind == TailKind::One || r.m.u8(key + 0x22) != 0 {
+    if matches!(kind, TailKind::One | TailKind::OneX) || r.m.u8(key + 0x22) != 0 {
         place_copy(&mut draw, colour, scale, point);
     }
     loop {
@@ -4025,6 +4038,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             name,
             update: Some(ke_shp_tail2),
             second: Some(ke_shp_tail_draw),
+            init: Some(ke_shp_tail2_init),
+            ..Program::default()
+        },
+        "pppKeShpTailX" => Program {
+            name,
+            update: Some(ke_shp_tail2),
+            second: Some(ke_shp_tailx_draw),
             init: Some(ke_shp_tail2_init),
             ..Program::default()
         },
