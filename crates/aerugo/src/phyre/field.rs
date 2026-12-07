@@ -517,7 +517,7 @@ impl FieldRenderer {
                 if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
                     continue;
                 }
-                let world = Mat4::from_scale(Vec3::splat(10.0)) * Mat4::from_cols_array(&source.world);
+                let world = Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
                 let world = usize::try_from(source.object)
                     .ok()
                     .and_then(|o| objects.map_poses.get(o))
@@ -1012,6 +1012,12 @@ fn character_value(
     }
 }
 
+/// The scale the remaster puts on every map display object's matrix: graphicObjectSetRotation (66db00) builds
+/// diag(s, s, s) from the float at b92318 (10.0) and multiplies the part's node matrix by it; the PS2 map load
+/// (yiArc_readmem 90f900 → 6426c0 → 66db00) does so for every display object, keyframes (yiKeyFrame_main) and
+/// binds (AtelSetBindObject) again whenever they turn one. The map files' nodes carry no scale (all identity).
+pub const MAP_OBJECT_SCALE: f32 = 10.0;
+
 /// A map part's world matrix as its display object's keyframes leave it. A rotation replaces the 3×3 part with ten
 /// times the three axis rotations in the object's order (X = Rx(−a0), Y = Ry(−a1), Z = Rz(a2); order 0 ZYX, 1 ZXY,
 /// 2 YXZ, 3 YZX, 4 XZY, 5 XYZ, each multiplied on the right); a position replaces the translation with
@@ -1030,7 +1036,7 @@ pub fn posed_world(world: Mat4, pose: &aerugo_sim::field::map_objects::ObjectPos
             5 => x * y * z,
             _ => Mat4::IDENTITY,
         };
-        let m = Mat4::from_scale(Vec3::splat(10.0)) * r;
+        let m = Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * r;
         w = Mat4::from_cols(m.x_axis, m.y_axis, m.z_axis, w.w_axis);
     }
     if let Some(p) = pose.position {

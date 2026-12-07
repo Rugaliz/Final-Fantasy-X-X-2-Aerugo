@@ -242,10 +242,11 @@ pub fn field_fov_y(screen_distance: f32, half_height: f32) -> f32 {
     (2.0 * (f64::from(half_height) / f64::from(d)).atan()) as f32
 }
 
-/// Where a map model goes in game space: map models are a tenth of game scale and turned half round the Z axis
-/// (x and y negated) against it (fitted to the walk meshes of eight maps, and to captures of the original).
+/// Where a map model goes in game space: its display objects scaled by MAP_OBJECT_SCALE (graphicObjectSetRotation),
+/// x and y negated as every World the remaster sets (66d810, graphicObjectSetTranslation's (−x, −y, z)).
 pub fn map_place() -> Mat4 {
-    Mat4::from_scale(Vec3::new(-10.0, -10.0, 10.0))
+    let s = crate::phyre::field::MAP_OBJECT_SCALE;
+    Mat4::from_scale(Vec3::new(-s, -s, s))
 }
 
 /// Where a character model goes in game space, standing at `pos` and facing `yaw`. The remaster's world matrix

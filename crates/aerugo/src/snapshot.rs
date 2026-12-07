@@ -401,17 +401,18 @@ pub struct BodySnapshot {
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
 }
 
-/// The remaster's World of a body from the character engine's world matrix for it: the engine's matrix in the
-/// remaster's space (x and y negated), over 0.001. The remaster's meshes are at the model's base size (s007,
-/// size 4: 34 units tall where its data says 138; c001, size 1: 18 and 18), and the engine's matrix scales a
-/// model by its size over its motion unit times 0.01 (body_world): 0.001 for most.
+/// The remaster's World of a body from the character engine's world matrix for it (chr +0x1d0), as
+/// Ch_DrawMainForSituation (82fe00) makes it: that matrix times a unit matrix whose diagonal it multiplies by 1000,
+/// then 66d810 negates x and y of every column before PhyreScene's setMeshInstanceWorldMatrix. (The model's size
+/// over its motion unit and the body's scale are in the engine's matrix: body_world.)
 fn engine_world(world: &[f32; 16]) -> [f32; 16] {
     let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
     (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0))).to_cols_array()
 }
 
-/// A free body's scale in the remaster's World: the engine's model scale (size over motion unit times 0.01, as
-/// body_world makes it) times the body's scale (+0x5c / +0x60 / +0x64), over 0.001 (see [`engine_world`]).
+/// The scale of a body the engine has no frame for yet (drawn from its place and facing): the engine's model scale
+/// (size over motion unit times 0.01, as body_world makes it) times the body's scale (+0x5c / +0x60 / +0x64),
+/// times 1000 (see [`engine_world`]).
 fn body_size(ch: Option<&aerugo_sim::chr::Chr>, optpos: Option<&aerugo_sim::field::OptPos>) -> [f32; 3] {
     let (size, unit) = optpos.map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
     let s = ((f64::from(size) / f64::from(unit)) * 0.01) as f32;
@@ -445,11 +446,10 @@ impl BodiesSnapshot {
                     Some(engine_world(&f.world))
                 }
                 (true, None) => continue,
-                // A body an effect's origin matrix draws (Ch_SetOrgMatrix) stands where that matrix puts it.
-                (false, Some(f)) if a.org.is_some() => {
-                    Some(engine_world(&f.world))
-                }
-                (false, _) => None,
+                // Every other body as Ch_DrawMainForSituation draws it: from its world matrix (its place, facing,
+                // tilt, model size and scale; an effect's origin matrix when Ch_SetOrgMatrix gave one).
+                (false, Some(f)) => Some(engine_world(&f.world)),
+                (false, None) => None,
             };
             // What the body holds (weapons): at rest on its element.
             for (k, held) in st.attachments.get(w).into_iter().flatten().enumerate() {
@@ -533,9 +533,9 @@ impl BodiesSnapshot {
             }
             let hung = ch.u32(aerugo_sim::chr::PARENT) != 0;
             let world = match (&body.frame, hung) {
-                (Some(frame), true) => Some(engine_world(&frame.world)),
+                (Some(frame), _) => Some(engine_world(&frame.world)),
                 (None, true) => continue,
-                _ => None,
+                (None, false) => None,
             };
             let id = body.model;
             let Some(path) = aerugo_sim::field::model_path(event.game, id) else { continue };
