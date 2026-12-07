@@ -156,12 +156,21 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
     rec.set_u8(0xe0d, 0);
     rec.set_u8(r::EFFECT_STATE, state::READ);
     let magic = if effect == 0x2c7 { 0x296 } else { effect };
-    rec.set_u8(0xdfd, 1);
     b.programs[slot] = None;
-    b.effect_loads.push((slot as u8, magic));
     b.magic_file = Some(magic as i32);
     b.commands.effect_id = effect;
     b.commands.program_window = false;
+    // A file the game does not have (magic_0000): MagicFile_Load (9da430) fails and returns 0, so the read
+    // ends at once with no program (+0xdfd 0, +0xf8c 0) and the effect plays without one, as the original's.
+    if b.missing_magic.contains(&(magic as u16)) {
+        log::trace!(
+            "battle: magic_{magic:04} is not in the game's files: its load fails, as the original's does"
+        );
+        b.records.get_mut(slot).set_u8(0xdfd, 0);
+        return;
+    }
+    b.records.get_mut(slot).set_u8(0xdfd, 1);
+    b.effect_loads.push((slot as u8, magic));
 }
 
 /// The loader's tick for a file asked for (788110): the record's program (+0xf8c) is the file's, when its

@@ -440,6 +440,8 @@ pub struct Battle {
     pub event_program: Option<Box<crate::ppp::driver::Effect>>,
     pub event_effect_id: u32,
     pub effect_loads: Vec<(u8, u32)>,
+    /// The magic files (0..0x400, 787a70's range) the game does not have (magic_0000): their loads fail.
+    pub missing_magic: Vec<u16>,
     pub program_calls: Vec<effects::ProgramCall>,
     /// The slot whose program the host holds while it runs (it still counts as the record's).
     pub program_out: Option<usize>,

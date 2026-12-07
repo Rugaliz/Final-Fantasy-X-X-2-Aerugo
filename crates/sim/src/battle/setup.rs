@@ -117,6 +117,9 @@ pub fn start(
         magic_file: None,
         programs: vec![None; r::FULL_SLOTS],
         effect_loads: Vec::new(),
+        missing_magic: (0..0x400u16)
+            .filter(|m| !inputs.vfs.exists(&format!("FFX/magic_{m:04}.dll")))
+            .collect(),
         program_calls: Vec::new(),
         program_out: None,
         waited_effect: 0,
