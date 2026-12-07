@@ -1352,8 +1352,8 @@ pub struct FieldState {
     pub model_radii: std::collections::HashMap<u16, Option<f32>>,
     /// Each model's block values (height defaults, scale).
     pub model_blocks: std::collections::HashMap<u16, Option<crate::chr::Block>>,
-    /// Movie files by number (the game's video list).
-    pub videos: std::collections::HashMap<u32, String>,
+    /// Movie files by number (the game's video lists).
+    pub movies: MovieLists,
     /// The movie playing, if any.
     pub movie: Option<Movie>,
     /// A menu the scripts asked for (save, shop, name entry, ... by mode) and whether it is open; scripts stop
@@ -2807,11 +2807,60 @@ fn open_movie(g: &mut FieldState, c: &mut NativeCall<'_>, playing: bool) {
 
 /// A movie by number with its flags.
 pub(crate) fn start_movie(g: &mut FieldState, number: u32, flags: i32, playing: bool) {
-    let path = g.videos.get(&number).cloned();
+    let path = g.movies.path(number, g.voice.japanese, g.language_region).cloned();
     let looping = flags & 0x2000 != 0;
     // A movie missing from the list counts as already over.
     let frames = if path.is_none() { Some(0) } else { None };
     g.movie = Some(Movie { number, path, playing, looping, elapsed: u32::from(playing), frames });
+}
+
+/// The game's video lists (video/{us,jp,asia}/ffx_videolist.txt) as movie number → archive path. The us and jp
+/// lists name the same movies with English (`_us`) or Japanese (`_jp`) audio; asia is jp's with its own credits
+/// (94). Aerugo lets the audio be chosen apart from the text ([`MovieLists::path`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MovieLists {
+    pub us: std::collections::HashMap<u32, String>,
+    pub jp: std::collections::HashMap<u32, String>,
+    pub asia: std::collections::HashMap<u32, String>,
+}
+
+impl MovieLists {
+    /// Read the three lists.
+    pub fn load(vfs: &Vfs) -> MovieLists {
+        let list = |region: &str| {
+            vfs.read(&format!("ffx_data/gamedata/ps3data/video/{region}/ffx_videolist.txt"))
+                .map(|b| {
+                    parse_video_list(&String::from_utf8_lossy(&b))
+                        .into_iter()
+                        .map(|(n, f)| (n, format!("ffx_data/gamedata/ps3data/video/{}", f.to_lowercase())))
+                        .collect()
+                })
+                .unwrap_or_else(|_| {
+                    log::error!("GAP: the {region} video list does not read");
+                    Default::default()
+                })
+        };
+        MovieLists { us: list("us"), jp: list("jp"), asia: list("asia") }
+    }
+
+    /// Movie `number`'s file: from the audio's list (jp for Japanese voices, else us), except a movie whose file
+    /// changes with the text's region (the jp and asia lists differ on it: the credits), which comes from the
+    /// text's list (jp for Japanese text, asia for Korean and Chinese, else us).
+    pub fn path(&self, number: u32, japanese_audio: bool, text_region: u32) -> Option<&String> {
+        let text_movie = self.jp.get(&number) != self.asia.get(&number);
+        let list = if text_movie {
+            match text_region {
+                0 => &self.jp,
+                3 | 4 => &self.asia,
+                _ => &self.us,
+            }
+        } else if japanese_audio {
+            &self.jp
+        } else {
+            &self.us
+        };
+        list.get(&number)
+    }
 }
 
 /// The game's video list (`N:,file,file` lines) as movie number → file name.
@@ -3604,14 +3653,8 @@ impl Event {
                 .and_then(|d| crate::encounter::EncounterTable::parse(&d))
                 .map(Arc::new);
         }
-        // The video list (movie numbers to files).
-        let region = if lang == Language::Japanese { "jp" } else { "us" };
-        if let Ok(list) = vfs.read(&format!("ffx_data/gamedata/ps3data/video/{region}/ffx_videolist.txt")) {
-            state.videos = parse_video_list(&String::from_utf8_lossy(&list))
-                .into_iter()
-                .map(|(n, f)| (n, format!("ffx_data/gamedata/ps3data/video/{}", f.to_lowercase())))
-                .collect();
-        }
+        // The video lists (movie numbers to files; the audio's or the text's, per movie, at play).
+        state.movies = MovieLists::load(vfs);
         // The walk mesh from the PS2 map package next to the drawn map.
         // (Maps drawn as pre-rendered backgrounds have no 3D model but still have a walk mesh.)
         state.shapes.file_base = file_base;
@@ -8335,7 +8378,10 @@ mod tests {
         let mut natives = Natives::new(Game::Ffx);
         register(&mut natives);
         let mut state = FieldState {
-            videos: [(84, "movie.webm".to_owned())].into_iter().collect(),
+            movies: MovieLists {
+                us: [(84, "movie.webm".to_owned())].into_iter().collect(),
+                ..Default::default()
+            },
             ..FieldState::default()
         };
         let done = |vm: &Vm| vm.memory.global[0][aerugo_script::memory::AREA0_OFFSET] == 1;
@@ -8495,6 +8541,25 @@ mod tests {
             let (model, _) = map_paths_by_number(&vfs, &table, m);
             assert!(model.is_some_and(|p| p.ends_with(&format!("/{map}.dae.phyre"))), "{event}");
         }
+    }
+
+    /// Movies follow the audio (the `_us` or `_jp` file) and the credits the text (us, jp or asia), in any pairing.
+    #[test]
+    fn movies_follow_the_audio_and_the_credits_the_text() {
+        let list = |opn: &str, end: &str| -> std::collections::HashMap<u32, String> {
+            [(0, opn.to_owned()), (94, end.to_owned())].into_iter().collect()
+        };
+        let m = MovieLists {
+            us: list("OPN_us", "END_us"),
+            jp: list("OPN_jp", "END_jp"),
+            asia: list("OPN_jp", "END_asia"),
+        };
+        let path = |n, japanese_audio, text_region| m.path(n, japanese_audio, text_region).unwrap().as_str();
+        // English text (region 1) with Japanese audio, and the other way round.
+        assert_eq!((path(0, true, 1), path(94, true, 1)), ("OPN_jp", "END_us"));
+        assert_eq!((path(0, false, 0), path(94, false, 0)), ("OPN_us", "END_jp"));
+        // Korean or Chinese text (region 3) with English audio.
+        assert_eq!((path(0, false, 3), path(94, false, 3)), ("OPN_us", "END_asia"));
     }
 
     #[test]

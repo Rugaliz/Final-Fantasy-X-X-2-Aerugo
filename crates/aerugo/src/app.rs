@@ -946,7 +946,7 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pa
     ui.separator();
     ui.heading("Language");
     ui.horizontal(|ui| {
-        ui.label("Voices:");
+        ui.label("Audio (voices and movies):");
         for v in [VoiceLanguage::English, VoiceLanguage::Japanese] {
             ui.radio_value(&mut settings.game.voice, v, v.label());
         }

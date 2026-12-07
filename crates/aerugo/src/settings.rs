@@ -75,6 +75,8 @@ pub struct UiSettings {
     pub viewer_tab: String,
 }
 
+/// The audio language: the voices, the movies' sound (their `_us` or `_jp` files) and the cutscene timing that goes
+/// with them (native 0253), whatever the text language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceLanguage {
@@ -116,6 +118,7 @@ impl MusicSet {
 pub struct GameSettings {
     /// Install folder chosen by the user; empty = automatic discovery.
     pub dir: Option<PathBuf>,
+    /// The audio language (voices and movies).
     pub voice: VoiceLanguage,
     pub music: MusicSet,
     /// Text language code (us, jp, de, fr, it, es, kr, cn, ch).

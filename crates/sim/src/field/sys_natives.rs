@@ -3431,8 +3431,22 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(-1)
         }),
     );
-    // 0253: 0 for the language type's +0 being 0, 3 or 4 (Japanese, Korean, Chinese), else 1.
-    n.register(0x0253, Native::result(|g, _| Value::Int(i32::from(!matches!(g.language_region, 0 | 3 | 4)))));
+    // 0253: 0 for the language type's +0 being 0, 3 or 4 (Japanese, Korean, Chinese — the versions with the
+    // Japanese voices and movies), else 1. The scripts use it (181 calls in 38 events, re/spec/language.md) to time
+    // lines, waits and music to the voices and movies, except the memory check (0x15c) and the title (0x17), which
+    // pick their pictures' language layers (800f). Aerugo keeps audio and text apart: the answer follows the voices
+    // (0 with Japanese ones), and the text's region in those two events.
+    n.register(
+        0x0253,
+        Native::result(|g, _| {
+            let japanese = if matches!(g.scene, Some(0x15c | 0x17)) {
+                matches!(g.language_region, 0 | 3 | 4)
+            } else {
+                g.voice.japanese
+            };
+            Value::Int(i32::from(!japanese))
+        }),
+    );
     // 70a2(n): the shared battle motion file (regmot) read when it is not in (reads finish at once here),
     // then waited on: the first poll with it loaded clears the pending flag, the next one ends. 70a4: a battle flag = 0 and,
     // when loaded, the file let go; returns 0.
