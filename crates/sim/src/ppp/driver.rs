@@ -43,6 +43,8 @@ pub enum Shape {
     Ego(super::ego::EgoLayout),
     /// Particle parts on schedules switched by the event bits (effects 505, 490 and 375, see [`super::bit_parts`]).
     BitParts,
+    /// Particle parts on actors' bodies (effects 483 and 499, see [`super::actor_parts`]).
+    ActorParts(super::actor_parts::ActorKind),
 }
 
 /// Effect 505's work buffer (0xc8c(0x1000000, 0x10)): the particle instance's first half megabyte, the second
@@ -61,6 +63,14 @@ const ET_PART_COUNT: u32 = 0x40;
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
     let work_size = 0x8_0000;
     Some(match magic {
+        483 => (
+            Shape::ActorParts(super::actor_parts::ActorKind::SalvageShip),
+            Layout { oef2: 0x1000_9f10, table: 0x1003_5da0, work: BIT_PARTS_WORK, work_size },
+        ),
+        499 => (
+            Shape::ActorParts(super::actor_parts::ActorKind::LucaDocks),
+            Layout { oef2: 0x1000_6880, table: 0x1000_6498, work: BIT_PARTS_WORK, work_size },
+        ),
         375 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_6020, table: 0x1006_1898, work: BIT_PARTS_WORK, work_size },
@@ -194,6 +204,8 @@ pub trait Bodies: std::fmt::Debug {
     fn actor_body(&self, actor: i32) -> Option<usize>;
     /// The world matrix of element `element` of worker `worker`'s body.
     fn body_element_matrix(&self, worker: usize, element: i32) -> Option<Mat>;
+    /// The place of worker `worker`'s body (Sg_GetPlayerPos, 0x418).
+    fn body_position(&self, worker: usize) -> Option<[f32; 3]>;
 }
 
 /// No bodies (a driver run outside the field).
@@ -205,6 +217,9 @@ impl Bodies for NoBodies {
         None
     }
     fn body_element_matrix(&self, _: usize, _: i32) -> Option<Mat> {
+        None
+    }
+    fn body_position(&self, _: usize) -> Option<[f32; 3]> {
         None
     }
 }
@@ -268,6 +283,7 @@ pub struct Effect {
     pub ego: Option<Box<super::ego::Ego>>,
     /// Effect 505's state.
     pub bit_parts: Option<Box<super::bit_parts::BitParts>>,
+    pub actor_parts: Option<Box<super::actor_parts::ActorParts>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -507,6 +523,12 @@ impl Effect {
                 .regions
                 .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
         }
+        if let Shape::ActorParts(_) = shape {
+            space.regions.push(super::Region {
+                base: layout.work,
+                bytes: vec![0; super::actor_parts::WORK_SIZE as usize],
+            });
+        }
         let names = dll.program_names(layout.table);
         let mut missing = Vec::new();
         let table = names
@@ -526,7 +548,12 @@ impl Effect {
         // An ET overlay's groups are bound by its script (0xb1c), an rcef file's at its start (rcefMainInit),
         // not at the load.
         let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_) | Shape::Ego(_));
-        let group = if et_shape { 0 } else { relocate::oef2_particle(&mut space, layout.oef2, 0) };
+        // (An actor-parts file binds its own group, not the OEF2's.)
+        let group = match shape {
+            _ if et_shape => 0,
+            Shape::ActorParts(k) => k.group(),
+            _ => relocate::oef2_particle(&mut space, layout.oef2, 0),
+        };
         if !et_shape {
             relocate::bind(&mut space, group, layout.table);
         }
@@ -544,6 +571,15 @@ impl Effect {
             space.regions.push(super::Region { base: at, bytes: vec![0; second as usize] });
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
+        // An actor-parts file's second pool at work + 0x80400 (inside its 1 MB buffer).
+        if matches!(shape, Shape::ActorParts(_)) && second != 0 {
+            let at = layout.work + super::actor_parts::SECOND_POOL;
+            env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
+        }
+        let actor_parts = match shape {
+            Shape::ActorParts(k) => Some(Box::new(super::actor_parts::ActorParts::new(k))),
+            _ => None,
+        };
         let bit_parts = super::bit_parts::layout(magic)
             .filter(|_| shape == Shape::BitParts)
             .map(|l| Box::new(super::bit_parts::BitParts::new(l, &space)));
@@ -577,6 +613,7 @@ impl Effect {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
                 Shape::LoopingPart
                 | Shape::BitParts
+                | Shape::ActorParts(_)
                 | Shape::Toolkit(_)
                 | Shape::EtOverlay { .. }
                 | Shape::Rcef(_)
@@ -602,6 +639,7 @@ impl Effect {
                 _ => None,
             },
             bit_parts,
+            actor_parts,
         })
     }
 
@@ -746,8 +784,9 @@ impl Effect {
             self.bit_parts = Some(b);
         }
         let mut s = Signals::default();
-        // (505's run waits for a ticking frame; 0490's does not.)
-        let gate = self.bit_parts.as_ref().is_none_or(|b| b.layout.run_ticking_gate);
+        // (505's run waits for a ticking frame; 0490's and the actor-parts files' do not.)
+        let gate =
+            self.actor_parts.is_none() && self.bit_parts.as_ref().is_none_or(|b| b.layout.run_ticking_gate);
         if gate && !h.ticking {
             return s;
         }
@@ -762,6 +801,11 @@ impl Effect {
             s.ready = true;
         }
         self.ready = true;
+        if let Some(mut a) = self.actor_parts.take() {
+            let more = self.actor_parts_run(&mut a, h);
+            self.actor_parts = Some(a);
+            s.done |= more.done;
+        }
         s
     }
 
@@ -806,6 +850,11 @@ impl Effect {
         if let Some(mut b) = self.bit_parts.take() {
             let s = self.bit_parts_draw(&mut b, h);
             self.bit_parts = Some(b);
+            return s;
+        }
+        if let Some(mut a) = self.actor_parts.take() {
+            let s = self.actor_parts_draw(&mut a, h);
+            self.actor_parts = Some(a);
             return s;
         }
         let mut s = Signals::default();

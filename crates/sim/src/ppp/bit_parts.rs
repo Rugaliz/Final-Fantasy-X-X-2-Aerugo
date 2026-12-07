@@ -594,6 +594,20 @@ impl BitParts {
     }
 }
 
+/// The engine's part matrix (pppSetMatrix, 0x408) from a part's place block: the turn by its angles (as
+/// integers), its rows scaled, its place.
+pub(super) fn place_frame(place: &[f32; 12]) -> crate::chr::elements::Mat {
+    let angles = [place[4].to_bits(), place[5].to_bits(), place[6].to_bits()];
+    let mut frame = super::programs::set_matrix(0, angles);
+    for row in 0..3 {
+        for c in 0..3 {
+            frame[row * 4 + c] *= place[8 + row];
+        }
+    }
+    frame[12..15].copy_from_slice(&place[0..3]);
+    frame
+}
+
 /// 889b80: degrees to radians (the x87's double factor), then 88bc20: into [−π, π] (2π steps, as doubles).
 fn radians(deg: f32) -> f32 {
     let mut a = (f64::from(deg) * 0.017_453_292_384_743_69) as f32;
@@ -780,14 +794,7 @@ impl Effect {
         if let Some(at) = def.at {
             part.place[0..3].copy_from_slice(&at);
         }
-        let angles = [part.place[4].to_bits(), part.place[5].to_bits(), part.place[6].to_bits()];
-        let mut frame = super::programs::set_matrix(0, angles);
-        for row in 0..3 {
-            for c in 0..3 {
-                frame[row * 4 + c] *= part.place[8 + row];
-            }
-        }
-        frame[12..15].copy_from_slice(&part.place[0..3]);
+        let frame = place_frame(&part.place);
         self.world = h.view;
         self.frame = frame;
         self.camera = mul(&self.world, &self.frame);

@@ -354,6 +354,10 @@ impl crate::ppp::driver::Bodies for FieldState {
     fn body_element_matrix(&self, worker: usize, element: i32) -> Option<crate::chr::elements::Mat> {
         FieldState::body_element_matrix(self, worker, element)
     }
+
+    fn body_position(&self, worker: usize) -> Option<[f32; 3]> {
+        self.chrs.get(worker)?.as_ref().map(crate::chr::Chr::pos)
+    }
 }
 
 /// Whether the calling worker is bound to a body (+0xaa 1, +0x9c set).
@@ -500,15 +504,18 @@ pub fn frame_after_scripts(g: &mut FieldState) {
     );
     et_frame(g, false, None, view, screen);
     if matches!(g.effects.state, 4 | 5) {
-        let ready = match with_driver(g, |e, h| e.run(h)) {
-            Some(s) => s.ready,
-            None => true,
+        let (ready, done) = match with_driver(g, |e, h| e.run(h)) {
+            Some(s) => (s.ready, s.done),
+            None => (true, false),
         };
         if let Some(shake) = g.effects.effect.as_ref().and_then(|e| e.screen_shake) {
             g.cam.set_screen_shake(shake);
         }
         if ready && g.effects.state == 4 {
             g.effects.state = 5;
+        }
+        if done {
+            g.effects.state = 6;
         }
     }
     if g.effects.state == 6 {
