@@ -115,6 +115,7 @@ pub fn start(
         cam_slots: Vec::new(),
         camera_worker: 0xffff,
         magic_file: None,
+        magic_kept: false,
         programs: vec![None; r::FULL_SLOTS],
         effect_loads: Vec::new(),
         missing_magic: (0..0x400u16)

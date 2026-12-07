@@ -100,11 +100,21 @@ impl Metrics {
 }
 
 /// How a window's text is laid out, from its flags (native 009D): the text type (low nibble; 2 and 3 are the
-/// dialogue layouts) and the size type (0x2000, with 0x8000: 1 or 3 draw glyphs full size with an outline).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// dialogue layouts) and the size type (0x2000, with 0x8000: 1 or 3 draw glyphs full size with an outline), and
+/// the full sizes' scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextKind {
     pub text_type: u16,
     pub size_type: u16,
+    /// [c5d784]: the glyph scale of size types 1 and 3 (the measure 8b9330, the draws 8fc870 / 8fce90) and their
+    /// dialogue line step (8dee00: 16 × it). The event's load sets it (873105): 0.9 when the event's name has
+    /// "bltz" in it, else 1 ([`event_text_scale`]); the movie subtitles' draw sets 0.8 (6dac50), not ported.
+    pub full_scale: f32,
+}
+
+/// [c5d784] as the event's load sets it (873105, strstr of the event's name).
+pub fn event_text_scale(event_name: &str) -> f32 {
+    if event_name.contains("bltz") { f32::from_bits(0x3f66_6666) } else { 1.0 }
 }
 
 impl TextKind {
@@ -112,7 +122,12 @@ impl TextKind {
         let text_type = flags & 0xf;
         let wide = if flags & 0x8000 != 0 { 3 } else { 1 };
         let size_type = if text_type == 3 || flags & 0x2000 != 0 { wide } else { 0 };
-        TextKind { text_type, size_type }
+        TextKind { text_type, size_type, full_scale: 1.0 }
+    }
+
+    /// The same with the event's full-size scale.
+    pub fn with_full_scale(self, full_scale: f32) -> TextKind {
+        TextKind { full_scale, ..self }
     }
 
     fn full_size(self) -> bool {
@@ -120,12 +135,17 @@ impl TextKind {
     }
 
     pub(crate) fn scale(self) -> f32 {
-        if self.full_size() { 1.0 } else { GLYPH_SCALE }
+        if self.full_size() { self.full_scale } else { GLYPH_SCALE }
     }
 
-    /// Line advance: 16, or 12.48 in the dialogue layouts at the small size.
+    /// Line advance: 16 (the dialogue layouts at the full sizes: 16 × the full-size scale), or 12.48 in the
+    /// dialogue layouts at the small size.
     fn line(self) -> f32 {
-        if self.text_type >= 2 && !self.full_size() { 12.48 } else { LINE }
+        match (self.text_type >= 2, self.full_size()) {
+            (true, true) => LINE * self.full_scale,
+            (true, false) => 12.48,
+            _ => LINE,
+        }
     }
 }
 
@@ -161,23 +181,54 @@ pub(crate) fn step(bytes: &[u8]) -> usize {
     }
 }
 
-/// The text's size: the widest line (whole units) and the height (16 per line, plus 2).
-pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type: usize) -> (i32, i32) {
-    let wide = if frame_type == 1 { m.widescreen_scale() } else { 1.0 };
-    let (mut widest, mut line, mut height, mut max_height) = (0f32, 0f32, LINE, 0f32);
+/// _TOGetMessageWH (8b9650) over `bytes` (their end reads as the text's end): the widest line, the height (16 a
+/// line, the tallest page, plus 2) and the offset past where it stopped. `stop` is the flags' low nibble: 0 runs
+/// to the end, 3 stops past the first line break (03), any other stops at the first page break. Size type 3 lines
+/// are 5 wider once they have something ({0e:40} turns that on, {0e:41} adds the 5 and turns it off); a button
+/// is its width and 1 (1.5 at the full sizes). `wide`: frame type 1's glyph scale (the WH sets DAT_018663ec for
+/// such windows and clears it when it returns).
+fn message_wh(
+    bytes: &[u8],
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    wide: f32,
+    stop: u16,
+) -> (f32, i32, usize) {
+    let mut wider = kind.size_type == 3;
+    let (mut widest, mut line, mut tallest, mut height) = (0f32, 0f32, 0i32, LINE as i32);
     let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    loop {
+        let b = bytes.get(i).copied().unwrap_or(0);
         match b {
-            0 => break,
-            1..=3 => {
+            0..=3 => {
+                if wider && line > 0.0 {
+                    line += 5.0;
+                }
                 widest = widest.max(line);
                 line = 0.0;
-                if b == 3 {
-                    height += LINE;
-                } else {
-                    max_height = max_height.max(height);
-                    height = LINE;
+                let done = match b {
+                    0 => {
+                        tallest = tallest.max(height);
+                        true
+                    }
+                    1 | 2 => {
+                        tallest = tallest.max(height);
+                        height = LINE as i32;
+                        stop != 0
+                    }
+                    _ => {
+                        height += LINE as i32;
+                        let past = stop == 3 && tallest < height;
+                        if past {
+                            tallest = height;
+                        }
+                        past
+                    }
+                };
+                if done {
+                    let next = if b == 0 { i } else { i + 1 };
+                    return (widest, tallest + 2, next.min(bytes.len()));
                 }
             }
             0x07 => match bytes.get(i + 1) {
@@ -185,7 +236,15 @@ pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type
                 Some(&p @ 0xe1..0xf0) => line += f32::from(p - 0xe0),
                 _ => {}
             },
-            0x0b => line += button_advance(bytes.get(i + 1)),
+            0x0e => match bytes.get(i + 1) {
+                Some(0x40) => wider = true,
+                Some(0x41) if wider && line > 0.0 => {
+                    line += 5.0;
+                    wider = false;
+                }
+                _ => {}
+            },
+            0x0b => line += button_advance(bytes.get(i + 1)) + if kind.full_size() { 0.5 } else { 0.0 },
             _ => {
                 if let Some((index, _)) = glyph(&bytes[i..]) {
                     line += m.advance(font.width(index).unwrap_or(0.0), kind.scale()) * wide;
@@ -194,9 +253,130 @@ pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type
         }
         i += step(&bytes[i..]).max(1);
     }
-    widest = widest.max(line);
-    max_height = max_height.max(height);
-    (widest as i32, max_height as i32 + 2)
+}
+
+/// Frame type 1's glyph scale in the measures.
+fn wide_of(m: &Metrics, frame_type: usize) -> f32 {
+    if frame_type == 1 { m.widescreen_scale() } else { 1.0 }
+}
+
+/// The text's size (8de210, the text types 0 and 1): the widest line of the whole text (whole units) and its
+/// tallest page.
+pub fn measure(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type: usize) -> (i32, i32) {
+    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 0);
+    (w as i32, h)
+}
+
+/// A page's size (8de370): its widest line and its height.
+pub fn measure_page(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, frame_type: usize) -> (i32, i32) {
+    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 1);
+    (w as i32, h)
+}
+
+/// The dialogue layouts' speaker line (text types 2 and 3, the handlers 8de250 / 8de5d0 / 8dee00): each page's
+/// first line is the speaker's name, drawn before the page's first line of text with a separator, or left out.
+#[derive(Debug, Clone, Copy)]
+pub struct Dialogue<'a> {
+    /// The name shows (the text's +0x22, TOSetMessageAuto: the settings' names option, or the Japanese
+    /// versions' per-message switch).
+    pub names: bool,
+    /// The separator ({12:50}: spcodedic.bin's first entry; ":" and 4 units in English).
+    pub separator: &'a [u8],
+    /// The remaster's language type: a space before the separator in type 2 (French), after it in types 1–5
+    /// (8df4f0).
+    pub language_type: Option<u32>,
+    /// The event (0xd4 and 0x15b have their own line steps and macro places).
+    pub event: u16,
+    /// An Al Bhed subtitle (the text's +0x10 is 0x4000): its letters go through the known letters (906780).
+    pub al_bhed: bool,
+}
+
+impl Dialogue<'_> {
+    /// 8df4f0: the space (glyph 0x3a's width, 8dfe20, whole units) before (`after` false) or after the
+    /// separator, or 0.
+    fn gap(&self, after: bool, font: &Ftc, m: &Metrics, kind: TextKind) -> f32 {
+        let t = self.language_type.unwrap_or(0);
+        let on = if after { (1..=5).contains(&t) } else { t == 2 };
+        if !on {
+            return 0.0;
+        }
+        let index = glyph(&[0x3a]).map_or(0, |g| g.0);
+        m.advance(font.width(index).unwrap_or(0.0), kind.scale()).trunc()
+    }
+
+    /// 8b6a30 over the separator: its glyphs and {07:e1-ef} steps (measured outside the WH: unscaled).
+    fn separator_width(&self, font: &Ftc, m: &Metrics, kind: TextKind) -> f32 {
+        let (mut w, mut i) = (0.0, 0);
+        while let Some(&b) = self.separator.get(i) {
+            if b == 0 {
+                break;
+            }
+            match (b, self.separator.get(i + 1)) {
+                (0x07, Some(&p @ 0xe1..0xf0)) => w += f32::from(p - 0xe0),
+                _ => {
+                    if let Some((index, _)) = glyph(&self.separator[i..]) {
+                        w += m.advance(font.width(index).unwrap_or(0.0), kind.scale());
+                    }
+                }
+            }
+            i += step(&self.separator[i..]).max(1);
+        }
+        w
+    }
+}
+
+/// The dialogue text's size (8de250): by pairs of lines from the start, the first measured as a name (with the
+/// separator after it while names show, whole units) and the second as text; the widest pair (whole units) and the
+/// tallest text line.
+pub fn measure_dialogue(
+    bytes: &[u8],
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    frame_type: usize,
+    d: &Dialogue<'_>,
+) -> (i32, i32) {
+    let wide = wide_of(m, frame_type);
+    let (mut w, mut h, mut at) = (0i32, 0i32, 0usize);
+    loop {
+        let (name, _, next) = message_wh(&bytes[at..], font, m, kind, wide, 3);
+        at += next;
+        let lead = if d.names {
+            (if name > 0.0 { name + d.separator_width(font, m, kind) } else { name }) as i32
+        } else {
+            0
+        };
+        let (text, text_h, next) = message_wh(&bytes[at..], font, m, kind, wide, 3);
+        at += next;
+        let sum = f64::from(text) + f64::from(lead);
+        if f64::from(w) < sum {
+            w = sum as i32;
+        }
+        h = h.max(text_h);
+        if bytes.get(at).is_none_or(|&b| b == 0) {
+            return (w, h);
+        }
+    }
+}
+
+/// A dialogue page's size (8de5d0): its name line (with the separator while names show) and its first line of
+/// text side by side (the text whole units first), and that line's height.
+pub fn measure_dialogue_page(
+    bytes: &[u8],
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    frame_type: usize,
+    d: &Dialogue<'_>,
+) -> (i32, i32) {
+    let wide = wide_of(m, frame_type);
+    let (name, _, next) = message_wh(bytes, font, m, kind, wide, 3);
+    let (text, h, _) = message_wh(&bytes[next..], font, m, kind, wide, 3);
+    if !d.names {
+        return (text as i32, h);
+    }
+    let lead = if name > 0.0 { name + d.separator_width(font, m, kind) } else { name };
+    (((text as i32) as f32 + lead) as i32, h)
 }
 
 /// The scale message windows draw their buttons at (TOSetDrawInfo: 0.65).
@@ -205,6 +385,21 @@ const BUTTON_SCALE: f32 = 0.65;
 /// How far a button moves the pen in a message window (_TOGetMessageWH / TOSetDrawInfo: its width and 1).
 fn button_advance(code: Option<&u8>) -> f32 {
     code.and_then(|&c| crate::button_icons::advance(c, BUTTON_SCALE)).map_or(0.0, |a| a + 1.0)
+}
+
+/// 8b80b0's count over `bytes` (macros already their texts): glyphs, buttons and {09:c0+} waits one each.
+fn line_count(bytes: &[u8]) -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            0x0b => n += 1,
+            0x09 if bytes.get(i + 1).is_some_and(|&a| a > 0xbf) => n += 1,
+            _ if glyph(&bytes[i..]).is_some() => n += 1,
+            _ => {}
+        }
+        i += step(&bytes[i..]).max(1);
+    }
+    n
 }
 
 /// The width of the text from `bytes` to the end of its line (how centred and right-aligned lines are placed).
@@ -239,7 +434,8 @@ pub struct Placement {
 }
 
 /// Place a window whose text measures `text_w` × `text_h` at the script's position: `align` 1 bottom, 2 right,
-/// 3 bottom right, 4 centre, else top left; kept on the 512 × 416 screen.
+/// 3 bottom right, 4 centre, else top left; kept on the 512 × 416 screen. The text rectangle is the text's own
+/// (a page as big as the whole text: [`place_page`]).
 pub fn place(
     m: &Metrics,
     frame_type: usize,
@@ -248,6 +444,21 @@ pub fn place(
     y: i32,
     text_w: i32,
     text_h: i32,
+) -> Placement {
+    place_page(m, frame_type, align, x, y, (text_w, text_h), (text_w, text_h))
+}
+
+/// Place a window (see [`place`]) by the whole text's size, and its current page's text rectangle in it (8de370 /
+/// 8de5d0 → 8b8d10): the page's size, centred in the text's with the halves rounded toward zero; frame type 1 maps
+/// its x into the widescreen (8b8430).
+pub fn place_page(
+    m: &Metrics,
+    frame_type: usize,
+    align: i32,
+    x: i32,
+    y: i32,
+    (text_w, text_h): (i32, i32),
+    (page_w, page_h): (i32, i32),
 ) -> Placement {
     let [l, t, r, b] = INSETS[frame_type.min(7)];
     let mut w = text_w + l + r;
@@ -269,8 +480,9 @@ pub fn place(
     w = w.min(512);
     x = x.clamp(0, 512 - w);
     y = y.min(412 - h).max(4);
-    // On screens 720 tall and more the window also stays inside a safe area (frame type 1 measures it from its
-    // text, the others from the frame). Frame type 1's horizontal check works in screen space and is not ported.
+    // On screens 720 tall and more the window also stays inside a safe area (TOSwapRenewMessage 8afbb0; frame
+    // type 1 measures it from its text, the others from the frame). Frame type 1's horizontal check is in screen
+    // pixels: [`safe_x_type1`].
     if m.height >= 720.0 {
         let (ins_l, ins_t) = if frame_type == 1 { (l, t) } else { (0, 0) };
         if ((y + ins_t) as f32) < 31.199_995 {
@@ -278,7 +490,9 @@ pub fn place(
         } else if ((y + h - ins_t) as f32) > 384.800_02 {
             y = (384.800_02 - h as f32 + ins_t as f32) as i32;
         }
-        if frame_type != 1 {
+        if frame_type == 1 {
+            x = safe_x_type1(m.width, m.height, x, w, ins_l);
+        } else {
             if ((x + ins_l) as f32) < 38.399_994 {
                 x = (38.399_994 - ins_l as f32) as i32;
             } else if ((x + w - ins_l) as f32) > 473.6 {
@@ -287,12 +501,28 @@ pub fn place(
         }
     }
     let (fx, fy, fw, fh) = (x as f32, y as f32, w as f32, h as f32);
-    let text_x = fx + l as f32;
+    let text_x = (((text_w - page_w) / 2) as f32 + fx + l as f32).trunc();
+    let text_y = (((text_h - page_h) / 2) as f32 + fy + t as f32).trunc();
     let text_x = if frame_type == 1 { m.widescreen_x(text_x) } else { text_x };
-    Placement {
-        frame: [fx, fy, fw, fh],
-        text: [text_x, fy + t as f32, fw - (l + r) as f32, fh - (t + b) as f32],
+    Placement { frame: [fx, fy, fw, fh], text: [text_x, text_y, page_w as f32, page_h as f32] }
+}
+
+/// TOSwapRenewMessage (8afbb0), frame type 1: the text's edges in screen pixels (the 512 × 416 picture fitted to
+/// the height, centred) stay within 7.5% of the width of each side; a text past one is set 10 units inside it.
+/// The x87 sums run wide; the scale and the side offset are stored as floats.
+fn safe_x_type1(width: f32, height: f32, x: i32, w: i32, inset: i32) -> i32 {
+    let (sw, sh) = (width as f64, height as f64);
+    let scale = (sh / 416.0) as f32 as f64;
+    let side = (sw * (1.0 - 1.230_769_276_618_957_5 / (sw / sh)) * 0.5) as f32 as f64;
+    let left = sw * 0.149_999_976_158_142_1 * 0.5;
+    if ((x + inset) as f32 as f64) * scale + side - 1.0 < left {
+        return ((left - side) / scale - inset as f64 + 10.0) as i32;
     }
+    let right = sw * 1.850_000_023_841_858 * 0.5;
+    if ((x + w - inset) as f32 as f64) * scale + side + 1.0 > right {
+        return ((right - side) / scale - w as f64 + inset as f64 - 10.0) as i32;
+    }
+    x
 }
 
 /// The event of the title.
@@ -333,6 +563,48 @@ pub struct WindowDraw<'a> {
     /// width · t / 0x1000).
     pub frame_on: bool,
     pub frame_t: i16,
+    /// The dialogue layouts' speaker line (text types 2 and 3).
+    pub dialogue: Option<Dialogue<'a>>,
+}
+
+/// One glyph of a window's text at the pen (`x`, `y`): its shadow (full sizes: an outline of ten) and its face, in
+/// colour byte `color` (low nibble the font's, high nibble the shadow's).
+#[allow(clippy::too_many_arguments)]
+fn draw_glyph(
+    c: &mut Canvas,
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    x: f32,
+    y: f32,
+    index: u32,
+    color: u8,
+    img_w: f32,
+    img_h: f32,
+    outline_div: f32,
+    outline: &[(f32, f32); 10],
+) {
+    let scale = kind.scale();
+    let width = font.width(index).unwrap_or(0.0);
+    let (page, cx, cy) = ftc::cell(index);
+    let (cx, cy) = (cx as f32, cy as f32);
+    let corner = |px: f32, py: f32, u: f32, v: f32| Corner { x: px, y: py, u, v, rgba: [0x80; 4] };
+    let a = corner(x, y + scale * m.y_offset, cx / img_w, cy / img_h);
+    let z =
+        corner(x + width * scale, y + (18.0 + m.y_offset) * scale, (cx + width) / img_w, (cy + 18.0) / img_h);
+    // Colours 8 and up draw from the shadow pages with the shadow tints.
+    let (font_shadowed, font_tint) = tint(color & 0xf, false);
+    let (_, shadow_tint) = tint(color >> 4, true);
+    let shadow = Image::Font { page, shadow: true };
+    if kind.full_size() {
+        for &(dx, dy) in outline {
+            c.glyph(a, z, shadow.clone(), [dx / outline_div, dy / outline_div], shadow_tint, 0);
+        }
+    } else {
+        c.glyph(a, z, shadow, [2.0, 2.0], shadow_tint, 0);
+    }
+    let face = Image::Font { page, shadow: font_shadowed };
+    c.glyph(a, z, face, [0.0, 0.0], font_tint, 1);
 }
 
 /// Draw a window: its frame (frame type 0), its revealed text and the choice cursor.
@@ -376,11 +648,65 @@ pub fn draw(
     let mut centre_all = false;
     let mut choices: Vec<(f32, f32)> = Vec::new();
     let mut drawn = 0;
+    // The dialogue layouts (8dee00): the line (0 the speaker's) and where lines after it start; whether the
+    // speaker's line has anything to count (+0x24, 8b8140 up to the first byte of 3 or less).
+    let (mut line, mut indent) = (0usize, tx);
+    let named = w.bytes.iter().position(|&b| b <= 3).is_some_and(|end| line_count(&w.bytes[..end]) > 0);
+    if w.dialogue.is_some_and(|d| d.al_bhed) {
+        static AL_BHED: std::sync::Once = std::sync::Once::new();
+        AL_BHED.call_once(|| {
+            log::error!(
+                "GAP: an Al Bhed subtitle's letters (8dee00 → 906780, the known letters) are drawn as written"
+            )
+        });
+    }
     let mut i = 0;
     while i < w.bytes.len() {
         let b = w.bytes[i];
+        // A glyph at the pen: drawn and the pen past it (a dialogue's name is left out while names are off).
+        let glyph_at = |c: &mut Canvas, x: &mut f32, y: f32, index: u32, color: u8, line: usize| {
+            if w.dialogue.is_some_and(|d| line == 0 && !d.names) {
+                return;
+            }
+            draw_glyph(c, font, m, w.kind, *x, y, index, color, img_w, img_h, outline_div, &OUTLINE);
+            *x = m.snap(*x) + m.advance(font.width(index).unwrap_or(0.0), scale);
+        };
         match b {
             0 => break,
+            1..=3 if w.dialogue.is_some() => {
+                let d = w.dialogue.unwrap();
+                if line == 0 {
+                    // The end of the speaker's line: the separator after the name (gaps by language), and the
+                    // text goes on on the same line; later lines start under it.
+                    if d.names && named {
+                        x += d.gap(false, font, m, w.kind);
+                        let mut k = 0;
+                        while let Some(&sb) = d.separator.get(k) {
+                            if sb == 0 || drawn >= w.shown {
+                                break;
+                            }
+                            match (sb, d.separator.get(k + 1)) {
+                                (0x07, Some(&p @ 0xe0..0xf0)) => x += f32::from(p - 0xe0),
+                                _ => {
+                                    if let Some((index, _)) = glyph(&d.separator[k..]) {
+                                        drawn += 1;
+                                        glyph_at(c, &mut x, y, index, color, 1);
+                                    }
+                                }
+                            }
+                            k += step(&d.separator[k..]).max(1);
+                        }
+                        x += d.gap(true, font, m, w.kind);
+                    }
+                    indent = x;
+                } else if matches!(d.event, 0xd4 | 0x15b) {
+                    y += LINE;
+                } else {
+                    y += w.kind.line();
+                }
+                line += 1;
+                x = indent;
+            }
             1..=3 => {
                 x = tx;
                 y += w.kind.line();
@@ -448,39 +774,7 @@ pub fn draw(
                     && drawn < w.shown
                 {
                     drawn += 1;
-                    let width = font.width(index).unwrap_or(0.0);
-                    let (page, cx, cy) = ftc::cell(index);
-                    let (cx, cy) = (cx as f32, cy as f32);
-                    let corner =
-                        |px: f32, py: f32, u: f32, v: f32| Corner { x: px, y: py, u, v, rgba: [0x80; 4] };
-                    let a = corner(x, y + scale * m.y_offset, cx / img_w, cy / img_h);
-                    let z = corner(
-                        x + width * scale,
-                        y + (18.0 + m.y_offset) * scale,
-                        (cx + width) / img_w,
-                        (cy + 18.0) / img_h,
-                    );
-                    // Colours 8 and up draw from the shadow pages with the shadow tints.
-                    let (font_shadowed, font_tint) = tint(color & 0xf, false);
-                    let (_, shadow_tint) = tint(color >> 4, true);
-                    let shadow = Image::Font { page, shadow: true };
-                    if w.kind.full_size() {
-                        for (dx, dy) in OUTLINE {
-                            c.glyph(
-                                a,
-                                z,
-                                shadow.clone(),
-                                [dx / outline_div, dy / outline_div],
-                                shadow_tint,
-                                0,
-                            );
-                        }
-                    } else {
-                        c.glyph(a, z, shadow, [2.0, 2.0], shadow_tint, 0);
-                    }
-                    let face = Image::Font { page, shadow: font_shadowed };
-                    c.glyph(a, z, face, [0.0, 0.0], font_tint, 1);
-                    x = m.snap(x) + m.advance(width, scale);
+                    glyph_at(c, &mut x, y, index, color, line);
                 }
             }
         }
@@ -557,6 +851,7 @@ mod tests {
                 frame_on: true,
                 frame_t: 0x1000,
                 time: 0.0,
+                dialogue: None,
             },
             false,
             Default::default(),
@@ -627,6 +922,7 @@ mod tests {
                 time: 0.0,
                 frame_on: true,
                 frame_t: 0x1000,
+                dialogue: None,
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             let q = c.draws.last().unwrap().quads[0];
@@ -659,6 +955,7 @@ mod tests {
                 frame_on: true,
                 frame_t: 0x1000,
                 time: 0.0,
+                dialogue: None,
             },
             false,
             Default::default(),
@@ -692,6 +989,7 @@ mod tests {
             frame_on: true,
             frame_t: 0x1000,
             time: 0.0,
+            dialogue: None,
         };
         draw(&mut c, &f, &m, &window, false, Default::default());
         let keys: Vec<_> = c.draws.iter().filter(|d| d.image == Some(Image::KeyboardIcon)).collect();
@@ -702,5 +1000,70 @@ mod tests {
         assert!((q[0].pos[0] - (x0 * 3.75 - 960.0)).abs() < 0.5, "{:?} {x0}", q[0].pos);
         let top = q.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         assert!((top - ((ty + 1.5) * crate::ui2d::SCALE_Y - 540.0)).abs() < 0.5, "{top} {ty}");
+    }
+
+    /// A subtitle with the speaker's name (text type 2, size type 1, frame type 1): "Tidus" then {03} and the
+    /// line. With names on the line follows the name, ":" and 4 units and a space on the same line, the window
+    /// sized for all of it and the page centred in it; with names off the name is counted but not drawn and the
+    /// line starts at the text's left.
+    #[test]
+    fn subtitle_speaker_line() {
+        let name = [0x63u8, 0x78, 0x73, 0x84, 0x82];
+        let words = [0x57u8, 0x74, 0x88];
+        let mut text = name.to_vec();
+        text.push(0x03);
+        text.extend(words);
+        let separator = [0x4au8, 0x07, 0xe4];
+        let f = font();
+        let m = Metrics::new(1920, 1080);
+        let kind = TextKind::from_flags(0x2002);
+        let width = |bytes: &[u8], wide: f32| -> f32 {
+            bytes.iter().map(|&b| m.advance(f.width(u32::from(b - 0x30)).unwrap(), kind.scale()) * wide).sum()
+        };
+        let wide = m.widescreen_scale();
+        let d =
+            Dialogue { names: true, separator: &separator, language_type: Some(1), event: 0, al_bhed: false };
+        let sep = width(&[0x4a], 1.0) + 4.0;
+        let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d);
+        let expect = (width(&words, wide) as f64 + f64::from((width(&name, wide) + sep) as i32)) as i32;
+        assert_eq!((w, h), (expect, 18));
+        let (pw, ph) = measure_dialogue_page(&text, &f, &m, kind, 1, &d);
+        assert_eq!((pw, ph), ((width(&words, wide) as i32 as f32 + width(&name, wide) + sep) as i32, 18));
+        let p = place_page(&m, 1, 4, 256, 448, (w, h), (pw, ph));
+        let draw_with = |d: Dialogue<'_>| {
+            let mut c = Canvas::new();
+            let window = WindowDraw {
+                bytes: &text,
+                placement: p,
+                frame_type: 1,
+                kind,
+                shown: 99,
+                choice: None,
+                title_choice: false,
+                time: 0.0,
+                frame_on: true,
+                frame_t: 0x1000,
+                dialogue: Some(d),
+            };
+            draw(&mut c, &f, &m, &window, false, Default::default());
+            // The face pass's glyph quads: their left edges and tops.
+            c.draws
+                .iter()
+                .filter(|d| matches!(d.image, Some(Image::Font { shadow: false, .. })))
+                .flat_map(|d| d.quads.iter())
+                .map(|q| {
+                    let x = q.iter().map(|v| v.pos[0]).fold(f32::MAX, f32::min);
+                    let y = q.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+                    (x, y)
+                })
+                .collect::<Vec<_>>()
+        };
+        let on = draw_with(d);
+        assert_eq!(on.len(), name.len() + 1 + words.len());
+        // One line: every glyph at the same top.
+        assert!(on.iter().all(|g| (g.1 - on[0].1).abs() < 1e-3), "{on:?}");
+        let off = draw_with(Dialogue { names: false, ..d });
+        assert_eq!(off.len(), words.len());
+        assert!((off[0].0 - on[0].0).abs() < 1e-3 && (off[0].1 - on[0].1).abs() < 1e-3);
     }
 }

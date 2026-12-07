@@ -83,13 +83,16 @@ pub(crate) fn in_turn_order(b: &Battle, ready: &mut [u8]) {
     }
 }
 
+/// The commands whose title holds the turn order (790fb0).
+const HELD_BY_TITLE: [u32; 6] = [0x312c, 0x4125, 0x3022, 0x3108, 0x403c, 0x60bd];
+
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
 pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     // 790c10: the wait for the places (c9f5) ends once they settle (792170; with no motions, at once), then
     // 795c40 sets them.
     if b.globals.positions_wait {
         b.globals.positions_wait = false;
-        log::trace!("battle: 795c40's places are not modelled");
+        super::natives::gap_once(b, "795c40 (the places set once they settle, after a raise) is not ported");
     }
     // 790c10: the settle wait counts down every battle frame, whatever the battle's phase (the end's check waits
     // on it too).
@@ -103,9 +106,7 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     if !super::end_flow::frame_free(b) || b.turns.held || !b.turns.input_cue.is_empty() {
         return None;
     }
-    // The ready (DAT 11333c0): the records whose wait is over and that take turns. (The original holds
-    // everything while a few effects and commands play with a message counter running; no battle effect runs
-    // here yet.)
+    // The ready (DAT 11333c0): the records whose wait is over and that take turns.
     let mut ready: Vec<u8> = (0..r::FULL_SLOTS)
         .filter(|&s| {
             let rec = b.records.get(s);
@@ -113,6 +114,14 @@ pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
         })
         .map(|s| s as u8)
         .collect();
+    // With one ready, the turn order holds while the title (DAT c9d1, a signed byte) is up for magic 0x1ad (the
+    // module's id, MagicFile_GetMagicId 9da3b0) or the commands of [`HELD_BY_TITLE`] (DAT c8d8).
+    if !ready.is_empty()
+        && (b.magic_file == Some(0x1ad) || HELD_BY_TITLE.contains(&b.globals.command_id))
+        && b.notices.title_left() as i8 > 0
+    {
+        return None;
+    }
     if ready.is_empty() {
         b.turns.frames = b.turns.frames.wrapping_add(1);
         if b.turns.frames >= b.turns.frames_per_tick {

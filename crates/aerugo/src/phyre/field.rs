@@ -1,7 +1,7 @@
 //! A field frame as the remaster draws it with its own shaders: the map and the characters into an
 //! multisampled colour target and a second target (the normals the ambient occlusion reads), then resolved.
 //!
-//! Map instances: World = 10 × the instance's node world (measured in the original's constants). Characters:
+//! Map instances: World = 10 × the instance's node world (graphicObjectSetRotation 66db00, the float at b92318). Characters:
 //! World = translation to the position (in the remaster's space) × a turn of yaw − 90° about Y × diag(1, −1, −1)
 //! (traced), the lit character effect's shader with three lights, `BoneTransforms` = World × the skin palette,
 //! the field light set's three lights (directions towards the light, in the remaster's space) and the character
@@ -90,6 +90,11 @@ pub struct ActorDraw<'a> {
     pub parts_hidden: &'a [bool],
     /// The parts' own alphas, where below 1.
     pub parts_alpha: &'a [f32],
+    /// Its meshes drawn with their HSVPass in the transparent stage (64faa0: UseVFXOptimizedTrans(mesh,
+    /// "Transparent", "HSVPass"); a fade's FakeTransparent does not replace it, 651400), and their hsv_scale
+    /// (none: the materials' own).
+    pub hsv_pass: bool,
+    pub hsv_scale: Option<[f32; 4]>,
 }
 
 /// A casting character's values for the shadow manager: its body (the grid key), model name and id, the
@@ -517,7 +522,8 @@ impl FieldRenderer {
                 if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
                     continue;
                 }
-                let world = Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
+                let world =
+                    Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
                 let world = usize::try_from(source.object)
                     .ok()
                     .and_then(|o| objects.map_poses.get(o))
@@ -636,8 +642,11 @@ impl FieldRenderer {
                         Value::Floats(vec![r, g, b, v * alpha])
                     });
                     let fading = a.material[3] < 1.0 || own.is_some();
-                    let pass = match self.programs.fading_pass(vfs, model.game, material, 3) {
-                        Some(p) if fading => p.to_owned(),
+                    let hsv =
+                        if a.hsv_pass { self.programs.hsv_pass(vfs, model.game, material, 3) } else { None };
+                    let pass = match (hsv, self.programs.fading_pass(vfs, model.game, material, 3)) {
+                        (Some(p), _) => p.to_owned(),
+                        (None, Some(p)) if fading => p.to_owned(),
                         _ => pass,
                     };
                     let bones: Option<Vec<Mat4>> =
@@ -707,6 +716,12 @@ impl FieldRenderer {
                             .or_else(|| scene.value(name))
                             .or_else(|| object(name))
                             .or_else(|| filled.and_then(|n| layer_value(name, n)))
+                            .or_else(|| {
+                                (name == "hsv_scale")
+                                    .then_some(a.hsv_scale)
+                                    .flatten()
+                                    .map(|v| Value::Floats(v.to_vec()))
+                            })
                             .or_else(|| character_value(name, a, light, &bones))
                             .or_else(|| shadow_value(name))
                             .or_else(|| {
@@ -729,7 +744,7 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent || fading {
+                    if transparent || fading || hsv.is_some() {
                         later.extend(draws)
                     } else {
                         ops.extend(draws)
@@ -857,6 +872,14 @@ impl FieldRenderer {
                     ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                 }
             }
+        }
+        if !later.is_empty() {
+            static UNSORTED: std::sync::Once = std::sync::Once::new();
+            UNSORTED.call_once(|| {
+                log::error!(
+                    "GAP: transparent parts draw in submission order: the remaster's sorting is not traced"
+                )
+            });
         }
         ops.extend(later);
         // The advanced map: cleared, the casters drawn, then blurred across (into the temporary map) and back,

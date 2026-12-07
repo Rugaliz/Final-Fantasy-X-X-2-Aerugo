@@ -259,7 +259,8 @@ pub fn request_tables(scripts: &BattleScripts) -> RequestTables {
 
 /// 788ef0 / MsAtelSetUp (797550): when the effect starts, its own script (the magic file's header +0x1c:
 /// a chunk file, chunk 0 the script and chunk 1 its exec-space table) joins the machine as control 2 (797a40(2,
-/// 0, …), 798390(2)); a script set up before goes first. (An event effect's own, DAT 1133368, is not ported.)
+/// 0, …), 798390(2)); a script set up before goes first. (788ef0 would take DAT 1133368 first, an event effect's
+/// own; the remaster only reads and clears it (787a40..788ef6), so it is always 0.)
 pub fn magic_setup(scripts: &mut BattleScripts, b: &mut Battle, slot: usize) {
     magic_release(scripts, b);
     let Some(p) = b.programs.get(slot).and_then(Option::as_ref) else { return };
@@ -300,7 +301,9 @@ pub fn magic_setup(scripts: &mut BattleScripts, b: &mut Battle, slot: usize) {
     b.request_tables = Some(request_tables(scripts));
 }
 
-/// 7974e0 (MsEffectFree): the effect's own script goes (MsAtelCamInit, the control released).
+/// 7974e0 (MsEffectFree): the effect's own script goes: MsAtelCamInit (797500) forgets it (DAT 1135df0 / df4 / df8, the
+/// set-up and its tables: `magic`) and control 2's script list (DAT 1134518.., 1134470 + 2 × 0x54: the control
+/// released).
 pub fn magic_release(scripts: &mut BattleScripts, b: &mut Battle) {
     if scripts.magic.take().is_none() {
         return;
@@ -308,7 +311,6 @@ pub fn magic_release(scripts: &mut BattleScripts, b: &mut Battle) {
     if let Some(vm) = scripts.machine.as_mut() {
         vm.release_last_control();
     }
-    log::trace!("battle: MsAtelCamInit after the effect's own script is the camera's (not modelled)");
     b.request_tables = Some(request_tables(scripts));
 }
 

@@ -24,6 +24,9 @@ pub const SAVE: u32 = 0x7000_0000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextSpace {
     pub macrodic: Option<Arc<[u8]>>,
+    /// The special-code dictionary (`menu/spcodedic.bin`, TOInit: [25d16c4]): u16 offsets to its texts, the
+    /// {12:50+} macros.
+    pub spcodedic: Option<Arc<[u8]>>,
     pub event: Option<Arc<[u8]>>,
     pub commands: Option<Arc<[u8]>>,
     pub items: Option<Arc<[u8]>>,
@@ -87,6 +90,16 @@ impl TextSpace {
         record_text(EQUIPMENT_NAMES, table, name, field)
     }
 
+    /// TOGetChangeMacroAddress's {12:arg} for arg 0x50 and up: spcodedic entry variant + (arg − 0x50)·2, up to
+    /// its NUL.
+    pub fn special_code(&self, variant: i32, arg: u8) -> Option<&[u8]> {
+        let d = self.spcodedic.as_deref()?;
+        let entry = usize::try_from(variant + (i32::from(arg) - 0x50) * 2).ok()?;
+        let at = usize::from(u16_at(d, entry * 2)?);
+        let text = d.get(at..)?;
+        Some(&text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())])
+    }
+
     /// The bytes at an address, up to the end of its file (a text runs to its NUL).
     pub fn bytes_at(&self, addr: u32) -> Option<&[u8]> {
         let (file, at) = if (MACRODIC..EVENT_TEXT).contains(&addr) {
@@ -133,6 +146,11 @@ mod tests {
         let t = TextSpace { macrodic: Some(d.into()), ..Default::default() };
         assert_eq!(t.macro_text(26, 1), Some(MACRODIC + 0x46));
         assert_eq!(t.bytes_at(MACRODIC + 0x44).map(|b| b[0]), Some(b'A'));
+        // The English special codes: {12:50} ":" and 4 units, {12:51} the same, {12:52} Tidus's name.
+        let sp = [8, 0, 8, 0, 0xc, 0, 0xc, 0, 0x4a, 0x07, 0xe4, 0, 0x13, 0x30, 0, 0];
+        let t = TextSpace { spcodedic: Some(sp.as_slice().into()), ..Default::default() };
+        assert_eq!(t.special_code(0, 0x50), Some([0x4a, 0x07, 0xe4].as_slice()));
+        assert_eq!(t.special_code(0, 0x51), Some([0x13, 0x30].as_slice()));
         assert_eq!(t.macro_text(18, 0), None);
         assert_eq!(t.event_text(3), EMPTY);
     }

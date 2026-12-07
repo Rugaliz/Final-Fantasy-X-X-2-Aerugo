@@ -25,8 +25,6 @@ pub struct Effects {
     pub hold: u32,
     pub effect_flag: u32,
     pub request: u32,
-    /// The bodies' effects held off (0244) / let on (0245): bit 0x800 of the effect system's flags.
-    pub et_flags: u32,
     /// The running effect's driver and the engine's vector-unit random generator.
     pub effect: Option<Box<crate::ppp::driver::Effect>>,
     pub vu: crate::ppp::VuRand,
@@ -838,19 +836,27 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(0x0209, Native::result(|g, c| part(g, c.worker, 2, true)));
     n.register(0x0206, Native::result(|g, c| part(g, c.worker, 0, false)));
     n.register(0x020A, Native::result(|g, c| part(g, c.worker, 2, false)));
-    // 0244 / 0245: every body's effects held off (&= ~0x800) / let on again (|= 0x800);
-    // return 1. (The hold-off's other steps belong to the effect runtime, not ported.)
+    // 0244 (8574b0 → 7fb690): the ET machine's overlay flag 0x800 (DAT 11a0080) off and every status entry's body's
+    // field mode (Ch_GetFieldMode: the body's +0x185) into the entry (+0x16); 0245 (7fb680): the flag on again.
+    // Both return 1.
     n.register(
         0x0244,
         Native::result(|g, _| {
-            g.effects.et_flags &= !0x800;
+            let chrs = &g.chrs;
+            g.et.status_field_modes(|h| {
+                (h as usize)
+                    .checked_sub(1)
+                    .and_then(|w| chrs.get(w))
+                    .and_then(Option::as_ref)
+                    .map_or(0, |c| c.u8(0x185))
+            });
             Value::Int(1)
         }),
     );
     n.register(
         0x0245,
         Native::result(|g, _| {
-            g.effects.et_flags |= 0x800;
+            g.et.overlay_mode |= 0x800;
             Value::Int(1)
         }),
     );

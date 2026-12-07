@@ -118,6 +118,18 @@ pub fn effect_of(b: &Battle, save: &[u8], slot: usize, id: u32, cmd: &[u8]) -> u
     effect
 }
 
+/// 785e00(slot, id, on): the character's bit for the command in save +0x6034 set or cleared (characters only,
+/// 0x3nnn commands only).
+pub fn set_knows_command(save: &mut [u8], slot: usize, id: u32, on: bool) {
+    if id & 0xffff_f000 != 0x3000 || slot >= 0x12 {
+        return;
+    }
+    let at = 0x6034 + (slot * 0x16 + ((id & 0xfff) as usize >> 4)) * 2;
+    let bit = 1u16 << (id & 0xf);
+    let v = save.u16_at(at);
+    save.set_u16(at, if on { v | bit } else { v & !bit });
+}
+
 /// chr_knows_command: the character's bit for the command in save +0x6034 (0x2c bytes each).
 fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
     if id & 0xffff_f000 != 0x3000 || slot >= 0x12 {
@@ -137,8 +149,9 @@ pub fn weapon_free(b: &mut Battle, slot: usize) {
     }
 }
 
-/// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: the
-/// battle's camera state reset (MsAtelCamInit, not modelled), +0xdfe / +0xe0d cleared, state 1, the magic file
+/// MsEffectRead: with no effect running for the record (+0xdfb 0), the effect `effect` is asked for: MsAtelCamInit
+/// (797500: the effect's own script forgotten, which MsEffectFree's [`super::scripts::magic_release`] already did
+/// before the state went back to 0), +0xdfe / +0xe0d cleared, state 1, the magic file
 /// read (+0xdfd 1 while it loads, at the loader's next tick: [`file_loaded`]). Nothing while an effect (or the
 /// event effect) runs; while stones break (MsStoneEffectCheck) state 0xe instead.
 pub fn read(b: &mut Battle, slot: usize, effect: u32) {
@@ -158,6 +171,8 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
     let magic = if effect == 0x2c7 { 0x296 } else { effect };
     b.programs[slot] = None;
     b.magic_file = Some(magic as i32);
+    // MagicFile_Load (9da430) takes the kept module back (the same id) or unloads it first.
+    b.magic_kept = false;
     b.commands.effect_id = effect;
     b.commands.program_window = false;
     // A file the game does not have (magic_0000): MagicFile_Load (9da430) fails and returns 0, so the read
@@ -167,6 +182,10 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
             "battle: magic_{magic:04} is not in the game's files: its load fails, as the original's does"
         );
         b.records.get_mut(slot).set_u8(0xdfd, 0);
+        // 788110's failure: MagicFile_Cleanup with none loaded leaves no magic id (c64ca0) and none kept
+        // (c64cb0); Load already let the old one go.
+        b.magic_file = None;
+        b.magic_kept = false;
         return;
     }
     b.records.get_mut(slot).set_u8(0xdfd, 1);
@@ -328,7 +347,9 @@ pub fn free(b: &mut Battle, slot: usize) -> Option<bool> {
         b.globals.effect_switch = b.globals.effect_switch_kept;
         super::sounds::stream_stop(b);
         b.program_calls.push(ProgramCall::Stop(p));
+        // MagicFile_Stop: the module kept for deletion until the frame's end (MagicFile_Cleanup, 9dac60).
         b.magic_file = None;
+        b.magic_kept = true;
     }
     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);
     Some(cancel)

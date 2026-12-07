@@ -47,7 +47,7 @@ pub struct TextureSlot {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MapObjects {
     pub objects: Vec<DisplayObject>,
-    /// Keyframe tracks by index (type-8 tracks, which the original keeps apart, are not read yet).
+    /// Keyframe tracks by index (type-8 tracks, which the original keeps apart, are not read: a GAP at load).
     pub tracks: Vec<Option<Vec<Key>>>,
     pub texture_slots: Vec<TextureSlot>,
 }
@@ -126,6 +126,11 @@ impl MapObjects {
                     if kind == 5 {
                         m.tracks[index] =
                             Some((0..keys).map(|k| key_at(vpa, body + 0x80 * k)).collect::<Option<_>>()?);
+                    } else {
+                        log::error!(
+                            "GAP: map object track {index} is type 8 (0x20-byte keys, 914180): not read, so it \
+                             does not play"
+                        );
                     }
                 }
                 6 => {

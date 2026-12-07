@@ -2712,7 +2712,8 @@ pub fn run(
         }
         // 6b (81c160): 0 the object's +0xc0 bit 15; 1 +0xf2 / +0xf4 the floats at its own offsets byte 2 / byte 3
         // (each when not 0), whole; 2 +0xc6 the s16, or with 0x200 its body's width / 6 (800cd0: in battle
-        // MsVectorLen; a field body's 82ad70 is not ported), whole; 3 +0xc4 the u16.
+        // MsVectorLen, in the field 82ad70, the body table's (DAT 12a8100) model block +0x1c), whole; 3 +0xc4
+        // the u16.
         0x6b => match word & 0xf000 {
             0 => {
                 let v = m.u16(obj + 0xc0) | 0x8000;
@@ -2736,7 +2737,10 @@ pub fn run(
                 if word & 0x200 != 0 {
                     let slot = m.u8(obj + object::TARGET);
                     if m.u8(ctx + frame::IN_BATTLE) == 0 {
-                        log::error!("GAP: ET opcode 6b 2: a field body's size (82ad70) is not ported");
+                        let handle = machine.chr(slot, api);
+                        if let Some(a) = api.as_deref() {
+                            v = ftol((f64::from(a.radius_base(handle)) / 6.0) as f32) as u16;
+                        }
                     } else if let Some(a) = api.as_deref() {
                         v = ftol((f64::from(a.reach(slot)) / 6.0) as f32) as u16;
                     }
@@ -4692,7 +4696,8 @@ fn camera_limit(machine: &Machine, m: &mut Space, ctx: u32, a: &mut (dyn EffectA
     let eye = a.camera_shown(1);
     let focus = a.camera_shown(0);
     let d0 = a.camera_distance();
-    // The stack words 7e8fd0 does not write for two crossings are unknown: 0 here.
+    // 7e8fd0 writes x and z only (two crossings) or the whole point (one): y is set below, and w, the stack's left-over
+    // word, goes only into the camera's w slots (filter +0x3c, side +0x5c), which nothing reads (0 here).
     let mut pt = [0.0f32; 4];
     let mut pt2 = [0.0f32; 4];
     if super::plane::line_circle_point(

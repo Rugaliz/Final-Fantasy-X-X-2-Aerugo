@@ -58,7 +58,7 @@ fn archive_file_name(id: ArchiveId) -> &'static str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// Entries whose game module exists: FFX (its field; battles are a placeholder).
+/// Entries whose game module exists: FFX.
 fn implemented(game: GameId) -> bool {
     game == GameId::Ffx
 }

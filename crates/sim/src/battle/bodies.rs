@@ -69,6 +69,8 @@ pub struct Bodies {
     pub groups: Groups,
     /// The motion speed table (DAT 112a954, MsSetMotBinAddress) is missing: reported once.
     speed_table_reported: bool,
+    /// MsBtlChrFree's releases not ported, reported.
+    free_release_reported: bool,
 }
 
 impl Bodies {
@@ -136,12 +138,15 @@ pub fn set_shadow_part(b: &mut Battle, slot: usize, part: usize, v: u8) {
 }
 
 /// 7962d0: a slot's shadow part set (Ch_EnBodyHit on its record and its weapons') and so for the records it
-/// carries (+0x43f, with +0x440). The weapons' records are not modelled.
+/// carries (+0x43f, with +0x440). Its weapons are MsGetWeapon's (795b10) records, 0x1f + slot and 0x3e + slot.
 pub fn set_shadow_part_all(b: &mut Battle, slot: usize, part: usize, v: u8) {
     if slot >= r::FULL_SLOTS {
         return;
     }
     set_shadow_part(b, slot, part, v);
+    for k in 0..2 {
+        set_shadow_part(b, weapon_slot(slot, k), part, v);
+    }
     if b.records.get(slot).u8_at(0x440) != 0 {
         for s in 0..r::FULL_SLOTS {
             if usize::from(b.records.get(s).u8_at(0x43f)) == slot {
@@ -151,8 +156,9 @@ pub fn set_shadow_part_all(b: &mut Battle, slot: usize, part: usize, v: u8) {
     }
 }
 
-/// The model of a worn piece of equipment (MsGetSaveWeaponModel 7abdc0: the save's equipment record's +0xc;
-/// 0 for none). The two special equipment tables (indexes 0x7nnn and 0xbnnn) are not read.
+/// The model of a worn piece of equipment (MsGetSaveWeaponModel 7abdc0 → 7abbd0: the save's equipment record's
+/// +0xc; 0 for none). A record's equipment byte never names 7abbd0's two other tables (indexes 0x7nnn, DAT
+/// 2310f9e, and 0xbnnn, 2310dde, eight entries each), which only its treasure callers pass.
 pub fn equipment_model(save: &[u8], equipment: u8) -> u16 {
     if equipment == 0xff {
         return 0;
@@ -302,14 +308,87 @@ pub fn transparency_all(b: &mut Battle, slot: usize, to: f32, frames: i32) {
     }
 }
 
+/// MsBtlChrFree (793410)(slot, flags), as a switch's end uses it (flags 0xc): the body hidden
+/// (MsSetChrVisibleAppear 0); 788e60 (+0x1f 0, its effect level 0, its bind effects reset); its status looks ended
+/// (79f110); the battle script's requests on its space (slot + 5) cancelled (MsAtelRequestCancel(2, 0, ·)); 796dc0 and
+/// MsWeaponDispose on it and its two weapons; 793570's record fields cleared.
+pub fn free(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, slot: usize, flags: u32) {
+    super::natives::set_visible(b, slot, 1, 0);
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.chr.set_u32(0x408, 0);
+        b.records.get_mut(slot).set_u8(0x1f, 0);
+        b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
+    }
+    super::display::clear_status_looks(b, slot);
+    super::scripts::request_cancel(scripts, b, super::scripts::Target::BattleScript(0), slot + 5);
+    dispose_packet(b, slot, flags);
+    let rec = b.records.get(slot);
+    if rec.u8_at(r::OWN_FILE) != 0 && rec.u8_at(r::IS_PART) == 0 {
+        // 788b30 (the weapon file's ET data, as MsEffectWeaponInit took it).
+        super::effects::weapon_free(b, slot);
+        let rec = b.records.get_mut(slot);
+        if flags & 4 != 0 && rec.u32_at(8) != 0 && rec.u8_at(0x3e) == 0 {
+            rec.set_u8(r::DISPLAY_READY, 0);
+        }
+        if !b.bodies.free_release_reported {
+            b.bodies.free_release_reported = true;
+            log::error!(
+                "GAP: battle MsBtlChrFree (796dc0): the motion file's release (836830), the record's block \
+                 (+0x48, Sg_FreeA) and its sounds (MsSEPchrClear) are not ported"
+            );
+        }
+    }
+    for k in 0..2 {
+        // MsWeaponDispose (7ad750): the weapon record's packet; its motion file let go (+8 0, +0x38 0); a weapon
+        // with a full record of its own (MsGetWeaponSpecial) takes the weapon record's state.
+        let w = weapon_slot(slot, k);
+        dispose_packet(b, w, flags);
+        let rec = b.records.get_mut(w);
+        if flags & 4 != 0 && rec.u32_at(8) != 0 && rec.u8_at(0x3e) == 0 {
+            rec.set_u32(8, 0);
+            rec.set_u8(r::DISPLAY_READY, 0);
+        }
+        if let Some(special) = weapon_special(slot, k) {
+            clear_free_fields(b, special);
+            let (motions, ready) = (b.records.get(w).u32_at(8), b.records.get(w).u8_at(r::DISPLAY_READY));
+            let rec = b.records.get_mut(special);
+            rec.set_u32(8, motions);
+            rec.set_u8(r::DISPLAY_READY, ready);
+        }
+    }
+    clear_free_fields(b, slot);
+}
+
+/// Ch_ModelPurgePacket(body, 1) with flag 8 (796dc0 / 7ad750): the body's packet let go and remade at its next
+/// registration (+0x3a, 793d90: Ch_ModelCreatePacket 827280, which starts the cloth from the rest vertices).
+fn dispose_packet(b: &mut Battle, slot: usize, flags: u32) {
+    if flags & 8 == 0 {
+        return;
+    }
+    if let Some(body) = b.bodies.get_mut(slot) {
+        body.cloth = None;
+        body.cloth_draw = None;
+        b.records.get_mut(slot).set_u8(0x3a, 1);
+    }
+}
+
+/// 793570: +0x508, +0x432, +0x42e, +0x41c, +0x415 and +0x4c cleared.
+fn clear_free_fields(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    for at in [0x508, 0x432, 0x42e, 0x41c, 0x415] {
+        rec.set_u8(at, 0);
+    }
+    rec.set_u32(0x4c, 0);
+}
+
 /// MsBtlWeaponRegist (7938e0)(slot, `keep`, `k`): the slot's weapon body for the piece the record wears
 /// (+0x592 + k; a body of another model is let go first; `data` the model's when it was read), the weapon
 /// record's engine set-up (796f70: off the walk mesh, height mode 1), the record's weapon flag (+0x4b5) and the
 /// weapon hung on the slot's body (793330). A weapon with a full record of its own (MsGetWeaponSpecial) is that
 /// record's body too: the record is carried by the slot (+0x13 / +0x14), shown, and with a motion file starts
 /// motions 0x27 and 0; slot 0xe's stands at its own battle place and is not hung. A weapon whose owner's weapons
-/// are not shown (+0x1d) is hidden. Not ported: the model packet's rebuild (793d90), the weapon's push weight
-/// (Ch_SetWeight) and, without `keep`, the weapon effects' attributes (79ed40).
+/// are not shown (+0x1d) is hidden. The weapon's packet is made anew when it was let go (793d90, +0x3a); a full
+/// record's body takes that record's push weight (Ch_SetWeight); without `keep`, the weapon's looks (79ed40).
 pub fn register_weapon(
     b: &mut Battle,
     save: &[u8],
@@ -403,8 +482,11 @@ pub fn register_weapon(
         rec.set_u8(r::MAP_ID, on);
         rec.set_u8(r::GRAVITY_MODE, gravity);
         set_mot_bin_address(b, sp);
+        // TkChSetBattleChrNum, then Ch_SetWeight from the record's push weight (+0x4dc).
+        let weight = b.records.get(sp).f32_at(r::WEIGHT);
         if let Some(body) = b.bodies.get_mut(sp) {
             body.chr.set_u32(0x18c, sp as u32);
+            body.chr.set_f32(crate::chr::PUSH_WEIGHT, weight);
         }
         if b.records.get(w).u32_at(8) != 0 {
             b.records.get_mut(sp).set_u8(r::DISPLAY_READY, 1);
@@ -437,7 +519,7 @@ pub fn register_weapon(
     }
     attach_weapon(b, slot, k);
     if !keep {
-        log::trace!("battle slot {slot:#x}: the weapon effects' attributes (79ed40) are not set");
+        super::display::weapon_looks(b, slot as u8);
     }
 }
 
@@ -601,11 +683,14 @@ fn body_setup(b: &mut Battle, slot: usize) {
 /// TkChSetBattleChrNum); its height (7ab300); a new body (or one with +0x506) is put at its battle place
 /// (82b480: all of it, moved, its triangle looked up afresh) and starts over there (MsSetChrPosReset); the motion
 /// speed (+0x400) and its battle facing (+0x514 / +0x518) go to the body, its speed 0 (82b840), the engine
-/// set-up (796f70). Sizes, weights, shading, visibility and the motion speed table are not ported.
+/// set-up (796f70), its look (MsSetChrVisibleAppear) and its part of the motion speed table (79cd80).
 pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     if b.bodies.slots.len() < r::SLOTS {
         b.bodies.slots.resize(r::SLOTS, None);
     }
+    // 793d90: a body whose packet was let go (+0x3a, MsBtlChrFree) has it made anew (the cloth from the rest
+    // vertices: `dispose_packet` dropped it, the next frame starts it again); +0x3a cleared either way.
+    b.records.get_mut(slot).set_u8(0x3a, 0);
     let new = b.bodies.get(slot).is_none();
     if new {
         let player = Player::new(data.joints);
@@ -660,8 +745,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     }
     // The rest of MsBtlChrRegist's settings: +0x4e8 13/14 of its height unless a script set it (+0x44d); the
     // body's width (82b880: +0x4e4; the model block's +0x1c for one not above 0), push weight (82b940: the record's, −1 while it
-    // falls), scale (Ch_SetScale from +0x3a0..), +0x1b4 from +0x3ac (832610), +0x154 0 (82b840), its effect
-    // level (82a9d0, +0xe2c); 7969c0 (the normals' second mode, the renderer's); then body_setup (796f70).
+    // falls), scale (Ch_SetScale from +0x3a0..), +0x1b4 from +0x3ac (832610), +0x154 0 (82b840), its alpha, its effect
+    // level (82a9d0, +0xe2c); 7969c0; then body_setup (796f70).
     if b.records.get(slot).u8_at(0x44d) == 0 {
         let h = super::natives::chr_height(b, slot);
         b.records.get_mut(slot).set_f32(0x4e8, (f64::from(h) * 13.0 / 14.0) as f32);
@@ -685,7 +770,17 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
         }
         c.set_u32(0x1b4, v1b4);
         c.set_u32(0x154, 0);
+    }
+    // chr_set_shade_a(1, 0): fully shown at once.
+    set_transparency(b, slot, 1.0, 0);
+    let rec = b.records.get(slot);
+    let norm2 = rec.u8_at(0x3c) != 0 || rec.u8_at(0x3d) != 0;
+    if let Some(body) = b.bodies.get_mut(slot) {
+        let c = &mut body.chr;
         c.set_u32(0x408, level);
+        // 7969c0: Ch_SetCalcNorm2 (835780: flag bit 2) on while +0x3c or +0x3d is.
+        let flags = c.u32(crate::chr::FLAGS) & !4 | u32::from(norm2) << 2;
+        c.set_u32(crate::chr::FLAGS, flags);
     }
     body_setup(b, slot);
     // Its look: +0x43d bit 0 keeps it hidden and fading in (+0x423 bit 0), bit 2 hidden; a new body with bit 3
@@ -915,11 +1010,16 @@ pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
         ((u32::from(rec.u16_at(r::MOTION_SPEED_BASE)) * u32::from(factor)) >> 3) as u16
     };
     let shown = rec.u8_at(r::DISPLAY_READY) != 0;
-    if speed != rec.u16_at(r::MOTION_SPEED)
+    if speed != rec.u16_at(r::MOTION_SPEED) && shown && b.bodies.get(slot).is_some() {
+        super::natives::gap_once(
+            b,
+            "the texture animation's pause with the motion speed (83d070) is not ported",
+        );
+    }
+    if speed != b.records.get(slot).u16_at(r::MOTION_SPEED)
         && shown
         && let Some(body) = b.bodies.get_mut(slot)
     {
-        log::trace!("battle: the texture animation's pause (83d070) is not ported");
         body.player.speed = speed as i16;
         b.records.get_mut(slot).set_u16(r::MOTION_SPEED, speed);
     }
@@ -1422,8 +1522,11 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
                 super::hits::motion_signal(b, slot, i32::from(e.id as i16), random, save)
             }
             1 => b.motion_sounds.push((slot, e.id)),
-            2 => log::trace!("battle: the body's motion callback ({:#x}) is not ported", e.id),
-            3 => log::trace!("battle: the body's texture animation {:#x} is not ported", e.id),
+            2 => super::natives::gap_once(b, "a body's motion event kind 2 (its callback) is not ported"),
+            3 => super::natives::gap_once(
+                b,
+                "a body's motion event kind 3 (a texture animation) is not ported",
+            ),
             _ => {}
         }
     }

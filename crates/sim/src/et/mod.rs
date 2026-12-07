@@ -360,7 +360,9 @@ pub fn give_back(slot: &mut Machine, machine: Machine, place: &str) {
     let fresh = Machine::default();
     if stand_in != fresh {
         let written = stand_in.written_fields(&fresh);
-        log::error!("GAP: {place}: written to the ET machine's stand-in while it was lent (lost): {written:?}");
+        log::error!(
+            "GAP: {place}: written to the ET machine's stand-in while it was lent (lost): {written:?}"
+        );
     }
 }
 

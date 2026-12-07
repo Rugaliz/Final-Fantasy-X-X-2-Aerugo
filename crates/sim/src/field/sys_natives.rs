@@ -2234,11 +2234,14 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(g.texts.macro_text(table, n.wrapping_mul(2) + alt).unwrap_or(0) as i32)
         }),
     );
-    // 0236(n): msg_text(n): the address of event message n (kept as the last asked).
+    // 0236(n): msg_text(n): TOSetHideSubtitleFlag(n), then the address of event message n (kept as the last
+    // asked).
     n.register(
         0x0236,
         Native::result(|g, c| {
             let n = c.stack.pop_int();
+            let settings = save_i32(c, 0x3d0c) as u32;
+            super::msg_to::hide_subtitle_flag(g, settings, n);
             g.last_text = n;
             Value::Int(g.texts.event_text(n) as i32)
         }),

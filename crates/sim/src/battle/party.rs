@@ -41,7 +41,8 @@ fn escape_counts(b: &mut Battle, save: &mut [u8], slot: usize) {
 
 /// MsInsertCommandCue, the command's own effect for the party's special commands (`id`, the chosen `second`
 /// id): Switch (0x3002) exchanges the two; Escape (0x3003) rolls; Weapon / Armor (0x3004 / 0x3005) mark the
-/// change (7ad940); Flee (0x3018) the whole front line. (The motions and effects it picks are not modelled.)
+/// change (7ad940); Flee (0x3018) the whole front line. (The motions and cameras the commands pick: commands.rs
+/// `special_motion`.)
 pub fn command_effect(
     b: &mut Battle,
     save: &mut [u8],
@@ -270,7 +271,15 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
                 rec.set_u8(0x3d, 1);
             }
         } else {
-            // 7b06e0 (DAT ca03: an aeon keeps its own overdrive for later) is set by nothing ported.
+            // 7b06e0: after a Grand Summon (DAT ca03) the aeon keeps its charge for later (+0x5be) and comes in
+            // full (+0x5bc = +0x5bd), marked (+0x5bf).
+            if b.globals.grand_summon {
+                let kept = rec.u8_at(0x5bc);
+                rec.set_u8(0x5be, kept);
+                let all = rec.u8_at(r::OVERDRIVE_MAX);
+                rec.set_u8(0x5bc, all);
+                rec.set_u8(0x5bf, 1);
+            }
             rec.set_u8(0x1e, 0);
             rec.set_u8(0x43d, 4);
         }
@@ -316,9 +325,9 @@ pub fn exchange(b: &mut Battle, out: u8, into: u8, mode: i32, started: bool) {
 }
 
 /// MsMagicEffectEnd's end of a command, by +0xdea: an escape (4) takes the record off the field, a flee (5)
-/// everyone in the party, a switch (6) frees the one switched out (MsBtlChrFree: its visibility part 1 off);
+/// everyone in the party, a switch (6) frees the one switched out (MsBtlChrFree(slot, 0xc));
 /// 7 waits for the places to settle (DAT c9f5). Then +0xde9 / +0xdea, +0xf5e, +0xe0f, +0xe1a are reset.
-pub fn command_end(b: &mut Battle, slot: usize) {
+pub fn command_end(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, slot: usize) {
     match b.records.get(slot).u8_at(r::AFTER_COMMAND) {
         after::ESCAPE => set_escaped(b, slot, true),
         after::FLEE => {
@@ -326,11 +335,7 @@ pub fn command_end(b: &mut Battle, slot: usize) {
                 set_escaped(b, s, true);
             }
         }
-        after::SWITCHED_OUT => {
-            super::natives::set_visible(b, slot, 1, 0);
-            b.et_calls.push(crate::et::status::EtCall::ResetBindEffect(slot as u8));
-            log::trace!("battle: MsBtlChrFree's model release is not modelled");
-        }
+        after::SWITCHED_OUT => super::bodies::free(scripts, b, slot, 0xc),
         after::RAISED => b.globals.positions_wait = true,
         2 => return_summon(b, false),
         3 => return_summon(b, true),
@@ -965,7 +970,7 @@ pub fn mix_begins(b: &mut Battle, slot: u8, record: &mut [u8; 0x48]) -> bool {
     rec.set_u8(0x5c0, 1);
     // The table's read (7b0500 clears +0xdfd when it is in): the tables are in already.
     rec.set_u8(0xdfd, 0);
-    log::trace!("battle: the Mix's facing (msSetEndDir) is not modelled");
+    super::natives::gap_once(b, "the Mix's facing (msSetEndDir) is not ported");
     true
 }
 

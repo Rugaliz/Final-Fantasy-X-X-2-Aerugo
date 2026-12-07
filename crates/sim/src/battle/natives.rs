@@ -119,6 +119,8 @@ pub struct BattleGlobals {
     pub positions_wait: bool,
     /// The record whose poison bites when its command ends (DAT c9e4, MsDeleteInputCue; 0xff none).
     pub poisoned: u8,
+    /// The command starting is a Grand Summon (DAT ca03, 7b03e0): the aeon comes in fully charged (7b06e0).
+    pub grand_summon: bool,
     /// The targets of the command whose effect plays (DAT c8d4: MsInsertCommandCue, 0 at its end).
     pub effect_targets: u32,
     /// The id of the command running (DAT c8d8, MsInsertCommandCue).
@@ -298,6 +300,7 @@ impl Default for BattleGlobals {
             reflected: false,
             end_result: 0,
             poisoned: 0xff,
+            grand_summon: false,
             settle_frames: 0,
             command_id: 0,
             effect_targets: 0,
@@ -2886,7 +2889,6 @@ pub fn visibility_refresh(b: &mut Battle) {
     }
 }
 
-/// 7110 / 7111: the first slot the target names (with the voice rule turning target 5 to 0).
 /// 797080: one of a record's four visibility parts (+0x16 + `part`) set; it shows (+0x15) only with all four
 /// (one waiting to, +0x36, then also marks +0x1f; 7fb290 on its model). The record it carries (+0x13) and those that follow it
 /// (+0x43f, with +0x440) follow, and its two weapons (with +0x1d).
@@ -2907,9 +2909,17 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     // body skips this.
     if has_body {
         let (map, norm) = (rec.u8_at(r::MAP_ID) as i8, rec.u8_at(0x33) as i8);
+        // The remaster's patch for one battle (label 0xd40000 on map 0x200f): once 7a5110 (args 0x54 / 0xed) and
+        // a camera call of magic 0xfa (7bb7d1) set DAT 11363b8 and 1136b58, a hidden body's battle hide waits in
+        // a list (DAT 2311060, count 11334d0) for 7baed4. Not ported.
+        if !shown && b.area_id == 0xd4 && b.encounter.battle.formation_id == 0 {
+            gap_once(
+                b,
+                "797080's hide list of battle 0xd40000 (DAT 11363b8 / 1136b58, 7baed4) is not ported",
+            );
+        }
         if let Some(body) = b.bodies.get_mut(slot) {
-            // (Ch_SetHideBattle, Ch_SetHideEffect. Not ported: the remaster's one scene, level 0x200f with
-            // effect 0xfa, where a hidden body's battle hide waits in a list for a camera call.)
+            // Ch_SetHideBattle, Ch_SetHideEffect.
             super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_BATTLE);
             super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_EFFECT);
             super::bodies::set_map_id(&mut body.chr, if shown { i32::from(map) } else { 0 });
@@ -2934,7 +2944,7 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     super::bodies::weapons_visible(b, slot, shown);
 }
 
-fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {
+fn mouth_auto_talk(b: &mut Battle, c: &mut NativeCall<'_>, on: bool) -> Value {
     let slot = own_slot(b, c);
     let mut target = c.stack.pop_int();
     if b.globals.voice_rule && target == 5 {
@@ -2942,10 +2952,10 @@ fn model_visible(b: &mut Battle, c: &mut NativeCall<'_>, shown: bool) -> Value {
     }
     let m = select(b, slot, target, false, true);
     let first = (0..r::FULL_SLOTS).find(|&s| m >> s & 1 != 0).map_or(-1, |s| s as i32);
-    log::trace!(
-        "battle: model of slot {first} {} (834770) not applied",
-        if shown { "shown" } else { "hidden" }
-    );
+    // MsGetChrHandle, then Ch_MouthSetAutoTalk (834770): the body's +0x4d4.
+    if let Some(body) = usize::try_from(first).ok().and_then(|s| b.bodies.get_mut(s)) {
+        body.chr.set_u8(0x4d4, u8::from(on));
+    }
     Value::Int(first)
 }
 
@@ -3232,7 +3242,8 @@ pub fn register(n: &mut Natives<Battle>) {
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
             let first = select_first(b, slot, target);
-            log::trace!("battle: slot {first}'s body flag 4 = {v} (83d040) is not drawn");
+            let _ = (first, v);
+            gap_once(b, "70e2: the body's texture animation flag 4 (83d040) is not drawn");
             Value::Int(0)
         }),
     );
@@ -3635,7 +3646,8 @@ pub fn register(n: &mut Natives<Battle>) {
         }),
     );
     // 7082(a, b): MsSetChrEffect(slot, b, 1, a, 1): a bind effect of the body's own ET data (thread a of kind-1
-    // entry b), its id from the counter +0xe22 (kind 1). DAT 112a917 (a menu switch) is taken as 0.
+    // entry b), its id from the counter +0xe22 (kind 1). DAT 112a917 is 0: a debug switch only the debug battle config
+    // (Ms_Gui_BattleConfigProc 7c6e20) and MsDebugEnvLoad (7cd750) set.
     n.register(
         0x7082,
         call(|b, c| {
@@ -4348,8 +4360,8 @@ pub fn register(n: &mut Natives<Battle>) {
     // 70ae: the last record to fall.
     n.register(0x70AE, call(|b, _| Value::Int(i32::from(b.globals.last_fallen as i8))));
     // 703e: wait until the battle is idle: a late battle event's mark cleared (DAT a8e5); nothing whose poison
-    // bites (c9e4), no settle wait (c9d0), no effect file being read (c9d8), an empty command cue (bde1) (and
-    // DAT c944, not modelled: 0); then no record on the field running a command or motion (+0x508, +0x432,
+    // bites (c9e4), no settle wait (c9d0), no effect file being read (c9d8), an empty command cue (bde1), no
+    // notice up or waiting (c944: 79cfd0 counts up, 79cdf0 down); then no record on the field running a command or motion (+0x508, +0x432,
     // +0xdfb) and none in the battle falling or acting (+0x436, +0xdf0). What it waits on is noted (DAT ca08 /
     // ca09: 0xff / 0xde, else the slot with 0xdf or 0xdd).
     n.register(
@@ -4364,6 +4376,7 @@ pub fn register(n: &mut Natives<Battle>) {
                     || b.globals.settle_frames != 0
                     || !b.effect_loads.is_empty()
                     || !b.commands.cue.is_empty()
+                    || b.notices.any()
                 {
                     b.globals.waiting_slot = 0xff;
                     b.globals.waiting_motion = 0xde;
@@ -4547,14 +4560,16 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(at)
         }),
     );
-    // 7110 / 7111(target): the target's model shown / hidden (the model part is not ported); returns its slot.
-    for (id, shown) in [(0x7110u16, true), (0x7111, false)] {
+    // 7110 / 7111(target) (7a3d30 / 7a3ff0): the first slot the target names starts / stops its mouth's auto talk
+    // (Ch_MouthSetAutoTalk 834770, the body's +0x4d4); returns the slot.
+    for (id, on) in [(0x7110u16, true), (0x7111, false)] {
         n.register(
             id,
-            call(if shown { |b, c| model_visible(b, c, true) } else { |b, c| model_visible(b, c, false) }),
+            call(if on { |b, c| mouth_auto_talk(b, c, true) } else { |b, c| mouth_auto_talk(b, c, false) }),
         );
     }
-    // 7067: whether a sound stream or a system message runs (7b2be0; the system messages are not ported).
+    // 7067 (7a6a30): whether a sound stream or a system message runs (7b2be0). The system messages
+    // (MsSystemMessageCheck 79d050, window 7) need a development switch: none is ever open.
     n.register(0x7067, call(|b, _| Value::Int(i32::from(b.globals.voice_stream))));
     // 7072(window, text): a battle message as a subtitle (TODrawAMES_EVJIMAKU).
     n.register(

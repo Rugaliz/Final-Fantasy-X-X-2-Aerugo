@@ -83,8 +83,17 @@ pub struct WindowSnapshot {
     pub shown: i32,
     pub choices: bool,
     pub highlighted: i8,
-    /// The current page with its macros as their texts (none: the window has no message).
+    /// The current page with its macros as their texts (none: the window has no message), and the whole message
+    /// (what the window is sized by).
     pub page: Option<Vec<u8>>,
+    pub whole: Option<Vec<u8>>,
+    /// The text type (2 and 3: the dialogue layouts) and their speaker line: the name shows, the separator after
+    /// it, an Al Bhed subtitle (flags 0x4000), the page is the name alone (its text is not drawn).
+    pub text_type: u16,
+    pub names: bool,
+    pub separator: Vec<u8>,
+    pub al_bhed: bool,
+    pub name_only: bool,
     /// The whole message as the debug viewer shows it, and how many of its last lines are choices.
     pub text: String,
     pub choice_lines: u8,
@@ -120,6 +129,8 @@ pub struct Layer2dSnapshot {
     pub help: Option<Vec<aerugo_sim::smonitor::Shown>>,
     /// A lesson's menu is up: its windows are drawn over it.
     pub windows_over_menu: bool,
+    /// The event's name, which sets the full-size text scale at its load ([c5d784], msgwin::event_text_scale).
+    pub event_name: String,
 }
 
 impl Layer2dSnapshot {
@@ -151,6 +162,16 @@ impl Layer2dSnapshot {
                     choices: t.choices,
                     highlighted: w.to.choice.highlighted,
                     page: message.map(|_| aerugo_sim::field::msg_to::page_bytes(st, image, i)),
+                    whole: message.map(|_| aerugo_sim::field::msg_to::text_bytes(st, image, i)),
+                    text_type: t.kind,
+                    names: t.names,
+                    separator: if aerugo_sim::field::msg_to::is_dialogue(t.kind) && message.is_some() {
+                        aerugo_sim::field::msg_to::separator(st, image, i)
+                    } else {
+                        Vec::new()
+                    },
+                    al_bhed: t.forced,
+                    name_only: t.name_only,
                     text: message.map(|m| m.text.clone()).unwrap_or_default(),
                     choice_lines: message.map_or(0, |m| m.choices),
                 }
@@ -195,6 +216,7 @@ impl Layer2dSnapshot {
             language_type: st.language_type.unwrap_or(1),
             help: st.help.is_some().then(|| st.help_shown.clone()),
             windows_over_menu: st.lesson.is_some(),
+            event_name: event.name.clone(),
             results: st.results.as_ref().and_then(|r| {
                 let (tables, items) = (st.battle_tables.as_ref()?, st.items.as_ref()?);
                 Some(Box::new(r.view(tables, items, image)))
@@ -399,6 +421,10 @@ pub struct BodySnapshot {
     pub parts_alpha: Vec<f32>,
     /// What it takes from the effects' point lights.
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
+    /// Its meshes drawn with their HSVPass (an effect's op_chara_hsv_make), and the hsv_scale they take (none:
+    /// the materials' own).
+    pub hsv_pass: bool,
+    pub hsv_scale: Option<[f32; 4]>,
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it (chr +0x1d0), as
@@ -407,7 +433,8 @@ pub struct BodySnapshot {
 /// over its motion unit and the body's scale are in the engine's matrix: body_world.)
 fn engine_world(world: &[f32; 16]) -> [f32; 16] {
     let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
-    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0))).to_cols_array()
+    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0)))
+        .to_cols_array()
 }
 
 /// The scale of a body the engine has no frame for yet (drawn from its place and facing): the engine's model scale
@@ -442,9 +469,7 @@ impl BodiesSnapshot {
             let hung =
                 st.chrs.get(w).and_then(Option::as_ref).is_some_and(|c| c.u32(aerugo_sim::chr::PARENT) != 0);
             let world = match (hung, st.chr_frames.get(w).and_then(Option::as_ref)) {
-                (true, Some(f)) => {
-                    Some(engine_world(&f.world))
-                }
+                (true, Some(f)) => Some(engine_world(&f.world)),
                 (true, None) => continue,
                 // Every other body as Ch_DrawMainForSituation draws it: from its world matrix (its place, facing,
                 // tilt, model size and scale; an effect's origin matrix when Ch_SetOrgMatrix gave one).
@@ -481,6 +506,8 @@ impl BodiesSnapshot {
                     parts_hidden: held.parts_hidden.clone(),
                     parts_alpha: Vec::new(),
                     point_light: st.point_lit.get(w).copied().unwrap_or_default(),
+                    hsv_pass: false,
+                    hsv_scale: None,
                     path,
                 });
             }
@@ -501,11 +528,16 @@ impl BodiesSnapshot {
                 face_layers: a.face_layers.clone(),
                 caster,
                 world,
-                size: body_size(st.chrs.get(w).and_then(Option::as_ref), st.model_optpos.get(&id).and_then(Option::as_deref)),
+                size: body_size(
+                    st.chrs.get(w).and_then(Option::as_ref),
+                    st.model_optpos.get(&id).and_then(Option::as_deref),
+                ),
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
                 parts_alpha: Vec::new(),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
+                hsv_pass: a.hsv_pass,
+                hsv_scale: a.hsv_scale,
                 path,
             });
         }
@@ -565,6 +597,9 @@ impl BodiesSnapshot {
                 parts_hidden: body.part_hidden.clone(),
                 parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),
                 point_light: body.point_light,
+                // (A battle's EffectApi answers no HSV call: 0x574 / 0x570 are reported there.)
+                hsv_pass: false,
+                hsv_scale: None,
                 path,
             });
         }
@@ -669,6 +704,9 @@ impl BodySnapshot {
         self.yaw = prev.yaw + aerugo_script::natives::wrap_angle(self.yaw - prev.yaw) * t;
         self.shade = mix(prev.shade, self.shade);
         self.alpha = mix(prev.alpha, self.alpha);
+        if let (Some(a), Some(b)) = (prev.hsv_scale, self.hsv_scale.as_mut()) {
+            *b = std::array::from_fn(|k| mix(a[k], b[k]));
+        }
         if let (Some(a), Some(b)) = (&prev.pose, &mut self.pose)
             && a.len() == b.len()
         {

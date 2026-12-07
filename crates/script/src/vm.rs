@@ -1307,7 +1307,18 @@ impl Vm {
                     _ => RequestMode::WaitEnd,
                 };
                 // Per family: the base opcode, then variants without a refusal, refusing the same entry, and
-                // three gated ones (the gate is not ported; they follow the same rules).
+                // three gated ones (867230 / 867570 / 8673d0: the control block's callback +0x60 may refuse them;
+                // that callback is not traced, so they follow the same rules: a GAP the first time one runs).
+                if matches!((insn.op.wrapping_sub(0x45)) % 5, 2..=4) && insn.op >= 0x45 {
+                    static GATED: std::sync::Once = std::sync::Once::new();
+                    GATED.call_once(|| {
+                        log::error!(
+                            "GAP: a gated request opcode ({:#x}) ran: its gate (the control block's callback +0x60) \
+                             is not traced",
+                            insn.op
+                        )
+                    });
+                }
                 let refuse = match insn.op {
                     0x36..=0x38 => Refuse::SameLevel,
                     o => match (o - 0x45) % 5 {

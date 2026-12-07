@@ -105,9 +105,8 @@ impl BattleEngine<'_> {
 
 impl EffectApi for BattleEngine<'_> {
     fn busy(&self) -> bool {
-        // 7fce10: the effect busy byte (DAT 11a0061) only the effect script machine's battle commands set; that
-        // machine is not ported.
-        false
+        // 7fce10: the ET machine's latch (DAT 11a0061, opcode c0) is set.
+        self.st.et.latch != 0
     }
     fn effect_ready(&mut self, id: u32, n: i32) {
         crate::battle::effects::ready(self.scripts, self.b, self.globals, id, n);
@@ -458,7 +457,8 @@ impl EffectApi for BattleEngine<'_> {
         self.b.effect_pause
     }
     fn set_menu_dim(&mut self, v: i32) {
-        log::trace!("battle: DAT c59f38 = {v} (8ab570) is not read by anything ported");
+        let _ = v;
+        gap_once("the menu dim (DAT c59f38, 8ab570) has no ported reader");
     }
     fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
         self.st.vibration.play_from(channel, n, table);
@@ -989,7 +989,7 @@ impl EffectApi for BattleEngine<'_> {
                 crate::battle::bodies::set_body_hit(self.b, s, 2, 0);
             }
         }
-        log::trace!("battle: the bodies' specular (MsSetChrSpecular) is not drawn");
+        gap_once("the bodies' specular (MsSetChrSpecular) is not drawn");
     }
     fn set_move_flag(&mut self, slot: u8, flag: u8) {
         let s = usize::from(slot);

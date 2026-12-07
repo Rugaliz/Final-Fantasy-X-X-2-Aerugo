@@ -130,7 +130,7 @@ pub fn outside_battle(name: &'static str) {
 
 #[allow(unused_variables)]
 pub trait EffectApi: std::fmt::Debug {
-    /// 0x384 (7fce10): the effect system is busy (the battle's effect commands hold it).
+    /// 0x384 (7fce10): the effect system is busy (the ET machine's latch, DAT 11a0061, set by its opcode c0).
     fn busy(&self) -> bool {
         outside_battle("busy");
         Default::default()
@@ -333,6 +333,38 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_map_groups(&mut self, v: u32) {
         let _ = v;
         outside_battle("set_map_groups");
+    }
+    /// 0x590 Ch_TextureSetClutBase (831390) / 0x594 (8313c0): the body's CLUT records (+0x6e4, `clut`) or image
+    /// records (+0x6ec) take base `base` (`record` −1: every record, each the next base on), through
+    /// Ch_TextureSetImageBase (832050: the PS2 texture records' +0x38 / +0x3a and their GS word, +0x24).
+    fn set_texture_base(&mut self, handle: u32, clut: bool, record: i32, base: i32) {
+        outside_battle("set_texture_base");
+    }
+    /// 0x63c Ch_SetCalcNorm (835750): the body's flag bit 0 (+0x194).
+    fn set_calc_norm(&mut self, handle: u32, on: bool) {
+        outside_battle("set_calc_norm");
+    }
+    /// 0x92c (83d070): with texture animations (+0x6fc), the body's texture animation timer (Ch_TextureSetAnimTimer
+    /// on +0x700).
+    fn texture_anim_timer(&mut self, handle: u32, t: u8) {
+        outside_battle("texture_anim_timer");
+    }
+    /// 0x564 Ch_ClutCreate (83c710) / 0x568 Ch_ClutDispose (83c810): the body's own copy of its CLUTs (+0x704),
+    /// mapped and enabled / its shade ID put back (83c6f0, the body's +0x36c), disabled and freed.
+    fn clut_copy(&mut self, handle: u32, on: bool) {
+        outside_battle("clut_copy");
+    }
+    /// 0x574 op_chara_hsv_make (8079f0): the body's CLUT colours kept as hue, saturation, value; its render
+    /// instance's meshes drawn with their HSVPass (640100 → 64faa0: UseVFXOptimizedTrans(mesh, "Transparent",
+    /// "HSVPass")), its hsv_scale (0, 0, 0, −1) (graphicSetHSVParam, 643340).
+    fn hsv_make(&mut self, handle: u32) {
+        outside_battle("hsv_make");
+    }
+    /// 0x570 (807870): the body's CLUTs from the kept colours shifted by hue `h`, saturation `s`, value `v`
+    /// (807b70), and its render instance's hsv_scale (h, s, v, `a`). With s + v = 0 its shade ID is put back first
+    /// (83c6f0: the body's +0x36c plus v / 128).
+    fn hsv_set(&mut self, handle: u32, h: i32, s: i32, v: i32, a: i32) {
+        outside_battle("hsv_set");
     }
     /// 7bbb10(focus, eye, distance, roll): the effect's own view on.
     fn effect_view(&mut self, focus: [f32; 4], eye: [f32; 4], distance: f32, roll: f32) {

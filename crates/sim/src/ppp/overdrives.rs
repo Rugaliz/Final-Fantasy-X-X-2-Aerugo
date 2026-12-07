@@ -42,6 +42,10 @@ pub enum Overdrive {
     /// 0252 (mihn02_00): a part before the attacker after 30 frames (it then fades out), the attacker's motion
     /// sequence and the part's sounds; at the end the attacker hidden (0x3b8).
     FadeAway,
+    /// 0672 (znkd0801, after the Sinspawn Ammes battle): on the actor's body the HSV pass, its hue, saturation
+    /// and value shifted over 80 frames, a texture shell drawn over it (in over 60 frames, out over 500), parts
+    /// spawned around it every 5–10 frames, a white flash; its motion sequence (the character engine's).
+    HueFade,
     /// 0260 (slik02_00): a part before the attacker, then five shots from just before it to its first target,
     /// each trailing 64 sprites along its last 32 places, a part where each lands (the first's: every target's
     /// hits and sounds); the attacker's motion sequence; the part's sounds.
@@ -123,6 +127,13 @@ pub enum Handler {
     /// and every light's colour faded out (10004530).
     LightPart,
     LightsOut,
+    /// 0672: the shell on (10001860), parts every 5–10 frames with program 1 (100018e0) or 0 (10001a30), the
+    /// white flash (10001c30), the hue shift (10001cf0).
+    ShellOn,
+    SpawnPart1,
+    SpawnPart0,
+    WhiteFlash,
+    HueShift,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -206,6 +217,11 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             (Overdrive::TempleLights, 0x1000_43e0) => LightPart,
             (Overdrive::TempleLights, 0x1000_4530) => LightsOut,
+            (Overdrive::HueFade, 0x1000_1860) => ShellOn,
+            (Overdrive::HueFade, 0x1000_18e0) => SpawnPart1,
+            (Overdrive::HueFade, 0x1000_1a30) => SpawnPart0,
+            (Overdrive::HueFade, 0x1000_1c30) => WhiteFlash,
+            (Overdrive::HueFade, 0x1000_1cf0) => HueShift,
             _ => return None,
         })
     }
@@ -445,6 +461,27 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6be0, table: 0x1000_61b0, work: 0x1001_2420, work_size: 0x4_0000 },
         ),
+        672 => (
+            OverdriveLayout {
+                kind: Overdrive::HueFade,
+                script: 0x1000_7590,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7d80, table: 0x1000_7068, work: 0x1006_d3f0, work_size: 0x4_0000 },
+        ),
         _ => return None,
     })
 }
@@ -546,7 +583,31 @@ pub struct OverdriveState {
     pub lights: Option<Box<LightRamps>>,
     /// 0260's shots.
     pub shots: Vec<Shot>,
+    /// 0672's block.
+    pub hue: Option<Box<HueFade>>,
 }
+
+/// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
+/// (+0x264); the shell's texture scroll (+0x5a4), its frames in (+0x5a8 left of +0x5ac) and out (+0x5b0 of
+/// +0x5b4); the hue shift's frames left (+0x5b8); the timeline over (+0x5c0); the part pool (0x20 records of
+/// 0x140 from 1023_13f0: the frame's part each holds once used) and where the next search starts (1023_45d8).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HueFade {
+    pub place: [f32; 4],
+    pub facing: f32,
+    pub scroll: f32,
+    pub in_left: i32,
+    pub in_total: i32,
+    pub out_left: i32,
+    pub out_total: i32,
+    pub hue_left: i32,
+    pub ended: bool,
+    pub pool: Vec<Option<usize>>,
+    pub cursor: usize,
+}
+
+/// 0672's part pool size.
+const HUE_POOL: usize = 0x20;
 
 /// One of 0260's shots (0x3a0 bytes from 1005_85c0): its part (record 2; the part's offset +0xd0 is where the
 /// shot is, its turns +0xc0 / +0xc4 the way it flies), where it goes (+0x358), its step a frame (+0x368) and
@@ -808,6 +869,7 @@ impl OverdriveState {
             rain: Rain::default(),
             lights: None,
             shots: Vec::new(),
+            hue: None,
         }
     }
 }
@@ -965,6 +1027,11 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
+        if od.layout.kind == Overdrive::HueFade {
+            self.hue_fade_set_up(t, &mut od, h);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::TempleLights {
             // 10004630: the timeline (register 0 set by its first opcode), the lights and their task (kind 1;
             // 100023d0), the timeline and parts task (kind 0, 100043a0).
@@ -1076,6 +1143,7 @@ impl Effect {
             // (Set up before the battle's shared start.)
             Overdrive::FlintSparks
             | Overdrive::TempleLights
+            | Overdrive::HueFade
             | Overdrive::SalvageReturn
             | Overdrive::FadeAway
             | Overdrive::TrailShots => {}
@@ -1240,6 +1308,201 @@ impl Effect {
             return true;
         }
         false
+    }
+
+    /// 0672's set-up (10001d50, after the toolkit's start): the actor's place at its ground height and its facing
+    /// turn (10001500); its texture records' bases (100016a0: image records 0x3c00, CLUT records 12000, then
+    /// both −1) and its flag bit 0 on (Ch_SetCalcNorm); its own CLUT copy and the HSV pass (0x564, 0x574; not
+    /// for a stone body); the part pool; the timeline; the display flag 4 (0x43c); the timeline task (10001480,
+    /// kind 1) and the parts task (100014c0, kind 2).
+    fn hue_fade_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let handle = t.frame.targets.attacker_handle;
+        let stone = hue_body_stone(h, handle);
+        let mut hf = HueFade { pool: vec![None; HUE_POOL], ..HueFade::default() };
+        if let Some(api) = h.api.as_deref_mut() {
+            hf.facing = facing_turn(api.chr_facing(handle));
+            let at = api.chr_position(handle);
+            hf.place = [at[0], api.chr_ground(handle), at[2], 1.0];
+            api.set_texture_base(handle, false, -1, 0x3c00);
+            api.set_texture_base(handle, true, -1, 12000);
+            api.set_texture_base(handle, false, -1, -1);
+            api.set_texture_base(handle, true, -1, -1);
+            api.set_calc_norm(handle, true);
+            if !stone {
+                api.clut_copy(handle, true);
+                api.hsv_make(handle);
+            }
+        }
+        if !stone {
+            hue_weapon(self.magic, h, handle);
+        }
+        od.motions.done = true;
+        od.hue = Some(Box::new(hf));
+        od.script = Script { pc: od.layout.script, ..Script::default() };
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+        t.frame.tasks.add(1, Job::HueScript);
+        t.frame.tasks.add(2, Job::HueParts);
+    }
+
+    /// 0672's timeline task (10001480, kind 1): the timeline's frame, then the motion sequence's; once the timeline
+    /// has ended the block says so (+0x5c0) and the task goes.
+    pub(super) fn hue_script(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
+        let ended = self.step_overdrive_script(t, &mut od, h);
+        self.step_motions(t, &mut od, h);
+        let mut out = TaskEnd::Keep;
+        if ended {
+            if let Some(hf) = od.hue.as_mut() {
+                hf.ended = true;
+            }
+            out = TaskEnd::Free;
+        }
+        t.overdrive = Some(od);
+        out
+    }
+
+    /// 0672's parts task (100014c0, kind 2): the parts' frame; with none left and the timeline over, every frame
+    /// the end (100015f0: the body's CLUTs back from the kept colours (PS2 records), its CLUT copy freed (0x568),
+    /// its flag bit 0 off (0x63c)) and btl_on_event_done (0x358).
+    pub(super) fn hue_parts(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let aim = t.overdrive.as_ref().map_or(0.0, |od| od.aim);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none =
+            self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
+        t.frame = frame;
+        let ended = t.overdrive.as_ref().and_then(|od| od.hue.as_ref()).is_some_and(|hf| hf.ended);
+        if none && ended {
+            let handle = t.frame.targets.attacker_handle;
+            let stone = hue_body_stone(h, handle);
+            if let Some(api) = h.api.as_deref_mut() {
+                if !stone {
+                    api.clut_copy(handle, false);
+                }
+                api.set_calc_norm(handle, false);
+                api.effect_done(t.id);
+            }
+        }
+        TaskEnd::Keep
+    }
+
+    /// 0672's shell task (10001710, kind 0): its alpha the frames in so far over 60 (then the frames out left
+    /// over 500) of 0x50, its scroll on by 0.01 (past 1, less 1); the shell drawn (10001310); once out, the task
+    /// goes.
+    pub(super) fn hue_shell(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(hf) = t.overdrive.as_mut().and_then(|od| od.hue.as_mut()) else { return TaskEnd::Free };
+        let alpha = if hf.in_left < 1 {
+            hf.out_left -= 1;
+            hf.out_left * 0x50 / hf.out_total
+        } else {
+            hf.in_left -= 1;
+            (hf.in_total - hf.in_left) * 0x50 / hf.in_total
+        };
+        hf.scroll += 0.01;
+        if 1.0 < hf.scroll {
+            hf.scroll -= 1.0;
+        }
+        let out = hf.out_left < 1;
+        let _ = h;
+        // 10001310: the OEF2 kind-2 table's entry 7 (its texture: id, page and sizes), when the VFX texture is
+        // loaded (0xdd4, 645450), goes to 0xe24 (642e00 → 6c5b80) with the body's render instance, an identity
+        // matrix, the scroll, colour (0.75, 0.75, 1, alpha / 128) and the blend 0x48: one of four slots of the
+        // character texture overlay, drawn by 6c5b60 over a copy of the frame (668930, after copyBufferEx).
+        log_once(
+            self.magic,
+            "GAP: effect 672: the character texture overlay (6c5b80 / 6c5b60, the shell over the body) is not ported",
+        );
+        log::trace!("effect 672: shell alpha {alpha} / 128, scroll {}", hf.scroll);
+        if out { TaskEnd::Free } else { TaskEnd::Keep }
+    }
+
+    /// 0672's hue shift task (10001b80, kind 1): its frames left down to 0; with n left the body's hue
+    /// (0x50 − n) · 0x100 / 0x50, saturation (n − 0x50) · 0x40 / 0x50, value (n − 0x50) · 0x28 / 0x50 (0x570, not
+    /// for a stone body); at 0 the task goes.
+    pub(super) fn hue_shift(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let handle = t.frame.targets.attacker_handle;
+        let Some(hf) = t.overdrive.as_mut().and_then(|od| od.hue.as_mut()) else { return TaskEnd::Free };
+        if 0 < hf.hue_left {
+            hf.hue_left -= 1;
+        }
+        let n = hf.hue_left;
+        let stone = hue_body_stone(h, handle);
+        if !stone {
+            if let Some(api) = h.api.as_deref_mut() {
+                api.hsv_set(
+                    handle,
+                    (0x50 - n) * 0x100 / 0x50,
+                    (n - 0x50) * 0x40 / 0x50,
+                    (n - 0x50) * 0x28 / 0x50,
+                    0,
+                );
+            }
+            hue_weapon(self.magic, h, handle);
+        }
+        if n < 1 { TaskEnd::Free } else { TaskEnd::Keep }
+    }
+
+    /// 0672's spawner (100018e0 / 10001a30, per frame from register 0): register 0 counts down; at 0 it is
+    /// 5–10 again (the C runtime's rand() % 6 + 5) and a free pool record (100037b0) takes a part with
+    /// `program` (10003b50: scale (1 + up to 0.2 either way) × 0.3, op_random) at the actor's place, turned by its
+    /// facing turn, its origin x 30 ± 30, y −60 ± `spread`, z 30 ± 30. A full pool spawns nothing.
+    fn hue_spawn(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        program: u32,
+        spread: f32,
+    ) {
+        let r0 = &mut od.script.registers[0];
+        *r0 = r0.wrapping_sub(1);
+        if 0 < *r0 as i32 {
+            return;
+        }
+        let mut dummy = crate::ppp::Part::default();
+        let n = self.run_part(h, false, &mut dummy, |r, _| r.crt.rand() % 6 + 5);
+        od.script.registers[0] = n as u32;
+        let Some(hf) = od.hue.as_mut() else { return };
+        // 100037b0: from the cursor, the first record never used or no longer live.
+        let mut slot = None;
+        for k in 0..HUE_POOL {
+            let i = (hf.cursor + k) % HUE_POOL;
+            let free = match hf.pool[i] {
+                None => true,
+                Some(p) => t.frame.parts[p].flags & 0x8000 == 0,
+            };
+            if free {
+                hf.cursor = (i + 1) % HUE_POOL;
+                slot = Some(i);
+                break;
+            }
+        }
+        let Some(slot) = slot else { return };
+        let scale = self.run_part(h, false, &mut dummy, |r, _| ((r.vu_sym(0.2) as f32) + 1.0) * 0.3);
+        let mut p = self.start_sdk_part(h, program, scale, 0, None);
+        p.offset = hf.place;
+        p.turn[1] = hf.facing;
+        let origin = self.run_part(h, false, &mut dummy, |r, _| {
+            let x = r.vu_sym(30.0) as f32 + 30.0;
+            let y = r.vu_sym(spread) as f32 - 60.0;
+            let z = r.vu_sym(30.0) as f32 + 30.0;
+            [x, y, z]
+        });
+        p.origin = [origin[0], origin[1], origin[2], 1.0];
+        let k = match hf.pool[slot] {
+            Some(k) => {
+                t.frame.parts[k] = p;
+                k
+            }
+            None => {
+                t.frame.parts.push(p);
+                t.frame.parts.len() - 1
+            }
+        };
+        hf.pool[slot] = Some(k);
+        t.frame.list_part(k);
     }
 
     /// 0480's light set-up (100023d0): each light's direction and colour (and the ambient's) kept; each light's
@@ -1522,11 +1785,14 @@ impl Effect {
                 } else {
                     f.slots.get(target as usize).copied().unwrap_or(0xff)
                 };
-                let handle = if op == 14 {
+                // An event effect's (10001260 / 100021d0 with DAT 1023928c set): the actor's body by 0x674 and the
+                // character engine's motions (mode 1).
+                let handle = if op == 14 || f.actor {
                     f.handle(target)
                 } else {
                     h.api.as_deref().map_or(0, |a| a.chr_handle(slot))
                 };
+                let event = op == 13 && f.actor;
                 od.motions = MotionSeq {
                     list,
                     target,
@@ -1536,7 +1802,13 @@ impl Effect {
                     done: false,
                     wait: 1,
                     count: 0,
-                    mode: if op == 14 { 2 } else { 0 },
+                    mode: if op == 14 {
+                        2
+                    } else if event {
+                        1
+                    } else {
+                        0
+                    },
                 };
                 pc + 0xc
             }
@@ -1632,6 +1904,14 @@ impl Effect {
                     }
                 }
                 pc + 8
+            }
+            // 44: a target's (arg; −1 the attacker) bind effects reset (0x834 MsResetBindEffect).
+            44 => {
+                let handle = t.frame.targets.handle(i32::from(arg as i16));
+                if let Some(m) = h.et.as_deref_mut() {
+                    m.reset_bind_effect(handle);
+                }
+                pc + 4
             }
             // 35: a sound on (the file's OEF2 kind-6 entry `arg`, its two values).
             35 => {
@@ -2026,6 +2306,44 @@ impl Effect {
                     }
                 }
             }
+            Handler::ShellOn => {
+                // The shell's scroll from 0, 60 frames in, 500 out; its task (10001710, kind 0).
+                if let Some(hf) = od.hue.as_mut() {
+                    hf.scroll = 0.0;
+                    hf.in_left = 0x3c;
+                    hf.in_total = 0x3c;
+                    hf.out_left = 500;
+                    hf.out_total = 500;
+                }
+                t.frame.tasks.add(0, Job::HueShell);
+            }
+            Handler::SpawnPart1 => self.hue_spawn(t, od, h, 1, 40.0),
+            Handler::SpawnPart0 => self.hue_spawn(t, od, h, 0, 50.0),
+            Handler::WhiteFlash => {
+                // A screen fade from white at alpha 0x80 to white at 0 over 30 frames, blend 0x48 (its task
+                // 10003630 on the block's +0x280, kind 0); the actor's texture animation timer 0 (0x92c).
+                od.fades.push(Fade {
+                    from: [0xff, 0xff, 0xff, 0x80],
+                    to: [0xff, 0xff, 0xff, 0],
+                    delay: 0,
+                    left: 0x1e,
+                    frames: 0x1e,
+                    hold: 0,
+                    blend: 0x48,
+                });
+                t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
+                let handle = t.frame.targets.attacker_handle;
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.texture_anim_timer(handle, 0);
+                }
+            }
+            Handler::HueShift => {
+                // 80 frames of the hue shift (its task 10001b80, kind 1).
+                if let Some(hf) = od.hue.as_mut() {
+                    hf.hue_left = 0x50;
+                }
+                t.frame.tasks.add(1, Job::HueShift);
+            }
             Handler::SparkWatch => {
                 // By the actor's motion frame: 2 → sparks at option points 5 and 7, 8 → at 4 and 8.
                 let handle = t.frame.targets.attacker_handle;
@@ -2355,7 +2673,10 @@ impl Effect {
                     let alpha = ((10 - od.counter) << 6) / 10;
                     if let Some(m) = h.et.as_deref_mut() {
                         m.blur_effect(1);
-                        m.screen_fade([0.0, 0.0, 0.0, alpha as f32 * self.file_f32(od.layout.dim_scale)], 0x44);
+                        m.screen_fade(
+                            [0.0, 0.0, 0.0, alpha as f32 * self.file_f32(od.layout.dim_scale)],
+                            0x44,
+                        );
                     }
                     api.set_menu_dim(((10 - od.counter) << 7) / 10);
                 }
@@ -4634,5 +4955,36 @@ impl Effect {
                 });
             }
         }
+    }
+}
+
+/// op_get_chr_status_stone (7fcc80) of an event actor's body: its ET status entry's stone bit.
+fn hue_body_stone(h: &Host, handle: u32) -> bool {
+    h.et.as_deref().is_some_and(|m| m.status_stone(handle) != 0)
+}
+
+/// 8079f0 / 807870's weapon branch: the body's status entry's body index (7fe970, +0xe); index 6 with a weapon
+/// (MsGetWeaponHandle(6, 0)) takes the same HSV.
+fn hue_weapon(magic: u32, h: &Host, handle: u32) {
+    let Some(m) = h.et.as_deref() else { return };
+    let Ok(i) = usize::try_from(m.status.find(handle)) else {
+        log::trace!("effect {magic}: 7fe970 of a body not in the status table reads before it");
+        return;
+    };
+    if m.status.u16(i, 0xe) == 6 {
+        log_once(
+            magic,
+            "GAP: effect 672: the HSV of body index 6's weapon (MsGetWeaponHandle) is not ported",
+        );
+    }
+}
+
+/// A gap reported once per effect file and message.
+fn log_once(magic: u32, msg: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<(u32, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !seen.contains(&(magic, msg)) {
+        seen.push((magic, msg));
+        log::error!("{msg}");
     }
 }

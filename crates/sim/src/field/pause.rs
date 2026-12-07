@@ -180,8 +180,11 @@ pub fn frame(g: &mut FieldState, start: bool) {
         return;
     }
     if !g.pause.begun {
-        // 8ab3d0: the free camera takes the scene's (640e20; the free camera itself is not ported), the sound
-        // pauses, the movie shows its word.
+        // 8ab3d0: the free camera switched on (640e20 → 6803a0: it takes the scene's view). That is how the
+        // main loop holds: while it is on 6411e0 gives 2 and Sg_MainLoop only sets the distortion's flag (642f80)
+        // and returns, which the pause's hold here is. Whether anything moves that camera in the release is not
+        // traced (its other reader is the Esc menu's cursor clip, FFEscMenu::update). The sound pauses, the movie
+        // shows its word.
         sound_pause(g, true);
         let p = &mut g.pause;
         p.calls.push(Call::Show(crate::flash::pause::word(language)));

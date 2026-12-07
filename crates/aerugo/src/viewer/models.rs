@@ -218,6 +218,8 @@ impl ModelBrowser {
                 point_light: Default::default(),
                 parts_hidden: &[],
                 parts_alpha: &[],
+                hsv_pass: false,
+                hsv_scale: None,
                 path,
                 world: Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
                 parts: Vec::new(),

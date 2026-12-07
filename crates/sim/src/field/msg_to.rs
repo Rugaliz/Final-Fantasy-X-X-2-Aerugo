@@ -91,6 +91,13 @@ pub struct Text {
     pub forced: bool,
     /// Left out of this frame's draw (a dialogue subtitle with subtitles off).
     pub hidden: bool,
+    /// The dialogue layouts (text types 2 and 3): +0x22 the speaker's name shows (TOSetMessageAuto), +0x24 the
+    /// count of the page's first line (the name), +0x28 that and the separator's when there is a name (where the
+    /// page's reveal starts), +2 the page has nothing but the name (8b5dc0 then leaves the text undrawn).
+    pub names: bool,
+    pub name_count: i32,
+    pub lead: i32,
+    pub name_only: bool,
 }
 
 /// The window's choice record (the original's 0x138 record): +1 state (2 chosen), +2 highlighted, +3 the one
@@ -211,11 +218,21 @@ fn step_len(bytes: &[u8]) -> usize {
 /// The page from `start`: its end (the next byte below 3) and its count; `macro_len` gives the
 /// length of a macro element's text (code, argument), `None` when Aerugo does not resolve it (reported).
 pub fn page(bytes: &[u8], start: usize, macro_len: &dyn Fn(u8, u8) -> Option<i32>) -> (Option<usize>, i32) {
+    count_to(bytes, start, 2, macro_len)
+}
+
+/// 8b80b0 / 8b8140: the count from `start` up to the first byte of `last` or less, and where that is.
+fn count_to(
+    bytes: &[u8],
+    start: usize,
+    last: u8,
+    macro_len: &dyn Fn(u8, u8) -> Option<i32>,
+) -> (Option<usize>, i32) {
     let mut at = start;
     let mut count = 0;
     loop {
         let Some(&b) = bytes.get(at) else { return (None, count) };
-        if b < 3 {
+        if b <= last {
             return (Some(at), count);
         }
         match kind(b) {
@@ -237,6 +254,16 @@ pub fn page(bytes: &[u8], start: usize, macro_len: &dyn Fn(u8, u8) -> Option<i32
         }
         at += step_len(&bytes[at..]).max(1);
     }
+}
+
+/// The dialogue layouts' rate (8ded00): 25 while the game-language switch [1865f00] is on, else 30; the switch
+/// is 0 in a release build.
+const DIALOGUE_RATE: i32 = 0x1e;
+
+/// Text types 2 and 3: the dialogue layouts (their own handlers: 8ded00 init, 8ded60 reveal, 8dee00 draw, 8de250
+/// size, 8de5d0 page).
+pub fn is_dialogue(kind: u16) -> bool {
+    matches!(kind, 2 | 3)
 }
 
 /// The rate per character for the language type: 30 or 25; other types leave it (0).
@@ -290,7 +317,8 @@ fn to_nul(bytes: &[u8]) -> Vec<u8> {
 ///   variant · 4).
 /// - {19:30+n}–{22:30+n}: the macro dictionary's tables 6–15 (the code − 0x13, the first dictionary: the
 ///   original's dictionary choice is always 0), entry n·2 plus the text's dictionary variant.
-/// - The rest ({12:50+}, {14}/{15}/{18}): not ported.
+/// - {12:50+}: the special-code dictionary's entry (the text's dictionary variant + (arg − 0x50)·2).
+/// - The rest ({14}/{15}/{18}): not ported.
 pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> Result<Vec<u8>, String> {
     // The text's dictionary variant (the text object's +0x20): setting a window's text clears it and nothing
     // else writes it.
@@ -306,6 +334,11 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
             Ok(to_nul(image.get(at..at + super::NAME_SLOT).unwrap_or_default()))
         }
         0x13 => Err(format!("name {{13:{arg:02x}}} is a battle command's (MsGetComData)")),
+        0x12 if arg >= 0x50 => g
+            .texts
+            .special_code(DICTIONARY_VARIANT, arg)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| format!("special code {{12:{arg:02x}}}: no spcodedic.bin entry")),
         0x12 if arg < 0x50 => {
             let slot = usize::from(n);
             if slot >= 0x20 {
@@ -397,11 +430,62 @@ pub fn page_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
     out
 }
 
+/// The whole message of window `w` with its macros as their texts (what the size handlers measure).
+pub fn text_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
+    let bytes = bytes_of(g, w);
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < end {
+        let len = step_len(&bytes[at..]).max(1).min(end - at);
+        if kind(bytes[at]) == 3 {
+            if let Ok(text) = macro_text(g, image, w, bytes[at], bytes.get(at + 1).copied().unwrap_or(0)) {
+                out.extend(text);
+            }
+        } else {
+            out.extend_from_slice(&bytes[at..at + len]);
+        }
+        at += len;
+    }
+    out
+}
+
+/// The dialogue layouts' separator after the speaker's name: {12:50} (the special codes' first entry).
+pub fn separator(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
+    macro_text(g, image, w, 0x12, 0x50).unwrap_or_else(|e| {
+        log::error!("GAP: the subtitles' name separator: {e}");
+        Vec::new()
+    })
+}
+
+/// [c59558]: none until msg_text sets it; TOInit's value then: 0 for the master versions 0 and 3 (Japanese,
+/// Korean, Chinese), −1 for the others.
+fn subtitle_names(g: &FieldState) -> i8 {
+    g.globals.subtitle_names.unwrap_or(if matches!(g.language_region, 0 | 3) { 0 } else { -1 })
+}
+
+/// TOSetHideSubtitleFlag (8af6a0, msg_text's first step): unless subtitles and names are both on, and while the
+/// switch is not −1, it is 1 when the event has message `message` in its row of the table (b5f730), else 0.
+pub fn hide_subtitle_flag(g: &mut FieldState, settings: u32, message: i32) {
+    if settings & 0x200 != 0 && settings & 0x20 != 0 {
+        return;
+    }
+    if subtitle_names(g) < 0 {
+        return;
+    }
+    let event = g.scene.map_or(-1, i32::from);
+    let named = crate::traced_tables::SUBTITLE_NAME_MESSAGES
+        .iter()
+        .any(|&(e, messages)| i32::from(e) == event && messages.iter().any(|&m| i32::from(m) == message));
+    g.globals.subtitle_names = Some(i8::from(named));
+}
+
 fn bytes_of(g: &FieldState, w: usize) -> Vec<u8> {
     g.windows[w].message.and_then(|m| g.messages.get(m)).map(|m| m.bytes.clone()).unwrap_or_default()
 }
 
-/// A new page: the page after the current one (or the first), shown from its start.
+/// A new page: the page after the current one (or the first), shown from its start (8de370; the dialogue
+/// layouts' 8de5d0: the name line comes up at once and the count takes the separator in while names show).
 fn new_page(g: &mut FieldState, w: usize, image: &[u8]) {
     let bytes = bytes_of(g, w);
     let t = &mut g.windows[w].to.text;
@@ -409,21 +493,54 @@ fn new_page(g: &mut FieldState, w: usize, image: &[u8]) {
         t.start = end + 1;
     }
     let start = t.start;
-    let (end, count) = page(&bytes, start, &|code, arg| match macro_text(g, image, w, code, arg) {
+    let macro_len = |code, arg| match macro_text(g, image, w, code, arg) {
         Ok(text) => Some(text_len(&text)),
         Err(e) => {
             log::error!("GAP: message {e}");
             None
         }
+    };
+    let (end, count) = page(&bytes, start, &macro_len);
+    let t = &g.windows[w].to.text;
+    let dialogue = is_dialogue(t.kind).then(|| {
+        let (_, name_count) = count_to(&bytes, start, 3, &macro_len);
+        let (_, separator) = count_to(&separator(g, image, w), 0, 0, &macro_len);
+        (name_count, separator)
     });
     let t = &mut g.windows[w].to.text;
     t.end = end;
     t.shown = 0;
     t.drawn_shown = 0;
     t.count = count;
-    if t.rate == 0 && bytes.get(t.start).is_some_and(|&b| b != 0) {
-        t.shown += 1;
+    match dialogue {
+        Some((name_count, separator)) => {
+            t.name_count = name_count;
+            t.lead = name_count + if name_count > 0 { separator } else { 0 };
+            if t.names && name_count > 0 {
+                t.count += separator;
+            }
+            t.shown = t.lead + i32::from(t.rate == 0);
+            // A page with only the name on it.
+            if name_count > 0 {
+                let event = i32::from(g.scene.unwrap_or(0));
+                let eternal_calm = (0..=6).contains(&(event - crate::escmenu::ETERNAL_CALM_FIRST));
+                let t = &mut g.windows[w].to.text;
+                if t.names {
+                    if t.count == t.lead {
+                        t.name_only = !eternal_calm;
+                    }
+                } else if t.count == t.name_count {
+                    t.name_only = true;
+                }
+            }
+        }
+        None => {
+            if t.rate == 0 && bytes.get(t.start).is_some_and(|&b| b != 0) {
+                t.shown += 1;
+            }
+        }
     }
+    let t = &mut g.windows[w].to.text;
     t.phase = 1;
     t.state = 1;
     t.step = t.resume;
@@ -519,12 +636,16 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8]) {
     f.state = 1;
     f.step = FrameStep::Open;
     // The text opens: init, then its first page.
+    // TOSetMessageAuto: the speaker's name shows with the settings' names option (MsGetSaveConfigCreditName: bit
+    // 5) or the subtitle switch.
+    let names = settings & 0x20 != 0 || subtitle_names(g) == 1;
     let t = &mut g.windows[w].to.text;
+    t.names = names;
     t.on = true;
     t.phase = 0;
     t.shown = 0;
     t.wait = 0;
-    t.rate = language_rate(language_type, t.rate);
+    t.rate = if is_dialogue(t.kind) { DIALOGUE_RATE } else { language_rate(language_type, t.rate) };
     t.state = 1;
     t.step = TextStep::None;
     t.resume = TextStep::None;
@@ -746,7 +867,7 @@ fn text_step(g: &mut FieldState, w: usize, speed: f32, image: &[u8]) {
             let bytes = bytes_of(g, w);
             let t = &mut g.windows[w].to.text;
             t.shown = t.shown.clamp(0, t.count);
-            if t.shown >= t.count {
+            if t.shown >= t.count && (t.wait == 0 || !is_dialogue(t.kind)) {
                 t.phase = 2;
                 t.state = if last_page(&bytes, t) { 3 } else { 2 };
                 t.step = TextStep::Auto;
@@ -772,7 +893,12 @@ fn text_step(g: &mut FieldState, w: usize, speed: f32, image: &[u8]) {
             let t = &mut g.windows[w].to.text;
             t.shown = 0;
             t.wait = 0;
-            t.rate = language_rate(language_type, t.rate);
+            if is_dialogue(t.kind) {
+                t.acc = 0;
+                t.rate = DIALOGUE_RATE;
+            } else {
+                t.rate = language_rate(language_type, t.rate);
+            }
             t.state = 1;
             t.step = TextStep::None;
         }
@@ -837,7 +963,11 @@ pub fn draw_pass(g: &mut FieldState, image: &[u8]) {
         // settings' subtitle bit (0x200) is clear.
         t.hidden = settings & 0x200 == 0 && t.kind == 2 && matches!(t.size, 1 | 3) && !t.forced && !t.flag_c;
         let win = &g.windows[w];
-        if !win.to.text.on || win.to.text.hidden || win.to.text.shown <= 0 {
+        if !win.to.text.on || win.to.text.hidden || win.to.text.shown <= 0 || win.to.text.name_only {
+            continue;
+        }
+        if is_dialogue(win.to.text.kind) {
+            dialogue_draw_pass(g, image, w);
             continue;
         }
         // The page as drawn: its macros as their texts (TOSetDrawInfo reads them through TOGetChangeMacroAddress).
@@ -876,6 +1006,93 @@ pub fn draw_pass(g: &mut FieldState, image: &[u8]) {
         }
         t.drawn_shown = t.shown;
     }
+}
+
+/// The dialogue layouts' draw (8dee00) as it runs the reveal: the page's elements while fewer than the shown
+/// count are counted. A glyph counts one; at speed 0 each shows the next. A macro's text counts by its glyphs
+/// (TODrawChangeMacro2), on the name line while names are off by its length alone (_TODrawMovieMessageWaitNamesp,
+/// none shown). The name line's end puts the separator's glyphs in while names show. {09:3n} sets the rate past
+/// what the last draw showed; {09:c0+n} past it waits n frames and the shown count stops there.
+fn dialogue_draw_pass(g: &mut FieldState, image: &[u8], w: usize) {
+    let bytes = bytes_of(g, w);
+    let separator = separator(g, image, w);
+    let t = &g.windows[w].to.text;
+    let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
+    let (mut at, mut line, mut drawn) = (t.start.min(end), 0, 0);
+    let mut macros: Vec<(usize, Vec<u8>)> = Vec::new();
+    while at < end {
+        if kind(bytes[at]) == 3 {
+            let arg = bytes.get(at + 1).copied().unwrap_or(0);
+            macros.push((at, macro_text(g, image, w, bytes[at], arg).unwrap_or_default()));
+        }
+        at += step_len(&bytes[at..]).max(1);
+    }
+    let t = &mut g.windows[w].to.text;
+    let reveal = |t: &mut Text| {
+        if t.wait == 0 && t.rate == 0 && t.shown < t.count {
+            t.shown += 1;
+        }
+    };
+    // TODrawChangeMacro2 over a text: every element but {07} counts while the shown count allows.
+    let macro_pass = |t: &mut Text, text: &[u8], drawn: &mut i32| {
+        let mut k = 0;
+        while let Some(&b) = text.get(k) {
+            if b == 0 || *drawn >= t.shown {
+                break;
+            }
+            if b != 7 && kind(b) != 3 {
+                *drawn += 1;
+                reveal(t);
+            }
+            k += step_len(&text[k..]).max(1);
+        }
+    };
+    at = t.start.min(end);
+    while drawn < t.shown && at < end {
+        let b = bytes[at];
+        let arg = bytes.get(at + 1).copied().unwrap_or(0);
+        match kind(b) {
+            1 => {
+                if b < 3 {
+                    break;
+                }
+                if line == 0 && t.names && t.name_count > 0 {
+                    macro_pass(t, &separator, &mut drawn);
+                }
+                line += 1;
+            }
+            2 if b == 9 && arg < 0xc0 => {
+                if drawn >= t.drawn_shown {
+                    t.rate = if arg == 0x30 { 0 } else { i32::from(arg) - 0x30 };
+                }
+            }
+            2 if b == 9 => {
+                if drawn >= t.drawn_shown {
+                    t.wait = i32::from(arg) - 0xc0;
+                    drawn += 1;
+                    t.shown = drawn;
+                } else {
+                    drawn += 1;
+                }
+            }
+            2 if b == 0xb => drawn += 1,
+            3 => {
+                let text = macros.iter().find(|m| m.0 == at).map(|m| m.1.as_slice()).unwrap_or_default();
+                if line == 0 && !t.names {
+                    drawn += text_len(text);
+                } else {
+                    macro_pass(t, text, &mut drawn);
+                }
+            }
+            4 => {
+                drawn += 1;
+                reveal(t);
+            }
+            _ => {}
+        }
+        at += step_len(&bytes[at..]).max(1);
+    }
+    t.drawn_shown = t.shown;
 }
 
 impl Window {

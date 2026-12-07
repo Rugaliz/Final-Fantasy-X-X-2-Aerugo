@@ -366,8 +366,16 @@ pub fn choose(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8
 pub fn pending_events(scripts: &mut BattleScripts, b: &mut Battle) {
     for (space, entry, own) in std::mem::take(&mut b.pending_events) {
         let asked = if own {
-            let targets = [(Target::BattleScript(1), space, entry)];
-            scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets)
+            // 7981e0: a late event (space 0x3f) with system_01's motion entries on (7986a0) is asked of
+            // system_01's worker with system_01's script after the battle's (the request list, 797b70).
+            if space == 0x3f && b.system_motions() {
+                let targets =
+                    [(Target::BattleScript(1), space, entry), (Target::BattleScript(0), space, entry)];
+                scripts::request_exe(scripts, b, Target::BattleScript(0), space, &targets)
+            } else {
+                let targets = [(Target::BattleScript(1), space, entry)];
+                scripts::request_exe(scripts, b, Target::BattleScript(1), space, &targets)
+            }
         } else {
             // (The target help's own event, 0x84, shows nobody again.)
             if entry != 0x84 {
@@ -392,7 +400,8 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             return;
         }
         let slot = head.slot;
-        // 7af770: regeneration waits for the command cue to empty (or the effects, not modelled: none run).
+        // 7af770: with regeneration due, the head waits (792a90): 2 while the command cue has entries (DAT bde1), 1
+        // while hit numbers of mode 1 show (DAT c9d3).
         match super::turn_status::regen_pending(b, usize::from(slot)) {
             2 if !b.commands.cue.is_empty() => return,
             1 if b.numbers.of_hits() => return,
@@ -834,6 +843,9 @@ fn insert_command_cue(
     b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].copy_from_slice(record);
     if let Some((cmd, id)) = super::hits::command_record(tables, &ids) {
         command_start(b, &mut globals[0], slot, &cmd, id, record, index);
+        // 785e00: the character knows the command now.
+        super::effects::set_knows_command(&mut globals[0], usize::from(slot), id, true);
+        overdrive_cost(tables, b, slot, &ids);
         let second = record.u16_at(10 + at);
         super::party::command_effect(b, &mut globals[0], usize::from(slot), id, second, random);
         std::mem::swap(&mut b.random, random);
@@ -855,9 +867,12 @@ pub fn effect_end_step(
     }
 }
 
-/// MsMagicEffectEnd's wait for the command running: until its motion is over (+0xdf2) and its effect is in
-/// state 0 or 6 (+0xdfb), and the hits' numbers are gone (DAT c9d3, 791690). The message timer (DAT c9d1) is not
-/// modelled. Then its rest ([`finish`]).
+/// MsMagicEffectEnd (7911e0) for the command running. Until its motion is over (+0xdf2) and its effect is in
+/// state 0 or 6 (+0xdfb) nothing happens. Then, unless the title holds it or an aeon's return waits, its hits
+/// still held land (78d980 on every slot, letting the buffers go, until none is left; the last one ends the turn:
+/// MsDeleteInputCue marking poison, entry 6) and, at the record's last command, the poison bites
+/// (MsPoisonProcess). From then on (+0xdf0 5) only the command end's check (791690, [`command_done`]) runs each
+/// frame; once it passes, its rest ([`finish`]).
 fn effect_end(
     scripts: &mut BattleScripts,
     b: &mut Battle,
@@ -865,20 +880,88 @@ fn effect_end(
     random: &mut crate::field::rng_streams::RngStreams,
 ) {
     let Some((record, happened)) = b.commands.effect else { return };
-    let rec = b.records.get(usize::from(record[command::SLOT]));
-    let state = rec.u8_at(r::EFFECT_STATE);
-    if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) || b.numbers.of_hits() {
-        return;
-    }
-    // An aeon's return (DAT ca14) waits while the front line's first three still fall (+0x436, 792ee0).
-    if b.globals.return_wait {
-        if b.front_line[..3].iter().any(|&s| s != 0xff && b.records.get(usize::from(s)).u8_at(0x436) != 0) {
+    let slot = record[command::SLOT];
+    let rec = b.records.get(usize::from(slot));
+    if rec.u8_at(r::COMMAND_RUNNING) != 5 {
+        let state = rec.u8_at(r::EFFECT_STATE);
+        if rec.u8_at(r::COMMAND_MOTION) != 0 || (state != 0 && state != 6) {
             return;
         }
-        b.globals.return_wait = false;
+        // 791272: while the title (DAT c9d1 of c9d2) is in its first 0x14 frames, a motion is starting (+0x434)
+        // and no magic module is loaded (c64cac) or kept for deletion (c64cb0, MagicFile_Cleanup 9da2d0, let go
+        // at the frame's end by 9dac60), it waits.
+        let title = b.notices.title_left();
+        if title >= 1
+            && title > b.notices.title_all() - 0x14
+            && rec.u8_at(r::MOTION_STARTING) != 0
+            && b.magic_file.is_none()
+            && !b.magic_kept
+        {
+            return;
+        }
+        // An aeon's return (DAT ca14) waits while the front line's first three still fall (+0x436, 792ee0).
+        if b.globals.return_wait {
+            if b.front_line[..3].iter().any(|&s| s != 0xff && b.records.get(usize::from(s)).u8_at(0x436) != 0)
+            {
+                return;
+            }
+            b.globals.return_wait = false;
+        }
+        // The poisoned record (DAT c9e4) among its own targets (+0xdc0) waits while hit numbers are up (c9d3).
+        let own_target =
+            b.records.get(usize::from(slot)).u32_at(r::TARGETS) & 1u32.wrapping_shl(u32::from(slot)) != 0;
+        if slot == b.globals.poisoned && own_target && b.numbers.of_hits() {
+            return;
+        }
+        while super::hits::set_damage_all(
+            b,
+            slot,
+            -5,
+            super::hits::damage_flags::RELEASE,
+            random,
+            &mut globals[0],
+        ) != 0
+        {}
+        let command = chr_command(b, slot);
+        if command[3] <= command[2].wrapping_add(1) {
+            super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
+        }
+    }
+    if !command_done(b, usize::from(slot)) {
+        return;
     }
     b.commands.effect = None;
     finish(scripts, b, globals, random, record, happened);
+}
+
+/// Commands that end only once the title is gone (791690).
+const ENDS_AFTER_TITLE: [u32; 14] = [
+    0x3056, 0x3057, 0x312c, 0x604d, 0x60f1, 0x3022, 0x3055, 0x3105, 0x3107, 0x3108, 0x3106, 0x403c, 0x60bd,
+    0x4086,
+];
+
+/// 791690: the command end's check. While hit numbers are up (DAT c9d3), the record's hit looks play (+0xe13) or
+/// the hits' status looks do (c8f8), it waits (+0xdf0 5). Then the commands of [`ENDS_AFTER_TITLE`] wait until
+/// the title (c9d1) is gone and 0x3103 until it has 0x2d frames left or fewer; the rest are done (+0xdf0 1).
+fn command_done(b: &mut Battle, slot: usize) -> bool {
+    if b.numbers.of_hits() || b.records.get(slot).u8_at(0xe13) != 0 || b.globals.hit_looks != 0 {
+        b.records.get_mut(slot).set_u8(r::COMMAND_RUNNING, 5);
+        return false;
+    }
+    // c9d1 is a signed byte.
+    let title = b.notices.title_left() as i8;
+    let id = b.globals.command_id;
+    let done = if ENDS_AFTER_TITLE.contains(&id) {
+        title <= 0
+    } else if id == 0x3103 {
+        title <= 0x2d
+    } else {
+        true
+    };
+    if done {
+        b.records.get_mut(slot).set_u8(r::COMMAND_RUNNING, 1);
+    }
+    done
 }
 
 /// The command's rest once its effect played: its hits land (78d980), the items come back if it did not
@@ -893,18 +976,7 @@ fn finish(
     happened: bool,
 ) {
     let slot = record[command::SLOT];
-    // MsMagicEffectEnd once the effect is over: the hits still held land (78d980 on every slot, letting the
-    // buffers go) until none is left; the last one ends the turn (78d980's end: MsDeleteInputCue marking poison,
-    // entry 6), then MsPoisonProcess at the record's last command. Then MsEffectFree.
-    while super::hits::set_damage_all(
-        b,
-        slot,
-        -5,
-        super::hits::damage_flags::RELEASE,
-        random,
-        &mut globals[0],
-    ) != 0
-    {}
+    // MsEffectFree, MsMessageCueRegist(0).
     super::notices::drop_title(b);
     if let Some(cancel) = super::effects::free(b, usize::from(slot)) {
         if cancel {
@@ -920,10 +992,6 @@ fn finish(
     super::camera::effect_camera_end(b, &mut cam, true, true);
     super::camera::screen_focus_reset_all(b, &mut cam);
     b.cam = cam;
-    let command = chr_command(b, slot);
-    if command[3] <= command[2].wrapping_add(1) {
-        super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
-    }
     if !happened {
         if !b.commands.copy_failed {
             // MsUseItem: the items come back.
@@ -946,7 +1014,7 @@ fn finish(
     // MsMagicEffectEnd: what the command's end does (+0xdea).
     // A summon's return (+0xdea 2) lets the end camera run with the battle over (MsMagicEffectEnd's local_8).
     let summon_returned = b.records.get(usize::from(slot)).u8_at(r::AFTER_COMMAND) == 2;
-    super::party::command_end(b, usize::from(slot));
+    super::party::command_end(scripts, b, usize::from(slot));
     // 79e830: the record's magic start look lets go.
     super::display::magic_start_release(b, slot);
     super::effects::return_status_all(scripts, b, globals, true);
@@ -1359,8 +1427,32 @@ fn reach_by_places(b: &mut Battle, slot: usize, targets: u32) -> bool {
     count > 1 && near
 }
 
-/// MsInsertCommandCue, the record's part (the motions, effect reading, camera and the special commands are
-/// elsewhere or not ported): the command id (+0xf5c), +0xe1a / +0xe16 / +0xe19 (its sound and hit look at the
+/// 7b03e0: each of the entry's two command ids with an overdrive cost (+0x26) sets the record's (+0x6cd); Grand
+/// Summon (0x3118) marks DAT ca03. A record marked +0x6cf pays its whole charge (+0x5bd) instead, once.
+fn overdrive_cost(tables: &super::BattleTables, b: &mut Battle, slot: u8, ids: &[u8; 4]) {
+    let mut grand = false;
+    for k in 0..2 {
+        let one = [ids[2 * k], ids[2 * k + 1], 0, 0];
+        let Some((cmd, id)) = super::hits::command_record(tables, &one) else { continue };
+        let cost = cmd.u8_at(0x26);
+        if cost != 0 {
+            if id == 0x3118 {
+                grand = true;
+            }
+            b.records.get_mut(usize::from(slot)).set_u8(0x6cd, cost);
+        }
+    }
+    let rec = b.records.get_mut(usize::from(slot));
+    if rec.u8_at(0x6cf) != 0 {
+        rec.set_u8(0x6cf, 0);
+        let all = rec.u8_at(r::OVERDRIVE_MAX);
+        rec.set_u8(0x6cd, all);
+    }
+    b.globals.grand_summon = grand;
+}
+
+/// MsInsertCommandCue, the record's part (its motions, effect read and camera: [`command_motion`]; the special
+/// commands: party::command_effect; the known command and overdrive cost: 785e00 / [`overdrive_cost`]): the command id (+0xf5c), +0xe1a / +0xe16 / +0xe19 (its sound and hit look at the
 /// signals), the commands run (+0x6df), +0x44a, +0xe14 (flags +0x1a bit 14), falling at it (+0x6ca, flag bit
 /// 22), +0xe0f kept with flag bit 26, then how its hits come (+0x446) and +0x413.
 fn command_start(
@@ -1638,7 +1730,7 @@ pub fn end_over(b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
 }
 
 /// 7981e0 for 703c: request the battle event entry `n` from the battle's script (space 0x3e below 8, 0x3f for
-/// 8–0x17; the latter from system_01 too when 7986a0 says so, not ported). The request is queued in the
+/// 8–0x17; the latter from system_01 too when 7986a0 says so: [`pending_events`]). The request is queued in the
 /// machine (the scripts' battle events run on their own levels); returns whether a script has it.
 pub fn battle_event(b: &mut Battle, n: i32) -> bool {
     if !(0..0x18).contains(&n) {

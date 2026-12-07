@@ -95,17 +95,35 @@ pub fn scene_fog(s: &mesh::SceneSettings) -> Fog {
 /// The remaster's character light from the field light set and the map's glow settings. Each light's colour is
 /// scaled by (1 − k) × 1.2 × 0.95 (the ambient's by × 1.05), where k dims the lights by their brightness
 /// (0.3 r + 0.5 g + 0.2 b, after that scale) against the brightest one as already dimmed, through the glow
-/// thresholds (settled to the fixed point the remaster's repeated updates reach):
+/// thresholds, settled to the fixed point of repeated updates (a fit to the captures, not the remaster's rule: see
+/// below):
 /// k = clamp(0.5 × clamp(gain² + spread², 0.01, 1.4) × (clamp(lum / max, lower, upper) − lower) / clamp(upper −
 /// lower, 0.01, 1.1), 0.01, 0.99). Directions point towards the lights; each character's shade colour × 0.208125
-/// adds to the ambient. On four Zanarkand maps the colours are pushed away from grey (grey + 2.6 × (c − grey),
-/// clamped) for that brightness, and on three of them for the ambient itself. `map` is the map's path or name
-/// (e.g. containing `znkd08`). (Per-character light overrides are not ported.)
+/// adds to the ambient. On four Zanarkand maps (6a6e90's special cases) the colours are pushed away from grey
+/// (6a9b40: grey + 2.6 × (c − grey), clamped) for that brightness, and on three of them for the ambient itself. `map`
+/// is the map's path or name (e.g. containing `znkd08`). (The PS2's per-character overrides, Sg_LightSetChr 836250,
+/// never run in the remaster: only Ch_CreateVu1Packet 82e610 calls it, and nothing calls that.)
+///
+/// GAP (reported once): the remaster keeps this as state in CharacterLighting. k is recomputed only when the
+/// ambient is set (graphicCharacterLightingSetLightColor 63cb00 → 6a7550) and at the map's setup (66eb20, not on
+/// znkd06), against each light's brightness as stored at its last set (+0x1d0). 66eb20 also applies the
+/// GlobalCamera's `m_charcterLightIntensity` (+0x120) as the light intensities, and sets the ×1.16 factor (+0x230
+/// clear) for maps with a 2d scene. The captures (bjyt0400, cdsp0700, znkd0801) fit intensity 1.0, no ×1.16 and
+/// this fixed point instead; no event order explains that (re/tools/charlight_model.py), and znkd0801's ambient
+/// stays 2.2 % low. Open in field.md.
 pub fn character_light(
     lights: &aerugo_sim::field::FieldLights,
     glow: Option<Glow>,
     map: &str,
 ) -> CharacterLight {
+    static STATEFUL: std::sync::Once = std::sync::Once::new();
+    STATEFUL.call_once(|| {
+        log::error!(
+            "GAP: character light: the remaster's stateful dimming (6a7550 at each ambient set and the map's setup \
+             66eb20, with the map's light intensities and the 2d scene's x1.16) is not ported; a fixed point fitted \
+             to captures stands in"
+        )
+    });
     let g = glow.unwrap_or(Glow { upper: 0.0, lower: 0.0, gain: 0.0, spread: 0.0 });
     let base = |i: usize| 1.2 * if i < 3 { 0.95 } else { 1.05 };
     let lum = |c: [f32; 3]| 0.3 * c[0] + 0.5 * c[1] + 0.2 * c[2];
@@ -125,8 +143,8 @@ pub fn character_light(
     let lums: Vec<f32> = (0..4).map(|i| lum(color(i)) * base(i)).collect();
     let span = (g.upper - g.lower).clamp(0.01, 1.1);
     let strength = (g.gain.clamp(0.01, 0.99).powi(2) + g.spread.clamp(0.01, 0.99).powi(2)).clamp(0.01, 1.4);
-    // The remaster recomputes k each time the ambient is set, against the brightest light as already dimmed by
-    // the previous k; scripts set it several times, so the lights settle on that recurrence's fixed point.
+    // 6a7550's recurrence (k against the brightest light as already dimmed by the previous k), run to its fixed
+    // point: the fit the captures show, standing in for the remaster's history of sets (see the GAP above).
     let mut k = [0.0f32; 4];
     for _ in 0..8 {
         let max = (0..4).map(|i| lums[i] * (1.0 - k[i])).fold(0.0, f32::max);

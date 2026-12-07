@@ -44,7 +44,7 @@ fn scaled(colour: [i32; 3]) -> [f32; 3] {
 }
 
 impl PointLights {
-    /// A scene's lights: none, but for the campfire map's own.
+    /// A scene's lights: none, but for the campfire map's own (a model named znkd06: 6ab0d0, its flicker 6ab630).
     pub fn of_map(map_model: Option<&str>) -> PointLights {
         if !map_model.is_some_and(|m| m.contains("znkd06")) {
             return PointLights::default();

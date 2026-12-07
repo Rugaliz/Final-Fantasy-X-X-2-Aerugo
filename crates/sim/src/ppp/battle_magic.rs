@@ -102,6 +102,11 @@ pub enum Job {
     EventTimeline,
     /// 0260's shots (10001f20, then 10002140 once there): its record.
     Shot(usize),
+    /// 0672's timeline (10001480), parts and end (100014c0), shell (10001710) and hue shift (10001b80).
+    HueScript,
+    HueParts,
+    HueShell,
+    HueShift,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -475,6 +480,10 @@ impl Effect {
                 Job::RainBounce => e.rain_bounce_step(t, h),
                 Job::LightRamps => e.temple_lights_step(t, h),
                 Job::Shot(n) => e.shot_step(t, h, n),
+                Job::HueScript => e.hue_script(t, h),
+                Job::HueParts => e.hue_parts(t, h),
+                Job::HueShell => e.hue_shell(t, h),
+                Job::HueShift => e.hue_shift(t, h),
                 Job::MotionEnd => {
                     if e.motion_end(t, h) {
                         task.count = 3;

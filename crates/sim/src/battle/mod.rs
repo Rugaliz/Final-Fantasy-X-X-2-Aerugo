@@ -425,6 +425,9 @@ pub struct Battle {
     pub cam_slots: Vec<u32>,
     pub camera_worker: u16,
     pub magic_file: Option<i32>,
+    /// A magic module stopped this frame and kept for deletion (DAT c64cb0: MagicFile_Cleanup 9da2d0); the main
+    /// loop unloads it at the frame's end (9dac60).
+    pub magic_kept: bool,
     /// The battle file's place table (chunk 3; MsBtlGetPos also writes it).
     pub places: Vec<u8>,
     /// The records' bodies and the motion groups they play from.

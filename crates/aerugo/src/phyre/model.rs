@@ -511,6 +511,21 @@ impl Programs {
             .then_some(FADING)
     }
 
+    /// The pass of a material whose character an effect draws with its HSV shift (64faa0): `HSVPass`, where
+    /// the effect has it (none: it keeps its main pass).
+    pub fn hsv_pass(
+        &mut self,
+        vfs: &Vfs,
+        game: aerugo_formats::Game,
+        material: &Material,
+        shader: usize,
+    ) -> Option<&'static str> {
+        const HSV: &str = "HSVPass";
+        let cluster = effect_cluster_path(game, &material.effect)?;
+        (self.has_pass(vfs, &cluster, HSV, shader, 0) || self.has_pass(vfs, &cluster, HSV, 0, 0))
+            .then_some(HSV)
+    }
+
     pub fn has_pass(&mut self, vfs: &Vfs, cluster: &str, pass: &str, shader: usize, index: usize) -> bool {
         let shape = self.shapes.entry(cluster.to_owned()).or_insert_with(|| {
             vfs.read(cluster)

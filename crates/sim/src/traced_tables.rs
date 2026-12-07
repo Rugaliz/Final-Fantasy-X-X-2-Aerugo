@@ -11,6 +11,8 @@
 //! - [`NAME_DEFAULTS`] … [`NAME_GRID_JP`]: the name entry's names, column and grid (name_txt texts).
 //! - [`ESC_HELP`] … [`ESC_STICK`]: the Esc menu's help texts, special features, keys and stick directions;
 //!   [`KEY_NAMES`]: the key numbers' names.
+//! - [`SUBTITLE_NAME_MESSAGES`]: the events' messages whose subtitles show the speaker's name in the Japanese,
+//!   Korean and Chinese versions (msg_text → TOSetHideSubtitleFlag).
 //! - [`ENGINE_PROGRAMS`]: the names of the engine's own particle program table, by index (the map effects'
 //!   program references index it).
 
@@ -1185,6 +1187,19 @@ pub const ESC_CONTROLLER: [(u8, u16); 14] = [
     (0x19, 0x283),
     (0x1a, 0x284),
     (0x1b, 0x285),
+];
+/// TOSetHideSubtitleFlag's table (b5f730): an event number and the messages of it whose subtitles name the speaker.
+pub const SUBTITLE_NAME_MESSAGES: [(u16, &[u16]); 10] = [
+    (0xa2, &[0x3b, 0x0, 0x1]),
+    (0x11, &[0x17, 0x18]),
+    (0x8a, &[0x7, 0x5]),
+    (0x99, &[0x24, 0x25]),
+    (0x76, &[0x0, 0x1, 0x2]),
+    (0xf5, &[0x0, 0x1, 0x2, 0x3, 0x4]),
+    (0x174, &[0x0, 0x1, 0x2]),
+    (0x11c, &[0x0, 0x1, 0x2, 0x3, 0x4]),
+    (0x75, &[0x0, 0x1, 0x2, 0x3]),
+    (0x11b, &[0x9, 0xa, 0xb]),
 ];
 /// The key numbers' names (405af0: c8abe0, 0x80 entries; "" none).
 #[rustfmt::skip]

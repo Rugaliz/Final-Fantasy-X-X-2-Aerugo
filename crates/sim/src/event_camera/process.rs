@@ -175,7 +175,7 @@ impl CamMem {
     }
 
     /// The target is the filter's offset plus the average position of up to two workers
-    /// (filter +0xc, −1 none; an unknown index counts as the running worker).
+    /// (filter +0xc, −1 none; 86b1e0 takes an index out of range as the running worker, DAT 1326b2c).
     pub(super) fn set_act(&mut self, env: &dyn CamEnv, side: u32, filter: u32) {
         let mut sum = [0.0f32; 3];
         let mut n = 0;
@@ -311,15 +311,31 @@ impl CamMem {
         let cubic = mode & 3 == 3;
         let data = self.filter_data(self.u32(filter + 8)).unwrap_or_default();
         let pts = Pts(&data);
-        // The point is a local the evaluation may leave as it was (the original's uninitialised stack).
+        // The point (and the direction below) are locals the evaluation may leave as they were: the original then
+        // reads its uninitialised stack. Aerugo has no such value: reported once, zeros used.
+        static UNSET: std::sync::Once = std::sync::Once::new();
+        let unset = |what: &str| {
+            let what = what.to_owned();
+            UNSET.call_once(move || {
+                log::error!(
+                    "GAP: an event camera path left its {what} unset (the original reads uninitialised stack there)"
+                )
+            })
+        };
         let mut p = [0.0f32; 4];
         let e = spline::eval(&mut p, pts, cubic, t, true);
+        if !e.wrote {
+            unset("point");
+        }
         if let Some(w) = e.vu_w {
             self.vu_w = w;
         }
         if mode & 4 != 0 {
             let mut dir = [0.0f32; 4];
             let e = spline::eval(&mut dir, pts, cubic, t, false);
+            if !e.wrote {
+                unset("direction");
+            }
             if let Some(w) = e.vu_w {
                 self.vu_w = w;
             }

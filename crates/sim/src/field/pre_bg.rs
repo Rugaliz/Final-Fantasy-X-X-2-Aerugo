@@ -247,7 +247,7 @@ impl Bias {
 /// The title's maps (`titl00`, `titl01`).
 pub const TITLE_MAPS: [u32; 2] = [0xcbc, 0x199f];
 
-/// The maps with a 3D model whose picture is cropped all the same.
+/// The maps with a 3D model whose picture is cropped all the same (the list at b421c8).
 const CROPPED_3D: [u32; 30] = [
     0x159c, 0x9ce, 0xfd1, 0x37, 0xd88, 0xa5, 0xa3c, 0x2394, 0x16b1, 0x1e63, 0x8d7, 0x15ba, 0x1dfe, 0x11ee,
     0xa27, 0x170a, 0x245b, 0x107, 0x1b3b, 0xe58, 0x2039, 0x605, 0x13c4, 0x20a7, 0x2114, 0x28e, 0x182b,
@@ -259,7 +259,8 @@ pub fn cropped(map_id: u32, has_model: bool) -> bool {
     !has_model || CROPPED_3D.contains(&map_id)
 }
 
-/// What the 3D scene is moved by besides the picture.
+/// What the 3D scene is moved by besides the picture (+0xf9c0, set by PhyreScene::fieldMapInitialize 65b8a0 from the
+/// map id: 0x3e6b851f, 0xbc23d70a).
 pub fn scene_bias(map_id: u32) -> f32 {
     match map_id {
         0xec1 => 0.23,
@@ -268,7 +269,8 @@ pub fn scene_bias(map_id: u32) -> f32 {
     }
 }
 
-/// How a map's picture is moved while the player has a body (it stays as it is, at 0 from the map's load, without one).
+/// How a map's picture is moved while the player has a body (it stays as it is, at 0 from the map's load, without one):
+/// 65d860's choice of +0xf9bc.
 pub fn bias(map_id: u32, map: &str, scene: usize, event: u32, story: u16) -> Bias {
     match map_id {
         0x220 => Bias::Fixed(0.285),

@@ -68,9 +68,14 @@ impl Notices {
         !self.cue.is_empty()
     }
 
-    /// The title's frames left.
+    /// The title's frames left (DAT c9d1).
     pub fn title_left(&self) -> i32 {
         self.title_frames
+    }
+
+    /// The title's frames in all (DAT c9d2).
+    pub fn title_all(&self) -> i32 {
+        self.title_all
     }
 }
 

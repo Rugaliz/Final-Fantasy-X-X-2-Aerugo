@@ -54,8 +54,8 @@ impl FieldEngine<'_> {
 
 impl EffectApi for FieldEngine<'_> {
     fn busy(&self) -> bool {
-        // 7fce10: the battle's effect commands hold the effect system; no battle runs.
-        false
+        // 7fce10: the ET machine's latch (DAT 11a0061, opcode c0) is set.
+        self.st.et.latch != 0
     }
     fn effect_ready(&mut self, id: u32, _n: i32) {
         // MsEffectReady (788200): an event effect's loader state 4 → 5.
@@ -354,6 +354,18 @@ impl EffectApi for FieldEngine<'_> {
             (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get(w)).and_then(|a| a.model);
         model.and_then(|m| self.st.model_optpos.get(&m).cloned().flatten()).map_or(1.0, |o| o.size)
     }
+    fn radius_base(&self, handle: u32) -> f32 {
+        // 82ad70: the model block's +0x1c (the character data's info block +4).
+        let model =
+            (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get(w)).and_then(|a| a.model);
+        match model.and_then(|m| self.st.model_radii.get(&m).copied().flatten()) {
+            Some(r) => r,
+            None => {
+                log::error!("GAP: a field body's radius base (82ad70) without character data");
+                0.0
+            }
+        }
+    }
     fn set_chr_clip(&mut self, handle: u32, on: bool) {
         if let Some(c) = self.body_mut(handle) {
             let f = c.u32(crate::chr::FLAGS);
@@ -413,5 +425,53 @@ impl EffectApi for FieldEngine<'_> {
     }
     fn set_map_groups(&mut self, v: u32) {
         self.st.hidden_map_groups = !v;
+    }
+    fn set_texture_base(&mut self, handle: u32, clut: bool, record: i32, base: i32) {
+        // The PS2 texture records' bases (as 505a keeps the image records'): the remaster's draw takes the
+        // character's own materials.
+        let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) else {
+            return;
+        };
+        let bases = if clut { &mut a.chr_textures.clut_bases } else { &mut a.chr_textures.bases };
+        let key = (record != -1).then_some(record);
+        if key.is_none() {
+            bases.clear();
+        }
+        bases.retain(|(k, _)| *k != key);
+        bases.push((key, base));
+    }
+    fn set_calc_norm(&mut self, handle: u32, on: bool) {
+        if let Some(c) = self.body_mut(handle) {
+            let f = c.u32(crate::chr::FLAGS);
+            c.set_u32(crate::chr::FLAGS, f & !1 | u32::from(on));
+        }
+    }
+    fn texture_anim_timer(&mut self, handle: u32, t: u8) {
+        // As 508d keeps it.
+        if let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) {
+            a.chr_textures.anim_timer = Some(t);
+        }
+    }
+    fn clut_copy(&mut self, handle: u32, on: bool) {
+        // The CLUT copy is the PS2 texture records' (Ch_ClutEnable swaps their +0x30 CLUT pointers); the shade
+        // ID Ch_ClutDispose puts back (83c6f0 → Ch_SetShadeID) is the body's own +0x36c, which the draw takes
+        // every frame. (Ch_ClutDisposeCheck skips 642a10 for magic 0x2a0, the one file that calls this here.)
+        if let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) {
+            a.chr_textures.clut_copy = on;
+        }
+    }
+    fn hsv_make(&mut self, handle: u32) {
+        // (The CLUT colours kept are the PS2 records'.)
+        if let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) {
+            a.hsv_pass = true;
+            a.hsv_scale = Some([0.0, 0.0, 0.0, -1.0]);
+        }
+    }
+    fn hsv_set(&mut self, handle: u32, h: i32, s: i32, v: i32, alpha: i32) {
+        // The CLUT shift (807b70) is the PS2 records'; the remaster draws the hsv_scale. With s + v = 0 the shade
+        // ID put back is the body's own (+0x36c + 0 / 128).
+        if let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) {
+            a.hsv_scale = Some([h as f32, s as f32, v as f32, alpha as f32]);
+        }
     }
 }

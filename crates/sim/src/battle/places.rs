@@ -891,7 +891,15 @@ pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
             "GAP: battle MsTransSpPos in special battle 1 (pppFpSetStickPos's frame) is not ported"
         ),
         2 | 3 => {
-            let Some(m) = b.globals.special_matrix.as_mut() else { return };
+            let Some(m) = b.globals.special_matrix.as_mut() else {
+                // The block is user_malloc's (79de60), never cleared: before the frame sets the matrix the original
+                // reads whatever that memory holds.
+                super::natives::gap_once(
+                    b,
+                    "MsTransSpPos read the special battle's matrix before its frame set it (unset memory)",
+                );
+                return;
+            };
             m[12] = 0.0;
             m[13] = 0.0;
             m[14] = 0.0;

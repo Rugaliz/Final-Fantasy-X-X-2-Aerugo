@@ -48,7 +48,7 @@ const HELP_DELAY: i32 = 5;
 const CLICK_OPEN: u32 = 1;
 const CLICK_CLOSE: u32 = 4;
 /// The first event of the Eternal Calm scenes (isEternalCalmScene: this and the six after).
-const ETERNAL_CALM_FIRST: i32 = 393;
+pub const ETERNAL_CALM_FIRST: i32 = 393;
 
 /// LocKit lines (initializeMainSettingPage 68e6f0; Quit's pop-up 68fb20).
 mod line {

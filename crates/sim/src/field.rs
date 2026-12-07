@@ -62,6 +62,10 @@ pub struct ChrTextures {
     pub loads: u32,
     /// The texture animation's timer (per slot).
     pub anim_timer: Option<u8>,
+    /// CLUT bases by record as an effect set them (0x590 Ch_TextureSetClutBase; `None` as the key: all records).
+    pub clut_bases: Vec<(Option<i32>, i32)>,
+    /// The body has its own copy of its CLUTs (Ch_ClutCreate, +0x704), enabled.
+    pub clut_copy: bool,
 }
 
 /// A body's matrices as the character engine's batch left them: the world matrix (+0x1d0), the element matrices
@@ -284,10 +288,6 @@ pub struct Actor {
     /// Signal bits scripts set and clear per worker: an engine signal of type n reaches the worker only while
     /// bit n is set.
     pub flags: u32,
-    /// Collision radius set by a script (else the model's).
-    pub radius: Option<f32>,
-    /// The model's own collision radius (from its PS2 character data, once loaded).
-    pub model_radius: Option<f32>,
     /// The origin matrix an effect gives the body (Ch_SetOrgMatrix, chr +0x10c): it is drawn by that matrix.
     pub org: Option<crate::chr::elements::Mat>,
     /// The heading a move goes along (scripts set and read it).
@@ -309,6 +309,10 @@ pub struct Actor {
     /// The character's texture records' image bases as scripts set them (505a / 5071) and its texture
     /// animation timer (508d).
     pub chr_textures: ChrTextures,
+    /// Its render instance's meshes drawn with their HSVPass (op_chara_hsv_make, 640100), and the hsv_scale
+    /// graphicSetHSVParam gave them (none: the materials' own).
+    pub hsv_pass: bool,
+    pub hsv_scale: Option<[f32; 4]>,
     /// The character engine's motion slots (5025): 0 standing, 1 walking, 2 running, 16–19 in water; a value
     /// under 0x1000 picks from the model's own list, others are motion ids.
     pub motion_slots: [i32; 20],
@@ -401,8 +405,6 @@ impl Default for Actor {
             params: [0; 4],
             character: None,
             flags: 0,
-            radius: None,
-            model_radius: None,
             org: None,
             move_heading: 0.0,
             first_pass_done: false,
@@ -412,6 +414,8 @@ impl Default for Actor {
             bind_kind: 0,
             bind_id: 0,
             chr_textures: ChrTextures::default(),
+            hsv_pass: false,
+            hsv_scale: None,
             player: None,
             motion_slots: DEFAULT_MOTION_SLOTS,
             run_threshold: DEFAULT_RUN_THRESHOLD,
@@ -447,18 +451,33 @@ struct PathMove {
     step: f32,
 }
 
-/// Collision radius of a character whose model size is not known (the party leader's: 4).
-const DEFAULT_RADIUS: f32 = 4.0;
+/// 82b720: the body of worker `w` eased to `shade` over `frames` (interp_set), then the bodies hung on it.
+fn set_shade(g: &mut FieldState, w: usize, shade: f32, frames: i32) {
+    g.actor(w).shade.set(shade, frames);
+    for i in hung_bodies(&g.chrs, w) {
+        g.actor(i).shade.set(shade, frames);
+    }
+}
+
+/// 82b7a0's walk: the bodies in use (+2) other than `w` whose +0x19c names the body of worker `w`, each with the bodies
+/// hung on it in turn (82b720 calls 82b7a0 again), depth first.
+fn hung_bodies(chrs: &[Option<crate::chr::Chr>], w: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for i in 0..chrs.len() {
+        let on =
+            chrs[i].as_ref().is_some_and(|ch| ch.u8(2) != 0 && ch.u32(crate::chr::PARENT) == w as u32 + 1);
+        if i != w && on {
+            out.push(i);
+            out.extend(hung_bodies(chrs, i).into_iter().filter(|&j| j != w));
+        }
+    }
+    out
+}
 
 /// The frame time the character engine scales its steps by.
 const FRAME_TIME: f32 = 1.0 / 30.0;
 
 impl Actor {
-    /// Radius for collisions between characters.
-    pub fn collision_radius(&self) -> f32 {
-        self.radius.or(self.model_radius).unwrap_or(DEFAULT_RADIUS)
-    }
-
     /// The model's archive path.
     pub fn model_path(&self, game: Game) -> Option<String> {
         model_path(game, self.model?)
@@ -510,6 +529,9 @@ pub struct Globals {
     /// The text reveal speeds (0259; the message reveal reads entry 0): both 2.0 from the event system's start
     /// (86d6d0, from Sg_MainInit, once), kept across events.
     pub reveal_speed: [f32; 2],
+    /// The subtitles' speaker switch ([c59558]): set by msg_text from TOSetHideSubtitleFlag's table; none
+    /// until then (TOInit's value: 0 for the master versions 0 and 3, else −1, which turns the table off).
+    pub subtitle_names: Option<i8>,
 }
 
 impl Default for Globals {
@@ -523,6 +545,7 @@ impl Default for Globals {
             colour_add: [0.0; 4],
             reveal_speed: [2.0; 2],
             save_counter: 0,
+            subtitle_names: None,
         }
     }
 }
@@ -991,7 +1014,9 @@ impl FieldState {
     /// rcbgGuideNew and the remaster's DrawMiniMap are not ported, so each such native is a loud GAP until then.
     pub(crate) fn guide_map_for(&mut self, native: &str) -> Option<&mut GuideMap> {
         if self.guide_map.is_none() {
-            log::error!("GAP: native {native} works on the field's mini-map (guide map), which is not ported");
+            log::error!(
+                "GAP: native {native} works on the field's mini-map (guide map), which is not ported"
+            );
         }
         self.guide_map.as_mut()
     }
@@ -1607,6 +1632,7 @@ impl FieldState {
         // walk-mesh shade switch on and flag bit 0x40000: the shade from the body's own walk-mesh triangle, eased
         // over three frames (re-aimed every frame).
         let switch = self.walk_mesh_shade;
+        let mut shaded: Vec<(usize, f32)> = Vec::new();
         for (w, a) in self.actors.iter_mut().enumerate() {
             a.shade.tick();
             for c in &mut a.color {
@@ -1620,6 +1646,14 @@ impl FieldState {
                 && ch.u32(crate::chr::FLAGS) & 0x40000 != 0
             {
                 let s = walk_mesh::id_shade(ch);
+                a.shade = Eased::new(a.shade.value + (s - a.shade.value) / 3.0);
+                shaded.push((w, s));
+            }
+        }
+        // 82b720's hand-down (82b7a0): the bodies hung on a shaded one take the same shade the same way.
+        for (w, s) in shaded {
+            for i in hung_bodies(&self.chrs, w) {
+                let a = self.actor(i);
                 a.shade = Eased::new(a.shade.value + (s - a.shade.value) / 3.0);
             }
         }
@@ -2742,7 +2776,7 @@ pub mod menu_mode {
     /// The results screen: kind 0x10000 starts module 0x11 alone with nothing of the mode's low half
     /// (8aa780: TkBtlEndInit shows the battle's spoils kept); the battle's own (…0002) and the scripts' after a
     /// scripted battle (…0100, …0900, …1100, …1900). (0x0001_0001, a full bag's, has no 0x4000_0000 and is the
-    /// same module's discarding, not ported.)
+    /// same module's discarding, not ported: a GAP when it opens.)
     pub fn is_results(mode: u32) -> bool {
         kind(mode) == kind(RESULTS)
     }
@@ -3524,6 +3558,14 @@ impl Event {
         }
         state.texts.macrodic =
             vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/macrodic.dcp", lang).ok().map(Into::into);
+        // TOInit's special codes (file set 0x12 file 6, set 4 for language types 9 and 0x11; the same name).
+        state.texts.spcodedic =
+            vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/spcodedic.bin", lang).ok().map(Into::into);
+        if state.texts.spcodedic.is_none() {
+            log::error!(
+                "GAP: menu/spcodedic.bin (the {{12:50+}} macros, the subtitles' name separator) does not read"
+            );
+        }
         // FFX events load the map their header names; FFX-2 still goes by the event name.
         let by_number = (game == Game::Ffx)
             .then(|| FileTable::load(vfs).zip(event_map_number(&data)))
@@ -3651,8 +3693,9 @@ impl Event {
             self.state.player_prev = self.state.player_start.unwrap_or(pos);
         }
         // A battle starts at the start of the next frame and holds the field's scripts until the host ends it
-        // (the original runs the battle's own script meanwhile; one field worker keeps going for the first four
-        // frames, which is not modelled).
+        // (the battle's own scripts run meanwhile). In the original the battle's read waits at step 4 while the
+        // field's task queue has work (875180: DAT 1327f50, group 0; 8750b0 runs one step a frame from 867740, after
+        // a block's workers): those frames of the field are not ported (reported at each battle's start).
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
@@ -3665,6 +3708,10 @@ impl Event {
             if !*started {
                 self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
                 self.state.battle_start_field_side(&self.vm.memory.global[0]);
+                log::error!(
+                    "GAP: battle start: the field's frames while the battle's read waits for the task queue (step 4, \
+                     875180) are not ported"
+                );
                 self.battle_transition();
             }
             let Some((_, started)) = &mut self.state.battle else { return };
@@ -3672,6 +3719,10 @@ impl Event {
             // (The battle's set-up takes the message module's battle area: TOInitBtlWindow.)
             if self.state.battle_state.is_some() {
                 self.state.enter_battle_messages();
+            }
+            // The magic module stopped last frame was unloaded at that frame's end (9dac60).
+            if let Some(battle) = self.state.battle_state.as_mut() {
+                battle.magic_kept = false;
             }
             // The effect loader's tick: the effect files the battle asked for come in.
             self.battle_effect_loads();
@@ -3961,6 +4012,11 @@ impl Event {
             if !m.open {
                 m.open = true;
                 self.state.menu_result = 0;
+                if m.mode == 0x0001_0001 {
+                    log::error!(
+                        "GAP: the results module's discarding (menu mode 0x00010001, a full bag) is not ported"
+                    );
+                }
             }
             // The menu's loop steps the callback queue too; the results screen takes its frame.
             let results = menu_mode::is_results(m.mode);
@@ -4180,7 +4236,7 @@ impl Event {
     }
 
     /// Read the running battle's files and set up its records (MsBattleExe's read steps up to the battle's
-    /// scripts). Once per battle; the battle's own frames are not ported yet.
+    /// scripts). Once per battle.
     pub fn set_up_battle(&mut self, vfs: &Vfs) -> Result<(), String> {
         let Some(b) = self.running_battle() else { return Ok(()) };
         if self.state.battle_state.is_some() || self.state.transition_hold > 0 {
@@ -4349,7 +4405,7 @@ impl Event {
     }
 
     /// MsBtlReadCueManage (7ad190) with the reads at once: each entry's read (0 the chr data unless the slot has
-    /// a body; 2 the motion file when the record reads its own; 3 the weapon's data file, not read), then its
+    /// a body; 2 the motion file when the record reads its own; 3 the weapon's data file), then its
     /// process.
     fn battle_read_cue(&mut self) {
         let entries =
@@ -5259,9 +5315,6 @@ impl Event {
         for m in models {
             self.state.model_data(m);
         }
-        for a in &mut self.state.actors {
-            a.model_radius = a.model.and_then(|m| self.state.model_radii.get(&m).copied().flatten());
-        }
     }
 
     /// Capture a save: the save image (global block 0), this event and the player's position.
@@ -5895,14 +5948,17 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // A character's shade (float; the original eases to it over the given frames, not modelled).
+    // 5088(shade, frames): 82b720 on the worker's body: its shade (+0x36c) eased to `shade` over `frames`
+    // (interp_set 82b990), then the same for every body hung on it (82b7a0). The rest of 82b720 is the remaster's
+    // lighting: the shade colour (63d050, the body's colour, which the draw takes from it) and Ch_SetShadeID
+    // (63cdd0), whose CharacterShadeCoeff (setShadeCoeff 6aaef0) is the lighting's own +0x1a0 × 0.208125 whatever
+    // the shade, and whose per-instance list (6aafc0) only the lighting tweak window shows (6a9f00, a debug screen).
     n.register(
         0x5088,
         Native::result(|g, c| {
             let frames = c.stack.pop_int();
             let shade = c.stack.pop_float();
-            let w = c.worker;
-            g.actor(w).shade.set(shade, frames);
+            set_shade(g, c.worker, shade, frames);
             Value::Int(0)
         }),
     );
@@ -6304,7 +6360,6 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
     for id in [0x4034, 0x007F, 0x00CB, 0x00E7, 0x009E, 0x00FD, 0x013E] {
         n.mark_stub(id);
     }
-    // (0102/0105 load sound banks and wait for the loader: replayed until sound loading is ported.)
     // Wait n ticks (the call ends the worker's turn).
     n.register(
         0x01D1,
@@ -7478,8 +7533,7 @@ fn register_engine_values(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // The fog limit as last set (0–255).
-    // A wait that ends at once; returns 1.
+    // 0105: nothing, a wait that ends at once, 1 (atel_n0105_init / _wait / _call_i: 859d70 / 859df0 / 859ee0).
     n.register(
         0x0105,
         Native { init: Some(|_, _| {}), wait: Some(|_, _| 5), result: Some(|_, _| Value::Int(1)) },
@@ -7617,8 +7671,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             let old = ch.f32(0x4e4);
             let v = if v.is_nan() || v > 0.0 { v } else { base.unwrap_or(old) };
             ch.set_f32(0x4e4, v);
-            let a = g.actor(w);
-            a.radius = Some(v);
             Value::Float(old)
         }),
     );

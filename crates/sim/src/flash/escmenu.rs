@@ -458,7 +458,7 @@ impl EscView {
         Some(v)
     }
 
-    /// `f` on page `p`'s list (none while its list is not ported).
+    /// `f` on page `p`'s list (none for a page without one).
     fn with_list<T>(&mut self, p: u32, f: impl FnOnce(&mut ListBox, &mut Node, &Movie) -> T) -> Option<T> {
         let m = self.movie();
         let k = self.lists.iter().position(|e| e.0 == p)?;
@@ -934,7 +934,7 @@ impl EscView {
         if !self.gaps.contains(&p) {
             self.gaps.push(p);
             log::error!(
-                "GAP: the Esc menu's page {p} shows without its list (List / Spinner not ported yet)"
+                "GAP: the Esc menu's page {p} was asked for a list it has none of (LISTS does not set one up)"
             );
         }
     }
@@ -944,8 +944,8 @@ impl EscView {
         self.current
     }
 
-    /// currentList.onReceiveFocus, then its next / previous row: whether the focus moved; none while the list is
-    /// not ported (said once).
+    /// currentList.onReceiveFocus, then its next / previous row: whether the focus moved; none for a page without a
+    /// list (said once).
     fn list_step(&mut self, p: u32, next: bool) -> Option<bool> {
         let looks = row_looks(p);
         let moved = self.with_list(p, |l, root, m| {
@@ -1279,7 +1279,7 @@ impl EscView {
         }
     }
 
-    /// leftItem / rightItem: the control bar's buttons left and right (a list's spinners are not ported).
+    /// leftItem / rightItem: the focused row's buttons, bar or spinner, else the control bar's buttons left and right.
     pub fn left_item(&mut self) {
         self.side_item(false);
     }

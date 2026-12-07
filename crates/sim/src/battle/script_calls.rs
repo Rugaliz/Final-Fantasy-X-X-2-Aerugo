@@ -2175,8 +2175,9 @@ fn register_more(n: &mut Natives<Battle>) {
                 1..=3 => mode as u8,
                 _ => 0,
             };
-            // Modes 2 / 3: a fresh block (its matrix not yet set: the allocator's memory, taken as zeros).
-            b.globals.special_matrix = matches!(mode, 2 | 3).then_some([0.0; 16]);
+            // Modes 2 / 3: a fresh block (FUN_00687020 = user_malloc, not cleared: its matrix holds nothing until
+            // the special battle's frame sets it; a read before that is reported by `places::trans_special`).
+            b.globals.special_matrix = None;
             if mode == 1 {
                 log::error!("GAP: battle special battle 1's simulation (Yn_PSimTest, MsBattleSpecialInit) is not ported");
             }

@@ -298,7 +298,8 @@ pub fn turn(b: &mut Battle, slot: usize, mode: u8, delay: u8, other: u8, frames:
 /// battle place, 4 the record +0x416's place, 5 / 10 the last attacker's (10 turned round), 8 the record +0x431's,
 /// 9 / 2 its targets' (9 turned round; its battle facing when they are only itself), 0xc the model's facing
 /// (+0x4f4), 8 the caller's `point`. Returns the angle, whether it has a point (−1) and whether +0x42c is 0.
-/// Modes 6, 7, 0xb and 0xd are not ported.
+/// 6 the called aeon's battle facing, 7 toward the actor's targets 4 frames on, 0xb the last attacker's place at the
+/// turn's start, 0xd away from its escaping place.
 fn dir_target(b: &mut Battle, slot: usize, point: Vec4) -> (f32, bool, bool) {
     let here = places::body_place(b, slot);
     let rec = b.records.get(slot);

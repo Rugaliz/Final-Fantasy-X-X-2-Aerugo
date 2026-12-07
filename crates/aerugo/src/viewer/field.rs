@@ -193,8 +193,10 @@ pub struct FieldView {
     /// A scripted run's keys in the battle menu (`AERUGO_BATTLE_KEYS`), and the steps the character has waited.
     battle_keys: Option<BattleKeys>,
     battle_waited: u32,
-    /// A lost battle ended the game (the stand-in for the game-over screen is shown).
+    /// A lost battle ended the game (AtelJumpGameOver: the system event 0x17 the map change opens follows).
     game_over: bool,
+    /// The menu modes without a port whose stand-in window was reported.
+    reported_menus: std::collections::HashSet<u32>,
     /// The buttons pressed since the last tick while an overdrive window is open (its pad word: the menu's
     /// triangle T, square Q, L1 Z, R1 C besides confirm, cancel and the d-pad).
     window_pad: u32,
@@ -370,6 +372,7 @@ impl FieldView {
             battle_keys: BattleKeys::from_env(),
             battle_waited: 0,
             game_over: false,
+            reported_menus: Default::default(),
             window_pad: 0,
             error: None,
             lang,
@@ -852,6 +855,7 @@ impl FieldView {
         let save_to_original = &mut self.save_to_original;
         let original = self.original_saves.clone();
         let pad = self.pad.connected && !self.pad_covered && !self.pause_menu;
+        let reported_menus = &mut self.reported_menus;
         let Some(s) = &mut self.session else { return };
         let mut close = false;
         egui::Window::new("Menu").collapsible(false).resizable(true).show(ui.ctx(), |ui| {
@@ -888,6 +892,11 @@ impl FieldView {
                     });
                 }
                 _ => {
+                    if reported_menus.insert(mode) {
+                        log::error!(
+                            "GAP: menu mode {mode:#010x} (8aa780) is not ported: a stand-in window shows"
+                        );
+                    }
                     ui.label(format!("Menu {mode:#010x} is not implemented yet."));
                 }
             }
@@ -2063,6 +2072,7 @@ impl FieldView {
                     a.parts_alpha.clone(),
                     a.point_light,
                 ),
+                (a.hsv_pass, a.hsv_scale),
             ));
         }
         let poses: Vec<_> = paths
@@ -2095,6 +2105,7 @@ impl FieldView {
                         alpha,
                         (face, layers),
                         (caster, cloth, hidden, alphas, point_light),
+                        (hsv_pass, hsv_scale),
                     ),
                     pose,
                 )| {
@@ -2113,6 +2124,8 @@ impl FieldView {
                         point_light: *point_light,
                         parts_hidden: hidden,
                         parts_alpha: alphas,
+                        hsv_pass: *hsv_pass,
+                        hsv_scale: *hsv_scale,
                     }
                 },
             )
@@ -2624,9 +2637,39 @@ fn message_windows(
             continue;
         }
         drawn.push(w.index);
-        let kind = msgwin::TextKind::from_flags(w.flags as u16);
-        let (tw, th) = msgwin::measure(page, font, &metrics, kind, frame_type);
-        let mut placement = msgwin::place(&metrics, frame_type, w.align, w.x, w.y, tw, th);
+        let kind = msgwin::TextKind::from_flags(w.flags as u16)
+            .with_full_scale(msgwin::event_text_scale(&layer2d.event_name));
+        let whole = w.whole.as_deref().unwrap_or(page);
+        // The size handler measures the whole message, the page handler the page (centred in it).
+        let dialogue = aerugo_sim::field::msg_to::is_dialogue(w.text_type).then(|| msgwin::Dialogue {
+            names: w.names,
+            separator: &w.separator,
+            language_type: Some(layer2d.language_type),
+            event: layer2d.event,
+            al_bhed: w.al_bhed,
+        });
+        let (text, page_size) = match &dialogue {
+            Some(d) => {
+                if matches!(layer2d.event, 0xd4 | 0x15b) && matches!((w.x, w.y), (-200, 0xb4) | (-0x1e, 0xb4))
+                {
+                    static PLACES: std::sync::Once = std::sync::Once::new();
+                    PLACES.call_once(|| {
+                        log::error!(
+                            "GAP: the macro places of events 0xd4 / 0x15b's subtitles (8dee00) are not ported"
+                        )
+                    });
+                }
+                (
+                    msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d),
+                    msgwin::measure_dialogue_page(page, font, &metrics, kind, frame_type, d),
+                )
+            }
+            None => (
+                msgwin::measure(whole, font, &metrics, kind, frame_type),
+                msgwin::measure_page(page, font, &metrics, kind, frame_type),
+            ),
+        };
+        let mut placement = msgwin::place_page(&metrics, frame_type, w.align, w.x, w.y, text, page_size);
         let title_choice = msgwin::is_title_choice(layer2d.event, w.x, w.y);
         if title_choice {
             msgwin::place_title_choice(&mut placement, lang == Language::Spanish);
@@ -2636,12 +2679,13 @@ fn message_windows(
             placement,
             frame_type,
             kind,
-            shown: if w.text_on { w.shown.max(0) as usize } else { 0 },
+            shown: if w.text_on && !w.name_only { w.shown.max(0) as usize } else { 0 },
             choice: (w.choices && w.frame_state == 2).then_some(w.highlighted.max(0) as usize),
             title_choice,
             time,
             frame_on: w.frame_on,
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
+            dialogue,
         };
         msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
     }
