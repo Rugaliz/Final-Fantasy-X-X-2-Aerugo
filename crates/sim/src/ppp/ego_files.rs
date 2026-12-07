@@ -213,8 +213,18 @@ mod fire {
 
     pub fn addrs(magic: u32) -> Option<Addrs> {
         Some(match magic {
-            76 => Addrs { task: 0x1005_9590, chr: 0x102d_a360, point: 0x1005_9a60, sounds: [0x102d_a5a0, 0x102d_a5d8] },
-            77 => Addrs { task: 0x1005_9110, chr: 0x102d_9ee0, point: 0x1005_95e0, sounds: [0x102d_a120, 0x102d_a158] },
+            76 => Addrs {
+                task: 0x1005_9590,
+                chr: 0x102d_a360,
+                point: 0x1005_9a60,
+                sounds: [0x102d_a5a0, 0x102d_a5d8],
+            },
+            77 => Addrs {
+                task: 0x1005_9110,
+                chr: 0x102d_9ee0,
+                point: 0x1005_95e0,
+                sounds: [0x102d_a120, 0x102d_a158],
+            },
             _ => return None,
         })
     }
