@@ -433,6 +433,10 @@ impl BodiesSnapshot {
                     Some(engine_world(&f.world, st.model_optpos.get(&id).and_then(Option::as_deref)))
                 }
                 (true, None) => continue,
+                // A body an effect's origin matrix draws (Ch_SetOrgMatrix) stands where that matrix puts it.
+                (false, Some(f)) if a.org.is_some() => {
+                    Some(engine_world(&f.world, st.model_optpos.get(&id).and_then(Option::as_deref)))
+                }
                 (false, _) => None,
             };
             // What the body holds (weapons): at rest on its element.
