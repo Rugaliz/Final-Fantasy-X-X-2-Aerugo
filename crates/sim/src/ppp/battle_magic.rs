@@ -90,6 +90,8 @@ pub enum Job {
     /// Energy Rain: the beams (100025e0) and the targets' bounce (10003180).
     RainBeams,
     RainBounce,
+    /// 0480's light ramps (100029a0).
+    LightRamps,
     /// A toolkit event effect's sprite parameters (0367's 10001340: the block cleared, its flags word bit 23).
     SpriteParams,
     /// A toolkit event effect's timeline and parts (0367's 10001370: the timeline's frame (10002f40), the parts'
@@ -459,6 +461,7 @@ impl Effect {
                 Job::Drop => e.tornado_drop(t, h),
                 Job::RainBeams => e.rain_beams_step(t, h),
                 Job::RainBounce => e.rain_bounce_step(t, h),
+                Job::LightRamps => e.temple_lights_step(t, h),
                 Job::SpriteParams => {
                     if let Some(pool) = t.overdrive.as_mut().and_then(|od| od.sprites.as_mut()) {
                         pool.param_flags = 0x0080_0000;

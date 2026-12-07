@@ -32,6 +32,9 @@ pub enum Overdrive {
     /// 0367 (Baaj Temple, bjyt0400): an event effect on the toolkit; sparks at the actor's hands as it strikes
     /// (its motion's frames 2 and 8), two parts on the element its option point 2 hangs on, a glow, a fire.
     FlintSparks,
+    /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before the actor, the scene's lights turned and
+    /// dimmed (their ramps, put back at the end).
+    TempleLights,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -105,6 +108,10 @@ pub enum Handler {
     GlowPart,
     FirePart,
     SparkWatch,
+    /// 0480: a part before the actor and light 2 turned and dimmed (100043e0, five times); lights 1 and 2 turned
+    /// and every light's colour faded out (10004530).
+    LightPart,
+    LightsOut,
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -186,6 +193,8 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
+            (Overdrive::TempleLights, 0x1000_43e0) => LightPart,
+            (Overdrive::TempleLights, 0x1000_4530) => LightsOut,
             _ => return None,
         })
     }
@@ -356,6 +365,27 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7db0, table: 0x1000_7068, work: 0x1008_67f0, work_size: 0x4_0000 },
         ),
+        480 => (
+            OverdriveLayout {
+                kind: Overdrive::TempleLights,
+                script: 0x1000_6528,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6be0, table: 0x1000_61b0, work: 0x1001_2420, work_size: 0x4_0000 },
+        ),
         _ => return None,
     })
 }
@@ -453,6 +483,39 @@ pub struct OverdriveState {
     pub slice: Slice,
     /// Energy Rain's path, beams and bounces.
     pub rain: Rain,
+    /// 0480's light ramps (none once put back).
+    pub lights: Option<Box<LightRamps>>,
+}
+
+/// One ramp of 0480's light task (0x38 bytes): the current value, the one it ramps from and to, the frames left
+/// and the frames in all.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Ramp {
+    pub current: [f32; 4],
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    pub left: i32,
+    pub total: i32,
+}
+
+impl Ramp {
+    /// 10002880 / 10002910: from the current value to `to` over `frames`.
+    fn set(&mut self, to: [f32; 4], frames: i32) {
+        self.from = self.current;
+        self.to = to;
+        self.left = frames;
+        self.total = frames;
+    }
+}
+
+/// 0480's lights (1001_1b60..): lights 0–2's turns (pitch, yaw) and the four colours (3: the ambient), and the
+/// directions and colours as they were (to put back).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LightRamps {
+    pub turns: [Ramp; 3],
+    pub colours: [Ramp; 4],
+    pub dirs_kept: [[f32; 4]; 3],
+    pub colours_kept: [[f32; 4]; 4],
 }
 
 /// Energy Rain's path (its driver block): the battle's own entry (+0x539c), the target it starts from (+0x537c)
@@ -644,8 +707,22 @@ impl OverdriveState {
             gravity: 0,
             slice: Slice::default(),
             rain: Rain::default(),
+            lights: None,
         }
     }
+}
+
+/// 3π/2 less an angle, wrapped into ±π (the files' facing turn).
+fn facing_turn(a: f32) -> f32 {
+    let mut v = 4.712_389 - a;
+    if v <= std::f32::consts::PI {
+        if v < -std::f32::consts::PI {
+            v += std::f32::consts::TAU;
+        }
+    } else {
+        v -= std::f32::consts::TAU;
+    }
+    v
 }
 
 /// A turn wrapped into ±π.
@@ -698,6 +775,18 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if od.layout.kind == Overdrive::TempleLights {
+            // 10004630: the timeline (register 0 set by its first opcode), the lights and their task (kind 1;
+            // 100023d0), the timeline and parts task (kind 0, 100043a0).
+            od.ended = false;
+            od.motions.done = true;
+            od.script = Script { pc: od.layout.script, ..Script::default() };
+            od.lights = self.temple_lights_init(h).map(Box::new);
+            t.frame.tasks.add(1, Job::LightRamps);
+            t.frame.tasks.add(0, Job::EventTimeline);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::FlintSparks {
             // 100019b0: the timeline (its pc, running, no per-frame callback), the sprite parameters' task
             // (kind 1), the sprite pool of 0x100 and its task (kind 0), the timeline and parts task (kind 2).
@@ -795,7 +884,7 @@ impl Effect {
             // turn toward its target (0x864: mode 2 over 10, slowing 4), the timeline task (100013c0), the parts
             // task (10001460).
             // (Set up before the battle's shared start.)
-            Overdrive::FlintSparks => {}
+            Overdrive::FlintSparks | Overdrive::TempleLights => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -897,8 +986,9 @@ impl Effect {
 
     /// The parts task (Dragon Fang 100041b0): unless paused, the part list's step; with none left and the
     /// timeline over, the effect is done.
-    /// A toolkit event effect's timeline and parts task (0367's 10001370): the timeline's frame, then the parts'
-    /// (with the overdrive callbacks); true once both are done.
+    /// A toolkit event effect's timeline and parts task (0367's 10001370, 0480's 100043a0): the timeline's frame,
+    /// then the parts' (with the overdrive callbacks); true once both are done (0480 then puts its lights back:
+    /// 10002760).
     pub(super) fn event_timeline(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
         let Some(mut od) = t.overdrive.take() else { return false };
         let ended = self.step_overdrive_script(t, &mut od, h);
@@ -908,7 +998,96 @@ impl Effect {
         let none =
             self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
         t.frame = frame;
-        ended && none
+        let done = ended && none;
+        if done
+            && let Some(l) = t.overdrive.as_mut().and_then(|od| od.lights.take())
+            && let Some(api) = h.api.as_deref_mut()
+        {
+            for (i, d) in l.dirs_kept.iter().enumerate() {
+                api.set_light_dir(i as i32, *d);
+            }
+            for (i, c) in l.colours_kept.iter().enumerate() {
+                api.set_light_colour3(i as i32, *c);
+            }
+        }
+        done
+    }
+
+    /// 0480's light set-up (100023d0): each light's direction and colour (and the ambient's) kept; each light's
+    /// turn from its direction reversed (pitch atan2(−y, √(z² + x²)), yaw 3π/2 − atan2(−z, −x), wrapped), the
+    /// ramps at their values.
+    fn temple_lights_init(&mut self, h: &mut Host) -> Option<LightRamps> {
+        let api = h.api.as_deref()?;
+        let mut l = LightRamps::default();
+        for i in 0..3 {
+            l.dirs_kept[i] = api.light_dir(i as i32);
+            l.colours_kept[i] = api.light_colour(i as i32);
+        }
+        l.colours_kept[3] = api.light_colour(3);
+        for i in 0..3 {
+            let d = l.dirs_kept[i];
+            let (x, y, z) = (0.0 - d[0], 0.0 - d[1], 0.0 - d[2]);
+            let len = f64::from(z * z + x * x).sqrt();
+            let pitch = f64::from(y).atan2(len) as f32;
+            let yaw = facing_turn(f64::from(z).atan2(f64::from(x)) as f32);
+            let v = [pitch, yaw, 0.0, 0.0];
+            l.turns[i] = Ramp { current: v, from: v, to: v, left: 0, total: 1 };
+        }
+        for i in 0..4 {
+            let c = l.colours_kept[i];
+            l.colours[i] = Ramp { current: c, to: c, left: 0, total: 1, ..Ramp::default() };
+        }
+        Some(l)
+    }
+
+    /// 0480's light task (100029a0, kind 1): each light's turn eased toward its ramp's end (the shorter way
+    /// round, wrapped), its direction the turn's (X, then Y) of (0, 0, 1); each colour eased (w 1).
+    pub(super) fn temple_lights_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(l) = t.overdrive.as_mut().and_then(|od| od.lights.as_mut()) else { return TaskEnd::Free };
+        let Some(api) = h.api.as_deref_mut() else { return TaskEnd::Keep };
+        let pi = std::f32::consts::PI;
+        let ease = |r: &mut Ramp| {
+            if r.left > 0 {
+                r.left -= 1;
+            }
+            r.left as f32 / r.total as f32
+        };
+        for i in 0..4 {
+            if i < 3 {
+                let r = &mut l.turns[i];
+                let k = ease(r);
+                for c in 0..2 {
+                    let a = r.from[c];
+                    let mut b = r.to[c];
+                    if 0.0 <= a {
+                        if b < 0.0 && pi < a - b {
+                            b = b + pi + pi;
+                        }
+                    } else if 0.0 < b && pi < b - a {
+                        b = -pi - (pi - b);
+                    }
+                    let mut v = (1.0 - k) * b + a * k;
+                    if v <= pi {
+                        if v < -pi {
+                            v += std::f32::consts::TAU;
+                        }
+                    } else {
+                        v -= std::f32::consts::TAU;
+                    }
+                    r.current[c] = v;
+                }
+                use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
+                let m = rot_y(&rot_x(&IDENTITY, r.current[0]), r.current[1]);
+                api.set_light_dir(i as i32, apply4(&m, [0.0, 0.0, 1.0, 1.0]));
+            }
+            let r = &mut l.colours[i];
+            let k = ease(r);
+            let j = 1.0 - k;
+            r.current =
+                [r.to[0] * j + r.from[0] * k, r.to[1] * j + r.from[1] * k, r.to[2] * j + r.from[2] * k, 1.0];
+            api.set_light_colour3(i as i32, r.current);
+        }
+        TaskEnd::Keep
     }
 
     /// 0367's sparks (100015c0) at `at`: one to three (the C runtime's rand() % 3 + 1) of OEF2 kind 9's entry 0
@@ -1562,6 +1741,47 @@ impl Effect {
                 t.frame.parts.push(p);
                 let k = t.frame.parts.len() - 1;
                 t.frame.list_part(k);
+            }
+            Handler::LightPart => {
+                // A part (record 0, scale 1000_520c) at slot register 0: at the actor's place 6 up, turned 3π/2 less
+                // its facing, its origin 4 back; light 2 turned to (1.396, 0) at once, its colour from
+                // (0.8, 0.7, 0.7) to nothing over five frames.
+                let scale = self.space.f32(0x1000_520c);
+                let mut p = self.start_sdk_part(h, 0, scale, 0, None);
+                let handle = t.frame.targets.attacker_handle;
+                if let Some(api) = h.api.as_deref() {
+                    let at = api.chr_position(handle);
+                    p.offset = [at[0], at[1] - 6.0, at[2], 1.0];
+                    p.turn[1] = facing_turn(api.chr_facing(handle));
+                }
+                p.origin[2] = -4.0;
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+                od.script.registers[0] = od.script.registers[0].wrapping_add(1);
+                if let Some(l) = od.lights.as_mut() {
+                    l.turns[2].set([f32::from_bits(0x3fb2_b8c0), 0.0, 0.0, 0.0], 1);
+                    let c = &mut l.colours[2].current;
+                    c[0] = f32::from_bits(0x3f4c_cccd);
+                    c[1] = f32::from_bits(0x3f33_3333);
+                    c[2] = f32::from_bits(0x3f33_3333);
+                    l.colours[2].set([0.0; 4], 5);
+                }
+            }
+            Handler::LightsOut => {
+                if let Some(l) = od.lights.as_mut() {
+                    l.turns[1].set([0.0, f32::from_bits(0xc019_07cd), 0.0, 0.0], 1);
+                    l.turns[2].set([0.0, f32::from_bits(0x3fdf_66f3), 0.0, 0.0], 1);
+                    for (k, v) in [(1, 2.0), (2, 2.0), (3, 0.0)] {
+                        let c = &mut l.colours[k].current;
+                        c[0] = v;
+                        c[1] = v;
+                        c[2] = v;
+                    }
+                    for k in 1..4 {
+                        l.colours[k].set([0.0; 4], 5);
+                    }
+                }
             }
             Handler::SparkWatch => {
                 // By the actor's motion frame: 2 → sparks at option points 5 and 7, 8 → at 4 and 8.
