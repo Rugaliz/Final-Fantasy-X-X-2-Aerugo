@@ -7,8 +7,10 @@ use aerugo_formats::script::{Script, VarType};
 
 use crate::memory::{Memory, encode_address};
 
-/// Most instructions one worker may run in one frame before it is stopped as stuck.
-const RUN_LIMIT: u32 = 0x1_0000;
+/// Most instructions one worker may run in one frame before it is stopped as stuck. The original interpreter
+/// (8641e0) has no such count: a worker runs until it yields. This only catches a loop that never yields, set far
+/// above real frames (bltz0201's blitzball AI runs past 0x10000 in one frame).
+const RUN_LIMIT: u32 = 0x100_0000;
 const STACK_SLOTS: usize = 19;
 /// Level the setup entry runs at.
 const INIT_LEVEL: u8 = 7;
