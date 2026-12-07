@@ -14,7 +14,8 @@
 //!
 //! Ported: Demi (magic_0102: two parts on the targets' centre, the hits at frame 30 of the first, the scene
 //! brightened and back), the Potion (magic_0108: one part per target, 15 frames apart, each target's hits at
-//! its part's frame 10), Blizzard (0074), Cure (0110), Life (0114, 0115), a monster's spit (0176).
+//! its part's frame 10; 0221 the same at frame 5), Blizzard (0074), Cure (0110), Life (0114, 0115), a monster's
+//! spit (0176).
 
 use super::driver::{Effect, Host};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_z};
@@ -26,7 +27,10 @@ use super::sdk::{EffectApi, Frame, SdkPart, SoundSeq, Targets, TaskEnd};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Demi,
-    Potion,
+    /// The Potion (0108) and 0221, the same code: the frame of its parts that lands the hits (10001af0's +0x11c).
+    Potion {
+        hit_frame: i32,
+    },
     /// Cure and the Hi-Potion.
     Cure,
     /// Life and the Phoenix Down.
@@ -210,7 +214,7 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         ),
         108 => (
             ToolkitLayout {
-                kind: Kind::Potion,
+                kind: Kind::Potion { hit_frame: 10 },
                 ready_arg: 1,
                 scale: 0x1000_420c,
                 sounds: 0x1000_5068,
@@ -222,6 +226,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
                 light_high: 0,
             },
             Layout { oef2: 0x1000_82a0, table: 0x1000_5080, work: 0x1004_a560, work_size: 0x4_0000 },
+        ),
+        221 => (
+            simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
+            Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
         ),
         74 => (
             simple(Kind::Blizzard, 0x1000_41e8, 0x1000_5068),
@@ -374,7 +382,7 @@ impl Effect {
         if api.motion_level(t.id) > 0 {
             match t.layout.kind {
                 Kind::Demi => self.demi_set_up(t, h),
-                Kind::Potion => self.potion_set_up(t, h),
+                Kind::Potion { hit_frame } => self.potion_set_up(t, h, hit_frame),
                 Kind::Cure => self.cure_set_up(t, h),
                 Kind::Life => self.life_set_up(t, h),
                 Kind::Blizzard => self.blizzard_set_up(t, h),
@@ -647,11 +655,11 @@ impl Effect {
         t.frame.list_part(k);
     }
 
-    /// The Potion's set-up: a part per target (the group's first record), 15 frames apart, its frame 10 landing
-    /// that target's hits, each with its sound events; the parts task.
-    fn potion_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+    /// The Potion's set-up: a part per target (the group's first record), 15 frames apart, its frame `hit_frame`
+    /// landing that target's hits, each with its sound events; the parts task.
+    fn potion_set_up(&mut self, t: &mut Toolkit, h: &mut Host, hit_frame: i32) {
         for i in 0..t.frame.targets.slots.len() {
-            let p = self.target_part(t, h, i, 0, 15 * i as i32, 10, true);
+            let p = self.target_part(t, h, i, 0, 15 * i as i32, hit_frame, true);
             self.list_target_part(t, p, true);
         }
         t.frame.tasks.add(0, Job::Parts);
