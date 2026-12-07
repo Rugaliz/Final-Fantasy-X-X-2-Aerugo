@@ -334,6 +334,8 @@ pub struct Vm {
     turn_over: bool,
     /// Trace of executed instructions, when enabled.
     pub trace: Option<Vec<TraceEvent>>,
+    /// The guard on one worker's instructions in one frame ([`RUN_LIMIT`] unless a caller sets a lower one).
+    pub run_limit: u32,
     /// Faults with the worker and pc they happened at.
     pub faults: Vec<(usize, u32, Fault)>,
     effects: Vec<Effect>,
@@ -457,6 +459,7 @@ impl Vm {
             next_request: 1,
             turn_over: false,
             trace: None,
+            run_limit: RUN_LIMIT,
             faults: Vec::new(),
             effects: Vec::new(),
             level_starts: Vec::new(),
@@ -956,7 +959,7 @@ impl Vm {
         let mut count = 0u32;
         loop {
             count += 1;
-            if count > RUN_LIMIT {
+            if count > self.run_limit {
                 self.fault(w, Fault::RunLimit);
                 return;
             }

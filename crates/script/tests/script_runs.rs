@@ -36,6 +36,9 @@ fn every_script_runs() {
             scripts += 1;
             let mut vm = Vm::new(Arc::new(s));
             vm.trace = Some(Vec::new());
+            // (The natives answer neutrally here, so scripts that wait on them loop without yielding: the old
+            // guard of 0x10000 keeps each such frame short.)
+            vm.run_limit = 0x1_0000;
             for _ in 0..FRAMES {
                 vm.frame(&mut natives.host(&mut ()));
                 instructions += vm.trace.as_mut().map_or(0, |t| std::mem::take(t).len());
