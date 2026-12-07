@@ -112,8 +112,9 @@ mod tests {
         assert_eq!(properties("VSP_ALPHA_SUBSTRACT2"), ALPHA_SUBSTRACT2);
         // A special shader stands alone.
         assert_eq!(properties("VSP_ZMAT|VSP_GRAY_SCALE"), GRAY_SCALE);
-        // The logo's video name also contains TEXTURE_VIDEO.
-        assert_eq!(properties("VSP_LOGO_TEXTURE_VIDEO"), TEXTURE_VIDEO | LOGO_TEXTURE_VIDEO);
+        // 6c0a70 searches "VSP_TEXTURE_VIDEO", which the logo's video name does not contain.
+        assert_eq!(properties("VSP_LOGO_TEXTURE_VIDEO"), LOGO_TEXTURE_VIDEO);
+        assert_eq!(properties("VSP_TEXTURE_VIDEO"), TEXTURE_VIDEO);
     }
 
     #[test]

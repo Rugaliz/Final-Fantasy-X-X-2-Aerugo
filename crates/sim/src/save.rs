@@ -321,11 +321,14 @@ mod tests {
 
     #[test]
     fn steam_import_takes_the_image() {
-        let mut file = vec![0xAAu8; STEAM_HEADER_SIZE];
-        file.extend((0..FFX_IMAGE_SIZE).map(|i| i as u8));
+        // An exported file comes back with its image; its checksum is checked.
+        let file = sample().export_steam(1, 0);
         let s = SaveGame::import_steam(Game::Ffx, &file).unwrap();
         assert_eq!(s.image.len(), FFX_IMAGE_SIZE);
-        assert_eq!(s.image[1], 1);
+        assert_eq!(s.image[1], sample().image[1]);
+        let mut damaged = file.clone();
+        damaged[STEAM_HEADER_SIZE + 0x100] ^= 1;
+        assert!(matches!(SaveGame::import_steam(Game::Ffx, &damaged), Err(SaveError::SteamChecksum(..))));
         assert!(matches!(SaveGame::import_steam(Game::Ffx, &file[..100]), Err(SaveError::SteamSize(..))));
     }
 
