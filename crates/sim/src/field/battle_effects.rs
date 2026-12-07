@@ -28,15 +28,15 @@ pub struct BattleEngine<'a> {
 impl BattleEngine<'_> {
     /// opus_background_rgba_set: the background colour, the one before kept once.
     fn background_kept(&mut self, c: [f32; 4]) {
-        if self.st.et.kept_background.is_none() {
-            self.st.et.kept_background = Some(EffectApi::back_colour(self));
+        if self.st.kept_background.is_none() {
+            self.st.kept_background = Some(EffectApi::back_colour(self));
         }
         EffectApi::set_back_colour(self, c.map(|v| v as i32));
     }
 
     /// The kept background colour back.
     fn background_back(&mut self) {
-        if let Some(c) = self.st.et.kept_background.take() {
+        if let Some(c) = self.st.kept_background.take() {
             EffectApi::set_back_colour(self, c);
         }
     }

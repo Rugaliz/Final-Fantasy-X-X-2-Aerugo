@@ -1138,6 +1138,9 @@ pub struct FieldState {
     pub walk_mesh: Option<walk_mesh::WalkMesh>,
     /// The walk-mesh shade switch (DAT_013034b8): set from each walk mesh loaded, kept when a map has none.
     pub walk_mesh_shade: bool,
+    /// The background colour from before the effects set theirs.
+    /// (Kept here, not with the ET machine: effects reach it while the host has the machine lent.)
+    pub kept_background: Option<[i32; 4]>,
     /// The map's fog from its PS2 map package (the scripts may change it).
     pub map_fog: Option<MapFog>,
     /// The map's particle effects as natives switch them.

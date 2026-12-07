@@ -264,8 +264,6 @@ pub struct Machine {
     pub camera_limit: i16,
     /// DAT 0119fef8: the weapons' after-image counters (four).
     pub weapon_counters: [u8; 4],
-    /// The background colour from before the effects set theirs.
-    pub kept_background: Option<[i32; 4]>,
     /// The texture places the bodies' own ET data took.
     pub monster_places: [u8; 8],
     /// The weapons' own ET data (instance 0's addresses), the slots that hold them, how far each glows.
@@ -327,7 +325,6 @@ impl Default for Machine {
             chr_files: Vec::new(),
             bind_effects_off: false,
             weapon_counters: [0; 4],
-            kept_background: None,
             monster_places: [0; 8],
             weapon_files: [0; 4],
             weapon_slots: [0xff; 4],
