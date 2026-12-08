@@ -26,7 +26,7 @@ fn set_save_u32(c: &mut NativeCall, at: usize, v: u32) {
 }
 
 /// The remaster's distortion switch (freshly on: +0x7e = 1, +0x78 = 0.25).
-fn distortion_switch(d: &mut super::Distortion, on: bool) {
+pub(crate) fn distortion_switch(d: &mut super::Distortion, on: bool) {
     let was = d.on;
     d.on = on;
     if !was && on {

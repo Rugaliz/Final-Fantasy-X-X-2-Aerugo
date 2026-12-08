@@ -5751,16 +5751,37 @@ impl FieldState {
     /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
     /// sounds' fade-in), the menu request 0x40010002 after an
     /// unscripted battle, and result 6.
-    /// AtelJumpGameOver (86da10): the event's music fades out, the fanfare is let go, and the game goes to the
-    /// system event 0x17 at entrance 0 (AtelSetEventJump2, the map change open for it). Not ported: what it
-    /// stops and resets before (8ade50, 798b60, 8762f0, the vibration 875f60(−1, 1), the stream 873b00 /
-    /// 67a190, 886db0, the movie task 873d00(−1), AtelEventRemove, 885ec0, 873e90(6), the screen fades 82cb60 /
-    /// 82bee0 / 82cc70, 908450, 86ece0, 8adee0, the two 2.0 at 1325b98).
+    /// AtelJumpGameOver (86da10): TOReset1 (8ade50: the message windows of both areas reset, 8ada30 / 8b81d0),
+    /// the vibration stopped on every channel and every channel let through again (TkStopVibrateAll,
+    /// TkSetVibrateMask(−1, 1)), the event's music fades out and the fanfare is let go, the movie state for the
+    /// game over (AtelSetOnMemoryMovie(6): save +0xe0), the screen distortion off (908450: as 01e3), both text
+    /// reveal speeds 2.0, and the game goes to the system event 0x17 at entrance 0 (AtelSetEventJump2, the map
+    /// change open for it). Not ported (no state of theirs here): TOReset1's pad data and menu pause, 798b60's
+    /// battle item list, the music stream's tempo command 0x1a (67a190), SndSepClearAll, AtelEventRemove, the
+    /// control block flags ([1325ba0] |= 0x80, [1325db0] |= 2), Sg_EnFocus / Sg_Blur (0), [130073c], 86ece0's
+    /// language swap (none unless it changed), 8adee0's text parameters.
     pub(crate) fn jump_game_over(&mut self, save: &mut [u8]) {
         log::info!("battle lost: the game over");
         self.game_over = true;
-        battle_end_gap("the game over's stops and resets before its jump to event 0x17 (AtelJumpGameOver)");
+        self.windows = Default::default();
+        if let Some(event) = self.event_messages.as_mut() {
+            event.0 = Default::default();
+        }
+        for c in 0..8 {
+            self.vibration.stop(c);
+        }
+        self.vibration.mask = 0xff;
+        battle_end_gap(
+            "the game over's resets with no state here (pad data, menu pause, sound sequences, focus, blur)",
+        );
         sound::game_over(self);
+        if let Some(b) = save.get_mut(0xe0..0xe4) {
+            b.copy_from_slice(&6u32.to_le_bytes());
+        }
+        self.map_display &= !0x0100_0000;
+        self.distortion.unread_argument = 0;
+        sys_natives::distortion_switch(&mut self.distortion, false);
+        self.globals.reveal_speed = [2.0, 2.0];
         self.workers.sys.state |= crate::workers::state::MAP_CHANGE_OPEN;
         map_change::request_with(self, save, 0x17, 0, false);
     }
