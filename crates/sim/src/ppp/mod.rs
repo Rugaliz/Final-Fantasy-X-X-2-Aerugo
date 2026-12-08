@@ -11,6 +11,7 @@
 pub mod actor_parts;
 pub mod battle_magic;
 pub mod bit_parts;
+pub mod blitz_ace;
 pub mod driver;
 pub mod ego;
 pub mod ego_files;

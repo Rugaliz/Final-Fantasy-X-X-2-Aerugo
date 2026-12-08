@@ -53,6 +53,9 @@ pub enum Overdrive {
     /// each trailing 64 sprites along its last 32 places, a part where each lands (the first's: every target's
     /// hits and sounds); the attacker's motion sequence; the part's sounds.
     TrailShots,
+    /// Blitz Ace (magic_0393; [`super::blitz_ace`]): the ball from the partner (or juggled alone), the reel
+    /// window, the kick and its flight into the target.
+    BlitzAce,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -72,6 +75,8 @@ pub struct OverdriveLayout {
 pub enum Handler {
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
+    /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
+    Blitz(super::blitz_ace::BlitzStep),
     /// Dragon Fang (magic_0395).
     AfterImageOn,
     WindowArm,
@@ -150,10 +155,20 @@ pub enum Final {
 
 impl Overdrive {
     /// The handler at `addr` of the file.
-    fn handler(self, addr: u32) -> Option<Handler> {
+    pub(super) fn handler(self, addr: u32) -> Option<Handler> {
         use Handler::*;
         if self == Overdrive::SinsPull {
             return super::sins_pull::PullStep::of(addr).map(Pull);
+        }
+        if self == Overdrive::BlitzAce {
+            return Some(match addr {
+                0x1000_1ae0 => AfterImageOn,
+                0x1000_1b20 => AfterImageOff,
+                0x1000_14b0 => WindowArm,
+                0x1000_14f0 => WindowWait,
+                0x1000_15a0 => WindowEnd,
+                _ => return super::blitz_ace::BlitzStep::of(addr).map(Blitz),
+            });
         }
         Some(match (self, addr) {
             (Overdrive::DragonFang, 0x1000_4340) => AfterImageOn,
@@ -341,6 +356,27 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
+        ),
+        393 => (
+            OverdriveLayout {
+                kind: Overdrive::BlitzAce,
+                script: 0x1000_a140,
+                dim_scale: 0x1000_9348,
+                actor: None,
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_d920, table: 0x1000_a380, work: 0x100f_ac00, work_size: 0x4_0000 },
         ),
         392 => (
             OverdriveLayout { kind: Overdrive::EnergyRain, script: 0x1000_a7f0, dim_scale: 0, actor: None },
@@ -616,6 +652,8 @@ pub struct OverdriveState {
     pub hue: Option<Box<HueFade>>,
     /// 0673's own state.
     pub pull: Option<Box<super::sins_pull::Pull>>,
+    /// Blitz Ace's driver values.
+    pub blitz: Option<Box<super::blitz_ace::Blitz>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -902,6 +940,7 @@ impl OverdriveState {
             shots: Vec::new(),
             hue: None,
             pull: None,
+            blitz: None,
         }
     }
 }
@@ -1208,6 +1247,7 @@ impl Effect {
                 t.frame.tasks.add(0, Job::Sprites);
                 t.frame.tasks.add(2, Job::OverdriveParts);
             }
+            Overdrive::BlitzAce => self.blitz_set_up(t, &mut od, api),
             Overdrive::BanishingBlade => {
                 od.blades.clear();
                 t.frame.tasks.add(1, Job::Timeline);
@@ -1228,12 +1268,18 @@ impl Effect {
         let paused = h.api.as_deref().is_some_and(|a| a.effect_pause());
         if !paused {
             let motions = self.step_motions(t, &mut od, h);
+            if od.layout.kind == Overdrive::BlitzAce && !(ended && motions) {
+                self.blitz_frame(&mut od, h, t.frame.targets.attacker_handle);
+            }
             if ended && motions {
                 od.ended = true;
+                if od.layout.kind == Overdrive::BlitzAce {
+                    self.blitz_end(t, &mut od, h);
+                }
                 let lit = matches!(od.layout.kind, Overdrive::DragonFang | Overdrive::SpiralCut);
                 let own_end = matches!(
                     od.layout.kind,
-                    Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain
+                    Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain | Overdrive::BlitzAce
                 );
                 if od.layout.kind == Overdrive::EnergyRain {
                     // 100014a0: the attacker let go; the beams' shapes given back (10004830).
@@ -2107,8 +2153,12 @@ impl Effect {
     /// A test function of the file (opcode 49).
     fn overdrive_test(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host, f: u32) -> bool {
         match od.layout.kind.handler(f) {
-            // 100063e0: the technique's limit was not reached.
-            Some(Handler::NoLimit) => !od.limit,
+            // 100063e0: the technique's limit was not reached; Blitz Ace's 10002f70: the reel window's result 0.
+            Some(Handler::NoLimit | Handler::Blitz(super::blitz_ace::BlitzStep::InputFailed)) => !od.limit,
+            // Blitz Ace's 100024b0: no partner model.
+            Some(Handler::Blitz(super::blitz_ace::BlitzStep::NoPartner)) => {
+                od.blitz.as_deref().is_none_or(|b| b.partner_model == -1)
+            }
             _ => {
                 log::error!(
                     "GAP: effect {} test function {f:#x} (timeline opcode 49) is not ported",
@@ -2130,6 +2180,7 @@ impl Effect {
         };
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
+            Handler::Blitz(s) => self.blitz_step(t, od, h, s),
             Handler::AfterImageOn => {
                 if let Some(m) = h.et.as_deref_mut() {
                     od.after_image = m.weapon_afterimage(t.frame.targets.attacker_handle);
@@ -3255,7 +3306,33 @@ impl Effect {
                     }
                 }
             }
-            Callback::CameraFront => Self::camera_front(f, h, i),
+            Callback::CameraFront => Self::camera_front(f, h, i, 0.01),
+            Callback::ElementPlace { handle, element } => {
+                let Some(at) = h.api.as_deref().and_then(|a| a.element_place(handle, element)) else {
+                    log::error!(
+                        "GAP: effect {}: element {element} of body {handle:#x} is not placed",
+                        self.magic
+                    );
+                    return;
+                };
+                let p = &mut f.parts[i];
+                p.offset = [at[0], at[1], at[2], 1.0];
+                p.each_frame = None;
+            }
+            Callback::CameraFrontFade => {
+                Self::camera_front(f, h, i, 0.001);
+                let p = &mut f.parts[i];
+                let n = p.frames;
+                if n < 9 {
+                    p.part.colour = [((n * 0x1000) / 8) as u16; 4];
+                }
+                if 0x1b < n {
+                    if 0 < p.value as i32 {
+                        p.value -= 1;
+                    }
+                    p.part.colour = [(((p.value as i32) << 12) / 6) as u16; 4];
+                }
+            }
             Callback::ShadeFade(frames) => {
                 let handle = f.targets.attacker_handle;
                 let actor = f.targets.actor;

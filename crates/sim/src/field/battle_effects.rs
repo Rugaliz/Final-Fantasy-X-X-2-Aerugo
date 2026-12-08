@@ -65,7 +65,7 @@ fn body_listed(body: &crate::battle::bodies::Body, e: usize) -> bool {
 /// A handle names a slot's body (slot + 1; 0 none).
 fn handle_slot(h: u32) -> Option<usize> {
     let s = h.checked_sub(1)? as usize;
-    (s < r::SLOTS).then_some(s)
+    (s < r::SLOTS + crate::battle::bodies::EFFECT_BODIES).then_some(s)
 }
 
 /// Report a gap once per kind.
@@ -737,13 +737,19 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_body(&mut self, model: u16) -> u32 {
         let data = self.st.battle_model_data(model);
         let slot = crate::battle::bodies::allocate_effect_body(self.b, model, data);
-        log::trace!("battle effect: body {slot:#x} of model {model:#x} (its ET status entry, op_et_monster_init, is not made)");
+        log::trace!(
+            "battle effect: body {slot:#x} of model {model:#x} (its ET status entry, op_et_monster_init, is not made)"
+        );
         slot as u32 + 1
     }
     fn chr_attach(&mut self, child: u32, parent: u32, key: u32) {
         let Some(c) = child.checked_sub(1) else { return };
         let p = parent.checked_sub(1).map(|p| p as usize);
         crate::battle::bodies::chr_attach(self.b, c as usize, p, key);
+    }
+    fn free_effect_body(&mut self, handle: u32) {
+        let Some(s) = handle_slot(handle) else { return };
+        crate::battle::bodies::free_effect_body(self.b, s);
     }
     fn blitz_partner(&self) -> i32 {
         use crate::battle::records::Fields;
@@ -757,7 +763,9 @@ impl EffectApi for BattleEngine<'_> {
             if rec.u8_at(0xdcc) != 0 || rec.u8_at(0xdce) != 0 {
                 continue;
             }
-            let affection = save.get(0x2c + s * 4..0x30 + s * 4).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            let affection = save
+                .get(0x2c + s * 4..0x30 + s * 4)
+                .map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
             if (!self.b.special() || s == 6) && best.1 < affection {
                 best = (s as i32, affection);
             }

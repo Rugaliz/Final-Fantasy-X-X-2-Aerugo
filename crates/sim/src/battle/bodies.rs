@@ -689,9 +689,36 @@ fn body_setup(b: &mut Battle, slot: usize) {
     set_shadow_part(b, slot, 2, 0xff);
 }
 
+/// Ch_Dispose of an effect's own body: let go of what it hangs on and gone; the slots past the last body still
+/// held are dropped.
+pub fn free_effect_body(b: &mut Battle, slot: usize) {
+    if slot < r::SLOTS {
+        log::error!(
+            "GAP: battle: Ch_Dispose of a record's body (slot {slot:#x}) from an effect is not ported"
+        );
+        return;
+    }
+    chr_attach(b, slot, None, 0);
+    if let Some(s) = b.bodies.slots.get_mut(slot) {
+        *s = None;
+    }
+    while b.bodies.slots.len() > r::SLOTS && b.bodies.slots.last().is_some_and(Option::is_none) {
+        b.bodies.slots.pop();
+    }
+}
+
+/// The effect bodies kept past the records' slots at most (an effect's handles reach them).
+pub const EFFECT_BODIES: usize = 0x20;
+
 /// Ch_Allocate from an effect (0x0, then its motion group 0x68 and the clip bit off, 0x28): a body of `model` that
 /// no record holds, kept after the records' slots (the draw and the frame take every body). Its slot.
 pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usize {
+    if b.bodies.slots.len() >= r::SLOTS + EFFECT_BODIES {
+        log::error!(
+            "GAP: battle: no room for another effect body (model {model:#x}); the last one is reused"
+        );
+        return b.bodies.slots.len() - 1;
+    }
     if b.bodies.slots.len() < r::SLOTS {
         b.bodies.slots.resize(r::SLOTS, None);
     }

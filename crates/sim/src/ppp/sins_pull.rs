@@ -493,14 +493,14 @@ impl Effect {
     }
 
     /// 10001610 (part 0, every frame): placed 5 in front of the camera (its matrix the camera's inverse, mode 2),
-    /// scaled (1024 / the screen distance) · 0.01.
-    pub(super) fn camera_front(f: &mut super::sdk::Frame<Job, Callback>, h: &mut Host, i: usize) {
+    /// scaled (1024 / the screen distance) · `unit` (0673: 0.01; Blitz Ace: 0.001).
+    pub(super) fn camera_front(f: &mut super::sdk::Frame<Job, Callback>, h: &mut Host, i: usize, unit: f32) {
         let m = rigid_inverse(&h.view);
         let d = h.api.as_deref().map_or(0.0, |a| a.camera_distance());
         let p = &mut f.parts[i];
         p.matrix = m;
         p.offset = [m[8] * 5.0 + m[12], m[9] * 5.0 + m[13], m[10] * 5.0 + m[14], 1.0];
-        let k = (1024.0 / d) * 0.01;
+        let k = (1024.0 / d) * unit;
         for v in &mut p.part.place[8..12] {
             *v = k;
         }

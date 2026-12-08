@@ -940,6 +940,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("blitz_partner");
         -1
     }
+    /// 0x600 Ch_Dispose: an effect's own body given back.
+    fn free_effect_body(&mut self, handle: u32) {
+        outside_battle("free_effect_body");
+        let _ = handle;
+    }
     /// 7821e0: the formation's special flag (DAT 112c9ce).
     fn formation_special(&self) -> bool {
         outside_battle("formation_special");
@@ -1101,6 +1106,9 @@ pub struct Targets {
     pub attacker_handle: u32,
     pub slots: Vec<u8>,
     pub handles: [u32; 0x20],
+    /// The effect's own bodies a file adds to the list (Blitz Ace's 100019f0: the ball at 0x20, the partner's
+    /// model at 0x21; their handles at 102f8024 + slot · 4 past the slots').
+    pub own: Vec<(u8, u32)>,
     pub hits: Vec<[i32; 4]>,
     pub total_hits: i32,
 }
@@ -1128,7 +1136,18 @@ impl Targets {
             return self.attacker_handle;
         }
         let s = self.slots.get(i as usize).copied().unwrap_or(0xff);
+        if let Some(&(_, h)) = self.own.iter().find(|&&(o, _)| o == s) {
+            return h;
+        }
         self.handles.get(usize::from(s)).copied().unwrap_or(0)
+    }
+
+    /// An effect's own body added to the list as `slot` (the count up by one), taking no hits.
+    pub fn add_own(&mut self, slot: u8, handle: u32) {
+        self.slots.push(slot);
+        self.hits.push([0; 4]);
+        self.own.retain(|&(o, _)| o != slot);
+        self.own.push((slot, handle));
     }
 }
 

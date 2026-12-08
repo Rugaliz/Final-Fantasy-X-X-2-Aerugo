@@ -153,6 +153,14 @@ pub enum Callback {
     LiftFade,
     /// 0673's 10001610: the part 5 in front of the camera (mode 2), scaled by the screen distance.
     CameraFront,
+    /// Blitz Ace's 10002370 / 10002f80: once, the part at the body's element (its place, w 1).
+    ElementPlace {
+        handle: u32,
+        element: u32,
+    },
+    /// Blitz Ace's 10002d00: the part before the camera as 0673's, a tenth its size; in over its first 8
+    /// frames, out by its value over 6 after frame 0x1b.
+    CameraFrontFade,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -585,7 +593,9 @@ impl Effect {
             | Callback::CountdownFade
             | Callback::Lift
             | Callback::LiftFade
-            | Callback::CameraFront => {
+            | Callback::CameraFront
+            | Callback::ElementPlace { .. }
+            | Callback::CameraFrontFade => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {
