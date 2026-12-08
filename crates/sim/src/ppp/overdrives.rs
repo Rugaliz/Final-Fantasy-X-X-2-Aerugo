@@ -3503,6 +3503,22 @@ impl Effect {
                     api.vibration(7, 3, super::sdk::vibration_bytes(&self.space, table, 3));
                 }
             }
+            Callback::WeaponPlace | Callback::WeaponMatrix => {
+                let Some(api) = h.api.as_deref() else { return };
+                let weapon = api.weapon_handle(f.targets.attacker, 0);
+                if c == Callback::WeaponMatrix {
+                    let Some(m) = super::battle_magic::element_frame(api, weapon, 0) else {
+                        log::error!("GAP: effect {}: the weapon's element 0 has no matrix yet", self.magic);
+                        return;
+                    };
+                    f.parts[i].matrix = m;
+                }
+                let Some(at) = api.element_place(weapon, 0) else {
+                    log::error!("GAP: effect {}: the weapon's element 0 is not placed yet", self.magic);
+                    return;
+                };
+                f.parts[i].offset = [at[0], at[1], at[2], 1.0];
+            }
             _ => self.toolkit_callback(f, h, i, c),
         }
     }

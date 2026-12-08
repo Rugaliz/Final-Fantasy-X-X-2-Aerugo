@@ -106,6 +106,7 @@ pub fn start(
         finished: None,
         random: Default::default(),
         pad_pressed: 0,
+        loop_count: 0,
         hit_log: Vec::new(),
         menu: Default::default(),
         numbers: Default::default(),

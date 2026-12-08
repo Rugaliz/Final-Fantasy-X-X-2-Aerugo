@@ -6,7 +6,7 @@
 //! 0x28 each: kind, hits, the targets' indices from +8), their count (+0xec98) and the next (+0xec9c), the
 //! timeline's state (+0xeca0) and the end (+0xeca4). Trace: work/decomp/magic0565/port-notes.md.
 
-use super::battle_magic::{Job, Toolkit};
+use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
 use super::overdrives::OverdriveState;
 use super::timeline::{Script, ScriptState};
@@ -94,6 +94,60 @@ pub struct ReelGame {
     /// The actor's place and facing (+0x2f80, +0xebf0).
     pub place: [f32; 4],
     pub facing: f32,
+    /// The ball attacks' (kinds 1–8) state: the variant (the script's register 0: +0x5c04), the part at the
+    /// weapon (+0x5bfc), the trail's frames (+0x5c00), the ribbon's frames after it (+0x5bd8), the trail's last
+    /// place (+0x30a0), the throws (0x520 blocks from +0x30b0), how many were thrown and have landed (+0x5c08,
+    /// +0x5c0c) and all landed (+0x5c10).
+    pub variant: u32,
+    pub weapon_part: Option<usize>,
+    pub trail_left: i32,
+    pub ribbon_left: i32,
+    pub trail_place: [f32; 4],
+    pub throws: Vec<Throw>,
+    pub thrown: usize,
+    pub landed: usize,
+    pub all_landed: bool,
+}
+
+/// A throw of the ball at one hit's target (a 0x520 block): its start (the weapon's element 0: +0x260) and end
+/// (the target's point 0x10: +0x270), its pitch and turn (+0x280 / +0x284), its frames left and all (+0x50c /
+/// +0x510; distance / 6), the ribbon's frames after it lands (variant 0: +0x4e8), the target (its index in the
+/// target list, −1 the actor: +0x514), the throw's number (+0x518) and its part (the block's first).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Throw {
+    pub start: [f32; 4],
+    pub end: [f32; 4],
+    pub turn: [f32; 2],
+    pub left: i32,
+    pub frames: i32,
+    pub ribbon_left: i32,
+    pub target: i8,
+    pub number: usize,
+    pub part: Option<usize>,
+}
+
+/// The ball attacks' part tables by variant: the glow at the weapon (1000e05c), the flash as it is thrown
+/// (1000ee4c), the ball in flight (1000eac8, its scale 1000eaa0) and its hit (1000eec8, the sound 1000efc0).
+const GLOW_PARTS: u32 = 0x1000_e05c;
+const FLASH_PARTS: u32 = 0x1000_ee4c;
+const BALL_PARTS: u32 = 0x1000_eac8;
+const BALL_SCALES: u32 = 0x1000_eaa0;
+const HIT_PARTS: u32 = 0x1000_eec8;
+const HIT_SOUNDS: u32 = 0x1000_efc0;
+
+/// The ball attacks' sparks: the shape, the sideways speed (±), the rise (a random up to `rise` plus `lift`),
+/// the fall a frame, the size, the life and fade frames, and the colours' alphas or whole colours changed.
+struct Spark {
+    shape: u32,
+    side: f32,
+    rise: f32,
+    lift: f32,
+    fall: f32,
+    size: f32,
+    life: i32,
+    fade: i32,
+    from_alpha: Option<u8>,
+    to: Option<[u8; 4]>,
 }
 
 /// A turn wrapped into ±π.
@@ -114,6 +168,14 @@ pub enum ReelStep {
     Arm,
     Window,
     Disarm,
+    /// The ball attacks (kinds 1–8, script 1000e090): 100030d0 the glow at the weapon; 10003bb0 the trail on;
+    /// 10003c60 the flash; 100040d0 the throws; 100078b0 the weapon back; 10004540 (callback) until all landed.
+    BallGlow,
+    BallTrail,
+    BallFlash,
+    Throws,
+    BallBack,
+    ThrowsLanded,
 }
 
 impl ReelStep {
@@ -122,6 +184,12 @@ impl ReelStep {
             0x1000_1650 => ReelStep::Arm,
             0x1000_16c0 => ReelStep::Window,
             0x1000_17b0 => ReelStep::Disarm,
+            0x1000_30d0 => ReelStep::BallGlow,
+            0x1000_3bb0 => ReelStep::BallTrail,
+            0x1000_3c60 => ReelStep::BallFlash,
+            0x1000_40d0 => ReelStep::Throws,
+            0x1000_78b0 => ReelStep::BallBack,
+            0x1000_4540 => ReelStep::ThrowsLanded,
             _ => return None,
         })
     }
@@ -276,6 +344,25 @@ impl Effect {
                     api.set_effect_pause(false);
                 }
                 self.reels(od).dim = false;
+            }
+            ReelStep::BallGlow => self.ball_glow(t, od, h),
+            ReelStep::BallTrail => self.ball_trail(t, od),
+            ReelStep::BallFlash => self.ball_flash(t, od, h),
+            ReelStep::Throws => self.throws(t, od, h),
+            ReelStep::BallBack => {
+                // 100078b0: the weapon shown again, its transparency to 1 over 10 frames.
+                if let Some(api) = h.api.as_deref_mut() {
+                    let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+                    api.hide_effect(weapon, false);
+                    api.chr_transparency(weapon, 1.0, 10);
+                }
+            }
+            ReelStep::ThrowsLanded => {
+                let g = self.reels(od);
+                if g.thrown == g.landed {
+                    g.all_landed = true;
+                    od.script.state = ScriptState::Running;
+                }
             }
         }
     }
@@ -641,6 +728,437 @@ impl Effect {
     }
 }
 
+// ---- The ball attacks (kinds 1–8). ----
+
+impl Effect {
+    /// op_random(x) (0x4e8): the VU random in [−x, x).
+    fn reel_random(&mut self, h: &mut Host, x: f32) -> f32 {
+        let mut dummy = super::Part::default();
+        self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(x) as f32)
+    }
+
+    /// 0x650: the VU random in [0, x).
+    fn reel_unit(&mut self, h: &mut Host, x: f32) -> f32 {
+        let mut dummy = super::Part::default();
+        self.run_part(h, false, &mut dummy, |r, _| r.vu_unit(x) as f32)
+    }
+
+    /// The attacker's weapon's element 0 (0x36c, 0x3b4), w 1.
+    fn weapon_place(&self, t: &Toolkit, h: &Host) -> Option<[f32; 4]> {
+        let api = h.api.as_deref()?;
+        let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+        let Some(at) = api.element_place(weapon, 0) else {
+            log::error!("GAP: effect {}: the weapon's element 0 is not placed yet", self.magic);
+            return None;
+        };
+        Some([at[0], at[1], at[2], 1.0])
+    }
+
+    /// 1000a580: part `record` started (its turns and place 0, its scale), listed.
+    fn reel_part(
+        &mut self,
+        t: &mut Toolkit,
+        h: &mut Host,
+        record: u32,
+        scale: f32,
+        frame: i32,
+        at: Option<Callback>,
+    ) -> usize {
+        let p = self.start_sdk_part(h, record, scale, frame, at);
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        k
+    }
+
+    /// The ribbon behind the ball (10006e10 set up, 10006ea0 each frame with a 0.2 unit matrix) and the copies
+    /// of the ball along a throw (100074f0) draw straight to the renderer: not drawn yet.
+    fn ribbon_gap(&self, what: &str) {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::error!(
+                "GAP: effect {}: the reels' {what} are not drawn (no renderer draw for them yet)",
+                self.magic
+            );
+        }
+    }
+
+    /// One spark of the sprite pool at `at` moved ±2 in x and z: drifting sideways, rising, falling back, turned
+    /// at random; its size (1 + op_random(0.2)) times its own.
+    fn spark(&mut self, pool: &mut super::timeline::SpritePool, h: &mut Host, at: [f32; 4], k: &Spark) {
+        let Some(i) = pool.take() else { return };
+        let x = self.reel_random(h, 2.0);
+        let z = self.reel_random(h, 2.0);
+        let vx = self.reel_random(h, k.side);
+        let vy = -(self.reel_unit(h, k.rise) + k.lift);
+        let vz = self.reel_random(h, k.side);
+        let angle = self.reel_random(h, std::f32::consts::PI);
+        let size = self.reel_random(h, 0.2);
+        let s = &mut pool.sprites[i];
+        s.shape = k.shape;
+        s.frame = -1;
+        s.frame_time = 0x200;
+        s.animating = true;
+        s.position = [at[0] + x, at[1], at[2] + z, 1.0];
+        s.velocity = [vx, vy, vz];
+        s.angle = angle;
+        s.acceleration = [0.0, k.fall, 0.0];
+        s.damping = 1.0;
+        s.life = k.life;
+        s.fade_frames = k.fade;
+        if let Some(a) = k.from_alpha {
+            s.colour_from[3] = a;
+        }
+        if let Some(c) = k.to {
+            s.colour_to = c;
+        }
+        s.scale = (size + 1.0) * k.size;
+    }
+
+    /// The trail of sparks behind the ball by its variant (10003170 / 10003450 / 10003730; variant 1 none): the
+    /// shapes from the file's shape table (OEF2 kind 9 entry 0) and the group's second list; some only on the
+    /// main loop's every fourth or eighth frame.
+    fn ball_sparks(&mut self, od: &mut OverdriveState, h: &mut Host, at: [f32; 4]) {
+        let variant = self.reels(od).variant;
+        let count = h.api.as_deref().map_or(0, |a| a.loop_count());
+        let list = self.env.lists[1];
+        let shape = |e: &Effect, off: u32| e.space.u32(list + off);
+        let sparks: Vec<Spark> = match variant {
+            0 => {
+                let mut v = vec![Spark {
+                    shape: super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 0),
+                    side: 0.1,
+                    rise: 0.5,
+                    lift: 0.0,
+                    fall: 0.01,
+                    size: 0.025,
+                    life: 32,
+                    fade: 32,
+                    from_alpha: None,
+                    to: Some([0x80, 0x80, 0x80, 0]),
+                }];
+                if count & 3 == 0 {
+                    v.push(Spark {
+                        shape: shape(self, 0x18),
+                        side: 0.25,
+                        rise: 0.25,
+                        lift: 0.0,
+                        fall: 0.01,
+                        size: 0.1,
+                        life: -1,
+                        fade: 0,
+                        from_alpha: None,
+                        to: None,
+                    });
+                }
+                v
+            }
+            2 => {
+                let mut v = vec![Spark {
+                    shape: shape(self, 0),
+                    side: 0.1,
+                    rise: 0.1,
+                    lift: 0.2,
+                    fall: 0.01,
+                    size: 0.2,
+                    life: -1,
+                    fade: 0,
+                    from_alpha: None,
+                    to: Some([0x8c, 0x96, 0xb4, 0x18]),
+                }];
+                if count & 7 == 0 {
+                    v.push(Spark {
+                        shape: shape(self, 0x30),
+                        side: 0.25,
+                        rise: 0.5,
+                        lift: 0.0,
+                        fall: 0.025,
+                        size: 0.02,
+                        life: -1,
+                        fade: 0,
+                        from_alpha: None,
+                        to: None,
+                    });
+                }
+                v
+            }
+            3 if count & 3 == 0 => vec![
+                Spark {
+                    shape: shape(self, 0x40),
+                    side: 0.25,
+                    rise: 0.5,
+                    lift: 0.5,
+                    fall: 0.05,
+                    size: 0.08,
+                    life: 32,
+                    fade: 32,
+                    from_alpha: Some(0xa0),
+                    to: Some([0x80, 0x80, 0x80, 0]),
+                },
+                Spark {
+                    shape: shape(self, 0x44),
+                    side: 0.1,
+                    rise: 0.3,
+                    lift: 0.2,
+                    fall: 0.01,
+                    size: 0.1,
+                    life: -1,
+                    fade: 0,
+                    from_alpha: None,
+                    to: Some([0xa0, 0xc8, 0xb4, 0x40]),
+                },
+            ],
+            _ => Vec::new(),
+        };
+        if sparks.is_empty() {
+            return;
+        }
+        let Some(mut pool) = od.sprites.take() else { return };
+        // The second spark only when the first was had (a full pool ends them).
+        for k in &sparks {
+            let before = pool.sprites.iter().filter(|s| s.live).count();
+            self.spark(&mut pool, h, at, k);
+            if pool.sprites.iter().filter(|s| s.live).count() == before {
+                break;
+            }
+        }
+        od.sprites = Some(pool);
+    }
+
+    /// 100030d0: the variant (register 0); its glow part [1000e05c] at the weapon each frame (10007860), turned by
+    /// the facing, 0.1; variant 2 also part 10 (callback frame 0x14, 0.06) by the weapon's matrix (10002f90,
+    /// mode 2), which is then the part kept.
+    fn ball_glow(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let variant = od.script.registers[0];
+        let facing = self.reels(od).facing;
+        let record = self.space.u32(GLOW_PARTS + variant * 4);
+        let scale = self.file_f32(0x1000_d450);
+        let mut k = self.reel_part(t, h, record, scale, 0, None);
+        t.frame.parts[k].turn[1] = facing;
+        t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
+        if variant == 2 {
+            let scale = self.file_f32(0x1000_d444);
+            k = self.reel_part(t, h, 10, scale, 0x14, None);
+            t.frame.parts[k].each_frame = Some(Callback::WeaponMatrix);
+            t.frame.parts[k].mode = 2;
+        }
+        let g = self.reels(od);
+        g.variant = variant;
+        g.weapon_part = Some(k);
+    }
+
+    /// 10003bb0: variant 0 the ribbon set up (16 frames after the trail); every variant but 1 the trail of
+    /// sparks for 0x71 frames (task 10003a20).
+    fn ball_trail(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+        let g = self.reels(od);
+        if g.variant == 0 {
+            g.ribbon_left = 0x10;
+        }
+        if g.variant != 1 {
+            g.trail_left = 0x71;
+            t.frame.tasks.add(0, Job::ReelBallTrail);
+        }
+    }
+
+    /// 10003a20 (each frame): the trail's frames down; while they last the sparks at the weapon (its place
+    /// kept), then variant 0's ribbon runs down at the place kept; variant 0 draws its ribbon each frame.
+    pub(super) fn reel_ball_trail(&mut self, t: &mut Toolkit, h: &mut Host) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Free };
+        let g = self.reels(&mut od);
+        if g.trail_left > 0 {
+            g.trail_left -= 1;
+        }
+        let weapon = self.weapon_place(t, h);
+        let g = self.reels(&mut od);
+        let variant = g.variant;
+        if g.trail_left < 1 {
+            if variant != 0 || g.ribbon_left < 1 {
+                t.overdrive = Some(od);
+                return TaskEnd::Free;
+            }
+            g.ribbon_left -= 1;
+        } else if let Some(at) = weapon {
+            self.ball_sparks(&mut od, h, at);
+            self.reels(&mut od).trail_place = at;
+        }
+        if variant == 0 {
+            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+        }
+        t.overdrive = Some(od);
+        TaskEnd::Keep
+    }
+
+    /// 10003c60: the glow part freed; the flash part [1000ee4c] (0.2) at the weapon, turned by the facing, its
+    /// origin (0, 3, −3).
+    fn ball_flash(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if let Some(k) = self.reels(od).weapon_part {
+            self.free_sdk_part(&mut t.frame, h, k);
+        }
+        let g = self.reels(od);
+        let (variant, facing) = (g.variant, g.facing);
+        let record = self.space.u32(FLASH_PARTS + variant * 4);
+        let scale = self.file_f32(0x1000_d45c);
+        let at = self.weapon_place(t, h);
+        let k = self.reel_part(t, h, record, scale, 0, None);
+        let p = &mut t.frame.parts[k];
+        if let Some(at) = at {
+            p.offset = at;
+        }
+        p.turn[1] = facing;
+        p.origin[1] = 3.0;
+        p.origin[2] = -3.0;
+    }
+
+    /// 100040d0: one throw per hit of the result played, from the weapon to the target's point 0x10 (the actor's
+    /// for −1): pitched and turned along the way, distance / 6 frames (1 for a negative count), variant 0 its
+    /// ribbon set up; its ball part [1000eac8] (scale [1000eaa0]) so turned; its task (10003e40). Then the
+    /// weapon hidden and faded out at once.
+    fn throws(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let g = self.reels(od);
+        let entry = g.playing.and_then(|n| g.results.get(n)).cloned().unwrap_or_default();
+        let variant = g.variant;
+        let start = self.weapon_place(t, h).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let slots = t.frame.targets.slots.clone();
+        let record = self.space.u32(BALL_PARTS + variant * 4);
+        let scale = self.file_f32(BALL_SCALES + variant * 4);
+        let mut throws = Vec::new();
+        for n in 0..usize::from(entry.hits) {
+            let target = entry.targets.get(n).copied().unwrap_or(-1);
+            let Some(api) = h.api.as_deref() else { break };
+            let handle = if target == -1 {
+                t.frame.targets.attacker_handle
+            } else {
+                api.chr_handle(slots.get(target as usize).copied().unwrap_or(0xff))
+            };
+            let p = api.chr_point(handle, 0x10);
+            let end = [p[0], p[1], p[2], 1.0];
+            let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+            let pitch = dy.atan2((dz * dz + dx * dx).sqrt());
+            let turn = wrap(4.712_389 - dz.atan2(dx));
+            let dist =
+                ((start[1] - end[1]).powi(2) + (start[0] - end[0]).powi(2) + (start[2] - end[2]).powi(2))
+                    .sqrt();
+            let frames = (dist / self.file_f32(0x1000_d494)) as i32;
+            let frames = if frames < 0 { 1 } else { frames };
+            if variant == 0 {
+                self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            }
+            let k = self.reel_part(t, h, record, scale, 0, None);
+            t.frame.parts[k].turn = [pitch, turn, 0.0];
+            throws.push(Throw {
+                start,
+                end,
+                turn: [pitch, turn],
+                left: frames,
+                frames,
+                ribbon_left: if variant == 0 { 0x10 } else { 0 },
+                target,
+                number: n,
+                part: Some(k),
+            });
+            t.frame.tasks.add(0, Job::ReelThrow(n));
+        }
+        let g = self.reels(od);
+        g.thrown = throws.len();
+        g.landed = 0;
+        g.throws = throws;
+        if let Some(api) = h.api.as_deref_mut() {
+            let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+            api.hide_effect(weapon, true);
+            api.chr_transparency(weapon, 0.0, 1);
+        }
+    }
+
+    /// 10003e40 (a throw, each frame): its frames down; the ball from the start to the end by them, its sparks
+    /// and copies, its part there; at 0 it lands (10003d30) and its part is freed; variant 0 then runs its
+    /// ribbon down at the end, the others are done (+0x5c0c up).
+    pub(super) fn reel_throw(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Free };
+        let g = self.reels(&mut od);
+        let variant = g.variant;
+        let Some(th) = g.throws.get_mut(n) else {
+            t.overdrive = Some(od);
+            return TaskEnd::Free;
+        };
+        if th.left > 0 {
+            th.left -= 1;
+        }
+        if th.left < 0 {
+            if th.ribbon_left < 1 {
+                g.landed += 1;
+                t.overdrive = Some(od);
+                return TaskEnd::Free;
+            }
+            th.ribbon_left -= 1;
+        } else {
+            let k = th.left as f32 / th.frames as f32;
+            let r = 1.0 - k;
+            let at = [
+                th.end[0] * r + th.start[0] * k,
+                th.end[1] * r + th.start[1] * k,
+                th.end[2] * r + th.start[2] * k,
+                1.0,
+            ];
+            let (left, part) = (th.left, th.part);
+            self.ball_sparks(&mut od, h, at);
+            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            if let Some(p) = part {
+                t.frame.parts[p].offset = at;
+            }
+            if left == 0 {
+                let th = self.reels(&mut od).throws[n];
+                self.ball_lands(t, h, &th, variant);
+                if let Some(p) = part {
+                    self.free_sdk_part(&mut t.frame, h, p);
+                }
+                let g = self.reels(&mut od);
+                if variant != 0 {
+                    g.landed += 1;
+                    t.overdrive = Some(od);
+                    return TaskEnd::Free;
+                }
+                g.throws[n].left -= 1;
+            }
+        }
+        t.overdrive = Some(od);
+        TaskEnd::Keep
+    }
+
+    /// 10003d30: the hit part [1000eec8] (0.2) at the throw's end, pitched and turned as it, its value the
+    /// target's slot (the actor's for −1) whose hits land on its first frame (1000ab90); the first throw's sound
+    /// there ([1000efc0] of the reels' OEF2, 0x100); the pad's vibration (channel 7, OEF2 kind 9 entry 1).
+    fn ball_lands(&mut self, t: &mut Toolkit, h: &mut Host, th: &Throw, variant: u32) {
+        let record = self.space.u32(HIT_PARTS + variant * 4);
+        let scale = self.file_f32(0x1000_d45c);
+        let slot = if th.target == -1 {
+            t.frame.targets.attacker
+        } else {
+            t.frame.targets.slots.get(th.target as usize).copied().unwrap_or(0xff)
+        };
+        let k = self.reel_part(t, h, record, scale, 0, Some(Callback::TargetHits));
+        let p = &mut t.frame.parts[k];
+        p.offset = th.end;
+        p.turn[0] = th.turn[0];
+        p.turn[1] = th.turn[1];
+        p.value = u32::from(slot);
+        let at = p.offset;
+        let sound = (th.number == 0).then(|| {
+            let n = self.space.u32(HIT_SOUNDS + variant * 4);
+            super::sdk::EffectSound::of(&self.space, super::relocate::oef2_get(&self.space, REEL_OEF2, 6, n))
+        });
+        let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
+        let bytes = super::sdk::vibration_bytes(&self.space, table, 1);
+        if let Some(api) = h.api.as_deref_mut() {
+            if let Some(sound) = sound {
+                api.sound_play(sound, at, 0x100);
+            }
+            api.vibration(7, 1, bytes);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +1189,38 @@ mod tests {
             };
         }
         assert_eq!(e.space.u32(SETS + 3 * 4), 3);
+    }
+
+    /// The ball attacks' script (1000e090) names only ported functions.
+    #[test]
+    fn the_ball_attack_script_names_ported_functions() {
+        use super::super::overdrives::Overdrive;
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let file = vfs.read("FFX/magic_0565.dll").unwrap();
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(565, &dll).expect("effect 0565 loads");
+        let mut pc = 0x1000_e090;
+        let mut named = 0;
+        loop {
+            let op = e.space.u16(pc);
+            pc += match op {
+                0 => 4,
+                7 | 8 => {
+                    let f = e.space.u32(pc + 4);
+                    assert!(Overdrive::Reels.handler(f).is_some(), "function {f:#x}");
+                    named += 1;
+                    8
+                }
+                13 | 50 => 12,
+                12 => break,
+                _ => panic!("opcode {op} at {pc:#x}"),
+            };
+        }
+        assert_eq!(named, 6);
+        assert_eq!(e.space.u32(GLOW_PARTS + 4), 0x12);
+        assert_eq!(e.file_f32(BALL_SCALES + 12), 0.2);
     }
 
     #[test]

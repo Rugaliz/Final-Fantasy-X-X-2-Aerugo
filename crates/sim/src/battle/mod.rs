@@ -444,6 +444,9 @@ pub struct Battle {
     /// The menu pad word's buttons newly down this frame (DAT 25d09d4's layout: 0x20 circle), for the effects'
     /// pad reads (0x4c0).
     pub pad_pressed: u32,
+    /// The main loop's frame count ([23cbbf0], +1 each frame of 820ae0), for the effects' frame reads (their
+    /// context's +0xbf0).
+    pub loop_count: u32,
     /// The records' effect programs (+0xf8c), the effect files asked for (slot, magic file; loaded at the
     /// loader's next tick), and the program calls the battle made for the host to run with the engine.
     pub programs: Vec<Option<Box<crate::ppp::driver::Effect>>>,

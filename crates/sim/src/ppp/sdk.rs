@@ -992,6 +992,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("restart_magic_camera");
         let _ = slot;
     }
+    /// The context's +0xbf0: the main loop's frame count ([23cbbf0]).
+    fn loop_count(&self) -> u32 {
+        outside_battle("loop_count");
+        0
+    }
     /// 0x4c0 (888e80): pad `pad`'s buttons newly down (the controller history's +6; 0x20 circle).
     fn pad_pressed(&self, pad: usize) -> u16 {
         outside_battle("pad_pressed");

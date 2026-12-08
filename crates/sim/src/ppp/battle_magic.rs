@@ -111,6 +111,9 @@ pub enum Job {
     PullScript,
     /// The reels' timeline (magic_0565's 10007a50).
     ReelScript,
+    /// The reels' ball trail (10003a20) and a throw of the ball (10003e40, its index in the throws).
+    ReelBallTrail,
+    ReelThrow(usize),
     PullParts,
     PullBlur(usize),
     PullZoom,
@@ -163,6 +166,11 @@ pub enum Callback {
     /// Blitz Ace's 10002d00: the part before the camera as 0673's, a tenth its size; in over its first 8
     /// frames, out by its value over 6 after frame 0x1b.
     CameraFrontFade,
+    /// The reels' 10007860, every frame: the part at the attacker's weapon's element 0 (its place, w 1).
+    WeaponPlace,
+    /// The reels' 10002f90, every frame: the part by the weapon's element 0 matrix (its rows over the weapon's
+    /// size · 1000; mode 2), at its place.
+    WeaponMatrix,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -306,7 +314,7 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
 }
 
 /// An element's world matrix with its turn freed of the model's size.
-fn element_frame(api: &dyn EffectApi, handle: u32, element: u32) -> Option<Mat> {
+pub(super) fn element_frame(api: &dyn EffectApi, handle: u32, element: u32) -> Option<Mat> {
     let mut m = mul(&api.chr_root(handle)?, &api.element_base(handle, element)?);
     let k = 1000.0 / api.data_scale(handle);
     for row in [0, 4, 8] {
@@ -508,6 +516,8 @@ impl Effect {
                 Job::HueShell => e.hue_shell(t, h),
                 Job::PullScript => e.sins_pull_script(t, h),
                 Job::ReelScript => e.reels_script(t, h),
+                Job::ReelBallTrail => e.reel_ball_trail(t, h),
+                Job::ReelThrow(n) => e.reel_throw(t, h, n),
                 Job::PullParts => e.sins_pull_parts(t, h),
                 Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
                 Job::PullZoom => e.sins_pull_zoom(t, h),
@@ -598,7 +608,9 @@ impl Effect {
             | Callback::LiftFade
             | Callback::CameraFront
             | Callback::ElementPlace { .. }
-            | Callback::CameraFrontFade => {
+            | Callback::CameraFrontFade
+            | Callback::WeaponPlace
+            | Callback::WeaponMatrix => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {

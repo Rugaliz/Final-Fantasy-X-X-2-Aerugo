@@ -4032,6 +4032,7 @@ impl Event {
                 }
                 // 891ac0 for the reels: their timer; MsSetReelResult from the reel effect.
                 battle.pad_pressed = window_pad.0;
+                battle.loop_count = self.tick as u32;
                 crate::battle::limit_windows::reel_frame(battle);
                 if let Some((slot, symbols, left, total)) = battle.commands.reel_result.take() {
                     let mut random = std::mem::take(&mut battle.random);

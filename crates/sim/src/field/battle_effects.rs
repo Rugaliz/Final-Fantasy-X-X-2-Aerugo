@@ -786,6 +786,9 @@ impl EffectApi for BattleEngine<'_> {
     fn restart_magic_camera(&mut self, slot: u8) {
         self.b.motion_requests.push(crate::battle::moves::Deferred::MagicCamera { slot, entry: 0x88 });
     }
+    fn loop_count(&self) -> u32 {
+        self.b.loop_count
+    }
     fn pad_pressed(&self, pad: usize) -> u16 {
         if pad == 0 { self.b.pad_pressed as u16 } else { 0 }
     }
