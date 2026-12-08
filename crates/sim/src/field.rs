@@ -4176,6 +4176,7 @@ impl Event {
             // 89b360 (the battle menu's draw): its scenes of layers 0 and 1 play their frame.
             if let Some(battle) = self.state.battle_state.as_mut() {
                 crate::battle::limit_windows::scenes_draw(battle);
+                crate::battle::menu::sensor::draw_step(battle);
             }
             if self.state.battle_state.is_none() {
                 effects::frame_draw(&mut self.state);

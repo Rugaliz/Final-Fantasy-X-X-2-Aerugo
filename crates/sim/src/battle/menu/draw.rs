@@ -331,6 +331,75 @@ impl Draw<'_, '_> {
         self.c.effect_ui(&list);
     }
 
+    /// 893a30: the sensor window at its x (1920 layout) and y 0xf0: the window (385 wide; 51 + 6 high and 43
+    /// more for each element row and the statuses), its title piece, the figures (right-aligned at 210 and 360,
+    /// "/" at 215; 0.6), the element rows (from 55 down, 43 apart: the frame strip, the row's label, the
+    /// elements, a cross on each element the row's bits leave out: 894b40 at the truncated place), the status
+    /// shown centred in the 380 of a row (0.78), the wheel, and the fade-in's two pieces.
+    fn sensor(&mut self, s: &super::view::SensorView) {
+        let f = self.s.font;
+        let x = s.x as f32;
+        let (wx, wy) = (hx(x), hy(240.0));
+        let rows: Vec<(usize, u8)> = s.rows.iter().copied().enumerate().filter(|&(_, b)| b != 0).collect();
+        let extra = rows.len() + usize::from(s.status.is_some());
+        let height = hy(51.0) + 6.0 + hy(43.0) * extra as f32;
+        self.whole();
+        self.net_window([wx, wy, hx(385.0), height], 0);
+        self.words_at(
+            [hx(24.0) + wx, hy(18.0) + wy, hx(61.5), hy(23.0)],
+            [0.347_656_25, 0.014_648_437_5, 0.425_781_25, 0.040_039_062],
+        );
+        f.number(self.c, s.figures[0] as i32, hx(210.0) + wx, hy(13.0) + wy, 0, 0.6);
+        f.text(self.c, &ascii("/"), [hx(215.0) + wx, hy(22.0) + wy], 0, 0.6);
+        f.number(self.c, s.figures[1] as i32, hx(360.0) + wx, hy(13.0) + wy, 0, 0.6);
+        let mut y = hy(55.0) + wy;
+        const LABELS: [[f32; 4]; 4] = [
+            [0.949_218_75, 0.041_015_625, 0.988_281_25, 0.134_765_62],
+            [0.886_718_75, 0.041_015_625, 0.925_781_25, 0.134_765_62],
+            [0.886_718_75, 0.230_468_75, 0.925_781_25, 0.324_218_75],
+            [0.886_718_75, 0.418_945_3, 0.925_781_25, 0.512_695_3],
+        ];
+        for (k, bits) in rows {
+            let frame = [1330.0 / 2048.0, 0.0, 1680.0 / 2048.0, 50.0 / 1024.0];
+            self.c.image_box(Image::BattleFrame, hx(10.0) + wx, y, hx(380.0), hy(42.0), frame, PLAIN, PLAIN);
+            let (rx0, ry0) = (wx as i32 as f32, y as i32 as f32);
+            self.part_at([hx(25.0) + rx0, hy(6.0) + ry0, hx(75.0), hy(26.0)], LABELS[k], PLAIN);
+            self.part_at(
+                [hx(125.0) + rx0, hy(2.0) + ry0, hx(225.0), hy(35.7)],
+                [0.949_218_75, 0.224_609_38, 0.988_281_25, 0.465_820_3],
+                PLAIN,
+            );
+            for (bit, at) in [(1, 125.0), (4, 188.0), (8, 251.0), (2, 316.0)] {
+                if bits & bit == 0 {
+                    self.part_at(
+                        [hx(at) + rx0, hy(4.0) + ry0, hx(32.7), hy(32.7)],
+                        [0.951_171_9, 0.543_945_3, 0.986_328_1, 0.580_078_1],
+                        PLAIN,
+                    );
+                }
+            }
+            y += hy(43.0);
+        }
+        if let Some(text) = &s.status {
+            // 895240 at the truncated x and the row's y + 2, truncated.
+            let (rx0, ry0) = (wx as i32 as f32, (f64::from(y) + 2.0) as i32 as f32);
+            let width = f.width(text, 0.78);
+            f.text(self.c, text, [(hx(380.0) - width) * 0.5 + rx0, ry0], 0, 0.78);
+        }
+        self.wheel([x - 26.0, 240.0 - 39.0]);
+        let shade = u32::from(s.alpha) << 24 | 0x80_8080;
+        self.part_at(
+            [hx(x - 73.0), hy(240.0 - 86.0), hx(477.0), hy(149.0)],
+            [0.0, 0.696_289_06, 0.464_843_75, 0.841_796_9],
+            shade,
+        );
+        self.part_at(
+            [hx(x - 4.0), hy(240.0 - 25.0), hx(83.0), hy(25.0)],
+            [0.465_820_3, 0.215_820_31, 0.563_476_56, 0.245_117_19],
+            shade,
+        );
+    }
+
     /// UI commands of the scenes and the effects, in order: texts with the menu font (9016b0), the rest on the
     /// canvas.
     fn scene_ui(&mut self, list: &[crate::ui2d::UiCommand]) {
@@ -441,6 +510,10 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
         }
         d.target_cursors();
         d.help();
+        // 893a30 after the help window.
+        if let Some(s) = &view.sensor {
+            d.sensor(s);
+        }
     }
     // 89b360: the scenes of layer 1 after the windows (over the whole screen).
     d.whole();

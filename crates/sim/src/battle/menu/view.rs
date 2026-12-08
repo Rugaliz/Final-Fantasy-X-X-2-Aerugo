@@ -86,6 +86,18 @@ pub enum Face {
     Monster,
 }
 
+/// The sensor window as drawn: its x (the slide in: 893a30's k = the time shown / 0.2 in [0, 1], x = k · 564 −
+/// 385 truncated; 179 when in), the fade-in's alpha (k · 128 rounded), the target's figures (+0x5d0, +0x594),
+/// its element rows' bytes (+0x5dd, +0x5da, +0x5db, +0x5dc), the status shown (menu_txt's second text).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorView {
+    pub x: i32,
+    pub alpha: u8,
+    pub figures: [u32; 2],
+    pub rows: [u8; 4],
+    pub status: Option<Vec<u8>>,
+}
+
 /// An overdrive window as drawn: Tidus's bar (its start and width, the zone's start and width, the cursor),
 /// Auron's buttons still to press and their first x (the script's dum217), Lulu's spells, gauge width (d70e) and
 /// stick read; the title (battle text 0x3010 / 0x3011 / 0x3012).
@@ -147,6 +159,8 @@ pub struct MenuView {
     pub notices: [Option<Vec<u8>>; 2],
     /// The open overdrive window's draw (TOBtlDraw{Tidus,Auron,Lulu}LimitWindow), while its state is 3 or 4.
     pub limit_window: Option<LimitView>,
+    /// The sensor window as drawn (893a30).
+    pub sensor: Option<SensorView>,
     /// The time limit as drawn (8955e0): its place (the script's dum201, or the reel window's) and the time shown.
     pub limit_timer: Option<([i16; 2], f32)>,
     /// The numbers and each slot's number point.
@@ -394,6 +408,26 @@ fn cursor_point(b: &Battle, slot: usize) -> [f32; 3] {
 }
 
 /// What the battle's screen shows after a frame.
+/// The sensor window's view while it shows.
+fn sensor_view(b: &Battle) -> Option<SensorView> {
+    let s = &b.menu.sensor;
+    let target = s.target.filter(|_| s.shown)?;
+    let (x, alpha) = super::sensor::slide(b.menu.clock - s.since);
+    let rec = b.records.get(usize::from(target));
+    let status = s.statuses.get(s.status_at).and_then(|&id| {
+        let tables = b.tables.as_ref()?;
+        let t = tables.menu_text.as_ref()?;
+        crate::battle::kernel_record(t, u32::from(id) & 0xfff).and_then(|k| t.text(&k, 4)).map(<[u8]>::to_vec)
+    });
+    Some(SensorView {
+        x,
+        alpha,
+        figures: [rec.u32_at(0x5d0), rec.u32_at(0x594)],
+        rows: [rec.u8_at(0x5dd), rec.u8_at(0x5da), rec.u8_at(0x5db), rec.u8_at(0x5dc)],
+        status,
+    })
+}
+
 /// 8955e0's time limit: shown while the shared timer is on (mode not 0): an overdrive window's at the script's
 /// dum201 (NkzGetLuluLimitTime), the reel window's at its place (its y 350 of 1080 while the window shows).
 fn timer_view(b: &Battle) -> Option<([i16; 2], f32)> {
@@ -538,6 +572,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         empty_slot: b.tables.as_ref().map(|t| t.rom_text(&t.menu_text, 0x1005)).unwrap_or_default(),
         notices: [b.notices.line.clone(), b.notices.title.clone()],
         limit_window: limit_view(b),
+        sensor: sensor_view(b),
         limit_timer: timer_view(b),
         numbers,
         number_points: points,

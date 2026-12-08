@@ -6,6 +6,7 @@
 //! [`draw`].
 
 pub mod draw;
+pub mod sensor;
 pub mod turn_list;
 pub mod view;
 
@@ -178,6 +179,8 @@ pub struct BattleMenu {
     /// SndPlayClick plays nothing while Auto Battle runs a battle (886ba0).
     silent: bool,
     /// The turn of the marker over the character's head.
+    /// The sensor window (891480's state).
+    pub sensor: sensor::Sensor,
     pub marker_turn: f32,
     /// The target the battle was last told of.
     told_targets: Option<u32>,
@@ -211,6 +214,7 @@ impl Default for BattleMenu {
             memory: memory::Memory::default(),
             sounds: Vec::new(),
             silent: false,
+            sensor: Default::default(),
             marker_turn: 0.0,
             told_targets: None,
             ready: None,
@@ -612,6 +616,9 @@ pub fn frame(b: &mut Battle, save: &mut [u8], held: u16, pressed: u16, seconds: 
         gather(b);
         b.menu.turn_list.step();
     }
+    // 891480 (after the help window's control in 89ae20).
+    let now = b.menu.clock;
+    sensor::frame(b, now);
     b.menu.pad.clear_presses();
 }
 
