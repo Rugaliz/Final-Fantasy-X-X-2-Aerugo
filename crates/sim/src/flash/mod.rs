@@ -31,6 +31,8 @@ pub struct Movie {
     pub path: String,
     pub swf: Swf,
     sizes: std::collections::HashMap<u16, (u32, u32)>,
+    /// The library's linkage names by character.
+    class_names: std::collections::HashMap<u16, String>,
 }
 
 impl Movie {
@@ -43,7 +45,13 @@ impl Movie {
                 _ => None,
             })
             .collect();
-        Arc::new(Movie { path: path.to_owned(), swf, sizes })
+        let class_names = swf.classes.iter().map(|(n, &id)| (id, n.clone())).collect();
+        Arc::new(Movie { path: path.to_owned(), swf, sizes, class_names })
+    }
+
+    /// A character's class (its linkage name), if the library names it.
+    pub fn class_name(&self, id: u16) -> Option<&str> {
+        self.class_names.get(&id).map(String::as_str)
     }
 
     /// A class's character (the library's linkage names).
@@ -91,10 +99,12 @@ pub enum FrameAction {
     StopHidden,
     GotoPlay(String),
     ChildPlay(String),
+    /// mouseEnabled = on.
+    MouseEnabled(bool),
 }
 
 /// The frame scripts of the screens' buttons' clips (escButtonMC / escButtonShortMC): each phase's run stops at its
-/// end, the press runs into its down phase, the release back to up (the mouse never hovers: it is not used).
+/// end, the press runs into its down phase, the release back to up.
 pub fn button_actions() -> Vec<(usize, FrameAction)> {
     vec![
         (4, FrameAction::Stop),
@@ -110,6 +120,47 @@ pub fn button_actions() -> Vec<(usize, FrameAction)> {
         (59, FrameAction::Stop),
         (74, FrameAction::GotoPlay("_DisabledUp".into())),
     ]
+}
+
+/// components.Button's phase (Button.as PHASE_*: the second part of its clip's label).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Phase {
+    #[default]
+    Up,
+    UpToDown,
+    Down,
+    DownToUp,
+    Over,
+}
+
+/// components.Button's own variables, kept on its clip: its focus (_isFocus), its state (selected, disabled:
+/// STATE_*) and phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ButtonVars {
+    pub focused: bool,
+    pub selected: bool,
+    pub disabled: bool,
+    pub phase: Phase,
+}
+
+impl ButtonVars {
+    /// "_" + getStateLabel + getPhaseLabel (a disabled selection shows "Over").
+    pub fn label(self) -> String {
+        let state = match (self.selected, self.disabled) {
+            (_, true) => "Disabled",
+            (true, false) => "Selected",
+            (false, false) => "",
+        };
+        let phase = match self.phase {
+            _ if self.selected && self.disabled => "Over",
+            Phase::Up => "Up",
+            Phase::UpToDown => "UpToDown",
+            Phase::Down => "Down",
+            Phase::DownToUp => "DownToUp",
+            Phase::Over => "Over",
+        };
+        format!("_{state}{phase}")
+    }
 }
 
 /// A display object: a character placed (or a script's empty container), its children by depth.
@@ -136,6 +187,12 @@ pub struct Node {
     pub ratio: u16,
     /// The filters placed on it (their ids: 0 drop shadow, 2 glow, …), not drawn yet.
     pub filters: Vec<u8>,
+    /// InteractiveObject.mouseEnabled and DisplayObjectContainer.mouseChildren (both on unless a script turns them
+    /// off).
+    pub mouse_enabled: bool,
+    pub mouse_children: bool,
+    /// A components.Button's variables (unused on other clips).
+    pub button: ButtonVars,
 }
 
 impl Node {
@@ -157,6 +214,9 @@ impl Node {
             is_mask: false,
             ratio: 0,
             filters: Vec::new(),
+            mouse_enabled: true,
+            mouse_children: true,
+            button: ButtonVars::default(),
         }
     }
 
@@ -311,6 +371,7 @@ impl Node {
                         c.goto(movie, 0, true);
                     }
                 }
+                FrameAction::MouseEnabled(on) => self.mouse_enabled = on,
             }
         }
     }
@@ -524,6 +585,180 @@ impl Node {
             canvas.finish();
             canvas.set_window_scissor();
         }
+    }
+}
+
+/// A mouse pick: an object hit (its path), passed up to the parent, or nothing.
+enum Pick {
+    Hit(Vec<usize>),
+    Propagate,
+    Miss,
+}
+
+/// The mouse on a movie: Flash's hit tests.
+impl Node {
+    /// A descendant by its places among its parents' children (a path from [`Node::mouse_target`]).
+    pub fn at(&self, path: &[usize]) -> Option<&Node> {
+        let mut n = self;
+        for &k in path {
+            n = n.children.get(k)?;
+        }
+        Some(n)
+    }
+
+    pub fn at_mut(&mut self, path: &[usize]) -> Option<&mut Node> {
+        let mut n = self;
+        for &k in path {
+            n = n.children.get_mut(k)?;
+        }
+        Some(n)
+    }
+
+    /// The matrix from the descendant at `path` to the stage (this node standing for the stage's root: its own
+    /// matrix the first).
+    pub fn stage_matrix(&self, path: &[usize]) -> Option<Matrix> {
+        let mut m = self.matrix;
+        let mut n = self;
+        for &k in path {
+            n = n.children.get(k)?;
+            m = m.then(&n.matrix);
+        }
+        Some(m)
+    }
+
+    /// A stage point (twips) in the descendant's own space, in pixels (its mouseX / mouseY).
+    pub fn local_mouse(&self, path: &[usize], p: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, y] = self.stage_matrix(path)?.inverse()?.apply(p);
+        Some([x / 20.0, y / 20.0])
+    }
+
+    /// hitTestPoint(x, y) without the shape flag: whether the stage point (twips) is inside the descendant's
+    /// bounds on the stage.
+    pub fn hit_test_bounds(&self, movie: &Movie, path: &[usize], p: [f32; 2]) -> bool {
+        let (Some(n), Some(m)) = (self.at(path), self.stage_matrix(path)) else { return false };
+        let Some([x0, y0, x1, y1]) = n.bounds(movie) else { return false };
+        let pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(|q| m.apply(q));
+        let (xs, ys) = (pts.map(|q| q[0]), pts.map(|q| q[1]));
+        let min = |v: [f32; 4]| v.iter().copied().fold(f32::MAX, f32::min);
+        let max = |v: [f32; 4]| v.iter().copied().fold(f32::MIN, f32::max);
+        p[0] >= min(xs) && p[0] <= max(xs) && p[1] >= min(ys) && p[1] <= max(ys)
+    }
+
+    /// The object a mouse event goes to at stage point `p` (twips), this node standing for the stage's root: its
+    /// path of child places, none when nothing takes it (Flash's AVM2 mouse pick, as Ruffle has it).
+    pub fn mouse_target(&self, movie: &Movie, p: [f32; 2]) -> Option<Vec<usize>> {
+        match self.pick(movie, &Matrix::IDENTITY, p) {
+            Pick::Hit(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// A sprite or a script's container (Flash's InteractiveObjects the screens draw).
+    fn interactive(&self, movie: &Movie) -> bool {
+        match self.character {
+            None => true,
+            Some(id) => movie.swf.sprite(id).is_some(),
+        }
+    }
+
+    /// This object taking a hit itself: when its mouseEnabled is on, else passed to its parent.
+    fn own_pick(&self) -> Pick {
+        if self.mouse_enabled { Pick::Hit(Vec::new()) } else { Pick::Propagate }
+    }
+
+    /// A child's pick seen from this object (combine_with_parent): a hit stays the child's while this object's
+    /// mouseChildren is on, else it is this object's; a pick passed up is this object's.
+    fn combine(&self, k: usize, child: Pick) -> Pick {
+        match child {
+            Pick::Hit(mut path) if self.mouse_children => {
+                path.insert(0, k);
+                Pick::Hit(path)
+            }
+            Pick::Hit(_) | Pick::Propagate => self.own_pick(),
+            Pick::Miss => Pick::Miss,
+        }
+    }
+
+    /// The mouse pick under this node (`m` the parent's matrix): hidden objects and masks miss; the interactive
+    /// children from the top, then the shapes; a hit ends it, a pick passed up is kept while the ones below are
+    /// tried; then the object's own drawing.
+    fn pick(&self, movie: &Movie, m: &Matrix, p: [f32; 2]) -> Pick {
+        if !self.visible || self.is_mask || self.clip_depth > 0 {
+            return Pick::Miss;
+        }
+        let m = m.then(&self.matrix);
+        let masked_out = |c: &Node| {
+            self.children
+                .iter()
+                .find(|o| o.clip_depth > 0 && o.depth < c.depth && c.depth <= o.clip_depth)
+                .or_else(|| c.mask.as_deref().and_then(|n| self.child(n)))
+                .is_some_and(|o| !o.covers(movie, &m, p))
+        };
+        let mut passed = false;
+        for (k, c) in self.children.iter().enumerate().rev() {
+            if !c.interactive(movie) || masked_out(c) {
+                continue;
+            }
+            match c.pick(movie, &m, p) {
+                hit @ Pick::Hit(_) => return self.combine(k, hit),
+                Pick::Propagate => passed = true,
+                Pick::Miss => {}
+            }
+        }
+        for c in self.children.iter().rev() {
+            if c.interactive(movie) || !c.visible || c.is_mask || c.clip_depth > 0 || masked_out(c) {
+                continue;
+            }
+            if c.covers(movie, &m, p) {
+                match self.own_pick() {
+                    hit @ Pick::Hit(_) => return hit,
+                    _ => passed = true,
+                }
+            }
+        }
+        if passed {
+            return self.own_pick();
+        }
+        if self.own_shape_hit(movie, &m, p) {
+            return self.own_pick();
+        }
+        Pick::Miss
+    }
+
+    /// Whether a mask's shapes (itself and its children, shown or not) cover the point.
+    fn covers(&self, movie: &Movie, m: &Matrix, p: [f32; 2]) -> bool {
+        let m = m.then(&self.matrix);
+        self.own_shape_hit(movie, &m, p) || self.children.iter().any(|c| c.covers(movie, &m, p))
+    }
+
+    /// Whether this node's own shape (through `m`, its own matrix included) holds the point: some fill's outlines
+    /// wind around it (the outlines' strokes are not in the shapes read).
+    fn own_shape_hit(&self, movie: &Movie, m: &Matrix, p: [f32; 2]) -> bool {
+        let Some(s) = self.shape(movie) else { return false };
+        let Some([x, y]) = m.inverse().map(|i| i.apply(p)) else { return false };
+        let r = s.bounds;
+        if x < r.x_min as f32 || x > r.x_max as f32 || y < r.y_min as f32 || y > r.y_max as f32 {
+            return false;
+        }
+        let mut fills: Vec<usize> = s.polygons.iter().map(|q| q.fill).collect();
+        fills.sort_unstable();
+        fills.dedup();
+        fills.into_iter().any(|fill| {
+            let mut winding = 0;
+            for q in s.polygons.iter().filter(|q| q.fill == fill) {
+                let pts = &q.points;
+                for k in 0..pts.len() {
+                    let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                    if (a[1] <= y) != (b[1] <= y) {
+                        let cross = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                        if cross > x {
+                            winding += if b[1] > a[1] { 1 } else { -1 };
+                        }
+                    }
+                }
+            }
+            winding != 0
+        })
     }
 }
 

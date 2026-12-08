@@ -2,7 +2,7 @@
 //! SpinnerListItem rows) — and the video page built on them: addVideoPageItem, checkVideoConfirm, onConfirmKey,
 //! checkMutualMSAAHDAO. Trace: re/spec/escmenu.md ("Video page").
 
-use super::{Btn, ButtonState, Call, EscView, page, scripts};
+use super::{Btn, Call, EscView, focus_button, page, scripts};
 use crate::flash::list::{ListBox, Paddings, Parts};
 use crate::flash::{Movie, Node};
 
@@ -41,7 +41,7 @@ pub(super) struct SpinRow {
 }
 
 /// A drop-down row's focus as it shows (SpinnerListItem: its highlight).
-fn drop_looks(_: &Movie, n: &mut Node, on: bool) {
+pub(super) fn drop_looks(_: &Movie, n: &mut Node, on: bool) {
     if let Some(h) = n.child_mut("selectionHighlightMC") {
         h.visible = on;
     }
@@ -63,7 +63,10 @@ impl EscView {
         let text = self.spins[k].data.get(self.spins[k].index).cloned().unwrap_or_default();
         let Some(path) = self.row_path(p, &id) else { return };
         let mut node = match self.root.path_mut(&format!("{path}.displayValue")) {
-            Some(n) => std::mem::replace(n, Node::empty("")),
+            Some(n) => {
+                let name = n.name.clone();
+                std::mem::replace(n, Node::empty(&name))
+            }
             None => return,
         };
         self.set_holder_text(&mut node, &text, None, None);
@@ -169,11 +172,10 @@ impl EscView {
     /// The open list's button shown focused or not.
     fn open_button(&mut self, p: u32, id: &str, on: bool) {
         let m = self.movie();
-        let label = ButtonState { focused: on, selected: on, disabled: false }.label();
         if let Some(path) = self.row_path(p, id)
-            && let Some(b) = self.root.path_mut(&format!("{path}.openListButton.theButton"))
+            && let Some(b) = self.root.path_mut(&format!("{path}.openListButton"))
         {
-            b.goto_label(&m, label, true);
+            focus_button(&m, b, on);
         }
     }
 
@@ -443,9 +445,8 @@ pub(super) fn video_looks(m: &Movie, n: &mut Node, on: bool) {
     if !on && let Some(body) = n.child_mut("body") {
         body.visible = false;
         body.set_y(DROP_SHUT_Y);
-        let label = ButtonState::default().label();
-        if let Some(b) = n.path_mut("openListButton.theButton") {
-            b.goto_label(m, label, true);
+        if let Some(b) = n.child_mut("openListButton") {
+            focus_button(m, b, false);
         }
     }
 }

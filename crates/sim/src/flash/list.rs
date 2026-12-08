@@ -400,6 +400,57 @@ impl ListBox {
         }
     }
 
+    /// The scroll bar's thumb (its y and height in pixels).
+    fn thumb(&self, root: &Node, m: &Movie) -> (f32, f32) {
+        root.path(&format!("{}.theScrollbar.theThumb", self.path))
+            .map_or((0.0, 0.0), |t| (t.y(), t.height(m)))
+    }
+
+    /// Scrollbar.GetPercentShownByThumb.
+    fn percent_shown_by_thumb(&self, root: &Node, m: &Movie) -> f32 {
+        let (y, h) = self.thumb(root, m);
+        (y - ARROW_HEIGHT) / (self.scrollbox_height - h - 2.0 * ARROW_HEIGHT)
+    }
+
+    /// List.SetWindow(percent): the scroll at that share of what does not show.
+    pub fn set_window(&mut self, root: &mut Node, p: f32) {
+        let before = self.start_padding;
+        self.start_padding = -(p * (self.total_height(0, 0) - self.display_height));
+        if self.start_padding != before {
+            self.realize_positions(root);
+        }
+    }
+
+    /// Scrollbar.ClickArrow (the wheel): a third of the thumb's share on, down or up.
+    pub fn click_arrow(&mut self, root: &mut Node, m: &Movie, down: bool) {
+        let p = self.percent_shown_by_thumb(root, m);
+        let (_, h) = self.thumb(root, m);
+        let step = h / (self.scrollbox_height - (h - 2.0 * ARROW_HEIGHT)) / 3.0;
+        let to = if down { p + step } else { p - step }.clamp(0.0, 1.0);
+        self.set_window(root, to);
+        self.set_thumb(root, m, to);
+    }
+
+    /// Scrollbar.updateKeyDown (an arrow held): the window to the thumb, then a tenth on, down or up.
+    pub fn arrow_step(&mut self, root: &mut Node, m: &Movie, down: bool) {
+        let p = self.percent_shown_by_thumb(root, m);
+        self.set_window(root, p);
+        let to = if down { (p + 0.1).min(1.0) } else { (p - 0.1).max(0.0) };
+        self.set_window(root, to);
+        self.set_thumb(root, m, to);
+    }
+
+    /// Scrollbar.onUpdate (the thumb dragged): the thumb at `y` (kept between the arrows), the window to it.
+    pub fn drag_thumb(&mut self, root: &mut Node, m: &Movie, y: f32) {
+        let (_, h) = self.thumb(root, m);
+        let y = y.max(ARROW_HEIGHT).min(self.scrollbox_height - ARROW_HEIGHT - h);
+        if let Some(t) = root.path_mut(&format!("{}.theScrollbar.theThumb", self.path)) {
+            t.set_y(y);
+        }
+        let p = self.percent_shown_by_thumb(root, m);
+        self.set_window(root, p);
+    }
+
     /// Scrollbar.SetThumbAtPercent.
     fn set_thumb(&mut self, root: &mut Node, m: &Movie, p: f32) {
         let p = if p.is_nan() { 0.0 } else { p.clamp(0.0, 1.0) };

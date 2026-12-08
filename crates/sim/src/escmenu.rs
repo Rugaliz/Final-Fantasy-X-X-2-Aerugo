@@ -85,6 +85,11 @@ pub struct EscInput {
     pub pad_down: Vec<u8>,
     /// The key numbers held now (0–0x7f, the remaster's: [`crate::traced_tables::KEY_NAMES`]).
     pub keys_down: Vec<u8>,
+    /// The mouse on the HD screen (1920 × 1080; none off the picture), its button held, the wheel's notches
+    /// turned since (each > 0 away from the user).
+    pub mouse: Option<[f32; 2]>,
+    pub mouse_down: bool,
+    pub wheel: Vec<f32>,
 }
 
 /// What the menu reads of the game.
@@ -417,9 +422,8 @@ impl EscMenu {
         v.set_key_binding_page(&keyboard, &controller);
         v.set_control_bar(&bar[0], &bar[1], &bar[2]);
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
-        log::error!(
-            "GAP: the Esc menu's mouse (setMouseVisible, its cursor clip and mouse input) is not ported"
-        );
+        // (The texts' set-up ends with setMouseVisible(1): the movie's cursor, the system's hidden.)
+        v.set_mouse_visible(true);
     }
 
     /// Whether the menu is up (63da80: shown, or opening): the game is frozen meanwhile.
@@ -551,6 +555,16 @@ impl EscMenu {
                         self.stick = 0;
                     }
                 }
+            }
+        }
+        // The mouse, while the movie shows (Iggy's mouse events, before its frame).
+        if self.shown {
+            if let Some([x, y]) = input.mouse {
+                self.view.mouse_move(x, y);
+            }
+            self.view.mouse_button(input.mouse_down);
+            for &d in &input.wheel {
+                self.view.mouse_wheel(d);
             }
         }
         self.clicked = false;
@@ -888,6 +902,73 @@ mod tests {
         };
         frame(m, bit, 0);
         frame(m, 0, bit);
+    }
+
+    fn open_menu() -> Option<(EscMenu, EscGame)> {
+        let inst = aerugo_vfs::install_from_env()?;
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = crate::flash::escmenu::PATH;
+        let swf = aerugo_formats::swf::Swf::parse(&vfs.read(path).unwrap()).unwrap();
+        let lockit: Vec<String> = crate::main_menu::tables::lockit(&vfs, aerugo_vfs::Language::English)
+            .iter()
+            .map(|l| String::from_utf8_lossy(l).into_owned())
+            .collect();
+        let mut m = EscMenu::new(
+            Movie::new(path, swf),
+            1,
+            lockit,
+            vec![0, 0, 0, 0, 0, 100, 100, 100, 100],
+            Vec::new(),
+        )
+        .unwrap();
+        let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        for _ in 0..20 {
+            m.frame(EscInput::default(), &game, 33.0);
+        }
+        Some((m, game))
+    }
+
+    /// Frames with the mouse at the middle of `path` (its button down or not).
+    fn mouse_at(m: &mut EscMenu, game: &EscGame, path: &str, down: bool) {
+        let at = m.view.hd_middle(path).unwrap_or_else(|| panic!("no clip {path}"));
+        m.frame(EscInput { mouse: Some(at), mouse_down: down, ..EscInput::default() }, game, 33.0);
+    }
+
+    fn click_at(m: &mut EscMenu, game: &EscGame, path: &str) {
+        mouse_at(m, game, path, false);
+        mouse_at(m, game, path, true);
+        mouse_at(m, game, path, false);
+        for _ in 0..15 {
+            mouse_at(m, game, path, false);
+        }
+    }
+
+    #[test]
+    fn the_mouse_moves_the_focus_and_clicks_open_pages() {
+        let Some((mut m, game)) = open_menu() else { return };
+        assert!(m.view.hides_system_cursor());
+        mouse_at(&mut m, &game, "escScreen.homePage.body.systemSetting", false);
+        assert_eq!(m.view.focus_state(), (crate::flash::escmenu::page::HOME, 11, false));
+        click_at(&mut m, &game, "escScreen.homePage.body.systemSetting");
+        assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
+        click_at(&mut m, &game, "escScreen.sysSettingPage.body.audio");
+        assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::AUDIO);
+        // Over a row: the list's focus; a press on its left arrow lowers the bar (its setting's call).
+        let rows = "escScreen.audioPage.body.itemList.theitems";
+        let ids = m.view.list_state(crate::flash::escmenu::page::AUDIO).unwrap().0;
+        let id = ids.get(1).unwrap_or_else(|| panic!("audio rows {ids:?}")).clone();
+        mouse_at(&mut m, &game, &format!("{rows}.item_{id}"), false);
+        assert_eq!(m.view.list_state(crate::flash::escmenu::page::AUDIO).unwrap().1, Some(id.clone()));
+        m.asks.clear();
+        click_at(&mut m, &game, &format!("{rows}.item_{id}.leftArrow"));
+        assert!(m.asks.iter().any(|a| matches!(a, EscAsk::Setting(..))), "{:?}", m.asks);
+        // Over the control bar's Cancel: the bar has the focus; a click goes back.
+        mouse_at(&mut m, &game, "escScreen.controlBar.body.cancel", false);
+        assert!(m.view.focus_state().2);
+        click_at(&mut m, &game, "escScreen.controlBar.body.cancel");
+        assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
     }
 
     #[test]

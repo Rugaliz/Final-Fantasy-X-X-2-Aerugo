@@ -13,9 +13,10 @@ use aerugo_formats::swf::{ColorTransform, Matrix};
 use super::list::{ListBox, Paddings, Parts};
 
 mod keys;
+mod mouse;
 mod spin;
 use super::text::{Align, TextField, set_text};
-use super::{FrameAction, Movie, Node};
+use super::{ButtonVars, FrameAction, Movie, Node, Phase};
 use crate::ui2d::Canvas;
 use keys::KeyRow;
 use spin::{SpinRow, video_looks};
@@ -165,24 +166,22 @@ impl Btn {
     }
 }
 
-/// Button's state (its clip's label: "_" + state + phase).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct ButtonState {
-    focused: bool,
-    disabled: bool,
-    selected: bool,
+/// Button.realize: its clip to its state's label ("_" + state + phase).
+fn realize_button(m: &Movie, b: &mut Node) {
+    let label = b.button.label();
+    if let Some(clip) = b.child_mut("theButton") {
+        clip.goto_label(m, &label, true);
+    }
 }
 
-impl ButtonState {
-    fn label(self) -> &'static str {
-        match (self.selected, self.disabled) {
-            (false, false) => "_Up",
-            (true, false) => "_SelectedUp",
-            // (A disabled selection shows "Over": getPhaseLabel.)
-            (true, true) => "_DisabledOver",
-            (false, true) => "_DisabledUp",
-        }
+/// Button.onReceiveFocus (select: the phase kept) / onLoseFocus (deselect: the phase back to up).
+fn focus_button(m: &Movie, b: &mut Node, on: bool) {
+    b.button.focused = on;
+    b.button.selected = on;
+    if !on {
+        b.button.phase = Phase::Up;
     }
+    realize_button(m, b);
 }
 
 /// The pages built on lists (realizeSubTitle's currentList).
@@ -268,9 +267,8 @@ fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
             if let Some(h) = n.child_mut("selectionHighlightMC") {
                 h.visible = on;
             }
-            let label = ButtonState { focused: on, selected: on, disabled: false }.label();
-            if let Some(b) = n.path_mut("displayButton.theButton") {
-                b.goto_label(m, label, true);
+            if let Some(b) = n.child_mut("displayButton") {
+                focus_button(m, b, on);
             }
         },
         _ => |_, _, _| {},
@@ -315,19 +313,94 @@ fn scripts(movie: &Movie, n: &mut Node) {
         "Menus_X_fla.controllerPage_15",
     ];
     if twelve.iter().any(|c| is(c)) {
-        // Shown at frame 7 (stop), hidden at 12 (stop, invisible).
-        n.actions = vec![(6, FrameAction::Stop), (11, FrameAction::StopHidden)];
+        // Shown at frame 7 (stop), hidden at 12 (stop, invisible); the mouse on it only while it stands.
+        n.actions = vec![
+            (0, FrameAction::MouseEnabled(false)),
+            (6, FrameAction::Stop),
+            (6, FrameAction::MouseEnabled(true)),
+            (7, FrameAction::MouseEnabled(false)),
+            (11, FrameAction::StopHidden),
+        ];
     } else if lists.iter().any(|c| is(c)) {
         // The list pages: shown at frame 5 (stop), hidden at 8 (stop, invisible).
-        n.actions = vec![(4, FrameAction::Stop), (7, FrameAction::StopHidden)];
+        n.actions = vec![
+            (0, FrameAction::MouseEnabled(false)),
+            (4, FrameAction::Stop),
+            (4, FrameAction::MouseEnabled(true)),
+            (5, FrameAction::MouseEnabled(false)),
+            (7, FrameAction::StopHidden),
+        ];
     } else if is("Menus_X_fla.escButtonMC_26") || is("Menus_X_fla.escButtonShortMC_12") {
         n.actions = super::button_actions();
     }
     if n.frame == 0 && n.actions.iter().any(|(f, _)| *f == 0) {
         n.goto(movie, 0, n.playing);
     }
+    mouse_flags(movie, n);
     for c in &mut n.children {
         scripts(movie, c);
+    }
+}
+
+/// The mouse settings the classes' constructors and onLoaded make (mouseEnabled / mouseChildren off): Button its
+/// text and clip; the rows their labels and values (and the key rows their highlights); Scrollbar its thumb.
+fn mouse_flags(movie: &Movie, n: &mut Node) {
+    let class = n.character.and_then(|id| movie.class_name(id)).unwrap_or("");
+    let mut off = |path: &str, enabled: bool| {
+        if let Some(c) = n.path_mut(path) {
+            c.mouse_children = false;
+            if !enabled {
+                c.mouse_enabled = false;
+            }
+        }
+    };
+    match class {
+        "escButton" | "escButtonShort" | "listButton" | "ArrowButtonL" | "ArrowButtonR"
+        | "scrollBarDownArrow" | "scrollbarUpArrow" | "escBindingButton" => {
+            off("textfield", false);
+            off("theButton", false);
+        }
+        "spinnerListItem" => off("displayValue", true),
+        "spinner" | "spinnerWithList" => {
+            off("displayLabel", true);
+            off("displayValue", true);
+        }
+        "spinnerWithBar" => {
+            off("displayLabel", false);
+            off("displayValue", false);
+        }
+        "spinnerButton" => off("displayLabel", true),
+        "specialFeatureItem" => {
+            for p in ["title.textField", "howToActive.textField", "tip1.textField", "tip2.textField"] {
+                off(p, false);
+            }
+        }
+        "keyboardBindingItem" | "controllerBindingItem" => {
+            off("displayLabel", false);
+            off("selectionHighlightMC", false);
+        }
+        "ScrollBar" => off("theThumb", false),
+        // Main(): the cursor clip; EscPage.onLoaded: the help line, the sub-title, the pages' own sub-titles.
+        "mainscreen" => {
+            if let Some(c) = n.child_mut("mouse") {
+                c.mouse_enabled = false;
+            }
+        }
+        "EscScreen" => {
+            off("textInform", true);
+            off("subTitleMC", false);
+            for p in [
+                "videoPage.body.subTitle",
+                "keyboardPage.body.subTitle",
+                "keyboardPage.body.subTitle2",
+                "keyboardPage.body.subTitle3",
+                "controllerPage.body.subTitle",
+                "controllerPage.body.subTitle2",
+            ] {
+                off(p, false);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -341,7 +414,6 @@ pub struct EscView {
     state: u32,
     current_selection: i32,
     control_bar_selected: bool,
-    buttons: Vec<ButtonState>,
     /// setSubTitle: the system setting's, special features', change parameters' and key bindings' titles.
     titles: [String; 4],
     sub_title: String,
@@ -369,6 +441,8 @@ pub struct EscView {
     drop_current: Option<(u32, String)>,
     msaa_hdao: (bool, String, String),
     next_frame: Vec<Call>,
+    /// The mouse ([`mouse`]).
+    mouse: mouse::Mouse,
     /// What the movie asked of the game since last taken.
     pub calls: Vec<Call>,
 }
@@ -398,7 +472,6 @@ impl EscView {
             state: page::HOME,
             current_selection: 0,
             control_bar_selected: false,
-            buttons: vec![ButtonState::default(); BUTTONS.len()],
             titles: Default::default(),
             sub_title: String::new(),
             last_call: 0,
@@ -418,6 +491,7 @@ impl EscView {
             drop_current: None,
             msaa_hdao: (false, String::new(), String::new()),
             next_frame: Vec::new(),
+            mouse: mouse::Mouse::default(),
             calls: Vec::new(),
         };
         // Main(): the mouse, the screen and the pop-ups hidden.
@@ -600,9 +674,10 @@ impl EscView {
             return;
         };
         let l = std::mem::take(&mut self.lists[row.0].1);
-        if let Some(mut node) =
-            l.row_node(&mut self.root, row.1).map(|n| std::mem::replace(n, Node::empty("")))
-        {
+        if let Some(mut node) = l.row_node(&mut self.root, row.1).map(|n| {
+            let name = n.name.clone();
+            std::mem::replace(n, Node::empty(&name))
+        }) {
             self.show_bar_value(&mut node, &v.to_string(), v);
             if let Some(n) = l.row_node(&mut self.root, row.1) {
                 *n = node;
@@ -761,8 +836,8 @@ impl EscView {
         }
     }
 
-    fn button(&self, b: Btn) -> ButtonState {
-        self.buttons[b as usize]
+    fn button(&self, b: Btn) -> ButtonVars {
+        self.root.path(b.path()).map(|n| n.button).unwrap_or_default()
     }
 
     fn button_visible(&self, b: Btn) -> bool {
@@ -775,12 +850,11 @@ impl EscView {
         }
     }
 
-    /// Button.realize: its clip to the state's label.
+    /// Button.realize.
     fn realize(&mut self, b: Btn) {
         let m = self.movie();
-        let label = self.button(b).label();
-        if let Some(clip) = self.root.path_mut(b.path()).and_then(|n| n.child_mut("theButton")) {
-            clip.goto_label(&m, label, true);
+        if let Some(n) = self.root.path_mut(b.path()) {
+            realize_button(&m, n);
         }
     }
 
@@ -792,24 +866,27 @@ impl EscView {
     }
 
     fn focus(&mut self, b: Btn) {
-        let s = &mut self.buttons[b as usize];
-        s.focused = true;
-        s.selected = true;
-        self.realize(b);
+        let m = self.movie();
+        if let Some(n) = self.root.path_mut(b.path()) {
+            focus_button(&m, n, true);
+        }
     }
 
     fn unfocus(&mut self, b: Btn) {
-        let s = &mut self.buttons[b as usize];
-        s.focused = false;
-        s.selected = false;
-        self.realize(b);
+        let m = self.movie();
+        if let Some(n) = self.root.path_mut(b.path()) {
+            focus_button(&m, n, false);
+        }
     }
 
+    /// disable / enable (the state only; the phase kept).
     fn set_disabled(&mut self, b: Btn, disabled: bool) {
-        let s = &mut self.buttons[b as usize];
-        s.disabled = disabled;
-        s.selected = false;
-        self.realize(b);
+        let m = self.movie();
+        if let Some(n) = self.root.path_mut(b.path()) {
+            n.button.disabled = disabled;
+            n.button.selected = false;
+            realize_button(&m, n);
+        }
     }
 
     fn play(&mut self, path: &str, label: &str) {
@@ -1104,7 +1181,9 @@ impl EscView {
     }
 
     pub fn key_up(&mut self) {
-        self.pressed = None;
+        if self.pressed.take().is_some() {
+            self.set_current_list_mouse(true);
+        }
         // The bar row the left / right key held: its keyUp (the hold ends, keyUpCallBack: its list current
         // again).
         if let Some((p, _)) = self.focus_target.take()
@@ -1123,9 +1202,21 @@ impl EscView {
         self.hold(true);
     }
 
+    /// currentList.mouseEnabled (off while a direction is held).
+    fn set_current_list_mouse(&mut self, on: bool) {
+        let path = match self.drop_row() {
+            Some(k) => self.spins[k].drop_down.as_ref().map(|l| l.path.clone()),
+            None => self.current.and_then(|p| self.list(p)).map(|l| l.path.clone()),
+        };
+        if let Some(n) = path.and_then(|p| self.root.path_mut(&p)) {
+            n.mouse_enabled = on;
+        }
+    }
+
     fn hold(&mut self, next: bool) {
         if self.pressed.is_none() {
             self.pressed = Some(next);
+            self.set_current_list_mouse(false);
             self.delay_from = self.clock_ms;
             // (_upDownUpdateTimer = 0: getTimer() counts from the app's start, so the first step is never held
             // back.)
@@ -1620,6 +1711,7 @@ impl EscView {
         {
             self.bar_step(&h);
         }
+        self.mouse_frame();
         let m = self.movie();
         self.root.advance(&m);
     }

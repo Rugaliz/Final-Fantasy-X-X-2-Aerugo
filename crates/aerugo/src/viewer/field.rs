@@ -151,6 +151,8 @@ pub struct FieldView {
     pub esc_modes: Vec<(u32, u32)>,
     setting_changes: Vec<(usize, i32)>,
     esc_held_before: u32,
+    /// The mouse on the HD screen (1920 × 1080) as the last frame's picture placed it (none off it).
+    esc_pointer: Option<[f32; 2]>,
     /// `AERUGO_ESC`: Escape pressed at these seconds of wall time (runs with nobody at the keyboard), and the time
     /// looked at last.
     esc_script: Vec<f32>,
@@ -429,6 +431,7 @@ impl FieldView {
             esc_modes: Vec::new(),
             setting_changes: Vec::new(),
             esc_held_before: 0,
+            esc_pointer: None,
             esc_script: std::env::var("AERUGO_ESC")
                 .unwrap_or_default()
                 .split(',')
@@ -967,6 +970,7 @@ impl FieldView {
         audio: Option<&AudioOutput>,
         esc_pressed: bool,
         held: u32,
+        (mouse_down, wheel): (bool, Vec<f32>),
         ms: f64,
     ) {
         let Some(menu) = &mut self.esc_menu else {
@@ -997,6 +1001,9 @@ impl FieldView {
             stick: [self.pad.left[0], -self.pad.left[1]],
             pad_down: self.pad.held_numbers(),
             keys_down: crate::keys::numbers_held(&self.keys),
+            mouse: self.esc_pointer,
+            mouse_down,
+            wheel,
         };
         menu.frame(input, &game, ms);
         self.pause_menu = menu.is_up();
@@ -1229,7 +1236,18 @@ impl FieldView {
             let esc_pressed = escape && self.opening.is_none();
             let held = keys_word | self.pad.buttons;
             let ms = self.last.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-            self.esc_menu_frame(vfs, audio, esc_pressed, held, ms);
+            let mouse = ui.input(|i| {
+                let wheel = i
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => Some(delta.y.signum()),
+                        _ => None,
+                    })
+                    .collect::<Vec<f32>>();
+                (i.pointer.primary_down(), wheel)
+            });
+            self.esc_menu_frame(vfs, audio, esc_pressed, held, mouse, ms);
         }
         let (stick, confirm_now, alt_now, cancel_now) = if self.pause_menu {
             ([0.0, 0.0], false, false, false)
@@ -1935,6 +1953,22 @@ impl FieldView {
             }
         };
         let response = ui.add(egui::Image::new((id, size)).sense(egui::Sense::click_and_drag()));
+        // The mouse on the 2D layer's 16:9 frame, in HD units (the Esc menu's stage covers it).
+        let area = centred_16_9(px);
+        self.esc_pointer = ui.input(|i| i.pointer.hover_pos()).map(|p| {
+            let o = (p - response.rect.min) * ppp;
+            let margin = [(px.0 - area.0) as f32 / 2.0, (px.1 - area.1) as f32 / 2.0];
+            [(o.x - margin[0]) * 1920.0 / area.0 as f32, (o.y - margin[1]) * 1080.0 / area.1 as f32]
+        });
+        // While the Esc menu shows its own cursor the system's is hidden (Mouse.hide).
+        if response.hovered()
+            && self
+                .esc_menu
+                .as_ref()
+                .is_some_and(|m| m.is_up() && m.view.shown() && m.view.hides_system_cursor())
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
         self.orbit.handle(ui, &response);
         // The step's snapshot: the draw reads the scene's settings and the bodies from it, not from the game's
         // state.

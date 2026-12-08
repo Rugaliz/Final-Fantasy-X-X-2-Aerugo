@@ -3,7 +3,7 @@
 //! game then takes the next key: setKeyBinding), a key set is taken off the other rows that had it. Trace:
 //! re/spec/escmenu.md ("Keyboard page").
 
-use super::{ButtonState, Call, EscView, page, scripts};
+use super::{Call, EscView, focus_button, page, scripts};
 use crate::flash::Node;
 use crate::flash::text::{Align, set_text};
 
@@ -37,7 +37,7 @@ impl EscView {
     }
 
     /// A binding button's text (Button.setText) and look (focused or not; setColor's filters are not drawn).
-    fn key_button(&mut self, k: usize, right: bool, text: Option<&str>, focused: Option<bool>) {
+    pub(super) fn key_button(&mut self, k: usize, right: bool, text: Option<&str>, focused: Option<bool>) {
         let Some(path) = self.key_row_path(k) else { return };
         let name = if right { "displayButton2" } else { "displayButton" };
         let m = self.movie();
@@ -47,11 +47,10 @@ impl EscView {
                 set_text(&m, t, &f, text);
             }
         }
-        if let Some(on) = focused {
-            let label = ButtonState { focused: on, selected: on, disabled: false }.label();
-            if let Some(b) = self.root.path_mut(&format!("{path}.{name}.theButton")) {
-                b.goto_label(&m, label, true);
-            }
+        if let Some(on) = focused
+            && let Some(b) = self.root.path_mut(&format!("{path}.{name}"))
+        {
+            focus_button(&m, b, on);
         }
     }
 
