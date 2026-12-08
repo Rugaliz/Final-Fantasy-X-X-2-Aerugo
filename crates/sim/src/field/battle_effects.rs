@@ -734,6 +734,36 @@ impl EffectApi for BattleEngine<'_> {
     fn formation_special(&self) -> bool {
         self.b.special()
     }
+    fn effect_body(&mut self, model: u16) -> u32 {
+        let data = self.st.battle_model_data(model);
+        let slot = crate::battle::bodies::allocate_effect_body(self.b, model, data);
+        log::trace!("battle effect: body {slot:#x} of model {model:#x} (its ET status entry, op_et_monster_init, is not made)");
+        slot as u32 + 1
+    }
+    fn chr_attach(&mut self, child: u32, parent: u32, key: u32) {
+        let Some(c) = child.checked_sub(1) else { return };
+        let p = parent.checked_sub(1).map(|p| p as usize);
+        crate::battle::bodies::chr_attach(self.b, c as usize, p, key);
+    }
+    fn blitz_partner(&self) -> i32 {
+        use crate::battle::records::Fields;
+        let save = &self.globals[0];
+        let mut best = (-1i32, -1i32);
+        for s in 0..7usize {
+            let rec = self.b.records.get(s);
+            if rec.u8_at(0x590) >> 1 & 1 == 0 || !crate::battle::setup::save_joined(save, s) {
+                continue;
+            }
+            if rec.u8_at(0xdcc) != 0 || rec.u8_at(0xdce) != 0 {
+                continue;
+            }
+            let affection = save.get(0x2c + s * 4..0x30 + s * 4).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            if (!self.b.special() || s == 6) && best.1 < affection {
+                best = (s as i32, affection);
+            }
+        }
+        best.0
+    }
     fn chosen(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0xdda) != 0

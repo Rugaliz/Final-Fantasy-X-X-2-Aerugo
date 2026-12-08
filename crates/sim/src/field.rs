@@ -1022,6 +1022,21 @@ pub struct GuideMap {
 }
 
 impl FieldState {
+    /// A battle body's model data (read once): its block, joints, motion lists, relations, own effect data, parts
+    /// and option points.
+    pub(crate) fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
+        self.model_data(model);
+        crate::battle::bodies::ModelData {
+            block: self.model_blocks.get(&model).copied().flatten().unwrap_or_default(),
+            joints: self.model_joints.get(&model).copied().unwrap_or(0),
+            lists: self.model_motion_lists_all.get(&model).cloned().flatten(),
+            relations: self.model_relations.get(&model).cloned().unwrap_or_default(),
+            effect: self.model_effects.get(&model).cloned().flatten(),
+            parts: self.model_parts.get(&model).copied().unwrap_or(0),
+            optpos: self.model_optpos.get(&model).cloned().flatten(),
+        }
+    }
+
     /// The guide map (the field's mini-map, [193bf80] +4) for a native that works on it. Aerugo never builds it:
     /// rcbgGuideNew and the remaster's DrawMiniMap are not ported, so each such native is a loud GAP until then.
     pub(crate) fn guide_map_for(&mut self, native: &str) -> Option<&mut GuideMap> {
@@ -4715,16 +4730,7 @@ impl Event {
     }
 
     fn battle_model_data(&mut self, model: u16) -> crate::battle::bodies::ModelData {
-        self.state.model_data(model);
-        crate::battle::bodies::ModelData {
-            block: self.state.model_blocks.get(&model).copied().flatten().unwrap_or_default(),
-            joints: self.state.model_joints.get(&model).copied().unwrap_or(0),
-            lists: self.state.model_motion_lists_all.get(&model).cloned().flatten(),
-            relations: self.state.model_relations.get(&model).cloned().unwrap_or_default(),
-            effect: self.state.model_effects.get(&model).cloned().flatten(),
-            parts: self.state.model_parts.get(&model).copied().unwrap_or(0),
-            optpos: self.state.model_optpos.get(&model).cloned().flatten(),
-        }
+        self.state.battle_model_data(model)
     }
 
     /// The read cue's motion file (kind 2): `resident<set>.mgrp` of the battle model, read when the record reads

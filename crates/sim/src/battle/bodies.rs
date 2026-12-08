@@ -689,6 +689,36 @@ fn body_setup(b: &mut Battle, slot: usize) {
     set_shadow_part(b, slot, 2, 0xff);
 }
 
+/// Ch_Allocate from an effect (0x0, then its motion group 0x68 and the clip bit off, 0x28): a body of `model` that
+/// no record holds, kept after the records' slots (the draw and the frame take every body). Its slot.
+pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usize {
+    if b.bodies.slots.len() < r::SLOTS {
+        b.bodies.slots.resize(r::SLOTS, None);
+    }
+    let slot = b.bodies.slots.len();
+    let player = Player::new(data.joints);
+    let mut chr = crate::chr::Chr::allocate(model, data.block);
+    // Ch_EnClip(handle, 0): +0x194 bit 11 off.
+    let f = chr.u32(crate::chr::FLAGS);
+    chr.set_u32(crate::chr::FLAGS, f & !0x800);
+    b.bodies.slots.push(Some(Body {
+        model,
+        chr,
+        data,
+        player,
+        joints: None,
+        frame: None,
+        org: None,
+        part_alpha: Vec::new(),
+        part_hidden: Vec::new(),
+        cloth: None,
+        cloth_draw: None,
+        cloth_reset: false,
+        point_light: Default::default(),
+    }));
+    slot
+}
+
 /// MsBtlChrRegist: a record without a body gets one for `model` (Ch_Allocate) and its battle slot (+0x18c,
 /// TkChSetBattleChrNum); its height (7ab300); a new body (or one with +0x506) is put at its battle place
 /// (82b480: all of it, moved, its triangle looked up afresh) and starts over there (MsSetChrPosReset); the motion

@@ -921,6 +921,25 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("battle_facing");
         Default::default()
     }
+    /// 0x0 Ch_Allocate(model) with 0x68 (its motion group) and 0x28 Ch_EnClip(·, 0): a body of the effect's own
+    /// (Blitz Ace's ball); its handle (0: none).
+    fn effect_body(&mut self, model: u16) -> u32 {
+        outside_battle("effect_body");
+        let _ = model;
+        0
+    }
+    /// 0x9e0 chr_attach(child, parent, key): a body hung on another's option point `key` (parent 0: on nothing).
+    fn chr_attach(&mut self, child: u32, parent: u32, key: u32) {
+        outside_battle("chr_attach");
+        let _ = (child, parent, key);
+    }
+    /// 0x9cc (7b7d00): Blitz Ace's partner: of party slots 0–6 in the battle's party (+0x590 bit 1), joined, not
+    /// out (+0xdcc, +0xdce), with the formation not special or slot 6, the one with the most affection (save
+    /// +0x2c + slot · 4); −1 none.
+    fn blitz_partner(&self) -> i32 {
+        outside_battle("blitz_partner");
+        -1
+    }
     /// 7821e0: the formation's special flag (DAT 112c9ce).
     fn formation_special(&self) -> bool {
         outside_battle("formation_special");
