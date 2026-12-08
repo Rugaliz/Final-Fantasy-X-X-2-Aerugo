@@ -1767,6 +1767,8 @@ impl FieldState {
             }
             if ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0) {
                 crate::chr::height_step(ch, level, top);
+                // The moving draw values (transparency, shade, …), as for every body (833281).
+                crate::battle::bodies::step_values(ch);
             }
             self.actors[i].pos = ch.pos();
         }

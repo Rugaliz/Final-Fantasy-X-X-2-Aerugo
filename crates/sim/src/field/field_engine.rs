@@ -306,9 +306,6 @@ impl EffectApi for FieldEngine<'_> {
         if let Some(c) = self.body_mut(handle) {
             crate::battle::bodies::move_value(c, 0x354, to, frames);
         }
-        log::error!(
-            "GAP: field bodies' moving values (+0x354 transparency, 82b990) are not stepped by the field"
-        );
     }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
         if let Some(c) = self.body_mut(handle) {

@@ -258,9 +258,10 @@ pub fn cue_weapons(b: &mut Battle, save: &[u8], slot: usize, mask: u32) {
     }
 }
 
-/// The bodies' moving draw values (the engine's value, target, frames): the shade, its colour, its id's and the
-/// transparency.
-const MOVING: [u32; 6] = [0x360, 0x330, 0x33c, 0x348, 0x36c, TRANSPARENCY];
+/// The bodies' moving draw values (value, target, frames; seven from +0x330, Ch_Anim's 833281 loop): among them the
+/// shade (+0x360), its colour, its id's and the transparency (+0x354).
+const MOVING: u32 = 0x330;
+const MOVING_COUNT: u32 = 7;
 const TRANSPARENCY: u32 = 0x354;
 
 /// 82b990: a moving value to `target` over `frames` (at once with none).
@@ -272,14 +273,23 @@ pub fn move_value(c: &mut crate::chr::Chr, at: u32, target: f32, frames: i32) {
     }
 }
 
-/// A frame of the moving values.
-fn step_values(c: &mut crate::chr::Chr) {
-    for at in MOVING {
-        let left = c.u32(at + 8) as i32;
-        if left > 0 {
-            let v = c.f32(at) + (c.f32(at + 4) - c.f32(at)) / left as f32;
+/// A frame of the moving values (Ch_Anim, for every body in use and not held: Ch_MotionApply 836020 on each): a value
+/// not at its target moves a frame's share of the way (its frames as an integer), or there at once with none left;
+/// the frames count down while not 0.
+pub(crate) fn step_values(c: &mut crate::chr::Chr) {
+    for k in 0..MOVING_COUNT {
+        let at = MOVING + k * 0xc;
+        let (value, target, frames) = (c.f32(at), c.f32(at + 4), c.u32(at + 8));
+        if target != value {
+            let v = if f32::from_bits(frames) == 0.0 {
+                target
+            } else {
+                (target - value) / frames as i32 as f32 + value
+            };
             c.set_f32(at, v);
-            c.set_u32(at + 8, (left - 1) as u32);
+        }
+        if f32::from_bits(frames) != 0.0 {
+            c.set_u32(at + 8, (frames as i32).wrapping_sub(1) as u32);
         }
     }
 }
@@ -1568,4 +1578,28 @@ pub fn option_element_matrix(body: &Body, key: u32) -> Option<crate::chr::elemen
         crate::chr::elements::element_matrix(&f.world, &f.elems, e, element_listed(body, e))
             .unwrap_or(f.world),
     )
+}
+
+#[cfg(test)]
+mod moving_tests {
+    use super::*;
+
+    #[test]
+    fn moving_values_step_as_ch_motion_apply() {
+        let mut c = crate::chr::Chr::allocate(1, Default::default());
+        // The transparency 1 → 0 over 4 frames: a quarter, a third of the rest, …; the last frame lands on it.
+        c.set_f32(TRANSPARENCY, 1.0);
+        move_value(&mut c, TRANSPARENCY, 0.0, 4);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            step_values(&mut c);
+            seen.push((c.f32(TRANSPARENCY), c.u32(TRANSPARENCY + 8)));
+        }
+        assert_eq!(seen, [(0.75, 3), (0.5, 2), (0.25, 1), (0.0, 0), (0.0, 0)]);
+        // With no frames left a value off its target goes there at once (+0x378, the seventh, too).
+        c.set_f32(0x378, 2.0);
+        c.set_f32(0x37c, 5.0);
+        step_values(&mut c);
+        assert_eq!(c.f32(0x378), 5.0);
+    }
 }
