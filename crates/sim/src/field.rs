@@ -1568,6 +1568,8 @@ impl FieldState {
             FieldCall::Sound(call) => sound::battle_sound(self, call),
             FieldCall::MapEffectGroup(group, v) => map_fx::set_group_flag_10(self, group, v == 0),
             FieldCall::MapEffectsOn(on) => self.map_effects_on = map_fx::EffectsOn(on),
+            FieldCall::AccumulationCurrent => self.screen.accumulation_set_current(),
+            FieldCall::Accumulation(alpha, frames) => self.screen.accumulation(alpha, frames),
             FieldCall::MotionBlur(v) => self.screen.blur(v),
             FieldCall::MapAlpha(v) => self.chr_globals.map_alpha = v,
             FieldCall::FogNear(v) => fog::set_near(self, v),

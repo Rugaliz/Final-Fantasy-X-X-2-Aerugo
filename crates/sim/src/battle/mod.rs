@@ -272,6 +272,10 @@ pub enum FieldCall {
     /// 8036(group, v): the same flag of a group's map effects. 800c(on): the map effects on or off.
     MapEffectGroup(i32, i32),
     MapEffectsOn(bool),
+    /// 4019(_): the screen accumulation takes the current picture (Sg_AccSetCurrent); 401a(alpha, frames): its
+    /// alpha ramp — the field's screen channels, as the field natives do them.
+    AccumulationCurrent,
+    Accumulation(i16, i16),
     /// 400a(v): the motion blur. 4034(v): the map's alpha byte.
     MotionBlur(i16),
     MapAlpha(u8),

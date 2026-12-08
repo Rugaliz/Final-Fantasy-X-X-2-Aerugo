@@ -245,7 +245,7 @@ impl Effect {
     // ---- The handlers. ----
 
     /// 10001990: the ball's (and the partner model's) data read (0x10 chr_data_read, 0x6c the resident motions).
-    pub(super) fn blitz_load(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host) {
+    pub(super) fn blitz_load(&mut self, od: &mut OverdriveState) {
         let b = self.blitz(od);
         log::trace!("Blitz Ace: model {BALL_MODEL:#x} and partner model {} read", b.partner_model);
     }
@@ -372,14 +372,14 @@ impl Effect {
     }
 
     /// 10002460: the zoom's place 40 under the actor's; 0x9e4 ([11a006e] bit 0: the ET machine's flag).
-    pub(super) fn blitz_drop(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host) {
+    pub(super) fn blitz_drop(&mut self, od: &mut OverdriveState) {
         let place = od.place;
         self.blitz(od).focus = [place[0], place[1] - 40.0, place[2], 1.0];
         log::trace!("Blitz Ace: 0x9e4 sets the ET machine's flag [11a006e] bit 0 (nothing ported reads it)");
     }
 
     /// 10002bf0: the partner model turned to face the kick (3π/2 less the facing plus 3π/4, wrapped).
-    pub(super) fn blitz_turn(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_turn(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let body = self.blitz(od).partner_body;
         let f = wrap(4.712_389 - wrap(od.facing + 2.356_194_5));
         log::trace!("Blitz Ace: 100043b0 before the turn (its own frame work) is not read");
@@ -389,7 +389,7 @@ impl Effect {
     }
 
     /// 10002c90: the partner's voice (its OEF2 kind-6 entry) unless 0xeac answers 1 or 2.
-    pub(super) fn blitz_voice(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_voice(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let entry = self.blitz(od).partner_entry;
         let record = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, entry);
         let sound = super::sdk::EffectSound::of(&self.space, record);
@@ -445,7 +445,7 @@ impl Effect {
     }
 
     /// 10003020: the ball let go (0x9e0 with no parent).
-    pub(super) fn blitz_release(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_release(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let ball = self.blitz(od).ball;
         if let Some(api) = h.api.as_deref_mut() {
             api.chr_attach(ball, 0, 0);
@@ -616,7 +616,7 @@ impl Effect {
     /// 100024d0 (no partner): the kick from (0, −17, 100) along a turn of the facing + 3π/4 to the actor's place
     /// moved (0, −40, −10) that way, over 45 frames; the ball held by a matrix turned that way at the actor's
     /// place.
-    pub(super) fn blitz_juggle(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_juggle(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let place = od.place;
         let turn = wrap(od.facing + 2.356_194_5);
         let from = add(place, turned(turn, [0.0, -17.0, 100.0, 0.0]));
@@ -636,7 +636,7 @@ impl Effect {
 
     /// 10002960 (each frame): the ball's place along the juggle, the held matrix rebuilt from the unit (its
     /// place row the zero point) and spun 0.9424779 a frame about X.
-    pub(super) fn blitz_juggle_frame(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_juggle_frame(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let b = self.blitz(od);
         let k = if b.flight_left < 1 {
             1.0
@@ -654,14 +654,14 @@ impl Effect {
     }
 
     /// 10002b70: the ball let go of the effect's matrix.
-    pub(super) fn blitz_juggle_end(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    pub(super) fn blitz_juggle_end(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let ball = self.blitz(od).ball;
         self.hold(od, h, ball, true, None);
     }
 
     /// 10003d90 (the input failed): the return starts where the held actor is, its height the actor's place less
     /// [1000939c] (100); the actor's pitch turned by [1000937c] (π); 20 frames.
-    pub(super) fn blitz_miss(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host) {
+    pub(super) fn blitz_miss(&mut self, od: &mut OverdriveState) {
         let lower = self.space.f32(0x1000_939c);
         let step = self.space.f32(0x1000_937c);
         let y = od.place[1];
@@ -808,26 +808,26 @@ impl Effect {
     ) {
         use BlitzStep::*;
         match s {
-            Load => self.blitz_load(t, od, h),
+            Load => self.blitz_load(od),
             Raise => self.blitz_raise(t, od, h),
             Aim => self.blitz_aim(t, od, h),
             Burst => self.blitz_burst(t, od, h),
             Glow => self.blitz_glow(t, od, h),
             Take => self.blitz_take(t, od, h),
-            Drop => self.blitz_drop(t, od, h),
-            Turn => self.blitz_turn(t, od, h),
-            Voice => self.blitz_voice(t, od, h),
+            Drop => self.blitz_drop(od),
+            Turn => self.blitz_turn(od, h),
+            Voice => self.blitz_voice(od, h),
             Catch => self.blitz_catch(t, od, h),
             Flare => self.blitz_flare(t, od, h),
-            Release => self.blitz_release(t, od, h),
+            Release => self.blitz_release(od, h),
             FreeCamera => self.blitz_free7(t, od, h),
             Kick => self.blitz_kick(t, od, h),
             Flight => self.blitz_flight(t, od, h),
             Finish => self.blitz_finish(t, od, h),
-            Juggle => self.blitz_juggle(t, od, h),
-            JuggleFrame => self.blitz_juggle_frame(t, od, h),
-            JuggleEnd => self.blitz_juggle_end(t, od, h),
-            Miss => self.blitz_miss(t, od, h),
+            Juggle => self.blitz_juggle(od, h),
+            JuggleFrame => self.blitz_juggle_frame(od, h),
+            JuggleEnd => self.blitz_juggle_end(od, h),
+            Miss => self.blitz_miss(od),
             Return => self.blitz_return(t, od, h),
             NoPartner | InputFailed => {}
         }

@@ -2036,7 +2036,7 @@ impl Effect {
             // 49: a file function's test; true → jump.
             49 => {
                 let f = word(self, 1);
-                if self.overdrive_test(t, od, h, f) { word(self, 2) } else { pc + 0xc }
+                if self.overdrive_test(od, f) { word(self, 2) } else { pc + 0xc }
             }
             // 50: a pad vibration stream (entry +8 of the OEF2 kind-9 table `arg` of the file at +4).
             50 => {
@@ -2215,7 +2215,7 @@ impl Effect {
     }
 
     /// A test function of the file (opcode 49).
-    fn overdrive_test(&mut self, _t: &mut Toolkit, od: &mut OverdriveState, _h: &mut Host, f: u32) -> bool {
+    fn overdrive_test(&self, od: &OverdriveState, f: u32) -> bool {
         match od.layout.kind.handler(f) {
             // 100063e0: the technique's limit was not reached; Blitz Ace's 10002f70: the reel window's result 0.
             Some(Handler::NoLimit | Handler::Blitz(super::blitz_ace::BlitzStep::InputFailed)) => !od.limit,

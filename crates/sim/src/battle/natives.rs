@@ -3284,6 +3284,25 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(v)
         }),
     );
+    // 4019(_) / 401a(alpha, frames): the screen accumulation's capture and alpha ramp (82bdf0 / 82bd10, the
+    // same calls as the field's); return 0.
+    n.register(
+        0x4019,
+        call(|b, c| {
+            c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::AccumulationCurrent);
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x401a,
+        call(|b, c| {
+            let frames = c.stack.pop_int() as i16;
+            let alpha = c.stack.pop_int() as i16;
+            b.field_calls.push(super::FieldCall::Accumulation(alpha, frames));
+            Value::Int(0)
+        }),
+    );
     n.register(
         0x800c,
         call(|b, c| {
