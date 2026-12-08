@@ -14,6 +14,7 @@ use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 use aerugo_script::{Natives, Phase, RequestMode, Vm};
 use aerugo_vfs::{Language, Vfs};
 
+pub mod autosave;
 pub mod battle_effects;
 pub mod blitz_shot;
 pub mod cam_natives;
@@ -532,6 +533,14 @@ pub struct Globals {
     /// The subtitles' speaker switch ([c59558]): set by msg_text from TOSetHideSubtitleFlag's table; none
     /// until then (TOInit's value: 0 for the master versions 0 and 3, else −1, which turns the table off).
     pub subtitle_names: Option<i8>,
+    /// The autosave and the save file last built.
+    pub autosave: autosave::AutoSave,
+    /// [1841c14] / [1841c20]: the menu's party list as the menu last built it (8a8f40 at each menu's start, its
+    /// changes while the menu is up); the save files' headers list it.
+    pub menu_party: Vec<u8>,
+    /// [c322a8]: the texture video playing (643aa0: its number, the next byte its kind; 0xffff none). Texture videos
+    /// are not ported, so it stays none.
+    pub texture_video: u16,
 }
 
 impl Default for Globals {
@@ -546,6 +555,9 @@ impl Default for Globals {
             reveal_speed: [2.0; 2],
             save_counter: 0,
             subtitle_names: None,
+            autosave: autosave::AutoSave::default(),
+            menu_party: Vec::new(),
+            texture_video: 0xffff,
         }
     }
 }
@@ -1291,6 +1303,8 @@ pub struct FieldState {
     pub map_change: Option<map_change::MapChange>,
     /// The remaster's loading screen comes up for the next scene.
     pub next_loading_screen: bool,
+    /// The autosave written this frame (ffx_000's bytes) for the host to write; the chocobo comes up with it.
+    pub autosave_file: Option<Vec<u8>>,
     /// A map change asked for the software reset (not ported: reported).
     pub soft_reset: bool,
     /// Character ids in the three party slots (from the save image, refreshed every tick).
@@ -1471,8 +1485,8 @@ impl World for FieldState {
         self.worker_engine_step(w, level)
     }
 
-    fn worker_will_run(&mut self, w: usize, _kind: u8, _level: u8) {
-        self.worker_pre_run(w);
+    fn worker_will_run(&mut self, w: usize, _kind: u8, _level: u8, save: &mut [u8]) {
+        self.worker_pre_run(w, save);
     }
 
     // A worker runs with +0x34 bit 2 or +0x36 bit 6 set, or while no battle is requested or running
@@ -3718,6 +3732,31 @@ impl Event {
         st.sound.event_starts(&mut st.voice, &self.vm.memory.script, save28, first);
     }
 
+    /// TK:Init Scene's end (88e070) for the event the save names: the way back, the music and the autosave's copy.
+    fn scene_start(&mut self) {
+        let st = &mut self.state;
+        let save = &mut self.vm.memory.global[0];
+        let event = u16::from_le_bytes([save[0], save[1]]);
+        let start = autosave::SceneStart {
+            event,
+            music: st.sound.music,
+            music_volume: &st.sound.music_volume,
+            texture_video: st.globals.texture_video,
+            language_type: st.language_type.unwrap_or(0) as u8,
+            party: &st.globals.menu_party,
+        };
+        let mut autosave = std::mem::take(&mut st.globals.autosave);
+        autosave.scene_start(save, &start, &mut st.globals.save_counter);
+        st.globals.autosave = autosave;
+    }
+
+    /// A save file was loaded (648540(3)): its music is the one 0188 starts next.
+    pub fn loaded(&mut self, image: &[u8]) {
+        if let Some(m) = autosave::loaded(image, self.state.workers.sys.al_bhed_letters) {
+            self.state.sound.pending_music = m;
+        }
+    }
+
     /// The event ends: its sounds stop, and the sound driver is for the next one to take (`follow`).
     pub fn end_sounds(&mut self) -> sound::SoundState {
         self.state.sound.event_ends(&self.vm.memory.script);
@@ -3739,6 +3778,7 @@ impl Event {
             let entrance = self.vm.memory.global[0].get(ENTRANCE_INDEX).copied().unwrap_or(0);
             self.vm.enter(usize::from(entrance));
             self.start_sounds();
+            self.scene_start();
         }
         self.state.input = input;
         // The radial blur asked for last frame was drawn: BlurEffectEx::render (6c4cf0) clears its on byte (+0x28)
@@ -4071,6 +4111,9 @@ impl Event {
             if !m.open {
                 m.open = true;
                 self.state.menu_result = 0;
+                // TkMenuStart: the menu's party list for the mode (8a8f40).
+                self.state.globals.menu_party =
+                    crate::main_menu::PartyList::read_for(&self.vm.memory.global[0], m.mode).list;
                 if m.mode == 0x0001_0001 {
                     log::error!(
                         "GAP: the results module's discarding (menu mode 0x00010001, a full bag) is not ported"
@@ -4085,6 +4128,7 @@ impl Event {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::LESSON) {
                 self.lesson_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.sync_menu_party();
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::HELP) {
                 self.help_step(menu_held, (window_pad.0 & 0xffff) as u16);
             } else if self
@@ -4093,6 +4137,7 @@ impl Event {
                 .is_some_and(|m| m.mode == menu_mode::MAIN || menu_mode::is_module_alone(m.mode))
             {
                 self.main_menu_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.sync_menu_party();
             } else if self
                 .state
                 .menu
@@ -5228,6 +5273,13 @@ impl Event {
                 self.state.menu = None;
                 self.state.menu_result = 0;
             }
+        }
+    }
+
+    /// The menu's party list as the menu has it now (its formation changes and refreshes write [1841c14]).
+    fn sync_menu_party(&mut self) {
+        if let Some(m) = &self.state.main_menu {
+            self.state.globals.menu_party.clone_from(&m.party.list);
         }
     }
 

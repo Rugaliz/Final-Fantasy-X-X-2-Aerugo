@@ -292,8 +292,8 @@ impl<G: World> Host for Bound<'_, G> {
         self.game.start_signals(w, kind, level)
     }
 
-    fn worker_will_run(&mut self, w: usize, kind: u8, level: u8) {
-        self.game.worker_will_run(w, kind, level)
+    fn worker_will_run(&mut self, w: usize, kind: u8, level: u8, save: &mut [u8]) {
+        self.game.worker_will_run(w, kind, level, save)
     }
 
     fn level_started(&mut self, w: usize, level: u8) {
@@ -326,7 +326,7 @@ pub trait World {
         Vec::new()
     }
     /// Worker `w` is about to take its turn (main or setup pass).
-    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8) {}
+    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8, _save: &mut [u8]) {}
     /// A request started on a worker's level, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the worker run gate (atel_run_worker) past the worker's on bit.

@@ -136,6 +136,9 @@ pub struct FieldView {
     opening_due: bool,
     /// The pause screen's movie (made with the game screen; none when it did not read).
     pause_screen: Option<aerugo_sim::flash::pause::PauseView>,
+    /// The autosave's prompt movie (read at boot) and the prompt while it is up.
+    autosave_movie: Option<std::sync::Arc<aerugo_sim::flash::Movie>>,
+    autosave_prompt: Option<aerugo_sim::flash::autosave::AutoSavingView>,
     pause_screen_due: bool,
     /// The Esc menu (the remaster's, on the game screen) and the input word it saw last frame.
     esc_menu: Option<aerugo_sim::escmenu::EscMenu>,
@@ -411,6 +414,8 @@ impl FieldView {
             opening: None,
             opening_due: false,
             pause_screen: None,
+            autosave_movie: None,
+            autosave_prompt: None,
             pause_screen_due: true,
             esc_menu: None,
             esc_settings: Vec::new(),
@@ -567,6 +572,8 @@ impl FieldView {
             .unwrap_or_default();
         phyre.clear_scene(renderer);
         self.close(renderer, audio);
+        // PhyreScene::initScene lets the autosave's prompt go.
+        self.autosave_prompt = None;
         (self.music, self.voices, self.sfx) = (music, voices, sfx);
         self.error = None;
         let game = game_of(path);
@@ -768,6 +775,9 @@ impl FieldView {
                 });
             });
         if let Some(save) = chosen {
+            if let Some(s) = &self.session {
+                s.event().loaded(&save.image);
+            }
             // A remaster save resumes at the event its image names (+0), as game_from_steam does.
             let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
             match save.event.clone().or_else(|| self.event_path(number)) {
@@ -823,7 +833,10 @@ impl FieldView {
             Some(super::save_screen::Ended::Load(bytes)) => {
                 self.save_screen = None;
                 match SaveGame::import_steam(aerugo_formats::Game::Ffx, &bytes) {
-                    Ok(save) => self.restore(save),
+                    Ok(save) => {
+                        s.event().loaded(&save.image);
+                        self.restore(save)
+                    }
                     Err(e) => log::error!("load: the file chosen does not read: {e}"),
                 }
             }
@@ -875,7 +888,7 @@ impl FieldView {
                             ev.state.globals.save_counter = ev.state.globals.save_counter.saturating_add(1);
                             let counter = ev.state.globals.save_counter;
                             let lang = ev.state.language_type.unwrap_or(0) as u8;
-                            let bytes = ev.save().export_steam(counter, lang);
+                            let bytes = ev.save().export_steam(counter, lang, &ev.state.globals.menu_party);
                             let mut dirs = vec![aerugo_platform::saves_dir()];
                             if *save_to_original && let Some(o) = original.clone() {
                                 dirs.push(o);
@@ -1050,6 +1063,7 @@ impl FieldView {
         }
         if self.game && self.pause_screen.is_none() && std::mem::take(&mut self.pause_screen_due) {
             self.pause_screen = super::opening::pause_screen(vfs);
+            self.autosave_movie = super::opening::autosave_movie(vfs);
             self.esc_menu =
                 super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone(), self.esc_modes.clone());
         }
@@ -1364,6 +1378,19 @@ impl FieldView {
                     aerugo_sim::field::pause::Call::Off => view.shown = false,
                 }
             }
+            for _ in 0..clock_steps {
+                view.advance();
+            }
+        }
+        // The autosave the game wrote this frame: the file, then the prompt (a new one each time).
+        if let Some(s) = &self.session
+            && let Some(file) = s.event().state.autosave_file.take()
+        {
+            super::save_screen::write_autosave(&file);
+            self.autosave_prompt =
+                self.autosave_movie.clone().map(aerugo_sim::flash::autosave::AutoSavingView::new);
+        }
+        if let Some(view) = &mut self.autosave_prompt {
             for _ in 0..clock_steps {
                 view.advance();
             }
@@ -2295,6 +2322,21 @@ impl FieldView {
                         let [x, y, w, h] = c.window();
                         c.fill_box(x, y, w, h, 0x8000_0000);
                         o.draw(&mut c);
+                        s.ui.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &c,
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
+                    // The autosave's prompt.
+                    if let Some(view) = &self.autosave_prompt {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        view.draw(&mut c);
                         s.ui.draw(
                             vfs,
                             renderer,

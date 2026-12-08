@@ -196,6 +196,11 @@ pub struct PartyList {
 }
 
 impl PartyList {
+    /// 8a8f40(mode): for a mode whose kind bits are 0x10000 (the results) the list is empty.
+    pub fn read_for(save: &[u8], mode: u32) -> PartyList {
+        if mode & 0x3fff_0000 == 0x1_0000 { PartyList::default() } else { PartyList::read(save) }
+    }
+
     pub fn read(save: &[u8]) -> PartyList {
         let mut out = PartyList::default();
         let listed = |c: u8| c != 0xff && c != 7;

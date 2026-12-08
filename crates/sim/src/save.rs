@@ -59,30 +59,17 @@ fn steam_image_crc(image: &[u8]) -> u16 {
 }
 
 /// The header of a remaster save for `image` (already with its +0x2a set): the save counter (the
-/// session's, capped at 0x80000000), the menu's party list (the three active slots, then the 17 reserve
-/// slots, neither 0xff nor 7, then characters 0–6 that joined (+0x55f8 + c·0x94 bit 4) not listed yet; only the
+/// session's, capped at 0x80000000), the menu's party list as the menu last built it (`party`, [1841c14]: only the
 /// first before story 0x10; 0xff after it up to the seventh), +4 = 1, the language type, +5..+7 = the active
 /// slots (from story 0x10; 6 shows as 7 before story 300), the u32 at +0xbc, the play time word +0x3d48, the
 /// place name (+0xd4 when +0xd6 is set, else +0xe), 0x100, the leader (+0xd1), 0 (the text variant on PC), the
 /// first character's name, and the checksum.
-pub fn steam_header(image: &[u8], counter: u32, language_type: u8) -> [u8; STEAM_HEADER_SIZE] {
+pub fn steam_header(image: &[u8], counter: u32, language_type: u8, party: &[u8]) -> [u8; STEAM_HEADER_SIZE] {
     let u16_at = |a: usize| u16::from_le_bytes([image[a], image[a + 1]]);
     let mut h = [0u8; STEAM_HEADER_SIZE];
     h[0..4].copy_from_slice(&counter.min(0x8000_0000).to_le_bytes());
     let story = u16_at(0xbec);
-    let mut list = Vec::new();
-    let mut seen = 0u32;
-    for &c in &image[0x3d58..0x3d6c] {
-        if c != 0xff && c != 7 {
-            list.push(c);
-            seen |= 1 << (c & 31);
-        }
-    }
-    for i in 0..8u8 {
-        if i != 7 && image[0x55f8 + usize::from(i) * 0x94] >> 4 & 1 != 0 && seen >> i & 1 == 0 {
-            list.push(i);
-        }
-    }
+    let list = party;
     let mut n = list.len();
     if story <= 0xf && n > 1 {
         n = 1;
@@ -264,17 +251,32 @@ impl SaveGame {
 impl SaveGame {
     /// The remaster's save file for this save: the image's +0x2a set (the load
     /// resumes at the saved place), its checksum word, and the header before it.
-    pub fn export_steam(&self, counter: u32, language_type: u8) -> Vec<u8> {
-        let mut image = self.image.clone();
-        image.resize(FFX_IMAGE_SIZE, 0);
-        image[0x2a] = 1;
-        image[STEAM_CRC_AT..STEAM_CRC_LEN].fill(0);
-        let crc = steam_image_crc(&image);
-        image[STEAM_CRC_AT..STEAM_CRC_LEN].copy_from_slice(&u32::from(crc).to_le_bytes());
-        let mut out = steam_header(&image, counter, language_type).to_vec();
-        out.extend_from_slice(&image);
-        out
+    pub fn export_steam(&self, counter: u32, language_type: u8, party: &[u8]) -> Vec<u8> {
+        steam_file(&self.image, counter, language_type, party)
     }
+}
+
+/// The remaster's save file for a save image (8b3e60): the image with its +0x2a set, its checksum, the header
+/// before it (with the menu's party list `party`).
+pub fn steam_file(image: &[u8], counter: u32, language_type: u8, party: &[u8]) -> Vec<u8> {
+    let mut image = image[..image.len().min(FFX_IMAGE_SIZE)].to_vec();
+    image.resize(FFX_IMAGE_SIZE, 0);
+    image[0x2a] = 1;
+    image[STEAM_CRC_AT..STEAM_CRC_LEN].fill(0);
+    let crc = steam_image_crc(&image);
+    image[STEAM_CRC_AT..STEAM_CRC_LEN].copy_from_slice(&u32::from(crc).to_le_bytes());
+    let mut out = steam_header(&image, counter, language_type, party).to_vec();
+    out.extend_from_slice(&image);
+    out
+}
+
+/// SaveDataWriteCrc (648f20): a save file's checksum again (the image's word and the header's +0x1a).
+pub fn write_checksum(file: &mut [u8]) {
+    let Some(image) = file.get_mut(STEAM_HEADER_SIZE..STEAM_HEADER_SIZE + STEAM_CRC_LEN) else { return };
+    image[STEAM_CRC_AT..STEAM_CRC_LEN].fill(0);
+    let crc = steam_image_crc(image);
+    image[STEAM_CRC_AT..STEAM_CRC_LEN].copy_from_slice(&u32::from(crc).to_le_bytes());
+    file[0x1a..0x1c].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// Write a file through a temporary name so a crash never leaves half a save.
@@ -322,7 +324,7 @@ mod tests {
     #[test]
     fn steam_import_takes_the_image() {
         // An exported file comes back with its image; its checksum is checked.
-        let file = sample().export_steam(1, 0);
+        let file = sample().export_steam(1, 0, &[]);
         let s = SaveGame::import_steam(Game::Ffx, &file).unwrap();
         assert_eq!(s.image.len(), FFX_IMAGE_SIZE);
         assert_eq!(s.image[1], sample().image[1]);

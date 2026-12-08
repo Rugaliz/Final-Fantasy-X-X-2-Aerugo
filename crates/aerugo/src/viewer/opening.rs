@@ -56,6 +56,22 @@ pub fn pause_screen(vfs: &Vfs) -> Option<aerugo_sim::flash::pause::PauseView> {
     Some(PauseView::new(Movie::new(PATH, swf)))
 }
 
+/// The autosave prompt's movie (PhyreScene::showAutoSavingPrompt makes the prompt from it at each autosave).
+pub fn autosave_movie(vfs: &Vfs) -> Option<Arc<Movie>> {
+    use aerugo_sim::flash::autosave::PATH;
+    match vfs
+        .read(PATH)
+        .map_err(|e| e.to_string())
+        .and_then(|d| aerugo_formats::swf::Swf::parse(&d).map_err(|e| e.to_string()))
+    {
+        Ok(swf) => Some(Movie::new(PATH, swf)),
+        Err(e) => {
+            log::error!("GAP: the autosave prompt's movie {PATH} did not read: {e}");
+            None
+        }
+    }
+}
+
 /// The Esc menu as the game makes it at boot (FFEscMenu: its movie, its pages' texts from the LocKit).
 pub fn esc_menu(
     vfs: &Vfs,

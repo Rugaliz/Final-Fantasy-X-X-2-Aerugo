@@ -2,6 +2,7 @@
 //! screens' hand-ported ActionScript drives, and its drawing onto the 2D layer. Positions are the movie's twips;
 //! its stage (1280 × 720 for the menus, 1920 × 1080 for the opening) covers the HD screen.
 
+pub mod autosave;
 pub mod escmenu;
 pub mod list;
 pub mod opening;

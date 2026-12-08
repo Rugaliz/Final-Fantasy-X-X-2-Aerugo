@@ -1083,7 +1083,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x0144,
         Native::result(|g, c| {
             let frames = c.stack.pop_int();
-            g.pos_sounds.rate = if frames == 0 { 1.0 } else { (1.0 / (f64::from(frames as f32) * 0.5)) as f32 };
+            g.pos_sounds.rate =
+                if frames == 0 { 1.0 } else { (1.0 / (f64::from(frames as f32) * 0.5)) as f32 };
             let save28 = c.memory.global[0].get(0x28).copied().unwrap_or(0);
             fade_background(&mut g.sound, &c.memory.script, save28, frames, 0x7f, false);
             Value::Int(frames)

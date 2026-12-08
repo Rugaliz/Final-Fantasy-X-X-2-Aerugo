@@ -39,6 +39,13 @@ impl SaveFiles for Folder {
     }
 }
 
+/// The autosave's write into ffx_000 (6f0510; its result is not looked at).
+pub fn write_autosave(data: &[u8]) {
+    if !Folder(aerugo_platform::saves_dir()).write(aerugo_sim::field::autosave::FILE, data) {
+        log::error!("the autosave into ffx_000 did not write");
+    }
+}
+
 /// The screen while it is up.
 #[derive(Debug)]
 pub struct SaveScreen {
@@ -109,7 +116,7 @@ impl SaveScreen {
             event.state.globals.save_counter = event.state.globals.save_counter.saturating_add(1);
             let counter = event.state.globals.save_counter;
             let lang = event.state.language_type.unwrap_or(0) as u8;
-            event.save().export_steam(counter, lang)
+            event.save().export_steam(counter, lang, &event.state.globals.menu_party)
         } else {
             Vec::new()
         };

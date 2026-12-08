@@ -284,8 +284,9 @@ pub trait Host {
     fn start_signals(&mut self, _w: usize, _kind: u8, _level: u8) -> Vec<u8> {
         Vec::new()
     }
-    /// Worker `w` is about to take its turn in the frame's main or setup pass (it takes its body's place).
-    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8) {}
+    /// Worker `w` is about to take its turn in the frame's main or setup pass (it takes its body's place; the
+    /// player's records the save's place).
+    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8, _save: &mut [u8]) {}
     /// A request started on level `level` of worker `w`, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the run gate at the top of atel_run_worker, past the worker's on bit.
@@ -916,7 +917,7 @@ impl Vm {
         }
         self.tell_level_starts(host);
         if self.main_pass {
-            host.worker_will_run(w, self.workers[w].kind, self.workers[w].level);
+            host.worker_will_run(w, self.workers[w].kind, self.workers[w].level, &mut self.memory.global[0]);
         }
         // Speed: a rate below 1 skips frames.
         let worker = &mut self.workers[w];

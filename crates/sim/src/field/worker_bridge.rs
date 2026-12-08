@@ -74,12 +74,21 @@ impl FieldState {
         self.workers.list = kinds.iter().enumerate().map(|(i, &k)| Worker::setup(k, i as u16)).collect();
     }
 
-    /// Before a worker's turn: it keeps where it was, a character worker takes its body's place (and a pending
-    /// placement puts the body on the worker first), and the player's place moves on.
-    pub(super) fn worker_pre_run(&mut self, w: usize) {
+    /// Before a worker's turn (866800, for kind 1): it keeps where it was, a character worker takes its body's place
+    /// (and a pending placement puts the body on the worker first), and the player's place moves on; the player's
+    /// records the save's ground and place, and writes the autosave when one is due (graphicShowAutoSavePrompt
+    /// 869e40).
+    pub(super) fn worker_pre_run(&mut self, w: usize, save: &mut [u8]) {
         let Some(wk) = self.workers.list.get(w) else { return };
         if wk.kind == 1 && wk.chr_bound() && wk.u16(workers::PLACE) & 1 != 0 {
             let pos = wk.position();
+            let story = save.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            if wk.u16(workers::BIND_ID) == 0x20e5 && (0x5be..0x5ce).contains(&story) {
+                log::error!(
+                    "GAP: body 0x20e5's placement at story {story:#x}: 866800 drops it 0.1 unless the level's name \
+                     hash (or the previous level's) is 0x1cd6; the hash is not ported"
+                );
+            }
             self.actor(w).pos = [pos[0], pos[1] - 0.1, pos[2]];
             let wk = &mut self.workers.list[w];
             wk.set_u16(workers::PLACE, wk.u16(workers::PLACE) & 0xfffe);
@@ -104,6 +113,41 @@ impl FieldState {
             let s = &mut self.workers.sys;
             s.player_prev = s.player_pos;
             s.player_pos = [pos[0], pos[1], pos[2], 1.0];
+            // The save's ground (+0x10: the body's ground flags' bits 7–8) and place (+0xe: AtelSetSaveDicIndex
+            // with bits 11–12); without a body both by 0. With one, the autosave when due (647e10).
+            let body = self.workers.list[w].u32(workers::CHR) != 0;
+            let flags = if body {
+                self.chrs.get(w).and_then(Option::as_ref).map_or(0, |ch| ch.u32(0x828))
+            } else {
+                0
+            };
+            if let Some(b) = save.get_mut(0x10) {
+                *b = (flags >> 7 & 3) as u8;
+            }
+            let place = self.area_word(flags >> 11 & 3);
+            if let Some(b) = save.get_mut(0xe..0x10) {
+                b.copy_from_slice(&place.to_le_bytes());
+            }
+            if body && let Some(file) = self.globals.autosave.player_turn() {
+                self.autosave_file = Some(file);
+            }
+        }
+        // 869df0: a worker whose placement word asks for it (bit 2) takes its body's heading while a battle's end
+        // holds the workers, and faces along it.
+        let wk = &self.workers.list[w];
+        if wk.kind == 1
+            && wk.u16(workers::PLACE) & 4 != 0
+            && self.workers.sys.holds & workers::holds::BATTLE_END != 0
+        {
+            let heading = wk
+                .chr_bound()
+                .then(|| self.chrs.get(w).and_then(Option::as_ref).map(|ch| ch.f32(crate::chr::HEADING)))
+                .flatten();
+            let wk = &mut self.workers.list[w];
+            if let Some(h) = heading {
+                wk.set_pf(p::DIR_YAW, h);
+            }
+            wk.set_pf(p::YAW, wk.pf(p::DIR_YAW));
         }
     }
 
