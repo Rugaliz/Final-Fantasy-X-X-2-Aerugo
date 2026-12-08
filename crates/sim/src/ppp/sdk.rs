@@ -946,6 +946,48 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("blitz_partner");
         -1
     }
+    /// 0xa18 MsGetWakkaLimitReel: the reels the slot's command plays (0–3).
+    fn reel_kind(&self, slot: u8) -> i32 {
+        outside_battle("reel_kind");
+        let _ = slot;
+        0
+    }
+    /// 0xa14 (7b1910): re-command `n`'s hits, result and targets.
+    fn reel_read(&mut self, slot: u8, n: usize) -> (u8, u8, Vec<u8>) {
+        outside_battle("reel_read");
+        let _ = (slot, n);
+        (0, 0, Vec::new())
+    }
+    /// 0xca0 MsSetReelResult: the stopped symbols (three per group), the time left and the total.
+    fn reel_result(&mut self, slot: u8, symbols: [[u8; 3]; 4], left: f32, total: f32) {
+        outside_battle("reel_result");
+        let _ = (slot, symbols, left, total);
+    }
+    /// The reel window's calls (0xa20–0xa58 but 0xa28 / 0xa2c / 0xa30 / 0xa34).
+    fn reel_call(&mut self, call: crate::battle::limit_windows::ReelCall) {
+        outside_battle("reel_call");
+        let _ = call;
+    }
+    /// 0xa2c (897780): the reels' time left; 0xa30 (8977c0): "bwakk" played (shown); 0xa34 (8977e0): "bgood"
+    /// played.
+    fn reel_time_left(&self) -> f32 {
+        outside_battle("reel_time_left");
+        0.0
+    }
+    fn reel_window_ready(&self) -> bool {
+        outside_battle("reel_window_ready");
+        false
+    }
+    fn reel_good_done(&self) -> bool {
+        outside_battle("reel_good_done");
+        false
+    }
+    /// 0x4c0 (888e80): pad `pad`'s buttons newly down (the controller history's +6; 0x20 circle).
+    fn pad_pressed(&self, pad: usize) -> u16 {
+        outside_battle("pad_pressed");
+        let _ = pad;
+        0
+    }
     /// 0x600 Ch_Dispose: an effect's own body given back.
     fn free_effect_body(&mut self, handle: u32) {
         outside_battle("free_effect_body");

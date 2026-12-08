@@ -44,6 +44,10 @@ pub struct Commands {
     pub overdrive_result: Option<(i32, f32, f32)>,
     /// The overdrive input window's own state while it is open (the battle menu's).
     pub limit_window: Option<super::limit_windows::Window>,
+    /// Wakka's reel window (magic_0565's calls) and the reels' result waiting for the battle's next frame
+    /// (MsSetReelResult: the slot, the stopped symbols, the time left and the total).
+    pub reel_window: Option<super::limit_windows::ReelWindow>,
+    pub reel_result: Option<(u8, [[u8; 3]; 4], f32, f32)>,
     /// The command whose effect plays (MsMagicEffectEnd waits for it): the record and whether it happened.
     pub effect: Option<(CommandRecord, bool)>,
     /// The effect the command plays (DAT c8ec, MsEffectRead), whether an effect program's own overdrive window
@@ -74,6 +78,8 @@ impl Default for Commands {
             overdrive_window: None,
             overdrive_result: None,
             limit_window: None,
+            reel_window: None,
+            reel_result: None,
             copy_failed: false,
             held: None,
             insert_always: false,

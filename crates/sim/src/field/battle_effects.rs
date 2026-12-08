@@ -747,6 +747,33 @@ impl EffectApi for BattleEngine<'_> {
         let p = parent.checked_sub(1).map(|p| p as usize);
         crate::battle::bodies::chr_attach(self.b, c as usize, p, key);
     }
+    fn reel_kind(&self, slot: u8) -> i32 {
+        crate::battle::reels::reel_kind(self.b, slot)
+    }
+    fn reel_read(&mut self, slot: u8, n: usize) -> (u8, u8, Vec<u8>) {
+        let (hits, result) = crate::battle::reels::read_result(self.b, slot, n);
+        let rec = self.b.records.get(usize::from(slot));
+        (hits, result, rec[0xd40..0xd60].to_vec())
+    }
+    fn reel_result(&mut self, slot: u8, symbols: [[u8; 3]; 4], left: f32, total: f32) {
+        // Applied in the battle's next frame, where its hit calculation has what it needs (as MsMenuLimitSet).
+        self.b.commands.reel_result = Some((slot, symbols, left, total));
+    }
+    fn reel_call(&mut self, call: crate::battle::limit_windows::ReelCall) {
+        crate::battle::limit_windows::reel_call(self.b, call);
+    }
+    fn reel_time_left(&self) -> f32 {
+        self.b.commands.reel_window.map_or(0.0, |w| w.timer.left)
+    }
+    fn reel_window_ready(&self) -> bool {
+        self.b.commands.reel_window.is_some_and(|w| w.shown)
+    }
+    fn reel_good_done(&self) -> bool {
+        self.b.commands.reel_window.is_some_and(|w| w.good)
+    }
+    fn pad_pressed(&self, pad: usize) -> u16 {
+        if pad == 0 { self.b.pad_pressed as u16 } else { 0 }
+    }
     fn free_effect_body(&mut self, handle: u32) {
         let Some(s) = handle_slot(handle) else { return };
         crate::battle::bodies::free_effect_body(self.b, s);

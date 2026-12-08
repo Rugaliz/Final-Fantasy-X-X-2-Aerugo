@@ -4030,6 +4030,23 @@ impl Event {
                         battle.random = random;
                     }
                 }
+                // 891ac0 for the reels: their timer; MsSetReelResult from the reel effect.
+                battle.pad_pressed = window_pad.0;
+                crate::battle::limit_windows::reel_frame(battle);
+                if let Some((slot, symbols, left, total)) = battle.commands.reel_result.take() {
+                    let mut random = std::mem::take(&mut battle.random);
+                    crate::battle::effects::reel_result(
+                        battle,
+                        globals,
+                        &mut random,
+                        &percents,
+                        slot,
+                        symbols,
+                        left,
+                        total,
+                    );
+                    battle.random = random;
+                }
                 // MsSEP3Dprocess, with what the sound layer last said.
                 battle.sounds.view = self.state.cam_view.unwrap_or(crate::chr::elements::IDENTITY);
                 for s in &mut battle.sounds.list {

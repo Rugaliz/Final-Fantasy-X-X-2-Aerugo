@@ -1120,6 +1120,36 @@ fn window_or_start(b: &mut Battle, slot: usize) -> u8 {
     }
 }
 
+/// MsSetReelResult with the reel effect's symbols (the hit calculation's context as MsMenuLimitSet's).
+#[allow(clippy::too_many_arguments)]
+pub fn reel_result(
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    random: &mut crate::field::rng_streams::RngStreams,
+    percents: &[[u8; 4]],
+    slot: u8,
+    symbols: [[u8; 3]; 4],
+    left: f32,
+    total: f32,
+) {
+    let Some(tables) = b.tables.clone() else { return };
+    let mut ctx = super::hits::Context {
+        tables: &tables,
+        random,
+        debug: Default::default(),
+        guards_on: b.globals.guards_on,
+        paid_gil: 0,
+        percents,
+        special: b.special(),
+        language_type: b.language_type,
+        save: &mut globals[0],
+        drained: [0; 3],
+        landed: 0,
+        target_misses: 0,
+    };
+    super::reels::set_result(&mut ctx, b, slot, symbols, left, total);
+}
+
 /// MsMenuLimitSet with the window's result (7b0470 calls it as the window closes).
 pub fn set_result(
     b: &mut Battle,

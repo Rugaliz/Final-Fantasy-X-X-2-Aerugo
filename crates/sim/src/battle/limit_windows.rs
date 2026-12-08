@@ -313,7 +313,7 @@ pub fn frame(b: &mut Battle, input: &WindowInput) {
 
 /// 891ac0: while running, the frames count up and the time left is the total less frames / 30 (25 in the
 /// European languages, DAT 1865f00); the hundredths shown come from the master generator.
-fn tick_timer(t: &mut Timer, pal: bool, random: &mut crate::field::rng_streams::RngStreams) {
+pub(crate) fn tick_timer(t: &mut Timer, pal: bool, random: &mut crate::field::rng_streams::RngStreams) {
     if t.mode != 2 {
         return;
     }
@@ -597,4 +597,71 @@ fn lulu(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
         _ => {}
     }
     None
+}
+
+/// Wakka's reel window's menu side (the reels are magic_0565's): shown ([133c93f], "bwakk" started by 0xa40,
+/// ended by 0xa24), the shared time limit while the reels spin, its place (f780 / f782 from 0xa48), "bgood"
+/// started (0xa54). The scenes are taken as played at once (their sounds as played) like the other windows'.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReelWindow {
+    pub shown: bool,
+    pub timer: Timer,
+    pub place: (i16, i16),
+    pub good: bool,
+}
+
+/// The reel window's calls from the effect (API 0xa20–0xa58).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReelCall {
+    /// 0xa20 (890e70): the timer off (the timer sound stopped).
+    TimerOff,
+    /// 0xa24 (890f10): "bwakk" ended, not shown.
+    Close,
+    /// 0xa38 (897f00): the timer cleared, its place dum201's, off.
+    TimerReset,
+    /// 0xa3c (898230): the pad data reset, not shown.
+    Prepare,
+    /// 0xa40 (898dc0): "bwakk" started, shown.
+    Open,
+    /// 0xa44 (TOBtlSetLimitTimer): the timer set to `total` seconds.
+    SetTimer(f32),
+    /// 0xa48 (89a2d0): the timer's place.
+    TimerPlace(i16, i16),
+    /// 0xa4c / 0xa58 (89ab20 / 89aba0): the timer stopped.
+    TimerStop,
+    /// 0xa50 (TOBtlStartLimitTimer): the timer running.
+    TimerStart,
+    /// 0xa54 (89ab80): "bgood" started (the click 0x68).
+    Good,
+}
+
+/// A reel window call.
+pub fn reel_call(b: &mut Battle, call: ReelCall) {
+    let w = b.commands.reel_window.get_or_insert_with(ReelWindow::default);
+    match call {
+        ReelCall::TimerOff => w.timer.mode = 0,
+        ReelCall::Close => w.shown = false,
+        ReelCall::TimerReset => {
+            w.timer = Timer::default();
+            log::trace!("battle: the reel timer's place is the menu script's dum201");
+        }
+        ReelCall::Prepare => w.shown = false,
+        ReelCall::Open => {
+            w.shown = true;
+            w.good = false;
+        }
+        ReelCall::SetTimer(total) => w.timer.set(total),
+        ReelCall::TimerPlace(x, y) => w.place = (x, y),
+        ReelCall::TimerStop => stop_timer(&mut w.timer),
+        ReelCall::TimerStart => start_timer(&mut w.timer),
+        ReelCall::Good => w.good = true,
+    }
+}
+
+/// 891ac0's part for the reels: their timer, each menu frame.
+pub fn reel_frame(b: &mut Battle) {
+    let pal = matches!(b.language_type, Some(2..=5) | Some(18));
+    if let Some(w) = b.commands.reel_window.as_mut() {
+        tick_timer(&mut w.timer, pal, &mut b.random);
+    }
 }

@@ -42,6 +42,7 @@ pub mod overdrive;
 pub mod party;
 pub mod places;
 pub mod records;
+pub mod reels;
 pub mod script_calls;
 pub mod scripts;
 pub mod setup;
@@ -440,6 +441,9 @@ pub struct Battle {
     pub monster_numbers: [u8; 3],
     /// The random streams while the battle's frame runs (the field's, swapped in; the natives draw from them).
     pub random: crate::field::rng_streams::RngStreams,
+    /// The menu pad word's buttons newly down this frame (DAT 25d09d4's layout: 0x20 circle), for the effects'
+    /// pad reads (0x4c0).
+    pub pad_pressed: u32,
     /// The records' effect programs (+0xf8c), the effect files asked for (slot, magic file; loaded at the
     /// loader's next tick), and the program calls the battle made for the host to run with the engine.
     pub programs: Vec<Option<Box<crate::ppp::driver::Effect>>>,
