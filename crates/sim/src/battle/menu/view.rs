@@ -410,6 +410,10 @@ fn cursor_point(b: &Battle, slot: usize) -> [f32; 3] {
 /// What the battle's screen shows after a frame.
 /// The sensor window's view while it shows.
 fn sensor_view(b: &Battle) -> Option<SensorView> {
+    // (Not while Auto Battle runs: DAT 133d6e0.)
+    if b.globals.auto_battle {
+        return None;
+    }
     let s = &b.menu.sensor;
     let target = s.target.filter(|_| s.shown)?;
     let (x, alpha) = super::sensor::slide(b.menu.clock - s.since);
