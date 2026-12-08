@@ -164,6 +164,8 @@ pub struct ShadowMaps {
     /// The casters and the light matrices kept from the last change of the cascade's casters.
     pub casters: Casters,
     pub kept: Option<(LightFit, Vec<usize>)>,
+    /// Mode 4's kept light matrices (the manager's +0x2b0 block), none until the first frame saves them.
+    pub kept_two: Option<[LightFit; 2]>,
 }
 
 impl ShadowMaps {
@@ -208,6 +210,7 @@ impl ShadowMaps {
             self.cleared_for = Some(key);
             self.fresh = true;
             self.kept = None;
+            self.kept_two = None;
         }
         Some(t)
     }
@@ -876,6 +879,42 @@ impl Casters {
             .filter(|(_, c)| c.instances.iter().any(|i| box_meets_view(&(light * i.world), i.min, i.size)))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// 6c8f50: whether one of `cells`' casters, its bounds through `lvp` in texels of the inner square (the
+    /// minimum less 0.5 and the maximum plus 0.5, truncated), reaches past the line `f · inner` along y while
+    /// starting inside it; with `edges` (the kept matrices) also whether it crosses the square's left, right or
+    /// top edge.
+    pub fn reaches(&self, cells: &[usize], lvp: Mat4, f: f32, inner: f32, edges: bool) -> bool {
+        let inner64 = f64::from(inner);
+        cells.iter().filter_map(|&c| self.cells.get(c).and_then(Option::as_ref)).any(|c| {
+            let Some(first) = c.instances.first() else { return false };
+            let (mut lo, mut hi) = box_through(&(lvp * first.world), first.min, first.size);
+            for i in &c.instances[1..] {
+                let (l, h) = box_through(&(lvp * i.world), i.min, i.size);
+                for k in 0..3 {
+                    // The original keeps the second when it is not greater (the minimum) / not less (the maximum).
+                    if l[k] <= lo[k] {
+                        lo[k] = l[k];
+                    }
+                    if h[k] >= hi[k] {
+                        hi[k] = h[k];
+                    }
+                }
+            }
+            let ftol = |v: f64| v as i32;
+            let x0 = ftol(f64::from(lo[0]) * inner64 - 0.5);
+            let x1 = ftol(f64::from(hi[0]) * inner64 + 0.5);
+            let y0 = ftol(f64::from(lo[1]) * inner64 - 0.5);
+            let y1 = ftol(f64::from(hi[1]) * inner64 + 0.5);
+            if f64::from(f) * inner64 < f64::from(y1 as f32) && (y0 as f32) <= inner {
+                return true;
+            }
+            edges
+                && ((x0 < 0 && x1 >= 0)
+                    || ((x1 as f32) > inner && (x0 as f32) <= inner)
+                    || (y0 < 0 && y1 >= 0))
+        })
     }
 
     /// MainChrYPos: the main character's first instance's height when it is registered and seen, else the

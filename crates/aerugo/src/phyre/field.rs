@@ -508,18 +508,63 @@ impl FieldRenderer {
                                     mode.far,
                                     mode.fixed_box.then_some((0, 0)),
                                 );
-                                if self.reported.insert("shadow mode 4 kept".into()) {
-                                    log::error!(
-                                        "GAP: shadow mode 4: whether last frame's light matrices stay (6c8f50's four \
-                                         tests, then 6c9780) is not ported: each frame's fit is used"
-                                    );
-                                }
-                                second_lvp = fits[1].light_view_projection;
+                                // Whether last frame's matrices stay (6c9e50): the first frame, or any caster of
+                                // either cascade reaching a blend line (6c8f50: the new matrices, then the kept
+                                // ones with the map's edges), saves and uses this frame's; else 6c9780 keeps the
+                                // old ones unless a cascade's casters changed.
                                 let inner = (size - 64) as f32;
+                                let mut sets: Vec<Vec<usize>> = fits
+                                    .iter()
+                                    .map(|f| {
+                                        let mut c = casters.cascade_any(f.raw());
+                                        c.sort_unstable();
+                                        c
+                                    })
+                                    .collect();
+                                let mut either: Vec<usize> = sets.concat();
+                                either.sort_unstable();
+                                either.dedup();
+                                let lines = [mode.blend[0], 0.95];
+                                let fits = match self.shadow.kept_two {
+                                    Some(kept) => {
+                                        let fresh = (0..2).any(|i| {
+                                            casters.reaches(
+                                                &either,
+                                                fits[i].light_view_projection,
+                                                lines[i],
+                                                inner,
+                                                false,
+                                            )
+                                        }) || (0..2).any(|i| {
+                                            casters.reaches(
+                                                &either,
+                                                kept[i].light_view_projection,
+                                                lines[i],
+                                                inner,
+                                                true,
+                                            )
+                                        });
+                                        let same = (0..2).all(|i| {
+                                            let mut old = casters.cascade_any(kept[i].raw());
+                                            old.sort_unstable();
+                                            old == sets[i]
+                                        });
+                                        if fresh || !same {
+                                            self.shadow.kept_two = Some(fits);
+                                            fits
+                                        } else {
+                                            kept
+                                        }
+                                    }
+                                    None => {
+                                        self.shadow.kept_two = Some(fits);
+                                        fits
+                                    }
+                                };
+                                second_lvp = fits[1].light_view_projection;
                                 let mut cascades = Vec::new();
                                 for (i, fit) in fits.iter().enumerate() {
-                                    let mut cells = casters.cascade_any(fit.raw());
-                                    cells.sort_unstable();
+                                    let cells = std::mem::take(&mut sets[i]);
                                     let rects = casters.atlas(&cells, fit.light_view_projection, size);
                                     let keys: Vec<usize> = cells
                                         .iter()
