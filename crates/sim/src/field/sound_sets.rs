@@ -188,6 +188,8 @@ impl SoundState {
         if first {
             self.boot();
         }
+        // 8734cb: the voice volume (and pan) back to their start.
+        self.voice_volume = super::sound::VOICE_VOLUME;
         let music = start_music(script);
         if let Some((m, _)) = music {
             self.read_music(voice, m);

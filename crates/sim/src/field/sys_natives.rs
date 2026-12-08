@@ -243,7 +243,7 @@ fn party_join(g: &mut FieldState, c: &mut NativeCall, chr: u32, join: i32) {
 }
 
 pub fn register(n: &mut Natives<FieldState>) {
-    // 023d: a new game's save image, then the sound mode from its settings
+    // 023d: a new game's save image, then the sound mode from its settings (the PS2 sound processor's: see 023a)
     // and the battle data read again (which the sim keeps loaded); returns 1.
     n.register(
         0x023D,
@@ -253,10 +253,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             {
                 let lt = g.language_type.unwrap_or(0) as u8;
                 crate::new_game::save_ram_init(&t, &items, &st, &mut g.stats, &mut c.memory.global[0], lt);
-                let w = save_i32(c, crate::items::offset::TEXT_VARIANT) as u32;
-                let mode = if (w as u8 as i8) < 0 { 0 } else { 2 - i32::from(w & 1 != 0) };
-                g.sound.sound_mode = Some(mode);
-                g.sound.dolby = ((w as u8 as i8 as i32 & 0x10) >> 4) as u8;
             }
             Value::Int(1)
         }),

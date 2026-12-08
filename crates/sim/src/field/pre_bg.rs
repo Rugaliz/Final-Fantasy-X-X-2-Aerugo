@@ -270,11 +270,11 @@ pub fn scene_bias(map_id: u32) -> f32 {
 }
 
 /// How a map's picture is moved while the player has a body (it stays as it is, at 0 from the map's load, without one):
-/// 65d860's choice of +0xf9bc.
-pub fn bias(map_id: u32, map: &str, scene: usize, event: u32, story: u16) -> Bias {
+/// 65d860's choice of +0xf9bc. `music_0x25`: music 0x25 is the one 0104 last played ([1325b40]).
+pub fn bias(map_id: u32, map: &str, scene: usize, event: u32, story: u16, music_0x25: bool) -> Bias {
     match map_id {
         0x220 => Bias::Fixed(0.285),
-        0x11ee if matches!(story, 0x1e8 | 0x1ea) => Bias::Fixed(0.285),
+        0x11ee if (music_0x25 && story == 0x1c7) || matches!(story, 0x1e8 | 0x1ea) => Bias::Fixed(0.285),
         0x1e63 if story == 0x194 => Bias::Fixed(0.285),
         0x226d if event == 0x133 => Bias::Fixed(0.2),
         // (A map that starts without following begins to once its second scene is shown.)
@@ -1146,9 +1146,11 @@ mod tests {
         assert_eq!(Bias::of_player(0.0), 0.295);
         assert_eq!(Bias::of_player(-1.0), 0.035);
         assert!((Bias::of_player(-0.5) - 0.125).abs() < 1e-6);
-        assert_eq!(bias(0x1234, "znkd13", 0, 1, 0), Bias::Player);
-        assert_eq!(bias(0x1234, "znkd12", 0, 1, 0), Bias::Fixed(0.035));
-        assert_eq!(bias(0x1234, "znkd12", 1, 1, 0), Bias::Player);
+        assert_eq!(bias(0x1234, "znkd13", 0, 1, 0, false), Bias::Player);
+        assert_eq!(bias(0x1234, "znkd12", 0, 1, 0, false), Bias::Fixed(0.035));
+        assert_eq!(bias(0x1234, "znkd12", 1, 1, 0, false), Bias::Player);
+        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, true), Bias::Fixed(0.285));
+        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, false), Bias::Player);
         assert!(cropped(0x1234, false) && !cropped(0x1234, true) && cropped(0x2470, true));
     }
 

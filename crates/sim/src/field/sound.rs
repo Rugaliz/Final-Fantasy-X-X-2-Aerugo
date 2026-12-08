@@ -49,16 +49,12 @@ pub struct SoundState {
     /// Two sound switch masks (bit n: sound n on).
     pub mask_a: u32,
     pub mask_b: u32,
-    /// The positional sounds' fade rate per frame (0144).
-    pub pos_fade_rate: f32,
     /// The stream mode (1 keeps the stream on 00d7) and the stream request word.
     pub stream_mode: i32,
     pub stream_request: i32,
-    /// The voice volume (018f; voices start at it, and the debug screen shows it as V.Vol), the sound mode and
-    /// the pad's Dolby byte (+0x9d).
+    /// The voice volume ([1327134]: 018f; 0x7f at each event's set-up, 872ef0) the voice start passes on
+    /// (00d6 → 887690: sound command 0x0f's second argument while voices are on).
     pub voice_volume: u8,
-    pub sound_mode: Option<i32>,
-    pub dolby: u8,
     /// The event's sound sets (its file's +0xc), the groups of them 013d loaded (bit n: group n).
     pub(super) pack: std::sync::Arc<[u8]>,
     pub(super) groups: u8,
@@ -96,12 +92,9 @@ impl Default for SoundState {
             seq_played: 0,
             mask_a: !0,
             mask_b: !0,
-            pos_fade_rate: 0.0,
             stream_mode: 0,
             stream_request: 0,
-            voice_volume: 0,
-            sound_mode: None,
-            dolby: 0,
+            voice_volume: VOICE_VOLUME,
             pack: std::sync::Arc::from([]),
             groups: 0,
             kept: Vec::new(),
@@ -394,6 +387,11 @@ pub enum Callback {
     /// map's switch 919d70 — are not ported).
     Done,
 }
+
+/// The voice volume and pan each event starts with (872ef0: [1327134] 0x7f, [1327135] 0x3f; the pan's natives 0190 /
+/// 0191 are in no event).
+pub(super) const VOICE_VOLUME: u8 = 0x7f;
+pub(super) const VOICE_PAN: u8 = 0x3f;
 
 /// The music a battle plays unless its return mode keeps the event's, and the results screen's fanfare.
 const BATTLE_MUSIC: i32 = 0x10;
@@ -855,19 +853,18 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 023a(on): settings bit 7; the sound mode 0 with it, else 2 − settings bit 0; the pad's Dolby byte
-    // = settings bit 4; returns 1.
+    // 023a(on) (86f9e0): settings bit 7 set or cleared; returns 1. Its sound mode (887180 → SndSetSoundMode
+    // 81ea00: 0 with the bit, else 2 − settings bit 0) and the pad's Dolby byte (AtelSetDolby: +0x9d = settings
+    // bit 4) go to the PS2 sound processor's queue (SqsIopCommandSend / FFXSifCallRpc) and pad: their readers
+    // (81f210) never run in the remaster.
     n.register(
         0x023A,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let on = c.stack.pop_int() != 0;
             let Some(b) = c.memory.global[0].get_mut(0x3d0c..0x3d10) else { return Value::Int(1) };
             let mut w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             w = if on { w | 0x80 } else { w & !0x80 };
             b.copy_from_slice(&w.to_le_bytes());
-            let mode = if (w as u8 as i8) < 0 { 0 } else { 2 - i32::from(w & 1 != 0) };
-            g.sound.sound_mode = Some(mode.clamp(0, 2));
-            g.sound.dolby = ((w as u8 as i8 as i32 & 0x10) >> 4) as u8;
             Value::Int(1)
         }),
     );
@@ -1080,14 +1077,13 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(i32::from(old))
         }),
     );
-    // 0144(frames): the positional sounds' fade rate (1, or 1/(frames/2)) and the background sounds back up to
-    // full volume over the frames; returns the frames.
+    // 0144(frames) (857d40): the positional sounds' rate (877450, the same as 0143's: 1, or 1/(frames/2)) and the
+    // background sounds back up to full volume over the frames; returns the frames.
     n.register(
         0x0144,
         Native::result(|g, c| {
             let frames = c.stack.pop_int();
-            g.sound.pos_fade_rate =
-                if frames == 0 { 1.0 } else { (1.0 / (f64::from(frames as f32) * 0.5)) as f32 };
+            g.pos_sounds.rate = if frames == 0 { 1.0 } else { (1.0 / (f64::from(frames as f32) * 0.5)) as f32 };
             let save28 = c.memory.global[0].get(0x28).copied().unwrap_or(0);
             fade_background(&mut g.sound, &c.memory.script, save28, frames, 0x7f, false);
             Value::Int(frames)

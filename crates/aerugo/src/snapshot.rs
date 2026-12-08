@@ -197,7 +197,7 @@ impl Layer2dSnapshot {
                 |_| {
                     let story = image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
                     let number = u32::from(st.scene.unwrap_or(0));
-                    pre_bg::bias(st.map_id, &st.pre_bg.map, st.pre_bg.current, number, story)
+                    pre_bg::bias(st.map_id, &st.pre_bg.map, st.pre_bg.current, number, story, st.sound.music_0x25)
                 },
             ),
             prebg_animations: st.layer_animations.clone(),

@@ -278,14 +278,22 @@ pub fn register(n: &mut Natives<FieldState>) {
                 }
                 5
             }),
-            result: Some(|g, _| {
+            result: Some(|g, c| {
                 let v = g.voice.voice;
                 let event = g.scene.unwrap_or(0);
                 let vfs = g.vfs.clone();
                 g.voice.standby_pending = false;
-                // 887690 → 67a770: sound command 0x0f (the voice layer starts the voice it read; it takes
-                // nothing from the arguments).
-                g.sound.cmds.push(super::sound::SoundCmd { id: 0x0f, args: [0, 0, 0, 0] });
+                // 887690 → 67a770: sound command 0x0f (pan [1327135], the voice volume [1327134] while voices are
+                // on (TkCheckPlayVoice: settings bit 8), else 0); the voice layer starts the voice it read and takes
+                // nothing from the arguments.
+                let settings = c.memory.global[0]
+                    .get(0x3d0c..0x3d10)
+                    .map_or(0, |x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+                let volume = if settings >> 8 & 1 != 0 { i32::from(g.sound.voice_volume) } else { 0 };
+                g.sound.cmds.push(super::sound::SoundCmd {
+                    id: 0x0f,
+                    args: [i32::from(super::sound::VOICE_PAN), volume, 0, 0],
+                });
                 g.voice.playing = g.voice.length_ticks(vfs.as_ref(), event, v).max(1);
                 g.voice.status.on = g.voice.status.frames != 0;
                 let f = g.voice.sync_frames(vfs.as_ref(), v, 3);
