@@ -46,6 +46,9 @@ pub enum Overdrive {
     /// and value shifted over 80 frames, a texture shell drawn over it (in over 60 frames, out over 500), parts
     /// spawned around it every 5–10 frames, a white flash; its motion sequence (the character engine's).
     HueFade,
+    /// 0673 (znkd0900, after the battle on the highway: Sin's pull; [`super::sins_pull`]): two timelines, parts
+    /// lifted and fading, flashes, shakes, blur ramps, a radial-blur zoom, debris from the actor's body.
+    SinsPull,
     /// 0260 (slik02_00): a part before the attacker, then five shots from just before it to its first target,
     /// each trailing 64 sprites along its last 32 places, a part where each lands (the first's: every target's
     /// hits and sounds); the attacker's motion sequence; the part's sounds.
@@ -67,6 +70,8 @@ pub struct OverdriveLayout {
 /// per-frame callback).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
+    /// 0673's own ([`super::sins_pull::PullStep`]).
+    Pull(super::sins_pull::PullStep),
     /// Dragon Fang (magic_0395).
     AfterImageOn,
     WindowArm,
@@ -147,6 +152,9 @@ impl Overdrive {
     /// The handler at `addr` of the file.
     fn handler(self, addr: u32) -> Option<Handler> {
         use Handler::*;
+        if self == Overdrive::SinsPull {
+            return super::sins_pull::PullStep::of(addr).map(Pull);
+        }
         Some(match (self, addr) {
             (Overdrive::DragonFang, 0x1000_4340) => AfterImageOn,
             (Overdrive::DragonFang, 0x1000_3fc0) => WindowArm,
@@ -461,6 +469,27 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6be0, table: 0x1000_61b0, work: 0x1001_2420, work_size: 0x4_0000 },
         ),
+        673 => (
+            OverdriveLayout {
+                kind: Overdrive::SinsPull,
+                script: 0x1000_87b0,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_9c20, table: 0x1000_8148, work: 0x100e_64c0, work_size: 0x10_0000 },
+        ),
         672 => (
             OverdriveLayout {
                 kind: Overdrive::HueFade,
@@ -585,6 +614,8 @@ pub struct OverdriveState {
     pub shots: Vec<Shot>,
     /// 0672's block.
     pub hue: Option<Box<HueFade>>,
+    /// 0673's own state.
+    pub pull: Option<Box<super::sins_pull::Pull>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -870,6 +901,7 @@ impl OverdriveState {
             lights: None,
             shots: Vec::new(),
             hue: None,
+            pull: None,
         }
     }
 }
@@ -1032,6 +1064,11 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
+        if od.layout.kind == Overdrive::SinsPull {
+            self.sins_pull_set_up(t, &mut od);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::TempleLights {
             // 10004630: the timeline (register 0 set by its first opcode), the lights and their task (kind 1;
             // 100023d0), the timeline and parts task (kind 0, 100043a0).
@@ -1144,6 +1181,7 @@ impl Effect {
             Overdrive::FlintSparks
             | Overdrive::TempleLights
             | Overdrive::HueFade
+            | Overdrive::SinsPull
             | Overdrive::SalvageReturn
             | Overdrive::FadeAway
             | Overdrive::TrailShots => {}
@@ -1669,7 +1707,12 @@ impl Effect {
 
     /// The timeline's frame (10002960): opcodes while it runs; then its wait (by the frame's ticks), its callback
     /// state and its per-frame callback. True once it has ended.
-    fn step_overdrive_script(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
+    pub(super) fn step_overdrive_script(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+    ) -> bool {
         while od.script.state == ScriptState::Running {
             match self.overdrive_opcode(t, od, h) {
                 Some(pc) => od.script.pc = pc,
@@ -1895,6 +1938,23 @@ impl Effect {
                 }
                 pc + 0xc
             }
+            // 15: an OEF2's textures (0x378, 7e4830): the remaster's come from the effect's HD texture folder.
+            15 => {
+                log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
+                pc + 0xc
+            }
+            // 16: the textures' load checked (0x4e4) and let go (0x5e8): the renderer's.
+            16 => {
+                log::trace!("effect {}: its textures' release (0x4e4 / 0x5e8) is the renderer's", self.magic);
+                pc + 4
+            }
+            // 38: the motion blur (0x87c) at arg.
+            38 => {
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.blur(i32::from(arg as i16));
+                }
+                pc + 4
+            }
             // 51: the party's shown state (battle list 9).
             51 => {
                 let v = word(self, 1);
@@ -2069,6 +2129,7 @@ impl Effect {
             return;
         };
         match handler {
+            Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::AfterImageOn => {
                 if let Some(m) = h.et.as_deref_mut() {
                     od.after_image = m.weapon_afterimage(t.frame.targets.attacker_handle);
@@ -3174,6 +3235,27 @@ impl Effect {
         aim: f32,
     ) {
         match c {
+            // 0673's: `aim` is its lift there.
+            Callback::Lift => f.parts[i].origin[1] = aim,
+            Callback::CountdownFade | Callback::LiftFade => {
+                let p = &mut f.parts[i];
+                let shift = if c == Callback::LiftFade {
+                    p.origin[1] = aim;
+                    4
+                } else {
+                    6
+                };
+                p.value = p.value.wrapping_sub(1);
+                let v = p.value as i32;
+                if v < 1 << shift {
+                    if 0 < v {
+                        p.part.colour = [((v * 0x1000) >> shift) as u16; 4];
+                    } else {
+                        p.flags |= 0x4000;
+                    }
+                }
+            }
+            Callback::CameraFront => Self::camera_front(f, h, i),
             Callback::ShadeFade(frames) => {
                 let handle = f.targets.attacker_handle;
                 let actor = f.targets.actor;

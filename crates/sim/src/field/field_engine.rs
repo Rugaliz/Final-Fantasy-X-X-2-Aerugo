@@ -336,6 +336,10 @@ impl EffectApi for FieldEngine<'_> {
     fn camera_shown(&self, side: u32) -> [f32; 3] {
         self.st.cam.shown_output(side)
     }
+    fn camera_distance(&self) -> f32 {
+        let cam = &self.st.cam;
+        cam.f32(cam.screen_record + 0xc9c)
+    }
     fn camera_active(&self, record: u32) -> u32 {
         self.st.cam.active_handle(record)
     }

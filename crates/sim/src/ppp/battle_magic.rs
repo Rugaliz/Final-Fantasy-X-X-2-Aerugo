@@ -107,6 +107,11 @@ pub enum Job {
     HueParts,
     HueShell,
     HueShift,
+    /// 0673's timelines (10001300), parts and end (10001370), blur ramps (10003900) and zoom (10004410).
+    PullScript,
+    PullParts,
+    PullBlur(usize),
+    PullZoom,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -140,6 +145,14 @@ pub enum Callback {
     /// battle slot below 0x20: 0x874 MsWeaponRead, its weapons too; else its body: 0x98) and its bind effect is
     /// reset (0x834).
     ShadeFade(i32),
+    /// 0673's 10001900: the part's value down by one; under 64 its colour that many 64ths, at 0 it stops.
+    CountdownFade,
+    /// 0673's 10001b40: the part's origin y the driver's lift (work +0x5e80).
+    Lift,
+    /// 0673's 10001c70: the lift, then the value down by one; under 16 the colour that many 16ths, at 0 stopping.
+    LiftFade,
+    /// 0673's 10001610: the part 5 in front of the camera (mode 2), scaled by the screen distance.
+    CameraFront,
 }
 
 /// A light ramp (10001b90 / 10001c50): from one level to another over some frames after a delay; the scene's
@@ -483,6 +496,10 @@ impl Effect {
                 Job::HueScript => e.hue_script(t, h),
                 Job::HueParts => e.hue_parts(t, h),
                 Job::HueShell => e.hue_shell(t, h),
+                Job::PullScript => e.sins_pull_script(t, h),
+                Job::PullParts => e.sins_pull_parts(t, h),
+                Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
+                Job::PullZoom => e.sins_pull_zoom(t, h),
                 Job::HueShift => e.hue_shift(t, h),
                 Job::MotionEnd => {
                     if e.motion_end(t, h) {
@@ -564,7 +581,11 @@ impl Effect {
             | Callback::FollowTarget
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
-            | Callback::ShadeFade(_) => {
+            | Callback::ShadeFade(_)
+            | Callback::CountdownFade
+            | Callback::Lift
+            | Callback::LiftFade
+            | Callback::CameraFront => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
             Callback::GlowFade => {

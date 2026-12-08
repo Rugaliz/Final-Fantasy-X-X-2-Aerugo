@@ -23,6 +23,7 @@ pub mod rcef_files;
 pub mod rcef_layouts;
 pub mod relocate;
 pub mod sdk;
+pub mod sins_pull;
 pub mod textures;
 pub mod timeline;
 pub mod vfx;
