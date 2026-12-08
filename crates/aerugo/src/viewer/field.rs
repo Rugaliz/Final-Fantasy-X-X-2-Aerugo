@@ -129,6 +129,8 @@ pub struct FieldView {
     map_index: HashMap<Game, HashMap<i16, Vec<String>>>,
     follow_jumps: bool,
     pending_open: Option<String>,
+    /// The next open is a map change that activates the loading screen.
+    loading_screen_due: bool,
     /// An FFX event number to open (a remaster save's first word), named once the game's files are at hand.
     pending_open_number: Option<i32>,
     /// The Load Game screen's list, read when the screen opens (dropped when it closes).
@@ -423,6 +425,7 @@ impl FieldView {
             map_index: HashMap::new(),
             follow_jumps: true,
             pending_open: None,
+            loading_screen_due: false,
             pending_open_number: None,
             load_slots: None,
             save_screen: None,
@@ -1260,6 +1263,13 @@ impl FieldView {
             let started = Instant::now();
             self.open(vfs, renderer, audio, &p);
             crate::phyre::slow("an event's open", &p, started);
+            if std::mem::take(&mut self.loading_screen_due) && started.elapsed().as_secs_f32() > 1.5 {
+                log::error!(
+                    "GAP: the open of {p} took {:.2} s: the original fades its loading screen in after 1.5 s \
+                     (LoadingScreen, ld00–ld19 over loadingbg), which is not drawn",
+                    started.elapsed().as_secs_f32()
+                );
+            }
         }
         // Input and timing.
         // The keyboard through the remaster's bindings (crate::keys): the arrows walk (Shift held: slower), C or
@@ -1837,9 +1847,9 @@ impl FieldView {
             let event = s.event();
             let mut save = event.save();
             save.position = None;
-            if event.state.next_loading_screen {
-                log::error!("GAP: the remaster's loading screen before the next scene is not shown");
-            }
+            // The loading screen is activated for this change (graphicActivateLoadingScreen): the original
+            // fades it in only once the blocking load has run 1.5 s (LoadingScreen__update, state 0 → 1).
+            self.loading_screen_due = event.state.next_loading_screen;
             self.pending_restore = Some(save);
         } else {
             s.notes.push(format!(
