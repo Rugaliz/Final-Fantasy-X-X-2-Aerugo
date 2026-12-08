@@ -162,6 +162,7 @@ pub struct FieldView {
     /// `AERUGO_FEATURE_KEYS=<seconds>:<bits>,…`: the special features' key bits pressed at these seconds of wall
     /// time (runs with nobody at the keyboard).
     feature_script: Vec<(f32, u32)>,
+    feature_script_at: f32,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -438,6 +439,7 @@ impl FieldView {
             setting_changes: Vec::new(),
             esc_held_before: 0,
             esc_pointer: None,
+            feature_script_at: 0.0,
             feature_script: std::env::var("AERUGO_FEATURE_KEYS")
                 .ok()
                 .map(|v| {
@@ -1064,18 +1066,16 @@ impl FieldView {
         }
     }
 
-    /// Aerugo's play-test tools (not the original's; F1–F5 are its special features): F6 (or the pad's Select during a
-    /// movie) skips the movie to its end, F7 steps the game speed (1×, 2×, 4×, 8×), F8 saves to the quick slot,
-    /// F9 loads it. Each shows a note at the top left for two seconds.
     /// The special features' frame: what the game shows them, their keys, their asks (tips, icons, Turbo's mute:
     /// Sg_SetMuteSound 821c60 → commands 0x39, 0x3a and the voice's mute), their state into the game's; Turbo's
     /// speed (1, 2 or 4).
     fn features_frame(&mut self, pressed: u32, before: &crate::snapshot::HostView) -> u32 {
         let Some(s) = &self.session else { return 1 };
-        let game = {
-            let e = s.event();
+        let (game, refused) = {
+            let mut e = s.event();
+            let refused = std::mem::take(&mut e.state.auto_battle_refused);
             let image = &e.vm.memory.global[0];
-            aerugo_sim::special_features::Game {
+            let game = aerugo_sim::special_features::Game {
                 event: i32::from(e.state.scene.unwrap_or(0)),
                 story: image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
                 battle: e.state.battle.as_ref().is_some_and(|b| b.1),
@@ -1090,8 +1090,12 @@ impl FieldView {
                 sphere_grid: false,
                 overdrive_input: before.battle.as_ref().is_some_and(|b| b.limit_window.is_some()),
                 tips_up: self.features.tips_up(),
-            }
+            };
+            (game, refused)
         };
+        if refused {
+            self.features.state.auto_battle_refused(&game);
+        }
         self.features.frame(pressed, &game);
         let speed = self.features.state.speed(&game);
         let menu = self.esc_menu.as_ref();
@@ -1107,6 +1111,9 @@ impl FieldView {
         speed as u32
     }
 
+    /// Aerugo's play-test tools (not the original's; F1–F5 are its special features): F6 (or the pad's Select during a
+    /// movie) skips the movie to its end, F7 steps the game speed (1×, 2×, 4×, 8×), F8 saves to the quick slot,
+    /// F9 loads it. Each shows a note at the top left for two seconds.
     fn play_test_tools(&mut self, ui: &egui::Ui, movie_playing: bool) {
         let (f6, f7, f8, f9) = ui.input(|i| {
             (
@@ -1321,8 +1328,19 @@ impl FieldView {
         self.cancel |= cancel_now;
         // The special features (the scene update's part, skipped while the Esc menu holds the game): their keys,
         // Turbo's speed for this frame's steps.
-        let scripted_features =
-            self.feature_script.iter().filter(|&&(t, _)| from < t && t <= now_s).fold(0, |w, &(_, b)| w | b);
+        // (Under AERUGO_TURBO the scripted feature keys go by game time, 30 steps a second.)
+        let (f_from, f_now) = match self.turbo {
+            Some(_) => {
+                let now = self.steps_run as f32 / 30.0;
+                (std::mem::replace(&mut self.feature_script_at, now), now)
+            }
+            None => (from, now_s),
+        };
+        let scripted_features = self
+            .feature_script
+            .iter()
+            .filter(|&&(t, _)| f_from < t && t <= f_now)
+            .fold(0, |w, &(_, b)| w | b);
         let turbo = if self.game && !self.pause_menu {
             self.features_frame(
                 (keys_pressed | scripted_features) & aerugo_sim::special_features::key::ALL,

@@ -1416,6 +1416,8 @@ pub struct FieldState {
     pub encounters_off: bool,
     /// The remaster's special features as the host keeps them (copied in each frame: the original's globals).
     pub specials: crate::special_features::SpecialFeatures,
+    /// The battle turned Auto Battle off (7871f0); the host takes it.
+    pub auto_battle_refused: bool,
     /// A battle about to start or running (scripts hold while it runs), and whether it has started.
     pub battle: Option<(crate::encounter::Battle, bool)>,
     /// How the battle starts (7002's flag: −1 without a transition, 1–3 a boss's, else the common one), and the
@@ -3947,8 +3949,12 @@ impl Event {
                 // choice (792a90), the command run (MsBtlReadManage).
                 battle.globals.command_frames += 1;
                 battle.globals.supercharge = self.state.specials.supercharge;
-                if self.state.specials.auto_battle {
+                battle.globals.auto_battle = self.state.specials.auto_battle;
+                if battle.globals.auto_battle {
                     gap_once_auto_battle();
+                }
+                if std::mem::take(&mut battle.globals.auto_battle_refused) {
+                    self.state.auto_battle_refused = true;
                 }
                 crate::battle::notices::first_strike(battle);
                 crate::battle::notices::title_frame(battle);

@@ -285,6 +285,27 @@ fn control(b: &mut Battle, save: &mut [u8], index: usize) {
     if age < wait {
         return;
     }
+    // Auto Battle presses for the player: the overdrive window is left to the right (8a22f0), the side window to
+    // the left (8a2690), the others (lists, switch, gil) cancelled (89cde0, 89d610, 8a2160, 8a87d0); the main
+    // window has its own (89c900: [`main`]).
+    if b.globals.auto_battle {
+        let forced = match kind {
+            WindowKind::Main => None,
+            WindowKind::Overdrive => Some(pad::RIGHT),
+            WindowKind::Side => Some(pad::LEFT),
+            WindowKind::Gil => {
+                log::error!(
+                    "GAP: Auto Battle in the gil window: 8a87d0's case [23cc088] 0xe (pay 1) is not told apart"
+                );
+                Some(pad::CANCEL)
+            }
+            _ => Some(pad::CANCEL),
+        };
+        if let Some(p) = forced {
+            b.menu.pad.pressed = p;
+            b.menu.pad.repeat = p;
+        }
+    }
     match kind {
         WindowKind::Main => main(b, save, index),
         WindowKind::Overdrive | WindowKind::Side => side(b, save, index, kind),
@@ -411,7 +432,12 @@ fn open_side(b: &mut Battle, save: &[u8], slot: u8) {
 
 fn main(b: &mut Battle, save: &[u8], index: usize) {
     let slot = b.menu.windows[index].slot;
-    let (pressed, repeat) = (b.menu.pad.pressed, b.menu.pad.repeat);
+    let auto = b.globals.auto_battle;
+    // Auto Battle (89c900): Defend after a command that came to nothing (DAT 133d6ec), else (below) Attack.
+    if auto && b.globals.command_dropped {
+        b.menu.pad.pressed = pad::DEFEND;
+    }
+    let (mut pressed, repeat) = (b.menu.pad.pressed, b.menu.pad.repeat);
     if pressed & pad::DEFEND != 0 && defend(b, slot) {
         return;
     }
@@ -438,6 +464,18 @@ fn main(b: &mut Battle, save: &[u8], index: usize) {
     }
     keep_in(w);
     note_choice(w);
+    if auto {
+        // The cursor back on the first entry (Attack), refused → Auto Battle off (7871f0), confirmed.
+        if w.cursor > 0 {
+            w.cursor = 0;
+            note_choice(w);
+        }
+        if command_use(b, save, usize::from(slot), command::ATTACK).refused() {
+            b.globals.auto_battle_refused = true;
+        }
+        pressed = pad::CONFIRM;
+    }
+    let w = &mut b.menu.windows[index];
     if pressed & pad::CANCEL != 0 {
         if !unchoose(b, index) {
             go_back(b, sound::BACK);

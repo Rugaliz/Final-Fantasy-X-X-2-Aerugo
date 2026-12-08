@@ -175,6 +175,8 @@ pub struct BattleMenu {
     memory: memory::Memory,
     /// What the menu asked to be played since the host last took it.
     pub sounds: Vec<u32>,
+    /// SndPlayClick plays nothing while Auto Battle runs a battle (886ba0).
+    silent: bool,
     /// The turn of the marker over the character's head.
     pub marker_turn: f32,
     /// The target the battle was last told of.
@@ -208,6 +210,7 @@ impl Default for BattleMenu {
             has_pending: false,
             memory: memory::Memory::default(),
             sounds: Vec::new(),
+            silent: false,
             marker_turn: 0.0,
             told_targets: None,
             ready: None,
@@ -217,7 +220,9 @@ impl Default for BattleMenu {
 
 impl BattleMenu {
     fn click(&mut self, n: u32) {
-        self.sounds.push(n);
+        if !self.silent {
+            self.sounds.push(n);
+        }
     }
 
     fn window(&self) -> Option<&Window> {
@@ -582,6 +587,7 @@ impl BattleMenu {
 /// A battle frame of the menu: the open windows' steps on the pad, then what the help and the turn list show.
 pub fn frame(b: &mut Battle, save: &mut [u8], held: u16, pressed: u16, seconds: f32) {
     b.menu.pad.read(held, pressed, seconds);
+    b.menu.silent = b.globals.auto_battle;
     b.menu.clock += seconds;
     status::step(b);
     if b.menu.slot.is_none() || b.globals.end_state != super::end_flow::phase::RUNNING {

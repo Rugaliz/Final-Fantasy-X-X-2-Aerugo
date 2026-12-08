@@ -238,6 +238,14 @@ impl SpecialFeatures {
         }
     }
 
+    /// 7871f0 (the battle menu could not take Attack): Auto Battle off in battle, its tip.
+    pub fn auto_battle_refused(&mut self, game: &Game) {
+        if self.auto_battle && game.battle {
+            self.auto_battle = false;
+            self.tip(game, tip::AUTO_NOT_HERE);
+        }
+    }
+
     /// SpdCtrl_Init (the reset events).
     fn spd_ctrl_init(&mut self) {
         self.turbo_icon = None;

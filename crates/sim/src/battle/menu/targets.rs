@@ -247,6 +247,10 @@ const KEYS: [[u16; 4]; 4] = [
 
 /// The targets window's frame.
 pub(super) fn control(b: &mut Battle, save: &mut [u8], index: usize) {
+    // Auto Battle confirms the targets as they stand (89d390).
+    if b.globals.auto_battle {
+        b.menu.pad.pressed = pad::CONFIRM;
+    }
     let keys = KEYS[usize::from(b.globals.menu_target_mode & 3)];
     let (pressed, repeat) = (b.menu.pad.pressed, b.menu.pad.repeat);
     let t = &mut b.menu.targets;

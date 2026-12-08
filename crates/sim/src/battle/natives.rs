@@ -249,6 +249,9 @@ pub struct BattleGlobals {
     pub choice_held: bool,
     /// The remaster's Supercharge is on ([12fb7cc]: the host's special features, copied in each frame).
     pub supercharge: bool,
+    /// Auto Battle is on ([133d6e0], copied in each frame), and the battle asked it off (7871f0: Attack refused).
+    pub auto_battle: bool,
+    pub auto_battle_refused: bool,
     /// The numbers list (DAT 11363f0, 16; 11363ec the count, 11363ed the next to read).
     pub numbers: [u16; 0x10],
     pub numbers_count: u8,
@@ -407,6 +410,8 @@ impl Default for BattleGlobals {
             music_lowered: false,
             choice_held: false,
             supercharge: false,
+            auto_battle: false,
+            auto_battle_refused: false,
             numbers: [0; 0x10],
             numbers_count: 0,
             numbers_read: 0,
