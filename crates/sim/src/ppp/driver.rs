@@ -25,6 +25,24 @@ pub struct Layout {
     pub work_size: u32,
 }
 
+/// Engine calls a field effect makes on the field's own state (lights, a body's flags, the screen's colour
+/// filter), applied by the field after the effect's entry returns.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldAsk {
+    /// Sg_PLightAllocate(n) (0x640): the point light table made anew with n lights.
+    LightAllocate(i32),
+    /// Sg_PLightDefine (0x644): light `index` at `place`, its radius, colour, light number, on.
+    LightDefine { index: i32, place: [f32; 3], radius: f32, rgb: [i32; 3], light: u8 },
+    /// Sg_PLightDispose (0x648).
+    LightDispose,
+    /// Ch_PLightSetEnable (0x638): a body's light slots (+0x188).
+    BodyLights { worker: usize, slots: u8 },
+    /// Ch_SetCalcNorm (0x63c): a body's flag bit 0 (+0x194).
+    CalcNorm { worker: usize, on: bool },
+    /// Sg_FilterAdd (0x61c): the screen's colour filter (mode 7) at `value`.
+    FilterAdd { rgb: [u8; 3], value: i16 },
+}
+
 /// The driver shapes ported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
@@ -66,6 +84,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         483 => (
             Shape::ActorParts(super::actor_parts::ActorKind::SalvageShip),
             Layout { oef2: 0x1000_9f10, table: 0x1003_5da0, work: BIT_PARTS_WORK, work_size },
+        ),
+        484 => (
+            Shape::ActorParts(super::actor_parts::ActorKind::SalvageLight),
+            Layout { oef2: 0x1000_4020, table: 0x1001_4218, work: BIT_PARTS_WORK, work_size },
         ),
         499 => (
             Shape::ActorParts(super::actor_parts::ActorKind::LucaDocks),
@@ -246,6 +268,8 @@ pub struct Effect {
     pub table: Vec<Program>,
     /// The program names the runtime does not have yet.
     pub missing: Vec<String>,
+    /// The engine calls on the field's state this entry made ([`FieldAsk`]), for the field to apply.
+    pub field_asks: Vec<FieldAsk>,
     pub group: u32,
     pub part: Part,
     /// The run's three steps done: the busy check, the ready call, the ready answer.
@@ -551,7 +575,9 @@ impl Effect {
         // (An actor-parts file binds its own group, not the OEF2's.)
         let group = match shape {
             _ if et_shape => 0,
-            Shape::ActorParts(k) => k.group(),
+            Shape::ActorParts(k) => {
+                k.group().unwrap_or_else(|| relocate::oef2_entry(&space, layout.oef2, 8, 0))
+            }
             _ => relocate::oef2_particle(&mut space, layout.oef2, 0),
         };
         if !et_shape {
@@ -571,9 +597,11 @@ impl Effect {
             space.regions.push(super::Region { base: at, bytes: vec![0; second as usize] });
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
-        // An actor-parts file's second pool at work + 0x80400 (inside its 1 MB buffer).
-        if matches!(shape, Shape::ActorParts(_)) && second != 0 {
-            let at = layout.work + super::actor_parts::SECOND_POOL;
+        // An actor-parts file's second pool at work + 0x80400 (0484: + 0x80000; inside its buffer).
+        if let Shape::ActorParts(k) = shape
+            && second != 0
+        {
+            let at = layout.work + k.second_pool();
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
         let actor_parts = match shape {
@@ -592,6 +620,7 @@ impl Effect {
             env,
             table,
             missing,
+            field_asks: Vec::new(),
             group,
             part: Part::default(),
             checked: false,

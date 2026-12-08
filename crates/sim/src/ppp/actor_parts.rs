@@ -1,5 +1,5 @@
-//! Event effects of particle parts placed on actors' bodies, each file with its own timing: 0483 (cdsp0200, after
-//! the salvage ship's battle) and 0499 (lchb0200, Luca's docks).
+//! Event effects of particle parts placed on actors' bodies, each file with its own timing: 0483 and 0484 (cdsp0200,
+//! after the salvage ship's battle) and 0499 (lchb0200, Luca's docks).
 //!
 //! Both start alike (0483's 10001040, 0499's 100012b0): a 1 MB work buffer (0xc8c), the OEF2 copied to its start
 //! (0xd74 is memcpy; nothing reads the copy), 0x40c (an empty function), the actors' bodies (0x410), the OEF2's
@@ -38,14 +38,17 @@ pub enum ActorKind {
     SalvageShip,
     /// 0499 (lchb0200).
     LucaDocks,
+    /// 0484 (cdsp0200): two staged parts on actor 5 with a point light and the colour filter ([`stages`]).
+    SalvageLight,
 }
 
 impl ActorKind {
-    /// The file's own particle group.
-    pub fn group(self) -> u32 {
+    /// The file's own particle group (none: the OEF2's entry of kind 8, 0xb3c(oef2, 8, 0) at the set-up).
+    pub fn group(self) -> Option<u32> {
         match self {
-            ActorKind::SalvageShip => 0x1000_5020,
-            ActorKind::LucaDocks => 0x1000_4020,
+            ActorKind::SalvageShip => Some(0x1000_5020),
+            ActorKind::LucaDocks => Some(0x1000_4020),
+            ActorKind::SalvageLight => None,
         }
     }
 
@@ -53,6 +56,7 @@ impl ActorKind {
         match self {
             ActorKind::SalvageShip => &[0x14],
             ActorKind::LucaDocks => &[0x14, 0x15],
+            ActorKind::SalvageLight => &[5],
         }
     }
 
@@ -60,6 +64,15 @@ impl ActorKind {
         match self {
             ActorKind::SalvageShip => 6,
             ActorKind::LucaDocks => 10,
+            ActorKind::SalvageLight => 2,
+        }
+    }
+
+    /// Where the second pool lies in the work buffer (0484: its first half megabyte's end, 10001520).
+    pub fn second_pool(self) -> u32 {
+        match self {
+            ActorKind::SalvageLight => 0x8_0000,
+            _ => SECOND_POOL,
         }
     }
 }
@@ -85,7 +98,42 @@ pub struct ActorParts {
     pub made: [bool; 3],
     /// 0483: the actor's place at bit 0's start.
     pub origin: [f32; 3],
+    /// 0484's stage runner.
+    pub stages: Stages,
 }
+
+/// 0484's stage runner (100021b0) and what its stages keep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stages {
+    /// The frame counter (be0), each stage on (bec / bf4), how many are on (be8).
+    pub counter: i32,
+    pub on: [bool; 2],
+    pub left: i32,
+    /// Stage 1's light radius (100141a4, 0.1 up to 10 by 0.2857143 a frame) and fall (100141a0, 15 less 0.3 a
+    /// frame), the place it leaves (10014d10); stage 2's filter strength (10014628, 0x80 less 6 a frame).
+    pub radius: f32,
+    pub fall: f32,
+    pub kept: [f32; 4],
+    pub filter: i32,
+}
+
+impl Default for Stages {
+    fn default() -> Self {
+        Stages {
+            counter: 0,
+            on: [true; 2],
+            left: 2,
+            radius: f32::from_bits(0x3dcc_cccd),
+            fall: 15.0,
+            kept: [0.0; 4],
+            filter: 0x80,
+        }
+    }
+}
+
+/// 0484's stage table (100141a8): first frame, frames (−1: until its step says done), its start, step and end
+/// (10001000 / 10001100 / 10001320 and 10001360 / 100013f0 / 10001320).
+const STAGES: [(i32, i32); 2] = [(0x61, 0x5d), (0xbe, -1)];
 
 impl ActorParts {
     pub fn new(kind: ActorKind) -> ActorParts {
@@ -100,6 +148,7 @@ impl ActorParts {
             counters: [0; 3],
             made: [false; 3],
             origin: [0.0; 3],
+            stages: Stages::default(),
         }
     }
 }
@@ -139,7 +188,7 @@ impl Effect {
         angles: [u32; 3],
         scale: f32,
     ) {
-        let group = a.kind.group();
+        let group = self.group;
         let mut part = Part::default();
         self.run_part(h, true, &mut part, |r, part| {
             let rec = r.m.u32(r.m.u32(group + 0x10) + 4 * record);
@@ -192,6 +241,12 @@ impl Effect {
         if !a.looked_up {
             a.looked_up = true;
             a.bodies = a.kind.actors().iter().map(|&actor| h.bodies.actor_body(actor)).collect();
+            // 0484's set-up (10001520): actor 5's body takes its normals flag (0x63c).
+            if a.kind == ActorKind::SalvageLight
+                && let Some(w) = self.ap_body(a, 0)
+            {
+                self.field_asks.push(super::driver::FieldAsk::CalcNorm { worker: w, on: true });
+            }
         }
     }
 
@@ -242,6 +297,7 @@ impl Effect {
         a.held = !h.ticking;
         match a.kind {
             ActorKind::SalvageShip => self.salvage_ship_draw(a, h),
+            ActorKind::SalvageLight => self.salvage_light_draw(a, h),
             ActorKind::LucaDocks => {
                 for actor in 0..2 {
                     self.luca_actor(a, h, actor);
@@ -249,6 +305,127 @@ impl Effect {
                 Signals::default()
             }
         }
+    }
+
+    /// 0484's draw (10001790): with bit 0 the stages run (the counter moving on while the engine's frames do);
+    /// with bit 2 every stage still on ends, actor 5's body loses its normals flag (0x63c) and the effect is done.
+    fn salvage_light_draw(&mut self, a: &mut ActorParts, h: &mut Host) -> Signals {
+        let mut s = Signals::default();
+        if h.event_bits & 1 != 0 && a.stages.left != 0 {
+            for (k, &(first, frames)) in STAGES.iter().enumerate() {
+                if !a.stages.on[k] || a.stages.counter < first {
+                    continue;
+                }
+                if a.stages.counter == first {
+                    self.light_stage_start(a, h, k);
+                }
+                let going = self.light_stage_step(a, h, k);
+                let ended = if frames == -1 { !going } else { a.stages.counter == first - 1 + frames };
+                if ended {
+                    self.light_stage_end(a, h, k);
+                    a.stages.on[k] = false;
+                    a.stages.left -= 1;
+                    if a.stages.left == 0 {
+                        break;
+                    }
+                }
+            }
+            if a.stages.left != 0 && h.ticking {
+                a.stages.counter += 1;
+            }
+        }
+        if h.event_bits & 4 != 0 {
+            for k in 0..STAGES.len() {
+                if a.stages.on[k] {
+                    self.light_stage_end(a, h, k);
+                    a.stages.on[k] = false;
+                    a.stages.left -= 1;
+                }
+            }
+            if let Some(w) = self.ap_body(a, 0) {
+                self.field_asks.push(super::driver::FieldAsk::CalcNorm { worker: w, on: false });
+            }
+            s.done = true;
+        }
+        s
+    }
+
+    /// A 0484 stage's start: stage 1 (10001000) record 0 at scale 0.2377 and the point light (one light; light 0
+    /// at the origin, radius 1000, red, light 0; actor 5's body takes light slots 4: 0x640 / 0x644 / 0x638);
+    /// stage 2 (10001360) record 1 at scale 1.3194 where stage 1's part was left.
+    fn light_stage_start(&mut self, a: &mut ActorParts, h: &mut Host, k: usize) {
+        use super::driver::FieldAsk;
+        if k == 0 {
+            self.ap_start(a, h, 0, 0, [0; 3], f32::from_bits(0x3e73_66d8));
+            self.field_asks.push(FieldAsk::LightAllocate(1));
+            self.field_asks.push(FieldAsk::LightDefine {
+                index: 0,
+                place: [0.0; 3],
+                radius: 1000.0,
+                rgb: [0xff, 0, 0],
+                light: 0,
+            });
+            if let Some(w) = self.ap_body(a, 0) {
+                self.field_asks.push(FieldAsk::BodyLights { worker: w, slots: 4 });
+            }
+        } else {
+            self.ap_start(a, h, 1, 1, [0; 3], f32::from_bits(0x3fa8_e1ef));
+            let kept = a.stages.kept;
+            a.parts[1].place[0..4].copy_from_slice(&kept);
+        }
+    }
+
+    /// A 0484 stage's frame: stage 1 (10001100) until frame 0x9c at actor 5's element 0x5d moved (0, 0, 1500),
+    /// the light there (its radius growing, colour (0xdc, 200, 0xa0), light 2), after it falling, its place kept;
+    /// stage 2 (100013f0) the colour filter (0xa0, 0x96, 0x8b) at the strength going down. Each steps its part,
+    /// started again from its record when it ends. Whether the stage goes on (stage 2 always).
+    fn light_stage_step(&mut self, a: &mut ActorParts, h: &mut Host, k: usize) -> bool {
+        use super::driver::FieldAsk;
+        if k == 0 {
+            if a.stages.counter < 0x9c {
+                let m = self.ap_element(a, h, 0, 0x5d).unwrap_or(crate::chr::elements::IDENTITY);
+                let p = crate::chr::elements::apply4(&m, [0.0, 0.0, 1500.0, 1.0]);
+                a.parts[0].place[0..4].copy_from_slice(&p);
+                self.field_asks.push(FieldAsk::LightDefine {
+                    index: 0,
+                    place: [p[0], p[1], p[2]],
+                    radius: a.stages.radius,
+                    rgb: [0xdc, 200, 0xa0],
+                    light: 2,
+                });
+                a.stages.radius += 0.285_714_3;
+                if 10.0 < a.stages.radius {
+                    a.stages.radius = 10.0;
+                }
+            } else {
+                let y = a.parts[0].place[1] - a.stages.fall;
+                a.stages.fall -= 0.3;
+                a.parts[0].place[1] = y;
+                a.stages.kept.copy_from_slice(&a.parts[0].place[0..4]);
+            }
+        }
+        let record = k as u32;
+        if a.live[k] {
+            self.ap_step_placed(a, h, k);
+            if !a.live[k] {
+                let (place, scale) = (a.parts[k].place, a.parts[k].place[8]);
+                self.ap_start(a, h, k, record, [0; 3], scale);
+                a.parts[k].place = place;
+            }
+        }
+        if k == 1 {
+            self.field_asks
+                .push(FieldAsk::FilterAdd { rgb: [0xa0, 0x96, 0x8b], value: a.stages.filter as i16 });
+            a.stages.filter = (a.stages.filter - 6).max(0);
+        }
+        true
+    }
+
+    /// A 0484 stage's end (10001320): the point lights freed (0x648), its part freed.
+    fn light_stage_end(&mut self, a: &mut ActorParts, h: &mut Host, k: usize) {
+        self.field_asks.push(super::driver::FieldAsk::LightDispose);
+        self.ap_free(a, h, k);
+        a.live[k] = false;
     }
 
     /// 0499's 100010a0 for one actor's five parts.
@@ -409,4 +586,81 @@ fn turn_x(a: u32) -> Mat {
     let s = t[(a >> 4 & 0xfff) as usize];
     let c = t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize];
     [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::driver::{Bodies, Effect, FieldAsk, Host};
+    use crate::chr::elements::{IDENTITY, Mat};
+
+    /// Actor 5 on worker 0, every element at (100, 200, 300).
+    #[derive(Debug)]
+    struct OneBody;
+
+    impl Bodies for OneBody {
+        fn actor_body(&self, actor: i32) -> Option<usize> {
+            (actor == 5).then_some(0)
+        }
+        fn body_element_matrix(&self, _: usize, _: i32) -> Option<Mat> {
+            let mut m = IDENTITY;
+            m[12..15].copy_from_slice(&[100.0, 200.0, 300.0]);
+            Some(m)
+        }
+        fn body_position(&self, _: usize) -> Option<[f32; 3]> {
+            Some([100.0, 200.0, 300.0])
+        }
+    }
+
+    #[test]
+    fn effect_0484_runs_its_two_stages_and_ends_on_bit_2() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let file = vfs.read("FFX/magic_0484.dll").unwrap();
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let mut e = Effect::load(484, &dll).expect("effect 0484 loads");
+        assert!(e.missing.is_empty(), "programs missing: {:?}", e.missing);
+        let (mut paused, mut vu, mut crt) = (false, Default::default(), Default::default());
+        let mut streams = crate::field::rng_streams::RngStreams::default();
+        let mut asks = Vec::new();
+        let mut done = false;
+        for frame in 0..400 {
+            let bits = if frame < 300 { 1 } else { 5 };
+            let mut h = Host {
+                ticking: true,
+                busy: false,
+                event_bits: bits,
+                view: IDENTITY,
+                screen: IDENTITY,
+                paused: &mut paused,
+                vu: &mut vu,
+                crt: &mut crt,
+                event: 0,
+                map_id: 0,
+                bodies: &OneBody,
+                api: None,
+                et: None,
+                streams: Some(&mut streams),
+            };
+            e.run(&mut h);
+            let s = e.draw(&mut h);
+            asks.append(&mut e.field_asks);
+            if frame == 120 {
+                let a = e.actor_parts.as_ref().unwrap();
+                assert!(a.live[0], "stage 1's part runs at frame 120");
+            }
+            if frame == 250 {
+                let a = e.actor_parts.as_ref().unwrap();
+                assert!(!a.live[0] && a.live[1], "stage 2's part runs at frame 250");
+            }
+            if s.done {
+                done = true;
+                break;
+            }
+        }
+        assert!(done, "the effect ends on bit 2");
+        assert!(asks.contains(&FieldAsk::LightAllocate(1)));
+        assert!(asks.iter().any(|a| matches!(a, FieldAsk::FilterAdd { value: 0x80, .. })));
+        assert!(asks.contains(&FieldAsk::LightDispose));
+    }
 }

@@ -536,7 +536,9 @@ pub fn frame_after_scripts(g: &mut FieldState) {
     );
     et_frame(g, false, None, view, screen);
     if matches!(g.effects.state, 4 | 5) {
-        let (ready, done) = match with_driver(g, |e, h| e.run(h)) {
+        let result = with_driver(g, |e, h| e.run(h));
+        apply_field_asks(g);
+        let (ready, done) = match result {
             Some(s) => (s.ready, s.done),
             None => (true, false),
         };
@@ -573,6 +575,55 @@ fn effect_free(g: &mut FieldState) {
     g.globals.colour_mul = [1.0; 4];
 }
 
+/// The engine calls the running effect made on the field's state (point lights, bodies' flags, the colour
+/// filter), as the original's calls do them (Sg_PLight*, Ch_PLightSetEnable, Ch_SetCalcNorm, Sg_FilterAdd).
+fn apply_field_asks(g: &mut FieldState) {
+    use crate::ppp::driver::FieldAsk;
+    let Some(asks) = g.effects.effect.as_mut().map(|e| std::mem::take(&mut e.field_asks)) else { return };
+    for a in asks {
+        match a {
+            FieldAsk::LightAllocate(n) => {
+                let mut rec = [0u8; 0x2c];
+                rec[0xc..0x10].copy_from_slice(&1.0f32.to_le_bytes());
+                rec[0x1c..0x20].copy_from_slice(&1.0f32.to_le_bytes());
+                g.chr_lights = vec![rec; usize::try_from(n).unwrap_or(0)];
+            }
+            FieldAsk::LightDefine { index, place, radius, rgb, light } => {
+                if index <= g.chr_lights.len() as i32
+                    && let Some(rec) = usize::try_from(index).ok().and_then(|i| g.chr_lights.get_mut(i))
+                {
+                    let put = |rec: &mut [u8; 0x2c], at: usize, v: f32| {
+                        rec[at..at + 4].copy_from_slice(&v.to_le_bytes())
+                    };
+                    for (k, v) in place.into_iter().enumerate() {
+                        put(rec, k * 4, v);
+                    }
+                    for (k, c) in rgb.into_iter().enumerate() {
+                        put(rec, 0x10 + k * 4, (f64::from(c as f32) / 255.0) as f32);
+                    }
+                    put(rec, 0x20, radius);
+                    rec[0x29] = light;
+                    put(rec, 0x24, 2.0);
+                    rec[0x28] = 1;
+                }
+            }
+            FieldAsk::LightDispose => g.chr_lights.clear(),
+            FieldAsk::BodyLights { worker, slots } => {
+                if let Some(ch) = g.chrs.get_mut(worker).and_then(Option::as_mut) {
+                    ch.set_u8(0x188, slots);
+                }
+            }
+            FieldAsk::CalcNorm { worker, on } => {
+                if let Some(ch) = g.chrs.get_mut(worker).and_then(Option::as_mut) {
+                    let f = ch.u32(crate::chr::FLAGS);
+                    ch.set_u32(crate::chr::FLAGS, f & !1 | u32::from(on));
+                }
+            }
+            FieldAsk::FilterAdd { rgb, value } => g.screen.filter(rgb, value, 7),
+        }
+    }
+}
+
 /// The draw phase: the running effect's draw (its frame callback runs the particles; the end it reports frees
 /// the effect: state 6).
 pub fn frame_draw(g: &mut FieldState) {
@@ -585,6 +636,7 @@ pub fn frame_draw(g: &mut FieldState) {
     if running {
         // A timeline effect sends its ready call from its draw entry.
         let signals = with_driver(g, |e, h| e.draw(h));
+        apply_field_asks(g);
         if signals.is_some_and(|s| s.ready) && g.effects.state == 4 {
             g.effects.state = 5;
         }
