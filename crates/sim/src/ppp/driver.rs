@@ -63,6 +63,8 @@ pub enum Shape {
     BitParts,
     /// Particle parts on actors' bodies (effects 483 and 499, see [`super::actor_parts`]).
     ActorParts(super::actor_parts::ActorKind),
+    /// Scan's own driver (magic_0020, see [`super::scan`]).
+    Scan,
 }
 
 /// Effect 505's work buffer (0xc8c(0x1000000, 0x10)): the particle instance's first half megabyte, the second
@@ -93,6 +95,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::ActorParts(super::actor_parts::ActorKind::LucaDocks),
             Layout { oef2: 0x1000_6880, table: 0x1000_6498, work: BIT_PARTS_WORK, work_size },
         ),
+        20 => {
+            (Shape::Scan, Layout { oef2: 0x1000_5020, table: 0x1006_8d78, work: BIT_PARTS_WORK, work_size })
+        }
         375 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_6020, table: 0x1006_1898, work: BIT_PARTS_WORK, work_size },
@@ -308,6 +313,7 @@ pub struct Effect {
     /// Effect 505's state.
     pub bit_parts: Option<Box<super::bit_parts::BitParts>>,
     pub actor_parts: Option<Box<super::actor_parts::ActorParts>>,
+    pub scan: Option<Box<super::scan::Scan>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -501,6 +507,7 @@ impl PartialEq for Effect {
             && self.screen_shake == o.screen_shake
             && self.toolkit == o.toolkit
             && self.rcef == o.rcef
+            && self.scan == o.scan
     }
 }
 
@@ -542,7 +549,7 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
-        if shape == Shape::BitParts {
+        if matches!(shape, Shape::BitParts | Shape::Scan) {
             space
                 .regions
                 .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
@@ -646,7 +653,8 @@ impl Effect {
                 | Shape::Toolkit(_)
                 | Shape::EtOverlay { .. }
                 | Shape::Rcef(_)
-                | Shape::Ego(_) => None,
+                | Shape::Ego(_)
+                | Shape::Scan => None,
             },
             screen_shake: None,
             toolkit: match shape {
@@ -669,6 +677,7 @@ impl Effect {
             },
             bit_parts,
             actor_parts,
+            scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
         })
     }
 
@@ -797,6 +806,12 @@ impl Effect {
             // Entries 2 and 3 only set the particle runtime's pool (the effect's own here).
             return Signals::default();
         }
+        if let Some(mut sc) = self.scan.take() {
+            // Entry 3 (10001e00).
+            self.scan_run(&mut sc, h);
+            self.scan = Some(sc);
+            return Signals::default();
+        }
         if let Some(mut eg) = self.ego.take() {
             // Entry 3: the ready sequence.
             self.ego_run(&mut eg, h);
@@ -864,6 +879,12 @@ impl Effect {
             // Entry 4: rcefMainProcRunAfter.
             self.rcef_draw(&mut rc, h);
             self.rcef = Some(rc);
+            return Signals::default();
+        }
+        if let Some(mut sc) = self.scan.take() {
+            // Entry 4 (10002120) and the frame-final callback (100012e0).
+            self.scan_draw(&mut sc, h);
+            self.scan = Some(sc);
             return Signals::default();
         }
         if let Some(mut eg) = self.ego.take() {
@@ -1000,6 +1021,10 @@ impl Effect {
             self.ego_start(&mut eg, h, id);
             self.ego = Some(eg);
         }
+        if let Some(mut sc) = self.scan.take() {
+            self.scan_start(&mut sc, h, id);
+            self.scan = Some(sc);
+        }
     }
 
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
@@ -1023,6 +1048,10 @@ impl Effect {
         if let Some(mut eg) = self.ego.take() {
             self.ego_stop(&mut eg, h);
             self.ego = Some(eg);
+        }
+        if let Some(mut sc) = self.scan.take() {
+            self.scan_stop(&mut sc, h);
+            self.scan = Some(sc);
         }
     }
 

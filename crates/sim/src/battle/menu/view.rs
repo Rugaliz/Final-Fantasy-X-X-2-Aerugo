@@ -161,6 +161,7 @@ pub struct MenuView {
     pub limit_window: Option<LimitView>,
     /// The sensor window as drawn (893a30).
     pub sensor: Option<SensorView>,
+    pub libra: Option<LibraView>,
     /// The time limit as drawn (8955e0): its place (the script's dum201, or the reel window's) and the time shown.
     pub limit_timer: Option<([i16; 2], f32)>,
     /// The numbers and each slot's number point.
@@ -408,6 +409,68 @@ fn cursor_point(b: &Battle, slot: usize) -> [f32; 3] {
 }
 
 /// What the battle's screen shows after a frame.
+/// The Libra window as drawn (895390, states 2..6): its x (ToDrawLibraWin: 0x1c6, 0x18a for a language type not
+/// 0, less the slide's frames left · 0x50), whether its page shows (states 3..6), the language type, the target's
+/// name (MsGetComData), HP and MP (+0x5d0, +0x594), strength and magic (+0x5a8, +0x5aa), element rows (as the
+/// sensor window's), its scan text (MsGetMenuChrInfo(target, 2)) and the status shown (menu_txt's second text).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraView {
+    pub x: i32,
+    pub page: bool,
+    pub language: u32,
+    pub name: Vec<u8>,
+    pub figures: [u32; 2],
+    pub powers: [u8; 2],
+    pub rows: [u8; 4],
+    pub scan: Vec<u8>,
+    pub status: Option<Vec<u8>>,
+}
+
+/// The Libra window's view while it shows.
+fn libra_view(b: &Battle) -> Option<LibraView> {
+    let l = &b.menu.libra;
+    if !(2..=6).contains(&l.state) {
+        return None;
+    }
+    let language = b.language_type.unwrap_or(0);
+    let t = usize::from(l.target);
+    let rec = b.records.get(t);
+    let tables = b.tables.as_ref();
+    let status = l.statuses.get(l.status_at).and_then(|&id| {
+        let m = tables?.menu_text.as_ref()?;
+        crate::battle::kernel_record(m, u32::from(id) & 0xfff).and_then(|k| m.text(&k, 4)).map(<[u8]>::to_vec)
+    });
+    // MsGetMenuChrInfo(target, 2): a monster's scan text (+0x190) unless its +0xf75 names a text of the table at
+    // DAT 112a9b8; a party member's ply_rom second text.
+    let scan = if rec.u8_at(0xf75) != 0xff {
+        log::error!(
+            "GAP: the Libra window: a scan text from the table at DAT 112a9b8 (+0xf75) is not ported"
+        );
+        Vec::new()
+    } else if r::is_monster_slot(t) {
+        let raw = rec.get(r::SCAN_TEXT..r::SCAN_TEXT + r::SCAN_TEXT_SIZE).unwrap_or_default();
+        raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec()
+    } else {
+        tables
+            .and_then(|tb| {
+                crate::battle::kernel_record(&tb.ply_rom, t as u32).and_then(|k| tb.ply_rom.text(&k, 8))
+            })
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default()
+    };
+    Some(LibraView {
+        x: if language == 0 { 0x1c6 } else { 0x18a } - l.slide * 0x50,
+        page: l.state >= 3,
+        language,
+        name: record_name(b, t),
+        figures: [rec.u32_at(0x5d0), rec.u32_at(0x594)],
+        powers: [rec.u8_at(0x5a8), rec.u8_at(0x5aa)],
+        rows: [rec.u8_at(0x5dd), rec.u8_at(0x5da), rec.u8_at(0x5db), rec.u8_at(0x5dc)],
+        scan,
+        status,
+    })
+}
+
 /// The sensor window's view while it shows.
 fn sensor_view(b: &Battle) -> Option<SensorView> {
     // (Not while Auto Battle runs: DAT 133d6e0.)
@@ -577,6 +640,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         notices: [b.notices.line.clone(), b.notices.title.clone()],
         limit_window: limit_view(b),
         sensor: sensor_view(b),
+        libra: libra_view(b),
         limit_timer: timer_view(b),
         numbers,
         number_points: points,

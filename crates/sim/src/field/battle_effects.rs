@@ -808,6 +808,25 @@ impl EffectApi for BattleEngine<'_> {
         }
         self.b.effect_ui.push(c);
     }
+    fn target_link_list(&mut self, slot: u8) -> Vec<u8> {
+        crate::battle::effects::target_link_list(self.b, slot)
+    }
+    fn status_word_b(&self, slot: u8) -> u16 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u16_at(0x616) } else { 0 }
+    }
+    fn libra_reset(&mut self) {
+        crate::battle::menu::libra::reset(self.b);
+    }
+    fn libra_open(&mut self, target: u8) {
+        crate::battle::menu::libra::open(self.b, target);
+    }
+    fn libra_state(&self) -> u16 {
+        crate::battle::menu::libra::state(self.b)
+    }
+    fn libra_close(&mut self) {
+        crate::battle::menu::libra::close(self.b);
+    }
     fn loop_count(&self) -> u32 {
         self.b.loop_count
     }

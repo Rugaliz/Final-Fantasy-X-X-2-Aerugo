@@ -4177,6 +4177,7 @@ impl Event {
             if let Some(battle) = self.state.battle_state.as_mut() {
                 crate::battle::limit_windows::scenes_draw(battle);
                 crate::battle::menu::sensor::draw_step(battle);
+                crate::battle::menu::libra::draw_step(battle);
             }
             if self.state.battle_state.is_none() {
                 effects::frame_draw(&mut self.state);

@@ -25,6 +25,7 @@ pub mod rcef_layouts;
 pub mod reel_files;
 pub mod reels;
 pub mod relocate;
+pub mod scan;
 pub mod sdk;
 pub mod sins_pull;
 pub mod textures;

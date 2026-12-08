@@ -1004,6 +1004,35 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("ui_draw");
         let _ = c;
     }
+    /// 0x5c0 MsGetTargetLinkList(slot): the attacker's targets, then the bodies linked to them (7b7440) in slot
+    /// order.
+    fn target_link_list(&mut self, slot: u8) -> Vec<u8> {
+        outside_battle("target_link_list");
+        let _ = slot;
+        Vec::new()
+    }
+    /// 0x5d8 (897dc0) / 0x5dc (898bd0) / 0x5d4 (897770) / 0x5d0 (890ec0): the Libra window reset, opened on a
+    /// target, its state, closed by the effect.
+    /// 0x5c4 (78f950): the record's second status word (+0x616; bit 0 Scanned).
+    fn status_word_b(&self, slot: u8) -> u16 {
+        outside_battle("status_word_b");
+        let _ = slot;
+        0
+    }
+    fn libra_reset(&mut self) {
+        outside_battle("libra_reset");
+    }
+    fn libra_open(&mut self, target: u8) {
+        outside_battle("libra_open");
+        let _ = target;
+    }
+    fn libra_state(&self) -> u16 {
+        outside_battle("libra_state");
+        0
+    }
+    fn libra_close(&mut self) {
+        outside_battle("libra_close");
+    }
     /// The context's +0xbf0: the main loop's frame count ([23cbbf0]).
     fn loop_count(&self) -> u32 {
         outside_battle("loop_count");

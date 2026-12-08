@@ -663,6 +663,48 @@ pub fn target_sort_list(b: &mut Battle, slot: u8, mode: i32) -> Vec<u8> {
 
 /// MsGetTargetList(slot): the record's targets (+0xdc0, or its changed command's) in the front line's order
 /// first, then by slot; kept at +0xd40 (0xff after the last).
+/// MsGetTargetLinkList (7b6fb0): the attacker's targets (kept at its +0xd60), then the slots linked to them that
+/// are not targets, in slot order.
+pub fn target_link_list(b: &mut Battle, slot: u8) -> Vec<u8> {
+    if usize::from(slot) >= r::FULL_SLOTS {
+        return Vec::new();
+    }
+    let mut list = target_list(b, slot);
+    let (mut targets, mut linked) = (0u32, 0u32);
+    for &t in &list {
+        targets |= 1 << t;
+        linked = link_mask(b, t, linked);
+    }
+    list.extend((0..0x1f).filter(|&i| targets >> i & 1 == 0 && linked >> i & 1 != 0));
+    let rec = b.records.get_mut(usize::from(slot));
+    for (i, &t) in list.iter().enumerate().take(0x1f) {
+        rec.set_u8(0xd60 + i, t);
+    }
+    list
+}
+
+/// 7b7440: `mask` with `slot`, the slot it hangs on (+0x43f) and, for one with parts (+0x440), those that hang on
+/// it, each with theirs.
+fn link_mask(b: &Battle, slot: u8, mask: u32) -> u32 {
+    if mask >> slot & 1 != 0 {
+        return mask;
+    }
+    let rec = b.records.get(usize::from(slot));
+    let mut out = mask | 1 << slot;
+    let parent = rec.u8_at(0x43f);
+    if parent != 0xff {
+        out = link_mask(b, parent, out);
+    }
+    if rec.u8_at(0x440) != 0 {
+        for i in 0..0x1f {
+            if b.records.get(usize::from(i)).u8_at(0x43f) == slot {
+                out = link_mask(b, i, out);
+            }
+        }
+    }
+    out
+}
+
 pub fn target_list(b: &mut Battle, slot: u8) -> Vec<u8> {
     let s = usize::from(slot);
     if s >= r::FULL_SLOTS {

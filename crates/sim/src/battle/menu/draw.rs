@@ -400,6 +400,121 @@ impl Draw<'_, '_> {
         );
     }
 
+    /// The Libra window (895390): ToDrawLibraWin's frame (the wheel, two fades, the window) and, once in, the page
+    /// (_TOBtlDrawLibraLeft and the scan text 89c7d0) at 60 to the right for language type 0.
+    fn libra(&mut self, l: &super::view::LibraView) {
+        let f = self.s.font;
+        let x = l.x as f32;
+        self.whole();
+        self.wheel([x + 47.0, 495.0]);
+        self.part_at(
+            [hx(x), hy(448.0), hx(477.0), hy(149.0)],
+            [0.0, 0.696_289_06, 0.464_843_75, 0.841_796_9],
+            PLAIN,
+        );
+        self.part_at(
+            [hx(x + 65.0), hy(511.0), hx(166.0), hy(24.0)],
+            [0.091_796_875, 0.653_320_3, 0.292_968_75, 0.682_617_2],
+            PLAIN,
+        );
+        let width = if l.language == 0 { 880.0 } else { 1000.0 };
+        self.net_window([hx(x + 71.0), hy(535.0), hx(width), hy(430.0)], 0);
+        if !l.page {
+            return;
+        }
+        let off = if l.language == 0 { hx(60.0).trunc() } else { 0.0 };
+        let asian = l.language == 0xb;
+        // The name centred in the plate (its width at scale 1 · 0.9; 905290's scale to confirm in the emulator).
+        let w = f.width(&l.name, 1.0);
+        f.text(self.c, &l.name, [hx(486.0) + off + (hx(410.0) - w * 0.9) * 0.5, hy(547.0)], 0, 0.64);
+        let plate = [1330.0 / 2048.0, 0.0, 1680.0 / 2048.0, 50.0 / 1024.0];
+        self.c.image_box(
+            Image::BattleFrame,
+            hx(486.0) + off,
+            hy(586.0),
+            hx(410.0),
+            hy(42.0),
+            plate,
+            PLAIN,
+            PLAIN,
+        );
+        if asian {
+            self.words_at(
+                [hx(520.0) + off - 7.0, hy(582.0) + 2.0, hx(85.0), hy(30.0)],
+                [0.361_328_12, 0.011_718_75, 0.444_335_94, 0.041_015_625],
+            );
+        } else {
+            self.words_at(
+                [hx(520.0) + off, hy(582.0), hx(60.0), hy(58.0)],
+                [0.361_328_12, 0.001_953_125, 0.443_359_38, 0.0625],
+            );
+        }
+        f.number(self.c, l.figures[0] as i32, hx(700.0) + off, hy(589.0), 0, 0.64);
+        f.text(self.c, &ascii("/"), [hx(705.0).trunc(), hy(594.0).trunc()], 0, 0.78);
+        f.text(self.c, &ascii(&l.figures[1].to_string()), [hx(740.0) + off, hy(589.0)], 0, 0.64);
+        let shift = if asian { -5.0 } else { 0.0 };
+        self.part_at(
+            [hx(518.0) + off + shift, hy(635.0), hx(170.0), hy(30.0)],
+            [0.0, 0.315_429_7, 0.3125, 0.375],
+            PLAIN,
+        );
+        self.part_at(
+            [hx(518.0) + off + shift, hy(670.0), hx(202.0), hy(30.0)],
+            [0.0, 0.251_953_12, 0.371_093_75, 0.3125],
+            PLAIN,
+        );
+        f.number(self.c, i32::from(l.powers[0]), hx(800.0) + off, hy(630.0), 0, 0.64);
+        f.number(self.c, i32::from(l.powers[1]), hx(800.0) + off, hy(665.0), 0, 0.64);
+        // The four element rows (895ae0 at trunc(rx 495), each ry 45 lower from trunc(ry 706)).
+        const LABELS: [[f32; 4]; 4] = [
+            [0.949_218_75, 0.041_015_625, 0.988_281_25, 0.134_765_62],
+            [0.886_718_75, 0.041_015_625, 0.925_781_25, 0.134_765_62],
+            [0.886_718_75, 0.230_468_75, 0.925_781_25, 0.324_218_75],
+            [0.886_718_75, 0.418_945_3, 0.925_781_25, 0.512_695_3],
+        ];
+        let rx0 = hx(495.0).trunc();
+        let mut y = hy(706.0).trunc();
+        for (k, &bits) in l.rows.iter().enumerate() {
+            self.c.image_box(
+                Image::BattleFrame,
+                hx(486.0) + off,
+                y,
+                hx(410.0),
+                hy(42.0),
+                plate,
+                PLAIN,
+                PLAIN,
+            );
+            self.part_at([hx(25.0) + rx0, hy(6.0) + y, hx(75.0), hy(26.0)], LABELS[k], PLAIN);
+            self.part_at(
+                [hx(125.0) + rx0, hy(2.0) + y, hx(225.0), hy(35.7)],
+                [0.949_218_75, 0.224_609_38, 0.988_281_25, 0.465_820_3],
+                PLAIN,
+            );
+            for (bit, at) in [(1, 125.0), (4, 188.0), (8, 251.0), (2, 316.0)] {
+                if bits & bit == 0 {
+                    self.part_at(
+                        [hx(at) + rx0, hy(4.0) + y, hx(32.7), hy(32.7)],
+                        [0.951_171_9, 0.543_945_3, 0.986_328_1, 0.580_078_1],
+                        PLAIN,
+                    );
+                }
+            }
+            y += hy(45.0).trunc();
+        }
+        self.part_at(
+            [hx(570.0) + off, hy(887.0), hx(229.0), hy(28.0)],
+            [0.0, 0.196_289_06, 0.397_460_94, 0.249_023_44],
+            PLAIN,
+        );
+        if let Some(text) = &l.status {
+            let w = f.width(text, 1.0);
+            f.text(self.c, text, [hx(684.5) + off - w * 0.5, hy(915.0)], 0, 0.64);
+        }
+        // 89c7d0: the scan text.
+        f.text(self.c, &l.scan, [hx(915.0) + off, hy(590.0)], 0, 0.64);
+    }
+
     /// UI commands of the scenes and the effects, in order: texts with the menu font (9016b0), the rest on the
     /// canvas.
     fn scene_ui(&mut self, list: &[crate::ui2d::UiCommand]) {
@@ -484,6 +599,10 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
     }
     if view.status_shown {
         d.status();
+    }
+    // 895390 (after the status window and the enemies' overdrive bars).
+    if let Some(l) = &view.libra {
+        d.libra(l);
     }
     // 89b360: the overdrive windows after the status window.
     if let Some(w) = &view.limit_window {

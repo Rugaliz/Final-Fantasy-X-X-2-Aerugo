@@ -6,6 +6,7 @@
 //! [`draw`].
 
 pub mod draw;
+pub mod libra;
 pub mod sensor;
 pub mod turn_list;
 pub mod view;
@@ -181,6 +182,8 @@ pub struct BattleMenu {
     /// The turn of the marker over the character's head.
     /// The sensor window (891480's state).
     pub sensor: sensor::Sensor,
+    /// The Libra window (Scan's, DAT 133f6a8..).
+    pub libra: libra::Libra,
     pub marker_turn: f32,
     /// The target the battle was last told of.
     told_targets: Option<u32>,
@@ -215,6 +218,7 @@ impl Default for BattleMenu {
             sounds: Vec::new(),
             silent: false,
             sensor: Default::default(),
+            libra: Default::default(),
             marker_turn: 0.0,
             told_targets: None,
             ready: None,
@@ -594,6 +598,8 @@ pub fn frame(b: &mut Battle, save: &mut [u8], held: u16, pressed: u16, seconds: 
     b.menu.silent = b.globals.auto_battle;
     b.menu.clock += seconds;
     status::step(b);
+    // 891a30 (the Libra window's state, after 891220 in 89ae20).
+    libra::frame(b);
     if b.menu.slot.is_none() || b.globals.end_state != super::end_flow::phase::RUNNING {
         return;
     }

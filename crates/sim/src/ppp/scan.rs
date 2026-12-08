@@ -1,0 +1,353 @@
+//! Scan's effect (magic_0020, its own driver): the bodies but its targets hidden, the scene darkened, the scan
+//! grid faded in over the screen, then the Libra window opened on the first target until the player closes it,
+//! and all of it faded back. Trace: re/spec/libra-window.md (decomp work/decomp/magic0020).
+//!
+//! Its work runs as four schedules of steps (10002dd0: an entry from its start frame on, its start, run and end
+//! callbacks; a run answer of 0 ends one of length −1), stepped by the frame-final callback (100012e0).
+
+use super::driver::{Effect, Host};
+use super::sdk::EffectSound;
+
+/// What a schedule entry runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The two rings' parts (100016e0 / 100017b0, 100013d0 / 10001470, 100016b0).
+    RingA,
+    RingB,
+    /// 10001080: the grid's step every 5 frames, to 7.
+    GridStep,
+    /// 100010d0: the scene darkened to half and back.
+    Darken,
+    /// 10001180: the grid's fade.
+    Grid,
+    /// 10001000 / 10001030 / 10001060: the Libra window.
+    Libra,
+}
+
+/// A schedule (0x110 bytes: its frame, entry count, entries on, their flags, its table).
+#[derive(Debug, Clone, PartialEq)]
+struct Schedule {
+    frame: i32,
+    on: u32,
+    entries: Vec<(i32, i32, Step, bool)>,
+}
+
+impl Schedule {
+    fn new(entries: &[(i32, Step)]) -> Schedule {
+        Schedule {
+            frame: 0,
+            on: entries.len() as u32,
+            entries: entries.iter().map(|&(s, k)| (s, -1, k, true)).collect(),
+        }
+    }
+}
+
+/// The driver's state (the file's globals).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scan {
+    id: u32,
+    /// The target link list (e818, count 974c), their handles (696c0) and the first's weapons' (695c4 / 695c8).
+    targets: Vec<u8>,
+    handles: Vec<u32>,
+    weapons: [u32; 2],
+    /// The scan plays (695d4): the hits turn on Scan or the first target already has it.
+    plays: bool,
+    /// The ready sequence's stages (695b4, 695d0, 695bc, 695b8).
+    not_busy: bool,
+    ready_sent: bool,
+    moving: bool,
+    set_up: bool,
+    /// The final callback on (0x5e4).
+    final_on: bool,
+    /// The grid's fade (695b0), the darkening (695cc), the closing (695c0), the grid's step (ea58), done (e814),
+    /// the frames waited for the end (e6f0).
+    fade: f32,
+    dark: f32,
+    closing: bool,
+    grid_step: i32,
+    done: bool,
+    waited: u32,
+    /// The schedules e700 (ring A), e5c0 (ring B), e820 (step, darken, grid), e940 (Libra).
+    schedules: [Schedule; 4],
+    /// The OEF2's sound record 0 (0xb3c(file, 6, 0)).
+    sound: Option<EffectSound>,
+}
+
+const OEF2: u32 = 0x1000_5020;
+
+impl Scan {
+    pub fn new() -> Scan {
+        Scan {
+            id: 0,
+            targets: Vec::new(),
+            handles: Vec::new(),
+            weapons: [0; 2],
+            plays: false,
+            not_busy: false,
+            ready_sent: false,
+            moving: false,
+            set_up: false,
+            final_on: false,
+            fade: 0.0,
+            dark: 0.0,
+            closing: false,
+            grid_step: 0,
+            done: false,
+            waited: 0,
+            schedules: [
+                Schedule::new(&[(0, Step::RingA)]),
+                Schedule::new(&[(0xf, Step::RingB)]),
+                Schedule::new(&[(0x50, Step::GridStep), (0x64, Step::Darken), (0, Step::Grid)]),
+                Schedule::new(&[(0x5a, Step::Libra)]),
+            ],
+            sound: None,
+        }
+    }
+}
+
+impl Default for Scan {
+    fn default() -> Scan {
+        Scan::new()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Start,
+    Run,
+    End,
+}
+
+impl Effect {
+    /// 10001a10 (the start, with the effect's id): the sounds cued, the target link list and its handles, the
+    /// first target's weapons, whether the scan plays.
+    pub(super) fn scan_start(&mut self, s: &mut Scan, h: &mut Host, id: u32) {
+        let Some(api) = h.api.as_deref_mut() else {
+            log::error!("GAP: effect {}: a battle effect's driver runs without the battle", self.magic);
+            return;
+        };
+        *s = Scan::new();
+        s.id = id;
+        log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
+        api.sounds_cue(&EffectSound::sequences(&self.space, OEF2, 0, 1000), 0x2000);
+        s.sound = Some(EffectSound::of(&self.space, super::relocate::oef2_get(&self.space, OEF2, 6, 0)));
+        let attacker = id as u8;
+        s.targets = api.target_link_list(attacker);
+        s.handles = s.targets.iter().map(|&t| api.chr_handle(t)).collect();
+        let first = s.targets.first().copied().unwrap_or(0xff);
+        s.weapons = [api.weapon_handle(first, 0), api.weapon_handle(first, 1)];
+        // (0x5c8: the focus channels 0 and 1 kept; the file never puts them back.)
+        let falls = api.damage_status(attacker, first);
+        let scanned = api.status_word_b(first) & 1 != 0;
+        s.plays = falls.words_on[1] & 1 != 0 || scanned;
+    }
+
+    /// 10001d90 (MsEffectFree): 0xd38 and the light colour back to white.
+    pub(super) fn scan_stop(&mut self, _s: &mut Scan, h: &mut Host) {
+        let Some(api) = h.api.as_deref_mut() else { return };
+        log::error!("GAP: effect 20: 0xd38 (639350 → 6578e0 on the renderer) at its free is not ported");
+        api.set_light_colour([1.0; 3]);
+    }
+
+    /// 10001e00 (entry 3, ticking frames): the ready sequence; then, when the scan plays, the set-up once: the
+    /// final callback on, the draw situations, the monsters hidden but the targets.
+    pub(super) fn scan_run(&mut self, s: &mut Scan, h: &mut Host) {
+        if !h.ticking {
+            return;
+        }
+        let Some(api) = h.api.as_deref_mut() else { return };
+        if !s.not_busy {
+            if api.busy() {
+                return;
+            }
+            s.not_busy = true;
+        }
+        if !s.ready_sent {
+            s.ready_sent = true;
+            api.effect_ready(s.id, 1);
+        }
+        if !s.moving {
+            if api.motion_level(s.id) < 1 {
+                return;
+            }
+            s.moving = true;
+        }
+        if !s.plays || s.set_up {
+            return;
+        }
+        s.final_on = true;
+        log::trace!("effect 20: 0x5f4 (op_wot_triger 1) is the PS2's texture upload switch");
+        for &hd in s.handles.iter().chain(s.weapons.iter().filter(|&&w| w != 0)) {
+            api.set_draw_situation(hd, 1);
+        }
+        for m in api.battle_list(0x10) {
+            api.set_visible(m, 2, 0);
+        }
+        for &t in &s.targets {
+            api.set_visible(t, 2, 1);
+        }
+        log::error!(
+            "GAP: effect 20: the rings' camera-space parts (their place from 0x5b8 / 0x5b4 / 0x5b0 / 0x348 / 0x514) \
+             are not ported"
+        );
+        s.set_up = true;
+    }
+
+    /// 10002120 (entry 4) and the frame-final callback after it (100012e0): without the scan the hits land and
+    /// the effect ends; with it the schedules run until the grid's fade-out, then they end and the scene is put
+    /// back.
+    pub(super) fn scan_draw(&mut self, s: &mut Scan, h: &mut Host) {
+        if !s.moving {
+            return;
+        }
+        let Some(api) = h.api.as_deref_mut() else { return };
+        if !s.plays {
+            api.set_damage_all(s.id as u8, -5, 0);
+            api.effect_done(s.id);
+            return;
+        }
+        if !s.done {
+            if s.waited == 0
+                && let Some(sound) = s.sound
+            {
+                api.sound_on(sound, 0x40, 0x100);
+            }
+            s.waited += 1;
+        } else {
+            for k in 0..4 {
+                let entries = s.schedules[k].entries.clone();
+                for (i, e) in entries.iter().enumerate() {
+                    if e.3 {
+                        self.scan_call(s, h, e.2, Call::End);
+                        s.schedules[k].entries[i].3 = false;
+                        s.schedules[k].on -= 1;
+                    }
+                }
+            }
+            s.final_on = false;
+            let Some(api) = h.api.as_deref_mut() else { return };
+            for &hd in s.handles.iter().chain(s.weapons.iter().filter(|&&w| w != 0)) {
+                api.set_draw_situation(hd, 0);
+            }
+            for m in api.battle_list(0x10) {
+                api.set_visible(m, 2, 1);
+            }
+            api.effect_done(s.id);
+            return;
+        }
+        if s.final_on {
+            self.scan_final(s, h);
+        }
+    }
+
+    /// 100012e0: the focus channels off, the grid's schedule; with the grid in, the rest.
+    fn scan_final(&mut self, s: &mut Scan, h: &mut Host) {
+        if let Some(api) = h.api.as_deref_mut() {
+            api.set_focus(0, 0);
+            api.set_focus(1, 0);
+        }
+        self.scan_schedule(s, h, 2);
+        if s.fade == 1.0 {
+            log::trace!("effect 20: the z clear (0x4ec) and the PS2 texture uploads (0x378, 0x5e8..0x5f0)");
+            self.scan_schedule(s, h, 1);
+            self.scan_schedule(s, h, 0);
+            self.scan_schedule(s, h, 3);
+        }
+    }
+
+    /// 10002dd0: a schedule's step.
+    fn scan_schedule(&mut self, s: &mut Scan, h: &mut Host, k: usize) {
+        if s.schedules[k].on == 0 {
+            return;
+        }
+        for i in 0..s.schedules[k].entries.len() {
+            let (start, len, step, on) = s.schedules[k].entries[i];
+            let frame = s.schedules[k].frame;
+            if !on || start > frame {
+                continue;
+            }
+            if frame == start {
+                self.scan_call(s, h, step, Call::Start);
+            }
+            let more = self.scan_call(s, h, step, Call::Run);
+            let ended = if len == -1 { !more } else { frame == start - 1 + len };
+            if ended {
+                self.scan_call(s, h, step, Call::End);
+                s.schedules[k].entries[i].3 = false;
+                s.schedules[k].on -= 1;
+                if s.schedules[k].on == 0 {
+                    return;
+                }
+            }
+        }
+        if h.ticking {
+            s.schedules[k].frame += 1;
+        }
+    }
+
+    /// A schedule entry's callback: whether it goes on (a run's answer; 0x309 for none).
+    fn scan_call(&mut self, s: &mut Scan, h: &mut Host, step: Step, call: Call) -> bool {
+        let Some(api) = h.api.as_deref_mut() else { return false };
+        match (step, call) {
+            (Step::RingA | Step::RingB, Call::Run) => true,
+            (Step::RingA | Step::RingB, _) => false,
+            (Step::GridStep, Call::Run) => {
+                if s.schedules[2].frame % 5 == 0 {
+                    s.grid_step += 1;
+                }
+                s.grid_step = s.grid_step.clamp(0, 7);
+                s.grid_step != 7
+            }
+            (Step::Darken, Call::Run) => {
+                if s.closing {
+                    s.dark = (s.dark - 0.033_333_335).max(0.0);
+                } else {
+                    s.dark = (s.dark + 0.033_333_335).min(1.0);
+                }
+                let v = 1.0 - s.dark * 0.5;
+                api.set_light_colour([v; 3]);
+                s.dark != 0.0
+            }
+            (Step::Grid, Call::Run) => {
+                if !s.closing {
+                    if s.schedules[2].frame > 5 {
+                        s.fade = (s.fade + 0.025).min(1.0);
+                    }
+                } else {
+                    s.fade = (s.fade - 0.025).max(0.0);
+                }
+                if s.schedules[2].frame == 0 {
+                    log::error!(
+                        "GAP: effect 20: the scan grid (10002b00: the blur effect's quad, 0xcd4..0xce0) and 0xd34 at \
+                         its seventh step are not ported"
+                    );
+                }
+                if !s.closing {
+                    return true;
+                }
+                for &hd in s.handles.iter().chain(s.weapons.iter().filter(|&&w| w != 0)) {
+                    api.set_draw_situation(hd, 0);
+                }
+                s.done = true;
+                false
+            }
+            (Step::Libra, Call::Start) => {
+                api.libra_reset();
+                api.libra_open(s.targets.first().copied().unwrap_or(0xff));
+                false
+            }
+            (Step::Libra, Call::Run) => {
+                if api.libra_state() == 5 {
+                    s.closing = true;
+                    return false;
+                }
+                true
+            }
+            (Step::Libra, Call::End) => {
+                api.libra_close();
+                false
+            }
+            (_, Call::Start | Call::End) => false,
+        }
+    }
+}
