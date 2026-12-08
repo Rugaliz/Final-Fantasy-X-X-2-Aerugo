@@ -2226,6 +2226,12 @@ impl FieldState {
             a.face_layers.clear();
         }
         let Some((_, f)) = &mut a.face else { return };
+        // Ch_TextureSetAnimTimer's byte (508d, effect API 0x92c) is the frames the holds drop a tick
+        // (chr_texanim_draw_sub_new subtracts it). What it starts at is untraced: no slot set-up writes it and
+        // only znkd0801's script sets it, so a body never set keeps the step of 1.
+        if let Some(t) = a.chr_textures.anim_timer {
+            f.step = i16::from(t as i8);
+        }
         f.tick(&mut self.crt_rand, &mut reports);
         if let Some(s) = sprites {
             face::apply_reports(&mut a.face_layers, s, &reports);
