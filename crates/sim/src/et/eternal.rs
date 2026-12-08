@@ -577,9 +577,9 @@ impl Machine {
             // The frame drawn last let the broken screen go, unless it is kept.
             self.broken_screen.active &= self.broken_screen.keep_frame;
             self.tex_step();
-            log::trace!(
-                "ET: the overlay texture reloads (7e4e80) and the sound cue (800170) are the renderer's and sound's"
-            );
+            // (800170, the sound cue's take: the effects' sound projects load when cued (7ffeb0, the engines'
+            // sounds_cue) and a cued stream's sequence is taken at its cue (sound_stream). 7e4e80, the overlay
+            // pages' texture reloads: the renderer reads an effect's textures when it draws them.)
             self.view = host.view;
             self.screen = host.screen;
         }

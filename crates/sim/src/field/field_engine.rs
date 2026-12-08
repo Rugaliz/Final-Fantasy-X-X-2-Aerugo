@@ -184,11 +184,17 @@ impl EffectApi for FieldEngine<'_> {
         super::sound::effect_banks_free(self.st, mask);
     }
     fn sound_stream(&mut self, sound: EffectSound, n: i32) {
-        // op_oef2_stream_cue: the stream's sequence (DAT c49498) and the slot's record.
+        // op_oef2_stream_cue: the slot's record kept; 800170 hands it to 81cef0, which takes the stream's sequence
+        // (DAT c49498) only while a magic file is loaded (c64ca0): never on the field, where the original prints
+        // its "FMOD SFX ERROR" and keeps none.
         if sound.kind == 2 {
-            let e = &mut self.st.effect_sounds;
-            e.stream_sequence = sound.sequence;
-            e.streams[(n & 1) as usize] = sound.record;
+            self.st.effect_sounds.streams[(n & 1) as usize] = sound.record;
+            static NO_MAGIC: std::sync::Once = std::sync::Once::new();
+            NO_MAGIC.call_once(|| {
+                log::warn!(
+                    "a field effect cued a battle stream with no magic file (81cef0's FMOD SFX ERROR): none"
+                )
+            });
         }
     }
     fn sound_fade(&mut self, sound: EffectSound, frames: i32) {

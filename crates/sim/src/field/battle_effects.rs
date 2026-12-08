@@ -363,11 +363,17 @@ impl EffectApi for BattleEngine<'_> {
         false
     }
     fn sound_stream(&mut self, sound: EffectSound, n: i32) {
-        // op_oef2_stream_cue, and 800170's take of it (DAT c49498 the sequence, the slot's record).
+        // op_oef2_stream_cue (the slot's record), and 800170's take of it through 81cef0: the stream's sequence
+        // (DAT c49498) while a magic file is loaded (c64ca0), else the original's "FMOD SFX ERROR" and none.
         if sound.kind == 2 {
+            let magic = self.b.magic_file.is_some();
             let s = &mut self.b.sounds;
-            s.stream_sequence = sound.sequence;
             s.streams[(n & 1) as usize] = sound.record;
+            if magic {
+                s.stream_sequence = sound.sequence;
+            } else {
+                log::warn!("a battle stream cued with no magic file (81cef0's FMOD SFX ERROR): none");
+            }
         }
     }
     fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
