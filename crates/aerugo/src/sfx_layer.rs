@@ -25,6 +25,23 @@ struct Event {
     voice: Option<VoiceId>,
     playing: bool,
     left: Option<f32>,
+    /// The FMOD instance it holds: its event (bank, name), the instance's place and the handle's serial.
+    slot: Option<(Key, usize, u64)>,
+    /// Its instance was taken by a later start (the handle is stale: what it is asked does nothing).
+    dead: bool,
+    /// FMOD's playing state of its instance (started, not yet ended or stopped).
+    started: bool,
+}
+
+/// An event of a project: its bank and its name.
+type Key = (String, String);
+
+/// fmod_event.dll's instances of one event (its max playbacks; EventI +0xb8: the count, the instances, +8 the one
+/// last taken, 0 at the project's load).
+#[derive(Debug)]
+struct Slots {
+    last: usize,
+    serials: Vec<u64>,
 }
 
 /// A value moving to a target (SfxEvent +0x18 / +0x1c: target, value, seconds left, rate a second).
@@ -92,7 +109,12 @@ impl Instance {
         for i in 0..self.events.len() {
             let params = self.params(&self.events[i].sound, false);
             let e = &mut self.events[i];
+            if e.dead {
+                e.playing = false;
+                continue;
+            }
             e.playing = true;
+            e.started = true;
             e.left = e.sound.looping.is_none().then(|| e.sound.frames() as f32 / e.sound.rate as f32);
             e.voice = audio.map(|a| a.play(e.sound.clone(), params));
         }
@@ -105,6 +127,7 @@ impl Instance {
                 a.stop(v);
             }
             e.playing = false;
+            e.started = false;
         }
         self.delay = 0.0;
         self.delayed = (0, 0);
@@ -162,6 +185,7 @@ impl Instance {
                 *left -= dt;
                 if *left <= 0.0 {
                     e.playing = false;
+                    e.started = false;
                     e.voice = None;
                 }
             }
@@ -193,7 +217,8 @@ impl Instance {
 #[derive(Debug)]
 struct Project {
     bank: String,
-    sequences: HashMap<i32, Vec<(String, bool)>>,
+    /// Each sequence's events: name, whether it loops, its max playbacks.
+    sequences: HashMap<i32, Vec<(String, bool, u32)>>,
 }
 
 impl Project {
@@ -208,9 +233,13 @@ impl Project {
                 return None;
             }
         };
-        let group = |name: &str| -> Vec<(String, bool)> {
+        // (Every project's events steal the oldest instance past their max playbacks: fev::Steal::Oldest.)
+        if let Some(e) = events.iter().find(|e| e.steal != fev::Steal::Oldest) {
+            log::error!("GAP: sound effect {} past its max playbacks: {:?} is not ported", e.name, e.steal);
+        }
+        let group = |name: &str| -> Vec<(String, bool, u32)> {
             let events = events.iter().filter(|e| e.group == name);
-            events.map(|e| (e.name.clone(), e.looping)).collect()
+            events.map(|e| (e.name.clone(), e.looping, e.max_playbacks)).collect()
         };
         let (common, loops) = (group("nonloop"), group("loop"));
         // (Looked for in the common table first.)
@@ -248,16 +277,14 @@ pub struct SfxLayer {
     instances: BTreeMap<i32, Vec<Instance>>,
     /// +200: the battle's stream (an event of its own, out of project 9999).
     stream: Option<Instance>,
+    /// fmod_event.dll's instances of each event, and the handles' serial.
+    slots: HashMap<Key, Slots>,
+    serial: u64,
     gaps: Vec<u32>,
 }
 
 impl SfxLayer {
     pub fn new(japanese: bool) -> SfxLayer {
-        log::error!(
-            "GAP: the sound-effect layer does not limit an event to its max playbacks (the FEV event's +0x14: 5, 1, 30 \
-             for sequence 114): what FMOD does past it (the +0x10 mode word 0x80 / 0x100 / 0x200) is fmod_event.dll's, \
-             not traced"
-        );
         SfxLayer {
             japanese,
             loaded: BTreeMap::new(),
@@ -268,6 +295,8 @@ impl SfxLayer {
             waves: HashMap::new(),
             instances: BTreeMap::new(),
             stream: None,
+            slots: HashMap::new(),
+            serial: 0,
             gaps: Vec::new(),
         }
     }
@@ -289,19 +318,75 @@ impl SfxLayer {
     }
 
     /// 70c8f0: an instance of a sequence out of the projects loaded.
-    fn create(&mut self, vfs: &Vfs, sequence: i32) -> Option<Instance> {
+    fn create(&mut self, vfs: &Vfs, audio: Option<&AudioOutput>, sequence: i32) -> Option<Instance> {
         let project = self
             .loaded
             .values()
             .chain(self.kept.values())
             .find(|p| p.sequences.contains_key(&sequence))?
             .clone();
-        self.instance(vfs, &project, sequence)
+        self.instance(vfs, audio, &project, sequence)
     }
 
-    fn instance(&mut self, vfs: &Vfs, project: &Project, sequence: i32) -> Option<Instance> {
+    /// The instance tables of the events of projects no longer loaded (a load makes them again, from instance 0).
+    fn drop_slots(&mut self) {
+        let banks: Vec<String> = self
+            .loaded
+            .values()
+            .chain(self.kept.values())
+            .chain(self.streams.as_ref())
+            .map(|p| p.bank.clone())
+            .collect();
+        self.slots.retain(|(bank, _), _| banks.contains(bank));
+    }
+
+    /// The events of every instance and of the stream.
+    fn events_mut(&mut self) -> impl Iterator<Item = &mut Event> {
+        self.instances.values_mut().flatten().chain(self.stream.as_mut()).flat_map(|i| i.events.iter_mut())
+    }
+
+    /// EventGroupI's instance getter (fmod_event.dll 10012c50) for event `key` of `max` playbacks: the first
+    /// instance after the one last taken that is not playing (FMOD's state bit 8: started and not ended); with none,
+    /// the oldest by its start time's high word (EventI +0x54, of a millisecond clock: they are all alike, so the
+    /// first; one alone is that one too), stopped. The handle the event held before goes stale.
+    fn take_slot(&mut self, audio: Option<&AudioOutput>, key: &Key, max: u32) -> (usize, u64) {
+        let max = max.max(1) as usize;
+        let serials = self.slots.get(key).map(|s| s.serials.clone()).unwrap_or_else(|| vec![0; max]);
+        let last = self.slots.get(key).map_or(0, |s| s.last);
+        let holder = |e: &Event, i: usize| {
+            e.slot.as_ref().is_some_and(|(k, at, serial)| k == key && *at == i && *serial == serials[i])
+        };
+        let busy: Vec<bool> =
+            (0..max).map(|i| self.events_mut().any(|e| holder(e, i) && !e.dead && e.started)).collect();
+        let free = (1..=max).map(|k| (last + k) % max).find(|&i| !busy[i]);
+        let at = free.unwrap_or(0);
+        for e in self.events_mut().filter(|e| holder(e, at)) {
+            if let (Some(a), Some(v)) = (audio, e.voice.take()) {
+                a.stop(v);
+            }
+            e.playing = false;
+            e.started = false;
+            e.dead = true;
+        }
+        self.serial += 1;
+        let serial = self.serial;
+        let s = self.slots.entry(key.clone()).or_insert_with(|| Slots { last: 0, serials: vec![0; max] });
+        s.serials[at] = serial;
+        if free.is_some() {
+            s.last = at;
+        }
+        (at, serial)
+    }
+
+    fn instance(
+        &mut self,
+        vfs: &Vfs,
+        audio: Option<&AudioOutput>,
+        project: &Project,
+        sequence: i32,
+    ) -> Option<Instance> {
         let mut events = Vec::new();
-        for (name, looping) in project.sequences.get(&sequence)? {
+        for (name, looping, max) in project.sequences.get(&sequence)? {
             let key = (project.bank.clone(), name.clone());
             if !self.waves.contains_key(&key) {
                 let bank = self
@@ -318,7 +403,16 @@ impl SfxLayer {
             // The event loops (over its waveform's loop points, else over all of it) or plays once.
             let all = (0, (sound.frames() as u32).saturating_sub(1));
             sound.looping = looping.then(|| sound.looping.unwrap_or(all));
-            events.push(Event { sound, voice: None, playing: false, left: None });
+            let (at, serial) = self.take_slot(audio, &key, *max);
+            events.push(Event {
+                sound,
+                voice: None,
+                playing: false,
+                left: None,
+                slot: Some((key, at, serial)),
+                dead: false,
+                started: false,
+            });
         }
         Some(Instance {
             events,
@@ -354,19 +448,21 @@ impl SfxLayer {
                     self.loaded.clear();
                     let kept: Vec<&String> = self.kept.values().map(|p| &p.bank).collect();
                     self.waves.retain(|(bank, _), _| kept.contains(&bank));
+                    self.drop_slots();
                 }
                 0x32 => {
                     let found = self.loaded.iter().find(|(_, p)| p.sequences.contains_key(&sequence));
                     if let Some(number) = found.map(|(&n, _)| n) {
                         self.loaded.remove(&number);
                     }
+                    self.drop_slots();
                 }
                 // 70d890 start, 70ccd0 start even when paused, 70cc30 start after a delay.
                 0x33..=0x35 => {
                     if (self.paused && c.id != 0x34) || !self.may_start(sequence) {
                         continue;
                     }
-                    match self.create(vfs, sequence) {
+                    match self.create(vfs, audio, sequence) {
                         Some(mut i) => {
                             log::debug!(
                                 "sound effect: sequence {sequence} starts ({} events)",
@@ -434,7 +530,7 @@ impl SfxLayer {
                     if self.streams.is_none() {
                         self.streams = Project::load(vfs, self.japanese, STREAMS).map(Arc::new);
                     }
-                    match self.streams.clone().and_then(|p| self.instance(vfs, &p, sequence)) {
+                    match self.streams.clone().and_then(|p| self.instance(vfs, audio, &p, sequence)) {
                         Some(mut i) => {
                             log::debug!("sound effect: battle stream {sequence} starts");
                             i.start(audio, a, b);
@@ -504,4 +600,59 @@ fn load_bank(vfs: &Vfs, path: &str) -> Option<Bank> {
     let len = Bank::header_len(&first).ok()?;
     let head = vfs.read_range(path, 0, len as u64).ok()?;
     Bank::parse_header(&head, size).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(layer: &mut SfxLayer, key: &Key, max: u32) -> Event {
+        let (at, serial) = layer.take_slot(None, key, max);
+        Event {
+            sound: Sound::from_i16(&[0; 64], 1, 48000, None),
+            voice: None,
+            playing: false,
+            left: None,
+            slot: Some((key.clone(), at, serial)),
+            dead: false,
+            started: false,
+        }
+    }
+
+    fn instance(e: Event) -> Instance {
+        Instance {
+            events: vec![e],
+            delay: 0.0,
+            delayed: (0, 0),
+            volume_fade: None,
+            pan_fade: None,
+            volume: 1.0,
+            pan: 0.0,
+        }
+    }
+
+    #[test]
+    fn past_its_max_playbacks_an_event_takes_instance_zero() {
+        let mut layer = SfxLayer::new(false);
+        let key = ("b".to_string(), "e".to_string());
+        // Five playbacks: free instances from after the last taken (0 at the load): 1, 2, 3, 4, 0.
+        let mut taken = Vec::new();
+        for _ in 0..5 {
+            let mut i = instance(event(&mut layer, &key, 5));
+            i.start(None, 127, 64);
+            taken.push(i.events[0].slot.as_ref().unwrap().1);
+            layer.instances.entry(1).or_default().push(i);
+        }
+        assert_eq!(taken, [1, 2, 3, 4, 0]);
+        // A sixth: all play, so instance 0 (the fifth start's) is stolen and its holder cut off.
+        let i = instance(event(&mut layer, &key, 5));
+        assert_eq!(i.events[0].slot.as_ref().unwrap().1, 0);
+        let list = &layer.instances[&1];
+        assert!(list[4].events[0].dead && !list[4].is_playing());
+        assert!(list[..4].iter().all(Instance::is_playing));
+        // One that ended frees its instance; the last taken stays 0 after a steal, so the search starts at 1.
+        layer.instances.get_mut(&1).unwrap()[1].stop(None);
+        let i = instance(event(&mut layer, &key, 5));
+        assert_eq!(i.events[0].slot.as_ref().unwrap().1, 2);
+    }
 }

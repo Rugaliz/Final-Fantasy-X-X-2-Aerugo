@@ -98,6 +98,35 @@ pub struct SimpleEvent {
     pub group: String,
     pub looping: bool,
     pub volume: f32,
+    /// Its priority (+0x10; fmod_event.dll's EventI +0x40).
+    pub priority: u32,
+    /// How many of it may play at once (+0x14, at least 1: the instances fmod_event.dll makes for it).
+    pub max_playbacks: u32,
+    /// What a start past them does (+0x60): [`Steal`].
+    pub steal: Steal,
+}
+
+/// The max playbacks behaviour (fmod_event.dll's event loader 100116a0 for version 0x450000: the word at +0x60;
+/// 2..5 as below, anything else the oldest; EventI +0x70 bits 0x100 / 0x200 / 0x400 / 0x800 / 0x800000).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Steal {
+    Oldest,
+    Newest,
+    Quietest,
+    Fail,
+    FailIfQuietest,
+}
+
+impl Steal {
+    fn of(v: u32) -> Steal {
+        match v {
+            2 => Steal::Newest,
+            3 => Steal::Quietest,
+            4 => Steal::Fail,
+            5 => Steal::FailIfQuietest,
+            _ => Steal::Oldest,
+        }
+    }
 }
 
 /// Reads the project chunk (`LGCY`) in order.
@@ -163,13 +192,24 @@ pub fn simple_events(d: &[u8]) -> Result<Vec<SimpleEvent>, FevError> {
                 return Err(FevError::Truncated("an event that is not a simple one"));
             }
             let name = string(r.u32()?)?;
-            // The GUID, then the event's properties: 0 its volume (f32), 0x94 its index, 0xa2 the sound's loop mode
-            // (0 loops, 1 plays once).
+            // The GUID, then the event's properties (fmod_event.dll's loader 100116a0, version 0x450000): 0 its volume
+            // (f32), 0x10 its priority, 0x14 its max playbacks, 0x60 their behaviour, 0x94 its index, 0xa2 the
+            // sound's loop mode (0 loops, 1 plays once).
             r.skip(16);
             let mode = lgcy.get(r.at + 0xa2..r.at + 0xa4).ok_or(FevError::Truncated("event"))?;
-            let volume = lgcy.get(r.at..r.at + 4).ok_or(FevError::Truncated("event"))?;
-            let volume = f32::from_le_bytes([volume[0], volume[1], volume[2], volume[3]]);
-            events.push(SimpleEvent { name, group: group.clone(), looping: mode == [0, 0], volume });
+            let volume = f32::from_bits(u32_at(lgcy, r.at)?);
+            let priority = u32_at(lgcy, r.at + 0x10)?;
+            let max_playbacks = u32_at(lgcy, r.at + 0x14)?.max(1);
+            let steal = Steal::of(u32_at(lgcy, r.at + 0x60)?);
+            events.push(SimpleEvent {
+                name,
+                group: group.clone(),
+                looping: mode == [0, 0],
+                volume,
+                priority,
+                max_playbacks,
+                steal,
+            });
             r.skip(206);
             for _ in 0..r.u32()? {
                 r.skip_string()?;
