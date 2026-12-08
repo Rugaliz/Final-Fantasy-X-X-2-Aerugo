@@ -1305,6 +1305,8 @@ pub struct FieldState {
     pub next_loading_screen: bool,
     /// The autosave written this frame (ffx_000's bytes) for the host to write; the chocobo comes up with it.
     pub autosave_file: Option<Vec<u8>>,
+    /// A menu was up (its end, wherever it closed, is AtelRecoverFromMenuCallback's).
+    pub menu_was_open: bool,
     /// A map change asked for the software reset (not ported: reported).
     pub soft_reset: bool,
     /// Character ids in the three party slots (from the save image, refreshed every tick).
@@ -3797,6 +3799,11 @@ impl Event {
         // (the battle's own scripts run meanwhile). In the original the battle's read waits at step 4 while the
         // field's task queue has work (875180: DAT 1327f50, group 0; 8750b0 runs one step a frame from 867740, after
         // a block's workers): those frames of the field are not ported (reported at each battle's start).
+        // A menu that closed (8a9ca0's end, AtelRecoverFromMenuCallback): the field state byte 6.
+        if self.state.menu_was_open && self.state.menu.is_none() {
+            self.state.menu_was_open = false;
+            self.state.effects.request = 6;
+        }
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
@@ -4113,6 +4120,9 @@ impl Event {
             if !m.open {
                 m.open = true;
                 self.state.menu_result = 0;
+                // TkMenuStart → 8a9ca0 → 8655e0: the field state byte 3 while the menu is up.
+                self.state.effects.request = 3;
+                self.state.menu_was_open = true;
                 // TkMenuStart: the menu's party list for the mode (8a8f40).
                 self.state.globals.menu_party =
                     crate::main_menu::PartyList::read_for(&self.vm.memory.global[0], m.mode).list;
@@ -5688,6 +5698,8 @@ impl FieldState {
             w.set_u16(crate::workers::FLAGS, flags & !4);
         }
         self.keep_map_for_battle();
+        // 866240: the field state byte [1326b80] 0.
+        self.effects.request = 0;
         // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
         // the battle takes the music over; the MUSIC task.
         if !self.battle_scripted {

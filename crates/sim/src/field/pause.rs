@@ -76,13 +76,8 @@ pub struct Gates {
 
 /// AtelCtrl's pause part: Start (alone, newly pressed) asks for the pause when the field lets the player act.
 pub fn ctrl(g: &mut FieldState, gates: Gates) {
-    static FIELD_STATE_GAP: std::sync::Once = std::sync::Once::new();
-    FIELD_STATE_GAP.call_once(|| {
-        log::error!(
-            "GAP: the pause's gate leaves out the field state byte [1326b80] (1–3 while an event effect or movie \
-             task waits): it is not kept"
-        )
-    });
+    // [1326b80] (86c200): the event effect loader's request (1 a load asked, 4 done), 3 while a menu is up, 6 after.
+    let field_state = g.effects.request;
     let s = &mut g.workers.sys;
     let p = &mut g.pause;
     s.play &= !play::MENU_OPENED;
@@ -124,6 +119,10 @@ pub fn ctrl(g: &mut FieldState, gates: Gates) {
     }
     if !gates.full_workers {
         refuse(p, 0);
+        ok = false;
+    }
+    if (1..=3).contains(&field_state) {
+        refuse(p, COOLDOWN);
         ok = false;
     }
     let play_word = s.play;
@@ -282,5 +281,15 @@ mod tests {
         g.workers.sys.message |= message::MESSAGE_UP;
         ctrl(&mut g, gates(START));
         assert_eq!(g.pause.requested, None);
+    }
+
+    #[test]
+    fn no_pause_while_an_effect_loads_or_a_menu_is_up() {
+        for (state, pauses) in [(1, false), (2, false), (3, false), (4, true), (6, true), (0, true)] {
+            let mut g = paused_field();
+            g.effects.request = state;
+            ctrl(&mut g, gates(START));
+            assert_eq!(g.pause.requested.is_some(), pauses, "field state {state}");
+        }
     }
 }
