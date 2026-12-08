@@ -285,14 +285,6 @@ impl Draw<'_, '_> {
                 self.limit_gauge(160.0, gauge_y, unit);
             }
         }
-        // Lulu's title without a stick is the LocKit's line 0x2e8 (TODrawCrossBoxXYWHC2FW).
-        if w.kind == Kind::Lulu && !w.analog {
-            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::error!("GAP: Fury's keyboard title (the LocKit's line 0x2e8) is not drawn");
-            }
-            return;
-        }
         let width = self.s.font.width(&w.title, 0.78);
         self.s.font.text(self.c, &w.title, [(512.0 - width) * 0.5, hy(186.0)], 0, 0.78);
     }

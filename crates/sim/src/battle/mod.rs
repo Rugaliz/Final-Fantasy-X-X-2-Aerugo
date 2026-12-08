@@ -164,6 +164,8 @@ pub struct BattleTables {
     pub menu_script: Option<aerugo_formats::menu_script::MenuScript>,
     /// The language the tables were read in (the battle's own texts are read in it).
     pub language: Language,
+    /// The remaster's own words (the LocKit's lines: LocalizationManager's, 6db1f0).
+    pub lockit: Vec<Vec<u8>>,
 }
 
 impl BattleTables {
@@ -202,6 +204,7 @@ impl BattleTables {
                 .ok()
                 .and_then(|d| aerugo_formats::menu_script::MenuScript::parse(&d).ok()),
             language: lang,
+            lockit: crate::main_menu::tables::lockit(vfs, lang),
         }))
     }
 }

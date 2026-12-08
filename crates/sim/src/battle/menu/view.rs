@@ -418,14 +418,19 @@ fn limit_view(b: &Battle) -> Option<LimitView> {
     }
     let tables = b.tables.as_ref()?;
     let script = tables.menu_script.as_ref();
-    let title = tables.rom_text(
-        &tables.battle_text,
-        match w.kind {
-            Kind::Tidus => 0x3010,
-            Kind::Auron => 0x3011,
-            Kind::Lulu => 0x3012,
-        },
-    );
+    // Lulu's without a stick (c58ef0 0) is the LocKit's line 0x2e8 (TODrawCrossBoxXYWHC2FW).
+    let title = if w.kind == Kind::Lulu && !w.analog {
+        tables.lockit.get(0x2e8).cloned().unwrap_or_default()
+    } else {
+        tables.rom_text(
+            &tables.battle_text,
+            match w.kind {
+                Kind::Tidus => 0x3010,
+                Kind::Auron => 0x3011,
+                Kind::Lulu => 0x3012,
+            },
+        )
+    };
     Some(LimitView {
         kind: w.kind,
         bar_start: w.bar_start,
