@@ -1,6 +1,6 @@
 //! The Sphere Grid's 3D pass (PhyreScene::DrawMiniMap 652a10's second half): the layer manager's render objects
 //! 0–9 under the grid's perspective camera (menu manager +0xbdc), each through its effect's Opaque then
-//! Transparent pass.
+//! Transparent pass (those of the two it has).
 //!
 //! Camera (66ca60 → 451c30): eye (−x · 3.75, sin · 1329.23 / zoom − y · 2.8125, 1 − cos · 1329.23 / zoom), target
 //! (−x · 3.75, −y · 2.8125, 1), up (0, cos, sin); its world matrix's axes are s = f × up, u = s × f, −f, the eye
@@ -327,8 +327,13 @@ impl GridRenderer {
             let matrices = if i < 10 { (world, view, projection) } else { flat };
             for mesh in g.hd.kinds[usize::from(kind)].iter().filter(|m| !m.indices.is_empty()) {
                 for pass in ["Opaque", "Transparent"] {
+                    let cluster = format!("{SHADERS}/{effect}.fx.phyre");
+                    // (An effect without the pass is not drawn in it: the menu and ability-map shaders have one.)
+                    if programs.pass_count(vfs, &cluster, pass) == 0 {
+                        continue;
+                    }
                     let key = ProgramKey {
-                        cluster: format!("{SHADERS}/{effect}.fx.phyre"),
+                        cluster,
                         pass: pass.into(),
                         shader: 0,
                         index: 0,
