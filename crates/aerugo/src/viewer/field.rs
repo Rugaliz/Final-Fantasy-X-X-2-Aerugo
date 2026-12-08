@@ -104,6 +104,10 @@ pub struct FieldView {
     /// its steps taken in so far.
     sim_thread: bool,
     stepper: Option<crate::stepper::Stepper>,
+    /// Aerugo's play-test tools: the game speed (F7) and the last tool's note on screen.
+    play_speed: u32,
+    toast: Option<(String, Instant)>,
+    select_before: bool,
     seen_steps: u64,
     /// `AERUGO_INPUT`: buttons by step, for runs with nobody at the keyboard.
     scripted: Option<ScriptedInput>,
@@ -392,6 +396,9 @@ impl FieldView {
             kept_renderer: None,
             sim_thread: std::env::var_os("AERUGO_SIM_THREAD").is_some(),
             stepper: None,
+            play_speed: 1,
+            toast: None,
+            select_before: false,
             seen_steps: 0,
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
             turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
@@ -1030,6 +1037,82 @@ impl FieldView {
         }
     }
 
+    /// Aerugo's play-test tools (not the original's; F1–F5 are its special features): F6 (or the pad's Select during a
+    /// movie) skips the movie to its end, F7 steps the game speed (1×, 2×, 4×, 8×), F8 saves to the quick slot,
+    /// F9 loads it. Each shows a note at the top left for two seconds.
+    fn play_test_tools(&mut self, ui: &egui::Ui, movie_playing: bool) {
+        let (f6, f7, f8, f9) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::F6),
+                i.key_pressed(egui::Key::F7),
+                i.key_pressed(egui::Key::F8),
+                i.key_pressed(egui::Key::F9),
+            )
+        });
+        let select_now = self.pad.buttons & bit::SELECT != 0;
+        let select = select_now && !std::mem::replace(&mut self.select_before, select_now);
+        let path = aerugo_platform::saves_dir().join("quick.aesv");
+        let mut note = None;
+        if (f6 || select)
+            && movie_playing
+            && let Some(s) = &self.session
+        {
+            SimCommand::SkipMovie.apply(&mut s.event(), None);
+            note = Some("movie skipped".to_owned());
+        }
+        if f7 {
+            self.play_speed = match self.play_speed {
+                1 => 2,
+                2 => 4,
+                4 => 8,
+                _ => 1,
+            };
+            note = Some(format!("game speed {}x", self.play_speed));
+        }
+        if f8 && let Some(s) = &self.session {
+            let bytes = s.event().save().to_bytes();
+            note = Some(match write_atomically(&path, &bytes) {
+                Ok(()) => "quick save written".to_owned(),
+                Err(e) => format!("quick save failed: {e}"),
+            });
+        }
+        if f9 {
+            let loaded = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| SaveGame::from_bytes(&b).map_err(|e| e.to_string()));
+            note = Some(match loaded {
+                Ok(save) => {
+                    if let Some(ev) = save.event.clone() {
+                        self.pending_open = Some(ev);
+                    }
+                    self.pending_restore = Some(save);
+                    "quick save loaded".to_owned()
+                }
+                Err(e) => format!("quick load failed: {e}"),
+            });
+        }
+        if let Some(n) = note {
+            log::info!("play-test: {n}");
+            self.toast = Some((n, Instant::now()));
+        }
+        if let Some((text, at)) = &self.toast {
+            if at.elapsed().as_secs_f32() < 2.0 {
+                egui::Area::new(egui::Id::new("play-test-toast"))
+                    .anchor(egui::Align2::LEFT_TOP, egui::vec2(16.0, 16.0))
+                    .order(egui::Order::Foreground)
+                    .show(ui.ctx(), |ui| {
+                        game_frame().show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(text.as_str()).size(18.0).color(egui::Color32::WHITE),
+                            );
+                        });
+                    });
+            } else {
+                self.toast = None;
+            }
+        }
+    }
+
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
@@ -1137,10 +1220,13 @@ impl FieldView {
         }
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
-        // The Esc menu (the keyboard's Esc; during a movie Esc still skips it, Aerugo's own). While it is up the
+        // The Esc menu (the keyboard's Esc; during a movie too, which it pauses, as the original). While it is up the
         // game is held: no steps, its input withheld (the original skips the game's update).
+        if self.game && !self.pause_menu {
+            self.play_test_tools(ui, movie_playing);
+        }
         if self.game {
-            let esc_pressed = escape && !movie_playing && self.opening.is_none();
+            let esc_pressed = escape && self.opening.is_none();
             let held = keys_word | self.pad.buttons;
             let ms = self.last.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
             self.esc_menu_frame(vfs, audio, esc_pressed, held, ms);
@@ -1171,6 +1257,10 @@ impl FieldView {
             Some(n) if !self.paused && !self.pause_menu => n,
             _ => steps,
         };
+        let steps = steps * self.play_speed;
+        if let Some(stepper) = &self.stepper {
+            stepper.set_speed(self.play_speed);
+        }
         let unstepped = self.game && self.session.as_ref().is_some_and(|s| !s.event().arrived);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
         // AERUGO_TURBO=<n>: n steps every drawn frame, whatever the clock says (a scripted run nobody watches;
@@ -1360,12 +1450,6 @@ impl FieldView {
                 self.steps_run += ran;
                 self.sound_step(vfs, audio, ran.min(4) as u32);
             }
-        }
-        if escape
-            && movie_playing
-            && let Some(s) = &mut self.session
-        {
-            SimCommand::SkipMovie.apply(&mut s.event(), None);
         }
         self.sync_movie(vfs, renderer, audio);
         // The pause screen: what the game's pause told it, then its frames (one a clock tick, shown or not).
@@ -2378,8 +2462,9 @@ impl FieldView {
                             &mut frame,
                         );
                     }
-                    // The Esc menu over everything.
-                    if let Some(menu) = self.esc_menu.as_ref().filter(|m| m.view.shown()) {
+                    // The Esc menu over everything, while its IggyMenu is visible (a28ef0: on at showEscMenu, off at its
+                    // close and at Resume, 68fcf0).
+                    if let Some(menu) = self.esc_menu.as_ref().filter(|m| m.is_up() && m.view.shown()) {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         menu.view.draw(&mut c);
                         s.ui.draw(

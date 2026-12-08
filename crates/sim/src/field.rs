@@ -4299,8 +4299,13 @@ impl Event {
     }
 
     /// Stop the playing movie (the player skipped it); scripts waiting for its end go on.
+    /// Aerugo's own: the movie goes to its end at once, as if it had played through (scripts that count its frames
+    /// with b003 see its last one; a looping movie is left alone).
     pub fn skip_movie(&mut self) {
-        if let Some(m) = &mut self.state.movie {
+        if let Some(m) = self.state.movie.as_mut().filter(|m| m.playing && !m.looping) {
+            if let Some(f) = m.frames {
+                m.elapsed = f;
+            }
             m.playing = false;
         }
     }

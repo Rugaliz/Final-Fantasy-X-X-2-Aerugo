@@ -70,6 +70,8 @@ struct Shared {
     published: Mutex<Published>,
     running: AtomicBool,
     quit: AtomicBool,
+    /// Aerugo's play-test speed: steps per period.
+    speed: std::sync::atomic::AtomicU32,
 }
 
 /// The thread that runs an event's steps.
@@ -95,6 +97,7 @@ impl Stepper {
             published: Mutex::new(Published::default()),
             running: AtomicBool::new(false),
             quit: AtomicBool::new(false),
+            speed: std::sync::atomic::AtomicU32::new(1),
         });
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
@@ -103,6 +106,11 @@ impl Stepper {
             .map_err(|e| log::error!("the step thread did not start: {e}"))
             .ok();
         Stepper { shared, thread }
+    }
+
+    /// Aerugo's play-test speed (steps every 1/30 s).
+    pub fn set_speed(&self, n: u32) {
+        self.shared.speed.store(n.max(1), Ordering::Release);
     }
 
     /// The event to step from now on (none: no event), with a loaded save's place for the player. (The lock
@@ -170,7 +178,7 @@ fn run(shared: &Shared, vfs: &Vfs) {
         if now > next + PERIOD * MAX_CATCH_UP {
             next = now;
         }
-        next += PERIOD;
+        next += PERIOD / shared.speed.load(Ordering::Acquire).max(1);
         if !shared.running.load(Ordering::Acquire) {
             continue;
         }
