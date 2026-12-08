@@ -135,6 +135,8 @@ pub struct FieldView {
     load_slots: Option<Vec<(String, SaveGame)>>,
     /// The remaster's save / load screen while a save sphere's or the load's menu is up.
     save_screen: Option<super::save_screen::SaveScreen>,
+    /// The remaster's special features (Turbo, Supercharge, Encounter, Auto Battle, Hide HUD).
+    features: super::features::Features,
     /// The opening screen the game plays at boot, before any game step (due: read at the first frame).
     opening: Option<aerugo_sim::flash::opening::OpeningView>,
     opening_due: bool,
@@ -157,6 +159,9 @@ pub struct FieldView {
     /// looked at last.
     esc_script: Vec<f32>,
     esc_script_at: f32,
+    /// `AERUGO_FEATURE_KEYS=<seconds>:<bits>,…`: the special features' key bits pressed at these seconds of wall
+    /// time (runs with nobody at the keyboard).
+    feature_script: Vec<(f32, u32)>,
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
@@ -420,6 +425,7 @@ impl FieldView {
             pending_open_number: None,
             load_slots: None,
             save_screen: None,
+            features: Default::default(),
             opening: None,
             opening_due: false,
             pause_screen: None,
@@ -432,6 +438,20 @@ impl FieldView {
             setting_changes: Vec::new(),
             esc_held_before: 0,
             esc_pointer: None,
+            feature_script: std::env::var("AERUGO_FEATURE_KEYS")
+                .ok()
+                .map(|v| {
+                    v.split(',')
+                        .filter_map(|e| {
+                            let (t, b) = e.split_once(':')?;
+                            Some((
+                                t.trim().parse().ok()?,
+                                u32::from_str_radix(b.trim().trim_start_matches("0x"), 16).ok()?,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             esc_script: std::env::var("AERUGO_ESC")
                 .unwrap_or_default()
                 .split(',')
@@ -1047,6 +1067,46 @@ impl FieldView {
     /// Aerugo's play-test tools (not the original's; F1–F5 are its special features): F6 (or the pad's Select during a
     /// movie) skips the movie to its end, F7 steps the game speed (1×, 2×, 4×, 8×), F8 saves to the quick slot,
     /// F9 loads it. Each shows a note at the top left for two seconds.
+    /// The special features' frame: what the game shows them, their keys, their asks (tips, icons, Turbo's mute:
+    /// Sg_SetMuteSound 821c60 → commands 0x39, 0x3a and the voice's mute), their state into the game's; Turbo's
+    /// speed (1, 2 or 4).
+    fn features_frame(&mut self, pressed: u32, before: &crate::snapshot::HostView) -> u32 {
+        let Some(s) = &self.session else { return 1 };
+        let game = {
+            let e = s.event();
+            let image = &e.vm.memory.global[0];
+            aerugo_sim::special_features::Game {
+                event: i32::from(e.state.scene.unwrap_or(0)),
+                story: image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+                battle: e.state.battle.as_ref().is_some_and(|b| b.1),
+                // (7816b0's battle id and the magic file a battle plays are not taken yet: the Auto Battle
+                // check's held battles and Turbo's magic exceptions see none.)
+                battle_id: 0,
+                battle_magic: None,
+                player_control: e.state.user_control,
+                movie: e.state.movie.as_ref().is_some_and(|m| m.playing),
+                save_screen: self.save_screen.is_some(),
+                menu: e.state.menu.is_some(),
+                sphere_grid: false,
+                overdrive_input: before.battle.as_ref().is_some_and(|b| b.limit_window.is_some()),
+                tips_up: self.features.tips_up(),
+            }
+        };
+        self.features.frame(pressed, &game);
+        let speed = self.features.state.speed(&game);
+        let menu = self.esc_menu.as_ref();
+        let mutes = self.features.take_asks(|n| menu.map(|m| m.raw_text(n)).unwrap_or_default());
+        let mut e = s.event();
+        for on in mutes {
+            let sound = &mut e.state.sound;
+            sound.host_command(0x39, [0; 4]);
+            sound.host_command(0x3a, [i32::from(on), 0, 0, 0]);
+            sound.host_command(0, [i32::from(on), 2, 0, 0]);
+        }
+        e.state.specials = self.features.state.clone();
+        speed as u32
+    }
+
     fn play_test_tools(&mut self, ui: &egui::Ui, movie_playing: bool) {
         let (f6, f7, f8, f9) = ui.input(|i| {
             (
@@ -1156,6 +1216,7 @@ impl FieldView {
             self.autosave_movie = super::opening::autosave_movie(vfs);
             self.esc_menu =
                 super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone(), self.esc_modes.clone());
+            self.features.load(vfs, aerugo_sim::field::language_type(self.lang).unwrap_or(0));
         }
         // The opening's last frame (Finish called) has been drawn: the game's steps begin.
         if self.opening.as_ref().is_some_and(|o| o.finished) {
@@ -1209,9 +1270,10 @@ impl FieldView {
         // The buttons held, as the scripts' word has them (confirm 0x20, with Start 0x800 on the game screen so
         // that a key also skips the logos to the title; cancel 0x40; the second talk button 0x80; the d-pad).
         let game = self.game;
-        let held = pad_held
+        let held = (pad_held
             | keys_word
-            | if (pad_held | keys_word) & bit::CONFIRM != 0 && game { bit::START } else { 0 };
+            | if (pad_held | keys_word) & bit::CONFIRM != 0 && game { bit::START } else { 0 })
+            & !aerugo_sim::special_features::key::ALL;
         // What the windows read of the game as the frame begins (before its steps).
         let before =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
@@ -1257,7 +1319,20 @@ impl FieldView {
         self.confirm |= confirm_now;
         self.alt |= alt_now;
         self.cancel |= cancel_now;
+        // The special features (the scene update's part, skipped while the Esc menu holds the game): their keys,
+        // Turbo's speed for this frame's steps.
+        let scripted_features =
+            self.feature_script.iter().filter(|&&(t, _)| from < t && t <= now_s).fold(0, |w, &(_, b)| w | b);
+        let turbo = if self.game && !self.pause_menu {
+            self.features_frame(
+                (keys_pressed | scripted_features) & aerugo_sim::special_features::key::ALL,
+                &before,
+            )
+        } else {
+            1
+        };
         let now = Instant::now();
+        self.features.advance(self.last.map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0));
         let elapsed = self.last.map_or(std::time::Duration::ZERO, |t| now - t);
         self.last = Some(now);
         let steps = if self.paused || self.pause_menu {
@@ -1275,9 +1350,9 @@ impl FieldView {
             Some(n) if !self.paused && !self.pause_menu => n,
             _ => steps,
         };
-        let steps = steps * self.play_speed;
+        let steps = steps * self.play_speed * turbo;
         if let Some(stepper) = &self.stepper {
-            stepper.set_speed(self.play_speed);
+            stepper.set_speed(self.play_speed * turbo);
         }
         let unstepped = self.game && self.session.as_ref().is_some_and(|s| !s.event().arrived);
         let steps = if unstepped && !self.paused && !self.pause_menu { steps.max(1) } else { steps };
@@ -2495,6 +2570,23 @@ impl FieldView {
                             area,
                             &mut frame,
                         );
+                    }
+                    // The special features' icons and tip box.
+                    {
+                        let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                        self.features.draw(&mut c);
+                        if !c.draws.is_empty() {
+                            s.ui.draw(
+                                vfs,
+                                renderer,
+                                &mut s.phyre.programs,
+                                &c,
+                                lang.code(),
+                                px,
+                                area,
+                                &mut frame,
+                            );
+                        }
                     }
                     // The Esc menu over everything, while its IggyMenu is visible (a28ef0: on at showEscMenu, off at its
                     // close and at Resume, 68fcf0).

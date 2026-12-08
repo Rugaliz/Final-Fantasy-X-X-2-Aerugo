@@ -4,12 +4,14 @@
 
 pub mod autosave;
 pub mod escmenu;
+pub mod features;
 mod filters;
 pub mod list;
 pub mod opening;
 pub mod pause;
 pub mod saveload;
 pub mod text;
+pub mod text_field;
 
 use std::sync::Arc;
 
@@ -202,6 +204,8 @@ pub struct Node {
     pub mouse_children: bool,
     /// A components.Button's variables (unused on other clips).
     pub button: ButtonVars,
+    /// A text field's text a script set (none: its initial text).
+    pub text: Option<String>,
 }
 
 impl Node {
@@ -226,6 +230,7 @@ impl Node {
             mouse_enabled: true,
             mouse_children: true,
             button: ButtonVars::default(),
+            text: None,
         }
     }
 
@@ -246,6 +251,16 @@ impl Node {
     /// The display list at `frame` from the timeline's start (the script's children kept).
     fn build(&mut self, movie: &Movie, frame: usize) {
         let Some(t) = self.character.and_then(|id| movie.swf.sprite(id)) else { return };
+        self.build_timeline(movie, t, frame);
+    }
+
+    /// The movie's main timeline at `frame` (this node standing for the stage's root; what scripts did to the
+    /// objects it keeps stays).
+    pub fn goto_root(&mut self, movie: &Movie, frame: usize) {
+        self.build_timeline(movie, &movie.swf.root, frame);
+    }
+
+    fn build_timeline(&mut self, movie: &Movie, t: &aerugo_formats::swf::Timeline, frame: usize) {
         let (dynamic, mut before): (Vec<Node>, Vec<Node>) =
             self.children.drain(..).partition(|c| c.depth >= DYNAMIC_DEPTH);
         for f in t.frames.iter().take(frame + 1) {
@@ -473,6 +488,10 @@ impl Node {
             add([r.x_min as f32, r.y_min as f32]);
             add([r.x_max as f32, r.y_max as f32]);
         }
+        if let Some([x0, y0, x1, y1]) = text_field::bounds(movie, self) {
+            add([x0, y0]);
+            add([x1, y1]);
+        }
         // (Flash counts hidden children in the bounds too; a script's mask is not counted.)
         for c in self.children.iter().filter(|c| !c.is_mask) {
             if let Some([x0, y0, x1, y1]) = c.bounds(movie) {
@@ -542,6 +561,7 @@ impl Node {
             return;
         }
         let c = c.then(&self.color);
+        text_field::draw(movie, self, canvas, &m, &c);
         if let Some(s) = self.shape(movie) {
             // Each fill with all its outlines (holes are outlines of the same fill), in the order of first use.
             let mut order: Vec<usize> = Vec::new();

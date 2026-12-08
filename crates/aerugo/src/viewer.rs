@@ -1,5 +1,6 @@
 //! Asset viewer: browses the game data. Tabs are added as readers arrive.
 
+mod features;
 pub(crate) mod field;
 mod filelist;
 mod maps;

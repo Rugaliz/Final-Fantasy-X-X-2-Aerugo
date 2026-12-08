@@ -1414,6 +1414,8 @@ pub struct FieldState {
     pub battle_random: crate::encounter::BattleRandom,
     pub encounter_area: i32,
     pub encounters_off: bool,
+    /// The remaster's special features as the host keeps them (copied in each frame: the original's globals).
+    pub specials: crate::special_features::SpecialFeatures,
     /// A battle about to start or running (scripts hold while it runs), and whether it has started.
     pub battle: Option<(crate::encounter::Battle, bool)>,
     /// How the battle starts (7002's flag: −1 without a transition, 1–3 a boss's, else the common one), and the
@@ -3944,6 +3946,10 @@ impl Event {
                 // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
                 // choice (792a90), the command run (MsBtlReadManage).
                 battle.globals.command_frames += 1;
+                battle.globals.supercharge = self.state.specials.supercharge;
+                if self.state.specials.auto_battle {
+                    gap_once_auto_battle();
+                }
                 crate::battle::notices::first_strike(battle);
                 crate::battle::notices::title_frame(battle);
                 let globals = &mut self.vm.memory.global;
@@ -4335,6 +4341,12 @@ impl Event {
         };
         let Some(area) = table.area(id) else { return };
         let distance = before.iter().zip(after).map(|(a, b)| (b - a) * (b - a)).sum::<f32>().sqrt();
+        // The Encounter feature (MsBattleInitAtEvent 780d10): none, the normal rolls, ten times the distance.
+        let distance = match s.specials.encounter {
+            0 => return,
+            2 => distance * 10.0,
+            _ => distance,
+        };
         let random = &mut s.battle_random;
         if let Some(b) =
             s.encounter_counters.walk(&table, area, usize::from(image[0x10]), distance, |k| random.next(k))
@@ -8664,5 +8676,16 @@ mod tests {
         assert!(vfs.read(&t.event_script(371).unwrap()).is_ok());
         assert!(chr_listed(&vfs, Game::Ffx, 0x0001));
         assert!(chr_listed(&vfs, Game::Ffx, 0x6004));
+    }
+}
+
+/// Auto Battle's readers in the battle code (886ba0, 891a30 … 8a87d0, 7871f0: [133d6e0]) are not ported: said
+/// once while it is on in a battle.
+fn gap_once_auto_battle() {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::error!(
+            "GAP: Auto Battle is on, but the battle code's readers of it are not ported (the battle is played as usual)"
+        );
     }
 }

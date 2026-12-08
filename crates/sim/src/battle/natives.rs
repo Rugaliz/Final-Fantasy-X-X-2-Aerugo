@@ -247,6 +247,8 @@ pub struct BattleGlobals {
     pub music_lowered: bool,
     /// The command choice held while the command runs (DAT ca05: its flags bit 29; 792a90 does nothing).
     pub choice_held: bool,
+    /// The remaster's Supercharge is on ([12fb7cc]: the host's special features, copied in each frame).
+    pub supercharge: bool,
     /// The numbers list (DAT 11363f0, 16; 11363ec the count, 11363ed the next to read).
     pub numbers: [u16; 0x10],
     pub numbers_count: u8,
@@ -404,6 +406,7 @@ impl Default for BattleGlobals {
             command_dropped: false,
             music_lowered: false,
             choice_held: false,
+            supercharge: false,
             numbers: [0; 0x10],
             numbers_count: 0,
             numbers_read: 0,

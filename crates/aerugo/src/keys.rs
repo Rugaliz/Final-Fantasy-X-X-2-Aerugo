@@ -149,9 +149,19 @@ pub fn numbers_held(held: &HashSet<Scancode>) -> Vec<u8> {
     (0x1c..0x80).filter(|&n| key_of_number(n).is_some_and(|s| held.contains(&s))).map(|n| n as u8).collect()
 }
 
+/// The remaster's own keys' slots and bits (6315c0: Turbo 28, Auto Battle 29, Hide HUD 31, Supercharge 33,
+/// Encounter 34; their second keys 63, 64, 66, 68, 69; Free Camera 30 and Freeze Time 32 have no bit).
+pub const FEATURE_SLOTS: [(usize, usize, u32); 5] =
+    [(28, 63, 0x10000), (29, 64, 0x20000), (31, 66, 0x80000), (33, 68, 0x200000), (34, 69, 0x400000)];
+
 /// The pad word the keys held give (the bound keys' slot bits).
 pub fn pad_word(held: &HashSet<Scancode>) -> u32 {
     let mut w = 0;
+    for &(first, second, bit) in &FEATURE_SLOTS {
+        if [first, second].into_iter().any(|slot| bound(slot).is_some_and(|s| held.contains(&s))) {
+            w |= bit;
+        }
+    }
     for (k, &bit) in SLOT_BITS.iter().enumerate() {
         for slot in [k, SECOND_KEYS + k] {
             if bound(slot).is_some_and(|s| held.contains(&s)) {

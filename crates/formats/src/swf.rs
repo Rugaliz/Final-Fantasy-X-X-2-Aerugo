@@ -165,7 +165,14 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
     /// DROPSHADOWFILTER (id 0): its colour, blur (pixels), angle (radians), distance (pixels), strength, flags.
-    DropShadow { color: [u8; 4], blur: [f32; 2], angle: f32, distance: f32, strength: f32, flags: FilterFlags },
+    DropShadow {
+        color: [u8; 4],
+        blur: [f32; 2],
+        angle: f32,
+        distance: f32,
+        strength: f32,
+        flags: FilterFlags,
+    },
     /// GLOWFILTER (id 2).
     Glow { color: [u8; 4], blur: [f32; 2], strength: f32, flags: FilterFlags },
     /// BLURFILTER (id 1): blur, passes.
@@ -208,8 +215,49 @@ pub enum Character {
     Shape(Shape),
     MorphShape(MorphShape),
     Sprite(Timeline),
-    /// A character the screens do not draw (text, fonts, buttons, sounds…): its tag code.
+    /// DefineFont3.
+    Font(Font),
+    /// DefineEditText.
+    EditText(EditText),
+    /// A character the screens do not draw (static texts, older fonts, buttons, sounds…): its tag code.
     Other(u16),
+}
+
+/// A DefineFont3 font: its glyphs (outlines in 1/20 of a 1024 em: 20480 a font height), their character codes and
+/// advances, its ascent, descent and leading (the same units).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Font {
+    pub name: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub glyphs: Vec<Shape>,
+    pub codes: Vec<u16>,
+    pub advances: Vec<i16>,
+    pub ascent: u16,
+    pub descent: u16,
+    pub leading: i16,
+}
+
+/// A DefineEditText text field.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EditText {
+    pub bounds: Rect,
+    pub font: Option<u16>,
+    /// The font height (twips).
+    pub height: u16,
+    pub color: Option<[u8; 4]>,
+    /// 0 left, 1 right, 2 centre, 3 justify; margins, indent (twips), leading.
+    pub align: u8,
+    pub left_margin: u16,
+    pub right_margin: u16,
+    pub indent: u16,
+    pub leading: i16,
+    pub word_wrap: bool,
+    pub multiline: bool,
+    pub html: bool,
+    pub auto_size: bool,
+    pub variable: String,
+    pub initial: Option<String>,
 }
 
 /// A movie.
@@ -418,6 +466,12 @@ fn shape(d: &[u8], version: u8) -> Result<(u16, Shape), SwfError> {
     }
     let mut fills = fill_styles(&mut r, version)?;
     line_styles(&mut r, version)?;
+    let polygons = shape_records(&mut r, &mut fills, version)?;
+    Ok((id, Shape { bounds, fills, polygons }))
+}
+
+/// A shape's records (from its fill and line bit counts on) as each fill's outlines; new styles add to `fills`.
+fn shape_records(r: &mut Bits, fills: &mut Vec<Fill>, version: u8) -> Result<Vec<Polygon>, SwfError> {
     let (mut fill_bits, mut line_bits) = (r.ub(4)?, r.ub(4)?);
     // Edges by fill (global index), as segments.
     let mut edges: Vec<(usize, [f32; 2], [f32; 2])> = Vec::new();
@@ -448,8 +502,8 @@ fn shape(d: &[u8], version: u8) -> Result<(u16, Shape), SwfError> {
             }
             if flags & 16 != 0 {
                 base = fills.len();
-                fills.extend(fill_styles(&mut r, version)?);
-                line_styles(&mut r, version)?;
+                fills.extend(fill_styles(r, version)?);
+                line_styles(r, version)?;
                 fill_bits = r.ub(4)?;
                 line_bits = r.ub(4)?;
             }
@@ -494,7 +548,96 @@ fn shape(d: &[u8], version: u8) -> Result<(u16, Shape), SwfError> {
             }
         }
     }
-    Ok((id, Shape { bounds, fills, polygons: outlines(&edges) }))
+    Ok(outlines(&edges))
+}
+
+/// DefineFont3 (tag 75).
+fn font3(d: &[u8]) -> Result<(u16, Font), SwfError> {
+    let mut r = Bits::new(d);
+    let id = r.u16()?;
+    let flags = r.u8()?;
+    let (has_layout, wide_offsets, wide_codes) = (flags & 0x80 != 0, flags & 8 != 0, flags & 4 != 0);
+    r.u8()?;
+    let name_len = usize::from(r.u8()?);
+    let name = String::from_utf8_lossy(r.bytes(name_len)?).trim_end_matches('\0').to_owned();
+    let n = usize::from(r.u16()?);
+    let table = r.pos;
+    let mut offsets = Vec::with_capacity(n + 1);
+    for _ in 0..=n {
+        offsets.push(if wide_offsets { r.u32()? as usize } else { usize::from(r.u16()?) });
+    }
+    let mut glyphs = Vec::with_capacity(n);
+    for k in 0..n {
+        let from = table + offsets[k];
+        let to = table + offsets[k + 1];
+        let mut g = Bits::new(d.get(from..to).ok_or(SwfError::Truncated)?);
+        let mut fills = vec![Fill::Solid([0xff; 4])];
+        let polygons = shape_records(&mut g, &mut fills, 3)?;
+        let bounds = Rect::default();
+        glyphs.push(Shape { bounds, fills, polygons });
+    }
+    let mut r = Bits::new(d);
+    r.pos = table + offsets[n];
+    let mut codes = Vec::with_capacity(n);
+    for _ in 0..n {
+        codes.push(if wide_codes { r.u16()? } else { u16::from(r.u8()?) });
+    }
+    let mut font =
+        Font { name, bold: flags & 1 != 0, italic: flags & 2 != 0, glyphs, codes, ..Font::default() };
+    if has_layout {
+        font.ascent = r.u16()?;
+        font.descent = r.u16()?;
+        font.leading = r.u16()? as i16;
+        for _ in 0..n {
+            font.advances.push(r.u16()? as i16);
+        }
+    }
+    Ok((id, font))
+}
+
+/// DefineEditText (tag 37).
+fn edit_text(d: &[u8]) -> Result<(u16, EditText), SwfError> {
+    let mut r = Bits::new(d);
+    let id = r.u16()?;
+    let bounds = r.rect()?;
+    r.align();
+    let (f1, f2) = (r.u8()?, r.u8()?);
+    let mut t = EditText {
+        bounds,
+        word_wrap: f1 & 0x40 != 0,
+        multiline: f1 & 0x20 != 0,
+        html: f2 & 2 != 0,
+        auto_size: f2 & 0x40 != 0,
+        ..EditText::default()
+    };
+    if f1 & 1 != 0 {
+        t.font = Some(r.u16()?);
+    }
+    if f2 & 0x80 != 0 {
+        r.string()?;
+    }
+    if f1 & 1 != 0 {
+        t.height = r.u16()?;
+    }
+    if f1 & 4 != 0 {
+        let c = r.bytes(4)?;
+        t.color = Some([c[0], c[1], c[2], c[3]]);
+    }
+    if f1 & 2 != 0 {
+        r.u16()?;
+    }
+    if f2 & 0x20 != 0 {
+        t.align = r.u8()?;
+        t.left_margin = r.u16()?;
+        t.right_margin = r.u16()?;
+        t.indent = r.u16()?;
+        t.leading = r.u16()? as i16;
+    }
+    t.variable = r.string()?;
+    if f1 & 0x80 != 0 {
+        t.initial = Some(r.string()?);
+    }
+    Ok((id, t))
 }
 
 /// Each fill's edges chained into closed outlines.
@@ -1017,8 +1160,18 @@ fn tags(d: &[u8], swf: &mut Swf, t: &mut Timeline) -> Result<(), SwfError> {
                 let grid = b.rect()?;
                 swf.scaling_grids.insert(id, grid);
             }
-            // Fonts, texts, buttons, sounds and the like: kept by id as their code.
-            10 | 11 | 13 | 33 | 37 | 48 | 62 | 73 | 75 | 88 | 7 | 34 | 14 | 18 | 19 | 60 | 87 => {
+            75 => {
+                if let Ok((id, f)) = font3(body) {
+                    swf.characters.insert(id, Character::Font(f));
+                }
+            }
+            37 => {
+                if let Ok((id, t)) = edit_text(body) {
+                    swf.characters.insert(id, Character::EditText(t));
+                }
+            }
+            // Other fonts, texts, buttons, sounds and the like: kept by id as their code.
+            10 | 11 | 13 | 33 | 48 | 62 | 73 | 88 | 7 | 34 | 14 | 18 | 19 | 60 | 87 => {
                 if let Ok(id) = b.u16() {
                     swf.characters.entry(id).or_insert(Character::Other(code));
                 }

@@ -449,6 +449,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             b.records.get_mut(usize::from(slot)).set_u8(r::AUTO_COMMAND_DONE, 0);
         };
         if counter != 0 {
+            supercharge(b, slot);
             empty(b, &mut globals[0]);
             return;
         }
@@ -458,6 +459,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             }
         } else if status & 0x300 != 0 {
             let side = if status & 0x200 != 0 { 0 } else { 1 };
+            supercharge(b, slot);
             berserk_command(b, &mut globals[0], slot, kind, side);
             b.records.get_mut(usize::from(slot)).set_u8(r::AUTO_COMMAND_DONE, 0);
             return;
@@ -468,8 +470,56 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             empty(b, &mut globals[0]);
         } else {
             b.commands.awaiting_input = Some(slot);
+            supercharge(b, slot);
         }
         return;
+    }
+}
+
+/// MsCheatPlayerPowerup (784720: the remaster's Supercharge, at the turn's start before the command): a party
+/// member (+0x591 0x11, status bit 0 clear) gets its HP and MP back to their maximums (each shown as a heal,
+/// mode 0x81), its overdrive full (+0x5bc = +0x5bd), its weak state again (78d7f0), and damage motion 2 when it
+/// may play one.
+fn supercharge(b: &mut Battle, slot: u8) {
+    if !b.globals.supercharge {
+        return;
+    }
+    let s = usize::from(slot);
+    let rec = b.records.get(s);
+    if rec.u8_at(r::STATUS) & 1 != 0 || rec.u8_at(r::PARTY_FLAGS) != 0x11 {
+        return;
+    }
+    let mp_gain = rec.i32_at(r::MAX_MP) - rec.i32_at(r::MP);
+    let hp_gain = rec.i32_at(r::MAX_HP) - rec.i32_at(r::HP);
+    if hp_gain > 0 {
+        let rec = b.records.get_mut(s);
+        let hp = rec.i32_at(r::HP) + hp_gain;
+        rec.set_u32(r::HP, hp as u32);
+        super::numbers::register(b, s, super::numbers::Of::Hp, -hp_gain, -mp_gain, 3, 0x81);
+        let rec = b.records.get_mut(s);
+        if rec.u32_at(r::MAX_HP) < rec.u32_at(r::HP) {
+            let max = rec.u32_at(r::MAX_HP);
+            rec.set_u32(r::HP, max);
+        }
+    }
+    if mp_gain > 0 {
+        let rec = b.records.get_mut(s);
+        let mp = rec.i32_at(r::MP) + mp_gain;
+        rec.set_u32(r::MP, mp as u32);
+        super::numbers::register(b, s, super::numbers::Of::Mp, -mp_gain, -hp_gain, 3, 0x81);
+        let rec = b.records.get_mut(s);
+        if rec.u32_at(r::MAX_MP) < rec.u32_at(r::MP) {
+            let max = rec.u32_at(r::MAX_MP);
+            rec.set_u32(r::MP, max);
+        }
+    }
+    let special = b.special();
+    let rec = b.records.get_mut(s);
+    let full = rec.u8_at(r::OVERDRIVE_MAX);
+    rec.set_u8(r::OVERDRIVE, full);
+    super::setup::weak_state(rec, special);
+    if super::moves::check_set_motion(b.records.get(s), 2) {
+        super::moves::queue_damage_motion(b, s, 2, 1);
     }
 }
 

@@ -28,6 +28,7 @@ pub mod save;
 pub mod saveload;
 pub mod smonitor;
 pub mod snapshot;
+pub mod special_features;
 pub mod stats;
 pub mod test_scene;
 pub mod tick;

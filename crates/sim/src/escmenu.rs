@@ -234,7 +234,7 @@ impl EscMenu {
     }
 
     /// A LocKit line as it is (TODrawCrossBoxXYWHC2FW alone, without 6e9700's line breaks).
-    fn raw_text(&self, n: usize) -> String {
+    pub fn raw_text(&self, n: usize) -> String {
         match self.lockit.get(n) {
             Some(l) => l.clone(),
             None => {
