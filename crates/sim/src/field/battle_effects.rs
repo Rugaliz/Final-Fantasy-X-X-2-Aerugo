@@ -771,6 +771,21 @@ impl EffectApi for BattleEngine<'_> {
     fn reel_good_done(&self) -> bool {
         self.b.commands.reel_window.is_some_and(|w| w.good)
     }
+    fn set_focus(&mut self, channel: usize, value: i32) {
+        let g = &mut self.b.globals;
+        if let Some(f) = g.focus.get_mut(channel) {
+            *f = value;
+        }
+        if value == 0 {
+            g.focus_bits &= !1;
+        } else {
+            g.focus_bits |= 1 << (value as u32 & 31);
+            g.scene_focus = true;
+        }
+    }
+    fn restart_magic_camera(&mut self, slot: u8) {
+        self.b.motion_requests.push(crate::battle::moves::Deferred::MagicCamera { slot, entry: 0x88 });
+    }
     fn pad_pressed(&self, pad: usize) -> u16 {
         if pad == 0 { self.b.pad_pressed as u16 } else { 0 }
     }

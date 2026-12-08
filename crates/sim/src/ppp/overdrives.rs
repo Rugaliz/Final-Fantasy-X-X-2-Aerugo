@@ -56,6 +56,8 @@ pub enum Overdrive {
     /// Blitz Ace (magic_0393; [`super::blitz_ace`]): the ball from the partner (or juggled alone), the reel
     /// window, the kick and its flight into the target.
     BlitzAce,
+    /// Wakka's reels (magic_0565; [`super::reels`]): the reel game, then each result's attack.
+    Reels,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -77,6 +79,8 @@ pub enum Handler {
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
     Blitz(super::blitz_ace::BlitzStep),
+    /// The reels' own ([`super::reels::ReelStep`]).
+    Reel(super::reels::ReelStep),
     /// Dragon Fang (magic_0395).
     AfterImageOn,
     WindowArm,
@@ -151,6 +155,8 @@ pub enum Handler {
 pub enum Final {
     /// Dragon Fang's dim while its window is up (10003ef0).
     WindowDim,
+    /// The reels' dim task (100013f0).
+    ReelDim,
 }
 
 impl Overdrive {
@@ -159,6 +165,9 @@ impl Overdrive {
         use Handler::*;
         if self == Overdrive::SinsPull {
             return super::sins_pull::PullStep::of(addr).map(Pull);
+        }
+        if self == Overdrive::Reels {
+            return super::reels::ReelStep::of(addr).map(Reel);
         }
         if self == Overdrive::BlitzAce {
             return Some(match addr {
@@ -356,6 +365,27 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
+        ),
+        565 => (
+            OverdriveLayout {
+                kind: Overdrive::Reels,
+                script: super::reels::MAIN_SCRIPT,
+                dim_scale: 0,
+                actor: None,
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1006_0ae0, table: 0x1000_e150, work: 0x1014_d190, work_size: 0x4_0000 },
         ),
         393 => (
             OverdriveLayout {
@@ -654,6 +684,8 @@ pub struct OverdriveState {
     pub pull: Option<Box<super::sins_pull::Pull>>,
     /// Blitz Ace's driver values.
     pub blitz: Option<Box<super::blitz_ace::Blitz>>,
+    /// The reel game's state.
+    pub reels: Option<Box<super::reels::ReelGame>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -948,6 +980,7 @@ impl OverdriveState {
             hue: None,
             pull: None,
             blitz: None,
+            reels: None,
         }
     }
 }
@@ -1159,6 +1192,12 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
+        if od.layout.kind == Overdrive::Reels {
+            self.reels_set_up(t, &mut od, h);
+            od.finals.push(Final::ReelDim);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::SinsPull {
             self.sins_pull_set_up(t, &mut od);
             t.overdrive = Some(od);
@@ -1277,6 +1316,7 @@ impl Effect {
             | Overdrive::TempleLights
             | Overdrive::HueFade
             | Overdrive::SinsPull
+            | Overdrive::Reels
             | Overdrive::SalvageReturn
             | Overdrive::FadeAway
             | Overdrive::TrailShots => {}
@@ -2033,6 +2073,11 @@ impl Effect {
                 }
                 pc + 8
             }
+            // 37: the sound loads waited for (TkSndReportStatus 0x894, then 0x898): the port's are done at once.
+            37 => {
+                log::trace!("effect {}: opcode 37 waits for the sound loads (done)", self.magic);
+                pc + 4
+            }
             // 49: a file function's test; true → jump.
             49 => {
                 let f = word(self, 1);
@@ -2107,7 +2152,7 @@ impl Effect {
     /// ported, −1 the end, else a motion; then the motion's "then": −7 repeat it while it has no length, −6 / −5
     /// / −3 / −1 MsEffectEndMotion 2 / 3 / 1 / 0, −4 the end with none, −2 wait for the motion, else that many
     /// frames.
-    fn step_motions(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
+    pub(super) fn step_motions(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
         let m = &mut od.motions;
         if m.done {
             return true;
@@ -2245,6 +2290,7 @@ impl Effect {
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),
+            Handler::Reel(s) => self.reel_step(t, od, h, s),
             Handler::AfterImageOn => {
                 if let Some(m) = h.et.as_deref_mut() {
                     od.after_image = m.weapon_afterimage(t.frame.targets.attacker_handle);
@@ -2841,6 +2887,7 @@ impl Effect {
             match f {
                 // 10003ef0: the effect pause on (once), the blur effect, the screen dimmed by (10 − count) · 64 / 10
                 // (× 1/128 alpha) and 8ab570 at (10 − count) · 128 / 10.
+                Final::ReelDim => self.reels_dim(&mut od, h),
                 Final::WindowDim => {
                     let Some(api) = h.api.as_deref_mut() else { continue };
                     if !od.paused {

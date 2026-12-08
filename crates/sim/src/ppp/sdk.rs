@@ -982,6 +982,16 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("reel_good_done");
         false
     }
+    /// 0x5cc Sg_SetFocus(channel, value).
+    fn set_focus(&mut self, channel: usize, value: i32) {
+        outside_battle("set_focus");
+        let _ = (channel, value);
+    }
+    /// 0xa1c MsRestartMagicCamera(slot): the magic camera's entry 0x88 asked for again.
+    fn restart_magic_camera(&mut self, slot: u8) {
+        outside_battle("restart_magic_camera");
+        let _ = slot;
+    }
     /// 0x4c0 (888e80): pad `pad`'s buttons newly down (the controller history's +6; 0x20 circle).
     fn pad_pressed(&self, pad: usize) -> u16 {
         outside_battle("pad_pressed");

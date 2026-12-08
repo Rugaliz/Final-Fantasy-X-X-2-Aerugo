@@ -109,6 +109,8 @@ pub enum Job {
     HueShift,
     /// 0673's timelines (10001300), parts and end (10001370), blur ramps (10003900) and zoom (10004410).
     PullScript,
+    /// The reels' timeline (magic_0565's 10007a50).
+    ReelScript,
     PullParts,
     PullBlur(usize),
     PullZoom,
@@ -505,6 +507,7 @@ impl Effect {
                 Job::HueParts => e.hue_parts(t, h),
                 Job::HueShell => e.hue_shell(t, h),
                 Job::PullScript => e.sins_pull_script(t, h),
+                Job::ReelScript => e.reels_script(t, h),
                 Job::PullParts => e.sins_pull_parts(t, h),
                 Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
                 Job::PullZoom => e.sins_pull_zoom(t, h),

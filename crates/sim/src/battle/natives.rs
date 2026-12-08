@@ -48,6 +48,10 @@ pub struct BattleGlobals {
     pub camera_end_owed: bool,
     /// The scene's focus switch (Sg_EnFocus, DAT 130076c): MsScreenFocusResetAll turns it off.
     pub scene_focus: bool,
+    /// Sg_SetFocus (82ce20): the focus channels' values (DAT 1300758) and their bits (DAT 1300768; a value sets
+    /// its bit and the scene's focus on, 0 clears bit 0).
+    pub focus: [i32; 4],
+    pub focus_bits: u32,
     /// The switches native 707d sets by its first argument (1 DAT a8f9, 2 a8f8 and a8f9, 3 a8fa, 4 a901, 5 a90c,
     /// 6..9 a908..a90b, 12 a8f8, 13 a90d, 14 a90e, …): index by that argument.
     pub script_switches: [bool; 0x20],
@@ -340,6 +344,8 @@ impl Default for BattleGlobals {
             effect_cameras: [0; 8],
             camera_end_owed: false,
             scene_focus: false,
+            focus: [0; 4],
+            focus_bits: 0,
             command_frames: 0,
             script_switches: [false; 0x20],
             visibility_refresh_owed: false,
