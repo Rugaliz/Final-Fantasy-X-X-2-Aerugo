@@ -4131,6 +4131,9 @@ impl Event {
             self.state.point_light_bodies();
             self.state.map_animations();
             self.draw_map_effects();
+            if let Some(battle) = self.state.battle_state.as_mut() {
+                battle.effect_ui.clear();
+            }
             self.battle_programs(battle_effects::Phase::Draw);
             if self.state.battle_state.is_none() {
                 effects::frame_draw(&mut self.state);

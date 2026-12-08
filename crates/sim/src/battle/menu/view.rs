@@ -89,6 +89,8 @@ pub enum Face {
 /// The battle's screen.
 #[derive(Debug, Clone, Default)]
 pub struct MenuView {
+    /// The effects' 2D draws (the reels'), drawn over the rest.
+    pub effect_ui: Vec<crate::ui2d::UiCommand>,
     /// The menu's clock, in seconds.
     pub clock: f32,
     pub status_shown: bool,
@@ -417,6 +419,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
     let choosing = open && !auto && m.choosing_targets();
     let script = b.tables.as_ref().and_then(|t| t.menu_script.as_ref());
     MenuView {
+        effect_ui: b.effect_ui.clone(),
         clock: m.clock,
         status_shown: in_battle && b.globals.menu_on,
         status: m.status.clone(),

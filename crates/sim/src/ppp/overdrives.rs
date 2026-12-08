@@ -56,7 +56,8 @@ pub enum Overdrive {
     /// Blitz Ace (magic_0393; [`super::blitz_ace`]): the ball from the partner (or juggled alone), the reel
     /// window, the kick and its flight into the target.
     BlitzAce,
-    /// Wakka's reels (magic_0565; [`super::reels`]): the reel game, then each result's attack.
+    /// Wakka's reels (magic_0565 and its language variants 0691 / 0693 / 0695 / 0697; [`super::reels`]): the reel
+    /// game, then each result's attack.
     Reels,
 }
 
@@ -155,8 +156,9 @@ pub enum Handler {
 pub enum Final {
     /// Dragon Fang's dim while its window is up (10003ef0).
     WindowDim,
-    /// The reels' dim task (100013f0).
+    /// The reels' dim task (100013f0) and their draw (10002e80).
     ReelDim,
+    ReelDraw,
 }
 
 impl Overdrive {
@@ -366,27 +368,25 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
         ),
-        565 => (
-            OverdriveLayout {
-                kind: Overdrive::Reels,
-                script: super::reels::MAIN_SCRIPT,
-                dim_scale: 0,
-                actor: None,
-            },
-            ToolkitLayout {
-                kind: Kind::Overdrive,
-                ready_arg: 0,
-                scale: 0,
-                sounds: 0,
-                own_sounds: 0,
-                point_ids: 0,
-                own_ids: 0,
-                ground_drop: 0,
-                light_low: 0,
-                light_high: 0,
-            },
-            Layout { oef2: 0x1006_0ae0, table: 0x1000_e150, work: 0x1014_d190, work_size: 0x4_0000 },
-        ),
+        565 | 691 | 693 | 695 | 697 => {
+            let f = super::reels::reel_file(magic)?;
+            (
+                OverdriveLayout { kind: Overdrive::Reels, script: f.main_script, dim_scale: 0, actor: None },
+                ToolkitLayout {
+                    kind: Kind::Overdrive,
+                    ready_arg: 0,
+                    scale: 0,
+                    sounds: 0,
+                    own_sounds: 0,
+                    point_ids: 0,
+                    own_ids: 0,
+                    ground_drop: 0,
+                    light_low: 0,
+                    light_high: 0,
+                },
+                Layout { oef2: f.oef2, table: f.table, work: f.work, work_size: 0x4_0000 },
+            )
+        }
         393 => (
             OverdriveLayout {
                 kind: Overdrive::BlitzAce,
@@ -2888,6 +2888,7 @@ impl Effect {
                 // 10003ef0: the effect pause on (once), the blur effect, the screen dimmed by (10 − count) · 64 / 10
                 // (× 1/128 alpha) and 8ab570 at (10 − count) · 128 / 10.
                 Final::ReelDim => self.reels_dim(&mut od, h),
+                Final::ReelDraw => self.reels_draw(&mut od, h),
                 Final::WindowDim => {
                     let Some(api) = h.api.as_deref_mut() else { continue };
                     if !od.paused {

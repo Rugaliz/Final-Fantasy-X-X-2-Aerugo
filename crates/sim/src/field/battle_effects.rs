@@ -791,6 +791,9 @@ impl EffectApi for BattleEngine<'_> {
         let piece = save.get(0x55cc + usize::from(slot) * 0x94 + 0x2d).copied().unwrap_or(0xff);
         crate::battle::bodies::equipment_model(save, piece)
     }
+    fn ui_draw(&mut self, c: crate::ui2d::UiCommand) {
+        self.b.effect_ui.push(c);
+    }
     fn loop_count(&self) -> u32 {
         self.b.loop_count
     }

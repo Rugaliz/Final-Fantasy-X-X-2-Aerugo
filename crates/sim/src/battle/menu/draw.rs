@@ -283,6 +283,7 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
         d.target_cursors();
         d.help();
     }
+    d.c.effect_ui(&view.effect_ui);
     d.whole();
     c.finish();
 }

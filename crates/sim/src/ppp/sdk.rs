@@ -998,6 +998,12 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = slot;
         0
     }
+    /// The UI's 2D draws (0xcb4 / 0xcb8 the scissor, 0xcb0 a rectangle, 0xa28 the reel window's draw), kept for
+    /// the screen's draw.
+    fn ui_draw(&mut self, c: crate::ui2d::UiCommand) {
+        outside_battle("ui_draw");
+        let _ = c;
+    }
     /// The context's +0xbf0: the main loop's frame count ([23cbbf0]).
     fn loop_count(&self) -> u32 {
         outside_battle("loop_count");

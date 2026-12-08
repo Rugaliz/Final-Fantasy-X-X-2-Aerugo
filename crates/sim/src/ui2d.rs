@@ -168,6 +168,17 @@ pub struct Corner {
     pub rgba: Rgba,
 }
 
+/// An effect's 2D draw, kept for the screen's draw: the UI scissor on (PS2 units, x0, y0, x1, y1; TOBtlInitGS
+/// 0xcb4) or off (0xcb8); a rectangle between two corners (graphicDrawUIElementAfterSet 0xcb0 after the
+/// corners' places 0xca4, texture points 0xca8 and colours 0xcac; its mode 0 by columns, 2 by rows); the reel
+/// window's draw (0xa28) at that point.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiCommand {
+    Scissor(Option<[f32; 4]>),
+    Rect { a: Corner, b: Corner, image: Option<Image>, fill: Fill },
+    ReelWindow,
+}
+
 /// How the quad bridge colours a box: per column (left = first colour) or per row (top = first colour).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
@@ -205,6 +216,30 @@ impl Canvas {
     pub fn set_window_scissor(&mut self) {
         let [x, y, w, h] = self.window();
         self.set_scissor(x, y, w, h);
+    }
+
+    /// Clip nothing after this (the UI scissor off: 8e5cd0).
+    pub fn clear_scissor(&mut self) {
+        self.scissor = None;
+    }
+
+    /// An effect's 2D draws replayed in order ([`UiCommand`]).
+    pub fn effect_ui(&mut self, list: &[UiCommand]) {
+        for c in list {
+            match c {
+                UiCommand::Scissor(Some([x0, y0, x1, y1])) => self.set_scissor_corners(*x0, *y0, *x1, *y1),
+                UiCommand::Scissor(None) => self.clear_scissor(),
+                UiCommand::Rect { a, b, image, fill } => self.quad(*a, *b, image.clone(), *fill),
+                UiCommand::ReelWindow => {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        log::error!(
+                            "GAP: the reel window (TOBtlDrawWakkaLimitWindow 8974a0: its ground, the \"bwakk\" scene, the title, the timer) is not drawn"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Clip everything after this to the rectangle (PS2 units, x, y, width, height).

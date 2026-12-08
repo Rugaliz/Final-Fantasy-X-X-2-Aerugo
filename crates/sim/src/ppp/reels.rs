@@ -11,16 +11,48 @@ use super::driver::{Effect, Host};
 use super::overdrives::OverdriveState;
 use super::timeline::{Script, ScriptState};
 
-/// The reel game's script and the result scripts by kind (1..0x12).
-pub const MAIN_SCRIPT: u32 = 0x1000_eb1c;
-const RESULT_SCRIPTS: u32 = 0x1000_e108;
-/// The reel sets by kind (1000eca8) and their strips (three per set: count, symbols).
-const SETS: u32 = 0x1000_eca8;
-const STRIPS: [u32; 4] = [0x1000_eae8, 0x1000_ec74, 0x1000_eed8, 0x1000_ec5c];
-/// The stop's bounce (1000ee88, by the frames left).
-const BOUNCE: u32 = 0x1000_ee88;
-/// The OEF2 of the reels' textures and sounds.
-pub const REEL_OEF2: u32 = 0x1001_3c50;
+/// A reel effect file's addresses: the remaster plays the reel commands by the language variant (887d00: 0 / 2
+/// magic_0697, 3 0693, 4 0691, 5 0695, else the command's own 0565; the special variant one more), one build
+/// whose tables sit apart in each (generated from each file's code: reel_files.rs). The reel game's script, the
+/// result scripts by kind (1..0x12), the reel sets by kind and their strips (three per set: count, symbols),
+/// the stop's bounce (by the frames left), the OEF2 of the reels' textures and sounds, the toolkit's OEF2,
+/// program table and work, the result attacks' part tables (see [`ThrowSet::tables`]), the symbols' textures
+/// and corners (0xc each), the hit parts and scales by the weapon's model (indexed from model 0), the catch
+/// motion list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReelFile {
+    pub oef2: u32,
+    pub table: u32,
+    pub work: u32,
+    pub main_script: u32,
+    pub result_scripts: u32,
+    pub sets: u32,
+    pub bounce: u32,
+    pub reel_oef2: u32,
+    pub glow_parts: u32,
+    pub flash_parts: u32,
+    pub ball_parts: u32,
+    pub ball_scales: u32,
+    pub hit_parts: u32,
+    pub hit_sounds: u32,
+    pub status_glow_parts: u32,
+    pub status_ball_parts: u32,
+    pub status_ball_scales: u32,
+    pub status_hit_parts: u32,
+    pub status_hit_scales: u32,
+    pub status_hit_sounds: u32,
+    pub symbols: u32,
+    pub weapon_hit_parts: u32,
+    pub weapon_hit_scales: u32,
+    pub catch_motions: u32,
+    pub strips: [u32; 4],
+}
+
+/// The file's addresses, when it is a reel effect.
+pub fn reel_file(magic: u32) -> Option<&'static ReelFile> {
+    super::reel_files::REEL_FILES.iter().find(|(m, _)| *m == magic).map(|(_, f)| f)
+}
+
 /// The reels' time limit (seconds) and the timer's place.
 const LIMIT: f32 = 20.0;
 const TIMER_PLACE: (i16, i16) = (0x138, 0x81);
@@ -168,41 +200,26 @@ pub enum ThrowSet {
 }
 
 impl ThrowSet {
-    /// The ball's part and scale tables, the hit's part table, its scale (a table or one float) and sounds.
-    fn tables(self, variant: u32) -> (u32, u32, u32, u32, u32) {
+    /// The ball's part and scale tables, the hit's part table, its scale (a table or one float) and sounds: the
+    /// element symbols' ball (0565: 1000eac8, scale 1000eaa0), hit (1000eec8 at 0.2, sound 1000efc0); the status
+    /// symbols' (1000ed1c, scale 1000eb88; 1000ea88, scale 1000ed04, sound 1000ee40).
+    fn tables(self, f: &ReelFile, variant: u32) -> (u32, u32, u32, u32, u32) {
         let v = variant * 4;
         match self {
             ThrowSet::Element => {
-                (BALL_PARTS + v, BALL_SCALES + v, HIT_PARTS + v, 0x1000_d45c, HIT_SOUNDS + v)
+                (f.ball_parts + v, f.ball_scales + v, f.hit_parts + v, 0x1000_d45c, f.hit_sounds + v)
             }
             ThrowSet::Ten | ThrowSet::Hits => (0, 0, 0, 0, 0),
             ThrowSet::Status => (
-                STATUS_BALL_PARTS + v,
-                STATUS_BALL_SCALES + v,
-                STATUS_HIT_PARTS + v,
-                STATUS_HIT_SCALES + v,
-                STATUS_HIT_SOUNDS + v,
+                f.status_ball_parts + v,
+                f.status_ball_scales + v,
+                f.status_hit_parts + v,
+                f.status_hit_scales + v,
+                f.status_hit_sounds + v,
             ),
         }
     }
 }
-
-/// The ball attacks' part tables by variant: the glow at the weapon (1000e05c), the flash as it is thrown
-/// (1000ee4c), the ball in flight (1000eac8, its scale 1000eaa0) and its hit (1000eec8, the sound 1000efc0).
-const GLOW_PARTS: u32 = 0x1000_e05c;
-const FLASH_PARTS: u32 = 0x1000_ee4c;
-const BALL_PARTS: u32 = 0x1000_eac8;
-const BALL_SCALES: u32 = 0x1000_eaa0;
-const HIT_PARTS: u32 = 0x1000_eec8;
-const HIT_SOUNDS: u32 = 0x1000_efc0;
-/// The status symbols' (kinds 9–14): the glow (1000ea94), the ball (1000ed1c, scale 1000eb88) and its hit
-/// (1000ea88, scale 1000ed04, sound 1000ee40).
-const STATUS_GLOW_PARTS: u32 = 0x1000_ea94;
-const STATUS_BALL_PARTS: u32 = 0x1000_ed1c;
-const STATUS_BALL_SCALES: u32 = 0x1000_eb88;
-const STATUS_HIT_PARTS: u32 = 0x1000_ea88;
-const STATUS_HIT_SCALES: u32 = 0x1000_ed04;
-const STATUS_HIT_SOUNDS: u32 = 0x1000_ee40;
 
 /// The ball attacks' sparks: the shape, the sideways speed (±), the rise (a random up to `rise` plus `lift`),
 /// the fall a frame, the size, the life and fade frames, and the colours' alphas or whole colours changed.
@@ -217,6 +234,33 @@ struct Spark {
     fade: i32,
     from_alpha: Option<u8>,
     to: Option<[u8; 4]>,
+}
+
+/// The UI's place from the reels' 1/16ths (100020c0's): x / 16 − 2048 + 256, y / 16 − 2048 + 208, truncated.
+fn ui_x(v: i32) -> f32 {
+    ((v as f32 * 0.0625 - 2048.0) + 256.0) as i32 as f32
+}
+fn ui_y(v: i32) -> f32 {
+    ((v as f32 * 0.0625 - 2048.0) + 208.0) as i32 as f32
+}
+
+fn corner(x: f32, y: f32, u: f32, v: f32, rgba: [u8; 4]) -> crate::ui2d::Corner {
+    crate::ui2d::Corner { x, y, u, v, rgba }
+}
+
+/// graphicDrawUIElementAfterSet (0xcb0): a rectangle between two corners, mode 0 coloured by columns, 2 by rows.
+fn ui_rect(
+    h: &mut Host,
+    a: crate::ui2d::Corner,
+    b: crate::ui2d::Corner,
+    image: Option<crate::ui2d::Image>,
+    mode: u32,
+) {
+    use crate::ui2d::{Fill, UiCommand};
+    let fill = if mode == 2 { Fill::Rows } else { Fill::Columns };
+    if let Some(api) = h.api.as_deref_mut() {
+        api.ui_draw(UiCommand::Rect { a, b, image, fill });
+    }
 }
 
 /// A turn wrapped into ±π.
@@ -306,6 +350,11 @@ impl ReelStep {
 }
 
 impl Effect {
+    /// The reel file's addresses (only reel effects reach the reels' code: their layouts are these files').
+    fn rf(&self) -> &'static ReelFile {
+        reel_file(self.magic).expect("the reels' code runs only for the reel files")
+    }
+
     fn reels<'a>(&self, od: &'a mut OverdriveState) -> &'a mut ReelGame {
         od.reels.get_or_insert_with(Default::default)
     }
@@ -330,8 +379,9 @@ impl Effect {
             api.display_set(4);
         }
         log::trace!(
-            "effect {}: the reels' textures (OEF2 {REEL_OEF2:#x} kind 2, 0x16) are the HD folder's",
-            self.magic
+            "effect {}: the reels' textures (OEF2 {:#x} kind 2, 0x16) are the HD folder's",
+            self.magic,
+            self.rf().reel_oef2
         );
         od.reels = Some(Box::new(g));
         od.sprites = Some(super::timeline::SpritePool::with_size(0x200));
@@ -353,7 +403,7 @@ impl Effect {
         loop {
             match self.reels(&mut od).chain {
                 0 => {
-                    od.script = Script { pc: MAIN_SCRIPT, ..Script::default() };
+                    od.script = Script { pc: self.rf().main_script, ..Script::default() };
                     self.reels(&mut od).chain = 1;
                     break;
                 }
@@ -383,7 +433,7 @@ impl Effect {
                     g.playing = Some(g.next);
                     g.next += 1;
                     g.chain = 3;
-                    let pc = self.space.u32(RESULT_SCRIPTS + u32::from(entry.kind) * 4);
+                    let pc = self.space.u32(self.rf().result_scripts + u32::from(entry.kind) * 4);
                     od.script = Script { pc, ..Script::default() };
                 }
                 _ => {
@@ -480,7 +530,7 @@ impl Effect {
                 // turned by the facing.
                 let variant = od.script.registers[0];
                 let facing = self.reels(od).facing;
-                let record = self.space.u32(STATUS_GLOW_PARTS + variant * 4);
+                let record = self.space.u32(self.rf().status_glow_parts + variant * 4);
                 let scale = self.file_f32(0x1000_d454);
                 let k = self.reel_part(t, h, record, scale, 0, None);
                 t.frame.parts[k].turn[1] = facing;
@@ -572,7 +622,7 @@ impl Effect {
             }
             ReelStep::StormHush => {
                 // 10006110: the storm's sound (the reels' OEF2 kind 6 entry 0xc) faded out over 0x78 frames.
-                let record = super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 0xc);
+                let record = super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, 0xc);
                 let sound = super::sdk::EffectSound::of(&self.space, record);
                 if let Some(api) = h.api.as_deref_mut() {
                     api.sound_fade(sound, 0x78);
@@ -622,12 +672,188 @@ impl Effect {
                 api.set_effect_pause(true);
             }
         }
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!(
-                "GAP: effect {}: the reel window's dim and the reels' drawing (graphicDrawUIElement, 0xa28) are not drawn",
-                self.magic
-            );
+        // The blur effect (0xcd4(1)); the whole screen dimmed by (10 − count) · 64 / 10, its top 80 and bottom
+        // 80 shaded from (10 − count) · 128 / 10 to none toward the middle; the reel window (0xa28) while drawn.
+        if let Some(m) = h.et.as_deref_mut() {
+            m.blur_effect(1);
+        }
+        let g = self.reels(od);
+        let (count, drawing) = (g.window_count, g.drawing);
+        let a1 = ((10 - count) * 0x40) / 10;
+        let a2 = ((10 - count) * 0x80) / 10;
+        let black = |a: i32| [0, 0, 0, a as u8];
+        let rects = [
+            (0.0, 0.0, black(a1), 512.0, 416.0, black(a1), 0),
+            (0.0, 0.0, black(a2), 512.0, 80.0, black(0), 2),
+            (0.0, 336.0, black(0), 512.0, 416.0, black(a2), 2),
+        ];
+        for (x0, y0, c0, x1, y1, c1, mode) in rects {
+            ui_rect(h, corner(x0, y0, 0.0, 0.0, c0), corner(x1, y1, 0.0, 0.0, c1), None, mode);
+        }
+        if drawing && let Some(api) = h.api.as_deref_mut() {
+            api.ui_draw(crate::ui2d::UiCommand::ReelWindow);
+        }
+    }
+
+    /// The reels' texture (OEF2 kind 2 entry `n`: its GS texture word and palette word name the HD file
+    /// `<base>_<format>_0_0_<width>_<height>` of the effect's folder: graphicDrawUIElementAfterSet).
+    fn reel_image(&self, n: u32) -> Option<crate::ui2d::Image> {
+        let record = super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 2, n);
+        if record == 0 {
+            log::error!("GAP: effect {}: the reels' texture {n} has no record", self.magic);
+            return None;
+        }
+        let (tex, clut) = (self.space.u32(record), self.space.u32(record + 4));
+        let base = tex & 0x3fff;
+        let format = (tex >> 20) & 0x3f;
+        let width = 1u32 << ((tex >> 26) & 0xf);
+        let height = 1u32 << ((tex >> 30) | ((clut << 2) & 0xf));
+        Some(crate::ui2d::Image::Asset(format!(
+            "ffx_data/gamedata/ps3data/magic/magic_{:04}/tex/d3d11/{base}_{format}_0_0_{width}_{height}.dds.phyre",
+            self.magic
+        )))
+    }
+
+    /// 100020c0: symbol `sym` (its texture entry and corner at 1000ebb0, 0xc each; half its texture wide, 0.48
+    /// high) from (x, y) (y in 1/16ths) `w` × `hh` large, coloured (c, c, c, a).
+    #[allow(clippy::too_many_arguments)]
+    fn reel_symbol_rect(&self, h: &mut Host, sym: u8, x: i32, y16: i32, w: i32, hh: i32, c: i32, a: i32) {
+        let at = self.rf().symbols + u32::from(sym) * 0xc;
+        let (entry, u, v) = (self.space.u32(at), self.file_f32(at + 4), self.file_f32(at + 8));
+        let rgba = [c as u8, c as u8, c as u8, a as u8];
+        let p = corner(ui_x(x * 16 + 0x6ff8), ui_y(y16 + 0x72f8), u, v, rgba);
+        let q = corner(ui_x((w + x) * 16 + 0x6ff8), ui_y(hh * 16 + 0x72f8 + y16), u + 0.5, v + 0.48, rgba);
+        ui_rect(h, p, q, self.reel_image(entry), 0);
+    }
+
+    /// 10002300: a frame of half-unit lines round (x, y) `w` × `hh` (outer colour `c1`, the inner line `c2`).
+    #[allow(clippy::too_many_arguments)]
+    fn reel_frame_box(&self, h: &mut Host, x: i32, y: i32, w: i32, hh: i32, c1: i32, c2: i32, a: i32) {
+        let x0 = ui_x(x * 16 + 0x6ff8);
+        let y0 = ui_y(y * 16 + 0x72f8);
+        let x1 = ui_x((w + x) * 16 + 0x6ff8);
+        let y1 = ui_y((hh + y) * 16 + 0x72f8);
+        let ix0 = ui_x(x * 16 + 0x7008);
+        let iy0 = ui_y(y * 16 + 0x7308);
+        let ix1 = ui_x((w + x) * 16 + 0x6fe8);
+        let iy1 = ui_y((hh + y) * 16 + 0x72e8);
+        let lines = [
+            (c1, [x0, y0, x1, y0 + 0.5]),
+            (c1, [x1, y0, x1 - 0.5, y1]),
+            (c1, [x1, y1, x0, y1 - 0.5]),
+            (c1, [x0, y1, x0 + 0.5, y0]),
+            (c2, [ix0, iy0, ix1, iy0 - 0.5]),
+            (c2, [ix1, iy0, ix1 + 0.5, iy1]),
+            (c2, [ix1, iy1, ix0, iy1 + 0.5]),
+            (c2, [ix0, iy1, ix0 - 0.5, iy0]),
+        ];
+        for (c, [ax, ay, bx, by]) in lines {
+            let rgba = [c as u8, c as u8, c as u8, a as u8];
+            // One colour: the corners' order draws the same box.
+            let p = corner(ax.min(bx), ay.min(by), 0.0, 0.0, rgba);
+            let q = corner(ax.max(bx), ay.max(by), 0.0, 0.0, rgba);
+            ui_rect(h, p, q, None, 0);
+        }
+    }
+
+    /// 10002c80: a reel's strip at (x, y): its blink step on (past 3 back to −3); four symbols from the one at its
+    /// place, scrolled by its place's fraction (0x23 a symbol), clipped to the reel; a 10 lit by the blink; then
+    /// its frame (10002a00: shades at its top and bottom, the frame box).
+    fn reel_strip(&self, od: &mut OverdriveState, h: &mut Host, group: usize, r: usize, x: i32, y: i32) {
+        let reel = {
+            let g = self.reels(od);
+            let reel = &mut g.groups[group].reels[r];
+            reel.blink += 1;
+            if reel.blink > 3 {
+                reel.blink = -3;
+            }
+            *reel
+        };
+        let mut y16 = y * 16 - (((reel.place & 0xffff) * 0x23) >> 12);
+        let mut k = reel.place >> 16;
+        let top = (((y * 16 + 0x72f8) as f32 * 0.0625) - 2048.0) + 208.0;
+        let bottom = ((((y * 16 + 0x7998) as f32 * 0.0625) - 2048.0) + 208.0) - 1.0;
+        if let Some(api) = h.api.as_deref_mut() {
+            api.ui_draw(crate::ui2d::UiCommand::Scissor(Some([0.0, top, 512.0, bottom])));
+        }
+        let count = self.strip_count(reel.strip);
+        for _ in 0..4 {
+            let sym = self.strip_symbol(reel.strip, k);
+            let c = if sym == 10 { (0x2d0 - reel.blink.abs() * 0x70) / 3 } else { 0x80 };
+            self.reel_symbol_rect(h, sym, x, y16, 0x37, 0x23, c, 0x80);
+            y16 += 0x230;
+            k += 1;
+            if count <= k {
+                k = 0;
+            }
+        }
+        if let Some(api) = h.api.as_deref_mut() {
+            api.ui_draw(crate::ui2d::UiCommand::Scissor(None));
+        }
+        let shade = |a: i32| [0, 0, 0, a as u8];
+        let (xa, xb) = (ui_x(x * 16 + 0x6ff8), ui_x(x * 16 + 0x7368));
+        let y16 = y * 16;
+        ui_rect(
+            h,
+            corner(xa, ui_y(y16 + 0x72f8), 0.0, 0.0, shade(0x70)),
+            corner(xb, ui_y(y16 + 0x76b8), 0.0, 0.0, shade(0)),
+            None,
+            2,
+        );
+        ui_rect(
+            h,
+            corner(xa, ui_y(y16 + 0x75d8), 0.0, 0.0, shade(0)),
+            corner(xb, ui_y(y16 + 0x7998), 0.0, 0.0, shade(0x70)),
+            None,
+            2,
+        );
+        self.reel_frame_box(h, x, y, 0x37, 0x69, 0xc0, 0x50, 0x80);
+    }
+
+    /// 10002de0: a played group's plate at x: its fade on (8 frames); the symbol after each reel's place (0x28 ×
+    /// 0x19 each, at y 0x4e0/16), its frame box.
+    fn reel_plate(&self, od: &mut OverdriveState, h: &mut Host, group: usize, x0: i32) {
+        let g = self.reels(od);
+        let grp = &mut g.groups[group];
+        if grp.plate > 0 {
+            grp.plate -= 1;
+        }
+        let alpha = ((8 - grp.plate) << 7) / 8;
+        let reels = grp.reels;
+        let mut x = x0;
+        for r in reels {
+            let count = self.strip_count(r.strip);
+            let mut k = i32::from((r.place >> 16) as i16) + 1;
+            if count <= k {
+                k = 0;
+            }
+            let sym = self.strip_symbol(r.strip, k);
+            self.reel_symbol_rect(h, sym, x, 0x4e0, 0x28, 0x19, 0x80, alpha);
+            x += 0x28;
+        }
+        self.reel_frame_box(h, x0 - 2, 0x4c, 0x7c, 0x1d, 0x40, 0x20, alpha);
+    }
+
+    /// The reels' draw (10002e80, a frame-final callback while the reels' task is on): each shown group's three
+    /// reels (0x3f apart); the plates of the groups played before the current one (0x82 apart from 0x41).
+    pub(super) fn reels_draw(&mut self, od: &mut OverdriveState, h: &mut Host) {
+        let g = self.reels(od);
+        if !g.reel_task {
+            return;
+        }
+        let groups: Vec<(bool, i32, i32)> = g.groups.iter().map(|grp| (grp.shown, grp.x, grp.y)).collect();
+        let current = g.current;
+        for (i, &(shown, x, y)) in groups.iter().enumerate() {
+            if shown {
+                for r in 0..3 {
+                    self.reel_strip(od, h, i, r, x + r as i32 * 0x3f, y);
+                }
+            }
+        }
+        for i in 0..groups.len().saturating_sub(1) {
+            if i < current {
+                self.reel_plate(od, h, i, 0x41 + i as i32 * 0x82);
+            }
         }
     }
 
@@ -684,13 +910,15 @@ impl Effect {
     fn reels_start(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let actor = t.frame.targets.attacker;
         let kind = h.api.as_deref().map_or(0, |a| a.reel_kind(actor));
-        let set = self.space.u32(SETS + kind as u32 * 4) as i32;
+        let set = self.space.u32(self.rf().sets + kind as u32 * 4) as i32;
         let g = self.reels(od);
         g.sets = vec![set];
         g.groups = vec![ReelGroup::default(); 1];
         g.current = 0;
         g.game_state = 0;
         g.reel_task = true;
+        // 0x4e0: the reels' draw as a frame-final callback.
+        od.finals.push(super::overdrives::Final::ReelDraw);
     }
 
     /// 10001f30: the current group set up (10001870), its frames (10001c10) until done, the next group or, with
@@ -713,6 +941,7 @@ impl Effect {
             _ => {
                 self.reels_result(t, od, h);
                 self.reels(od).reel_task = false;
+                od.finals.retain(|&f| f != super::overdrives::Final::ReelDraw);
                 true
             }
         }
@@ -724,7 +953,7 @@ impl Effect {
         let g = self.reels(od);
         let i = g.current;
         let set = g.sets.get(i).copied().unwrap_or(0);
-        let strips = STRIPS[usize::try_from(set).ok().filter(|&s| s < 4).unwrap_or(0)];
+        let strips = self.rf().strips[usize::try_from(set).ok().filter(|&s| s < 4).unwrap_or(0)];
         let group = &mut g.groups[i];
         *group = ReelGroup {
             reels: std::array::from_fn(|k| Reel { strip: strips + 8 * k as u32, ..Reel::default() }),
@@ -810,7 +1039,7 @@ impl Effect {
                     if won {
                         grp.counter = 1;
                         // 10008610: the win's sound (OEF2 kind 6 entry 1).
-                        let record = super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 1);
+                        let record = super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, 1);
                         let sound = super::sdk::EffectSound::of(&self.space, record);
                         if let Some(api) = h.api.as_deref_mut() {
                             api.sound_on(sound, 0x40, 0x100);
@@ -892,7 +1121,7 @@ impl Effect {
             }
             if state == 2 {
                 if grp.turn == k as i32 && (pad & CIRCLE != 0 || left == 0.0) {
-                    let record = super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 0);
+                    let record = super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, 0);
                     let sound = super::sdk::EffectSound::of(&self.space, record);
                     if let Some(api) = h.api.as_deref_mut() {
                         api.sound_on(sound, 0x40, 0x100);
@@ -924,7 +1153,7 @@ impl Effect {
                     r.speed = 0;
                     r.state = 0;
                 } else {
-                    r.place = self.space.u32(BOUNCE + r.counter as u32 * 4) as i32 + r.stop;
+                    r.place = self.space.u32(self.rf().bounce + r.counter as u32 * 4) as i32 + r.stop;
                 }
             }
             if r.place < 0 {
@@ -1157,7 +1386,7 @@ impl Effect {
     fn ball_glow(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let variant = od.script.registers[0];
         let facing = self.reels(od).facing;
-        let record = self.space.u32(GLOW_PARTS + variant * 4);
+        let record = self.space.u32(self.rf().glow_parts + variant * 4);
         let scale = self.file_f32(0x1000_d450);
         let mut k = self.reel_part(t, h, record, scale, 0, None);
         t.frame.parts[k].turn[1] = facing;
@@ -1223,7 +1452,7 @@ impl Effect {
         }
         let g = self.reels(od);
         let (variant, facing) = (g.variant, g.facing);
-        let record = self.space.u32(FLASH_PARTS + variant * 4);
+        let record = self.space.u32(self.rf().flash_parts + variant * 4);
         let scale = self.file_f32(0x1000_d45c);
         let at = self.weapon_place(t, h);
         let k = self.reel_part(t, h, record, scale, 0, None);
@@ -1245,7 +1474,7 @@ impl Effect {
         let entry = g.playing.and_then(|n| g.results.get(n)).cloned().unwrap_or_default();
         let variant = g.variant;
         let start = self.weapon_place(t, h).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let (ball, ball_scale, ..) = set.tables(variant);
+        let (ball, ball_scale, ..) = set.tables(self.rf(), variant);
         let record = self.space.u32(ball);
         let scale = self.file_f32(ball_scale);
         let mut throws = Vec::new();
@@ -1416,7 +1645,7 @@ impl Effect {
     /// target's slot (the actor's for −1) whose hits land on its first frame (1000ab90); the first throw's sound
     /// there ([1000efc0] of the reels' OEF2, 0x100); the pad's vibration (channel 7, OEF2 kind 9 entry 1).
     fn ball_lands(&mut self, t: &mut Toolkit, h: &mut Host, th: &Throw, variant: u32) {
-        let (_, _, hit, hit_scale, sounds) = th.set.tables(variant);
+        let (_, _, hit, hit_scale, sounds) = th.set.tables(self.rf(), variant);
         let record = self.space.u32(hit);
         let scale = self.file_f32(hit_scale);
         let slot = if th.target == -1 {
@@ -1433,7 +1662,10 @@ impl Effect {
         let at = p.offset;
         let sound = (th.number == 0).then(|| {
             let n = self.space.u32(sounds);
-            super::sdk::EffectSound::of(&self.space, super::relocate::oef2_get(&self.space, REEL_OEF2, 6, n))
+            super::sdk::EffectSound::of(
+                &self.space,
+                super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, n),
+            )
         });
         let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
         let bytes = super::sdk::vibration_bytes(&self.space, table, 1);
@@ -1549,7 +1781,7 @@ impl Effect {
             let bytes = super::sdk::vibration_bytes(&self.space, table, 2);
             let sound = super::sdk::EffectSound::of(
                 &self.space,
-                super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 0x12),
+                super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, 0x12),
             );
             let attacker = t.frame.targets.attacker;
             if let Some(api) = h.api.as_deref_mut() {
@@ -1730,8 +1962,8 @@ impl Effect {
     fn storm_lands(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, th: &Throw) {
         let model = h.api.as_deref().map_or(0, |a| a.weapon_model(t.frame.targets.attacker));
         let index = u32::from(model).wrapping_mul(4);
-        let record = self.space.u32(index.wrapping_add(0x0fff_edcc));
-        let scale = self.file_f32(index.wrapping_add(0x0fff_ef04));
+        let record = self.space.u32(index.wrapping_add(self.rf().weapon_hit_parts));
+        let scale = self.file_f32(index.wrapping_add(self.rf().weapon_hit_scales));
         let slot = if th.target == -1 {
             t.frame.targets.attacker
         } else {
@@ -1750,7 +1982,7 @@ impl Effect {
         let entry = if from_weapon { 0xb } else { 0xd };
         let sound = super::sdk::EffectSound::of(
             &self.space,
-            super::relocate::oef2_get(&self.space, REEL_OEF2, 6, entry),
+            super::relocate::oef2_get(&self.space, self.rf().reel_oef2, 6, entry),
         );
         if let Some(api) = h.api.as_deref_mut() {
             api.vibration(7, n, bytes);
@@ -1830,7 +2062,7 @@ impl Effect {
                     h.api.as_deref().map_or(0, |a| a.chr_handle(f.attacker))
                 };
                 od.motions = super::overdrives::MotionSeq {
-                    list: 0x1000_eeb0,
+                    list: self.rf().catch_motions,
                     target: -1,
                     slot: f.attacker,
                     handle,
@@ -1868,68 +2100,94 @@ impl Effect {
 mod tests {
     use super::*;
 
-    /// magic_0565 loads with all its programs; the reel game's script (0x1000eb1c) names only ported functions.
+    /// The reel files, loaded with all their programs.
+    fn reel_files() -> Vec<(Effect, &'static ReelFile, aerugo_vfs::Vfs)> {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (magic, f) in &super::super::reel_files::REEL_FILES {
+            let mut vfs = aerugo_vfs::Vfs::new();
+            vfs.mount_install(&inst).unwrap();
+            let file = vfs.read(&format!("FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let e = Effect::load(*magic, &dll).expect("the reel file loads");
+            assert!(e.missing.is_empty(), "magic {magic}: programs missing: {:?}", e.missing);
+            out.push((e, f, vfs));
+        }
+        out
+    }
+
+    /// Each reel file's reel game script names only ported functions, and its tables are where its code says.
     #[test]
     fn the_reel_game_script_names_ported_functions() {
         use super::super::overdrives::Overdrive;
-        let Some(inst) = aerugo_vfs::install_from_env() else { return };
-        let mut vfs = aerugo_vfs::Vfs::new();
-        vfs.mount_install(&inst).unwrap();
-        let file = vfs.read("FFX/magic_0565.dll").unwrap();
-        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
-        let e = Effect::load(565, &dll).expect("effect 0565 loads");
-        assert!(e.missing.is_empty(), "programs missing: {:?}", e.missing);
-        let mut pc = MAIN_SCRIPT;
-        loop {
-            let op = e.space.u16(pc);
-            let word = |k: u32| e.space.u32(pc + 4 * k);
-            pc += match op {
-                0 | 37 => 4,
-                7 | 8 => {
-                    assert!(Overdrive::Reels.handler(word(1)).is_some(), "function {:#x}", word(1));
-                    8
-                }
-                12 => break,
-                _ => panic!("opcode {op} at {pc:#x}"),
-            };
+        for (e, f, _) in reel_files() {
+            let mut pc = f.main_script;
+            loop {
+                let op = e.space.u16(pc);
+                let word = |k: u32| e.space.u32(pc + 4 * k);
+                pc += match op {
+                    0 | 37 => 4,
+                    7 | 8 => {
+                        assert!(Overdrive::Reels.handler(word(1)).is_some(), "function {:#x}", word(1));
+                        8
+                    }
+                    12 => break,
+                    _ => panic!("magic {}: opcode {op} at {pc:#x}", e.magic),
+                };
+            }
+            assert_eq!(e.space.u32(f.sets + 3 * 4), 3, "magic {}", e.magic);
         }
-        assert_eq!(e.space.u32(SETS + 3 * 4), 3);
     }
 
-    /// Every result's script (table 1000e108, kinds 1–0x11) names only ported functions.
+    /// Every result's script (kinds 1–0x11) of each reel file names only ported functions.
     #[test]
     fn every_result_script_names_ported_functions() {
         use super::super::overdrives::Overdrive;
-        let Some(inst) = aerugo_vfs::install_from_env() else { return };
-        let mut vfs = aerugo_vfs::Vfs::new();
-        vfs.mount_install(&inst).unwrap();
-        let file = vfs.read("FFX/magic_0565.dll").unwrap();
-        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
-        let e = Effect::load(565, &dll).expect("effect 0565 loads");
-        let mut named = 0;
-        for kind in 1..=0x11u32 {
-            let mut pc = e.space.u32(RESULT_SCRIPTS + kind * 4);
-            loop {
-                let op = e.space.u16(pc);
-                pc = match op {
-                    0 => pc + 4,
-                    1 => e.space.u32(pc + 4),
-                    7 | 8 => {
-                        let f = e.space.u32(pc + 4);
-                        assert!(Overdrive::Reels.handler(f).is_some(), "kind {kind}: function {f:#x}");
-                        named += 1;
-                        pc + 8
-                    }
-                    10 => pc + 8,
-                    13 | 35 | 50 => pc + 12,
-                    12 => break,
-                    _ => panic!("kind {kind}: opcode {op} at {pc:#x}"),
+        for (e, f, _) in reel_files() {
+            let mut named = 0;
+            for kind in 1..=0x11u32 {
+                let mut pc = e.space.u32(f.result_scripts + kind * 4);
+                loop {
+                    let op = e.space.u16(pc);
+                    pc = match op {
+                        0 => pc + 4,
+                        1 => e.space.u32(pc + 4),
+                        7 | 8 => {
+                            let at = e.space.u32(pc + 4);
+                            assert!(Overdrive::Reels.handler(at).is_some(), "kind {kind}: function {at:#x}");
+                            named += 1;
+                            pc + 8
+                        }
+                        10 => pc + 8,
+                        13 | 35 | 50 => pc + 12,
+                        12 => break,
+                        _ => panic!("magic {}: kind {kind}: opcode {op} at {pc:#x}", e.magic),
+                    };
+                }
+            }
+            assert!(named > 6 * 8);
+            assert_eq!(e.space.u32(f.glow_parts + 4), 0x12);
+            assert_eq!(e.file_f32(f.ball_scales + 12), 0.2);
+        }
+    }
+
+    /// Every reel symbol's texture (OEF2 kind 2 by the symbols' table) names a file of the effect's HD folder —
+    /// for the files the remaster plays (0565, the command's own, keeps them only in its `tex1`, which the draw
+    /// never names; the PC's language variant stays 0: magic_0697).
+    #[test]
+    fn the_symbols_textures_are_files() {
+        for (e, f, vfs) in reel_files() {
+            if e.magic == 565 {
+                continue;
+            }
+            for sym in 0..11u32 {
+                let entry = e.space.u32(f.symbols + sym * 0xc);
+                let Some(crate::ui2d::Image::Asset(path)) = e.reel_image(entry) else {
+                    panic!("magic {}: symbol {sym}: no texture", e.magic)
                 };
+                assert!(vfs.read(&path).is_ok(), "symbol {sym}: {path}");
             }
         }
-        assert!(named > 6 * 8);
-        assert_eq!(e.space.u32(GLOW_PARTS + 4), 0x12);
-        assert_eq!(e.file_f32(BALL_SCALES + 12), 0.2);
     }
 
     #[test]
