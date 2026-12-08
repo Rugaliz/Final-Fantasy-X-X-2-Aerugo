@@ -57,6 +57,10 @@ impl UiRenderer {
         if let Some(t) = self.textures.get(path) {
             return *t;
         }
+        if path.starts_with(aerugo_sim::ui2d::PIXELS_PREFIX) {
+            log::error!("GAP: the 2D layer was not given the pixels {path}");
+            return None;
+        }
         let loaded = match path.strip_prefix(aerugo_sim::ui2d::MOVIE_PREFIX) {
             Some(rest) => self.movie_bitmap(vfs, renderer, rest),
             None => crate::assets::load_texture(vfs, renderer, path),
@@ -116,6 +120,25 @@ impl UiRenderer {
         area: (u32, u32),
         frame: &mut GameFrame,
     ) {
+        // The pixels the screens made this frame (Flash filters' pictures), once each.
+        for (key, px) in &canvas.pixels {
+            let path = format!("{}{key}", aerugo_sim::ui2d::PIXELS_PREFIX);
+            if self.textures.contains_key(&path) {
+                continue;
+            }
+            let desc = aerugo_gfx::TextureDesc {
+                format: aerugo_gfx::TexFormat::Rgba8,
+                width: px.width,
+                height: px.height,
+                levels: 1,
+                layers: 1,
+                cube: false,
+                data: vec![&px.rgba],
+                name: &path,
+            };
+            let t = renderer.create_texture(&desc).map_err(|e| log::warn!("2D layer: {path}: {e:#}")).ok();
+            self.textures.insert(path, t);
+        }
         let mut set_target = true;
         for d in canvas.draws.iter().filter(|d| !d.quads.is_empty()) {
             if let Some(draw) = self.one(vfs, renderer, programs, d, lang, size, area, frame) {

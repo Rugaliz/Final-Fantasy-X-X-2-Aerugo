@@ -64,10 +64,14 @@ pub enum Image {
         path: String,
         bitmap: u16,
     },
+    /// Pixels the screens made (a Flash filter's picture: [`Canvas::add_pixels`]), by their key.
+    Pixels(String),
 }
 
 /// How a movie bitmap's key starts ([`Image::Movie`]'s path).
 pub const MOVIE_PREFIX: &str = "swf:";
+/// How made pixels' key starts ([`Image::Pixels`]).
+pub const PIXELS_PREFIX: &str = "pixels:";
 
 impl Image {
     /// The image's path in the game data; `lang` is the menu language folder suffix (e.g. `us`).
@@ -91,6 +95,7 @@ impl Image {
             }
             Image::Asset(path) => path.clone(),
             Image::Movie { path, bitmap } => format!("{MOVIE_PREFIX}{path}#{bitmap}"),
+            Image::Pixels(key) => format!("{PIXELS_PREFIX}{key}"),
         }
     }
 }
@@ -148,6 +153,8 @@ pub struct Canvas {
     /// How much further than the 2D layer's frame the window goes on each side and above and below (PS2 units): the
     /// frame keeps the remaster's 16:9 in the middle of a window of another shape.
     margin: [f32; 2],
+    /// The pixels this frame's draws made ([`Image::Pixels`]), by key.
+    pub pixels: Vec<(String, std::sync::Arc<aerugo_formats::swf::Pixels>)>,
 }
 
 /// The corners of a box as the PS2 code passes them: top-left and bottom-right, each with texture coordinates
@@ -327,6 +334,13 @@ impl Canvas {
 
     /// A piece of a Flash screen's picture (Iggy draws it, not the game's mesh batches): a draw takes as many as
     /// its 16-bit indices reach.
+    /// Pixels a draw of this frame samples ([`Image::Pixels`]).
+    pub fn add_pixels(&mut self, key: &str, px: std::sync::Arc<aerugo_formats::swf::Pixels>) {
+        if !self.pixels.iter().any(|(k, _)| k == key) {
+            self.pixels.push((key.to_owned(), px));
+        }
+    }
+
     pub fn flash_piece(&mut self, corners: [Corner; 4], image: Option<Image>) {
         self.corners_up_to(corners, image, FLASH_RUN_LIMIT);
     }

@@ -157,8 +157,30 @@ pub struct Place {
     pub clip_depth: Option<u16>,
     pub blend_mode: Option<u8>,
     pub visible: Option<bool>,
-    /// The filters (their ids), kept to be seen; not drawn.
-    pub filters: Vec<u8>,
+    /// The filter list (an empty one takes the object's filters away).
+    pub filters: Option<Vec<Filter>>,
+}
+
+/// A display object's filter (PlaceObject3's FILTERLIST).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Filter {
+    /// DROPSHADOWFILTER (id 0): its colour, blur (pixels), angle (radians), distance (pixels), strength, flags.
+    DropShadow { color: [u8; 4], blur: [f32; 2], angle: f32, distance: f32, strength: f32, flags: FilterFlags },
+    /// GLOWFILTER (id 2).
+    Glow { color: [u8; 4], blur: [f32; 2], strength: f32, flags: FilterFlags },
+    /// BLURFILTER (id 1): blur, passes.
+    Blur { blur: [f32; 2], passes: u8 },
+    /// Another (bevel 3, gradient glow 4, convolution 5, colour matrix 6, gradient bevel 7): its id.
+    Other(u8),
+}
+
+/// A shadow's or glow's flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FilterFlags {
+    pub inner: bool,
+    pub knockout: bool,
+    pub composite_source: bool,
+    pub passes: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -832,27 +854,66 @@ fn place(d: &[u8], version: u8) -> Result<Place, SwfError> {
     if version == 3 {
         if flags2 & 1 != 0 {
             let n = r.u8()?;
+            let mut list = Vec::new();
+            let fixed = |b: &[u8]| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 65536.0;
+            let fixed8 = |b: &[u8]| f32::from(i16::from_le_bytes([b[0], b[1]])) / 256.0;
+            let flags_of = |b: u8| FilterFlags {
+                inner: b & 0x80 != 0,
+                knockout: b & 0x40 != 0,
+                composite_source: b & 0x20 != 0,
+                passes: b & 0x1f,
+            };
             for _ in 0..n {
                 let id = r.u8()?;
-                p.filters.push(id);
-                let skip = match id {
-                    0 => 23,
-                    1 => 9,
-                    2 => 15,
-                    3 => 27,
-                    6 => 80,
-                    4 | 7 => {
-                        let colors = usize::from(r.u8()?);
-                        colors * 5 + 19
+                let f = match id {
+                    0 => {
+                        let b = r.bytes(23)?;
+                        Filter::DropShadow {
+                            color: [b[0], b[1], b[2], b[3]],
+                            blur: [fixed(&b[4..]), fixed(&b[8..])],
+                            angle: fixed(&b[12..]),
+                            distance: fixed(&b[16..]),
+                            strength: fixed8(&b[20..]),
+                            flags: flags_of(b[22]),
+                        }
                     }
-                    5 => {
-                        let (x, y) = (usize::from(r.u8()?), usize::from(r.u8()?));
-                        8 + x * y * 4 + 5
+                    1 => {
+                        let b = r.bytes(9)?;
+                        Filter::Blur { blur: [fixed(&b[0..]), fixed(&b[4..])], passes: b[8] >> 3 }
                     }
-                    _ => return Ok(p),
+                    2 => {
+                        let b = r.bytes(15)?;
+                        Filter::Glow {
+                            color: [b[0], b[1], b[2], b[3]],
+                            blur: [fixed(&b[4..]), fixed(&b[8..])],
+                            strength: fixed8(&b[12..]),
+                            flags: flags_of(b[14]),
+                        }
+                    }
+                    _ => {
+                        let skip = match id {
+                            3 => 27,
+                            6 => 80,
+                            4 | 7 => {
+                                let colors = usize::from(r.u8()?);
+                                colors * 5 + 19
+                            }
+                            5 => {
+                                let (x, y) = (usize::from(r.u8()?), usize::from(r.u8()?));
+                                8 + x * y * 4 + 5
+                            }
+                            _ => {
+                                p.filters = Some(list);
+                                return Ok(p);
+                            }
+                        };
+                        r.bytes(skip)?;
+                        Filter::Other(id)
+                    }
                 };
-                r.bytes(skip)?;
+                list.push(f);
             }
+            p.filters = Some(list);
         }
         if flags2 & 2 != 0 {
             p.blend_mode = Some(r.u8()?);

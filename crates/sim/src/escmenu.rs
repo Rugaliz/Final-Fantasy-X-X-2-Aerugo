@@ -972,6 +972,25 @@ mod tests {
     }
 
     #[test]
+    fn the_focused_button_glows() {
+        let Some((m, _)) = open_menu() else { return };
+        let mut c = crate::ui2d::Canvas::new();
+        m.view.draw(&mut c);
+        assert!(!c.pixels.is_empty(), "no filter pictures");
+        if let Ok(dir) = std::env::var("AERUGO_FILTER_DUMP") {
+            for (k, px) in &c.pixels {
+                let mut out = format!(
+                    "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+                    px.width, px.height
+                )
+                .into_bytes();
+                out.extend_from_slice(&px.rgba);
+                std::fs::write(format!("{dir}/{k}.pam"), out).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn esc_opens_the_home_page_and_quit_asks_first() {
         let Some(inst) = aerugo_vfs::install_from_env() else { return };
         let mut vfs = aerugo_vfs::Vfs::new();

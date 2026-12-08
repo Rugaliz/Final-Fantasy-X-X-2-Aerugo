@@ -4,6 +4,7 @@
 
 pub mod autosave;
 pub mod escmenu;
+mod filters;
 pub mod list;
 pub mod opening;
 pub mod pause;
@@ -12,7 +13,7 @@ pub mod text;
 
 use std::sync::Arc;
 
-use aerugo_formats::swf::{Character, ColorTransform, DisplayOp, Fill, Matrix, Swf};
+use aerugo_formats::swf::{Character, ColorTransform, DisplayOp, Fill, Filter, Matrix, Pixels, Swf};
 
 use crate::ui2d::{Canvas, Corner, Image, hd_to_ps2_x, hd_to_ps2_y};
 
@@ -33,6 +34,8 @@ pub struct Movie {
     sizes: std::collections::HashMap<u16, (u32, u32)>,
     /// The library's linkage names by character.
     class_names: std::collections::HashMap<u16, String>,
+    /// Bitmaps decoded when a filter needs their alpha.
+    bitmaps: std::sync::Mutex<std::collections::HashMap<u16, Option<Arc<Pixels>>>>,
 }
 
 impl Movie {
@@ -46,7 +49,13 @@ impl Movie {
             })
             .collect();
         let class_names = swf.classes.iter().map(|(n, &id)| (id, n.clone())).collect();
-        Arc::new(Movie { path: path.to_owned(), swf, sizes, class_names })
+        Arc::new(Movie { path: path.to_owned(), swf, sizes, class_names, bitmaps: Default::default() })
+    }
+
+    /// A bitmap's pixels (decoded once).
+    pub fn bitmap(&self, id: u16) -> Option<Arc<Pixels>> {
+        let mut b = self.bitmaps.lock().ok()?;
+        b.entry(id).or_insert_with(|| self.swf.decode_bitmap(id).map(Arc::new)).clone()
     }
 
     /// A character's class (its linkage name), if the library names it.
@@ -185,8 +194,8 @@ pub struct Node {
     pub is_mask: bool,
     /// A morph shape's place between its ends (0–65535).
     pub ratio: u16,
-    /// The filters placed on it (their ids: 0 drop shadow, 2 glow, …), not drawn yet.
-    pub filters: Vec<u8>,
+    /// The filters placed on it ([`filters`]).
+    pub filters: Vec<Filter>,
     /// InteractiveObject.mouseEnabled and DisplayObjectContainer.mouseChildren (both on unless a script turns them
     /// off).
     pub mouse_enabled: bool,
@@ -311,8 +320,8 @@ impl Node {
                 if let Some(r) = p.ratio {
                     node.ratio = r;
                 }
-                if !p.filters.is_empty() {
-                    node.filters.clone_from(&p.filters);
+                if let Some(f) = &p.filters {
+                    node.filters.clone_from(f);
                 }
             }
         }
@@ -529,10 +538,10 @@ impl Node {
             return;
         }
         let m = m.then(&self.matrix);
-        let c = c.then(&self.color);
-        for f in &self.filters {
-            gap_once(&format!("Flash filter {f} (0 drop shadow, 2 glow, …) is not drawn"));
+        if !self.filters.is_empty() && filters::draw_under(self, movie, canvas, &m, c) {
+            return;
         }
+        let c = c.then(&self.color);
         if let Some(s) = self.shape(movie) {
             // Each fill with all its outlines (holes are outlines of the same fill), in the order of first use.
             let mut order: Vec<usize> = Vec::new();
