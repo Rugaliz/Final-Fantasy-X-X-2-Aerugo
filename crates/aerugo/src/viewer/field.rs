@@ -1674,9 +1674,9 @@ impl FieldView {
             let mut chosen: Option<u16> = None;
             let mut pick: Option<([u16; 2], String)> = None;
             let mut skip = false;
-            // The overdrive input window (the sim's; drawn here plainly, its menu scenes are not), and outside the
-            // game screen who fights.
-            if view.limit_window.is_some() || !self.game {
+            // Outside the game screen: who fights, and the overdrive input window's state (the game screen
+            // draws the window itself).
+            if !self.game {
                 egui::Window::new("Battle").collapsible(false).show(ui.ctx(), |ui| {
                     if !self.game {
                         ui.label(format!(

@@ -766,8 +766,13 @@ pub fn reel_call(b: &mut Battle, call: ReelCall) {
         ReelCall::TimerOff => w.timer.mode = 0,
         ReelCall::Close => w.shown = false,
         ReelCall::TimerReset => {
+            // NkzGetLuluLimitTime: the timer cleared and off, its place the script's dum201.
             w.timer = Timer::default();
-            log::trace!("battle: the reel timer's place is the menu script's dum201");
+            if let Some([x, y]) =
+                b.tables.as_ref().and_then(|t| t.menu_script.as_ref()).and_then(|s| s.numbers::<2>("dum201"))
+            {
+                w.place = (x, y);
+            }
         }
         ReelCall::Prepare => w.shown = false,
         ReelCall::Open => {

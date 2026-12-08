@@ -86,6 +86,28 @@ pub enum Face {
     Monster,
 }
 
+/// An overdrive window as drawn: Tidus's bar (its start and width, the zone's start and width, the cursor),
+/// Auron's buttons still to press and their first x (the script's dum217), Lulu's spells, gauge width (d70e) and
+/// stick read; the title (battle text 0x3010 / 0x3011 / 0x3012).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitView {
+    pub kind: crate::battle::limit_windows::Kind,
+    pub bar_start: i16,
+    pub bar_width: i16,
+    pub zone_start: i16,
+    pub zone_width: i16,
+    pub cursor: i16,
+    pub buttons: Vec<u16>,
+    pub buttons_x: i16,
+    pub spells: u8,
+    pub count_at: [i16; 2],
+    /// Fury's gauge fill's colours (the script's dum210 at its left, mixing toward dum211 at a full gauge).
+    pub fill: [u32; 2],
+    pub gauge_unit: i16,
+    pub analog: bool,
+    pub title: Vec<u8>,
+}
+
 /// The battle's screen.
 #[derive(Debug, Clone, Default)]
 pub struct MenuView {
@@ -122,6 +144,10 @@ pub struct MenuView {
     pub empty_slot: Vec<u8>,
     /// The notice and the running command's title.
     pub notices: [Option<Vec<u8>>; 2],
+    /// The open overdrive window's draw (TOBtlDraw{Tidus,Auron,Lulu}LimitWindow), while its state is 3 or 4.
+    pub limit_window: Option<LimitView>,
+    /// The time limit as drawn (8955e0): its place (the script's dum201, or the reel window's) and the time shown.
+    pub limit_timer: Option<([i16; 2], f32)>,
     /// The numbers and each slot's number point.
     pub numbers: Vec<numbers::Shown>,
     pub number_points: Vec<(u8, [f32; 3])>,
@@ -367,6 +393,60 @@ fn cursor_point(b: &Battle, slot: usize) -> [f32; 3] {
 }
 
 /// What the battle's screen shows after a frame.
+/// 8955e0's time limit: shown while the shared timer is on (mode not 0): an overdrive window's at the script's
+/// dum201 (NkzGetLuluLimitTime), the reel window's at its place (its y 350 of 1080 while the window shows).
+fn timer_view(b: &Battle) -> Option<([i16; 2], f32)> {
+    if let Some(w) = b.commands.limit_window.as_ref().filter(|w| w.timer.mode != 0) {
+        let script = b.tables.as_ref().and_then(|t| t.menu_script.as_ref());
+        let at = script.and_then(|s| s.numbers::<2>("dum201")).unwrap_or([0, 0]);
+        return Some((at, w.timer.shown));
+    }
+    let r = b.commands.reel_window.as_ref().filter(|r| r.timer.mode != 0)?;
+    let mut at = [r.place.0, r.place.1];
+    if r.shown {
+        at[1] = (416.0 * 350.0 / 1080.0) as i16;
+    }
+    Some((at, r.timer.shown))
+}
+
+/// The open overdrive window's view while it is drawn (its state 3 or 4).
+fn limit_view(b: &Battle) -> Option<LimitView> {
+    use crate::battle::limit_windows::Kind;
+    let w = b.commands.limit_window.as_ref()?;
+    if !matches!(w.state, 3 | 4) {
+        return None;
+    }
+    let tables = b.tables.as_ref()?;
+    let script = tables.menu_script.as_ref();
+    let title = tables.rom_text(
+        &tables.battle_text,
+        match w.kind {
+            Kind::Tidus => 0x3010,
+            Kind::Auron => 0x3011,
+            Kind::Lulu => 0x3012,
+        },
+    );
+    Some(LimitView {
+        kind: w.kind,
+        bar_start: w.bar_start,
+        bar_width: w.bar_width,
+        zone_start: w.zone.0,
+        zone_width: w.zone_width,
+        cursor: w.cursor,
+        buttons: w.sequence.get(w.entered..).unwrap_or(&[]).to_vec(),
+        buttons_x: script.and_then(|s| s.numbers::<2>("dum217")).map_or(0, |p| p[0]),
+        spells: w.spells,
+        count_at: script.and_then(|s| s.numbers::<2>("dum212")).unwrap_or([0, 0]),
+        fill: [
+            script.and_then(|s| s.color("dum210")).unwrap_or(0),
+            script.and_then(|s| s.color("dum211")).unwrap_or(0),
+        ],
+        gauge_unit: w.gauge_unit,
+        analog: w.analog,
+        title,
+    })
+}
+
 pub fn view(b: &Battle, save: &[u8]) -> MenuView {
     use crate::battle::end_flow::phase;
     let m = &b.menu;
@@ -450,6 +530,8 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         gil_width: script.and_then(|s| s.numbers::<1>("dumm79")).map_or(0.0, |v| f32::from(v[0])),
         empty_slot: b.tables.as_ref().map(|t| t.rom_text(&t.menu_text, 0x1005)).unwrap_or_default(),
         notices: [b.notices.line.clone(), b.notices.title.clone()],
+        limit_window: limit_view(b),
+        limit_timer: timer_view(b),
         numbers,
         number_points: points,
         marker_colors: [

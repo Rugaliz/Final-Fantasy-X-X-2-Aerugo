@@ -439,6 +439,67 @@ fn prim(
     }
 }
 
+/// TOAdpEasyShapeXYWHC2 (8ed380) at its own size (width and height 0) for the battle texture's parts 400–599
+/// (DAT 18716e8 / 18716ec taken as 0): each piece at the place moved by its offsets, mirrored where it flips,
+/// its texels (u, v) to (u + w, v + h) over 256, coloured from left to right. The timer's dot and digits (479–489)
+/// stand 1.25 × tall (480–489), move 1 right (offset under 5) or 2 left when taller than 10, and take their
+/// texels one in; Fury's digits (490–499) take their texels one in on x (and one off a texel bottom at 8 with
+/// the height), 1.4444 × tall with their y offset, never mirrored on y.
+pub(crate) fn easy_shape(part: i32, at: [i32; 2], left: [u8; 4], right: [u8; 4], out: &mut Vec<UiCommand>) {
+    use crate::ui2d::Image;
+    let Some(pieces) =
+        (part - 400).try_into().ok().and_then(|i: usize| crate::traced_tables::STATUS_PARTS.get(i))
+    else {
+        return;
+    };
+    for p in pieces.iter() {
+        let [u, v, ox, oy, w, h, fx, fy] = p.map(i32::from);
+        let width = w as f32;
+        let mut height = h as f32;
+        if (480..490).contains(&part) {
+            height = height * 10.0 * 0.125;
+        }
+        let x0 = (ox + at[0]) as f32;
+        let (mut xa, mut xb) = if fx == 1 { (x0 + width, x0) } else { (x0, x0 + width) };
+        let y0 = (oy + at[1]) as f32;
+        let (mut ya, mut yb) = if fy == 1 { (y0 + height, y0) } else { (y0, y0 + height) };
+        let (mut u0, mut u1, mut v0, mut v1) = (u as f32, (u + w) as f32, v as f32, (v + h) as f32);
+        if (479..490).contains(&part) {
+            if 10.0 < height {
+                let d = if ox < 5 { 1.0 } else { -2.0 };
+                xa += d;
+                xb += d;
+            }
+            u0 -= 1.0;
+            u1 -= 1.0;
+            v0 -= 1.0;
+            v1 -= 1.0;
+        }
+        if (490..500).contains(&part) {
+            if v1 == 8.0 {
+                v1 -= 1.0;
+                height -= 1.0;
+            }
+            u0 -= 1.0;
+            u1 -= 1.0;
+            height *= 1.4444;
+            ya = oy as f32 * 1.4444 + at[1] as f32;
+            yb = ya + height;
+        }
+        let mut uu0 = u0 / 256.0;
+        let mut uu1 = u1 / 256.0;
+        if uu0 == 0.0 {
+            uu0 = 0.01;
+        }
+        if uu1 == 0.0 {
+            uu1 = 0.01;
+        }
+        let a = Corner { x: xa, y: ya, u: uu0, v: v0 / 256.0, rgba: left };
+        let b = Corner { x: xb, y: yb, u: uu1, v: v1 / 256.0, rgba: right };
+        out.push(UiCommand::Rect { a, b, image: Some(Image::Battle), fill: Fill::Columns });
+    }
+}
+
 /// graphicUiRemapX2 / Y2: a 1920 × 1080 length on the 512 × 416 screen.
 fn remap_x(v: f64) -> f64 {
     v * 512.0 / 1920.0
@@ -478,7 +539,13 @@ fn texture_piece(
 /// a ring of the frame texture 120 × the scale large at 160 or 388 (y below 0x14b); 503 a piece of the battle
 /// texture; 414 / 508 the piece moved (ShapeDataModify 0x102d / 0x1fc). Parts below 400 are the message window
 /// texture's (not ported).
-fn status_image(at: [i32; 2], scale: [i32; 2], part: i32, colours: [[u8; 4]; 2], out: &mut Vec<UiCommand>) {
+pub(crate) fn status_image(
+    at: [i32; 2],
+    scale: [i32; 2],
+    part: i32,
+    colours: [[u8; 4]; 2],
+    out: &mut Vec<UiCommand>,
+) {
     use crate::ui2d::Image;
     let [c0, c1] = colours;
     if matches!(part, 411 | 412 | 415 | 419 | 507) {

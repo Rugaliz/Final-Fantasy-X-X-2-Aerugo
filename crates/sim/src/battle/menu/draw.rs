@@ -195,6 +195,134 @@ impl Draw<'_, '_> {
         self.c.image_box(Image::Icon, at[0], at[1], at[2], at[3], uv, PLAIN, PLAIN);
     }
 
+    /// TOMkpShapeXYWHUV(400, …): a piece of the battle texture (its corners in 0–1), plain.
+    fn battle_piece(&mut self, at: [f32; 4], uv: [f32; 4]) {
+        self.c.image_box(Image::Battle, at[0], at[1], at[2], at[3], uv, PLAIN, PLAIN);
+    }
+
+    /// TOMkpBtlLimitSpecialGauge (901300): the gauge's left end, its middle `width` long and its right end.
+    fn limit_gauge(&mut self, x: f32, y: f32, width: f32) {
+        let (end, h) = (hx(27.0), hy(51.0));
+        self.battle_piece([x - end, y, end, h], [0.058_593_75, 0.010_742_188, 0.084_960_94, 0.060_546_875]);
+        self.battle_piece([x, y, width, h], [0.084_960_94, 0.010_742_188, 0.185_546_88, 0.060_546_875]);
+        self.battle_piece([x + width, y, end, h], [0.185_546_88, 0.010_742_188, 0.211_914_06, 0.060_546_875]);
+    }
+
+    /// 8f4b20: a box shaded from left to right.
+    fn shaded(&mut self, at: [f32; 4], left: u32, right: u32) {
+        let [x, y, w, h] = at;
+        self.c.quad(
+            Corner { x, y, u: 0.0, v: 0.0, rgba: rgba(left) },
+            Corner { x: x + w, y: y + h, u: 0.0, v: 0.0, rgba: rgba(right) },
+            None,
+            Fill::Columns,
+        );
+    }
+
+    /// TOBtlDrawTidusLimitWindow (897240) / TOBtlDrawAuronLimitWindow (892740) / TOBtlDrawLuluLimitWindow
+    /// (895660): Tidus's gauge (at y 511 of 1080), the zone in two halves shaded orange to yellow and back (y 522,
+    /// 25 high), the cursor (48 × 63 at y 502); Auron's buttons still to press (1.5 × the icons, 0x1e apart from
+    /// dum217's x less 0x2e, y 514); Lulu's spells (dum212), gauge (from x 160, d70e wide) on a black box (from
+    /// 160 − 10, d70e + 20 wide) with its fill; each its title centred at y 186, scale 0.78.
+    fn limit_window(&mut self, w: &super::view::LimitView) {
+        use crate::battle::limit_windows::Kind;
+        let gauge_y = hy(511.0) as i32 as f32;
+        match w.kind {
+            Kind::Tidus => {
+                self.limit_gauge(f32::from(w.bar_start), gauge_y, f32::from(w.bar_width));
+                let half = f32::from(w.zone_width) * 0.5;
+                let zone = f32::from(w.zone_start);
+                self.shaded([zone, hy(522.0), half, hy(25.0)], 0x8000_8aff, 0x8036_d2ff);
+                self.shaded([half + zone, hy(522.0), half, hy(25.0)], 0x8036_d2ff, 0x8000_8aff);
+                let cursor = f32::from(w.cursor) - hx(24.0);
+                self.battle_piece(
+                    [cursor, hy(502.0), hx(48.0), hy(63.0)],
+                    [0.689_453_1, 0.559_570_3, 0.736_328_1, 0.621_093_75],
+                );
+            }
+            Kind::Auron => {
+                if !w.buttons.is_empty() {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        log::error!("GAP: Bushido's buttons (TOMkpPadButtonData at 1.5 ×) are not drawn");
+                    }
+                }
+            }
+            Kind::Lulu => {
+                let unit = f32::from(w.gauge_unit);
+                // 901280: the spells as two digits (TOMkpBtlLimitLuluMidareCounter: TOAdpEasyShapeXYWHC2 of shape
+                // 0x1ba + the digit, parts 490–499), 0x10 apart from dum212 + (10, −8).
+                let mut list = Vec::new();
+                for (i, ch) in format!("{:02}", w.spells).bytes().enumerate() {
+                    let x = i32::from(w.count_at[0]) + 10 + 0x10 * i as i32;
+                    let part = 0x1ba + i32::from(ch);
+                    let at = [x, i32::from(w.count_at[1]) - 8];
+                    crate::menu_seq::easy_shape(part, at, [0x80; 4], [0x80; 4], &mut list);
+                }
+                self.c.effect_ui(&list);
+                self.shaded(
+                    [160.0 - hx(10.0), hy(522.0), hx(20.0) + unit, hy(25.0)],
+                    0x8000_0000,
+                    0x8000_0000,
+                );
+                // 8f4c40 (its width and the full width left on the x87 stack; read in the emulator: re/tools/emu/
+                // fury_fill.py): the fill spells / 16 of the full width (20 HD + d70e), coloured from dum210 on
+                // the left to dum210 mixed toward dum211 by the fill's share of the full width on the right
+                // (alpha 0x80), truncated.
+                let full = 20.0 * 512.0 / 1920.0 + f64::from(w.gauge_unit);
+                let fill = (f64::from(w.spells) * 0.0625 * full) as f32;
+                let t = f64::from(fill) / full;
+                let (from, to) = (rgba(w.fill[0]), rgba(w.fill[1]));
+                let mix = |k: usize| (f64::from(from[k]) + (f64::from(to[k]) - f64::from(from[k])) * t) as u8;
+                let left = 160.0 - hx(10.0);
+                let right = [mix(0), mix(1), mix(2), 0x80];
+                self.c.quad(
+                    Corner { x: left, y: hy(522.0), u: 0.0, v: 0.0, rgba: from },
+                    Corner { x: left + fill, y: hy(522.0) + hy(25.0), u: 0.0, v: 0.0, rgba: right },
+                    None,
+                    Fill::Columns,
+                );
+                self.limit_gauge(160.0, gauge_y, unit);
+            }
+        }
+        // Lulu's title without a stick is the LocKit's line 0x2e8 (TODrawCrossBoxXYWHC2FW).
+        if w.kind == Kind::Lulu && !w.analog {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::error!("GAP: Fury's keyboard title (the LocKit's line 0x2e8) is not drawn");
+            }
+            return;
+        }
+        let width = self.s.font.width(&w.title, 0.78);
+        self.s.font.text(self.c, &w.title, [(512.0 - width) * 0.5, hy(186.0)], 0, 0.78);
+    }
+
+    /// 8955e0 / 901490: the time limit "NN.FF" (the whole seconds, then the hundredths of what is left over) from
+    /// the place + (0xf, −0x14), each digit the easy shape 0x1b0 + the digit 0x10 on, the dot (0x1df) 5 back and
+    /// 5 on; white, yellow under a second.
+    fn limit_timer(&mut self, at: [i16; 2], shown: f32) {
+        let colour = rgba(if 1.0 <= shown { 0x8080_8080 } else { 0x8000_8080 });
+        let whole = shown as i32;
+        let hundredths = ((f64::from(shown) - f64::from(whole as f32)) * 100.0) as i32;
+        // Two digits each (a first digit past 9 is no digit and draws nothing).
+        let digits = |n: i32| [(b'0' as i32 + n / 10) as u8, (b'0' as i32 + n % 10) as u8];
+        let [a, b] = digits(whole);
+        let [c, d] = digits(hundredths);
+        let text = [a, b, b'.', c, d];
+        let (mut x, y) = (i32::from(at[0]) + 0xf, i32::from(at[1]) - 0x14);
+        let mut list = Vec::new();
+        for ch in text {
+            if ch.is_ascii_digit() {
+                crate::menu_seq::easy_shape(0x1b0 + i32::from(ch), [x, y], colour, colour, &mut list);
+                x += 0x10;
+            } else if ch == b'.' {
+                crate::menu_seq::easy_shape(0x1df, [x - 5, y], colour, colour, &mut list);
+                x += 5;
+            }
+        }
+        self.c.effect_ui(&list);
+    }
+
     /// UI commands of the scenes and the effects, in order: texts with the menu font (9016b0), the rest on the
     /// canvas.
     fn scene_ui(&mut self, list: &[crate::ui2d::UiCommand]) {
@@ -279,6 +407,13 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
     }
     if view.status_shown {
         d.status();
+    }
+    // 89b360: the overdrive windows after the status window.
+    if let Some(w) = &view.limit_window {
+        d.limit_window(w);
+    }
+    if let Some((at, shown)) = view.limit_timer {
+        d.limit_timer(at, shown);
     }
     if view.slot.is_some() {
         d.marker();
