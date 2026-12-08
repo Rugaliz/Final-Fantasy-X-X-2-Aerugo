@@ -219,7 +219,7 @@ impl Default for BattleMenu {
 }
 
 impl BattleMenu {
-    fn click(&mut self, n: u32) {
+    pub(crate) fn click(&mut self, n: u32) {
         if !self.silent {
             self.sounds.push(n);
         }

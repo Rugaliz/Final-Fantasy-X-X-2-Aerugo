@@ -175,8 +175,28 @@ pub struct Corner {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
     Scissor(Option<[f32; 4]>),
-    Rect { a: Corner, b: Corner, image: Option<Image>, fill: Fill },
+    Rect {
+        a: Corner,
+        b: Corner,
+        image: Option<Image>,
+        fill: Fill,
+    },
     ReelWindow,
+    /// TOMkpShapeXYWHUV: a piece of an image (PS2 units: x, y, width, height; its corners in 0–1).
+    Image {
+        image: Image,
+        at: [f32; 4],
+        uv: [f32; 4],
+        rgba: Rgba,
+    },
+    /// A menu text (its bytes), at a place (centred on its x when `centred`), at a scale: the screen's draw
+    /// writes it with the menu font.
+    Text {
+        bytes: Vec<u8>,
+        at: [f32; 2],
+        scale: f32,
+        centred: bool,
+    },
 }
 
 /// How the quad bridge colours a box: per column (left = first colour) or per row (top = first colour).
@@ -230,14 +250,13 @@ impl Canvas {
                 UiCommand::Scissor(Some([x0, y0, x1, y1])) => self.set_scissor_corners(*x0, *y0, *x1, *y1),
                 UiCommand::Scissor(None) => self.clear_scissor(),
                 UiCommand::Rect { a, b, image, fill } => self.quad(*a, *b, image.clone(), *fill),
-                UiCommand::ReelWindow => {
-                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        log::error!(
-                            "GAP: the reel window (TOBtlDrawWakkaLimitWindow 8974a0: its ground, the \"bwakk\" scene, the title, the timer) is not drawn"
-                        );
-                    }
+                UiCommand::Image { image, at, uv, rgba } => {
+                    let c = u32::from_le_bytes(*rgba);
+                    self.image_box(image.clone(), at[0], at[1], at[2], at[3], *uv, c, c);
                 }
+                UiCommand::Text { .. } => {}
+                // The effect's ask for the reel window's draw: the battle answers it with its commands.
+                UiCommand::ReelWindow => {}
             }
         }
     }

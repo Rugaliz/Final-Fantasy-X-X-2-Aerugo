@@ -91,6 +91,8 @@ pub enum Face {
 pub struct MenuView {
     /// The effects' 2D draws (the reels'), drawn over the rest.
     pub effect_ui: Vec<crate::ui2d::UiCommand>,
+    /// The battle menu's scenes of layers 0 and 1 (TOSeqDraw from 89b360).
+    pub scene_ui: [Vec<crate::ui2d::UiCommand>; 2],
     /// The menu's clock, in seconds.
     pub clock: f32,
     pub status_shown: bool,
@@ -420,6 +422,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
     let script = b.tables.as_ref().and_then(|t| t.menu_script.as_ref());
     MenuView {
         effect_ui: b.effect_ui.clone(),
+        scene_ui: b.scene_ui.clone(),
         clock: m.clock,
         status_shown: in_battle && b.globals.menu_on,
         status: m.status.clone(),

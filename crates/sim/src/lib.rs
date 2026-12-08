@@ -19,6 +19,7 @@ pub mod flash;
 pub mod follow_camera;
 pub mod items;
 pub mod main_menu;
+pub mod menu_seq;
 pub mod menu_text;
 pub mod msgwin;
 pub mod new_game;

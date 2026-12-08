@@ -108,6 +108,8 @@ pub fn start(
         pad_pressed: 0,
         loop_count: 0,
         effect_ui: Vec::new(),
+        scenes: None,
+        scene_ui: Default::default(),
         hit_log: Vec::new(),
         menu: Default::default(),
         numbers: Default::default(),

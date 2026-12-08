@@ -195,6 +195,19 @@ impl Draw<'_, '_> {
         self.c.image_box(Image::Icon, at[0], at[1], at[2], at[3], uv, PLAIN, PLAIN);
     }
 
+    /// UI commands of the scenes and the effects, in order: texts with the menu font (9016b0), the rest on the
+    /// canvas.
+    fn scene_ui(&mut self, list: &[crate::ui2d::UiCommand]) {
+        for c in list {
+            if let crate::ui2d::UiCommand::Text { bytes, at, scale, centred } = c {
+                let x = if *centred { at[0] - self.s.font.width(bytes, *scale) * 0.5 } else { at[0] };
+                self.s.font.text(self.c, bytes, [x, at[1]], 0, *scale);
+            } else {
+                self.c.effect_ui(std::slice::from_ref(c));
+            }
+        }
+    }
+
     fn whole(&mut self) {
         self.c.set_window_scissor();
     }
@@ -257,6 +270,9 @@ const ENTRY_W: f32 = 112.0;
 pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
     let mut d = Draw { c, s: screen, v: view };
     d.whole();
+    // 89b360: the scenes of layer 0 first.
+    d.scene_ui(&view.scene_ui[0]);
+    d.whole();
     d.numbers();
     for line in view.notices.iter().flatten() {
         d.notice(line);
@@ -283,7 +299,10 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
         d.target_cursors();
         d.help();
     }
-    d.c.effect_ui(&view.effect_ui);
+    // 89b360: the scenes of layer 1 after the windows (over the whole screen).
+    d.whole();
+    d.scene_ui(&view.scene_ui[1]);
+    d.scene_ui(&view.effect_ui);
     d.whole();
     c.finish();
 }

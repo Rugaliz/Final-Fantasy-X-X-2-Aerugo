@@ -637,6 +637,37 @@ pub enum ReelCall {
 
 /// A reel window call.
 pub fn reel_call(b: &mut Battle, call: ReelCall) {
+    // The scenes: 0xa40 "bwakk" started, held once played (TOSeqStartSceneDrawContinue); 0xa24 it ended
+    // (8af4f0; 8e89d0 lets the UI's own loaded textures go); 0xa54 "bgood" started with the click 0x68.
+    match call {
+        ReelCall::Open => {
+            if let Some((tables, p)) = scenes(b) {
+                p.start(
+                    tables.menu_script.as_ref().expect("scenes come with their script"),
+                    "bwakk",
+                    true,
+                    false,
+                );
+            }
+        }
+        ReelCall::Close => {
+            if let Some(p) = b.scenes.as_mut() {
+                p.stop("bwakk");
+            }
+        }
+        ReelCall::Good => {
+            if let Some((tables, p)) = scenes(b) {
+                p.start(
+                    tables.menu_script.as_ref().expect("scenes come with their script"),
+                    "bgood",
+                    false,
+                    false,
+                );
+            }
+            b.menu.click(0x68);
+        }
+        _ => {}
+    }
     let w = b.commands.reel_window.get_or_insert_with(ReelWindow::default);
     match call {
         ReelCall::TimerOff => w.timer.mode = 0,
@@ -663,5 +694,78 @@ pub fn reel_frame(b: &mut Battle) {
     let pal = matches!(b.language_type, Some(2..=5) | Some(18));
     if let Some(w) = b.commands.reel_window.as_mut() {
         tick_timer(&mut w.timer, pal, &mut b.random);
+    }
+}
+
+/// The battle script's scenes (menu file 2) with the script, made when first needed.
+pub fn scenes(b: &mut Battle) -> Option<(std::sync::Arc<super::BattleTables>, &mut crate::menu_seq::Player)> {
+    let tables = b.tables.clone()?;
+    let script = tables.menu_script.as_ref()?;
+    let player = b.scenes.get_or_insert_with(|| crate::menu_seq::Player::new(script));
+    Some((tables, player))
+}
+
+/// 8ae070: the named scene is in a slot and has played to its end (TOSeqCheckTermScene).
+pub fn scene_played(b: &Battle, name: &str) -> bool {
+    let Some(p) = b.scenes.as_ref() else { return false };
+    p.slots
+        .iter()
+        .find(|s| s.name == name)
+        .and_then(|s| s.scene)
+        .is_some_and(|n| p.scenes.get(n).is_some_and(|sc| !sc.live))
+}
+
+/// The scenes' menu frame (8ae0f0, first in 89ae20).
+pub fn scenes_frame(b: &mut Battle) {
+    if let Some(p) = b.scenes.as_mut() {
+        p.frame();
+    }
+}
+
+/// The battle menu's draw of the scenes (89b360): layer 0 first, layer 1 after the windows; without their
+/// boxes while an overdrive window or the reel window is open.
+pub fn scenes_draw(b: &mut Battle) {
+    let no_boxes = b.commands.limit_window.is_some() || b.commands.reel_window.is_some_and(|w| w.shown);
+    let mut ui: [Vec<crate::ui2d::UiCommand>; 2] = Default::default();
+    if let Some((tables, p)) = scenes(b) {
+        let script = tables.menu_script.as_ref().expect("scenes come with their script");
+        for (layer, out) in ui.iter_mut().enumerate() {
+            p.draw(script, layer, no_boxes, out);
+        }
+    }
+    b.scene_ui = ui;
+}
+
+/// TOBtlDrawWakkaLimitWindow (8974a0, the reel effect's 0xa28): while shown, its ground (TODrawWakkaLimitBG:
+/// four strips of the battle frame texture, the 1920 × 1080 layout's), the layer 4 scenes without boxes
+/// ("bwakk"), and once "bwakk" is held its title (battle text 0x3013, centred at y 71, scale 0.78).
+pub fn draw_reel_window(b: &mut Battle, out: &mut Vec<crate::ui2d::UiCommand>) {
+    use crate::ui2d::{Image, UiCommand, hd_to_ps2_x as hx, hd_to_ps2_y as hx_y};
+    if !b.commands.reel_window.is_some_and(|w| w.shown) {
+        return;
+    }
+    // TOMkpShapeXYWHUV(−1, …): x 210, y 173 / 367 / 375 / 727 high 66 / 8 / 352 / 10, 1505 wide; the texture's
+    // rows 290–356, 362–370, 370–508, 508–518 (of 2048 × 1024).
+    for (y, h, v0, v1) in [
+        (173.0, 66.0, 290.0, 356.0),
+        (367.0, 8.0, 362.0, 370.0),
+        (375.0, 352.0, 370.0, 508.0),
+        (727.0, 10.0, 508.0, 518.0),
+    ] {
+        out.push(UiCommand::Image {
+            image: Image::BattleFrame,
+            at: [hx(210.0), hx_y(y), hx(1505.0), hx_y(h)],
+            uv: [0.0, v0 / 1024.0, 1505.0 / 2048.0, v1 / 1024.0],
+            rgba: [0x80; 4],
+        });
+    }
+    if let Some((tables, p)) = scenes(b) {
+        let script = tables.menu_script.as_ref().expect("scenes come with their script");
+        p.draw(script, 4, true, out);
+    }
+    let held = b.scenes.as_ref().is_some_and(|p| p.status("bwakk") == 3);
+    if held && let Some(tables) = b.tables.clone() {
+        let text = tables.rom_text(&tables.battle_text, 0x3013);
+        out.push(UiCommand::Text { bytes: text, at: [256.0, 71.0], scale: 0.78, centred: true });
     }
 }

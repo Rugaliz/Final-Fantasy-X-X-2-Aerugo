@@ -4000,6 +4000,8 @@ impl Event {
                     crate::battle::menu::open(battle, &globals[0], slot);
                 }
                 let pressed = (window_pad.0 & 0xffff) as u16;
+                // 89ae20: the scenes' frame first (8ae0f0), then the menu's.
+                crate::battle::limit_windows::scenes_frame(battle);
                 crate::battle::menu::frame(battle, &mut globals[0], menu_held, pressed, 1.0 / 30.0);
                 if let Some((record, gil)) = crate::battle::menu::take_command(battle) {
                     crate::battle::commands::menu_command(battle, &mut globals[0], &record, gil);
@@ -4135,6 +4137,10 @@ impl Event {
                 battle.effect_ui.clear();
             }
             self.battle_programs(battle_effects::Phase::Draw);
+            // 89b360 (the battle menu's draw): its scenes of layers 0 and 1 play their frame.
+            if let Some(battle) = self.state.battle_state.as_mut() {
+                crate::battle::limit_windows::scenes_draw(battle);
+            }
             if self.state.battle_state.is_none() {
                 effects::frame_draw(&mut self.state);
                 let held = self.state.transition_hold.saturating_sub(1);

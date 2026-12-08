@@ -449,6 +449,10 @@ pub struct Battle {
     pub loop_count: u32,
     /// The effects' 2D draws this frame (their frame-final callbacks'), for the battle screen's draw.
     pub effect_ui: Vec<crate::ui2d::UiCommand>,
+    /// The battle script's scenes (menu file 2: the overdrive windows'), as they play.
+    pub scenes: Option<crate::menu_seq::Player>,
+    /// The battle menu's draw of the scenes of layers 0 and 1 (TOSeqDraw from 89b360) this frame.
+    pub scene_ui: [Vec<crate::ui2d::UiCommand>; 2],
     /// The records' effect programs (+0xf8c), the effect files asked for (slot, magic file; loaded at the
     /// loader's next tick), and the program calls the battle made for the host to run with the engine.
     pub programs: Vec<Option<Box<crate::ppp::driver::Effect>>>,

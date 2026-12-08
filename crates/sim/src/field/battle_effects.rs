@@ -766,10 +766,13 @@ impl EffectApi for BattleEngine<'_> {
         self.b.commands.reel_window.map_or(0.0, |w| w.timer.left)
     }
     fn reel_window_ready(&self) -> bool {
+        // 8977c0: shown and "bwakk" played to its end.
         self.b.commands.reel_window.is_some_and(|w| w.shown)
+            && crate::battle::limit_windows::scene_played(self.b, "bwakk")
     }
     fn reel_good_done(&self) -> bool {
-        self.b.commands.reel_window.is_some_and(|w| w.good)
+        // 8977e0: "bgood" played to its end.
+        crate::battle::limit_windows::scene_played(self.b, "bgood")
     }
     fn set_focus(&mut self, channel: usize, value: i32) {
         let g = &mut self.b.globals;
@@ -792,6 +795,12 @@ impl EffectApi for BattleEngine<'_> {
         crate::battle::bodies::equipment_model(save, piece)
     }
     fn ui_draw(&mut self, c: crate::ui2d::UiCommand) {
+        if c == crate::ui2d::UiCommand::ReelWindow {
+            let mut list = Vec::new();
+            crate::battle::limit_windows::draw_reel_window(self.b, &mut list);
+            self.b.effect_ui.extend(list);
+            return;
+        }
         self.b.effect_ui.push(c);
     }
     fn loop_count(&self) -> u32 {

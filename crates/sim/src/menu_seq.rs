@@ -1,0 +1,492 @@
+//! The menu scene player (TOSeq / TkMenuExecScene): a menu script file's scenes started and stopped by name in
+//! eight slots, each scene's tracks running their programs a frame at a time while the scene is drawn, the keys
+//! of a track drawn between one and the next. The battle's overdrive windows play the battle script's scenes
+//! (file 2). Trace: re/spec/menu-seq.md.
+
+use aerugo_formats::menu_script::MenuScript;
+
+use crate::ui2d::{Corner, Fill, UiCommand};
+
+/// The instructions' lengths in words (DAT c89c40, by kind).
+const WORDS: [u16; 11] = [2, 2, 2, 2, 10, 10, 12, 12, 2, 2, 16];
+
+/// A scene slot (DAT 1865f20 + file · 0x100, eight of 0x20 bytes): its status (0 free, 1 asked, 2 running,
+/// 3 held, 4 ending), whether stopping them all passes it over (+2), whether it is held once played (+4), its
+/// name (+8) and its scene (+0x1c).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Slot {
+    pub status: u16,
+    pub kept: bool,
+    pub hold: bool,
+    pub name: String,
+    pub scene: Option<usize>,
+}
+
+/// A track's state (20 bytes of the scene's track list): running (bit 31 of its first word), its key's frames
+/// left (+4) and all (+6, −1 none), its pc (+8, words), the key held (+10), the track waited on (+0xc), the
+/// loop's start (+0xe) and the repeats left (+0x10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Track {
+    pub running: bool,
+    pub left: u16,
+    pub key: i16,
+    pub pc: u16,
+    pub held: u16,
+    pub waited: i16,
+    pub loop_pc: u16,
+    pub repeats: i16,
+}
+
+/// A scene's state (its entry's +4 bits: 31 running, 30 not yet ended; its tracks) and its offset (+8 / +10).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SceneState {
+    pub running: bool,
+    pub live: bool,
+    pub tracks: Vec<Track>,
+    pub offset: [i16; 2],
+}
+
+/// A file's scenes as they play.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Player {
+    pub slots: [Slot; 8],
+    pub scenes: Vec<SceneState>,
+}
+
+/// TOMakePktSeqPrimFunc: the key's point by its frames left over all (the key word's bits 12–14 pick the curve:
+/// 2 eased out, 3 eased in, 4 by a cosine; frames 0: 1).
+fn curve(op: u16, left: u16, frames: i16) -> f32 {
+    let t = f32::from(left) / f32::from(frames);
+    if frames == 0 {
+        return 1.0;
+    }
+    match op & 0x7000 {
+        0x2000 => 1.0 - (1.0 - t) * (1.0 - t),
+        0x3000 => t * t,
+        0x4000 => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::error!(
+                    "GAP: a menu scene key's cosine curve (TOMakePktSeqPrimFunc 0x4000): its angle is not traced"
+                );
+            }
+            t
+        }
+        _ => t,
+    }
+}
+
+/// A field between a key and the next (`t` of the key left: (1 − t) · next + t · key, truncated), the key's own
+/// when they are the same.
+fn lerp(key: i32, next: i32, t: f32) -> i32 {
+    if key == next {
+        return key;
+    }
+    let t = f64::from(t);
+    ((1.0 - t) * f64::from(next as f32) + f64::from(key as f32) * t) as i32
+}
+
+fn word(p: &[u16], at: usize) -> u16 {
+    p.get(at).copied().unwrap_or(0)
+}
+
+fn short(p: &[u16], at: usize) -> i16 {
+    word(p, at) as i16
+}
+
+fn colour(p: &[u16], at: usize) -> u32 {
+    u32::from(word(p, at)) | u32::from(word(p, at + 1)) << 16
+}
+
+impl Player {
+    pub fn new(script: &MenuScript) -> Player {
+        Player {
+            slots: Default::default(),
+            scenes: script
+                .scenes
+                .iter()
+                .map(|s| SceneState {
+                    tracks: vec![Track { waited: -1, ..Track::default() }; s.tracks.len()],
+                    offset: s.offset,
+                    ..SceneState::default()
+                })
+                .collect(),
+        }
+    }
+
+    /// TOSeqGetSceneStatus: the named scene's slot's status (0 none).
+    pub fn status(&self, name: &str) -> u16 {
+        self.slots.iter().find(|s| s.name == name).map_or(0, |s| s.status)
+    }
+
+    /// 8af0d0 / TOSeqStartSceneDrawContinue (`hold`) / 8af2a0 (`kept`): the named scene asked for in a free slot,
+    /// unless a slot already has it (or none is free, or the file has no such scene).
+    pub fn start(&mut self, script: &MenuScript, name: &str, hold: bool, kept: bool) -> bool {
+        if self.slots.iter().any(|s| s.name == name) {
+            return false;
+        }
+        let Some(free) = self.slots.iter().position(|s| s.status == 0) else { return false };
+        let Some(scene) = script.scene(name) else { return false };
+        self.slots[free] = Slot { status: 1, kept, hold, name: name.to_owned(), scene: Some(scene) };
+        true
+    }
+
+    /// 8af4f0: the named scene's slot (asked, running or held) to its end.
+    pub fn stop(&mut self, name: &str) {
+        if let Some(s) = self.slots.iter_mut().find(|s| matches!(s.status, 1..=3) && s.name == name) {
+            s.status = 4;
+            s.name.clear();
+        }
+    }
+
+    /// TOSeqInitScene: every slot not kept (asked, running or held) to its end.
+    pub fn stop_all(&mut self) {
+        for s in &mut self.slots {
+            if !s.kept && matches!(s.status, 1..=3) {
+                s.status = 4;
+                s.name.clear();
+            }
+        }
+    }
+
+    /// The scene's start (a7c880 → a7ba70(…, 1)): running and not ended, each track running from its start.
+    fn start_scene(&mut self, scene: usize) {
+        let Some(s) = self.scenes.get_mut(scene) else { return };
+        s.running = true;
+        s.live = true;
+        for t in &mut s.tracks {
+            t.running = true;
+            t.pc = 0;
+            t.held = 0;
+            t.waited = -1;
+            t.left = 0;
+            t.loop_pc = 0;
+            t.repeats = 0;
+        }
+    }
+
+    /// The scene's stop (a7c8a0 → a7ba70(…, 0)).
+    fn stop_scene(&mut self, scene: usize) {
+        let Some(s) = self.scenes.get_mut(scene) else { return };
+        s.running = false;
+        s.live = false;
+        for t in &mut s.tracks {
+            t.running = false;
+            t.pc = 0;
+            t.held = 0;
+            t.waited = -1;
+            t.left = 0;
+            t.loop_pc = 0;
+            t.repeats = 0;
+        }
+    }
+
+    /// 8ae0f0 (each menu frame): an asked scene starts (running); a running one is held once played if it holds,
+    /// else ends once every track has ended; an ending one stops and its slot is free. The used slots move to the
+    /// front.
+    pub fn frame(&mut self) {
+        for k in 0..8 {
+            let (status, hold, scene) = (self.slots[k].status, self.slots[k].hold, self.slots[k].scene);
+            match status {
+                1 | 2 => {
+                    if status == 1 {
+                        if let Some(n) = scene {
+                            self.start_scene(n);
+                        }
+                        self.slots[k].status = 2;
+                    }
+                    if hold {
+                        self.slots[k].status = 3;
+                    } else if scene.is_some_and(|n| !self.scenes[n].live) {
+                        self.slots[k].status = 4;
+                    }
+                }
+                4 => {
+                    if let Some(n) = scene {
+                        self.stop_scene(n);
+                    }
+                    self.slots[k].status = 0;
+                }
+                _ => {}
+            }
+        }
+        let used: Vec<Slot> = self.slots.iter().filter(|s| s.status != 0).cloned().collect();
+        let mut slots: [Slot; 8] = Default::default();
+        for (k, s) in used.into_iter().enumerate() {
+            slots[k] = s;
+        }
+        self.slots = slots;
+    }
+
+    /// TOSeqDraw(file, layer, no boxes): each running or held scene of the layer plays a frame and is drawn.
+    pub fn draw(&mut self, script: &MenuScript, layer: usize, no_boxes: bool, out: &mut Vec<UiCommand>) {
+        let wanted: Vec<usize> = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s.status, 2 | 3))
+            .filter_map(|s| s.scene)
+            .filter(|n| script.layers.get(layer).is_some_and(|l| l.contains(n)))
+            .collect();
+        for n in wanted {
+            self.play(script, n, no_boxes, out);
+        }
+    }
+
+    /// a7b460: a running scene's tracks each run a frame (TkMenuExecScene) and draw; with none still busy the
+    /// scene has ended.
+    fn play(&mut self, script: &MenuScript, n: usize, no_boxes: bool, out: &mut Vec<UiCommand>) {
+        if !self.scenes[n].running {
+            return;
+        }
+        let bwakk_held = self.status("bwakk") == 3;
+        let scene = &script.scenes[n];
+        let offset = self.scenes[n].offset;
+        let mut busy = false;
+        for t in 0..scene.tracks.len() {
+            let program = &script.programs[scene.tracks[t]];
+            busy |= exec(&mut self.scenes[n].tracks, t, &scene.track_ids, program);
+            let track = self.scenes[n].tracks[t];
+            draw_track(&track, program, offset, no_boxes, bwakk_held, out);
+        }
+        if !busy {
+            self.scenes[n].live = false;
+        }
+    }
+}
+
+/// TkMenuExecScene (a7b510): a key's frames count down (the track busy); else its instructions run: the end (the
+/// track ended, idle), a skip, a wait on another track (busy while it runs), a wait of some frames, a key held
+/// its frames (the key kept for the draw), a repeat back to the loop's start (bit 11: always), the loop's start.
+fn exec(tracks: &mut [Track], t: usize, ids: &[u32], p: &[u16]) -> bool {
+    let tr = &mut tracks[t];
+    if tr.left != 0 {
+        tr.left -= 1;
+        return true;
+    }
+    loop {
+        let tr = &mut tracks[t];
+        let pc = usize::from(tr.pc);
+        let op = word(p, pc);
+        let kind = op & 0x7ff;
+        let len = WORDS.get(usize::from(kind)).copied().unwrap_or(0);
+        match kind {
+            0 => {
+                tr.left = 0;
+                tr.key = -1;
+                tr.running = false;
+                return false;
+            }
+            1 => {
+                tr.held = tr.pc;
+                tr.pc += len;
+            }
+            2 => {
+                tr.left = 0;
+                tr.key = -1;
+                if tr.waited < 0 {
+                    let id = u32::from(word(p, pc + 1) as i16 as u16);
+                    if let Some(k) = ids.iter().position(|&x| x & 0x3fff_ffff == id) {
+                        tr.waited = k as i16;
+                    }
+                }
+                let waited = tr.waited;
+                if waited < 0 || !tracks[waited as usize].running {
+                    let tr = &mut tracks[t];
+                    tr.waited = -1;
+                    tr.key = 0;
+                    tr.pc += len;
+                } else {
+                    return true;
+                }
+            }
+            3 => {
+                let n = word(p, pc + 1);
+                tr.left = n;
+                tr.key = -1;
+                tr.held = tr.pc;
+                tr.pc += len;
+                if n != 0 {
+                    tr.left = n - 1;
+                    return true;
+                }
+            }
+            4..=7 | 10 => {
+                let n = word(p, pc + 1);
+                tr.held = tr.pc;
+                tr.pc += len;
+                tr.left = n;
+                tr.key = n as i16;
+                if n != 0 {
+                    tr.left = n - 1;
+                    return true;
+                }
+            }
+            8 => {
+                let count = if op & 0x800 != 0 {
+                    1
+                } else if tr.repeats < 1 {
+                    short(p, pc + 1)
+                } else {
+                    tr.repeats - 1
+                };
+                tr.repeats = count;
+                if count < 1 {
+                    tr.pc += len;
+                    tr.repeats = 0;
+                } else {
+                    tr.pc = tr.loop_pc;
+                }
+            }
+            9 => {
+                tr.pc += len;
+                tr.loop_pc = tr.pc;
+            }
+            _ => {
+                log::error!("GAP: a menu scene instruction of kind {kind} (TkMenuExecScene) is not known");
+                tr.running = false;
+                return false;
+            }
+        }
+    }
+}
+
+/// a7b290: a track's draw: inside a key, between the key held and the next instruction by the key's curve (the
+/// same kind of instruction), or the one the curve is nearer (other kinds); at the key's last frame the next
+/// alone; out of a key the key held.
+fn draw_track(
+    tr: &Track,
+    p: &[u16],
+    offset: [i16; 2],
+    no_boxes: bool,
+    bwakk: bool,
+    out: &mut Vec<UiCommand>,
+) {
+    let next = p.get(usize::from(tr.pc)..).unwrap_or(&[]);
+    let held = p.get(usize::from(tr.held)..).unwrap_or(&[]);
+    let (op_next, op_held) = (word(next, 0), word(held, 0));
+    if tr.key >= 0 {
+        if tr.left == 0 {
+            prim(op_next, next, next, 0.0, offset, no_boxes, bwakk, out);
+            return;
+        }
+        if tr.left as i16 != tr.key {
+            let t = curve(op_held, tr.left, tr.key);
+            if (op_held ^ op_next) & 0x7ff == 0 {
+                prim(op_next, held, next, t, offset, no_boxes, bwakk, out);
+                return;
+            }
+            if t.is_nan() || t < 0.5 {
+                prim(op_next, next, next, 0.0, offset, no_boxes, bwakk, out);
+                return;
+            }
+        }
+    }
+    prim(op_held, held, held, 0.0, offset, no_boxes, bwakk, out);
+}
+
+/// a7bbc0: an instruction drawn between `key` and `next` at `t` (the colours byte by byte, the place, the
+/// kind's own fields), the scene's offset added with bit 15: a box (TOMakePktSeqPrimBox: a rectangle coloured
+/// from its left to its right; not with `no_boxes`; the held "bwakk"'s 7-high box 0x16 tall at 0x43), an image
+/// (TkMn2DrawStatusBG), a picture (TOBtlDrawChangeSeqAnm0); lines and texts draw nothing in the remaster.
+#[allow(clippy::too_many_arguments)]
+fn prim(
+    op: u16,
+    key: &[u16],
+    next: &[u16],
+    t: f32,
+    offset: [i16; 2],
+    no_boxes: bool,
+    bwakk: bool,
+    out: &mut Vec<UiCommand>,
+) {
+    let kind = op & 0x7ff;
+    if !matches!(kind, 4 | 6 | 10) {
+        return;
+    }
+    let mix = |a: u32, b: u32| -> [u8; 4] {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        std::array::from_fn(|i| lerp(i32::from(a[i]), i32::from(b[i]), t) as u8)
+    };
+    let c0 = mix(colour(key, 2), colour(next, 2));
+    let c1 = mix(colour(key, 4), colour(next, 4));
+    let field = |at: usize| lerp(i32::from(short(key, at)), i32::from(short(next, at)), t);
+    let (mut x, mut y) = (field(6), field(7));
+    if op & 0x8000 != 0 {
+        x += i32::from(offset[0]);
+        y += i32::from(offset[1]);
+    }
+    match kind {
+        4 => {
+            let (w, h) = (field(8), field(9));
+            if no_boxes {
+                return;
+            }
+            if bwakk && y == 7 && h == 0x16 {
+                y = 0x43;
+            }
+            let a = Corner { x: x as f32, y: y as f32, u: 0.0, v: 0.0, rgba: c0 };
+            let b = Corner { x: (x + w) as f32, y: (y + h) as f32, u: 0.0, v: 0.0, rgba: c1 };
+            out.push(UiCommand::Rect { a, b, image: None, fill: Fill::Columns });
+        }
+        6 => {
+            let part = word(next, 10);
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::error!(
+                    "GAP: menu scene images (TkMn2DrawStatusBG, part {part} and the others) are not drawn yet"
+                );
+            }
+        }
+        _ => {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::error!("GAP: menu scene pictures (TOBtlDrawChangeSeqAnm0) are not drawn");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_mix_from_the_key_to_the_next() {
+        assert_eq!(lerp(10, 20, 1.0), 10);
+        assert_eq!(lerp(10, 20, 0.0), 20);
+        assert_eq!(lerp(10, 20, 0.5), 15);
+        assert_eq!(curve(0x1006, 3, 4), 0.75);
+        assert_eq!(curve(0x2006, 2, 4), 0.75);
+        assert_eq!(curve(0x3006, 2, 4), 0.25);
+    }
+
+    /// The battle script's "bwakk" plays to its end over its tracks' keys and waits, and is held drawn after.
+    #[test]
+    fn the_reel_window_scene_plays_and_holds() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let d = vfs.read("ffx_ps2/ffx/master/uspc/menu/battle_script.bin").unwrap();
+        let script = MenuScript::parse(&d).unwrap();
+        let mut p = Player::new(&script);
+        assert!(p.start(&script, "bwakk", true, false));
+        p.frame();
+        assert_eq!(p.status("bwakk"), 3);
+        let n = script.scene("bwakk").unwrap();
+        let mut frames = 0;
+        while p.scenes[n].live && frames < 200 {
+            let mut out = Vec::new();
+            p.draw(&script, 4, false, &mut out);
+            p.frame();
+            frames += 1;
+        }
+        assert!(!p.scenes[n].live, "bwakk never ended");
+        assert!(frames > 4 && frames < 60, "{frames} frames");
+        let mut out = Vec::new();
+        p.draw(&script, 4, false, &mut out);
+        assert!(!out.is_empty(), "the held scene draws its last keys");
+        p.stop("bwakk");
+        p.frame();
+        assert_eq!(p.status("bwakk"), 0);
+    }
+}
