@@ -38,9 +38,6 @@ pub struct SoundState {
     /// Music reads requested (the driver's request bits).
     pub music_requests: u32,
     pub music_standby: u32,
-    /// The sound layer's next music and its switch (musics under 0xb6).
-    pub layer_music: i32,
-    pub layer_music_switch: i32,
     /// Sequence sounds are off.
     pub seq_off: bool,
     /// Sequence sounds started (never 0 once counting).
@@ -49,9 +46,8 @@ pub struct SoundState {
     /// Two sound switch masks (bit n: sound n on).
     pub mask_a: u32,
     pub mask_b: u32,
-    /// The stream mode (1 keeps the stream on 00d7) and the stream request word.
+    /// The stream mode ([12fb8a0]: 1 keeps the stream on 00d7).
     pub stream_mode: i32,
-    pub stream_request: i32,
     /// The voice volume ([1327134]: 018f; 0x7f at each event's set-up, 872ef0) the voice start passes on
     /// (00d6 → 887690: sound command 0x0f's second argument while voices are on).
     pub voice_volume: u8,
@@ -85,15 +81,12 @@ impl Default for SoundState {
             music_0x25: false,
             music_requests: 0,
             music_standby: 0,
-            layer_music: 0,
-            layer_music_switch: 0,
             seq_off: false,
             seq_count: 0,
             seq_played: 0,
             mask_a: !0,
             mask_b: !0,
             stream_mode: 0,
-            stream_request: 0,
             voice_volume: VOICE_VOLUME,
             pack: std::sync::Arc::from([]),
             groups: 0,
@@ -171,10 +164,8 @@ impl SoundState {
         if self.music_slot != n {
             self.music_slot = n;
         }
-        if (n as u32) < 0xb6 {
-            self.layer_music = n;
-            self.layer_music_switch = 1;
-        }
+        // 67a1e0: the music layer's current music (+0x18, with its +0x20) set, then its play (command 0x27; the
+        // layer takes both from the command).
         self.cmd(0x27, [n, 0, 0, 0]);
         self.music_volume[n as usize] = 0x7f;
         self.set_volume(n, 0x7f);
@@ -1090,12 +1081,13 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(frames)
         }),
     );
-    // 00d7: stop the sound stream (command 10) and clear the stream request (unless the stream mode is 1).
+    // 00d7 (887780 unless the stream mode is 1): no voice stands by any more (TkSndSetStandbyVoice(0)) and the
+    // sound stream stops (command 10).
     n.register(
         0x00D7,
         Native::result(|g, _| {
             if g.sound.stream_mode != 1 {
-                g.sound.stream_request = 0;
+                g.voice.standby_pending = false;
                 g.sound.cmd(10, [0; 4]);
             }
             Value::Int(0)

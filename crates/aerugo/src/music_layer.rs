@@ -216,7 +216,14 @@ impl MusicLayer {
                 0x23 => self.set_volume(audio, m, a as f32, b),
                 0x25 => self.free(audio, m),
                 0x26 => self.stop(audio, m),
-                0x27 => self.play(vfs, audio, event, m),
+                // 67a1e0 → 706b70 / 706b80 (musics under 0xb6): the current music (+0x18) and +0x20 (nothing reads
+                // it) set before the play, whether the music was read or not.
+                0x27 => {
+                    if m < 0xb6 {
+                        self.current = m;
+                    }
+                    self.play(vfs, audio, event, m)
+                }
                 0x28 => self.read(vfs, audio, event, m),
                 0x13..=0x2f => {
                     if !self.gaps.contains(&c.id) {

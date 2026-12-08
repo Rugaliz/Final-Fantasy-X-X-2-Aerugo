@@ -43,7 +43,7 @@ pub struct VoiceState {
     pub standby_pending: bool,
     /// Ticks the started voice still plays.
     pub playing: u32,
-    /// The start delay a script left for the next start (−1 none).
+    /// The start delay 024e left for the next start (the system's +0x214; −1 none).
     pub start_delay: i32,
     /// Japanese voices (else English).
     pub japanese: bool,
@@ -243,6 +243,14 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         },
     );
+    // 024e(frames): the delay the next 00d6 keeps (the system's +0x214).
+    n.register(
+        0x024E,
+        Native::result(|g, c| {
+            g.voice.start_delay = c.stack.pop_int();
+            Value::Int(0)
+        }),
+    );
     // 00d6: start the standing-by voice (after the delay a script left, none by default).
     n.register(
         0x00D6,
@@ -252,10 +260,12 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let f = g.voice.sync_frames(g.vfs.as_ref(), v, 2);
                 g.voice.start = Countdown::set(f);
                 c.scratch[1] = 0;
-                // The kept delay stands only in the sound driver's alternative mode (a debug option), so the
-                // start waits none.
-                c.scratch[0] = 0;
-                g.voice.start_delay = -1;
+                // The delay 024e left (the system's +0x214, then −1 again), else the driver's own (885d20); both
+                // stand only in the driver's alternative mode ([1330831], FFXGetVideoMode: set only by the debug
+                // options, 887cb0), so the start waits none.
+                let kept = std::mem::replace(&mut g.voice.start_delay, -1);
+                const ALTERNATIVE_MODE: bool = false;
+                c.scratch[0] = if ALTERNATIVE_MODE && kept >= 0 { kept } else { 0 };
             }),
             wait: Some(|g, c| {
                 let s = &mut g.voice.start;
