@@ -383,6 +383,60 @@ pub struct Dialogue<'a> {
     pub language_type: Option<u32>,
     /// The event (0xd4 and 0x15b have their own line steps and macro places).
     pub event: u16,
+    /// The page's macros (their places in the page's bytes) when they are placed by line: events 0xd4 / 0x15b's
+    /// windows at (−0x1e, 0xb4) / (−200, 0xb4) ([`blitz_macro_places`]).
+    pub macro_places: Option<&'a [std::ops::Range<usize>]>,
+}
+
+/// Whether a dialogue window's macros are placed by line (8dee00 case 3): event 0x15b's window at (−200, 0xb4),
+/// event 0xd4's at (−0x1e, 0xb4).
+pub fn blitz_macro_places(event: u16, x: i32, y: i32) -> bool {
+    match event {
+        0x15b => (x, y) == (-200, 0xb4),
+        0xd4 => (x, y) == (-0x1e, 0xb4),
+        _ => false,
+    }
+}
+
+/// graphicUiRemapX2 / Y2 (6447e0 / 644820): a 1920 × 1080 place on the 512 × 416 screen (in the x87's width).
+fn remap_x2(v: f32) -> f64 {
+    f64::from(v) * 512.0 / 1920.0
+}
+
+fn remap_y2(v: f32) -> f64 {
+    f64::from(v) * 416.0 / 1080.0
+}
+
+/// 8dee00 case 3 in those windows: before a macro on line `line` (0 the speaker's) the pen moves (and stays moved
+/// for what follows): up 5 on line 1, down 10 and right 45 on line 7, down 3 and right 45 on line 8, down 3 on the
+/// others; then left 20. On lines 2 and 7 a macro left of x 760 (of 1920) is put right of a column, or centred on
+/// one when narrower than it (`width` its text's, 8b6a30), and goes down a row; one past 760 goes up a row.
+fn blitz_macro_place(x: &mut f32, y: &mut f32, line: usize, width: f32) {
+    match line {
+        1 => *y -= 5.0,
+        7 => {
+            *y += 10.0;
+            *x += 45.0;
+        }
+        8 => {
+            *y += 3.0;
+            *x += 45.0;
+        }
+        _ => *y += 3.0,
+    }
+    *x -= 20.0;
+    if line != 2 && line != 7 {
+        return;
+    }
+    let (column, right, centre, row) =
+        if line == 2 { (120.0, 412.0, 292.0, 60.0) } else { (108.0, 540.0, 432.0, 50.0) };
+    if remap_x2(760.0) <= f64::from(*x) {
+        *y = (f64::from(*y) - remap_y2(row)) as f32;
+        return;
+    }
+    let w = f64::from(width);
+    *x = if remap_x2(column) <= w { remap_x2(right) - w } else { remap_x2(centre) - w * 0.5 } as f32;
+    *y = (remap_y2(row) + f64::from(*y)) as f32;
 }
 
 impl Dialogue<'_> {
@@ -753,6 +807,18 @@ pub fn draw(
     let mut i = 0;
     while i < w.bytes.len() {
         let b = w.bytes[i];
+        // A macro placed by line (not the speaker's line while names are off: 8dee00 skips those).
+        if let Some(d) = w.dialogue
+            && let Some(places) = d.macro_places
+            && (line > 0 || d.names)
+        {
+            let top =
+                |r: &std::ops::Range<usize>| !places.iter().any(|o| o.start < r.start && r.start < o.end);
+            for r in places.iter().filter(|r| r.start == i && top(r)) {
+                let width = line_width(&w.bytes[r.clone()], font, m, w.kind, wide);
+                blitz_macro_place(&mut x, &mut y, line, width);
+            }
+        }
         // A glyph at the pen: drawn and the pen past it (a dialogue's name is left out while names are off).
         let glyph_at = |c: &mut Canvas, x: &mut f32, y: f32, index: u32, color: u8, line: usize| {
             if w.dialogue.is_some_and(|d| line == 0 && !d.names) {
@@ -917,6 +983,40 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blitz_macro_places_match_the_original() {
+        // re/tools/emu/blitz_macro_places.py (8dee00 run offline, both events alike): the pen at (100, 300), the
+        // speaker's line empty, then a macro starting each of lines 1..9 (line steps of 16, the pen back at 100).
+        let common = |l7: f32, l2: f32| {
+            [
+                (80.0, 295.0),
+                (l2, 337.111_114_501_953_1),
+                (80.0, 356.111_114_501_953_1),
+                (80.0, 375.111_114_501_953_1),
+                (80.0, 394.111_114_501_953_1),
+                (80.0, 413.111_114_501_953_1),
+                (l7, 458.370_361_328_125),
+                (125.0, 477.370_361_328_125),
+                (80.0, 496.370_361_328_125),
+            ]
+        };
+        for (width, expect) in [
+            (20.0, common(105.199_996_948_242_19, 67.866_668_701_171_88)),
+            (40.0, common(104.0, 69.866_668_701_171_88)),
+        ] {
+            let (mut x, mut y) = (100.0f32, 300.0f32);
+            for (k, &(ex, ey)) in expect.iter().enumerate() {
+                let line = k + 1;
+                if line > 1 {
+                    y += LINE;
+                }
+                x = 100.0;
+                blitz_macro_place(&mut x, &mut y, line, width);
+                assert_eq!((x, y), (ex, ey), "width {width} line {line}");
+            }
+        }
+    }
 
     /// A font whose glyph `i` is `w(i)` quarter texels wide.
     fn font() -> Ftc {
@@ -1133,7 +1233,13 @@ mod tests {
             bytes.iter().map(|&b| m.advance(f.width(u32::from(b - 0x30)).unwrap(), kind.scale()) * wide).sum()
         };
         let wide = m.widescreen_scale();
-        let d = Dialogue { names: true, separator: &separator, language_type: Some(1), event: 0 };
+        let d = Dialogue {
+            names: true,
+            separator: &separator,
+            language_type: Some(1),
+            event: 0,
+            macro_places: None,
+        };
         let sep = width(&[0x4a], 1.0);
         let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d, None);
         let expect = (width(&words, wide) as f64 + f64::from((width(&name, wide) + sep) as i32)) as i32;

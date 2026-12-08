@@ -2689,6 +2689,7 @@ fn message_windows(
             separator: &w.separator,
             language_type: Some(layer2d.language_type),
             event: layer2d.event,
+            macro_places: msgwin::blitz_macro_places(layer2d.event, w.x, w.y).then_some(&w.page_macros[..]),
         });
         // An Al Bhed text (flags 0x4000): its letters through the known ones, in the page and in the whole text.
         let al_bhed = |macros| {
@@ -2708,29 +2709,10 @@ fn message_windows(
         }
         let (page_ab, whole_ab) = (al_bhed(&w.page_macros[..]), al_bhed(&w.whole_macros[..]));
         let (text, page_size) = match &dialogue {
-            Some(d) => {
-                if matches!(layer2d.event, 0xd4 | 0x15b) && matches!((w.x, w.y), (-200, 0xb4) | (-0x1e, 0xb4))
-                {
-                    static PLACES: std::sync::Once = std::sync::Once::new();
-                    PLACES.call_once(|| {
-                        log::error!(
-                            "GAP: the macro places of events 0xd4 / 0x15b's subtitles (8dee00) are not ported"
-                        )
-                    });
-                }
-                (
-                    msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d, whole_ab.as_ref()),
-                    msgwin::measure_dialogue_page(
-                        page,
-                        font,
-                        &metrics,
-                        kind,
-                        frame_type,
-                        d,
-                        page_ab.as_ref(),
-                    ),
-                )
-            }
+            Some(d) => (
+                msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d, whole_ab.as_ref()),
+                msgwin::measure_dialogue_page(page, font, &metrics, kind, frame_type, d, page_ab.as_ref()),
+            ),
             None => (
                 msgwin::measure(whole, font, &metrics, kind, frame_type, whole_ab.as_ref()),
                 msgwin::measure_page(page, font, &metrics, kind, frame_type, page_ab.as_ref()),
