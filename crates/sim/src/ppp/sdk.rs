@@ -817,6 +817,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn enable_draw(&mut self, on: bool) {
         outside_battle("enable_draw");
     }
+    /// 0x5b0 MsGetChrHeight(handle): the body's model height (+0x4f0).
+    fn chr_model_height(&self, handle: u32) -> f32 {
+        outside_battle("chr_model_height");
+        let _ = handle;
+        0.0
+    }
     /// MsSetChrHeight(slot): the body's height (its model's +0x4f0 × the record's y scale +0x3a4); 0 without one.
     fn chr_height(&self, slot: u8) -> f32 {
         outside_battle("chr_height");

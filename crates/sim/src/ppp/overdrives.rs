@@ -770,6 +770,8 @@ pub struct Rain {
     pub air: (i32, i32),
     pub held: [f32; 4],
     pub held_turn: f32,
+    /// The matrix holding the attacker (+0xd10; its place row the held place each frame).
+    pub held_matrix: Option<crate::chr::elements::Mat>,
     pub beams: Vec<Beam>,
     pub bounces: Vec<Bounce>,
 }
@@ -794,6 +796,11 @@ pub struct Bounce {
     pub frames: i32,
     pub total: i32,
     pub free: bool,
+    /// It tumbles (+0xd8: its reach at most 13 and its height at most 26); the matrix it started from (+0x00, the
+    /// body's root; its place row's y the rise) and that y at the start (+0xa4, the lowest it goes).
+    pub tumbles: bool,
+    pub base: crate::chr::elements::Mat,
+    pub start_y: f32,
     pub height: f32,
     pub velocity: f32,
     pub lift: f32,
@@ -970,6 +977,55 @@ fn wrap(v: f32) -> f32 {
 }
 
 /// `v` turned about Y by `facing` (the matrix the files build: unit, rot X 0, rot Y).
+/// Energy Rain's timeline task's tail (100013c0) until the end: the held matrix's place row the held place.
+fn rain_hold_frame(od: &mut OverdriveState, h: &mut Host, attacker: u32) {
+    let Some(m) = od.rain.held_matrix.as_mut() else { return };
+    m[12..16].copy_from_slice(&od.rain.held);
+    let m = *m;
+    if let Some(api) = h.api.as_deref_mut() {
+        api.set_org(attacker, Some(m));
+    }
+}
+
+/// A lifted target's matrix (10004c50 / 10005480): the held body's, its rows scaled by the lift's scale, at
+/// its place.
+fn lift_matrix(api: &dyn super::sdk::EffectApi, handle: u32, l: &Lift) -> crate::chr::elements::Mat {
+    let mut m = held_body_matrix(api, handle, l.turn);
+    for (row, k) in l.scale.iter().enumerate() {
+        for v in &mut m[row * 4..row * 4 + 3] {
+            *v *= k;
+        }
+    }
+    m[12..16].copy_from_slice(&l.at);
+    m
+}
+
+/// A held body's matrix (10001530 / 10001b50's, then 0x528 / 0x520 / 0x524): the unit scaled by the body's model
+/// size · 0.001 (0x454) times its own scale (0x3c / 0x40 / 0x44), turned about Z, X then Y; its place row the
+/// zero point.
+pub(super) fn held_body_matrix(
+    api: &dyn super::sdk::EffectApi,
+    handle: u32,
+    turn: [f32; 3],
+) -> crate::chr::elements::Mat {
+    use crate::chr::elements::{rot_x, rot_y, rot_z};
+    let k = api.data_scale(handle) * 0.001;
+    let s = api.chr_scale(handle, 0xff, false);
+    let mut m = crate::chr::elements::IDENTITY;
+    m[0] = k * s[0];
+    m[5] = k * s[1];
+    m[10] = k * s[2];
+    rot_y(&rot_x(&rot_z(&m, turn[2]), turn[0]), turn[1])
+}
+
+/// A body the effect holds (its org matrix set) given the matrix `m` the effect rebuilt; a body not held keeps
+/// its own (the effect's matrix is not what it follows).
+pub(super) fn move_held(api: &mut dyn super::sdk::EffectApi, handle: u32, m: crate::chr::elements::Mat) {
+    if api.chr_org(handle).is_some() {
+        api.set_org(handle, Some(m));
+    }
+}
+
 fn turned_by(facing: f32, v: [f32; 4]) -> [f32; 4] {
     use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
     let m = rot_y(&rot_x(&IDENTITY, 0.0), facing);
@@ -1266,10 +1322,17 @@ impl Effect {
         let ended = self.step_overdrive_script(t, &mut od, h);
         let mut out = TaskEnd::Keep;
         let paused = h.api.as_deref().is_some_and(|a| a.effect_pause());
+        // Energy Rain's timeline task (100013c0) has no pause test: the held place moves on while paused.
+        if paused && od.layout.kind == Overdrive::EnergyRain {
+            rain_hold_frame(&mut od, h, t.frame.targets.attacker_handle);
+        }
         if !paused {
             let motions = self.step_motions(t, &mut od, h);
             if od.layout.kind == Overdrive::BlitzAce && !(ended && motions) {
                 self.blitz_frame(&mut od, h, t.frame.targets.attacker_handle);
+            }
+            if od.layout.kind == Overdrive::EnergyRain && !(ended && motions) {
+                rain_hold_frame(&mut od, h, t.frame.targets.attacker_handle);
             }
             if ended && motions {
                 od.ended = true;
@@ -1286,6 +1349,7 @@ impl Effect {
                     if let Some(api) = h.api.as_deref_mut() {
                         api.hold_body(t.frame.targets.attacker, false);
                     }
+                    od.rain.held_matrix = None;
                     log::trace!("effect {}: the beams' trail shapes are released", self.magic);
                 }
                 if od.layout.kind == Overdrive::SliceDice {
@@ -2686,7 +2750,7 @@ impl Effect {
     }
 
     /// The thrown target's flight (100053e0, kind 1): its X turn + 0.0314 and Y turn + 0.0628 a frame (wrapped),
-    /// the velocity takes the acceleration and the place the velocity; at 10 frames left its shade fades
+    /// the velocity takes the acceleration and the place the velocity, the held matrix rebuilt there; at 10 frames left its shade fades
     /// (MsWeaponRead 0, 10); at the end it is hidden (MsSetChrVisibleAppear 0) and the task goes.
     pub(super) fn flight_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
@@ -2697,12 +2761,13 @@ impl Effect {
             f.velocity[i] += f.acceleration[i];
             f.place[i] += f.velocity[i];
         }
-        log::trace!(
-            "battle: the thrown target's matrix (scale, turns, place {:?}) is the effect's own",
-            f.place
-        );
         f.frames -= 1;
         let Some(api) = h.api.as_deref_mut() else { return TaskEnd::Keep };
+        // The held matrix (+0xab0: 10001580's, turned Z, X then Y) at the flight's place.
+        let handle = api.chr_handle(f.slot);
+        let mut m = held_body_matrix(api, handle, f.turn);
+        m[12..16].copy_from_slice(&f.place);
+        move_held(api, handle, m);
         if f.frames == 10 {
             api.shade(f.slot, 0, 10);
         }
@@ -3538,7 +3603,12 @@ impl Effect {
             l.turn[1] = wrap(-(b + 0.094_247_78) + l.turn[1]);
             let d = turned_by(l.around, [0.0, 0.0, -radius, 0.0]);
             l.at = [od.centre[0] + d[0], l.place[1], od.centre[2] + d[2], od.centre[3]];
-            log::trace!("battle: slot {:#x} lifted at {:?} (the effect's own matrix)", l.slot, l.at);
+            let l = *l;
+            if let Some(api) = h.api.as_deref_mut() {
+                let handle = api.chr_handle(l.slot);
+                let m = lift_matrix(api, handle, &l);
+                move_held(api, handle, m);
+            }
         }
         t.overdrive = Some(od);
         TaskEnd::Keep
@@ -3696,7 +3766,11 @@ impl Effect {
             l.turn[0] = wrap(l.turn[0] + tenth);
             l.turn[1] = wrap(l.turn[1] - tenth);
             l.at = [l.place[0], l.place[1], l.place[2], l.at[3]];
-            log::trace!("battle: slot {:#x} falls at {:?} (the effect's own matrix)", l.slot, l.at);
+            if let Some(api) = h.api.as_deref_mut() {
+                let handle = api.chr_handle(l.slot);
+                let m = lift_matrix(api, handle, l);
+                move_held(api, handle, m);
+            }
         }
         TaskEnd::Keep
     }
@@ -4421,6 +4495,7 @@ impl Effect {
             air: (air, air),
             held: place,
             held_turn: 0.0,
+            held_matrix: None,
             beams: Vec::new(),
             bounces: Vec::new(),
         };
@@ -4440,7 +4515,9 @@ impl Effect {
         od.rain.held_turn = od.rain.aim;
         od.rain.held = od.rain.place;
         if let Some(api) = h.api.as_deref_mut() {
+            // The matrix built (turns 0, the aim, 0) is replaced by the body's root (0x348) before it holds it.
             api.hold_body(t.frame.targets.attacker, true);
+            od.rain.held_matrix = api.chr_root(t.frame.targets.attacker_handle);
         }
     }
 
@@ -4521,7 +4598,11 @@ impl Effect {
         }
         let b = unwrap_near(r.held_turn, r.air_turn);
         r.held_turn = wrap(r.held_turn * k + (1.0 - k) * b);
-        log::trace!("effect {}: the held attacker's matrix (10004da0) is the effect's own", self.magic);
+        // 10004da0: the held matrix's rows rebuilt (its place row the zero point until the timeline task's copy).
+        if let Some(api) = h.api.as_deref() {
+            let m = held_body_matrix(api, t.frame.targets.attacker_handle, [0.0, r.held_turn, 0.0]);
+            r.held_matrix = Some(m);
+        }
         let left = r.air.0;
         if left == 10 {
             let scale = self.file_f32(0x1000_936c);
@@ -4677,7 +4758,10 @@ impl Effect {
             let frames = h.crt.rand() % 6 + 0x2d;
             let Some(api) = h.api.as_deref_mut() else { return };
             let free = !api.fixed_body(slot);
-            let mut b = Bounce { slot, frames, total: frames, free, ..Bounce::default() };
+            let handle = api.chr_handle(slot);
+            let base = api.chr_root(handle).unwrap_or(crate::chr::elements::IDENTITY);
+            let mut b =
+                Bounce { slot, frames, total: frames, free, base, start_y: base[13], ..Bounce::default() };
             if free {
                 b.velocity = -4.0;
                 b.lift = -4.0 / (frames as f32 * -0.5);
@@ -4685,10 +4769,20 @@ impl Effect {
                 let mut dummy = super::Part::default();
                 b.pitch = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.314_159_3)) as f32;
                 b.roll = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(1.570_796_4)) as f32;
-                log::trace!(
-                    "effect {}: target {i}'s tumble test (reach, 0x5b0 height) is visual",
-                    self.magic
-                );
+                let Some(api) = h.api.as_deref() else { return };
+                // The tumble's test: a record's reach (0x3ec; else its model block's +0x20 × its z scale) and its
+                // height (0x5b0 × its y scale).
+                let reach = if !t.frame.targets.actor && slot < 0x20 {
+                    api.reach(slot)
+                } else {
+                    log::error!(
+                        "GAP: effect {}: target {i}'s model block height (0x4c) is not read",
+                        self.magic
+                    );
+                    0.0
+                };
+                let height = api.chr_model_height(handle) * api.chr_scale(handle, 0xff, false)[1];
+                b.tumbles = !(13.0 < reach || 26.0 < height);
             } else {
                 b.frames = 4;
             }
@@ -4716,8 +4810,26 @@ impl Effect {
             b.frames -= 1;
             if b.free {
                 b.velocity += b.lift;
-                b.height += b.velocity;
-                log::trace!("battle: slot {:#x} bounces {} (the effect's own matrix)", b.slot, b.height);
+                b.base[13] += b.velocity;
+                if b.start_y < b.base[13] {
+                    b.base[13] = b.start_y;
+                }
+                b.height = b.base[13];
+                let k = 1.0 - b.frames as f32 / b.total as f32;
+                let turn = [wrap(b.spin * k), wrap(b.pitch * k), wrap(b.roll * k)];
+                let m = if b.tumbles {
+                    use crate::chr::elements::{IDENTITY, mul, rot_x, rot_y, rot_z};
+                    let rot = rot_y(&rot_x(&rot_z(&IDENTITY, turn[2]), turn[0]), turn[1]);
+                    let mut m = mul(&b.base, &rot);
+                    m[12..16].copy_from_slice(&b.base[12..16]);
+                    m
+                } else {
+                    b.base
+                };
+                if let Some(api) = h.api.as_deref_mut() {
+                    let handle = api.chr_handle(b.slot);
+                    move_held(api, handle, m);
+                }
             }
             if b.frames == 0
                 && let Some(api) = h.api.as_deref_mut()

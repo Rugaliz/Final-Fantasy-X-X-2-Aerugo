@@ -780,11 +780,30 @@ impl EffectApi for BattleEngine<'_> {
         // 788b20: MsEffectStart's hold (DAT c9d6; 792e80 and MsBattleProcess read it too).
         self.b.globals.hold_switch = on;
     }
+    fn chr_model_height(&self, handle: u32) -> f32 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0.0, |b| b.chr.f32(0x4f0))
+    }
     fn hold_body(&mut self, slot: u8, held: bool) {
-        gap_once(
-            "an effect holding a body in its own matrix (opus_chara_root_m_get, 100014e0) is not ported",
-        );
-        log::trace!("battle slot {slot:#x}: held by the effect {held}");
+        // 100014e0 / 10001470 / 10004ce0: held, the effect's matrix takes the body's root (0x348
+        // opus_chara_root_m_get) and the body follows it (0x34c); let go, a record's place becomes where its body
+        // is (0x364 / 0x3fc) and the body its own again.
+        let handle = self.chr_handle(slot);
+        if handle == 0 {
+            return;
+        }
+        if held {
+            match self.chr_root(handle) {
+                Some(m) => self.set_org(handle, Some(m)),
+                None => gap_once("an effect holds a body before its first frame (no root matrix to take)"),
+            }
+        } else {
+            let s = usize::from(slot);
+            if s < 0x20 {
+                let p = crate::battle::places::body_place(self.b, s);
+                self.set_place(slot, p);
+            }
+            self.set_org(handle, None);
+        }
     }
     fn set_chr_facing(&mut self, handle: u32, f: f32) {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };

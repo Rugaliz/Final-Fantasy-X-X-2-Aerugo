@@ -11,7 +11,7 @@ use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
 use super::overdrives::OverdriveState;
 use super::sdk::EffectApi;
-use crate::chr::elements::{IDENTITY, Mat, apply4, rot_x, rot_y, rot_z};
+use crate::chr::elements::{IDENTITY, Mat, apply4, rot_x, rot_y};
 
 /// The ball's model (its body the effect's own).
 pub const BALL_MODEL: u16 = 0x4029;
@@ -219,15 +219,7 @@ impl Effect {
     /// body's own scale (+0x5c / +0x60 / +0x64); turned about Z, X then Y; at `place`.
     fn held_matrix(h: &Host, handle: u32, turn: [f32; 3], place: [f32; 4]) -> Mat {
         let Some(api) = h.api.as_deref() else { return IDENTITY };
-        let k = api.data_scale(handle) * 0.001;
-        let s = api.chr_scale(handle, 0xff, false);
-        let mut m = IDENTITY;
-        m[0] = k * s[0];
-        m[5] = k * s[1];
-        m[10] = k * s[2];
-        let m = rot_z(&m, turn[2]);
-        let m = rot_x(&m, turn[0]);
-        let mut m = rot_y(&m, turn[1]);
+        let mut m = super::overdrives::held_body_matrix(api, handle, turn);
         m[12..16].copy_from_slice(&place);
         m
     }
