@@ -992,6 +992,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("restart_magic_camera");
         let _ = slot;
     }
+    /// 0xa04 (7abba0): the model of the slot's weapon (the save's party record's weapon, 7abbd0's +0xc).
+    fn weapon_model(&self, slot: u8) -> u16 {
+        outside_battle("weapon_model");
+        let _ = slot;
+        0
+    }
     /// The context's +0xbf0: the main loop's frame count ([23cbbf0]).
     fn loop_count(&self) -> u32 {
         outside_battle("loop_count");

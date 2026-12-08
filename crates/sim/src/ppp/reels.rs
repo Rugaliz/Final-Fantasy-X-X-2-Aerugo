@@ -107,6 +107,15 @@ pub struct ReelGame {
     pub thrown: usize,
     pub landed: usize,
     pub all_landed: bool,
+    /// The hits storms' (kinds 0x10 / 0x11) state: whether the balls come from the weapon (0x10: +0xd748; else
+    /// from above the actor), the frames to the next ball (+0xd740), the next (+0xd744), how many (+0xd74c),
+    /// how many are done (+0xd750); the part at the actor (0x11's part 13).
+    pub from_weapon: bool,
+    pub hit_delay: i32,
+    pub hit_next: usize,
+    pub hit_count: usize,
+    pub hit_done: usize,
+    pub aura_part: Option<usize>,
 }
 
 /// A throw of the ball at one hit's target (a 0x520 block): its start (the weapon's element 0: +0x260) and end
@@ -124,6 +133,58 @@ pub struct Throw {
     pub target: i8,
     pub number: usize,
     pub part: Option<usize>,
+    pub set: ThrowSet,
+    /// The hits storms' ball after it lands: its stage, its velocity (+0x2a0, its w the speed), the way it left
+    /// (+0x2b0), its spins (+0x290..), its speed then (+0x27c).
+    pub stage: ThrowStage,
+    pub velocity: [f32; 4],
+    pub away: [f32; 4],
+    pub spin: [f32; 3],
+    pub speed: f32,
+}
+
+/// A hits storm's ball: in flight (10005470), bouncing away (10004f00, 0x11's) or back to the actor (10005220,
+/// 0x10's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThrowStage {
+    #[default]
+    Flight,
+    Bounce,
+    Return,
+}
+
+/// Which results' throws: the element symbols' (kinds 1–8, variants 0–3: 100040d0 / 10003e40, blocks from
+/// +0x30b0) or the status symbols' (kinds 9–14, variants 0–2: 100048e0 / 10004750, blocks from +0x5c20, their
+/// variant +0x8524, their counts +0x8528 / +0x852c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThrowSet {
+    #[default]
+    Element,
+    Status,
+    /// Three 10s (kind 0xf: 100065e0 / 10006330, three balls round the targets' centre; +0xebe0 / +0xebe4).
+    Ten,
+    /// The hits storms (kinds 0x10 / 0x11: 10005bd0 / 10005470, one ball per hit; blocks from +0x8540).
+    Hits,
+}
+
+impl ThrowSet {
+    /// The ball's part and scale tables, the hit's part table, its scale (a table or one float) and sounds.
+    fn tables(self, variant: u32) -> (u32, u32, u32, u32, u32) {
+        let v = variant * 4;
+        match self {
+            ThrowSet::Element => {
+                (BALL_PARTS + v, BALL_SCALES + v, HIT_PARTS + v, 0x1000_d45c, HIT_SOUNDS + v)
+            }
+            ThrowSet::Ten | ThrowSet::Hits => (0, 0, 0, 0, 0),
+            ThrowSet::Status => (
+                STATUS_BALL_PARTS + v,
+                STATUS_BALL_SCALES + v,
+                STATUS_HIT_PARTS + v,
+                STATUS_HIT_SCALES + v,
+                STATUS_HIT_SOUNDS + v,
+            ),
+        }
+    }
 }
 
 /// The ball attacks' part tables by variant: the glow at the weapon (1000e05c), the flash as it is thrown
@@ -134,6 +195,14 @@ const BALL_PARTS: u32 = 0x1000_eac8;
 const BALL_SCALES: u32 = 0x1000_eaa0;
 const HIT_PARTS: u32 = 0x1000_eec8;
 const HIT_SOUNDS: u32 = 0x1000_efc0;
+/// The status symbols' (kinds 9–14): the glow (1000ea94), the ball (1000ed1c, scale 1000eb88) and its hit
+/// (1000ea88, scale 1000ed04, sound 1000ee40).
+const STATUS_GLOW_PARTS: u32 = 0x1000_ea94;
+const STATUS_BALL_PARTS: u32 = 0x1000_ed1c;
+const STATUS_BALL_SCALES: u32 = 0x1000_eb88;
+const STATUS_HIT_PARTS: u32 = 0x1000_ea88;
+const STATUS_HIT_SCALES: u32 = 0x1000_ed04;
+const STATUS_HIT_SOUNDS: u32 = 0x1000_ee40;
 
 /// The ball attacks' sparks: the shape, the sideways speed (±), the rise (a random up to `rise` plus `lift`),
 /// the fall a frame, the size, the life and fade frames, and the colours' alphas or whole colours changed.
@@ -176,6 +245,31 @@ pub enum ReelStep {
     Throws,
     BallBack,
     ThrowsLanded,
+    /// The status symbols' (kinds 9–14, script 1000eef8): 10004570 the part at the actor; 100045e0 the glow at the
+    /// weapon; 100048e0 the throws; 10004d30 (callback) until all landed.
+    ActorAura,
+    StatusGlow,
+    StatusThrows,
+    StatusLanded,
+    /// Three 10s (kind 0xf, script 1000ed28): 10006190 the parts at the actor and the weapon; 10006240 the part
+    /// at the actor; 100062b0 the part at the weapon; 100065e0 the three throws; 10006b10 (callback) until all
+    /// landed.
+    TenAura,
+    TenRise,
+    TenPoint,
+    TenThrows,
+    TenLanded,
+    /// The hits storms (0x10, script 1000ef60; 0x11, 1000edc8): 10007910 the balls from the weapon (0x10);
+    /// 10004d60 the part at the actor, the balls from above (0x11); 10005b00 the storm set; 10005bd0
+    /// (callback) a ball each few frames; 100060e0 (callback) until all done; 10006110 the storm's sound faded
+    /// (0x11); 10006140 the part at the actor freed (0x11).
+    FromWeapon,
+    StormAura,
+    StormSet,
+    StormBalls,
+    StormDone,
+    StormHush,
+    StormAuraOff,
 }
 
 impl ReelStep {
@@ -190,6 +284,22 @@ impl ReelStep {
             0x1000_40d0 => ReelStep::Throws,
             0x1000_78b0 => ReelStep::BallBack,
             0x1000_4540 => ReelStep::ThrowsLanded,
+            0x1000_4570 => ReelStep::ActorAura,
+            0x1000_45e0 => ReelStep::StatusGlow,
+            0x1000_48e0 => ReelStep::StatusThrows,
+            0x1000_4d30 => ReelStep::StatusLanded,
+            0x1000_6190 => ReelStep::TenAura,
+            0x1000_6240 => ReelStep::TenRise,
+            0x1000_62b0 => ReelStep::TenPoint,
+            0x1000_65e0 => ReelStep::TenThrows,
+            0x1000_6b10 => ReelStep::TenLanded,
+            0x1000_7910 => ReelStep::FromWeapon,
+            0x1000_4d60 => ReelStep::StormAura,
+            0x1000_5b00 => ReelStep::StormSet,
+            0x1000_5bd0 => ReelStep::StormBalls,
+            0x1000_60e0 => ReelStep::StormDone,
+            0x1000_6110 => ReelStep::StormHush,
+            0x1000_6140 => ReelStep::StormAuraOff,
             _ => return None,
         })
     }
@@ -348,7 +458,37 @@ impl Effect {
             ReelStep::BallGlow => self.ball_glow(t, od, h),
             ReelStep::BallTrail => self.ball_trail(t, od),
             ReelStep::BallFlash => self.ball_flash(t, od, h),
-            ReelStep::Throws => self.throws(t, od, h),
+            ReelStep::Throws => self.throws(t, od, h, ThrowSet::Element),
+            ReelStep::StatusThrows => {
+                self.throws(t, od, h, ThrowSet::Status);
+                // The glow part freed after the throws (100048e0's end).
+                if let Some(k) = self.reels(od).weapon_part {
+                    self.free_sdk_part(&mut t.frame, h, k);
+                }
+            }
+            ReelStep::ActorAura => {
+                // 10004570: part 0x10 (0.1) at the actor's place, turned by the facing.
+                let g = self.reels(od);
+                let (place, facing) = (g.place, g.facing);
+                let scale = self.file_f32(0x1000_d450);
+                let k = self.reel_part(t, h, 0x10, scale, 0, None);
+                t.frame.parts[k].offset = place;
+                t.frame.parts[k].turn[1] = facing;
+            }
+            ReelStep::StatusGlow => {
+                // 100045e0: the variant (register 0); the glow part [1000ea94] (0.12) at the weapon each frame,
+                // turned by the facing.
+                let variant = od.script.registers[0];
+                let facing = self.reels(od).facing;
+                let record = self.space.u32(STATUS_GLOW_PARTS + variant * 4);
+                let scale = self.file_f32(0x1000_d454);
+                let k = self.reel_part(t, h, record, scale, 0, None);
+                t.frame.parts[k].turn[1] = facing;
+                t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
+                let g = self.reels(od);
+                g.variant = variant;
+                g.weapon_part = Some(k);
+            }
             ReelStep::BallBack => {
                 // 100078b0: the weapon shown again, its transparency to 1 over 10 frames.
                 if let Some(api) = h.api.as_deref_mut() {
@@ -357,7 +497,93 @@ impl Effect {
                     api.chr_transparency(weapon, 1.0, 10);
                 }
             }
-            ReelStep::ThrowsLanded => {
+            ReelStep::TenAura => {
+                // 10006190: part 5 (0.4) at the actor, turned by the facing, its origin z −5; part 0x21 (0.08)
+                // at the weapon each frame, so turned, the part kept.
+                let g = self.reels(od);
+                let (place, facing) = (g.place, g.facing);
+                let k = self.reel_part(t, h, 5, self.file_f32(0x1000_d460), 0, None);
+                let p = &mut t.frame.parts[k];
+                p.offset = place;
+                p.turn[1] = facing;
+                p.origin[2] = -5.0;
+                let k = self.reel_part(t, h, 0x21, self.file_f32(0x1000_d44c), 0, None);
+                t.frame.parts[k].turn[1] = facing;
+                t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
+                self.reels(od).weapon_part = Some(k);
+            }
+            ReelStep::TenRise => {
+                // 10006240: part 0x10 (0.2) at the actor, turned by the facing, its origin z −17.
+                let g = self.reels(od);
+                let (place, facing) = (g.place, g.facing);
+                let k = self.reel_part(t, h, 0x10, self.file_f32(0x1000_d45c), 0, None);
+                let p = &mut t.frame.parts[k];
+                p.offset = place;
+                p.turn[1] = facing;
+                p.origin[2] = -17.0;
+            }
+            ReelStep::TenPoint => {
+                // 100062b0: part 2 (0.1) at the weapon, pitched π/100, turned by the facing, its origin y 4.
+                let facing = self.reels(od).facing;
+                let at = self.weapon_place(t, h);
+                let k = self.reel_part(t, h, 2, self.file_f32(0x1000_d450), 0, None);
+                let p = &mut t.frame.parts[k];
+                if let Some(at) = at {
+                    p.offset = at;
+                }
+                p.turn[0] = f32::from_bits(0x3d00_adfd);
+                p.turn[1] = facing;
+                p.origin[1] = 4.0;
+            }
+            ReelStep::TenThrows => self.ten_throws(t, od, h),
+            ReelStep::FromWeapon => self.reels(od).from_weapon = true,
+            ReelStep::StormAura => {
+                // 10004d60: part 0xd (0.5) at the actor, turned by the facing; the balls from above.
+                let g = self.reels(od);
+                let (place, facing) = (g.place, g.facing);
+                let k = self.reel_part(t, h, 0xd, self.file_f32(0x1000_d468), 0, None);
+                t.frame.parts[k].offset = place;
+                t.frame.parts[k].turn[1] = facing;
+                let g = self.reels(od);
+                g.aura_part = Some(k);
+                g.from_weapon = false;
+            }
+            ReelStep::StormSet => {
+                // 10005b00: from the weapon it is hidden; no wait, the first ball next, one per hit, none done.
+                if self.reels(od).from_weapon {
+                    if let Some(api) = h.api.as_deref_mut() {
+                        let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+                        api.hide_effect(weapon, true);
+                    }
+                }
+                let g = self.reels(od);
+                let hits = g.playing.and_then(|n| g.results.get(n)).map_or(0, |e| usize::from(e.hits));
+                g.hit_delay = 0;
+                g.hit_next = 0;
+                g.hit_count = hits;
+                g.hit_done = 0;
+            }
+            ReelStep::StormBalls => self.storm_ball(t, od, h),
+            ReelStep::StormDone => {
+                let g = self.reels(od);
+                if g.hit_count == g.hit_done {
+                    od.script.state = ScriptState::Running;
+                }
+            }
+            ReelStep::StormHush => {
+                // 10006110: the storm's sound (the reels' OEF2 kind 6 entry 0xc) faded out over 0x78 frames.
+                let record = super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 0xc);
+                let sound = super::sdk::EffectSound::of(&self.space, record);
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.sound_fade(sound, 0x78);
+                }
+            }
+            ReelStep::StormAuraOff => {
+                if let Some(k) = self.reels(od).aura_part {
+                    self.free_sdk_part(&mut t.frame, h, k);
+                }
+            }
+            ReelStep::ThrowsLanded | ReelStep::StatusLanded | ReelStep::TenLanded => {
                 let g = self.reels(od);
                 if g.thrown == g.landed {
                     g.all_landed = true;
@@ -1014,14 +1240,14 @@ impl Effect {
     /// for −1): pitched and turned along the way, distance / 6 frames (1 for a negative count), variant 0 its
     /// ribbon set up; its ball part [1000eac8] (scale [1000eaa0]) so turned; its task (10003e40). Then the
     /// weapon hidden and faded out at once.
-    fn throws(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+    fn throws(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, set: ThrowSet) {
         let g = self.reels(od);
         let entry = g.playing.and_then(|n| g.results.get(n)).cloned().unwrap_or_default();
         let variant = g.variant;
         let start = self.weapon_place(t, h).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let slots = t.frame.targets.slots.clone();
-        let record = self.space.u32(BALL_PARTS + variant * 4);
-        let scale = self.file_f32(BALL_SCALES + variant * 4);
+        let (ball, ball_scale, ..) = set.tables(variant);
+        let record = self.space.u32(ball);
+        let scale = self.file_f32(ball_scale);
         let mut throws = Vec::new();
         for n in 0..usize::from(entry.hits) {
             let target = entry.targets.get(n).copied().unwrap_or(-1);
@@ -1029,7 +1255,7 @@ impl Effect {
             let handle = if target == -1 {
                 t.frame.targets.attacker_handle
             } else {
-                api.chr_handle(slots.get(target as usize).copied().unwrap_or(0xff))
+                t.frame.targets.handle(i32::from(target))
             };
             let p = api.chr_point(handle, 0x10);
             let end = [p[0], p[1], p[2], 1.0];
@@ -1039,9 +1265,16 @@ impl Effect {
             let dist =
                 ((start[1] - end[1]).powi(2) + (start[0] - end[0]).powi(2) + (start[2] - end[2]).powi(2))
                     .sqrt();
-            let frames = (dist / self.file_f32(0x1000_d494)) as i32;
+            // Element: distance / 6 (1000d494); status: distance · 0.125 (1000d458).
+            let frames = match set {
+                ThrowSet::Element => (dist / self.file_f32(0x1000_d494)) as i32,
+                ThrowSet::Status | ThrowSet::Ten | ThrowSet::Hits => {
+                    (dist * self.file_f32(0x1000_d458)) as i32
+                }
+            };
             let frames = if frames < 0 { 1 } else { frames };
-            if variant == 0 {
+            let ribbon = set == ThrowSet::Element && variant == 0;
+            if ribbon {
                 self.ribbon_gap("ribbon behind the ball and the ball's copies");
             }
             let k = self.reel_part(t, h, record, scale, 0, None);
@@ -1052,10 +1285,12 @@ impl Effect {
                 turn: [pitch, turn],
                 left: frames,
                 frames,
-                ribbon_left: if variant == 0 { 0x10 } else { 0 },
+                ribbon_left: if ribbon { 0x10 } else { 0 },
                 target,
                 number: n,
                 part: Some(k),
+                set,
+                ..Throw::default()
             });
             t.frame.tasks.add(0, Job::ReelThrow(n));
         }
@@ -1082,8 +1317,59 @@ impl Effect {
             t.overdrive = Some(od);
             return TaskEnd::Free;
         };
+        if th.set == ThrowSet::Hits {
+            t.overdrive = Some(od);
+            return self.storm_throw(t, h, n);
+        }
         if th.left > 0 {
             th.left -= 1;
+        }
+        if th.set == ThrowSet::Ten {
+            let th = *th;
+            let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
+            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            if let Some(p) = th.part {
+                t.frame.parts[p].offset = at;
+            }
+            if th.left < 1 {
+                self.ten_lands(t, &od, h, &th);
+                if let Some(p) = th.part {
+                    self.free_sdk_part(&mut t.frame, h, p);
+                }
+                self.reels(&mut od).landed += 1;
+                t.overdrive = Some(od);
+                return TaskEnd::Free;
+            }
+            t.overdrive = Some(od);
+            return TaskEnd::Keep;
+        }
+        if th.set == ThrowSet::Status {
+            // 10004750: the ball from the start to the end by its frames left, its copies, its part there; at
+            // under 1 it lands (10004640), its part freed, the landed count up and the task done.
+            let k = th.left as f32 / th.frames as f32;
+            let r = 1.0 - k;
+            let at = [
+                th.end[0] * r + th.start[0] * k,
+                th.end[1] * r + th.start[1] * k,
+                th.end[2] * r + th.start[2] * k,
+                1.0,
+            ];
+            let th = *th;
+            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            if let Some(p) = th.part {
+                t.frame.parts[p].offset = at;
+            }
+            if th.left < 1 {
+                self.ball_lands(t, h, &th, variant);
+                if let Some(p) = th.part {
+                    self.free_sdk_part(&mut t.frame, h, p);
+                }
+                self.reels(&mut od).landed += 1;
+                t.overdrive = Some(od);
+                return TaskEnd::Free;
+            }
+            t.overdrive = Some(od);
+            return TaskEnd::Keep;
         }
         if th.left < 0 {
             if th.ribbon_left < 1 {
@@ -1126,12 +1412,13 @@ impl Effect {
         TaskEnd::Keep
     }
 
-    /// 10003d30: the hit part [1000eec8] (0.2) at the throw's end, pitched and turned as it, its value the
+    /// 10003d30 (element; status 10004640 by its own tables): the hit part [1000eec8] (0.2) at the throw's end, pitched and turned as it, its value the
     /// target's slot (the actor's for −1) whose hits land on its first frame (1000ab90); the first throw's sound
     /// there ([1000efc0] of the reels' OEF2, 0x100); the pad's vibration (channel 7, OEF2 kind 9 entry 1).
     fn ball_lands(&mut self, t: &mut Toolkit, h: &mut Host, th: &Throw, variant: u32) {
-        let record = self.space.u32(HIT_PARTS + variant * 4);
-        let scale = self.file_f32(0x1000_d45c);
+        let (_, _, hit, hit_scale, sounds) = th.set.tables(variant);
+        let record = self.space.u32(hit);
+        let scale = self.file_f32(hit_scale);
         let slot = if th.target == -1 {
             t.frame.targets.attacker
         } else {
@@ -1145,7 +1432,7 @@ impl Effect {
         p.value = u32::from(slot);
         let at = p.offset;
         let sound = (th.number == 0).then(|| {
-            let n = self.space.u32(HIT_SOUNDS + variant * 4);
+            let n = self.space.u32(sounds);
             super::sdk::EffectSound::of(&self.space, super::relocate::oef2_get(&self.space, REEL_OEF2, 6, n))
         });
         let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
@@ -1156,6 +1443,424 @@ impl Effect {
             }
             api.vibration(7, 1, bytes);
         }
+    }
+}
+
+/// The point `k` of the way back from `end` to `start` (start · k + end · (1 − k)), w 1.
+fn lerp_to(start: [f32; 4], end: [f32; 4], k: f32) -> [f32; 4] {
+    let r = 1.0 - k;
+    [start[0] * k + r * end[0], start[1] * k + r * end[1], start[2] * k + r * end[2], 1.0]
+}
+
+/// The pitch (atan2 of the rise over the level distance) and turn (3π/2 less the level heading, wrapped) along
+/// `d`.
+fn heading(d: [f32; 3]) -> (f32, f32) {
+    let pitch = d[1].atan2((d[2] * d[2] + d[0] * d[0]).sqrt());
+    (pitch, wrap(4.712_389 - d[2].atan2(d[0])))
+}
+
+/// A matrix turned by `pitch` about X then `turn` about Y (unit, 0x520, 0x524) applied to `v` (0x394).
+fn turned(pitch: f32, turn: f32, v: [f32; 4]) -> [f32; 4] {
+    use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
+    apply4(&rot_y(&rot_x(&IDENTITY, pitch), turn), v)
+}
+
+// ---- Three 10s and the hits storms. ----
+
+impl Effect {
+    /// 100065e0: three throws from the weapon to round the targets' centre (10007d80: their places' mean, its
+    /// height the first target's ground): 25 above it, then 40 to either side (±15 deep at random), turned by
+    /// the facing; distance / 10 frames (the first two more); ball part 0x27 (0.08) so turned; each its task
+    /// (10006330). Then three thrown, none landed, the weapon's part freed, the weapon hidden and faded out.
+    fn ten_throws(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let start = self.weapon_place(t, h).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let facing = self.reels(od).facing;
+        let mut centre = [0.0f32; 4];
+        if let Some(api) = h.api.as_deref() {
+            let n = t.frame.targets.slots.len();
+            let mut sum = [0.0f32; 3];
+            for i in 0..n {
+                let p = api.chr_position(t.frame.targets.handle(i as i32));
+                for c in 0..3 {
+                    sum[c] += p[c];
+                }
+            }
+            centre = [sum[0] / n as f32, sum[1] / n as f32, sum[2] / n as f32, 1.0];
+            centre[1] = api.chr_ground(t.frame.targets.handle(0));
+        }
+        let scale = self.file_f32(0x1000_d44c);
+        let mut throws = Vec::new();
+        for k in 0..3usize {
+            let off = match k {
+                0 => [0.0, -25.0, 0.0, 1.0],
+                1 => [40.0, 0.0, self.reel_random(h, 15.0), 1.0],
+                _ => [-40.0, 0.0, self.reel_random(h, 15.0), 1.0],
+            };
+            let o = super::overdrives::turned_by(facing, off);
+            let end = [centre[0] + o[0], centre[1] + o[1], centre[2] + o[2], 1.0];
+            let (pitch, turn) = heading([end[0] - start[0], end[1] - start[1], end[2] - start[2]]);
+            let dist =
+                ((start[1] - end[1]).powi(2) + (start[0] - end[0]).powi(2) + (start[2] - end[2]).powi(2))
+                    .sqrt();
+            let mut frames = (dist / 10.0) as i32;
+            if frames < 0 {
+                frames = 1;
+            }
+            if k == 0 {
+                frames += 2;
+            }
+            let p = self.reel_part(t, h, 0x27, scale, 0, None);
+            t.frame.parts[p].turn = [pitch, turn, 0.0];
+            throws.push(Throw {
+                start,
+                end,
+                turn: [pitch, turn],
+                left: frames,
+                frames,
+                number: k,
+                part: Some(p),
+                set: ThrowSet::Ten,
+                ..Throw::default()
+            });
+            t.frame.tasks.add(0, Job::ReelThrow(k));
+        }
+        let g = self.reels(od);
+        g.throws = throws;
+        g.thrown = 3;
+        g.landed = 0;
+        if let Some(k) = g.weapon_part {
+            self.free_sdk_part(&mut t.frame, h, k);
+        }
+        if let Some(api) = h.api.as_deref_mut() {
+            let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+            api.hide_effect(weapon, true);
+            api.chr_transparency(weapon, 0.0, 1);
+        }
+    }
+
+    /// 10006330's landing: the first ball lands every hit of the result (0x3bc on each target), the vibration
+    /// (channel 7, entry 2) and the sound (kind 6 entry 0x12) at its end, with part 0x19; the others part 4;
+    /// the part (0.4) at the end 0.5 higher, turned by the facing.
+    fn ten_lands(&mut self, t: &mut Toolkit, od: &OverdriveState, h: &mut Host, th: &Throw) {
+        let record = if th.number == 0 {
+            let g = od.reels.as_deref();
+            let entry = g.and_then(|g| g.playing.and_then(|n| g.results.get(n))).cloned().unwrap_or_default();
+            let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
+            let bytes = super::sdk::vibration_bytes(&self.space, table, 2);
+            let sound = super::sdk::EffectSound::of(
+                &self.space,
+                super::relocate::oef2_get(&self.space, REEL_OEF2, 6, 0x12),
+            );
+            let attacker = t.frame.targets.attacker;
+            if let Some(api) = h.api.as_deref_mut() {
+                // A target of −1 (the actor) reads past the list in the original (the byte taken unsigned).
+                for &target in entry.targets.iter().take(usize::from(entry.hits)) {
+                    let slot = if target == -1 {
+                        attacker
+                    } else {
+                        t.frame.targets.slots.get(target as usize).copied().unwrap_or(0xff)
+                    };
+                    api.set_damage_all(attacker, i32::from(slot), 0);
+                }
+                api.vibration(7, 2, bytes);
+                api.sound_play(sound, th.end, 0x100);
+            }
+            0x19
+        } else {
+            4
+        };
+        let facing = od.reels.as_deref().map_or(0.0, |g| g.facing);
+        let k = self.reel_part(t, h, record, self.file_f32(0x1000_d460), 0, None);
+        let p = &mut t.frame.parts[k];
+        p.offset = th.end;
+        p.offset[1] -= 0.5;
+        p.turn[1] = facing;
+    }
+
+    /// 10005bd0 (the timeline's callback): after its wait, a ball for the next hit: from the weapon, or from 16
+    /// above the actor moved ±5 / ±2 at random (turned by the facing); to the target's point 0x10 (from above:
+    /// moved ±4 each way); pitched and turned along the way, 1 + distance / 10 frames; its task (10005470). The
+    /// next waits 4–11 frames (the master random, signed, mod 8, + 4); after the last the actor's part fades out
+    /// over 60 frames (10005b70) and the timeline goes on.
+    fn storm_ball(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let g = self.reels(od);
+        if g.hit_delay > 0 {
+            g.hit_delay -= 1;
+            return;
+        }
+        let (from_weapon, place, facing, n) = (g.from_weapon, g.place, g.facing, g.hit_next);
+        let entry = g.playing.and_then(|i| g.results.get(i)).cloned().unwrap_or_default();
+        let mut start = if from_weapon { self.weapon_place(t, h).unwrap_or(place) } else { place };
+        if !from_weapon {
+            let x = self.reel_random(h, 5.0);
+            let y = self.reel_random(h, 2.0) - self.file_f32(0x1000_d4a4);
+            let o = turned(0.0, facing, [x, y, 0.0, 1.0]);
+            start = [start[0] + o[0], start[1] + o[1], start[2] + o[2], 1.0];
+        }
+        let target = entry.targets.get(n).copied().unwrap_or(-1);
+        let handle = t.frame.targets.handle(i32::from(target));
+        let p = h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, 0x10));
+        let mut end = [p[0], p[1], p[2], 1.0];
+        if !from_weapon {
+            for c in 0..3 {
+                end[c] += self.reel_random(h, 4.0);
+            }
+        }
+        let (pitch, turn) = heading([end[0] - start[0], end[1] - start[1], end[2] - start[2]]);
+        let dist =
+            ((start[1] - end[1]).powi(2) + (start[0] - end[0]).powi(2) + (start[2] - end[2]).powi(2)).sqrt();
+        let mut frames = 1 - (dist / -10.0) as i32;
+        if frames < 0 {
+            frames = 1;
+        }
+        let g = self.reels(od);
+        if g.throws.len() <= n {
+            g.throws.resize(n + 1, Throw::default());
+        }
+        g.throws[n] = Throw {
+            start,
+            end,
+            turn: [pitch, turn],
+            left: frames,
+            frames,
+            target,
+            number: n,
+            set: ThrowSet::Hits,
+            ..Throw::default()
+        };
+        t.frame.tasks.add(0, Job::ReelThrow(n));
+        let r = h.master_random() as i32 % 8;
+        let g = self.reels(od);
+        g.hit_next += 1;
+        g.hit_delay = r + 4;
+        if g.hit_count <= g.hit_next {
+            if let Some(k) = g.aura_part {
+                let p = &mut t.frame.parts[k];
+                p.each_frame = Some(Callback::FadeOut(0x3c));
+                p.value = 0x3c;
+            }
+            od.script.state = ScriptState::Running;
+        }
+    }
+
+    /// A hits storm's ball, each frame: its flight (10005470), its bounce away (10004f00) or its way back
+    /// (10005220).
+    fn storm_throw(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        let Some(mut od) = t.overdrive.take() else { return TaskEnd::Free };
+        let mut th = self.reels(&mut od).throws[n];
+        let out = match th.stage {
+            ThrowStage::Flight => self.storm_flight(t, &mut od, h, &mut th),
+            ThrowStage::Bounce => self.storm_bounce(&mut od, &mut th),
+            ThrowStage::Return => self.storm_return(t, &mut od, h, &mut th),
+        };
+        self.reels(&mut od).throws[n] = th;
+        t.overdrive = Some(od);
+        out
+    }
+
+    /// 10005470: the ball from the start to the end by its frames left (its copies drawn); at under 1 it lands
+    /// (10004dd0); from the weapon the screen flashes (grey at half to none over 0x14 frames, blend 0x48) and
+    /// the ball goes back (8 more frames, from the actor's point 0xb: 10005220); else it bounces away
+    /// (10004f00, 0x28 frames): a random push (±1, up 3 ± 1, back 1 ± 2, never under 0.5) turned along its
+    /// way, its spins at random.
+    fn storm_flight(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        th: &mut Throw,
+    ) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        if th.left > 0 {
+            th.left -= 1;
+        }
+        let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
+        self.ribbon_gap("ribbon behind the ball and the ball's copies");
+        if th.left >= 1 {
+            return TaskEnd::Keep;
+        }
+        self.storm_lands(t, od, h, th);
+        if self.reels(od).from_weapon {
+            od.fades.push(super::overdrives::Fade {
+                from: [0x80, 0x80, 0x80, 0x80],
+                to: [0x80, 0x80, 0x80, 0],
+                delay: 0,
+                left: 0x14,
+                frames: 0x14,
+                hold: 0,
+                blend: 0x48,
+            });
+            t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
+            th.frames += 8;
+            th.left = th.frames;
+            let p = h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(t.frame.targets.attacker_handle, 0xb));
+            th.start = [p[0], p[1], p[2], 1.0];
+            th.stage = ThrowStage::Return;
+            return TaskEnd::Keep;
+        }
+        th.start = at;
+        let x = self.reel_random(h, 1.0);
+        let y = -(self.reel_random(h, 1.0) + 3.0);
+        let mut back = self.reel_random(h, 0.2) + 0.1;
+        if back < 0.05 && -0.05 < back {
+            back = 0.1;
+        }
+        let z = -(back * 10.0);
+        let v = turned(th.turn[0], th.turn[1], [x, y, z, 1.0]);
+        th.velocity = [v[0], v[1], v[2], 1.0];
+        let (pitch, turn) = heading([x, y, z]);
+        let a = turned(pitch, turn, [0.0, 0.0, -0.7, 1.0]);
+        th.away = [a[0], a[1], a[2], 1.0];
+        th.end = th.velocity;
+        th.speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        th.end[3] = th.speed;
+        th.spin[0] = (self.reel_random(h, 0.1) + 0.05) * std::f32::consts::PI;
+        th.spin[1] = (self.reel_unit(h, 0.1) + 0.05) * -std::f32::consts::PI;
+        th.spin[2] = 0.0;
+        th.left = 0x28;
+        th.stage = ThrowStage::Bounce;
+        TaskEnd::Keep
+    }
+
+    /// 10004dd0: the hit part (by the actor's weapon model: [1000edcc + (model − 0x4000) · 4], its scale the
+    /// same at 1000ef04) at the end, pitched and turned as the ball, its value the target's slot whose hits
+    /// land on its first frame; the vibration (channel 7, entry 1 from the weapon, else 0) and the sound (kind
+    /// 6 entry 0xb from the weapon, else 0xd) at the end.
+    fn storm_lands(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, th: &Throw) {
+        let model = h.api.as_deref().map_or(0, |a| a.weapon_model(t.frame.targets.attacker));
+        let index = u32::from(model).wrapping_mul(4);
+        let record = self.space.u32(index.wrapping_add(0x0fff_edcc));
+        let scale = self.file_f32(index.wrapping_add(0x0fff_ef04));
+        let slot = if th.target == -1 {
+            t.frame.targets.attacker
+        } else {
+            t.frame.targets.slots.get(th.target as usize).copied().unwrap_or(0xff)
+        };
+        let k = self.reel_part(t, h, record, scale, 0, Some(Callback::TargetHits));
+        let p = &mut t.frame.parts[k];
+        p.offset = th.end;
+        p.turn[0] = th.turn[0];
+        p.turn[1] = th.turn[1];
+        p.value = u32::from(slot);
+        let from_weapon = self.reels(od).from_weapon;
+        let table = super::relocate::oef2_entry(&self.space, self.layout.oef2, 9, 1);
+        let n = u32::from(from_weapon);
+        let bytes = super::sdk::vibration_bytes(&self.space, table, n);
+        let entry = if from_weapon { 0xb } else { 0xd };
+        let sound = super::sdk::EffectSound::of(
+            &self.space,
+            super::relocate::oef2_get(&self.space, REEL_OEF2, 6, entry),
+        );
+        if let Some(api) = h.api.as_deref_mut() {
+            api.vibration(7, n, bytes);
+            api.sound_play(sound, th.end, 0x100);
+        }
+    }
+
+    /// 10004f00 (0x28 frames): the ball falls (0.4 a frame more); at the actor's ground less 2 it bounces (up
+    /// 0.75 of its speed, 0.95 of its sideways speed, which stops if it would carry it on the way it left), set
+    /// back to the ground along its last step, its spins slowed by its speed; it spins; its copies fade over
+    /// the last 0x14 frames; then it is done.
+    fn storm_bounce(&mut self, od: &mut OverdriveState, th: &mut Throw) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        if th.left > 0 {
+            th.left -= 1;
+        }
+        let prev = th.start;
+        th.velocity[1] += 0.4;
+        th.start[0] += th.velocity[0];
+        th.start[1] += th.velocity[1];
+        th.start[2] += th.velocity[2];
+        let floor = self.reels(od).place[1] - 2.0;
+        if th.start[1] >= floor {
+            let ny = th.velocity[1] * -0.75;
+            let nx = th.velocity[0] * 0.95;
+            let nz = th.velocity[2] * 0.95;
+            let mut v = [nx, ny, nz, th.end[3]];
+            if 0.0 < ny {
+                v[1] = 0.0;
+            }
+            if (th.away[0] >= 0.0) == (nx >= 0.0) {
+                v[0] = 0.0;
+            }
+            if (th.away[2] >= 0.0) == (nz >= 0.0) {
+                v[2] = 0.0;
+            }
+            th.end = v;
+            th.velocity = v;
+            if 0.0 < v[1] {
+                let k = (th.start[1] - floor) / (th.start[1] - prev[1]);
+                th.start[0] = (th.start[0] - prev[0]) * k + prev[0];
+                th.start[2] = (th.start[2] - prev[2]) * k + prev[2];
+            }
+            th.start[1] = floor;
+            let k = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() / th.end[3];
+            th.spin[0] *= k;
+            th.spin[1] *= k;
+        }
+        th.turn[0] = wrap(th.spin[0] + th.turn[0]);
+        th.turn[1] = wrap(th.spin[2] + th.turn[1]);
+        self.ribbon_gap("ribbon behind the ball and the ball's copies");
+        if th.left < 1 {
+            self.reels(od).hit_done += 1;
+            return TaskEnd::Free;
+        }
+        TaskEnd::Keep
+    }
+
+    /// 10005220: the ball back from the hit to the actor's point 0xb (an arc 15 above it); 8 frames before, the
+    /// actor's catch motion (motion list 1000eeb0) and 0x1f frames to hold; at 0 the weapon shown; then the ball
+    /// at the actor's point 5 until the hold runs out, and it is done.
+    fn storm_return(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        th: &mut Throw,
+    ) -> super::sdk::TaskEnd {
+        use super::sdk::TaskEnd;
+        if th.left > 0 {
+            th.left -= 1;
+            if th.left == 8 {
+                let f = &t.frame.targets;
+                let handle = if f.actor {
+                    f.handle(-1)
+                } else {
+                    h.api.as_deref().map_or(0, |a| a.chr_handle(f.attacker))
+                };
+                od.motions = super::overdrives::MotionSeq {
+                    list: 0x1000_eeb0,
+                    target: -1,
+                    slot: f.attacker,
+                    handle,
+                    at: -1,
+                    done: false,
+                    wait: 1,
+                    count: 0,
+                    mode: u16::from(f.actor),
+                };
+                self.reels(od).hit_delay = 0x1f;
+            }
+            if th.left == 0 {
+                if let Some(api) = h.api.as_deref_mut() {
+                    let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+                    api.hide_effect(weapon, false);
+                }
+            }
+        }
+        if th.left < 1 {
+            self.reels(od).hit_delay -= 1;
+        } else {
+            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            return TaskEnd::Keep;
+        }
+        let g = self.reels(od);
+        if g.hit_delay < 1 {
+            g.hit_done += 1;
+            return TaskEnd::Free;
+        }
+        TaskEnd::Keep
     }
 }
 
@@ -1191,9 +1896,9 @@ mod tests {
         assert_eq!(e.space.u32(SETS + 3 * 4), 3);
     }
 
-    /// The ball attacks' script (1000e090) names only ported functions.
+    /// Every result's script (table 1000e108, kinds 1–0x11) names only ported functions.
     #[test]
-    fn the_ball_attack_script_names_ported_functions() {
+    fn every_result_script_names_ported_functions() {
         use super::super::overdrives::Overdrive;
         let Some(inst) = aerugo_vfs::install_from_env() else { return };
         let mut vfs = aerugo_vfs::Vfs::new();
@@ -1201,24 +1906,28 @@ mod tests {
         let file = vfs.read("FFX/magic_0565.dll").unwrap();
         let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
         let e = Effect::load(565, &dll).expect("effect 0565 loads");
-        let mut pc = 0x1000_e090;
         let mut named = 0;
-        loop {
-            let op = e.space.u16(pc);
-            pc += match op {
-                0 => 4,
-                7 | 8 => {
-                    let f = e.space.u32(pc + 4);
-                    assert!(Overdrive::Reels.handler(f).is_some(), "function {f:#x}");
-                    named += 1;
-                    8
-                }
-                13 | 50 => 12,
-                12 => break,
-                _ => panic!("opcode {op} at {pc:#x}"),
-            };
+        for kind in 1..=0x11u32 {
+            let mut pc = e.space.u32(RESULT_SCRIPTS + kind * 4);
+            loop {
+                let op = e.space.u16(pc);
+                pc = match op {
+                    0 => pc + 4,
+                    1 => e.space.u32(pc + 4),
+                    7 | 8 => {
+                        let f = e.space.u32(pc + 4);
+                        assert!(Overdrive::Reels.handler(f).is_some(), "kind {kind}: function {f:#x}");
+                        named += 1;
+                        pc + 8
+                    }
+                    10 => pc + 8,
+                    13 | 35 | 50 => pc + 12,
+                    12 => break,
+                    _ => panic!("kind {kind}: opcode {op} at {pc:#x}"),
+                };
+            }
         }
-        assert_eq!(named, 6);
+        assert!(named > 6 * 8);
         assert_eq!(e.space.u32(GLOW_PARTS + 4), 0x12);
         assert_eq!(e.file_f32(BALL_SCALES + 12), 0.2);
     }

@@ -786,6 +786,11 @@ impl EffectApi for BattleEngine<'_> {
     fn restart_magic_camera(&mut self, slot: u8) {
         self.b.motion_requests.push(crate::battle::moves::Deferred::MagicCamera { slot, entry: 0x88 });
     }
+    fn weapon_model(&self, slot: u8) -> u16 {
+        let save = &self.globals[0];
+        let piece = save.get(0x55cc + usize::from(slot) * 0x94 + 0x2d).copied().unwrap_or(0xff);
+        crate::battle::bodies::equipment_model(save, piece)
+    }
     fn loop_count(&self) -> u32 {
         self.b.loop_count
     }

@@ -166,6 +166,9 @@ pub enum Callback {
     /// Blitz Ace's 10002d00: the part before the camera as 0673's, a tenth its size; in over its first 8
     /// frames, out by its value over 6 after frame 0x1b.
     CameraFrontFade,
+    /// The reels' 10005b70, every frame: the part's value down by one, its colour that many of `n`ths; at 0 the
+    /// callback off.
+    FadeOut(u32),
     /// The reels' 10007860, every frame: the part at the attacker's weapon's element 0 (its place, w 1).
     WeaponPlace,
     /// The reels' 10002f90, every frame: the part by the weapon's element 0 matrix (its rows over the weapon's
@@ -610,6 +613,7 @@ impl Effect {
             | Callback::ElementPlace { .. }
             | Callback::CameraFrontFade
             | Callback::WeaponPlace
+            | Callback::FadeOut(_)
             | Callback::WeaponMatrix => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }

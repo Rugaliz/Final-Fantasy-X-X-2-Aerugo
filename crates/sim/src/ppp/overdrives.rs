@@ -1059,7 +1059,7 @@ pub(super) fn move_held(api: &mut dyn super::sdk::EffectApi, handle: u32, m: cra
     }
 }
 
-fn turned_by(facing: f32, v: [f32; 4]) -> [f32; 4] {
+pub(super) fn turned_by(facing: f32, v: [f32; 4]) -> [f32; 4] {
     use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
     let m = rot_y(&rot_x(&IDENTITY, 0.0), facing);
     apply4(&m, v)
@@ -3501,6 +3501,15 @@ impl Effect {
                 if let Some(api) = h.api.as_deref_mut() {
                     api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
                     api.vibration(7, 3, super::sdk::vibration_bytes(&self.space, table, 3));
+                }
+            }
+            Callback::FadeOut(n) => {
+                let p = &mut f.parts[i];
+                p.value = p.value.wrapping_sub(1);
+                let c = ((p.value as i32 * 0x1000) / n as i32) as u16;
+                p.part.colour = [c; 4];
+                if p.value == 0 {
+                    p.each_frame = None;
                 }
             }
             Callback::WeaponPlace | Callback::WeaponMatrix => {
