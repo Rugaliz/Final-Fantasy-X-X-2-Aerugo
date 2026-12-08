@@ -413,6 +413,129 @@ pub fn light_fit_two(
     })
 }
 
+/// A mode-4 map's boundary blend for one atlas rectangle's Y blur (ShadowDynamicMesh: two quads over the
+/// rectangle split at a line, `split` the split's place from 0 to 1, each vertex pair's weight in its NORMAL's
+/// y; COLOR all zero), drawn with ShadowGaussianBlurY_Adv. Its eight vertices: (−1, −1), (1, −1), the split
+/// twice, (−1, 1), (1, 1); indices 0 1 2, 3 2 1, 4 5 6, 7 6 5.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlendMesh {
+    pub split: f32,
+    pub weights: [f32; 4],
+}
+
+/// The blend's kind for a rectangle (6d12f0 / 6d1530's mode): 0 none, 1 the threshold inside it, 2 it all
+/// on the fading side, 3 it across the far end.
+fn blend_mesh(far: bool, f: f32, mode: u32, a: f32, b: f32) -> BlendMesh {
+    let mut split = 0.0;
+    let mut w = [1.0f32; 4];
+    match (far, mode) {
+        // 678e60: the far edge of cascade 0 (and of cascade 1's before its near one).
+        (true, 1) => {
+            split = (f - a) / (b - a);
+            w[3] = 1.0 - (b - f) / (1.0 - f);
+        }
+        (true, 3) => {
+            split = (1.0 - a) / (b - a);
+            w = [1.0 - (a - f) / (1.0 - f), 0.0, 0.0, 0.0];
+        }
+        (true, 2) => {
+            w[2] = 1.0 - (a - f) / (1.0 - f);
+            w[3] = 1.0 - (b - f) / (1.0 - f);
+        }
+        // 6790c0: cascade 1's near edge.
+        (false, 1) => {
+            split = (f - a) / (b - a);
+            w[0] = a / f;
+        }
+        (false, 3) => {
+            split = (0.0 - a) / (b - a);
+            w = [0.0, 0.0, 0.0, b / f];
+        }
+        (false, 2) => {
+            w[2] = a / f;
+            w[3] = b / f;
+        }
+        _ => {}
+    }
+    BlendMesh { split, weights: w }
+}
+
+impl BlendMesh {
+    pub const INDICES: [u16; 12] = [0, 1, 2, 3, 2, 1, 4, 5, 6, 7, 6, 5];
+
+    pub fn positions(&self) -> [[f32; 3]; 8] {
+        let s = self.split + self.split - 1.0;
+        [
+            [-1.0, -1.0, 0.5],
+            [1.0, -1.0, 0.5],
+            [-1.0, s, 0.5],
+            [1.0, s, 0.5],
+            [-1.0, s, 0.5],
+            [1.0, s, 0.5],
+            [-1.0, 1.0, 0.5],
+            [1.0, 1.0, 0.5],
+        ]
+    }
+
+    pub fn uvs(&self) -> [[f32; 2]; 8] {
+        let t = self.split;
+        [[0.0, 0.0], [1.0, 0.0], [0.0, t], [1.0, t], [0.0, t], [1.0, t], [0.0, 1.0], [1.0, 1.0]]
+    }
+
+    pub fn normals(&self) -> [[f32; 3]; 8] {
+        std::array::from_fn(|v| [1.0, self.weights[v / 2], 1.0])
+    }
+}
+
+/// The fraction kept within 0…1 as 6d12f0 / 6d1530 do it (1 first, then 0).
+fn unit(v: f32) -> f32 {
+    let v = if 1.0 <= v { 1.0 } else { v };
+    if 0.0 <= v { v } else { 0.0 }
+}
+
+/// 6d12f0: each atlas rectangle (x0, y0, x1, y1 in the inner square of `inner` texels) reaching the threshold
+/// `inner · f` along y gets a far-edge blend; the others blur as usual (none).
+pub fn far_blends(rects: &[[i32; 4]], f: f32, inner: f32) -> Vec<Option<BlendMesh>> {
+    let t = inner * f;
+    rects
+        .iter()
+        .map(|r| {
+            let (y0, y1) = (r[1] as f32, r[3] as f32);
+            if t > y1 {
+                return None;
+            }
+            let (mode, a, b) = if y0 < t {
+                (1, unit(y0 / inner), unit(y1 / inner))
+            } else if y1 > inner {
+                if y0 < inner && inner < y1 { (3, y0 / inner, y1 / inner) } else { (0, 0.0, 0.0) }
+            } else {
+                (2, y0 / inner, y1 / inner)
+            };
+            Some(blend_mesh(true, f, mode, a, b))
+        })
+        .collect()
+}
+
+/// 6d1530: cascade 1's rectangles starting before the threshold `inner · f` get a near-edge blend in place of
+/// what they had; the others keep theirs.
+pub fn near_blends(rects: &[[i32; 4]], f: f32, inner: f32, blends: &mut [Option<BlendMesh>]) {
+    let t = inner * f;
+    for (r, slot) in rects.iter().zip(blends.iter_mut()) {
+        let (y0, y1) = (r[1] as f32, r[3] as f32);
+        if y0 > t {
+            continue;
+        }
+        let (mode, a, b) = if y0 < t && y1 >= t {
+            (1, unit(y0 / inner), unit(y1 / inner))
+        } else if y0 < 0.0 || y1 > t {
+            if y1 <= t && y0 < 0.0 && 0.0 < y1 { (3, y0 / inner, y1 / inner) } else { (0, 0.0, 0.0) }
+        } else {
+            (2, y0 / inner, y1 / inner)
+        };
+        *slot = Some(blend_mesh(false, f, mode, a, b));
+    }
+}
+
 /// A mesh instance of a casting character: its world, and its local bounds (minimum corner and size).
 #[derive(Debug, Clone, Copy)]
 pub struct CasterInstance {
@@ -746,6 +869,15 @@ impl Casters {
             .collect()
     }
 
+    /// The cells of a mode-4 cascade (6c8090 with mode 4): seen, with any instance meeting `light`'s view.
+    pub fn cascade_any(&self, light: Mat4) -> Vec<usize> {
+        self.registered()
+            .filter(|(_, c)| c.visible)
+            .filter(|(_, c)| c.instances.iter().any(|i| box_meets_view(&(light * i.world), i.min, i.size)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// MainChrYPos: the main character's first instance's height when it is registered and seen, else the
     /// mean over the seen characters whose name starts with 'c', else over those starting with 'n', else 0.
     pub fn main_chr_y(&self) -> f32 {
@@ -838,6 +970,7 @@ impl Casters {
 }
 
 #[cfg(test)]
+#[allow(clippy::excessive_precision, clippy::type_complexity)]
 mod two_cascade_tests {
     use super::*;
 
@@ -1218,10 +1351,10 @@ mod two_cascade_tests {
                 c.fars,
                 c.fixed,
             );
-            for i in 0..2 {
+            for (i, fit) in fits.iter().enumerate() {
                 for (got, want, what) in [
-                    (fits[i].raw().to_cols_array(), c.raw[i], "light view-projection"),
-                    (fits[i].light_view_projection.to_cols_array(), c.lvp[i], "biased"),
+                    (fit.raw().to_cols_array(), c.raw[i], "light view-projection"),
+                    (fit.light_view_projection.to_cols_array(), c.lvp[i], "biased"),
                 ] {
                     for k in 0..16 {
                         let tol = 1e-4 * want[k].abs().max(1e-2);
@@ -1232,6 +1365,101 @@ mod two_cascade_tests {
                             want[k]
                         );
                     }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::excessive_precision, clippy::type_complexity)]
+mod blend_tests {
+    use super::*;
+
+    /// The original's blends (re/tools/emu/shadow_blend4.py; work/decomp/shadow4/blend4_reference.jsonl) for the
+    /// same rectangles in a 1984-texel inner square: each rectangle's mesh split (its third vertex's y) and
+    /// weights, or none.
+    #[test]
+    fn the_boundary_blends_match_the_original() {
+        let rects: [[i32; 4]; 8] = [
+            [0, 0, 128, 96],
+            [64, 1700, 256, 1900],
+            [32, 1800, 192, 1950],
+            [0, 1820, 160, 2010],
+            [100, 1900, 300, 1984],
+            [10, 50, 90, 140],
+            [10, -20, 90, 60],
+            [10, 20, 90, 80],
+        ];
+        #[allow(clippy::type_complexity)]
+        let cases: [(usize, f32, Option<f32>, [Option<(f32, [f32; 4])>; 8]); 3] = [
+            (
+                0,
+                9.0000000e-01,
+                None,
+                [
+                    None,
+                    Some((-1.4400053e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 4.2338720e-01])),
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 9.2741883e-01, 1.7137106e-01])),
+                    Some((7.2631645e-01, [8.2661253e-01, 0.0000000e+00, 0.0000000e+00, 0.0000000e+00])),
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 4.2338720e-01, 0.0000000e+00])),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+            (
+                1,
+                9.5000000e-01,
+                Some(5.0000000e-02),
+                [
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 0.0000000e+00, 9.6774191e-01])),
+                    Some((8.4800005e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 8.4677440e-01])),
+                    Some((1.3066626e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 3.4274212e-01])),
+                    Some((-2.0975667e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 0.0000000e+00])),
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 8.4677440e-01, 0.0000000e+00])),
+                    Some((9.3333364e-02, [5.0403225e-01, 1.0000000e+00, 1.0000000e+00, 1.0000000e+00])),
+                    Some((-5.0000000e-01, [0.0000000e+00, 0.0000000e+00, 0.0000000e+00, 6.0483867e-01])),
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 2.0161289e-01, 8.0645156e-01])),
+                ],
+            ),
+            (
+                1,
+                9.5000000e-01,
+                Some(-1.6900001e+00),
+                [
+                    None,
+                    Some((8.4800005e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 8.4677440e-01])),
+                    Some((1.3066626e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 3.4274212e-01])),
+                    Some((-2.0975667e-01, [1.0000000e+00, 1.0000000e+00, 1.0000000e+00, 0.0000000e+00])),
+                    Some((-1.0000000e+00, [1.0000000e+00, 1.0000000e+00, 8.4677440e-01, 0.0000000e+00])),
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+        ];
+        for (n, (cascade, far, near, want)) in cases.iter().enumerate() {
+            let mut got = far_blends(&rects, *far, 1984.0);
+            if let Some(f) = near {
+                assert_eq!(*cascade, 1);
+                near_blends(&rects, *f, 1984.0, &mut got);
+            }
+            for (k, (g, w)) in got.iter().zip(want).enumerate() {
+                match (g, w) {
+                    (None, None) => {}
+                    (Some(g), Some((split, weights))) => {
+                        let y = g.positions()[2][1];
+                        assert!((y - split).abs() < 1e-4, "case {n} rect {k}: split {y} against {split}");
+                        for (a, b) in g.weights.iter().zip(weights) {
+                            assert!(
+                                (a - b).abs() < 1e-4,
+                                "case {n} rect {k}: weights {:?} against {weights:?}",
+                                g.weights
+                            );
+                        }
+                    }
+                    _ => panic!("case {n} rect {k}: {g:?} against {w:?}"),
                 }
             }
         }

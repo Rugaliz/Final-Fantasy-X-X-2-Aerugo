@@ -381,6 +381,58 @@ impl PostChain {
         );
     }
 
+    /// The shadow maps' boundary-blend pass (ShadowGaussianBlurY_Adv over a ShadowDynamicMesh): its positions
+    /// (WPOS), zero colours, texture coordinates and weights (NORMAL) from the frame's own data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_pass_in(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        material: &'static str,
+        textures: &[(&str, ImageRef)],
+        target: TargetRef,
+        rect: [f32; 4],
+        blend: &super::shadow::BlendMesh,
+        scene: &SceneConstants,
+        anisotropy: f32,
+        transient: &mut Vec<u8>,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let frame = BufferHandle::TRANSIENT;
+        let index: Vec<u8> = super::shadow::BlendMesh::INDICES.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let streams = [
+            ("WPOS", frame, push_aligned(transient, &vertex_bytes(&blend.positions())), 12),
+            ("COLOR", frame, push_aligned(transient, &vertex_bytes(&[[0.0f32; 4]; 8])), 16),
+            ("TEXCOORD", frame, push_aligned(transient, &vertex_bytes(&blend.uvs())), 8),
+            ("NORMAL", frame, push_aligned(transient, &vertex_bytes(&blend.normals())), 12),
+        ];
+        let mesh = PassMesh {
+            streams: &streams,
+            index: Some(push_aligned(transient, &index)),
+            count: super::shadow::BlendMesh::INDICES.len() as u32,
+            topology: 4,
+        };
+        self.draw_with(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "shadowblur",
+            "ShadowGaussianBlurY_Adv",
+            material,
+            textures,
+            target,
+            None,
+            rect,
+            &mesh,
+            scene,
+            anisotropy,
+            ops,
+        );
+    }
+
     /// One pass over a mesh of its own.
     #[allow(clippy::too_many_arguments)]
     fn draw_with(

@@ -483,14 +483,22 @@ impl FieldRenderer {
                                     })
                                     .collect();
                                 if setup.quality != 0 && !self.shadow.fresh {
-                                    shadow_plan =
-                                        Some(ShadowPlan { maps: t, size, light: chosen, rects, keys });
+                                    let [map, _, temp, _, _] = t;
+                                    let blends = vec![None; rects.len()];
+                                    let cascade =
+                                        ShadowCascade { map, temp, light: chosen, rects, keys, blends };
+                                    shadow_plan = Some(ShadowPlan { size, cascades: vec![cascade] });
                                 }
                                 (chosen.light_view_projection, casters.main_chr_y())
                             }
                             4 => {
                                 // The two cascades' light matrices (6cebd0 mode 4; the fixed box's centre is the
-                                // manager's +0x4058 / +0x405c, 0 from the map's set-up).
+                                // manager's +0x4058 / +0x405c, 0 from the map's set-up), each cascade's casters
+                                // (any instance meeting its view: 6c8090), atlas and boundary blends (6d12f0 with
+                                // [cdec2c] for cascade 0, 0.95 then 6d1530 with [cdec34] for cascade 1).
+                                self.register_casters(vfs, renderer, actors, size);
+                                let casters = &mut self.shadow.casters;
+                                casters.visibility(scene.projection * scene.view, mode.visibility_test);
                                 let fits = super::shadow::light_fit_two(
                                     scene.view,
                                     scene.projection,
@@ -500,15 +508,47 @@ impl FieldRenderer {
                                     mode.far,
                                     mode.fixed_box.then_some((0, 0)),
                                 );
-                                second_lvp = fits[1].light_view_projection;
-                                if self.reported.insert("shadow mode 4".into()) {
+                                if self.reported.insert("shadow mode 4 kept".into()) {
                                     log::error!(
-                                        "GAP: the two-cascade shadow maps' draw (casters per cascade, the boundary \
-                                         blend 6d12f0 / 6d1530 with ShadowGaussianBlurY_Adv) is not ported: the \
-                                         maps stay clear"
+                                        "GAP: shadow mode 4: whether last frame's light matrices stay (6c8f50's four \
+                                         tests, then 6c9780) is not ported: each frame's fit is used"
                                     );
                                 }
-                                (fits[0].light_view_projection, 0.0)
+                                second_lvp = fits[1].light_view_projection;
+                                let inner = (size - 64) as f32;
+                                let mut cascades = Vec::new();
+                                for (i, fit) in fits.iter().enumerate() {
+                                    let mut cells = casters.cascade_any(fit.raw());
+                                    cells.sort_unstable();
+                                    let rects = casters.atlas(&cells, fit.light_view_projection, size);
+                                    let keys: Vec<usize> = cells
+                                        .iter()
+                                        .filter_map(|&c| {
+                                            casters.cells.get(c).and_then(Option::as_ref).map(|c| c.key)
+                                        })
+                                        .collect();
+                                    let mut blends = super::shadow::far_blends(
+                                        &rects,
+                                        if i == 0 { mode.blend[0] } else { 0.95 },
+                                        inner,
+                                    );
+                                    if i == 1 {
+                                        super::shadow::near_blends(&rects, mode.blend[1], inner, &mut blends);
+                                    }
+                                    let (map, temp) = (t[i], t[2 + i]);
+                                    cascades.push(ShadowCascade {
+                                        map,
+                                        temp,
+                                        light: *fit,
+                                        rects,
+                                        keys,
+                                        blends,
+                                    });
+                                }
+                                if setup.quality != 0 && !self.shadow.fresh {
+                                    shadow_plan = Some(ShadowPlan { size, cascades });
+                                }
+                                (fits[0].light_view_projection, casters.main_chr_y())
                             }
                             _ => (Mat4::ZERO, 0.0),
                         };
@@ -519,7 +559,7 @@ impl FieldRenderer {
             }
             _ => None,
         };
-        let mut shadow_draws: Vec<GameOp> = Vec::new();
+        let mut shadow_draws: Vec<Vec<GameOp>> = vec![Vec::new(); 2];
         let shadow_textures = |o: &mut Overrides| {
             if let Some(r) = receivers {
                 o.textures.push(("MySMSampler", Some(ImageRef::Target(r.map))));
@@ -768,38 +808,46 @@ impl FieldRenderer {
                     }
                     // A caster of the cascade: its instances' "Shadow" pass from the light, into the advanced map's
                     // inner square.
-                    if let (Some(plan), Some(c)) = (&shadow_plan, &a.caster)
-                        && plan.keys.contains(&c.key)
-                    {
-                        let lf = plan.light;
-                        let lit = object_values(world, lf.view, lf.projection);
-                        let values = |name: &str| {
-                            lit(name)
-                                .or_else(|| scene.value(name))
-                                .or_else(|| character_value(name, a, light, &bones))
-                                .or_else(|| {
-                                    (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
-                                })
-                        };
-                        let shadow_overrides =
-                            Overrides { streams: cloth_stream.into_iter().collect(), ..Overrides::default() };
-                        let inner = (plan.size - 64) as f32;
-                        let draws = segment_draws(
-                            vfs,
-                            renderer,
-                            &mut self.programs,
-                            model,
-                            mesh,
-                            seg,
-                            "Shadow",
-                            0,
-                            &values,
-                            anisotropy,
-                            [32.0, 32.0, inner, inner, 0.0, 1.0],
-                            &shadow_overrides,
-                            &mut missing,
-                        );
-                        shadow_draws.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                    if let (Some(plan), Some(c)) = (&shadow_plan, &a.caster) {
+                        for (ci, cascade) in plan.cascades.iter().enumerate() {
+                            if !cascade.keys.contains(&c.key) {
+                                continue;
+                            }
+                            let lf = cascade.light;
+                            let lit = object_values(world, lf.view, lf.projection);
+                            let values = |name: &str| {
+                                lit(name)
+                                    .or_else(|| scene.value(name))
+                                    .or_else(|| character_value(name, a, light, &bones))
+                                    .or_else(|| {
+                                        (name == "ClothWorld")
+                                            .then_some(cloth_world)
+                                            .flatten()
+                                            .map(Value::Matrix)
+                                    })
+                            };
+                            let shadow_overrides = Overrides {
+                                streams: cloth_stream.into_iter().collect(),
+                                ..Overrides::default()
+                            };
+                            let inner = (plan.size - 64) as f32;
+                            let draws = segment_draws(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                model,
+                                mesh,
+                                seg,
+                                "Shadow",
+                                0,
+                                &values,
+                                anisotropy,
+                                [32.0, 32.0, inner, inner, 0.0, 1.0],
+                                &shadow_overrides,
+                                &mut missing,
+                            );
+                            shadow_draws[ci].extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                        }
                     }
                 }
             }
@@ -902,45 +950,73 @@ impl FieldRenderer {
         // The advanced map: cleared, the casters drawn, then blurred across (into the temporary map) and back,
         // rectangle by rectangle of the atlas (each in the inner square, 32 texels in).
         if let Some(plan) = &shadow_plan {
-            let [adv, _, temp, _, _] = plan.maps;
             let s = plan.size as f32;
-            let mut pre = vec![
-                GameOp::ClearColor(TargetRef::Target(adv), [0.0; 4]),
-                GameOp::ClearColor(TargetRef::Target(temp), [0.0; 4]),
-                GameOp::SetTargets { colors: vec![TargetRef::Target(adv)], depth: None },
-            ];
-            pre.append(&mut shadow_draws);
-            let game = aerugo_formats::Game::Ffx;
-            self.post.set_value("shadowblur", "GaussianBlurBufferSize", Value::Floats(vec![s, s, 0.0, 0.0]));
-            self.post.set_value("shadowblur", "OutputScale", Value::Floats(vec![1.0; 4]));
-            for (from, to, technique) in
-                [(adv, temp, "ShadowGaussianBlurX"), (temp, adv, "ShadowGaussianBlurY")]
-            {
-                for r in &plan.rects {
-                    let (x, y, w, h) =
-                        ((r[0] + 32) as f32, (r[1] + 32) as f32, (r[2] - r[0]) as f32, (r[3] - r[1]) as f32);
-                    self.post.set_value(
-                        "shadowblur",
-                        "UvScaleBias",
-                        Value::Floats(vec![w / s, h / s, x / s, y / s]),
-                    );
-                    self.post.pass_in(
-                        vfs,
-                        renderer,
-                        &mut self.programs,
-                        game,
-                        "shadowblur",
-                        technique,
-                        "shadowblur",
-                        &[("ColorBuffer", ImageRef::Target(from))],
-                        TargetRef::Target(to),
-                        None,
-                        [x, y, w, h],
-                        super::post::Shape::Quad,
-                        scene,
-                        anisotropy,
-                        &mut pre,
-                    );
+            let mut pre = Vec::new();
+            for (ci, cascade) in plan.cascades.iter().enumerate() {
+                let (adv, temp) = (cascade.map, cascade.temp);
+                pre.extend([
+                    GameOp::ClearColor(TargetRef::Target(adv), [0.0; 4]),
+                    GameOp::ClearColor(TargetRef::Target(temp), [0.0; 4]),
+                    GameOp::SetTargets { colors: vec![TargetRef::Target(adv)], depth: None },
+                ]);
+                pre.append(&mut shadow_draws[ci]);
+                let game = aerugo_formats::Game::Ffx;
+                self.post.set_value(
+                    "shadowblur",
+                    "GaussianBlurBufferSize",
+                    Value::Floats(vec![s, s, 0.0, 0.0]),
+                );
+                self.post.set_value("shadowblur", "OutputScale", Value::Floats(vec![1.0; 4]));
+                for (from, to, y) in [(adv, temp, false), (temp, adv, true)] {
+                    for (r, blend) in cascade.rects.iter().zip(&cascade.blends) {
+                        let (x, yy, w, h) = (
+                            (r[0] + 32) as f32,
+                            (r[1] + 32) as f32,
+                            (r[2] - r[0]) as f32,
+                            (r[3] - r[1]) as f32,
+                        );
+                        self.post.set_value(
+                            "shadowblur",
+                            "UvScaleBias",
+                            Value::Floats(vec![w / s, h / s, x / s, yy / s]),
+                        );
+                        let textures = [("ColorBuffer", ImageRef::Target(from))];
+                        match (y, blend) {
+                            // Mode 4's rectangles at a cascade's edge: the boundary blend (cdec58).
+                            (true, Some(b)) => self.post.blend_pass_in(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                game,
+                                "shadowblur",
+                                &textures,
+                                TargetRef::Target(to),
+                                [x, yy, w, h],
+                                b,
+                                scene,
+                                anisotropy,
+                                &mut transient,
+                                &mut pre,
+                            ),
+                            _ => self.post.pass_in(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                game,
+                                "shadowblur",
+                                if y { "ShadowGaussianBlurY" } else { "ShadowGaussianBlurX" },
+                                "shadowblur",
+                                &textures,
+                                TargetRef::Target(to),
+                                None,
+                                [x, yy, w, h],
+                                super::post::Shape::Quad,
+                                scene,
+                                anisotropy,
+                                &mut pre,
+                            ),
+                        }
+                    }
                 }
             }
             let at = ops
@@ -1011,11 +1087,19 @@ impl FieldRenderer {
 /// What the advanced map's draw needs: the maps, their size, the light matrices in use, the atlas and the
 /// casting bodies.
 struct ShadowPlan {
-    maps: [TargetHandle; 5],
     size: u32,
+    cascades: Vec<ShadowCascade>,
+}
+
+/// One cascade's draw: its advanced map and blur temporary, its light matrices, its atlas rectangles with
+/// their boundary blends (mode 4), and the casting bodies.
+struct ShadowCascade {
+    map: TargetHandle,
+    temp: TargetHandle,
     light: super::shadow::LightFit,
     rects: Vec<[i32; 4]>,
     keys: Vec<usize>,
+    blends: Vec<Option<super::shadow::BlendMesh>>,
 }
 
 /// Values only characters take: their lights, colours and bones.
