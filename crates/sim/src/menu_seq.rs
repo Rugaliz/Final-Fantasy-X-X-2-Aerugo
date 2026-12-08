@@ -429,13 +429,8 @@ fn prim(
             out.push(UiCommand::Rect { a, b, image: None, fill: Fill::Columns });
         }
         6 => {
-            let part = word(next, 10);
-            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::error!(
-                    "GAP: menu scene images (TkMn2DrawStatusBG, part {part} and the others) are not drawn yet"
-                );
-            }
+            let (sx, sy, part) = (field(8), field(9), field(10));
+            status_image([x, y], [sx, sy], part, c0, out);
         }
         _ => {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -443,6 +438,47 @@ fn prim(
                 log::error!("GAP: menu scene pictures (TOBtlDrawChangeSeqAnm0) are not drawn");
             }
         }
+    }
+}
+
+/// TkMn2DrawStatusBG (8fe0b0): a status image `part` at a place, its pieces scaled by the key's percentages and
+/// all in its first colour. Parts 400–599 are pieces of the battle texture (texture 0x3f00, 256 × 256 texels:
+/// [`crate::traced_tables::STATUS_PARTS`]); each piece from the place moved by its offsets (× scale / 100 when
+/// the scale is not 100, truncated), mirrored on an axis whose flip is 1, its texels' corners (u, v) to
+/// (u + w − 1, v + h − 1). Parts 411, 412, 415, 419 and 507 draw nothing in the remaster; 413, 414, 417, 503 and
+/// 508 have their own draws (not ported yet); parts below 400 are the message window texture's.
+fn status_image(at: [i32; 2], scale: [i32; 2], part: i32, rgba: [u8; 4], out: &mut Vec<UiCommand>) {
+    use crate::ui2d::Image;
+    if matches!(part, 411 | 412 | 415 | 419 | 507) {
+        return;
+    }
+    if matches!(part, 413 | 414 | 417 | 503 | 508) || !(400..600).contains(&part) {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::error!(
+                "GAP: menu scene image part {part} (TkMn2DrawStatusBG's own draw: 413 / 414 / 417 / 503 / 508, or a message window part) is not drawn"
+            );
+        }
+        return;
+    }
+    let Some(pieces) = crate::traced_tables::STATUS_PARTS.get((part - 400) as usize) else { return };
+    let scaled = |v: i32, s: i32| if s == 100 { v } else { (f64::from(v) / 100.0 * f64::from(s)) as i32 };
+    for p in pieces.iter() {
+        let [u, v, ox, oy, w, h, fx, fy] = p.map(i32::from);
+        let (x0, x1) = (scaled(ox, scale[0]), scaled(ox + w, scale[0]));
+        let (y0, y1) = (scaled(oy, scale[1]), scaled(oy + h, scale[1]));
+        let (xa, xb) = if fx == 1 { (x1, x0) } else { (x0, x1) };
+        let (ya, yb) = if fy == 1 { (y1, y0) } else { (y0, y1) };
+        let texel = |t: i32| (f64::from(t) / 256.0) as f32;
+        let a = Corner { x: (at[0] + xa) as f32, y: (at[1] + ya) as f32, u: texel(u), v: texel(v), rgba };
+        let b = Corner {
+            x: (at[0] + xb) as f32,
+            y: (at[1] + yb) as f32,
+            u: (u + w - 1) as f32 / 256.0,
+            v: (v + h - 1) as f32 / 256.0,
+            rgba,
+        };
+        out.push(UiCommand::Rect { a, b, image: Some(Image::Battle), fill: Fill::Columns });
     }
 }
 
@@ -458,6 +494,25 @@ mod tests {
         assert_eq!(curve(0x1006, 3, 4), 0.75);
         assert_eq!(curve(0x2006, 2, 4), 0.75);
         assert_eq!(curve(0x3006, 2, 4), 0.25);
+    }
+
+    /// Part 416's four corner pieces: the place moved by each piece's offsets, mirrored where it flips, scaled.
+    #[test]
+    fn status_image_pieces_are_placed_flipped_and_scaled() {
+        let mut out = Vec::new();
+        status_image([100, 50], [100, 100], 416, [0x80; 4], &mut out);
+        assert_eq!(out.len(), 4);
+        let UiCommand::Rect { a, b, .. } = &out[1] else { panic!() };
+        // (104, 176, 0, 0, 24, 24, 1, 1): both axes mirrored.
+        assert_eq!((a.x, a.y, b.x, b.y), (124.0, 74.0, 100.0, 50.0));
+        assert_eq!((a.u, b.u), (104.0 / 256.0, 127.0 / 256.0));
+        let mut out = Vec::new();
+        status_image([0, 0], [200, 50], 420, [0x80; 4], &mut out);
+        let UiCommand::Rect { a, b, .. } = &out[0] else { panic!() };
+        assert_eq!((a.x, b.x, a.y, b.y), (0.0, 48.0, 0.0, 12.0));
+        let mut out = Vec::new();
+        status_image([0, 0], [100, 100], 411, [0x80; 4], &mut out);
+        assert!(out.is_empty());
     }
 
     /// The battle script's "bwakk" plays to its end over its tracks' keys and waits, and is held drawn after.
