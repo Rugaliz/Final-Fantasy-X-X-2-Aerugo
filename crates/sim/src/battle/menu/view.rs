@@ -388,8 +388,10 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
     for slot in m.status.rows.iter().flatten().map(|row| row.slot) {
         characters.push(character(b, slot));
     }
-    // Auto Battle leaves the command windows (8a49b0, 892590 from 89b360), the help (8936d0) and the target
-    // markers (89c870) undrawn while it presses for the player.
+    // Auto Battle leaves the command windows (8a49b0, 8a7520, the gil window 8a32b0), the marker over the
+    // character (892590 from 89b360), the turn list (8a0590), the help (8936d0) and the target markers (89c870)
+    // undrawn while it presses for the player. (8975a0 keeps the marker's slot then: the marker is drawn only with
+    // a menu open, which sets it again.)
     let auto = b.globals.auto_battle;
     let windows: Vec<WindowView> = if open && !auto {
         m.windows
@@ -420,7 +422,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         status: m.status.clone(),
         characters,
         slot: m.slot.filter(|_| open),
-        head: m.slot.filter(|_| open).map(|s| {
+        head: m.slot.filter(|_| open && !auto).map(|s| {
             let p = places::option_point(b, usize::from(s), 1);
             [p[0], p[1] - 2.0, p[2]]
         }),
@@ -432,7 +434,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
             .map(|s| (cursor_point(b, s as usize), s >= 0x14))
             .collect(),
         targets: if choosing { m.targets.chosen } else { 0 },
-        turn_list: open.then(|| m.turn_list.clone()),
+        turn_list: (open && !auto).then(|| m.turn_list.clone()),
         faces,
         help: m.help.clone().filter(|_| open && !auto),
         help_shown: super::help_shown(save),

@@ -8691,13 +8691,14 @@ mod tests {
     }
 }
 
-/// Auto Battle's readers in the battle code (886ba0, 891a30 … 8a87d0, 7871f0: [133d6e0]) are not ported: said
-/// once while it is on in a battle.
+/// Auto Battle's readers left: the Scan window's confirm (891a30; Scan, magic_0020 and its window 89bc80, is not
+/// ported) and the windows it leaves undrawn that are not drawn at all yet (the sensor window 893a30, the info
+/// line 895140, the info windows TOBtlDrawInfoWin). Said once while it is on in a battle.
 fn gap_once_auto_battle() {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log::error!(
-            "GAP: Auto Battle is on, but the battle code's readers of it are not ported (the battle is played as usual)"
+            "GAP: Auto Battle is on; the Scan window's forced confirm (891a30) is not ported (Scan is not either)"
         );
     }
 }

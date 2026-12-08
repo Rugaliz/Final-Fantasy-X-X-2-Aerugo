@@ -1709,8 +1709,17 @@ pub fn falls(
         }
     }
     super::overdrive::on_kill(b, save, attacker, target);
-    set_death(b, target, mode);
+    let fell = set_death(b, target, mode);
     super::setup::weak_state(b.records.get_mut(target), special);
+    // 7871f0: an aeon of the party falling (or the last of the three sisters) turns Auto Battle off (its tip
+    // 0x37d).
+    if fell && b.globals.auto_battle && b.records.get(target).u8_at(r::PARTY_FLAGS) == 0x11 {
+        let sisters_gone =
+            (0xf..0x12).contains(&target) && (0xf..0x12).all(|s| b.records.get(s).u32_at(0x5d0) == 0);
+        if (8..0xf).contains(&target) || sisters_gone {
+            b.globals.auto_battle_refused = true;
+        }
+    }
     true
 }
 
