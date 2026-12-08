@@ -2,7 +2,8 @@
 //! (TOBtlCtrlTidusLimitWindow), Auron's button sequence (890f70) and Lulu's stick rotations
 //! (TOBtlCtrlLuluLimitWindow), with their shared time limit (891ac0). Opened by TOBtlOpenLuluLimitWindow; each
 //! ends with 7b0470 (the count, the time left and the total). The windows' menu scenes ("btidu", "bauro",
-//! "blulu", "bgood"…) are taken as played at once, their sounds as played; drawing is the host's.
+//! "blulu", "bgood"…) play in the scene player (crate::menu_seq: started, waited on, stopped), drawn by the battle
+//! menu's draw (layers 0 and 1); the windows' own draws (TOBtlDraw*LimitWindow) are not ported yet.
 
 use super::Battle;
 use super::records::{self as r, Fields};
@@ -298,16 +299,60 @@ pub fn frame(b: &mut Battle, input: &WindowInput) {
     let Some(mut w) = b.commands.limit_window.take() else { return };
     let pal = matches!(b.language_type, Some(2..=5) | Some(18));
     tick_timer(&mut w.timer, pal, &mut b.random);
+    let tables = b.tables.clone();
+    let script = tables.as_ref().and_then(|t| t.menu_script.as_ref());
+    if let Some(s) = script {
+        b.scenes.get_or_insert_with(|| crate::menu_seq::Player::new(s));
+    }
+    let mut sc = Scenes { player: b.scenes.as_mut(), script, clicks: Vec::new() };
     let result = match w.kind {
-        Kind::Tidus => tidus(&mut w, input),
-        Kind::Auron => auron(&mut w, input),
-        Kind::Lulu => lulu(&mut w, input),
+        Kind::Tidus => tidus(&mut w, input, &mut sc),
+        Kind::Auron => auron(&mut w, input, &mut sc),
+        Kind::Lulu => lulu(&mut w, input, &mut sc),
     };
+    let clicks = std::mem::take(&mut sc.clicks);
+    for n in clicks {
+        b.menu.click(n);
+    }
     w.pressed_before = input.pressed;
     w.stick_before = input.stick;
-    match result {
-        Some((count, gained, base)) => super::overdrive::window_result(b, count, gained, base),
-        None => b.commands.limit_window = Some(w),
+    if let Some((count, gained, base)) = result {
+        super::overdrive::window_result(b, count, gained, base);
+    }
+    // The window runs on while its state is (Lulu's stops its scenes after its result).
+    if w.state != 0 {
+        b.commands.limit_window = Some(w);
+    }
+}
+
+/// The windows' scene calls on the battle script (menu file 2) and their clicks.
+struct Scenes<'a> {
+    player: Option<&'a mut crate::menu_seq::Player>,
+    script: Option<&'a aerugo_formats::menu_script::MenuScript>,
+    clicks: Vec<u32>,
+}
+
+impl Scenes<'_> {
+    /// TOSeqStartSceneDrawContinue (`held`) / 8af0d0.
+    fn start(&mut self, name: &str, held: bool) {
+        if let (Some(p), Some(s)) = (self.player.as_deref_mut(), self.script) {
+            p.start(s, name, held, false);
+        }
+    }
+    /// 8ae070: in a slot and played to its end.
+    fn played(&self, name: &str) -> bool {
+        let Some(p) = self.player.as_deref() else { return false };
+        p.slots
+            .iter()
+            .find(|s| s.name == name)
+            .and_then(|s| s.scene)
+            .is_some_and(|n| p.scenes.get(n).is_some_and(|sc| !sc.live))
+    }
+    /// 8af4f0.
+    fn stop(&mut self, name: &str) {
+        if let Some(p) = self.player.as_deref_mut() {
+            p.stop(name);
+        }
     }
 }
 
@@ -344,14 +389,18 @@ fn stop_timer(t: &mut Timer) {
 
 /// TOBtlCtrlTidusLimitWindow: the cursor runs back and forth along the bar; circle (this frame or the last)
 /// with the cursor in the zone succeeds, elsewhere sends the cursor back to the start; the time out fails.
-fn tidus(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+fn tidus(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f32, f32)> {
     match w.state {
         1 => {
             w.succeeded = false;
+            sc.start("btidu", true);
             w.state = 2;
         }
-        // The scene "btidu" plays.
-        2 => w.state = 3,
+        2 => {
+            if sc.played("btidu") {
+                w.state = 3;
+            }
+        }
         3 => {
             w.timer.mode = 1;
             w.state = 4;
@@ -370,6 +419,7 @@ fn tidus(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
                     w.state = 5;
                     return None;
                 }
+                sc.clicks.push(3);
                 w.speed = w.speed.abs();
                 w.cursor = w.bar_start;
                 w.speed
@@ -387,14 +437,24 @@ fn tidus(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
         5 => {
             stop_timer(&mut w.timer);
             w.succeeded = true;
+            sc.start("bgood", false);
+            sc.clicks.push(0x68);
             w.state = 6;
         }
-        // The scene "bgood" plays.
-        6 | 8 => w.state = 9,
+        6 => {
+            if sc.played("bgood") {
+                sc.stop("btidu");
+                w.state = 9;
+            }
+        }
         7 => {
             stop_timer(&mut w.timer);
             w.succeeded = false;
             w.state = 8;
+        }
+        8 => {
+            sc.stop("btidu");
+            w.state = 9;
         }
         9 => w.state = 10,
         10 => {
@@ -407,14 +467,19 @@ fn tidus(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
 }
 
 /// 890f70: Auron's buttons in their order before the time runs out; a wrong one starts it over.
-fn auron(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+fn auron(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f32, f32)> {
     match w.state {
         1 => {
             w.succeeded = false;
+            sc.start("bauro", true);
             w.state = 2;
         }
-        // The scenes "bauro", then "bauro2".
-        2 => w.state = 3,
+        2 => {
+            if sc.played("bauro") {
+                sc.start("bauro2", false);
+                w.state = 3;
+            }
+        }
         3 => {
             w.timer.mode = 1;
             w.state = 4;
@@ -430,6 +495,7 @@ fn auron(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
                 if w.sequence.get(w.entered) == Some(&pad) {
                     w.entered += 1;
                 } else {
+                    sc.clicks.push(0x69);
                     w.entered = 0;
                 }
                 if w.sequence.len() <= w.entered {
@@ -440,13 +506,26 @@ fn auron(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
         5 => {
             stop_timer(&mut w.timer);
             w.succeeded = true;
+            sc.start("bgood", false);
+            sc.clicks.push(0x68);
             w.state = 6;
         }
-        6 | 8 => w.state = 9,
+        6 => {
+            if sc.played("bgood") {
+                sc.stop("bauro");
+                sc.stop("bauro2");
+                w.state = 9;
+            }
+        }
         7 => {
             stop_timer(&mut w.timer);
             w.succeeded = false;
             w.state = 8;
+        }
+        8 => {
+            sc.stop("bauro");
+            sc.stop("bauro2");
+            w.state = 9;
         }
         9 => w.state = 10,
         10 => {
@@ -499,16 +578,23 @@ impl Window {
 /// TOBtlCtrlLuluLimitWindow: each full turn of the right stick through the four diagonals (either way) counts
 /// a rotation; without sticks, a left then right press counts half of one (reset after half a second without a
 /// diagonal); the rotations reach the spells by Lulu's thresholds until the time runs out.
-fn lulu(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
+fn lulu(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f32, f32)> {
     w.clock.0 = input.now;
     if w.clock.1 == 0.0 {
         w.clock.1 = input.now;
     }
     let elapsed = w.clock.0 - w.clock.1;
     match w.state {
-        1 => w.state = 2,
-        // The scenes "blulu", then "blulu2".
-        2 => w.state = 3,
+        1 => {
+            sc.start("blulu", true);
+            w.state = 2;
+        }
+        2 => {
+            if sc.played("blulu") {
+                sc.start("blulu2", false);
+                w.state = 3;
+            }
+        }
         3 => {
             start_timer(&mut w.timer);
             w.analog = input.analog;
@@ -577,7 +663,7 @@ fn lulu(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
                 };
                 let turned = |cw: bool| (0..4).all(|i| h[i + 1] == next(h[i], cw));
                 if turned(true) || turned(false) {
-                    log::trace!("battle: Fury's rotation (the scene \"bgoodl\")");
+                    sc.start("bgoodl", false);
                     w.rotate(false);
                 }
                 w.directions.copy_within(4..13, 0);
@@ -594,6 +680,13 @@ fn lulu(w: &mut Window, input: &WindowInput) -> Option<(i32, f32, f32)> {
             w.state = 7;
             return Some((i32::from(w.spells), 0.0, 0.0));
         }
+        7 => w.state = 8,
+        8 => {
+            sc.stop("blulu");
+            sc.stop("blulu2");
+            w.state = 9;
+        }
+        9 => w.state = 0,
         _ => {}
     }
     None
