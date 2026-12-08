@@ -574,25 +574,51 @@ impl Effect {
     }
 
     /// 10003690: every third frame a part 11 (0.02 · (1 + op_random(0.2))) at the ball, pitched and turned as the
-    /// flight, rolled at random; then three sparks of the sprite pool at the ball (±4), drifting (random 0.3 each
-    /// way, slowing by 2–3 % a frame), turned at random, (1 + op_random(0.2)) · 0.05 large, for 31 frames.
+    /// flight, rolled at random; then three sparks of the sprite pool (the shape at the group's second list
+    /// +0x1c) at the ball (±4), drifting (op_random(0.3) each way, slowed by (0.02 + op_random(0.01)) of it a
+    /// frame), turned at random, (1 + op_random(0.2)) · 0.05 large, for 31 frames. A full pool ends them.
     fn blitz_sparks(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let b = self.blitz(od);
         b.spark_left -= 1;
+        let at = b.ball_at;
         if b.spark_left == 0 {
-            let (at, turn) = (b.ball_at, b.flight_turn);
+            let turn = b.flight_turn;
             b.spark_left = 3;
             let scale = (self.blitz_random(h, 0.2) + 1.0) * 0.02;
-            let roll = self.blitz_random(h, std::f32::consts::PI);
             let p = self.start_sdk_part(h, 0xb, scale, 0, None::<Callback>);
             t.frame.parts.push(p);
             let k = t.frame.parts.len() - 1;
             t.frame.list_part(k);
+            let roll = self.blitz_random(h, std::f32::consts::PI);
             let p = &mut t.frame.parts[k];
             p.offset = at;
             p.turn = [turn[0], turn[1], roll];
         }
-        log::error!("GAP: Blitz Ace: the flight's sparks (the sprite pool 10006160) are not drawn");
+        let shape = self.space.u32(self.env.lists[1] + 0x1c);
+        let Some(mut pool) = od.sprites.take() else { return };
+        for _ in 0..3 {
+            let Some(i) = pool.take() else { break };
+            let mut r = [0.0f32; 11];
+            for (n, x) in
+                [4.0, 4.0, 4.0, 0.3, 0.3, 0.3, std::f32::consts::PI, 0.01, 0.01, 0.01, 0.2].iter().enumerate()
+            {
+                r[n] = self.blitz_random(h, *x);
+            }
+            let s = &mut pool.sprites[i];
+            s.frame = -1;
+            s.shape = shape;
+            s.animating = true;
+            s.frame_time = 0x200;
+            s.position = [at[0] + r[0], at[1] + r[1], at[2] + r[2], at[3]];
+            s.velocity = [r[3], r[4], r[5]];
+            s.angle = r[6];
+            s.acceleration = [-((r[7] + 0.02) * r[3]), -((r[8] + 0.02) * r[4]), -((r[9] + 0.02) * r[5])];
+            s.damping = 1.0;
+            s.life = 0x1f;
+            s.delay = 0;
+            s.scale = (r[10] + 1.0) * 0.05;
+        }
+        od.sprites = Some(pool);
     }
 
     /// 100024d0 (no partner): the kick from (0, −17, 100) along a turn of the facing + 3π/4 to the actor's place
@@ -734,7 +760,7 @@ impl Effect {
         }
         api.set_camera_buf(0, partner.max(-1));
         od.blitz = Some(Box::new(b));
-        od.sprites = Some(super::timeline::SpritePool::with_size(0x40));
+        od.sprites = Some(super::timeline::SpritePool::with_size(0x100));
         t.frame.tasks.add(1, Job::Timeline);
         t.frame.tasks.add(0, Job::Sprites);
         t.frame.tasks.add(2, Job::OverdriveParts);
