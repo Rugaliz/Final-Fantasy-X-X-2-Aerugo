@@ -451,6 +451,7 @@ impl FieldRenderer {
                 ops.splice(0..0, clears);
                 match maps {
                     Some(t) => {
+                        let mut second_lvp = Mat4::ZERO;
                         let (lvp, chr_y) = match mode.mode {
                             2 | 3 => {
                                 self.register_casters(vfs, renderer, actors, size);
@@ -488,14 +489,30 @@ impl FieldRenderer {
                                 (chosen.light_view_projection, casters.main_chr_y())
                             }
                             4 => {
+                                // The two cascades' light matrices (6cebd0 mode 4; the fixed box's centre is the
+                                // manager's +0x4058 / +0x405c, 0 from the map's set-up).
+                                let fits = super::shadow::light_fit_two(
+                                    scene.view,
+                                    scene.projection,
+                                    scene.near,
+                                    mode.light,
+                                    mode.near,
+                                    mode.far,
+                                    mode.fixed_box.then_some((0, 0)),
+                                );
+                                second_lvp = fits[1].light_view_projection;
                                 if self.reported.insert("shadow mode 4".into()) {
-                                    log::error!("GAP: the two-cascade shadow fit (mode 4) is not ported");
+                                    log::error!(
+                                        "GAP: the two-cascade shadow maps' draw (casters per cascade, the boundary \
+                                         blend 6d12f0 / 6d1530 with ShadowGaussianBlurY_Adv) is not ported: the \
+                                         maps stay clear"
+                                    );
                                 }
-                                (Mat4::ZERO, 0.0)
+                                (fits[0].light_view_projection, 0.0)
                             }
                             _ => (Mat4::ZERO, 0.0),
                         };
-                        Some(super::shadow::Receivers::new(t, mode.mode, size, [lvp, Mat4::ZERO], chr_y))
+                        Some(super::shadow::Receivers::new(t, mode.mode, size, [lvp, second_lvp], chr_y))
                     }
                     None => None,
                 }

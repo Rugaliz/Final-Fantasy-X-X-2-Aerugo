@@ -349,6 +349,70 @@ pub fn light_fit(view: Mat4, projection: Mat4, camera_near: f32, near: f32, far:
     LightFit { view: light_view, projection, light_view_projection: bias * projection * light_view }
 }
 
+/// 5744a0: a 4-vector over its length (the sum of its four squares).
+fn normalized4(v: glam::Vec4) -> glam::Vec4 {
+    let sum = v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w;
+    v * (1.0 / sum.sqrt())
+}
+
+/// The light fit of the two-cascade mode (6cebd0 with mode 4): the light is the map's direction (+0x4020,
+/// normalized); with X the camera's first axis, the light's world turn has the columns (X × L) × L, X × L and L
+/// and the light view is its inverse (no place). The camera stands in for the view at its place on the ground
+/// plane: its X axis, the up axis, its forward axis flattened (y 0, normalized) and its place with y 0. Each
+/// cascade's frustum corners (at `camera_near + near[i]` and `camera_near + far[i]`, from the projection's x and
+/// y scales) through light view × that give the box (± 0.01) of an orthographic projection with depth −1000 to
+/// 1000 — the first cascade's a fixed 300-wide box around `fixed` when the map gives one. Checked against the
+/// original's own run (re/tools/emu/shadow_fit4.py).
+pub fn light_fit_two(
+    view: Mat4,
+    projection: Mat4,
+    camera_near: f32,
+    light: [f32; 4],
+    near: [f32; 2],
+    far: [f32; 2],
+    fixed: Option<(i32, i32)>,
+) -> [LightFit; 2] {
+    use glam::{Vec3, Vec4};
+    let world = view.inverse();
+    let x = world.x_axis;
+    let l = normalized4(Vec4::from(light)).truncate();
+    let across = x.truncate().cross(l);
+    let up = across.cross(l);
+    let turn = Mat4::from_cols(up.extend(0.0), across.extend(0.0), l.extend(0.0), Vec4::W);
+    let light_view = turn.inverse();
+    let z = world.z_axis;
+    let forward = normalized4(Vec4::new(z.x, 0.0, z.z, z.w));
+    let place = world.w_axis;
+    let ground = Mat4::from_cols(x, Vec4::Y, forward, Vec4::new(place.x, 0.0, place.z, 1.0));
+    let to_light = light_view * ground;
+    let (px, py) = (projection.x_axis.x, projection.y_axis.y);
+    let (ix, iy) = (if px == 0.0 { 0.0 } else { 1.0 / px }, if py == 0.0 { 0.0 } else { 1.0 / py });
+    let bias = Mat4::from_cols_array(&[
+        0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5, 1.0,
+    ]);
+    std::array::from_fn(|i| {
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(-f32::MAX);
+        for d in [near[i] + camera_near, far[i] + camera_near] {
+            let (a, b) = (d * ix, d * iy);
+            for (cx, cy) in [(-a, -b), (a, -b), (a, b), (-a, b)] {
+                let p = to_light.transform_point3(Vec3::new(cx, cy, -d));
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+        let (lo, hi) = (lo - 0.01, hi + 0.01);
+        let box_ = match fixed {
+            Some((cx, cz)) if i == 0 => {
+                [(cx - 0x96) as f32, (cx + 0x96) as f32, (cz - 0x96) as f32, (cz + 0x96) as f32]
+            }
+            _ => [lo.x, hi.x, lo.y, hi.y],
+        };
+        let projection = ortho(box_[0], box_[1], box_[2], box_[3], -1000.0, 1000.0);
+        LightFit { view: light_view, projection, light_view_projection: bias * projection * light_view }
+    })
+}
+
 /// A mesh instance of a casting character: its world, and its local bounds (minimum corner and size).
 #[derive(Debug, Clone, Copy)]
 pub struct CasterInstance {
@@ -770,5 +834,406 @@ impl Casters {
         }
         merge_all(&mut rects, 0);
         rects
+    }
+}
+
+#[cfg(test)]
+mod two_cascade_tests {
+    use super::*;
+
+    struct Case {
+        world: [f32; 12],
+        projection: [f32; 16],
+        near: f32,
+        light: [f32; 4],
+        nears: [f32; 2],
+        fars: [f32; 2],
+        fixed: Option<(i32, i32)>,
+        raw: [[f32; 16]; 2],
+        lvp: [[f32; 16]; 2],
+    }
+
+    /// The original's results (re/tools/emu/shadow_fit4.py; work/decomp/shadow4/fit4_reference.jsonl): a
+    /// plain camera, a turned one, and the sea map's tilted light with the fixed box.
+    #[test]
+    fn the_two_cascade_fit_matches_the_original() {
+        let cases = [
+            Case {
+                world: [
+                    -5.8710802e-02,
+                    9.8006658e-01,
+                    -1.8979606e-01,
+                    9.5533649e-01,
+                    2.8962948e-01,
+                    1.9866933e-01,
+                    9.3629336e-01,
+                    0.0000000e+00,
+                    1.0000000e+01,
+                    -4.0000000e+01,
+                    2.5000000e+01,
+                    -2.9552021e-01,
+                ],
+                projection: [
+                    1.3304376e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    2.3652224e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -1.0002000e+00,
+                    -1.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -1.0002000e+00,
+                    0.0000000e+00,
+                ],
+                near: 1.0000000e+00,
+                light: [0.0000000e+00, -1.0000000e+00, 0.0000000e+00, 0.0000000e+00],
+                nears: [-1.0000000e+01, 1.7000000e+02],
+                fars: [1.9000000e+02, 5.7000000e+02],
+                fixed: None,
+                raw: [
+                    [
+                        -6.6540684e-03,
+                        -2.9549068e-03,
+                        -0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.0000000e-03,
+                        0.0000000e+00,
+                        2.0583447e-03,
+                        -9.5524099e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.5082068e-02,
+                        -6.4154965e-01,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                    [
+                        -2.2258947e-03,
+                        -1.4775272e-03,
+                        -0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.0000000e-03,
+                        0.0000000e+00,
+                        6.8854995e-04,
+                        -4.7764434e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0453050e-03,
+                        -1.7207208e+00,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                ],
+                lvp: [
+                    [
+                        -3.3270342e-03,
+                        -1.4774534e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0000002e-04,
+                        0.0000000e+00,
+                        1.0291723e-03,
+                        -4.7762049e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0754106e-01,
+                        1.7922518e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                    [
+                        -1.1129474e-03,
+                        -7.3876360e-04,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0000002e-04,
+                        0.0000000e+00,
+                        3.4427497e-04,
+                        -2.3882217e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0252265e-01,
+                        -3.6036038e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                ],
+            },
+            Case {
+                world: [
+                    3.7546632e-01,
+                    9.0044710e-01,
+                    2.1959066e-01,
+                    -5.0484610e-01,
+                    -7.7727437e-01,
+                    4.3496553e-01,
+                    -4.5458721e-01,
+                    0.0000000e+00,
+                    -1.2000000e+02,
+                    -1.5000000e+01,
+                    3.0000000e+02,
+                    8.6320937e-01,
+                ],
+                projection: [
+                    1.3304376e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    2.3652224e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -1.0001000e+00,
+                    -1.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -5.0005001e-01,
+                    0.0000000e+00,
+                ],
+                near: 5.0000000e-01,
+                light: [0.0000000e+00, -1.0000000e+00, 0.0000000e+00, 0.0000000e+00],
+                nears: [-1.0000000e+01, 1.7000000e+02],
+                fars: [1.9000000e+02, 5.7000000e+02],
+                fixed: None,
+                raw: [
+                    [
+                        3.5255612e-03,
+                        8.6312313e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.0000000e-03,
+                        0.0000000e+00,
+                        -6.0281688e-03,
+                        5.0479565e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        2.2315180e+00,
+                        -1.3835489e+00,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                    [
+                        1.1773017e-03,
+                        4.3158303e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.0000000e-03,
+                        0.0000000e+00,
+                        -2.0130053e-03,
+                        2.5241040e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        7.4517781e-01,
+                        -2.0917389e+00,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                ],
+                lvp: [
+                    [
+                        1.7627806e-03,
+                        4.3156156e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0000002e-04,
+                        0.0000000e+00,
+                        -3.0140844e-03,
+                        2.5239782e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        1.6157590e+00,
+                        -1.9177443e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                    [
+                        5.8865087e-04,
+                        2.1579152e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        5.0000002e-04,
+                        0.0000000e+00,
+                        -1.0065027e-03,
+                        1.2620520e-03,
+                        0.0000000e+00,
+                        0.0000000e+00,
+                        8.7258887e-01,
+                        -5.4586947e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                ],
+            },
+            Case {
+                world: [
+                    -7.8202202e-02,
+                    9.9500417e-01,
+                    -6.2057447e-02,
+                    6.2160997e-01,
+                    7.7941354e-01,
+                    9.9833417e-02,
+                    6.1850451e-01,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -2.0000000e+01,
+                    0.0000000e+00,
+                    -7.8332691e-01,
+                ],
+                projection: [
+                    1.3304376e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    2.3652224e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -1.0002000e+00,
+                    -1.0000000e+00,
+                    0.0000000e+00,
+                    0.0000000e+00,
+                    -1.0002000e+00,
+                    0.0000000e+00,
+                ],
+                near: 1.0000000e+00,
+                light: [0.0000000e+00, -1.0000000e+00, -1.7320000e+00, 0.0000000e+00],
+                nears: [1.0000000e+01, 2.0000000e+03],
+                fars: [3.1000000e+02, 3.0000000e+03],
+                fixed: Some((40, -30)),
+                raw: [
+                    [
+                        -7.6769544e-03,
+                        -4.8371954e-03,
+                        -8.4684837e-12,
+                        0.0000000e+00,
+                        -4.1891034e-03,
+                        6.6483887e-03,
+                        5.0001097e-04,
+                        0.0000000e+00,
+                        2.4186510e-03,
+                        -3.8385619e-03,
+                        8.6601899e-04,
+                        0.0000000e+00,
+                        -2.6666668e-01,
+                        2.0000000e-01,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                    [
+                        -3.7719277e-04,
+                        -4.7809200e-04,
+                        -8.4684837e-12,
+                        0.0000000e+00,
+                        -2.0582376e-04,
+                        6.5710419e-04,
+                        5.0001097e-04,
+                        0.0000000e+00,
+                        1.1883589e-04,
+                        -3.7939043e-04,
+                        8.6601899e-04,
+                        0.0000000e+00,
+                        -6.6500854e-01,
+                        -1.6653577e+00,
+                        0.0000000e+00,
+                        1.0000000e+00,
+                    ],
+                ],
+                lvp: [
+                    [
+                        -3.8384772e-03,
+                        -2.4185977e-03,
+                        -4.2342419e-12,
+                        0.0000000e+00,
+                        -2.0945517e-03,
+                        3.3241943e-03,
+                        2.5000548e-04,
+                        0.0000000e+00,
+                        1.2093255e-03,
+                        -1.9192810e-03,
+                        4.3300950e-04,
+                        0.0000000e+00,
+                        3.6666667e-01,
+                        6.0000002e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                    [
+                        -1.8859639e-04,
+                        -2.3904600e-04,
+                        -4.2342419e-12,
+                        0.0000000e+00,
+                        -1.0291188e-04,
+                        3.2855209e-04,
+                        2.5000548e-04,
+                        0.0000000e+00,
+                        5.9417944e-05,
+                        -1.8969522e-04,
+                        4.3300950e-04,
+                        0.0000000e+00,
+                        1.6749573e-01,
+                        -3.3267885e-01,
+                        5.0000000e-01,
+                        1.0000000e+00,
+                    ],
+                ],
+            },
+        ];
+        for (n, c) in cases.iter().enumerate() {
+            let w = c.world;
+            let world = Mat4::from_cols_array(&[
+                w[3], w[7], w[11], 0.0, w[0], w[1], w[2], 0.0, w[4], w[5], w[6], 0.0, w[8], w[9], w[10], 1.0,
+            ]);
+            let fits = light_fit_two(
+                world.inverse(),
+                Mat4::from_cols_array(&c.projection),
+                c.near,
+                c.light,
+                c.nears,
+                c.fars,
+                c.fixed,
+            );
+            for i in 0..2 {
+                for (got, want, what) in [
+                    (fits[i].raw().to_cols_array(), c.raw[i], "light view-projection"),
+                    (fits[i].light_view_projection.to_cols_array(), c.lvp[i], "biased"),
+                ] {
+                    for k in 0..16 {
+                        let tol = 1e-4 * want[k].abs().max(1e-2);
+                        assert!(
+                            (got[k] - want[k]).abs() <= tol,
+                            "case {n} cascade {i} {what} [{k}]: {} against the original's {}",
+                            got[k],
+                            want[k]
+                        );
+                    }
+                }
+            }
+        }
     }
 }
