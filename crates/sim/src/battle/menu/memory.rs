@@ -6,6 +6,7 @@ use super::{Battle, command};
 /// One remembered window.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Kept {
+    /// The window's targets byte (+0x52): it was a targets window.
     targets_window: bool,
     chosen: usize,
     cursors: [i16; 4],
@@ -87,6 +88,13 @@ pub(super) fn recall(b: &mut Battle, slot: u8) {
                     }
                 }
                 w.cursor = at;
+                // 899ac0 also gives the window the kept record's targets byte (+0x52); the same command opens the
+                // same kind of window, so it stays a list window.
+                if k.targets_window {
+                    log::error!(
+                        "GAP: a list window recalled from a kept targets window (899ac0 turns it into one): not ported"
+                    );
+                }
             }
             None => {
                 w.top = 0;
