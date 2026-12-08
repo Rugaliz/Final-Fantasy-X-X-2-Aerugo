@@ -54,7 +54,7 @@ pub struct Player {
 }
 
 /// TOMakePktSeqPrimFunc: the key's point by its frames left over all (the key word's bits 12–14 pick the curve:
-/// 2 eased out, 3 eased in, 4 by a cosine; frames 0: 1).
+/// 2 eased out, 3 eased in, 4 by a cosine of (1 − t) · π; frames 0: 1).
 fn curve(op: u16, left: u16, frames: i16) -> f32 {
     let t = f32::from(left) / f32::from(frames);
     if frames == 0 {
@@ -63,14 +63,12 @@ fn curve(op: u16, left: u16, frames: i16) -> f32 {
     match op & 0x7000 {
         0x2000 => 1.0 - (1.0 - t) * (1.0 - t),
         0x3000 => t * t,
+        // The angle (1 − t) · π, kept in [0, π]; (cos + 1) / 2.
         0x4000 => {
-            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::error!(
-                    "GAP: a menu scene key's cosine curve (TOMakePktSeqPrimFunc 0x4000): its angle is not traced"
-                );
-            }
-            t
+            let angle = (f64::from(1.0 - t) * f64::from(std::f32::consts::PI)) as f32;
+            let angle = angle.clamp(0.0, std::f32::consts::PI);
+            let c = f64::from(angle).cos() as f32;
+            ((f64::from(c + 1.0)) * 0.5) as f32
         }
         _ => t,
     }
