@@ -38,9 +38,13 @@ const NO_TURBO_EVENTS: [i32; 3] = [0x3e, 0x163, 0x181];
 const NO_TURBO_EVENT_STORY: (i32, std::ops::RangeInclusive<u16>) = (0x118, 0x71c..=0x721);
 /// The events where the features are reset and left alone (657140: the title's and the ending's).
 const RESET_EVENTS: [i32; 3] = [0x17, 0x15c, 0x15d];
-/// The magic files a battle plays without Turbo (6f6ff0).
+/// The magic files a battle plays without Turbo (6f6ff0; not while the battle menu is up: [23cc08c] and the
+/// command window shown, [c58ef8] 1 through 89b590).
 fn turbo_free_magic(id: u32) -> bool {
-    matches!(id, 0x15b | 0x186..=0x18d | 0x19b..=0x19e | 0x1a9 | 0x1bf..=0x1c2 | 0x1eb..=0x1ef | 500 | 0x2b9 | 0x2ba)
+    matches!(
+        id,
+        0x15b | 0x186..=0x18d | 0x19b..=0x19e | 0x1a9 | 0x1b7..=0x1bd | 0x1bf..=0x1c2 | 0x1eb..=0x1ef | 500 | 0x2b9 | 0x2ba
+    )
 }
 
 /// The tips' LocKit lines.
@@ -68,6 +72,8 @@ pub struct Game {
     pub battle: bool,
     pub battle_id: u32,
     pub battle_magic: Option<u32>,
+    /// The battle menu is up with its command window shown ([23cc08c], [c58ef8] 1).
+    pub battle_menu: bool,
     /// The player has control (the system block's +0 bit 1: 822460).
     pub player_control: bool,
     /// A movie plays ([112a008]), the save / load screen is up ([ce7310]), a menu runs ([1340824]), the Sphere
@@ -301,7 +307,7 @@ impl SpecialFeatures {
                 && !in_battle
                 && NO_TURBO_EVENT_STORY.1.contains(&game.story)));
         let may = (game.player_control || in_battle) && !game.movie && event_free;
-        let magic = in_battle && game.battle_magic.is_some_and(turbo_free_magic);
+        let magic = in_battle && game.battle_magic.is_some_and(turbo_free_magic) && !game.battle_menu;
         if !magic
             && may
             && !game.overdrive_input

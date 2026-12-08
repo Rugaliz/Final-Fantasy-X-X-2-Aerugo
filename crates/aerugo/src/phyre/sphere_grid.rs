@@ -332,12 +332,7 @@ impl GridRenderer {
                     if programs.pass_count(vfs, &cluster, pass) == 0 {
                         continue;
                     }
-                    let key = ProgramKey {
-                        cluster,
-                        pass: pass.into(),
-                        shader: 0,
-                        index: 0,
-                    };
+                    let key = ProgramKey { cluster, pass: pass.into(), shader: 0, index: 0 };
                     if let Some(d) = self.one(vfs, renderer, programs, &key, mesh, matrices, size, frame) {
                         frame.ops.push(GameOp::Draw(Box::new(d)));
                     }

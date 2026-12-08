@@ -388,7 +388,10 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
     for slot in m.status.rows.iter().flatten().map(|row| row.slot) {
         characters.push(character(b, slot));
     }
-    let windows: Vec<WindowView> = if open {
+    // Auto Battle leaves the command windows (8a49b0, 892590 from 89b360), the help (8936d0) and the target
+    // markers (89c870) undrawn while it presses for the player.
+    let auto = b.globals.auto_battle;
+    let windows: Vec<WindowView> = if open && !auto {
         m.windows
             .iter()
             .filter(|w| {
@@ -409,7 +412,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
             }
         }
     }
-    let choosing = open && m.choosing_targets();
+    let choosing = open && !auto && m.choosing_targets();
     let script = b.tables.as_ref().and_then(|t| t.menu_script.as_ref());
     MenuView {
         clock: m.clock,
@@ -431,7 +434,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         targets: if choosing { m.targets.chosen } else { 0 },
         turn_list: open.then(|| m.turn_list.clone()),
         faces,
-        help: m.help.clone().filter(|_| open),
+        help: m.help.clone().filter(|_| open && !auto),
         help_shown: super::help_shown(save),
         gil: m.gil,
         gil_texts: [0x3014, 0x3015]

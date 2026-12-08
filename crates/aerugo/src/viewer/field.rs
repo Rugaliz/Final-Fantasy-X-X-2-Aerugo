@@ -1079,10 +1079,26 @@ impl FieldView {
                 event: i32::from(e.state.scene.unwrap_or(0)),
                 story: image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
                 battle: e.state.battle.as_ref().is_some_and(|b| b.1),
-                // (7816b0's battle id and the magic file a battle plays are not taken yet: the Auto Battle
-                // check's held battles and Turbo's magic exceptions see none.)
-                battle_id: 0,
-                battle_magic: None,
+                // 7816b0: the area record's first word << 16 + the formation's id byte ([112a9fc]: the group's
+                // +5 + 2 · formation); the magic file a battle plays ([c64ca0] while loaded).
+                battle_id: e
+                    .state
+                    .battle
+                    .as_ref()
+                    .filter(|b| b.1)
+                    .and_then(|(b, _)| {
+                        let table = e.state.encounters.as_ref()?;
+                        let area = table.areas.get(b.area)?;
+                        Some((u32::from(area.id) << 16) + u32::from(b.formation_id))
+                    })
+                    .unwrap_or(0),
+                battle_magic: e
+                    .state
+                    .battle_state
+                    .as_ref()
+                    .and_then(|b| b.magic_file)
+                    .and_then(|m| u32::try_from(m).ok()),
+                battle_menu: e.state.battle_state.as_ref().is_some_and(|b| b.menu.slot.is_some()),
                 player_control: e.state.user_control,
                 movie: e.state.movie.as_ref().is_some_and(|m| m.playing),
                 save_screen: self.save_screen.is_some(),

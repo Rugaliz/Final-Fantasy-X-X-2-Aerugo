@@ -293,11 +293,10 @@ fn control(b: &mut Battle, save: &mut [u8], index: usize) {
             WindowKind::Main => None,
             WindowKind::Overdrive => Some(pad::RIGHT),
             WindowKind::Side => Some(pad::LEFT),
-            WindowKind::Gil => {
-                log::error!(
-                    "GAP: Auto Battle in the gil window: 8a87d0's case [23cc088] 0xe (pay 1) is not told apart"
-                );
-                Some(pad::CANCEL)
+            // (8a87d0: Yojimbo, slot 0xe, is paid 1 gil; the other gil windows are left.)
+            WindowKind::Gil if b.menu.windows[index].slot == 0xe => {
+                b.menu.gil.amount = 1;
+                Some(pad::CONFIRM)
             }
             _ => Some(pad::CANCEL),
         };
