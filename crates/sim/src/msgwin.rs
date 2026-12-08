@@ -1005,13 +1005,13 @@ mod tests {
             (20.0, common(105.199_996_948_242_19, 67.866_668_701_171_88)),
             (40.0, common(104.0, 69.866_668_701_171_88)),
         ] {
-            let (mut x, mut y) = (100.0f32, 300.0f32);
+            let mut y = 300.0f32;
             for (k, &(ex, ey)) in expect.iter().enumerate() {
                 let line = k + 1;
                 if line > 1 {
                     y += LINE;
                 }
-                x = 100.0;
+                let mut x = 100.0f32;
                 blitz_macro_place(&mut x, &mut y, line, width);
                 assert_eq!((x, y), (ex, ey), "width {width} line {line}");
             }

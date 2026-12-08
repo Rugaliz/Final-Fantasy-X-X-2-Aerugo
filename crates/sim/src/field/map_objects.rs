@@ -24,6 +24,18 @@ pub struct Key {
     pub end: [f32; 4],
 }
 
+/// A key of a type-8 track (0x20 bytes; 914180 / yiKeyFrame_main kind 5): held for twice its duration, it turns the
+/// display object to its angles and moves it by its offset from where the object stands (+0x687ec).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepKey {
+    /// +4: half its length in ticks.
+    pub duration: u32,
+    /// +8: the rotation's angles.
+    pub rotation: [f32; 3],
+    /// +0x14: added to the object's place.
+    pub offset: [f32; 3],
+}
+
 /// A display object (a movable map part): where it rests, its rotation order and the tracks map setup attaches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayObject {
@@ -47,8 +59,10 @@ pub struct TextureSlot {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MapObjects {
     pub objects: Vec<DisplayObject>,
-    /// Keyframe tracks by index (type-8 tracks, which the original keeps apart, are not read: a GAP at load).
+    /// Keyframe tracks by index (type 5), and the type-8 tracks the original keeps in a table of their own
+    /// (+0x9d5c4) under the same index count.
     pub tracks: Vec<Option<Vec<Key>>>,
+    pub step_tracks: Vec<Option<Vec<StepKey>>>,
     pub texture_slots: Vec<TextureSlot>,
 }
 
@@ -78,6 +92,15 @@ fn key_at(d: &[u8], at: usize) -> Option<Key> {
         tangent_end: vec4_at(d, at + 0x20)?,
         start: vec4_at(d, at + 0x30)?,
         end: vec4_at(d, at + 0x40)?,
+    })
+}
+
+fn step_key_at(d: &[u8], at: usize) -> Option<StepKey> {
+    let f = |o: usize| u32_at(d, at + o).map(f32::from_bits);
+    Some(StepKey {
+        duration: u32_at(d, at + 4)?,
+        rotation: [f(8)?, f(0xc)?, f(0x10)?],
+        offset: [f(0x14)?, f(0x18)?, f(0x1c)?],
     })
 }
 
@@ -127,9 +150,11 @@ impl MapObjects {
                         m.tracks[index] =
                             Some((0..keys).map(|k| key_at(vpa, body + 0x80 * k)).collect::<Option<_>>()?);
                     } else {
-                        log::error!(
-                            "GAP: map object track {index} is type 8 (0x20-byte keys, 914180): not read, so it \
-                             does not play"
+                        if m.step_tracks.len() <= index {
+                            m.step_tracks.resize(index + 1, None);
+                        }
+                        m.step_tracks[index] = Some(
+                            (0..keys).map(|k| step_key_at(vpa, body + 0x20 * k)).collect::<Option<_>>()?,
                         );
                     }
                 }
@@ -167,6 +192,10 @@ impl MapObjects {
     fn track(&self, index: usize) -> Option<&[Key]> {
         self.tracks.get(index)?.as_deref().filter(|k| !k.is_empty())
     }
+
+    fn step_track(&self, index: usize) -> Option<&[StepKey]> {
+        self.step_tracks.get(index)?.as_deref()
+    }
 }
 
 /// One of the 64 keyframe slots.
@@ -201,6 +230,9 @@ pub struct Keyframes {
     count: u32,
     /// Per display object.
     pub poses: Vec<ObjectPose>,
+    /// Per display object, where it stands (+0x687ec: its rest place until a position track or a binding moves
+    /// it); a type-8 track's offset is from here.
+    places: Vec<Option<[f32; 4]>>,
     /// Per texture animation slot: the frame the keyframes last picked.
     pub texture_frames: Vec<Option<u32>>,
     /// The slots whose frame the keyframes set on the last update (passed on to the remaster's animations).
@@ -217,6 +249,7 @@ impl Keyframes {
             slots: vec![Slot::default(); SLOTS],
             count: 0,
             poses: vec![ObjectPose::default(); objects.objects.len()],
+            places: vec![None; objects.objects.len()],
             texture_frames: vec![None; objects.texture_slots.len()],
             texture_frames_set: vec![false; objects.texture_slots.len()],
             texture_frames_pending: vec![false; objects.texture_slots.len()],
@@ -252,6 +285,7 @@ impl Keyframes {
             let bound = if kind == 4 { o.group == id } else { i == usize::from(id) };
             if bound && let Some(pose) = self.poses.get_mut(i) {
                 pose.position = Some(position);
+                self.places[i] = Some(position);
                 pose.rotation = Some((rotation, o.rotation_order));
             }
         }
@@ -318,12 +352,16 @@ impl Keyframes {
         once: u16,
         clock: u32,
     ) {
-        let Some(keys) = objects.track(track) else { return };
+        // yiAttachAnimDObj (9144a0): a type-5 track, else a type-8 one (kind 5).
+        let kind = match (objects.track(track), objects.step_track(track)) {
+            (Some(keys), _) => keys[0].kind as u16,
+            (None, Some(_)) => 5,
+            (None, None) => return,
+        };
         if target >= objects.objects.len() {
             return;
         }
         let Some(i) = self.free_slot() else { return };
-        let kind = keys[0].kind as u16;
         self.detach(target, kind);
         self.slots[i] = Slot {
             active: true,
@@ -334,7 +372,7 @@ impl Keyframes {
             key: 0,
             start: clock,
             now: clock,
-            current: Some(0),
+            current: (kind != 5).then_some(0),
         };
         self.count += 1;
     }
@@ -396,6 +434,7 @@ impl Keyframes {
                     let mut p = vec4(k, t);
                     p[3] = 1.0;
                     self.poses[target].position = Some(p);
+                    self.places[target] = Some(p);
                     self.advance(objects, i, clock);
                 }
                 (1, Some(k)) if target < self.poses.len() => {
@@ -418,7 +457,53 @@ impl Keyframes {
                     }
                     self.advance(objects, i, clock);
                 }
+                (5, _) if target < self.poses.len() => {
+                    if let Some(k) =
+                        objects.step_track(usize::from(s.track)).and_then(|t| t.get(usize::from(s.key)))
+                    {
+                        let o = &objects.objects[target];
+                        let [x, y, z] = k.rotation;
+                        self.poses[target].rotation = Some(([x, y, z, 1.0], o.rotation_order));
+                        let base = self.places[target].unwrap_or(o.position);
+                        let [dx, dy, dz] = k.offset;
+                        self.poses[target].position = Some([base[0] + dx, base[1] + dy, base[2] + dz, 1.0]);
+                    }
+                    self.step(objects, i, clock);
+                }
                 _ => {}
+            }
+        }
+    }
+
+    /// 914180: a type-8 slot on to `clock`. Each key holds for twice its duration; the keys passed this frame are
+    /// all timed by the key it stood at (the original reads that key's duration throughout); past the last the
+    /// slot frees when played once, else starts over.
+    fn step(&mut self, objects: &MapObjects, i: usize, clock: u32) {
+        let keys = objects.step_track(usize::from(self.slots[i].track)).unwrap_or(&[]);
+        let s = &mut self.slots[i];
+        if clock < s.start {
+            s.start = clock;
+        }
+        let Some(key) = keys.get(usize::from(s.key)) else { return };
+        let length = key.duration.wrapping_mul(2);
+        s.now = clock;
+        if clock < s.start.wrapping_add(length) {
+            return;
+        }
+        loop {
+            s.key += 1;
+            if usize::from(s.key) >= keys.len() {
+                if s.once != 0 {
+                    *s = Slot { start: clock, now: clock, ..Slot::default() };
+                    self.count = self.count.wrapping_sub(1);
+                    return;
+                }
+                s.key = 0;
+            }
+            s.start = s.start.wrapping_add(length);
+            s.now = clock;
+            if clock < s.start.wrapping_add(length) {
+                return;
             }
         }
     }
@@ -542,6 +627,7 @@ mod tests {
         MapObjects {
             objects: Vec::new(),
             tracks: vec![Some((0..3).map(|i| key(5, 3, i as f32)).collect())],
+            step_tracks: Vec::new(),
             texture_slots: vec![TextureSlot { frames: vec!["a".into(); 3], tracks: vec![0] }],
         }
     }
@@ -607,5 +693,36 @@ mod tests {
         }
         assert_eq!(k.count, 0);
         assert!(k.slots.iter().all(|s| !s.active));
+    }
+
+    #[test]
+    fn type_8_tracks_step_the_object_by_offsets() {
+        let objects = MapObjects {
+            objects: vec![DisplayObject {
+                rotation: [0.0; 4],
+                position: [10.0, 0.0, 0.0, 1.0],
+                rotation_order: 2,
+                group: 0,
+                tracks: vec![],
+            }],
+            tracks: vec![None],
+            step_tracks: vec![Some(vec![
+                StepKey { duration: 2, rotation: [0.1, 0.2, 0.3], offset: [1.0, 0.0, 0.0] },
+                StepKey { duration: 5, rotation: [0.0; 3], offset: [0.0, 2.0, 0.0] },
+            ])],
+            texture_slots: vec![],
+        };
+        let mut k = Keyframes::new(&objects);
+        k.attach_object(&objects, 0, 0, 1, 100);
+        k.update(&objects, 100);
+        assert_eq!(k.poses[0].position, Some([11.0, 0.0, 0.0, 1.0]));
+        assert_eq!(k.poses[0].rotation, Some(([0.1, 0.2, 0.3, 1.0], 2)));
+        // The first key holds 4 ticks (twice its duration); then the second.
+        k.update(&objects, 104);
+        k.update(&objects, 104);
+        assert_eq!(k.poses[0].position, Some([10.0, 2.0, 0.0, 1.0]));
+        // Past the last key a slot played once frees.
+        k.update(&objects, 114);
+        assert_eq!(k.count, 0);
     }
 }
