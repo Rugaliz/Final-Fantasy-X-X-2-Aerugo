@@ -241,10 +241,26 @@ impl Draw<'_, '_> {
                 );
             }
             Kind::Auron => {
-                if !w.buttons.is_empty() {
-                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        log::error!("GAP: Bushido's buttons (TOMkpPadButtonData at 1.5 ×) are not drawn");
+                // TOMkpPadButtonData at icon scale 1.5 (8b1350(−1, bits): the remaster's picture), 0x1e apart
+                // from dum217's x less 0x2e by the button's place in the sequence; its element's first corner:
+                // the arrows inside a 54 HD cell (up 0.305 across, right 0.55 across and 0.305 down, down 0.305
+                // across and 0.5 down, left 0.305 down), the shoulders 7 HD lower.
+                let y = hy(514.0) as i32 as f32;
+                let (cw, ch) = (hx(54.0), hy(54.0));
+                for (k, &bits) in w.buttons.iter().enumerate() {
+                    let x = (i32::from(w.buttons_x) - 0x2e + (w.buttons_from + k) as i32 * 0x1e) as f32;
+                    let corner = match bits {
+                        0x1000 => [cw * 0.305 + x, y],
+                        0x2000 => [cw * 0.55 + x, ch * 0.305 + y],
+                        0x4000 => [cw * 0.305 + x, ch * 0.5 + y],
+                        0x8000 => [x, ch * 0.305 + y],
+                        1 | 2 | 4 | 8 => [x, hy(7.0) + y],
+                        _ => [x, y],
+                    };
+                    if let Some(p) = self.s.font.icons.pad_bits_icon(u32::from(bits), corner, [1.5, 1.5]) {
+                        let [px, py, pw, ph] = p.rect;
+                        let image = crate::menu_text::sheet_image(p.sheet);
+                        self.c.image_box(image, px, py, pw, ph, p.uv, PLAIN, PLAIN);
                     }
                 }
             }

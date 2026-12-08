@@ -79,6 +79,26 @@ pub struct ButtonIcons {
     pub pad: bool,
 }
 
+/// The pad bits' binding slots (6e6730's second table at +0xb0: 6e7300 looks up the bits 8b1350 names there).
+const BIT_SLOTS: [(u32, u32); 16] = [
+    (0x1b6, 0x24),
+    (0x1b7, 0x25),
+    (1, 9),
+    (2, 0xb),
+    (4, 8),
+    (8, 0xa),
+    (0x10, 6),
+    (0x40, 5),
+    (0x20, 4),
+    (0x80, 7),
+    (0x100, 0xd),
+    (0x800, 0xc),
+    (0x1000, 0),
+    (0x2000, 3),
+    (0x4000, 1),
+    (0x8000, 2),
+];
+
 /// One cell's width and height on the sheets (6e6f20: 1 / 12 and 0.125).
 const CELL: [f32; 2] = [0.083_333_336, 0.125];
 
@@ -200,6 +220,32 @@ impl ButtonIcons {
         }
     }
 
+    /// The first icon element after 8b1350(−1, bits) (6e7300 on TOMkpPadButtonData's element): the picture of
+    /// the bits' binding slot (the pad's cell or the keyboard key's), 9 × 12 at the icon scale from the element's
+    /// first corner, both corners nudged by the slot (6e7470: up 5 lower, down 5.5 higher, left 4 right and right
+    /// 4 left and both 1.5 higher, the face buttons 4.5 lower, L1 / R1 / R2 1.5 lower; L2, start and select by
+    /// DAT ce6df4… which nothing sets). None for bits the table does not list (the element is drawn as it is).
+    pub fn pad_bits_icon(&self, bits: u32, at: [f32; 2], scale: [f32; 2]) -> Option<Picture> {
+        let slot = BIT_SLOTS.iter().find(|(b, _)| *b == bits)?.1;
+        let (column, row) =
+            if self.pad { self.pad_cell(slot) } else { keyboard_cell(binding(slot as usize)) };
+        let (u, v) = (column as f32 / 12.0, row as f32 * 0.125);
+        let (dx, dy) = match slot {
+            0 => (0.0, 5.0),
+            1 => (0.0, -5.5),
+            2 => (4.0, -1.5),
+            3 => (-4.0, -1.5),
+            4..=7 => (0.0, 4.5),
+            8 | 0xa | 0xb => (0.0, 1.5),
+            _ => (0.0, 0.0),
+        };
+        Some(Picture {
+            sheet: if self.pad { Sheet::Pad } else { Sheet::Keyboard },
+            rect: [at[0] + dx, at[1] + dy, 9.0 * scale[0], 12.0 * scale[1]],
+            uv: [u, v, u + CELL[0], v + CELL[1]],
+        })
+    }
+
     /// A text's button `code` at the pen `at` (menu units) drawn at `scale`: the PS2 icons the text drawer
     /// places (8f8ee0 / 8e7a90 / 8e6070: the face buttons at the pen, shoulders 2 higher then 7 · scale HD
     /// lower, the direction codes' four arrows around a 54 · scale cell), each through the swap (6e7050), the
@@ -318,6 +364,19 @@ mod tests {
 
     /// The direction codes: one arrow shows its key (the next three hidden), a pair shows two keys, the whole
     /// d-pad four pictures (the up key on the keyboard, the d-pad's cell on the pad, the last one up).
+    /// Bushido's buttons: the bits' slot's picture at the icon scale, nudged by the slot; unlisted bits none.
+    #[test]
+    fn pad_bits_icons() {
+        let pad = ButtonIcons { pad: true };
+        let p = pad.pad_bits_icon(0x10, [100.0, 50.0], [1.5, 1.5]).unwrap();
+        assert_eq!(p.rect, [100.0, 54.5, 13.5, 18.0]);
+        let p = pad.pad_bits_icon(0x8000, [10.0, 10.0], [1.0, 1.0]).unwrap();
+        assert_eq!(p.rect, [14.0, 8.5, 9.0, 12.0]);
+        assert!(pad.pad_bits_icon(0x30, [0.0; 2], [1.0; 2]).is_none());
+        let keys = ButtonIcons { pad: false };
+        assert_eq!(keys.pad_bits_icon(0x20, [0.0; 2], [1.0; 2]).unwrap().sheet, Sheet::Keyboard);
+    }
+
     #[test]
     fn direction_codes() {
         let keys = ButtonIcons { pad: false };
