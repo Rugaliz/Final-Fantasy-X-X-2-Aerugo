@@ -430,7 +430,7 @@ fn prim(
         }
         6 => {
             let (sx, sy, part) = (field(8), field(9), field(10));
-            status_image([x, y], [sx, sy], part, c0, out);
+            status_image([x, y], [sx, sy], part, [c0, c1], out);
         }
         _ => {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -441,28 +441,73 @@ fn prim(
     }
 }
 
-/// TkMn2DrawStatusBG (8fe0b0): a status image `part` at a place, its pieces scaled by the key's percentages and
-/// all in its first colour. Parts 400–599 are pieces of the battle texture (texture 0x3f00, 256 × 256 texels:
+/// graphicUiRemapX2 / Y2: a 1920 × 1080 length on the 512 × 416 screen.
+fn remap_x(v: f64) -> f64 {
+    v * 512.0 / 1920.0
+}
+fn remap_y(v: f64) -> f64 {
+    v * 416.0 / 1080.0
+}
+
+/// TOMakePktBtlDamageNumRGBA: a piece of the battle texture (400) or of the battle frame texture (−1, its texels
+/// over 2048 × 1024) at a place and size, coloured from left to right.
+fn texture_piece(
+    id: i32,
+    at: [f64; 4],
+    uv: [f32; 4],
+    left: [u8; 4],
+    right: [u8; 4],
+    out: &mut Vec<UiCommand>,
+) {
+    use crate::ui2d::Image;
+    let (image, uv) = if id == -1 {
+        (Image::BattleFrame, [uv[0] / 2048.0, uv[1] / 1024.0, uv[2] / 2048.0, uv[3] / 1024.0])
+    } else {
+        (Image::Battle, uv)
+    };
+    let [x, y, w, h] = at.map(|v| v as f32);
+    let a = Corner { x, y, u: uv[0], v: uv[1], rgba: left };
+    let b = Corner { x: x + w, y: y + h, u: uv[2], v: uv[3], rgba: right };
+    out.push(UiCommand::Rect { a, b, image: Some(image), fill: Fill::Columns });
+}
+
+/// TkMn2DrawStatusBG (8fe0b0): a status image `part` at a place, scaled by the key's percentages, coloured by the
+/// key's colours. Parts 400–599 are pieces of the battle texture (texture 0x3f00, 256 × 256 texels:
 /// [`crate::traced_tables::STATUS_PARTS`]); each piece from the place moved by its offsets (× scale / 100 when
 /// the scale is not 100, truncated), mirrored on an axis whose flip is 1, its texels' corners (u, v) to
-/// (u + w − 1, v + h − 1). Parts 411, 412, 415, 419 and 507 draw nothing in the remaster; 413, 414, 417, 503 and
-/// 508 have their own draws (not ported yet); parts below 400 are the message window texture's.
-fn status_image(at: [i32; 2], scale: [i32; 2], part: i32, rgba: [u8; 4], out: &mut Vec<UiCommand>) {
+/// (u + w − 1, v + h − 1), in the first colour. Parts 411, 412, 415, 419 and 507 draw nothing in the remaster.
+/// Their own draws: 413 (only above y 300) a plate of the battle frame texture (8f59c0) and a title piece; 417
+/// a ring of the frame texture 120 × the scale large at 160 or 388 (y below 0x14b); 503 a piece of the battle
+/// texture; 414 / 508 the piece moved (ShapeDataModify 0x102d / 0x1fc). Parts below 400 are the message window
+/// texture's (not ported).
+fn status_image(at: [i32; 2], scale: [i32; 2], part: i32, colours: [[u8; 4]; 2], out: &mut Vec<UiCommand>) {
     use crate::ui2d::Image;
+    let [c0, c1] = colours;
     if matches!(part, 411 | 412 | 415 | 419 | 507) {
         return;
     }
-    if matches!(part, 413 | 414 | 417 | 503 | 508) || !(400..600).contains(&part) {
+    if part == 417 {
+        let (sx, sy) = (scale[0] as f32 / 100.0, scale[1] as f32 / 100.0);
+        if at[1] < 0x14b {
+            let (h, w) = (f64::from(sy * 120.0), f64::from(sx * 120.0));
+            let left = if at[0] == 0x74 { 160.0 } else { 388.0 };
+            let place = [left - remap_x(0.5 * w), remap_y(535.0 - 0.5 * h), remap_x(w), remap_y(h)];
+            texture_piece(-1, place, [1759.0, 1.0, 1835.0, 77.0], c0, c1, out);
+        }
+        return;
+    }
+    if !(400..600).contains(&part) {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
             log::error!(
-                "GAP: menu scene image part {part} (TkMn2DrawStatusBG's own draw: 413 / 414 / 417 / 503 / 508, or a message window part) is not drawn"
+                "GAP: menu scene image part {part} (the message window texture's, TkMn2DrawStatusBG) is not drawn"
             );
         }
         return;
     }
     let Some(pieces) = crate::traced_tables::STATUS_PARTS.get((part - 400) as usize) else { return };
     let scaled = |v: i32, s: i32| if s == 100 { v } else { (f64::from(v) / 100.0 * f64::from(s)) as i32 };
+    let alpha = c0[3];
     for p in pieces.iter() {
         let [u, v, ox, oy, w, h, fx, fy] = p.map(i32::from);
         let (x0, x1) = (scaled(ox, scale[0]), scaled(ox + w, scale[0]));
@@ -470,14 +515,98 @@ fn status_image(at: [i32; 2], scale: [i32; 2], part: i32, rgba: [u8; 4], out: &m
         let (xa, xb) = if fx == 1 { (x1, x0) } else { (x0, x1) };
         let (ya, yb) = if fy == 1 { (y1, y0) } else { (y0, y1) };
         let texel = |t: i32| (f64::from(t) / 256.0) as f32;
-        let a = Corner { x: (at[0] + xa) as f32, y: (at[1] + ya) as f32, u: texel(u), v: texel(v), rgba };
-        let b = Corner {
+        let mut a =
+            Corner { x: (at[0] + xa) as f32, y: (at[1] + ya) as f32, u: texel(u), v: texel(v), rgba: c0 };
+        let mut b = Corner {
             x: (at[0] + xb) as f32,
             y: (at[1] + yb) as f32,
             u: (u + w - 1) as f32 / 256.0,
             v: (v + h - 1) as f32 / 256.0,
-            rgba,
+            rgba: c0,
         };
+        let shade = [0x80, 0x80, 0x80, alpha];
+        match part {
+            413 => {
+                if 300.0 < a.y {
+                    return;
+                }
+                // 8f59c0: the battle frame texture's plate (texels 274, 61; 332 × 32) in the 1920 × 1080 layout.
+                let px = (f64::from(a.x) * 1920.0 * 0.001_953_125 - 21.0) as i32;
+                let py = (f64::from(a.y) * 1080.0 / 416.0 - 18.0) as i32;
+                let hd = |v: i32, k: f32, n: f32| (v as f32 * k) / n;
+                let white = [0xff, 0xff, 0xff, alpha];
+                let pa = Corner {
+                    x: hd(px, 512.0, 1920.0),
+                    y: hd(py, 416.0, 1080.0),
+                    u: 274.0 / 2048.0,
+                    v: 61.0 / 1024.0,
+                    rgba: white,
+                };
+                let pb = Corner {
+                    x: hd(px + 332, 512.0, 1920.0),
+                    y: hd(py + 32, 416.0, 1080.0),
+                    u: 606.0 / 2048.0,
+                    v: 93.0 / 1024.0,
+                    rgba: white,
+                };
+                out.push(UiCommand::Rect {
+                    a: pa,
+                    b: pb,
+                    image: Some(Image::BattleFrame),
+                    fill: Fill::Columns,
+                });
+                let place = [
+                    remap_x(13.0) + f64::from(a.x),
+                    f64::from(a.y) - remap_y(14.0),
+                    remap_x(201.0),
+                    remap_y(24.0),
+                ];
+                texture_piece(
+                    400,
+                    place,
+                    [0.0625, 0.456_054_7, 0.334_960_94, 0.492_187_5],
+                    shade,
+                    shade,
+                    out,
+                );
+                return;
+            }
+            503 => {
+                let place = [
+                    f64::from(a.x) - remap_x(53.0),
+                    f64::from(a.y) - remap_y(14.0),
+                    remap_x(58.0),
+                    remap_y(48.0),
+                ];
+                texture_piece(
+                    400,
+                    place,
+                    [0.688_476_56, 0.631_835_94, 0.745_117_2, 0.678_710_94],
+                    shade,
+                    shade,
+                    out,
+                );
+                return;
+            }
+            // ShapeDataModify 0x102d: both corners 30 up, the right 25 in, alphas over 0x45 full.
+            414 => {
+                a.y -= 30.0;
+                b.y -= 30.0;
+                b.x -= 25.0;
+                for c in [&mut a, &mut b] {
+                    if c.rgba[3] > 0x45 {
+                        c.rgba[3] = 0x80;
+                    }
+                }
+            }
+            // ShapeDataModify 0x1fc: the first corner 10 up and 15 right, the second 35 right.
+            508 => {
+                a.y -= 10.0;
+                a.x += 15.0;
+                b.x += 35.0;
+            }
+            _ => {}
+        }
         out.push(UiCommand::Rect { a, b, image: Some(Image::Battle), fill: Fill::Columns });
     }
 }
@@ -500,18 +629,18 @@ mod tests {
     #[test]
     fn status_image_pieces_are_placed_flipped_and_scaled() {
         let mut out = Vec::new();
-        status_image([100, 50], [100, 100], 416, [0x80; 4], &mut out);
+        status_image([100, 50], [100, 100], 416, [[0x80; 4]; 2], &mut out);
         assert_eq!(out.len(), 4);
         let UiCommand::Rect { a, b, .. } = &out[1] else { panic!() };
         // (104, 176, 0, 0, 24, 24, 1, 1): both axes mirrored.
         assert_eq!((a.x, a.y, b.x, b.y), (124.0, 74.0, 100.0, 50.0));
         assert_eq!((a.u, b.u), (104.0 / 256.0, 127.0 / 256.0));
         let mut out = Vec::new();
-        status_image([0, 0], [200, 50], 420, [0x80; 4], &mut out);
+        status_image([0, 0], [200, 50], 420, [[0x80; 4]; 2], &mut out);
         let UiCommand::Rect { a, b, .. } = &out[0] else { panic!() };
         assert_eq!((a.x, b.x, a.y, b.y), (0.0, 48.0, 0.0, 12.0));
         let mut out = Vec::new();
-        status_image([0, 0], [100, 100], 411, [0x80; 4], &mut out);
+        status_image([0, 0], [100, 100], 411, [[0x80; 4]; 2], &mut out);
         assert!(out.is_empty());
     }
 
