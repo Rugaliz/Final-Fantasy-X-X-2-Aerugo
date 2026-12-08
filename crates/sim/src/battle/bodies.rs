@@ -57,6 +57,12 @@ pub struct Body {
     pub cloth_reset: bool,
     /// What it takes from the effects' point lights.
     pub point_light: crate::field::point_lights::BodyLight,
+    /// Its face player (its model's face data) and the face layers it reports to (as the field's actors').
+    pub face: Option<crate::field::face::Face>,
+    pub face_layers: Vec<crate::field::face::FaceLayer>,
+    /// Its texture animation timer (Ch_TextureSetAnimTimer through 83d070: the face holds' drop a tick), when
+    /// set.
+    pub anim_timer: Option<u8>,
 }
 
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
@@ -450,6 +456,9 @@ pub fn register_weapon(
             cloth_draw: None,
             cloth_reset: false,
             point_light: Default::default(),
+            face: None,
+            face_layers: Vec::new(),
+            anim_timer: None,
         });
     }
     let special = weapon_special(slot, k);
@@ -742,6 +751,9 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         cloth_draw: None,
         cloth_reset: false,
         point_light: Default::default(),
+        face: None,
+        face_layers: Vec::new(),
+        anim_timer: None,
     }));
     slot
 }
@@ -782,6 +794,9 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             cloth_draw: None,
             cloth_reset: false,
             point_light: Default::default(),
+            face: None,
+            face_layers: Vec::new(),
+            anim_timer: None,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
@@ -1077,16 +1092,18 @@ pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
         ((u32::from(rec.u16_at(r::MOTION_SPEED_BASE)) * u32::from(factor)) >> 3) as u16
     };
     let shown = rec.u8_at(r::DISPLAY_READY) != 0;
-    if speed != rec.u16_at(r::MOTION_SPEED) && shown && b.bodies.get(slot).is_some() {
-        super::natives::gap_once(
-            b,
-            "the texture animation's pause with the motion speed (83d070) is not ported",
-        );
-    }
-    if speed != b.records.get(slot).u16_at(r::MOTION_SPEED)
+    let before = rec.u16_at(r::MOTION_SPEED);
+    if speed != before
         && shown
         && let Some(body) = b.bodies.get_mut(slot)
     {
+        // 83d070: the faces stop with the motion (speed 0) and play on as it starts again.
+        if before == 0 && speed != 0 {
+            body.anim_timer = Some(1);
+        }
+        if before != 0 && speed == 0 {
+            body.anim_timer = Some(0);
+        }
         body.player.speed = speed as i16;
         b.records.get_mut(slot).set_u16(r::MOTION_SPEED, speed);
     }

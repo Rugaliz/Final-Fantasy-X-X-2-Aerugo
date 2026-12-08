@@ -610,7 +610,7 @@ impl BodiesSnapshot {
                 alpha: ch.f32(0x354).min(1.0),
                 rig: st.model_rigs.get(&id).cloned().flatten(),
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
-                face_layers: Vec::new(),
+                face_layers: body.face_layers.clone(),
                 caster,
                 world,
                 size: body_size(Some(ch), body.data.optpos.as_deref()),

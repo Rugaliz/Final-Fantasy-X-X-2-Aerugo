@@ -794,6 +794,11 @@ impl EffectApi for BattleEngine<'_> {
         let piece = save.get(0x55cc + usize::from(slot) * 0x94 + 0x2d).copied().unwrap_or(0xff);
         crate::battle::bodies::equipment_model(save, piece)
     }
+    fn texture_anim_timer(&mut self, handle: u32, t: u8) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.anim_timer = Some(t);
+        }
+    }
     fn ui_draw(&mut self, c: crate::ui2d::UiCommand) {
         if c == crate::ui2d::UiCommand::ReelWindow {
             let mut list = Vec::new();

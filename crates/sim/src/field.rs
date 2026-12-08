@@ -3256,6 +3256,7 @@ fn battle_bodies_batch(
     scales: &std::collections::HashMap<u16, Option<f32>>,
     focus: Option<[f32; 3]>,
     crt: &mut face::CrtRand,
+    faces: &std::collections::HashMap<u16, ModelFace>,
 ) {
     let n = bodies.slots.len();
     for pass in 0..2 {
@@ -3265,6 +3266,9 @@ fn battle_bodies_batch(
                 continue;
             }
             if body.chr.u8(0x180) != 0 && body.chr.u8(0x181) == 0 {
+                if let Some(body) = bodies.slots[s].as_mut() {
+                    battle_face_tick(body, faces, crt, None);
+                }
                 continue;
             }
             let frames: Vec<Option<(ChrFrame, Option<u16>)>> = bodies
@@ -3294,13 +3298,38 @@ fn battle_bodies_batch(
                 org: body.org,
             };
             let (face_frame, frame) = batch_body(b, &world, crt);
-            if face_frame.is_some() {
-                log::trace!("battle: slot {s:#x}'s blink frame (the battle's bodies have no face players)");
-            }
             if let Some(f) = frame {
                 body.frame = Some(f);
             }
+            battle_face_tick(body, faces, crt, face_frame);
         }
+    }
+}
+
+/// A battle body's face player, as the field's actors' (face_tick): made from its model's face data, the
+/// batch's blink frame given to it, a tick, its reports to the face layers.
+fn battle_face_tick(
+    body: &mut crate::battle::bodies::Body,
+    faces: &std::collections::HashMap<u16, ModelFace>,
+    crt: &mut face::CrtRand,
+    blink: Option<i32>,
+) {
+    let Some((data, sprites)) = faces.get(&body.model) else { return };
+    if body.face.as_ref().map(|f| f.data.clone()) != data.clone() {
+        body.face = data.clone().map(face::Face::new);
+        body.face_layers.clear();
+    }
+    let Some(f) = body.face.as_mut() else { return };
+    if let Some(t) = body.anim_timer {
+        f.step = i16::from(t as i8);
+    }
+    if let Some(b) = blink {
+        f.blink_frame(b);
+    }
+    let mut reports = Vec::new();
+    f.tick(crt, &mut reports);
+    if let Some(s) = sprites {
+        face::apply_reports(&mut body.face_layers, s, &reports);
     }
 }
 
@@ -3917,18 +3946,19 @@ impl Event {
                     &remap,
                 );
                 let mut random = std::mem::take(&mut battle.random);
-                let (rigs, optpos, scales, crt) = (
+                let (rigs, optpos, scales, crt, faces) = (
                     &self.state.model_rigs,
                     &self.state.model_optpos,
                     &self.state.model_motion_scales,
                     &mut self.state.crt_rand,
+                    &self.state.model_faces,
                 );
                 let focus = self.state.camera.focus;
                 crate::battle::bodies::frame(
                     battle,
                     &mut random,
                     &mut self.vm.memory.global[0],
-                    &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt),
+                    &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt, faces),
                 );
                 battle.random = random;
                 for (slot, id) in std::mem::take(&mut battle.motion_sounds) {
