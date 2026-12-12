@@ -52,16 +52,11 @@ fn set_byte(save: &mut [u8], at: usize, v: u8) {
     }
 }
 
-/// The save's map and entrance for the change (the save's place words shifted, as the original's map change does).
-fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
-    if target == RESET_TARGET {
-        log::error!("GAP: map change to the software reset target {RESET_TARGET} (soft reset not ported)");
-        g.soft_reset = true;
-        return;
-    }
-    if target == 0x17 {
-        log::error!("GAP: map change to map 0x17: the remaster's scene release for it is not ported");
-    }
+/// The save's place words for a change to `target` by `entrance` (TkSetEventJump 88ea60): the map and entrance
+/// before it move to +2 / +0xd and the new ones go to +0 / +0xc. Target −1 resumes a loaded file: the map and
+/// entrance it was saved for (+0xba, +0xb8, which is then cleared), and the map and entrance before them
+/// (+0xc2, +0xce).
+pub fn shift_place(save: &mut [u8], target: i32, entrance: i8) {
     let (map, entrance) = if target < 0 {
         let back = u16_at(save, 0xb8);
         set_u16(save, 0xb8, 0);
@@ -77,6 +72,19 @@ fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
         set_u16(save, 2, u16_at(save, 0xc2));
         set_byte(save, 0xd, byte(save, 0xce));
     }
+}
+
+/// The save's map and entrance for the change (the save's place words shifted, as the original's map change does).
+fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
+    if target == RESET_TARGET {
+        log::error!("GAP: map change to the software reset target {RESET_TARGET} (soft reset not ported)");
+        g.soft_reset = true;
+        return;
+    }
+    if target == 0x17 {
+        log::error!("GAP: map change to map 0x17: the remaster's scene release for it is not ported");
+    }
+    shift_place(save, target, entrance);
     g.map_change = Some(MapChange { frames: 0, extra: 0 });
 }
 
@@ -140,4 +148,24 @@ pub fn frame(g: &mut FieldState, save: &[u8]) -> Option<NextScene> {
     let story = u16_at(save, 0xbec);
     let loading_screen = !(map == 0x17 || map == 0x15c || (map == 0x10c && story == 0x1a9));
     Some(NextScene { map, entrance: i32::from(byte(save, 0xc)), loading_screen })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The original's Baaj save (bjyt0400, saved at the sphere): +0 63, +0xc 0, +0xb8 4, +0xba 63, +0xc2 63,
+    /// +0xce 1. A load's change to target −1 resumes by entrance 4 (the running original stands Tidus there).
+    #[test]
+    fn a_loaded_file_resumes_where_it_was_saved() {
+        let mut save = vec![0u8; 0x100];
+        save[0..2].copy_from_slice(&63u16.to_le_bytes());
+        save[0xb8] = 4;
+        save[0xba..0xbc].copy_from_slice(&63u16.to_le_bytes());
+        save[0xc2..0xc4].copy_from_slice(&63u16.to_le_bytes());
+        save[0xce] = 1;
+        shift_place(&mut save, -1, 0);
+        assert_eq!((u16_at(&save, 0), save[0xc], u16_at(&save, 0xb8)), (63, 4, 0));
+        assert_eq!((u16_at(&save, 2), save[0xd]), (63, 1));
+    }
 }

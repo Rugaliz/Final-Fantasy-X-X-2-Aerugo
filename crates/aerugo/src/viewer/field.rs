@@ -506,7 +506,8 @@ impl FieldView {
     /// The game screen continuing from a save file of the original release (read, never written): the event
     /// its save image names (word 0), with the image in place.
     pub fn game_from_steam(lang: Language, data: &[u8]) -> Result<FieldView, String> {
-        let save = SaveGame::import_steam(Game::Ffx, data).map_err(|e| e.to_string())?;
+        let mut save = SaveGame::import_steam(Game::Ffx, data).map_err(|e| e.to_string())?;
+        resume_place(&mut save);
         let mut v = FieldView::game(lang);
         // (Resuming a file straight away is the viewer's own start, not the game's boot: no opening.)
         v.opening_due = false;
@@ -812,10 +813,11 @@ impl FieldView {
                     }
                 });
             });
-        if let Some(save) = chosen {
+        if let Some(mut save) = chosen {
             if let Some(s) = &self.session {
                 s.event().loaded(&save.image);
             }
+            resume_place(&mut save);
             // A remaster save resumes at the event its image names (+0), as game_from_steam does.
             let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
             match save.event.clone().or_else(|| self.event_path(number)) {
@@ -882,8 +884,9 @@ impl FieldView {
         }
     }
 
-    /// A save resumes at the event its image names (+0), as game_from_steam does.
-    fn restore(&mut self, save: SaveGame) {
+    /// A save resumes at the place it was saved for, as game_from_steam does.
+    fn restore(&mut self, mut save: SaveGame) {
+        resume_place(&mut save);
         let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
         match save.event.clone().or_else(|| self.event_path(number)) {
             Some(ev) => {
@@ -3483,5 +3486,14 @@ impl ScriptedInput {
             }
         }
         out
+    }
+}
+
+/// A loaded remaster file resumes where it was saved: after the load the title event's script asks for the map
+/// change to target −1 (test20: 010b(−1, 0)), whose TkSetEventJump (88ea60) takes the map and entrance from the
+/// file's +0xba / +0xb8. A save of the viewer's own (with its event named) keeps its image as it is.
+fn resume_place(save: &mut SaveGame) {
+    if save.event.is_none() {
+        aerugo_sim::field::map_change::shift_place(&mut save.image, -1, 0);
     }
 }
