@@ -2623,13 +2623,13 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Float(v)
         }),
     );
-    // 4043(a, b): two values; 4039(a, b, c, d): four bytes (returns 0.0). Return 0.
+    // 4043(a, b): the shadow pair (830120); 4039(a, b, c, d): four bytes (returns 0.0). Return 0.
     n.register(
         0x4043,
         Native::result(|g, c| {
             let b = c.stack.pop_int();
             let a = c.stack.pop_int();
-            g.debug_jump_target = [a, b];
+            g.shadow_pair = [a, b];
             Value::Int(0)
         }),
     );
@@ -2735,13 +2735,13 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     }
     n.register(0xC028, Native::result(|_, _| Value::Int(1)));
     n.register(0xC02A, Native::result(|_, c| Value::Int(c.stack.pop_int())));
-    // c007(a, b): two values; returns a. 70ea(v): save +0x3da8 = v; returns v.
+    // c007(map, entrance): the debug jump target (88ebf0); returns map. 70ea(v): save +0x3da8 = v; returns v.
     n.register(
         0xC007,
         Native::result(|g, c| {
             let b = c.stack.pop_int();
             let a = c.stack.pop_int();
-            g.pad_analog = [a, b];
+            g.debug_jump_target = [a, b];
             Value::Int(a)
         }),
     );
@@ -3017,22 +3017,22 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 101c(slot, variable): the system block's slot (clamped 0–7) takes the variable's address (0: none) and +4 = 0;
-    // returns 0.
-    n.register(
-        0x101C,
-        Native::result(|g, c| {
-            let var = c.stack.pop_int();
-            let slot = c.stack.pop_int().clamp(0, 7) as usize;
-            let addr = if var == 0 {
-                0
-            } else {
-                aerugo_script::memory::encode_address(super::shapes::var_place(g, c, var))
-            };
-            g.sys_slots[slot] = (addr, 0);
-            Value::Int(0)
-        }),
-    );
+    // 101c / 101d(slot, variable) (set_ptr32 878140): the system block's slot (clamped 0–7) takes the variable's
+    // address (0: none) and +4 = 0 (101c) or 1 (101d); returns 0. Only the state init (86effc) touches the slots
+    // besides; no reader was found by offset.
+    fn sys_slot(g: &mut FieldState, c: &mut NativeCall, mode: u32) -> Value {
+        let var = c.stack.pop_int();
+        let slot = c.stack.pop_int().clamp(0, 7) as usize;
+        let addr = if var == 0 {
+            0
+        } else {
+            aerugo_script::memory::encode_address(super::shapes::var_place(g, c, var))
+        };
+        g.sys_slots[slot] = (addr, mode);
+        Value::Int(0)
+    }
+    n.register(0x101C, Native::result(|g, c| sys_slot(g, c, 0)));
+    n.register(0x101D, Native::result(|g, c| sys_slot(g, c, 1)));
     // 0234: pending key items not yet held are given (0xa004 + bit, the key item, the
     // save +0x3d10 bit), then the pending state is cleared; returns 1.
     n.register(
@@ -3193,7 +3193,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     );
     // c003(map) / c031(map): the map-change record for (map, 0) (save +6/+0xa from +4/+8, or +0xc6/+0xca with +0x2a; +4 =
     // map, +8 = 0, +0x2a = 0), then for map > 0 the map loads (field / battle map); return 0.
-    fn map_load(g: &mut FieldState, c: &mut NativeCall, battle: bool) -> Value {
+    fn map_load(_: &mut FieldState, c: &mut NativeCall, battle: bool) -> Value {
         let map = c.stack.pop_int();
         let save = &mut c.memory.global[0];
         let u16_at = |s: &[u8], a: usize| s.get(a..a + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
@@ -3210,7 +3210,10 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             save[8..0xa].copy_from_slice(&0u16.to_le_bytes());
         }
         if map > 0 {
-            g.map_load_request = Some((map, battle));
+            log::error!(
+                "GAP: c003/c031 map {map} load (AtelSetPreBgPage, then AtelMapLoad / AtelMapLoadBtl{}) is not ported",
+                if battle { ", the battle map" } else { "" }
+            );
         }
         Value::Int(0)
     }

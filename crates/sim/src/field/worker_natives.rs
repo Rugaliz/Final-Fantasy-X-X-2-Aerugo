@@ -161,7 +161,6 @@ pub(super) fn place_worker(
         }
     }
     g.workers.sys.scene |= crate::workers::scene::PLAYER_PLACED;
-    g.player_placed = true;
     g.show_worker(w);
 }
 

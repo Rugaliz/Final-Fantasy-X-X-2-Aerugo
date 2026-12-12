@@ -65,7 +65,8 @@ pub struct Shapes {
     pub slots: [ShapeSlot; SLOTS],
     /// 011a's first table (shapes step and draw only once it is set).
     pub base: Option<Place>,
-    /// 011a's count less 0xa0, the offset from `base` of a second table.
+    /// 011a's count less 0xa0, the offset from `base` of a second table (874b70: [1327f48] = base + count − 0xa0;
+    /// only 8743b2 and 874b90 write it and nothing in the exe reads it, so neither does Aerugo).
     pub base_plus: i32,
     /// 011a's texture list table: once set, the first 011b loads the event's texture list.
     pub tex_table: Option<Place>,
