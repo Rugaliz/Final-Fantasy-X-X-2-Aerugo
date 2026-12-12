@@ -77,6 +77,10 @@ pub enum Update {
     /// As [`Update::Restart`], the part's colour (+0x70, four u16) set first on every update (0561's 100010a0:
     /// the file's floats 100111c8.. as shorts).
     RestartTinted([u16; 4]),
+    /// Whether the part goes on, placed each update on the body of the file's actor `n` (0488's 10001410: the
+    /// body's root matrix, opus_chara_root_m_get, times 100 down the diagonal, times the part's matrix; the
+    /// draw matrix through the screen matrix: view = screen · camera, 10001350).
+    OnBodyRoot(usize),
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -100,6 +104,7 @@ pub struct PartDef {
 pub enum PoolKind {
     Sparks,
     Motes,
+    Embers,
 }
 
 /// One file's layout.
@@ -515,6 +520,50 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     end_oef2: false,
 };
 
+/// 0488 (Luca, lchb0802): one schedule (bit 0) of five entries (1001ed60), the end on bit 1; the run waits for a
+/// ticking frame (100016d0), the draw (10001770) does not. Entries: parts on actors 0x14 and 0x15 from frame 0,
+/// on 0x16 and 0x17 from frame 10, each 20 frames (100012b0: record 1, scale 0.0625; 10001410 its update;
+/// 100014b0 frees it); from frame 0x14 for 0x3c frames the embers (10001170 / 100011e0, see
+/// [`Effect::embers_update`]).
+const LAYOUT_488: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1001_ed60, 5)],
+    end_bit: 1,
+    parts: &[
+        ember_part(0x1001_f5e0, 0),
+        ember_part(0x1001_f660, 1),
+        ember_part(0x1001_f6e0, 2),
+        ember_part(0x1001_f760, 3),
+    ],
+    pool: Some((0x1000_1170, PoolKind::Embers, EMBERS)),
+    end_oef2: false,
+};
+
+/// 0488's part start 100012b0 with block `block` (the part on actor 0x14 + `actor`: its block's index).
+const fn ember_part(block: u32, actor: usize) -> PartDef {
+    PartDef {
+        start: 0x1000_12b0,
+        block,
+        record: 1,
+        place: [0.0, 0.0, 0.0, 1.0],
+        angles: [0, 0, 0, 1],
+        scale: [f32::from_bits(0x3d80_0000), f32::from_bits(0x3d80_0000), f32::from_bits(0x3d80_0000), 1.0],
+        at: None,
+        update: Update::OnBodyRoot(actor),
+    }
+}
+
+/// 0488's embers: the actors whose bodies they start at (0x410(0x14 + i), five), the pool's size (10002800), the
+/// alpha by the frames left (a table of the file read backwards from here) and how many start a frame at each
+/// body.
+const EMBER_ACTORS: [i32; 5] = [0x14, 0x15, 0x16, 0x17, 0x18];
+const EMBERS: usize = 1000;
+const EMBER_ALPHAS: u32 = 0x1001_f240;
+const EMBERS_PER_BODY: usize = 10;
+/// The diagonal of the matrix the parts' body matrix is scaled by (10001410).
+const BODY_SCALE: f32 = 100.0;
+
 /// 0375's motes: the actor whose body they start at (0x410(0)), the pool's size, the shape (OEF2 kind 4 entry 2), the alpha by the frames left (a table of
 /// the file read backwards from here: 4 · frames left before it) and the schedules' frames that gate the two
 /// kinds' spawns.
@@ -530,6 +579,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         490 => Some(&LAYOUT_490),
         375 => Some(&LAYOUT_375),
         561 => Some(&LAYOUT_561),
+        488 => Some(&LAYOUT_488),
         _ => None,
     }
 }
@@ -588,6 +638,8 @@ pub struct BitParts {
     /// The worker whose body the sparks start at (looked up once, at the first run), and the spark shape.
     pub set_up: bool,
     pub body: Option<usize>,
+    /// 0488: the bodies of its actors (the parts' and the embers').
+    pub bodies: Vec<Option<usize>>,
     pub shape: u32,
     /// Frames drawn without a bit (the original's idle count).
     pub idle: u32,
@@ -626,6 +678,7 @@ impl BitParts {
             sparks: vec![Spark::default(); layout.pool.map_or(0, |p| p.2)],
             set_up: false,
             body: None,
+            bodies: Vec::new(),
             shape: 0,
             idle: 0,
         }
@@ -674,6 +727,9 @@ impl Effect {
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
             }
             Some(PoolKind::Motes) => b.body = h.bodies.actor_body(MOTE_ACTOR),
+            Some(PoolKind::Embers) => {
+                b.bodies = EMBER_ACTORS.iter().map(|&a| h.bodies.actor_body(a)).collect()
+            }
             None => {}
         }
     }
@@ -800,6 +856,7 @@ impl Effect {
                 let (kind, entry, n) = match b.layout.pool {
                     Some((_, PoolKind::Sparks, n)) => (SPARK_SHAPE_KIND, 0, n),
                     Some((_, PoolKind::Motes, n)) => (SPARK_SHAPE_KIND, MOTE_SHAPE, n),
+                    Some((_, PoolKind::Embers, n)) => (SPARK_SHAPE_KIND, 0, n),
                     None => return,
                 };
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, kind, entry);
@@ -818,6 +875,10 @@ impl Effect {
                     true
                 }
                 Some(PoolKind::Motes) => self.motes_update(b, h),
+                Some(PoolKind::Embers) => {
+                    self.embers_update(b, h);
+                    true
+                }
                 None => true,
             },
         }
@@ -837,13 +898,24 @@ impl Effect {
         }
         let frame = place_frame(&part.place);
         self.world = h.view;
-        self.frame = frame;
-        self.camera = mul(&self.world, &self.frame);
-        self.view = self.camera;
+        if let Update::OnBodyRoot(actor) = def.update {
+            let mut sized = IDENTITY;
+            sized[0] = BODY_SCALE;
+            sized[5] = BODY_SCALE;
+            sized[10] = BODY_SCALE;
+            let root = self.body_root(b, h, actor);
+            self.frame = mul(&mul(&root, &sized), &frame);
+            self.camera = mul(&self.world, &self.frame);
+            self.view = mul(&h.screen, &self.camera);
+        } else {
+            self.frame = frame;
+            self.camera = mul(&self.world, &self.frame);
+            self.view = self.camera;
+        }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
             Update::Always => true,
-            Update::UntilDone => !done,
+            Update::UntilDone | Update::OnBodyRoot(_) => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
             Update::Restart | Update::RestartTinted(_) => {
                 if done {
@@ -896,6 +968,69 @@ impl Effect {
         self.sparks_step(b, None);
         self.sparks_draw(b, &*h);
         h.event_bits & 4 == 0
+    }
+
+    /// 0488's actor `actor`'s body's root matrix (opus_chara_root_m_get, 0x348).
+    fn body_root(&self, b: &BitParts, h: &Host, actor: usize) -> crate::chr::elements::Mat {
+        match b.bodies.get(actor).copied().flatten().and_then(|w| h.bodies.body_root_matrix(w)) {
+            Some(m) => m,
+            None => {
+                log::error!(
+                    "GAP: effect {}: actor {:#x} has no body for its root matrix (the original reads through a null body)",
+                    self.magic,
+                    EMBER_ACTORS[actor]
+                );
+                IDENTITY
+            }
+        }
+    }
+
+    /// 0488's embers (100011e0): at the place of each of its five actors' bodies (the root matrix's, 0x348), ten
+    /// embers (10001000: within ±7 each axis, still, a random turn, a random size under 0.0625, 16 frames);
+    /// every live ember's alpha from the file's table by its frames left; the pool's step (no gravity, no drag)
+    /// and draw.
+    fn embers_update(&mut self, b: &mut BitParts, h: &mut Host) {
+        for actor in 0..EMBER_ACTORS.len() {
+            let root = self.body_root(b, h, actor);
+            let base = [root[12], root[13], root[14]];
+            for _ in 0..EMBERS_PER_BODY {
+                self.ember_spawn(b, h, base);
+            }
+        }
+        for s in b.sparks.iter_mut().filter(|s| s.live) {
+            s.alpha = self.space.f32(EMBER_ALPHAS.wrapping_sub(4 * s.left as u32));
+        }
+        self.sparks_step(b, None);
+        self.sparks_draw(b, &*h);
+    }
+
+    /// 10001000 over the pool's taking of a free slot (100029f0: live, 60 frames, its shape's first frame, at the
+    /// origin, still).
+    fn ember_spawn(&mut self, b: &mut BitParts, h: &mut Host, base: [f32; 3]) {
+        let Some(i) = b.sparks.iter().position(|s| !s.live) else { return };
+        let shape = b.shape;
+        let mut unit = || (h.master_random() & 0x7fff) as f32 / 32767.0;
+        let mut place = [0.0, 0.0, 0.0, 1.0];
+        for (k, p) in place.iter_mut().take(3).enumerate() {
+            *p = (unit() - 0.5) * 2.0 * 7.0 + base[k];
+        }
+        let angle = radians(unit() * 360.0);
+        let size = unit() * 0.0625;
+        b.sparks[i] = Spark {
+            live: true,
+            place,
+            velocity: [0.0; 4],
+            life: 0,
+            left: 0x10,
+            flags: 0,
+            shape,
+            frame: 0,
+            frame_time: self.space.u16(shape + 0x12) as i16,
+            size,
+            angle,
+            colour: [0x80; 3],
+            alpha: 0.0,
+        };
     }
 
     /// 10001180 / 10001390 (`drift`) over the pool's taking of a free slot (10003810: live, 60 frames, its
@@ -1084,5 +1219,31 @@ mod tests {
         assert!(live);
         assert_eq!((entry.start, entry.length, entry.job), (0, -1, Some(Job::Part(0))));
         assert_eq!(b.layout.parts[0].update, Update::RestartTinted([2192, 3328, 4024, 3424]));
+    }
+
+    /// 0488's schedule (1001ed60): its four parts (100012b0 with the blocks 1001f5e0.. by 0x80) from frames 0, 0,
+    /// 10, 10 for 20 frames, the embers (10001170) from 0x14 for 0x3c; every program bound.
+    #[test]
+    fn effect_488_schedule_runs_four_body_parts_then_the_embers() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0488.dll")) else { return };
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(488, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let b = e.bit_parts.as_ref().unwrap();
+        let got: Vec<_> = b.schedules[0].entries.iter().map(|(e, _)| (e.start, e.length, e.job)).collect();
+        assert_eq!(
+            got,
+            [
+                (0, 20, Some(Job::Part(0))),
+                (0, 20, Some(Job::Part(1))),
+                (10, 20, Some(Job::Part(2))),
+                (10, 20, Some(Job::Part(3))),
+                (0x14, 0x3c, Some(Job::Pool)),
+            ]
+        );
+        assert_eq!(b.sparks.len(), EMBERS);
+        // The alpha table the embers read by their frames left (16 down to 1) lies in the file.
+        assert!((1..=0x10u32).all(|left| e.space.f32(EMBER_ALPHAS - 4 * left).is_finite()));
     }
 }

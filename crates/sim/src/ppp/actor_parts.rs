@@ -609,6 +609,9 @@ mod tests {
         fn body_position(&self, _: usize) -> Option<[f32; 3]> {
             Some([100.0, 200.0, 300.0])
         }
+        fn body_root_matrix(&self, _: usize) -> Option<Mat> {
+            None
+        }
     }
 
     #[test]
