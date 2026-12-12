@@ -2421,28 +2421,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(i32::from(m < limit))
         }),
     );
-    // 0145(x, y) / 0146(size): the guide map's place and size (when there is one); return 1 / size.
-    n.register(
-        0x0145,
-        Native::result(|g, c| {
-            let y = c.stack.pop_int();
-            let x = c.stack.pop_int();
-            if let Some(m) = g.guide_map_for("0145") {
-                m.pos = (x, y);
-            }
-            Value::Int(1)
-        }),
-    );
-    n.register(
-        0x0146,
-        Native::result(|g, c| {
-            let v = c.stack.pop_int();
-            if let Some(m) = g.guide_map_for("0146") {
-                m.size = v;
-            }
-            Value::Int(v)
-        }),
-    );
+    // (0145 / 0146: the guide map's place and size, in guide_map.)
     // 010f(win, cursor, start cursor, number): the window's number entry; returns the window.
     n.register(
         0x010F,

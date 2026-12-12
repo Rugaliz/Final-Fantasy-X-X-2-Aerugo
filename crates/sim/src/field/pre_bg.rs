@@ -368,7 +368,7 @@ impl PreBg {
         self.main.then(|| self.scenes.get(self.current)).flatten()
     }
 
-    fn scene_mut(&mut self) -> Option<&mut Scene> {
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut Scene> {
         if !self.main {
             return None;
         }
@@ -1114,17 +1114,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             result: None,
         },
     );
-    // 8032(v): the guide map's farthest camera distance (+0x6c) when the guide map is set up; returns 1.
-    n.register(
-        0x8032,
-        Native::result(|g, c| {
-            let v = c.stack.pop_float();
-            if let Some(m) = g.guide_map_for("8032") {
-                m.max_camera_dist = Some(v);
-            }
-            Value::Int(1)
-        }),
-    );
+    // (8032 / 805e: the guide map's farthest camera distance and page, in guide_map.)
     // 8001(on): map display bit 0x10 on or off and the remaster's render switch (on ≠ 0); returns on.
     n.register(
         0x8001,
@@ -1137,22 +1127,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             }
             g.map_render_off = Some(on != 0);
             Value::Int(on)
-        }),
-    );
-    // 805e(page): the guide map page (scene +0x1a) when the guide map is set up and the page exists; returns 1.
-    n.register(
-        0x805E,
-        Native::result(|g, c| {
-            let page = c.stack.pop_int();
-            let guide = g.guide_map_for("805e").is_some();
-            if guide
-                && let Some(s) = g.pre_bg.scene_mut()
-                && page >= 0
-                && page < i32::from(s.i16(0x18))
-            {
-                s.set_i16(0x1a, page as i16);
-            }
-            Value::Int(1)
         }),
     );
 }
