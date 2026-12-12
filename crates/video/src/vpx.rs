@@ -48,7 +48,7 @@ pub enum VpxError {
     Codec(String),
 }
 
-/// One decoded picture in I420 (planar YUV 4:2:0).
+/// One decoded picture in I420 (planar YUV 4:2:0); the players draw the planes through the game's shaders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
     pub width: u32,
@@ -56,32 +56,6 @@ pub struct Picture {
     pub y: Vec<u8>,
     pub u: Vec<u8>,
     pub v: Vec<u8>,
-}
-
-impl Picture {
-    /// Full-range RGBA8 using BT.601 limited-range coefficients (what VP8 movies use).
-    pub fn to_rgba(&self, out: &mut Vec<u8>) {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let cw = w.div_ceil(2);
-        out.resize(w * h * 4, 255);
-        for row in 0..h {
-            for col in 0..w {
-                let y = i32::from(self.y[row * w + col]) - 16;
-                let ci = (row / 2) * cw + col / 2;
-                let u = i32::from(self.u[ci]) - 128;
-                let v = i32::from(self.v[ci]) - 128;
-                let c = 298 * y;
-                let r = (c + 409 * v + 128) >> 8;
-                let g = (c - 100 * u - 208 * v + 128) >> 8;
-                let b = (c + 516 * u + 128) >> 8;
-                let o = (row * w + col) * 4;
-                out[o] = r.clamp(0, 255) as u8;
-                out[o + 1] = g.clamp(0, 255) as u8;
-                out[o + 2] = b.clamp(0, 255) as u8;
-                out[o + 3] = 255;
-            }
-        }
-    }
 }
 
 /// A VP8 decoder instance.
@@ -218,14 +192,6 @@ impl Drop for Vp8Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn grey_converts_to_grey() {
-        let p = Picture { width: 2, height: 2, y: vec![126; 4], u: vec![128], v: vec![128] };
-        let mut out = Vec::new();
-        p.to_rgba(&mut out);
-        assert_eq!(&out[..4], &[128, 128, 128, 255]);
-    }
 
     #[test]
     fn decoder_loads_or_reports_missing() {
