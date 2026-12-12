@@ -20,7 +20,7 @@ pub struct Sensor {
 
 /// MsMenuCheckLook (78f9e0): a party record (0..0x12) with Sensor (+0x6bc bit 0), +0xdcc clear and able to act
 /// (MsAutoCommandStatusCheck(record, 1, 1, 0)).
-fn sensor_ready(b: &Battle) -> bool {
+pub(super) fn sensor_ready(b: &Battle) -> bool {
     (0..0x12).any(|s| {
         let rec = b.records.get(s);
         rec.u8_at(0x6bc) & 1 != 0
@@ -65,6 +65,8 @@ pub fn frame(b: &mut Battle, now: f32) {
                 s.status_at = 0;
                 s.status_wait = 0x14;
                 s.target = Some(t);
+                // 899fd0's end: the info line's first entry takes the target's sensor text.
+                super::info_line::sensor_set_up(b, t);
             }
             shown = true;
         }

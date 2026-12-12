@@ -166,6 +166,9 @@ pub struct BattleTables {
     pub language: Language,
     /// The remaster's own words (the LocKit's lines: LocalizationManager's, 6db1f0).
     pub lockit: Vec<Vec<u8>>,
+    /// The menu font (menu/base.ftc), for the widths the battle menu's state turns on (the info line, the
+    /// help's running text).
+    pub font: Option<aerugo_formats::ftc::Ftc>,
 }
 
 impl BattleTables {
@@ -205,6 +208,13 @@ impl BattleTables {
                 .and_then(|d| aerugo_formats::menu_script::MenuScript::parse(&d).ok()),
             language: lang,
             lockit: crate::main_menu::tables::lockit(vfs, lang),
+            font: {
+                let f = crate::menu_text::load_font(vfs, lang);
+                if f.is_none() {
+                    log::error!("GAP: the battle's menu font (menu/base.ftc) did not read");
+                }
+                f
+            },
         }))
     }
 }

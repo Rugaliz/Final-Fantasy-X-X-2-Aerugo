@@ -4178,6 +4178,11 @@ impl Event {
                 crate::battle::limit_windows::scenes_draw(battle);
                 crate::battle::menu::sensor::draw_step(battle);
                 crate::battle::menu::libra::draw_step(battle);
+                // 8936d0 (with a menu open): the help's running text.
+                if battle.menu.slot.is_some() {
+                    let help_shown = crate::battle::menu::help_shown(&self.vm.memory.global[0]);
+                    crate::battle::menu::info_line::help_draw_step(battle, help_shown);
+                }
             }
             if self.state.battle_state.is_none() {
                 effects::frame_draw(&mut self.state);

@@ -33,24 +33,9 @@ pub fn open(b: &mut Battle, target: u8) {
     report_gaps(b, target);
 }
 
-/// MsGetMenuChrInfo(target, 2) (78f7c0), the text 89c7d0 draws: a monster's scan text (+0x190) unless its
-/// +0xf75 names a text of the battle's own table (DAT 112a9b8: none here, not ported); a party member's ply_rom
-/// second text.
+/// MsGetMenuChrInfo(target, 2) (78f7c0), the text 89c7d0 draws: the scan text ([`super::info_line::menu_chr_info`]).
 pub fn scan_text(b: &Battle, target: u8) -> Option<Vec<u8>> {
-    use crate::battle::records as r;
-    let t = usize::from(target);
-    let rec = b.records.get(t);
-    if rec.u8_at(0xf75) != 0xff {
-        return None;
-    }
-    if r::is_monster_slot(t) {
-        let raw = rec.get(r::SCAN_TEXT..r::SCAN_TEXT + r::SCAN_TEXT_SIZE).unwrap_or_default();
-        return Some(raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec());
-    }
-    let tables = b.tables.as_ref()?;
-    crate::battle::kernel_record(&tables.ply_rom, t as u32)
-        .and_then(|k| tables.ply_rom.text(&k, 8))
-        .map(<[u8]>::to_vec)
+    super::info_line::menu_chr_info(b, target, 2)
 }
 
 /// What the window's draw cannot show of this target, said once as it opens: a scan text from the battle's own

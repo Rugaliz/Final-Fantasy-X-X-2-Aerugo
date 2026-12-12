@@ -170,13 +170,7 @@ impl Data {
             panel: kernel("panel"),
             language_type: crate::field::language_type(lang).unwrap_or(0),
             font: {
-                let code = lang.master_code();
-                let f = [
-                    format!("ffx_ps2/ffx/master/{code}pc/menu/base.ftc"),
-                    format!("ffx_ps2/ffx/master/new_{code}pc/menu/base.ftc"),
-                ]
-                .iter()
-                .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()));
+                let f = crate::menu_text::load_font(vfs, lang);
                 if f.is_none() {
                     log::error!("GAP: the sphere grid's font (menu/base.ftc) did not read");
                 }

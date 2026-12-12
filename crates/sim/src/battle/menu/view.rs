@@ -165,6 +165,10 @@ pub struct MenuView {
     /// The sensor window as drawn (893a30).
     pub sensor: Option<SensorView>,
     pub libra: Option<LibraView>,
+    /// The info line (895140) while it shows: its scissor's corners and its texts with their places.
+    pub info_line: Option<([i16; 4], Vec<(Vec<u8>, [f32; 2])>)>,
+    /// The help's text runs (8936d0, while the info line shows; unless Auto Battle): its x offset.
+    pub help_run: Option<f32>,
     /// The time limit as drawn (8955e0): its place (the script's dum201, or the reel window's) and the time shown.
     pub limit_timer: Option<([i16; 2], f32)>,
     /// The numbers and each slot's number point.
@@ -429,6 +433,22 @@ pub struct LibraView {
     pub status: Option<Vec<u8>>,
 }
 
+/// 895140's gate: unless Auto Battle runs, while the line shows and the help is on (the menu settings' bit 0x400);
+/// the entries of a kind.
+fn info_line_view(b: &Battle, save: &[u8]) -> Option<([i16; 4], Vec<(Vec<u8>, [f32; 2])>)> {
+    let l = &b.menu.info_line;
+    if b.globals.auto_battle || !l.shown || !super::help_shown(save) {
+        return None;
+    }
+    let texts = l
+        .entries
+        .iter()
+        .filter(|e| e.kind != super::info_line::kind::NONE)
+        .map(|e| (e.text.clone(), [e.x, e.y]))
+        .collect();
+    Some((l.rect, texts))
+}
+
 /// The game's language type as the draws read it (thunk 6410e0), set at the battle's start.
 fn language_type(b: &Battle) -> u32 {
     b.language_type.unwrap_or_else(|| {
@@ -636,6 +656,8 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         limit_window: limit_view(b),
         language: language_type(b),
         sensor: sensor_view(b),
+        info_line: info_line_view(b, save),
+        help_run: (b.menu.info_line.shown && !b.globals.auto_battle).then_some(b.menu.info_line.help_run),
         libra: libra_view(b),
         limit_timer: timer_view(b),
         numbers,

@@ -6,6 +6,7 @@
 //! [`draw`].
 
 pub mod draw;
+pub mod info_line;
 pub mod libra;
 pub mod sensor;
 pub mod turn_list;
@@ -184,6 +185,8 @@ pub struct BattleMenu {
     pub sensor: sensor::Sensor,
     /// The Libra window (Scan's, DAT 133f6a8..).
     pub libra: libra::Libra,
+    /// The info line beside the help window (891580's state) and the help's running text.
+    pub info_line: info_line::InfoLine,
     pub marker_turn: f32,
     /// The target the battle was last told of.
     told_targets: Option<u32>,
@@ -219,6 +222,7 @@ impl Default for BattleMenu {
             silent: false,
             sensor: Default::default(),
             libra: Default::default(),
+            info_line: Default::default(),
             marker_turn: 0.0,
             told_targets: None,
             ready: None,
@@ -625,6 +629,8 @@ pub fn frame(b: &mut Battle, save: &mut [u8], held: u16, pressed: u16, seconds: 
     // 891480 (after the help window's control in 89ae20).
     let now = b.menu.clock;
     sensor::frame(b, now);
+    // 891580 (the info line, after the sensor window's).
+    info_line::frame(b);
     b.menu.pad.clear_presses();
 }
 

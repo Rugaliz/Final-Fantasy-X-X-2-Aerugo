@@ -150,6 +150,9 @@ pub struct Canvas {
     group: Option<Group>,
     /// Scissor rectangle in PS2 units (x0, y0, x1, y1); none = no clipping.
     scissor: Option<[f32; 4]>,
+    /// The scissor is the font's (OpenFontScissor 8e8940, [18716d4] = 1): glyphs are clipped by their drawn
+    /// width (BeginScissor_XYUV 8e5a20), not their layout width.
+    font_scissor: bool,
     /// How much further than the 2D layer's frame the window goes on each side and above and below (PS2 units): the
     /// frame keeps the remaster's 16:9 in the middle of a window of another shape.
     margin: [f32; 2],
@@ -241,6 +244,7 @@ impl Canvas {
     /// Clip nothing after this (the UI scissor off: 8e5cd0).
     pub fn clear_scissor(&mut self) {
         self.scissor = None;
+        self.font_scissor = false;
     }
 
     /// An effect's 2D draws replayed in order ([`UiCommand`]).
@@ -263,6 +267,7 @@ impl Canvas {
 
     /// Clip everything after this to the rectangle (PS2 units, x, y, width, height).
     pub fn set_scissor(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.font_scissor = false;
         self.scissor = Some([x, y, x + w, y + h]);
     }
 
@@ -377,6 +382,14 @@ impl Canvas {
 
     /// Clip everything after this to the rectangle between two corners (PS2 units).
     pub fn set_scissor_corners(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.font_scissor = false;
+        self.scissor = Some([x0, y0, x1, y1]);
+    }
+
+    /// OpenFontScissor (8e8940): the scissor by its corners, with glyphs clipped by their drawn width (a glyph is
+    /// (width × the screen's y scale / its x scale) wide on the screen: BeginScissor_XYUV's [18716d4] path).
+    pub fn set_font_scissor(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.font_scissor = true;
         self.scissor = Some([x0, y0, x1, y1]);
     }
 
@@ -461,7 +474,13 @@ impl Canvas {
         tint: (u32, u32),
         kind: u8,
     ) {
-        if !self.clip(&mut a, &mut b) {
+        if self.font_scissor && self.scissor.is_some() {
+            b.x = (b.x - a.x) * SCALE_Y / SCALE_X + a.x;
+            if !self.clip(&mut a, &mut b) {
+                return;
+            }
+            b.x = (b.x - a.x) * SCALE_X / SCALE_Y + a.x;
+        } else if !self.clip(&mut a, &mut b) {
             return;
         }
         let round = |v: f32| (f64::from(v) + 0.5).trunc() as f32;

@@ -639,6 +639,10 @@ pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
         if let Some(s) = &view.sensor {
             d.sensor(s);
         }
+        // 895140 after the sensor window.
+        if let Some((rect, texts)) = &view.info_line {
+            d.info_line(*rect, texts);
+        }
     }
     // 89b360: the scenes of layer 1 after the windows (over the whole screen).
     d.whole();
@@ -843,12 +847,37 @@ impl Draw<'_, '_> {
         self.c.finish();
     }
 
-    /// The help line.
+    /// TOBtlDrawHelpWin (8936d0): the plate and the help text at (rx 235, ry 101), 0.78. While the info line
+    /// shows, a text wider than rx 435 runs inside the font scissor (40, 40) – (178, 62): at its run's x, with a
+    /// second copy 20 after its end once that end is left of 158.
     fn help(&mut self) {
         let Some(help) = self.v.help.clone().filter(|_| self.v.help_shown) else { return };
         self.whole();
         self.help_plate();
-        self.s.font.text(self.c, &help, [hx(235.0), hy(101.0)], colour::WHITE, 0.78);
+        let f = self.s.font;
+        let (x, y) = (hx(235.0), hy(101.0));
+        let width = f.width(&help, 0.78);
+        match self.v.help_run.filter(|_| hx(435.0) < width) {
+            Some(run) => {
+                self.c.set_font_scissor(40.0, 40.0, 178.0, 62.0);
+                f.text(self.c, &help, [x + run, y], colour::WHITE, 0.78);
+                if f64::from(x) + f64::from(run) + f64::from(width) < 158.0 {
+                    f.text(self.c, &help, [x + run + width + 20.0, y], colour::WHITE, 0.78);
+                }
+                self.c.clear_scissor();
+            }
+            None => f.text(self.c, &help, [x, y], colour::WHITE, 0.78),
+        }
+    }
+
+    /// TOBtlDrawInfoWinMes (895140): the line's texts inside its font scissor, 0.78.
+    fn info_line(&mut self, rect: [i16; 4], texts: &[(Vec<u8>, [f32; 2])]) {
+        let [x0, y0, x1, y1] = rect.map(f32::from);
+        self.c.set_font_scissor(x0, y0, x1, y1);
+        for (text, at) in texts {
+            self.s.font.text(self.c, text, *at, colour::WHITE, 0.78);
+        }
+        self.c.clear_scissor();
     }
 
     /// The main window.

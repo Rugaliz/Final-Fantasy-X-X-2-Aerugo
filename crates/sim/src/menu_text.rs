@@ -6,6 +6,17 @@ use aerugo_formats::ftc::{self, Ftc};
 use crate::msgwin::{Metrics, glyph, step, tint};
 use crate::ui2d::{Canvas, Corner, Image};
 
+/// The menu font of a language (menu/base.ftc of its master folder, or of its new_ one).
+pub fn load_font(vfs: &aerugo_vfs::Vfs, lang: aerugo_vfs::Language) -> Option<Ftc> {
+    let code = lang.master_code();
+    [
+        format!("ffx_ps2/ffx/master/{code}pc/menu/base.ftc"),
+        format!("ffx_ps2/ffx/master/new_{code}pc/menu/base.ftc"),
+    ]
+    .iter()
+    .find_map(|p| vfs.read(p).ok().and_then(|d| Ftc::parse(&d).ok()))
+}
+
 /// The text colours the menus use (indices into the font tints).
 pub mod colour {
     pub const WHITE: u8 = 0;
