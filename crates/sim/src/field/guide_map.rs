@@ -15,6 +15,8 @@ use aerugo_script::vm::Value;
 
 use super::FieldState;
 
+pub mod draw;
+
 /// The save image's menu settings word (MsGetSaveMenu); its bit 6 lets the guide map show.
 const MENU_SETTINGS: usize = 0x3d0c;
 
@@ -319,9 +321,10 @@ pub fn update(g: &mut FieldState, show: bool) {
         if !m.draw_gap_logged {
             m.draw_gap_logged = true;
             log::error!(
-                "GAP: the guide map's draw (rcbgGuideUpdateEx 91da80: the model through InitGuildMapRenderData / \
-                 updateGuildMapRenderData, the frame, grid and markers through the GS primitive writers \
-                 925b60 / 926c00 / 9270c0 / 9259c0 / 925ea0, rcbgGuideUpdateWalk 91ecb0) is not ported"
+                "GAP: the guide map's draw (rcbgGuideUpdateEx 91da80: the camera (91cb40 / 9204b0 / 9202e0) the grid \
+                 and markers are projected with, the model through InitGuildMapRenderData / \
+                 updateGuildMapRenderData, rcbgGuideUpdateWalk 91ecb0, the hand-off of its 2D shapes \
+                 (guide_map::draw) to the app's UI lists 1 / 2) is not ported"
             );
         }
         m.frames += 1;
