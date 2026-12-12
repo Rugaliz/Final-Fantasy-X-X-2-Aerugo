@@ -509,6 +509,9 @@ pub fn model_path(game: Game, id: u16) -> Option<String> {
 /// Engine globals that outlive an event (the host carries them to the next one).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
+    /// The remaster's scene context (one for the whole game): its fog and background, written by every map's
+    /// set-up and by the fog natives.
+    pub hd_scene: fog::HdScene,
     /// The remaster's character lighting (one object for the whole game), told of every colour the field
     /// sets and of every map's set-up and unload.
     pub chr_light: chr_light::CharacterLighting,
@@ -551,6 +554,7 @@ pub struct Globals {
 impl Default for Globals {
     fn default() -> Self {
         Globals {
+            hd_scene: fog::HdScene::new(),
             chr_light: chr_light::CharacterLighting::new(),
             turn_limit_deg: 179.0,
             fresh_boot: 1,
@@ -949,21 +953,6 @@ impl FieldLight {
     }
 }
 
-/// Fog values scripts set (natives 8038 near, 803A far, 803C limit; 8037 all three and a curve of 1) over the
-/// map's scene fog. The remaster's shaders see a limit of 0 (no fog) until a script sets one.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FogOverride {
-    pub near: Option<f32>,
-    pub far: Option<f32>,
-    pub curve: Option<f32>,
-    /// Share of fog colour at most (0–1).
-    pub limit: f32,
-    /// The limit as scripts set it (0–255).
-    pub limit_raw: f32,
-    /// The fog colour the natives hand the remaster (events 0xe0 / 0x140 only).
-    pub colour: Option<[f32; 3]>,
-}
-
 /// Values natives set for parts of the engine: event flag bits, sound switches, the character ID effect
 /// tables, the cloth wind, screen and shape switches.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1254,10 +1243,10 @@ pub struct FieldState {
     pub distortion: Distortion,
     /// The pad vibration channels.
     pub vibration: vibration::Vibration,
-    /// The PS2 fog block, the remaster's scene settings the fog natives read, and the background colour 8045
-    /// gives the remaster.
+    /// The PS2 fog block, what the loaded map's GlobalCamera gives the remaster's scene context at the map's
+    /// set-up (the 3D model's, else the layers'), and the background colour 8045 gives the remaster.
     pub ps_fog: fog::PsFog,
-    pub hd_scene: Option<fog::HdScene>,
+    pub map_scene: Option<fog::MapScene>,
     pub background: Option<[f32; 3]>,
     /// The map's colour scale (the effects').
     pub map_colour: Option<[f32; 3]>,
@@ -1333,8 +1322,8 @@ pub struct FieldState {
     /// The map's set-up waits for the scene's next render.
     pub map_setup_pending: bool,
     pub story: u16,
-    /// What the fog natives set over the map's scene fog.
-    pub fog: FogOverride,
+    /// The loaded map is one of the six whose set-up turns the map-alpha switch off.
+    pub map_alpha_off_at_setup: bool,
     /// The next scene a map change set up (map, entrance from the save image), for the session to load, and the
     /// map change under way.
     pub jump: Option<(i32, i32)>,
@@ -3741,14 +3730,9 @@ impl Event {
             .flatten()
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
-        // The remaster turns the map-alpha switch off when one of six maps loads (DepthBiasHooks::onSceneLoaded
-        // 6e4470, from fieldMapInitialize: the level name holds the map's name).
-        if game == Game::Ffx
-            && let Some(m) = map_model.as_ref().or(map_layers.as_ref())
-            && ["djyt04", "djyt05", "lchb18", "lchb00", "mcfr12", "mcfr14"].iter().any(|n| m.contains(n))
-        {
-            state.chr_globals.map_alpha = 0;
-        }
+        // The remaster turns the map-alpha switch off at the set-up of one of six maps
+        // (DepthBiasHooks::onSceneLoaded 6e4470, from fieldMapInitialize: the level name holds the map's name).
+        state.map_alpha_off_at_setup = game == Game::Ffx;
         if game == Game::Ffx {
             state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
             // The vibration data (set 0x18, file 8).
@@ -4394,7 +4378,7 @@ impl Event {
         self.vm.frame(&mut self.natives.host(&mut self.state));
         // The scene's render after the event's first step sets the map up.
         if std::mem::take(&mut self.state.map_setup_pending) {
-            self.state.light_map_setup();
+            self.state.map_setup();
         }
         // 8677a0's end ("EVENT START"): every worker's setup has run — the state's bit 8 says so, and the play word
         // takes bit 0x10 (the pause and the main menu wait for both).
@@ -5703,7 +5687,7 @@ pub struct MapBeforeBattle {
 pub struct FieldMap {
     model: Option<String>,
     point_lights: point_lights::PointLights,
-    hd_scene: Option<fog::HdScene>,
+    scene: Option<fog::MapScene>,
     light: Option<chr_light::MapLight>,
     has_layers: bool,
     texture_animations: Option<texture_animation::TextureAnimations>,
@@ -5719,7 +5703,6 @@ pub struct FieldMap {
     objects: Option<std::sync::Arc<map_objects::MapObjects>>,
     keyframes: map_objects::Keyframes,
     package: Option<std::sync::Arc<[u8]>>,
-    fog_set: FogOverride,
     background: Option<[f32; 3]>,
 }
 
@@ -5872,7 +5855,7 @@ impl FieldState {
             self.load_map(&vfs, Some(&model), layers.as_deref(), package);
             // (The field's map unloaded, the battle's set up.)
             self.globals.chr_light.reset();
-            self.light_map_setup();
+            self.map_setup();
             static UNTIMED: std::sync::Once = std::sync::Once::new();
             UNTIMED.call_once(|| {
                 log::error!(
@@ -5883,10 +5866,20 @@ impl FieldState {
         }
     }
 
-    /// The character lighting's part of a map's set-up (fieldMapInitialize → 66f140, 66eb20), with the map
-    /// at hand.
-    fn light_map_setup(&mut self) {
+    /// A map's set-up (PhyreScene::fieldMapInitialize 65b8a0, at the first scene render once the map's files
+    /// are in), as far as it writes what the game reads: the map-alpha switch off on six maps
+    /// (DepthBiasHooks::onSceneLoaded), the scene context's glow, fog and background from the map's
+    /// GlobalCamera (66f140, 66ee70), the map's colour effect back to none (the YIQ block and 671da0), and
+    /// the character lighting (66eb20).
+    fn map_setup(&mut self) {
         let name = self.map_model.clone().unwrap_or_default();
+        if self.map_alpha_off_at_setup
+            && ["djyt04", "djyt05", "lchb18", "lchb00", "mcfr12", "mcfr14"].iter().any(|n| name.contains(n))
+        {
+            self.chr_globals.map_alpha = 0;
+        }
+        self.globals.hd_scene.map_setup(self.map_scene.as_ref());
+        self.map_yiq = MapYiq::default();
         self.globals.chr_light.map_setup(
             self.map_light.as_ref(),
             !self.map_has_layers,
@@ -5894,7 +5887,11 @@ impl FieldState {
             self.map_id,
             self.story,
         );
-        log::debug!("character light: map set-up {name:?}: {:?}", self.globals.chr_light);
+        log::debug!(
+            "map set-up {name:?}: fog {:?}; character light {:?}",
+            self.globals.hd_scene.shown,
+            self.globals.chr_light
+        );
     }
 
     /// The field set light `i`'s colour (Sg_LightSetColor3 836310): the remaster's lighting is told (63cb00).
@@ -6042,10 +6039,9 @@ impl FieldState {
                 .and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok())
                 .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
         };
-        let of_model = model.and_then(settings);
-        self.hd_scene = of_model.as_ref().map(fog::HdScene::from_settings);
-        self.map_light =
-            of_model.or_else(|| layers.and_then(settings)).map(|s| chr_light::MapLight::from_settings(&s));
+        let camera = model.and_then(settings).or_else(|| layers.and_then(settings));
+        self.map_scene = camera.as_ref().map(fog::MapScene::from_settings);
+        self.map_light = camera.as_ref().map(chr_light::MapLight::from_settings);
         // The map's load asks for the 2D scene when the package has its pre-rendered stream (9093b0: the
         // package's file 0), and the lighting goes by that scene being there.
         let pre_rendered = package
@@ -6067,7 +6063,6 @@ impl FieldState {
         self.special_shot = None;
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
         self.map_colour = None;
-        self.map_yiq = MapYiq::default();
         self.map_display = 0x11 | if self.pre_bg.main { 0x4000 } else { 0 };
         // Map setup attaches the objects' and texture slots' own tracks.
         self.map_objects = map_objects::MapObjects::from_map_package(&d).map(std::sync::Arc::new);
@@ -6083,7 +6078,7 @@ impl FieldState {
         FieldMap {
             model: self.map_model.take(),
             point_lights: std::mem::take(&mut self.point_lights),
-            hd_scene: self.hd_scene.take(),
+            scene: self.map_scene.take(),
             light: self.map_light.take(),
             has_layers: self.map_has_layers,
             texture_animations: self.texture_animations.take(),
@@ -6099,7 +6094,6 @@ impl FieldState {
             objects: self.map_objects.take(),
             keyframes: std::mem::take(&mut self.keyframes),
             package: self.map_package.take(),
-            fog_set: std::mem::take(&mut self.fog),
             background: self.background.take(),
         }
     }
@@ -6107,7 +6101,7 @@ impl FieldState {
     fn put_map(&mut self, m: FieldMap) {
         self.map_model = m.model;
         self.point_lights = m.point_lights;
-        self.hd_scene = m.hd_scene;
+        self.map_scene = m.scene;
         self.map_light = m.light;
         self.map_has_layers = m.has_layers;
         self.texture_animations = m.texture_animations;
@@ -6126,7 +6120,6 @@ impl FieldState {
         self.map_objects = m.objects;
         self.keyframes = m.keyframes;
         self.map_package = m.package;
-        self.fog = m.fog_set;
         self.background = m.background;
         self.forget_triangles();
     }
@@ -6146,7 +6139,7 @@ impl FieldState {
             self.put_map(*map);
             // (The battle's map unloaded, the field's set up again.)
             self.globals.chr_light.reset();
-            self.light_map_setup();
+            self.map_setup();
         }
         self.map_display = kept.display;
         let fog = &mut self.ps_fog;

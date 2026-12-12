@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::face::{CharFace, FaceLayer};
-use aerugo_sim::field::{ChrRig, Event, FieldLights, FieldState, FogOverride};
+use aerugo_sim::field::{ChrRig, Event, FieldLights, FieldState};
 
 use crate::phyre::field::CasterSource;
 
@@ -348,8 +348,9 @@ pub struct SceneSnapshot {
     pub roll: f32,
     /// The whole frame's shift (in halves of it, up positive): a scene's own offset, the screen's shakes.
     pub screen_offset: [f32; 2],
-    /// What the scripts set over the map's fog, and the background colour they set (none: the map's).
-    pub fog: FogOverride,
+    /// The fog as the remaster's fog manager holds it, and the background colour the scripts set (none: the
+    /// map's).
+    pub fog: aerugo_sim::field::fog::HdFog,
     pub background: Option<[f32; 3]>,
     pub lights: FieldLights,
     /// The characters' light as the remaster's lighting state gives it to their shaders, and the scene
@@ -396,7 +397,7 @@ impl SceneSnapshot {
             lens_half_height: st.cam.lens_half_height(0),
             roll: st.camera.roll,
             screen_offset: st.cam.screen_offset(),
-            fog: st.fog,
+            fog: st.globals.hd_scene.shown,
             background: st.background,
             lights: st.lights,
             chr_light: st.globals.chr_light.shader_values(&st.lights),

@@ -667,6 +667,7 @@ impl FieldView {
             event.state.globals.reveal_speed = [2.0; 2];
             event.state.globals.chr_light =
                 aerugo_sim::field::chr_light::CharacterLighting::past_the_boot_event();
+            event.state.globals.hd_scene = aerugo_sim::field::fog::HdScene::past_the_boot_event();
         }
         if let Some(g) = globals {
             event.state.globals = g;
@@ -2254,16 +2255,17 @@ impl FieldView {
         if self.game && snap.screen_offset != [0.0; 2] && !(backdrop.is_some() && layer2d.prebg_cropped) {
             scene.place(shift);
         }
+        if self.game {
+            // The fog as the remaster's fog manager holds it: the map's own from its set-up, with what the
+            // scripts set since.
+            scene.fog_color = snap.fog.colour;
+            scene.fog_near = snap.fog.near;
+            scene.fog_far = snap.fog.far;
+            scene.fog_curve = snap.fog.curve;
+            scene.fog_limit = snap.fog.limit;
+        }
         match settings.as_ref().filter(|_| self.game) {
             Some(set) => {
-                // The map's fog with what the scripts set (its limit stays 0, no fog, until they set one) and its
-                // background colour.
-                let f = crate::assets::scene_fog(set);
-                scene.fog_color = f.color;
-                scene.fog_near = snap.fog.near.unwrap_or(f.near);
-                scene.fog_far = snap.fog.far.unwrap_or(f.far);
-                scene.fog_curve = snap.fog.curve.unwrap_or(f.curve);
-                scene.fog_limit = snap.fog.limit;
                 // The scene's background: the map's, until a script sets one (8045 → yiSetBackColor).
                 scene.background =
                     snap.background.unwrap_or([set.background[0], set.background[1], set.background[2]]);

@@ -191,9 +191,9 @@ impl EffectApi for BattleEngine<'_> {
         // 90a040: the bytes, and the remaster's background (r, g, b / 255) unless magic 0x2c2 is loaded.
         self.st.ps_fog.back = c.map(|v| v as u8);
         if self.b.magic_file != Some(0x2c2) {
-            let h = self.st.hd_scene.get_or_insert_with(super::fog::HdScene::default);
-            h.back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
-            self.st.background = Some(h.back);
+            let back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+            self.st.globals.hd_scene.back = back;
+            self.st.background = Some(back);
         }
     }
     fn display_clear(&mut self, bits: u32) {
@@ -203,10 +203,10 @@ impl EffectApi for BattleEngine<'_> {
         self.st.map_display |= bits;
     }
     fn fog_limit(&self) -> f32 {
-        self.st.fog.limit
+        self.st.globals.hd_scene.fog.limit
     }
     fn set_fog_limit(&mut self, v: f32) {
-        self.st.fog.limit = v;
+        self.st.globals.hd_scene.set_limit(v);
     }
     fn scene_render(&mut self, op: crate::ppp::sdk::SceneRender) {
         use crate::ppp::sdk::SceneRender as S;

@@ -94,9 +94,9 @@ impl EffectApi for FieldEngine<'_> {
         // magic file the event effect loaded).
         self.st.ps_fog.back = c.map(|v| v as u8);
         if self.st.effects.id != 0x2c2 {
-            let h = self.st.hd_scene.get_or_insert_with(super::fog::HdScene::default);
-            h.back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
-            self.st.background = Some(h.back);
+            let back = [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0];
+            self.st.globals.hd_scene.back = back;
+            self.st.background = Some(back);
         }
     }
     fn display_clear(&mut self, bits: u32) {
@@ -106,10 +106,10 @@ impl EffectApi for FieldEngine<'_> {
         self.st.map_display |= bits;
     }
     fn fog_limit(&self) -> f32 {
-        self.st.fog.limit
+        self.st.globals.hd_scene.fog.limit
     }
     fn set_fog_limit(&mut self, v: f32) {
-        self.st.fog.limit = v;
+        self.st.globals.hd_scene.set_limit(v);
     }
     fn fog_colour(&self) -> [i32; 4] {
         super::fog::colour(self.st)

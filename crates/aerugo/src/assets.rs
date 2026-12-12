@@ -39,16 +39,6 @@ use aerugo_gfx::{Renderer, TextureHandle};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec3};
 
-/// A map's fog: colour, distances (game units), curve and the largest share of fog colour.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Fog {
-    pub color: [f32; 3],
-    pub near: f32,
-    pub far: f32,
-    pub curve: f32,
-    pub limit: f32,
-}
-
 /// The game a data path belongs to.
 pub fn game_of_path(path: &str) -> Game {
     if path.to_ascii_lowercase().starts_with("ffx-2_data") { Game::Ffx2 } else { Game::Ffx }
@@ -59,19 +49,6 @@ pub fn load_effect(vfs: &Vfs, game: Game, id: &str) -> Option<Effect> {
     let path = effect::effect_cluster_path(game, id)?;
     let cluster = Cluster::parse(vfs.read(&path).ok()?).ok()?;
     effect::read_effect(&cluster)
-}
-
-/// The fog of a map's scene settings: its colour, distances (game units) and curve, with the stored 0–255 limit
-/// as a share of fog colour. The remaster's shaders do not use that limit: theirs is 0 (no fog) until a script
-/// sets one (natives 8038, 803A, 803C), so callers replace it.
-pub fn scene_fog(s: &mesh::SceneSettings) -> Fog {
-    Fog {
-        color: s.fog_color,
-        near: s.fog_near,
-        far: s.fog_far,
-        curve: s.fog_curve,
-        limit: (s.fog_limit / 255.0).clamp(0.0, 1.0),
-    }
 }
 
 /// A model's data for viewers and game logic (no GPU work): the parsed model, its bounds after each instance's
