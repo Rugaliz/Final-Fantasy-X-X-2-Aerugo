@@ -13,6 +13,17 @@ pub struct Skeleton {
     pub default_pose: Vec<[f32; 16]>,
     /// Column-major skeleton matrices: model space → joint space at bind time.
     pub inverse_bind: Vec<[f32; 16]>,
+    /// The joints' boxes (`m_skeletonBounds`): the mesh's bounds follow them through the pose.
+    pub bounds: Vec<JointBounds>,
+}
+
+/// A joint's box in its hierarchy matrix's space (`PSkeletonJointBounds`: `m_min`, `m_hierarchyMatrixIndex`,
+/// `m_size`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointBounds {
+    pub min: [f32; 3],
+    pub joint: u32,
+    pub size: [f32; 3],
 }
 
 fn matrices(cluster: &Cluster, objs: Vec<ObjectId>) -> Vec<[f32; 16]> {
@@ -41,7 +52,18 @@ pub fn read_skeleton(cluster: &Cluster, mesh: ObjectId) -> Option<Skeleton> {
         }
         None => vec![-1; default_pose.len()],
     };
-    Some(Skeleton { names, parents, default_pose, inverse_bind })
+    let bounds = cluster
+        .array_targets(mesh, "m_skeletonBounds")
+        .into_iter()
+        .filter_map(|b| {
+            Some(JointBounds {
+                min: cluster.floats(b, "m_min", 3)?.try_into().ok()?,
+                joint: cluster.u32(b, "m_hierarchyMatrixIndex")?,
+                size: cluster.floats(b, "m_size", 3)?.try_into().ok()?,
+            })
+        })
+        .collect();
+    Some(Skeleton { names, parents, default_pose, inverse_bind, bounds })
 }
 
 impl Skeleton {
@@ -78,6 +100,30 @@ impl Skeleton {
             w
         }
         (0..n).map(|i| resolve(i, self, local, &mut world, 0)).collect()
+    }
+
+    /// The mesh instance's bounds from the pose (PMeshInstance::updateBoundsFromSkeleton 4f96a0): each joint
+    /// box's eight corners through its joint's model-space matrix (`world`: the global hierarchy matrices; an
+    /// index past them takes none), all gathered into one box: its least corner and its size. None without
+    /// joint boxes: the bounds stay the file's.
+    pub fn bounds_of(&self, world: &[[f32; 16]]) -> Option<([f32; 3], [f32; 3])> {
+        if self.bounds.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 3], [-f32::MAX; 3]);
+        for b in &self.bounds {
+            let m = world.get(b.joint as usize).copied().unwrap_or(IDENTITY);
+            for corner in 0..8 {
+                let p: [f32; 3] =
+                    std::array::from_fn(|k| b.min[k] + if corner >> k & 1 != 0 { b.size[k] } else { 0.0 });
+                for k in 0..3 {
+                    let v = m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k];
+                    lo[k] = lo[k].min(v);
+                    hi[k] = hi[k].max(v);
+                }
+            }
+        }
+        Some((lo, std::array::from_fn(|k| hi[k] - lo[k])))
     }
 
     /// The joint palette of a segment: for each skin index, world(hierarchy joint) × skeleton matrix.

@@ -166,7 +166,35 @@ pub struct ShadowMaps {
     pub kept: Option<(LightFit, Vec<usize>)>,
     /// Mode 4's kept light matrices (the manager's +0x2b0 block), none until the first frame saves them.
     pub kept_two: Option<[LightFit; 2]>,
+    /// The casting characters' ground quads this frame (the dynamic batch the hand-off fills), and the scene
+    /// world their cluster stands in.
+    pub quads: Vec<GroundQuad>,
+    pub ground_world: GroundWorld,
 }
+
+/// A ground quad: its corners in the game's space and the cell rectangle of the faraway map it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct GroundQuad {
+    pub corners: [[f32; 3]; 4],
+    pub uv: [f32; 4],
+}
+
+/// The scene world the ground quads' cluster (the scene's dynamic geometry cluster, +0x28c4) is in. A map's
+/// set-up puts it with the characters (world +0x7c) in shadow modes 0 and 2, in its own world (+0xbc) in modes
+/// 1 and 3, and takes it out in mode 4; the scene's render moves it from the characters' world to its own on a
+/// mode 0 map with pre-rendered layers while the map-alpha switch is off (65a590), where it then stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GroundWorld {
+    #[default]
+    Characters,
+    Own,
+    None,
+}
+
+/// The ground quads' sort key and bounds as the running original has them: the dynamic geometry's bounds are
+/// a fixed box, and its draw order key was never set (the allocator's fill, 0xcdcdcdcd).
+pub const GROUND_ORDER: i32 = -842_150_451;
+pub const GROUND_BOUNDS: ([f32; 3], [f32; 3]) = ([-10000.0; 3], [30000.0; 3]);
 
 impl ShadowMaps {
     /// The maps for `size` texels (made on first use or when the size changes).
@@ -294,6 +322,32 @@ impl LightFit {
 #[allow(clippy::approx_constant)]
 const LIGHT_PITCH: f32 = -1.5708;
 const LIGHT_OFFSET: f32 = -5.0;
+
+/// A camera's projection as the draws through it take it: the engine's cameras keep OpenGL's depth range
+/// (−1…1, as 455dc0 builds it), and its Direct3D renderer hands the shaders the same with depth 0…1 (the scene
+/// camera's `Projection` against its `ViewProjection2`): z' = (z + w) / 2.
+pub fn d3d_depth(projection: Mat4) -> Mat4 {
+    let half = Mat4::from_cols_array(&[
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5, 1.0,
+    ]);
+    half * projection
+}
+
+/// The shaders' scene block as a shadow camera fills it while the casters draw through it (the renderer's
+/// camera is the manager's then: the casters' Shadow pass places its vertices by `scene.ViewProjection`): the
+/// camera's view, its projection with Direct3D's depth range and with OpenGL's, their products, the inverse view.
+pub fn camera_values(view: Mat4, projection: Mat4) -> impl Fn(&str) -> Option<super::Value> {
+    move |name: &str| {
+        Some(super::Value::Matrix(match name.strip_prefix("scene.")? {
+            "View" => view,
+            "Projection" => d3d_depth(projection),
+            "ViewProjection" => d3d_depth(projection) * view,
+            "ViewProjection2" => projection * view,
+            "ViewInverse" => view.inverse(),
+            _ => return None,
+        }))
+    }
+}
 
 /// The orthographic projection the manager builds (left, right, bottom, top, near, far).
 fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat4 {
@@ -578,6 +632,21 @@ pub struct Cell {
     pub inv_scale: f32,
     pub half_shade: f32,
     pub instances: Vec<CasterInstance>,
+    /// Where the registration tells the character's ground quad to stand, in the game's space (x, z): the
+    /// cell camera's place with x negated.
+    pub place: [f32; 2],
+}
+
+/// The faraway map's draw of one cell (6caee0): the cell, its camera and where of the map it draws.
+#[derive(Debug, Clone, Copy)]
+pub struct FarCell {
+    pub key: usize,
+    pub column: u32,
+    pub row: u32,
+    pub span: u32,
+    pub texels: [i32; 2],
+    pub view: Mat4,
+    pub projection: Mat4,
 }
 
 /// The shadow manager's 8 × 8 grid of casters (a cell per character; a large one takes a 2 × 2 block).
@@ -587,6 +656,28 @@ pub struct Casters {
     taken: Vec<bool>,
     /// The main character's cell (the model named "c001").
     pub main: Option<usize>,
+}
+
+/// A casting character's ground quad (82e3e0 → 831d10), in the game's space: four corners (−h/2, −w/2),
+/// (h/2, −w/2), (h/2, w/2), (−h/2, w/2) of the cell's extents (w, h), turned by the character's facing, set at
+/// the registration's place and the character's ground height, each lifted by the ground's slope vector over
+/// its turned offset and the character's lift (chr +0x17c, 0.2). Their picture points are the cell rectangle's
+/// (u0, v0), (u0, v1), (u1, v1), (u1, v0); the triangles (0, 2, 1) and (0, 3, 2). The scene draws them through
+/// the dynamic geometry's world, which negates x and y.
+pub fn ground_quad(
+    place: [f32; 2],
+    ground: f32,
+    facing: f32,
+    slope: [f32; 3],
+    lift: f32,
+    extent: [f32; 2],
+) -> [[f32; 3]; 4] {
+    let (sin, cos) = facing.sin_cos();
+    let (a, b) = (extent[1] * 0.5, extent[0] * 0.5);
+    [(-a, -b), (a, -b), (a, b), (-a, b)].map(|(x, z)| {
+        let (tx, tz) = (x * cos - z * sin, x * sin + z * cos);
+        [place[0] + tx, ground + slope[0] * tx + slope[1] * lift + slope[2] * tz, place[1] + tz]
+    })
 }
 
 /// The box (minimum corner, size) through `m`: the component-wise bounds of its eight corners.
@@ -693,6 +784,7 @@ impl Casters {
                     inv_scale: 0.0,
                     half_shade: 0.0,
                     instances: Vec::new(),
+                    place: [0.0; 2],
                 });
                 return Some(i);
             }
@@ -771,8 +863,52 @@ impl Casters {
             cell.inv_scale = inv;
             cell.half_shade = c.shade * 0.5;
             cell.instances = c.instances.clone();
+            // (6d3000 hands these back: 82e3e0 keeps them as its quad matrix's translation.)
+            cell.place = [-b.w_axis.x, b.w_axis.z];
         }
         uv
+    }
+
+    /// The cell a body registered in this frame.
+    pub fn cell_of(&self, key: usize) -> Option<&Cell> {
+        self.cells.iter().flatten().find(|c| c.key == key && c.registered)
+    }
+
+    /// The faraway map's cells this frame (6caee0), row by row: every cell registered and seen, but those
+    /// `in_cascade` (modes 2 and 3: the advanced map has them). Each draws from its own orthographic camera
+    /// (PCameraOrthographic 455fe0): the cell's matrix as its world, near 0.1, far (half shade² × 10 + 1) × its
+    /// first instance's height, half height = the cell's second extent / 2, half width = that × (first /
+    /// second extent). A cell whose second extent is 0 leaves the camera's view and those two as they were.
+    pub fn far_cells(&self, in_cascade: &[usize]) -> Vec<FarCell> {
+        let mut out = Vec::new();
+        let (mut view, mut aspect, mut half) = (Mat4::IDENTITY, 0.0f32, 0.0f32);
+        for (i, cell) in self.cells.iter().enumerate() {
+            let Some(c) = cell else { continue };
+            if !c.registered || !c.visible {
+                continue;
+            }
+            let Some(first) = c.instances.first() else { continue };
+            let far = (c.half_shade * c.half_shade * 10.0 + 1.0) * first.size[1];
+            if c.extent[1] != 0.0 {
+                aspect = c.extent[0] / c.extent[1];
+                half = c.extent[1] * 0.5;
+                view = c.matrix.inverse();
+            }
+            if in_cascade.contains(&i) {
+                continue;
+            }
+            let wide = aspect * half;
+            out.push(FarCell {
+                key: c.key,
+                column: (i % 8) as u32,
+                row: (i / 8) as u32,
+                span: c.span,
+                texels: c.texels,
+                view,
+                projection: ortho(-wide, wide, -half, half, 0.1, far),
+            });
+        }
+        out
     }
 }
 
@@ -1011,6 +1147,28 @@ impl Casters {
 #[cfg(test)]
 #[allow(clippy::excessive_precision, clippy::type_complexity)]
 mod two_cascade_tests {
+    /// 82e3e0 → 831d10 run offline (re/tools/emu/ground_quad.py): a character facing 0.7 with cell extents
+    /// (4, 6), ground height 3, lift 0.2, at the registration's place (−7.78, 62.29): on flat ground, and on a
+    /// slope.
+    #[test]
+    fn the_ground_quad_matches_the_original() {
+        let flat = ground_quad([-7.78, 62.29], 3.0, 0.7, [0.0, -1.0, 0.0], 0.2, [4.0, 6.0]);
+        let want =
+            [[-8.7861, 2.8, 58.8277], [-4.197, 2.8, 62.693], [-6.7739, 2.8, 65.7523], [-11.363, 2.8, 61.887]];
+        let sloped = ground_quad([-7.78, 62.29], 3.0, 0.7, [0.1, -0.99, -0.05], 0.2, [4.0, 6.0]);
+        let want_sloped = [
+            [-8.78609, 2.87451, 58.82766],
+            [-4.19704, 3.14015, 62.69297],
+            [-6.77391, 2.72949, 65.75233],
+            [-11.36296, 2.46385, 61.88703],
+        ];
+        for (got, want) in [(flat, want), (sloped, want_sloped)] {
+            for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
+                assert!((g - w).abs() < 1e-4, "{got:?}");
+            }
+        }
+    }
+
     use super::*;
 
     struct Case {

@@ -715,7 +715,17 @@ fn caster_source(
     .sqrt()
         * 1000.0) as f32;
     let name = path.rsplit('/').next()?.split('.').next()?.to_owned();
-    Some(CasterSource { key, name, id, scale, ground: ch.f32(0x16c), shade })
+    Some(CasterSource {
+        key,
+        name,
+        id,
+        scale,
+        ground: ch.f32(0x16c),
+        shade,
+        facing: ch.f32(0x158),
+        slope: [ch.f32(0x7c), ch.f32(0x80), ch.f32(0x84)],
+        lift: ch.f32(0x17c),
+    })
 }
 
 /// What the field shows at one tick: each actor's position and heading, and the camera.

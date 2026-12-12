@@ -568,6 +568,36 @@ impl PostChain {
         })));
     }
 
+    /// A pass over a mesh of the caller's: its vertex streams by semantic (an empty one feeds the rest) and
+    /// its 16-bit indices, all in the frame's own data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mesh_pass_in(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        effect: &str,
+        pass: &str,
+        material: &'static str,
+        textures: &[(&str, ImageRef)],
+        target: TargetRef,
+        depth: Option<TargetHandle>,
+        rect: [f32; 4],
+        streams: &[(&str, BufferHandle, u64, u32)],
+        index: u64,
+        count: u32,
+        scene: &SceneConstants,
+        anisotropy: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let mesh = PassMesh { streams, index: Some(index), count, topology: 4 };
+        self.draw_with(
+            vfs, renderer, programs, game, effect, pass, material, textures, target, depth, rect, &mesh,
+            scene, anisotropy, ops,
+        );
+    }
+
     /// The manager's copy: ColorBuffer and UvScaleBias set, the target cleared, CopyBuffer drawn.
     #[allow(clippy::too_many_arguments)]
     fn copy(

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use aerugo_formats::skeleton::Skeleton;
 use aerugo_gfx::Renderer;
-use aerugo_gfx::game::{GameFrame, GameOp, ImageRef, TargetDesc, TargetHandle, TargetRef};
+use aerugo_gfx::game::{BufferHandle, GameFrame, GameOp, ImageRef, TargetDesc, TargetHandle, TargetRef};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec3};
 
@@ -108,6 +108,11 @@ pub struct CasterSource {
     pub scale: f32,
     pub ground: f32,
     pub shade: f32,
+    /// For its ground quad (82e3e0): its facing (chr +0x158), the ground's slope vector under it (+0x7c) and
+    /// how far over the ground the quad lies (+0x17c).
+    pub facing: f32,
+    pub slope: [f32; 3],
+    pub lift: f32,
 }
 
 /// What a scene world's two passes take: per mesh instance, in the order the instances come, its place in the
@@ -130,6 +135,7 @@ impl WorldLists {
         view: Mat4,
         world: Mat4,
         source: &aerugo_formats::mesh::Mesh,
+        bounds: ([f32; 3], [f32; 3]),
         first: bool,
         opaque: Vec<GameOp>,
         see_through: Vec<GameOp>,
@@ -148,7 +154,7 @@ impl WorldLists {
         let entry = |see_through: bool, item: Vec<GameOp>| super::order::Entry {
             first,
             order: source.render_order,
-            depth: super::order::depth(view, world, source.bounds_min, source.bounds_size, see_through),
+            depth: super::order::depth(view, world, bounds.0, bounds.1, see_through),
             item,
         };
         if !opaque.is_empty() {
@@ -428,6 +434,7 @@ impl FieldRenderer {
     /// (their worlds as drawn and their local boxes).
     fn register_casters(&mut self, vfs: &Vfs, renderer: &mut Renderer, actors: &[ActorDraw<'_>], size: u32) {
         self.shadow.casters.begin_frame();
+        self.shadow.quads.clear();
         for a in actors {
             let Some(c) = &a.caster else { continue };
             if !self.model(vfs, renderer, a.path) {
@@ -440,11 +447,17 @@ impl FieldRenderer {
                 .iter()
                 .map(|mesh| {
                     let source = &model.model.meshes[mesh.source];
+                    // (The hand-off's PMeshInstance::updateBoundsFromSkeleton: the bounds follow the pose.)
+                    let (min, size) = mesh
+                        .skeleton
+                        .as_ref()
+                        .and_then(|sk| sk.bounds_of(&sk.world(&(a.pose)(mesh.source, sk))))
+                        .unwrap_or((source.bounds_min, source.bounds_size));
                     super::shadow::CasterInstance {
                         world: placed[mesh.source]
                             .unwrap_or_else(|| a.world * Mat4::from_cols_array(&source.world)),
-                        min: source.bounds_min,
-                        size: source.bounds_size,
+                        min,
+                        size,
                     }
                 })
                 .collect();
@@ -457,8 +470,130 @@ impl FieldRenderer {
                 ground: c.ground,
                 shade: c.shade,
             };
-            self.shadow.casters.register(&input, size);
+            let uv = self.shadow.casters.register(&input, size);
+            // 82e3e0: the character's ground quad, at the place and with the extents its registration hands
+            // back, showing its cell of the faraway map.
+            if let Some(cell) = self.shadow.casters.cell_of(c.key) {
+                log::trace!(
+                    "ground quad: {} at {:?} extents {:?} cell rect {uv:?} ground {} facing {}; {} instances, the \
+                     first: min {:?} size {:?} world {:?}; scale {}",
+                    c.name,
+                    cell.place,
+                    cell.extent,
+                    c.ground,
+                    c.facing,
+                    cell.instances.len(),
+                    cell.instances[0].min,
+                    cell.instances[0].size,
+                    cell.instances[0].world.to_cols_array(),
+                    c.scale
+                );
+            }
+            match self.shadow.casters.cell_of(c.key) {
+                Some(cell) => self.shadow.quads.push(super::shadow::GroundQuad {
+                    corners: super::shadow::ground_quad(
+                        cell.place,
+                        c.ground,
+                        c.facing,
+                        c.slope,
+                        c.lift,
+                        cell.extent,
+                    ),
+                    uv,
+                }),
+                None => {
+                    if self.reported.insert("ground quad without a cell".to_owned()) {
+                        log::error!(
+                            "GAP: a casting character found no cell in the shadow grid: its ground quad (whose \
+                             extents the original then leaves unset) is not drawn"
+                        );
+                    }
+                }
+            }
         }
+    }
+
+    /// The ground quads' draw (the dynamic geometry cluster's instance, ChrY0Shadow's pass Transparent): the
+    /// quads' corners through a world that negates x and y, each showing its cell of the faraway map (the
+    /// second advanced map), black at the map's alpha, with the scene's depth.
+    #[allow(clippy::too_many_arguments)]
+    fn ground_quad_ops(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        game: aerugo_formats::Game,
+        faraway: TargetHandle,
+        scene: &SceneConstants,
+        targets: [TargetHandle; 3],
+        size: (u32, u32),
+        anisotropy: f32,
+        transient: &mut Vec<u8>,
+    ) -> Vec<GameOp> {
+        let quads = &self.shadow.quads;
+        if quads.is_empty() {
+            return Vec::new();
+        }
+        let [color, normal, depth] = targets;
+        let (mut place, mut uv, mut index) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, q) in quads.iter().enumerate() {
+            place.extend(q.corners);
+            let [u0, v0, u1, v1] = q.uv;
+            uv.extend([[u0, v0], [u0, v1], [u1, v1], [u1, v0]]);
+            let k = (k * 4) as u16;
+            for i in [k, k + 2, k + 1, k, k + 3, k + 2] {
+                index.extend(i.to_le_bytes());
+            }
+        }
+        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let n = place.len();
+        let frame = BufferHandle::TRANSIENT;
+        let push = super::vfx::push_aligned;
+        let streams = [
+            ("COLOR", frame, push(transient, &bytes(&[0.0, 0.0, 0.0, 1.0].repeat(n))), 16),
+            ("TEXCOORD", frame, push(transient, &bytes(uv.as_flattened())), 8),
+            ("NORMAL", frame, push(transient, &bytes(&vec![0.0; n * 3])), 12),
+            ("", frame, push(transient, &bytes(place.as_flattened())), 12),
+        ];
+        let index = push(transient, &index);
+        let world = Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+        let placed = object_values(world, scene.view, scene.projection);
+        for name in ["World", "WorldView", "WorldViewProjection"] {
+            if let Some(v) = placed(name) {
+                self.post.set_value("groundquad", name, v);
+            }
+        }
+        let mut ops = Vec::new();
+        self.post.mesh_pass_in(
+            vfs,
+            renderer,
+            &mut self.programs,
+            game,
+            "chry0shadow",
+            "Transparent",
+            "groundquad",
+            &[("TextureSampler", ImageRef::Target(faraway))],
+            TargetRef::Target(color),
+            Some(depth),
+            [0.0, 0.0, size.0 as f32, size.1 as f32],
+            &streams,
+            index,
+            (quads.len() * 6) as u32,
+            scene,
+            anisotropy,
+            &mut ops,
+        );
+        log::trace!(
+            "ground quads: {} quads, {} ops, world {:?}",
+            quads.len(),
+            ops.len(),
+            self.shadow.ground_world
+        );
+        // (The scene's draws go on into both of its colour targets.)
+        ops.push(GameOp::SetTargets {
+            colors: vec![TargetRef::Target(color), TargetRef::Target(normal)],
+            depth: Some(depth),
+        });
+        ops
     }
 
     /// The event's 2D shapes (the credits) over a finished frame of `size` pixels, in its middle `area`.
@@ -547,6 +682,9 @@ impl FieldRenderer {
         // lie in the cascade's view cast into the advanced map; the light matrices follow this frame's fit only
         // when that set of casters changed, else last frame's stay.
         let mut shadow_plan: Option<ShadowPlan> = None;
+        // The faraway map's cells this frame (modes 0 to 3), and the map the ground quads show.
+        let mut far_plan: Option<FarPlan> = None;
+        let mut ground_mode: Option<(u32, TargetHandle)> = None;
         let receivers = match (objects.shadow, map) {
             (Some(setup), Some(path)) => {
                 let mode = super::shadow::map_shadow(setup.map_id, false, setup.event, setup.progress);
@@ -557,7 +695,27 @@ impl FieldRenderer {
                 match maps {
                     Some(t) => {
                         let mut second_lvp = Mat4::ZERO;
+                        // A map's set-up puts the ground quads' cluster in its world by the mode.
+                        if self.shadow.fresh {
+                            self.shadow.ground_world = match mode.mode {
+                                4 => super::shadow::GroundWorld::None,
+                                1 | 3 => super::shadow::GroundWorld::Own,
+                                _ => super::shadow::GroundWorld::Characters,
+                            };
+                        }
+                        if setup.quality != 0 {
+                            ground_mode = Some((mode.mode, t[1]));
+                        }
                         let (lvp, chr_y) = match mode.mode {
+                            0 | 1 => {
+                                // (No visibility test, no light fit: only the registration and the faraway map.)
+                                self.register_casters(vfs, renderer, actors, size);
+                                if setup.quality != 0 {
+                                    let cells = self.shadow.casters.far_cells(&[]);
+                                    far_plan = Some(FarPlan { map: t[1], temp: t[3], size, cells });
+                                }
+                                (Mat4::ZERO, 0.0)
+                            }
                             2 | 3 => {
                                 self.register_casters(vfs, renderer, actors, size);
                                 let casters = &mut self.shadow.casters;
@@ -593,6 +751,11 @@ impl FieldRenderer {
                                     let cascade =
                                         ShadowCascade { map, temp, light: chosen, rects, keys, blends };
                                     shadow_plan = Some(ShadowPlan { size, cascades: vec![cascade] });
+                                }
+                                if setup.quality != 0 {
+                                    // (The cells the advanced map has are left out of the faraway map.)
+                                    let cells = casters.far_cells(&now);
+                                    far_plan = Some(FarPlan { map: t[1], temp: t[3], size, cells });
                                 }
                                 (chosen.light_view_projection, casters.main_chr_y())
                             }
@@ -710,6 +873,8 @@ impl FieldRenderer {
             _ => None,
         };
         let mut shadow_draws: Vec<Vec<GameOp>> = vec![Vec::new(); 2];
+        let mut far_draws: Vec<Vec<GameOp>> =
+            vec![Vec::new(); far_plan.as_ref().map_or(0, |p| p.cells.len())];
         let shadow_textures = |o: &mut Overrides| {
             if let Some(r) = receivers {
                 o.textures.push(("MySMSampler", Some(ImageRef::Target(r.map))));
@@ -852,6 +1017,7 @@ impl FieldRenderer {
                     scene.view,
                     world,
                     source,
+                    (source.bounds_min, source.bounds_size),
                     source.kind == 1,
                     solid,
                     later,
@@ -898,7 +1064,18 @@ impl FieldRenderer {
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                     if transparent { later.extend(draws) } else { solid.extend(draws) }
                 }
-                main_world.add(scene.view, world, source, false, solid, later, &mut self.reported, path);
+                let bounds = (source.bounds_min, source.bounds_size);
+                main_world.add(
+                    scene.view,
+                    world,
+                    source,
+                    bounds,
+                    false,
+                    solid,
+                    later,
+                    &mut self.reported,
+                    path,
+                );
             }
         }
         // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
@@ -1112,9 +1289,11 @@ impl FieldRenderer {
                                 continue;
                             }
                             let lf = cascade.light;
-                            let lit = object_values(world, lf.view, lf.projection);
+                            let lit = object_values(world, lf.view, super::shadow::d3d_depth(lf.projection));
+                            let camera = super::shadow::camera_values(lf.view, lf.projection);
                             let values = |name: &str| {
                                 lit(name)
+                                    .or_else(|| camera(name))
                                     .or_else(|| scene.value(name))
                                     .or_else(|| character_value(name, a, light, &bones))
                                     .or_else(|| {
@@ -1147,9 +1326,68 @@ impl FieldRenderer {
                             shadow_draws[ci].extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                         }
                     }
+                    // A caster of the faraway map: its instances' "Shadow" pass from its cell's camera, into
+                    // its cell (two texels in), as large as the registration sized it.
+                    if let (Some(plan), Some(c)) = (&far_plan, &a.caster) {
+                        for (fi, cell) in plan.cells.iter().enumerate().filter(|(_, x)| x.key == c.key) {
+                            let lit =
+                                object_values(world, cell.view, super::shadow::d3d_depth(cell.projection));
+                            let camera = super::shadow::camera_values(cell.view, cell.projection);
+                            let values = |name: &str| {
+                                lit(name)
+                                    .or_else(|| camera(name))
+                                    .or_else(|| scene.value(name))
+                                    .or_else(|| character_value(name, a, light, &bones))
+                                    .or_else(|| {
+                                        (name == "ClothWorld")
+                                            .then_some(cloth_world)
+                                            .flatten()
+                                            .map(Value::Matrix)
+                                    })
+                            };
+                            let shadow_overrides = Overrides {
+                                streams: cloth_stream.into_iter().collect(),
+                                ..Overrides::default()
+                            };
+                            let eighth = (plan.size / 8) as f32;
+                            let draws = segment_draws(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                model,
+                                mesh,
+                                seg,
+                                "Shadow",
+                                0,
+                                &values,
+                                anisotropy,
+                                [
+                                    eighth * cell.column as f32 + 2.0,
+                                    // (From the map's bottom, as the engine's viewports count: 58c790.)
+                                    plan.size as f32
+                                        - (eighth * cell.row as f32 + 2.0)
+                                        - cell.texels[1] as f32,
+                                    cell.texels[0] as f32,
+                                    cell.texels[1] as f32,
+                                    0.0,
+                                    1.0,
+                                ],
+                                &shadow_overrides,
+                                &mut missing,
+                            );
+                            far_draws[fi].extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                        }
+                    }
                 }
                 let lists = if apart { &mut apart_world } else { &mut main_world };
-                lists.add(scene.view, world, source, false, solid, later, &mut self.reported, a.path);
+                // (A character's bounds follow its pose: the hand-off's updateBoundsFromSkeleton.)
+                let bounds = mesh
+                    .skeleton
+                    .as_ref()
+                    .zip(joints.as_ref())
+                    .and_then(|(sk, j)| sk.bounds_of(j))
+                    .unwrap_or((source.bounds_min, source.bounds_size));
+                lists.add(scene.view, world, source, bounds, false, solid, later, &mut self.reported, a.path);
             }
         }
         // The pre-rendered layers (6507d0: their own world, pass preTransparentATC, farthest first), with the
@@ -1256,19 +1494,70 @@ impl FieldRenderer {
             mask: super::order::world(vec![post_opaque]).into_iter().flatten().collect(),
             draws: super::order::world(vec![post_see_through]).into_iter().flatten().collect(),
         };
+        // The ground quads (the scene's dynamic geometry cluster): with the characters' see-through draws
+        // while the cluster is in their world; in its own world they draw after the map's see-through pass in
+        // shadow modes 1 and 3 (64fbb0), and, on a mode 0 map with layers while the map-alpha switch is off,
+        // after the layers (668930, which moves the cluster there for good).
+        let mut ground_own: Vec<GameOp> = Vec::new();
+        let mut ground_after_layers = false;
+        if let Some((mode, faraway)) = ground_mode {
+            use super::shadow::GroundWorld;
+            let layers = objects.prebg.is_some();
+            if mode == 0 && !map_alpha_fast && layers && self.shadow.ground_world == GroundWorld::Characters {
+                self.shadow.ground_world = GroundWorld::Own;
+            }
+            let game = map.map_or(aerugo_formats::Game::Ffx, crate::assets::game_of_path);
+            let quad_ops = match self.shadow.ground_world {
+                GroundWorld::None => Vec::new(),
+                _ => self.ground_quad_ops(
+                    vfs,
+                    renderer,
+                    game,
+                    faraway,
+                    scene,
+                    [color, normal, depth],
+                    size,
+                    anisotropy,
+                    &mut transient,
+                ),
+            };
+            match self.shadow.ground_world {
+                GroundWorld::Characters if !quad_ops.is_empty() => {
+                    let (min, bounds) = super::shadow::GROUND_BOUNDS;
+                    let world = Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+                    main_world.see_through.push(super::order::Entry {
+                        first: false,
+                        order: super::shadow::GROUND_ORDER,
+                        depth: super::order::depth(scene.view, world, min, bounds, true),
+                        item: quad_ops,
+                    });
+                }
+                GroundWorld::Own if matches!(mode, 1 | 3) => ground_own = quad_ops,
+                GroundWorld::Own if mode == 0 && !map_alpha_fast && layers => {
+                    ground_own = quad_ops;
+                    ground_after_layers = true;
+                }
+                _ => {}
+            }
+        }
         let WorldLists { opaque, see_through: main_see_through, .. } = main_world;
         ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
         let map_see_through = super::order::world(vec![map_see_through]).into_iter().flatten();
         let main_see_through = super::order::world(vec![main_see_through]).into_iter().flatten();
         if map_alpha_fast {
             ops.extend(map_see_through);
+            ops.append(&mut ground_own);
             ops.append(&mut z_pre_ops);
             ops.extend(main_see_through);
         } else {
             ops.append(&mut z_pre_ops);
             ops.extend(main_see_through);
             ops.extend(map_see_through);
+            if !ground_after_layers {
+                ops.append(&mut ground_own);
+            }
             ops.append(&mut layer_ops);
+            ops.append(&mut ground_own);
         }
         // The characters drawn apart: their world's opaque pass, then its see-through pass.
         let WorldLists { opaque, see_through, .. } = apart_world;
@@ -1296,6 +1585,8 @@ impl FieldRenderer {
                 self.post.set_value("shadowblur", "OutputScale", Value::Floats(vec![1.0; 4]));
                 for (from, to, y) in [(adv, temp, false), (temp, adv, true)] {
                     for (r, blend) in cascade.rects.iter().zip(&cascade.blends) {
+                        // (The engine's viewports count from the target's bottom, 58c790, as the rectangles'
+                        // texture coordinates do: the drawn rectangle is `s - yy - h` from the top.)
                         let (x, yy, w, h) = (
                             (r[0] + 32) as f32,
                             (r[1] + 32) as f32,
@@ -1318,7 +1609,7 @@ impl FieldRenderer {
                                 "shadowblur",
                                 &textures,
                                 TargetRef::Target(to),
-                                [x, yy, w, h],
+                                [x, s - yy - h, w, h],
                                 b,
                                 scene,
                                 anisotropy,
@@ -1336,7 +1627,7 @@ impl FieldRenderer {
                                 &textures,
                                 TargetRef::Target(to),
                                 None,
-                                [x, yy, w, h],
+                                [x, s - yy - h, w, h],
                                 super::post::Shape::Quad,
                                 scene,
                                 anisotropy,
@@ -1344,6 +1635,71 @@ impl FieldRenderer {
                             ),
                         }
                     }
+                }
+            }
+            let at = ops
+                .iter()
+                .position(|o| matches!(o, GameOp::ClearDepth(..)))
+                .map_or(0, |i| i.saturating_sub(1));
+            ops.splice(at..at, pre);
+        }
+        // The faraway map (6caee0): its cells cleared, each caster drawn from its cell's camera, then every drawn
+        // cell blurred across into the second temporary map and back down into its half-size corner.
+        if let Some(plan) = &far_plan {
+            let mut pre = vec![
+                GameOp::ClearColor(TargetRef::Target(plan.map), [0.0; 4]),
+                GameOp::SetTargets { colors: vec![TargetRef::Target(plan.map)], depth: None },
+            ];
+            log::trace!(
+                "faraway map: {} cells, draws {:?}",
+                plan.cells.len(),
+                far_draws.iter().map(Vec::len).collect::<Vec<_>>()
+            );
+            for draws in &mut far_draws {
+                pre.append(draws);
+            }
+            let game = aerugo_formats::Game::Ffx;
+            let eighth = (plan.size / 8) as f32;
+            let whole = (plan.size & !7) as f32;
+            self.post.set_value(
+                "shadowblur",
+                "GaussianBlurBufferSize",
+                Value::Floats(vec![whole, whole, 0.0, 0.0]),
+            );
+            self.post.set_value("shadowblur", "OutputScale", Value::Floats(vec![1.0; 4]));
+            for (from, to, y) in [(plan.map, plan.temp, false), (plan.temp, plan.map, true)] {
+                for cell in &plan.cells {
+                    let (span, x, yy) =
+                        (cell.span as f32, eighth * cell.column as f32, eighth * cell.row as f32);
+                    self.post.set_value(
+                        "shadowblur",
+                        "UvScaleBias",
+                        Value::Floats(vec![
+                            span * eighth / whole,
+                            span * eighth / whole,
+                            x / whole,
+                            yy / whole,
+                        ]),
+                    );
+                    // (Back down: half the cell's side.)
+                    let side = if y { (plan.size / 8 / 2 * cell.span) as f32 } else { span * eighth };
+                    self.post.pass_in(
+                        vfs,
+                        renderer,
+                        &mut self.programs,
+                        game,
+                        "shadowblur",
+                        if y { "ShadowGaussianBlurY" } else { "ShadowGaussianBlurX" },
+                        "shadowblur",
+                        &[("ColorBuffer", ImageRef::Target(from))],
+                        TargetRef::Target(to),
+                        None,
+                        [x, plan.size as f32 - yy - side, side, side],
+                        super::post::Shape::Quad,
+                        scene,
+                        anisotropy,
+                        &mut pre,
+                    );
                 }
             }
             let at = ops
@@ -1416,6 +1772,15 @@ impl FieldRenderer {
         }
         Some(GameFrame { ops, transient })
     }
+}
+
+/// What the faraway map's draw needs (6caee0): the second advanced map, the blur's second temporary, the
+/// maps' size and the cells drawn.
+struct FarPlan {
+    map: TargetHandle,
+    temp: TargetHandle,
+    size: u32,
+    cells: Vec<super::shadow::FarCell>,
 }
 
 /// What the advanced map's draw needs: the maps, their size, the light matrices in use, the atlas and the
