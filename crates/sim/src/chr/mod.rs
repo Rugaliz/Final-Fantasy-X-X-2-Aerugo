@@ -52,9 +52,17 @@ impl Default for Block {
 /// The character engine's switches the scripts set.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Globals {
-    /// The switches 400e, 400f and 4046 set, in that order: nothing in the game reads them (only the engine's
-    /// start-up clears them).
-    pub unread_switches: [u8; 3],
+    /// Sg_EnableDrawMap / Sg_EnableDrawChr (natives 400e / 400f; both 1 when an event starts): the main loop
+    /// (820ae0) runs the map's frame side only with the first (its objects' keyframes 908320, its draw 90bf10
+    /// with the group mask and the texture animations' pushes, 91a240, the shadows' walk 830180, the wave step
+    /// 9131d0; without it the scene's Distortion skips the frame) and the characters' hand-off to the scene
+    /// (82ed50) only with the second. The scene itself keeps drawing what it was last handed.
+    pub draw_map: u8,
+    pub draw_chr: u8,
+    /// The switch 4046 sets ([12fb8fd]): while it is set the main loop skips its effects block (8213f0: the
+    /// effect machine's frame 7ff680 and what follows it up to the screen channels). No script of the route to
+    /// the Mi'ihen Highroad sets it; not ported (reported when set).
+    pub switch_4046: u8,
     /// The PS2 frame draws into the fixed buffer (frame and depth base 0xd0) rather than the one its display
     /// mode picks (403a).
     pub draw_to_fixed_buffer: u8,

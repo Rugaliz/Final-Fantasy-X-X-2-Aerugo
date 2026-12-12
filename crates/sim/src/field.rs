@@ -3631,8 +3631,11 @@ impl Event {
             water_level: WATER_LEVEL_AT_START,
             chr_globals: crate::chr::Globals {
                 second_water_height: WATER_LEVEL_AT_START,
-                // Sg_EventjumpInit 83b460: the map-alpha switch is on when an event starts (821b00(1)).
+                // Sg_EventjumpInit 83b460: the map-alpha switch is on when an event starts (821b00(1)), and
+                // so are the map's and the characters' draw switches.
                 map_alpha: 1,
+                draw_map: 1,
+                draw_chr: 1,
                 ..Default::default()
             },
             actors,
