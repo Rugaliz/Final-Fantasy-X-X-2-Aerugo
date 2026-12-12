@@ -906,6 +906,8 @@ impl FieldRenderer {
         // The characters drawn apart from the scene (their cluster in the scene's second world): their opaque
         // and see-through draws are kept for the post chain, which places them.
         let apart = post.is_some_and(|p| p.characters_after_blur);
+        // The Z pre-pass's draws (651070), in the characters' order.
+        let mut z_pre_ops: Vec<GameOp> = Vec::new();
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -918,6 +920,34 @@ impl FieldRenderer {
                     placed[mesh.source].unwrap_or_else(|| a.world * Mat4::from_cols_array(&source.world));
                 let object = object_values(world, scene.view, scene.projection);
                 let joints = mesh.skeleton.as_ref().map(|sk| sk.world(&(a.pose)(mesh.source, sk)));
+                // The Z pre-pass (651070, over every visible character whatever its world): the instance draws
+                // its pass ZPrePass before the main world's see-through pass when one of its materials, in
+                // order, has the switch ADDITIONAL_ZPREPASS and is swapped to FakeTransparent (a fading one's:
+                // 651400), no material up to it has BUILT_IN_ZPREPASS, and the event is not 0x180.
+                let mut z_pre = false;
+                if objects.shadow.map(|s| s.event) != Some(0x180) {
+                    for (m, material) in source.materials.iter().enumerate() {
+                        let (additional, built_in) = self.programs.z_pre_switches(vfs, model.game, material);
+                        if built_in {
+                            break;
+                        }
+                        let fades = |s: &aerugo_formats::mesh::Segment| {
+                            let own =
+                                usize::try_from(s.part).ok().and_then(|p| a.parts_alpha.get(p).copied());
+                            s.material as usize == m && (a.material[3] < 1.0 || own.is_some_and(|v| v < 1.0))
+                        };
+                        let tinted =
+                            a.hsv_pass && self.programs.hsv_pass(vfs, model.game, material, 3).is_some();
+                        if additional
+                            && !tinted
+                            && source.segments.iter().any(fades)
+                            && self.programs.fading_pass(vfs, model.game, material, 3).is_some()
+                        {
+                            z_pre = true;
+                            break;
+                        }
+                    }
+                }
                 let (mut solid, mut later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
@@ -1038,6 +1068,27 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
+                    if z_pre
+                        && aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                            .is_some_and(|c| self.programs.has_pass(vfs, &c, "ZPrePass", 3, 0))
+                    {
+                        let depth_only = segment_draws(
+                            vfs,
+                            renderer,
+                            &mut self.programs,
+                            model,
+                            mesh,
+                            seg,
+                            "ZPrePass",
+                            3,
+                            &values,
+                            anisotropy,
+                            viewport,
+                            &overrides,
+                            &mut missing,
+                        );
+                        z_pre_ops.extend(depth_only.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                    }
                     // (A fading or tinted material swaps its Transparent pass and is skipped in pass Opaque.)
                     if transparent || fading || hsv.is_some() {
                         later.extend(draws)
@@ -1181,8 +1232,8 @@ impl FieldRenderer {
             }
         }
         // The main scene draw (64fbb0) and the layers around it (668930). Not drawn here: the scene's extra
-        // instance list (66b360), the Z pre-pass (651070) and the dynamic geometry's ground quads (the world
-        // they stand in by the map's shadow mode).
+        // instance list (66b360) and the dynamic geometry's ground quads (the world they stand in by the
+        // map's shadow mode).
         let map_alpha_fast = objects.map_alpha_fast;
         if map_alpha_fast {
             ops.append(&mut layer_ops);
@@ -1202,8 +1253,10 @@ impl FieldRenderer {
         let main_see_through = super::order::world(vec![main_see_through]).into_iter().flatten();
         if map_alpha_fast {
             ops.extend(map_see_through);
+            ops.append(&mut z_pre_ops);
             ops.extend(main_see_through);
         } else {
+            ops.append(&mut z_pre_ops);
             ops.extend(main_see_through);
             ops.extend(map_see_through);
             ops.append(&mut layer_ops);

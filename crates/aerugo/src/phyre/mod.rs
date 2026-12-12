@@ -75,6 +75,9 @@ pub struct Programs {
     pub built: (u32, f32),
     /// Per game and effect id: its main scene pass and whether it is transparent (see [`Programs::main_pass`]).
     main_passes: HashMap<(aerugo_formats::Game, String), Option<(String, bool)>>,
+    /// Per game and effect id: whether it sets the switches ADDITIONAL_ZPREPASS and BUILT_IN_ZPREPASS (see
+    /// [`Programs::z_pre_switches`]).
+    z_pre_switches: HashMap<(aerugo_formats::Game, String), (bool, bool)>,
     /// Problems met (logged once each).
     pub problems: Vec<String>,
     /// What an empty animation slot samples (see [`Programs::empty_texture`]).

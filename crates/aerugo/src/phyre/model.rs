@@ -496,6 +496,23 @@ impl Programs {
             .clone()
     }
 
+    /// Whether a material's effect sets the switches ADDITIONAL_ZPREPASS and BUILT_IN_ZPREPASS (to anything
+    /// but an empty value), read once per effect: what the scene's Z pre-pass goes by (651070).
+    pub fn z_pre_switches(
+        &mut self,
+        vfs: &Vfs,
+        game: aerugo_formats::Game,
+        material: &Material,
+    ) -> (bool, bool) {
+        *self.z_pre_switches.entry((game, material.effect.clone())).or_insert_with(|| {
+            let e = crate::assets::load_effect(vfs, game, &material.effect);
+            let set = |name: &str| {
+                e.as_ref().is_some_and(|e| e.switches.iter().any(|(n, v)| n == name && !v.is_empty()))
+            };
+            (set("ADDITIONAL_ZPREPASS"), set("BUILT_IN_ZPREPASS"))
+        })
+    }
+
     /// The pass of a material while its character fades: the remaster's override, `FakeTransparent`, where the
     /// effect has it (none: it keeps its main pass).
     pub fn fading_pass(
