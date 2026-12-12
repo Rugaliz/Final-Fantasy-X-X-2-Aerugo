@@ -1520,11 +1520,11 @@ impl FieldState {
 }
 
 impl World for FieldState {
-    fn worker_ran(&mut self, w: usize, _kind: u8, level: u8) -> Vec<u8> {
+    fn worker_ran(&mut self, w: usize, level: u8) -> Vec<u8> {
         self.worker_engine_step(w, level)
     }
 
-    fn worker_will_run(&mut self, w: usize, _kind: u8, _level: u8, save: &mut [u8]) {
+    fn worker_will_run(&mut self, w: usize, save: &mut [u8]) {
         self.worker_pre_run(w, save);
     }
 

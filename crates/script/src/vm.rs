@@ -271,22 +271,20 @@ pub trait Host {
     fn party_worker(&mut self, _slot: i32) -> Option<usize> {
         None
     }
-    /// Worker `w` finished its turn this frame: the engine signal types its trigger raises.
-    fn worker_ran(&mut self, _w: usize, _kind: u8, _level: u8) -> Vec<u8> {
+    /// Worker `w` finished its turn this frame on script level `level`: the engine signal types its trigger raises
+    /// (state callback +0x5c, 8666e0, at the end of atel_run_worker 8641e0 on the first pass: it gets the worker and
+    /// the context of its level clamped to the kind's levels, and switches on the worker's own kind byte).
+    fn worker_ran(&mut self, _w: usize, _level: u8) -> Vec<u8> {
         Vec::new()
     }
     /// After every worker ran: engine signals (worker, type) from the whole frame (talking, bumping).
     fn after_workers(&mut self) -> Vec<(usize, u8)> {
         Vec::new()
     }
-    /// The event starts (all init entries ended): the trigger signals of every worker with the player standing
-    /// where it is, before the first requests start.
-    fn start_signals(&mut self, _w: usize, _kind: u8, _level: u8) -> Vec<u8> {
-        Vec::new()
-    }
     /// Worker `w` is about to take its turn in the frame's main or setup pass (it takes its body's place; the
-    /// player's records the save's place).
-    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8, _save: &mut [u8]) {}
+    /// player's records the save's place): state callback +0x58, 866800, which reads only the worker record (its
+    /// kind byte included; the level context it is handed goes unread, as in graphicShowAutoSavePrompt 869e40).
+    fn worker_will_run(&mut self, _w: usize, _save: &mut [u8]) {}
     /// A request started on level `level` of worker `w`, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the run gate at the top of atel_run_worker, past the worker's on bit.
@@ -628,21 +626,16 @@ impl Vm {
                         self.run_worker(w, host);
                         // The engine steps the worker after its setup turn too.
                         if self.workers[w].active && self.workers[w].enabled {
-                            for t in host.worker_ran(w, self.workers[w].kind, self.workers[w].level) {
+                            for t in host.worker_ran(w, self.workers[w].level) {
                                 self.engine_signal(w, t);
                             }
                         }
                     }
                 }
                 self.main_pass = false;
+                // 8677a0: once every init entry ended, "DECODE SIGNAL" (AtelInitBasicWork(w, −1) for each worker),
+                // then "EVENT START"; no trigger is tested in between.
                 if self.workers.iter().all(|w| w.ended_entry || !w.active) {
-                    for w in 0..self.workers.len() {
-                        if self.workers[w].active && self.workers[w].enabled {
-                            for t in host.start_signals(w, self.workers[w].kind, self.workers[w].level) {
-                                self.engine_signal(w, t);
-                            }
-                        }
-                    }
                     for w in 0..self.workers.len() {
                         self.decode(w, None);
                     }
@@ -655,7 +648,7 @@ impl Vm {
                 for w in 0..self.workers.len() {
                     self.run_worker(w, host);
                     if self.workers[w].active && self.workers[w].enabled {
-                        for t in host.worker_ran(w, self.workers[w].kind, self.workers[w].level) {
+                        for t in host.worker_ran(w, self.workers[w].level) {
                             self.engine_signal(w, t);
                         }
                     }
@@ -917,7 +910,7 @@ impl Vm {
         }
         self.tell_level_starts(host);
         if self.main_pass {
-            host.worker_will_run(w, self.workers[w].kind, self.workers[w].level, &mut self.memory.global[0]);
+            host.worker_will_run(w, &mut self.memory.global[0]);
         }
         // Speed: a rate below 1 skips frames.
         let worker = &mut self.workers[w];

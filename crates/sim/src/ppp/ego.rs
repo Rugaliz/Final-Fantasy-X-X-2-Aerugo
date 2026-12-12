@@ -1927,9 +1927,12 @@ impl Ctx<'_, '_, '_> {
         self.ambient(rgb);
     }
 
-    /// 0xc5c (643270): the application's ambient light (+0x50..).
-    fn ambient(&mut self, _rgb: [f32; 3]) {
-        self.gap("0xc5c (643270): the scene's ambient light (the renderer's)");
+    /// 0xc5c (643270): the scene context's +0x0..+0x8 (the application's +0x50..), the fog colour the getters
+    /// (908980) give while the colour transform is on.
+    fn ambient(&mut self, rgb: [f32; 3]) {
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_ambient(rgb);
+        }
     }
 
     /// EgoBgVal's run (10001470): the colour multipliers (+0x1c) and offsets (+0x4c) stepped toward +0x2c / +0x5c

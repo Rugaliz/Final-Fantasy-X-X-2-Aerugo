@@ -264,6 +264,10 @@ impl EffectApi for BattleEngine<'_> {
     fn set_light_colour(&mut self, c: [f32; 3]) {
         self.st.map_colour = Some(c);
     }
+    fn set_ambient(&mut self, c: [f32; 3]) {
+        // 643270: a plain store (no fog manager copy).
+        self.st.globals.hd_scene.transformed_fog_colour = c;
+    }
     fn blur(&mut self, v: i32) {
         self.st.screen.blur(v as i16);
     }

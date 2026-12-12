@@ -280,20 +280,16 @@ impl<G: World> Host for Bound<'_, G> {
         self.game.party_worker(slot)
     }
 
-    fn worker_ran(&mut self, w: usize, kind: u8, level: u8) -> Vec<u8> {
-        self.game.worker_ran(w, kind, level)
+    fn worker_ran(&mut self, w: usize, level: u8) -> Vec<u8> {
+        self.game.worker_ran(w, level)
     }
 
     fn after_workers(&mut self) -> Vec<(usize, u8)> {
         self.game.after_workers()
     }
 
-    fn start_signals(&mut self, w: usize, kind: u8, level: u8) -> Vec<u8> {
-        self.game.start_signals(w, kind, level)
-    }
-
-    fn worker_will_run(&mut self, w: usize, kind: u8, level: u8, save: &mut [u8]) {
-        self.game.worker_will_run(w, kind, level, save)
+    fn worker_will_run(&mut self, w: usize, save: &mut [u8]) {
+        self.game.worker_will_run(w, save)
     }
 
     fn level_started(&mut self, w: usize, level: u8) {
@@ -311,9 +307,9 @@ pub trait World {
     fn party_worker(&mut self, _slot: i32) -> Option<usize> {
         None
     }
-    /// Worker `w` (of `kind`) finished its turn this frame on script level `level`: test its trigger against the
-    /// player and return the signal types it raises, in order.
-    fn worker_ran(&mut self, _w: usize, _kind: u8, _level: u8) -> Vec<u8> {
+    /// Worker `w` finished its turn this frame on script level `level`: test its trigger against the player and
+    /// return the signal types it raises, in order (8666e0; the kind is the worker record's own).
+    fn worker_ran(&mut self, _w: usize, _level: u8) -> Vec<u8> {
         Vec::new()
     }
     /// After every worker ran: engine signals (worker, type) from the whole frame, such as the worker the player
@@ -321,12 +317,8 @@ pub trait World {
     fn after_workers(&mut self) -> Vec<(usize, u8)> {
         Vec::new()
     }
-    /// The event starts: worker `w`'s trigger tested with the player standing still.
-    fn start_signals(&mut self, _w: usize, _kind: u8, _level: u8) -> Vec<u8> {
-        Vec::new()
-    }
-    /// Worker `w` is about to take its turn (main or setup pass).
-    fn worker_will_run(&mut self, _w: usize, _kind: u8, _level: u8, _save: &mut [u8]) {}
+    /// Worker `w` is about to take its turn (main or setup pass; 866800 reads only the worker record).
+    fn worker_will_run(&mut self, _w: usize, _save: &mut [u8]) {}
     /// A request started on a worker's level, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the worker run gate (atel_run_worker) past the worker's on bit.

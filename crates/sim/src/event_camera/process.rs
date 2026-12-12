@@ -6,7 +6,7 @@
 //! stores them.
 
 use super::spline::{self, Pts};
-use super::{BATTLE_DISTANCE, BATTLE_TARGETS, CamMem, FILTER, RECORD, RECORDS, SCREEN, SCREENS, SIDE};
+use super::{CamMem, FILTER, RECORD, RECORDS, SCREEN, SCREENS, SIDE};
 use crate::camera_move::angle_near;
 
 /// What the camera reads from the rest of the game.
@@ -27,10 +27,6 @@ pub trait CamEnv {
     }
     /// The game's random number generator, table 9.
     fn rng9(&mut self) -> i32;
-    /// The battle takes the camera (its targets at [`super::BATTLE_TARGETS`]).
-    fn battle_override(&self) -> bool {
-        false
-    }
     /// The battle's character selection for a selector (a mask of battle characters); fields have no battle
     /// characters, so the battle supplies this.
     fn battle_select(&self, _selector: i32) -> u32 {
@@ -101,13 +97,11 @@ impl CamMem {
             for i in 0..2u32 {
                 let side = rec + 0x30 + i * SIDE;
                 let filter = side + 0xc0 + sub * FILTER;
+                // 7be3d0: with [23114c4] on the scene view's targets (1139e24..), else the side's output. Only
+                // 7c06d0 sets the flag (Yn_PreBgSetScrOff: the pre-rendered scene; the movie camera 76edc0), none
+                // of it a battle's.
                 if let Some(scene) = self.scene_view {
                     let v = if i == 0 { scene.focus } else { scene.eye };
-                    self.set_vec4(side + 0x50, v);
-                    self.set_vec4(side + 0x20, v);
-                    self.set_vec4(side + 0x10, v);
-                } else if env.battle_override() {
-                    let v = self.vec4(BATTLE_TARGETS + i * 0x10);
                     self.set_vec4(side + 0x50, v);
                     self.set_vec4(side + 0x20, v);
                     self.set_vec4(side + 0x10, v);
@@ -117,7 +111,7 @@ impl CamMem {
             }
             // The battle's special camera runs here while a battle has it on; the field never
             // does.
-            self.roll_and_distance(env, rec, sub, s);
+            self.roll_and_distance(rec, sub, s);
         }
     }
 
@@ -592,7 +586,7 @@ impl CamMem {
     /// The roll and screen distance of a frame: the active sub-camera's targets through their channels, the roll
     /// eased by the eye filter's divisor (+0x7c) when the sub-camera stayed; the outputs and the screen slot's
     /// distance.
-    fn roll_and_distance(&mut self, env: &dyn CamEnv, rec: u32, sub: u32, screen: u32) {
+    fn roll_and_distance(&mut self, rec: u32, sub: u32, screen: u32) {
         self.set_u8(rec + 0xc8b, 1);
         let v = self.f32(rec + 0xcb8 + sub * 0x30);
         self.set_f32(rec + 0xc94, v);
@@ -619,15 +613,12 @@ impl CamMem {
         let roll = self.f32(rec + 0xc94);
         self.set_f32(rec + 0xc90, roll);
         self.set_f32(rec + 0xcd4 + sub * 0x30, roll);
-        // 7bea24: the effect view's distance, else the pre-rendered scene's, else the battle's.
+        // 7bea24: the effect view's distance ([231142c] / [2311428]), else the scene view's ([23114c4] / [1139e20]).
         if self.effect_view {
             let v = self.effect_distance;
             self.set_f32(rec + 0xca0, v);
         } else if let Some(scene) = self.scene_view {
             self.set_f32(rec + 0xca0, scene.distance);
-        } else if env.battle_override() {
-            let v = self.f32(BATTLE_DISTANCE);
-            self.set_f32(rec + 0xca0, v);
         }
         let dist = self.f32(rec + 0xca0);
         self.set_f32(rec + 0xc9c, dist);
