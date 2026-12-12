@@ -1414,9 +1414,8 @@ impl ClothData {
                 maps.push(map_segment(id, &model, &triangles, rest, &source));
             }
         }
-        if maps.is_empty() {
-            log::error!("GAP: cloth: model {id:#x} has cloth groups and no remaster cloth segment");
-        }
+        // 63a810 skips the segments whose cloth indices (+0x20 / +0x24) are 0xffff: a model with cloth groups and no
+        // such segment (f021) keeps its cloth object with no cloth in it; Ch_Cloth still steps, nothing draws it.
         log::info!(
             "cloth: model {id:#x}: {} groups, {} cloth segments, {} of {} vertices on the cloth",
             model.parts.iter().map(|p| p.groups.len()).sum::<usize>(),

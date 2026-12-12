@@ -2589,8 +2589,9 @@ pub fn chr_radius(d: &[u8]) -> Option<f32> {
     if u32_at(4)? < 10 {
         return Some(1.0);
     }
+    // 825ee0: the block's +0x1c is the info block's +4 as stored (0.0 for m114: its bodies collide with radius 0).
     let info = u32_at(0x58)? as usize;
-    u32_at(info + 4).map(f32::from_bits).filter(|r| r.is_finite() && *r > 0.0)
+    u32_at(info + 4).map(f32::from_bits)
 }
 
 /// One bone of a character's PS2 model: its parent (None: hangs on the model's root) and the rotation (radians),
@@ -9012,6 +9013,8 @@ mod tests {
         d[0x58] = 0x80;
         d[0x84..0x88].copy_from_slice(&3.5f32.to_le_bytes());
         assert_eq!(chr_radius(&d), Some(3.5));
+        d[0x84..0x88].copy_from_slice(&0.0f32.to_le_bytes());
+        assert_eq!(chr_radius(&d), Some(0.0));
         d[4] = 9;
         assert_eq!(chr_radius(&d), Some(1.0));
     }
