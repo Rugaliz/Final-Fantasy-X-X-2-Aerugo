@@ -117,6 +117,8 @@ pub struct WindowSnapshot {
     /// The whole message as the debug viewer shows it, and how many of its last lines are choices.
     pub text: String,
     pub choice_lines: u8,
+    /// The number entry's digit box while the entry runs (msg_to::number_cursor).
+    pub number: Option<aerugo_sim::field::msg_to::NumberCursor>,
 }
 
 /// The 2D layer of a step: the pre-rendered background's scene and what its layers were told, the windows that
@@ -188,6 +190,7 @@ impl Layer2dSnapshot {
                     shown: t.shown,
                     choices: t.choices,
                     highlighted: w.to.choice.highlighted,
+                    number: aerugo_sim::field::msg_to::number_cursor(st, image, i),
                     page: page.as_ref().map(|p| p.0.clone()),
                     whole: whole.as_ref().map(|p| p.0.clone()),
                     page_macros: page.map(|p| p.1).unwrap_or_default(),

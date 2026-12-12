@@ -3042,6 +3042,7 @@ fn message_windows(
             frame_t: if frame_type == 0 { w.frame_t } else { 0x1000 },
             dialogue,
             al_bhed: page_ab,
+            number: w.number.clone(),
         };
         msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
     }
