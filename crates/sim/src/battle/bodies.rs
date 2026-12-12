@@ -60,6 +60,10 @@ pub struct Body {
     /// Its face player (its model's face data) and the face layers it reports to (as the field's actors').
     pub face: Option<crate::field::face::Face>,
     pub face_layers: Vec<crate::field::face::FaceLayer>,
+    /// Its model's face sprites the layers take their textures from, and whether the batch has looked its model's
+    /// face data up yet (Ch_Allocate's chr_texanim_set: the original has its slot from the start).
+    pub face_sprites: Option<Arc<crate::field::face::CharFace>>,
+    pub face_known: bool,
     /// Its texture animation timer (Ch_TextureSetAnimTimer through 83d070: the face holds' drop a tick), when
     /// set.
     pub anim_timer: Option<u8>,
@@ -459,6 +463,8 @@ pub fn register_weapon(
             face: None,
             face_layers: Vec::new(),
             anim_timer: None,
+            face_sprites: None,
+            face_known: false,
         });
     }
     let special = weapon_special(slot, k);
@@ -660,7 +666,9 @@ pub fn set_map_id(chr: &mut crate::chr::Chr, on: i32) {
     }
 }
 
-/// Ch_SetCalcNorm: +0x194 bit 0.
+/// Ch_SetCalcNorm 835750: +0x194 bit 0. The remaster draws nothing from it: its one reader in the draw is 832110 (the
+/// skinned vertices), where it only clears the one-shot bits 8 (835710, with the count 13009e4) and 0x10 (835730),
+/// which nothing else reads; the vertices and normals are made every time either way (re/spec/battle-bodies.md).
 pub fn set_calc_norm(chr: &mut crate::chr::Chr, on: i32) {
     let f = chr.u32(crate::chr::FLAGS);
     chr.set_u32(crate::chr::FLAGS, (f & !1) | (on as u32 & 1));
@@ -754,6 +762,8 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         face: None,
         face_layers: Vec::new(),
         anim_timer: None,
+        face_sprites: None,
+        face_known: false,
     }));
     slot
 }
@@ -797,6 +807,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             face: None,
             face_layers: Vec::new(),
             anim_timer: None,
+            face_sprites: None,
+            face_known: false,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
@@ -1579,8 +1591,8 @@ pub fn read_monster(
 }
 
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
-/// (Ch_MotEvent): 5 the record's motion signal (7b74d0), 1 a sound (Ch_Sound); the callback (2) and the texture
-/// animations (3) are not ported.
+/// (Ch_MotEvent): 5 the record's motion signal (7b74d0), 1 a sound (Ch_Sound), 3 a texture animation request
+/// (77e940); the callback (2) is not ported.
 pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &mut dyn FnMut(&mut Bodies)) {
     // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
     if b.effect_pause {
@@ -1607,13 +1619,45 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
             }
             1 => b.motion_sounds.push((slot, e.id)),
             2 => super::natives::gap_once(b, "a body's motion event kind 2 (its callback) is not ported"),
-            3 => super::natives::gap_once(
-                b,
-                "a body's motion event kind 3 (a texture animation) is not ported",
-            ),
+            // Ch_MotEvent 834350 kind 3 (with a texture animation slot, +0x6fc): tex_anim_no_set(slot, id >> 8,
+            // id & 0xff) — the value's flag byte is 0.
+            3 => {
+                if !set_texture_animation(b, slot, u32::from(e.id >> 8), u32::from(e.id & 0xff)) {
+                    super::natives::gap_once(
+                        b,
+                        "a body's motion event kind 3 before its face data was looked up",
+                    );
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// 83d040(chr, kind, value) / tex_anim_no_set 77e940: the body's texture animation request, through its slot
+/// (+0x700) when it has one (+0x6fc: its model's face data). Version 1 data (the only kind read: FaceData) goes to
+/// 77fce0, which acts on kind 4 alone: the pattern (value's low byte) takes its flag byte (the next byte); a new
+/// pattern (or flag 2) restarts every group and reports frame 0 of each to the layers (77fbf0, with the model data
+/// +4 and render instance +0x830 both there). False when the batch has not looked the body's face data up yet.
+pub fn set_texture_animation(b: &mut Battle, slot: usize, kind: u32, value: u32) -> bool {
+    b.bodies.get_mut(slot).is_none_or(|body| body_texture_animation(body, kind, value))
+}
+
+/// [`set_texture_animation`] on one body.
+fn body_texture_animation(body: &mut Body, kind: u32, value: u32) -> bool {
+    if !body.face_known {
+        return false;
+    }
+    let Some(face) = body.face.as_mut() else { return true };
+    if kind != 4 {
+        return true;
+    }
+    let mut reports = Vec::new();
+    face.set_pattern((value & 0xff) as u8, ((value >> 8) & 0xff) as u8, &mut reports);
+    if let Some(sprites) = &body.face_sprites {
+        crate::field::face::apply_reports(&mut body.face_layers, sprites, &reports);
+    }
+    true
 }
 
 /// 7968e0(slot, mode): the body's push weight (Ch_SetWeight): its record's (+0x4dc) for a mode above 0, 0 for 0,
@@ -1675,5 +1719,68 @@ mod moving_tests {
         c.set_f32(0x37c, 5.0);
         step_values(&mut c);
         assert_eq!(c.f32(0x378), 5.0);
+    }
+}
+
+#[cfg(test)]
+mod texture_animation_tests {
+    use super::*;
+    use crate::field::face::{Face, FaceData, Frame, Group};
+
+    fn body_with_face(groups: usize) -> Body {
+        let group = Group {
+            mode: 4,
+            scroll_step: [0; 2],
+            patterns: vec![vec![Frame { hold: 1, image: 0, jitter: 0 }]; 0x20],
+        };
+        let data = FaceData { count: groups as u8, groups: vec![group; 0x20], images: Vec::new() };
+        Body {
+            model: 1,
+            chr: crate::chr::Chr::allocate(1, Default::default()),
+            data: ModelData::default(),
+            player: Player::new(0),
+            joints: None,
+            frame: None,
+            org: None,
+            part_alpha: Vec::new(),
+            part_hidden: Vec::new(),
+            cloth: None,
+            cloth_draw: None,
+            cloth_reset: false,
+            point_light: Default::default(),
+            face: Some(Face::new(Arc::new(data))),
+            face_layers: Vec::new(),
+            anim_timer: None,
+            face_sprites: None,
+            face_known: true,
+        }
+    }
+
+    #[test]
+    fn requests_go_through_77fce0_kind_4_only() {
+        let mut body = body_with_face(2);
+        // Kind 3 (or any but 4) does nothing.
+        assert!(body_texture_animation(&mut body, 3, 7));
+        assert_eq!(body.face.as_ref().unwrap().pattern, 0);
+        // 70e2's value: low byte the pattern, the next its flag byte.
+        assert!(body_texture_animation(&mut body, 4, 0x0105));
+        let face = body.face.as_ref().unwrap();
+        assert_eq!((face.pattern, face.flags[5]), (5, 1));
+        // A motion event kind 3 with id 0x0406: tex_anim_no_set(slot, 4, 6), flag byte 0.
+        let id: u16 = 0x0406;
+        assert!(body_texture_animation(&mut body, u32::from(id >> 8), u32::from(id & 0xff)));
+        let face = body.face.as_ref().unwrap();
+        assert_eq!((face.pattern, face.flags[6]), (6, 0));
+    }
+
+    #[test]
+    fn a_body_not_looked_up_yet_is_reported() {
+        let mut body = body_with_face(1);
+        body.face_known = false;
+        assert!(!body_texture_animation(&mut body, 4, 5));
+        body.face_known = true;
+        body.face = None;
+        // No face data (+0x6fc 0): nothing, as the original.
+        assert!(body_texture_animation(&mut body, 4, 5));
     }
 }

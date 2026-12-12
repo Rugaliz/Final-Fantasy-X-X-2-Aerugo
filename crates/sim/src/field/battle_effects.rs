@@ -1145,7 +1145,9 @@ impl EffectApi for BattleEngine<'_> {
                 crate::battle::bodies::set_body_hit(self.b, s, 2, 0);
             }
         }
-        gap_once("the bodies' specular (MsSetChrSpecular) is not drawn");
+        // MsSetChrSpecular(s, 0, 30) (796360 -> Ch_SetSpecularAlpha 82b860) only interpolates chr +0x378, whose
+        // one reader is the PS2 packet builder Ch_CreateVu1Packet 82e610: no call or pointer to it in the
+        // remaster, so nothing it sets is drawn (the remaster's specular reads +0x354; re/spec/battle-bodies.md).
     }
     fn set_move_flag(&mut self, slot: u8, flag: u8) {
         let s = usize::from(slot);
