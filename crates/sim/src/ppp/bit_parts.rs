@@ -84,6 +84,11 @@ pub enum Update {
     /// Whether the part goes on; its start places it at option point 0 of the body of actor `n` (0372's
     /// 10001000: Ch_OptposGet through 0x668, its height less 0.1).
     UntilDoneAtActorPoint(i32),
+    /// 0487's drifting part (100012b0): each update its place moves along the file's direction (1003cd28,
+    /// made unit by its start 10001170) by a step growing by 0.4 a frame (1003d57c, from 5), at height −3, its
+    /// scale a growing size (1003d578, from 0.7, + 0.052 a frame) · 0.03125; then as [`Update::Restart`]. Its
+    /// state lives in the file's own globals.
+    Drifting,
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -122,6 +127,8 @@ pub struct BitPartsLayout {
     pub end_bit: u32,
     /// The effect is done once schedule 0 has no live entry left (0372's draw 10001490: no end bit).
     pub done_when_empty: bool,
+    /// Every part entry starts, steps and frees the one part record (0487's 1003d0d0).
+    pub one_part: bool,
     pub parts: &'static [PartDef],
     /// The sprite pool: the entry start that sets it up, its kind and its size.
     pub pool: Option<(u32, PoolKind, usize)>,
@@ -135,6 +142,7 @@ const LAYOUT_505: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1004_6590, 1), (0x1004_6560, 2)],
     end_bit: 2,
     done_when_empty: false,
+    one_part: false,
     parts: &[
         PartDef {
             start: 0x1000_1180,
@@ -167,6 +175,7 @@ const LAYOUT_490: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1003_8b70, 1)],
     end_bit: 1,
     done_when_empty: false,
+    one_part: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0,
@@ -189,6 +198,7 @@ const LAYOUT_375: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1006_1ec0, 3), (0x1006_1828, 2), (0x1006_1750, 9), (0x1006_1e90, 2)],
     end_bit: 4,
     done_when_empty: false,
+    one_part: false,
     parts: &[
         PartDef {
             start: 0x10001f10,
@@ -505,6 +515,7 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1001_1170, 1)],
     end_bit: 1,
     done_when_empty: false,
+    one_part: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0x1001_1970,
@@ -529,6 +540,61 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     end_oef2: false,
 };
 
+/// 0487 (Besaid, bsil0000): two schedules of one entry each, the end on bit 2; both entries use the one part
+/// record (1003d0d0). Bit 0 (1003cd38): from frame 0x2e record 1 at (−182.49, −15.11, −265.35) turned −0x400
+/// about X, scale 0.1115 (10001000), until done (100010a0). Bit 1 (1003c910): from frame 0x13 the drifting
+/// part (10001170 / 100012b0, record 0 turned 0x8000 about Y). The run waits for a ticking frame (10001690);
+/// the draw (10001730) also keeps the last ten places of element 0 of actor 0x15's body (0x3b4), which nothing
+/// reads.
+const LAYOUT_487: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1003_cd38, 1), (0x1003_c910, 1)],
+    end_bit: 2,
+    done_when_empty: false,
+    one_part: true,
+    parts: &[
+        PartDef {
+            start: 0x1000_1000,
+            block: 0x1003_d0d0,
+            record: 1,
+            place: [
+                f32::from_bits(0xc336_7e13),
+                f32::from_bits(0xc171_bdd2),
+                f32::from_bits(0xc384_ac6f),
+                f32::from_bits(0x3f80_0000),
+            ],
+            angles: [0xffff_fc00, 0, 0, 1],
+            scale: [
+                f32::from_bits(0x3de4_5804),
+                f32::from_bits(0x3de4_5804),
+                f32::from_bits(0x3de4_5804),
+                f32::from_bits(0x3f80_0000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x1000_1170,
+            block: 0,
+            record: 0,
+            place: [0.0, 0.0, 0.0, 1.0],
+            angles: [0, 0x8000, 0, 1],
+            scale: [0.0; 4],
+            at: None,
+            update: Update::Drifting,
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0487's drift state (the file's globals): the direction (three floats), the step, the size, the place.
+const DRIFT_DIRECTION: u32 = 0x1003_cd28;
+const DRIFT_STEP: u32 = 0x1003_d57c;
+const DRIFT_SIZE: u32 = 0x1003_d578;
+const DRIFT_PLACE: u32 = 0x1003_d2e0;
+
 /// 0372 (Besaid, bsil0300): one schedule (100401a0, bit 0) of two parts: from frame 0x84 record 0 at a fixed
 /// place (10001180), from frame 0x5f record 1 at option point 0 of actor 0's body (10001000), each scale 0.075
 /// and until its step says done (100010b0); the effect is done once neither is left (the draw 10001490 has no
@@ -539,6 +605,7 @@ const LAYOUT_372: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1004_01a0, 2)],
     end_bit: 1,
     done_when_empty: true,
+    one_part: false,
     parts: &[
         PartDef {
             start: 0x1000_1180,
@@ -591,6 +658,7 @@ const LAYOUT_488: BitPartsLayout = BitPartsLayout {
     schedules: &[(0x1001_ed60, 5)],
     end_bit: 1,
     done_when_empty: false,
+    one_part: false,
     parts: &[
         ember_part(0x1001_f5e0, 0),
         ember_part(0x1001_f660, 1),
@@ -642,6 +710,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         561 => Some(&LAYOUT_561),
         488 => Some(&LAYOUT_488),
         372 => Some(&LAYOUT_372),
+        487 => Some(&LAYOUT_487),
         _ => None,
     }
 }
@@ -708,6 +777,11 @@ pub struct BitParts {
 }
 
 impl BitParts {
+    /// The part record entry `p`'s part uses.
+    fn slot(&self, p: usize) -> usize {
+        if self.layout.one_part { 0 } else { p }
+    }
+
     /// The set-up's schedules (their entries read from the file) and parts.
     pub fn new(layout: &'static BitPartsLayout, space: &super::Space) -> BitParts {
         let schedules = layout
@@ -893,9 +967,10 @@ impl Effect {
     /// An entry's end function: a part freed (505's 10001350 / 10001550, 0490's 10001100); the sparks have none.
     fn job_end(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
         if let Job::Part(p) = job {
-            let mut part = b.parts[p];
+            let k = b.slot(p);
+            let mut part = b.parts[k];
             self.run_part(h, false, &mut part, |r, part| part.free(r));
-            b.parts[p] = part;
+            b.parts[k] = part;
         }
     }
 
@@ -940,7 +1015,13 @@ impl Effect {
                     part.place[0..4].copy_from_slice(&point);
                     part.place[1] -= f32::from_bits(0x3dcc_cccd);
                 }
-                b.parts[p] = part;
+                if def.update == Update::Drifting {
+                    // 10001170 leaves the record's scale as it was; it sets the drift's state.
+                    part.place[8..12].copy_from_slice(&b.parts[b.slot(p)].place[8..12]);
+                    self.drift_start();
+                }
+                let k = b.slot(p);
+                b.parts[k] = part;
             }
             Job::Pool => {
                 // 505's 10001580 (gravity on) / 0375's 10001670 (no gravity, no drag): the pool cleared (its old
@@ -981,7 +1062,10 @@ impl Effect {
     /// [`Update`] (100019a0 frees a finished part and starts it again from its record, its placing kept).
     fn bit_part_update(&mut self, b: &mut BitParts, p: usize, h: &mut Host) -> bool {
         let def = b.layout.parts[p];
-        let mut part = b.parts[p];
+        let mut part = b.parts[b.slot(p)];
+        if def.update == Update::Drifting {
+            self.drift_step(&mut part);
+        }
         if let Some(at) = def.at {
             part.place[0..3].copy_from_slice(&at);
         }
@@ -1009,7 +1093,7 @@ impl Effect {
             Update::Always => true,
             Update::UntilDone | Update::OnBodyRoot(_) | Update::UntilDoneAtActorPoint(_) => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
-            Update::Restart | Update::RestartTinted(_) => {
+            Update::Restart | Update::RestartTinted(_) | Update::Drifting => {
                 if done {
                     self.run_part(h, false, &mut part, |r, part| part.free(r));
                     let place = part.place;
@@ -1023,8 +1107,45 @@ impl Effect {
                 true
             }
         };
-        b.parts[p] = part;
+        let k = b.slot(p);
+        b.parts[k] = part;
         more
+    }
+
+    /// 0487's 10001170 (after its part start): the size 0.7, the place (−206.44, −6.15, −87.75), the file's
+    /// direction made unit (its length through the double square root), the step 5.
+    fn drift_start(&mut self) {
+        self.space.set_u32(DRIFT_SIZE, 0x3f33_3333);
+        for (k, v) in [0xc34e_7099u32, 0xc0c4_ca6f, 0xc2af_7f90, 0].into_iter().enumerate() {
+            self.space.set_u32(DRIFT_PLACE + 4 * k as u32, v);
+        }
+        let [x, y, z] = [0, 4, 8].map(|o| self.space.f32(DRIFT_DIRECTION + o));
+        let length = f64::from(y * y + x * x + z * z).sqrt() as f32;
+        if length != 0.0 {
+            let inverse = 1.0 / length;
+            for (o, v) in [(0, x), (4, y), (8, z)] {
+                self.space.set_f32(DRIFT_DIRECTION + o, v * inverse);
+            }
+        }
+        self.space.set_f32(DRIFT_STEP, 5.0);
+    }
+
+    /// 0487's 100012b0 before its part's step: the place along the direction by the step (the step then 0.4
+    /// more), height −3; the size 0.052 more, the scale the size · 0.03125.
+    fn drift_step(&mut self, part: &mut Part) {
+        let step = self.space.f32(DRIFT_STEP);
+        let x = self.space.f32(DRIFT_DIRECTION) * step + self.space.f32(DRIFT_PLACE);
+        let z = self.space.f32(DRIFT_DIRECTION + 8) * step + self.space.f32(DRIFT_PLACE + 8);
+        self.space.set_f32(DRIFT_STEP, step + f32::from_bits(0x3ecc_cccd));
+        let size = self.space.f32(DRIFT_SIZE) + f32::from_bits(0x3d54_fdf3);
+        self.space.set_f32(DRIFT_SIZE, size);
+        let scale = size * 0.031_25;
+        part.place[0] = x;
+        part.place[1] = -3.0;
+        part.place[2] = z;
+        part.place[8..12].copy_from_slice(&[scale, scale, scale, 1.0]);
+        self.space.set_f32(DRIFT_PLACE, x);
+        self.space.set_f32(DRIFT_PLACE + 8, z);
     }
 
     /// 0375's motes (100016c0): at the place of element 1 of actor 0's body (0x3b4), 12 motes a frame while
@@ -1352,5 +1473,28 @@ mod tests {
         let got: Vec<_> = b.schedules[0].entries.iter().map(|(e, _)| (e.start, e.length, e.job)).collect();
         assert_eq!(got, [(0x84, -1, Some(Job::Part(0))), (0x5f, -1, Some(Job::Part(1)))]);
         assert!(b.layout.done_when_empty);
+    }
+
+    /// 0487: its two schedules' entries share one part record; the drift's start makes the file's direction
+    /// unit and its first step moves the place by 5 along it.
+    #[test]
+    fn effect_487_drift_moves_along_the_files_direction() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0487.dll")) else { return };
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let mut e = Effect::load(487, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let b = e.bit_parts.take().unwrap();
+        let got: Vec<_> = b.schedules.iter().map(|s| (s.entries[0].0.start, s.entries[0].0.job)).collect();
+        assert_eq!(got, [(0x2e, Some(Job::Part(0))), (0x13, Some(Job::Part(1)))]);
+        assert_eq!((b.slot(0), b.slot(1)), (0, 0));
+        e.drift_start();
+        let [x, z] = [e.space.f32(DRIFT_DIRECTION), e.space.f32(DRIFT_DIRECTION + 8)];
+        assert!((x * x + z * z - 1.0).abs() < 1e-6);
+        let mut part = Part::default();
+        e.drift_step(&mut part);
+        assert_eq!(part.place[0], x * 5.0 + f32::from_bits(0xc34e_7099));
+        assert_eq!(part.place[1], -3.0);
+        assert_eq!(e.space.f32(DRIFT_STEP), 5.0 + f32::from_bits(0x3ecc_cccd));
     }
 }
