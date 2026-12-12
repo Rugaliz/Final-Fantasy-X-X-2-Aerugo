@@ -404,7 +404,8 @@ impl Draw<'_, '_> {
         self.c.finish();
         let level = digits(row.level);
         let width = f.width(&level, 0.68);
-        f.text_shadowed(self.c, &level, [x + hx(1076.0) - width * 0.5, y + hy(16.0)], colour::WHITE, 0.68);
+        // 905230 (its width) and 905820: the outlined number from x.
+        f.text(self.c, &level, [x + hx(1076.0) - width * 0.5, y + hy(16.0)], colour::WHITE, 0.68);
         // The hands: the character chosen, Formation's first and second.
         let v = self.v;
         if v.chosen == Some(row.chr) {
@@ -449,7 +450,8 @@ impl Draw<'_, '_> {
         let right = if self.language == language::SPANISH { hx(110.0) } else { hx(95.0) };
         let gil = digits(value);
         let width = self.f.width(&gil, 0.68);
-        self.f.text_shadowed(self.c, &gil, [x + w - right - width, y + hy(-2.0)], NUMBER, 0.68);
+        // 8c0a20: 905230 (its width) and 905820: the outlined number from x.
+        self.f.text(self.c, &gil, [x + w - right - width, y + hy(-2.0)], NUMBER, 0.68);
     }
 
     /// TOMenuDrawTimer (8e19f0): the time played, from the right: the minutes ending at `right`, the colon (drawn
