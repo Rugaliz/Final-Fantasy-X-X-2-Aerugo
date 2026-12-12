@@ -271,6 +271,8 @@ pub struct BattleGlobals {
     /// Special battles 2 / 3's matrix (DAT 11360a4 +0x7c0: MsBattleSpecial takes slot 0x14's element; its rows
     /// normalised); MsTransSpPos turns places by it with no translation.
     pub special_matrix: Option<crate::chr::elements::Mat>,
+    /// Special battle 1's sway block (DAT 11360a4, 79de60 with mode 1).
+    pub sea: Option<super::special::Sea>,
     /// The ball spline's target point (DAT 1136ac4, MsSetBallSplineInit).
     pub ball_target: [f32; 4],
     /// 70a2's wait (DAT 11363e8).
@@ -426,6 +428,7 @@ impl Default for BattleGlobals {
             last_shout: 0,
             special_mode: 0,
             special_matrix: None,
+            sea: None,
             ball_target: [0.0; 4],
             reg_motion_wait: false,
             reg_motion_in: false,

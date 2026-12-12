@@ -47,6 +47,7 @@ pub mod script_calls;
 pub mod scripts;
 pub mod setup;
 pub mod sounds;
+pub mod special;
 pub mod status;
 pub mod turn_status;
 pub mod turns;
