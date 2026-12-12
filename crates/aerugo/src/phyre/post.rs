@@ -72,6 +72,10 @@ pub struct PostSettings {
     pub characters_after_blur: bool,
     /// A boss's transition blur, and whether it starts with this frame.
     pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
+    /// The screen wave (the remaster's Distortion, 6c2dc0): the game step it belongs to, the copy it takes of
+    /// the scene (plain, or blended over its last picture at a weight), and its 9 × 9 grid's colours and
+    /// picture points.
+    pub wave: Option<(u64, Option<f32>, std::sync::Arc<[aerugo_sim::field::wave::GridPoint; 81]>)>,
     /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
     /// whether this one has any or not (some magics).
     pub glow_over_effects: bool,
@@ -115,6 +119,8 @@ struct Targets {
     broken_depth: TargetHandle,
     /// The transition blur's: the picture it shows and the one before, the gathered one, a copy at hand.
     lines: [TargetHandle; 4],
+    /// The screen wave's own picture (Distortion_colorTarget).
+    wave: TargetHandle,
     glow_x: [TargetHandle; GLOW_LEVELS],
     glow_y: [TargetHandle; GLOW_LEVELS],
     smaa_depth: TargetHandle,
@@ -169,6 +175,8 @@ pub struct PostChain {
     frame_shown: u8,
     /// The transition blur shows its second picture.
     lines_flipped: bool,
+    /// The game step the screen wave last took its copy of the scene for.
+    wave_step: Option<u64>,
 }
 
 /// Vertex data as the frame's own bytes.
@@ -238,6 +246,7 @@ impl PostChain {
                 old.water_mask_ms,
                 old.broken,
                 old.radial,
+                old.wave,
                 old.broken_depth,
                 old.smaa_depth,
             ]
@@ -284,6 +293,7 @@ impl PostChain {
             radial: make(w, h, 28)?,
             broken_depth,
             lines: [make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?],
+            wave: make(w, h, 28)?,
             glow_x: [gx[0], gx[1], gx[2]],
             glow_y: [gy[0], gy[1], gy[2]],
             smaa_depth: make(w, h, 44)?,
@@ -840,6 +850,104 @@ impl PostChain {
         self.blur_layer(vfs, renderer, programs, game, tex(front), m, full, &show, scene, an, ops);
     }
 
+    /// The screen wave over the frame `m` (Distortion::renderDistortion 6c2dc0): once a game step the scene
+    /// is copied into the wave's own picture — plainly, or (PostProcessManager::copyBuffer 692e90) with
+    /// copybuffer's CopyRGBBufferWithAlphaBlend at the weight as its ColorScale's alpha, over what the picture
+    /// held — then the frame is cleared and the grid drawn from that picture with phyredistortionshader's
+    /// DistortionCopyBuffer. The grid: 81 points at (row / 4 − 1, column / 4 − 1, 1), 64 squares (6c2ca0,
+    /// 6c2990).
+    #[allow(clippy::too_many_arguments)]
+    fn wave(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        m: TargetRef,
+        t: &Targets,
+        full: (u32, u32),
+        step: u64,
+        copy: Option<f32>,
+        grid: &[aerugo_sim::field::wave::GridPoint; 81],
+        scene: &SceneConstants,
+        an: f32,
+        transient: &mut Vec<u8>,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let tex = ImageRef::Target;
+        let own = TargetRef::Target(t.wave);
+        if self.wave_step.replace(step) != Some(step) {
+            match copy {
+                None => self.copy(vfs, renderer, programs, game, tex(t.resolved), own, full, scene, an, ops),
+                Some(weight) => {
+                    self.set("copy", "ColorScale", floats(&[1.0, 1.0, 1.0, weight]));
+                    self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+                    self.pass(
+                        vfs,
+                        renderer,
+                        programs,
+                        game,
+                        "copybuffer",
+                        "CopyRGBBufferWithAlphaBlend",
+                        "copy",
+                        &[("ColorBuffer", tex(t.resolved))],
+                        own,
+                        None,
+                        full,
+                        Shape::Triangle,
+                        scene,
+                        an,
+                        ops,
+                    );
+                }
+            }
+        }
+        const SIDE: usize = 9;
+        let place: Vec<[f32; 3]> = (0..SIDE * SIDE)
+            .map(|k| [(k / SIDE) as f32 * 0.25 - 1.0, (k % SIDE) as f32 * 0.25 - 1.0, 1.0])
+            .collect();
+        let colour: Vec<[f32; 4]> = grid.iter().map(|p| p.colour).collect();
+        let uv: Vec<[f32; 2]> = grid.iter().map(|p| p.uv).collect();
+        // 6c2990: each square (its lower corner k = row × 9 + column) as k, k + 10, k + 1 and k, k + 9, k + 10.
+        let mut index = Vec::with_capacity(0x180 * 2);
+        for k in (0..SIDE - 1).flat_map(|row| (0..SIDE - 1).map(move |column| (row * SIDE + column) as u16)) {
+            for i in [k, k + 10, k + 1, k, k + 9, k + 10] {
+                index.extend(i.to_le_bytes());
+            }
+        }
+        let frame = BufferHandle::TRANSIENT;
+        let streams = [
+            ("COLOR", frame, push_aligned(transient, &vertex_bytes(&colour)), 16),
+            ("TEXCOORD", frame, push_aligned(transient, &vertex_bytes(&uv)), 8),
+            ("", frame, push_aligned(transient, &vertex_bytes(&place)), 12),
+        ];
+        let mesh = PassMesh {
+            streams: &streams,
+            index: Some(push_aligned(transient, &index)),
+            count: 0x180,
+            topology: 4,
+        };
+        self.set("wave", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+        ops.push(GameOp::ClearColor(m, [0.0; 4]));
+        self.draw_with(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "phyredistortionshader",
+            "DistortionCopyBuffer",
+            "wave",
+            &[("ColorBuffer", tex(t.wave))],
+            m,
+            None,
+            [0.0, 0.0, full.0 as f32, full.1 as f32],
+            &mesh,
+            scene,
+            an,
+            ops,
+        );
+    }
+
     /// The radial blur over the frame `m`: its last picture, scaled about the centre, laid over it.
     #[allow(clippy::too_many_arguments)]
     fn radial_blur(
@@ -1264,6 +1372,13 @@ impl PostChain {
             ops.push(resolve(color, t.resolved));
             let kept = TargetRef::Target(t.radial);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+        }
+        // (668930: Distortion::renderDistortion, not while the broken screen is drawn.)
+        if let Some((step, copy, grid)) = s.wave.as_ref().filter(|_| s.broken_screen.is_none()) {
+            self.wave(
+                vfs, renderer, programs, game, m, &t, full, *step, *copy, grid, scene, an, transient, ops,
+            );
+            ops.push(resolve(color, t.resolved));
         }
         if s.broken_screen.is_some() {
             effects.distortions.clear();

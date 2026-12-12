@@ -49,6 +49,7 @@ pub mod texture_animation;
 pub mod vibration;
 pub mod voice;
 pub mod walk_mesh;
+pub mod wave;
 pub mod worker_bridge;
 pub mod worker_natives;
 
@@ -3080,7 +3081,7 @@ fn degree_rad(d: f32) -> f32 {
 
 /// The screen wave (the map's distortion block, which the remaster's wave step reads, and its Distortion
 /// switch: +0x7c on, +0x7e fresh, +0x78 its start value).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Distortion {
     /// Bit 0: the wave starts at the surface height's screen line; bit 1 (01e6 with its first argument).
     pub flags: u32,
@@ -3102,10 +3103,60 @@ pub struct Distortion {
     pub unread_argument: u32,
     pub on: bool,
     pub fresh: bool,
+    /// The Distortion's strength (+0x78: 0.25 when switched on, then the wave's strength / 128 each step).
     pub start: f32,
+    /// +0x7d: the main loop asked the Distortion to leave the next frame alone (it then starts fresh).
+    pub skip: bool,
+    /// The Distortion's grid as the wave step last set it.
+    pub grid: [wave::GridPoint; wave::SIDE * wave::SIDE],
+    /// What the frame's render does with it (Distortion::renderDistortion 6c2dc0): nothing, or the grid over
+    /// the scene after a copy of the scene into its own picture — plain when fresh, else blended over the
+    /// last one at this weight.
+    pub shown: Option<Option<f32>>,
+}
+
+impl Default for Distortion {
+    fn default() -> Distortion {
+        Distortion {
+            flags: 0,
+            surface_height: 0.0,
+            phases: [0; 4],
+            wave: [0.0; 3],
+            unread_value: 0.0,
+            strength: 0,
+            rgb: [0; 3],
+            frames: 0,
+            unread_argument: 0,
+            on: false,
+            fresh: false,
+            start: 0.0,
+            skip: false,
+            grid: wave::plain_grid(),
+            shown: None,
+        }
+    }
 }
 
 impl Distortion {
+    /// The frame's render (Distortion::renderDistortion 6c2dc0): while on, a frame the main loop asked to
+    /// leave alone is left (and the next starts fresh); else the scene is copied into the Distortion's own
+    /// picture — plainly when fresh, else blended over the last at the strength, 0.8 at most — and the grid
+    /// drawn from it.
+    pub fn render(&mut self) {
+        self.shown = None;
+        if !self.on {
+            return;
+        }
+        if self.skip {
+            self.skip = false;
+            self.fresh = true;
+            return;
+        }
+        self.shown =
+            Some(if self.fresh { None } else { Some(if 0.8 <= self.start { 0.8 } else { self.start }) });
+        self.fresh = false;
+    }
+
     /// The parameters' defaults (the flags stay).
     pub fn reset(&mut self) {
         self.surface_height = 0.0;
@@ -3916,6 +3967,12 @@ impl Event {
             // (The main loop returns before the film's frame under the pause: no overlay is drawn.)
             self.state.film.quads.clear();
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
+            // (The main loop's early path: the Distortion leaves the frame alone with the map switch or the
+            // display word's distortion bit off; else it goes on with the grid it has.)
+            if self.state.chr_globals.draw_map == 0 || self.state.map_display & 0x0100_0000 == 0 {
+                self.state.distortion.skip = true;
+            }
+            self.state.distortion.render();
             return;
         }
         if let Some((_, started)) = &mut self.state.battle {
@@ -4224,6 +4281,7 @@ impl Event {
             }
             self.state.point_light_bodies();
             self.state.map_animations();
+            self.state.distortion.render();
             self.draw_map_effects();
             if let Some(battle) = self.state.battle_state.as_mut() {
                 battle.effect_ui.clear();
@@ -4430,6 +4488,21 @@ impl Event {
         // The running effect's update (the main loop's effect step after the field's process).
         effects::frame_after_scripts(&mut self.state);
         self.state.map_animations();
+        // (The frame's render: what the Distortion does with it.)
+        self.state.distortion.render();
+        if self.tick % 100 == 0 && self.state.distortion.on {
+            let d = &self.state.distortion;
+            log::debug!(
+                "wave: shown {:?}, flags {}, strength {}, surface {}, wave {:?}, rgb {:?}, point 40 {:?}",
+                d.shown,
+                d.flags,
+                d.start,
+                d.surface_height,
+                d.wave,
+                d.rgb,
+                d.grid[40]
+            );
+        }
         // The draw phase: the map's effects, then the running effect's draw and its frame callback.
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
@@ -6012,6 +6085,33 @@ impl FieldState {
                     self.map_model
                 );
             }
+            // 908550: without the display word's distortion bit the Distortion leaves this frame alone; the
+            // wave step runs either way (9131d0; the main loop is here only in display mode 0), and its frame
+            // count goes back to 0.
+            if self.map_display & 0x0100_0000 == 0 {
+                self.distortion.skip = true;
+            }
+            let screen = self.cam.f32(self.cam.screen_record + 0xc9c);
+            match self.cam_view {
+                Some(camera) => self.distortion.wave_step(&camera, screen),
+                None => {
+                    if self.distortion.flags & 1 != 0 && self.distortion.on {
+                        static NO_CAMERA: std::sync::Once = std::sync::Once::new();
+                        NO_CAMERA.call_once(|| {
+                            log::error!(
+                                "GAP: the wave step with no camera matrix published: the water surface's screen \
+                                 line is taken from an unturned camera at the origin"
+                            )
+                        });
+                    }
+                    let unturned = std::array::from_fn(|k| if k % 5 == 0 { 1.0 } else { 0.0 });
+                    self.distortion.wave_step(&unturned, screen);
+                }
+            }
+            self.distortion.frames = 0;
+        } else {
+            // (Sg_MainLoop: the map switch off → 642f80(1).)
+            self.distortion.skip = true;
         }
         self.map_clock = self.map_clock.wrapping_add(2);
         if let Some(t) = &mut self.texture_animations {

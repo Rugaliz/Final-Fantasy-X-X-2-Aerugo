@@ -2444,6 +2444,7 @@ impl FieldView {
                 }
                 (b, first)
             }),
+            wave: snap.wave.clone().map(|(copy, grid)| (snap.tick, copy, grid)),
             radial_lines: snap.radial_lines.clone().map(|l| {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
                 (l, fresh)

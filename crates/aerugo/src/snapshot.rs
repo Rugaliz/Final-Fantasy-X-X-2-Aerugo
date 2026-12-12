@@ -373,6 +373,9 @@ pub struct SceneSnapshot {
     pub characters_apart: Option<i32>,
     pub motion_blur: Option<(f32, bool)>,
     pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
+    /// The screen wave this frame: the copy the remaster's Distortion takes of the scene (plain, or blended
+    /// over its last at a weight) and its grid.
+    pub wave: Option<(Option<f32>, Arc<[aerugo_sim::field::wave::GridPoint; 81]>)>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
     /// The scene's map-alpha switch.
@@ -417,6 +420,7 @@ impl SceneSnapshot {
                 .characters_apart
                 .then(|| st.battle_state.as_ref().and_then(|b| b.magic_file).unwrap_or(-1)),
             radial_lines: st.et.radial_lines.on.then(|| Arc::new(st.et.radial_lines.clone())),
+            wave: st.distortion.shown.map(|copy| (copy, Arc::new(st.distortion.grid))),
             motion_blur: st.screen.motion_blur.map(|w| (w, st.screen.motion_blur_skip)),
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
