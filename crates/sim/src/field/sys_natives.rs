@@ -1535,6 +1535,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
         0x400E,
         Native::result(|g, c| {
             g.chr_globals.draw_map = (c.stack.pop_int() & 1) as u8;
+            log::trace!("field: the map's draw switch {}", g.chr_globals.draw_map);
             Value::Int(0)
         }),
     );
@@ -1542,6 +1543,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
         0x400F,
         Native::result(|g, c| {
             g.chr_globals.draw_chr = (c.stack.pop_int() & 1) as u8;
+            log::trace!("field: the characters' draw switch {}", g.chr_globals.draw_chr);
             Value::Int(0)
         }),
     );
