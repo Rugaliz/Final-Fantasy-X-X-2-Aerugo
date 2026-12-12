@@ -955,6 +955,15 @@ impl FieldRenderer {
                     if hidden == Some(true) {
                         continue;
                     }
+                    // A part whose alpha was set to 0 (the part alpha setter 82ae30 → 63bc80 with its mark
+                    // argument): its segments are marked hidden, and no pass draws them until it is set above 0.
+                    if usize::try_from(fseg.part)
+                        .ok()
+                        .and_then(|p| a.parts_alpha.get(p))
+                        .is_some_and(|&v| v == 0.0)
+                    {
+                        continue;
+                    }
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
