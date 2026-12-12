@@ -2142,8 +2142,9 @@ mod paint {
                 }
                 self.c.finish();
                 let f = self.f;
-                f.text(self.c, &digits(r.value.0), [hx(608.0) + x, hy(-3.0) + y], NUMBER, 0.68);
-                f.text(self.c, &digits(r.value.1), [hx(608.0) + x, hy(24.0) + y], NUMBER, 0.68);
+                // 905550 (shadowed digits from x) of the value and its most.
+                f.text_shadowed(self.c, &digits(r.value.0), [hx(608.0) + x, hy(-3.0) + y], NUMBER, 0.68);
+                f.text_shadowed(self.c, &digits(r.value.1), [hx(608.0) + x, hy(24.0) + y], NUMBER, 0.68);
                 // 901660("/", rx 582 + x, ry 34 + y, 0x25, 0.7, 0): the easy string.
                 f.easy_text(self.c, "/", [hx(582.0) + x, hy(34.0) + y], NUMBER, 0.7, 0.0, self.language);
                 f.text(self.c, &r.name, [hx(200.0) + x, hy(8.0) + y], r.colour, 0.82);

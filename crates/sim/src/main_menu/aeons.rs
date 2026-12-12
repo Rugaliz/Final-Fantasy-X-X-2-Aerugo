@@ -1296,7 +1296,8 @@ mod paint {
         /// else its name and its battles (8e7110, TkMn2DrawCrossSummonBattleCountPlate).
         fn aeon_plate(&mut self, a: &AeonPlate, x: f32, y: f32) {
             let f = self.f;
-            f.text_shadowed(self.c, &a.name, [hx(160.0) + x, hy(10.0) + y], a.colour, 0.82);
+            // 905930 (outlined) in both plates (8e6e10 and 8e7110).
+            f.text(self.c, &a.name, [hx(160.0) + x, hy(10.0) + y], a.colour, 0.82);
             if !a.alive {
                 // TkMn2DrawCrossSummonBattleCountPlate.
                 let bx = x + hx(428.0);
@@ -1317,27 +1318,30 @@ mod paint {
                 self.c.finish();
                 return;
             }
+            // Language type 0xb moves the words (and the lines by 11).
+            const ELEVENTH: u32 = 0xb;
+            let (dx, dy, dn) = if self.language == ELEVENTH { (22.0, 1.0, 11.0) } else { (0.0, 0.0, 0.0) };
             self.shape(
                 0x21,
-                [hx(480.0) + x, hy(8.0) + y, hx(61.5), hy(23.0)],
-                [0.347_656_25, 0.014_648_437_5, 436.0 / 1024.0, 41.0 / 1024.0],
+                [hx(480.0) + x, hy(8.0) + y, hx(dx + 61.5), hy(dy + 23.0)],
+                [0.347_656_25, 0.014_648_437_5, (dx + 436.0) / 1024.0, (dy + 41.0) / 1024.0],
                 PLAIN,
                 PLAIN,
             );
             self.c.finish();
             // 901660 (the easy string) of sprintf("%5d/%5d").
             let hp = format!("{:5}/{:5}", a.hp.0, a.hp.1);
-            f.easy_text(self.c, &hp, [hx(594.0) + x, hy(9.0) + y], NUMBER, 0.68, 0.0, self.language);
+            f.easy_text(self.c, &hp, [hx(594.0) + x + dn, hy(9.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.shape(
                 0x22,
-                [hx(530.0) + x, hy(35.0) + y, hx(49.0), hy(23.0)],
-                [0.498_046_88, 0.014_648_437_5, 570.0 / 1024.0, 0.040_039_062],
+                [hx(530.0) + x, hy(35.0) + y, hx(dx + 49.0), hy(23.0)],
+                [0.498_046_88, 0.014_648_437_5, (dx + 570.0) / 1024.0, 0.040_039_062],
                 PLAIN,
                 PLAIN,
             );
             self.c.finish();
             let mp = format!("{:4}/{:4}", a.mp.0, a.mp.1);
-            f.easy_text(self.c, &mp, [hx(615.0) + x, hy(37.0) + y], NUMBER, 0.68, 0.0, self.language);
+            f.easy_text(self.c, &mp, [hx(615.0) + x + dn, hy(37.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.c.finish();
         }
 
