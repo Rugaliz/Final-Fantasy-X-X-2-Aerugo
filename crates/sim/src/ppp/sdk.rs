@@ -266,6 +266,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_light_colour(&mut self, c: [f32; 3]) {
         outside_battle("set_light_colour");
     }
+    /// 0xc5c (643270): the scene context's first three floats (the application's +0x50..+0x58), which the fog
+    /// colour getter (908980 through 641230) takes while the colour transform (display bit 2) is on.
+    fn set_ambient(&mut self, c: [f32; 3]) {
+        let _ = c;
+        outside_battle("set_ambient");
+    }
     /// 0x87c (82bee0): the motion blur.
     fn blur(&mut self, v: i32) {
         outside_battle("blur");

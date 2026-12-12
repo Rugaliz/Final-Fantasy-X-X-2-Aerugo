@@ -125,6 +125,10 @@ impl EffectApi for FieldEngine<'_> {
     fn set_light_colour(&mut self, c: [f32; 3]) {
         self.st.map_colour = Some(c);
     }
+    fn set_ambient(&mut self, c: [f32; 3]) {
+        // 643270: a plain store (no fog manager copy).
+        self.st.globals.hd_scene.transformed_fog_colour = c;
+    }
     fn blur(&mut self, v: i32) {
         self.st.screen.blur(v as i16);
     }
@@ -482,5 +486,23 @@ impl EffectApi for FieldEngine<'_> {
         if let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) {
             a.hsv_scale = Some([h as f32, s as f32, v as f32, alpha as f32]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An Ego ambient set (0xc5c, 643270) is the fog colour the getter (908980) gives while the colour transform
+    /// (display bit 2) is on, × 255; without the transform the getter keeps the scene's fog colour.
+    #[test]
+    fn the_ambient_set_is_the_transformed_fog_colour() {
+        let mut g = FieldState::default();
+        let fog = super::super::fog::colour(&g);
+        FieldEngine { st: &mut g, rcef: Vec::new() }.set_ambient([0.5, 0.25, 1.0]);
+        assert_eq!(super::super::fog::colour(&g), fog);
+        g.map_display |= 4;
+        let c = super::super::fog::colour(&g);
+        assert_eq!(&c[..3], &[127, 63, 255]);
     }
 }

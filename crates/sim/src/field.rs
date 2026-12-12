@@ -297,12 +297,6 @@ pub struct Actor {
     pub org: Option<crate::chr::elements::Mat>,
     /// The heading a move goes along (scripts set and read it).
     pub move_heading: f32,
-    /// The worker's first pass of this tick is over (its moves and turns have had their update).
-    first_pass_done: bool,
-    /// A move or turn started after that: it first advances next tick.
-    started_late: bool,
-    /// Body hit turned off (500f): neither blocks nor bumps.
-    pub no_body_hit: bool,
     /// The map display object this worker is bound to (0197), which its 0198/0199 keyframe requests act for.
     pub display_object: Option<u16>,
     /// What the worker is bound to (the original's worker +0xaa and +0xa8): 0 nothing, 1 a character model
@@ -336,21 +330,8 @@ pub struct Actor {
     pub face_layers: Vec<face::FaceLayer>,
     /// The script level whose move advances (the worker's running level).
     pub level: u8,
-    turn_target: f32,
-    turn_speed: [f32; 2],
-    turning: bool,
-    /// A turn over a set number of frames: the step per frame and the frames left.
-    turn_steps: Option<(f32, u32)>,
-    /// The level that started the turn: it advances only while that level runs, and only that level's
-    /// set_rotation ends it (turns are per level in the original).
-    turn_level: u8,
-    /// The running turn's mode word (rotate.start), its eased progress and the progress per tick.
-    turn_mode: u32,
-    turn_t: f32,
-    turn_inc: f32,
-    /// Facing pitch, and the pitch moves in space go along.
+    /// Facing pitch.
     pub pitch: f32,
-    pub move_pitch: f32,
     /// How lit the character is (its material colour is × shade × 0.85 + 0.15): the walk mesh's shade where it
     /// stands, or what native 5088 set while that is off.
     pub shade: Eased,
@@ -412,9 +393,6 @@ impl Default for Actor {
             flags: 0,
             org: None,
             move_heading: 0.0,
-            first_pass_done: false,
-            started_late: false,
-            no_body_hit: false,
             display_object: None,
             bind_kind: 0,
             bind_id: 0,
@@ -431,16 +409,7 @@ impl Default for Actor {
             face: None,
             face_layers: Vec::new(),
             level: 0,
-            turn_target: 0.0,
-            turn_speed: [0.0; 2],
-            turning: false,
-            turn_steps: None,
-            turn_level: 0,
-            turn_mode: 0,
-            turn_t: 0.0,
-            turn_inc: 0.0,
             pitch: 0.0,
-            move_pitch: 0.0,
             shade: Eased::new(1.0),
             shade_from_ground: true,
             color: [Eased::new(1.0); 4],
@@ -524,7 +493,8 @@ pub struct Globals {
     pub fresh_boot: u8,
     /// A value a menu sets (−1 at start; 01fa reads it).
     pub menu_value_fa: i32,
-    /// The save read's argument 01c5 keeps.
+    /// 01c5's first argument: the memory card port it hands TkMcSetExecPort (85b1a0; also the call's byte +10).
+    /// The memory card calls that use the port are not ported.
     pub save_read_arg: i32,
     /// The scene's colour transform: multipliers and offsets. The multipliers are 1 from the boot on: the
     /// battle system's set-up runs a battle with no formation (MsBattleInit → MsBattleExe(−1, 0, 0, 1)), whose
@@ -576,12 +546,12 @@ impl Default for Globals {
     }
 }
 
-/// A body attached to a worker's body (a weapon): its model, its character record, the mount point.
+/// A body attached to a worker's body (a weapon): its model and its character record (the mount point is the
+/// record's +0x1a0 and the worker's +0xafc + 4·slot).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
     pub model: u16,
     pub chr: crate::chr::Chr,
-    pub mount: i32,
     /// Hidden (024b).
     pub hidden: bool,
     /// Parts hidden by number (Ch_ModelSetHide), and every part's alpha when one was set for all.
@@ -764,9 +734,6 @@ pub struct CameraState {
     /// Eye channels (bits 0–4) the next eye move time applies to; all until a script picks, and only for one
     /// move.
     parts: Option<u8>,
-    /// Points recorded for script paths (604b / 6049, up to 32 each): x, y, z and the roll.
-    focus_record: Vec<[f32; 4]>,
-    eye_record: Vec<[f32; 4]>,
     /// Script paths the focus and the eye follow (6047 / 6046).
     focus_path: Option<PathMove>,
     eye_path: Option<PathMove>,
@@ -1266,9 +1233,6 @@ pub struct FieldState {
     /// loading screen request (025f(a, b)).
     pub shadow_solution: Option<i32>,
     pub loading_screen: Option<(i32, i32)>,
-    /// A map the scripts asked to load directly (c003: a map, c031: a battle map; the map number and
-    /// whether it is the battle map) for the host.
-    pub map_load_request: Option<(i32, bool)>,
     /// Debug-build memory blocks (c054 allocates; their addresses are 0x7000_0000 + index << 20).
     pub debug_heap: Vec<Vec<u8>>,
     /// The shared battle motions (loaded, and the flag 70a2's wait clears first).
@@ -1289,11 +1253,13 @@ pub struct FieldState {
     pub pad_released: u32,
     /// The pad block's analog bytes and second word (0121 / 0122 / 0251).
     pub pad: pad::PadBlock,
-    /// The pad's analog pair and the debug switch bytes 707d / 707e set and read.
-    pub pad_analog: [i32; 2],
-    pub debug_flags: Vec<u8>,
-    /// The debug map jump's target (c007: map and entrance; map 0x17 by default).
+    /// c007's map and entrance ([133085c], [1330860]; 0x17 and 0 from 88e8f3): where the event system's start
+    /// (87bd90 → 88ea60) jumps when it runs again (the soft reset, not ported).
     pub debug_jump_target: [i32; 2],
+    pub debug_flags: Vec<u8>,
+    /// 4043(a, b) → 830120: [13008c4], [13008c8], the pair the type-3 character shadows hand 642fb0 (830240);
+    /// 82e8ab, 82ec3a and 8302b0 read them too (not ported: nothing here reads this yet).
+    pub shadow_pair: [i32; 2],
     /// The PS2 frame's second clear (4039: mode, then red, green, blue): with a mode, the fixed buffer is
     /// cleared too, with mode 2 in this colour.
     pub fixed_buffer_clear: [u8; 4],
@@ -1500,8 +1466,6 @@ pub struct FieldState {
     pub settings: std::collections::HashMap<(u16, usize), Vec<Value>>,
     /// The shop price rate in percent, when scripts changed it from 100.
     pub shop_rate: Option<i32>,
-    /// A script warped the player this tick (cleared at the start of each tick).
-    pub player_placed: bool,
     /// Each worker's three data areas in the script (for natives that take tables there).
     pub data_areas: Vec<[u32; 3]>,
     /// Each worker's kind.
@@ -1520,11 +1484,11 @@ impl FieldState {
 }
 
 impl World for FieldState {
-    fn worker_ran(&mut self, w: usize, _kind: u8, level: u8) -> Vec<u8> {
+    fn worker_ran(&mut self, w: usize, level: u8) -> Vec<u8> {
         self.worker_engine_step(w, level)
     }
 
-    fn worker_will_run(&mut self, w: usize, _kind: u8, _level: u8, save: &mut [u8]) {
+    fn worker_will_run(&mut self, w: usize, save: &mut [u8]) {
         self.worker_pre_run(w, save);
     }
 
@@ -1547,6 +1511,8 @@ impl World for FieldState {
     }
 
     fn after_workers(&mut self) -> Vec<(usize, u8)> {
+        // 867950 (867ac1): after each pass the system's placed bit is cleared.
+        self.workers.sys.scene &= !crate::workers::scene::PLAYER_PLACED;
         let mut out = Vec::new();
         if let Some(t) = self.talk_end().filter(|_| self.user_control) {
             out.push(t);
@@ -4417,7 +4383,6 @@ impl Event {
         if window_pad.0 & TRIANGLE != 0 {
             self.state.main_menu_asked = true;
         }
-        self.state.player_placed = false;
         // The effect loader's tick comes early in the game's frame, before the event step.
         effects::frame_start(&mut self.state);
         // The event step's page switch, before the shapes and the scripts; the pad words: the
@@ -6684,7 +6649,6 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             let w = c.worker;
             if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
                 ch.set_u32(crate::chr::FLAGS, ch.u32(crate::chr::FLAGS) & !0x100 | v << 8);
-                g.actor(w).no_body_hit = v != 0;
             }
             Value::Int(0)
         }),
@@ -8325,9 +8289,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             let [x, y, z] = pop3(c);
             if g.scene == Some(0x9f) && -35.6 < z && z < -35.5 {
                 g.sound.music_0x25 = true;
-            }
-            if g.player == Some(c.worker) {
-                g.player_placed = true;
             }
             worker_natives::place_worker(g, &mut c.memory.global[0], c.worker, [x, y, z], true);
             Value::Int(0)

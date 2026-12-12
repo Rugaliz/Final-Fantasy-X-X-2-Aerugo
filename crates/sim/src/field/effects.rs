@@ -20,11 +20,10 @@ pub struct Effects {
     pub id: i32,
     /// The event effects started so far (DAT 1133358: the start count in the effect's id).
     pub starts: u16,
-    /// The event system's effect flags: `hold` (an effect holds the event), `effect_flag`, `request` ([1326b80]:
+    /// The event system's effect flags: `hold` (an effect holds the event), `request` ([1326b80]:
     /// 0 at the event's set-up and a battle's start, 1 an effect's load asked (TkMsEventEffectRead), 4 its end seen,
     /// 3 while a menu is up (8655e0), 6 after it (AtelRecoverFromMenuCallback); AtelCtrl refuses the pause at 1–3).
     pub hold: u32,
-    pub effect_flag: u32,
     pub request: u32,
     /// The running effect's driver and the engine's vector-unit random generator.
     pub effect: Option<Box<crate::ppp::driver::Effect>>,
@@ -846,7 +845,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native {
             init: Some(|g, c| {
                 c.scratch[0] = c.stack.pop_int();
-                g.effects.effect_flag = 0;
+                // AtelAllClearEffectFlag 860fd0: every event bit ([1326b70]) cleared; AtelSetEffectStartWait(1).
+                g.engine.event_bits = 0;
                 g.effects.hold = 1;
             }),
             wait: Some(|g, c| {

@@ -55,9 +55,9 @@ pub const HANDLES_K7: u32 = 0x44c;
 /// camera record shown, +0xd0 −1.
 pub const SCREENS: u32 = 0x4a0;
 pub const SCREEN: u32 = 0x1c0;
-/// The screen distance a battle override sets, and the battle's two override targets.
-pub const BATTLE_DISTANCE: u32 = 0x32c0;
-pub const BATTLE_TARGETS: u32 = 0x32c4;
+/// The scene view's screen distance (1139e20; 7bd5d0 sets 1024 at the camera's start, 7c06d0 the scene's). The
+/// scene view's targets after it (1139e24..) and the flag [23114c4] are [`CamMem::scene_view`]'s.
+pub const SCENE_DISTANCE: u32 = 0x32c0;
 /// The effect view (7bbb10): its roll, eye, focus and up (DAT 1136fc4 / fc8 / fd8 / fe8), used in place of the
 /// shown record's sides while [`CamMem::effect_view`] is on.
 pub const EFFECT_ROLL: u32 = 0x464;
@@ -190,7 +190,7 @@ impl CamMem {
 
     /// The camera system's start: records cleared with their defaults, then the screen slots.
     pub fn init(&mut self) {
-        self.set_u32(BATTLE_DISTANCE, 1024f32.to_bits());
+        self.set_u32(SCENE_DISTANCE, 1024f32.to_bits());
         for r in 0..3u32 {
             let rec = RECORDS + r * RECORD;
             self.fill(rec, RECORD, 0);
