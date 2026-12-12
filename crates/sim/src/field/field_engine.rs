@@ -264,9 +264,11 @@ impl EffectApi for FieldEngine<'_> {
         }
     }
     fn set_light_colour3(&mut self, i: i32, c: [f32; 4]) {
-        if let Some(l) = usize::try_from(i).ok().and_then(|i| self.st.lights.0.get_mut(i)) {
+        if let Some(i) = usize::try_from(i).ok().filter(|&i| i < 4) {
+            let l = &mut self.st.lights.0[i];
             l.color = [c[0], c[1], c[2]];
             l.color_w = c[3];
+            self.st.light_colour_set(i);
         }
     }
     fn chr_motion_stop(&mut self, handle: u32) {

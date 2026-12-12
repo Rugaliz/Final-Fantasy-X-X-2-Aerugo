@@ -665,6 +665,8 @@ impl FieldView {
         if globals.is_none() && path != FFX_TITLE_EVENT {
             // A start past the boot event (a save continued, an event opened): what it sets for the rest of the game.
             event.state.globals.reveal_speed = [2.0; 2];
+            event.state.globals.chr_light =
+                aerugo_sim::field::chr_light::CharacterLighting::past_the_boot_event();
         }
         if let Some(g) = globals {
             event.state.globals = g;
@@ -2283,13 +2285,12 @@ impl FieldView {
         }
         // Scene time: the event's ticks at 30 a second, plus the share of the next.
         scene.time = (snap.tick as f32 + alpha) / 30.0;
-        let cl = crate::assets::character_light(
-            &snap.lights,
-            settings.as_ref().map(crate::assets::scene_glow),
-            map_model.as_deref().unwrap_or(""),
-        );
-        let lighting =
-            crate::phyre::field::Lighting { lights: cl.lights, ambient: cl.ambient, shade_coeff: cl.shade };
+        let cl = snap.chr_light;
+        let lighting = crate::phyre::field::Lighting {
+            lights: cl.lights,
+            ambient: cl.ambient,
+            shade_coeff: cl.shade_coeff,
+        };
         // Alpha 0 (native 5033) hides a character as the original does; under 1 it draws blended.
         let mut paths = Vec::new();
         for a in &bodies.actors {
@@ -2401,10 +2402,9 @@ impl FieldView {
         use crate::phyre::post::MotionBlur;
         let post = crate::phyre::post::PostSettings {
             hdao,
-            glow: settings.as_ref().filter(|_| picture.glow).map(|set| {
-                let g = crate::assets::scene_glow(set);
-                [g.upper, g.lower, g.gain, g.spread]
-            }),
+            // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
+            // GlobalCamera's, its lower threshold at least 0.35, off on Zanarkand's dock and two demo maps).
+            glow: settings.as_ref().filter(|_| picture.glow).map(|_| snap.scene_glow),
             unsharp,
             smaa: picture.smaa,
             brightness,

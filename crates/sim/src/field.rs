@@ -19,6 +19,7 @@ pub mod battle_effects;
 pub mod blitz_shot;
 pub mod cam_natives;
 pub mod chr_cache;
+pub mod chr_light;
 pub mod collision;
 pub mod effects;
 pub mod face;
@@ -508,6 +509,9 @@ pub fn model_path(game: Game, id: u16) -> Option<String> {
 /// Engine globals that outlive an event (the host carries them to the next one).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
+    /// The remaster's character lighting (one object for the whole game), told of every colour the field
+    /// sets and of every map's set-up and unload.
+    pub chr_light: chr_light::CharacterLighting,
     /// The wide-turn limit in degrees (179 at start; 01f0).
     pub turn_limit_deg: f32,
     /// 1 from the game's start until 01c6 reads it (it returns it and clears it): only the first call after boot
@@ -547,6 +551,7 @@ pub struct Globals {
 impl Default for Globals {
     fn default() -> Self {
         Globals {
+            chr_light: chr_light::CharacterLighting::new(),
             turn_limit_deg: 179.0,
             fresh_boot: 1,
             menu_value_fa: -1,
@@ -1317,6 +1322,17 @@ pub struct FieldState {
     pub layer_animations: Option<texture_animation::TextureAnimations>,
     /// The field light characters are lit by (reset at every event start, set by native 4013).
     pub lights: FieldLights,
+    /// What the loaded map's GlobalCamera gives the character lighting (the 3D model's, else the layers'),
+    /// whether the map has layers, whether the event's header names a map (it then unloads the last one) and
+    /// whether that map's package read (its set-up then runs), and the story value as the step last read it
+    /// (two maps' set-ups go by it).
+    pub map_light: Option<chr_light::MapLight>,
+    pub map_has_layers: bool,
+    pub map_named: bool,
+    pub map_set_up: bool,
+    /// The map's set-up waits for the scene's next render.
+    pub map_setup_pending: bool,
+    pub story: u16,
     /// What the fog natives set over the map's scene fog.
     pub fog: FogOverride,
     /// The next scene a map change set up (map, entrance from the save image), for the session to load, and the
@@ -1628,8 +1644,9 @@ impl FieldState {
                 sound::battle_end_music(self, call);
             }
             FieldCall::Light { light, rgb: [r, g, b], yaw, pitch } => {
-                if let Some(l) = usize::try_from(light).ok().and_then(|i| self.lights.0.get_mut(i)) {
-                    *l = FieldLight::from_script(r, g, b, yaw, pitch);
+                if let Some(i) = usize::try_from(light).ok().filter(|&i| i < 4) {
+                    self.lights.0[i] = FieldLight::from_script(r, g, b, yaw, pitch);
+                    self.light_colour_set(i);
                 }
             }
             FieldCall::IdEffect(i, v) => self.engine.set_id_effect(i, v as u8),
@@ -3784,6 +3801,12 @@ impl Event {
         if let Some((d, _)) = &package {
             state.pre_bg = pre_bg::PreBg::from_map_package(d, name.get(..6).unwrap_or(&name));
         }
+        // AtelEventSetUp loads a map when the header's number is above 0 (86dca0); FFX-2 still goes by a map
+        // found for the event's name.
+        state.map_named = match game {
+            Game::Ffx => event_map_number(&data).is_some_and(|m| m > 0),
+            _ => map_model.is_some() || map_layers.is_some(),
+        };
         state.load_map(vfs, map_model.as_deref(), map_layers.as_deref(), package);
         let mut natives = Natives::new(game);
         register(&mut natives);
@@ -3858,11 +3881,27 @@ impl Event {
         // once a loaded or restored image is in place; the tick count itself goes on across map changes).
         if !std::mem::replace(&mut self.arrived, true) {
             let entrance = self.vm.memory.global[0].get(ENTRANCE_INDEX).copied().unwrap_or(0);
+            // The map's set-up of the character lighting, now that the save image (its story value) is in.
+            self.state.story =
+                self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            // The event's start: Sg_EventjumpInit's four lights (0, 1, 2, then the ambient); then the map the
+            // header names takes the last one's place: its unload now, and its set-up, when its package read,
+            // at the scene's first render, which comes after the event's first step (the map's files load
+            // beside the game: PhyreScene::render 668930 runs fieldMapInitialize once they are in).
+            for i in 0..4 {
+                self.state.light_colour_set(i);
+            }
+            if self.state.map_named {
+                self.state.globals.chr_light.reset();
+                self.state.map_setup_pending = self.state.map_set_up;
+            }
             self.vm.enter(usize::from(entrance));
             self.start_sounds();
             self.scene_start();
         }
         self.state.input = input;
+        self.state.story =
+            self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         // The radial blur asked for last frame was drawn: BlurEffectEx::render (6c4cf0) clears its on byte (+0x28)
         // after the draw, so a request made anywhere in a frame (an effect's run or its draw) is drawn that frame.
         self.state.et.radial_blur.on = false;
@@ -4353,6 +4392,10 @@ impl Event {
         msg_to::press(&mut self.state, pressed);
         let initialising = self.vm.phase == aerugo_script::vm::Phase::Init;
         self.vm.frame(&mut self.natives.host(&mut self.state));
+        // The scene's render after the event's first step sets the map up.
+        if std::mem::take(&mut self.state.map_setup_pending) {
+            self.state.light_map_setup();
+        }
         // 8677a0's end ("EVENT START"): every worker's setup has run — the state's bit 8 says so, and the play word
         // takes bit 0x10 (the pause and the main menu wait for both).
         if initialising && self.vm.phase == aerugo_script::vm::Phase::Running {
@@ -5661,6 +5704,8 @@ pub struct FieldMap {
     model: Option<String>,
     point_lights: point_lights::PointLights,
     hd_scene: Option<fog::HdScene>,
+    light: Option<chr_light::MapLight>,
+    has_layers: bool,
     texture_animations: Option<texture_animation::TextureAnimations>,
     layer_animations: Option<texture_animation::TextureAnimations>,
     id: u32,
@@ -5825,6 +5870,40 @@ impl FieldState {
                 log::error!("GAP: the battle's map {model} has no package");
             }
             self.load_map(&vfs, Some(&model), layers.as_deref(), package);
+            // (The field's map unloaded, the battle's set up.)
+            self.globals.chr_light.reset();
+            self.light_map_setup();
+            static UNTIMED: std::sync::Once = std::sync::Once::new();
+            UNTIMED.call_once(|| {
+                log::error!(
+                    "GAP: character light: a battle map's set-up runs when its files are in (the scene's render); \
+                     which of the battle scripts' light sets come before it is not traced, so it runs at the load"
+                )
+            });
+        }
+    }
+
+    /// The character lighting's part of a map's set-up (fieldMapInitialize → 66f140, 66eb20), with the map
+    /// at hand.
+    fn light_map_setup(&mut self) {
+        let name = self.map_model.clone().unwrap_or_default();
+        self.globals.chr_light.map_setup(
+            self.map_light.as_ref(),
+            !self.map_has_layers,
+            &name,
+            self.map_id,
+            self.story,
+        );
+        log::debug!("character light: map set-up {name:?}: {:?}", self.globals.chr_light);
+    }
+
+    /// The field set light `i`'s colour (Sg_LightSetColor3 836310): the remaster's lighting is told (63cb00).
+    pub fn light_colour_set(&mut self, i: usize) {
+        if let Some(l) = self.lights.0.get(i) {
+            self.globals.chr_light.set_colour(i, l.color);
+            if i == 3 {
+                log::debug!("character light: ambient set: {:?}", self.globals.chr_light);
+            }
         }
     }
 
@@ -5954,12 +6033,26 @@ impl FieldState {
     ) {
         self.point_lights = point_lights::PointLights::of_map(model);
         self.map_model = model.or(layers).map(str::to_owned);
-        // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read.
-        self.hd_scene = model
-            .and_then(|p| vfs.read(p).ok())
-            .and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok())
-            .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
-            .map(|s| fog::HdScene::from_settings(&s));
+        // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read. The
+        // character lighting takes the 3D model's camera, and the layers' when the model has none (6518c0, then
+        // 6519f0 over it).
+        let settings = |p: &str| {
+            vfs.read(p)
+                .ok()
+                .and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok())
+                .and_then(|c| aerugo_formats::mesh::scene_settings(&c))
+        };
+        let of_model = model.and_then(settings);
+        self.hd_scene = of_model.as_ref().map(fog::HdScene::from_settings);
+        self.map_light =
+            of_model.or_else(|| layers.and_then(settings)).map(|s| chr_light::MapLight::from_settings(&s));
+        // The map's load asks for the 2D scene when the package has its pre-rendered stream (9093b0: the
+        // package's file 0), and the lighting goes by that scene being there.
+        let pre_rendered = package
+            .as_ref()
+            .is_some_and(|(d, _)| d.starts_with(b"MAP1") && d.get(0x10..0x14).is_some_and(|o| o != [0; 4]));
+        self.map_has_layers = pre_rendered && layers.is_some();
+        self.map_set_up = package.is_some();
         self.texture_animations = model.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         self.layer_animations = layers.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         let Some((d, path)) = package else { return };
@@ -5991,6 +6084,8 @@ impl FieldState {
             model: self.map_model.take(),
             point_lights: std::mem::take(&mut self.point_lights),
             hd_scene: self.hd_scene.take(),
+            light: self.map_light.take(),
+            has_layers: self.map_has_layers,
             texture_animations: self.texture_animations.take(),
             layer_animations: self.layer_animations.take(),
             id: self.map_id,
@@ -6013,6 +6108,8 @@ impl FieldState {
         self.map_model = m.model;
         self.point_lights = m.point_lights;
         self.hd_scene = m.hd_scene;
+        self.map_light = m.light;
+        self.map_has_layers = m.has_layers;
         self.texture_animations = m.texture_animations;
         self.layer_animations = m.layer_animations;
         self.map_id = m.id;
@@ -6047,6 +6144,9 @@ impl FieldState {
         let Some(mut kept) = self.map_before_battle.take() else { return };
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
+            // (The battle's map unloaded, the field's set up again.)
+            self.globals.chr_light.reset();
+            self.light_map_setup();
         }
         self.map_display = kept.display;
         let fog = &mut self.ps_fog;
@@ -6072,6 +6172,10 @@ impl FieldState {
         let mut asks = Vec::new();
         if let Some(lights) = self.lights_before_battle.take() {
             self.lights = lights;
+            // (Each through the colour setter, the ambient last.)
+            for i in 0..4 {
+                self.light_colour_set(i);
+            }
         }
         if let Some(v) = save.get_mut(0xd0) {
             *v = result;
@@ -6254,8 +6358,9 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             let b = c.stack.pop_int();
             let gr = c.stack.pop_int();
             let r = c.stack.pop_int();
-            if let Some(l) = usize::try_from(c.stack.pop_int()).ok().and_then(|i| g.lights.0.get_mut(i)) {
-                *l = FieldLight::from_script(r, gr, b, yaw, pitch);
+            if let Some(i) = usize::try_from(c.stack.pop_int()).ok().filter(|&i| i < 4) {
+                g.lights.0[i] = FieldLight::from_script(r, gr, b, yaw, pitch);
+                g.light_colour_set(i);
             }
             Value::Int(0)
         }),
@@ -6344,8 +6449,9 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             let b = c.stack.pop_float();
             let gr = c.stack.pop_float();
             let r = c.stack.pop_float();
-            if let Some(l) = usize::try_from(c.stack.pop_int()).ok().and_then(|i| g.lights.0.get_mut(i)) {
-                l.color = [r, gr, b];
+            if let Some(i) = usize::try_from(c.stack.pop_int()).ok().filter(|&i| i < 4) {
+                g.lights.0[i].color = [r, gr, b];
+                g.light_colour_set(i);
             }
             Value::Int(0)
         }),

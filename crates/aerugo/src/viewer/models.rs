@@ -230,11 +230,18 @@ impl ModelBrowser {
                 face: None,
                 face_layers: &[],
             };
-            let cl = crate::assets::character_light(&aerugo_sim::field::FieldLights::default(), None, "");
+            // The model viewer's light: the remaster's lighting as an event's default colours leave it, with
+            // no map set up.
+            let defaults = aerugo_sim::field::FieldLights::default();
+            let mut lighting = aerugo_sim::field::chr_light::CharacterLighting::new();
+            for (i, l) in defaults.0.iter().enumerate() {
+                lighting.set_colour(i, l.color);
+            }
+            let cl = lighting.shader_values(&defaults);
             let light = crate::phyre::field::Lighting {
                 lights: cl.lights,
                 ambient: cl.ambient,
-                shade_coeff: cl.shade,
+                shade_coeff: cl.shade_coeff,
             };
             let mut scene =
                 crate::phyre::scene::SceneConstants::from_view_proj(view_proj, px.0 as f32, px.1 as f32);

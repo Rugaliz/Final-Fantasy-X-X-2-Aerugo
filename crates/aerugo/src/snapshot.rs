@@ -352,6 +352,10 @@ pub struct SceneSnapshot {
     pub fog: FogOverride,
     pub background: Option<[f32; 3]>,
     pub lights: FieldLights,
+    /// The characters' light as the remaster's lighting state gives it to their shaders, and the scene
+    /// context's glow settings as the loaded map's set-up left them.
+    pub chr_light: aerugo_sim::field::chr_light::ShaderLight,
+    pub scene_glow: [f32; 4],
     /// The screen's fade passes this step: colour and alpha, and the blend flags.
     pub fades: Vec<([f32; 4], u32)>,
     /// The accumulation: the captures so far (a frame that has not seen this number copies itself to the
@@ -395,6 +399,8 @@ impl SceneSnapshot {
             fog: st.fog,
             background: st.background,
             lights: st.lights,
+            chr_light: st.globals.chr_light.shader_values(&st.lights),
+            scene_glow: st.globals.chr_light.glow,
             fades: st
                 .screen
                 .passes
