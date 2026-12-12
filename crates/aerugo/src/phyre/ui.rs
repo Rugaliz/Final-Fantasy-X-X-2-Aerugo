@@ -18,11 +18,13 @@ use super::{ProgramKey, Programs, Value, fill, render_state};
 
 const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders/d3d11";
 
-/// The menu manager's sampler: anisotropic, clamped.
-fn sampler() -> SamplerDesc {
+/// The 2D layer's sampler, anisotropic: the menu manager's geometry repeats its textures (the scene's own
+/// sampler, wrap mode 1 on every axis); the pre-rendered pictures and the Flash pieces are clamped.
+fn sampler(repeat: bool) -> SamplerDesc {
+    let address = if repeat { 1 } else { 3 };
     SamplerDesc {
         filter: 0x55,
-        address: [3, 3, 3],
+        address: [address; 3],
         mip_lod_bias: 0,
         max_anisotropy: 4,
         comparison: 1,
@@ -229,7 +231,7 @@ impl UiRenderer {
             for r in &shader.resources {
                 match r.kind {
                     ResourceKind::Texture => images.push((stage, r.bind_point, ImageRef::Texture(texture?))),
-                    ResourceKind::Sampler => samplers.push((stage, r.bind_point, sampler())),
+                    ResourceKind::Sampler => samplers.push((stage, r.bind_point, sampler(d.repeat))),
                     _ => {}
                 }
             }

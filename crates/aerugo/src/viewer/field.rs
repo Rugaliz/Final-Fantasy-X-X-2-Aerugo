@@ -3041,6 +3041,8 @@ fn message_canvas(
         let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
         canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0);
     }
+    // The film overlay (63df70, from the main loop before the frame's other 2D draws).
+    canvas.effect_ui(&layer2d.film);
     if black_margins {
         canvas.black_margins();
     }

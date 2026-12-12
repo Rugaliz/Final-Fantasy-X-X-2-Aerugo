@@ -138,6 +138,8 @@ pub struct Layer2dSnapshot {
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
+    /// The remaster's film overlay of this frame (the flashback events).
+    pub film: Vec<aerugo_sim::ui2d::UiCommand>,
     /// The running battle's screen.
     pub battle: Option<Box<aerugo_sim::battle::menu::view::MenuView>>,
     /// The main menu while it is up, and the remaster's language type (the menus move some words for some).
@@ -229,6 +231,7 @@ impl Layer2dSnapshot {
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
+            film: st.film.quads.clone(),
             battle: event
                 .running_battle()
                 .and_then(|_| event.battle_state())

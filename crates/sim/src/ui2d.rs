@@ -124,6 +124,10 @@ pub struct Draw {
     pub shading: Shading,
     pub image: Option<Image>,
     pub quads: Vec<[Vertex; 4]>,
+    /// The menu manager's geometry samples with the scene's own sampler, which repeats (657a50: linear with
+    /// mipmaps, wrap mode 1 on every axis; MenuDynamicGeometry 6a3100 → getLinearSampler 65e050; only a video
+    /// frame takes the clamped second one). Not this: the pre-rendered pictures and the Flash pieces.
+    pub repeat: bool,
 }
 
 /// Quads a reused mesh instance takes before a new one starts (a first quad, then an upgraded instance
@@ -295,19 +299,26 @@ impl Canvas {
 
     /// The draw an ungrouped quad on `image` goes to.
     fn run_draw(&mut self, shading: Shading, image: Option<Image>) -> usize {
-        self.run_draw_up_to(shading, image, RUN_LIMIT)
+        self.run_draw_up_to(shading, image, RUN_LIMIT, true)
     }
 
-    fn run_draw_up_to(&mut self, shading: Shading, image: Option<Image>, limit: usize) -> usize {
+    fn run_draw_up_to(
+        &mut self,
+        shading: Shading,
+        image: Option<Image>,
+        limit: usize,
+        repeat: bool,
+    ) -> usize {
         self.close_group();
         if let Some(i) = self.run
             && self.draws[i].image == image
             && self.draws[i].shading == shading
+            && self.draws[i].repeat == repeat
             && self.draws[i].quads.len() < limit
         {
             return i;
         }
-        self.draws.push(Draw { shading, image, quads: Vec::new() });
+        self.draws.push(Draw { shading, image, quads: Vec::new(), repeat });
         self.run = Some(self.draws.len() - 1);
         self.draws.len() - 1
     }
@@ -327,7 +338,7 @@ impl Canvas {
                 self.close_group();
             }
         }
-        self.draws.push(Draw { shading: Shading::Font, image: Some(image), quads: Vec::new() });
+        self.draws.push(Draw { shading: Shading::Font, image: Some(image), quads: Vec::new(), repeat: true });
         let i = self.draws.len() - 1;
         self.group.get_or_insert_with(Group::default).members.push((i, kind));
         i
@@ -419,7 +430,7 @@ impl Canvas {
             color: shade(c.rgba),
         };
         let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
-        let d = self.run_draw_up_to(shading, image, limit);
+        let d = self.run_draw_up_to(shading, image, limit, limit != FLASH_RUN_LIMIT);
         self.draws[d].quads.push(corners.map(vertex));
     }
 
@@ -443,7 +454,7 @@ impl Canvas {
                 .map(|((x, u, color), y, v)| Vertex { pos: [x, hy(y)], uv: [u, v], color })
         };
         let (left, right) = ((hx(x0), u0, c), (hx(x1), u1, c));
-        let d = self.run_draw(Shading::Textured, Some(image));
+        let d = self.run_draw_up_to(Shading::Textured, Some(image), RUN_LIMIT, false);
         self.draws[d].quads.push(quad(left, right));
     }
 
@@ -691,7 +702,7 @@ impl Canvas {
 }
 
 fn empty_draw() -> Draw {
-    Draw { shading: Shading::Plain, image: None, quads: Vec::new() }
+    Draw { shading: Shading::Plain, image: None, quads: Vec::new(), repeat: true }
 }
 
 #[cfg(test)]

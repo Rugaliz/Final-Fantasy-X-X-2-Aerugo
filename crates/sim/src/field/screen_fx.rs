@@ -40,8 +40,8 @@ pub struct ScreenFx {
     pub motion_blur_start: bool,
     pub motion_blur_skip: bool,
     /// The accumulation trail draws from the current frame (4019: [12ffae4]). The original reads it in the
-    /// accumulation channel's step (82c0c0 mode 0: with it, or on a 0x200 wide screen, the film mode's ratio is
-    /// kept) and clears it each frame (82ce90); the film mode is not ported, so nothing reads it here.
+    /// accumulation channel's step (82c0c0 mode 0: with it, or on the 512 wide screen every frame outside the
+    /// pause has, the film mode's ratio is kept) and clears it each frame (82ce90): nothing needs it here.
     pub accumulation_current: bool,
     /// The accumulation alpha the trail last took (401a).
     pub accumulation_alpha: Option<i16>,
@@ -58,6 +58,39 @@ pub struct ScreenFx {
     pub passes: Vec<FadePass>,
     /// The scene is 0x102 (an immediate accumulation alpha then also zeroes the step).
     pub mode_0x102: bool,
+    /// The film mode's side of the channels.
+    pub film: FilmFade,
+}
+
+/// The fade the remaster's film overlay follows (82c0c0 with the film mode on, [12fb8f0]): the channels that
+/// fade the picture keep how far the overlay is faded with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilmFade {
+    /// The film mode is on ([12fb8f0]).
+    pub on: bool,
+    /// The mode of the channel that last moved the overlay (DAT c496d0); none: −1.
+    pub mode: i32,
+    /// A fade has set the ratio ([12ffae8]).
+    pub seen: bool,
+    /// The accumulation's count ran out once: its ratio runs the other way ([12ffaec]).
+    pub reversed: bool,
+    /// The accumulation's count when it took the overlay ([12ffaf0]).
+    pub from: i32,
+    /// How far the overlay is faded ([12ffaf4]).
+    pub ratio: f32,
+}
+
+impl Default for FilmFade {
+    fn default() -> FilmFade {
+        FilmFade { on: false, mode: -1, seen: false, reversed: false, from: 0, ratio: 0.0 }
+    }
+}
+
+impl FilmFade {
+    /// 822410: the mode off and its fade forgotten (the accumulation's count stays).
+    pub fn reset(&mut self) {
+        *self = FilmFade { from: self.from, ..FilmFade::default() };
+    }
 }
 
 impl ScreenFx {
@@ -231,6 +264,23 @@ impl ScreenFx {
                         ch.count = 1;
                     }
                     self.accumulation_alpha = Some(ch.value);
+                    // (Only on a frame Sg_AccSetCurrent ran, or with the 512 wide screen every frame has
+                    // outside the pause: [23cbbe4] from the table c494ac by [12fb8fb].)
+                    let film = &mut self.film;
+                    if film.on {
+                        if film.mode == -1 {
+                            film.from = i32::from(ch.count);
+                        }
+                        film.seen = true;
+                        if ch.count < 2 {
+                            film.reversed = true;
+                            film.mode = -1;
+                        } else {
+                            film.mode = i32::from(ch.mode);
+                            let part = f32::from(ch.count) / film.from as f32;
+                            film.ratio = if film.reversed { 1.0 - part } else { part };
+                        }
+                    }
                 }
                 2 => {
                     ch.count -= 1;
@@ -251,6 +301,11 @@ impl ScreenFx {
                 4 => {
                     let a = (count * 0xFF) / value;
                     self.passes.push(pass(a as f32 / 127.0, 0));
+                    if self.film.on {
+                        self.film.ratio = a as f32 / 255.0;
+                        self.film.mode = if ch.count < 3 { -1 } else { i32::from(ch.mode) };
+                        self.film.seen = true;
+                    }
                     ch.count -= 1;
                 }
                 5 => {
@@ -262,12 +317,22 @@ impl ScreenFx {
                         0xFF - (i32::from(ch.count) * 0xFF) / value
                     };
                     self.passes.push(pass(a as f32 / 127.0, 0));
+                    if self.film.on {
+                        self.film.mode = i32::from(ch.mode);
+                        self.film.ratio = a as f32 / 255.0;
+                    }
                 }
                 6 => {
                     self.passes.push(pass(((count * 0x7F) / value) as f32 / 127.0, 0));
                     ch.count -= 1;
                 }
-                7 => self.passes.push(pass(value as f32 / 127.0, 0)),
+                7 => {
+                    // (With the film mode on the channel's value is cleared first.)
+                    if self.film.on {
+                        ch.value = 0;
+                    }
+                    self.passes.push(pass(f32::from(ch.value) / 127.0, 0));
+                }
                 8 => self.passes.push(pass(value as f32 / 127.0, 0x10)),
                 _ => {}
             }

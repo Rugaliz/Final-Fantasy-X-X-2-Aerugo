@@ -210,6 +210,15 @@ impl Scene {
     pub fn count(&self) -> i32 {
         self.i32(4)
     }
+
+    /// A scene of these layers (tests).
+    #[cfg(test)]
+    fn with_layers(layers: Vec<Layer>) -> Scene {
+        let mut s = Scene::new();
+        s.set_i32(4, layers.len() as i32);
+        s.layers = layers;
+        s
+    }
 }
 
 /// A scene's own camera, in the game's units, and its vertical field of view (degrees) before the remaster takes it
@@ -377,6 +386,38 @@ impl PreBg {
 
     pub fn count(&self) -> i32 {
         self.scene().map_or(0, Scene::count)
+    }
+
+    /// The current scene's layer `i`'s first word (91a770): 0 past the layers.
+    pub fn layer_flags(&self, i: i32) -> u32 {
+        let Some(s) = self.scene() else { return 0 };
+        if i >= s.count() {
+            return 0;
+        }
+        usize::try_from(i).ok().and_then(|i| s.layers.get(i)).map_or(0, |l| l.u32(0))
+    }
+
+    /// The film mode's switch of the remaster's layer `i` (graphic2DHideLayer / ShowLayer with the layer's
+    /// material visibility: 638f30 / 638f60 and 644120).
+    pub fn film_layer(&mut self, i: i32, shown: bool) {
+        if let Some(r) = self.layer2d(i) {
+            r.hidden = !shown;
+            r.material_visible = shown;
+        }
+    }
+
+    /// A background of one scene whose layers have these first words (tests).
+    #[cfg(test)]
+    pub fn with_layer_flags(flags: &[u32]) -> PreBg {
+        let layers = flags
+            .iter()
+            .map(|&f| {
+                let mut l = Layer::new();
+                l.set_u32(0, f);
+                l
+            })
+            .collect();
+        PreBg { main: true, scenes: vec![Scene::with_layers(layers)], ..PreBg::default() }
     }
 
     fn layer2d(&mut self, i: i32) -> Option<&mut Layer2d> {

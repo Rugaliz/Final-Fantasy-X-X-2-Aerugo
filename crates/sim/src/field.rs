@@ -23,6 +23,7 @@ pub mod collision;
 pub mod effects;
 pub mod face;
 pub mod field_engine;
+pub mod film;
 pub mod fog;
 pub mod footsteps;
 pub mod map_change;
@@ -1423,6 +1424,8 @@ pub struct FieldState {
     pub music_original: Option<bool>,
     /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation).
     pub screen: screen_fx::ScreenFx,
+    /// The remaster's film overlay on the flashback events.
+    pub film: film::Film,
     /// The screen copy entries (4015) and their switch bits.
     pub screen_copies: [i32; 4],
     pub screen_copy_bits: u32,
@@ -3731,15 +3734,6 @@ impl Event {
         }
         if game == Game::Ffx {
             state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
-            // The remaster's film mode (8223a0 each frame: on these events, by the pre-rendered layers' flags, the
-            // layers' own shader and at step 5 the noise and scratch overlays 63df70 over the picture, faded by
-            // the accumulation channel's ratio) is not ported.
-            if matches!(state.scene, Some(0x86 | 0xa5 | 0xbf | 0xf9 | 0xfc | 0x129 | 0x187)) {
-                log::error!(
-                    "GAP: event {:#x} takes the remaster's film mode (8223a0 → 63df70), which is not ported",
-                    state.scene.unwrap_or(0)
-                );
-            }
             // The vibration data (set 0x18, file 8).
             state.vibration.data = FileTable::load(vfs)
                 .and_then(|t| t.path(0x18, 8))
@@ -3896,6 +3890,8 @@ impl Event {
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
         // from PhyreScene's update).
         if self.state.pause.pausing {
+            // (The main loop returns before the film's frame under the pause: no overlay is drawn.)
+            self.state.film.quads.clear();
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
             return;
         }
@@ -4170,6 +4166,9 @@ impl Event {
                 }
                 self.state.battle_field_call(call);
             }
+            let story =
+                self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+            film::frame(&mut self.state, story);
             self.state.screen.frame();
             // The battle is still to come: the transition's frames over the field.
             if self.state.battle_state.is_none() {
@@ -4268,6 +4267,8 @@ impl Event {
             // The menu's loop steps the callback queue too; the results screen takes its frame.
             let results = menu_mode::is_results(m.mode);
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
+            // (The main loop's film frame does not run under a menu: no overlay is drawn.)
+            self.state.film.quads.clear();
             self.state.screen.frame();
             if results {
                 self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
@@ -4392,6 +4393,10 @@ impl Event {
                 t.update(1.0 / 30.0);
             }
         }
+        // The film mode's frame (8223a0: after the scene's draw, before the screen channels' step).
+        let story =
+            self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        film::frame(&mut self.state, story);
         self.state.update();
         self.state.cloth_step(&self.vm.memory.global[0]);
         self.state.point_light_bodies();
