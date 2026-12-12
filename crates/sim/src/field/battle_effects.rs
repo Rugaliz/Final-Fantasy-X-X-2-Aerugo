@@ -808,6 +808,9 @@ impl EffectApi for BattleEngine<'_> {
         }
         self.b.effect_ui.push(c);
     }
+    fn depth_clear(&mut self, value: i32, in_entry: bool) -> Option<f32> {
+        crate::battle::effects::depth_clear(self.b, value, in_entry)
+    }
     fn target_link_list(&mut self, slot: u8) -> Vec<u8> {
         crate::battle::effects::target_link_list(self.b, slot)
     }

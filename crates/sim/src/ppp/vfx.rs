@@ -162,6 +162,35 @@ impl Flash {
     }
 }
 
+/// op_zbuf_clear's render data as updateVFXZBufClearRenderData (71e330) fills it: the screen's four corners at
+/// the depth, two triangles, drawn by the shader of property Z_BUF_CLEAR (VfxZClearShader: depth always
+/// written, no colour) among the unsorted effects (645600).
+pub fn depth_clear(depth: f32) -> Mesh {
+    let segment = Segment {
+        positions: vec![[-1.0, -1.0, depth], [1.0, -1.0, depth], [-1.0, 1.0, depth], [1.0, 1.0, depth]],
+        colours: vec![[0.0; 4]; 4],
+        indices: vec![0, 1, 2, 1, 3, 2],
+        ..Segment::default()
+    };
+    Mesh {
+        ref_index: 0,
+        object: 0,
+        properties: aerugo_formats::vfx_shader::Z_BUF_CLEAR,
+        world: crate::chr::elements::IDENTITY,
+        z_matrix: None,
+        depth: Depth::Unsorted,
+        finals: false,
+        flash: None,
+        segments: vec![segment],
+        dim: false,
+        z_correction: None,
+        camera_fadeout: None,
+        distortion: None,
+        life: 0,
+        motion: Motion::Vertices,
+    }
+}
+
 /// One render entry's geometry for this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {

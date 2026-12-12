@@ -121,6 +121,9 @@ pub fn start(
         camera_worker: 0xffff,
         magic_file: None,
         magic_kept: false,
+        magic_kept_file: None,
+        depth_clear_next: 1,
+        depth_clears_made: 0,
         programs: vec![None; r::FULL_SLOTS],
         effect_loads: Vec::new(),
         missing_magic: (0..0x400u16)

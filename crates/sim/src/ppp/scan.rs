@@ -73,7 +73,6 @@ pub struct Scan {
     schedules: [Schedule; 4],
     /// The OEF2's sound record 0 (0xb3c(file, 6, 0)).
     sound: Option<EffectSound>,
-    z_clear_said: bool,
     /// The rings' particle parts (DLL 100694b0 and 10069530).
     rings: [Part; 2],
 }
@@ -112,7 +111,6 @@ impl Scan {
                 Schedule::new(&[(0x5a, Step::Libra)]),
             ],
             sound: None,
-            z_clear_said: false,
             rings: Default::default(),
         }
     }
@@ -262,12 +260,9 @@ impl Effect {
         }
         self.scan_schedule(s, h, 2);
         if s.fade == 1.0 {
-            if !s.z_clear_said {
-                s.z_clear_said = true;
-                log::error!(
-                    "GAP: effect 20: op_zbuf_clear (0x4ec: the effects' depth cleared before the rings, \
-                     updateVFXZBufClearRenderData) is not ported: the rings are drawn against the scene's depth"
-                );
+            // op_zbuf_clear(0) (0x4ec): the effects' depth cleared before the rings' draws.
+            if let Some(depth) = h.api.as_deref_mut().and_then(|api| api.depth_clear(0, false)) {
+                self.render.push(super::RenderCall::DepthClear(depth));
             }
             log::trace!("effect 20: the PS2 texture uploads (0x378, 0x5e8..0x5f0)");
             self.scan_schedule(s, h, 1);

@@ -3889,6 +3889,9 @@ impl Event {
             }
             // The magic module stopped last frame was unloaded at that frame's end (9dac60).
             if let Some(battle) = self.state.battle_state.as_mut() {
+                if battle.magic_kept {
+                    crate::battle::effects::magic_unloaded(battle);
+                }
                 battle.magic_kept = false;
             }
             // The effect loader's tick: the effect files the battle asked for come in.

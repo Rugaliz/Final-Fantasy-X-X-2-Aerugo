@@ -1004,6 +1004,13 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("ui_draw");
         let _ = c;
     }
+    /// 0x4ec op_zbuf_clear(value): the effects' depth clear; the depth when its render data draws this call
+    /// (crate::battle::effects::depth_clear). `in_entry`: called inside the effect's run or draw entry.
+    fn depth_clear(&mut self, value: i32, in_entry: bool) -> Option<f32> {
+        outside_battle("depth_clear");
+        let _ = (value, in_entry);
+        None
+    }
     /// 0x5c0 MsGetTargetLinkList(slot): the attacker's targets, then the bodies linked to them (7b7440) in slot
     /// order.
     fn target_link_list(&mut self, slot: u8) -> Vec<u8> {

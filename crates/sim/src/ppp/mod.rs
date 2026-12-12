@@ -596,6 +596,8 @@ impl F32Bits for f64 {
 pub enum RenderCall {
     /// The scene's accumulation setting (pppKeAcmCic: (0, 1)).
     Accumulation(u32, u32),
+    /// op_zbuf_clear's draw: the depth cleared to this value at this point of the effects' draws.
+    DepthClear(f32),
     Model(Box<ModelDraw>),
     Distort(Box<DistortDraw>),
     ShapeDistort(Box<ShapeDistortDraw>),

@@ -137,6 +137,10 @@ impl ShapeEntries {
         };
         use std::collections::btree_map::Entry;
         let (key, input) = match c {
+            RenderCall::DepthClear(depth) => {
+                vfx.push(crate::ppp::vfx::depth_clear(*depth));
+                return;
+            }
             RenderCall::MapEffect(i) => {
                 scene.map_part = Some(*i);
                 return;

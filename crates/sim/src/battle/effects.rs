@@ -172,6 +172,9 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
     b.programs[slot] = None;
     b.magic_file = Some(magic as i32);
     // MagicFile_Load (9da430) takes the kept module back (the same id) or unloads it first.
+    if b.magic_kept && b.magic_kept_file != Some(magic as i32) {
+        magic_unloaded(b);
+    }
     b.magic_kept = false;
     b.commands.effect_id = effect;
     b.commands.program_window = false;
@@ -213,6 +216,36 @@ pub fn file_loaded(b: &mut Battle, slot: u8, magic: u32, program: Option<Box<cra
     }
     b.programs[slot] = program;
     b.records.get_mut(slot).set_u8(0xdfd, 0);
+}
+
+/// MagicFile_Unload's 645320 (ClassVFXRenderDataTable::ClearByType(0xb)): the effects' render data go, but those
+/// made under VFX types 1, 2 and 8: op_zbuf_clear's, made outside an effect's entries (type 4), go.
+pub fn magic_unloaded(b: &mut Battle) {
+    b.depth_clears_made = 0;
+}
+
+/// op_zbuf_clear (7ec7e0; effect API 0x4ec): the effects' depth cleared at this point of the frame's draws, to
+/// 1 for 0, else (value − 16770000) / −16769999. It takes the next of its five render data: one not made yet
+/// is only made (no clear is drawn); a made one draws. The depth when it draws. `in_entry`: called inside an
+/// effect's run or draw entry (op_effect_run_after sets the VFX type 2 there, which an unload keeps: its life
+/// past the battle is not kept here).
+pub fn depth_clear(b: &mut Battle, value: i32, in_entry: bool) -> Option<f32> {
+    if b.magic_file == Some(0x9a) {
+        log::error!("GAP: op_zbuf_clear for magic 0x9a ends a part of the frame first (645840): not ported");
+    }
+    if in_entry {
+        log::error!(
+            "GAP: op_zbuf_clear inside an effect's entry: its render data are of VFX type 2, kept by an unload \
+             until the title's scene release; here they go with the magic file"
+        );
+    }
+    let depth =
+        if value == 0 { 1.0 } else { (((value as f32) as f64 - 16_770_000.0) / -16_769_999.0) as f32 };
+    let bit = 1u8 << (b.depth_clear_next - 1);
+    let made = b.depth_clears_made & bit != 0;
+    b.depth_clears_made |= bit;
+    b.depth_clear_next = if b.depth_clear_next >= 5 { 1 } else { b.depth_clear_next + 1 };
+    made.then_some(depth)
 }
 
 /// The record has a program (+0xf8c; one the host is running counts).
@@ -348,7 +381,7 @@ pub fn free(b: &mut Battle, slot: usize) -> Option<bool> {
         super::sounds::stream_stop(b);
         b.program_calls.push(ProgramCall::Stop(p));
         // MagicFile_Stop: the module kept for deletion until the frame's end (MagicFile_Cleanup, 9dac60).
-        b.magic_file = None;
+        b.magic_kept_file = b.magic_file.take();
         b.magic_kept = true;
     }
     b.records.get_mut(slot).set_u8(r::EFFECT_STATE, 0);

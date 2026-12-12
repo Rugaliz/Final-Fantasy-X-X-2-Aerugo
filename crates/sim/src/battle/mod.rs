@@ -446,6 +446,13 @@ pub struct Battle {
     /// A magic module stopped this frame and kept for deletion (DAT c64cb0: MagicFile_Cleanup 9da2d0); the main
     /// loop unloads it at the frame's end (9dac60).
     pub magic_kept: bool,
+    /// The magic file that module is (DAT c64ca8): MagicFile_Load takes it back when asked for the same file.
+    pub magic_kept_file: Option<i32>,
+    /// op_zbuf_clear's five render data: the instance its next call takes ([c48c10], 1..5 in turn) and those
+    /// made (bit instance − 1). A call whose instance is not made only makes it (711680); later calls draw the
+    /// clear. MagicFile_Unload frees them (ClearByType(0xb): the VFX type outside an effect's entries is 4).
+    pub depth_clear_next: u8,
+    pub depth_clears_made: u8,
     /// The battle file's place table (chunk 3; MsBtlGetPos also writes it).
     pub places: Vec<u8>,
     /// The records' bodies and the motion groups they play from.
