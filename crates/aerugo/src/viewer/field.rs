@@ -682,6 +682,8 @@ impl FieldView {
         let mut restore_position = None;
         if let Some(save) = self.pending_restore.take() {
             event.restore(&save);
+            // 648540(3) once the file is in: its music and texture video.
+            event.loaded(&save.image);
             restore_position = save.position;
             notes.push("save image restored".into());
         }
@@ -814,9 +816,6 @@ impl FieldView {
                 });
             });
         if let Some(mut save) = chosen {
-            if let Some(s) = &self.session {
-                s.event().loaded(&save.image);
-            }
             resume_place(&mut save);
             // A remaster save resumes at the event its image names (+0), as game_from_steam does.
             let number = i32::from(u16::from_le_bytes([save.image[0], save.image[1]]));
@@ -873,10 +872,7 @@ impl FieldView {
             Some(super::save_screen::Ended::Load(bytes)) => {
                 self.save_screen = None;
                 match SaveGame::import_steam(aerugo_formats::Game::Ffx, &bytes) {
-                    Ok(save) => {
-                        s.event().loaded(&save.image);
-                        self.restore(save)
-                    }
+                    Ok(save) => self.restore(save),
                     Err(e) => log::error!("load: the file chosen does not read: {e}"),
                 }
             }
@@ -2487,6 +2483,7 @@ impl FieldView {
             actors: if no_camera { &[] } else { &actors },
             vfx: if no_camera { &[] } else { &geometry.vfx },
             vfx_sort: aerugo_sim::ppp::vfx::sort_mode(geometry.magic, snap.map_id),
+            texture_video: geometry.texture_video.as_ref().filter(|_| !no_camera),
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
                 map_id: snap.map_id,

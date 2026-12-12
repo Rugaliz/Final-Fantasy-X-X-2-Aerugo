@@ -75,6 +75,9 @@ pub struct VfxRenderer {
     materials: HashMap<String, Option<Material>>,
     /// A blank texture for what a shader declares and never reads.
     unread: Option<TextureHandle>,
+    /// The texture video's pictures, and this frame's Y, U and V planes (none: nothing shown).
+    pub video: super::texture_video::TextureVideoPlayer,
+    video_planes: Option<[TextureHandle; 3]>,
 }
 
 impl VfxRenderer {
@@ -282,8 +285,10 @@ impl VfxRenderer {
         anisotropy: f32,
         transient: &mut Vec<u8>,
         missing: &mut Vec<String>,
+        texture_video: Option<&aerugo_sim::field::texture_video::Shown>,
     ) -> EffectOps {
         let mut out = EffectOps::default();
+        self.video_planes = self.video.frame(vfs, renderer, texture_video);
         if self.unread.is_none() && !meshes.is_empty() {
             let blank = TextureDesc {
                 format: TexFormat::Rgba8,
@@ -516,6 +521,19 @@ impl VfxRenderer {
                     // turns those on.
                     ResourceKind::Texture if r.name == "ZBufferSampler" => {
                         images.push((stage, r.bind_point, texture.or(self.unread.map(ImageRef::Texture))?));
+                    }
+                    // The texture video's planes (graphicDynamicGeometryUpdateTexture binds them by name).
+                    ResourceKind::Texture if r.name.starts_with("TextureSampler") && r.name.len() == 15 => {
+                        let plane = match &r.name[14..] {
+                            "Y" => 0,
+                            "U" => 1,
+                            _ => 2,
+                        };
+                        let Some(planes) = self.video_planes else {
+                            missing.push(format!("the texture video's planes ({path})"));
+                            return None;
+                        };
+                        images.push((stage, r.bind_point, ImageRef::Texture(planes[plane])));
                     }
                     ResourceKind::Texture => {
                         let Some(texture) = texture else {

@@ -136,18 +136,14 @@ impl AutoSave {
 }
 
 /// 648540(3) after a load (al_bhed_letters, [1325ac4], 0): the file's music word (+0xa8, sign-extended) becomes
-/// the music 0188 starts ([c526d0]); its texture video word less one is the texture video to play (643aa0).
-pub fn loaded(image: &[u8], al_bhed_letters: i32) -> Option<i32> {
+/// the music 0188 starts ([c526d0]); its texture video word less one (sign-extended) is the texture video asked
+/// for: 643aa0(its low byte, the rest shifted down by 8). Returns the music and (video, flag).
+pub fn loaded(image: &[u8], al_bhed_letters: i32) -> Option<(i32, (i32, i32))> {
     if al_bhed_letters != 0 {
         return None;
     }
-    let video = u16_at(image, 0xaa).wrapping_sub(1);
-    if video != 0xffff {
-        log::error!(
-            "GAP: the loaded save's texture video {video:#06x} (643aa0) is not played: texture videos are not ported"
-        );
-    }
-    Some(i32::from(u16_at(image, 0xa8) as i16))
+    let word = i32::from(u16_at(image, 0xaa).wrapping_sub(1) as i16);
+    Some((i32::from(u16_at(image, 0xa8) as i16), (word & 0xff, word >> 8)))
 }
 
 #[cfg(test)]

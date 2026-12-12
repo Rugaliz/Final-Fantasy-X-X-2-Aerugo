@@ -275,6 +275,8 @@ pub struct GeometrySnapshot {
     pub vfx: Arc<Vec<aerugo_sim::ppp::vfx::Mesh>>,
     /// The magic file whose effects run (none: no such file).
     pub magic: Option<u32>,
+    /// The texture video shown (its movie and clock).
+    pub texture_video: Option<aerugo_sim::field::texture_video::Shown>,
 }
 
 impl GeometrySnapshot {
@@ -285,6 +287,7 @@ impl GeometrySnapshot {
             texture_animations: st.texture_animations.clone(),
             vfx: st.vfx.clone(),
             magic: aerugo_sim::field::battle_effects::running_magic(st),
+            texture_video: st.texture_video_shown.clone(),
         }
     }
 }
@@ -297,6 +300,7 @@ impl GeometrySnapshot {
             texture_animations: self.texture_animations.clone(),
             vfx: Arc::new(crate::blend::effects(&prev.vfx, &self.vfx, t)),
             magic: self.magic,
+            texture_video: self.texture_video.clone(),
         }
     }
 }

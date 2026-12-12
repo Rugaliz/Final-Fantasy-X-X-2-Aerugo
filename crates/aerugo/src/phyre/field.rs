@@ -296,6 +296,8 @@ pub struct Objects<'a> {
     pub vfx: &'a [aerugo_sim::ppp::vfx::Mesh],
     /// How the sorted ones are ordered.
     pub vfx_sort: aerugo_sim::ppp::vfx::SortMode,
+    /// The texture video shown (its movie and clock).
+    pub texture_video: Option<&'a aerugo_sim::field::texture_video::Shown>,
     /// What the shadow manager needs for a field map (none for the viewers' bare maps and models).
     pub shadow: Option<ShadowSetup>,
 }
@@ -1722,6 +1724,7 @@ impl FieldRenderer {
             anisotropy,
             &mut transient,
             &mut missing,
+            objects.texture_video,
         );
         if both_sides {
             for op in ops

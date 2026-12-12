@@ -12,6 +12,7 @@ pub mod post;
 pub mod scene;
 pub mod shadow;
 pub mod sphere_grid;
+pub mod texture_video;
 pub mod ui;
 pub mod vfx;
 

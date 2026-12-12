@@ -382,6 +382,7 @@ impl MapBrowser {
             actors: &[],
             vfx: &[],
             vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
+            texture_video: None,
         };
         let light = crate::phyre::field::Lighting::default();
         let msaa = renderer.msaa();
@@ -648,6 +649,7 @@ mod tests {
                         actors: &[],
                         vfx: &[],
                         vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
+                        texture_video: None,
                     };
                     let frame = phyre
                         .frame(

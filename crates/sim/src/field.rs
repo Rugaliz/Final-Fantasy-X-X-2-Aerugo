@@ -46,6 +46,7 @@ pub mod sys_natives;
 pub mod text_build;
 pub mod text_space;
 pub mod texture_animation;
+pub mod texture_video;
 pub mod vibration;
 pub mod voice;
 pub mod walk_mesh;
@@ -547,9 +548,10 @@ pub struct Globals {
     /// [1841c14] / [1841c20]: the menu's party list as the menu last built it (8a8f40 at each menu's start, its
     /// changes while the menu is up); the save files' headers list it.
     pub menu_party: Vec<u8>,
-    /// [c322a8]: the texture video playing (643aa0: its number, the next byte its kind; 0xffff none). Texture videos
-    /// are not ported, so it stays none.
+    /// [c322a8]: the texture video asked for (643aa0: its number, the next byte its loop flag; 0xffff none).
     pub texture_video: u16,
+    /// The remaster's texture video (PhyreScene's, one for the whole game).
+    pub texture_videos: texture_video::TextureVideo,
 }
 
 impl Default for Globals {
@@ -569,6 +571,7 @@ impl Default for Globals {
             autosave: autosave::AutoSave::default(),
             menu_party: Vec::new(),
             texture_video: 0xffff,
+            texture_videos: texture_video::TextureVideo::default(),
         }
     }
 }
@@ -1255,8 +1258,6 @@ pub struct FieldState {
     pub map_yiq: MapYiq,
     /// Achievements the scripts unlocked (025b).
     pub achievements: Vec<i32>,
-    /// The movie 01b0 asked the remaster to preload (number, mode & 0x80).
-    pub movie_preload: Option<(i32, i32)>,
     /// The message module's menu pad (pressed and repeating buttons).
     pub menu_pad: msg_to::MenuPad,
     /// The player control's heading state.
@@ -1322,6 +1323,8 @@ pub struct FieldState {
     pub map_set_up: bool,
     /// The map's set-up waits for the scene's next render.
     pub map_setup_pending: bool,
+    /// The texture video this frame shows (its movie and clock), for the renderer.
+    pub texture_video_shown: Option<texture_video::Shown>,
     pub story: u16,
     /// The loaded map is one of the six whose set-up turns the map-alpha switch off.
     pub map_alpha_off_at_setup: bool,
@@ -3915,8 +3918,9 @@ impl Event {
 
     /// A save file was loaded (648540(3)): its music is the one 0188 starts next.
     pub fn loaded(&mut self, image: &[u8]) {
-        if let Some(m) = autosave::loaded(image, self.state.workers.sys.al_bhed_letters) {
+        if let Some((m, (video, flag))) = autosave::loaded(image, self.state.workers.sys.al_bhed_letters) {
             self.state.sound.pending_music = m;
+            self.state.set_texture_video(video, flag);
         }
     }
 
@@ -3952,6 +3956,12 @@ impl Event {
             if self.state.map_named {
                 self.state.globals.chr_light.reset();
                 self.state.map_setup_pending = self.state.map_set_up;
+                // AtelMapLoad: the unload stops a texture video (643aa0(−1, 0)), then the map's load (640210)
+                // starts the one asked for.
+                if self.state.globals.texture_videos.map_unload() {
+                    self.state.globals.texture_video = 0xffff;
+                }
+                self.state.texture_video_load();
             }
             self.vm.enter(usize::from(entrance));
             self.start_sounds();
@@ -3990,6 +4000,9 @@ impl Event {
             // (The main loop returns before the film's frame under the pause: no overlay is drawn.)
             self.state.film.quads.clear();
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
+            // (The scene's render goes on under the pause: UpdateTextureVideo sees the game's pause. The
+            // effect list stays the last frame's.)
+            self.state.texture_video_screens();
             // (The main loop's early path: the Distortion leaves the frame alone with the map switch or the
             // display word's distortion bit off; else it goes on with the grid it has.)
             if self.state.chr_globals.draw_map == 0 || self.state.map_display & 0x0100_0000 == 0 {
@@ -4896,6 +4909,9 @@ impl Event {
         // (A new list each step: a snapshot of the step before keeps the old one by its handle.)
         self.state.vfx = Default::default();
         self.state.vfx_alpha_scale = 256.0;
+        // (UpdateTextureVideo comes early in the main loop: the screens are the sorted list's first entries.)
+        let screens = self.state.texture_video_screens();
+        std::sync::Arc::make_mut(&mut self.state.vfx).extend(screens);
         map_fx::frame_draw(&mut self.state);
     }
 
@@ -5992,6 +6008,62 @@ impl FieldState {
             self.globals.hd_scene.shown,
             self.globals.chr_light
         );
+    }
+
+    /// The texture video's frame (7185e0, UpdateTextureVideo 654960): what it shows (kept for the snapshot) and
+    /// its screens as VFX entries of the sorted list (6458a0: their sort key never set, −1). The render data's
+    /// matrix is a scale of 10 (in the remaster's space, as every VFX entry's world: the map's own scale).
+    pub fn texture_video_screens(&mut self) -> Vec<crate::ppp::vfx::Mesh> {
+        let game_paused = self.pause.pausing;
+        self.texture_video_shown = self.globals.texture_videos.frame(game_paused);
+        let (Some(_), Some(l)) = (&self.texture_video_shown, &self.globals.texture_videos.loaded) else {
+            return Vec::new();
+        };
+        let properties = if l.video == texture_video::LOGO_VIDEO {
+            aerugo_formats::vfx_shader::LOGO_TEXTURE_VIDEO
+        } else {
+            aerugo_formats::vfx_shader::TEXTURE_VIDEO
+        };
+        let mut world = [0.0f32; 16];
+        (world[0], world[5], world[10], world[15]) = (10.0, 10.0, 10.0, 1.0);
+        l.screens
+            .iter()
+            .enumerate()
+            .map(|(k, seg)| crate::ppp::vfx::Mesh {
+                ref_index: 0x78 + k as u32,
+                object: 0x5bc,
+                properties,
+                world,
+                z_matrix: None,
+                depth: crate::ppp::vfx::Depth::At(-1.0),
+                finals: false,
+                flash: None,
+                segments: vec![seg.clone()],
+                dim: false,
+                z_correction: None,
+                camera_fadeout: None,
+                distortion: None,
+                life: 0,
+                motion: crate::ppp::vfx::Motion::Vertices,
+            })
+            .collect()
+    }
+
+    /// PhyreScene::textureVideoLoad at the map's load (graphicFieldMapLoad 640210, for a map with a scene).
+    pub fn texture_video_load(&mut self) {
+        let Some(map) = self.map_model.clone() else { return };
+        let Some(vfs) = self.vfs.clone() else { return };
+        let (japanese, region) = (self.voice.japanese, self.language_region);
+        let movies = &self.movies;
+        let path_of = |n: u32| movies.path(n, japanese, region).cloned();
+        let (story, event) = (self.story, self.scene);
+        self.globals.texture_videos.map_load(&vfs, &map, story, event, path_of);
+    }
+
+    /// 643aa0(video, flag): the scene's texture video request and [c322a8] (the flag byte above the video's).
+    pub fn set_texture_video(&mut self, video: i32, flag: i32) {
+        self.globals.texture_videos.set_info(video, flag);
+        self.globals.texture_video = ((flag << 8) | video) as u16;
     }
 
     /// The field set light `i`'s colour (Sg_LightSetColor3 836310): the remaster's lighting is told (63cb00).

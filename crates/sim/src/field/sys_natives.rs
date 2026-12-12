@@ -2558,8 +2558,9 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 01b0(no, mode): the movie to preload (save +0xe0 2–5: another movie → it stops, the same with
-    // another mode → state 3 and the mode; else the remaster's preload, state 1, +0xd8 = no, +0xdc = mode); returns no.
+    // 01b0(no, mode) (873eb0): with save +0xe0 2–5 and the same movie, another mode → state 3 and the mode; else
+    // AtelSetOnMemoryMovieFileWait 873f70: the remaster's texture video asked for
+    // (643aa0(no, mode & 0x80)), state 1, +0xd8 = no, +0xdc = mode. Returns no.
     // 01b1: state 6, +0xd8 = −1; returns 1.
     n.register(
         0x01B0,
@@ -2567,16 +2568,19 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             let mode = c.stack.pop_int();
             let no = c.stack.pop_int();
             let state = save_i32(c, 0xe0);
+            let wait = |g: &mut FieldState, c: &mut NativeCall<'_>| {
+                g.set_texture_video(no, mode & 0x80);
+                set_save_u32(c, 0xe0, 1);
+                set_save_u32(c, 0xd8, no as u32);
+                set_save_u32(c, 0xdc, mode as u32);
+            };
             if (state.wrapping_sub(2) as u32) < 4 && no == save_i32(c, 0xd8) {
                 if mode != save_i32(c, 0xdc) {
                     set_save_u32(c, 0xe0, 3);
                     set_save_u32(c, 0xdc, mode as u32);
                 }
             } else {
-                g.movie_preload = Some((no, mode & 0x80));
-                set_save_u32(c, 0xe0, 1);
-                set_save_u32(c, 0xd8, no as u32);
-                set_save_u32(c, 0xdc, mode as u32);
+                wait(g, c);
             }
             Value::Int(no)
         }),
@@ -3288,15 +3292,15 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 01b5: the preloaded movie (01b0) starts when it is loaded (save +0xe0 in 2–4: started with the mode at +0xdc;
-    // state 5) — returns 1, else 0. (The remaster's movie layer is switched on first.)
+    // 01b5 (859580): the texture video shown, then 874060: with save +0xe0 in 2–4 state 5, returns 1; else 0.
     n.register(
         0x01B5,
         Native::result(|g, c| {
+            // 644280(1): the texture video shown; 874060: with save +0xe0 2–4, the on-memory movie's start
+            // (76f010: on the PC only a debug print) and state 5. (No movie plays on the screen.)
+            g.globals.texture_videos.shown = true;
             let state = save_i32(c, 0xe0);
             if (state.wrapping_sub(2) as u32) < 3 {
-                let (no, mode) = (save_i32(c, 0xd8), save_i32(c, 0xdc));
-                super::start_movie(g, no.max(0) as u32, mode, true);
                 set_save_u32(c, 0xe0, 5);
                 return Value::Int(1);
             }

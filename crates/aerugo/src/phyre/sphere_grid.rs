@@ -372,6 +372,7 @@ impl GridRenderer {
             c.anisotropy,
             &mut frame.transient,
             &mut missing,
+            None,
         );
         frame.ops.extend(ops.effects);
         frame.ops.extend(ops.distortions);
