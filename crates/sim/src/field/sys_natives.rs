@@ -3169,8 +3169,12 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             result: None,
         },
     );
-    // c003(map) / c031(map): the map-change record for (map, 0) (save +6/+0xa from +4/+8, or +0xc6/+0xca with +0x2a; +4 =
-    // map, +8 = 0, +0x2a = 0), then for map > 0 the map loads (field / battle map); return 0.
+    // c003(map) / c031(map) (86dca0 / 86dcd0): AtelSetPreBgPage(map, 0), the map-change record (save +6/+0xa from
+    // +4/+8, or +0xc6/+0xca with +0x2a; +4 = map, +8 = 0, +0x2a = 0), then for map > 0 AtelMapLoad(map, 0) /
+    // AtelMapLoadBtl(map, 0) (the call the event's start makes for its header's map: 909ea0 unloads the map up,
+    // 640210 asks for the new one's files, its set-up at the render after they are in); return 0. Only the debug
+    // events call them (sysfp's map list, test12 / test15 / test23); Aerugo's map comes with the event's load, so
+    // the load mid-event stays a GAP.
     fn map_load(_: &mut FieldState, c: &mut NativeCall, battle: bool) -> Value {
         let map = c.stack.pop_int();
         let save = &mut c.memory.global[0];
@@ -3189,7 +3193,8 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         }
         if map > 0 {
             log::error!(
-                "GAP: c003/c031 map {map} load (AtelSetPreBgPage, then AtelMapLoad / AtelMapLoadBtl{}) is not ported",
+                "GAP: c003/c031 map {map} load (AtelMapLoad / AtelMapLoadBtl{} 9093b0 mid-event: unload, the new \
+                 map's files and set-up) is not ported; Aerugo loads a map only with its event",
                 if battle { ", the battle map" } else { "" }
             );
         }
