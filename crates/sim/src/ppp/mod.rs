@@ -32,6 +32,33 @@ pub mod textures;
 pub mod timeline;
 pub mod vfx;
 
+/// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
+pub const TEXTURE_VIDEO_MAGIC: u32 = 0x296;
+/// The sub-part count whose part shows the texture video (716c40's test of the part's +0x18).
+pub const TEXTURE_VIDEO_SUB_PARTS: u32 = 0x33;
+
+thread_local! {
+    /// [ccb9cc] as the part runs set it (pppRunPartStd 716c40), for the field's texture video to take
+    /// ([`take_texture_video_ask`]); the map's unload clears it (textureVideoUnload 670760).
+    static TEXTURE_VIDEO_ASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// pppRunPartStd 716c40's first test: a part of 0x33 sub-parts, or any part while magic 0x296 is loaded
+/// (`magic`: the engine's magic number), sets [ccb9cc].
+pub fn part_shows_texture_video(sub_parts: u32, magic: u32) -> bool {
+    sub_parts == TEXTURE_VIDEO_SUB_PARTS || magic == TEXTURE_VIDEO_MAGIC
+}
+
+/// Whether a part run set [ccb9cc] since the last take (the latch is cleared).
+pub fn take_texture_video_ask() -> bool {
+    TEXTURE_VIDEO_ASK.with(|a| a.replace(false))
+}
+
+/// [ccb9cc] = 1.
+pub fn ask_texture_video() {
+    TEXTURE_VIDEO_ASK.with(|a| a.set(true));
+}
+
 /// A byte region at an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Region {
@@ -813,6 +840,10 @@ impl Part {
             self.each_program(r, |pg| pg.pre);
         }
         self.spawn(r);
+        // (pppRunPartStd 716c40; the map effects' pppRunPartFp 717010 has no such test.)
+        if part_shows_texture_video(self.subs.0, r.magic) {
+            ask_texture_video();
+        }
         self.run(r, false);
         if flags & 0x20 != 0 {
             self.each_program(r, |pg| pg.post);

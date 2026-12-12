@@ -6,11 +6,11 @@
 //! next map load starts it (PhyreScene::textureVideoLoad 66fb70: the video's file by number from the video
 //! lists, the screens from a layout file chosen by the map's name, three textures for its Y, U and V planes,
 //! the decoding thread); the map's unload stops it (textureVideoUnload 670760: the request goes too). A script
-//! shows it (01b5 → 644280(1)), and so does a magic with 0x33 parts or magic 0x296 run on the map (pppRunPartStd
-//! 716c40 sets [ccb9cc]; the main loop's 7185e0 shows the video while the first screen exists). Each frame
-//! (PhyreScene::UpdateTextureVideo 654960): the picture at the video's clock goes to the planes; once the first
-//! picture is in, the video is paused while not shown and runs while shown (the game's pause pausing it too),
-//! and while shown every screen is drawn as a VFX entry of the sorted list.
+//! shows it (01b5 → 644280(1)), and so does a part of 0x33 sub-parts or any part while magic 0x296 is loaded
+//! (pppRunPartStd 716c40 sets [ccb9cc]; the main loop's 7185e0 shows the video while the first screen exists).
+//! Each frame (PhyreScene::UpdateTextureVideo 654960): the picture at the video's clock goes to the planes;
+//! once the first picture is in, the video is paused while not shown and runs while shown (the game's pause
+//! pausing it too), and while shown every screen is drawn as a VFX entry of the sorted list.
 
 use std::sync::Arc;
 
@@ -28,7 +28,8 @@ pub struct TextureVideo {
     pub loaded: Option<Loaded>,
     /// Shown (+0x10c9).
     pub shown: bool,
-    /// A magic asked for the video to be shown ([ccb9cc]).
+    /// A part run asked for the video to be shown ([ccb9cc]: pppRunPartStd 716c40, a part of 0x33 sub-parts or
+    /// magic 0x296 loaded; cleared by the map's unload).
     pub magic_shows: bool,
 }
 
@@ -159,13 +160,6 @@ impl TextureVideo {
                 return;
             }
         };
-        static MAGIC: std::sync::Once = std::sync::Once::new();
-        MAGIC.call_once(|| {
-            log::error!(
-                "GAP: a magic's showing of the texture video (pppRunPartStd 716c40: 0x33 parts or magic 0x296 set \
-                 [ccb9cc]) is not hooked into Aerugo's effect runner"
-            )
-        });
         log::info!(
             "texture video {video} ({path}, {} screens from {layout}) loaded for {map}",
             screens.len()
@@ -187,6 +181,7 @@ impl TextureVideo {
     /// the shown flag and the request too (643aa0(−1, 0)). Returns whether the request was cleared.
     pub fn map_unload(&mut self) -> bool {
         self.magic_shows = false;
+        crate::ppp::take_texture_video_ask();
         if self.loaded.take().is_none() {
             return false;
         }
@@ -198,7 +193,12 @@ impl TextureVideo {
     /// The main loop's 7185e0 then UpdateTextureVideo 654960 for a frame; `game_paused` is [1340828]. Returns
     /// what the frame draws.
     pub fn frame(&mut self, game_paused: bool) -> Option<Shown> {
-        if self.magic_shows && self.loaded.is_some() {
+        // ([ccb9cc]: set by the part runs since the last frame, kept until the map's unload.)
+        if crate::ppp::take_texture_video_ask() {
+            self.magic_shows = true;
+        }
+        // (7185e0: while the first screen's VFX entry, 0x78 / 0x5bc, exists.)
+        if self.magic_shows && self.loaded.as_ref().is_some_and(|l| !l.screens.is_empty()) {
             self.shown = true;
         }
         let shown = self.shown;
@@ -290,5 +290,42 @@ mod tests {
         assert!(t.loaded.as_ref().unwrap().paused);
         t.frame(false);
         assert!(!t.loaded.as_ref().unwrap().paused);
+    }
+
+    /// pppRunPartStd 716c40: 0x33 sub-parts, or magic 0x296 loaded (any count); nothing else.
+    #[test]
+    fn which_part_runs_ask_for_the_video() {
+        use crate::ppp::part_shows_texture_video as asks;
+        assert!(asks(0x33, u32::MAX));
+        assert!(asks(1, 0x296));
+        assert!(asks(0, 0x296));
+        assert!(!asks(0x32, 0x295));
+        assert!(!asks(0x34, u32::MAX));
+    }
+
+    /// A part run's ask ([ccb9cc]) shows a loaded video from the next frame on, until the map's unload; with no
+    /// video loaded it waits (the flag stays set).
+    #[test]
+    fn a_part_run_shows_the_video_until_the_unload() {
+        let mut t = TextureVideo::default();
+        crate::ppp::ask_texture_video();
+        assert_eq!(t.frame(false), None);
+        assert!(t.magic_shows && !t.shown);
+        t.loaded = Some(Loaded {
+            video: 106,
+            path: "v".into(),
+            looping: true,
+            screens: Arc::new(vec![Segment::default()]),
+            paused: false,
+            hidden: false,
+            picture_in: false,
+            game_paused: false,
+            frames: 0,
+        });
+        assert!(t.frame(false).is_some());
+        assert!(t.map_unload());
+        crate::ppp::ask_texture_video();
+        t.map_unload();
+        assert!(!t.magic_shows && !crate::ppp::take_texture_video_ask());
     }
 }
