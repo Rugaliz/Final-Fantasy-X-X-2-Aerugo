@@ -1260,14 +1260,11 @@ pub struct FieldState {
     /// 4043(a, b) → 830120: [13008c4], [13008c8], the pair the type-3 character shadows hand 642fb0 (830240);
     /// 82e8ab, 82ec3a and 8302b0 read them too (not ported: nothing here reads this yet).
     pub shadow_pair: [i32; 2],
-    /// The PS2 frame's second clear (4039: mode, then red, green, blue): with a mode, the fixed buffer is
-    /// cleared too, with mode 2 in this colour.
-    pub fixed_buffer_clear: [u8; 4],
     pub chr_lights: Vec<[u8; 0x2c]>,
-    /// The PS2 display's two-circuit blend (00b2 turns it on; 00b3 / 00b4 set its x / y offset; the third is
-    /// its alpha): while on, the GS display registers merge the frame with itself, offset.
+    /// The PS2 display's two-circuit blend switch (00b2 Sg_EnableTkAnti 83add0: [130181e], for its return). Its
+    /// only reader 83b140 (GS PMODE / DISPLAY2 with 00b3 / 00b4's offsets) is referenced nowhere in the
+    /// remaster: PS2-only, nothing drawn.
     pub display_blend_on: u8,
-    pub display_blend: [i32; 3],
     /// The PS2 map's display objects and keyframe tracks, and the keyframe slots playing them.
     pub map_objects: Option<std::sync::Arc<map_objects::MapObjects>>,
     pub keyframes: map_objects::Keyframes,
@@ -1404,8 +1401,6 @@ pub struct FieldState {
     /// The screen copy entries (4015) and their switch bits.
     pub screen_copies: [i32; 4],
     pub screen_copy_bits: u32,
-    /// The accumulation's two script bytes (401b, 401c).
-    pub accumulation_bytes: [u8; 2],
     /// Encounter areas (btl.bin), the walking counters, battle random streams, an area scripts set in place
     /// of the save image's, and encounters switched off by the host.
     pub encounters: Option<Arc<crate::encounter::EncounterTable>>,
@@ -7286,15 +7281,18 @@ fn register_menus(n: &mut Natives<FieldState>) {
     );
     n.register(
         0x401B,
-        Native::result(|g, c| {
-            g.accumulation_bytes[0] = c.stack.pop_int() as u8;
+        // Sg_AccEnableBG 82bcb0 ([1300776]) and Sg_AccSetDrawMap 82be10 ([1300777]): their only readers 82bc50 /
+        // 82be80 build PS2 GS packets (the frame buffer base 0xd0), which the remaster never sends (sceDmaSend
+        // 62f710 and sceGsSyncPath 62f730 are empty): PS2-only, nothing drawn.
+        Native::result(|_, c| {
+            c.stack.pop_int();
             Value::Int(0)
         }),
     );
     n.register(
         0x401C,
-        Native::result(|g, c| {
-            g.accumulation_bytes[1] = c.stack.pop_int() as u8;
+        Native::result(|_, c| {
+            c.stack.pop_int();
             Value::Int(0)
         }),
     );

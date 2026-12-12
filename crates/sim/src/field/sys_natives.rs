@@ -1548,8 +1548,10 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     );
     n.register(
         0x403A,
-        Native::result(|g, c| {
-            g.chr_globals.draw_to_fixed_buffer = c.stack.pop_int() as u8;
+        // Sg_AccSetDrawChr 82be00 ([1300778]): read only by 82be20, which sets the PS2 GS FRAME_1 / ZBUF_1 base
+        // (0xd0, else 82cf80's) in a packet the remaster never sends (sceDmaSend 62f710 is empty): PS2-only.
+        Native::result(|_, c| {
+            c.stack.pop_int();
             Value::Int(0)
         }),
     );
@@ -2327,7 +2329,8 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         }),
     );
     n.register(0x00F9, Native::result(|_, _| Value::Int(1)));
-    // 00b2(on): a switch = on & 1, returns the old value; 00b3(v) / 00b4(v): two values = v, return v.
+    // 00b2(on): a switch = on & 1, returns the old value; 00b3(v) / 00b4(v): two values = v ([130194c] /
+    // [1301950], read only by the unreferenced 83b140: PS2-only), return v.
     n.register(
         0x00B2,
         Native::result(|g, c| {
@@ -2339,17 +2342,15 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     );
     n.register(
         0x00B3,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let v = c.stack.pop_int();
-            g.display_blend[0] = v;
             Value::Int(v)
         }),
     );
     n.register(
         0x00B4,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let v = c.stack.pop_int();
-            g.display_blend[1] = v;
             Value::Int(v)
         }),
     );
@@ -2634,12 +2635,13 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     );
     n.register(
         0x4039,
-        Native::result(|g, c| {
-            let d = c.stack.pop_int();
-            let cc = c.stack.pop_int();
-            let b = c.stack.pop_int();
-            let a = c.stack.pop_int();
-            g.fixed_buffer_clear = [a as u8, b as u8, cc as u8, d as u8];
+        Native::result(|_, c| {
+            // Sg_AccSetClear 82bdc0 ([1300771..774]: mode, red, green, blue): read only by
+            // Sg_DrawSetEnvironmentInit 82c8d0, which adds the 0xd0 buffer's clear (mode 2 in this colour) to a
+            // PS2 GS packet the remaster never sends (sceGsSyncPath 62f730, sceDmaSend 62f710 are empty): PS2-only.
+            for _ in 0..4 {
+                c.stack.pop_int();
+            }
             Value::Float(0.0)
         }),
     );

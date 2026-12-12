@@ -64,9 +64,6 @@ pub struct Globals {
     /// effect machine's frame 7ff680 and what follows it up to the screen channels). No script of the route to
     /// the Mi'ihen Highroad sets it; not ported (reported when set).
     pub switch_4046: u8,
-    /// The PS2 frame draws into the fixed buffer (frame and depth base 0xd0) rather than the one its display
-    /// mode picks (403a).
-    pub draw_to_fixed_buffer: u8,
     /// Body 0x66 plays motion 0x21092: while it does, the remaster holds the HD model's joints 0x6b and 0x6c at
     /// their rest pose.
     pub hd_joints_at_rest: u8,
