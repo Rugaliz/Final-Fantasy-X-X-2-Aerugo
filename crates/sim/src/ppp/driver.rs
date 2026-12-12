@@ -59,7 +59,7 @@ pub enum Shape {
     Rcef(super::rcef::RcefLayout),
     /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
     Ego(super::ego::EgoLayout),
-    /// Particle parts on schedules switched by the event bits (effects 505, 490 and 375, see [`super::bit_parts`]).
+    /// Particle parts on schedules switched by the event bits (effects 505, 490, 375, 561, 488, 372, 487 and 496, see [`super::bit_parts`]).
     BitParts,
     /// Particle parts on actors' bodies (effects 483 and 499, see [`super::actor_parts`]).
     ActorParts(super::actor_parts::ActorKind),
@@ -109,6 +109,26 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         490 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_4020, table: 0x1003_8bc8, work: BIT_PARTS_WORK, work_size },
+        ),
+        561 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1001_11d8, work: BIT_PARTS_WORK, work_size },
+        ),
+        488 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_5020, table: 0x1001_ee18, work: BIT_PARTS_WORK, work_size },
+        ),
+        372 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1004_0210, work: BIT_PARTS_WORK, work_size },
+        ),
+        487 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1003_c968, work: BIT_PARTS_WORK, work_size },
+        ),
+        496 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1005_62a8, work: BIT_PARTS_WORK, work_size },
         ),
         662 => (
             Shape::LoopingPart,
@@ -233,6 +253,10 @@ pub trait Bodies: std::fmt::Debug {
     fn body_element_matrix(&self, worker: usize, element: i32) -> Option<Mat>;
     /// The place of worker `worker`'s body (Sg_GetPlayerPos, 0x418).
     fn body_position(&self, worker: usize) -> Option<[f32; 3]>;
+    /// The world matrix of worker `worker`'s body (opus_chara_root_m_get 833f80, 0x348: chr +0x1d0).
+    fn body_root_matrix(&self, worker: usize) -> Option<Mat>;
+    /// Option point `key` of worker `worker`'s body (Ch_OptposGet 8354f0, through 0x668 for point 0).
+    fn body_option_point(&self, worker: usize, key: usize) -> Option<[f32; 4]>;
 }
 
 /// No bodies (a driver run outside the field).
@@ -247,6 +271,12 @@ impl Bodies for NoBodies {
         None
     }
     fn body_position(&self, _: usize) -> Option<[f32; 3]> {
+        None
+    }
+    fn body_root_matrix(&self, _: usize) -> Option<Mat> {
+        None
+    }
+    fn body_option_point(&self, _: usize, _: usize) -> Option<[f32; 4]> {
         None
     }
 }
