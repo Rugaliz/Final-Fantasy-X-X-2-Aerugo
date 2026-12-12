@@ -20,7 +20,8 @@ const Z_FULL: f32 = 256.0;
 const Z_BACK: f32 = 176.0;
 
 /// The margins rcPrimDraw2D keeps from the screen's edges: none while the PhyreScene's first byte ([ccb9d8] +0,
-/// 641c70) is set, else (27, 20).
+/// IsInitialized 641c70) is set, else (27, 20). The constructor 64dc00 clears it and no writer was found (its setter
+/// 66cb40 has no reference), so the remaster draws with (27, 20).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Margins {
     pub x: f32,

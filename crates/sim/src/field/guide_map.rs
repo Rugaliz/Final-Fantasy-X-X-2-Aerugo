@@ -323,8 +323,8 @@ pub fn update(g: &mut FieldState, show: bool) {
             log::error!(
                 "GAP: the guide map's draw (rcbgGuideUpdateEx 91da80: the camera (91cb40 / 9204b0 / 9202e0) the grid \
                  and markers are projected with, the model through InitGuildMapRenderData / \
-                 updateGuildMapRenderData, rcbgGuideUpdateWalk 91ecb0, the PhyreScene flag that picks \
-                 rcPrimDraw2D's margins) is not ported; its 2D shapes are (guide_map::draw)"
+                 updateGuildMapRenderData, rcbgGuideUpdateWalk 91ecb0, the hand-off of its 2D shapes \
+                 (guide_map::draw) to the app's UI lists 1 / 2) is not ported"
             );
         }
         m.frames += 1;
