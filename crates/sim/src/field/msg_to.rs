@@ -650,7 +650,9 @@ fn expand(
     let (mut out, mut macros) = (Vec::new(), Vec::new());
     while at < end {
         let len = step_len(&bytes[at..]).max(1).min(end - at);
-        if kind(bytes[at]) == 3 {
+        // Macros, and the number entry's digits {10:50–57} (8dea40 draws them as a macro, TODrawChangeMacro2).
+        let number = bytes[at] == 0x10 && bytes.get(at + 1).is_some_and(|a| (0x50..0x58).contains(a));
+        if kind(bytes[at]) == 3 || number {
             if let Ok(text) = macro_text(g, image, w, bytes[at], bytes.get(at + 1).copied().unwrap_or(0)) {
                 let start = out.len();
                 out.extend(text);
@@ -1147,6 +1149,7 @@ fn input(g: &mut FieldState, w: usize, image: &[u8]) {
     }
     if let Some(e) = g.windows[w].number.as_mut() {
         // The number entry.
+        log::error!("GAP: the number entry's cursor (the digit picked) is not drawn (untraced)");
         e.step(repeat, pressed);
         g.windows[w].to.choice.state = e.state;
         return;
@@ -1386,6 +1389,8 @@ mod tests {
         let bytes = [0x10, 0x51, b'a', 0];
         let len = |c, a| macro_text(&g, &[], 0, c, a).ok().map(|t| text_len(&t));
         assert_eq!(page(&bytes, 0, &len), (Some(3), 3));
+        // Drawn as their text, as a macro.
+        assert_eq!(expand(&g, &[], 0, &bytes, 0, 3), (b"42a".to_vec(), vec![0..2]));
     }
 
     #[test]

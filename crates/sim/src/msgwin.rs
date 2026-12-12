@@ -923,11 +923,6 @@ pub fn draw(
             },
             0x10 => {
                 if let Some(&p) = w.bytes.get(i + 1)
-                    && (0x50..0x58).contains(&p)
-                {
-                    log::error!("GAP: a number entry's digits ({{10:{p:02x}}}, TOSetDrawInfo) are not drawn");
-                }
-                if let Some(&p) = w.bytes.get(i + 1)
                     && (0x30..0x50).contains(&p)
                 {
                     let k = usize::from(p - 0x30);
