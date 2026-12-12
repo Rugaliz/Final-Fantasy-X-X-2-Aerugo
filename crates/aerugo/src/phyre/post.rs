@@ -103,6 +103,11 @@ struct Targets {
     history: TargetHandle,
     /// The copy of the frame the distortions show.
     frame_copy: TargetHandle,
+    /// The water's: the scene's copy it refracts (the manager's +0xa4 target), and its mask (+0x9c: drawn
+    /// with the scene's depth, then resolved).
+    water_copy: TargetHandle,
+    water_mask: TargetHandle,
+    water_mask_ms: TargetHandle,
     /// The frame kept for the broken screen, the radial blur's last picture, and the black the blocks fall before
     /// has its own depth.
     broken: TargetHandle,
@@ -113,6 +118,13 @@ struct Targets {
     glow_x: [TargetHandle; GLOW_LEVELS],
     glow_y: [TargetHandle; GLOW_LEVELS],
     smaa_depth: TargetHandle,
+}
+
+/// The draws of the water's two passes: pass postOpaque into the mask, pass postTransparent into the scene.
+#[derive(Debug, Default)]
+pub struct WaterOps {
+    pub mask: Vec<GameOp>,
+    pub draws: Vec<GameOp>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +233,9 @@ impl PostChain {
                 old.usm,
                 old.history,
                 old.frame_copy,
+                old.water_copy,
+                old.water_mask,
+                old.water_mask_ms,
                 old.broken,
                 old.radial,
                 old.broken_depth,
@@ -241,6 +256,7 @@ impl PostChain {
                 .ok()
         };
         let broken_depth = make_in(w, h, 44, msaa)?;
+        let water_mask_ms = make_in(w, h, 28, msaa)?;
         let mut make = |w: u32, h: u32, f: u32| make_in(w, h, f, 1);
         // Glow levels: PLegacyGlowGPUBase::initialize(w·2, h·2) >> 2 for the first, halving after.
         let level = |i: u32| (w / (2 << i), h / (2 << i));
@@ -261,6 +277,9 @@ impl PostChain {
             usm: make(w, h, 28)?,
             history: make(w, h, 28)?,
             frame_copy: make(w, h, 28)?,
+            water_copy: make(w, h, 28)?,
+            water_mask: make(w, h, 28)?,
+            water_mask_ms,
             broken: make(w, h, 28)?,
             radial: make(w, h, 28)?,
             broken_depth,
@@ -281,6 +300,16 @@ impl PostChain {
         msaa: u32,
     ) -> Option<TargetHandle> {
         self.targets(renderer, size.0, size.1, msaa).map(|t| t.frame_copy)
+    }
+
+    /// The two textures the water's refracting pass reads: the scene's copy and the mask.
+    pub fn water_targets(
+        &mut self,
+        renderer: &mut Renderer,
+        size: (u32, u32),
+        msaa: u32,
+    ) -> Option<(TargetHandle, TargetHandle)> {
+        self.targets(renderer, size.0, size.1, msaa).map(|t| (t.water_copy, t.water_mask))
     }
 
     /// Phyre's fullscreen geometry, as the original's vertex and index buffers hold it.
@@ -992,6 +1021,7 @@ impl PostChain {
         s: &PostSettings,
         mut effects: super::vfx::EffectOps,
         mut characters: Vec<GameOp>,
+        mut water: WaterOps,
         transient: &mut Vec<u8>,
         ops: &mut Vec<GameOp>,
     ) {
@@ -1154,6 +1184,24 @@ impl PostChain {
                 ops,
             );
             self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
+            ops.push(resolve(color, t.resolved));
+        }
+        // The water's own passes (668930 after the ambient occlusion). The delegation of that stage (the map's
+        // set-up registers it when a material takes the buffers: 6f54f0 → 6f5420) copies the scene so far
+        // into the target the water refracts; the mask target is cleared to 0 and takes pass postOpaque (alpha
+        // only) with the scene's depth; pass postTransparent then draws into the scene.
+        if !water.mask.is_empty() || !water.draws.is_empty() {
+            let copy = TargetRef::Target(t.water_copy);
+            self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
+            ops.push(GameOp::ClearColor(TargetRef::Target(t.water_mask_ms), [0.0; 4]));
+            ops.push(GameOp::SetTargets {
+                colors: vec![TargetRef::Target(t.water_mask_ms)],
+                depth: Some(depth_ms),
+            });
+            ops.append(&mut water.mask);
+            ops.push(resolve(t.water_mask_ms, t.water_mask));
+            ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
+            ops.append(&mut water.draws);
             ops.push(resolve(color, t.resolved));
         }
         // The glow, then the effects over it (one magic's the other way round).

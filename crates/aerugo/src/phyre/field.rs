@@ -116,6 +116,9 @@ pub struct CasterSource {
 struct WorldLists {
     opaque: Vec<super::order::Entry<Vec<GameOp>>>,
     see_through: Vec<super::order::Entry<Vec<GameOp>>>,
+    /// The water's passes: postOpaque (into its mask) and postTransparent.
+    post_opaque: Vec<super::order::Entry<Vec<GameOp>>>,
+    post_see_through: Vec<super::order::Entry<Vec<GameOp>>>,
 }
 
 impl WorldLists {
@@ -155,15 +158,55 @@ impl WorldLists {
             self.see_through.push(entry(true, see_through));
         }
     }
+
+    /// An instance's draws of the passes postOpaque and postTransparent (an instance with bounds).
+    fn add_post(
+        &mut self,
+        view: Mat4,
+        world: Mat4,
+        source: &aerugo_formats::mesh::Mesh,
+        first: bool,
+        opaque: Vec<GameOp>,
+        see_through: Vec<GameOp>,
+    ) {
+        if source.bounds.is_none() {
+            return;
+        }
+        let entry = |see_through: bool, item: Vec<GameOp>| super::order::Entry {
+            first,
+            order: source.render_order,
+            depth: super::order::depth(view, world, source.bounds_min, source.bounds_size, see_through),
+            item,
+        };
+        if !opaque.is_empty() {
+            self.post_opaque.push(entry(false, opaque));
+        }
+        if !see_through.is_empty() {
+            self.post_see_through.push(entry(true, see_through));
+        }
+    }
 }
 
-/// The water's own passes (postOpaque into the ambient occlusion's target, postTransparent after it: 668930)
-/// are not drawn at their stage yet: such a material draws its first pass with the opaque ones. Reported per
-/// model.
+/// The sampler states of the water's two buffers (the delegation's own states, set up at 6f5470): the scene's
+/// copy linear, the mask nearest, both with wrap mode 2 on S and T.
+const WATER_COPY_SAMPLER: aerugo_formats::mesh::SamplerState = aerugo_formats::mesh::SamplerState {
+    min_filter: 1,
+    mag_filter: 1,
+    wrap: [2, 2, 0],
+    lod_bias: 0.0,
+    max_anisotropy: 0.0,
+    border: [0; 4],
+    flags: 0,
+};
+const WATER_MASK_SAMPLER: aerugo_formats::mesh::SamplerState =
+    aerugo_formats::mesh::SamplerState { min_filter: 0, mag_filter: 0, ..WATER_COPY_SAMPLER };
+
+/// A material of the passes postOpaque / postTransparent where they are not drawn at their stage: a model of
+/// the main world (the monsters m121 and m281 only), or a frame without the post chain. Reported per model.
 fn post_pass_gap(reported: &mut std::collections::HashSet<String>, pass: &str, path: &str) {
     if pass.starts_with("post") && reported.insert(format!("post pass {path}")) {
         log::error!(
-            "GAP: {path} has materials of the passes postOpaque / postTransparent, drawn at the opaque stage"
+            "GAP: {path} has materials of the passes postOpaque / postTransparent, not drawn at their stage here"
         );
     }
 }
@@ -678,6 +721,7 @@ impl FieldRenderer {
         let mut missing = Vec::new();
         // The worlds' draw lists: the map's world, the main world (the placed models and the characters) and
         // the world of the characters drawn apart, each with what its opaque and its see-through pass take.
+        let water_targets = post.and_then(|_| self.post.water_targets(renderer, size, msaa));
         let mut map_world = WorldLists::default();
         let mut main_world = WorldLists::default();
         let mut apart_world = WorldLists::default();
@@ -704,6 +748,7 @@ impl FieldRenderer {
                         .or_else(|| shadow_value(name))
                 };
                 let (mut solid, mut later) = (Vec::new(), Vec::new());
+                let (mut post_solid, mut post_later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
@@ -725,7 +770,6 @@ impl FieldRenderer {
                         }
                         _ => pass,
                     };
-                    post_pass_gap(&mut self.reported, &pass, path);
                     // A material naming a texture animation shows the animation's current swap texture.
                     let id = &material.tex_anim_id;
                     let swap = (!id.is_empty() && !id.contains("Mat_CTA"))
@@ -740,6 +784,51 @@ impl FieldRenderer {
                         ..Overrides::default()
                     };
                     shadow_textures(&mut overrides);
+                    // The water's passes: postOpaque for its mask, postTransparent with the scene's copy and
+                    // the mask the delegation gives every material that takes them (6f54f0).
+                    if pass.starts_with("post") {
+                        let Some((copy, mask)) = water_targets else {
+                            post_pass_gap(&mut self.reported, &pass, path);
+                            continue;
+                        };
+                        let cluster =
+                            aerugo_formats::effect::effect_cluster_path(model.game, &material.effect);
+                        for kind in ["postOpaque", "postTransparent"] {
+                            if !cluster.as_ref().is_some_and(|c| self.programs.has_pass(vfs, c, kind, 0, 0)) {
+                                continue;
+                            }
+                            let mut o =
+                                Overrides { textures: overrides.textures.clone(), ..Overrides::default() };
+                            if kind == "postTransparent" {
+                                o.textures.push(("ColorBuffer", Some(ImageRef::Target(copy))));
+                                o.textures.push(("DepthStencilBuffer", Some(ImageRef::Target(mask))));
+                                o.samplers.push(("ColorBufferState", WATER_COPY_SAMPLER));
+                                o.samplers.push(("DepthStencilBufferState", WATER_MASK_SAMPLER));
+                            }
+                            let draws = segment_draws(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                model,
+                                mesh,
+                                seg,
+                                kind,
+                                0,
+                                &values,
+                                anisotropy,
+                                viewport,
+                                &o,
+                                &mut missing,
+                            );
+                            let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
+                            if kind == "postOpaque" {
+                                post_solid.extend(draws)
+                            } else {
+                                post_later.extend(draws)
+                            }
+                        }
+                        continue;
+                    }
                     let draws = segment_draws(
                         vfs,
                         renderer,
@@ -769,6 +858,7 @@ impl FieldRenderer {
                     &mut self.reported,
                     path,
                 );
+                map_world.add_post(scene.view, world, source, source.kind == 1, post_solid, post_later);
             }
         }
         for &(path, place) in objects.models {
@@ -788,6 +878,7 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
+                    post_pass_gap(&mut self.reported, &pass, path);
                     let overrides = Overrides::default();
                     let draws = segment_draws(
                         vfs,
@@ -838,6 +929,7 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
+                    post_pass_gap(&mut self.reported, &pass, a.path);
                     let own = usize::try_from(fseg.part).ok().and_then(|p| a.parts_alpha.get(p).copied());
                     let own = own.filter(|&v| v < 1.0).map(|v| {
                         let [r, g, b, alpha] = a.material;
@@ -1089,16 +1181,22 @@ impl FieldRenderer {
             }
         }
         // The main scene draw (64fbb0) and the layers around it (668930). Not drawn here: the scene's extra
-        // instance list (66b360), the Z pre-pass (651070), the dynamic geometry's ground quads (the world they
-        // stand in by the map's shadow mode) and the water's own passes after the ambient occlusion
-        // (postOpaque / postTransparent: reported per map).
+        // instance list (66b360), the Z pre-pass (651070) and the dynamic geometry's ground quads (the world
+        // they stand in by the map's shadow mode).
         let map_alpha_fast = objects.map_alpha_fast;
         if map_alpha_fast {
             ops.append(&mut layer_ops);
         }
-        let WorldLists { opaque, see_through: map_see_through } = map_world;
+        let WorldLists { opaque, see_through: map_see_through, post_opaque, post_see_through } = map_world;
         ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
-        let WorldLists { opaque, see_through: main_see_through } = main_world;
+        // The water's passes, for the post chain to place after the ambient occlusion: pass postOpaque and
+        // pass postTransparent of the map's world (of the main world's models only two monsters have such a
+        // pass: reported where they draw).
+        let water = super::post::WaterOps {
+            mask: super::order::world(vec![post_opaque]).into_iter().flatten().collect(),
+            draws: super::order::world(vec![post_see_through]).into_iter().flatten().collect(),
+        };
+        let WorldLists { opaque, see_through: main_see_through, .. } = main_world;
         ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
         let map_see_through = super::order::world(vec![map_see_through]).into_iter().flatten();
         let main_see_through = super::order::world(vec![main_see_through]).into_iter().flatten();
@@ -1111,7 +1209,7 @@ impl FieldRenderer {
             ops.append(&mut layer_ops);
         }
         // The characters drawn apart: their world's opaque pass, then its see-through pass.
-        let WorldLists { opaque, see_through } = apart_world;
+        let WorldLists { opaque, see_through, .. } = apart_world;
         let mut apart_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
         apart_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
         // The advanced map: cleared, the casters drawn, then blurred across (into the temporary map) and back,
@@ -1235,6 +1333,7 @@ impl FieldRenderer {
                 post,
                 effects,
                 apart_ops,
+                water,
                 &mut transient,
                 &mut ops,
             ),
