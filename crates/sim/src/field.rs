@@ -14,6 +14,7 @@ use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 use aerugo_script::{Natives, Phase, RequestMode, Vm};
 use aerugo_vfs::{Language, Vfs};
 
+pub mod albhed_read;
 pub mod autosave;
 pub mod battle_effects;
 pub mod blitz_shot;
@@ -520,6 +521,8 @@ pub struct Globals {
     pub subtitle_names: Option<i8>,
     /// The autosave and the save file last built.
     pub autosave: autosave::AutoSave,
+    /// The save screen's Al Bhed mode (01c5 on worker 0x5045) and its step word [ccb994].
+    pub albhed_read: albhed_read::AlbhedRead,
     /// [1841c14] / [1841c20]: the menu's party list as the menu last built it (8a8f40 at each menu's start, its
     /// changes while the menu is up); the save files' headers list it.
     pub menu_party: Vec<u8>,
@@ -547,6 +550,7 @@ impl Default for Globals {
             save_counter: 0,
             subtitle_names: None,
             autosave: autosave::AutoSave::default(),
+            albhed_read: albhed_read::AlbhedRead::default(),
             menu_party: Vec::new(),
             texture_video: 0xffff,
             texture_videos: texture_video::TextureVideo::default(),
@@ -4312,6 +4316,22 @@ impl Event {
         {
             self.state.menu = Some(MenuRequest { mode: menu_mode::MAIN, open: false });
         }
+        // 820c2d: the save screen's end hands the letters known to AtelRegistAlbhedDic; while [ccb994] ≠ 0 the main
+        // loop holds the scripts (648100) and 81ff80 runs the screen (Al Bhed mode, 01c5 on worker 0x5045): the
+        // host steps it a pad a step.
+        if self.state.globals.albhed_read.take_found() {
+            self.state.key_pending = (1, self.state.workers.sys.al_bhed_letters as u32);
+        }
+        if self.state.globals.albhed_read.holds() {
+            if self.state.globals.albhed_read.screen_up() {
+                let s = self.state.input.stick;
+                if self.state.menu_pads.len() < 256 {
+                    self.state.menu_pads.push((menu_held, [s[0], -s[1]]));
+                }
+            }
+            self.state.globals.albhed_read.frame();
+            return;
+        }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
         if let Some(m) = &mut self.state.menu {
             if !m.open {
@@ -6788,8 +6808,9 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
     // The memory card check and the title (memochek, test20): save data present, the answers the recordings show
     // (01c6 1, 0243 3, 01c5 0, 0253 1), so a new game goes on to the title.
     // 01c5(a, mode): the Al Bhed dictionary read from the save: +0x210 bit 4 off,
-    // = a; the read's state starts at 2, so the result is 0 with mode 1, else 2; bit 4 on again. The
-    // remaster's save screen path of worker 0x5045 is not ported (reported).
+    // = a; the read's state starts at 2, so the result is 0 with mode 1, else 2; bit 4 on again. On worker
+    // 0x5045 (85b1a0 / 85b590 / 85d8f0) the remaster's save screen in its Al Bhed mode: opened at the init, waited
+    // on while its result is −1 and [ccb994] ≠ 0, the result 6 when a file was read, else 2.
     n.register(
         0x01C5,
         Native {
@@ -6800,13 +6821,25 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
                 g.globals.save_read_arg = a;
                 c.scratch[1] = mode as i8 as i32;
                 if g.workers.list.get(c.worker).is_some_and(|w| w.u16(crate::workers::BIND_ID) == 0x5045) {
-                    log::error!("GAP: 01c5 on worker 0x5045 (the remaster's save screen) is not ported");
+                    g.key_pending = g.globals.albhed_read.open();
                 }
             }),
-            wait: Some(|_, _| WAIT_DONE),
+            wait: Some(|g, c| {
+                let read = &g.globals.albhed_read;
+                let albhed =
+                    g.workers.list.get(c.worker).is_some_and(|w| w.u16(crate::workers::BIND_ID) == 0x5045);
+                if albhed && read.result == -1 && read.holds() { 0 } else { WAIT_DONE }
+            }),
             result: Some(|g, c| {
+                let mut r = if c.scratch[1] == 1 { 0 } else { 2 };
+                if g.workers.list.get(c.worker).is_some_and(|w| w.u16(crate::workers::BIND_ID) == 0x5045) {
+                    r = g.globals.albhed_read.result();
+                } else {
+                    // 648640(0): the mode off.
+                    g.globals.albhed_read.mode = false;
+                }
                 g.workers.sys.play |= crate::workers::play::SAVE_CHECKED;
-                Value::Int(if c.scratch[1] == 1 { 0 } else { 2 })
+                Value::Int(r)
             }),
         },
     );

@@ -59,6 +59,8 @@ pub enum Ended {
     Closed,
     /// A file to load (its bytes).
     Load(Vec<u8>),
+    /// The Al Bhed mode's end (the field was told).
+    AlbhedEnded,
 }
 
 /// The words of the game's tables, for one call.
@@ -99,6 +101,13 @@ impl SaveScreen {
     /// The screen for a menu mode: a save sphere's (the game saved into a file of the remaster's form first) or the
     /// load's.
     pub fn open(vfs: &Vfs, event: &mut aerugo_sim::field::Event, save: bool) -> Option<SaveScreen> {
+        let mode = if save { Mode::Save } else { Mode::Load };
+        Self::open_mode(vfs, event, mode)
+    }
+
+    /// The screen for a menu mode or for 01c5's Al Bhed mode (the live file given: [1597f70]).
+    pub fn open_mode(vfs: &Vfs, event: &mut aerugo_sim::field::Event, mode: Mode) -> Option<SaveScreen> {
+        let save = mode == Mode::Save;
         let swf = match vfs
             .read(PATH)
             .map_err(|e| e.to_string())
@@ -117,10 +126,11 @@ impl SaveScreen {
             let counter = event.state.globals.save_counter;
             let lang = event.state.language_type.unwrap_or(0) as u8;
             event.save().export_steam(counter, lang, &event.state.globals.menu_party)
+        } else if mode == Mode::AlbhedRead {
+            event.state.globals.autosave.file.clone()
         } else {
             Vec::new()
         };
-        let mode = if save { Mode::Save } else { Mode::Load };
         let screen = with_words(event, |w| SaveLoad::open(mode, data, view, w));
         Some(SaveScreen { screen })
     }
@@ -144,6 +154,33 @@ impl SaveScreen {
                 SaveLoadAsk::Play(n) => event.state.sound.play_simple_pub(n as i32 | i32::MIN, 0x3f, 0x7f),
                 SaveLoadAsk::Closed { loaded } => {
                     ended = Some(loaded.map_or(Ended::Closed, Ended::Load));
+                }
+                // 6efd10: the live file's word, [1325ac4] (025d's letters) and [1325b8c] (0235's).
+                SaveLoadAsk::Primers(w) => {
+                    let file = &mut event.state.globals.autosave.file;
+                    if let Some(b) = file.get_mut(aerugo_sim::field::albhed_read::FILE_PRIMERS..)
+                        && b.len() >= 4
+                    {
+                        b[..4].copy_from_slice(&w.to_le_bytes());
+                    }
+                    event.state.workers.sys.al_bhed_letters = w as i32;
+                    event.state.primers_loaded = Some(w as i32);
+                }
+                // 6efcd0 / 6efde0: 648540(3) (with no letters known, the live file's music and texture video),
+                // the result, the end for the main loop.
+                SaveLoadAsk::AlbhedEnded { read } => {
+                    let image = event
+                        .state
+                        .globals
+                        .autosave
+                        .file
+                        .get(aerugo_sim::save::STEAM_HEADER_SIZE..)
+                        .map(<[u8]>::to_vec);
+                    if let Some(image) = image {
+                        event.loaded(&image);
+                    }
+                    event.state.globals.albhed_read.ended(read);
+                    ended = Some(Ended::AlbhedEnded);
                 }
             }
         }
