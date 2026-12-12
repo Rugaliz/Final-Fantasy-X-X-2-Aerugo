@@ -2545,7 +2545,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 022e(a, b, c, d): four values; returns 1.
+    // 022e(a, b, c, d) (870280): the four map effects shown only under water; returns 1.
     n.register(
         0x022E,
         Native::result(|g, c| {
@@ -2553,7 +2553,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             let cc = c.stack.pop_int();
             let b = c.stack.pop_int();
             let a = c.stack.pop_int();
-            g.workers.sys.underwater_sounds = [a, b, cc, d];
+            g.globals.underwater_effects = [a, b, cc, d];
             Value::Int(1)
         }),
     );

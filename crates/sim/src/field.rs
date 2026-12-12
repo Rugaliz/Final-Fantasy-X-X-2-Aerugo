@@ -50,6 +50,7 @@ pub mod texture_video;
 pub mod vibration;
 pub mod voice;
 pub mod walk_mesh;
+pub mod water;
 pub mod wave;
 pub mod worker_bridge;
 pub mod worker_natives;
@@ -510,6 +511,9 @@ pub struct Globals {
     /// The text reveal speeds (0259; the message reveal reads entry 0): both 2.0 from the event system's start
     /// (86d6d0, from Sg_MainInit, once), kept across events.
     pub reveal_speed: [f32; 2],
+    /// The four map effects 022e names (870280; DAT 1326cf0, −1 none): −1 from the event system's start 86d6d0,
+    /// kept across events; AtelEventExecBGVolumeInWater 8682a0 shows them under water and hides them above it.
+    pub underwater_effects: [i32; 4],
     /// The subtitles' speaker switch ([c59558]): set by msg_text from TOSetHideSubtitleFlag's table; none
     /// until then (TOInit's value: 0 for the master versions 0 and 3, else −1, which turns the table off).
     pub subtitle_names: Option<i8>,
@@ -536,6 +540,7 @@ impl Default for Globals {
             colour_mul: [1.0; 4],
             colour_add: [0.0; 4],
             reveal_speed: [2.0; 2],
+            underwater_effects: [-1; 4],
             save_counter: 0,
             subtitle_names: None,
             autosave: autosave::AutoSave::default(),
@@ -4430,6 +4435,8 @@ impl Event {
             let story = image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
             st.pos_sounds.frame(&self.vm.memory, &st.workers, scene, story, &mut st.sound);
         }
+        // 8682f0: the event's positional sounds and the under-water switch.
+        water::frame(&mut self.state, &mut self.vm.memory);
         let before = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos);
         // The block's press check before its workers (a press while a window waits sets the advance bit).
         let pressed = pad_word(&self.state);
@@ -4505,7 +4512,9 @@ impl Event {
                 d.grid[40]
             );
         }
-        // The draw phase: the map's effects, then the running effect's draw and its frame callback.
+        // The draw phase: the shapes' draw first works out the camera's water state (872c90); the map's effects,
+        // then the running effect's draw and its frame callback.
+        water::update_status(&mut self.state, &mut self.vm.memory.global[0]);
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         self.state.point_lights.flicker(1.0 / 30.0);
