@@ -39,6 +39,7 @@ pub mod pos_sound;
 pub mod pre_bg;
 pub mod rng_streams;
 pub mod screen_fx;
+pub mod sea_waves;
 pub mod shapes;
 pub mod sound;
 pub mod sound_sets;
@@ -525,6 +526,9 @@ pub struct Globals {
     /// Set by 8006 on map 0x159c at story 0x7e4 with page 2 ([193bf68], 91aff0; nothing clears it): the
     /// picture's bias (65d860) is then held at 0.035 on that map at that story.
     pub bg_alternate: bool,
+    /// The sea's wave switch ([25d5eb8]: 805c sets 0 / 1, 806b 2; nothing clears it), which
+    /// graphicWaveStrength (66e850) applies to the map's sea when either native runs.
+    pub wave_switch: u32,
 }
 
 impl Default for Globals {
@@ -546,6 +550,7 @@ impl Default for Globals {
             texture_video: 0xffff,
             texture_videos: texture_video::TextureVideo::default(),
             bg_alternate: false,
+            wave_switch: 0,
         }
     }
 }
@@ -1189,8 +1194,9 @@ pub struct FieldState {
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
-    /// A map display switch (805c), and the particle runtime's pause (8066 sets it; an effect may too).
-    pub map_display_switch: u8,
+    /// What graphicWaveStrength (66e850, from 805c / 806b) set in the loaded map's sea.
+    pub sea_waves: sea_waves::SeaWaves,
+    /// The particle runtime's pause (8066 sets it; an effect may too).
     pub particle_pause: i32,
     /// The PS2 map's pre-rendered background layers.
     pub pre_bg: pre_bg::PreBg,

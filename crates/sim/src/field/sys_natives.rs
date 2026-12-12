@@ -2823,13 +2823,15 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             })
         }),
     );
-    // 806b(v): the refresh state = 2 when v ≠ 0, then the map refresh; returns 1.
+    // 806b(v) (91afc0): the wave switch [25d5eb8] = 2 when v ≠ 0, then graphicWaveStrength (66e850) gives the
+    // map's sea the switch's values; returns 1.
     n.register(
         0x806B,
         Native::result(|g, c| {
             if c.stack.pop_int() != 0 {
-                g.map_display_switch = 2;
+                g.globals.wave_switch = 2;
             }
+            g.sea_waves.apply(g.globals.wave_switch);
             Value::Int(1)
         }),
     );
