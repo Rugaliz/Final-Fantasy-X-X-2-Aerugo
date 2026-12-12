@@ -89,6 +89,9 @@ pub enum Update {
     /// scale a growing size (1003d578, from 0.7, + 0.052 a frame) · 0.03125; then as [`Update::Restart`]. Its
     /// state lives in the file's own globals.
     Drifting,
+    /// Whether the part goes on; its start sizes it at random (0496's 100013c0: (unit − 0.5) · 2 · 0.0625 +
+    /// 0.1875, from the master generator).
+    UntilDoneRandomScale,
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -129,6 +132,8 @@ pub struct BitPartsLayout {
     pub done_when_empty: bool,
     /// Every part entry starts, steps and frees the one part record (0487's 1003d0d0).
     pub one_part: bool,
+    /// Every schedule steps while bit 0 is set (0496's draw 10001800), not schedule `i` under bit `i`.
+    pub all_on_bit_0: bool,
     pub parts: &'static [PartDef],
     /// The sprite pool: the entry start that sets it up, its kind and its size.
     pub pool: Option<(u32, PoolKind, usize)>,
@@ -143,6 +148,7 @@ const LAYOUT_505: BitPartsLayout = BitPartsLayout {
     end_bit: 2,
     done_when_empty: false,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[
         PartDef {
             start: 0x1000_1180,
@@ -176,6 +182,7 @@ const LAYOUT_490: BitPartsLayout = BitPartsLayout {
     end_bit: 1,
     done_when_empty: false,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0,
@@ -199,6 +206,7 @@ const LAYOUT_375: BitPartsLayout = BitPartsLayout {
     end_bit: 4,
     done_when_empty: false,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[
         PartDef {
             start: 0x10001f10,
@@ -516,6 +524,7 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     end_bit: 1,
     done_when_empty: false,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0x1001_1970,
@@ -540,6 +549,611 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     end_oef2: false,
 };
 
+/// 0496 (ptkl1300): three schedules (10056040: 23 entries, 10056a38: 9, 10056990: 7), all stepped while bit 0
+/// is set, the end on bit 1; neither the run (10001770) nor the draw (10001800) waits for a ticking frame. Every
+/// entry a part until its step says done (100010e0), freed by 10001170. Its parts (re/tools/m0496_parts.py over
+/// the file): 100013c0 record 4 at the place table 10056780 by its block's index, sized at random; 10001270
+/// record 2; 10001310 record 3 at the table 10056910; 100011a0 records 5 / 6 at the table 10056730; 10001000
+/// records 0 / 1 at the table 100568f0.
+const LAYOUT_496: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: false,
+    draw_ticking_gate: false,
+    schedules: &[(0x1005_6040, 0x17), (0x1005_6a38, 9), (0x1005_6990, 7)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: true,
+    parts: &[
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100576a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc35e0000),
+                f32::from_bits(0xc1d00000),
+                f32::from_bits(0x43290000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057920,
+            record: 4,
+            place: [
+                f32::from_bits(0xc34f0000),
+                f32::from_bits(0xc1d80000),
+                f32::from_bits(0x43340000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057ba0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3430000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x430e0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057e20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3550000),
+                f32::from_bits(0xc1c00000),
+                f32::from_bits(0x432c0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057720,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3430000),
+                f32::from_bits(0xc1a00000),
+                f32::from_bits(0x433e0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100579a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3420000),
+                f32::from_bits(0xc1d80000),
+                f32::from_bits(0x43390000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057c20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3300000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x43320000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057ea0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3510000),
+                f32::from_bits(0xc20c0000),
+                f32::from_bits(0x431a0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100577a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc32e0000),
+                f32::from_bits(0xc1880000),
+                f32::from_bits(0x43210000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057a20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3530000),
+                f32::from_bits(0xc1600000),
+                f32::from_bits(0x431a0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057ca0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3320000),
+                f32::from_bits(0xc1300000),
+                f32::from_bits(0x433d0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057f20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3390000),
+                f32::from_bits(0xc20c0000),
+                f32::from_bits(0x43080000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100580a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc34a0000),
+                f32::from_bits(0xc1980000),
+                f32::from_bits(0x432f0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057820,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3400000),
+                f32::from_bits(0xc1400000),
+                f32::from_bits(0x43110000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057d20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3430000),
+                f32::from_bits(0xc1300000),
+                f32::from_bits(0x433d0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057fa0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc34f0000),
+                f32::from_bits(0xc1e80000),
+                f32::from_bits(0x43340000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10058120,
+            record: 4,
+            place: [
+                f32::from_bits(0xc34d0000),
+                f32::from_bits(0xc1800000),
+                f32::from_bits(0x43180000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057aa0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc32b0000),
+                f32::from_bits(0xc1600000),
+                f32::from_bits(0x431b0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100578a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3590000),
+                f32::from_bits(0xc1880000),
+                f32::from_bits(0x43270000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057b20,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3370000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x430e0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10057da0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc34c0000),
+                f32::from_bits(0xc1a80000),
+                f32::from_bits(0x43200000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x10058020,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3330000),
+                f32::from_bits(0xc1e80000),
+                f32::from_bits(0x432d0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x100013c0,
+            block: 0x100581a0,
+            record: 4,
+            place: [
+                f32::from_bits(0xc3530000),
+                f32::from_bits(0xc1f80000),
+                f32::from_bits(0x43280000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::UntilDoneRandomScale,
+        },
+        PartDef {
+            start: 0x10001270,
+            block: 0x10056f90,
+            record: 2,
+            place: [
+                f32::from_bits(0xc3330000),
+                f32::from_bits(0xc1200000),
+                f32::from_bits(0x43180000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e8b296c), f32::from_bits(0x3e8b296c), f32::from_bits(0x3e8b296c), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057290,
+            record: 3,
+            place: [
+                f32::from_bits(0xc343db10),
+                f32::from_bits(0xc11508c4),
+                f32::from_bits(0x4331f260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057310,
+            record: 3,
+            place: [
+                f32::from_bits(0xc348db10),
+                f32::from_bits(0xc1928462),
+                f32::from_bits(0x4310f260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057390,
+            record: 3,
+            place: [
+                f32::from_bits(0xc355db10),
+                f32::from_bits(0xc1a28462),
+                f32::from_bits(0x4327f260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057410,
+            record: 3,
+            place: [
+                f32::from_bits(0xc33bdb10),
+                f32::from_bits(0xc12508c4),
+                f32::from_bits(0x433ef260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057490,
+            record: 3,
+            place: [
+                f32::from_bits(0xc329db10),
+                f32::from_bits(0xc16508c4),
+                f32::from_bits(0x431df260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057510,
+            record: 3,
+            place: [
+                f32::from_bits(0xc340db10),
+                f32::from_bits(0xc12508c4),
+                f32::from_bits(0x4308f260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057590,
+            record: 3,
+            place: [
+                f32::from_bits(0xc34bdb10),
+                f32::from_bits(0xc17508c4),
+                f32::from_bits(0x431af260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001310,
+            block: 0x10057610,
+            record: 3,
+            place: [
+                f32::from_bits(0xc31cdb10),
+                f32::from_bits(0xc1a28462),
+                f32::from_bits(0x4309f260),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), f32::from_bits(0x3e1b2314), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x100011a0,
+            block: 0x10057010,
+            record: 5,
+            place: [
+                f32::from_bits(0xc3280000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x432a0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x100011a0,
+            block: 0x10057090,
+            record: 6,
+            place: [
+                f32::from_bits(0xc3260000),
+                f32::from_bits(0xc0800000),
+                f32::from_bits(0x43170000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x100011a0,
+            block: 0x10057110,
+            record: 6,
+            place: [
+                f32::from_bits(0xc3280000),
+                f32::from_bits(0xc0900000),
+                f32::from_bits(0x43200000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x100011a0,
+            block: 0x10057190,
+            record: 6,
+            place: [
+                f32::from_bits(0xc3240000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x43130000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), f32::from_bits(0x3e600000), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x100011a0,
+            block: 0x10057210,
+            record: 6,
+            place: [
+                f32::from_bits(0xc3240000),
+                f32::from_bits(0xc0a00000),
+                f32::from_bits(0x43130000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e066667), f32::from_bits(0x3e066667), f32::from_bits(0x3e066667), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10056e90,
+            record: 0,
+            place: [
+                f32::from_bits(0xc34c0000),
+                f32::from_bits(0xc0b00000),
+                f32::from_bits(0x432d0000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e400000), f32::from_bits(0x3e400000), f32::from_bits(0x3e400000), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10056f10,
+            record: 1,
+            place: [
+                f32::from_bits(0xc33c0000),
+                f32::from_bits(0xc0b00000),
+                f32::from_bits(0x43170000),
+                f32::from_bits(0x3f800000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [f32::from_bits(0x3e56876e), f32::from_bits(0x3e56876e), f32::from_bits(0x3e56876e), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
 /// 0487 (Besaid, bsil0000): two schedules of one entry each, the end on bit 2; both entries use the one part
 /// record (1003d0d0). Bit 0 (1003cd38): from frame 0x2e record 1 at (−182.49, −15.11, −265.35) turned −0x400
 /// about X, scale 0.1115 (10001000), until done (100010a0). Bit 1 (1003c910): from frame 0x13 the drifting
@@ -553,6 +1167,7 @@ const LAYOUT_487: BitPartsLayout = BitPartsLayout {
     end_bit: 2,
     done_when_empty: false,
     one_part: true,
+    all_on_bit_0: false,
     parts: &[
         PartDef {
             start: 0x1000_1000,
@@ -606,6 +1221,7 @@ const LAYOUT_372: BitPartsLayout = BitPartsLayout {
     end_bit: 1,
     done_when_empty: true,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[
         PartDef {
             start: 0x1000_1180,
@@ -659,6 +1275,7 @@ const LAYOUT_488: BitPartsLayout = BitPartsLayout {
     end_bit: 1,
     done_when_empty: false,
     one_part: false,
+    all_on_bit_0: false,
     parts: &[
         ember_part(0x1001_f5e0, 0),
         ember_part(0x1001_f660, 1),
@@ -711,6 +1328,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         488 => Some(&LAYOUT_488),
         372 => Some(&LAYOUT_372),
         487 => Some(&LAYOUT_487),
+        496 => Some(&LAYOUT_496),
         _ => None,
     }
 }
@@ -894,7 +1512,8 @@ impl Effect {
             return s;
         }
         for i in 0..b.schedules.len() {
-            if h.event_bits & (1 << i) != 0 {
+            let bit = if b.layout.all_on_bit_0 { 0 } else { i };
+            if h.event_bits & (1 << bit) != 0 {
                 self.schedule_step(b, i, h);
             }
         }
@@ -1015,6 +1634,11 @@ impl Effect {
                     part.place[0..4].copy_from_slice(&point);
                     part.place[1] -= f32::from_bits(0x3dcc_cccd);
                 }
+                if def.update == Update::UntilDoneRandomScale {
+                    let unit = (h.master_random() & 0x7fff) as f32 / 32767.0;
+                    let scale = (unit - 0.5) * 2.0 * 0.0625 + 0.1875;
+                    part.place[8..11].copy_from_slice(&[scale; 3]);
+                }
                 if def.update == Update::Drifting {
                     // 10001170 leaves the record's scale as it was; it sets the drift's state.
                     part.place[8..12].copy_from_slice(&b.parts[b.slot(p)].place[8..12]);
@@ -1091,7 +1715,10 @@ impl Effect {
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
             Update::Always => true,
-            Update::UntilDone | Update::OnBodyRoot(_) | Update::UntilDoneAtActorPoint(_) => !done,
+            Update::UntilDone
+            | Update::OnBodyRoot(_)
+            | Update::UntilDoneAtActorPoint(_)
+            | Update::UntilDoneRandomScale => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
             Update::Restart | Update::RestartTinted(_) | Update::Drifting => {
                 if done {
@@ -1496,5 +2123,27 @@ mod tests {
         assert_eq!(part.place[0], x * 5.0 + f32::from_bits(0xc34e_7099));
         assert_eq!(part.place[1], -3.0);
         assert_eq!(e.space.f32(DRIFT_STEP), 5.0 + f32::from_bits(0x3ecc_cccd));
+    }
+
+    /// 0496's three schedules: every entry (23, 9, 7) runs one of its 39 traced parts; every program bound.
+    #[test]
+    fn effect_496_every_entry_runs_a_traced_part() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0496.dll")) else { return };
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(496, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let b = e.bit_parts.as_ref().unwrap();
+        let counts: Vec<_> = b.schedules.iter().map(|s| s.entries.len()).collect();
+        assert_eq!(counts, [0x17, 9, 7]);
+        let mut jobs: Vec<_> =
+            b.schedules.iter().flat_map(|s| s.entries.iter().map(|(e, _)| e.job)).collect();
+        assert!(jobs.iter().all(|j| matches!(j, Some(Job::Part(_)))));
+        jobs.sort_by_key(|j| match j {
+            Some(Job::Part(p)) => *p,
+            _ => usize::MAX,
+        });
+        jobs.dedup();
+        assert_eq!(jobs.len(), 39);
     }
 }
