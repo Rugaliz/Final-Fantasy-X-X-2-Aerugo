@@ -6854,9 +6854,10 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             })
         }),
     );
-    // 00a3(worker, x, y, z): a worker's position into three float variables: lines (kinds 2, 5) their two
-    // points' midpoint (pos +0 and +0x30); kind 4 workers have no position (the original reads through a null
-    // pointer: reported).
+    // 00a3(worker, x, y, z) (856e20 → AtelGetActorCenterPos 86a2f0): a worker's position into three float
+    // variables: lines (kinds 2, 5) their two points' midpoint (pos +0 and +0x30). Kind 4 workers have no
+    // position: the original reads address 0 there (an access violation); no script of the game calls it so
+    // (re/tools/nativecases/n00a3_targets.py: every target is a kind-1 worker), so it is reported, not read.
     n.register(
         0x00A3,
         Native::result(|g, c| {
@@ -6866,7 +6867,7 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             let w = target(g, c);
             let Some(wk) = g.workers.list.get(w) else { return Value::Int(0) };
             if wk.kind == 4 {
-                log::error!("GAP: 00a3 on a kind-4 worker (no position record)");
+                log::error!("00a3 on kind-4 worker {w}: the original reads through a null pointer (86a2f0)");
                 return Value::Int(0);
             }
             let p = if matches!(wk.kind, 2 | 5) {
