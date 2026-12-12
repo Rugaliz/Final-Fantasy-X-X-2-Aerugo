@@ -3254,7 +3254,8 @@ pub fn register(n: &mut Natives<Battle>) {
             }
         }),
     );
-    // 70e2(target, v): the first slot's body flag 4 (83d040; the texture animation's, not drawn).
+    // 70e2(target, v) (7a32a0): the first slot's body (btl_select_first_chr(own, target, 0, 1)), when it has one,
+    // gets texture animation request 4 with v (83d040: v's low byte the pattern, the next its flags).
     n.register(
         0x70e2,
         call(|b, c| {
@@ -3262,8 +3263,9 @@ pub fn register(n: &mut Natives<Battle>) {
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
             let first = select_first(b, slot, target);
-            let _ = (first, v);
-            gap_once(b, "70e2: the body's texture animation flag 4 (83d040) is not drawn");
+            if first >= 0 && !super::bodies::set_texture_animation(b, first as usize, 4, v as u32) {
+                gap_once(b, "70e2 before the body's face data was looked up");
+            }
             Value::Int(0)
         }),
     );

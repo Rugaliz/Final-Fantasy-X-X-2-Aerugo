@@ -3342,6 +3342,8 @@ fn battle_face_tick(
         body.face = data.clone().map(face::Face::new);
         body.face_layers.clear();
     }
+    body.face_sprites = sprites.clone();
+    body.face_known = true;
     let Some(f) = body.face.as_mut() else { return };
     if let Some(t) = body.anim_timer {
         f.step = i16::from(t as i8);
