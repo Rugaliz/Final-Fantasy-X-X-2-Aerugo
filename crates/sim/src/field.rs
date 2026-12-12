@@ -3360,7 +3360,7 @@ fn battle_face_tick(
 
 /// Ch_Anim over the battle's bodies (the character engine runs every body; the field's own hold still while a
 /// battle runs): none while an effect's pause holds it (8205e0). For each body in use and not held (+0x180 &= 0x13;
-/// 0 or +0x181): the engine's motion pick (none for the battle's motion types), the running flag (+0x194 bit
+/// 0 or +0x181): the engine's motion pick (none for the battle's motion types 1 / 3), the running flag (+0x194 bit
 /// 0x20000: run threshold +0x170 < speed +0x154), the velocity from the speed along the heading (+0x168, flag
 /// 0x2000000), the previous place. Then the body pass (ground step, collision push); then the height modes: the
 /// under-water flag (bit 0x20000000: water level < y − 8.5); mode 0 kept above its ground (+0x16c) unless off the
@@ -3389,12 +3389,16 @@ fn battle_bodies_step(
         if !eligible(ch) {
             continue;
         }
-        if ch.u32(FLAGS) & 0x40 == 0 {
-            match ch.u8(0x186) {
-                0 => log::error!("GAP: battle a body's engine motion pick (chr_motion_update) is not ported"),
-                2 => log::error!("GAP: battle a body's water motion pick (Ch_CalcMain) is not ported"),
-                _ => {}
-            }
+        // The motion pick (+0x194 bit 0x40 clear: +0x186 0 chr_motion_update 835bb0, 2 the water one 835d30) never
+        // runs for a battle body: 796f70 sets +0x186 from the record's +0x20 right after Ch_Allocate (in
+        // MsBtlChrRegist), and MsSetRamChrData 79c110 (its one writer) makes that 1, or 3 for slots under 0x12 in
+        // special battles; 82b3a0's other callers are native 5013 (no battle script calls it) and debug tools
+        // (re/spec/battle-bodies.md).
+        if ch.u32(FLAGS) & 0x40 == 0 && matches!(ch.u8(0x186), 0 | 2) {
+            log::error!(
+                "battle: a body with engine motion type {} (only 1 or 3 are set: 79c110)",
+                ch.u8(0x186)
+            );
         }
         let speed = ch.f32(SPEED);
         let running = ch.f32(0x170) < speed;
