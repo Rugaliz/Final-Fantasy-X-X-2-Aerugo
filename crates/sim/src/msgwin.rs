@@ -724,6 +724,8 @@ pub struct WindowDraw<'a> {
     pub dialogue: Option<Dialogue<'a>>,
     /// An Al Bhed text's letters (its macros' places in `bytes`).
     pub al_bhed: Option<AlBhed<'a>>,
+    /// The number entry's digit box (its digits' place in `bytes`), while the entry runs.
+    pub number: Option<crate::field::msg_to::NumberCursor>,
 }
 
 /// One glyph of a window's text at the pen (`x`, `y`): its shadow (full sizes: an outline of ten) and its face, in
@@ -782,9 +784,63 @@ pub fn draw(
         let y = if language_jp { fy } else { fy - 1.0 };
         c.plate_10(fx + 4.0, y, fw - 8.0, fh, false);
     }
+    let [tx, ty, _, _] = w.placement.text;
+    let wide = if w.frame_type == 1 { m.widescreen_scale() } else { 1.0 };
+    // The number entry's box goes under the text (TODrawMessage 8b5dc0 draws it first; 8b5fb0): at the digits'
+    // place (the record's +0x3c / +0x3e, whole units) past the digits before the picked one, as wide as the
+    // picked one (both measured at text size 0), 14 high, its bottom 1 above the line's.
+    if let Some(n) = &w.number
+        && let (_, Some((px, py))) = draw_text(&mut Canvas::new(), font, m, w, language_jp, icons)
+    {
+        let size0 = TextKind { text_type: 0, size_type: 0, full_scale: 1.0 };
+        let width =
+            |k: usize| message_wh(&n.digits[..k.min(n.digits.len())], font, m, size0, wide, 0, None).0;
+        let (before, through) = (width(n.cursor), width(n.cursor + 1));
+        let (x, y) = (px.trunc() + tx + before, py + ty);
+        c.column_box([x, y - 15.0, through - before, 14.0], 0x8000_8080, 0x8000_8080);
+    }
+    let (mut choices, _) = draw_text(c, font, m, w, language_jp, icons);
+    c.finish();
+    if w.title_choice {
+        for (k, at) in choices.iter_mut().enumerate() {
+            *at = (0.0, (at.1 + k as f32 * TITLE_CHOICE_STEP).trunc());
+        }
+    }
+    if let Some(k) = w.choice
+        && let Some(&(cx, cy)) = choices.get(k)
+    {
+        let (x, y) = (tx + cx, ty + cy - 2.0 - 12.0);
+        let x = x - hd_to_ps2_x(68.0) + 3.0 * (w.time * 8.0).cos();
+        let y = y - hd_to_ps2_y(5.0);
+        c.image_box(
+            Image::Meswin,
+            x,
+            y,
+            hd_to_ps2_x(68.0),
+            hd_to_ps2_y(45.0),
+            [1.0 / 1024.0, 779.0 / 1024.0, 69.0 / 1024.0, 824.0 / 1024.0],
+            0x8080_8080,
+            0x8080_8080,
+        );
+        c.finish();
+    }
+}
+
+/// The window's text drawn at its pen: the choices' places ({10:30+k}: x from the text's left, y its line's
+/// bottom) and the number entry's digits' place (the same way).
+#[allow(clippy::type_complexity)]
+fn draw_text(
+    c: &mut Canvas,
+    font: &Ftc,
+    m: &Metrics,
+    w: &WindowDraw<'_>,
+    language_jp: bool,
+    icons: crate::button_icons::ButtonIcons,
+) -> (Vec<(f32, f32)>, Option<(f32, f32)>) {
     let [tx, ty, tw, _] = w.placement.text;
     let wide = if w.frame_type == 1 { m.widescreen_scale() } else { 1.0 };
     let scale = w.kind.scale();
+    let mut number_at = None;
     // The outline of full-size text: the glyph on the shadow pages at ten offsets.
     let outline_div = (m.width / 1920.0).max(1.0);
     const OUTLINE: [(f32, f32); 10] = [
@@ -814,6 +870,9 @@ pub fn draw(
     let mut i = 0;
     while i < w.bytes.len() {
         let b = w.bytes[i];
+        if w.number.as_ref().is_some_and(|n| n.at == i) {
+            number_at = Some((x - tx, y - ty + LINE));
+        }
         // A macro placed by line (not the speaker's line while names are off: 8dee00 skips those).
         if let Some(d) = w.dialogue
             && let Some(places) = d.macro_places
@@ -961,30 +1020,7 @@ pub fn draw(
         }
         i += step(&w.bytes[i..]).max(1);
     }
-    c.finish();
-    if w.title_choice {
-        for (k, at) in choices.iter_mut().enumerate() {
-            *at = (0.0, (at.1 + k as f32 * TITLE_CHOICE_STEP).trunc());
-        }
-    }
-    if let Some(k) = w.choice
-        && let Some(&(cx, cy)) = choices.get(k)
-    {
-        let (x, y) = (tx + cx, ty + cy - 2.0 - 12.0);
-        let x = x - hd_to_ps2_x(68.0) + 3.0 * (w.time * 8.0).cos();
-        let y = y - hd_to_ps2_y(5.0);
-        c.image_box(
-            Image::Meswin,
-            x,
-            y,
-            hd_to_ps2_x(68.0),
-            hd_to_ps2_y(45.0),
-            [1.0 / 1024.0, 779.0 / 1024.0, 69.0 / 1024.0, 824.0 / 1024.0],
-            0x8080_8080,
-            0x8080_8080,
-        );
-        c.finish();
-    }
+    (choices, number_at)
 }
 
 #[cfg(test)]
@@ -1068,6 +1104,7 @@ mod tests {
                 time: 0.0,
                 dialogue: None,
                 al_bhed: None,
+                number: None,
             },
             false,
             Default::default(),
@@ -1082,6 +1119,51 @@ mod tests {
         assert!((q[3].pos[0] - (x * 3.75 - 960.0)).abs() < 1e-3);
         let y = 207.0 + 32.0 - 14.0 - hd_to_ps2_y(5.0);
         assert!((q[3].pos[1] - (y * crate::ui2d::SCALE_Y - 540.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn number_entry_box_under_the_picked_digit() {
+        // "12" (the number entry's digits, a macro's text at 0) with the second digit picked.
+        let text = *b"12";
+        let f = font();
+        let m = Metrics::new(1920, 1080);
+        let p = place(&m, 3, 0, 100, 100, 40, 18);
+        let [tx, ty, _, _] = p.text;
+        let mut c = Canvas::new();
+        let number = crate::field::msg_to::NumberCursor { at: 0, digits: text.to_vec(), cursor: 1 };
+        draw(
+            &mut c,
+            &f,
+            &m,
+            &WindowDraw {
+                bytes: &text,
+                placement: p,
+                frame_type: 3,
+                kind: TextKind::from_flags(0),
+                shown: 99,
+                choice: None,
+                title_choice: false,
+                frame_on: true,
+                frame_t: 0x1000,
+                time: 0.0,
+                dialogue: None,
+                al_bhed: None,
+                number: Some(number),
+            },
+            false,
+            Default::default(),
+        );
+        // The box first (under the glyphs): past "1", as wide as "2", 14 high from 15 above the line's bottom.
+        let q = c.draws[0].quads[0];
+        let one = m.advance(f.width(1).unwrap(), GLYPH_SCALE);
+        let two = m.advance(f.width(2).unwrap(), GLYPH_SCALE);
+        let hx = |x: f32| x * crate::ui2d::SCALE_X - 960.0;
+        let hy = |y: f32| y * crate::ui2d::SCALE_Y - 540.0;
+        assert!((q[3].pos[0] - hx(tx + one)).abs() < 1e-3);
+        assert!((q[1].pos[0] - hx(tx + one + two)).abs() < 1e-3);
+        assert!((q[3].pos[1] - hy(ty + LINE - 15.0)).abs() < 1e-3);
+        assert!((q[1].pos[1] - hy(ty + LINE - 1.0)).abs() < 1e-3);
+        assert!(c.draws.len() > 1);
     }
 
     #[test]
@@ -1140,6 +1222,7 @@ mod tests {
                 frame_t: 0x1000,
                 dialogue: None,
                 al_bhed: None,
+                number: None,
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             let q = c.draws.last().unwrap().quads[0];
@@ -1174,6 +1257,7 @@ mod tests {
                 time: 0.0,
                 dialogue: None,
                 al_bhed: None,
+                number: None,
             },
             false,
             Default::default(),
@@ -1209,6 +1293,7 @@ mod tests {
             time: 0.0,
             dialogue: None,
             al_bhed: None,
+            number: None,
         };
         draw(&mut c, &f, &m, &window, false, Default::default());
         let keys: Vec<_> = c.draws.iter().filter(|d| d.image == Some(Image::KeyboardIcon)).collect();
@@ -1269,6 +1354,7 @@ mod tests {
                 frame_t: 0x1000,
                 dialogue: Some(d),
                 al_bhed: None,
+                number: None,
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             // The face pass's glyph quads: their left edges and tops.

@@ -438,14 +438,9 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
             let Some(entry) = g.windows[w].number else {
                 return Err(format!("number {{10:{arg:02x}}}: the window has no number entry record"));
             };
-            let (text, capped) = number_text(entry.value, u32::from(arg - 0x4f));
-            if capped != entry.value {
-                log::error!(
-                    "GAP: number {{10:{arg:02x}}}: the original writes the capped number {capped} back over {}",
-                    entry.value
-                );
-            }
-            Ok(text)
+            // The capped number goes back into the entry where the text is counted or drawn
+            // (`write_back_numbers`).
+            Ok(number_text(entry.value, u32::from(arg - 0x4f)).0)
         }
         0x10 if (0x58..0x60).contains(&arg) => Ok(Vec::new()),
         0x13 if n <= 0x13 => {
@@ -646,8 +641,22 @@ fn expand(
     from: usize,
     end: usize,
 ) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+    let (out, macros, _) = expand_marked(g, image, w, bytes, from, end);
+    (out, macros)
+}
+
+/// [`expand`], and where each number entry's digits ({10:50–57}) start in the result.
+#[allow(clippy::type_complexity)]
+fn expand_marked(
+    g: &FieldState,
+    image: &[u8],
+    w: usize,
+    bytes: &[u8],
+    from: usize,
+    end: usize,
+) -> (Vec<u8>, Vec<std::ops::Range<usize>>, Vec<usize>) {
     let mut at = from;
-    let (mut out, mut macros) = (Vec::new(), Vec::new());
+    let (mut out, mut macros, mut numbers) = (Vec::new(), Vec::new(), Vec::new());
     while at < end {
         let len = step_len(&bytes[at..]).max(1).min(end - at);
         // Macros, and the number entry's digits {10:50–57} (8dea40 draws them as a macro, TODrawChangeMacro2).
@@ -657,13 +666,98 @@ fn expand(
                 let start = out.len();
                 out.extend(text);
                 macros.push(start..out.len());
+                if number {
+                    numbers.push(start);
+                }
             }
         } else {
             out.extend_from_slice(&bytes[at..at + len]);
         }
         at += len;
     }
-    (out, macros)
+    (out, macros, numbers)
+}
+
+/// The formatter's {10:50+n} writes the number it formats, capped at n + 1 digits (TOIntToMes mode 1), back
+/// into the entry (+0xc, 8b6660). Its callers that do so walk `bytes[from..end]`: the page count (8b80b0) and the
+/// generic text draw (8dea40, through TODrawChangeMacro2); the size measure (_TOGetMessageWH) and the choice
+/// layout (8b9a60) format it without writing back, and the dialogue layouts' draw (8dee00) has no {10:5x} case.
+fn write_back_numbers(g: &mut FieldState, w: usize, bytes: &[u8], from: usize, end: usize) {
+    let Some(entry) = g.windows[w].number.as_mut() else { return };
+    let mut at = from;
+    while at < end.min(bytes.len()) {
+        if bytes[at] == 0x10
+            && let Some(&arg @ 0x50..0x58) = bytes.get(at + 1)
+        {
+            entry.value = number_text(entry.value, u32::from(arg - 0x4f)).1;
+        }
+        at += step_len(&bytes[at..]).max(1);
+    }
+}
+
+/// The generic text draw's walk (8dea40) over the page: while any glyph is shown it goes on, element by element,
+/// until as many are drawn as shown, so a {10:50+n} is formatted (and its number written back) once the glyphs
+/// before it are drawn.
+fn draw_write_back(g: &mut FieldState, w: usize, image: &[u8]) {
+    let t = &g.windows[w].to.text;
+    if g.windows[w].number.is_none() || !t.on || is_dialogue(t.kind) || t.shown <= 0 {
+        return;
+    }
+    let bytes = bytes_of(g, w);
+    let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
+    let (mut at, shown, mut drawn) = (t.start.min(end), t.shown, 0);
+    while at < end {
+        let len = step_len(&bytes[at..]).max(1).min(end - at);
+        let macro_len = |code, arg| macro_text(g, image, w, code, arg).ok().map(|text| text_len(&text));
+        drawn += count_to(&bytes[..at + len], at, 0, &macro_len).1;
+        write_back_numbers(g, w, &bytes, at, at + len);
+        at += len;
+        if drawn >= shown {
+            break;
+        }
+    }
+}
+
+/// The number entry's digit box (8b5fb0, drawn under the text when the window's entry kind +0x1c is 2): where
+/// the digits start in the page drawn, the digits (TOIntToMes(+0xc, +5 digits, mode 1)) and the digit picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumberCursor {
+    pub at: usize,
+    pub digits: Vec<u8>,
+    pub cursor: usize,
+}
+
+/// The number entry's box of window `w` this frame: TODrawMessage (8b5dc0) draws it while the text has choices
+/// (+0x1e) and the frame is shown (906c20 = 2), and 8b5fb0 only while the entry runs (+1 = 1). The record's place
+/// is the last {10:50+n} the layout (8b9a60 → 8b8880) went through.
+pub fn number_cursor(g: &FieldState, image: &[u8], w: usize) -> Option<NumberCursor> {
+    let win = &g.windows[w];
+    let entry = win.number?;
+    if !win.to.text.choices || win.to.frame.state != 2 || entry.state != 1 {
+        return None;
+    }
+    let bytes = bytes_of(g, w);
+    let t = &win.to.text;
+    let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
+    let (_, _, numbers) = expand_marked(g, image, w, &bytes, t.start.min(end), end);
+    let at = *numbers.last()?;
+    let digits = number_text(entry.value, u32::try_from(entry.digits).unwrap_or(0)).0;
+    Some(NumberCursor { at, digits, cursor: usize::try_from(entry.cursor).unwrap_or(0) })
+}
+
+/// 8b5fb0's start: once the page is shown (+0x2c = 2) an entry not yet running (+1 = 0) runs (1). Called where
+/// TODrawMessage calls it: the text has choices and the frame is shown.
+fn start_number_entry(g: &mut FieldState, w: usize) {
+    let to = &g.windows[w].to;
+    let (choices, frame_shown, page_shown) = (to.text.choices, to.frame.state == 2, to.text.phase == 2);
+    if let Some(e) = g.windows[w].number.as_mut()
+        && choices
+        && frame_shown
+        && page_shown
+        && e.state == 0
+    {
+        e.state = 1;
+    }
 }
 
 /// The whole message of window `w` with its macros as their texts (what the size handlers measure).
@@ -729,6 +823,14 @@ fn new_page(g: &mut FieldState, w: usize, image: &[u8]) {
         }
     };
     let (end, count) = page(&bytes, start, &macro_len);
+    write_back_numbers(g, w, &bytes, start, end.unwrap_or(bytes.len()));
+    let macro_len = |code, arg| match macro_text(g, image, w, code, arg) {
+        Ok(text) => Some(text_len(&text)),
+        Err(e) => {
+            log::error!("GAP: message {e}");
+            None
+        }
+    };
     let t = &g.windows[w].to.text;
     let dialogue = is_dialogue(t.kind).then(|| {
         let (_, name_count) = count_to(&bytes, start, 3, &macro_len);
@@ -1083,6 +1185,10 @@ pub fn step(g: &mut FieldState, held: u32, image: &[u8]) {
         if g.windows[w].to.active {
             input(g, w, image);
         }
+        // What the window's draw (TODrawMessage 8b5dc0) changes: the number entry's start (8b5fb0) and the
+        // number the text draw writes back.
+        start_number_entry(g, w);
+        draw_write_back(g, w, image);
     }
 }
 
@@ -1148,8 +1254,7 @@ fn input(g: &mut FieldState, w: usize, image: &[u8]) {
         return;
     }
     if let Some(e) = g.windows[w].number.as_mut() {
-        // The number entry.
-        log::error!("GAP: the number entry's cursor (the digit picked) is not drawn (untraced)");
+        // The number entry (8b62b0); its digit box is drawn by the message window's draw (`number_cursor`).
         e.step(repeat, pressed);
         g.windows[w].to.choice.state = e.state;
         return;
@@ -1391,6 +1496,64 @@ mod tests {
         assert_eq!(page(&bytes, 0, &len), (Some(3), 3));
         // Drawn as their text, as a macro.
         assert_eq!(expand(&g, &[], 0, &bytes, 0, 3), (b"42a".to_vec(), vec![0..2]));
+    }
+
+    /// A window showing "{10:51} gil" with a two-digit entry holding `value`, its page shown and its frame up.
+    fn number_window(value: i32) -> FieldState {
+        let mut g = FieldState::default();
+        g.messages.push(crate::field::Message { bytes: vec![0x10, 0x51, b'g', 0], ..Default::default() });
+        let win = &mut g.windows[0];
+        win.message = Some(0);
+        win.number = Some(crate::field::NumberEntry::new(1, 0, value, 2));
+        let t = &mut win.to.text;
+        (t.on, t.choices, t.phase, t.start, t.end, t.shown) = (true, true, 2, 0, Some(3), 3);
+        win.to.frame.state = 2;
+        g
+    }
+
+    #[test]
+    fn number_entry_writes_the_capped_number_back() {
+        // 8b80b0 / 8dea40 through the formatter: 1234 at two digits is 99 from then on.
+        let mut g = number_window(1234);
+        let bytes = bytes_of(&g, 0);
+        write_back_numbers(&mut g, 0, &bytes, 0, 3);
+        assert_eq!(g.windows[0].number.unwrap().value, 99);
+        // Negative: 0. The start (+0x10) is kept, so cancel brings the uncapped number back.
+        let mut g = number_window(-5);
+        draw_write_back(&mut g, 0, &[]);
+        assert_eq!(g.windows[0].number.unwrap().value, 0);
+        assert_eq!(g.windows[0].number.unwrap().start, -5);
+        // The draw stops once as many glyphs are drawn as shown: with none shown it formats nothing.
+        let mut g = number_window(1234);
+        g.windows[0].to.text.shown = 0;
+        draw_write_back(&mut g, 0, &[]);
+        assert_eq!(g.windows[0].number.unwrap().value, 1234);
+        // The dialogue layouts' draw (8dee00) has no {10:5x} case.
+        let mut g = number_window(1234);
+        g.windows[0].to.text.kind = 2;
+        draw_write_back(&mut g, 0, &[]);
+        assert_eq!(g.windows[0].number.unwrap().value, 1234);
+    }
+
+    #[test]
+    fn number_entry_box_while_it_runs() {
+        let mut g = number_window(42);
+        // Not running yet (+1 = 0): no box; the draw starts it once the page is shown.
+        assert_eq!(number_cursor(&g, &[], 0), None);
+        start_number_entry(&mut g, 0);
+        assert_eq!(g.windows[0].number.unwrap().state, 1);
+        assert_eq!(
+            number_cursor(&g, &[], 0),
+            Some(NumberCursor { at: 0, digits: b"42".to_vec(), cursor: 1 })
+        );
+        // Confirmed (2): gone.
+        g.windows[0].number.as_mut().unwrap().state = 2;
+        assert_eq!(number_cursor(&g, &[], 0), None);
+        // A page not shown yet does not start it.
+        let mut g = number_window(42);
+        g.windows[0].to.text.phase = 1;
+        start_number_entry(&mut g, 0);
+        assert_eq!(g.windows[0].number.unwrap().state, 0);
     }
 
     #[test]
