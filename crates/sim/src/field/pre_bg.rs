@@ -46,9 +46,9 @@ pub struct Layer {
     pub frames: Vec<[u8; 4]>,
     /// The frame of the layer's texture (+0xa0 → +0x3c), when it has one.
     pub texture_frame: Option<u32>,
-    /// The palette texture's width (+0xbc → +0x30) and frame (+0x3c).
-    pub palette_width: u32,
-    pub palette_frame: u32,
+    // (The palette texture +0xbc's frame, its width − 1, which the palette cycle sets each frame (929b60 →
+    // 92d670), only picks the image the PS2 GS upload takes (92d230 / 92d5a0, sent by the empty sceDmaSend):
+    // rcbgSceneProcLayer 920b00 hands the remaster only the +0xa0 texture's frame. Not kept.)
 }
 
 impl Layer {
@@ -60,13 +60,7 @@ impl Layer {
 
     /// The defaults.
     fn new() -> Layer {
-        let mut l = Layer {
-            b: vec![0; LAYER],
-            frames: Vec::new(),
-            texture_frame: None,
-            palette_width: 0,
-            palette_frame: 0,
-        };
+        let mut l = Layer { b: vec![0; LAYER], frames: Vec::new(), texture_frame: None };
         l.set_u32(0x90 + 0x14, 0x100);
         l.set_f32(0x48, 1.0);
         l.set_f32(0x44, 1.0);
@@ -130,8 +124,8 @@ impl Layer {
         Some(entry)
     }
 
-    /// The palette cycle's counters (the palette copies themselves are PS2 memory and not kept) and the
-    /// palette texture's frame (its width − 1).
+    /// The palette cycle's counters (929b60: modes 1 and 2 without bit 0; the palette copies themselves and the
+    /// palette texture's frame are PS2 memory and not kept).
     fn cycle_palette(&mut self) {
         let mode = self.u8(0xb0 + 10);
         if self.u8(0xb0) & 1 == 0 && (mode == 1 || mode == 2) {
@@ -146,7 +140,6 @@ impl Layer {
                 self.set_i16(0xb4, 0);
             }
         }
-        self.palette_frame = self.palette_width.wrapping_sub(1);
     }
 
     /// The scale and centre moves; the scale is passed on to the remaster (layer, width, height, x, y).
@@ -694,8 +687,7 @@ fn load_layers(s: &mut Scene, r: &mut Parse<'_>) {
             l.b[0xbb] = b[1];
         }
         r.skip(0xe);
-        l.palette_width = texture(r);
-        l.palette_frame = u32::MAX;
+        texture(r);
         // The centres.
         let w = (f64::from(l.i32(4) as f32) * 0.5) as f32;
         let h = (f64::from(l.i32(8) as f32) * 0.5) as f32;
