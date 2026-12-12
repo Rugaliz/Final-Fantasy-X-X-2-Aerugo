@@ -467,6 +467,18 @@ pub struct ShapeDraw {
     pub age: u32,
 }
 
+/// An effect's specular slot as it asks for it (0xe24 = 642e00 → 6c5b80 and the like): the body, the slot's mode,
+/// its texture's packet words (the lookup's, 645450) and its parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecularDraw {
+    pub body: usize,
+    pub mode: u8,
+    pub texture: [u32; 2],
+    pub matrix: crate::chr::elements::Mat,
+    pub vector2: [f32; 4],
+    pub vector1: [f32; 4],
+}
+
 /// A sprite a driver keeps and draws itself through the engine's shape entries (effect 688's rising sprites):
 /// one frame of a shape, the entry keyed by the sprite's index in its pool and the shape, drawn with the
 /// magic's own flag up.
@@ -630,6 +642,8 @@ pub enum RenderCall {
     },
     /// op_zbuf_clear's draw: the depth cleared to this value at this point of the effects' draws.
     DepthClear(f32),
+    /// A body's specular slot set at this point of the effects' draws (its texture still to be found).
+    Specular(Box<SpecularDraw>),
     Model(Box<ModelDraw>),
     Distort(Box<DistortDraw>),
     ShapeDistort(Box<ShapeDistortDraw>),

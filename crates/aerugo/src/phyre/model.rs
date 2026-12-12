@@ -270,7 +270,7 @@ fn material_value(m: &Material, name: &str) -> Option<Value> {
 /// Material parameters the engine writes at run time (the texture animation managers, the shadow manager):
 /// texture parameters by name (`None`: the engine's empty texture; a render target for the shadow maps) and
 /// sampler parameters by name.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Overrides {
     pub textures: Vec<(&'static str, Option<ImageRef>)>,
     pub samplers: Vec<(&'static str, SamplerState)>,

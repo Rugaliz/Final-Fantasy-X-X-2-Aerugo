@@ -254,6 +254,7 @@ pub fn mesh(d: &WaveDraw, s: &Scene) -> Mesh {
         depth: Depth::Unsorted,
         finals: false,
         flash: None,
+        specular: None,
         segments: vec![seg],
         dim,
         z_correction: None,

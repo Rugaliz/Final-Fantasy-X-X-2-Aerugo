@@ -220,6 +220,7 @@ impl ModelBrowser {
                 parts_alpha: &[],
                 hsv_pass: false,
                 hsv_scale: None,
+                body: None,
                 path,
                 world: Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
                 parts: Vec::new(),

@@ -96,6 +96,8 @@ pub struct ActorDraw<'a> {
     /// (none: the materials' own).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
+    /// Its key among the frame's bodies (what an effect's specular slot names; none: no slot can name it).
+    pub body: Option<usize>,
 }
 
 /// A casting character's values for the shadow manager: its body (the grid key), model name and id, the
@@ -235,6 +237,10 @@ const ANIMATION_SAMPLER: SamplerState = SamplerState {
     border: [0; 4],
     flags: 0,
 };
+
+/// The scene's linear sampler (getLinearSampler(1), 65e050: PhyreScene +0xfaa8, made by 657a50 with minFilter 5,
+/// magFilter 1 and wrap 1 on all three axes: repeat).
+const LINEAR_SAMPLER: SamplerState = SamplerState { wrap: [1, 1, 1], ..ANIMATION_SAMPLER };
 
 /// A face material's `layer1` … `layer6`: 1 for the layers the stack fills, else 0.
 fn layer_value(name: &str, filled: usize) -> Option<Value> {
@@ -1087,6 +1093,11 @@ impl FieldRenderer {
         let apart = post.is_some_and(|p| p.characters_after_blur);
         // The Z pre-pass's draws (651070), in the characters' order.
         let mut z_pre_ops: Vec<GameOp> = Vec::new();
+        // The effects' specular slots (VFX draw event 4, renderCorrespondSpecular 6c59c0): their bodies' draws in
+        // the slots' passes, by the place of each slot's event among the effects.
+        let specular_slots: Vec<(usize, &aerugo_sim::ppp::vfx::Specular)> =
+            objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.specular.as_deref()?))).collect();
+        let mut specular_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -1255,6 +1266,65 @@ impl FieldRenderer {
                         &overrides,
                         &mut missing,
                     );
+                    for &(at, slot) in specular_slots.iter().filter(|(_, s)| Some(s.body) == a.body) {
+                        let pass = slot.pass();
+                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                            .is_some_and(|c| {
+                                self.programs.has_pass(vfs, &c, pass, 3, 0)
+                                    || self.programs.has_pass(vfs, &c, pass, 0, 0)
+                            });
+                        specular_ops.entry(at).or_default();
+                        if !has {
+                            continue;
+                        }
+                        // Modes 3, 4 and 5 set the slot's parameters first (6c5ec0): its texture on
+                        // SpecularMapSampler and SpecularMapSamplerState, both with the scene's linear sampler
+                        // (getLinearSampler(1) 65e050: +0xfaa8), SpecularUvOffset (0, 0), Specular_SpecialMat1,
+                        // Specular_SpecialVector1 / 2 and Specular_SpecialFloat1 1.
+                        let mut slot_overrides = overrides.clone();
+                        let parameters = matches!(slot.mode, 3..=5);
+                        if parameters {
+                            let texture = runtime_texture(&mut self.swaps, vfs, renderer, &slot.file);
+                            slot_overrides
+                                .textures
+                                .push(("SpecularMapSampler", texture.map(ImageRef::Texture)));
+                            slot_overrides.samplers.push(("SpecularMapSamplerState", LINEAR_SAMPLER));
+                        }
+                        let slot_values = |name: &str| {
+                            parameters
+                                .then(|| match name {
+                                    "SpecularUvOffset" => Some(Value::Floats(vec![0.0, 0.0])),
+                                    "Specular_SpecialMat1" => {
+                                        Some(Value::Matrix(Mat4::from_cols_array(&slot.matrix)))
+                                    }
+                                    "Specular_SpecialVector1" => Some(Value::Floats(slot.vector1.to_vec())),
+                                    "Specular_SpecialVector2" => Some(Value::Floats(slot.vector2.to_vec())),
+                                    "Specular_SpecialFloat1" => Some(Value::Floats(vec![1.0])),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .or_else(|| values(name))
+                        };
+                        let slot_draws = segment_draws(
+                            vfs,
+                            renderer,
+                            &mut self.programs,
+                            model,
+                            mesh,
+                            seg,
+                            pass,
+                            3,
+                            &slot_values,
+                            anisotropy,
+                            viewport,
+                            &slot_overrides,
+                            &mut missing,
+                        );
+                        specular_ops
+                            .entry(at)
+                            .or_default()
+                            .extend(slot_draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                    }
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                     if z_pre
                         && aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
@@ -1718,6 +1788,7 @@ impl FieldRenderer {
             &mut self.programs,
             objects.vfx,
             objects.vfx_sort,
+            &mut specular_ops,
             frame_copy,
             scene,
             viewport,

@@ -151,6 +151,7 @@ impl Flash {
             depth: Depth::Unsorted,
             finals,
             flash: Some(self),
+            specular: None,
             segments: Vec::new(),
             dim: false,
             z_correction: None,
@@ -158,6 +159,49 @@ impl Flash {
             distortion: None,
             life: 0,
             motion: Motion::Vertices,
+        }
+    }
+}
+
+/// A specular slot of the remaster's SpecularMapParamsManager (DAT cdec1c; one of four, set by an effect each
+/// frame and freed at the frame's end, 6c5850): the body whose render instance it names, drawn in the slot's pass
+/// with its texture and parameters by VFX draw event 4 (6c56f0 → processVFXDrawEvent 666e40 →
+/// renderCorrespondSpecular 6c59c0) among the unsorted effects, where the effect set it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Specular {
+    /// The body's key among the frame's bodies.
+    pub body: usize,
+    /// The slot's mode (+0x5a0): 0 SpecularPass_nolight, 1 SpecularPass, 2 SpecularPass_nolight_kohno1,
+    /// 3 SpecularPass_nolight_akaza2, 4 SpecularPass_nolight_akaza1, 5 SpecularPass_akaza.
+    pub mode: u8,
+    /// The slot's texture as the effects' lookup found it (graphicVFXIsTextureWithBpLoaded).
+    pub file: std::sync::Arc<str>,
+    /// Specular_SpecialMat1 (+0x100), Specular_SpecialVector2 (+0x140), Specular_SpecialVector1 (+0x150).
+    pub matrix: Mat,
+    pub vector2: [f32; 4],
+    pub vector1: [f32; 4],
+}
+
+impl Specular {
+    /// The pass a slot's mode picks (6c59c0's switch).
+    pub fn pass(&self) -> &'static str {
+        match self.mode {
+            0 => "SpecularPass_nolight",
+            1 => "SpecularPass",
+            2 => "SpecularPass_nolight_kohno1",
+            3 => "SpecularPass_nolight_akaza2",
+            4 => "SpecularPass_nolight_akaza1",
+            _ => "SpecularPass_akaza",
+        }
+    }
+
+    /// Its place among the frame's effects: with the unsorted ones (graphicVFXAddScreenFadeEvent 656940 at the
+    /// unsorted count).
+    pub fn mesh(self, finals: bool) -> Mesh {
+        Mesh {
+            flash: None,
+            specular: Some(Box::new(self)),
+            ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(finals)
         }
     }
 }
@@ -181,6 +225,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         depth: Depth::Unsorted,
         finals: false,
         flash: None,
+        specular: None,
         segments: vec![segment],
         dim: false,
         z_correction: None,
@@ -216,6 +261,8 @@ pub struct Mesh {
     pub distortion: Option<Distortion>,
     /// Not a mesh: the whole frame as it stands here takes a colour.
     pub flash: Option<Flash>,
+    /// Not a mesh: a body's specular slot drawn here (VFX draw event 4).
+    pub specular: Option<Box<Specular>>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
@@ -866,6 +913,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         depth,
         finals: false,
         flash: None,
+        specular: None,
         segments: Vec::new(),
         dim,
         z_correction: None,
@@ -1232,6 +1280,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             depth,
             finals: false,
             flash: None,
+            specular: None,
             dim,
             z_correction,
             camera_fadeout: None,
@@ -1375,6 +1424,7 @@ pub fn shape_field(
         depth,
         finals: false,
         flash: None,
+        specular: None,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -1411,6 +1461,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         depth: Depth::Unsorted,
         finals: false,
         flash: None,
+        specular: None,
         segments,
         dim: false,
         z_correction: None,
@@ -1826,6 +1877,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         depth: Depth::At(depth),
         finals: false,
         flash: None,
+        specular: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,
