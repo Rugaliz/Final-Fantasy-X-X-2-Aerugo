@@ -377,6 +377,9 @@ impl EtHooks<'_, '_, '_> {
 }
 
 impl crate::et::Hooks for EtHooks<'_, '_, '_> {
+    fn release_render(&mut self, call: super::RenderCall) {
+        self.effect.render.push(call);
+    }
     fn bind_group(&mut self, m: &mut Space, obj: u32) {
         self.lists(m, obj);
         let group = m.u32(obj + 0xd0);
@@ -859,8 +862,11 @@ impl Effect {
     pub fn draw(&mut self, h: &mut Host) -> Signals {
         if let Some(mut et) = self.et.take() {
             // 10001190: the view matrices (7c0070 / 7bba50 on DAT 113fcd0 / 113fd10), the draw list
-            // (opu_main_host(1, 1)), the draw (opp_main(1)).
-            self.render.clear();
+            // (opu_main_host(1, 1)), the draw (opp_main(1)). (The run's releases of ended objects' render data
+            // stay for this frame's draws.)
+            self.render.retain(|c| {
+                matches!(c, super::RenderCall::Release { .. } | super::RenderCall::Destroy { .. })
+            });
             if et.instance != 0 {
                 // The texture cue's uploads and the view / screen matrices are instance 0's draw step's (800670,
                 // before the effects' draws).

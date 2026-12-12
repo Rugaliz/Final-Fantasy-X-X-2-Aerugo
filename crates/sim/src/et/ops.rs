@@ -5342,8 +5342,8 @@ pub(super) fn copy_object(m: &mut Space, head: u32, new: u32, parent: u32) {
 }
 
 /// opus_prog_off (8014c0): object `index` out of the draw, run or third list; its threads cleared, its kind's
-/// memory (+0xbc) let go (kind 3 by the overlay's part kill, else the op heap's block; the remaster's render
-/// data releases are the renderer's), the header's live count one less.
+/// memory (+0xbc) let go (kind 3 by the overlay's part kill, else the op heap's block), the remaster's render
+/// data of it let go, the header's live count one less.
 pub(super) fn prog_off(m: &mut Space, hooks: &mut dyn Hooks, head: u32, index: u16) {
     let found = [header::DRAW_LIST, header::RUN_LIST, header::LIST_C].into_iter().find_map(|list| {
         let mut at = m.u32(head + list);
@@ -5372,17 +5372,46 @@ pub(super) fn prog_off(m: &mut Space, hooks: &mut dyn Hooks, head: u32, index: u
     for k in 0..4 {
         m.set_u32(obj + k * 4, 0);
     }
-    if m.u32(obj + 0xbc) != 0 {
-        if m.u8(obj + 0xbb) == 3 {
+    // The remaster's render data of the object let go (InitVFXRenderDataShp 645280 by its kind, +0xbb): a
+    // trail's (kind 5: instance (its block, 0)), the models' (kinds 10 and 0x11: (k, object) for the block's
+    // count at +4), the sprite list's (kind 9: (0, sprite) of each sprite of +0xa8), a kind-0x10 thread's
+    // lines ((k, object) for its count +0x17), a sprite's (kinds 1 and 2: (0, object)), and the wave's
+    // ((0x15, object)).
+    use crate::ppp::RenderCall;
+    let (kind, data) = (m.u8(obj + 0xbb), m.u32(obj + 0xbc));
+    if data != 0 {
+        if kind == 3 {
             hooks.kill_part(m, obj);
         } else {
+            match kind {
+                5 => hooks.release_render(RenderCall::Destroy { object: data, ref_index: 0 }),
+                10 | 0x11 => {
+                    for k in 0..u32::from(m.u16(data + 4)) {
+                        hooks.release_render(RenderCall::Destroy { object: obj, ref_index: k });
+                    }
+                }
+                9 => {
+                    let list = m.u32(obj + 0xa8);
+                    for k in 0..u32::from(m.u16(list)) {
+                        hooks.release_render(RenderCall::Release { object: list + 0x20 + k * 0x50 });
+                    }
+                }
+                _ => {}
+            }
             let heap = m.u32(head + 0xa8);
-            let p = m.u32(obj + 0xbc);
-            op_free(m, heap, p);
+            op_free(m, heap, data);
         }
         m.set_u32(obj + 0xbc, 0);
     }
-    log::trace!("ET: object {index}'s render data (InitVFXRenderDataShp) is the renderer's");
+    if m.u8(obj + 0x16) == 0x10 {
+        for k in 0..u32::from(m.u8(obj + 0x17)) {
+            hooks.release_render(RenderCall::Destroy { object: obj, ref_index: k });
+        }
+    }
+    if matches!(kind, 1 | 2) {
+        hooks.release_render(RenderCall::Release { object: obj });
+    }
+    hooks.release_render(RenderCall::Destroy { object: obj, ref_index: 0x15 });
     let c = m.u16(head + 0x38);
     m.set_u16(head + 0x38, c.wrapping_sub(1));
 }

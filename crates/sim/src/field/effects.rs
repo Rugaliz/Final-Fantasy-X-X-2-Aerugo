@@ -111,6 +111,11 @@ impl ShapeEntries {
                         .retain(|k, _| !matches!(k, ShapeKey::Program { object: o, .. } if o == object));
                     continue;
                 }
+                RenderCall::Release { object } => {
+                    self.lives.retain(|k, _| !matches!(k, ShapeKey::Sprite { index, .. } if index == object));
+                    self.lives.remove(&ShapeKey::Program { object: *object, ref_index: 0 });
+                    continue;
+                }
                 _ => continue,
             };
             if vfx.len() > before {
@@ -243,6 +248,13 @@ impl ShapeEntries {
             }
             RenderCall::SpriteRelease { index, shape } => {
                 self.shapes.remove(&ShapeKey::Sprite { index: *index, shape: *shape });
+                return;
+            }
+            RenderCall::Release { object } => {
+                self.shapes.retain(|k, _| !matches!(k, ShapeKey::Sprite { index, .. } if index == object));
+                self.shapes.remove(&ShapeKey::Program { object: *object, ref_index: 0 });
+                self.models.remove(&(*object, 0));
+                self.threads.remove(&(*object, 0));
                 return;
             }
             _ => return,

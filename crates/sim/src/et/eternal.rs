@@ -184,6 +184,9 @@ impl Hooks for EternalHooks<'_, '_, '_> {
     fn own_ops(&self) -> bool {
         false
     }
+    fn release_render(&mut self, call: RenderCall) {
+        self.render.push(call);
+    }
     fn bind_group(&mut self, m: &mut Space, obj: u32) {
         // op_part_fp_init (800700).
         let group = m.u32(obj + 0xd0);

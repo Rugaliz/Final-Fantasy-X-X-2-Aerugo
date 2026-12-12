@@ -596,6 +596,11 @@ impl F32Bits for f64 {
 pub enum RenderCall {
     /// The scene's accumulation setting (pppKeAcmCic: (0, 1)).
     Accumulation(u32, u32),
+    /// The render data of instance (0, object) let go (InitVFXRenderDataShp 645280): what the renderer keeps for
+    /// the sprites drawn under this object and for its entry 0.
+    Release {
+        object: u32,
+    },
     /// op_zbuf_clear's draw: the depth cleared to this value at this point of the effects' draws.
     DepthClear(f32),
     Model(Box<ModelDraw>),

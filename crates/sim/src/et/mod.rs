@@ -46,6 +46,9 @@ pub trait Hooks {
     fn run_part(&mut self, m: &mut Space, obj: u32, mats: &PartMatrices) -> bool;
     /// +0x54 (10001560): the object's part freed (kind 3 with a part).
     fn kill_part(&mut self, m: &mut Space, obj: u32);
+    /// The renderer's data of an object let go (opus_prog_off's InitVFXRenderDataShp calls): the call joins the
+    /// instance's draws.
+    fn release_render(&mut self, call: crate::ppp::RenderCall);
     /// +0x60 (10001630): the particle environment over the instance's pool (header +0xa0, size +0xa4), unless
     /// a group's lists are set.
     fn init_env(&mut self, m: &mut Space, header: u32);
@@ -77,6 +80,8 @@ impl Hooks for NoHooks {
     fn kill_part(&mut self, _: &mut Space, _: u32) {
         log::error!("GAP: ET hook +0x54 (part kill) without an overlay");
     }
+    /// (An instance without an overlay has no draw list to say it in.)
+    fn release_render(&mut self, _: crate::ppp::RenderCall) {}
     fn init_env(&mut self, _: &mut Space, _: u32) {
         log::error!("GAP: ET hook +0x60 (environment) without an overlay");
     }
