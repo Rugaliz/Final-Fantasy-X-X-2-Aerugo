@@ -171,6 +171,8 @@ pub fn read(b: &mut Battle, slot: usize, effect: u32) {
     let magic = if effect == 0x2c7 { 0x296 } else { effect };
     b.programs[slot] = None;
     b.magic_file = Some(magic as i32);
+    // MagicFile_Load (9da430) first: magic 0x92 starts its camera count (DAT c494c8 = 0), any other ends it.
+    b.magic_stop_count = if magic == 0x92 { 0 } else { -1 };
     // MagicFile_Load (9da430) takes the kept module back (the same id) or unloads it first.
     if b.magic_kept && b.magic_kept_file != Some(magic as i32) {
         magic_unloaded(b);

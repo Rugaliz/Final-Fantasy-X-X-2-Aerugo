@@ -441,6 +441,15 @@ pub struct Battle {
     /// handles, the battle control's camera worker (system_01's header +0x18) and the magic file playing.
     pub cam: crate::event_camera::CamMem,
     pub cam_slots: Vec<u32>,
+    /// The machine workers' bind kinds (worker +0xaa: 0002 sets 2, the only binding native the battle scripts
+    /// call; its 019d(0) reads it back).
+    pub worker_binds: Vec<u8>,
+    /// Magic 0x92's camera count (DAT c494c8: MagicFile_Load 9da430 sets 0 for magic 0x92, else −1; the eye's
+    /// second stop, 6016, sets the coin and ends it) and its coin (DAT 12fb7e0: 6080 takes it, 701e drops it in
+    /// battles 0x235, 0x236 and 0x238). The game's globals: taken from the field's at the set-up, given back at
+    /// the end.
+    pub magic_stop_count: i32,
+    pub magic_coin: bool,
     pub camera_worker: u16,
     pub magic_file: Option<i32>,
     /// A magic module stopped this frame and kept for deletion (DAT c64cb0: MagicFile_Cleanup 9da2d0); the main

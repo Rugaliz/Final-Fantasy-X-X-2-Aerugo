@@ -3064,8 +3064,9 @@ fn message_read(b: &Battle, window: usize) -> bool {
 
 pub fn register(n: &mut Natives<Battle>) {
     super::script_calls::register(n);
-    // 701e(a, b): how many slots both target expressions name (a remaster rule for magic 0x92 on three maps
-    // clears DAT 12fb7e0 when none; that flag is not kept here).
+    // 701e(a, b) (7a6870): how many slots both target expressions name (slots 0..0x1e). None of them with magic
+    // 0x92 playing (MagicFile_GetMagicId 9da3b0) and its coin set in battle 0x02350000, 0x02360000 or 0x02380000
+    // (782970): the coin is dropped (DAT 12fb7e0 = 0).
     n.register(
         0x701e,
         call(|b, c| {
@@ -3074,8 +3075,13 @@ pub fn register(n: &mut Natives<Battle>) {
             let slot = own_slot(b, c);
             let (m1, m2) = (select(b, slot, first, false, true), select(b, slot, second, false, true));
             let n = (m1 & m2 & 0x7fff_ffff).count_ones() as i32;
-            if b.magic_file == Some(0x92) && n == 0 {
-                log::trace!("battle: 701e's remaster rule for magic 0x92 (DAT 12fb7e0) is not kept");
+            let label = u32::from(b.area_id) << 16 | u32::from(b.encounter.battle.formation_id);
+            if b.magic_file == Some(0x92)
+                && b.magic_coin
+                && n == 0
+                && matches!(label, 0x0235_0000 | 0x0236_0000 | 0x0238_0000)
+            {
+                b.magic_coin = false;
             }
             Value::Int(n)
         }),
@@ -3395,9 +3401,11 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
-    // 0002(slot, record, _): the worker becomes a camera: for slot < 4 with no handle yet, a camera handle
-    // (kind 5, slot — 1 for slot 0 on the camera worker —, record). Its binding and worker flags (bind kind 2,
-    // flags2 bit 4, flags bits 13–14) are the battle machine's worker record's, not kept here. Returns 0.
+    // 0002(slot, record, _) (85e920): the worker becomes a camera. 019d(0) first (85ca00): a worker bound to a
+    // camera before lets its handle go (MsBindOffCamera 7ba9c0); bind kind 2 (+0xaa; the bind id +0xa8 = slot
+    // is read only by a kind-1 unbind, never in a battle); for slot < 4 with no handle, a camera handle (7ba9a0
+    // → MsBindCamera: kind 5, slot — 1 for slot 0 on the camera worker —, record). The flags it sets (+0x36 bit 4 = slot is 1; kinds 2, 3, 5, 6: +0x34 bits
+    // 13–14 = 2) are read only by the debug displays 87ae60 / 87d820 (no caller): not kept. Returns 0.
     n.register(
         0x0002,
         call(|b, c| {
@@ -3406,14 +3414,22 @@ pub fn register(n: &mut Natives<Battle>) {
             let slot = c.stack.pop_int();
             let w = c.worker;
             use crate::field::cam_natives::CamHost;
+            if b.worker_binds.len() <= w {
+                b.worker_binds.resize(w + 1, 0);
+            }
+            if b.worker_binds[w] == 2 {
+                let h = b.cam_slot(w);
+                if h != 0 {
+                    b.cam.bind_off(h);
+                    b.set_cam_slot(w, 0);
+                }
+            }
+            b.worker_binds[w] = 2;
             if (slot as u32) < 4 && b.cam_slot(w) == 0 {
                 let s = if slot == 0 && w as u16 == b.camera_worker { 1 } else { slot as u32 };
                 let h = b.cam.get_handle(5, s, record as u32);
                 b.set_cam_slot(w, h);
             }
-            log::trace!(
-                "battle: 0002's worker binding and flags for worker {w} are the machine's (not kept)"
-            );
             Value::Int(0)
         }),
     );

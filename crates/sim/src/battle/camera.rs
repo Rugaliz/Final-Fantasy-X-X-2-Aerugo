@@ -105,6 +105,25 @@ impl CamHost for Battle {
     fn blur(&mut self, v: i16) {
         log::trace!("battle: the screen blur {v} (607d) is not shown in battle");
     }
+    /// 6016 (7b9b40): with magic 0x92 playing and its count on, the eye's second stop sets the coin (DAT 12fb7e0)
+    /// and ends the count (DAT c494c8 = −1).
+    fn eye_stopped(&mut self) {
+        if self.magic_file == Some(0x92) && self.magic_stop_count >= 0 {
+            self.magic_stop_count += 1;
+            if self.magic_stop_count == 2 {
+                self.magic_coin = true;
+                self.magic_stop_count = -1;
+            }
+        }
+    }
+    /// 6080 (7b89a0): with magic 0x92 playing, the coin is taken once set.
+    fn take_coin(&mut self) -> bool {
+        if self.magic_file != Some(0x92) || !self.magic_coin {
+            return false;
+        }
+        self.magic_coin = false;
+        true
+    }
 }
 
 /// 7921c0 (each battle frame, with the camera island the battle's): when the effect switch (DAT a8fc) changed
