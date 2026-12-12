@@ -14,6 +14,8 @@ struct Bridge<'a> {
     once: Vec<u8>,
     /// Where bound map parts go: the binding's kind and id, the facing and the place.
     binds: Vec<(u8, u16, [f32; 4], [f32; 4])>,
+    /// Camera points (the handle, the point): 8629c0's cam_set_vec(handle, 1, point) for a camera-bound worker.
+    camera_points: Vec<(u32, [f32; 4])>,
 }
 
 impl Bridge<'_> {
@@ -51,7 +53,9 @@ impl Env for Bridge<'_> {
         // The body refuses a rotation that is not a number (and faces 0).
         self.actor(w).yaw = if v.is_finite() { v } else { 0.0 };
     }
-    fn camera_point(&mut self, _handle: u32, _v: [f32; 4]) {}
+    fn camera_point(&mut self, handle: u32, v: [f32; 4]) {
+        self.camera_points.push((handle, v));
+    }
     fn bind_place(&mut self, kind: u8, id: u16, rot: [f32; 4], pos: [f32; 4]) {
         self.binds.push((kind, id, rot, pos));
     }
@@ -159,13 +163,22 @@ impl FieldState {
         self.workers.list[w].set_u8(workers::LEVEL, level);
         self.workers.sys.player = self.player.map_or(-1, |p| p as i16);
         self.workers.sys.talk_reach = self.talk_reach;
-        let mut bridge =
-            Bridge { actors: &mut self.actors, signals: Vec::new(), once: Vec::new(), binds: Vec::new() };
+        let mut bridge = Bridge {
+            actors: &mut self.actors,
+            signals: Vec::new(),
+            once: Vec::new(),
+            binds: Vec::new(),
+            camera_points: Vec::new(),
+        };
         self.workers.step(w, &mut bridge);
         let mut out = bridge.signals;
         out.extend(bridge.once);
         for (kind, id, rot, pos) in bridge.binds {
             self.keyframes.place(self.map_objects.as_deref(), kind, id, rot, pos);
+        }
+        // The camera's side 1 (the eye) fixed at the drifted point, as the place natives do (place_worker).
+        for (handle, v) in bridge.camera_points {
+            self.cam.set_vec(handle, 1, v);
         }
         // Only the signal types the worker's mask lets through.
         let mask = self.workers.list[w].u8(workers::SIGNAL_MASK);
