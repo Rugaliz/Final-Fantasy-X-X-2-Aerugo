@@ -369,14 +369,18 @@ pub enum Callback {
     /// A battle's end with an event effect after it (return modes 3 and 4: 861550 → task 861f90): the effect
     /// `id` loaded (the loader's request 1, 788c60), then started and waited on (8633e0) until it signals; at
     /// once for effect 0x121. The event is held (hold 1) unless it is 0x121.
-    EventEffect { id: i32, worker: u8 },
+    EventEffect {
+        id: i32,
+        worker: u8,
+    },
     /// "EFFDONE" (861f20, return mode 3): done once the event effect is gone (788bd0 state 0 or 6; the loader's
     /// request 4).
     EffectGone,
     /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
-    /// back (their other parts — the system block's two return bits, the camera block kept, 872b60, the guide
-    /// map's switch 919d70 — are not ported).
+    /// back, DONE2 also turns the guide map's display on (919d70(1)) (DONE's other parts — the system block's two
+    /// return bits, the camera block kept, 872b60 — are not ported).
     Done,
+    Done2,
 }
 
 /// The voice volume and pan each event starts with (872ef0: [1327134] 0x7f, [1327135] 0x3f; the pan's natives 0190 /
@@ -442,7 +446,10 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
                 false
             }
         }
-        Callback::Done => {
+        Callback::Done | Callback::Done2 => {
+            if matches!(task, Callback::Done2) {
+                super::guide_map::set_display(g, true);
+            }
             // AtelBGSepFade(0x78, 0x7f, 1).
             let save28 = save.get(0x28).copied().unwrap_or(0);
             fade_background(&mut g.sound, script, save28, 0x78, 0x7f, true);
@@ -1045,13 +1052,14 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 015d(on) / 015e(on): two switches of the system's holds byte that nothing reads; return the switch before.
+    // 015d(on) / 015e(on) (AtelSetGuideMapDrawBlizFlag 870160 / AtelSetGuideMapForceDrawFlag 8701c0): the guide
+    // map's blitzball and force switches of the system's holds byte; return the switch before.
     n.register(
         0x015D,
         Native::result(|g, c| {
             let on = c.stack.pop_int() != 0;
             let holds = &mut g.workers.sys.holds;
-            let bit = crate::workers::holds::UNREAD_SWITCHES[0];
+            let bit = crate::workers::holds::GUIDE_MAP_BLITZ;
             let old = *holds & bit != 0;
             crate::workers::set_flag(holds, bit, on);
             Value::Int(i32::from(old))
@@ -1062,7 +1070,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let on = c.stack.pop_int() != 0;
             let holds = &mut g.workers.sys.holds;
-            let bit = crate::workers::holds::UNREAD_SWITCHES[1];
+            let bit = crate::workers::holds::GUIDE_MAP_FORCE;
             let old = *holds & bit != 0;
             crate::workers::set_flag(holds, bit, on);
             Value::Int(i32::from(old))

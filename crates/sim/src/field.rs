@@ -27,6 +27,7 @@ pub mod field_engine;
 pub mod film;
 pub mod fog;
 pub mod footsteps;
+pub mod guide_map;
 pub mod map_change;
 pub mod map_fx;
 pub mod map_objects;
@@ -552,6 +553,8 @@ pub struct Globals {
     pub texture_video: u16,
     /// The remaster's texture video (PhyreScene's, one for the whole game).
     pub texture_videos: texture_video::TextureVideo,
+    /// The guide map's statics.
+    pub guide_map: guide_map::GuideMapGlobals,
 }
 
 impl Default for Globals {
@@ -572,6 +575,7 @@ impl Default for Globals {
             menu_party: Vec::new(),
             texture_video: 0xffff,
             texture_videos: texture_video::TextureVideo::default(),
+            guide_map: guide_map::GuideMapGlobals::default(),
         }
     }
 }
@@ -957,12 +961,10 @@ impl FieldLight {
     }
 }
 
-/// Values natives set for parts of the engine: event flag bits, sound switches, the character ID effect
+/// Values natives set for parts of the engine: sound switches, the character ID effect
 /// tables, the cloth wind, screen and shape switches.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EngineValues {
-    /// The event flags byte (bit 5: 00f2).
-    pub event_flags: u8,
     /// Sound switches (0151 sets bit n).
     pub sound_switches: u32,
     /// Event bits (017a sets bit n; an event effect load clears them).
@@ -1009,16 +1011,7 @@ impl Default for FieldLights {
 /// A model's face animation data (`.chr`) and its face sprites (the remaster's).
 pub type ModelFace = (Option<std::sync::Arc<face::FaceData>>, Option<std::sync::Arc<face::CharFace>>);
 
-/// The guide map's placement: its mode (0–3 a corner at 128, 4 the centre at 256), size and centre in the PS2
-/// frame.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct GuideMap {
-    pub mode: i32,
-    pub size: i32,
-    pub pos: (i32, i32),
-    /// The farthest camera distance (+0x6c; 8032).
-    pub max_camera_dist: Option<f32>,
-}
+pub use guide_map::GuideMap;
 
 impl FieldState {
     /// A battle body's model data (read once): its block, joints, motion lists, relations, own effect data, parts
@@ -1034,33 +1027,6 @@ impl FieldState {
             parts: self.model_parts.get(&model).copied().unwrap_or(0),
             optpos: self.model_optpos.get(&model).cloned().flatten(),
         }
-    }
-
-    /// The guide map (the field's mini-map, [193bf80] +4) for a native that works on it. Aerugo never builds it:
-    /// rcbgGuideNew and the remaster's DrawMiniMap are not ported, so each such native is a loud GAP until then.
-    pub(crate) fn guide_map_for(&mut self, native: &str) -> Option<&mut GuideMap> {
-        if self.guide_map.is_none() {
-            log::error!(
-                "GAP: native {native} works on the field's mini-map (guide map), which is not ported"
-            );
-        }
-        self.guide_map.as_mut()
-    }
-}
-
-impl GuideMap {
-    pub fn set_mode(&mut self, mode: i32) {
-        self.mode = mode;
-        let (size, pos) = match mode {
-            0 => (0x80, (0x50, 0x40)),
-            1 => (0x80, (0x1B0, 0x40)),
-            2 => (0x80, (0x50, 0x160)),
-            3 => (0x80, (0x1B0, 0x160)),
-            4 => (0x100, (0x100, 0xD0)),
-            _ => return,
-        };
-        self.size = size;
-        self.pos = pos;
     }
 }
 
@@ -3869,6 +3835,9 @@ impl Event {
             _ => map_model.is_some() || map_layers.is_some(),
         };
         state.load_map(vfs, map_model.as_deref(), map_layers.as_deref(), package);
+        if let Some(m) = &mut state.guide_map {
+            m.event_setup_pending = Some(state.map_named);
+        }
         let mut natives = Natives::new(game);
         register(&mut natives);
         Ok(Event {
@@ -3991,6 +3960,7 @@ impl Event {
         if self.state.menu_was_open && self.state.menu.is_none() {
             self.state.menu_was_open = false;
             self.state.effects.request = 6;
+            guide_map::set_display(&mut self.state, true);
         }
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
@@ -4371,6 +4341,10 @@ impl Event {
                 self.state.menu_result = 0;
                 // TkMenuStart → 8a9ca0 → 8655e0: the field state byte 3 while the menu is up.
                 self.state.effects.request = 3;
+                // 8655e0: the guide map's display off (919d70(0)).
+                if self.state.guide_map.is_some() {
+                    self.state.globals.guide_map.set_display(false);
+                }
                 self.state.menu_was_open = true;
                 // TkMenuStart: the menu's party list for the mode (8a8f40).
                 self.state.globals.menu_party =
@@ -4469,6 +4443,7 @@ impl Event {
         let pressed = pad_word(&self.state);
         msg_to::press(&mut self.state, pressed);
         let initialising = self.vm.phase == aerugo_script::vm::Phase::Init;
+        guide_map::before_frame(&mut self.state);
         self.vm.frame(&mut self.natives.host(&mut self.state));
         // The scene's render after the event's first step sets the map up.
         if std::mem::take(&mut self.state.map_setup_pending) {
@@ -4543,6 +4518,7 @@ impl Event {
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         self.state.point_lights.flicker(1.0 / 30.0);
+        guide_map::frame(&mut self.state, &self.vm.memory.global[0]);
         // The message draw's effects on the reveal (late in the frame).
         msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
         self.walk_encounters(before);
@@ -6113,6 +6089,7 @@ impl FieldState {
             w.set_u16(crate::workers::FLAGS, flags & !4);
         }
         self.keep_map_for_battle();
+        guide_map::battle_start(self);
         // 866240: the field state byte [1326b80] 0.
         self.effects.request = 0;
         // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
@@ -6252,6 +6229,7 @@ impl FieldState {
         layers: Option<&str>,
         package: Option<(Vec<u8>, String)>,
     ) {
+        guide_map::map_set_up(self);
         self.point_lights = point_lights::PointLights::of_map(model);
         self.map_model = model.or(layers).map(str::to_owned);
         // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read. The
@@ -6355,6 +6333,7 @@ impl FieldState {
             self.page_switch.2 = page as i8;
         }
         let Some(mut kept) = self.map_before_battle.take() else { return };
+        guide_map::battle_map_back(self, kept.map.is_some());
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
             // (The battle's map unloaded, the field's set up again: MAPREG 861650's yiFieldObjReadNB unloads
@@ -6465,7 +6444,7 @@ impl FieldState {
             // DONE, and DONE2 when no results screen follows.
             self.callbacks.push_back((sound::Callback::Done, 0));
             if !plain {
-                self.callbacks.push_back((sound::Callback::Done, 0));
+                self.callbacks.push_back((sound::Callback::Done2, 0));
             }
             if plain {
                 // The results screen (menu 0x4001_0002: module 0x11), the copy's low byte cleared.
@@ -7998,13 +7977,15 @@ fn register_engine_values(n: &mut Natives<FieldState>) {
     }
     n.register(0x00BB, Native::result(|_, c| save_byte(c, 0x12)));
     n.register(0x00BC, Native::result(|_, c| save_byte(c, 0x11)));
-    // The event flags byte's bit 5: set (non-zero) or clear; the old bit comes back.
+    // 00f2(on) (857850 → AtelSetGuideMapDrawFlag 870190): the guide map's draw switch of the system's holds byte;
+    // the switch before comes back.
     n.register(
         0x00F2,
         Native::result(|g, c| {
-            let v = c.stack.pop_int();
-            let old = (g.engine.event_flags >> 5) & 1;
-            g.engine.event_flags = (g.engine.event_flags & !0x20) | (u8::from(v != 0) << 5);
+            let on = c.stack.pop_int() != 0;
+            let holds = &mut g.workers.sys.holds;
+            let old = *holds & crate::workers::holds::GUIDE_MAP_DRAW != 0;
+            crate::workers::set_flag(holds, crate::workers::holds::GUIDE_MAP_DRAW, on);
             Value::Int(i32::from(old))
         }),
     );
@@ -8882,17 +8863,7 @@ pub fn register(n: &mut Natives<FieldState>) {
     sys_natives::register_chr2(n);
     pos_sound::register(n);
     sys_natives::register_02(n);
-    // 00f3(mode): the guide map's placement (when there is one); returns the mode.
-    n.register(
-        0x00F3,
-        Native::result(|g, c| {
-            let mode = c.stack.pop_int();
-            if let Some(m) = g.guide_map_for("00f3") {
-                m.set_mode(mode);
-            }
-            Value::Int(mode)
-        }),
-    );
+    guide_map::register(n);
     // 1000(slot, x, y, value): a point table entry (x or y negative: the entry cleared); returns 1.
     n.register(
         0x1000,

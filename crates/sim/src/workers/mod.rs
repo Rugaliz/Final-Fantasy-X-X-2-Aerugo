@@ -312,8 +312,11 @@ pub mod holds {
     pub const SYSTEM_WINDOW: u8 = 4;
     /// The player has no control (message up, or control off): the windows' step keeps it.
     pub const NO_CONTROL: u8 = 0x10;
-    /// The switches 015d and 015e set, in that order: nothing reads them.
-    pub const UNREAD_SWITCHES: [u8; 2] = [8, 0x40];
+    /// The guide map's switches (AtelDrawSemiTrans reads them): 015d's blitzball switch (shown whatever else),
+    /// 00f2's draw switch, 015e's force switch.
+    pub const GUIDE_MAP_BLITZ: u8 = 8;
+    pub const GUIDE_MAP_DRAW: u8 = 0x20;
+    pub const GUIDE_MAP_FORCE: u8 = 0x40;
     /// The battle music set-up holds control.
     pub const BATTLE_MUSIC: u8 = 0x80;
 }
