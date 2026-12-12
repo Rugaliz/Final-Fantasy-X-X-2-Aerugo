@@ -157,9 +157,11 @@ impl MenuFont<'_> {
         width - self.metrics.spacing
     }
 
-    /// A text with its outline.
+    /// A text with its outline (TOMkpCrossExtMesFontLClut 901700): a line break moves the pen down 16 × the
+    /// scale, or 13.6 at the scale 0.64 exactly.
     pub fn text(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2], colour: u8, scale: f32) {
-        self.draw(c, bytes, at, colour, scale, [0x80; 4], Back::Outline, scale * 16.0);
+        let line = if scale == 0.64 { 13.6 } else { scale * 16.0 };
+        self.draw(c, bytes, at, colour, scale, [0x80; 4], Back::Outline, line);
     }
 
     /// A text with its outline, at an alpha (0x80 = opaque).
@@ -266,8 +268,6 @@ impl MenuFont<'_> {
         buttons: Buttons,
     ) {
         let m = self.metrics;
-        let (img_w, img_h) = (f32::from(self.font.image_w), f32::from(self.font.image_h));
-        let outline_div = (m.width / 1920.0).max(1.0);
         let [mut x, mut y] = at;
         let mut colour = colour;
         let mut i = 0;
@@ -307,35 +307,127 @@ impl MenuFont<'_> {
                 },
                 _ => {
                     if let Some((index, _)) = glyph(&bytes[i..]) {
-                        let width = self.font.width(index).unwrap_or(0.0);
-                        let (page, cx, cy) = ftc::cell(index);
-                        let (cx, cy) = (cx as f32, cy as f32);
-                        let a = Corner { x, y: y + scale * m.y_offset, u: cx / img_w, v: cy / img_h, rgba };
-                        let b = Corner {
-                            x: x + width * scale,
-                            y: y + (18.0 + m.y_offset) * scale,
-                            u: (cx + width) / img_w,
-                            v: (cy + 18.0) / img_h,
-                            rgba,
-                        };
-                        let (font_shadowed, font_tint) = tint(colour & 0xf, false);
-                        let (_, shadow_tint) = tint(colour >> 4, true);
-                        let shadow = Image::Font { page, shadow: true };
-                        match back {
-                            Back::Outline => {
-                                for [dx, dy] in OUTLINE {
-                                    let offset = [dx / outline_div, dy / outline_div];
-                                    c.glyph(a, b, shadow.clone(), offset, shadow_tint, 0);
-                                }
-                            }
-                            Back::Shadow => c.glyph(a, b, shadow, [2.0, 2.0], shadow_tint, 0),
-                        }
-                        c.glyph(a, b, Image::Font { page, shadow: font_shadowed }, [0.0, 0.0], font_tint, 1);
+                        let width = self.glyph_at(c, index, [x, y], scale, colour, rgba, back);
                         x = m.snap(x) + m.advance(width, scale);
                     }
                 }
             }
             i += step(&bytes[i..]).max(1);
+        }
+        c.finish();
+    }
+
+    /// A glyph at the pen (8fb940) over its back: the eight outline copies (8fae40, 2 away over the font
+    /// screen's width / 1920 when that is over 1) or the one shadow copy (8fbae0, 2 right and down). Its width.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph_at(
+        &self,
+        c: &mut Canvas,
+        index: u32,
+        at: [f32; 2],
+        scale: f32,
+        colour: u8,
+        rgba: [u8; 4],
+        back: Back,
+    ) -> f32 {
+        let m = self.metrics;
+        let (img_w, img_h) = (f32::from(self.font.image_w), f32::from(self.font.image_h));
+        let outline_div = (m.width / 1920.0).max(1.0);
+        let [x, y] = at;
+        let width = self.font.width(index).unwrap_or(0.0);
+        let (page, cx, cy) = ftc::cell(index);
+        let (cx, cy) = (cx as f32, cy as f32);
+        let a = Corner { x, y: y + scale * m.y_offset, u: cx / img_w, v: cy / img_h, rgba };
+        let b = Corner {
+            x: x + width * scale,
+            y: y + (18.0 + m.y_offset) * scale,
+            u: (cx + width) / img_w,
+            v: (cy + 18.0) / img_h,
+            rgba,
+        };
+        let (font_shadowed, font_tint) = tint(colour & 0xf, false);
+        let (_, shadow_tint) = tint(colour >> 4, true);
+        let shadow = Image::Font { page, shadow: true };
+        match back {
+            Back::Outline => {
+                for [dx, dy] in OUTLINE {
+                    let offset = [dx / outline_div, dy / outline_div];
+                    c.glyph(a, b, shadow.clone(), offset, shadow_tint, 0);
+                }
+            }
+            Back::Shadow => c.glyph(a, b, shadow, [2.0, 2.0], shadow_tint, 0),
+        }
+        c.glyph(a, b, Image::Font { page, shadow: font_shadowed }, [0.0, 0.0], font_tint, 1);
+        width
+    }
+
+    /// Where an easy string's glyphs go (8ec2f0's pen): each glyph's index, x and scale.
+    fn easy_pens(&self, bytes: &[u8], x: f32, scale: f32, gap: f32, western: bool) -> Vec<(u32, f32, f32)> {
+        let m = self.metrics;
+        let wide = m.widescreen_scale();
+        let mut x = x;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some((index, _)) = glyph(&bytes[i..]) {
+                let width = self.font.width(index).unwrap_or(0.0);
+                if western && matches!(bytes[i], 0x49 | 0x4a) {
+                    x += (8.0 - width) / wide * 0.5;
+                    out.push((index, x, scale * 0.9));
+                    x += (((8.0 - width) * 0.5 + width) / wide + gap) * scale;
+                } else {
+                    out.push((index, x, scale));
+                    x = m.snap(x) + m.advance(width, scale);
+                }
+            }
+            i += step(&bytes[i..]).max(1);
+        }
+        out
+    }
+
+    /// TOAdpCrossEasyStrFontSClutRGBA (8ec2f0; 901660 and 902040 call it): an ASCII string as shadowed glyphs.
+    /// Its characters become the game's by the language type (digits as they are; letters + 0xf in types 1..8,
+    /// page 0x2c in type 0, + 0x19 / + 0x13 in types 9 and 10; space, '-', '/', ':' → 0x3a, 0x47, 0x49, 0x4a;
+    /// anything else is left out). The pen starts 9 HD units higher. In types 1..8 a '/' or ':' is drawn at 0.9
+    /// of the scale, centred in a cell 8 wide (over the font screen's wide scale), and moves the pen by that
+    /// cell and `gap`, times the scale, unsnapped; any other glyph moves it as the texts do (8e8ed0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn easy_text(
+        &self,
+        c: &mut Canvas,
+        text: &str,
+        at: [f32; 2],
+        colour: u8,
+        scale: f32,
+        gap: f32,
+        language_type: u32,
+    ) {
+        let western = (1..=8).contains(&language_type);
+        let mut bytes = Vec::new();
+        for ch in text.bytes() {
+            match ch {
+                b'0'..=b'9' => bytes.push(ch),
+                b'A'..=b'Z' | b'a'..=b'z' => {
+                    let upper = ch.is_ascii_uppercase();
+                    match language_type {
+                        1..=8 => bytes.push(ch + 0xf),
+                        0 => bytes.extend([0x2c, ch - if upper { 0x11 } else { 0x17 }]),
+                        9 | 10 => bytes.push(ch + if upper { 0x19 } else { 0x13 }),
+                        // (Other types: a capital is left out; a small letter ends the string's making in the
+                        // original's loop, which never moves on. No such type is set.)
+                        _ => {}
+                    }
+                }
+                b' ' => bytes.push(0x3a),
+                b'-' => bytes.push(0x47),
+                b'/' => bytes.push(0x49),
+                b':' => bytes.push(0x4a),
+                _ => {}
+            }
+        }
+        let y = at[1] - crate::ui2d::hd_to_ps2_y(9.0);
+        for (index, x, scale) in self.easy_pens(&bytes, at[0], scale, gap, western) {
+            self.glyph_at(c, index, [x, y], scale, colour, [0x80; 4], Back::Shadow);
         }
         c.finish();
     }
@@ -355,6 +447,30 @@ mod tests {
         let f = MenuFont { font: &font, metrics: &metrics, icons: Default::default() };
         let w = f.width(&digits(123), 0.78);
         assert!((w - (f.width(&digits(1), 0.78) + metrics.spacing) * 3.0 + metrics.spacing).abs() < 1e-3);
+    }
+
+    /// As the original's function draws them offline (re/tools/emu/easy_text.py "12/3:4" 100.3 50 0.65 0 and
+    /// "/" 188 228 0.78 1, glyphs 6 wide, type 1).
+    #[test]
+    fn easy_strings_place_their_signs_in_a_cell() {
+        let font = Ftc { slot: 4, image_w: 128, image_h: 234, widths: vec![24; 230] };
+        let metrics = Metrics::new(1920, 1080);
+        let f = MenuFont { font: &font, metrics: &metrics, icons: Default::default() };
+        let pens = f.easy_pens(&[0x31, 0x32, 0x49, 0x33, 0x4a, 0x34], 100.3, 0.65, 0.0, true);
+        let want = [
+            (100.300_003, 0.65),
+            (103.733_337, 0.65),
+            (107.892_303, 0.585),
+            (111.042_305, 0.65),
+            (115.092_308, 0.585),
+            (118.242_31, 0.65),
+        ];
+        assert_eq!(pens.len(), want.len());
+        for (p, w) in pens.iter().zip(want) {
+            assert!((p.1 - w.0).abs() < 1e-4 && (p.2 - w.1).abs() < 1e-6, "{p:?} {w:?}");
+        }
+        let pens = f.easy_pens(&[0x49], 188.0, 0.78, 1.0, true);
+        assert!((pens[0].1 - 188.692_31).abs() < 1e-4 && (pens[0].2 - 0.702).abs() < 1e-6);
     }
 
     #[test]

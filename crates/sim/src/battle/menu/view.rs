@@ -93,6 +93,7 @@ pub enum Face {
 pub struct SensorView {
     pub x: i32,
     pub alpha: u8,
+    pub language: u32,
     pub figures: [u32; 2],
     pub rows: [u8; 4],
     pub status: Option<Vec<u8>>,
@@ -124,6 +125,8 @@ pub struct LimitView {
 /// The battle's screen.
 #[derive(Debug, Clone, Default)]
 pub struct MenuView {
+    /// The game's language type (thunk 6410e0), which some draws read.
+    pub language: u32,
     /// The effects' 2D draws (the reels'), drawn over the rest.
     pub effect_ui: Vec<crate::ui2d::UiCommand>,
     /// The battle menu's scenes of layers 0 and 1 (TOSeqDraw from 89b360).
@@ -426,13 +429,21 @@ pub struct LibraView {
     pub status: Option<Vec<u8>>,
 }
 
+/// The game's language type as the draws read it (thunk 6410e0), set at the battle's start.
+fn language_type(b: &Battle) -> u32 {
+    b.language_type.unwrap_or_else(|| {
+        log::error!("GAP: a battle window is drawn before the battle's language type is set");
+        0
+    })
+}
+
 /// The Libra window's view while it shows.
 fn libra_view(b: &Battle) -> Option<LibraView> {
     let l = &b.menu.libra;
     if !(2..=6).contains(&l.state) {
         return None;
     }
-    let language = b.language_type.unwrap_or(0);
+    let language = language_type(b);
     let t = usize::from(l.target);
     let rec = b.records.get(t);
     let tables = b.tables.as_ref();
@@ -440,24 +451,7 @@ fn libra_view(b: &Battle) -> Option<LibraView> {
         let m = tables?.menu_text.as_ref()?;
         crate::battle::kernel_record(m, u32::from(id) & 0xfff).and_then(|k| m.text(&k, 4)).map(<[u8]>::to_vec)
     });
-    // MsGetMenuChrInfo(target, 2): a monster's scan text (+0x190) unless its +0xf75 names a text of the table at
-    // DAT 112a9b8; a party member's ply_rom second text.
-    let scan = if rec.u8_at(0xf75) != 0xff {
-        log::error!(
-            "GAP: the Libra window: a scan text from the table at DAT 112a9b8 (+0xf75) is not ported"
-        );
-        Vec::new()
-    } else if r::is_monster_slot(t) {
-        let raw = rec.get(r::SCAN_TEXT..r::SCAN_TEXT + r::SCAN_TEXT_SIZE).unwrap_or_default();
-        raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec()
-    } else {
-        tables
-            .and_then(|tb| {
-                crate::battle::kernel_record(&tb.ply_rom, t as u32).and_then(|k| tb.ply_rom.text(&k, 8))
-            })
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default()
-    };
+    let scan = super::libra::scan_text(b, l.target).unwrap_or_default();
     Some(LibraView {
         x: if language == 0 { 0x1c6 } else { 0x18a } - l.slide * 0x50,
         page: l.state >= 3,
@@ -489,6 +483,7 @@ fn sensor_view(b: &Battle) -> Option<SensorView> {
     Some(SensorView {
         x,
         alpha,
+        language: language_type(b),
         figures: [rec.u32_at(0x5d0), rec.u32_at(0x594)],
         rows: [rec.u8_at(0x5dd), rec.u8_at(0x5da), rec.u8_at(0x5db), rec.u8_at(0x5dc)],
         status,
@@ -639,6 +634,7 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         empty_slot: b.tables.as_ref().map(|t| t.rom_text(&t.menu_text, 0x1005)).unwrap_or_default(),
         notices: [b.notices.line.clone(), b.notices.title.clone()],
         limit_window: limit_view(b),
+        language: language_type(b),
         sensor: sensor_view(b),
         libra: libra_view(b),
         limit_timer: timer_view(b),

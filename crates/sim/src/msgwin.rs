@@ -95,7 +95,7 @@ impl Metrics {
 
     /// Frame type 1 windows are laid out for the PS2's 4:3 screen and drawn into the widescreen: their measured
     /// advances grow by the screen's aspect over the PS2 frame's, and their text starts at a mapped x.
-    fn widescreen_scale(&self) -> f32 {
+    pub(crate) fn widescreen_scale(&self) -> f32 {
         (self.width / self.height) / 1.230_769_3
     }
 
@@ -334,6 +334,13 @@ fn message_wh(
         }
         i += step(&bytes[i..]).max(1);
     }
+}
+
+/// _TOGetMessageWH(window, text, &w, &h, 0, 0) as the battle's draws call it (size type 0, no stop; the wide
+/// scale off: DAT_018663ec is cleared while the battle menu draws, [133c948]): the widest line.
+pub(crate) fn plain_width(bytes: &[u8], font: &Ftc, m: &Metrics) -> f32 {
+    let kind = TextKind { text_type: 0, size_type: 0, full_scale: 1.0 };
+    message_wh(bytes, font, m, kind, 1.0, 0, None).0
 }
 
 /// Frame type 1's glyph scale in the measures.

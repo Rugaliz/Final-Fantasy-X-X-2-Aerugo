@@ -30,6 +30,50 @@ pub fn reset(b: &mut Battle) {
 pub fn open(b: &mut Battle, target: u8) {
     b.menu.libra.state = 1;
     set_up(b, target);
+    report_gaps(b, target);
+}
+
+/// MsGetMenuChrInfo(target, 2) (78f7c0), the text 89c7d0 draws: a monster's scan text (+0x190) unless its
+/// +0xf75 names a text of the battle's own table (DAT 112a9b8: none here, not ported); a party member's ply_rom
+/// second text.
+pub fn scan_text(b: &Battle, target: u8) -> Option<Vec<u8>> {
+    use crate::battle::records as r;
+    let t = usize::from(target);
+    let rec = b.records.get(t);
+    if rec.u8_at(0xf75) != 0xff {
+        return None;
+    }
+    if r::is_monster_slot(t) {
+        let raw = rec.get(r::SCAN_TEXT..r::SCAN_TEXT + r::SCAN_TEXT_SIZE).unwrap_or_default();
+        return Some(raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec());
+    }
+    let tables = b.tables.as_ref()?;
+    crate::battle::kernel_record(&tables.ply_rom, t as u32)
+        .and_then(|k| tables.ply_rom.text(&k, 8))
+        .map(<[u8]>::to_vec)
+}
+
+/// What the window's draw cannot show of this target, said once as it opens: a scan text from the battle's own
+/// table, and macros in the text (89c7d0 draws it through window 0, 9016b0's first argument, so its codes
+/// 0x12..0x23, class 3 of 8df610, are drawn by 8e9ca0).
+fn report_gaps(b: &Battle, target: u8) {
+    let Some(scan) = scan_text(b, target) else {
+        log::error!(
+            "GAP: the Libra window: a scan text from the table at DAT 112a9b8 (+0xf75) is not ported"
+        );
+        return;
+    };
+    let mut i = 0;
+    while i < scan.len() {
+        if (0x12..=0x23).contains(&scan[i]) {
+            log::error!(
+                "GAP: the Libra window: a macro ({:02x}) in the scan text (8e9ca0) is not drawn",
+                scan[i]
+            );
+            return;
+        }
+        i += crate::msgwin::step(&scan[i..]).max(1);
+    }
 }
 
 /// 0x5d4 (897770): the window's state.
@@ -115,28 +159,5 @@ pub fn draw_step(b: &mut Battle) {
             }
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_window_opens_slides_and_waits() {
-        let mut l = Libra { state: 1, ..Libra::default() };
-        // (frame's arm 1, then 0x14 drawn frames of slide and the one that ends it.)
-        l.slide = 0x14;
-        l.state = 2;
-        let mut frames = 0;
-        while l.state == 2 {
-            if l.slide == 0 {
-                l.state = 3;
-            } else {
-                l.slide -= 1;
-            }
-            frames += 1;
-        }
-        assert_eq!(frames, 0x15);
     }
 }

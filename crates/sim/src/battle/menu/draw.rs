@@ -5,7 +5,7 @@ use super::turn_list::{self, Motion, TurnList};
 use super::view::{CharacterView, Counts, EntryView, Face, MenuView, WindowView};
 use super::windows::WindowKind;
 use crate::battle::numbers::Sign;
-use crate::menu_text::{MenuFont, ascii, colour};
+use crate::menu_text::{MenuFont, colour};
 use crate::ui2d::{Canvas, Corner, Fill, Image, hd_to_ps2_x as hx, hd_to_ps2_y as hy, rgba};
 
 /// Full brightness, opaque.
@@ -349,9 +349,10 @@ impl Draw<'_, '_> {
             [hx(24.0) + wx, hy(18.0) + wy, hx(61.5), hy(23.0)],
             [0.347_656_25, 0.014_648_437_5, 0.425_781_25, 0.040_039_062],
         );
-        f.number(self.c, s.figures[0] as i32, hx(210.0) + wx, hy(13.0) + wy, 0, 0.6);
-        f.text(self.c, &ascii("/"), [hx(215.0) + wx, hy(22.0) + wy], 0, 0.6);
-        f.number(self.c, s.figures[1] as i32, hx(360.0) + wx, hy(13.0) + wy, 0, 0.6);
+        // 9055c0 (shadowed digits ending at x), 901660 (the easy string, gap 0).
+        f.number_shadowed(self.c, s.figures[0] as i32, hx(210.0) + wx, hy(13.0) + wy, 0, 0.6);
+        f.easy_text(self.c, "/", [hx(215.0) + wx, hy(22.0) + wy], 0, 0.6, 0.0, s.language);
+        f.number_shadowed(self.c, s.figures[1] as i32, hx(360.0) + wx, hy(13.0) + wy, 0, 0.6);
         let mut y = hy(55.0) + wy;
         const LABELS: [[f32; 4]; 4] = [
             [0.949_218_75, 0.041_015_625, 0.988_281_25, 0.134_765_62],
@@ -424,8 +425,8 @@ impl Draw<'_, '_> {
         }
         let off = if l.language == 0 { hx(60.0).trunc() } else { 0.0 };
         let asian = l.language == 0xb;
-        // The name centred in the plate (its width at scale 1 · 0.9; 905290's scale to confirm in the emulator).
-        let w = f.width(&l.name, 1.0);
+        // The name centred in the plate by 0.9 of its message width (_TOGetMessageWH, size type 0).
+        let w = crate::msgwin::plain_width(&l.name, f.font, f.metrics);
         f.text(self.c, &l.name, [hx(486.0) + off + (hx(410.0) - w * 0.9) * 0.5, hy(547.0)], 0, 0.64);
         let plate = [1330.0 / 2048.0, 0.0, 1680.0 / 2048.0, 50.0 / 1024.0];
         self.c.image_box(
@@ -449,9 +450,12 @@ impl Draw<'_, '_> {
                 [0.361_328_12, 0.001_953_125, 0.443_359_38, 0.0625],
             );
         }
-        f.number(self.c, l.figures[0] as i32, hx(700.0) + off, hy(589.0), 0, 0.64);
-        f.text(self.c, &ascii("/"), [hx(705.0).trunc(), hy(594.0).trunc()], 0, 0.78);
-        f.text(self.c, &ascii(&l.figures[1].to_string()), [hx(740.0) + off, hy(589.0)], 0, 0.64);
+        // 9055c0 (shadowed digits ending at x), 902040 (the easy string at 0.78, gap 1), 905550 (shadowed
+        // digits from x).
+        f.number_shadowed(self.c, l.figures[0] as i32, hx(700.0) + off, hy(589.0), 0, 0.64);
+        f.easy_text(self.c, "/", [(hx(705.0) + off).trunc(), hy(594.0).trunc()], 0, 0.78, 1.0, l.language);
+        let mp = crate::menu_text::digits(l.figures[1] as i32);
+        f.text_shadowed(self.c, &mp, [hx(740.0) + off, hy(589.0)], 0, 0.64);
         let shift = if asian { -5.0 } else { 0.0 };
         self.part_at(
             [hx(518.0) + off + shift, hy(635.0), hx(170.0), hy(30.0)],
@@ -463,16 +467,17 @@ impl Draw<'_, '_> {
             [0.0, 0.251_953_12, 0.371_093_75, 0.3125],
             PLAIN,
         );
-        f.number(self.c, i32::from(l.powers[0]), hx(800.0) + off, hy(630.0), 0, 0.64);
-        f.number(self.c, i32::from(l.powers[1]), hx(800.0) + off, hy(665.0), 0, 0.64);
-        // The four element rows (895ae0 at trunc(rx 495), each ry 45 lower from trunc(ry 706)).
+        f.number_shadowed(self.c, i32::from(l.powers[0]), hx(800.0) + off, hy(630.0), 0, 0.64);
+        f.number_shadowed(self.c, i32::from(l.powers[1]), hx(800.0) + off, hy(665.0), 0, 0.64);
+        // The four element rows (895ae0 at trunc(rx 495 + the offsets), each trunc(ry 45) lower from
+        // trunc(ry 706); read offline, re/tools/emu/libra_window.py).
         const LABELS: [[f32; 4]; 4] = [
             [0.949_218_75, 0.041_015_625, 0.988_281_25, 0.134_765_62],
             [0.886_718_75, 0.041_015_625, 0.925_781_25, 0.134_765_62],
             [0.886_718_75, 0.230_468_75, 0.925_781_25, 0.324_218_75],
             [0.886_718_75, 0.418_945_3, 0.925_781_25, 0.512_695_3],
         ];
-        let rx0 = hx(495.0).trunc();
+        let rx0 = (hx(495.0) + off + shift).trunc();
         let mut y = hy(706.0).trunc();
         for (k, &bits) in l.rows.iter().enumerate() {
             self.c.image_box(
@@ -508,7 +513,8 @@ impl Draw<'_, '_> {
             PLAIN,
         );
         if let Some(text) = &l.status {
-            let w = f.width(text, 1.0);
+            // 905290: its glyphs' advances at the draw's scale, less the last spacing.
+            let w = f.width(text, 0.64);
             f.text(self.c, text, [hx(684.5) + off - w * 0.5, hy(915.0)], 0, 0.64);
         }
         // 89c7d0: the scan text.
@@ -739,7 +745,16 @@ impl Draw<'_, '_> {
                         (row.mp.shown, who.max_mp, colour::WHITE)
                     };
                     f.number(self.c, now, x + hx(395.0), y + hy(-2.0), c, 0.65);
-                    f.text(self.c, &ascii("/"), [x + hx(420.0), y + hy(6.0)], colour::WHITE, 0.65);
+                    // 901660("/", rx 420 + x, ry 6 + y, 0, 0.65, 0): the easy string.
+                    f.easy_text(
+                        self.c,
+                        "/",
+                        [x + hx(420.0), y + hy(6.0)],
+                        colour::WHITE,
+                        0.65,
+                        0.0,
+                        self.v.language,
+                    );
                     f.number(self.c, most, x + hx(540.0), y + hy(-2.0), colour::WHITE, 0.65);
                 }
                 kind => {
