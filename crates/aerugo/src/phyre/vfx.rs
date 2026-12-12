@@ -400,21 +400,14 @@ impl VfxRenderer {
                     }
                 })
             };
-            // The remaster's depth correction of quads drawn with a work matrix.
+            // The remaster's depth correction of quads drawn with a work matrix (and the fades read after it).
             let corrected = mesh.z_correction.map(|z| {
                 let (p, p_inverse) = effect_projection(&z);
                 mesh.segments
                     .iter()
                     .map(|seg| {
                         let mut seg = seg.clone();
-                        for q in &seg.z_quads.clone() {
-                            let corners = aerugo_sim::ppp::vfx::z_correct(q, &p, &p_inverse, z.hold_at_w);
-                            for (j, c) in corners.iter().enumerate() {
-                                if let Some(at) = seg.positions.get_mut(usize::from(q.first) + j) {
-                                    *at = *c;
-                                }
-                            }
-                        }
+                        aerugo_sim::ppp::vfx::correct_segment(&mut seg, &p, &p_inverse, z.hold_at_w);
                         seg
                     })
                     .collect::<Vec<_>>()

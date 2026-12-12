@@ -78,6 +78,28 @@ pub struct ZQuad {
     pub first: u16,
     pub drawn: Mat,
     pub work: Mat,
+    /// With the depth fade (draw flag 0x400), the fade the original takes from the corrected first corner,
+    /// which the renderer applies once it has corrected the quad.
+    pub fade: Option<CorrectedFade>,
+}
+
+/// A depth fade taken after the depth correction (JobSchedule_pppPart_fillBuffer_drawShp, 727110: the fade
+/// reads the first corner VertexGroupApplyZMatZClip wrote): the fade matrix (the screen matrix times the draw
+/// matrix), the piece's colour bytes / 256 and the draw colour / 128; each vertex colour is the draw colour
+/// times the piece colour times the fade.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CorrectedFade {
+    pub matrix: Mat,
+    pub piece: [f32; 4],
+    pub draw: [f32; 4],
+}
+
+impl CorrectedFade {
+    /// The vertex colour of a quad whose corrected first corner is `corner`.
+    pub fn colour(&self, corner: [f32; 3]) -> [f32; 4] {
+        let fade = depth_fade(&self.matrix, corner[0], corner[1]);
+        std::array::from_fn(|i| self.draw[i] * (self.piece[i] * fade))
+    }
 }
 
 /// What the renderer needs to correct a mesh's quads: the engine's view space as the remaster's
@@ -251,7 +273,8 @@ pub struct Mesh {
     /// Drawn by a callback of the frame's end: after everything drawn before those.
     pub finals: bool,
     pub segments: Vec<Segment>,
-    /// Every colour component at most 0.5.
+    /// Every colour component at most 0.5 (with corrected fades, also of the colours the renderer works out:
+    /// see [`correct_segment`]).
     pub dim: bool,
     /// Present when segments have quads to correct.
     pub z_correction: Option<ZCorrection>,
@@ -442,13 +465,18 @@ pub fn quad_depth(screen: &Mat, quad: &Mat) -> f32 {
     ((f64::from(z[1]) + f64::from(z[0]) + f64::from(z[2]) + f64::from(z[3])) * 0.25) as f32
 }
 
-/// A draw whose last piece (a field's first) the depth correction drops: the original sorts it by whatever its
-/// stack holds.
+/// A draw whose last piece (a field's first) the depth correction drops. The original's filler
+/// (JobSchedule_pppPart_fillBuffer_drawShp 727110) writes its sort point ([ebp−0x34..−0x28]) only from the last
+/// piece kept, so it sorts by a stack vector it never wrote: what the job before it in the same worker's run left
+/// there (the job lists 728660 are balanced by vertex count over six bins and run on the thread pool, 71ee36,
+/// unless there are under 50 jobs and 500 vertices, 71ee67), through this draw's screen matrix; −1 when that w
+/// is within 1e−5 of 0. Not reproducible: sorted as the farthest.
 fn unknown_depth() -> f32 {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log::error!(
-            "GAP: a shape whose sorting piece is dropped has no depth of its own: sorted as the farthest"
+            "GAP: a shape whose sorting piece is dropped: the original sorts it by a stack vector its filler never \
+             wrote (left by the job before it on that thread); sorted as the farthest"
         );
     }
     -1.0
@@ -1142,11 +1170,18 @@ fn depth_fade(fade_matrix: &Mat, x: f32, y: f32) -> f32 {
 
 /// A piece's quad into `seg`: its corners through the draw matrix (and the work matrix, when there is one, for
 /// the depth correction; a quad the correction's clip test drops has its indices zeroed), its colour and
-/// texture coordinates.
-fn push_quad(seg: &mut Segment, placed: &Mat, work: Option<Mat>, colour: [f32; 4], uvs: [[f32; 2]; 4]) {
+/// texture coordinates (with a fade taken after the correction, the colour the renderer replaces).
+fn push_quad(
+    seg: &mut Segment,
+    placed: &Mat,
+    work: Option<Mat>,
+    fade: Option<CorrectedFade>,
+    colour: [f32; 4],
+    uvs: [[f32; 2]; 4],
+) {
     let base = seg.positions.len() as u16;
     if let Some(work) = work {
-        seg.z_quads.push(ZQuad { first: base, drawn: *placed, work });
+        seg.z_quads.push(ZQuad { first: base, drawn: *placed, work, fade });
     }
     for j in 0..4 {
         seg.positions.push([placed[j * 4], placed[j * 4 + 1], placed[j * 4 + 2]]);
@@ -1208,15 +1243,6 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
     if s.map_id == 0x76f && matches!(s.map_part, Some(3..=5)) && matrix[14] < 300.0 {
         matrix[14] = -10000.0;
     }
-    if d.work_matrix.is_some() && d.flags & SHAPE_DEPTH_FADE != 0 {
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!(
-                "GAP: a depth-faded shape with a work matrix: its fade reads the corrected corner, which only \
-                 the renderer has; faded by the uncorrected one"
-            );
-        }
-    }
     let colour = shape_colour(m, d.shape, d.colour, s.magic);
     let draw_colour: [f32; 4] = std::array::from_fn(|i| f32::from(colour[i]) * 0.007_812_5);
     let fade_matrix = mul(&s.screen, &matrix);
@@ -1246,17 +1272,28 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             let [x, y] = piece.corners[3];
             depth = Some(screen_depth(apply4(&sort_matrix, [x, y, 0.0, 1.0])));
         }
-        let fade = if d.flags & SHAPE_DEPTH_FADE != 0 {
-            depth_fade(&fade_matrix, placed[0], placed[1])
-        } else {
-            1.0
+        let piece_colour: [f32; 4] = std::array::from_fn(|i| f32::from(piece.colour[i]) * 0.003_906_25);
+        // (With a work matrix the fade reads the corrected first corner: the renderer's.)
+        let corrected_fade = (work.is_some() && d.flags & SHAPE_DEPTH_FADE != 0).then_some(CorrectedFade {
+            matrix: fade_matrix,
+            piece: piece_colour,
+            draw: draw_colour,
+        });
+        let vertex_colour: [f32; 4] = match corrected_fade {
+            Some(_) => [0.0; 4],
+            None => {
+                let fade = if d.flags & SHAPE_DEPTH_FADE != 0 {
+                    depth_fade(&fade_matrix, placed[0], placed[1])
+                } else {
+                    1.0
+                };
+                std::array::from_fn(|i| draw_colour[i] * (piece_colour[i] * fade))
+            }
         };
-        let vertex_colour: [f32; 4] =
-            std::array::from_fn(|i| draw_colour[i] * (f32::from(piece.colour[i]) * 0.003_906_25 * fade));
         if vertex_colour.iter().any(|&c| 0.5 < c) {
             dim = false;
         }
-        push_quad(seg, &placed, work, vertex_colour, piece.uvs(piece.texel_units()));
+        push_quad(seg, &placed, work, corrected_fade, vertex_colour, piece.uvs(piece.texel_units()));
     }
     let world = shape_world(s);
     let z_correction = z_correction_for(d.work_matrix, s);
@@ -1365,9 +1402,10 @@ pub fn shape_field(
                 Some(match work {
                     _ if s.map_id == 0x1bbd && page == 0x3980 => Depth::At(-1.0),
                     None => Depth::At(quad_depth(&s.screen, &placed)),
-                    Some(work) => {
-                        Depth::OfQuad { quad: ZQuad { first: 0, drawn: placed, work }, screen: s.screen }
-                    }
+                    Some(work) => Depth::OfQuad {
+                        quad: ZQuad { first: 0, drawn: placed, work, fade: None },
+                        screen: s.screen,
+                    },
                 })
             });
             if sprite.colour[3] == 0 || piece.colour[3] == 0 {
@@ -1402,7 +1440,7 @@ pub fn shape_field(
                 texels[2] = f32::from(piece.texels[2]) * 2.0 * 0.000_244_140_62;
                 texels[3] = f32::from(piece.texels[3]) * 2.0 * 0.000_244_140_62;
             }
-            push_quad(&mut seg, &placed, work, colour, piece.uvs(texels));
+            push_quad(&mut seg, &placed, work, None, colour, piece.uvs(texels));
             work_used = work_used.or(sprite.work_matrix);
         }
         parts.push(Placed {
@@ -2013,6 +2051,30 @@ fn z_clipped(drawn: &Mat, work: &Mat, screen: &Mat, corners: bool) -> bool {
     !inside(third) && !inside(last)
 }
 
+/// A segment's depth correction, done by the renderer: each corrected quad's corners (see [`z_correct`]) and,
+/// with a fade taken after the correction, its colour from the corrected first corner. Whether a corrected
+/// colour passes 0.5 (the draw is then not dim).
+pub fn correct_segment(seg: &mut Segment, projection: &Mat, inverse: &Mat, hold_at_w: bool) -> bool {
+    let mut bright = false;
+    for q in &seg.z_quads {
+        let corners = z_correct(q, projection, inverse, hold_at_w);
+        let first = usize::from(q.first);
+        for (j, c) in corners.iter().enumerate() {
+            if let Some(at) = seg.positions.get_mut(first + j) {
+                *at = *c;
+            }
+        }
+        if let Some(fade) = &q.fade {
+            let colour = fade.colour(corners[0]);
+            bright |= colour.iter().any(|&c| 0.5 < c);
+            for at in seg.colours.iter_mut().skip(first).take(4) {
+                *at = colour;
+            }
+        }
+    }
+    bright
+}
+
 /// The rest of VertexGroupApplyZMatZClip, which needs the renderer's projection `projection` (its view
 /// projection times [`ZCorrection::view_space`]) and its inverse: both corner sets through it; each drawn
 /// corner's depth becomes the work corner's depth scaled by the drawn w over the work w; a depth whose sign
@@ -2115,5 +2177,28 @@ mod tests {
         // Across the second point: the edges 2 away, the inner edges 1, the centre on it.
         let across: Vec<f32> = seg.positions[1..6].iter().map(|p| p[1]).collect();
         assert_eq!(across, [-2.0, -1.0, 0.0, 1.0, 2.0]);
+    }
+
+    /// A depth-faded quad with a work matrix (727110): the fade is read from the corrected first corner (here x
+    /// 12 over w 2: 6, so w · 8 − 32 = 16, 1/8), not the drawn one (12: 64, 1/2); the colour is the draw colour
+    /// times the piece colour times the fade.
+    #[test]
+    fn fade_after_the_depth_correction() {
+        let mut drawn = IDENTITY;
+        drawn[0..4].copy_from_slice(&[12.0, 0.0, 0.5, 2.0]);
+        let mut work = IDENTITY;
+        work[0..4].copy_from_slice(&[12.0, 0.0, 0.5, 1.0]);
+        let mut fade_matrix = IDENTITY;
+        fade_matrix[3] = 1.0;
+        fade_matrix[15] = 0.0;
+        let fade =
+            CorrectedFade { matrix: fade_matrix, piece: [0.5, 0.25, 1.0, 0.5], draw: [1.0, 1.0, 0.5, 2.0] };
+        assert_eq!(depth_fade(&fade_matrix, 12.0, 0.0), 0.5);
+        let mut seg = Segment::default();
+        push_quad(&mut seg, &drawn, Some(work), Some(fade), [0.0; 4], [[0.0; 2]; 4]);
+        let bright = correct_segment(&mut seg, &IDENTITY, &IDENTITY, true);
+        assert_eq!(seg.positions[0], [6.0, 0.0, 0.5]);
+        assert_eq!(seg.colours[0..4], [[0.0625, 0.031_25, 0.0625, 0.125]; 4]);
+        assert!(!bright);
     }
 }
