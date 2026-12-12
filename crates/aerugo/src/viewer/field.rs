@@ -2339,7 +2339,7 @@ impl FieldView {
                     a.parts_alpha.clone(),
                     a.point_light,
                 ),
-                (a.hsv_pass, a.hsv_scale),
+                (a.hsv_pass, a.hsv_scale, a.worker),
             ));
         }
         let poses: Vec<_> = paths
@@ -2372,7 +2372,7 @@ impl FieldView {
                         alpha,
                         (face, layers),
                         (caster, cloth, hidden, alphas, point_light),
-                        (hsv_pass, hsv_scale),
+                        (hsv_pass, hsv_scale, body),
                     ),
                     pose,
                 )| {
@@ -2393,6 +2393,7 @@ impl FieldView {
                         parts_alpha: alphas,
                         hsv_pass: *hsv_pass,
                         hsv_scale: *hsv_scale,
+                        body: Some(*body),
                     }
                 },
             )

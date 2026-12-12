@@ -145,6 +145,23 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::depth_clear(*depth));
                 return;
             }
+            RenderCall::Specular(d) => {
+                // The texture 645450 asks the lookup for (isVFXTextureLoaded; none: the effect sets no slot);
+                // the slot's event among the unsorted effects (6c56f0 → 656940).
+                let texture = crate::ppp::vfx::Texture::from_words(d.texture[0], d.texture[1]);
+                if let Some(file) = textures.file_of(texture, None) {
+                    let slot = crate::ppp::vfx::Specular {
+                        body: d.body,
+                        mode: d.mode,
+                        file,
+                        matrix: d.matrix,
+                        vector2: d.vector2,
+                        vector1: d.vector1,
+                    };
+                    vfx.push(slot.mesh(false));
+                }
+                return;
+            }
             RenderCall::MapEffect(i) => {
                 scene.map_part = Some(*i);
                 return;

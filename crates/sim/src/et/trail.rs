@@ -158,6 +158,7 @@ pub fn mesh(d: &TrailDraw) -> Mesh {
         depth: Depth::At(-1.0),
         finals: false,
         flash: None,
+        specular: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,

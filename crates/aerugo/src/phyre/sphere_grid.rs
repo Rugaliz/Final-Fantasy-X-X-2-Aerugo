@@ -366,6 +366,7 @@ impl GridRenderer {
             programs,
             meshes,
             sort,
+            &mut std::collections::HashMap::new(),
             frame_copy,
             c.scene,
             viewport,

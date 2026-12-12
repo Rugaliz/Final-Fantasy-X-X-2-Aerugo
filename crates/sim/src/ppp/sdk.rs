@@ -366,6 +366,13 @@ pub trait EffectApi: std::fmt::Debug {
     fn hsv_make(&mut self, handle: u32) {
         outside_battle("hsv_make");
     }
+    /// The key among the frame's drawn bodies of the body `handle` names (its render instance, chr +0x830, which
+    /// a specular slot names: 6c5b80).
+    fn body_key(&self, handle: u32) -> Option<usize> {
+        let _ = handle;
+        log::error!("GAP: effect engine call body_key (a body's render instance) has no answer here");
+        None
+    }
     /// 0x570 (807870): the body's CLUTs from the kept colours shifted by hue `h`, saturation `s`, value `v`
     /// (807b70), and its render instance's hsv_scale (h, s, v, `a`). With s + v = 0 its shade ID is put back first
     /// (83c6f0: the body's +0x36c plus v / 128).

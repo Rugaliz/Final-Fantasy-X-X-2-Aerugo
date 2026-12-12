@@ -6004,6 +6004,7 @@ impl FieldState {
                 depth: crate::ppp::vfx::Depth::At(-1.0),
                 finals: false,
                 flash: None,
+                specular: None,
                 segments: vec![seg.clone()],
                 dim: false,
                 z_correction: None,

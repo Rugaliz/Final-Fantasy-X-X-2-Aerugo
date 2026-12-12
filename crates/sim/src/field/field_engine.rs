@@ -480,6 +480,11 @@ impl EffectApi for FieldEngine<'_> {
             a.hsv_scale = Some([0.0, 0.0, 0.0, -1.0]);
         }
     }
+    fn body_key(&self, handle: u32) -> Option<usize> {
+        // A worker's body is keyed by the worker (the bodies snapshot's `worker`).
+        let w = (handle as usize).checked_sub(1)?;
+        self.st.actors.get(w).filter(|a| a.model.is_some()).map(|_| w)
+    }
     fn hsv_set(&mut self, handle: u32, h: i32, s: i32, v: i32, alpha: i32) {
         // The CLUT shift (807b70) is the PS2 records'; the remaster draws the hsv_scale. With s + v = 0 the shade
         // ID put back is the body's own (+0x36c + 0 / 128).
