@@ -46,9 +46,9 @@ pub struct Layer {
     pub frames: Vec<[u8; 4]>,
     /// The frame of the layer's texture (+0xa0 → +0x3c), when it has one.
     pub texture_frame: Option<u32>,
-    /// The palette texture's width (+0xbc → +0x30) and frame (+0x3c).
-    pub palette_width: u32,
-    pub palette_frame: u32,
+    // (The palette texture +0xbc's frame, its width − 1, which the palette cycle sets each frame (929b60 →
+    // 92d670), only picks the image the PS2 GS upload takes (92d230 / 92d5a0, sent by the empty sceDmaSend):
+    // rcbgSceneProcLayer 920b00 hands the remaster only the +0xa0 texture's frame. Not kept.)
 }
 
 impl Layer {
@@ -60,13 +60,7 @@ impl Layer {
 
     /// The defaults.
     fn new() -> Layer {
-        let mut l = Layer {
-            b: vec![0; LAYER],
-            frames: Vec::new(),
-            texture_frame: None,
-            palette_width: 0,
-            palette_frame: 0,
-        };
+        let mut l = Layer { b: vec![0; LAYER], frames: Vec::new(), texture_frame: None };
         l.set_u32(0x90 + 0x14, 0x100);
         l.set_f32(0x48, 1.0);
         l.set_f32(0x44, 1.0);
@@ -130,8 +124,8 @@ impl Layer {
         Some(entry)
     }
 
-    /// The palette cycle's counters (the palette copies themselves are PS2 memory and not kept) and the
-    /// palette texture's frame (its width − 1).
+    /// The palette cycle's counters (929b60: modes 1 and 2 without bit 0; the palette copies themselves and the
+    /// palette texture's frame are PS2 memory and not kept).
     fn cycle_palette(&mut self) {
         let mode = self.u8(0xb0 + 10);
         if self.u8(0xb0) & 1 == 0 && (mode == 1 || mode == 2) {
@@ -146,7 +140,6 @@ impl Layer {
                 self.set_i16(0xb4, 0);
             }
         }
-        self.palette_frame = self.palette_width.wrapping_sub(1);
     }
 
     /// The scale and centre moves; the scale is passed on to the remaster (layer, width, height, x, y).
@@ -279,13 +272,23 @@ pub fn scene_bias(map_id: u32) -> f32 {
 }
 
 /// How a map's picture is moved while the player has a body (it stays as it is, at 0 from the map's load, without one):
-/// 65d860's choice of +0xf9bc. `music_0x25`: music 0x25 is the one 0104 last played ([1325b40]).
-pub fn bias(map_id: u32, map: &str, scene: usize, event: u32, story: u16, music_0x25: bool) -> Bias {
+/// 65d860's choice of +0xf9bc. `music_0x25`: music 0x25 is the one 0104 last played ([1325b40]); `bg_alternate`:
+/// 8006 asked for page 2 on map 0x159c at story 0x7e4 ([193bf68]).
+pub fn bias(
+    map_id: u32,
+    map: &str,
+    scene: usize,
+    event: u32,
+    story: u16,
+    music_0x25: bool,
+    bg_alternate: bool,
+) -> Bias {
     match map_id {
         0x220 => Bias::Fixed(0.285),
         0x11ee if (music_0x25 && story == 0x1c7) || matches!(story, 0x1e8 | 0x1ea) => Bias::Fixed(0.285),
         0x1e63 if story == 0x194 => Bias::Fixed(0.285),
         0x226d if event == 0x133 => Bias::Fixed(0.2),
+        0x159c if story == 0x7e4 && bg_alternate => Bias::Fixed(0.035),
         // (A map that starts without following begins to once its second scene is shown.)
         _ if map.contains("znkd12") && scene != 1 => Bias::Fixed(0.035),
         _ => Bias::Player,
@@ -684,8 +687,7 @@ fn load_layers(s: &mut Scene, r: &mut Parse<'_>) {
             l.b[0xbb] = b[1];
         }
         r.skip(0xe);
-        l.palette_width = texture(r);
-        l.palette_frame = u32::MAX;
+        texture(r);
         // The centres.
         let w = (f64::from(l.i32(4) as f32) * 0.5) as f32;
         let h = (f64::from(l.i32(8) as f32) * 0.5) as f32;
@@ -1093,7 +1095,7 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let u16_at =
                     |s: &[u8], a: usize| s.get(a..a + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
                 if g.map_id == 0x159c && u16_at(save, 0xbec) == 0x7e4 && page == 2 {
-                    g.bg_alternate = true;
+                    g.globals.bg_alternate = true;
                 }
                 g.page_switch = (1, page as i8, -1);
                 if save.len() >= 0xcc {
@@ -1115,7 +1117,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         },
     );
     // (8032 / 805e: the guide map's farthest camera distance and page, in guide_map.)
-    // 8001(on): map display bit 0x10 on or off and the remaster's render switch (on ≠ 0); returns on.
+    // 8001(on) (91c5b0): map display bit 0x10 on or off, and 643df0(on ≠ 0): the remaster's sky instances
+    // linked to their bounds or not (66e7b0); returns on.
     n.register(
         0x8001,
         Native::result(|g, c| {
@@ -1125,7 +1128,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             } else {
                 g.map_display &= !0x10;
             }
-            g.map_render_off = Some(on != 0);
+            g.sky_off = on == 0;
             Value::Int(on)
         }),
     );
@@ -1161,11 +1164,13 @@ mod tests {
         assert_eq!(Bias::of_player(0.0), 0.295);
         assert_eq!(Bias::of_player(-1.0), 0.035);
         assert!((Bias::of_player(-0.5) - 0.125).abs() < 1e-6);
-        assert_eq!(bias(0x1234, "znkd13", 0, 1, 0, false), Bias::Player);
-        assert_eq!(bias(0x1234, "znkd12", 0, 1, 0, false), Bias::Fixed(0.035));
-        assert_eq!(bias(0x1234, "znkd12", 1, 1, 0, false), Bias::Player);
-        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, true), Bias::Fixed(0.285));
-        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, false), Bias::Player);
+        assert_eq!(bias(0x1234, "znkd13", 0, 1, 0, false, false), Bias::Player);
+        assert_eq!(bias(0x1234, "znkd12", 0, 1, 0, false, false), Bias::Fixed(0.035));
+        assert_eq!(bias(0x1234, "znkd12", 1, 1, 0, false, false), Bias::Player);
+        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, true, false), Bias::Fixed(0.285));
+        assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, false, false), Bias::Player);
+        assert_eq!(bias(0x159c, "x", 1, 1, 0x7e4, false, true), Bias::Fixed(0.035));
+        assert_eq!(bias(0x159c, "x", 1, 1, 0x7e5, false, true), Bias::Player);
         assert!(cropped(0x1234, false) && !cropped(0x1234, true) && cropped(0x2470, true));
     }
 

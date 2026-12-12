@@ -226,6 +226,7 @@ impl Layer2dSnapshot {
                         number,
                         story,
                         st.sound.music_0x25,
+                        st.globals.bg_alternate,
                     )
                 },
             ),
@@ -387,6 +388,10 @@ pub struct SceneSnapshot {
     pub hidden_map_groups: u32,
     /// The scene's map-alpha switch.
     pub map_alpha_fast: bool,
+    /// The map's sky instances are not drawn (8001(0)).
+    pub sky_off: bool,
+    /// What the scripts set in the map's sea (805c / 806b).
+    pub sea_waves: aerugo_sim::field::sea_waves::SeaWaves,
     /// The map's colour scale and clut effect.
     pub map_colour: Option<[f32; 3]>,
     pub map_yiq: ([f32; 3], [f32; 3]),
@@ -434,6 +439,8 @@ impl SceneSnapshot {
             // The scene hides the groups its mask does not show (the mask the map's draw last applied).
             hidden_map_groups: !st.map_groups_shown,
             map_alpha_fast: st.chr_globals.map_alpha != 0,
+            sky_off: st.sky_off,
+            sea_waves: st.sea_waves,
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),
             battle_map: st.battle_map.clone(),

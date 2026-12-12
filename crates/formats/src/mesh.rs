@@ -173,6 +173,8 @@ pub struct Material {
     pub samplers: Vec<(String, SamplerState)>,
     /// The texture animation that drives its `TextureSampler` (`m_texAnimID`; empty for none).
     pub tex_anim_id: String,
+    /// The `PMaterial` object it was read from (instances sharing it share its parameter buffer).
+    pub object: Option<ObjectId>,
 }
 
 impl Material {
@@ -388,7 +390,7 @@ fn material(cluster: &Cluster, mat: ObjectId) -> Material {
         }
     }
     let tex_anim_id = cluster.string(mat, "m_texAnimID").unwrap_or_default();
-    Material { effect, textures, values, samplers, tex_anim_id }
+    Material { effect, textures, values, samplers, tex_anim_id, object: Some(mat) }
 }
 
 fn segment(cluster: &Cluster, index: usize, seg: ObjectId) -> Result<Segment, MeshError> {

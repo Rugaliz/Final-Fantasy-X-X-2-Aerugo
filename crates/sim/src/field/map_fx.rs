@@ -442,11 +442,13 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         );
     }
-    // 805c(on): a map display switch (the remaster's map draw is refreshed); returns 1.
+    // 805c(on) (91c470): the wave switch [25d5eb8] = on ≠ 0, then graphicWaveStrength (66e850) gives the map's
+    // sea that switch's values; returns 1.
     n.register(
         0x805C,
         Native::result(|g, c| {
-            g.map_display_switch = u8::from(c.stack.pop_int() != 0);
+            g.globals.wave_switch = u32::from(c.stack.pop_int() != 0);
+            g.sea_waves.apply(g.globals.wave_switch);
             Value::Int(1)
         }),
     );

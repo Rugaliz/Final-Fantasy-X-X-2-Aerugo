@@ -39,12 +39,6 @@ pub struct ScreenFx {
     /// hand is such a one.
     pub motion_blur_start: bool,
     pub motion_blur_skip: bool,
-    /// The accumulation trail draws from the current frame (4019: [12ffae4]). The original reads it in the
-    /// accumulation channel's step (82c0c0 mode 0: with it, or on the 512 wide screen every frame outside the
-    /// pause has, the film mode's ratio is kept) and clears it each frame (82ce90): nothing needs it here.
-    pub accumulation_current: bool,
-    /// The accumulation alpha the trail last took (401a).
-    pub accumulation_alpha: Option<i16>,
     /// The post manager's accumulation flags as the scripts and the frames leave them: a capture of the frame
     /// asked for (4019: Sg_AccSetCurrent; taken by the next frame drawn), and the blend on (from 4019 until,
     /// after a frame's blend, the alpha channel's count is 0).
@@ -174,7 +168,6 @@ impl ScreenFx {
         if ch.value != 0 && ch.count == 0 {
             ch.count = 1;
         }
-        self.accumulation_alpha = Some(ch.value);
     }
 
     /// Clear every channel.
@@ -183,9 +176,9 @@ impl ScreenFx {
         self.active = 0;
     }
 
-    /// Sg_AccSetCurrent (4019): the frame is captured and the blend goes on.
+    /// Sg_AccSetCurrent (4019): the frame is captured and the blend goes on. (Its [12ffae4] = 1, 82bdf5, changes
+    /// nothing drawn in the remaster: see the accumulation channel's step.)
     pub fn accumulation_set_current(&mut self) {
-        self.accumulation_current = true;
         self.accumulation_capture = true;
         self.accumulation_on = true;
     }
@@ -263,9 +256,11 @@ impl ScreenFx {
                     if ch.value != 0 && ch.count == 0 {
                         ch.count = 1;
                     }
-                    self.accumulation_alpha = Some(ch.value);
-                    // (Only on a frame Sg_AccSetCurrent ran, or with the 512 wide screen every frame has
-                    // outside the pause: [23cbbe4] from the table c494ac by [12fb8fb].)
+                    // (The original keeps the film's ratio only on a frame Sg_AccSetCurrent ran ([12ffae4],
+                    // cleared by 82ce90) or with the 512 wide screen ([23cbbe4] == 0x200; without the first it
+                    // also draws the PS2 trail sprite, 82baf0: GS packets never sent). [23cbbe4]'s only writer
+                    // 821d10 runs from 8217d0 (Sg_MainInit and every main loop frame) with the table c494ac's
+                    // entry for the display mode [12fb8fb], always 0 in the remaster: 512. So always.)
                     let film = &mut self.film;
                     if film.on {
                         if film.mode == -1 {

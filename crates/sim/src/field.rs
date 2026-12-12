@@ -41,6 +41,7 @@ pub mod pos_sound;
 pub mod pre_bg;
 pub mod rng_streams;
 pub mod screen_fx;
+pub mod sea_waves;
 pub mod shapes;
 pub mod sound;
 pub mod sound_sets;
@@ -532,6 +533,12 @@ pub struct Globals {
     pub texture_videos: texture_video::TextureVideo,
     /// The guide map's statics.
     pub guide_map: guide_map::GuideMapGlobals,
+    /// Set by 8006 on map 0x159c at story 0x7e4 with page 2 ([193bf68], 91aff0; nothing clears it): the
+    /// picture's bias (65d860) is then held at 0.035 on that map at that story.
+    pub bg_alternate: bool,
+    /// The sea's wave switch ([25d5eb8]: 805c sets 0 / 1, 806b 2; nothing clears it), which
+    /// graphicWaveStrength (66e850) applies to the map's sea when either native runs.
+    pub wave_switch: u32,
 }
 
 impl Default for Globals {
@@ -555,6 +562,8 @@ impl Default for Globals {
             texture_video: 0xffff,
             texture_videos: texture_video::TextureVideo::default(),
             guide_map: guide_map::GuideMapGlobals::default(),
+            bg_alternate: false,
+            wave_switch: 0,
         }
     }
 }
@@ -1160,8 +1169,9 @@ pub struct FieldState {
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
-    /// A map display switch (805c), and the particle runtime's pause (8066 sets it; an effect may too).
-    pub map_display_switch: u8,
+    /// What graphicWaveStrength (66e850, from 805c / 806b) set in the loaded map's sea.
+    pub sea_waves: sea_waves::SeaWaves,
+    /// The particle runtime's pause (8066 sets it; an effect may too).
     pub particle_pause: i32,
     /// The PS2 map's pre-rendered background layers.
     pub pre_bg: pre_bg::PreBg,
@@ -1179,12 +1189,11 @@ pub struct FieldState {
     /// (kind: 1 with the guide map, 2 without; the two pages, −1 none).
     pub map_package: Option<std::sync::Arc<[u8]>>,
     pub page_switch: (u8, i8, i8),
-    /// Set by 8006 on map 0x159c at story 0x7e4 with page 2 (the remaster reads it).
-    pub bg_alternate: bool,
-    /// The map display switches (map load sets 0x11, 0x4000 with a background stream; 8001 bit 0x10)
-    /// and the remaster's render switch 8001 passes.
+    /// The map display switches (map load sets 0x11, 0x4000 with a background stream; 8001 bit 0x10).
     pub map_display: u32,
-    pub map_render_off: Option<bool>,
+    /// 8001(0) unlinked the map's sky instances from their bounds (643df0 → 66e7b0: each m_DObjKind 1 instance's
+    /// bounds +0x1c m_meshInstance = 0, so the world's draw skips it; 8001(on ≠ 0) links them again).
+    pub sky_off: bool,
     /// The screen distortion (01e2–01e6).
     pub distortion: Distortion,
     /// The pad vibration channels.
@@ -1235,14 +1244,11 @@ pub struct FieldState {
     /// 4043(a, b) → 830120: [13008c4], [13008c8], the pair the type-3 character shadows hand 642fb0 (830240);
     /// 82e8ab, 82ec3a and 8302b0 read them too (not ported: nothing here reads this yet).
     pub shadow_pair: [i32; 2],
-    /// The PS2 frame's second clear (4039: mode, then red, green, blue): with a mode, the fixed buffer is
-    /// cleared too, with mode 2 in this colour.
-    pub fixed_buffer_clear: [u8; 4],
     pub chr_lights: Vec<[u8; 0x2c]>,
-    /// The PS2 display's two-circuit blend (00b2 turns it on; 00b3 / 00b4 set its x / y offset; the third is
-    /// its alpha): while on, the GS display registers merge the frame with itself, offset.
+    /// The PS2 display's two-circuit blend switch (00b2 Sg_EnableTkAnti 83add0: [130181e], for its return). Its
+    /// only reader 83b140 (GS PMODE / DISPLAY2 with 00b3 / 00b4's offsets) is referenced nowhere in the
+    /// remaster: PS2-only, nothing drawn.
     pub display_blend_on: u8,
-    pub display_blend: [i32; 3],
     /// The PS2 map's display objects and keyframe tracks, and the keyframe slots playing them.
     pub map_objects: Option<std::sync::Arc<map_objects::MapObjects>>,
     pub keyframes: map_objects::Keyframes,
@@ -1379,8 +1385,6 @@ pub struct FieldState {
     /// The screen copy entries (4015) and their switch bits.
     pub screen_copies: [i32; 4],
     pub screen_copy_bits: u32,
-    /// The accumulation's two script bytes (401b, 401c).
-    pub accumulation_bytes: [u8; 2],
     /// Encounter areas (btl.bin), the walking counters, battle random streams, an area scripts set in place
     /// of the save image's, and encounters switched off by the host.
     pub encounters: Option<Arc<crate::encounter::EncounterTable>>,
@@ -7334,15 +7338,18 @@ fn register_menus(n: &mut Natives<FieldState>) {
     );
     n.register(
         0x401B,
-        Native::result(|g, c| {
-            g.accumulation_bytes[0] = c.stack.pop_int() as u8;
+        // Sg_AccEnableBG 82bcb0 ([1300776]) and Sg_AccSetDrawMap 82be10 ([1300777]): their only readers 82bc50 /
+        // 82be80 build PS2 GS packets (the frame buffer base 0xd0), which the remaster never sends (sceDmaSend
+        // 62f710 and sceGsSyncPath 62f730 are empty): PS2-only, nothing drawn.
+        Native::result(|_, c| {
+            c.stack.pop_int();
             Value::Int(0)
         }),
     );
     n.register(
         0x401C,
-        Native::result(|g, c| {
-            g.accumulation_bytes[1] = c.stack.pop_int() as u8;
+        Native::result(|_, c| {
+            c.stack.pop_int();
             Value::Int(0)
         }),
     );

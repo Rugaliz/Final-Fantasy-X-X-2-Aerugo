@@ -295,6 +295,11 @@ pub struct Objects<'a> {
     /// The scene's map-alpha switch (Sg_SetMapAlphaFast, native 4034): the map's see-through pass and the
     /// pre-rendered layers draw before the main world's see-through pass.
     pub map_alpha_fast: bool,
+    /// The map's sky instances (m_DObjKind 1) are unlinked from their bounds and not drawn (8001(0)).
+    pub sky_off: bool,
+    /// What the scripts set in the map's sea (graphicWaveStrength: display object 0x1e's second instance's
+    /// first material).
+    pub sea_waves: aerugo_sim::field::sea_waves::SeaWaves,
     /// The map's colour scale and clut effect (YIQ scale and shift), where the effects set them.
     pub map_colour: Option<[f32; 3]>,
     pub map_yiq: ([f32; 3], [f32; 3]),
@@ -930,9 +935,22 @@ impl FieldRenderer {
             && self.model(vfs, renderer, path)
         {
             let model = self.models[path].as_ref().expect("loaded above");
+            // graphicWaveStrength's sea: the first material of display object 0x1e's second instance's set.
+            let sea_material = model
+                .model
+                .meshes
+                .iter()
+                .filter(|m| m.object == aerugo_sim::field::sea_waves::SEA_OBJECT)
+                .nth(aerugo_sim::field::sea_waves::SEA_INSTANCE)
+                .and_then(|m| m.materials.first())
+                .and_then(|m| m.object);
             for mesh in &model.meshes {
                 let source = &model.model.meshes[mesh.source];
                 if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
+                    continue;
+                }
+                // (8001(0): the sky's bounds no longer name it, 66e7b0.)
+                if objects.sky_off && source.kind == 1 {
                     continue;
                 }
                 let world =
@@ -955,6 +973,13 @@ impl FieldRenderer {
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
+                    };
+                    let sea = (sea_material.is_some() && material.object == sea_material)
+                        .then_some(&objects.sea_waves);
+                    let values = |name: &str| {
+                        sea.and_then(|s| s.value(name, |n| material.value(n).is_some()))
+                            .map(|v| Value::Floats(vec![v]))
+                            .or_else(|| values(name))
                     };
                     // The map's world draws with the no-MSAA twins of its two passes when the scene is not
                     // multisampled (64fbb0); a material without the twin is not drawn then.
