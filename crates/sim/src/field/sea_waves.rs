@@ -1,7 +1,8 @@
 //! The sea's wave values the scripts switch (805c / 806b → graphicWaveStrength 66e850): the remaster looks up
 //! display object 0x1e in the scene's object tree (+0x1198: `m_objID` → its mesh instances in the cluster's
-//! order), takes the second instance's first segment context and sets these PhyreWaveShader parameters in its
-//! parameter buffer by name (each only when the effect has it; WaterWaveController setters 6f5760–6f59a0). The
+//! order), takes the second instance's material set (+0x10 `m_materialSet`) and its first material, and sets
+//! these PhyreWaveShader parameters in that `PMaterial`'s parameter buffer by name (each only when its effect
+//! variant has it; WaterWaveController setters 6f5760–6f59a0): every draw with that material takes them. The
 //! values stay in the buffer until the map is loaded again, so a switch that sets fewer of them leaves the
 //! others as the last one set them. Traced constants: b92180, b3eb48, b43d10, b43d04, b34254, b10f38, b43d30,
 //! b43d28, b92194, b10f3c, b92338.

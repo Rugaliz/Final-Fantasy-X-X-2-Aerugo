@@ -289,7 +289,8 @@ pub struct Objects<'a> {
     /// The scene's map-alpha switch (Sg_SetMapAlphaFast, native 4034): the map's see-through pass and the
     /// pre-rendered layers draw before the main world's see-through pass.
     pub map_alpha_fast: bool,
-    /// What the scripts set in the map's sea (graphicWaveStrength: display object 0x1e's second instance).
+    /// What the scripts set in the map's sea (graphicWaveStrength: display object 0x1e's second instance's
+    /// first material).
     pub sea_waves: aerugo_sim::field::sea_waves::SeaWaves,
     /// The map's colour scale and clut effect (YIQ scale and shift), where the effects set them.
     pub map_colour: Option<[f32; 3]>,
@@ -898,15 +899,15 @@ impl FieldRenderer {
             && self.model(vfs, renderer, path)
         {
             let model = self.models[path].as_ref().expect("loaded above");
-            // graphicWaveStrength's sea: the first segment of display object 0x1e's second instance.
-            let sea_instance = model
+            // graphicWaveStrength's sea: the first material of display object 0x1e's second instance's set.
+            let sea_material = model
                 .model
                 .meshes
                 .iter()
-                .enumerate()
-                .filter(|(_, m)| m.object == aerugo_sim::field::sea_waves::SEA_OBJECT)
+                .filter(|m| m.object == aerugo_sim::field::sea_waves::SEA_OBJECT)
                 .nth(aerugo_sim::field::sea_waves::SEA_INSTANCE)
-                .map(|(i, _)| i);
+                .and_then(|m| m.materials.first())
+                .and_then(|m| m.object);
             for mesh in &model.meshes {
                 let source = &model.model.meshes[mesh.source];
                 if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
@@ -933,8 +934,8 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
-                    let sea =
-                        (sea_instance == Some(mesh.source) && seg.source == 0).then_some(&objects.sea_waves);
+                    let sea = (sea_material.is_some() && material.object == sea_material)
+                        .then_some(&objects.sea_waves);
                     let values = |name: &str| {
                         sea.and_then(|s| s.value(name, |n| material.value(n).is_some()))
                             .map(|v| Value::Floats(vec![v]))
