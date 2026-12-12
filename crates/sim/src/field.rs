@@ -4663,7 +4663,7 @@ impl Event {
             }
         });
         // (The battle's map is in before its set-up places anyone on it.)
-        self.state.load_battle_map();
+        let battle_map_in = self.state.load_battle_map();
         self.state.engine.id_set = 1;
         let inputs = crate::battle::setup::Inputs { vfs, files: &files, tables: &tables };
         let save = &mut self.vm.memory.global[0];
@@ -4688,6 +4688,9 @@ impl Event {
         crate::battle::scripts::chr_init_cameras(&scripts, &mut battle);
         let globals = &mut self.vm.memory.global;
         crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
+        if battle_map_in {
+            self.state.battle_map_setup(&mut battle.field_calls);
+        }
         // Its sound and its bind; a boss's (above water) holds the battle's start for its 90 frames.
         if let Some(t) = self.state.transition.take() {
             crate::battle::sounds::reg_play_on(&mut battle, 0xff, t.sound);
@@ -5945,8 +5948,10 @@ impl FieldState {
         }));
     }
 
-    /// The battle's own map, when it has one, in the place of the field's.
-    fn load_battle_map(&mut self) {
+    /// The battle's own map, when it has one, in the place of the field's (MsBattleExe step 8: 908600 / 9083a0
+    /// → yiReset, whose 909ea0 unloads the field's map: the character lighting's reset). Its set-up comes later
+    /// ([`FieldState::battle_map_setup`]). Whether it was loaded.
+    fn load_battle_map(&mut self) -> bool {
         self.keep_map_for_battle();
         if let Some((model, layers)) = self.battle_map.clone()
             && let Some(vfs) = self.vfs.clone()
@@ -5969,17 +5974,37 @@ impl FieldState {
                 None => (Some(model), layers),
             };
             self.load_map(&vfs, model.as_deref(), layers.as_deref(), package);
-            // (The field's map unloaded, the battle's set up.)
+            // (The field's map unloaded.)
             self.globals.chr_light.reset();
-            self.map_setup();
-            static UNTIMED: std::sync::Once = std::sync::Once::new();
-            UNTIMED.call_once(|| {
-                log::error!(
-                    "GAP: character light: a battle map's set-up runs when its files are in (the scene's render); \
-                     which of the battle scripts' light sets come before it is not traced, so it runs at the load"
-                )
-            });
+            return true;
         }
+        false
+    }
+
+    /// The battle's map's set-up (fieldMapInitialize at the scene's render once its files are in: the loader
+    /// thread's doOnAllFieldMapAssetsLoaded 65a6c0 sets +0x1194 and FinishReadPhyreBattleMap's [112ca68] = 0
+    /// together; MsBattleExe's step 0x22 sees the latter at the next tick and goes on to step 10, whose 798390
+    /// runs every battle worker's init at once; the render after that tick sets the map up, 658ae0 at its
+    /// start). So the light, fog and map-alpha sets of the battle scripts' set-up pass come before it (the set-up
+    /// overrides what both write); the entries asked later (0x75, 0x76, 0x7c) come after.
+    fn battle_map_setup(&mut self, calls: &mut Vec<crate::battle::FieldCall>) {
+        use crate::battle::FieldCall as C;
+        let (before, after): (Vec<_>, Vec<_>) = std::mem::take(calls).into_iter().partition(|c| {
+            matches!(
+                c,
+                C::Light { .. }
+                    | C::FogNear(_)
+                    | C::FogFar(_)
+                    | C::FogLimit(_)
+                    | C::FogColour(_)
+                    | C::MapAlpha(_)
+            )
+        });
+        *calls = after;
+        for call in before {
+            self.battle_field_call(call);
+        }
+        self.map_setup();
     }
 
     /// A map's set-up (PhyreScene::fieldMapInitialize 65b8a0, at the first scene render once the map's files
@@ -6332,9 +6357,16 @@ impl FieldState {
         let Some(mut kept) = self.map_before_battle.take() else { return };
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
-            // (The battle's map unloaded, the field's set up again.)
+            // (The battle's map unloaded, the field's set up again: MAPREG 861650's yiFieldObjReadNB unloads
+            // the battle's (the lighting's reset); loadPhyreFieldMap then at its step 3 after a scripted
+            // battle, at CHRREG's end (861850) after a random one (872a00: the control's +3 & 3 == 1); the
+            // set-up at the render once the files are in.)
             self.globals.chr_light.reset();
             self.map_setup();
+            battle_end_gap(
+                "the field map's set-up's frames after a battle on its own map (here at once; the original's \
+                 comes after MAPREG or CHRREG, and field scripts' light and fog sets in between come before it)",
+            );
         }
         self.map_display = kept.display;
         let fog = &mut self.ps_fog;

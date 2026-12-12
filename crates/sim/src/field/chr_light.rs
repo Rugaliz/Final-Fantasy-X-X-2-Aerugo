@@ -454,4 +454,71 @@ mod tests {
             assert!((a - b).abs() < 2e-6, "pitch {:?}", l.towards(0, dir));
         }
     }
+
+    /// A battle on its own map (bika03_70: group 4 of bika03, map 0x41b = btlmap bika03_b): the battle script's
+    /// set-up pass (worker 2, entry 0: four 4013s, then 8038(0), 803a(0), 803c(105), 803e(0, 0, 0)) runs at
+    /// step 10, before the map's set-up at the next render; bika03_b's GlobalCamera: intensities 1, 1, 1, 2,
+    /// glow 1, 0.35, 0.065, 0.4, fog (0.2, 0.19, 0.162) 60 to 2000, curve 0.95, limit 110. The lighting as
+    /// re/tools/charlight_model.py gives it (the set-up before the sets, as Aerugo had it, gives k₁ 0.013447 and
+    /// scale₁ 1.12467 instead); the fog the camera's; the calls the set-up does not touch kept.
+    #[test]
+    fn a_battle_maps_setup_comes_after_the_battle_scripts_sets() {
+        use crate::battle::FieldCall as C;
+        use crate::field::FieldState;
+        use crate::field::fog::{HdFog, HdScene, MapScene};
+        let mut g = FieldState { map_has_layers: false, ..FieldState::default() };
+        g.globals.hd_scene = HdScene::past_the_boot_event();
+        // The field before it: bsvr02 set up (the lighting's glow is the field map's until the battle map's
+        // set-up); then the battle map's load unloads it.
+        event_start(&mut g.globals.chr_light);
+        let field = MapLight {
+            intensity: [1.6, 1.3, 1.0, 0.8],
+            pitch: [0.0; 4],
+            yaw: [0.0; 4],
+            glow: [1.0, 0.35, 0.202, 0.4],
+        };
+        g.globals.chr_light.map_setup(Some(&field), true, "/map/bsvr/bsvr02/", 0x17a8, 200);
+        g.globals.chr_light.reset();
+        g.map_model =
+            Some("ffx_data/gamedata/ps3data/btlmap/bika/bika03_b/mdl/d3d11/bika03_b.dae.phyre".into());
+        g.map_light = Some(MapLight {
+            intensity: [1.0, 1.0, 1.0, 2.0],
+            pitch: [0.0; 4],
+            yaw: [0.0; 4],
+            glow: [1.0, 0.35, 0.065, 0.4],
+        });
+        let fog = HdFog { colour: [0.2, 0.19, 0.162], near: 60.0, far: 2000.0, curve: 0.95, limit: 110.0 };
+        g.map_scene = Some(MapScene {
+            transformed_fog_colour: [0.0; 3],
+            fog,
+            back: [0.235_294_12, 0.274_509_82, 0.392_156_87],
+        });
+        let mut calls = vec![
+            C::Light { light: 0, rgb: [230, 240, 250], yaw: 320, pitch: 55 },
+            C::Light { light: 1, rgb: [110, 110, 100], yaw: 150, pitch: 20 },
+            C::Light { light: 2, rgb: [70, 70, 60], yaw: 250, pitch: 290 },
+            C::Light { light: 3, rgb: [30, 40, 40], yaw: 0, pitch: 0 },
+            C::PageSwitch(7),
+            C::FogNear(0.0),
+            C::FogFar(0.0),
+            C::FogLimit(105.0),
+            C::FogColour([0, 0, 0]),
+        ];
+        g.battle_map_setup(&mut calls);
+        assert_eq!(calls, vec![C::PageSwitch(7)]);
+        let l = &g.globals.chr_light;
+        let close = |a: &[f32], b: &[f64]| a.iter().zip(b).all(|(x, y)| (f64::from(*x) - y).abs() < 2e-6);
+        assert!(close(&l.k, &[0.082_112_5, 0.019_241_664, 0.01, 0.01]), "k {:?}", l.k);
+        assert!(
+            close(&l.stored, &[0.980_735_8, 0.473_533_2, 0.300_96, 0.361_990_59]),
+            "stored {:?}",
+            l.stored
+        );
+        assert!(close(&l.scale, &[1.046_391_75, 1.118_064_5, 1.1286, 2.4948]), "scale {:?}", l.scale);
+        assert!(close(&l.ambient, &[0.293_505_88, 0.391_341_18, 0.391_341_18]), "ambient {:?}", l.ambient);
+        assert!(l.no_layers);
+        let shown = g.globals.hd_scene.shown;
+        assert_eq!((shown.colour, shown.near, shown.far, shown.curve), (fog.colour, 60.0, 2000.0, 0.95));
+        assert!((shown.limit - 110.0 / 255.0).abs() < 1e-7, "{shown:?}");
+    }
 }
