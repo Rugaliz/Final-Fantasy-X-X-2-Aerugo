@@ -1212,6 +1212,18 @@ impl FieldView {
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
         if want.as_deref() != self.movie.playing_path() {
+            // RenderVideoAndItsUI 653960 draws the scene (64fbb0, unless native b00d cleared [c40e2c]) and the
+            // effects over the movie when 76efc0 holds (movies 0x20, 0x2e, 0x46, 0x48 without a movie camera) or
+            // [112a00c] (native b00a: only ikai0800 and test events open with it).
+            let number = self.session.as_ref().and_then(|s| s.event().state.movie.as_ref().map(|m| m.number));
+            if want.is_some()
+                && let Some(n) = number.filter(|n| matches!(n, 0x20 | 0x2e | 0x46 | 0x48))
+            {
+                log::error!(
+                    "GAP: movie {n:#x}: the original draws the scene and its effects over it unless it has a movie \
+                     camera (653960 with 76efc0; movie_have_camera untraced); only the movie and the 2D layer are drawn"
+                );
+            }
             match want {
                 Some(path) => self.movie.open(vfs, renderer, audio, path),
                 None => self.movie.close(renderer, audio),
@@ -1775,11 +1787,7 @@ impl FieldView {
             if shown != rect {
                 ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| {
-                if !self.movie.show(ui, vfs, renderer, shown) {
-                    self.viewport(ui, vfs, renderer);
-                }
-            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| self.viewport(ui, vfs, renderer));
         });
         // (The app's own pause menu is off the game screen: the Esc menu stands there.)
         if self.pause_menu && !self.game {
@@ -2496,9 +2504,17 @@ impl FieldView {
         // Windows the game's 2D layer drew (the rest keep the stand-in).
         let mut drawn_windows: Vec<usize> = Vec::new();
         let frame_started = Instant::now();
-        let built = s
-            .phyre
-            .frame(vfs, renderer, &objects, &scene, &lighting, drawn_px, px, msaa, post, anisotropy, false);
+        // While a movie plays the frame takes the movie path (PhyreScene::render 668930 with [112a008] →
+        // RenderVideoAndItsUI 653960): the movie is the frame's base (black before its first picture) and the
+        // scene is not drawn; the 2D layer, the screen fades and the screens go over it below.
+        let movie_base = self.movie.base_frame(vfs, renderer, px);
+        let movie_path = movie_base.is_some();
+        let built = match movie_base {
+            Some(base) => Some(base),
+            None => s.phyre.frame(
+                vfs, renderer, &objects, &scene, &lighting, drawn_px, px, msaa, post, anisotropy, false,
+            ),
+        };
         let (programs, programs_ms) = std::mem::take(&mut s.phyre.programs.built);
         crate::phyre::slow(
             "the frame's draw list",
@@ -2572,6 +2588,21 @@ impl FieldView {
                         &mut frame,
                     );
                     drawn_windows = drawn;
+                    // Over a movie the screen fades come after the 2D layer (653960: 6ae450's delegations, else
+                    // 697490), not in the post chain.
+                    if movie_path {
+                        let game = self.movie.playing_path().map_or(Game::Ffx, crate::assets::game_of_path);
+                        s.phyre.movie_fades(
+                            vfs,
+                            renderer,
+                            game,
+                            &snap.fades,
+                            px,
+                            &scene,
+                            anisotropy,
+                            &mut frame,
+                        );
+                    }
                     // The opening screen over black (its clear colour) and nothing else.
                     if let Some(o) = &self.opening {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);

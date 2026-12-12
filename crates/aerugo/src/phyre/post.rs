@@ -384,6 +384,52 @@ impl PostChain {
         );
     }
 
+    /// The screen fades (697490, screenfade.fx) into `target` (alpha 0 draws nothing): ScreenFadeColor and the
+    /// technique for the blend flags (2 ScreenFadeAdditive, 0x10 ScreenFadeSubtract, else ScreenFade).
+    #[allow(clippy::too_many_arguments)]
+    pub fn screen_fades(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        fades: &[([f32; 4], u32)],
+        target: TargetRef,
+        size: (u32, u32),
+        scene: &SceneConstants,
+        anisotropy: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        for &(rgba, flags) in fades {
+            if rgba[3] == 0.0 {
+                continue;
+            }
+            self.set("fade", "ScreenFadeColor", floats(&rgba));
+            let technique = match flags {
+                2 => "ScreenFadeAdditive",
+                0x10 => "ScreenFadeSubtract",
+                _ => "ScreenFade",
+            };
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "screenfade",
+                technique,
+                "fade",
+                &[],
+                target,
+                None,
+                size,
+                Shape::Quad,
+                scene,
+                anisotropy,
+                ops,
+            );
+        }
+    }
+
     /// A material's value for later passes.
     pub fn set_value(&mut self, material: &'static str, name: &str, v: Value) {
         self.set(material, name, v);
@@ -1688,35 +1734,7 @@ impl PostChain {
             ops,
         );
         self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
-        // Screen fades (alpha 0 draws nothing): ScreenFadeColor and the technique for the blend.
-        for &(rgba, flags) in &s.fades {
-            if rgba[3] == 0.0 {
-                continue;
-            }
-            self.set("fade", "ScreenFadeColor", floats(&rgba));
-            let technique = match flags {
-                2 => "ScreenFadeAdditive",
-                0x10 => "ScreenFadeSubtract",
-                _ => "ScreenFade",
-            };
-            self.pass(
-                vfs,
-                renderer,
-                programs,
-                game,
-                "screenfade",
-                technique,
-                "fade",
-                &[],
-                m,
-                None,
-                full,
-                Shape::Quad,
-                scene,
-                an,
-                ops,
-            );
-        }
+        self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
         ops.push(resolve(color, t.resolved));
         // To the screen.
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
