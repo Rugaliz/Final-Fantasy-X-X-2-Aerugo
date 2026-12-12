@@ -5,8 +5,10 @@
 //! Its work runs as four schedules of steps (10002dd0: an entry from its start frame on, its start, run and end
 //! callbacks; a run answer of 0 ends one of length −1), stepped by the frame-final callback (100012e0).
 
-use super::driver::{Effect, Host};
+use super::Part;
+use super::driver::{Effect, Host, rigid_inverse};
 use super::sdk::EffectSound;
+use crate::chr::elements::{IDENTITY, apply4, mul};
 
 /// What a schedule entry runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,9 +75,18 @@ pub struct Scan {
     sound: Option<EffectSound>,
     /// The draw situation's gap has been said.
     situation_said: bool,
+    z_clear_said: bool,
+    /// The rings' particle parts (DLL 100694b0 and 10069530).
+    rings: [Part; 2],
 }
 
 const OEF2: u32 = 0x1000_5020;
+/// Ring B's depth and how far it sinks next (DLL 10068d70, 100690c8: 70 and 1 in the file).
+const RING_DEPTH: u32 = 0x1006_8d70;
+const RING_SINK: u32 = 0x1006_90c8;
+/// The rings' scale (0.1319) and ring A's across (0.1759).
+const RING_SCALE: u32 = 0x3e07_2325;
+const RING_A_ACROSS: u32 = 0x3e34_2edc;
 
 impl Scan {
     pub fn new() -> Scan {
@@ -104,6 +115,8 @@ impl Scan {
             ],
             sound: None,
             situation_said: false,
+            z_clear_said: false,
+            rings: Default::default(),
         }
     }
 }
@@ -191,10 +204,8 @@ impl Effect {
         for &t in &s.targets {
             api.set_visible(t, 2, 1);
         }
-        log::error!(
-            "GAP: effect 20: the rings' camera-space parts (their place from 0x5b8 / 0x5b4 / 0x5b0 / 0x348 / 0x514) \
-             are not ported"
-        );
+        // (0x5b8 / 0x5b4 / 0x5b0 / 0x348 / 0x514 read the first target's centre, size and root into the file's
+        // own words 1006ea60, 1006e5a4, 1006ea54, 1006e6e0 and 1006965c: nothing of the file reads them.)
         s.set_up = true;
     }
 
@@ -253,11 +264,85 @@ impl Effect {
         }
         self.scan_schedule(s, h, 2);
         if s.fade == 1.0 {
-            log::trace!("effect 20: the z clear (0x4ec) and the PS2 texture uploads (0x378, 0x5e8..0x5f0)");
+            if !s.z_clear_said {
+                s.z_clear_said = true;
+                log::error!(
+                    "GAP: effect 20: op_zbuf_clear (0x4ec: the effects' depth cleared before the rings, \
+                     updateVFXZBufClearRenderData) is not ported: the rings are drawn against the scene's depth"
+                );
+            }
+            log::trace!("effect 20: the PS2 texture uploads (0x378, 0x5e8..0x5f0)");
             self.scan_schedule(s, h, 1);
             self.scan_schedule(s, h, 0);
             self.scan_schedule(s, h, 3);
         }
+    }
+
+    /// A ring's callbacks (100016e0 / 100017b0 for A, 100013d0 / 10001470 for B, 100016b0 the end of both).
+    /// The start: the group's part (its second record for A, its first for B) started with the own flag up, at
+    /// the zero point, its scale 0.1319 (A: 0.1759 across). The run: the part in front of the camera — the
+    /// camera's inverse, scaled, moved along its depth by 72 (A, at half alpha) or by B's depth, which from its
+    /// schedule's frame 0x4c on sinks by one more each frame with its alpha at 0.8 of the frame before; then the
+    /// part's step with the own flag up: a finished part is freed and its entry ends. The end: the part freed.
+    fn scan_ring(&mut self, s: &mut Scan, h: &mut Host, which: usize, call: Call) -> bool {
+        let scale = f32::from_bits(RING_SCALE);
+        let across = if which == 0 { f32::from_bits(RING_A_ACROSS) } else { scale };
+        let mut part = std::mem::take(&mut s.rings[which]);
+        let more = match call {
+            Call::Start => {
+                let group = self.group;
+                let index = if which == 0 { 1 } else { 0 };
+                self.run_part(h, true, &mut part, |r, p| {
+                    let record = r.m.u32(r.m.u32(group + 0x10) + index * 4);
+                    *p = Part::start(r, 0x1000, record);
+                    p.place =
+                        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, f32::from_bits(1), across, scale, scale, 1.0];
+                });
+                false
+            }
+            Call::Run => {
+                let depth = if which == 0 {
+                    part.colour[3] = 0x800;
+                    72.0
+                } else {
+                    let mut depth = self.space.f32(RING_DEPTH);
+                    if s.schedules[1].frame > 0x4b {
+                        let sink = self.space.f32(RING_SINK);
+                        depth -= sink;
+                        self.space.set_f32(RING_SINK, sink + 1.0);
+                        self.space.set_f32(RING_DEPTH, depth);
+                        part.colour[3] = (f32::from(part.colour[3]) * 0.8) as i32 as u16;
+                    }
+                    depth
+                };
+                // 0xb4c / 0xb50: the frame's screen and view matrices; then the part's frame, camera and view.
+                self.world = h.view;
+                let inverse = rigid_inverse(&h.view);
+                let mut sizes = IDENTITY;
+                sizes[0] = across;
+                sizes[5] = scale;
+                sizes[10] = scale;
+                let mut frame = mul(&inverse, &sizes);
+                let along = apply4(&inverse, [0.0, 0.0, depth, 0.0]);
+                for k in 0..3 {
+                    frame[12 + k] += along[k];
+                }
+                self.frame = frame;
+                self.camera = mul(&self.world, &self.frame);
+                self.view = self.camera;
+                let done = self.run_part(h, true, &mut part, |r, p| p.update(r, 0x30));
+                if done {
+                    self.run_part(h, false, &mut part, |r, p| p.free(r));
+                }
+                !done
+            }
+            Call::End => {
+                self.run_part(h, false, &mut part, |r, p| p.free(r));
+                true
+            }
+        };
+        s.rings[which] = part;
+        more
     }
 
     /// 10002dd0: a schedule's step.
@@ -294,8 +379,8 @@ impl Effect {
     fn scan_call(&mut self, s: &mut Scan, h: &mut Host, step: Step, call: Call) -> bool {
         let Some(api) = h.api.as_deref_mut() else { return false };
         match (step, call) {
-            (Step::RingA | Step::RingB, Call::Run) => true,
-            (Step::RingA | Step::RingB, _) => false,
+            (Step::RingA, _) => return self.scan_ring(s, h, 0, call),
+            (Step::RingB, _) => return self.scan_ring(s, h, 1, call),
             (Step::GridStep, Call::Run) => {
                 if s.schedules[2].frame % 5 == 0 {
                     s.grid_step += 1;

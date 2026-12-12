@@ -883,6 +883,7 @@ impl Effect {
         }
         if let Some(mut sc) = self.scan.take() {
             // Entry 4 (10002120) and the frame-final callback (100012e0).
+            self.render.clear();
             self.scan_draw(&mut sc, h);
             self.scan = Some(sc);
             return Signals::default();
@@ -932,7 +933,8 @@ impl Effect {
 
     /// Whether its parts are drawn by a callback of the frame's end (the looping part's), not in the draw entry.
     pub fn draws_in_finals(&self) -> bool {
-        self.shape == Shape::LoopingPart
+        // (Scan's parts step in its final callback, list 0x40 too.)
+        matches!(self.shape, Shape::LoopingPart | Shape::Scan)
     }
 
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
