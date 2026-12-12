@@ -1127,7 +1127,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // 8001(on): map display bit 0x10 on or off and the remaster's render switch (on ≠ 0); returns on.
+    // 8001(on) (91c5b0): map display bit 0x10 on or off, and 643df0(on ≠ 0): the remaster's sky instances
+    // linked to their bounds or not (66e7b0); returns on.
     n.register(
         0x8001,
         Native::result(|g, c| {
@@ -1137,7 +1138,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             } else {
                 g.map_display &= !0x10;
             }
-            g.map_render_off = Some(on != 0);
+            g.sky_off = on == 0;
             Value::Int(on)
         }),
     );

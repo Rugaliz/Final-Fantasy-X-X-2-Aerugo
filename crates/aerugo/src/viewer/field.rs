@@ -2465,6 +2465,7 @@ impl FieldView {
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
             map_alpha_fast: snap.map_alpha_fast,
+            sky_off: snap.sky_off,
             sea_waves: snap.sea_waves,
             map_colour: snap.map_colour,
             map_yiq: snap.map_yiq,

@@ -1214,10 +1214,11 @@ pub struct FieldState {
     /// (kind: 1 with the guide map, 2 without; the two pages, −1 none).
     pub map_package: Option<std::sync::Arc<[u8]>>,
     pub page_switch: (u8, i8, i8),
-    /// The map display switches (map load sets 0x11, 0x4000 with a background stream; 8001 bit 0x10)
-    /// and the remaster's render switch 8001 passes.
+    /// The map display switches (map load sets 0x11, 0x4000 with a background stream; 8001 bit 0x10).
     pub map_display: u32,
-    pub map_render_off: Option<bool>,
+    /// 8001(0) unlinked the map's sky instances from their bounds (643df0 → 66e7b0: each m_DObjKind 1 instance's
+    /// bounds +0x1c m_meshInstance = 0, so the world's draw skips it; 8001(on ≠ 0) links them again).
+    pub sky_off: bool,
     /// The screen distortion (01e2–01e6).
     pub distortion: Distortion,
     /// The pad vibration channels.

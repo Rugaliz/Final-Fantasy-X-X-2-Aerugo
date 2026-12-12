@@ -252,6 +252,7 @@ impl ModelBrowser {
                 shadow: None,
                 hidden_map_groups: 0,
                 map_alpha_fast: true,
+                sky_off: false,
                 sea_waves: Default::default(),
                 map_colour: None,
                 map_yiq: ([1.0; 3], [0.0; 3]),

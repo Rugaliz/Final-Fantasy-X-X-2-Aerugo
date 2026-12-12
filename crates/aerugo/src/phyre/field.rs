@@ -289,6 +289,8 @@ pub struct Objects<'a> {
     /// The scene's map-alpha switch (Sg_SetMapAlphaFast, native 4034): the map's see-through pass and the
     /// pre-rendered layers draw before the main world's see-through pass.
     pub map_alpha_fast: bool,
+    /// The map's sky instances (m_DObjKind 1) are unlinked from their bounds and not drawn (8001(0)).
+    pub sky_off: bool,
     /// What the scripts set in the map's sea (graphicWaveStrength: display object 0x1e's second instance's
     /// first material).
     pub sea_waves: aerugo_sim::field::sea_waves::SeaWaves,
@@ -911,6 +913,10 @@ impl FieldRenderer {
             for mesh in &model.meshes {
                 let source = &model.model.meshes[mesh.source];
                 if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
+                    continue;
+                }
+                // (8001(0): the sky's bounds no longer name it, 66e7b0.)
+                if objects.sky_off && source.kind == 1 {
                     continue;
                 }
                 let world =
