@@ -10,6 +10,7 @@ use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
 use super::overdrives::OverdriveState;
 use super::timeline::{Script, ScriptState};
+use crate::chr::elements::Mat;
 
 /// A reel effect file's addresses: the remaster plays the reel commands by the language variant (887d00: 0 / 2
 /// magic_0697, 3 0693, 4 0691, 5 0695, else the command's own 0565; the special variant one more), one build
@@ -134,6 +135,7 @@ pub struct ReelGame {
     pub weapon_part: Option<usize>,
     pub trail_left: i32,
     pub ribbon_left: i32,
+    pub ribbon: Ribbon,
     pub trail_place: [f32; 4],
     pub throws: Vec<Throw>,
     pub thrown: usize,
@@ -162,6 +164,7 @@ pub struct Throw {
     pub left: i32,
     pub frames: i32,
     pub ribbon_left: i32,
+    pub ribbon: Ribbon,
     pub target: i8,
     pub number: usize,
     pub part: Option<usize>,
@@ -173,6 +176,27 @@ pub struct Throw {
     pub away: [f32; 4],
     pub spin: [f32; 3],
     pub speed: f32,
+}
+
+/// A ribbon of sprites behind the ball (10006e10's record: the shape its sprites draw and the frame it plays
+/// (+0, +4, +8, +0xa), the last 32 places (+0xc), the colours from the head to the tail (+0x20c, +0x210), the
+/// widths (+0x214, +0x218), the step along the places (+0x21c), the turns' seed (+0x220), the newest place
+/// (+0x224), which places are set (+0x22c); its sprite count (+0x228) is the owner's `ribbon_left`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Ribbon {
+    pub shape: u32,
+    pub animating: bool,
+    pub frame: i16,
+    pub frame_time: i16,
+    pub places: [[f32; 4]; 32],
+    pub colour_from: [u8; 4],
+    pub colour_to: [u8; 4],
+    pub width_from: f32,
+    pub width_to: f32,
+    pub spacing: f32,
+    pub seed: u32,
+    pub head: usize,
+    pub placed: [bool; 32],
 }
 
 /// A hits storm's ball: in flight (10005470), bouncing away (10004f00, 0x11's) or back to the actor (10005220,
@@ -506,7 +530,7 @@ impl Effect {
                 self.reels(od).dim = false;
             }
             ReelStep::BallGlow => self.ball_glow(t, od, h),
-            ReelStep::BallTrail => self.ball_trail(t, od),
+            ReelStep::BallTrail => self.ball_trail(t, od, h),
             ReelStep::BallFlash => self.ball_flash(t, od, h),
             ReelStep::Throws => self.throws(t, od, h, ThrowSet::Element),
             ReelStep::StatusThrows => {
@@ -1226,16 +1250,145 @@ impl Effect {
         k
     }
 
-    /// The ribbon behind the ball (10006e10 set up, 10006ea0 each frame with a 0.2 unit matrix) and the copies
-    /// of the ball along a throw (100074f0) draw straight to the renderer: not drawn yet.
-    fn ribbon_gap(&self, what: &str) {
+    /// The copies of the ball along a throw (100074f0: the weapon's model drawn again at each copy's matrix and
+    /// alpha through the render callback 10007410) draw straight to the renderer: not drawn yet.
+    fn copies_gap(&self) {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
             log::error!(
-                "GAP: effect {}: the reels' {what} are not drawn (no renderer draw for them yet)",
+                "GAP: effect {}: the ball's copies are not drawn (no extra draw of a body's model yet)",
                 self.magic
             );
         }
+    }
+
+    /// 10006e10 with its callers' settings (10003bb0 / 100040d0): the ribbon's shape (the group's second list,
+    /// entry 10), its frames playing from −1 (0x200 to the next), grey to clear, widths 1 to 1, the turns' seed
+    /// rand() & 0xffff, no place set; then the callers' step 1.0, tail width 0.5 and head alpha 0x40.
+    fn ribbon_set_up(&self, rand: i32) -> Ribbon {
+        let mut r = Ribbon {
+            shape: self.space.u32(self.env.lists[1] + 0x28),
+            animating: true,
+            frame: -1,
+            frame_time: 0x200,
+            colour_from: [0x80; 4],
+            colour_to: [0; 4],
+            width_from: 1.0,
+            width_to: 1.0,
+            seed: rand as u32 & 0xffff,
+            ..Ribbon::default()
+        };
+        r.spacing = 1.0;
+        r.width_to = 0.5;
+        r.colour_from[3] = 0x40;
+        r
+    }
+
+    /// The ribbon drawn (10006ea0) with `at` its newest place and `count` sprites, each of the 0.2 unit matrix
+    /// (the callers' 0x3ac with 0.2 down the diagonal): the place set; the shape's frame stepped (10001370);
+    /// then from the newest place back, up to 32 set places, a sprite every step along the way (a place as far
+    /// as the one before it starts none), each coloured from the head's colour to the tail's, sized from the
+    /// head's width to the tail's, turned about Z by the seed's next value (·0x80d + 7, of 0xffff: (n −
+    /// 0x7fff) · [1000d428] · [1000d488]), at its point through the camera matrix (0xb50), then through the
+    /// screen matrix (0xb4c; the file's own: the trails of the other files stop at the camera), drawn
+    /// (10007bb0) when its alpha is not 0: one render entry for the shape (0xc10(shape, 0)), the ribbon's
+    /// frame, the blend of the frame its seed picks (the frame plus the seed modulo the frames). The seed is
+    /// not kept: every frame turns the sprites alike.
+    fn draw_ribbon(&mut self, r: &mut Ribbon, count: i32, at: [f32; 4], view: &Mat, screen: &Mat) {
+        use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
+        let newest = r.head;
+        r.places[newest] = at;
+        r.placed[newest] = true;
+        r.head = if newest + 1 > 0x1f { 0 } else { newest + 1 };
+        let mut seed = r.seed;
+        super::timeline::shape_frame_step(
+            &self.space,
+            r.shape,
+            &mut r.animating,
+            &mut r.frame,
+            &mut r.frame_time,
+        );
+        let unit = 0.2f32;
+        let (half_turn, to_radians) = (self.file_f32(0x1000_d428), self.file_f32(0x1000_d488));
+        let frames = i32::from(self.space.u16(r.shape + 6) as i16);
+        if frames < 1 {
+            // (The file's idiv by the frames would fault.)
+            log::error!("GAP: effect {}: the ribbon's shape {:#x} has no frames", self.magic, r.shape);
+            return;
+        }
+        let mut idx = newest;
+        let mut budget = 0x20;
+        let (mut length, mut along) = (0.0f32, 0.0f32);
+        let mut base = [0.0f32; 4];
+        let mut delta = [0.0f32; 3];
+        let mut draws = Vec::new();
+        let mut i = 0;
+        while i < count {
+            let draw = if along < length {
+                true
+            } else {
+                let prev = if idx == 0 { 0x1f } else { idx - 1 };
+                along -= length;
+                if !r.placed[prev] {
+                    break;
+                }
+                base = r.places[idx];
+                let q = r.places[prev];
+                delta = [q[0] - base[0], q[1] - base[1], q[2] - base[2]];
+                length =
+                    f64::from(delta[1] * delta[1] + delta[0] * delta[0] + delta[2] * delta[2]).sqrt() as f32;
+                idx = prev;
+                budget -= 1;
+                if budget < 1 {
+                    break;
+                }
+                length != 0.0
+            };
+            if draw {
+                seed = (seed.wrapping_mul(0x80d).wrapping_add(7)) & 0xffff;
+                let colour: [u8; 4] = std::array::from_fn(|c| {
+                    ((i32::from(r.colour_from[c]) * (count - i) + i32::from(r.colour_to[c]) * i) / count)
+                        as u8
+                });
+                let p = if along < length {
+                    let f = along / length;
+                    along += r.spacing;
+                    [f * delta[0] + base[0], f * delta[1] + base[1], f * delta[2] + base[2]]
+                } else {
+                    [base[0], base[1], base[2]]
+                };
+                let k = (i + 1) as f32 / count as f32;
+                let size = (1.0 - k) * r.width_from + r.width_to * k;
+                let mut sized = IDENTITY;
+                sized[0] = unit * size;
+                sized[5] = unit * size;
+                sized[10] = unit * size;
+                let mut matrix = rot_z(&sized, (seed as i32 - 0x7fff) as f32 * half_turn * to_radians);
+                matrix[12..16].copy_from_slice(&apply4(view, [p[0], p[1], p[2], 1.0]));
+                let matrix = mul(screen, &matrix);
+                if colour[3] != 0 {
+                    let mut picked = i32::from(r.frame) + seed as i32 % frames;
+                    if frames <= picked {
+                        picked -= frames;
+                    }
+                    let record = r.shape.wrapping_add(((picked + 2) * 8) as u32);
+                    let sprites = r.shape.wrapping_add(self.space.u16(record) as i16 as i32 as u32);
+                    let blend = self.space.u8(sprites.wrapping_add(self.space.u32(sprites + 4)) + 4);
+                    draws.push(super::RenderCall::Sprite(Box::new(super::SpriteDraw {
+                        index: 0,
+                        shape: r.shape,
+                        frame: r.frame as u16,
+                        param_flags: 0,
+                        colour,
+                        matrix,
+                        work_matrix: None,
+                        create: super::programs::blend_state(blend),
+                    })));
+                }
+            }
+            i += 1;
+        }
+        self.render.extend(draws);
     }
 
     /// One spark of the sprite pool at `at` moved ±2 in x and z: drifting sideways, rising, falling back, turned
@@ -1402,13 +1555,16 @@ impl Effect {
         g.weapon_part = Some(k);
     }
 
-    /// 10003bb0: variant 0 the ribbon set up (16 frames after the trail); every variant but 1 the trail of
-    /// sparks for 0x71 frames (task 10003a20).
-    fn ball_trail(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
-        let g = self.reels(od);
-        if g.variant == 0 {
+    /// 10003bb0: variant 0 the ribbon set up (+0x59b0: 16 sprites, run down after the trail); every variant
+    /// but 1 the trail of sparks for 0x71 frames (task 10003a20).
+    fn ball_trail(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if self.reels(od).variant == 0 {
+            let ribbon = self.ribbon_set_up(h.crt.rand());
+            let g = self.reels(od);
+            g.ribbon = ribbon;
             g.ribbon_left = 0x10;
         }
+        let g = self.reels(od);
         if g.variant != 1 {
             g.trail_left = 0x71;
             t.frame.tasks.add(0, Job::ReelBallTrail);
@@ -1427,18 +1583,27 @@ impl Effect {
         let weapon = self.weapon_place(t, h);
         let g = self.reels(&mut od);
         let variant = g.variant;
-        if g.trail_left < 1 {
+        let at = if g.trail_left < 1 {
             if variant != 0 || g.ribbon_left < 1 {
                 t.overdrive = Some(od);
                 return TaskEnd::Free;
             }
             g.ribbon_left -= 1;
+            Some(g.trail_place)
         } else if let Some(at) = weapon {
             self.ball_sparks(&mut od, h, at);
             self.reels(&mut od).trail_place = at;
-        }
-        if variant == 0 {
-            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            Some(at)
+        } else {
+            None
+        };
+        if variant == 0
+            && let Some(at) = at
+        {
+            let g = self.reels(&mut od);
+            let (mut ribbon, count) = (g.ribbon, g.ribbon_left);
+            self.draw_ribbon(&mut ribbon, count, at, &h.view, &h.screen);
+            self.reels(&mut od).ribbon = ribbon;
         }
         t.overdrive = Some(od);
         TaskEnd::Keep
@@ -1502,10 +1667,8 @@ impl Effect {
                 }
             };
             let frames = if frames < 0 { 1 } else { frames };
-            let ribbon = set == ThrowSet::Element && variant == 0;
-            if ribbon {
-                self.ribbon_gap("ribbon behind the ball and the ball's copies");
-            }
+            // Variant 0's ribbon (the block's +0x2c0: 16 sprites, run down after it lands).
+            let ribbon = (set == ThrowSet::Element && variant == 0).then(|| self.ribbon_set_up(h.crt.rand()));
             let k = self.reel_part(t, h, record, scale, 0, None);
             t.frame.parts[k].turn = [pitch, turn, 0.0];
             throws.push(Throw {
@@ -1514,7 +1677,8 @@ impl Effect {
                 turn: [pitch, turn],
                 left: frames,
                 frames,
-                ribbon_left: if ribbon { 0x10 } else { 0 },
+                ribbon_left: if ribbon.is_some() { 0x10 } else { 0 },
+                ribbon: ribbon.unwrap_or_default(),
                 target,
                 number: n,
                 part: Some(k),
@@ -1556,7 +1720,7 @@ impl Effect {
         if th.set == ThrowSet::Ten {
             let th = *th;
             let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
-            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            self.copies_gap();
             if let Some(p) = th.part {
                 t.frame.parts[p].offset = at;
             }
@@ -1584,7 +1748,7 @@ impl Effect {
                 1.0,
             ];
             let th = *th;
-            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            self.copies_gap();
             if let Some(p) = th.part {
                 t.frame.parts[p].offset = at;
             }
@@ -1600,13 +1764,14 @@ impl Effect {
             t.overdrive = Some(od);
             return TaskEnd::Keep;
         }
-        if th.left < 0 {
+        let ribbon_at = if th.left < 0 {
             if th.ribbon_left < 1 {
                 g.landed += 1;
                 t.overdrive = Some(od);
                 return TaskEnd::Free;
             }
             th.ribbon_left -= 1;
+            th.end
         } else {
             let k = th.left as f32 / th.frames as f32;
             let r = 1.0 - k;
@@ -1618,7 +1783,8 @@ impl Effect {
             ];
             let (left, part) = (th.left, th.part);
             self.ball_sparks(&mut od, h, at);
-            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            // 100074f0(0x80): the ball's copy at the place, as the throw is turned.
+            self.copies_gap();
             if let Some(p) = part {
                 t.frame.parts[p].offset = at;
             }
@@ -1636,6 +1802,14 @@ impl Effect {
                 }
                 g.throws[n].left -= 1;
             }
+            at
+        };
+        // Variant 0: the throw's ribbon at the place (the end once it has landed).
+        if variant == 0 {
+            let th = &self.reels(&mut od).throws[n];
+            let (mut ribbon, count) = (th.ribbon, th.ribbon_left);
+            self.draw_ribbon(&mut ribbon, count, ribbon_at, &h.view, &h.screen);
+            self.reels(&mut od).throws[n].ribbon = ribbon;
         }
         t.overdrive = Some(od);
         TaskEnd::Keep
@@ -1908,7 +2082,7 @@ impl Effect {
             th.left -= 1;
         }
         let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
-        self.ribbon_gap("ribbon behind the ball and the ball's copies");
+        self.copies_gap();
         if th.left >= 1 {
             return TaskEnd::Keep;
         }
@@ -2033,7 +2207,7 @@ impl Effect {
         }
         th.turn[0] = wrap(th.spin[0] + th.turn[0]);
         th.turn[1] = wrap(th.spin[2] + th.turn[1]);
-        self.ribbon_gap("ribbon behind the ball and the ball's copies");
+        self.copies_gap();
         if th.left < 1 {
             self.reels(od).hit_done += 1;
             return TaskEnd::Free;
@@ -2084,7 +2258,7 @@ impl Effect {
         if th.left < 1 {
             self.reels(od).hit_delay -= 1;
         } else {
-            self.ribbon_gap("ribbon behind the ball and the ball's copies");
+            self.copies_gap();
             return TaskEnd::Keep;
         }
         let g = self.reels(od);
@@ -2186,6 +2360,106 @@ mod tests {
                     panic!("magic {}: symbol {sym}: no texture", e.magic)
                 };
                 assert!(vfs.read(&path).is_ok(), "symbol {sym}: {path}");
+            }
+        }
+    }
+
+    /// A ribbon sprite as the file's code draws it: the frame, the blend, the colour, the matrix.
+    type RibbonSprite = (u16, u8, [u8; 4], [f32; 16]);
+
+    #[rustfmt::skip]
+    #[allow(clippy::excessive_precision)]
+    const RIBBON_CALL_5: [RibbonSprite; 13] = [
+        (2, 0x22, [128, 128, 128, 64], [55.336372, 16.601843, 0.0, 0.0, -17.787687, 51.64728, 0.0, 0.0, 396.80002, 396.80002, 0.096875004, 0.19375001, 86694.0, 84624.0, 120.25, 40.5]),
+        (2, 0x33, [120, 120, 120, 60], [56.067253, -4.228483, 0.0, 0.0, 4.5305176, 52.329437, 0.0, 0.0, 384.0, 384.0, 0.09375, 0.1875, 86038.12, 83868.69, 120.12371, 40.247425]),
+        (2, 0x22, [112, 112, 112, 56], [-53.920193, -6.5502234, 0.0, 0.0, 7.0180964, -50.325512, 0.0, 0.0, 371.2, 371.2, 0.090625, 0.18125, 85382.23, 83113.37, 119.99742, 39.994846]),
+        (2, 0x11, [104, 104, 104, 52], [46.621925, -22.52886, 0.0, 0.0, 24.138063, 43.513798, 0.0, 0.0, 358.4, 358.4, 0.0875, 0.175, 84726.34, 82358.055, 119.87114, 39.74227]),
+        (2, 0x11, [96, 96, 96, 48], [-3.6467547, 47.12725, 0.0, 0.0, -50.493484, -3.403638, 0.0, 0.0, 345.6, 345.6, 0.084375, 0.16875, 84185.664, 81741.58, 119.77739, 39.55477]),
+        (2, 0x11, [88, 88, 88, 44], [32.887135, -33.587025, 0.0, 0.0, 35.986095, 30.694658, 0.0, 0.0, 332.80002, 332.80002, 0.081250004, 0.16250001, 83682.68, 81170.52, 119.69428, 39.388565]),
+        (2, 0x22, [80, 80, 80, 40], [-38.86996, -24.452475, 0.0, 0.0, 26.19908, -36.27863, 0.0, 0.0, 3.2e+02, 3.2e+02, 0.078125, 0.15625, 83179.71, 80599.48, 119.61118, 39.222363]),
+        (2, 0x22, [72, 72, 72, 36], [44.939487, 2.177468, 0.0, 0.0, -2.3330014, 41.94352, 0.0, 0.0, 307.2, 307.2, 0.075, 0.15, 82897.32, 80293.42, 119.58898, 39.177967]),
+        (2, 0x11, [64, 64, 64, 32], [42.85674, -4.482466, 0.0, 0.0, 4.8026423, 39.999622, 0.0, 0.0, 294.4, 294.4, 0.071875, 0.14375, 82618.12, 79991.19, 119.567665, 39.135326]),
+        (2, 0x11, [56, 56, 56, 28], [-26.844427, 29.231956, 0.0, 0.0, -31.319954, -25.054798, 0.0, 0.0, 281.6, 281.6, 0.06875, 0.1375, 82543.984, 79934.34, 119.60133, 39.20266]),
+        (2, 0x22, [48, 48, 48, 24], [-22.431082, -30.203646, 0.0, 0.0, 32.36105, -20.935677, 0.0, 0.0, 268.80002, 268.80002, 0.065625004, 0.13125001, 82584.92, 80015.18, 119.66585, 39.331696]),
+        (2, 0x33, [40, 40, 40, 20], [30.628345, -20.194418, 0.0, 0.0, 21.636877, 28.586456, 0.0, 0.0, 256.0, 256.0, 0.0625, 0.125, 82880.87, 80399.6, 119.79613, 39.592247]),
+        (2, 0x11, [32, 32, 32, 16], [5.0380006, 32.91584, 0.0, 0.0, -35.26697, 4.7021337, 0.0, 0.0, 243.2, 243.2, 0.059375, 0.11875, 83329.42, 80965.69, 119.965744, 39.931496]),
+    ];
+
+    #[rustfmt::skip]
+    #[allow(clippy::excessive_precision)]
+    const RIBBON_CALL_8: [RibbonSprite; 7] = [
+        (2, 0x22, [89, 89, 89, 44], [45.697136, 13.7099085, 0.0, 0.0, -14.689188, 42.650658, 0.0, 0.0, 327.68002, 327.68002, 0.080000006, 0.16000001, 86694.0, 84624.0, 120.25, 40.5]),
+        (2, 0x33, [76, 76, 76, 38], [44.8538, -3.3827868, 0.0, 0.0, 3.6244142, 41.86355, 0.0, 0.0, 307.2, 307.2, 0.075, 0.15, 86038.12, 83868.69, 120.12371, 40.247425]),
+        (2, 0x22, [64, 64, 64, 32], [-41.648697, -5.0594826, 0.0, 0.0, 5.420874, -38.872116, 0.0, 0.0, 286.72, 286.72, 0.07, 0.14, 85382.23, 83113.37, 119.99742, 39.994846]),
+        (2, 0x11, [51, 51, 51, 25], [34.63343, -16.735723, 0.0, 0.0, 17.931133, 32.324535, 0.0, 0.0, 266.24, 266.24, 0.065, 0.13, 84726.34, 82358.055, 119.87114, 39.74227]),
+        (2, 0x11, [38, 38, 38, 19], [-2.593248, 33.51271, 0.0, 0.0, -35.90648, -2.4203649, 0.0, 0.0, 245.76001, 245.76001, 0.060000002, 0.120000005, 84185.664, 81741.58, 119.77739, 39.55477]),
+        (2, 0x11, [25, 25, 25, 12], [22.262062, -22.735832, 0.0, 0.0, 24.35982, 20.777925, 0.0, 0.0, 225.28001, 225.28001, 0.055000003, 0.11000001, 83682.68, 81170.52, 119.69428, 39.388565]),
+        (2, 0x22, [12, 12, 12, 6], [-24.876776, -15.649584, 0.0, 0.0, 16.767412, -23.218325, 0.0, 0.0, 204.8, 204.8, 0.05, 0.1, 83179.71, 80599.48, 119.61118, 39.222363]),
+    ];
+
+    /// The ribbon (10006ea0) draws as the file does: the same shape, places, matrices and seed as
+    /// re/tools/emu/reel_ribbon.py gives magic_0565's own code (its sprites' count per call; calls 5 and 8 in
+    /// full: the frame, the blend of the frame the seed picks, the colour, the matrix).
+    #[test]
+    fn the_ribbon_draws_as_the_file() {
+        let (call5, call8) = (&RIBBON_CALL_5, &RIBBON_CALL_8);
+        let counts = [0, 2, 4, 7, 9, 13, 11, 9, 7];
+        let view = [1.0, 0.0, 0.0, 0.0, 0.0, 0.8, 0.6, 0.0, 0.0, -0.6, 0.8, 0.0, 5.0, -3.0, 40.0, 1.0];
+        let screen =
+            [300.0, 0.0, 0.0, 0.0, 0.0, 280.0, 0.0, 0.0, 2048.0, 2048.0, 0.5, 1.0, 0.0, 0.0, 100.0, 0.0];
+        for (mut e, f, _) in reel_files() {
+            // Three looping frames of 0x200, their sprite lists' blends 0x11, 0x22, 0x33.
+            let shape = f.work;
+            e.space.set_u16(shape + 6, 3);
+            for k in 0..3u32 {
+                let (record, list) = (shape + (k + 2) * 8, 0x40 + k * 0x10);
+                e.space.set_u16(record, list as u16);
+                e.space.set_u16(record + 2, 0x200);
+                e.space.set_u8(record + 4, 0x80);
+                e.space.set_u32(shape + list + 4, 4);
+                e.space.set_u8(shape + list + 8, 0x11 * (k as u8 + 1));
+            }
+            let mut r = e.ribbon_set_up(0x1234);
+            r.shape = shape;
+            let places: Vec<(i32, [f32; 4])> = (0..6)
+                .map(|n| {
+                    (0x10, [n as f32 * 1.5, (0.3 * f64::from(n) * f64::from(n)) as f32, -(n as f32), 1.0])
+                })
+                .chain([12, 11, 10].map(|c| (c, [7.5, 7.5, -5.0, 1.0])))
+                .collect();
+            for (n, &(count, at)) in places.iter().enumerate() {
+                e.render.clear();
+                e.draw_ribbon(&mut r, count, at, &view, &screen);
+                let drawn: Vec<_> = e
+                    .render
+                    .iter()
+                    .filter_map(|c| match c {
+                        super::super::RenderCall::Sprite(d) => Some(d.as_ref().clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(drawn.len(), counts[n], "magic {}: call {n}", e.magic);
+                let want: &[RibbonSprite] = match n {
+                    5 => call5,
+                    8 => call8,
+                    _ => continue,
+                };
+                for (i, (d, w)) in drawn.iter().zip(want).enumerate() {
+                    assert_eq!((d.index, d.shape, d.frame), (0, shape, w.0), "call {n} sprite {i}");
+                    assert_eq!(d.create, super::super::programs::blend_state(w.1), "call {n} sprite {i}");
+                    assert_eq!(
+                        (d.colour, d.param_flags, d.work_matrix),
+                        (w.2, 0, None),
+                        "call {n} sprite {i}"
+                    );
+                    for k in 0..16 {
+                        let (got, exp) = (d.matrix[k], w.3[k]);
+                        assert!(
+                            (got - exp).abs() <= exp.abs() * 1e-5 + 1e-5,
+                            "call {n} sprite {i} [{k}]: {got} against {exp}"
+                        );
+                    }
+                }
             }
         }
     }
