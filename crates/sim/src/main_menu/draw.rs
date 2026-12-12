@@ -364,8 +364,9 @@ impl Draw<'_, '_> {
             PLAIN,
         );
         self.c.finish();
-        let hp = ascii(&format!("{:5}/{:5}", row.hp, row.max_hp));
-        f.text_shadowed(self.c, &hp, [x + hx(604.0) + dn, y + hy(6.0)], NUMBER, 0.72);
+        // 901660 (the easy string) of sprintf("%5d/%5d").
+        let hp = format!("{:5}/{:5}", row.hp, row.max_hp);
+        f.easy_text(self.c, &hp, [x + hx(604.0) + dn, y + hy(6.0)], NUMBER, 0.72, 0.0, self.language);
         // MP.
         self.shape(
             0x22,
@@ -375,8 +376,8 @@ impl Draw<'_, '_> {
             PLAIN,
         );
         self.c.finish();
-        let mp = ascii(&format!("{:4}/{:4}", row.mp, row.max_mp));
-        f.text_shadowed(self.c, &mp, [x + hx(625.0) + dn, y + hy(34.0)], NUMBER, 0.72);
+        let mp = format!("{:4}/{:4}", row.mp, row.max_mp);
+        f.easy_text(self.c, &mp, [x + hx(625.0) + dn, y + hy(34.0)], NUMBER, 0.72, 0.0, self.language);
         // The sphere level.
         self.shape(
             -1,
@@ -451,22 +452,25 @@ impl Draw<'_, '_> {
         self.f.text_shadowed(self.c, &gil, [x + w - right - width, y + hy(-2.0)], NUMBER, 0.68);
     }
 
-    /// TOMenuDrawTimer: the time played, hours (at most 999) and minutes, the colon blinking.
+    /// TOMenuDrawTimer (8e19f0): the time played, from the right: the minutes ending at `right`, the colon (drawn
+    /// while the blink's colour is 0x25) and the hours (at most 999), each ending one font spacing (two in the
+    /// language types 1..8) before the piece after it; all outlined (905930) at 0.63, 9 HD units above `y`.
     fn timer(&mut self, right: f32, y: f32, colon: u8) {
         let f = self.f;
         let seconds = self.v.play_time;
         let minutes = ascii(&format!("{:02}", seconds / 60 % 60));
         let hours = digits((seconds / 3600).min(999) as i32);
+        let sign = [0x4a];
         let y = y - hy(9.0);
-        let wm = f.width(&minutes, 0.63);
-        f.text(self.c, &minutes, [right - wm, y], NUMBER, 0.63);
-        let sign = ascii(":");
-        let wc = f.width(&sign, 0.63);
-        let wh = f.width(&hours, 0.63);
+        let gap = f.metrics.spacing * if (1..=8).contains(&self.language) { 2.0 } else { 1.0 };
+        let minutes_x = right - f.width(&minutes, 0.63);
+        f.text(self.c, &minutes, [minutes_x, y], NUMBER, 0.63);
+        let colon_x = minutes_x - (gap + f.width(&sign, 0.63));
         if colon == NUMBER {
-            f.text(self.c, &sign, [right - wm - wc, y], NUMBER, 0.63);
+            f.text(self.c, &sign, [colon_x, y], NUMBER, 0.63);
         }
-        f.text_shadowed(self.c, &hours, [right - wm - wc - wh, y], NUMBER, 0.63);
+        let hours_x = colon_x - (gap + f.width(&hours, 0.63));
+        f.text(self.c, &hours, [hours_x, y], NUMBER, 0.63);
     }
 
     /// TOBtlDrawChangePrim and 8e22a0: the command window: its line, then the commands coming in from above, the

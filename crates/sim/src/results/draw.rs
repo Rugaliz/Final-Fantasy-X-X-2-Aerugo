@@ -2,7 +2,7 @@
 //! the menu's 512 × 416 units.
 
 use super::{FULL, Place, Prize, ResultsView, RowView};
-use crate::menu_text::{MenuFont, ascii, colour, digits};
+use crate::menu_text::{MenuFont, colour, digits};
 use crate::ui2d::{Canvas, Image, hd_to_ps2_x as hx, hd_to_ps2_y as hy};
 
 const PLAIN: u32 = 0x8080_8080;
@@ -162,7 +162,9 @@ impl Draw<'_, '_> {
         match row.next {
             Some(next) => f.number_shadowed(self.c, next, x + hx(1333.0), y + hy(28.0), NUMBER, 0.7),
             None => {
-                f.text_shadowed(self.c, &ascii("-----"), [x + hx(1210.0), y + hy(38.0)], NUMBER, 0.7);
+                // 901660("-----", rx 1210 + x, ry 38 + y, 0x25, 0.7, 0): the easy string (no letter, '/' or
+                // ':' in it: the language type changes nothing of it).
+                f.easy_text(self.c, "-----", [x + hx(1210.0), y + hy(38.0)], NUMBER, 0.7, 0.0, 1);
             }
         }
         if row.level_up > 0 {

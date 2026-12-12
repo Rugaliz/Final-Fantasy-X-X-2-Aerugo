@@ -584,7 +584,7 @@ mod tests {
 mod paint {
     use super::super::draw::{Draw, ratio_back};
     use super::{FULL, PageView, StatusView};
-    use crate::menu_text::{ascii, colour, digits};
+    use crate::menu_text::{colour, digits};
     use crate::ui2d::{Image, hd_to_ps2_x as hx, hd_to_ps2_y as hy};
 
     const PLAIN: u32 = 0x8080_8080;
@@ -812,8 +812,9 @@ mod paint {
                 PLAIN,
             );
             self.c.finish();
-            let hp = ascii(&format!("{:5}/{:5}", s.hp.0, s.hp.1));
-            f.text_shadowed(self.c, &hp, [hx(604.0) + x + dn, hy(8.0) + y], NUMBER, 0.68);
+            // 901660 (the easy string) of sprintf("%5d/%5d").
+            let hp = format!("{:5}/{:5}", s.hp.0, s.hp.1);
+            f.easy_text(self.c, &hp, [hx(604.0) + x + dn, hy(8.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.shape(
                 0x22,
                 [hx(540.0) + x, hy(34.0) + y, hx(dx + 49.0), hy(23.0)],
@@ -822,8 +823,8 @@ mod paint {
                 PLAIN,
             );
             self.c.finish();
-            let mp = ascii(&format!("{:4}/{:4}", s.mp.0, s.mp.1));
-            f.text_shadowed(self.c, &mp, [hx(625.0) + x + dn, hy(36.0) + y], NUMBER, 0.68);
+            let mp = format!("{:4}/{:4}", s.mp.0, s.mp.1);
+            f.easy_text(self.c, &mp, [hx(625.0) + x + dn, hy(36.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.shape(
                 200,
                 [hx(1096.0) + x, hy(2.0) + y, hx(384.0), hy(28.0)],

@@ -1325,8 +1325,9 @@ mod paint {
                 PLAIN,
             );
             self.c.finish();
-            let hp = crate::menu_text::ascii(&format!("{:5}/{:5}", a.hp.0, a.hp.1));
-            f.text(self.c, &hp, [hx(594.0) + x, hy(9.0) + y], NUMBER, 0.68);
+            // 901660 (the easy string) of sprintf("%5d/%5d").
+            let hp = format!("{:5}/{:5}", a.hp.0, a.hp.1);
+            f.easy_text(self.c, &hp, [hx(594.0) + x, hy(9.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.shape(
                 0x22,
                 [hx(530.0) + x, hy(35.0) + y, hx(49.0), hy(23.0)],
@@ -1335,8 +1336,8 @@ mod paint {
                 PLAIN,
             );
             self.c.finish();
-            let mp = crate::menu_text::ascii(&format!("{:4}/{:4}", a.mp.0, a.mp.1));
-            f.text(self.c, &mp, [hx(615.0) + x, hy(37.0) + y], NUMBER, 0.68);
+            let mp = format!("{:4}/{:4}", a.mp.0, a.mp.1);
+            f.easy_text(self.c, &mp, [hx(615.0) + x, hy(37.0) + y], NUMBER, 0.68, 0.0, self.language);
             self.c.finish();
         }
 

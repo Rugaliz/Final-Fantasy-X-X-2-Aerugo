@@ -1842,8 +1842,10 @@ mod paint {
             );
             self.c.finish();
             if let Some(o) = o {
-                let hp = crate::menu_text::ascii(&format!("{:5}/{:5}", o.hp.0, o.hp.1));
-                self.f.text_shadowed(self.c, &hp, [hx(dn + 604.0) + x, hy(9.0) + y], NUMBER, 0.68);
+                // 901660 (the easy string) of sprintf("%5d/%5d").
+                let hp = format!("{:5}/{:5}", o.hp.0, o.hp.1);
+                let at = [hx(dn + 604.0) + x, hy(9.0) + y];
+                self.f.easy_text(self.c, &hp, at, NUMBER, 0.68, 0.0, self.language);
             }
             self.shape(
                 0x22,
@@ -1854,8 +1856,9 @@ mod paint {
             );
             self.c.finish();
             if let Some(o) = o {
-                let mp = crate::menu_text::ascii(&format!("{:4}/{:4}", o.mp.0, o.mp.1));
-                self.f.text_shadowed(self.c, &mp, [hx(dn + 625.0) + x, hy(37.0) + y], NUMBER, 0.68);
+                let mp = format!("{:4}/{:4}", o.mp.0, o.mp.1);
+                let at = [hx(dn + 625.0) + x, hy(37.0) + y];
+                self.f.easy_text(self.c, &mp, at, NUMBER, 0.68, 0.0, self.language);
             }
         }
 
@@ -2141,13 +2144,8 @@ mod paint {
                 let f = self.f;
                 f.text(self.c, &digits(r.value.0), [hx(608.0) + x, hy(-3.0) + y], NUMBER, 0.68);
                 f.text(self.c, &digits(r.value.1), [hx(608.0) + x, hy(24.0) + y], NUMBER, 0.68);
-                f.text_shadowed(
-                    self.c,
-                    &crate::menu_text::ascii("/"),
-                    [hx(582.0) + x, hy(34.0) + y],
-                    NUMBER,
-                    0.7,
-                );
+                // 901660("/", rx 582 + x, ry 34 + y, 0x25, 0.7, 0): the easy string.
+                f.easy_text(self.c, "/", [hx(582.0) + x, hy(34.0) + y], NUMBER, 0.7, 0.0, self.language);
                 f.text(self.c, &r.name, [hx(200.0) + x, hy(8.0) + y], r.colour, 0.82);
                 let (on_row, shown) = if t.single {
                     (true, i as i16 == t.cursor)
