@@ -236,9 +236,10 @@ impl Effect {
         self.switches.iter().any(|(n, v)| n == name && v == "1")
     }
 
+    /// Whether the main pass is one of the see-through passes: the pass's name decides the stage a segment
+    /// draws in (5b9a90). (No effect of the games has an `Opaque` pass that blends: zz_passsets.)
     pub fn is_transparent(&self) -> bool {
         self.main_pass().is_some_and(|p| p.kind.contains("Transparent"))
-            || self.main_state().is_some_and(|s| s.blend.is_some())
     }
 }
 

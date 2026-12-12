@@ -208,6 +208,11 @@ pub struct Mesh {
     pub object: i32,
     /// The map group it belongs to (`m_groupID`): a map draws only the groups switched on.
     pub group: i32,
+    /// Its bounds object's place among the cluster's `PMeshInstanceBounds` (the order a world's draw list is
+    /// gathered in); none: no bounds names the instance, and the world's draw never reaches it.
+    pub bounds: Option<usize>,
+    /// The bounds' draw order key (`m_render_order`): maps carry their parts' order there.
+    pub render_order: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -541,6 +546,12 @@ pub fn scene_settings(cluster: &Cluster) -> Option<SceneSettings> {
 /// Read every mesh instance of a model cluster.
 pub fn read_model(cluster: &Cluster) -> Result<Model, MeshError> {
     let mut meshes = Vec::new();
+    // The bounds objects in file order, each with the instance it names.
+    let all_bounds: Vec<(ObjectId, Option<ObjectId>)> = cluster
+        .objects("PMeshInstanceBounds")
+        .into_iter()
+        .map(|b| (b, cluster.target(b, "m_meshInstance")))
+        .collect();
     for inst in cluster.objects("PMeshInstance") {
         let Some(mesh) = cluster.target(inst, "m_mesh") else { continue };
         let world = instance_world(cluster, inst);
@@ -570,6 +581,9 @@ pub fn read_model(cluster: &Cluster) -> Result<Model, MeshError> {
         let kind = cluster.u32(inst, "m_DObjKind").unwrap_or(0) as i32;
         let object = cluster.u32(inst, "m_objID").unwrap_or(0) as i32;
         let group = cluster.u32(inst, "m_groupID").unwrap_or(0) as i32;
+        let bounds = all_bounds.iter().position(|&(_, of)| of == Some(inst));
+        let render_order =
+            bounds.and_then(|i| cluster.u32(all_bounds[i].0, "m_render_order")).unwrap_or(0) as i32;
         meshes.push(Mesh {
             name: cluster.string(inst, "m_name").unwrap_or_default(),
             instance: inst,
@@ -582,6 +596,8 @@ pub fn read_model(cluster: &Cluster) -> Result<Model, MeshError> {
             kind,
             object,
             group,
+            bounds,
+            render_order,
         });
     }
     Ok(Model { meshes })

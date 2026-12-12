@@ -5,8 +5,9 @@
 //! World = translation to the position (in the remaster's space) × a turn of yaw − 90° about Y × diag(1, −1, −1)
 //! (traced), the lit character effect's shader with three lights, `BoneTransforms` = World × the skin palette,
 //! the field light set's three lights (directions towards the light, in the remaster's space) and the character
-//! light constants. Opaque parts draw first, then the parts whose effect pass is transparent, in submission
-//! order (the original's sorting of transparent parts is not traced yet).
+//! light constants. The scene's worlds draw in the original's order (PhyreScene's 64fbb0: the map's opaque
+//! pass, the main world's, then their see-through passes), each world's instances by the files' draw order
+//! key and their depth ([`super::order`]).
 
 use std::collections::HashMap;
 
@@ -109,6 +110,64 @@ pub struct CasterSource {
     pub shade: f32,
 }
 
+/// What a scene world's two passes take: per mesh instance, in the order the instances come, its place in the
+/// pass's list ([`super::order::Entry`]) with its draws.
+#[derive(Default)]
+struct WorldLists {
+    opaque: Vec<super::order::Entry<Vec<GameOp>>>,
+    see_through: Vec<super::order::Entry<Vec<GameOp>>>,
+}
+
+impl WorldLists {
+    /// An instance's draws of the opaque pass and of the see-through pass. A world's draw goes by the bounds
+    /// objects: an instance no bounds names is never drawn (reported).
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        view: Mat4,
+        world: Mat4,
+        source: &aerugo_formats::mesh::Mesh,
+        first: bool,
+        opaque: Vec<GameOp>,
+        see_through: Vec<GameOp>,
+        reported: &mut std::collections::HashSet<String>,
+        path: &str,
+    ) {
+        if source.bounds.is_none() {
+            if reported.insert(format!("no bounds {path} {}", source.name)) {
+                log::error!(
+                    "render: instance {:?} of {path} has no bounds object: the scene never draws it",
+                    source.name
+                );
+            }
+            return;
+        }
+        let entry = |see_through: bool, item: Vec<GameOp>| super::order::Entry {
+            first,
+            order: source.render_order,
+            depth: super::order::depth(view, world, source.bounds_min, source.bounds_size, see_through),
+            item,
+        };
+        if !opaque.is_empty() {
+            self.opaque.push(entry(false, opaque));
+        }
+        if !see_through.is_empty() {
+            self.see_through.push(entry(true, see_through));
+        }
+    }
+}
+
+/// The water's own passes (postOpaque into the ambient occlusion's target, postTransparent after it: 668930)
+/// are not drawn at their stage yet: such a material draws its first pass with the opaque ones. Reported per
+/// model.
+fn post_pass_gap(reported: &mut std::collections::HashSet<String>, pass: &str, path: &str) {
+    if pass.starts_with("post") && reported.insert(format!("post pass {path}")) {
+        log::error!(
+            "GAP: {path} has materials of the passes postOpaque / postTransparent, drawn at the opaque stage"
+        );
+    }
+}
+
 /// The pass the pre-rendered layers draw with.
 const PREBG_PASS: &str = "preTransparentATC";
 
@@ -178,6 +237,9 @@ pub struct Objects<'a> {
     pub actors: &'a [ActorDraw<'a>],
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
+    /// The scene's map-alpha switch (Sg_SetMapAlphaFast, native 4034): the map's see-through pass and the
+    /// pre-rendered layers draw before the main world's see-through pass.
+    pub map_alpha_fast: bool,
     /// The map's colour scale and clut effect (YIQ scale and shift), where the effects set them.
     pub map_colour: Option<[f32; 3]>,
     pub map_yiq: ([f32; 3], [f32; 3]),
@@ -614,7 +676,11 @@ impl FieldRenderer {
         let shadow_value = |name: &str| receivers.as_ref().and_then(|r| r.value(name));
         let viewport = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
         let mut missing = Vec::new();
-        let mut later = Vec::new();
+        // The worlds' draw lists: the map's world, the main world (the placed models and the characters) and
+        // the world of the characters drawn apart, each with what its opaque and its see-through pass take.
+        let mut map_world = WorldLists::default();
+        let mut main_world = WorldLists::default();
+        let mut apart_world = WorldLists::default();
         if let Some(path) = map
             && self.model(vfs, renderer, path)
         {
@@ -637,12 +703,29 @@ impl FieldRenderer {
                         .or_else(|| object(name))
                         .or_else(|| shadow_value(name))
                 };
+                let (mut solid, mut later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
+                    // The map's world draws with the no-MSAA twins of its two passes when the scene is not
+                    // multisampled (64fbb0); a material without the twin is not drawn then.
+                    let pass = match (msaa > 1, pass.as_str()) {
+                        (false, "Opaque" | "Transparent") => {
+                            let twin = format!("{pass}NoMSAA");
+                            let has =
+                                aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                                    .is_some_and(|c| self.programs.has_pass(vfs, &c, &twin, 0, 0));
+                            if !has {
+                                continue;
+                            }
+                            twin
+                        }
+                        _ => pass,
+                    };
+                    post_pass_gap(&mut self.reported, &pass, path);
                     // A material naming a texture animation shows the animation's current swap texture.
                     let id = &material.tex_anim_id;
                     let swap = (!id.is_empty() && !id.contains("Mat_CTA"))
@@ -673,8 +756,19 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent { later.extend(draws) } else { ops.extend(draws) }
+                    if transparent { later.extend(draws) } else { solid.extend(draws) }
                 }
+                // The map set-up marks the instances of draw object kind 1 (the sky) to draw first.
+                map_world.add(
+                    scene.view,
+                    world,
+                    source,
+                    source.kind == 1,
+                    solid,
+                    later,
+                    &mut self.reported,
+                    path,
+                );
             }
         }
         for &(path, place) in objects.models {
@@ -687,6 +781,7 @@ impl FieldRenderer {
                 let world = place * Mat4::from_cols_array(&source.world);
                 let object = object_values(world, scene.view, scene.projection);
                 let values = |name: &str| scene.value(name).or_else(|| object(name));
+                let (mut solid, mut later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
@@ -710,8 +805,9 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent { later.extend(draws) } else { ops.extend(draws) }
+                    if transparent { later.extend(draws) } else { solid.extend(draws) }
                 }
+                main_world.add(scene.view, world, source, false, solid, later, &mut self.reported, path);
             }
         }
         // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
@@ -719,7 +815,6 @@ impl FieldRenderer {
         // The characters drawn apart from the scene (their cluster in the scene's second world): their opaque
         // and see-through draws are kept for the post chain, which places them.
         let apart = post.is_some_and(|p| p.characters_after_blur);
-        let (mut apart_ops, mut apart_later) = (Vec::new(), Vec::new());
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -732,6 +827,7 @@ impl FieldRenderer {
                     placed[mesh.source].unwrap_or_else(|| a.world * Mat4::from_cols_array(&source.world));
                 let object = object_values(world, scene.view, scene.projection);
                 let joints = mesh.skeleton.as_ref().map(|sk| sk.world(&(a.pose)(mesh.source, sk)));
+                let (mut solid, mut later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let hidden = usize::try_from(fseg.part).ok().and_then(|p| a.parts_hidden.get(p).copied());
@@ -850,11 +946,11 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    match (transparent || fading || hsv.is_some(), apart) {
-                        (true, false) => later.extend(draws),
-                        (false, false) => ops.extend(draws),
-                        (true, true) => apart_later.extend(draws),
-                        (false, true) => apart_ops.extend(draws),
+                    // (A fading or tinted material swaps its Transparent pass and is skipped in pass Opaque.)
+                    if transparent || fading || hsv.is_some() {
+                        later.extend(draws)
+                    } else {
+                        solid.extend(draws)
                     }
                     // A caster of the cascade: its instances' "Shadow" pass from the light, into the advanced map's
                     // inner square.
@@ -900,10 +996,14 @@ impl FieldRenderer {
                         }
                     }
                 }
+                let lists = if apart { &mut apart_world } else { &mut main_world };
+                lists.add(scene.view, world, source, false, solid, later, &mut self.reported, a.path);
             }
         }
-        // The pre-rendered layers: with the scene's depth (a layer stands where its z is in the scene's view), farthest
-        // first, before what is see-through.
+        // The pre-rendered layers (6507d0: their own world, pass preTransparentATC, farthest first), with the
+        // scene's depth (a layer stands where its z is in the scene's view). 668930 draws them after the main
+        // scene draw, or before it under the map-alpha switch.
+        let mut layer_ops: Vec<GameOp> = Vec::new();
         if let Some(bg) = &objects.prebg
             && self.model(vfs, renderer, bg.model)
         {
@@ -984,19 +1084,36 @@ impl FieldRenderer {
                         &overrides,
                         &mut missing,
                     );
-                    ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                    layer_ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                 }
             }
         }
-        if !later.is_empty() {
-            static UNSORTED: std::sync::Once = std::sync::Once::new();
-            UNSORTED.call_once(|| {
-                log::error!(
-                    "GAP: transparent parts draw in submission order: the remaster's sorting is not traced"
-                )
-            });
+        // The main scene draw (64fbb0) and the layers around it (668930). Not drawn here: the scene's extra
+        // instance list (66b360), the Z pre-pass (651070), the dynamic geometry's ground quads (the world they
+        // stand in by the map's shadow mode) and the water's own passes after the ambient occlusion
+        // (postOpaque / postTransparent: reported per map).
+        let map_alpha_fast = objects.map_alpha_fast;
+        if map_alpha_fast {
+            ops.append(&mut layer_ops);
         }
-        ops.extend(later);
+        let WorldLists { opaque, see_through: map_see_through } = map_world;
+        ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
+        let WorldLists { opaque, see_through: main_see_through } = main_world;
+        ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
+        let map_see_through = super::order::world(vec![map_see_through]).into_iter().flatten();
+        let main_see_through = super::order::world(vec![main_see_through]).into_iter().flatten();
+        if map_alpha_fast {
+            ops.extend(map_see_through);
+            ops.extend(main_see_through);
+        } else {
+            ops.extend(main_see_through);
+            ops.extend(map_see_through);
+            ops.append(&mut layer_ops);
+        }
+        // The characters drawn apart: their world's opaque pass, then its see-through pass.
+        let WorldLists { opaque, see_through } = apart_world;
+        let mut apart_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
+        apart_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
         // The advanced map: cleared, the casters drawn, then blurred across (into the temporary map) and back,
         // rectangle by rectangle of the atlas (each in the inner square, 32 texels in).
         if let Some(plan) = &shadow_plan {
@@ -1090,7 +1207,6 @@ impl FieldRenderer {
             &mut transient,
             &mut missing,
         );
-        apart_ops.append(&mut apart_later);
         if both_sides {
             for op in ops
                 .iter_mut()

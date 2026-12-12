@@ -244,6 +244,7 @@ impl ModelBrowser {
             let objects = crate::phyre::field::Objects {
                 shadow: None,
                 hidden_map_groups: 0,
+                map_alpha_fast: true,
                 map_colour: None,
                 map_yiq: ([1.0; 3], [0.0; 3]),
                 map: None,

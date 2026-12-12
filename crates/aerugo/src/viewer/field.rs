@@ -2462,6 +2462,7 @@ impl FieldView {
             .collect();
         let objects = crate::phyre::field::Objects {
             hidden_map_groups: snap.hidden_map_groups,
+            map_alpha_fast: snap.map_alpha_fast,
             map_colour: snap.map_colour,
             map_yiq: snap.map_yiq,
             map: map_model.as_deref().filter(|_| !no_camera),

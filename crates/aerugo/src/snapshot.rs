@@ -350,6 +350,8 @@ pub struct SceneSnapshot {
     pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
     /// Map groups not drawn (bit per mesh instance group).
     pub hidden_map_groups: u32,
+    /// The scene's map-alpha switch.
+    pub map_alpha_fast: bool,
     /// The map's colour scale and clut effect.
     pub map_colour: Option<[f32; 3]>,
     pub map_yiq: ([f32; 3], [f32; 3]),
@@ -392,6 +394,7 @@ impl SceneSnapshot {
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
             hidden_map_groups: st.hidden_map_groups,
+            map_alpha_fast: st.chr_globals.map_alpha != 0,
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),
             battle_map: st.battle_map.clone(),

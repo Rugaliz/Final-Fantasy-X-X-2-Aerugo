@@ -3631,6 +3631,8 @@ impl Event {
             water_level: WATER_LEVEL_AT_START,
             chr_globals: crate::chr::Globals {
                 second_water_height: WATER_LEVEL_AT_START,
+                // Sg_EventjumpInit 83b460: the map-alpha switch is on when an event starts (821b00(1)).
+                map_alpha: 1,
                 ..Default::default()
             },
             actors,
@@ -3710,6 +3712,14 @@ impl Event {
             .flatten()
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
+        // The remaster turns the map-alpha switch off when one of six maps loads (DepthBiasHooks::onSceneLoaded
+        // 6e4470, from fieldMapInitialize: the level name holds the map's name).
+        if game == Game::Ffx
+            && let Some(m) = map_model.as_ref().or(map_layers.as_ref())
+            && ["djyt04", "djyt05", "lchb18", "lchb00", "mcfr12", "mcfr14"].iter().any(|n| m.contains(n))
+        {
+            state.chr_globals.map_alpha = 0;
+        }
         if game == Game::Ffx {
             state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
             // The remaster's film mode (8223a0 each frame: on these events, by the pre-rendered layers' flags, the
@@ -6618,10 +6628,6 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 4034 keeps its value ([12fbbb6]) and nothing draws by it: Sg_SetMapAlphaFast (643610) sets the scene's
-    // +0xd4, which changes the order PhyreScene::render (668930) draws the Flash layer and the see-through
-    // worlds in; that order is not ported.
-    n.mark_stub(0x4034);
     // Wait n ticks (the call ends the worker's turn).
     n.register(
         0x01D1,

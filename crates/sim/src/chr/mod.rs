@@ -62,7 +62,9 @@ pub struct Globals {
     /// their rest pose.
     pub hd_joints_at_rest: u8,
     /// The second water height (403c; the bodies' step takes the higher of it and the water level) and the map
-    /// alpha mode (4034).
+    /// alpha switch (821b00: on when an event starts, off on six maps, set by 4034): with it the scene draws
+    /// the map's see-through pass and the pre-rendered layers before the characters' see-through pass
+    /// (Sg_SetMapAlphaFast, the scene's +0xd4).
     pub second_water_height: f32,
     pub map_alpha: u8,
     /// Diving (4045): a swimming player body sinks while the pad's 0x40 button is held (its water depth offset

@@ -7,6 +7,7 @@
 
 pub mod field;
 pub mod model;
+pub mod order;
 pub mod post;
 pub mod scene;
 pub mod shadow;
