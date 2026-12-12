@@ -434,9 +434,22 @@ impl Player {
         let Some((group, _)) = self.entry.clone() else { return false };
         let (mut start, mut end) = (start, end);
         if table {
-            let frames = group.record_frames.get(record).copied().unwrap_or(0) as usize;
-            start = i32::from(i16_at(&group.data, frames + 2 * start.max(0) as usize));
-            end = i32::from(i16_at(&group.data, frames + 2 * end.max(0) as usize));
+            // (837350 reads the table at the index as it comes: a negative one reads before the table.)
+            let frames = group.record_frames.get(record).copied().unwrap_or(0) as i64;
+            let entry = |i: i32| {
+                let at = frames + 2 * i64::from(i);
+                match usize::try_from(at).ok().filter(|&at| at + 2 <= group.data.len()) {
+                    Some(at) => i32::from(i16_at(&group.data, at)),
+                    None => {
+                        log::error!(
+                            "GAP: a motion range's frame table index {i} lies outside the motion's data"
+                        );
+                        0
+                    }
+                }
+            };
+            start = entry(start);
+            end = entry(end);
         }
         if extend && loops != 1 && end > 0 {
             end += 1;

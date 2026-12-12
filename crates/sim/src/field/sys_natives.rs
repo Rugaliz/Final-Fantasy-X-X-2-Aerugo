@@ -1048,21 +1048,37 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-    // The motion range natives: 5019 (frame table), 5042 (frames), 5044 / 5046 (frames, another worker's body).
-    n.register(
-        0x5019,
-        Native::result(|g, c| {
-            motion_range(g, c, 0, false);
-            Value::Int(0)
-        }),
-    );
-    n.register(
-        0x5042,
-        Native::result(|g, c| {
-            motion_range(g, c, 1, false);
-            Value::Int(0)
-        }),
-    );
+    // The motion range natives (atel_ch_play_motion_range a7aae0 with a mode and whose body): 5019 / 5041 by the
+    // frame table (837350), 501a / 5042 by frames (Ch_MotionSetLow2 8373e0), each on the worker's own body;
+    // 5043 / 5045 and 5044 / 5046 the same on another worker's (the worker comes first). (5089 / 508b and 508a /
+    // 508c, mode 2, below.)
+    for id in [0x5019u16, 0x5041] {
+        n.register(
+            id,
+            Native::result(|g, c| {
+                motion_range(g, c, 0, false);
+                Value::Int(0)
+            }),
+        );
+    }
+    for id in [0x501Au16, 0x5042] {
+        n.register(
+            id,
+            Native::result(|g, c| {
+                motion_range(g, c, 1, false);
+                Value::Int(0)
+            }),
+        );
+    }
+    for id in [0x5043u16, 0x5045] {
+        n.register(
+            id,
+            Native::result(|g, c| {
+                motion_range(g, c, 0, true);
+                Value::Int(0)
+            }),
+        );
+    }
     for id in [0x5044u16, 0x5046] {
         n.register(
             id,
@@ -1257,12 +1273,22 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 5089 / 508b: a motion over a frame range, the end lengthened.
+    // 5089 / 508b: a motion over a frame range, the end lengthened (8374c0); 508a / 508c the same on another
+    // worker's body.
     for id in [0x5089u16, 0x508B] {
         n.register(
             id,
             Native::result(|g, c| {
                 motion_range(g, c, 2, false);
+                Value::Int(0)
+            }),
+        );
+    }
+    for id in [0x508Au16, 0x508C] {
+        n.register(
+            id,
+            Native::result(|g, c| {
+                motion_range(g, c, 2, true);
                 Value::Int(0)
             }),
         );
@@ -1493,6 +1519,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     n.register(
         0x503E,
         Native::result(|g, c| {
+            // (chr_data_dispose 824f00's second argument only picks a debug assert for a model still in use.)
             c.stack.pop_int();
             let m = c.stack.pop_int();
             chr_data_dispose(g, m);

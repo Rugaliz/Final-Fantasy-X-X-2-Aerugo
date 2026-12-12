@@ -39,7 +39,9 @@ pub struct ScreenFx {
     /// hand is such a one.
     pub motion_blur_start: bool,
     pub motion_blur_skip: bool,
-    /// The accumulation trail draws from the current frame (4019).
+    /// The accumulation trail draws from the current frame (4019: [12ffae4]). The original reads it in the
+    /// accumulation channel's step (82c0c0 mode 0: with it, or on a 0x200 wide screen, the film mode's ratio is
+    /// kept) and clears it each frame (82ce90); the film mode is not ported, so nothing reads it here.
     pub accumulation_current: bool,
     /// The accumulation alpha the trail last took (401a).
     pub accumulation_alpha: Option<i16>,

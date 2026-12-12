@@ -4262,6 +4262,7 @@ pub fn register(n: &mut Natives<Battle>) {
         0x7010,
         call(|b, c| {
             let mode = c.stack.pop_int() as u32;
+            // (Handed to btl_filter_by_stat 7acd40 as its fourth argument, which it never reads.)
             let _unused = c.stack.pop_int();
             let stat = c.stack.pop_int();
             let targets = c.stack.pop_int();

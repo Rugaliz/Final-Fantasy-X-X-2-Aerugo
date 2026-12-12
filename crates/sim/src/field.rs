@@ -3712,6 +3712,15 @@ impl Event {
         let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
         if game == Game::Ffx {
             state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
+            // The remaster's film mode (8223a0 each frame: on these events, by the pre-rendered layers' flags, the
+            // layers' own shader and at step 5 the noise and scratch overlays 63df70 over the picture, faded by
+            // the accumulation channel's ratio) is not ported.
+            if matches!(state.scene, Some(0x86 | 0xa5 | 0xbf | 0xf9 | 0xfc | 0x129 | 0x187)) {
+                log::error!(
+                    "GAP: event {:#x} takes the remaster's film mode (8223a0 → 63df70), which is not ported",
+                    state.scene.unwrap_or(0)
+                );
+            }
             // The vibration data (set 0x18, file 8).
             state.vibration.data = FileTable::load(vfs)
                 .and_then(|t| t.path(0x18, 8))
@@ -6609,10 +6618,10 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // Results that only follow from the arguments: the engine parts behind them are not ported yet.
-    for id in [0x4034, 0x007F, 0x00CB, 0x00E7, 0x009E, 0x00FD, 0x013E] {
-        n.mark_stub(id);
-    }
+    // 4034 keeps its value ([12fbbb6]) and nothing draws by it: Sg_SetMapAlphaFast (643610) sets the scene's
+    // +0xd4, which changes the order PhyreScene::render (668930) draws the Flash layer and the see-through
+    // worlds in; that order is not ported.
+    n.mark_stub(0x4034);
     // Wait n ticks (the call ends the worker's turn).
     n.register(
         0x01D1,
@@ -7804,12 +7813,21 @@ pub fn register(n: &mut Natives<FieldState>) {
     register_engine_settings(n);
     register_worker_switches(n);
     register_fixed_results(n);
-    // Worker ids: the own id for a negative argument.
+    // 0033(index): a worker's id (+0x2e): the caller's for a negative index, else the worker's at the index
+    // (atel_worker_by_index: past the last is worker 0).
     n.register(
         0x0033,
-        Native::result(|_, c| {
+        Native::result(|g, c| {
             let i = c.stack.pop_int();
-            Value::Int(if i < 0 { c.worker as i32 } else { i })
+            let n = g.workers.list.len();
+            let index = if i < 0 {
+                c.worker
+            } else if (i as usize) < n {
+                i as usize
+            } else {
+                0
+            };
+            Value::Int(g.workers.list.get(index).map_or(0, |w| i32::from(w.id())))
         }),
     );
     // Actors: bind a character model (0134 is the same native).
@@ -7970,35 +7988,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         );
     }
-    // A motion over a frame range (motion, a value Ch_MotionSetLow2 does not read, plays, first frame, last frame or
-    // −1): 8373e0 stops the body's motion, and when the motion is found starts it and marks the body (+0x736 the
-    // waits 5003 / 501e hold on, +0x738).
-    n.register(
-        0x501A,
-        Native::result(|g, c| {
-            let end = c.stack.pop_int();
-            let start = c.stack.pop_int();
-            let loops = c.stack.pop_int();
-            let _ = c.stack.pop_int();
-            let motion = c.stack.pop_int();
-            let w = c.worker;
-            if let Some(model) = g.actors.get(w).and_then(|a| a.model) {
-                let groups = &g.motion_groups;
-                let relations = g.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
-                let started = g.actors[w].player.as_mut().is_some_and(|p| {
-                    p.play_range(groups, model, relations, motion, loops as i16, start, end, false, false)
-                });
-                g.actors[w].motion = Some(motion);
-                if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
-                    ch.set_u8(0x736, u8::from(started));
-                    if started {
-                        ch.set_u8(0x738, 1);
-                    }
-                }
-            }
-            Value::Int(0)
-        }),
-    );
     // Movies. Open (number, flags): loaded paused, flag 0x2000 loops it; open and play at once (b00a).
     n.register(
         0xB000,
