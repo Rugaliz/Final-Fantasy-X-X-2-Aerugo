@@ -612,6 +612,9 @@ mod tests {
         fn body_root_matrix(&self, _: usize) -> Option<Mat> {
             None
         }
+        fn body_option_point(&self, _: usize, _: usize) -> Option<[f32; 4]> {
+            None
+        }
     }
 
     #[test]

@@ -412,6 +412,10 @@ impl crate::ppp::driver::Bodies for FieldState {
         }
         self.chr_frames.get(worker)?.as_ref().map(|f| f.world)
     }
+
+    fn body_option_point(&self, worker: usize, key: usize) -> Option<[f32; 4]> {
+        has_body(self, worker).then(|| super::blitz_shot::option_point(self, worker, key))
+    }
 }
 
 /// Whether the calling worker is bound to a body (+0xaa 1, +0x9c set).

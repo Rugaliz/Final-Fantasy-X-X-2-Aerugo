@@ -81,6 +81,9 @@ pub enum Update {
     /// body's root matrix, opus_chara_root_m_get, times 100 down the diagonal, times the part's matrix; the
     /// draw matrix through the screen matrix: view = screen · camera, 10001350).
     OnBodyRoot(usize),
+    /// Whether the part goes on; its start places it at option point 0 of the body of actor `n` (0372's
+    /// 10001000: Ch_OptposGet through 0x668, its height less 0.1).
+    UntilDoneAtActorPoint(i32),
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -117,6 +120,8 @@ pub struct BitPartsLayout {
     pub schedules: &'static [(u32, u32)],
     /// The bit that ends every schedule and the effect.
     pub end_bit: u32,
+    /// The effect is done once schedule 0 has no live entry left (0372's draw 10001490: no end bit).
+    pub done_when_empty: bool,
     pub parts: &'static [PartDef],
     /// The sprite pool: the entry start that sets it up, its kind and its size.
     pub pool: Option<(u32, PoolKind, usize)>,
@@ -129,6 +134,7 @@ const LAYOUT_505: BitPartsLayout = BitPartsLayout {
     draw_ticking_gate: true,
     schedules: &[(0x1004_6590, 1), (0x1004_6560, 2)],
     end_bit: 2,
+    done_when_empty: false,
     parts: &[
         PartDef {
             start: 0x1000_1180,
@@ -160,6 +166,7 @@ const LAYOUT_490: BitPartsLayout = BitPartsLayout {
     draw_ticking_gate: false,
     schedules: &[(0x1003_8b70, 1)],
     end_bit: 1,
+    done_when_empty: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0,
@@ -181,6 +188,7 @@ const LAYOUT_375: BitPartsLayout = BitPartsLayout {
     draw_ticking_gate: false,
     schedules: &[(0x1006_1ec0, 3), (0x1006_1828, 2), (0x1006_1750, 9), (0x1006_1e90, 2)],
     end_bit: 4,
+    done_when_empty: false,
     parts: &[
         PartDef {
             start: 0x10001f10,
@@ -496,6 +504,7 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     draw_ticking_gate: false,
     schedules: &[(0x1001_1170, 1)],
     end_bit: 1,
+    done_when_empty: false,
     parts: &[PartDef {
         start: 0x1000_1000,
         block: 0x1001_1970,
@@ -520,6 +529,57 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
     end_oef2: false,
 };
 
+/// 0372 (Besaid, bsil0300): one schedule (100401a0, bit 0) of two parts: from frame 0x84 record 0 at a fixed
+/// place (10001180), from frame 0x5f record 1 at option point 0 of actor 0's body (10001000), each scale 0.075
+/// and until its step says done (100010b0); the effect is done once neither is left (the draw 10001490 has no
+/// end bit). The run waits for a ticking frame (100013f0).
+const LAYOUT_372: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1004_01a0, 2)],
+    end_bit: 1,
+    done_when_empty: true,
+    parts: &[
+        PartDef {
+            start: 0x1000_1180,
+            block: 0x1004_0a30,
+            record: 0,
+            place: [
+                f32::from_bits(0xc3c7_325d),
+                f32::from_bits(0x425a_1666),
+                f32::from_bits(0xc3ce_7b60),
+                f32::from_bits(0x3f80_0000),
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3f80_0000),
+            ],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x1000_1000,
+            block: 0x1004_09b0,
+            record: 1,
+            place: [0.0, 0.0, 0.0, 1.0],
+            angles: [0, 0, 0, 1],
+            scale: [
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3d99_999a),
+                f32::from_bits(0x3f80_0000),
+            ],
+            at: None,
+            update: Update::UntilDoneAtActorPoint(0),
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
 /// 0488 (Luca, lchb0802): one schedule (bit 0) of five entries (1001ed60), the end on bit 1; the run waits for a
 /// ticking frame (100016d0), the draw (10001770) does not. Entries: parts on actors 0x14 and 0x15 from frame 0,
 /// on 0x16 and 0x17 from frame 10, each 20 frames (100012b0: record 1, scale 0.0625; 10001410 its update;
@@ -530,6 +590,7 @@ const LAYOUT_488: BitPartsLayout = BitPartsLayout {
     draw_ticking_gate: false,
     schedules: &[(0x1001_ed60, 5)],
     end_bit: 1,
+    done_when_empty: false,
     parts: &[
         ember_part(0x1001_f5e0, 0),
         ember_part(0x1001_f660, 1),
@@ -580,6 +641,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         375 => Some(&LAYOUT_375),
         561 => Some(&LAYOUT_561),
         488 => Some(&LAYOUT_488),
+        372 => Some(&LAYOUT_372),
         _ => None,
     }
 }
@@ -730,7 +792,14 @@ impl Effect {
             Some(PoolKind::Embers) => {
                 b.bodies = EMBER_ACTORS.iter().map(|&a| h.bodies.actor_body(a)).collect()
             }
-            None => {}
+            None => {
+                if let Some(actor) = b.layout.parts.iter().find_map(|d| match d.update {
+                    Update::UntilDoneAtActorPoint(a) => Some(a),
+                    _ => None,
+                }) {
+                    b.body = h.bodies.actor_body(actor);
+                }
+            }
         }
     }
 
@@ -742,6 +811,14 @@ impl Effect {
             return s;
         }
         self.render.clear();
+        if b.layout.done_when_empty {
+            if h.event_bits & 1 != 0 && !self.schedule_step(b, 0, h) {
+                s.done = true;
+                return s;
+            }
+            b.idle = b.idle.wrapping_add(1);
+            return s;
+        }
         for i in 0..b.schedules.len() {
             if h.event_bits & (1 << i) != 0 {
                 self.schedule_step(b, i, h);
@@ -766,10 +843,10 @@ impl Effect {
 
     /// 10002e40 / 10001cb0: from its start frame each live entry updates (started on that frame); an entry
     /// ends when its update returns 0 (length −1) or on its last frame, its end run; the frame count moves on
-    /// on ticking frames.
-    fn schedule_step(&mut self, b: &mut BitParts, i: usize, h: &mut Host) {
+    /// on ticking frames. 0 (false) once no entry is live.
+    fn schedule_step(&mut self, b: &mut BitParts, i: usize, h: &mut Host) -> bool {
         if b.schedules[i].live() == 0 {
-            return;
+            return false;
         }
         let frame = b.schedules[i].frame;
         for k in 0..b.schedules[i].entries.len() {
@@ -790,13 +867,14 @@ impl Effect {
                 self.job_end(b, job, h);
                 b.schedules[i].entries[k].1 = false;
                 if b.schedules[i].live() == 0 {
-                    return;
+                    return false;
                 }
             }
         }
         if h.ticking {
             b.schedules[i].frame += 1;
         }
+        true
     }
 
     /// 10002f20 / 10001da0: each live entry's end, the entry off.
@@ -848,6 +926,20 @@ impl Effect {
                     def.scale[2],
                     def.scale[3],
                 ];
+                if let Update::UntilDoneAtActorPoint(actor) = def.update {
+                    let point = match b.body.and_then(|w| h.bodies.body_option_point(w, 0)) {
+                        Some(point) => point,
+                        None => {
+                            log::error!(
+                                "GAP: effect {}: actor {actor:#x} has no body for its option point (the original reads through a null body)",
+                                self.magic
+                            );
+                            [0.0; 4]
+                        }
+                    };
+                    part.place[0..4].copy_from_slice(&point);
+                    part.place[1] -= f32::from_bits(0x3dcc_cccd);
+                }
                 b.parts[p] = part;
             }
             Job::Pool => {
@@ -915,7 +1007,7 @@ impl Effect {
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
             Update::Always => true,
-            Update::UntilDone | Update::OnBodyRoot(_) => !done,
+            Update::UntilDone | Update::OnBodyRoot(_) | Update::UntilDoneAtActorPoint(_) => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
             Update::Restart | Update::RestartTinted(_) => {
                 if done {
@@ -1245,5 +1337,20 @@ mod tests {
         assert_eq!(b.sparks.len(), EMBERS);
         // The alpha table the embers read by their frames left (16 down to 1) lies in the file.
         assert!((1..=0x10u32).all(|left| e.space.f32(EMBER_ALPHAS - 4 * left).is_finite()));
+    }
+
+    /// 0372's schedule (100401a0): the fixed part from frame 0x84, the part at actor 0's option point from 0x5f,
+    /// both until done; every program bound.
+    #[test]
+    fn effect_372_schedule_runs_a_fixed_part_and_one_at_actor_0() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0372.dll")) else { return };
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(372, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let b = e.bit_parts.as_ref().unwrap();
+        let got: Vec<_> = b.schedules[0].entries.iter().map(|(e, _)| (e.start, e.length, e.job)).collect();
+        assert_eq!(got, [(0x84, -1, Some(Job::Part(0))), (0x5f, -1, Some(Job::Part(1)))]);
+        assert!(b.layout.done_when_empty);
     }
 }
