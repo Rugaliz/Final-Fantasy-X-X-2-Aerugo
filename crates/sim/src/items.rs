@@ -64,6 +64,11 @@ pub struct ItemTables {
     pub shop_equipment: KernelTable,
     pub item_prices: KernelTable,
     pub ability_prices: KernelTable,
+    /// Names the message values look up (TOGetChangeMacroAddress types '5' / '6'): auto-abilities
+    /// (kernel_a_ability) and the monsters' magic (kernel_monmagic1 / 2).
+    pub abilities: KernelTable,
+    pub monster_magic1: KernelTable,
+    pub monster_magic2: KernelTable,
     pub charset: Charset,
 }
 
@@ -89,6 +94,9 @@ impl ItemTables {
             shop_equipment: table("shop_arms")?,
             item_prices: table("item_rate")?,
             ability_prices: table("arms_rate")?,
+            abilities: table("a_ability")?,
+            monster_magic1: table("monmagic1")?,
+            monster_magic2: table("monmagic2")?,
             charset,
         }))
     }
