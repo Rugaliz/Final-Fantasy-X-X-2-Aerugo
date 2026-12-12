@@ -1776,7 +1776,7 @@ impl FieldView {
                 ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
             }
             ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| {
-                if !self.movie.show(ui, renderer, shown) {
+                if !self.movie.show(ui, vfs, renderer, shown) {
                     self.viewport(ui, vfs, renderer);
                 }
             });
