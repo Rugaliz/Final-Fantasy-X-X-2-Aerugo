@@ -71,6 +71,8 @@ pub struct Scan {
     schedules: [Schedule; 4],
     /// The OEF2's sound record 0 (0xb3c(file, 6, 0)).
     sound: Option<EffectSound>,
+    /// The draw situation's gap has been said.
+    situation_said: bool,
 }
 
 const OEF2: u32 = 0x1000_5020;
@@ -101,6 +103,7 @@ impl Scan {
                 Schedule::new(&[(0x5a, Step::Libra)]),
             ],
             sound: None,
+            situation_said: false,
         }
     }
 }
@@ -145,7 +148,9 @@ impl Effect {
     /// 10001d90 (MsEffectFree): 0xd38 and the light colour back to white.
     pub(super) fn scan_stop(&mut self, _s: &mut Scan, h: &mut Host) {
         let Some(api) = h.api.as_deref_mut() else { return };
-        log::error!("GAP: effect 20: 0xd38 (639350 → 6578e0 on the renderer) at its free is not ported");
+        log::error!(
+            "GAP: effect 20: 0xd38 (6578e0: the characters' cluster back in the scene's first world) is not ported"
+        );
         api.set_light_colour([1.0; 3]);
     }
 
@@ -316,10 +321,32 @@ impl Effect {
                 } else {
                     s.fade = (s.fade - 0.025).max(0.0);
                 }
-                if s.schedules[2].frame == 0 {
+                // 10002b00: the remaster's radial blur on (0xcd4(0)), white at the fade / 1.1 (0xcd8), scale 1
+                // (0xcdc), its centre between the file's two corner offsets (0xce0); the PS2 sprite it fills in
+                // goes nowhere.
+                let corner = |at: u32| self.space.f32(at) * 4.0;
+                let (x0, y0) = (corner(0x1006_9088) - 1.0, corner(0x1006_908c) - 1.0);
+                let (x1, y1) = (corner(0x1006_9090) + 1.0, corner(0x1006_9094) + 1.0);
+                let centre = [
+                    ((x0 + x1) * 0.5 - 0.001_953_125) * 0.5 + 0.5,
+                    ((y0 + y1) * 0.5 - f32::from_bits(0x3b31_3b14)) * 0.5 + 0.5,
+                    0.0,
+                    0.0,
+                ];
+                match h.et.as_deref_mut() {
+                    Some(m) => {
+                        m.blur_effect(0);
+                        m.blur_params([1.0, 1.0, 1.0, s.fade / 1.1], [1.0, 1.0], centre);
+                    }
+                    None => {
+                        log::error!("effect 20: the radial blur is asked for without the engine's ET machine")
+                    }
+                }
+                if s.grid_step == 7 && !s.situation_said {
+                    s.situation_said = true;
                     log::error!(
-                        "GAP: effect 20: the scan grid (10002b00: the blur effect's quad, 0xcd4..0xce0) and 0xd34 at \
-                         its seventh step are not ported"
+                        "GAP: effect 20: 0xd34 (65a550: the characters' cluster moved to the scene's second world, \
+                         the draw situation's) is not ported: the renderer draws no draw situation"
                     );
                 }
                 if !s.closing {
@@ -349,5 +376,27 @@ impl Effect {
             }
             (_, Call::Start | Call::End) => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file loads with all its programs, and holds what the driver reads of it: the blur's corner offsets
+    /// (DLL 10069088..) and the sound record 0 of its OEF2.
+    #[test]
+    fn the_file_holds_what_the_driver_reads() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let file = vfs.read("FFX/magic_0020.dll").unwrap();
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(20, &dll).expect("magic_0020 loads");
+        assert!(e.missing.is_empty(), "programs missing: {:?}", e.missing);
+        let corners: Vec<f32> = (0..4).map(|i| e.space.f32(0x1006_9088 + i * 4)).collect();
+        assert_eq!(corners, [-0.001_953_125, 0.0, -0.001_953_125, 0.0]);
+        let sound = EffectSound::of(&e.space, super::super::relocate::oef2_get(&e.space, OEF2, 6, 0));
+        assert_eq!(sound.kind, 1, "the scan's sound is a sequence");
     }
 }
