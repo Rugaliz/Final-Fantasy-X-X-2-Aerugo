@@ -3064,8 +3064,9 @@ fn message_read(b: &Battle, window: usize) -> bool {
 
 pub fn register(n: &mut Natives<Battle>) {
     super::script_calls::register(n);
-    // 701e(a, b): how many slots both target expressions name (a remaster rule for magic 0x92 on three maps
-    // clears DAT 12fb7e0 when none; that flag is not kept here).
+    // 701e(a, b) (7a6870): how many slots both target expressions name (slots 0..0x1e). None of them with magic
+    // 0x92 playing (MagicFile_GetMagicId 9da3b0) and its coin set in battle 0x02350000, 0x02360000 or 0x02380000
+    // (782970): the coin is dropped (DAT 12fb7e0 = 0).
     n.register(
         0x701e,
         call(|b, c| {
@@ -3074,8 +3075,13 @@ pub fn register(n: &mut Natives<Battle>) {
             let slot = own_slot(b, c);
             let (m1, m2) = (select(b, slot, first, false, true), select(b, slot, second, false, true));
             let n = (m1 & m2 & 0x7fff_ffff).count_ones() as i32;
-            if b.magic_file == Some(0x92) && n == 0 {
-                log::trace!("battle: 701e's remaster rule for magic 0x92 (DAT 12fb7e0) is not kept");
+            let label = u32::from(b.area_id) << 16 | u32::from(b.encounter.battle.formation_id);
+            if b.magic_file == Some(0x92)
+                && b.magic_coin
+                && n == 0
+                && matches!(label, 0x0235_0000 | 0x0236_0000 | 0x0238_0000)
+            {
+                b.magic_coin = false;
             }
             Value::Int(n)
         }),

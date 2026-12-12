@@ -4673,6 +4673,7 @@ impl Event {
         battle.globals.return_mode = self.state.workers.sys.battle_return_params[0] as u32;
         battle.encounters = self.state.encounters.clone();
         battle.item_tables = self.state.items.clone();
+        (battle.magic_stop_count, battle.magic_coin) = (self.state.magic.stop_count, self.state.magic.coin);
         // system_01 (battle file 1) and the machine; its set-up pass, then the entries the read steps ask for
         // (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).
         let path = files.path(crate::battle::BATTLE_SET, 1).ok_or("system_01 is not in the file table")?;
@@ -5222,6 +5223,9 @@ impl Event {
             }
         }
         self.state.battle_earned = self.state.battle_state.as_deref().map(crate::battle::end::earned);
+        if let Some(b) = self.state.battle_state.as_deref() {
+            (self.state.magic.stop_count, self.state.magic.coin) = (b.magic_stop_count, b.magic_coin);
+        }
         self.state.battle = None;
         self.state.battle_bodies_dispose();
         self.state.map_colour = None;
