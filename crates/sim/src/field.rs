@@ -51,6 +51,7 @@ pub mod texture_video;
 pub mod vibration;
 pub mod voice;
 pub mod walk_mesh;
+pub mod water;
 pub mod wave;
 pub mod worker_bridge;
 pub mod worker_natives;
@@ -511,6 +512,9 @@ pub struct Globals {
     /// The text reveal speeds (0259; the message reveal reads entry 0): both 2.0 from the event system's start
     /// (86d6d0, from Sg_MainInit, once), kept across events.
     pub reveal_speed: [f32; 2],
+    /// The four map effects 022e names (870280; DAT 1326cf0, −1 none): −1 from the event system's start 86d6d0,
+    /// kept across events; AtelEventExecBGVolumeInWater 8682a0 shows them under water and hides them above it.
+    pub underwater_effects: [i32; 4],
     /// The subtitles' speaker switch ([c59558]): set by msg_text from TOSetHideSubtitleFlag's table; none
     /// until then (TOInit's value: 0 for the master versions 0 and 3, else −1, which turns the table off).
     pub subtitle_names: Option<i8>,
@@ -539,6 +543,7 @@ impl Default for Globals {
             colour_mul: [1.0; 4],
             colour_add: [0.0; 4],
             reveal_speed: [2.0; 2],
+            underwater_effects: [-1; 4],
             save_counter: 0,
             subtitle_names: None,
             autosave: autosave::AutoSave::default(),
@@ -2555,8 +2560,9 @@ pub fn chr_radius(d: &[u8]) -> Option<f32> {
     if u32_at(4)? < 10 {
         return Some(1.0);
     }
+    // 825ee0: the block's +0x1c is the info block's +4 as stored (0.0 for m114: its bodies collide with radius 0).
     let info = u32_at(0x58)? as usize;
-    u32_at(info + 4).map(f32::from_bits).filter(|r| r.is_finite() && *r > 0.0)
+    u32_at(info + 4).map(f32::from_bits)
 }
 
 /// One bone of a character's PS2 model: its parent (None: hangs on the model's root) and the rotation (radians),
@@ -4403,6 +4409,8 @@ impl Event {
             let story = image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
             st.pos_sounds.frame(&self.vm.memory, &st.workers, scene, story, &mut st.sound);
         }
+        // 8682f0: the event's positional sounds and the under-water switch.
+        water::frame(&mut self.state, &mut self.vm.memory);
         let before = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos);
         // The block's press check before its workers (a press while a window waits sets the advance bit).
         let pressed = pad_word(&self.state);
@@ -4479,7 +4487,9 @@ impl Event {
                 d.grid[40]
             );
         }
-        // The draw phase: the map's effects, then the running effect's draw and its frame callback.
+        // The draw phase: the shapes' draw first works out the camera's water state (872c90); the map's effects,
+        // then the running effect's draw and its frame callback.
+        water::update_status(&mut self.state, &mut self.vm.memory.global[0]);
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         self.state.point_lights.flicker(1.0 / 30.0);
@@ -9028,6 +9038,8 @@ mod tests {
         d[0x58] = 0x80;
         d[0x84..0x88].copy_from_slice(&3.5f32.to_le_bytes());
         assert_eq!(chr_radius(&d), Some(3.5));
+        d[0x84..0x88].copy_from_slice(&0.0f32.to_le_bytes());
+        assert_eq!(chr_radius(&d), Some(0.0));
         d[4] = 9;
         assert_eq!(chr_radius(&d), Some(1.0));
     }

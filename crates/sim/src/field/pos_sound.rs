@@ -130,9 +130,8 @@ impl PosSounds {
         };
     }
 
-    /// One slot's volume and pan worked out and sent (`play`: the sound starts with them). Negated comparisons
-    /// are the original's (they differ for NaN).
-    #[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
+    /// One slot's volume and pan worked out and sent (`play`: the sound starts with them).
+    #[allow(clippy::too_many_arguments)]
     pub fn calc(
         &mut self,
         i: usize,
@@ -143,8 +142,31 @@ impl PosSounds {
         story: u16,
         s: &mut SoundState,
     ) {
-        let slot = self.slots[i];
-        let Some(src) = slot.source.filter(|_| slot.sound != 0) else { return };
+        // (0109 and the frame's step pass 0x100 as the frames: the volume always stands.)
+        if let Some((pan, volume)) = self.calc_slot(self.slots[i], play, 0x100, mem, workers, scene, story, s)
+        {
+            self.slots[i].pan = pan;
+            self.slots[i].volume = volume;
+        }
+    }
+
+    /// AtelCalcSound2 (876950(slot, play, frames)) on a slot: its volume and pan worked out and sent, and
+    /// handed back to keep (the slot's +0x20 / +0x21); nothing without a sound or a source. Under 3 frames
+    /// (the event's frame count, from 8682f0) the volume is 0. Negated comparisons are the original's (they
+    /// differ for NaN).
+    #[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
+    pub fn calc_slot(
+        &self,
+        slot: Slot,
+        play: bool,
+        frames: i32,
+        mem: &Memory,
+        workers: &Workers,
+        scene: u16,
+        story: u16,
+        s: &mut SoundState,
+    ) -> Option<(u8, u8)> {
+        let src = slot.source.filter(|_| slot.sound != 0)?;
         let mut flags = src_u16(mem, src, 0);
         let m = if flags & 4 == 0 { self.camera } else { self.player };
         let (p, q) = if flags & 2 == 0 {
@@ -211,6 +233,7 @@ impl PosSounds {
             ftol(d(v) * d(self.level)).clamp(0, 0x7f)
         };
         let pan = ftol((pi + d(pan_ang)) * 127.0 / d(2.0 * std::f32::consts::PI)).clamp(0, 0x7f);
+        let volume = if frames < 3 { 0 } else { volume };
         let sound = slot.sound & 0x7fff_ffff;
         if !play {
             s.cmds.push(super::sound::SoundCmd { id: 0x3b, args: [sound, volume & 0x7f, 0, 0] });
@@ -222,9 +245,7 @@ impl PosSounds {
                 && (0x11df9..0x11dfd).contains(&slot.sound);
             let at = [f32::from_bits(0x4192_45c0), 20.78476, 19.003876];
             if fixed && !at.contains(&x) {
-                self.slots[i].pan = pan as u8;
-                self.slots[i].volume = volume as u8;
-                return;
+                return Some((pan as u8, volume as u8));
             }
             if !s.seq_off {
                 s.seq_count = s.seq_count.wrapping_add(1).max(1);
@@ -232,8 +253,7 @@ impl PosSounds {
                 s.seq_played |= 1;
             }
         }
-        self.slots[i].pan = pan as u8;
-        self.slots[i].volume = volume as u8;
+        Some((pan as u8, volume as u8))
     }
 
     /// The frame's step: the fade level, then every slot.

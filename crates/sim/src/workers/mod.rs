@@ -412,10 +412,10 @@ pub struct System {
     pub keep_parts_after_battle: u8,
     /// The system block's +0x1a (0158/0159 do nothing while it is set).
     pub slot_lock: i16,
-    /// The four effect parameters 01c0 sets (only the debug screen shows them, as EffPm 0–3) and the four sounds
-    /// 022e names (−1 none) whose volume the event drops under water (AtelEventExecBGVolumeInWater).
+    /// The four effect parameters 01c0 sets (only the debug screen shows them, as EffPm 0–3).
     pub effect_params: [i32; 4],
-    pub underwater_sounds: [i32; 4],
+    /// The camera is under the water surface (DAT 1326b83, beside the block: AtelUpdateWaterStatus).
+    pub camera_under_water: bool,
 }
 
 /// The block as the original's setup leaves it, turned on: byte 0 0x80 | 1, byte 1 0x98, byte 2
@@ -455,7 +455,7 @@ impl Default for System {
             keep_parts_after_battle: 0,
             slot_lock: 0,
             effect_params: [0; 4],
-            underwater_sounds: [0; 4],
+            camera_under_water: false,
         }
     }
 }
