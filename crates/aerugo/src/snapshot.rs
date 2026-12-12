@@ -31,6 +31,9 @@ pub struct FrameSnapshot {
     pub player_pos: Option<[f32; 3]>,
 }
 
+/// The characters as the scene was last handed them, with their places.
+static HANDED: std::sync::Mutex<Option<(BodiesSnapshot, Vec<([f32; 3], f32)>)>> = std::sync::Mutex::new(None);
+
 impl FrameSnapshot {
     pub fn of(event: &Event) -> FrameSnapshot {
         // A set-up battle shows its own bodies (the field's are not drawn while it runs) and its models are
@@ -46,15 +49,29 @@ impl FrameSnapshot {
                     .filter_map(|body| aerugo_sim::field::model_path(event.game, body.model)),
             );
         }
+        // The characters' hand-off to the scene (82ed50: places, poses, visibility, colours) runs only while
+        // their draw switch is on (Sg_MainLoop with [12fbbb2], Sg_EnableDrawChr, native 400f): off, the scene
+        // keeps drawing them as it was last handed them.
+        let mut bodies = match battle {
+            Some(b) => BodiesSnapshot::of_battle(event, b),
+            None => BodiesSnapshot::of(event),
+        };
+        let mut view = View::of(&event.state);
+        {
+            let mut handed = HANDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if event.state.chr_globals.draw_chr != 0 {
+                *handed = Some((bodies.clone(), view.actors.clone()));
+            } else if let Some((b, a)) = handed.as_ref() {
+                bodies = b.clone();
+                view.actors = a.clone();
+            }
+        }
         FrameSnapshot {
             scene: SceneSnapshot::of(event),
-            bodies: match battle {
-                Some(b) => BodiesSnapshot::of_battle(event, b),
-                None => BodiesSnapshot::of(event),
-            },
+            bodies,
             geometry: GeometrySnapshot::of(event),
             layer2d: Layer2dSnapshot::of(event),
-            view: View::of(&event.state),
+            view,
             bound_models: models,
             player_pos: event.state.player.and_then(|p| event.state.actors.get(p)).map(|a| a.pos),
         }
@@ -393,7 +410,8 @@ impl SceneSnapshot {
             motion_blur: st.screen.motion_blur.map(|w| (w, st.screen.motion_blur_skip)),
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
-            hidden_map_groups: st.hidden_map_groups,
+            // The scene hides the groups its mask does not show (the mask the map's draw last applied).
+            hidden_map_groups: !st.map_groups_shown,
             map_alpha_fast: st.chr_globals.map_alpha != 0,
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),

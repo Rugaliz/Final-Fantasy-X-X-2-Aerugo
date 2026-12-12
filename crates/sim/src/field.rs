@@ -1091,6 +1091,12 @@ pub struct FieldState {
     /// Map groups not drawn (bit per mesh instance `m_groupID`): group 3 from the map's load; native 8000 turns
     /// groups on and off.
     pub hidden_map_groups: u32,
+    /// The groups the scene shows (its +0xfb14: bit per group): none when a map has just loaded
+    /// (fieldMapShutdown clears it and fieldMapInitialize hides by it), then what the map's draw last applied
+    /// (90bf10 → 66d610, each frame the map's draw switch is on).
+    pub map_groups_shown: u32,
+    /// The map at hand was found without display objects (reported once per map).
+    pub map_without_objects: bool,
     pub actors: Vec<Actor>,
     pub windows: [Window; 8],
     pub camera: CameraState,
@@ -5806,6 +5812,8 @@ impl FieldState {
                 kept.map = Some(Box::new(field));
             }
             self.hidden_map_groups = 1 << 3;
+            self.map_groups_shown = 0;
+            self.map_without_objects = false;
             self.mime_params.clear();
             let package = walk_mesh_path(&model).and_then(|p| Some((vfs.read(&p).ok()?, p)));
             if package.is_none() {
@@ -5889,17 +5897,39 @@ impl FieldState {
     /// The map's animations, once a frame after the scripts and characters: the keyframes on their clock of two
     /// ticks a frame, then the remaster's own by the frame time (a 30 Hz frame here).
     fn map_animations(&mut self) {
-        if let Some(m) = self.map_objects.clone() {
-            self.keyframes.update(&m, self.map_clock);
-            // Texture slots whose keyframes picked a frame stop the remaster's animation of the frame's name.
-            if let Some(t) = &mut self.texture_animations {
-                for (slot, set) in self.keyframes.texture_frames_set.iter().enumerate() {
-                    if let (true, Some(frame)) = (*set, self.keyframes.texture_frames[slot])
-                        && let Some(name) = m.texture_slots[slot].frames.get(frame as usize)
-                    {
-                        t.set_frame(name, frame);
+        // The map's frame side runs only while its draw switch is on (Sg_MainLoop 820ae0 with [12fbbb1],
+        // Sg_EnableDrawMap; the engine's own second switch [12fbbb9] is set at start-up): the keyframes
+        // (yiKeyFrame_main 908320) and the map's draw 90bf10. Off, the scene keeps showing what it was last
+        // handed; the keyframes' clock runs on.
+        if self.chr_globals.draw_map != 0 {
+            if let Some(m) = self.map_objects.clone() {
+                self.keyframes.update(&m, self.map_clock);
+                // Texture slots whose keyframes picked a frame stop the remaster's animation of the frame's
+                // name (90bf10's pushes of the changed slots).
+                if let Some(t) = &mut self.texture_animations {
+                    for (slot, set) in self.keyframes.texture_frames_set.iter().enumerate() {
+                        if let (true, Some(frame)) = (*set, self.keyframes.texture_frames[slot])
+                            && let Some(name) = m.texture_slots[slot].frames.get(frame as usize)
+                        {
+                            t.set_frame(name, frame);
+                        }
                     }
                 }
+            }
+            // 90bf10: the group word goes to the scene (66d610), then no group at all while the map has no
+            // display object or its display word's bit 0 is off.
+            let objects = self.map_objects.as_ref().map_or(0, |m| m.objects.len());
+            self.map_groups_shown =
+                if objects != 0 && self.map_display & 1 != 0 { !self.hidden_map_groups } else { 0 };
+            // (A map of pre-rendered layers alone has no model the mask acts on.)
+            if objects == 0
+                && self.map_model.as_ref().is_some_and(|m| !m.contains("/2d/"))
+                && !std::mem::replace(&mut self.map_without_objects, true)
+            {
+                log::error!(
+                    "map: {:?} has no display objects: the map's draw shows none of its groups (90bf10)",
+                    self.map_model
+                );
             }
         }
         self.map_clock = self.map_clock.wrapping_add(2);
@@ -6023,6 +6053,8 @@ impl FieldState {
         self.mime_params = kept.mime_params;
         self.map_effects.load_stat(&kept.effects);
         self.hidden_map_groups = kept.hidden_groups;
+        self.map_groups_shown = 0;
+        self.map_without_objects = false;
     }
 
     pub(crate) fn battle_end(

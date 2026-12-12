@@ -1528,19 +1528,13 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     );
     // 5068: wait for every character read (reads complete at once here).
     n.register(0x5068, Native { init: None, wait: Some(|_, _| 1), result: None });
-    // 400e(v) / 400f(v): Sg_EnableDrawMap / Sg_EnableDrawChr (bit 0 of v): the main loop's map side and the
-    // characters' hand-off run only while they are on. Not ported: turning one off leaves the map's objects,
-    // texture animations, wave and shadows, or the characters, running on (reported). 403a(v): drawing into
-    // the fixed buffer.
+    // 400e(v) / 400f(v): Sg_EnableDrawMap / Sg_EnableDrawChr (bit 0 of v): the main loop's map side
+    // (FieldState::map_animations) and the characters' hand-off to the scene (the frame's snapshot) run only
+    // while they are on. 403a(v): drawing into the fixed buffer.
     n.register(
         0x400E,
         Native::result(|g, c| {
             g.chr_globals.draw_map = (c.stack.pop_int() & 1) as u8;
-            if g.chr_globals.draw_map == 0 {
-                log::error!(
-                    "GAP: 400e(0): the map's frame side is not held (Sg_MainLoop's gates are not ported)"
-                );
-            }
             Value::Int(0)
         }),
     );
@@ -1548,11 +1542,6 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
         0x400F,
         Native::result(|g, c| {
             g.chr_globals.draw_chr = (c.stack.pop_int() & 1) as u8;
-            if g.chr_globals.draw_chr == 0 {
-                log::error!(
-                    "GAP: 400f(0): the characters' hand-off to the scene is not held (Sg_MainLoop's gate is not ported)"
-                );
-            }
             Value::Int(0)
         }),
     );

@@ -56,7 +56,8 @@ pub struct Globals {
     /// (820ae0) runs the map's frame side only with the first (its objects' keyframes 908320, its draw 90bf10
     /// with the group mask and the texture animations' pushes, 91a240, the shadows' walk 830180, the wave step
     /// 9131d0; without it the scene's Distortion skips the frame) and the characters' hand-off to the scene
-    /// (82ed50) only with the second. The scene itself keeps drawing what it was last handed.
+    /// (82ed50) only with the second. The scene itself keeps drawing what it was last handed. (Of the map's
+    /// side the wave step, the Distortion and the shadows' ground quads are not ported at all.)
     pub draw_map: u8,
     pub draw_chr: u8,
     /// The switch 4046 sets ([12fb8fd]): while it is set the main loop skips its effects block (8213f0: the
