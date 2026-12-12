@@ -223,6 +223,7 @@ impl Layer2dSnapshot {
                         number,
                         story,
                         st.sound.music_0x25,
+                        st.globals.bg_alternate,
                     )
                 },
             ),

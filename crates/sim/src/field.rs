@@ -522,6 +522,9 @@ pub struct Globals {
     pub texture_video: u16,
     /// The remaster's texture video (PhyreScene's, one for the whole game).
     pub texture_videos: texture_video::TextureVideo,
+    /// Set by 8006 on map 0x159c at story 0x7e4 with page 2 ([193bf68], 91aff0; nothing clears it): the
+    /// picture's bias (65d860) is then held at 0.035 on that map at that story.
+    pub bg_alternate: bool,
 }
 
 impl Default for Globals {
@@ -542,6 +545,7 @@ impl Default for Globals {
             menu_party: Vec::new(),
             texture_video: 0xffff,
             texture_videos: texture_video::TextureVideo::default(),
+            bg_alternate: false,
         }
     }
 }
@@ -1204,8 +1208,6 @@ pub struct FieldState {
     /// (kind: 1 with the guide map, 2 without; the two pages, −1 none).
     pub map_package: Option<std::sync::Arc<[u8]>>,
     pub page_switch: (u8, i8, i8),
-    /// Set by 8006 on map 0x159c at story 0x7e4 with page 2 (the remaster reads it).
-    pub bg_alternate: bool,
     /// The map display switches (map load sets 0x11, 0x4000 with a background stream; 8001 bit 0x10)
     /// and the remaster's render switch 8001 passes.
     pub map_display: u32,
