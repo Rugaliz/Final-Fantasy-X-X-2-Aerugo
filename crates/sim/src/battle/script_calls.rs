@@ -2167,7 +2167,7 @@ fn register_more(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 7056(mode): the special battle's mode (79de60: DAT a8e6; 1 also its simulation set up).
+    // 7056(mode): the special battle's mode (79de60: DAT a8e6; 1 also its sway block set up).
     n.register(
         0x7056,
         call(|b, c| {
@@ -2179,8 +2179,11 @@ fn register_more(n: &mut Natives<Battle>) {
             // Modes 2 / 3: a fresh block (FUN_00687020 = user_malloc, not cleared: its matrix holds nothing until
             // the special battle's frame sets it; a read before that is reported by `places::trans_special`).
             b.globals.special_matrix = None;
+            // DAT 11360a4 cleared first in every mode; mode 1 its sway block (Yn_PSimTest and
+            // MsBattleSpecialInit are empty on PC).
+            b.globals.sea = None;
             if mode == 1 {
-                log::error!("GAP: battle special battle 1's simulation (Yn_PSimTest, MsBattleSpecialInit) is not ported");
+                super::special::start(b);
             }
             int(0)
         }),

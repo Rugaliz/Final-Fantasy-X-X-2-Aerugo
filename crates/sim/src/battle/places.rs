@@ -854,15 +854,12 @@ fn vector_normal(v: [f32; 4]) -> [f32; 4] {
 
 /// MsBattleSpecial (79d430, at 7972e0 after the motion upkeep) for special battles 2 / 3: the matrix of slot
 /// 0x14's element at option point 0xe (2) or 5 (3) (79df90), its three rows normalised; then the sea and the
-/// special object's turn (Yn_SeaSetMatrix, yiSetRotTransDObj: the renderer's). Mode 1 (the simulation) is not
-/// ported.
+/// special object's turn (Yn_SeaSetMatrix, yiSetRotTransDObj: the renderer's). Mode 1: the sea's sway
+/// (`special::frame`).
 pub fn special_frame(b: &mut Battle) {
     let key = match b.globals.special_mode {
         1 => {
-            super::natives::gap_once(
-                b,
-                "special battle 1's frame (MsBattleSpecial: Yn_PSim, the sea) is not ported",
-            );
+            super::special::frame(b);
             return;
         }
         2 => 0xe,
@@ -884,12 +881,20 @@ pub fn special_frame(b: &mut Battle) {
 }
 
 /// MsTransSpPos (79e1b0)(0, p): in special battles 2 / 3 the place turned by the special matrix with its
-/// translation cleared (7c1550: the matrix times p, w included). Mode 1's (the stick's frame) is not ported.
+/// translation cleared (7c1550: the matrix times p, w included, `special::transform`); in special battle 1 by the sea
+/// (`special::trans`).
 pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
     match b.globals.special_mode {
-        1 => log::error!(
-            "GAP: battle MsTransSpPos in special battle 1 (pppFpSetStickPos's frame) is not ported"
-        ),
+        1 => {
+            let done = b.globals.sea.as_ref().is_some_and(|sea| super::special::trans(sea, 0, p));
+            if !done {
+                // The block's turn (+0x800) is user_malloc's until the first frame writes it.
+                super::natives::gap_once(
+                    b,
+                    "MsTransSpPos read special battle 1's turn before its frame set it (unset memory)",
+                );
+            }
+        }
         2 | 3 => {
             let Some(m) = b.globals.special_matrix.as_mut() else {
                 // The block is user_malloc's (79de60), never cleared: before the frame sets the matrix the original
@@ -903,14 +908,7 @@ pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
             m[12] = 0.0;
             m[13] = 0.0;
             m[14] = 0.0;
-            let m = *m;
-            let d = f64::from;
-            let v = *p;
-            let col = |k: usize| {
-                let xyz = d(v[2]) * d(m[8 + k]) + d(v[1]) * d(m[4 + k]) + d(v[0]) * d(m[k]);
-                (d(v[3]) * d(m[12 + k]) + d(xyz as f32)) as f32
-            };
-            *p = [col(0), col(1), col(2), col(3)];
+            *p = super::special::transform(m, *p);
         }
         _ => {}
     }
