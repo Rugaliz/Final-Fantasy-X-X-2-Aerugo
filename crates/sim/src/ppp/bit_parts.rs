@@ -1,5 +1,6 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
-//! events, bltz…: two parts and a pool of sparks) and 0490 (the S.S. Liki, slik0200: one part). Each file
+//! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
+//! lchb0800: one part, restarted and tinted). Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
 //! and draw wait for a ticking frame ([`BitPartsLayout`]).
 //!
@@ -73,6 +74,9 @@ pub enum Update {
     UntilDoneOrBit(u32),
     /// 1, the part started again from its record once it is done (0375's 100019a0).
     Restart,
+    /// As [`Update::Restart`], the part's colour (+0x70, four u16) set first on every update (0561's 100010a0:
+    /// the file's floats 100111c8.. as shorts).
+    RestartTinted([u16; 4]),
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -478,6 +482,39 @@ const LAYOUT_375: BitPartsLayout = BitPartsLayout {
     end_oef2: false,
 };
 
+/// 0561 (Luca, lchb0800, after the blitzball match): one schedule (bit 0) of one entry (from frame 0, until its
+/// update says done: never, 100010a0 restarts its part and returns 1), the end on bit 1. The run waits for a
+/// ticking frame (100013a0), the draw (10001440) does not. Its part (10001000, block 10011970: record 0, placed by
+/// its block) is tinted each update by the file's colour (100111c8: 2192, 3328, 4024, 3424 as shorts).
+const LAYOUT_561: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1001_1170, 1)],
+    end_bit: 1,
+    parts: &[PartDef {
+        start: 0x1000_1000,
+        block: 0x1001_1970,
+        record: 0,
+        place: [
+            f32::from_bits(0xc4c3_2000),
+            f32::from_bits(0xc583_9199),
+            f32::from_bits(0xc32b_0000),
+            f32::from_bits(0x3f80_0000),
+        ],
+        angles: [0, 0, 0, 1],
+        scale: [
+            f32::from_bits(0x409e_6169),
+            f32::from_bits(0x409e_6169),
+            f32::from_bits(0x409e_6169),
+            f32::from_bits(0x3f80_0000),
+        ],
+        at: None,
+        update: Update::RestartTinted([0x890, 0xd00, 0xfb8, 0xd60]),
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
 /// 0375's motes: the actor whose body they start at (0x410(0)), the pool's size, the shape (OEF2 kind 4 entry 2), the alpha by the frames left (a table of
 /// the file read backwards from here: 4 · frames left before it) and the schedules' frames that gate the two
 /// kinds' spawns.
@@ -492,6 +529,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         505 => Some(&LAYOUT_505),
         490 => Some(&LAYOUT_490),
         375 => Some(&LAYOUT_375),
+        561 => Some(&LAYOUT_561),
         _ => None,
     }
 }
@@ -794,6 +832,9 @@ impl Effect {
         if let Some(at) = def.at {
             part.place[0..3].copy_from_slice(&at);
         }
+        if let Update::RestartTinted(colour) = def.update {
+            part.colour = colour;
+        }
         let frame = place_frame(&part.place);
         self.world = h.view;
         self.frame = frame;
@@ -804,7 +845,7 @@ impl Effect {
             Update::Always => true,
             Update::UntilDone => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
-            Update::Restart => {
+            Update::Restart | Update::RestartTinted(_) => {
                 if done {
                     self.run_part(h, false, &mut part, |r, part| part.free(r));
                     let place = part.place;
@@ -1026,5 +1067,22 @@ mod tests {
         assert_eq!(radians(0.0), 0.0);
         assert!((radians(90.0) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((radians(270.0) + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    /// 0561's one schedule entry (10011170) runs its part (10001000 with block 10011970) from frame 0 until its
+    /// update says done, and its program table binds every program.
+    #[test]
+    fn effect_561_schedule_runs_its_tinted_part() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0561.dll")) else { return };
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(561, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let b = e.bit_parts.as_ref().unwrap();
+        assert_eq!(b.schedules.len(), 1);
+        let (entry, live) = b.schedules[0].entries[0];
+        assert!(live);
+        assert_eq!((entry.start, entry.length, entry.job), (0, -1, Some(Job::Part(0))));
+        assert_eq!(b.layout.parts[0].update, Update::RestartTinted([2192, 3328, 4024, 3424]));
     }
 }
