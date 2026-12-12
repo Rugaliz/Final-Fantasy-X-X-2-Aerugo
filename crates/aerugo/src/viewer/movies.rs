@@ -410,6 +410,27 @@ impl MoviePlayer {
         frame
     }
 
+    /// AERUGO_MOVIE_SHOT=<file>;<n>: the frame written to <file> (PPM) once n pictures were shown, whenever the
+    /// file does not exist.
+    fn shot(p: &Playing, renderer: &mut Renderer, frame: &GameFrame, px: (u32, u32)) {
+        if let Ok(spec) = std::env::var("AERUGO_MOVIE_SHOT")
+            && let Some((path, n)) = spec.split_once(';')
+            && n.parse::<usize>().is_ok_and(|n| p.shown >= n)
+            && !std::path::Path::new(path).exists()
+        {
+            match renderer.render_frame_offscreen(frame.clone(), px) {
+                Ok(pixels) => {
+                    let mut data = format!("P6\n{} {}\n255\n", px.0, px.1).into_bytes();
+                    data.extend(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+                    if let Err(e) = std::fs::write(path, data) {
+                        log::warn!("{path}: {e}");
+                    }
+                }
+                Err(e) => log::warn!("movie shot: {e:#}"),
+            }
+        }
+    }
+
     /// Draw the current picture into `rect` through the game's renderer.
     #[allow(clippy::too_many_arguments)]
     fn paint(
@@ -434,35 +455,22 @@ impl MoviePlayer {
         let frame = Self::frame(p, programs, vfs, renderer, px, mode);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, egui::Color32::WHITE);
-        // AERUGO_MOVIE_SHOT=<file>;<n>: the frame written to <file> (PPM) once n pictures were shown, whenever the
-        // file does not exist.
-        if let Ok(spec) = std::env::var("AERUGO_MOVIE_SHOT")
-            && let Some((path, n)) = spec.split_once(';')
-            && n.parse::<usize>().is_ok_and(|n| p.shown >= n)
-            && !std::path::Path::new(path).exists()
-        {
-            match renderer.render_frame_offscreen(frame.clone(), px) {
-                Ok(pixels) => {
-                    let mut data = format!("P6\n{} {}\n255\n", px.0, px.1).into_bytes();
-                    data.extend(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
-                    if let Err(e) = std::fs::write(path, data) {
-                        log::warn!("{path}: {e}");
-                    }
-                }
-                Err(e) => log::warn!("movie shot: {e:#}"),
-            }
-        }
+        Self::shot(p, renderer, &frame, px);
         renderer.submit_frame(frame);
     }
 
-    /// Play the current movie into `rect` (for the field runner); false when nothing plays.
-    pub fn show(&mut self, ui: &mut egui::Ui, vfs: &Vfs, renderer: &mut Renderer, rect: egui::Rect) -> bool {
-        let Some(p) = &mut self.playing else { return false };
+    /// The field's frame while a movie plays, at `px` (for the field runner; none when nothing plays): the
+    /// frame's movie path (PhyreScene::render 668930 with [112a008] → RenderVideoAndItsUI 653960) clears the
+    /// main target to black and draws the movie into it (Render 6d7570; nothing before the first picture is in),
+    /// and the scene is not drawn; the caller draws the 2D layer and the rest over this base.
+    pub fn base_frame(&mut self, vfs: &Vfs, renderer: &mut Renderer, px: (u32, u32)) -> Option<GameFrame> {
+        let p = self.playing.as_mut()?;
         let (_, error) = Self::advance(p, renderer);
         if error.is_some() {
             self.error = error;
         }
-        Self::paint(p, &mut self.programs, ui, vfs, renderer, rect, AspectMode::Fit);
-        true
+        let frame = Self::frame(p, &mut self.programs, vfs, renderer, px, AspectMode::Fit);
+        Self::shot(p, renderer, &frame, px);
+        Some(frame)
     }
 }

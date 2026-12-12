@@ -655,6 +655,34 @@ impl FieldRenderer {
         self.shadow.clear(renderer);
     }
 
+    /// The screen fades over a movie (RenderVideoAndItsUI 653960: after the 2D layer, 6ae450's fade delegations,
+    /// else 697490 with the kept fade) into the frame's output, at `size`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn movie_fades(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        game: aerugo_formats::Game,
+        fades: &[([f32; 4], u32)],
+        size: (u32, u32),
+        scene: &SceneConstants,
+        anisotropy: f32,
+        frame: &mut GameFrame,
+    ) {
+        self.post.screen_fades(
+            vfs,
+            renderer,
+            &mut self.programs,
+            game,
+            fades,
+            TargetRef::Output,
+            size,
+            scene,
+            anisotropy,
+            &mut frame.ops,
+        );
+    }
+
     /// A frame of `objects` seen with `scene`'s camera: through the post chain when `post` is given, else
     /// resolved and copied to the screen. `both_sides` draws every face (a viewer option).
     #[allow(clippy::too_many_arguments)]
