@@ -1195,6 +1195,8 @@ mod tests {
         assert_eq!(bias(0x1234, "znkd12", 1, 1, 0, false, false), Bias::Player);
         assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, true, false), Bias::Fixed(0.285));
         assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, false, false), Bias::Player);
+        assert_eq!(bias(0x159c, "x", 1, 1, 0x7e4, false, true), Bias::Fixed(0.035));
+        assert_eq!(bias(0x159c, "x", 1, 1, 0x7e5, false, true), Bias::Player);
         assert!(cropped(0x1234, false) && !cropped(0x1234, true) && cropped(0x2470, true));
     }
 
