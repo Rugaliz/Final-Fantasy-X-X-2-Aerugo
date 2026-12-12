@@ -666,7 +666,9 @@ pub fn set_map_id(chr: &mut crate::chr::Chr, on: i32) {
     }
 }
 
-/// Ch_SetCalcNorm: +0x194 bit 0.
+/// Ch_SetCalcNorm 835750: +0x194 bit 0. The remaster draws nothing from it: its one reader in the draw is 832110 (the
+/// skinned vertices), where it only clears the one-shot bits 8 (835710, with the count 13009e4) and 0x10 (835730),
+/// which nothing else reads; the vertices and normals are made every time either way (re/spec/battle-bodies.md).
 pub fn set_calc_norm(chr: &mut crate::chr::Chr, on: i32) {
     let f = chr.u32(crate::chr::FLAGS);
     chr.set_u32(crate::chr::FLAGS, (f & !1) | (on as u32 & 1));
