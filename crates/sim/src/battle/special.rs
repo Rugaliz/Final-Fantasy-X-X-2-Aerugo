@@ -3,6 +3,7 @@
 //! (79e1b0). Yn_PSimTest and MsBattleSpecialInit are empty on PC (919f30, 91ade0).
 
 use super::Battle;
+use super::records::Fields;
 use crate::chr::elements::{self, Mat};
 
 type Vec4 = [f32; 4];
@@ -211,6 +212,7 @@ pub fn frame(b: &mut Battle) {
     }
     let random = &mut b.random;
     sway(&mut sea, angle, || random.next(3));
+    origin_matrices(b, &sea);
     b.globals.sea = Some(sea);
     super::natives::gap_once(
         b,
@@ -218,11 +220,79 @@ pub fn frame(b: &mut Battle) {
          object's lean (yiSetRotTransDObj) and the map objects' turns (MsAtelGetCameraID 0x1c..0x1e, 2, 0x14, \
          0x15, 0x18..0x1a) are the renderer's and not drawn",
     );
-    super::natives::gap_once(
-        b,
-        "special battle 1's frame: the bodies' origin matrices by the sea's turn (79e030, Ch_SetOrgMatrix) are not \
-         set",
-    );
+}
+
+/// 7c3790 / 7c3170 / 7c3480: `m` turned in the plane of rows `a`, `b` of every column (Z: 0, 1; X: 1, 2; Y:
+/// 0, 2): a·c and a·s rounded to single first, then a' = b·(−s) + a·c, b' = b·c + a·s, each rounded.
+fn turn(m: &Mat, angle: f32, a: usize, b: usize) -> Mat {
+    let d = f64::from;
+    let (c, s) = (d(cos(angle)), d(sin(angle)));
+    let mut o = *m;
+    for k in 0..4 {
+        let (x, y) = (d(m[k * 4 + a]), d(m[k * 4 + b]));
+        let (xc, xs) = ((x * c) as f32, (x * s) as f32);
+        o[k * 4 + a] = (y * -s + d(xc)) as f32;
+        o[k * 4 + b] = (y * c + d(xs)) as f32;
+    }
+    o
+}
+
+/// 7c3790: about Z.
+fn turn_z(m: &Mat, angle: f32) -> Mat {
+    turn(m, angle, 0, 1)
+}
+
+/// 7c3170: about X.
+fn turn_x(m: &Mat, angle: f32) -> Mat {
+    turn(m, angle, 1, 2)
+}
+
+/// 7c3480: about Y (x' = z·(−s) + x·c, z' = z·c + x·s).
+fn turn_y(m: &Mat, angle: f32) -> Mat {
+    turn(m, angle, 0, 2)
+}
+
+/// 79e030's matrix for one body: the place `p` turned about Z by the sea's z then X by its x; the scale ·
+/// 0.01 turned by the facing + π/2 (7c3480), the sea's z and x, at that place.
+pub fn body_origin(turn: Vec4, p: [f32; 3], facing: f32, scale: [f32; 3]) -> Mat {
+    let mut m = turn_z(&elements::IDENTITY, turn[2]);
+    m = turn_x(&m, turn[0]);
+    // The place's w is unset stack memory; it only meets the turn's zero translation.
+    let place = transform(&m, [p[0], p[1], p[2], 0.0]);
+    let mut org = elements::IDENTITY;
+    org[0] = (f64::from(scale[0]) * 0.01) as f32;
+    org[5] = (f64::from(scale[1]) * 0.01) as f32;
+    org[10] = (0.01 * f64::from(scale[2])) as f32;
+    let facing = (f64::from(facing) + f64::from(std::f32::consts::FRAC_PI_2)) as f32;
+    org = turn_y(&org, facing);
+    org = turn_z(&org, turn[2]);
+    org = turn_x(&org, turn[0]);
+    org[12] = place[0];
+    org[13] = place[1];
+    org[14] = place[2];
+    org
+}
+
+/// 79e030: each record slot's body (0..0x1e; none with +0x32 or +0x12) stands on the sea: its place turned
+/// about Z by the sea's z then X by its x, and its origin matrix (Ch_SetOrgMatrix, the block's +n · 0x40) the
+/// record's scale (+0x3a0..+0x3a8 · 0.01), turned by its facing + π/2 (7c3480), the sea's z and x, at that
+/// place.
+pub fn origin_matrices(b: &mut Battle, sea: &Sea) {
+    let Some(turn) = sea.turn else { return };
+    for slot in 0..super::records::FULL_SLOTS {
+        let rec = b.records.get(slot);
+        if rec.u8_at(0x32) != 0 || rec.u8_at(0x12) != 0 {
+            continue;
+        }
+        let scale = [rec.f32_at(0x3a0), rec.f32_at(0x3a4), rec.f32_at(0x3a8)];
+        let Some(body) = b.bodies.get(slot) else { continue };
+        let p = body.chr.pos();
+        let facing = body.chr.f32(crate::chr::FACING);
+        let org = body_origin(turn, p, facing, scale);
+        if let Some(body) = b.bodies.get_mut(slot) {
+            body.org = Some(org);
+        }
+    }
 }
 
 /// 7c1550: `p` through `m`, each column's sum rounded to single at every step (x, then y, z and w added).
@@ -245,11 +315,11 @@ pub fn trans(sea: &Sea, way: i32, p: &mut Vec4) -> bool {
     let mut m = elements::IDENTITY;
     p[1] = (f64::from(p[1]) - f64::from(sea.bob)) as f32;
     if way == 0 {
-        m = elements::rot_z(&m, turn[2]);
-        m = elements::rot_x(&m, turn[0]);
+        m = turn_z(&m, turn[2]);
+        m = turn_x(&m, turn[0]);
     } else {
-        m = elements::rot_x(&m, -turn[0]);
-        m = elements::rot_z(&m, -turn[2]);
+        m = turn_x(&m, -turn[0]);
+        m = turn_z(&m, -turn[2]);
     }
     *p = transform(&m, *p);
     true
@@ -571,6 +641,64 @@ mod tests {
             let mut q = p;
             assert!(trans(&s, way, &mut q));
             assert_eq!(q, want.map(|v| v as f32), "way {way}");
+        }
+    }
+
+    /// 79e030 run offline (re/tools/emu/sea_bodies.py).
+    #[test]
+    fn body_origin_matches_the_original() {
+        let cases: [(Vec4, [f32; 3], f32, [f32; 3], [f64; 16]); 2] = [
+            (
+                [0.0, 0.0, 0.0035, 1.0],
+                [12.5, -1.0, 30.25],
+                0.7,
+                [100.0, 100.0, 100.0],
+                [
+                    -0.6442137360572815,
+                    -0.0022547573316842318,
+                    0.7648422122001648,
+                    0.0,
+                    -0.0034999928902834654,
+                    0.9999938607215881,
+                    0.0,
+                    0.0,
+                    -0.7648375034332275,
+                    -0.0026769423857331276,
+                    -0.6442176699638367,
+                    0.0,
+                    12.503423690795898,
+                    -0.9562439322471619,
+                    30.25,
+                    1.0,
+                ],
+            ),
+            (
+                [0.21, 0.0, -0.4, 1.0],
+                [-7.0, 3.0, 11.0],
+                -2.5,
+                [95.0, 110.0, 100.0],
+                [
+                    0.5236678719520569,
+                    -0.057883210480213165,
+                    -0.7905197143554688,
+                    0.0,
+                    0.4283601641654968,
+                    0.9909088015556335,
+                    0.21120472252368927,
+                    0.0,
+                    0.7379021048545837,
+                    -0.42988353967666626,
+                    0.5202889442443848,
+                    0.0,
+                    -5.279171943664551,
+                    3.0754613876342773,
+                    11.902599334716797,
+                    1.0,
+                ],
+            ),
+        ];
+        for (turn, p, facing, scale, want) in cases {
+            assert_eq!(body_origin(turn, p, facing, scale), want.map(|v| v as f32));
         }
     }
 
