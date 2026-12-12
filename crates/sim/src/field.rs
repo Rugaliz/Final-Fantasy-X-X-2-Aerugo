@@ -2935,6 +2935,28 @@ pub fn parse_video_list(text: &str) -> std::collections::HashMap<u32, String> {
         .collect()
 }
 
+/// The remaster's scenes a map loads (AtelMapLoad 9093b0): the 2D scene (the layers) only when the map package
+/// has its file 0 (the pre-rendered stream, pppFpFree(package, 0)), the 3D scene (the model) only when it has
+/// file 1 (the map object data). Some maps carry an empty 2D file the original never loads (znkd06, lchb08,
+/// slik02, slik11 and others); a scene the package names but the archive lacks stays a loud gap.
+pub fn map_scenes(
+    package: &[u8],
+    model: Option<String>,
+    layers: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let file = |k: usize| {
+        package.starts_with(b"MAP1") && package.get(0x10 + 4 * k..0x14 + 4 * k).is_some_and(|b| b != [0; 4])
+    };
+    let (two_d, three_d) = (file(0), file(1));
+    if three_d && model.is_none() || two_d && layers.is_none() {
+        log::error!(
+            "GAP: the map package names a scene the archive does not have (3D {three_d}: {model:?}, 2D {two_d}: \
+             {layers:?})"
+        );
+    }
+    (model.filter(|_| three_d), layers.filter(|_| two_d))
+}
+
 /// An event's map number: the script header's word at +4 is the offset (from the script base, header word +4
 /// of the file) of a table whose first i16 is the map the event loads.
 pub fn event_map_number(script: &[u8]) -> Option<u16> {
@@ -3780,7 +3802,7 @@ impl Event {
             .then(|| FileTable::load(vfs).zip(event_map_number(&data)))
             .flatten()
             .map(|(table, m)| map_paths_by_number(vfs, &table, m));
-        let (map_model, map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
+        let (mut map_model, mut map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
         // The remaster turns the map-alpha switch off at the set-up of one of six maps
         // (DepthBiasHooks::onSceneLoaded 6e4470, from fieldMapInitialize: the level name holds the map's name).
         state.map_alpha_off_at_setup = game == Game::Ffx;
@@ -3835,6 +3857,7 @@ impl Event {
         let package = vpa.and_then(|p| Some((vfs.read(&p).ok()?, p)));
         if let Some((d, _)) = &package {
             state.pre_bg = pre_bg::PreBg::from_map_package(d, name.get(..6).unwrap_or(&name));
+            (map_model, map_layers) = map_scenes(d, map_model, map_layers);
         }
         // AtelEventSetUp loads a map when the header's number is above 0 (86dca0); FFX-2 still goes by a map
         // found for the event's name.
@@ -5925,7 +5948,11 @@ impl FieldState {
             if package.is_none() {
                 log::error!("GAP: the battle's map {model} has no package");
             }
-            self.load_map(&vfs, Some(&model), layers.as_deref(), package);
+            let (model, layers) = match &package {
+                Some((d, _)) => map_scenes(d, Some(model), layers),
+                None => (Some(model), layers),
+            };
+            self.load_map(&vfs, model.as_deref(), layers.as_deref(), package);
             // (The field's map unloaded, the battle's set up.)
             self.globals.chr_light.reset();
             self.map_setup();
@@ -6142,12 +6169,8 @@ impl FieldState {
         let camera = model.and_then(settings).or_else(|| layers.and_then(settings));
         self.map_scene = camera.as_ref().map(fog::MapScene::from_settings);
         self.map_light = camera.as_ref().map(chr_light::MapLight::from_settings);
-        // The map's load asks for the 2D scene when the package has its pre-rendered stream (9093b0: the
-        // package's file 0), and the lighting goes by that scene being there.
-        let pre_rendered = package
-            .as_ref()
-            .is_some_and(|(d, _)| d.starts_with(b"MAP1") && d.get(0x10..0x14).is_some_and(|o| o != [0; 4]));
-        self.map_has_layers = pre_rendered && layers.is_some();
+        // (The layers are there only when the package names its 2D scene: `map_scenes`.)
+        self.map_has_layers = layers.is_some();
         self.map_set_up = package.is_some();
         self.texture_animations = model.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         self.layer_animations = layers.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
@@ -8791,6 +8814,18 @@ pub fn register(n: &mut Natives<FieldState>) {
 
 #[cfg(test)]
 mod tests {
+
+    /// znkd06's package has no file 0 though its 2D file is in the archive: only the model loads.
+    #[test]
+    fn a_map_loads_the_scenes_its_package_names() {
+        let mut package = vec![0u8; 0x40];
+        package[..4].copy_from_slice(b"MAP1");
+        package[0x14..0x18].copy_from_slice(&0x40u32.to_le_bytes());
+        let (model, layers) = (Some("m".to_owned()), Some("l".to_owned()));
+        assert_eq!(map_scenes(&package, model.clone(), layers.clone()), (model.clone(), None));
+        package[0x10..0x14].copy_from_slice(&0x80u32.to_le_bytes());
+        assert_eq!(map_scenes(&package, model.clone(), layers.clone()), (model, layers));
+    }
 
     use super::*;
 
