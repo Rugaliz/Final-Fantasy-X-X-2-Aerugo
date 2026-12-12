@@ -16,8 +16,8 @@ use aerugo_formats::mesh::SamplerState;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::TextureHandle;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameOp, ImageRef, IndexBinding, Stage, TargetDesc, TargetHandle, TargetRef,
-    VertexBinding,
+    BufferHandle, GameDraw, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetDesc, TargetHandle,
+    TargetRef, VertexBinding,
 };
 use aerugo_sim::et::broken_screen::BrokenScreen;
 use aerugo_sim::et::draw::RadialBlur;
@@ -476,7 +476,7 @@ impl PostChain {
         );
     }
 
-    /// One pass over a mesh of its own.
+    /// One pass over a mesh of its own, its sampler parameters Phyre's default sampler state.
     #[allow(clippy::too_many_arguments)]
     fn draw_with(
         &mut self,
@@ -494,6 +494,33 @@ impl PostChain {
         mesh: &PassMesh,
         scene: &SceneConstants,
         anisotropy: f32,
+        ops: &mut Vec<GameOp>,
+    ) {
+        let sampler = d3d_sampler(&default_sampler(), anisotropy);
+        self.draw_sampled(
+            vfs, renderer, programs, game, effect, pass, material, textures, target, depth, rect, mesh,
+            scene, sampler, ops,
+        );
+    }
+
+    /// One pass over a mesh of its own, every sampler parameter bound to `sampler`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_sampled(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        effect: &str,
+        pass: &str,
+        material: &'static str,
+        textures: &[(&str, ImageRef)],
+        target: TargetRef,
+        depth: Option<TargetHandle>,
+        rect: [f32; 4],
+        mesh: &PassMesh,
+        scene: &SceneConstants,
+        sampler: SamplerDesc,
         ops: &mut Vec<GameOp>,
     ) {
         let root = match game {
@@ -528,7 +555,7 @@ impl PostChain {
                         }
                     }
                     ResourceKind::Sampler => {
-                        samplers.push((stage, r.bind_point, d3d_sampler(&default_sampler(), anisotropy)));
+                        samplers.push((stage, r.bind_point, sampler));
                     }
                     _ => {}
                 }
@@ -959,7 +986,11 @@ impl PostChain {
         };
         self.set("wave", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
         ops.push(GameOp::ClearColor(m, [0.0; 4]));
-        self.draw_with(
+        // The material is made new (4e6a40: its parameter buffer zeroed) and only ColorBuffer is set (type 0x42
+        // with the Distortion's own sampler state +0x44, min / mag 1, wrap 1 — which Direct3D 11's texture
+        // apply 59b3d0 does not bind); ColorBufferState stays unset, so the program binding's sampler slot keeps
+        // its null (583f20) and Direct3D's default state samples (no anisotropy override).
+        self.draw_sampled(
             vfs,
             renderer,
             programs,
@@ -973,7 +1004,7 @@ impl PostChain {
             [0.0, 0.0, full.0 as f32, full.1 as f32],
             &mesh,
             scene,
-            an,
+            SamplerDesc::default(),
             ops,
         );
     }
