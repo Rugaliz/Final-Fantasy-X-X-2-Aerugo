@@ -3403,8 +3403,8 @@ pub fn register(n: &mut Natives<Battle>) {
     );
     // 0002(slot, record, _) (85e920): the worker becomes a camera. 019d(0) first (85ca00): a worker bound to a
     // camera before lets its handle go (MsBindOffCamera 7ba9c0); bind kind 2 (+0xaa; the bind id +0xa8 = slot
-    // is read only by a kind-1 unbind, never in a battle); for slot < 4 with no handle, a camera handle (7ba9a0 → MsBindCamera: kind 5, slot — 1 for slot 0 on the
-    // camera worker —, record). The flags it sets (+0x36 bit 4 = slot is 1; kinds 2, 3, 5, 6: +0x34 bits
+    // is read only by a kind-1 unbind, never in a battle); for slot < 4 with no handle, a camera handle (7ba9a0
+    // → MsBindCamera: kind 5, slot — 1 for slot 0 on the camera worker —, record). The flags it sets (+0x36 bit 4 = slot is 1; kinds 2, 3, 5, 6: +0x34 bits
     // 13–14 = 2) are read only by the debug displays 87ae60 / 87d820 (no caller): not kept. Returns 0.
     n.register(
         0x0002,
