@@ -6479,6 +6479,14 @@ impl FieldState {
     }
 }
 
+/// The running battle's id (782970): 0 without one (phase [112a8e0] 0), else the area id << 16 + the formation's
+/// id byte.
+fn battle_id(g: &FieldState) -> u32 {
+    let Some((b, true)) = &g.battle else { return 0 };
+    let Some(area) = g.encounters.as_ref().and_then(|t| t.areas.get(b.area)) else { return 0 };
+    ((i32::from(area.id as i16) << 16) as u32).wrapping_add(u32::from(b.formation_id))
+}
+
 fn pop3(c: &mut NativeCall<'_>) -> [f32; 3] {
     let z = c.stack.pop_float();
     let y = c.stack.pop_float();
@@ -8333,20 +8341,18 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 5008 / 500d(v): the body's hide bit (+0x180 bit 0 = v; showing it marks +0x820 bit 2). In a battle on map
-    // 0x21e8 only body 0x108a stays shown (the battle side is not ported: reported).
+    // 5008 / 500d(v) (a78ac0 / a78df0 → 82b2c0 → chr_set_hide_bits 82ba30(chr, v, 1)): the body's hide bit
+    // (+0x180 bit 0 = v; showing it marks +0x820 bit 2). In battle 0x02370000 (782970: a battle running, the
+    // area id << 16 + the formation's id) on map 0x21e8 body 0x108a never hides.
     for id in [0x5008u16, 0x500D] {
         n.register(
             id,
             Native::result(|g, c| {
                 let v = c.stack.pop_int();
-                if g.battle.as_ref().is_some_and(|(_, started)| *started) {
-                    log::error!(
-                        "GAP: 5008/500d during a battle (the battle id test of 82b2c0 is not ported)"
-                    );
-                }
                 let w = c.worker;
+                let kept_shown = battle_id(g) == 0x0237_0000 && g.map_id == 0x21e8;
                 if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
+                    let v = if kept_shown && ch.u16(0) == 0x108a { 0 } else { v };
                     let b = ch.u8(0x180);
                     if v == 0 {
                         ch.set_u32(0x820, ch.u32(0x820) | 4);
@@ -8977,6 +8983,39 @@ mod tests {
         assert!(done(&vm));
         assert!(state.movie.is_none());
         assert!((5..=8).contains(&ticks), "{ticks}");
+    }
+
+    /// 82b2c0: in battle 0x02370000 on map 0x21e8 body 0x108a never hides; elsewhere 5008 sets the bit.
+    #[test]
+    fn hide_keeps_body_0x108a_shown_in_battle_0x02370000_on_map_0x21e8() {
+        use aerugo_script::asm::{Op, WorkerSrc, assemble};
+        let hide = |model: u16, area_id: u16, map_id: u32| {
+            let w = WorkerSrc {
+                kind: 1,
+                entries: vec![vec![Op(0x2E, Some(1)), Op(0x58, Some(0x5008)), Op(0x3C, None)]],
+                ..Default::default()
+            };
+            let mut vm = Vm::new(Arc::new(Script::parse(&assemble(&[w])).unwrap()));
+            let mut natives = Natives::new(Game::Ffx);
+            register(&mut natives);
+            let area =
+                crate::encounter::Area { id: area_id, name: String::new(), first_file: 0, groups: vec![] };
+            let battle =
+                crate::encounter::Battle { area: 0, group: 0, formation: 0, formation_id: 0, scripted: true };
+            let mut state = FieldState {
+                map_id,
+                encounters: Some(Arc::new(crate::encounter::EncounterTable { areas: vec![area] })),
+                battle: Some((battle, true)),
+                chrs: vec![Some(crate::chr::Chr::allocate(model, crate::chr::Block::default()))],
+                ..FieldState::default()
+            };
+            vm.frame(&mut natives.host(&mut state));
+            state.chrs[0].as_ref().unwrap().u8(0x180) & 1
+        };
+        assert_eq!(hide(0x108a, 0x237, 0x21e8), 0);
+        assert_eq!(hide(0x1089, 0x237, 0x21e8), 1);
+        assert_eq!(hide(0x108a, 0x236, 0x21e8), 1);
+        assert_eq!(hide(0x108a, 0x237, 0x21e9), 1);
     }
 
     #[test]
