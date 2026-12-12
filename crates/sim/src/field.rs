@@ -6105,11 +6105,13 @@ impl FieldState {
     /// AtelJumpGameOver (86da10): TOReset1 (8ade50: the message windows of both areas reset, 8ada30 / 8b81d0),
     /// the vibration stopped on every channel and every channel let through again (TkStopVibrateAll,
     /// TkSetVibrateMask(−1, 1)), the event's music fades out and the fanfare is let go, the movie state for the
-    /// game over (AtelSetOnMemoryMovie(6): save +0xe0), the screen distortion off (908450: as 01e3), both text
+    /// game over (AtelSetOnMemoryMovie(6): save +0xe0), the motion blur off (Sg_Blur(0)), the colour filter off
+    /// (82cc70, as 400c), the screen distortion off (908450: as 01e3), both text
     /// reveal speeds 2.0, and the game goes to the system event 0x17 at entrance 0 (AtelSetEventJump2, the map
     /// change open for it). Not ported (no state of theirs here): TOReset1's pad data and menu pause, 798b60's
     /// battle item list, the music stream's tempo command 0x1a (67a190), SndSepClearAll, AtelEventRemove, the
-    /// control block flags ([1325ba0] |= 0x80, [1325db0] |= 2), Sg_EnFocus / Sg_Blur (0), [130073c], 86ece0's
+    /// control block flags ([1325ba0] |= 0x80, [1325db0] |= 2), Sg_EnFocus(0) (DAT 130076c: only the battle's copy
+    /// here), 86ece0's
     /// language swap (none unless it changed), 8adee0's text parameters.
     pub(crate) fn jump_game_over(&mut self, save: &mut [u8]) {
         log::info!("battle lost: the game over");
@@ -6123,9 +6125,13 @@ impl FieldState {
         }
         self.vibration.mask = 0xff;
         battle_end_gap(
-            "the game over's resets with no state here (pad data, menu pause, sound sequences, focus, blur)",
+            "the game over's resets with no state here (TOReset1's pad data and menu pause, the sound \
+             sequences and waves (AtelEventRemove, SndClearWave), the focus switch (Sg_EnFocus 0))",
         );
         sound::game_over(self);
+        // Sg_Blur(0) (82bee0) and 82cc70 (as 400c: the colour filter's count 0).
+        self.screen.blur(0);
+        self.screen.filter_off();
         if let Some(b) = save.get_mut(0xe0..0xe4) {
             b.copy_from_slice(&6u32.to_le_bytes());
         }
