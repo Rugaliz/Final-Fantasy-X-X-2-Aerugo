@@ -2418,6 +2418,21 @@ impl FieldView {
             keep_last: std::mem::replace(&mut s.broken_seen, snap.broken_captures) != snap.broken_captures,
             // A centre given as a point of the scene (6c4290): (−x, −y, z, 1) through the view-projection,
             // ((x / w + 1) / 2, (y / w + 1) / 2).
+            characters_after_blur: match snap.characters_apart {
+                Some(0x14) => true,
+                Some(magic) => {
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| {
+                        log::error!(
+                            "GAP: the characters are drawn apart for magic {magic}: the scene's order for a \
+                             magic other than 0x14 (668930: the characters of draw situation 0 after the \
+                             scene, the others at their draw situations) is not ported"
+                        )
+                    });
+                    false
+                }
+                None => false,
+            },
             radial_blur: snap.radial_blur.map(|mut b| {
                 // The first frame of a run (BlurEffectEx +0x3c = 1) takes the picture itself first, once.
                 let first = std::mem::replace(&mut s.radial_seen, b.run) != b.run && b.run == 1;

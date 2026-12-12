@@ -517,6 +517,12 @@ impl Machine {
         b.set_centre(centre);
     }
 
+    /// 0xd34 (63df50 → 65a550) / 0xd38 (639350 → 6578e0): the characters' cluster moved to the scene's second
+    /// world (drawn apart from the scene: PhyreScene::render 668930's branches on +0xfb44) / back to its first.
+    pub fn characters_apart(&mut self, apart: bool) {
+        self.characters_apart = apart;
+    }
+
     /// 0xe4c (639240): a screen fade (colour, alpha, the blend function as 712c30 gives it).
     pub fn screen_fade(&mut self, rgba: [f32; 4], blend: u32) {
         self.fades.push((rgba, blend));

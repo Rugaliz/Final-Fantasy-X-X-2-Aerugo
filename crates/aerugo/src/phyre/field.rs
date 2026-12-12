@@ -716,6 +716,10 @@ impl FieldRenderer {
         }
         // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
         let mut transient: Vec<u8> = vec![0; super::model::NO_STREAM_BYTES];
+        // The characters drawn apart from the scene (their cluster in the scene's second world): their opaque
+        // and see-through draws are kept for the post chain, which places them.
+        let apart = post.is_some_and(|p| p.characters_after_blur);
+        let (mut apart_ops, mut apart_later) = (Vec::new(), Vec::new());
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -846,10 +850,11 @@ impl FieldRenderer {
                         &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent || fading || hsv.is_some() {
-                        later.extend(draws)
-                    } else {
-                        ops.extend(draws)
+                    match (transparent || fading || hsv.is_some(), apart) {
+                        (true, false) => later.extend(draws),
+                        (false, false) => ops.extend(draws),
+                        (true, true) => apart_later.extend(draws),
+                        (false, true) => apart_ops.extend(draws),
                     }
                     // A caster of the cascade: its instances' "Shadow" pass from the light, into the advanced map's
                     // inner square.
@@ -1085,8 +1090,14 @@ impl FieldRenderer {
             &mut transient,
             &mut missing,
         );
+        apart_ops.append(&mut apart_later);
         if both_sides {
-            for op in ops.iter_mut().chain(&mut effects.effects).chain(&mut effects.distortions) {
+            for op in ops
+                .iter_mut()
+                .chain(&mut effects.effects)
+                .chain(&mut effects.distortions)
+                .chain(&mut apart_ops)
+            {
                 if let GameOp::Draw(d) = op {
                     d.state.raster.cull = 1;
                 }
@@ -1107,6 +1118,7 @@ impl FieldRenderer {
                 scene,
                 post,
                 effects,
+                apart_ops,
                 &mut transient,
                 &mut ops,
             ),

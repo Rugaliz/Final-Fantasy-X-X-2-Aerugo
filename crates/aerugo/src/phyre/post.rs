@@ -66,6 +66,10 @@ pub struct PostSettings {
     /// The radial blur, and whether this is the first frame of its run (the frame becomes its last picture
     /// first).
     pub radial_blur: Option<(RadialBlur, bool)>,
+    /// PhyreScene::render's order for Scan (668930: magic 0x14 with the characters' cluster in the scene's
+    /// second world): the characters are left out of the scene and drawn after the post-process, over the
+    /// radial blur, which is drawn there and not at its usual place.
+    pub characters_after_blur: bool,
     /// A boss's transition blur, and whether it starts with this frame.
     pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
     /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
@@ -987,6 +991,7 @@ impl PostChain {
         scene: &SceneConstants,
         s: &PostSettings,
         mut effects: super::vfx::EffectOps,
+        mut characters: Vec<GameOp>,
         transient: &mut Vec<u8>,
         ops: &mut Vec<GameOp>,
     ) {
@@ -1155,6 +1160,27 @@ impl PostChain {
         if !s.glow_over_effects {
             self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
         }
+        // Scan's order: BlurEffectEx::render over the scene, then the second world's Opaque and Transparent
+        // passes (the characters, with the scene's depth), before the effects' draws.
+        if s.characters_after_blur {
+            if let Some((b, first)) = &s.radial_blur {
+                if *first {
+                    ops.push(resolve(color, t.resolved));
+                    let kept = TargetRef::Target(t.radial);
+                    self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+                }
+                self.radial_blur(vfs, renderer, programs, game, m, &t, full, b, scene, an, ops);
+                ops.push(resolve(color, t.resolved));
+                let kept = TargetRef::Target(t.radial);
+                self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
+            }
+            ops.push(GameOp::SetTargets {
+                colors: vec![m, TargetRef::Target(normal_ms)],
+                depth: Some(depth_ms),
+            });
+            ops.append(&mut characters);
+            ops.push(resolve(color, t.resolved));
+        }
         if !effects.effects.is_empty() {
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
             ops.append(&mut effects.effects);
@@ -1179,7 +1205,8 @@ impl PostChain {
             let kept = TargetRef::Target(t.lines[usize::from(self.lines_flipped)]);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
         }
-        if let Some((b, first)) = &s.radial_blur {
+        // (668930: not here for magic 0x14 with the characters apart: drawn above.)
+        if let Some((b, first)) = s.radial_blur.as_ref().filter(|_| !s.characters_after_blur) {
             if *first {
                 ops.push(resolve(color, t.resolved));
                 let kept = TargetRef::Target(t.radial);

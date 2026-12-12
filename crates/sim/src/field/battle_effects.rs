@@ -388,12 +388,9 @@ impl EffectApi for BattleEngine<'_> {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             body.chr.set_u8(0x187, v);
         }
-        if v != 0 {
-            gap_once(
-                "a body's draw situation (graphicCharacterInstanceSetDrawSituation: drawn in the scene's second \
-                 world, 668930) is kept and not drawn",
-            );
-        }
+        // (graphicCharacterInstanceSetDrawSituation: the render instance's +0x15, read by the scene's draw
+        // situation events — 6589e0 and processVFXDrawEvent's case 0, made by Ch_SysDrawSetSituation (effect API
+        // 0xd30, not called by any ported driver) — and by nothing else.)
     }
     fn body_scale(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };

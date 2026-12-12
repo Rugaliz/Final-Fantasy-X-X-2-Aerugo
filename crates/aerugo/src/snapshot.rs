@@ -343,6 +343,9 @@ pub struct SceneSnapshot {
     pub broken_screen: Option<Arc<aerugo_sim::et::broken_screen::BrokenScreen>>,
     pub broken_captures: u32,
     pub radial_blur: Option<aerugo_sim::et::draw::RadialBlur>,
+    /// The characters' cluster is in the scene's second world this frame (PhyreScene +0xfb44 == 0), with the
+    /// battle's magic file (MagicFile_GetMagicId; −1 none), which picks the scene's order.
+    pub characters_apart: Option<i32>,
     pub motion_blur: Option<(f32, bool)>,
     pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
     /// Map groups not drawn (bit per mesh instance group).
@@ -380,6 +383,10 @@ impl SceneSnapshot {
             broken_screen: st.et.broken_screen.active.then(|| Arc::new(st.et.broken_screen.clone())),
             broken_captures: st.et.broken_screen.captures,
             radial_blur: Some(st.et.radial_blur).filter(|b| b.on),
+            characters_apart: st
+                .et
+                .characters_apart
+                .then(|| st.battle_state.as_ref().and_then(|b| b.magic_file).unwrap_or(-1)),
             radial_lines: st.et.radial_lines.on.then(|| Arc::new(st.et.radial_lines.clone())),
             motion_blur: st.screen.motion_blur.map(|w| (w, st.screen.motion_blur_skip)),
             accumulation_captures: st.screen.accumulation_captures,

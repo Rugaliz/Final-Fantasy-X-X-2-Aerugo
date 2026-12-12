@@ -3844,6 +3844,9 @@ impl Event {
         // The radial blur asked for last frame was drawn: BlurEffectEx::render (6c4cf0) clears its on byte (+0x28)
         // after the draw, so a request made anywhere in a frame (an effect's run or its draw) is drawn that frame.
         self.state.et.radial_blur.on = false;
+        // The characters' cluster is back in the scene's first world after each frame drawn
+        // (PhyreScene::clearChrDrawSituationArrays 658f00, while no draw situation waits: 6564a0's are not ported).
+        self.state.et.characters_apart = false;
         let image = &self.vm.memory.global[0];
         if let Some(p) = image.get(PARTY_SLOTS..PARTY_SLOTS + 3) {
             self.state.party = [p[0], p[1], p[2]];

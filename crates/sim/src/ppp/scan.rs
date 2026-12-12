@@ -73,8 +73,6 @@ pub struct Scan {
     schedules: [Schedule; 4],
     /// The OEF2's sound record 0 (0xb3c(file, 6, 0)).
     sound: Option<EffectSound>,
-    /// The draw situation's gap has been said.
-    situation_said: bool,
     z_clear_said: bool,
     /// The rings' particle parts (DLL 100694b0 and 10069530).
     rings: [Part; 2],
@@ -114,7 +112,6 @@ impl Scan {
                 Schedule::new(&[(0x5a, Step::Libra)]),
             ],
             sound: None,
-            situation_said: false,
             z_clear_said: false,
             rings: Default::default(),
         }
@@ -160,10 +157,11 @@ impl Effect {
 
     /// 10001d90 (MsEffectFree): 0xd38 and the light colour back to white.
     pub(super) fn scan_stop(&mut self, _s: &mut Scan, h: &mut Host) {
+        // 0xd38: the characters back in the scene's first world.
+        if let Some(m) = h.et.as_deref_mut() {
+            m.characters_apart(false);
+        }
         let Some(api) = h.api.as_deref_mut() else { return };
-        log::error!(
-            "GAP: effect 20: 0xd38 (6578e0: the characters' cluster back in the scene's first world) is not ported"
-        );
         api.set_light_colour([1.0; 3]);
     }
 
@@ -427,12 +425,11 @@ impl Effect {
                         log::error!("effect 20: the radial blur is asked for without the engine's ET machine")
                     }
                 }
-                if s.grid_step == 7 && !s.situation_said {
-                    s.situation_said = true;
-                    log::error!(
-                        "GAP: effect 20: 0xd34 (65a550: the characters' cluster moved to the scene's second world, \
-                         the draw situation's) is not ported: the renderer draws no draw situation"
-                    );
+                // 0xd34 while the grid's step is 7: the characters drawn apart this frame (over the blur).
+                if s.grid_step == 7
+                    && let Some(m) = h.et.as_deref_mut()
+                {
+                    m.characters_apart(true);
                 }
                 if !s.closing {
                     return true;

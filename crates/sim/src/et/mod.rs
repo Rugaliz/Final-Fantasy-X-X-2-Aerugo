@@ -282,6 +282,9 @@ pub struct Machine {
     /// The screen flashes asked for this frame, and whether by its finals.
     pub flashes: Vec<(crate::ppp::vfx::Flash, bool)>,
     pub radial_blur: draw::RadialBlur,
+    /// The characters' cluster is in the scene's second world for this frame's draw (PhyreScene +0xfb44 == 0,
+    /// by 65a550; 658f00 puts it back after each frame drawn while no draw situation waits).
+    pub characters_apart: bool,
     pub radial_lines: radial_lines::RadialLines,
     pub kinds_seen: Vec<u8>,
     /// The battle the transition waits for is ready (781650).
@@ -341,6 +344,7 @@ impl Default for Machine {
             fades: Vec::new(),
             flashes: Vec::new(),
             radial_blur: draw::RadialBlur::default(),
+            characters_apart: false,
             radial_lines: radial_lines::RadialLines::default(),
             kinds_seen: Vec::new(),
         }
@@ -414,6 +418,7 @@ impl Machine {
             ("fades", self.fades != fresh.fades),
             ("flashes", self.flashes != fresh.flashes),
             ("radial_blur", self.radial_blur != fresh.radial_blur),
+            ("characters_apart", self.characters_apart != fresh.characters_apart),
             ("radial_lines", self.radial_lines != fresh.radial_lines),
             ("kinds_seen", self.kinds_seen != fresh.kinds_seen),
             ("battle_ready", self.battle_ready != fresh.battle_ready),
