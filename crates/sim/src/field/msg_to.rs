@@ -238,8 +238,9 @@ fn count_to(
         match kind(b) {
             2 => {
                 let arg = bytes.get(at + 1).copied().unwrap_or(0);
+                // The number entry's digits {10:50–5f} count as their text (8b80b0 → the macro length).
                 if b == 0x10 && (0x50..0x60).contains(&arg) {
-                    log::error!("GAP: message name element {{10:{arg:02x}}} (its length) is not ported");
+                    count += macro_len(b, arg).unwrap_or(0);
                 }
                 if b == 0xb || (b == 9 && arg > 0xbf) {
                     count += 1;
@@ -281,9 +282,10 @@ fn text_len(bytes: &[u8]) -> i32 {
     bytes.iter().take_while(|&&b| b != 0).filter(|&&b| !matches!(b, 0x04 | 0x2C..=0x2F)).count() as i32
 }
 
-/// TOIntToMes (8b8290) without a cap: the value (0 when negative) as `digits` digits: its last `digits` when it
-/// has more, padded in front when it has fewer (Japanese ']' — the English-name option, MsGetSaveConfigEnglish,
-/// is always off —, language types 9 and 10 ':', the others 0xfe).
+/// TOIntToMes (8b8290) mode 0: the value (0 when negative) as "%d"; longer than `digits`: value % 10^digits
+/// (table c5a044: 1, 10, … 10^8); shorter: padded in front (Japanese ']' — the English-name option,
+/// MsGetSaveConfigEnglish, is always off —, language types 9 and 10 ':', the others 0xfe); then the last `digits`
+/// characters are copied, so the text is always `digits` long (0 digits: the empty text).
 fn int_to_text(value: i32, digits: u32, language_type: Option<u32>) -> Vec<u8> {
     let v = value.max(0);
     let mut s = v.to_string().into_bytes();
@@ -296,8 +298,106 @@ fn int_to_text(value: i32, digits: u32, language_type: Option<u32>) -> Vec<u8> {
         _ => 0xfe,
     };
     let mut out = vec![pad; (digits as usize).saturating_sub(s.len())];
-    out.extend(s);
+    let keep = s.len().min(digits as usize);
+    out.extend_from_slice(&s[s.len() - keep..]);
     out
+}
+
+/// TOIntToMes (8b8290) mode 1 (the number entry's {10:50+n}): the value capped at 10^digits − 1 (negative → 0),
+/// "%d" padded in front with '0' to `digits`; also what the original writes back as the number.
+fn number_text(value: i32, digits: u32) -> (Vec<u8>, i32) {
+    let top = 10i32.pow(digits) - 1;
+    let v = if value > top { top } else { value.max(0) };
+    let s = v.to_string().into_bytes();
+    let mut out = vec![b'0'; (digits as usize).saturating_sub(s.len())];
+    out.extend(s);
+    (out, v)
+}
+
+/// c5a040: what a value slot with no type (0xff), and a '7' reward that is not one thing, show: its bytes
+/// 3b 3b 3b ("!!!" in the Western character sets).
+const UNSET_TEXT: [u8; 3] = [0x3b; 3];
+
+/// Where MsGetSaveWeapon's record (7abbd0) lies for an id: 0xff none, 0x7xxx the battle's reward buffer
+/// (2310ea0 + 0xfe, slot & 0xfff, past 7 → 0), 0xbxxx the '7' reward buffer (2310ce0 + 0xfe, the same), else the
+/// save image's equipment (slot & 0xfff, past 199 → 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WeaponRecord {
+    None,
+    BattleReward(usize),
+    WakkaReward(usize),
+    Save(usize),
+}
+
+fn weapon_record(id: i32) -> WeaponRecord {
+    if id == 0xff {
+        return WeaponRecord::None;
+    }
+    let slot = (id & 0xfff) as usize;
+    match id >> 12 {
+        7 => WeaponRecord::BattleReward(if slot > 7 { 0 } else { slot }),
+        0xb => WeaponRecord::WakkaReward(if slot > 7 { 0 } else { slot }),
+        _ => WeaponRecord::Save(if slot > 199 { 0 } else { slot }),
+    }
+}
+
+/// The tables 79a4b0 picks by an id's kind (id >> 12) for type '5'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandText {
+    /// 0: MsGetComData (the battle record's name, +0x540).
+    BattleName,
+    /// 2 kernel_item, 3 kernel_command, 4 kernel_monmagic1, 6 kernel_monmagic2, 8 kernel_a_ability: the record's
+    /// first text.
+    Item,
+    Command,
+    MonsterMagic1,
+    MonsterMagic2,
+    Ability,
+    /// 5, 7, 0xb: MsGetSaveWeapon(id).
+    Weapon,
+    /// 10: MsImportantName (the key item's name by the text variant).
+    KeyItem,
+    /// 1, 9 and 0xc up: 79a4b0 leaves the text offset unset (the stack's leftover).
+    Unset,
+}
+
+fn command_text(id: i32) -> CommandText {
+    match id >> 12 {
+        0 => CommandText::BattleName,
+        2 => CommandText::Item,
+        3 => CommandText::Command,
+        4 => CommandText::MonsterMagic1,
+        6 => CommandText::MonsterMagic2,
+        8 => CommandText::Ability,
+        5 | 7 | 0xb => CommandText::Weapon,
+        10 => CommandText::KeyItem,
+        _ => CommandText::Unset,
+    }
+}
+
+/// Type '7' (MsChangeWeaponWakka 798ff0): treasure `value` taken into a cleared reward buffer (MsBtlGetInit(…,
+/// 0xb), MsFieldItemGet: an item with an id and a count, a key item, a piece of equipment, or gil count × 100);
+/// unless exactly one thing came (items + key items + equipment + gil above 0), the unset text; else the gil as
+/// TOIntToMes(gil, 0 digits) — the empty text —, the item's name (8b8db0), the key item's (MsImportantName) or the
+/// equipment's (MsGetSaveWeapon(0xb000): the buffer's first record).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WakkaReward {
+    Unset,
+    Gil(i32),
+    Item(u16),
+    KeyItem(u16),
+    Equipment(u16, u8),
+}
+
+fn wakka_reward(got: &crate::items::Treasure) -> WakkaReward {
+    use crate::items::Treasure;
+    match got {
+        Treasure::Gil(g) if *g > 0 => WakkaReward::Gil(*g),
+        Treasure::Item(id, n) if *id != 0 && *n > 0 => WakkaReward::Item(*id),
+        Treasure::KeyItem(id) => WakkaReward::KeyItem(*id),
+        Treasure::Equipment(e) => WakkaReward::Equipment(u16::from_le_bytes([e[0], e[1]]), e[4]),
+        _ => WakkaReward::Unset,
+    }
 }
 
 /// A text from `bytes` up to its NUL.
@@ -305,20 +405,25 @@ fn to_nul(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().copied().take_while(|&b| b != 0).collect()
 }
 
-/// TOGetChangeMacroAddress: the text macro element {code:arg} of window `w` stands for (without its
-/// NUL), or what Aerugo does not resolve yet.
-/// - {13:30+n}: n ≤ 0x13 the save's name n (TOGetSaveChrName), else MsGetComData (not ported).
-/// - {12:30+n} below 0x50: value slot n by its active type: 0xff nothing (the static empty text), 0 the
-///   text at the value's address, 1 the value as "%d", 2 the same with an 'F' before every group of three digits
-///   after the first; 0x13–0x23 the macro {type + value / 0xd0 : value % 0xd0 + 0x30} (the original keeps the
-///   new type and value in the slot, which gives the same text the next time); '+'–'2' the value as 1–8 digits
-///   (TOIntToMes, padded); '3'–'7' are not ported.
+/// TOGetChangeMacroAddress (8b6660): the text macro element {code:arg} of window `w` stands for (without its
+/// NUL), or what Aerugo does not resolve yet. A NULL text (the original's callers count and draw nothing) is the
+/// empty text here.
+/// - {10:50+n} (n ≤ 7): the window's number entry (its choice record's +0xc) as n + 1 digits (TOIntToMes mode 1,
+///   which writes the capped number back); {10:58}–{10:5f}: NULL.
+/// - {13:30+n}: n ≤ 0x13 the save's name n (TOGetSaveChrName), else MsGetComData (a battle record's name).
+/// - {12:30+n} below 0x50: value slot n by its active type: 0xff the unset text (c5a040), 0 the text at the
+///   value's address, 1 the value as "%d", 2 the same with an 'F' before every group of three digits after the
+///   first (8b6210); '3' item name (8b8db0), '4' MsGetSaveWeapon (8b8dd0), '5' a command id's name (8b8d70 →
+///   79a4b0), '6' auto-ability name (8b8d90), '7' a treasure reward (MsChangeWeaponWakka); 0x13–0x23 the macro
+///   {type + value / 0xd0 : value % 0xd0 + 0x30} (the original keeps the new type and value in the slot, which
+///   gives the same text the next time); '+'–'2' the value as 1–8 digits (TOIntToMes, padded). Any other type
+///   gives the macro itself back, which its callers take as a macro again without end (an error here).
+/// - {14} / {15} / {18}: the macro itself back (the same endless loop; no text uses them).
 /// - {16:30+n} / {17:30+n}: item n's name (kernel_item, field 0); {23:30+n}: key item n's name (field
 ///   variant · 4).
 /// - {19:30+n}–{22:30+n}: the macro dictionary's tables 6–15 (the code − 0x13, the first dictionary: the
 ///   original's dictionary choice is always 0), entry n·2 plus the text's dictionary variant.
 /// - {12:50+}: the special-code dictionary's entry (the text's dictionary variant + (arg − 0x50)·2).
-/// - The rest ({14}/{15}/{18}): not ported.
 pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> Result<Vec<u8>, String> {
     // The text's dictionary variant (the text object's +0x20): setting a window's text clears it and nothing
     // else writes it.
@@ -329,11 +434,28 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
         crate::items::ItemTables::text_bytes(table, u16::from(n), field).map(to_nul)
     };
     match code {
+        0x10 if (0x50..0x58).contains(&arg) => {
+            let Some(entry) = g.windows[w].number else {
+                return Err(format!("number {{10:{arg:02x}}}: the window has no number entry record"));
+            };
+            let (text, capped) = number_text(entry.value, u32::from(arg - 0x4f));
+            if capped != entry.value {
+                log::error!(
+                    "GAP: number {{10:{arg:02x}}}: the original writes the capped number {capped} back over {}",
+                    entry.value
+                );
+            }
+            Ok(text)
+        }
+        0x10 if (0x58..0x60).contains(&arg) => Ok(Vec::new()),
         0x13 if n <= 0x13 => {
             let at = super::NAMES + usize::from(n) * super::NAME_SLOT;
             Ok(to_nul(image.get(at..at + super::NAME_SLOT).unwrap_or_default()))
         }
-        0x13 => Err(format!("name {{13:{arg:02x}}} is a battle command's (MsGetComData)")),
+        0x13 => Err(format!("name {{13:{arg:02x}}} is a battle record's (MsGetComData)")),
+        0x14 | 0x15 | 0x18 => Err(format!(
+            "macro {{{code:02x}:{arg:02x}}}: the original gives the macro itself back (its callers loop without end)"
+        )),
         0x12 if arg >= 0x50 => g
             .texts
             .special_code(DICTIONARY_VARIANT, arg)
@@ -348,7 +470,7 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
             let ty = win.value_types.get(slot).copied().unwrap_or(0xff);
             let value = win.values.get(slot).map_or(-1, |v| v.1);
             match ty {
-                0xff => Ok(Vec::new()),
+                0xff => Ok(UNSET_TEXT.to_vec()),
                 0 if (super::text_space::SAVE..super::text_space::SAVE + 0x0100_0000)
                     .contains(&(value as u32)) =>
                 {
@@ -370,6 +492,31 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
                     }
                     Ok(out)
                 }
+                b'3' => item_name_text(g, value),
+                b'4' => weapon_name_text(g, image, value),
+                b'5' => command_name_text(g, image, value),
+                b'6' => g
+                    .items
+                    .as_ref()
+                    .and_then(|t| {
+                        crate::items::ItemTables::text_bytes(&t.abilities, (value & 0xfff) as u16, 0)
+                    })
+                    .map(to_nul)
+                    .ok_or_else(|| format!("auto-ability name {value:#x}: no a_ability table or record")),
+                b'7' => {
+                    let Some(t) = g.items.as_ref() else {
+                        return Err(format!("reward {value:#x}: no treasure table"));
+                    };
+                    match wakka_reward(&t.treasure(value as u16)) {
+                        WakkaReward::Unset => Ok(UNSET_TEXT.to_vec()),
+                        WakkaReward::Gil(gil) => Ok(int_to_text(gil, 0, g.language_type)),
+                        WakkaReward::Item(id) => item_name_text(g, i32::from(id)),
+                        WakkaReward::KeyItem(id) => key_item_name_text(g, image, i32::from(id)),
+                        WakkaReward::Equipment(name, owner) => {
+                            Ok(t.equipment_name_text(name, owner, variant))
+                        }
+                    }
+                }
                 0x13..=0x23 | 0x2b..=0x32 => {
                     let (mut t, mut value) = (ty, value);
                     let mut out = Err(format!("value {{12:{arg:02x}}} of type {ty:#x}: no text"));
@@ -383,7 +530,10 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
                     }
                     out
                 }
-                t => Err(format!("value {{12:{arg:02x}}} of type {t:#x} is not ported")),
+                t => Err(format!(
+                    "value {{12:{arg:02x}}} of type {t:#x}: the original gives the macro itself back (its callers \
+                     loop without end)"
+                )),
             }
         }
         0x16 | 0x17 => g
@@ -405,6 +555,71 @@ pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> 
                 format!("dictionary macro {{{code:02x}:{arg:02x}}}: no such dictionary table or entry")
             }),
         _ => Err(format!("macro {{{code:02x}:{arg:02x}}} is not ported")),
+    }
+}
+
+/// 8b8db0: item `id`'s name (kernel_item(id & 0xfff), the record's first text).
+fn item_name_text(g: &FieldState, id: i32) -> Result<Vec<u8>, String> {
+    g.items
+        .as_ref()
+        .and_then(|t| crate::items::ItemTables::text_bytes(&t.items, (id & 0xfff) as u16, 0))
+        .map(to_nul)
+        .ok_or_else(|| format!("item name {id:#x}: no item table or record"))
+}
+
+/// MsImportantName (790860): key item `id`'s name (kernel_rec(id & 0xfff), field variant · 4).
+fn key_item_name_text(g: &FieldState, image: &[u8], id: i32) -> Result<Vec<u8>, String> {
+    let field = if crate::items::text_variant(image) { 4 } else { 0 };
+    g.items
+        .as_ref()
+        .and_then(|t| crate::items::ItemTables::text_bytes(&t.key_items, (id & 0xfff) as u16, field))
+        .map(to_nul)
+        .ok_or_else(|| format!("key item name {id:#x}: no key item table or record"))
+}
+
+/// MsGetSaveWeapon (7abdf0): the name of the equipment record for `id` (equip_name of its name +0 and owner +4,
+/// by the text variant); no record: NULL.
+fn weapon_name_text(g: &FieldState, image: &[u8], id: i32) -> Result<Vec<u8>, String> {
+    let slot = match weapon_record(id) {
+        WeaponRecord::None => return Ok(Vec::new()),
+        WeaponRecord::Save(slot) => slot,
+        WeaponRecord::BattleReward(_) => {
+            return Err(format!(
+                "equipment name {id:#x}: the battle's reward buffer (2310ea0) is not kept here"
+            ));
+        }
+        WeaponRecord::WakkaReward(_) => {
+            return Err(format!("equipment name {id:#x}: the '7' reward buffer (2310ce0) is not kept"));
+        }
+    };
+    let t = g.items.as_ref().ok_or_else(|| format!("equipment name {id:#x}: no equipment name table"))?;
+    let at = crate::items::offset::EQUIPMENT + slot * crate::items::EQUIPMENT_SIZE;
+    let rec = image.get(at..at + crate::items::EQUIPMENT_SIZE).unwrap_or(&[0; crate::items::EQUIPMENT_SIZE]);
+    let name = u16::from_le_bytes([rec[0], rec[1]]);
+    Ok(t.equipment_name_text(name, rec[4], crate::items::text_variant(image)))
+}
+
+/// 8b8d70 → 79a4b0: a command id's name, from the table its kind picks.
+fn command_name_text(g: &FieldState, image: &[u8], id: i32) -> Result<Vec<u8>, String> {
+    let first_text = |table: Option<&aerugo_formats::KernelTable>| {
+        table
+            .and_then(|t| crate::items::ItemTables::text_bytes(t, (id & 0xfff) as u16, 0))
+            .map(to_nul)
+            .ok_or_else(|| format!("command name {id:#x}: no table or record"))
+    };
+    let t = g.items.as_deref();
+    match command_text(id) {
+        CommandText::Item => item_name_text(g, id),
+        CommandText::Command => first_text(t.map(|t| &t.commands)),
+        CommandText::MonsterMagic1 => first_text(t.map(|t| &t.monster_magic1)),
+        CommandText::MonsterMagic2 => first_text(t.map(|t| &t.monster_magic2)),
+        CommandText::Ability => first_text(t.map(|t| &t.abilities)),
+        CommandText::Weapon => weapon_name_text(g, image, id),
+        CommandText::KeyItem => key_item_name_text(g, image, id),
+        CommandText::BattleName => Err(format!("command name {id:#x} is a battle record's (MsGetComData)")),
+        CommandText::Unset => {
+            Err(format!("command name {id:#x}: 79a4b0 leaves its text unset for this kind"))
+        }
     }
 }
 
@@ -435,7 +650,9 @@ fn expand(
     let (mut out, mut macros) = (Vec::new(), Vec::new());
     while at < end {
         let len = step_len(&bytes[at..]).max(1).min(end - at);
-        if kind(bytes[at]) == 3 {
+        // Macros, and the number entry's digits {10:50–57} (8dea40 draws them as a macro, TODrawChangeMacro2).
+        let number = bytes[at] == 0x10 && bytes.get(at + 1).is_some_and(|a| (0x50..0x58).contains(a));
+        if kind(bytes[at]) == 3 || number {
             if let Ok(text) = macro_text(g, image, w, bytes[at], bytes.get(at + 1).copied().unwrap_or(0)) {
                 let start = out.len();
                 out.extend(text);
@@ -932,6 +1149,7 @@ fn input(g: &mut FieldState, w: usize, image: &[u8]) {
     }
     if let Some(e) = g.windows[w].number.as_mut() {
         // The number entry.
+        log::error!("GAP: the number entry's cursor (the digit picked) is not drawn (untraced)");
         e.step(repeat, pressed);
         g.windows[w].to.choice.state = e.state;
         return;
@@ -1115,7 +1333,8 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
-    use super::int_to_text;
+    use super::*;
+    use crate::items::Treasure;
 
     #[test]
     fn numbers_are_padded_or_cut_to_their_digits() {
@@ -1123,5 +1342,98 @@ mod tests {
         assert_eq!(int_to_text(7, 2, Some(0)), vec![0x5d, b'7']);
         assert_eq!(int_to_text(1234, 2, Some(1)), b"34".to_vec());
         assert_eq!(int_to_text(-5, 1, Some(1)), b"0".to_vec());
+        // No digits: the last 0 characters, the empty text ('7' gil rewards).
+        assert_eq!(int_to_text(1500, 0, Some(1)), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn number_entry_digits_are_capped_and_zero_padded() {
+        assert_eq!(number_text(7, 2), (b"07".to_vec(), 7));
+        assert_eq!(number_text(1234, 2), (b"99".to_vec(), 99));
+        assert_eq!(number_text(-3, 3), (b"000".to_vec(), 0));
+        assert_eq!(number_text(500, 8), (b"00000500".to_vec(), 500));
+    }
+
+    fn window_with(slot_type: u8, value: i32) -> FieldState {
+        let mut g = FieldState::default();
+        g.windows[0].values = vec![(slot_type, value); 0x20];
+        g.windows[0].value_types = vec![slot_type; 0x20];
+        g
+    }
+
+    #[test]
+    fn unset_slots_show_the_static_text() {
+        let g = window_with(0xff, -1);
+        assert_eq!(macro_text(&g, &[], 0, 0x12, 0x30), Ok(vec![0x3b, 0x3b, 0x3b]));
+    }
+
+    #[test]
+    fn unhandled_types_and_codes_are_errors() {
+        for ty in [3u8, 0x12, 0x24, 0x2a, 0x38, 0xfe] {
+            assert!(macro_text(&window_with(ty, 0), &[], 0, 0x12, 0x30).is_err(), "type {ty:#x}");
+        }
+        for code in [0x14u8, 0x15, 0x18] {
+            assert!(macro_text(&FieldState::default(), &[], 0, code, 0x30).is_err());
+        }
+    }
+
+    #[test]
+    fn number_entry_macros_read_the_entry() {
+        let mut g = FieldState::default();
+        assert!(macro_text(&g, &[], 0, 0x10, 0x51).is_err());
+        g.windows[0].number = Some(crate::field::NumberEntry::new(0, 0, 42, 2));
+        assert_eq!(macro_text(&g, &[], 0, 0x10, 0x51), Ok(b"42".to_vec()));
+        assert_eq!(macro_text(&g, &[], 0, 0x10, 0x53), Ok(b"0042".to_vec()));
+        assert_eq!(macro_text(&g, &[], 0, 0x10, 0x5a), Ok(Vec::new()));
+        // Counted as their text (8b80b0).
+        let bytes = [0x10, 0x51, b'a', 0];
+        let len = |c, a| macro_text(&g, &[], 0, c, a).ok().map(|t| text_len(&t));
+        assert_eq!(page(&bytes, 0, &len), (Some(3), 3));
+        // Drawn as their text, as a macro.
+        assert_eq!(expand(&g, &[], 0, &bytes, 0, 3), (b"42a".to_vec(), vec![0..2]));
+    }
+
+    #[test]
+    fn save_weapon_records_by_id() {
+        assert_eq!(weapon_record(0xff), WeaponRecord::None);
+        assert_eq!(weapon_record(3), WeaponRecord::Save(3));
+        assert_eq!(weapon_record(250), WeaponRecord::Save(0));
+        assert_eq!(weapon_record(0x7002), WeaponRecord::BattleReward(2));
+        assert_eq!(weapon_record(0x7009), WeaponRecord::BattleReward(0));
+        assert_eq!(weapon_record(0xb000), WeaponRecord::WakkaReward(0));
+        // No record: NULL, nothing shown.
+        assert_eq!(macro_text(&window_with(b'4', 0xff), &[], 0, 0x12, 0x30), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn command_ids_pick_their_table() {
+        assert_eq!(command_text(0x0003), CommandText::BattleName);
+        assert_eq!(command_text(0x2001), CommandText::Item);
+        assert_eq!(command_text(0x3010), CommandText::Command);
+        assert_eq!(command_text(0x4001), CommandText::MonsterMagic1);
+        assert_eq!(command_text(0x6001), CommandText::MonsterMagic2);
+        assert_eq!(command_text(0x8001), CommandText::Ability);
+        for id in [0x5000, 0x7000, 0xb000] {
+            assert_eq!(command_text(id), CommandText::Weapon);
+        }
+        assert_eq!(command_text(0xa001), CommandText::KeyItem);
+        for id in [0x1000, 0x9000, 0xc000] {
+            assert_eq!(command_text(id), CommandText::Unset);
+        }
+    }
+
+    #[test]
+    fn wakka_rewards_show_one_thing() {
+        assert_eq!(wakka_reward(&Treasure::Gil(0)), WakkaReward::Unset);
+        assert_eq!(wakka_reward(&Treasure::Gil(300)), WakkaReward::Gil(300));
+        assert_eq!(wakka_reward(&Treasure::Item(0, 3)), WakkaReward::Unset);
+        assert_eq!(wakka_reward(&Treasure::Item(0x2001, 0)), WakkaReward::Unset);
+        assert_eq!(wakka_reward(&Treasure::Item(0x2001, 2)), WakkaReward::Item(0x2001));
+        assert_eq!(wakka_reward(&Treasure::KeyItem(0xa004)), WakkaReward::KeyItem(0xa004));
+        let mut e = [0u8; crate::items::EQUIPMENT_SIZE];
+        e[0] = 0x34;
+        e[1] = 0x12;
+        e[4] = 4;
+        assert_eq!(wakka_reward(&Treasure::Equipment(e)), WakkaReward::Equipment(0x1234, 4));
     }
 }
