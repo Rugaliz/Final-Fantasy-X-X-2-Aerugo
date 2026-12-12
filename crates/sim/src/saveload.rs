@@ -62,8 +62,9 @@ pub enum Mode {
     Save,
     /// The menu's load (6f01d0: 0xb).
     Load,
-    /// The title's load (6efeb0: 0x15).
-    TitleLoad,
+    /// The Al Bhed mode (01c5 on worker 0x5045 → 648790 → 6f1d10 → 6efeb0: 0x15): a file's primers read, the
+    /// file given is the live one ([1597f70]).
+    AlbhedRead,
 }
 
 /// What the screen asks of the host.
@@ -73,6 +74,13 @@ pub enum SaveLoadAsk {
     /// Done: saved (or left), or a file loaded (its bytes; none when left without one).
     Closed {
         loaded: Option<Vec<u8>>,
+    },
+    /// The Al Bhed mode read a file (6efd10): the live file's primer word as it is now ([1325ac4], [1325b8c], the
+    /// live file's +0x3d50).
+    Primers(u32),
+    /// The Al Bhed mode's end: 6efcd0 after a read (true), 6efde0 left (false).
+    AlbhedEnded {
+        read: bool,
     },
 }
 
@@ -129,7 +137,7 @@ pub struct SaveLoad {
 }
 
 impl SaveLoad {
-    /// 6f07a0 (save, `data` the whole file to write), 6f01d0 (load), 6efeb0 (the title's load): the movie
+    /// 6f07a0 (save, `data` the whole file to write), 6f01d0 (load), 6efeb0 (the Al Bhed mode): the movie
     /// opened and cleared, "Loading…" shown.
     pub fn open(mode: Mode, data: Vec<u8>, mut view: SaveLoadView, words: &Words) -> SaveLoad {
         view.clear();
@@ -139,7 +147,7 @@ impl SaveLoad {
             state: match mode {
                 Mode::Save => 1,
                 Mode::Load => 0xb,
-                Mode::TitleLoad => 0x15,
+                Mode::AlbhedRead => 0x15,
             },
             mode,
             wait: 0,
@@ -471,7 +479,7 @@ impl SaveLoad {
                 self.state = if self.state == 0xb { 0xc } else { 0x16 };
             }
             0xc | 0x16 => {
-                let title = self.state == 0x16;
+                let albhed = self.state == 0x16;
                 let i = self.input(pad);
                 if self.list_input(i) {
                     out.push(SaveLoadAsk::Play(sound::MOVE));
@@ -479,26 +487,36 @@ impl SaveLoad {
                     out.push(SaveLoadAsk::Play(sound::MOVE));
                     if self.files == 0 {
                         self.view.hide_popup();
-                        self.state = if title { 0x1b } else { 0x11 };
+                        self.state = if albhed { 0x1b } else { 0x11 };
                     } else {
-                        self.state = if title { 0x17 } else { 0xd };
+                        self.state = if albhed { 0x17 } else { 0xd };
                         self.yes_no(words, text::LOAD_THIS, true);
                     }
                 } else if i == 8 {
                     out.push(SaveLoadAsk::Play(sound::BACK));
-                    self.state = if title { 0x1b } else { 0x11 };
+                    self.state = if albhed { 0x1b } else { 0x11 };
                 }
             }
             0xd | 0x17 => {
-                let title = self.state == 0x17;
+                let albhed = self.state == 0x17;
                 let i = self.input(pad);
-                let (next, back) = if title { (0x18, 0x16) } else { (0xe, 0xc) };
+                let (next, back) = if albhed { (0x18, 0x16) } else { (0xe, 0xc) };
                 self.confirm(i, words, next, text::LOADING, back, &mut out);
             }
             0x18 => {
-                // 6efd10: the title's "load" takes only the file's flags at +0x3d50 into the game's: not ported.
-                log::error!("GAP: the title's save screen (6efd10: the flags at +0x3d50) is not ported");
-                self.state = 0x1b;
+                // 6efd10: the chosen file read ([ce7304] bytes); its primer word (+0x3d50) ORed into the live
+                // file's; then 0x1e frames.
+                let n = self.file_of(self.focus());
+                if let Some(d) = files.read(n, crate::save::STEAM_HEADER_SIZE + crate::save::FFX_IMAGE_SIZE) {
+                    match crate::field::albhed_read::collect_primers(&mut self.data, &d) {
+                        Some(w) => out.push(SaveLoadAsk::Primers(w)),
+                        None => log::error!(
+                            "GAP: ffx_{n:03} is shorter than its primer word (the original reads past it)"
+                        ),
+                    }
+                }
+                self.wait = WAIT;
+                self.state = 0x19;
             }
             0xe => {
                 // 6f0070: the file read whole.
@@ -513,7 +531,21 @@ impl SaveLoad {
                 self.wait = WAIT;
                 self.state = 0xf;
             }
-            0xf | 0x19 => {
+            0x19 => {
+                // 6eff70: after the wait, 0x1a.
+                self.wait -= 1;
+                if self.wait < 0 {
+                    self.view.hide_popup();
+                    self.state = 0x1a;
+                }
+            }
+            0x1a | 0x1b => {
+                // 6efcd0 / 6efde0: closed; the manager's result 1 / 0 (647d50).
+                let read = self.state == 0x1a;
+                self.state = 0;
+                out.push(SaveLoadAsk::AlbhedEnded { read });
+            }
+            0xf => {
                 self.wait -= 1;
                 if self.wait < 0 {
                     self.view.hide_popup();
@@ -535,7 +567,7 @@ impl SaveLoad {
                     self.state = 0x11;
                 }
             }
-            0x11 | 0x1a | 0x1b => {
+            0x11 => {
                 self.state = 0;
                 let loaded = (!self.data.is_empty() && self.mode != Mode::Save)
                     .then(|| std::mem::take(&mut self.data));

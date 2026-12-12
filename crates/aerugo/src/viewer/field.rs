@@ -865,6 +865,7 @@ impl FieldView {
         }
         drop(event);
         match ended {
+            Some(super::save_screen::Ended::AlbhedEnded) => self.save_screen = None,
             Some(super::save_screen::Ended::Closed) => {
                 self.save_screen = None;
                 SimCommand::CloseMenu.apply(&mut s.event(), None);
@@ -877,6 +878,32 @@ impl FieldView {
                 }
             }
             None => {}
+        }
+    }
+
+    /// The save screen in its Al Bhed mode (01c5 on worker 0x5045): opened when the field asks, a step each game
+    /// step it held; its end is the field's (the result, the letters).
+    fn albhed_screen_frame(&mut self, vfs: &Arc<Vfs>) {
+        let Some(s) = &mut self.session else { return };
+        let mut event = s.event();
+        if self.save_screen.is_none() {
+            self.save_screen = super::save_screen::SaveScreen::open_mode(
+                vfs,
+                &mut event,
+                aerugo_sim::saveload::Mode::AlbhedRead,
+            );
+            if self.save_screen.is_none() {
+                log::error!("GAP: the save screen's Al Bhed mode did not open; the field waits on it");
+                return;
+            }
+        }
+        let pads = std::mem::take(&mut event.state.menu_pads);
+        for pad in pads {
+            let Some(screen) = self.save_screen.as_mut() else { break };
+            if screen.step(&mut event, pad).is_some() {
+                self.save_screen = None;
+                break;
+            }
         }
     }
 
@@ -1633,8 +1660,12 @@ impl FieldView {
                 && matches!(menu_mode::kind(m), menu_mode::SAVE | menu_mode::LOAD)
                 && self.scripted.as_ref().is_none_or(|s| s.opened_menu == Some(m))
         });
+        // 01c5 on worker 0x5045: the save screen in its Al Bhed mode while the field holds for it.
+        let albhed = self.game
+            && self.session.as_ref().is_some_and(|s| s.event().state.globals.albhed_read.screen_up());
         match save_mode {
             Some(mode) => self.save_screen_frame(vfs, mode),
+            None if albhed => self.albhed_screen_frame(vfs),
             None => self.save_screen = None,
         }
         // (The main menu, the results, the shops, the name entry, the help screens, the lessons and the save screen are
