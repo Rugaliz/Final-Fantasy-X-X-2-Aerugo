@@ -200,7 +200,8 @@ pub struct Player {
     /// The range is still playing.
     pub in_range: i16,
     wait: i16,
-    /// The sequence stopped (code 5).
+    /// The sequence stopped (code 5; Ch_SeqFrame 8377c0: chr +0x734 = 1, whose only reference in the exe is that
+    /// write at 837840, so nothing reads it there either).
     pub stopped: bool,
     /// A motion is playing (what the motion waits watch).
     pub playing: bool,
