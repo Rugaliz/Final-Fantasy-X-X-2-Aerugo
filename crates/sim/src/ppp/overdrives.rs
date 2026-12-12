@@ -1596,11 +1596,15 @@ impl Effect {
         let _ = h;
         // 10001310: the OEF2 kind-2 table's entry 7 (its texture: id, page and sizes), when the VFX texture is
         // loaded (0xdd4, 645450), goes to 0xe24 (642e00 → 6c5b80) with the body's render instance, an identity
-        // matrix, the scroll, colour (0.75, 0.75, 1, alpha / 128) and the blend 0x48: one of four slots of the
-        // character texture overlay, drawn by 6c5b60 over a copy of the frame (668930, after copyBufferEx).
+        // matrix (0x3ac), Specular_SpecialVector2 (0, the scroll, 3.0e-5, 3.0e-5), Specular_SpecialVector1
+        // (0.75, 0.75, 1, alpha / 128) and calculateVFXSP_AlphaFunction(0x48) = 2: one of the four specular slots
+        // (SpecularMapParamsManager), mode 3 = the pass SpecularPass_nolight_akaza2 (blend SrcAlpha + One), the
+        // texture on SpecularMapSampler; 6c56f0 adds VFX draw event 4, so the body's meshes are drawn in that pass
+        // at the call's place among the effects (renderCorrespondSpecular 6c59c0); the slot is freed at the
+        // frame's end (6c5850). Trace: re/spec/chr-passes.md.
         log_once(
             self.magic,
-            "GAP: effect 672: the character texture overlay (6c5b80 / 6c5b60, the shell over the body) is not ported",
+            "GAP: effect 672: the shell over the body (specular slot mode 3: the body drawn in SpecularPass_nolight_akaza2 by VFX draw event 4, 6c5b80 / 6c59c0) is not ported",
         );
         log::trace!("effect 672: shell alpha {alpha} / 128, scroll {}", hf.scroll);
         if out { TaskEnd::Free } else { TaskEnd::Keep }
