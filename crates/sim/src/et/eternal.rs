@@ -476,7 +476,7 @@ impl Machine {
                 if usize::from(m.u16(o + super::object::BIND)) == b {
                     super::ops::prog_off(m, hooks, HEADER, i as u16);
                     super::ops::draw_off(m, HEADER, i as u16);
-                    log::trace!("ET: instance 0 object {i}'s map ids (yonExtMapDeleteId) are the renderer's");
+                    // (yonExtMapDeleteId 807830 after them: an empty function in the remaster.)
                     continue;
                 }
                 k += 1;

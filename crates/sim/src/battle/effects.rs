@@ -517,9 +517,11 @@ fn return_status(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
     end_motion(scripts, b, globals, s, 0);
     let rec = b.records.get_mut(s);
     rec.set_u8(0x510, 0);
+    let normals = i32::from(rec.u8_at(0x33) as i8);
     if let Some(body) = b.bodies.get_mut(s) {
         body.org = None;
-        log::trace!("battle: the body's normals (Ch_SetCalcNorm) are the renderer's");
+        // Ch_SetCalcNorm(body, the record's +0x33).
+        super::bodies::set_calc_norm(&mut body.chr, normals);
     }
     let rec = b.records.get_mut(s);
     rec.set_u8(0x719, 1);

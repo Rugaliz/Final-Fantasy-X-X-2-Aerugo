@@ -47,7 +47,7 @@ pub fn run(
                 let index = m.u16(ctx + frame::OBJECT_INDEX);
                 prog_off(m, hooks, ctx + frame::HEADER, index);
                 draw_off(m, ctx + frame::HEADER, index);
-                log::trace!("ET: object {index}'s map ids (yonExtMapDeleteId) are the renderer's");
+                // (yonExtMapDeleteId 807830 after them: an empty function in the remaster.)
                 let p = m.u16(ctx + frame::POSITION);
                 m.set_u16(ctx + frame::POSITION, p.wrapping_sub(1));
             }
@@ -2601,7 +2601,7 @@ pub fn run(
                     if listed {
                         prog_off(m, hooks, head, me);
                         add_to_list(m, head, me, 1);
-                        log::trace!("ET: object {me}'s map ids (yonExtMapDeleteId) are the renderer's");
+                        // (yonExtMapDeleteId 807830 after them: an empty function in the remaster.)
                         let p = m.u16(ctx + frame::POSITION);
                         m.set_u16(ctx + frame::POSITION, p.wrapping_sub(1));
                         m.set_u16(ctx + frame::THREAD, 0);
@@ -3594,7 +3594,8 @@ pub fn run(
                 machine.screen
             };
             let camera = mul(&world, &frame_m);
-            log::trace!("ET: the draw packet pointer [0230fd2c] is the renderer's");
+            // (opu_part_run 80b800 lends the particle runtime the instance's PS2 packet cursor [230fd2c] around
+            // the part's step and keeps where it ends: packets the remaster's draws send nowhere.)
             let mats = PartMatrices { world, frame: frame_m, camera, view: camera, screen };
             if hooks.run_part(m, obj, &mats) { rel(pc, s16(m, pc, 2)) } else { pc + 4 }
         }
