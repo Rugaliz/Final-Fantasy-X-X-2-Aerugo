@@ -118,6 +118,7 @@ pub fn start(
         places,
         cam: Default::default(),
         cam_slots: Vec::new(),
+        worker_binds: Vec::new(),
         camera_worker: 0xffff,
         magic_file: None,
         magic_kept: false,

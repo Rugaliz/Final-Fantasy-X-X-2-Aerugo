@@ -441,6 +441,9 @@ pub struct Battle {
     /// handles, the battle control's camera worker (system_01's header +0x18) and the magic file playing.
     pub cam: crate::event_camera::CamMem,
     pub cam_slots: Vec<u32>,
+    /// The machine workers' bind kinds (worker +0xaa: 0002 sets 2, the only binding native the battle scripts
+    /// call; its 019d(0) reads it back).
+    pub worker_binds: Vec<u8>,
     pub camera_worker: u16,
     pub magic_file: Option<i32>,
     /// A magic module stopped this frame and kept for deletion (DAT c64cb0: MagicFile_Cleanup 9da2d0); the main
