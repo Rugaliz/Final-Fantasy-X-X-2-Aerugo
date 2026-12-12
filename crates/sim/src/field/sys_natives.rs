@@ -991,7 +991,6 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
             g.attachments[c.worker][k] = Some(super::Attachment {
                 model: model as u16,
                 chr: ch,
-                mount,
                 hidden: false,
                 parts_hidden,
                 parts_alpha,

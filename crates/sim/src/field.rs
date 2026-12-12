@@ -546,12 +546,12 @@ impl Default for Globals {
     }
 }
 
-/// A body attached to a worker's body (a weapon): its model, its character record, the mount point.
+/// A body attached to a worker's body (a weapon): its model and its character record (the mount point is the
+/// record's +0x1a0 and the worker's +0xafc + 4·slot).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attachment {
     pub model: u16,
     pub chr: crate::chr::Chr,
-    pub mount: i32,
     /// Hidden (024b).
     pub hidden: bool,
     /// Parts hidden by number (Ch_ModelSetHide), and every part's alpha when one was set for all.
