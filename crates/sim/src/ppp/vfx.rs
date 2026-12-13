@@ -136,6 +136,32 @@ pub enum Motion {
     Vertices,
 }
 
+/// A body's model drawn once more among the unsorted effects, where the effect asked for it (0xe8c = 644ca0:
+/// graphicVFXAddScreenFadeEvent 656940 kind 5; PhyreScene::processVFXDrawEvent_DrawChr 6673b0 with its flag 0),
+/// with the world matrix and the material colour the instance's draw callback gives it for this draw. The body is
+/// shown for it, as the scene was last handed it, when it is hidden (63c390 on and off again).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyCopy {
+    /// The body's key among the frame's bodies.
+    pub body: usize,
+    /// The alpha of its MaterialColour (1, 1, 1, alpha: 63b810).
+    pub alpha: f32,
+}
+
+impl BodyCopy {
+    /// Its place among the frame's effects; `world` in the engine's space (66d810 negates its x and y).
+    pub fn mesh(self, thing: u32, world: Mat) -> Mesh {
+        Mesh {
+            ref_index: thing,
+            flash: None,
+            body_copy: Some(self),
+            world,
+            motion: Motion::World,
+            ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+        }
+    }
+}
+
 /// A screen flash: its colour and its blend (the shader properties' blend bits).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Flash {
@@ -174,6 +200,7 @@ impl Flash {
             finals,
             flash: Some(self),
             specular: None,
+            body_copy: None,
             segments: Vec::new(),
             dim: false,
             z_correction: None,
@@ -248,6 +275,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: vec![segment],
         dim: false,
         z_correction: None,
@@ -286,6 +314,8 @@ pub struct Mesh {
     pub flash: Option<Flash>,
     /// Not a mesh: a body's specular slot drawn here (VFX draw event 4).
     pub specular: Option<Box<Specular>>,
+    /// Not a mesh: a body's model drawn here at the mesh's world (VFX draw event 5).
+    pub body_copy: Option<BodyCopy>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
@@ -942,6 +972,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: Vec::new(),
         dim,
         z_correction: None,
@@ -1318,6 +1349,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             finals: false,
             flash: None,
             specular: None,
+            body_copy: None,
             dim,
             z_correction,
             camera_fadeout: None,
@@ -1463,6 +1495,7 @@ pub fn shape_field(
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -1500,6 +1533,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments,
         dim: false,
         z_correction: None,
@@ -1916,6 +1950,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,

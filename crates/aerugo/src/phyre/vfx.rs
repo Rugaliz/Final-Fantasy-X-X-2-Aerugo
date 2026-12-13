@@ -279,7 +279,7 @@ impl VfxRenderer {
         programs: &mut Programs,
         meshes: &[Mesh],
         sort: SortMode,
-        specular: &mut std::collections::HashMap<usize, Vec<GameOp>>,
+        bodies: &mut std::collections::HashMap<usize, Vec<GameOp>>,
         frame_copy: Option<TargetHandle>,
         scene: &SceneConstants,
         viewport: [f32; 6],
@@ -341,18 +341,17 @@ impl VfxRenderer {
         out.frame_shown = meshes.iter().filter_map(|m| m.distortion?.mode).next_back();
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
-            // A specular slot's event: its body's draws in the slot's pass (made with the characters' draws).
-            if let Some(slot) = mesh.specular.as_deref() {
-                match specular.remove(&i) {
+            // A specular slot's event or a body's copy: its body's draws (made with the characters' draws).
+            if let Some(body) = mesh.specular.as_deref().map(|s| s.body).or(mesh.body_copy.map(|c| c.body)) {
+                match bodies.remove(&i) {
                     Some(ops) => out.effects.extend(ops),
                     None => {
                         static SAID: std::sync::atomic::AtomicBool =
                             std::sync::atomic::AtomicBool::new(false);
                         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             log::error!(
-                                "GAP: a specular slot names body {} which is not drawn this frame (6c59c0 shows a \
-                                 hidden body for its draw)",
-                                slot.body
+                                "GAP: an effect draws body {body:#x}, which the scene was never handed (its render \
+                                 instance still as it was made: 666e40 shows it as that)"
                             );
                         }
                     }

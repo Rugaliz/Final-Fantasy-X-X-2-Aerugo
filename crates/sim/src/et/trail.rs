@@ -159,6 +159,7 @@ pub fn mesh(d: &TrailDraw) -> Mesh {
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,

@@ -221,6 +221,7 @@ impl ModelBrowser {
                 hsv_pass: false,
                 hsv_scale: None,
                 body: None,
+                only_effects: false,
                 path,
                 world: Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
                 parts: Vec::new(),

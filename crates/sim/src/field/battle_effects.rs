@@ -396,6 +396,11 @@ impl EffectApi for BattleEngine<'_> {
         // situation events — 6589e0 and processVFXDrawEvent's case 0, made by Ch_SysDrawSetSituation (effect API
         // 0xd30, not called by any ported driver) — and by nothing else.)
     }
+    fn body_key(&self, handle: u32) -> Option<usize> {
+        // A slot's body is keyed by its slot after the field's workers (the bodies snapshot's `worker`).
+        let s = handle_slot(handle).filter(|&s| self.b.bodies.get(s).is_some())?;
+        Some(crate::battle::bodies::BODY_KEYS + self.b.bodies.slot_of(s))
+    }
     fn body_scale(&self, handle: u32) -> [f32; 3] {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return [0.0; 3] };
         [body.chr.f32(0x5c), body.chr.f32(0x60), body.chr.f32(0x64)]

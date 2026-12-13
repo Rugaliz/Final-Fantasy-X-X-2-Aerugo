@@ -479,6 +479,17 @@ pub struct SpecularDraw {
     pub vector1: [f32; 4],
 }
 
+/// A copy of a body's model as an effect asks for it (0xe8c = 644ca0 with flag 0, and the matrix and alpha its
+/// draw callback sets for this draw: 0xd2c = 63c3e0, 0xd04 = 63b810): the body, which of the effect's things the
+/// copy is, its world matrix (the model's size in it, × 1000 as 82ed50 hands a body's) and its alpha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyCopyDraw {
+    pub body: usize,
+    pub thing: u32,
+    pub matrix: crate::chr::elements::Mat,
+    pub alpha: f32,
+}
+
 /// A sprite a driver keeps and draws itself through the engine's shape entries (effect 688's rising sprites):
 /// one frame of a shape, the entry keyed by the sprite's index in its pool and the shape, drawn with the
 /// magic's own flag up.
@@ -644,6 +655,8 @@ pub enum RenderCall {
     DepthClear(f32),
     /// A body's specular slot set at this point of the effects' draws (its texture still to be found).
     Specular(Box<SpecularDraw>),
+    /// A body's model drawn at this point of the effects' draws.
+    BodyCopy(Box<BodyCopyDraw>),
     Model(Box<ModelDraw>),
     Distort(Box<DistortDraw>),
     ShapeDistort(Box<ShapeDistortDraw>),

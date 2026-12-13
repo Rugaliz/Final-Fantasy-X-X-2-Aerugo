@@ -36,11 +36,12 @@ pub struct Effects {
 }
 
 /// Which shape entry a draw updates: a program's (its object and reference index) or a driver's own sprite's
-/// (its index in the pool and its shape).
+/// (its index in the pool and its shape); or which of an effect's copies of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ShapeKey {
     Program { object: u32, ref_index: u32 },
     Sprite { index: u32, shape: u32 },
+    BodyCopy { body: usize, thing: u32 },
 }
 
 /// A model's render entry: the model and its packets' texture files as found when it was made.
@@ -97,6 +98,7 @@ impl ShapeEntries {
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
+                RenderCall::BodyCopy(d) => ShapeKey::BodyCopy { body: d.body, thing: d.thing },
                 RenderCall::Destroy { object, ref_index } => {
                     self.lives.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
                     continue;
@@ -160,6 +162,11 @@ impl ShapeEntries {
                     };
                     vfx.push(slot.mesh(false));
                 }
+                return;
+            }
+            RenderCall::BodyCopy(d) => {
+                let copy = crate::ppp::vfx::BodyCopy { body: d.body, alpha: d.alpha };
+                vfx.push(copy.mesh(d.thing, d.matrix));
                 return;
             }
             RenderCall::MapEffect(i) => {
