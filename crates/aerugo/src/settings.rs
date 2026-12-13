@@ -59,8 +59,7 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
-    /// The remaster's texture quality (0 high, 1 medium, 2 low), as its Esc menu sets it (kept; Aerugo draws with
-    /// the high textures).
+    /// The remaster's texture quality: 0 high, 1 medium, 2 low.
     pub texture_quality: u32,
     /// The remaster's colour correction switch. Its Esc menu shows and keeps it, and nothing reads it: the
     /// remaster never draws the maps' colour correction, whatever it says.
@@ -262,6 +261,7 @@ impl GraphicsSettings {
             anisotropy: self.anisotropy.clamp(1, 16),
             smaa: self.smaa.min(4),
             fxaa: self.fxaa,
+            texture_quality: self.texture_quality.min(2),
             glow: self.glow,
             motion_blur: self.motion_blur,
             smooth_motion: self.smooth_motion,
@@ -374,12 +374,7 @@ impl Settings {
             w::VSYNC => g.present_mode = if v != 0 { "fifo" } else { "immediate" }.into(),
             w::ANISOTROPY => g.anisotropy = 1 << u.min(4),
             w::SHADOW => g.shadow = u.min(3),
-            w::TEXTURE_QUALITY => {
-                if u != 0 {
-                    log::error!("GAP: texture quality {u} (lower than high) is kept, not drawn");
-                }
-                g.texture_quality = u.min(2);
-            }
+            w::TEXTURE_QUALITY => g.texture_quality = u.min(2),
             w::MSAA => g.msaa = u.max(1),
             // (Kept only, as in the remaster.)
             w::COLOR_CORRECTION => g.color_correction = v != 0,

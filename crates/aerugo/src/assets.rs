@@ -31,6 +31,87 @@ pub fn texture_desc<'a>(t: &'a Texture, data: &'a [u8]) -> Option<TextureDesc<'a
     })
 }
 
+/// The levels at the top of a texture that the texture quality leaves out (`quality`: 0 high, 1 medium, 2 low),
+/// as its cluster is loaded (465ab0): none of a texture with fewer levels under the first; of a 2D texture one
+/// less for as long as a side would be under 4.
+pub fn levels_left_out(quality: u32, t: &Texture) -> u32 {
+    let mut q = levels_left_out_again(quality, t);
+    if t.faces == 1 {
+        let (mut w, mut h) = (t.width >> q, t.height >> q);
+        while q != 0 && (w < 4 || h < 4) {
+            (w, h) = (w * 2, h * 2);
+            q -= 1;
+        }
+    }
+    q
+}
+
+/// The same when the quality changes and the loaded textures are read again (58e000, 466da0): the sides do not
+/// count.
+pub fn levels_left_out_again(quality: u32, t: &Texture) -> u32 {
+    let under_first = (t.levels.len() as u32 / t.faces.max(1)).saturating_sub(1);
+    if quality <= under_first { quality } else { 0 }
+}
+
+/// A texture's upload description without its first `left_out` levels.
+fn without_levels<'a>(mut d: TextureDesc<'a>, left_out: u32) -> TextureDesc<'a> {
+    let levels = d.levels as usize;
+    d.data = d.data.chunks(levels.max(1)).flat_map(|face| face[left_out as usize..].to_vec()).collect();
+    d.levels -= left_out;
+    d.width = (d.width >> left_out).max(1);
+    d.height = (d.height >> left_out).max(1);
+    d
+}
+
+/// Upload a texture of the archive at the texture quality set, and remember its file for a change of it.
+pub fn upload_texture(
+    renderer: &mut Renderer,
+    path: &str,
+    cluster: &Cluster,
+    t: &Texture,
+) -> Result<TextureHandle, String> {
+    let desc = texture_desc(t, cluster.texture_data()).ok_or("unsupported format")?;
+    let has_levels = desc.levels > 1;
+    let desc = without_levels(desc, levels_left_out(renderer.picture().texture_quality, t));
+    let handle = renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))?;
+    if has_levels {
+        renderer.set_texture_source(handle, path);
+    }
+    Ok(handle)
+}
+
+/// Read every loaded texture again for the texture quality now set (58e000).
+pub fn reload_textures(vfs: &Vfs, renderer: &mut Renderer) {
+    let quality = renderer.picture().texture_quality;
+    let loaded = renderer.sourced_textures();
+    let started = std::time::Instant::now();
+    let count = loaded.len();
+    renderer.batch_uploads(|renderer| {
+        for (handle, path) in loaded {
+            let read = read_texture(vfs, &path).and_then(|(cluster, t)| {
+                let desc = texture_desc(&t, cluster.texture_data()).ok_or("unsupported format")?;
+                let desc = without_levels(desc, levels_left_out_again(quality, &t));
+                renderer.replace_texture(handle, &desc).map_err(|e| format!("{e:#}"))
+            });
+            if let Err(e) = read {
+                log::error!("{path} did not read again: {e}");
+            }
+        }
+    });
+    log::info!("texture quality {quality}: {count} textures read again in {:.1?}", started.elapsed());
+}
+
+/// Read and parse a texture cluster: the cluster and its first texture.
+pub fn read_texture(vfs: &Vfs, path: &str) -> Result<(Cluster, Texture), String> {
+    let cluster = Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let t = aerugo_formats::texture::read_textures(&cluster)
+        .into_iter()
+        .next()
+        .ok_or("no texture")?
+        .map_err(|e| e.to_string())?;
+    Ok((cluster, t))
+}
+
 use aerugo_formats::Game;
 use aerugo_formats::effect::{self, Effect};
 use aerugo_formats::mesh::{self, Model};
@@ -106,12 +187,52 @@ pub fn read_model_info(vfs: &Vfs, path: &str) -> Result<ModelInfo, String> {
 }
 
 pub fn load_texture(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<TextureHandle, String> {
-    let cluster = Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let t = aerugo_formats::texture::read_textures(&cluster)
-        .into_iter()
-        .next()
-        .ok_or("no texture")?
-        .map_err(|e| e.to_string())?;
-    let desc = texture_desc(&t, cluster.texture_data()).ok_or("unsupported format")?;
-    renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))
+    let (cluster, t) = read_texture(vfs, path)?;
+    upload_texture(renderer, path, &cluster, &t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texture(width: u32, height: u32, levels: usize, faces: u32) -> Texture {
+        Texture {
+            name: String::new(),
+            format_name: "DXT5".into(),
+            format: Some(PixelFormat::Bc3),
+            width,
+            height,
+            faces,
+            levels: vec![0..16; levels * faces as usize],
+        }
+    }
+
+    #[test]
+    fn texture_quality_levels() {
+        let left = |q, w, h, levels, faces| {
+            let t = texture(w, h, levels, faces);
+            (levels_left_out(q, &t), levels_left_out_again(q, &t))
+        };
+        assert_eq!(left(0, 1024, 512, 11, 1), (0, 0));
+        assert_eq!(left(1, 1024, 512, 11, 1), (1, 1));
+        assert_eq!(left(2, 1024, 512, 11, 1), (2, 2));
+        // One level, or fewer than the quality asks for: all of it.
+        assert_eq!(left(2, 1024, 512, 1, 1), (0, 0));
+        assert_eq!(left(2, 1024, 512, 2, 1), (0, 0));
+        assert_eq!(left(1, 1024, 512, 2, 1), (1, 1));
+        // A side under 4: one level less at the load only, and not for a cube map.
+        assert_eq!(left(2, 64, 8, 7, 1), (1, 2));
+        assert_eq!(left(2, 64, 4, 7, 1), (0, 2));
+        assert_eq!(left(2, 8, 8, 4, 6), (2, 2));
+    }
+
+    #[test]
+    fn without_the_first_levels_of_each_face() {
+        let mut t = texture(16, 16, 3, 6);
+        t.levels = (0..18).map(|i| i..i + 1).collect();
+        let data: Vec<u8> = (0..18).collect();
+        let d = without_levels(texture_desc(&t, &data).expect("a format"), 1);
+        assert_eq!((d.width, d.height, d.levels, d.data.len()), (8, 8, 2, 12));
+        assert_eq!((d.data[0], d.data[1], d.data[2]), (&[1u8][..], &[2u8][..], &[4u8][..]));
+    }
 }

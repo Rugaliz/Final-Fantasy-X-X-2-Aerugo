@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use ash::vk;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -26,6 +26,8 @@ type ViewKey = (u32, u32, bool);
 #[derive(Debug)]
 struct TextureEntry {
     texture: Texture,
+    /// The archive file it was read from, for one the texture quality changes.
+    source: Option<String>,
     views: HashMap<ViewKey, (vk::ImageView, vk::DescriptorSet, egui::TextureId)>,
 }
 
@@ -126,6 +128,8 @@ pub struct PictureSettings {
     pub smaa: u32,
     /// The remaster's FXAA, in SMAA's place.
     pub fxaa: bool,
+    /// The remaster's texture quality: 0 high, 1 medium, 2 low.
+    pub texture_quality: u32,
     pub glow: bool,
     pub motion_blur: bool,
     /// Bodies and the camera blended between the game's 30 steps a second.
@@ -143,6 +147,7 @@ impl Default for PictureSettings {
             anisotropy: 4,
             smaa: 4,
             fxaa: false,
+            texture_quality: 0,
             glow: true,
             motion_blur: true,
             smooth_motion: true,
@@ -307,8 +312,36 @@ impl Renderer {
         let texture = Texture::create(&self.ctx, desc)?;
         let id = self.next_texture;
         self.next_texture += 1;
-        self.textures.insert(id, TextureEntry { texture, views: HashMap::new() });
+        self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
         Ok(TextureHandle(id))
+    }
+
+    /// Remember the archive file a texture came from, so that it can be read again when the texture quality
+    /// changes ([`Renderer::sourced_textures`], [`Renderer::replace_texture`]).
+    pub fn set_texture_source(&mut self, handle: TextureHandle, path: &str) {
+        if let Some(e) = self.textures.get_mut(&handle.0) {
+            e.source = Some(path.to_owned());
+        }
+    }
+
+    /// The textures whose file is known.
+    pub fn sourced_textures(&self) -> Vec<(TextureHandle, String)> {
+        let sourced = |(&id, e): (&u64, &TextureEntry)| Some((TextureHandle(id), e.source.clone()?));
+        self.textures.iter().filter_map(sourced).collect()
+    }
+
+    /// Make a texture anew under its handle (another size or number of levels). Waits for the GPU.
+    pub fn replace_texture(&mut self, handle: TextureHandle, desc: &TextureDesc<'_>) -> Result<()> {
+        let texture = Texture::create(&self.ctx, desc)?;
+        let Some(old) = self.textures.get_mut(&handle.0) else {
+            // SAFETY: the new texture was never used, and its upload is done.
+            unsafe { { texture }.destroy(&self.ctx) };
+            bail!("unknown texture");
+        };
+        let source = old.source.take();
+        let mut old = std::mem::replace(old, TextureEntry { texture, source, views: HashMap::new() });
+        self.free_texture(&mut old);
+        Ok(())
     }
 
     /// Replace a texture's first level (same format and size).
@@ -368,7 +401,13 @@ impl Renderer {
     /// Destroy a texture and its UI views. Waits for the GPU, so call it rarely (e.g. when a viewer closes
     /// an asset).
     pub fn destroy_texture(&mut self, handle: TextureHandle) {
-        let Some(mut entry) = self.textures.remove(&handle.0) else { return };
+        if let Some(mut entry) = self.textures.remove(&handle.0) {
+            self.free_texture(&mut entry);
+        }
+    }
+
+    /// Destroy what a texture entry holds, once the GPU is done.
+    fn free_texture(&mut self, entry: &mut TextureEntry) {
         self.ctx.wait_idle();
         let device = &self.ctx.device;
         for (_, (view, set, id)) in entry.views.drain() {

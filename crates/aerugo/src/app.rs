@@ -568,6 +568,11 @@ impl App {
             self.renderer.set_shadow(new.graphics.shadow);
         }
         self.renderer.set_picture(new.graphics.picture());
+        if new.graphics.texture_quality != old.graphics.texture_quality
+            && let Some(v) = &self.ui.viewer
+        {
+            v.reload_textures(&mut self.renderer);
+        }
         if new.ui.scale != old.ui.scale {
             self.egui.ui_scale = new.ui.scale;
         }
@@ -880,6 +885,7 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
         &[(0, "Off"), (1, "FXAA"), (2, "SMAA low"), (3, "SMAA medium"), (4, "SMAA high"), (5, "SMAA ultra")],
     );
     (g.smaa, g.fxaa) = (filter.saturating_sub(1), filter == 1);
+    choice(ui, "Texture quality", &mut g.texture_quality, &[(2, "Low"), (1, "Medium"), (0, "High")]);
     choice(
         ui,
         "Shadows",
