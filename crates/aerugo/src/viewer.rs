@@ -240,6 +240,13 @@ impl Viewer {
         self.field.set_keys(keys);
     }
 
+    /// Read the loaded textures again: the texture quality changed.
+    pub fn reload_textures(&self, renderer: &mut Renderer) {
+        if let Some(vfs) = &self.vfs {
+            crate::assets::reload_textures(vfs, renderer);
+        }
+    }
+
     /// The directions go to a menu now.
     pub fn takes_directions(&self) -> bool {
         self.field.takes_directions()

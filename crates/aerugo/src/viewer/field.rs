@@ -2447,7 +2447,9 @@ impl FieldView {
             // GlobalCamera's, its lower threshold at least 0.35, off on Zanarkand's dock and two demo maps).
             glow: settings.as_ref().filter(|_| picture.glow).map(|_| snap.scene_glow),
             unsharp,
-            smaa: picture.smaa,
+            // (698730, 695740: neither filter on events 0x17 and 0x15c.)
+            smaa: if matches!(snap.event, 0x17 | 0x15c) { 0 } else { picture.smaa },
+            fxaa: picture.fxaa && picture.smaa == 0 && !matches!(snap.event, 0x17 | 0x15c),
             brightness,
             anisotropy,
             fades: snap.fades.clone(),

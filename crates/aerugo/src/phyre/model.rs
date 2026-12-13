@@ -55,6 +55,7 @@ pub struct GameModel {
 /// A texture cluster read and parsed, ready to upload.
 #[derive(Debug)]
 pub struct PreparedTexture {
+    path: String,
     cluster: Cluster,
     texture: aerugo_formats::texture::Texture,
 }
@@ -62,21 +63,13 @@ pub struct PreparedTexture {
 impl PreparedTexture {
     /// Read and parse a texture cluster (any thread).
     pub fn read(vfs: &Vfs, path: &str) -> Result<PreparedTexture, String> {
-        let cluster =
-            Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let texture = aerugo_formats::texture::read_textures(&cluster)
-            .into_iter()
-            .next()
-            .ok_or("no texture")?
-            .map_err(|e| e.to_string())?;
-        Ok(PreparedTexture { cluster, texture })
+        let (cluster, texture) = crate::assets::read_texture(vfs, path)?;
+        Ok(PreparedTexture { path: path.to_owned(), cluster, texture })
     }
 
     /// Upload it (the render thread).
     pub fn upload(&self, renderer: &mut Renderer) -> Result<TextureHandle, String> {
-        let desc = crate::assets::texture_desc(&self.texture, self.cluster.texture_data())
-            .ok_or("unsupported format")?;
-        renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))
+        crate::assets::upload_texture(renderer, &self.path, &self.cluster, &self.texture)
     }
 }
 

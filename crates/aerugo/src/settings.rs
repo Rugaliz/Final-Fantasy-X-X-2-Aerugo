@@ -47,7 +47,8 @@ pub struct GraphicsSettings {
     /// The remaster's shadow setting (its `Shadow` value): 1, 2, 3 → shadow maps of 4096, 2048, 1024 texels;
     /// 0 draws none. The high preset's 1 is the default.
     pub shadow: u32,
-    /// Anisotropic filtering, in samples (1 = off; the remaster's high setting is 4).
+    /// Anisotropic filtering, in samples (0 and 1: off). The remaster takes its setting's number, 0 to 4, as the
+    /// samples, so its menu's "1x" to "16x" are 0, 1, 2, 3 and 4 (the high preset's "16x": 4).
     pub anisotropy: u32,
     /// The remaster's SMAA quality (0 off, 1–4).
     pub smaa: u32,
@@ -59,10 +60,12 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
-    /// The remaster's texture quality (0 high, 1 medium, 2 low), its colour correction and its FXAA post filter,
-    /// as its Esc menu sets them (kept; Aerugo draws with the high textures, colour correction on, no FXAA).
+    /// The remaster's texture quality: 0 high, 1 medium, 2 low.
     pub texture_quality: u32,
+    /// The remaster's colour correction switch. Its Esc menu shows and keeps it, and nothing reads it: the
+    /// remaster never draws the maps' colour correction, whatever it says.
     pub color_correction: bool,
+    /// The remaster's FXAA post filter, in SMAA's place (`smaa` 0).
     pub fxaa: bool,
 }
 
@@ -226,16 +229,27 @@ impl Preset {
 }
 
 impl GraphicsSettings {
-    /// These settings with a preset's quality. (The remaster's medium uses FXAA, which Aerugo does not have: SMAA's
-    /// lowest stands for it. Best is High with 16× filtering.)
+    /// These settings with a preset's quality: the remaster's own three (b7cbb8: the settings words 11 to 18,
+    /// the colour correction on in each), and Best, High with 16× filtering.
     pub fn with_preset(&self, p: Preset) -> GraphicsSettings {
-        let (anisotropy, shadow, msaa, smaa, sharpen, hdao) = match p {
-            Preset::Low => (1, 0, 1, 0, false, 0),
-            Preset::Medium => (2, 3, 2, 1, true, 1),
-            Preset::High => (4, 1, 8, 4, true, 3),
-            Preset::Best => (16, 1, 8, 4, true, 3),
+        let (texture_quality, anisotropy, shadow, msaa, (smaa, fxaa), sharpen, hdao) = match p {
+            Preset::Low => (2, 0, 0, 1, (0, false), false, 0),
+            Preset::Medium => (1, 2, 3, 2, (0, true), true, 1),
+            Preset::High => (0, 4, 1, 8, (4, false), true, 3),
+            Preset::Best => (0, 16, 1, 8, (4, false), true, 3),
         };
-        GraphicsSettings { anisotropy, shadow, msaa, smaa, sharpen, hdao, ..self.clone() }
+        GraphicsSettings {
+            texture_quality,
+            anisotropy,
+            shadow,
+            msaa,
+            smaa,
+            fxaa,
+            sharpen,
+            hdao,
+            color_correction: true,
+            ..self.clone()
+        }
     }
 
     /// The preset these settings are, if any.
@@ -247,6 +261,8 @@ impl GraphicsSettings {
         aerugo_gfx::PictureSettings {
             anisotropy: self.anisotropy.clamp(1, 16),
             smaa: self.smaa.min(4),
+            fxaa: self.fxaa,
+            texture_quality: self.texture_quality.min(2),
             glow: self.glow,
             motion_blur: self.motion_blur,
             smooth_motion: self.smooth_motion,
@@ -319,7 +335,7 @@ impl Settings {
         words[w::SFX] = a.sfx as i32;
         words[w::BRIGHTNESS] = g.brightness as i32;
         words[w::VSYNC] = i32::from(g.present_mode.starts_with("fifo"));
-        words[w::ANISOTROPY] = g.anisotropy.clamp(1, 16).ilog2() as i32;
+        words[w::ANISOTROPY] = g.anisotropy.min(4) as i32;
         words[w::SHADOW] = g.shadow as i32;
         words[w::TEXTURE_QUALITY] = g.texture_quality as i32;
         words[w::MSAA] = if g.msaa > 1 { g.msaa as i32 } else { 0 };
@@ -357,26 +373,16 @@ impl Settings {
             w::SFX => a.sfx = u.min(100),
             w::BRIGHTNESS => g.brightness = u.min(100),
             w::VSYNC => g.present_mode = if v != 0 { "fifo" } else { "immediate" }.into(),
-            w::ANISOTROPY => g.anisotropy = 1 << u.min(4),
+            // (More than the menu's highest stays while the menu keeps its highest.)
+            w::ANISOTROPY if u >= 4 => g.anisotropy = g.anisotropy.max(4),
+            w::ANISOTROPY => g.anisotropy = u,
             w::SHADOW => g.shadow = u.min(3),
-            w::TEXTURE_QUALITY => {
-                if u != 0 {
-                    log::error!("GAP: texture quality {u} (lower than high) is kept, not drawn");
-                }
-                g.texture_quality = u.min(2);
-            }
+            w::TEXTURE_QUALITY => g.texture_quality = u.min(2),
             w::MSAA => g.msaa = u.max(1),
-            w::COLOR_CORRECTION => {
-                if v == 0 {
-                    log::error!("GAP: colour correction off is kept, not drawn");
-                }
-                g.color_correction = v != 0;
-            }
+            // (Kept only, as in the remaster.)
+            w::COLOR_CORRECTION => g.color_correction = v != 0,
             w::POST_AA => {
                 g.fxaa = v == 1;
-                if v == 1 {
-                    log::error!("GAP: the FXAA post filter is kept, not drawn");
-                }
                 g.smaa = if v >= 2 { (u - 1).min(4) } else { 0 };
             }
             w::UNSHARP => g.sharpen = v != 0,
@@ -447,8 +453,11 @@ mod tests {
     fn the_esc_menu_words_go_back_to_the_same_settings() {
         let mut s = Settings::default();
         s.graphics.msaa = 4;
-        s.graphics.smaa = 2;
-        s.graphics.anisotropy = 16;
+        s.graphics.smaa = 0;
+        s.graphics.fxaa = true;
+        s.graphics.texture_quality = 2;
+        s.graphics.color_correction = false;
+        s.graphics.anisotropy = 3;
         s.window.fullscreen = true;
         let words = s.esc_words();
         let mut back = Settings::default();
@@ -460,6 +469,28 @@ mod tests {
         assert_eq!(back.graphics, s.graphics);
         assert_eq!(back.window, s.window);
         assert_eq!(back.audio, s.audio);
+        // Filtering past the menu's highest is kept by it.
+        s.graphics.anisotropy = 16;
+        let w = aerugo_sim::escmenu::setting::ANISOTROPY;
+        assert_eq!(s.esc_words()[w], 4);
+        s.set_esc_word(w, 4);
+        assert_eq!(s.graphics.anisotropy, 16);
+        s.set_esc_word(w, 2);
+        assert_eq!(s.graphics.anisotropy, 2);
+    }
+
+    /// The remaster's presets as its settings words 11 to 18 (b7cbb8), through the Esc menu's words.
+    #[test]
+    fn presets_are_the_remasters() {
+        let rows = [
+            (Preset::Low, [0, 0, 2, 0, 1, 0, 0, 0]),
+            (Preset::Medium, [2, 3, 1, 2, 1, 1, 1, 1]),
+            (Preset::High, [4, 1, 0, 8, 1, 5, 1, 3]),
+        ];
+        for (p, words) in rows {
+            let s = Settings { graphics: GraphicsSettings::default().with_preset(p), ..Settings::default() };
+            assert_eq!(s.esc_words()[11..=18], words, "{p:?}");
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {

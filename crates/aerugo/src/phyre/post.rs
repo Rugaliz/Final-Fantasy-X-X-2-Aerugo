@@ -1,12 +1,16 @@
 //! The remaster's post-processing, on its own effects, as its post-process manager runs it after a field
 //! scene: resolve, HDAO (depth resolve, buffer generation, blurs, combine), glow (glow map, three blurred levels
-//! down and back up, added to the scene), the unsharp mask, SMAA, brightness, and the copy to the screen.
+//! down and back up, added to the scene), the unsharp mask, SMAA or FXAA, brightness, and the copy to the screen.
 //!
 //! Each post material keeps its parameter buffer between passes and frames, as Phyre's materials do; a new one
 //! starts zeroed. Every pass writes the values the manager's code writes (see the private notes for where each
 //! comes from) and draws one of Phyre's fullscreen geometries. Every copy clears its target first. Between the
 //! glow and the unsharp mask come the effects of the moment: the battle transition's broken screen, the motion
 //! blur, the radial blur, the distortions, the accumulation.
+//!
+//! The manager's render (694f10) also holds a colour-correction pass (phyrecolorcorrection.fx over the map's
+//! "<level>_ColorCorrection" texture), which the game never draws: its switch (+0x123b0) is set to 0 when the
+//! scene is made (6656e0), and only a debug menu nothing opens sets it (698ab0).
 
 use std::collections::HashMap;
 
@@ -47,6 +51,8 @@ pub struct PostSettings {
     pub unsharp: bool,
     /// SMAA quality 1–4 (0 off).
     pub smaa: u32,
+    /// FXAA, in SMAA's place.
+    pub fxaa: bool,
     /// (Brightness setting − 50) / 100.
     pub brightness: f32,
     pub anisotropy: f32,
@@ -1712,6 +1718,42 @@ impl PostChain {
                 ops,
             );
             self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
+            ops.push(resolve(color, t.resolved));
+        }
+        // FXAA (PPostProcessing::PFXAA::render a20360): the picture with its luminance as alpha (RenderRGBL) into
+        // the effect's own target, then RenderFXAA from that onto the picture; nothing is cleared. Only
+        // LinearClampSampler is set (its state +0x38: min 1, mag 1, clamped); RenderRGBL's ColorBufferState
+        // is not, so Direct3D's default state samples there.
+        if s.fxaa {
+            self.set("fxaa", "InvColorBufferSize", floats(&[1.0 / w as f32, 1.0 / h as f32, 0.0, 0.0]));
+            let linear_clamp =
+                d3d_sampler(&SamplerState { min_filter: 1, wrap: [2; 3], ..default_sampler() }, an);
+            let Some(g) = self.geometry(renderer) else { return };
+            let streams = [("TEXCOORD", g.tri_uv, 0, 8), ("", g.tri_pos, 0, 12)];
+            let mesh = PassMesh { streams: &streams, index: None, count: 3, topology: 4 };
+            let rect = [0.0, 0.0, w as f32, h as f32];
+            for (pass, src, dst, sampler) in [
+                ("RenderRGBL", t.resolved, TargetRef::Target(t.b), SamplerDesc::default()),
+                ("RenderFXAA", t.b, m, linear_clamp),
+            ] {
+                self.draw_sampled(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "phyrefxaa",
+                    pass,
+                    "fxaa",
+                    &[("ColorBuffer", tex(src))],
+                    dst,
+                    None,
+                    rect,
+                    &mesh,
+                    scene,
+                    sampler,
+                    ops,
+                );
+            }
             ops.push(resolve(color, t.resolved));
         }
         // Brightness.

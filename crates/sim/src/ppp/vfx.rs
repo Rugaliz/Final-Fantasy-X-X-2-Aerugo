@@ -506,6 +506,8 @@ pub struct Scene {
     pub event: u32,
     /// The map effect part being run (none for the others).
     pub map_part: Option<u32>,
+    /// The texture variant the magic's script has reached ([ccb9d4]).
+    pub texture_variant: u32,
     /// The screen's shake on the engine's screen, and the frame's shift by it on the remaster's.
     pub shake: [f32; 2],
     pub screen_offset: [f32; 2],
@@ -570,22 +572,20 @@ fn properties(d: &ModelDraw, textured: bool, extended: bool, first_page: u32, s:
     p
 }
 
-/// The alpha scale a model's update sets (the engine keeps it for the frame's later shape fields): 512 for magic
-/// 0x66 / 0x67 on page 0x3400, else 256. (Magics 0x203 and 0x29b also take 512 on page 0 with blend 0x48 for
-/// reference 0xb, by a renderer setting not traced yet: reported.)
+/// The alpha scale a model's update sets (updateVFXRenderData 718610; the engine keeps it for the frame's later shape
+/// fields): 512 for magic 0x66 / 0x67 on page 0x3400, and for magic 0x203 / 0x29b's blend 0x48 on page 0 of
+/// reference 0xb once its script has reached the fifth texture variant ([ccb9d4] = 0x1f); else 256.
 pub fn model_alpha_scale(m: &Space, d: &ModelDraw, s: &Scene) -> f32 {
     let first = d.model.wrapping_add(m.u32(d.model + 4));
     let first_page = m.u32(first + 8) & 0x3fff;
-    if matches!(s.magic, 0x203 | 0x29b) && first_page == 0 && d.blend == 0x48 && d.ref_index == 0xb {
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!(
-                "GAP: magic {:#x}'s alpha scale depends on a renderer setting not traced yet",
-                s.magic
-            );
+    let doubled = match s.magic {
+        0x66 | 0x67 => first_page == 0x3400,
+        0x203 | 0x29b => {
+            first_page == 0 && d.blend == 0x48 && d.ref_index == 0xb && s.texture_variant == 0x1f
         }
-    }
-    if (s.magic == 0x66 || s.magic == 0x67) && first_page == 0x3400 { 512.0 } else { 256.0 }
+        _ => false,
+    };
+    if doubled { 512.0 } else { 256.0 }
 }
 
 /// The magics whose own sorted models are drawn in four bands of depth.
@@ -649,6 +649,13 @@ fn band_segment(seg: &Segment, bands: &[usize], band: usize) -> Segment {
     out
 }
 
+/// A packet's texture file, and whether it was given to a packet without a texture (it repeats then).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacketFile {
+    pub file: std::sync::Arc<str>,
+    pub given: bool,
+}
+
 /// The textures of a model's packets as its entry is made (createVFXRenderDataBuffer): each packet's file (none
 /// for an untextured one and for the frame's); `None` when the entry is not made (a texture is not loaded, or the
 /// remaster leaves the model out), so the model is not drawn.
@@ -657,12 +664,14 @@ pub fn model_files(
     d: &ModelDraw,
     s: &Scene,
     lookup: &super::textures::Lookup,
-) -> Option<Vec<Option<std::sync::Arc<str>>>> {
+) -> Option<Vec<Option<PacketFile>>> {
     let model = d.model;
     let mut left = m.u16(model + 0x10) as i16 as i32;
     let mut packet = model.wrapping_add(m.u32(model + 4));
+    let own_file = |file| PacketFile { file, given: false };
     let find = |t: Texture| lookup.file_of(t, s.map_part);
     let mut files = Vec::new();
+    let mut untextured = Vec::new();
     while left > 0 {
         if files.len() == 0x1d {
             return None;
@@ -681,25 +690,37 @@ pub fn model_files(
             let own = matches!(kind, 2 | 6) && s.magic != 0x122;
             let own = own.then(|| lookup.body_file(packet, t.page)).flatten();
             if own.is_some() {
-                own
+                own.map(own_file)
             } else if t.is_frame_buffer() {
                 None
             } else {
-                Some(find(t)?)
+                Some(own_file(find(t)?))
             }
         } else if kind == 0 && s.map_id == 0x25b0 && m.u16(model + 0x10) == 0x96 {
-            Some(find(Texture { page: 0x271a, format: 0x13, width: 0x80, height: 0x80 })?)
+            Some(own_file(find(Texture { page: 0x271a, format: 0x13, width: 0x80, height: 0x80 })?))
         } else {
+            untextured.push(files.len());
             None
         });
         packet = packet.wrapping_add(0x10 + size * n.max(0) as u32);
         left -= i32::from(n);
     }
-    if lookup.own && matches!(s.magic, 0x18d | 0x207) {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            log::error!("GAP: magic {:#x}'s untextured packets take a texture by name: not ported", s.magic);
-        });
+    // Two magics' own draws give their untextured packets a texture of the magic's: 0x18d the one named
+    // 99999_19_0_0_128_128 when the entry has a texture at all (645400; not loaded: no entry), 0x207's lit
+    // models page 30000's (645450; not loaded: they stay untextured).
+    if lookup.own && !untextured.is_empty() {
+        let named = |page: u32| find(Texture { page, format: 0x13, width: 0x80, height: 0x80 });
+        let textured = untextured.len() < files.len() || d.create & 8 != 0;
+        let given = match s.magic {
+            0x18d if textured => Some(named(99_999)?),
+            0x207 if d.flags & 0x40 != 0 => named(30_000),
+            _ => None,
+        };
+        if let Some(file) = given {
+            for i in untextured {
+                files[i] = Some(PacketFile { file: file.clone(), given: true });
+            }
+        }
     }
     Some(files)
 }
@@ -2134,6 +2155,85 @@ mod tests {
         let mut all = order.clone();
         all.sort();
         assert_eq!(all, (0..40).collect::<Vec<_>>());
+    }
+
+    /// The textures given to untextured packets (magics 0x18d and 0x207), and the alpha scale of 0x203's fifth
+    /// texture variant, on a model of one textured triangle and one untextured quad.
+    #[test]
+    fn given_textures_and_alpha_scale() {
+        let mut bytes = vec![0u8; 0x100];
+        let mut put = |at: usize, v: u32| bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(4, 0x20);
+        put(0x10, 2);
+        put(0x20, 1 << 16 | 2 << 8);
+        put(0x28, 0x3400 | 0x13 << 20 | (7 << 2) << 24);
+        put(0x50, 1 << 16 | 4 << 8);
+        let m = Space {
+            regions: vec![crate::ppp::Region { base: 0x1000, bytes }],
+            faults: std::cell::Cell::new(0),
+        };
+        let mut d = ModelDraw {
+            object: 0,
+            ref_index: 0xb,
+            record: 0,
+            model: 0x1000,
+            flags: 0,
+            blend: 0x48,
+            texture_word: 0,
+            offsets: (0, 0),
+            colour: [128; 4],
+            matrix: IDENTITY,
+            work: 0,
+            work_matrix: None,
+            vertices: 0,
+            second: 0,
+            part_word: 0,
+            create: 0,
+            semi: true,
+            finish: false,
+            fade: None,
+        };
+        let mut s = Scene {
+            screen: IDENTITY,
+            view: IDENTITY,
+            inverse_view: IDENTITY,
+            magic: 0x18d,
+            map_id: 0,
+            event: 0,
+            map_part: None,
+            texture_variant: 0,
+            shake: [0.0; 2],
+            screen_offset: [0.0; 2],
+        };
+        let list = |names: &[&str]| crate::ppp::textures::Lookup {
+            magic_list: crate::ppp::textures::loaded("m", names),
+            magic: Some(0x18d),
+            own: true,
+            ..Default::default()
+        };
+        let own = "13312_19_0_0_128_128.dds.phyre";
+        let given = |files: Option<Vec<Option<PacketFile>>>| files.map(|f| f.into_iter().nth(1).flatten());
+        let l = list(&[own, "99999_19_0_0_128_128.dds.phyre"]);
+        let file = given(model_files(&m, &d, &s, &l)).flatten().expect("a texture");
+        assert!(file.given && file.file.ends_with("99999_19_0_0_128_128.dds.phyre"));
+        // Not loaded: no entry; another magic's stay untextured.
+        assert_eq!(model_files(&m, &d, &s, &list(&[own])), None);
+        s.magic = 0x207;
+        let l = list(&[own, "30000_19_0_0_128_128.dds.phyre"]);
+        assert_eq!(given(model_files(&m, &d, &s, &l)), Some(None));
+        d.flags = 0x40;
+        assert!(given(model_files(&m, &d, &s, &l)).flatten().is_some());
+        assert_eq!(given(model_files(&m, &d, &s, &list(&[own]))), Some(None));
+        // 0x203: page 0, blend 0x48, reference 0xb.
+        s.magic = 0x203;
+        assert_eq!(model_alpha_scale(&m, &d, &s), 256.0);
+        let mut page0 = m.clone();
+        page0.regions[0].bytes[0x28..0x2c].fill(0);
+        assert_eq!(model_alpha_scale(&page0, &d, &s), 256.0);
+        s.texture_variant = 0x1f;
+        assert_eq!(model_alpha_scale(&page0, &d, &s), 512.0);
+        s.texture_variant = 0x3f;
+        assert_eq!(model_alpha_scale(&page0, &d, &s), 256.0);
     }
 
     #[test]
