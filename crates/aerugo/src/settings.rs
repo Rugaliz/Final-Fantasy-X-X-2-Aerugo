@@ -47,7 +47,8 @@ pub struct GraphicsSettings {
     /// The remaster's shadow setting (its `Shadow` value): 1, 2, 3 → shadow maps of 4096, 2048, 1024 texels;
     /// 0 draws none. The high preset's 1 is the default.
     pub shadow: u32,
-    /// Anisotropic filtering, in samples (1 = off; the remaster's high setting is 4).
+    /// Anisotropic filtering, in samples (0 and 1: off). The remaster takes its setting's number, 0 to 4, as the
+    /// samples, so its menu's "1x" to "16x" are 0, 1, 2, 3 and 4 (the high preset's "16x": 4).
     pub anisotropy: u32,
     /// The remaster's SMAA quality (0 off, 1–4).
     pub smaa: u32,
@@ -232,7 +233,7 @@ impl GraphicsSettings {
     /// the colour correction on in each), and Best, High with 16× filtering.
     pub fn with_preset(&self, p: Preset) -> GraphicsSettings {
         let (texture_quality, anisotropy, shadow, msaa, (smaa, fxaa), sharpen, hdao) = match p {
-            Preset::Low => (2, 1, 0, 1, (0, false), false, 0),
+            Preset::Low => (2, 0, 0, 1, (0, false), false, 0),
             Preset::Medium => (1, 2, 3, 2, (0, true), true, 1),
             Preset::High => (0, 4, 1, 8, (4, false), true, 3),
             Preset::Best => (0, 16, 1, 8, (4, false), true, 3),
@@ -334,7 +335,7 @@ impl Settings {
         words[w::SFX] = a.sfx as i32;
         words[w::BRIGHTNESS] = g.brightness as i32;
         words[w::VSYNC] = i32::from(g.present_mode.starts_with("fifo"));
-        words[w::ANISOTROPY] = g.anisotropy.clamp(1, 16).ilog2() as i32;
+        words[w::ANISOTROPY] = g.anisotropy.min(4) as i32;
         words[w::SHADOW] = g.shadow as i32;
         words[w::TEXTURE_QUALITY] = g.texture_quality as i32;
         words[w::MSAA] = if g.msaa > 1 { g.msaa as i32 } else { 0 };
@@ -372,7 +373,9 @@ impl Settings {
             w::SFX => a.sfx = u.min(100),
             w::BRIGHTNESS => g.brightness = u.min(100),
             w::VSYNC => g.present_mode = if v != 0 { "fifo" } else { "immediate" }.into(),
-            w::ANISOTROPY => g.anisotropy = 1 << u.min(4),
+            // (More than the menu's highest stays while the menu keeps its highest.)
+            w::ANISOTROPY if u >= 4 => g.anisotropy = g.anisotropy.max(4),
+            w::ANISOTROPY => g.anisotropy = u,
             w::SHADOW => g.shadow = u.min(3),
             w::TEXTURE_QUALITY => g.texture_quality = u.min(2),
             w::MSAA => g.msaa = u.max(1),
@@ -454,7 +457,7 @@ mod tests {
         s.graphics.fxaa = true;
         s.graphics.texture_quality = 2;
         s.graphics.color_correction = false;
-        s.graphics.anisotropy = 16;
+        s.graphics.anisotropy = 3;
         s.window.fullscreen = true;
         let words = s.esc_words();
         let mut back = Settings::default();
@@ -466,6 +469,28 @@ mod tests {
         assert_eq!(back.graphics, s.graphics);
         assert_eq!(back.window, s.window);
         assert_eq!(back.audio, s.audio);
+        // Filtering past the menu's highest is kept by it.
+        s.graphics.anisotropy = 16;
+        let w = aerugo_sim::escmenu::setting::ANISOTROPY;
+        assert_eq!(s.esc_words()[w], 4);
+        s.set_esc_word(w, 4);
+        assert_eq!(s.graphics.anisotropy, 16);
+        s.set_esc_word(w, 2);
+        assert_eq!(s.graphics.anisotropy, 2);
+    }
+
+    /// The remaster's presets as its settings words 11 to 18 (b7cbb8), through the Esc menu's words.
+    #[test]
+    fn presets_are_the_remasters() {
+        let rows = [
+            (Preset::Low, [0, 0, 2, 0, 1, 0, 0, 0]),
+            (Preset::Medium, [2, 3, 1, 2, 1, 1, 1, 1]),
+            (Preset::High, [4, 1, 0, 8, 1, 5, 1, 3]),
+        ];
+        for (p, words) in rows {
+            let s = Settings { graphics: GraphicsSettings::default().with_preset(p), ..Settings::default() };
+            assert_eq!(s.esc_words()[11..=18], words, "{p:?}");
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {

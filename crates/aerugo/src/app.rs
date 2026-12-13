@@ -240,6 +240,7 @@ impl App {
             if let Some(v) = &mut self.ui.viewer {
                 let resolution = self.ui.settings.window.width << 16 | self.ui.settings.window.height;
                 for (n, value) in v.take_setting_changes() {
+                    log::info!("the Esc menu sets settings word {n} to {value}");
                     self.ui.settings.set_esc_word(n, value);
                 }
                 // A new resolution sizes the window (62bf00; full screen keeps the desktop's).
@@ -251,7 +252,13 @@ impl App {
                     log::warn!("{e:#}");
                 }
                 aerugo_sim::button_icons::set_bindings(&self.ui.settings.game.key_bindings);
-                let modes = self.display_modes.get_or_insert_with(|| self.platform.display_modes()).clone();
+                let mut modes =
+                    self.display_modes.get_or_insert_with(|| self.platform.display_modes()).clone();
+                // (A display that names none, as SDL's offscreen one: the size in use, for the video page's rows
+                // go by their place.)
+                if modes.is_empty() {
+                    modes.push((self.ui.settings.window.width, self.ui.settings.window.height));
+                }
                 v.set_esc_settings(self.ui.settings.esc_words(), modes);
             }
             let settings = &self.ui.settings;
@@ -873,7 +880,7 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
         ui,
         "Texture filtering (anisotropic)",
         &mut g.anisotropy,
-        &[(1, "Off"), (2, "2×"), (4, "4× (the remaster's)"), (8, "8×"), (16, "16×")],
+        &[(0, "Off"), (2, "2×"), (3, "3×"), (4, "4× (the remaster's \"16x\")"), (8, "8×"), (16, "16×")],
     );
     choice(ui, "Anti-aliasing (MSAA)", &mut g.msaa, &[(1, "Off"), (2, "2×"), (4, "4×"), (8, "8×")]);
     // The remaster's one setting for both filters: off, FXAA, SMAA low … ultra.
