@@ -1454,7 +1454,7 @@ pub(super) fn place_frame(place: &[f32; 12]) -> crate::chr::elements::Mat {
 }
 
 /// 889b80: degrees to radians (the x87's double factor), then 88bc20: into [−π, π] (2π steps, as doubles).
-fn radians(deg: f32) -> f32 {
+pub(super) fn radians(deg: f32) -> f32 {
     let mut a = (f64::from(deg) * 0.017_453_292_384_743_69) as f32;
     let pi = f64::from(std::f32::consts::PI);
     let tau = f64::from(std::f32::consts::TAU);
@@ -1805,8 +1805,8 @@ impl Effect {
         for s in b.sparks.iter_mut().filter(|s| s.live) {
             s.alpha = self.space.f32(MOTE_ALPHAS.wrapping_sub(4 * s.left as u32));
         }
-        self.sparks_step(b, None);
-        self.sparks_draw(b, &*h);
+        self.sparks_step(&mut b.sparks, None);
+        self.sparks_draw(&mut b.sparks, &*h);
         h.event_bits & 4 == 0
     }
 
@@ -1840,8 +1840,8 @@ impl Effect {
         for s in b.sparks.iter_mut().filter(|s| s.live) {
             s.alpha = self.space.f32(EMBER_ALPHAS.wrapping_sub(4 * s.left as u32));
         }
-        self.sparks_step(b, None);
-        self.sparks_draw(b, &*h);
+        self.sparks_step(&mut b.sparks, None);
+        self.sparks_draw(&mut b.sparks, &*h);
     }
 
     /// 10001000 over the pool's taking of a free slot (100029f0: live, 60 frames, its shape's first frame, at the
@@ -1925,8 +1925,8 @@ impl Effect {
         for _ in 0..6 {
             self.spark_spawn(b, h, base);
         }
-        self.sparks_step(b, Some(GRAVITY));
-        self.sparks_draw(b, &*h);
+        self.sparks_step(&mut b.sparks, Some(GRAVITY));
+        self.sparks_draw(&mut b.sparks, &*h);
     }
 
     /// 10001000 (10002cf0 / 100024b0): a free spark, when there is one, near `base`.
@@ -1960,8 +1960,8 @@ impl Effect {
 
     /// 10002b70 (10002960): each live spark's frame (its life runs down, its alpha fades, it moves); a spent
     /// spark's shape entry is given back, the others fall.
-    fn sparks_step(&mut self, b: &mut BitParts, gravity: Option<f32>) {
-        for (i, s) in b.sparks.iter_mut().enumerate() {
+    pub(super) fn sparks_step(&mut self, sparks: &mut [Spark], gravity: Option<f32>) {
+        for (i, s) in sparks.iter_mut().enumerate() {
             if !s.live {
                 continue;
             }
@@ -1992,9 +1992,9 @@ impl Effect {
 
     /// 10002d70 (10002570): every live spark drawn: scaled, turned about Z, at its place through the camera
     /// view (the work matrix the same, lifted by 0), its frame stepped.
-    fn sparks_draw(&mut self, b: &mut BitParts, h: &Host) {
+    pub(super) fn sparks_draw(&mut self, sparks: &mut [Spark], h: &Host) {
         let m = &self.space;
-        for (i, s) in b.sparks.iter_mut().enumerate() {
+        for (i, s) in sparks.iter_mut().enumerate() {
             if !s.live {
                 continue;
             }

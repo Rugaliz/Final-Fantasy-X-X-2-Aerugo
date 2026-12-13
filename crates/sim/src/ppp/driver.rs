@@ -63,6 +63,9 @@ pub enum Shape {
     BitParts,
     /// Particle parts on actors' bodies (effects 483 and 499, see [`super::actor_parts`]).
     ActorParts(super::actor_parts::ActorKind),
+    /// Tidus coming to in the sea off Besaid and Sin beside the salvage ship (effects 477 and 481, see
+    /// [`super::event_effects_bsil`]).
+    EventEffect(super::event_effects_bsil::EventKind),
     /// Scan's own driver (magic_0020, see [`super::scan`]).
     Scan,
 }
@@ -94,6 +97,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         499 => (
             Shape::ActorParts(super::actor_parts::ActorKind::LucaDocks),
             Layout { oef2: 0x1000_6880, table: 0x1000_6498, work: BIT_PARTS_WORK, work_size },
+        ),
+        477 => (
+            Shape::EventEffect(super::event_effects_bsil::EventKind::SeaWaking),
+            Layout { oef2: 0x1000_6020, table: 0x1004_9618, work: BIT_PARTS_WORK, work_size },
         ),
         20 => {
             (Shape::Scan, Layout { oef2: 0x1000_5020, table: 0x1006_8d78, work: BIT_PARTS_WORK, work_size })
@@ -343,6 +350,7 @@ pub struct Effect {
     /// Effect 505's state.
     pub bit_parts: Option<Box<super::bit_parts::BitParts>>,
     pub actor_parts: Option<Box<super::actor_parts::ActorParts>>,
+    pub event_effect: Option<super::event_effects_bsil::EventEffect>,
     pub scan: Option<Box<super::scan::Scan>>,
 }
 
@@ -582,7 +590,7 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
-        if matches!(shape, Shape::BitParts | Shape::Scan) {
+        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::EventEffect(_)) {
             space
                 .regions
                 .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
@@ -612,11 +620,14 @@ impl Effect {
         // An ET overlay's groups are bound by its script (0xb1c), an rcef file's at its start (rcefMainInit),
         // not at the load.
         let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_) | Shape::Ego(_));
-        // (An actor-parts file binds its own group, not the OEF2's.)
+        // (An actor-parts file and 0481 bind their own group, not the OEF2's.)
         let group = match shape {
             _ if et_shape => 0,
             Shape::ActorParts(k) => {
                 k.group().unwrap_or_else(|| relocate::oef2_entry(&space, layout.oef2, 8, 0))
+            }
+            Shape::EventEffect(k) => {
+                k.group().unwrap_or_else(|| relocate::oef2_particle(&mut space, layout.oef2, 0))
             }
             _ => relocate::oef2_particle(&mut space, layout.oef2, 0),
         };
@@ -632,8 +643,12 @@ impl Effect {
         // Effect 505: the second pool after the first (its size the group's byte +1 · 0x2000, as the map
         // effects' runtime reads it).
         let second = if et_shape { 0 } else { u32::from(space.u8(group + 1)) << 13 };
-        if shape == Shape::BitParts && second != 0 {
-            let at = layout.work + layout.work_size;
+        if matches!(shape, Shape::BitParts | Shape::EventEffect(_)) && second != 0 {
+            let at = layout.work
+                + match shape {
+                    Shape::EventEffect(k) => k.second_pool(),
+                    _ => layout.work_size,
+                };
             space.regions.push(super::Region { base: at, bytes: vec![0; second as usize] });
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
@@ -651,6 +666,10 @@ impl Effect {
         let bit_parts = super::bit_parts::layout(magic)
             .filter(|_| shape == Shape::BitParts)
             .map(|l| Box::new(super::bit_parts::BitParts::new(l, &space)));
+        let event_effect = match shape {
+            Shape::EventEffect(k) => Some(super::event_effects_bsil::EventEffect::new(k, &space)),
+            _ => None,
+        };
         Some(Effect {
             magic,
             header: dll.overlay_table.unwrap_or(0),
@@ -683,6 +702,7 @@ impl Effect {
                 Shape::LoopingPart
                 | Shape::BitParts
                 | Shape::ActorParts(_)
+                | Shape::EventEffect(_)
                 | Shape::Toolkit(_)
                 | Shape::EtOverlay { .. }
                 | Shape::Rcef(_)
@@ -710,6 +730,7 @@ impl Effect {
             },
             bit_parts,
             actor_parts,
+            event_effect,
             scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
         })
     }
@@ -861,9 +882,10 @@ impl Effect {
             self.bit_parts = Some(b);
         }
         let mut s = Signals::default();
-        // (505's run waits for a ticking frame; 0490's and the actor-parts files' do not.)
-        let gate =
-            self.actor_parts.is_none() && self.bit_parts.as_ref().is_none_or(|b| b.layout.run_ticking_gate);
+        // (505's run waits for a ticking frame; 0490's, the actor-parts files' and the event effects' do not.)
+        let gate = self.actor_parts.is_none()
+            && self.event_effect.is_none()
+            && self.bit_parts.as_ref().is_none_or(|b| b.layout.run_ticking_gate);
         if gate && !h.ticking {
             return s;
         }
@@ -937,6 +959,11 @@ impl Effect {
         if let Some(mut b) = self.bit_parts.take() {
             let s = self.bit_parts_draw(&mut b, h);
             self.bit_parts = Some(b);
+            return s;
+        }
+        if let Some(mut e) = self.event_effect.take() {
+            let s = self.event_effect_draw(&mut e, h);
+            self.event_effect = Some(e);
             return s;
         }
         if let Some(mut a) = self.actor_parts.take() {
