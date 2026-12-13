@@ -1444,8 +1444,8 @@ pub struct FieldState {
     pub kinds: Vec<u8>,
     /// The event's entrance records (the save image says which one the party arrived by).
     pub entrances: Vec<aerugo_formats::script::Entrance>,
-    /// The player's step for next tick (from this tick's push), on the ground plane.
-    player_step: Option<[f32; 2]>,
+    /// The player's step for next tick (from this tick's push), on the ground plane, and the speed behind it.
+    player_step: Option<([f32; 2], f32)>,
 }
 
 impl FieldState {
@@ -1693,20 +1693,20 @@ impl FieldState {
             });
             let is_player = Some(i) == self.controlled;
             let a = &mut self.actors[i];
-            let (vx, vz) = if is_player && !scripted {
+            let (vx, vz, speed) = if is_player && !scripted {
                 match player_push {
-                    Some([dx, dz]) => {
+                    Some(([dx, dz], speed)) => {
                         a.yaw = dz.atan2(dx);
-                        (dx, dz)
+                        (dx, dz, speed)
                     }
-                    None => (0.0, 0.0),
+                    None => (0.0, 0.0, 0.0),
                 }
             } else if a.engine_speed == 0.0 {
-                (0.0, 0.0)
+                (0.0, 0.0, 0.0)
             } else {
                 let v = (f64::from(a.engine_speed) * 0.05 * 30.0 * f64::from(FRAME_TIME)) as f32;
                 let h = f64::from(a.move_heading);
-                ((h.cos() as f32) * v, (h.sin() as f32) * v)
+                ((h.cos() as f32) * v, (h.sin() as f32) * v, a.engine_speed)
             };
             let rise = if is_player && !scripted { 0.0 } else { a.chr_rise };
             let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) else {
@@ -1721,9 +1721,9 @@ impl FieldState {
                 let v = ch.u32(crate::chr::POS + k * 4);
                 ch.set_u32(crate::chr::PREV + k * 4, v);
             }
-            // The body record takes what the actor holds for it: speed (+0x154), facing (+0x158, Ch_SetRot),
-            // heading of travel (+0x168, Ch_SetDirF).
-            ch.set_f32(crate::chr::SPEED, a.engine_speed);
+            // The body record takes what the actor holds for it: speed (+0x154; the player's from its push,
+            // Sg_ControlPlayer), facing (+0x158, Ch_SetRot), heading of travel (+0x168, Ch_SetDirF).
+            ch.set_f32(crate::chr::SPEED, speed);
             ch.set_f32(crate::chr::FACING, a.yaw);
             ch.set_f32(crate::chr::HEADING, a.move_heading);
             ch.set_f32(0x4c, vx);
@@ -1749,6 +1749,9 @@ impl FieldState {
                 crate::chr::height_step(ch, level, top);
                 // The moving draw values (transparency, shade, …), as for every body (833281).
                 crate::battle::bodies::step_values(ch);
+                // Ch_CalcMiddle_Batch (833530): flag 0x200 marks the body the player controls (Sg_GetPlayer); next
+                // frame's collision pass bumps what it walks into.
+                ch.set_flag(9, Some(i) == self.controlled);
             }
             self.actors[i].pos = ch.pos();
         }
@@ -1765,7 +1768,7 @@ impl FieldState {
             let vector = self.control.vector;
             let heading = self.sg.frame(cam, self.user_control, self.control.pushing(), vector, self.map_id);
             if let (Some(push), Some(h)) = (push.filter(|_| self.user_control), heading) {
-                self.player_step = Some([h.cos() * push.step, h.sin() * push.step]);
+                self.player_step = Some(([h.cos() * push.step, h.sin() * push.step], push.speed));
             }
         }
         self.engine_motions(player_speed);
@@ -3490,12 +3493,12 @@ fn body_pass(
             let bottom = if ch.f32(0x51c) == 0.0 { ch.f32(0x6a8) } else { ch.f32(0x10) - ch.f32(0x51c) };
             ch.set_f32(0x520, bottom);
         }
-        // By depth (selection, the first of equals stays).
+        // By depth (83eb30: selection, the last of equals goes first).
         for a in 0..list.len() {
             let mut m = a;
             for b in a..list.len() {
                 let z = |k: usize| chrs[list[k]].as_ref().map_or(0.0, |c| c.f32(0x14));
-                if z(b) < z(m) {
+                if z(b) <= z(m) {
                     m = b;
                 }
             }
@@ -8939,6 +8942,77 @@ mod tests {
     }
 
     use super::*;
+
+    /// A state with a worker of kind 1 for each body, at (x, z).
+    fn bodies(places: &[[f32; 2]]) -> FieldState {
+        let mut g = FieldState::default();
+        g.setup_workers(&vec![1; places.len()]);
+        for (w, [x, z]) in places.iter().enumerate() {
+            let mut ch = crate::chr::Chr::allocate(w as u16 + 1, crate::chr::Block::default());
+            ch.set_f32(0x4e4, 4.0);
+            ch.set_pos([*x, 0.0, *z]);
+            g.chrs.push(Some(ch));
+            let a = g.actor(w);
+            a.model = Some(w as u16 + 1);
+            a.pos = [*x, 0.0, *z];
+        }
+        g
+    }
+
+    /// The body the player walks is marked (833530), and what it walks into is bumped once, until they part; a
+    /// body walking into the player bumps nothing (83d3b0).
+    #[test]
+    fn the_player_bumps_what_it_walks_into() {
+        let mut g = bodies(&[[0.0, 0.0], [9.0, 0.0]]);
+        let mut bumps = |g: &mut FieldState, walk: bool, other: f32| {
+            g.player_step = walk.then_some(([1.9, 0.0], 38.0));
+            g.actor(1).engine_speed = other;
+            g.actor(1).move_heading = std::f32::consts::PI;
+            g.update();
+            std::mem::take(&mut g.bump_signals)
+        };
+        // Not controlled: the other walks into it, and no one is bumped.
+        assert_eq!(bumps(&mut g, false, 38.0), [0usize; 0]);
+        g.controlled = Some(0);
+        // Controlled and standing still.
+        assert_eq!(bumps(&mut g, false, 38.0), [0usize; 0]);
+        assert_eq!(g.chrs[0].as_ref().unwrap().u32(crate::chr::FLAGS) & 0x200, 0x200);
+        assert_eq!(bumps(&mut g, true, 0.0), [1]);
+        assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0], "still touching");
+        g.actor(1).pos[0] += 50.0;
+        assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0]);
+        g.actor(1).pos[0] = g.actor(0).pos[0] + 8.0;
+        assert_eq!(bumps(&mut g, true, 0.0), [1], "parted and met again");
+    }
+
+    /// 0012 places a worker at height 0 and its body at the height it has; both placements ask for the triangle
+    /// again.
+    #[test]
+    fn a_flat_placement_keeps_the_bodys_height() {
+        use aerugo_script::asm::{Op, WorkerSrc, assemble};
+        let w = WorkerSrc {
+            kind: 1,
+            entries: vec![vec![
+                Op(0x2E, Some(30)),
+                Op(0x2E, Some(40)),
+                Op(0x58, Some(0x0012)),
+                Op(0x3C, None),
+            ]],
+            ..Default::default()
+        };
+        let mut vm = Vm::new(Arc::new(Script::parse(&assemble(&[w])).unwrap()));
+        let mut natives = Natives::new(Game::Ffx);
+        register(&mut natives);
+        let mut g = bodies(&[[0.0, 0.0]]);
+        g.workers.list[0].set_u8(crate::workers::BIND, 1);
+        g.workers.list[0].set_u32(crate::workers::CHR, 1);
+        g.place_body(0, [1.0, -20.0, 2.0]);
+        g.chrs[0].as_mut().unwrap().set_u16(0x824, 7);
+        vm.frame(&mut natives.host(&mut g));
+        let ch = g.chrs[0].as_ref().unwrap();
+        assert_eq!((ch.pos(), ch.u16(0x824)), ([30.0, -20.0, 40.0], 0xffff));
+        assert_eq!(g.actors[0].pos, [30.0, -20.0, 40.0]);
+    }
 
     #[test]
     fn a_movie_plays_one_frame_a_tick_and_its_wait_ends_with_it() {
