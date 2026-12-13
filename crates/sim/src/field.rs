@@ -5725,9 +5725,9 @@ impl Event {
         g[..n].copy_from_slice(&save.image[..n]);
         self.tick = save.ticks;
         if let (Some(p), Some(pos)) = (self.state.player, save.position)
-            && let Some(a) = self.state.actors.get_mut(p)
+            && p < self.state.actors.len()
         {
-            a.pos = pos;
+            self.state.place_body(p, pos);
         }
     }
 

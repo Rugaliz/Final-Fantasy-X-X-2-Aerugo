@@ -10,6 +10,7 @@ use super::{Actor, FieldState};
 /// The engine's view of the field while one worker steps.
 struct Bridge<'a> {
     actors: &'a mut Vec<Actor>,
+    chrs: &'a mut [Option<crate::chr::Chr>],
     signals: Vec<u8>,
     once: Vec<u8>,
     /// Where bound map parts go: the binding's kind and id, the facing and the place.
@@ -28,8 +29,12 @@ impl Bridge<'_> {
 }
 
 impl Env for Bridge<'_> {
+    /// 872310 → Ch_SetPos3 (82b480): the previous place too, and the triangle looked up again.
     fn chr_set_pos(&mut self, w: usize, pos: [f32; 3]) {
         self.actor(w).pos = pos;
+        if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
+            ch.set_pos(pos);
+        }
     }
     fn chr_mode(&self, w: usize) -> i8 {
         self.actors.get(w).map_or(0, |a| a.chr_mode as i8)
@@ -93,7 +98,7 @@ impl FieldState {
                      hash (or the previous level's) is 0x1cd6; the hash is not ported"
                 );
             }
-            self.actor(w).pos = [pos[0], pos[1] - 0.1, pos[2]];
+            self.place_body(w, [pos[0], (f64::from(pos[1]) - 0.1) as f32, pos[2]]);
             let wk = &mut self.workers.list[w];
             wk.set_u16(workers::PLACE, wk.u16(workers::PLACE) & 0xfffe);
         }
@@ -165,6 +170,7 @@ impl FieldState {
         self.workers.sys.talk_reach = self.talk_reach;
         let mut bridge = Bridge {
             actors: &mut self.actors,
+            chrs: &mut self.chrs,
             signals: Vec::new(),
             once: Vec::new(),
             binds: Vec::new(),
