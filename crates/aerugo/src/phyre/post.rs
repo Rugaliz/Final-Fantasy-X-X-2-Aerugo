@@ -7,6 +7,10 @@
 //! comes from) and draws one of Phyre's fullscreen geometries. Every copy clears its target first. Between the
 //! glow and the unsharp mask come the effects of the moment: the battle transition's broken screen, the motion
 //! blur, the radial blur, the distortions, the accumulation.
+//!
+//! The manager's render (694f10) also holds a colour-correction pass (phyrecolorcorrection.fx over the map's
+//! "<level>_ColorCorrection" texture), which the game never draws: its switch (+0x123b0) is set to 0 when the
+//! scene is made (6656e0), and only a debug menu nothing opens sets it (698ab0).
 
 use std::collections::HashMap;
 

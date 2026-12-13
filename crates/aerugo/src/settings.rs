@@ -59,9 +59,11 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
-    /// The remaster's texture quality (0 high, 1 medium, 2 low), its colour correction and its FXAA post filter,
-    /// as its Esc menu sets them (kept; Aerugo draws with the high textures, colour correction on, no FXAA).
+    /// The remaster's texture quality (0 high, 1 medium, 2 low) and its FXAA post filter, as its Esc menu sets them
+    /// (kept; Aerugo draws with the high textures and no FXAA).
     pub texture_quality: u32,
+    /// The remaster's colour correction switch. Its Esc menu shows and keeps it, and nothing reads it: the
+    /// remaster never draws the maps' colour correction, whatever it says.
     pub color_correction: bool,
     pub fxaa: bool,
 }
@@ -366,12 +368,8 @@ impl Settings {
                 g.texture_quality = u.min(2);
             }
             w::MSAA => g.msaa = u.max(1),
-            w::COLOR_CORRECTION => {
-                if v == 0 {
-                    log::error!("GAP: colour correction off is kept, not drawn");
-                }
-                g.color_correction = v != 0;
-            }
+            // (Kept only, as in the remaster.)
+            w::COLOR_CORRECTION => g.color_correction = v != 0,
             w::POST_AA => {
                 g.fxaa = v == 1;
                 if v == 1 {
