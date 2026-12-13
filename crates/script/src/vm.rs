@@ -623,9 +623,10 @@ impl Vm {
                 self.main_pass = true;
                 for w in 0..self.workers.len() {
                     if !self.workers[w].ended_entry {
+                        let runs = host.may_run(w);
                         self.run_worker(w, host);
                         // The engine steps the worker after its setup turn too.
-                        if self.workers[w].active && self.workers[w].enabled {
+                        if runs && self.workers[w].active && self.workers[w].enabled {
                             for t in host.worker_ran(w, self.workers[w].level) {
                                 self.engine_signal(w, t);
                             }
@@ -646,8 +647,10 @@ impl Vm {
             Phase::Running => {
                 self.main_pass = true;
                 for w in 0..self.workers.len() {
+                    // (A worker the engine holds still has neither its turn nor its engine step.)
+                    let runs = host.may_run(w);
                     self.run_worker(w, host);
-                    if self.workers[w].active && self.workers[w].enabled {
+                    if runs && self.workers[w].active && self.workers[w].enabled {
                         for t in host.worker_ran(w, self.workers[w].level) {
                             self.engine_signal(w, t);
                         }
@@ -1301,18 +1304,9 @@ impl Vm {
                     _ => RequestMode::WaitEnd,
                 };
                 // Per family: the base opcode, then variants without a refusal, refusing the same entry, and
-                // three gated ones (867230 / 867570 / 8673d0: the control block's callback +0x60 may refuse them;
-                // that callback is not traced, so they follow the same rules: a GAP the first time one runs).
-                if matches!((insn.op.wrapping_sub(0x45)) % 5, 2..=4) && insn.op >= 0x45 {
-                    static GATED: std::sync::Once = std::sync::Once::new();
-                    GATED.call_once(|| {
-                        log::error!(
-                            "GAP: a gated request opcode ({:#x}) ran: its gate (the control block's callback +0x60) \
-                             is not traced",
-                            insn.op
-                        )
-                    });
-                }
+                // three gated ones (867230 / 867570 / 8673d0: refused when the control block's callback +0x60 says
+                // 0). That callback is 86c4c0 in every block (AtelStartCtrl 871190 installs it where the block has
+                // none, and nothing else in the exe writes it), and it answers 1: the gate never refuses.
                 let refuse = match insn.op {
                     0x36..=0x38 => Refuse::SameLevel,
                     o => match (o - 0x45) % 5 {

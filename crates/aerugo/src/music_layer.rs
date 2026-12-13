@@ -225,6 +225,10 @@ impl MusicLayer {
                     self.play(vfs, audio, event, m)
                 }
                 0x28 => self.read(vfs, audio, event, m),
+                // 706bb0 → 709b10 (67a230): every music stopped, each as by 0x26.
+                0x2c => (0..MUSICS as u32).for_each(|m| self.stop(audio, m)),
+                // 7069f0 → 708810 (67a030): every music let go, each as by 0x25.
+                0x2d => (0..MUSICS as u32).for_each(|m| self.free(audio, m)),
                 0x13..=0x2f => {
                     if !self.gaps.contains(&c.id) {
                         self.gaps.push(c.id);

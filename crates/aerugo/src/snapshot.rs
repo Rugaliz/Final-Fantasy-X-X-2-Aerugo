@@ -52,6 +52,7 @@ impl FrameSnapshot {
         // their draw switch is on (Sg_MainLoop with [12fbbb2], Sg_EnableDrawChr, native 400f): off, the scene
         // keeps drawing them as it was last handed them.
         let mut bodies = match battle {
+            _ if event.state.world_undrawn() => BodiesSnapshot::default(),
             Some(b) => BodiesSnapshot::of_battle(event, b),
             None => BodiesSnapshot::of(event),
         };
@@ -226,7 +227,8 @@ impl Layer2dSnapshot {
         Layer2dSnapshot {
             event: image.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
             player: st.player.filter(|&p| st.actors.get(p).is_some_and(|a| a.model.is_some())),
-            prebg_on: event.running_battle().is_none(),
+            // (While a battle is still to come the field stands.)
+            prebg_on: event.battle_state().is_none() && !st.map_away() && !st.world_undrawn(),
             prebg_camera: st.pre_bg.camera(),
             prebg_cropped: pre_bg::cropped(st.map_id, event.map_model.is_some()),
             prebg_bias: st.player.filter(|&p| st.actors.get(p).is_some_and(|a| a.model.is_some())).map(
@@ -305,7 +307,7 @@ impl GeometrySnapshot {
         GeometrySnapshot {
             map_poses: st.keyframes.poses.clone(),
             texture_animations: st.texture_animations.clone(),
-            vfx: st.vfx.clone(),
+            vfx: if st.world_undrawn() { Default::default() } else { st.vfx.clone() },
             magic: aerugo_sim::field::battle_effects::running_magic(st),
             texture_video: st.texture_video_shown.clone(),
         }
@@ -429,7 +431,7 @@ impl SceneSnapshot {
             roll: st.camera.roll,
             screen_offset: st.cam.screen_offset(),
             fog: st.globals.hd_scene.shown,
-            background: st.background,
+            background: if st.world_undrawn() { Some([0.0; 3]) } else { st.background },
             lights: st.lights,
             chr_light: st.globals.chr_light.shader_values(&st.lights),
             scene_glow: st.globals.chr_light.glow,
@@ -453,9 +455,11 @@ impl SceneSnapshot {
             accumulation_captures: st.screen.accumulation_captures,
             accumulation_blend: st.screen.accumulation_blend,
             // The scene hides the groups its mask does not show (the mask the map's draw last applied).
-            hidden_map_groups: !st.map_groups_shown,
+            // (No map at all while the field's is out and the battle's own still to come, nor while the world
+            // is left out of the picture.)
+            hidden_map_groups: if st.map_away() || st.world_undrawn() { !0 } else { !st.map_groups_shown },
             map_alpha_fast: st.chr_globals.map_alpha != 0,
-            sky_off: st.sky_off,
+            sky_off: st.sky_off || st.map_away() || st.world_undrawn(),
             sea_waves: st.sea_waves,
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),
@@ -979,7 +983,8 @@ impl HostView {
             let waiting = event.battle_awaits_command();
             BattleView {
                 battle: b,
-                set_up: event.battle_state().is_some() || event.state.transition_hold > 0,
+                set_up: event.battle_state().is_some()
+                    || event.state.around_battle.read != aerugo_sim::field::battle_tasks::Read::Ready,
                 name: event.battle_name(&b),
                 roster: event.battle_roster(),
                 waiting,

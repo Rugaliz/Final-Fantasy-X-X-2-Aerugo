@@ -1130,8 +1130,8 @@ pub fn waiting(g: &FieldState) -> u8 {
 /// The user control part: a window up with mode bit 1 (choices) is "a choice is up"; unless the script mode word
 /// (+0x1a) is set, byte 1 bit 2 follows it (when byte 1 bit 3 allows; else it is cleared) and when it changes the
 /// control is checked again (UcOff, then UcOn unless blocked when the kept byte 0 had 0x22; byte 0 bit 1 kept);
-/// byte 3 bit 4 = not (control on and byte 1 bit 2 clear). (The block's +0x1ea countdown that clears byte 3 bit 7
-/// is not set by any ported native.)
+/// byte 3 bit 4 = not (control on and byte 1 bit 2 clear). The block's +0x1ea countdown, set as a battle's return
+/// has its bodies back, clears byte 3 bit 7 at its end, and control is checked again then too.
 pub fn status(g: &mut FieldState) {
     let mut active = 0;
     let mut choice_up = false;
@@ -1146,10 +1146,14 @@ pub fn status(g: &mut FieldState) {
     }
     if g.workers.sys.script_mode == 0 {
         use crate::workers::{holds, message, set_flag, state};
+        let back = g.control_wait_step();
         let s = &mut g.workers.sys;
-        if (s.message & message::MESSAGE_UP != 0) != choice_up {
+        let changed = (s.message & message::MESSAGE_UP != 0) != choice_up;
+        if changed {
             let up = choice_up && s.message & message::WINDOWS_HOLD_CONTROL != 0;
             set_flag(&mut s.message, message::MESSAGE_UP, up);
+        }
+        if changed || back {
             g.control_recheck();
         }
         let s = &mut g.workers.sys;
