@@ -376,9 +376,12 @@ pub enum Callback {
     /// "EFFDONE" (861f20, return mode 3): done once the event effect is gone (788bd0 state 0 or 6; the loader's
     /// request 4).
     EffectGone,
+    /// "MAPREG" (861650): after a battle on its own map, the field's read again.
+    MapBack,
+    /// "CHRREG" (861850): the workers' bodies read again and put back in their places.
+    BodiesBack,
     /// "DONE" (861480) and "DONE2" (861510): the last of a battle's end; both bring the background sounds
-    /// back, DONE2 also turns the guide map's display on (919d70(1)) (DONE's other parts — the system block's two
-    /// return bits, the camera block kept, 872b60 — are not ported).
+    /// back, DONE2 also turns the guide map's display on (919d70(1)); DONE lets the workers run again.
     Done,
     Done2,
 }
@@ -446,9 +449,13 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
                 false
             }
         }
+        Callback::MapBack => g.map_back_step(&mut state),
+        Callback::BodiesBack => g.bodies_back_step(&mut state, save),
         Callback::Done | Callback::Done2 => {
             if matches!(task, Callback::Done2) {
                 super::guide_map::set_display(g, true);
+            } else {
+                g.return_done();
             }
             // AtelBGSepFade(0x78, 0x7f, 1).
             let save28 = save.get(0x28).copied().unwrap_or(0);
@@ -510,10 +517,9 @@ fn battle_music_step(g: &mut FieldState, script: &[u8], save: &[u8], state: &mut
             }
             *state = 5;
         }
-        // 5: the loader idle (at once here); 6: SndMusicStandby (886a00: sound command 0x15, the battle theme
-        // made ready by the music layer).
-        5 => *state = 6,
-        6 => {
+        // 5: the loader idle (at once here), and on to 6 in the same call: SndMusicStandby (886a00: sound command
+        // 0x15, the battle theme made ready by the music layer).
+        5 | 6 => {
             g.sound.cmd(0x15, [0; 4]);
             *state = 7;
         }
@@ -580,15 +586,28 @@ fn music_back_step(g: &mut FieldState, state: &mut u32) -> bool {
     false
 }
 
-/// AtelJumpGameOver's (86da10) music: the event's music fades out over 0x78 frames (886af0), the fanfare
-/// is stopped and let go.
+/// AtelJumpGameOver's (86da10) sounds: the event's music and the current one no longer held, the current one (the
+/// battle's) fading out over 0x78 frames, the fanfare stopped and let go, the event's music forgotten, every
+/// sequence sound stopped (886db0); then AtelEventRemove (871890): the sequence sounds 1–0x77 stopped, every music
+/// not fading stopped (0x2c) and let go (0x2d); the event's sound sets forgotten. (SndClearWave does nothing.)
 pub(super) fn game_over(g: &mut FieldState) {
     let s = &mut g.sound;
     if s.music >= 0 {
-        s.fade_out(s.music, 0x78);
+        s.cmd(0x1a, [s.music, 0, 0, 0]);
     }
-    s.stop(FANFARE);
-    s.free(FANFARE);
+    let current = s.music_slot;
+    if current >= 0 {
+        s.cmd(0x1a, [current, 0, 0, 0]);
+        s.fade_out(current, 0x78);
+    }
+    s.stop_fanfare();
+    s.music = -1;
+    s.forget_sets();
+    for n in 1..0x78 {
+        s.stop_sequence(n);
+    }
+    s.cmd(0x2c, [0; 4]);
+    s.cmd(0x2d, [0; 4]);
 }
 
 /// A battle's end asks for its music: the current one fades out; it is stopped and `music` read; it starts.

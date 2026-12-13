@@ -302,8 +302,8 @@ pub fn battle_start(g: &mut FieldState) {
     }
 }
 
-/// The field back after a battle (AtelEventSetupGuideMap2 8615b0; after a battle on its own map MAPREG 861650,
-/// whose read of the field's map makes the guide object again): the kept page (Yn_GuideMapSetMapNo), then the
+/// The field back after a battle (AtelEventSetupGuideMap2 8615b0; after a battle on its own map MAPREG 861650, once
+/// its read of the field's map made the guide object again, `map_set_up`): the kept page (Yn_GuideMapSetMapNo), then the
 /// farthest camera distance back (919a40 → 91cce0).
 /// `map_read_again`: the field's map package, when its map was.
 pub fn battle_map_back(g: &mut FieldState, map_read_again: Option<Option<&[u8]>>) {

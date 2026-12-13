@@ -768,7 +768,7 @@ pub(super) fn register_chr(n: &mut Natives<FieldState>) {
 
 /// Let attachment slot `k` of worker `w` go: the attached body is freed; for bind id 7 the body's part 1
 /// shows again when slot 0 goes.
-fn detach(g: &mut FieldState, w: usize, k: usize) {
+pub(super) fn detach(g: &mut FieldState, w: usize, k: usize) {
     if g.attachments.len() <= w {
         g.attachments.resize(w + 1, [None, None]);
     }
@@ -873,6 +873,24 @@ fn unbind(g: &mut FieldState, w: usize, dispose: bool) {
     g.sync_bind(w);
 }
 
+/// Ch_MotionSetLow2 (8373e0) on worker `w`'s body: a motion over the frames given.
+pub(super) fn play_frames(g: &mut FieldState, w: usize, motion: i32, loops: i16, start: i32, end: i32) {
+    let Some(model) = g.actors.get(w).and_then(|a| a.model) else { return };
+    let relations = g.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
+    let groups = &g.motion_groups;
+    let started = g.actors[w]
+        .player
+        .as_mut()
+        .is_some_and(|p| p.play_range(groups, model, relations, motion, loops, start, end, false, false));
+    if started {
+        g.actors[w].motion = Some(motion);
+        if let Some(ch) = chr_of(g, w) {
+            ch.set_u8(0x736, 1);
+            ch.set_u8(0x738, 1);
+        }
+    }
+}
+
 /// A motion over a frame range (the motion range natives): `mode` 0 takes the frames from the record's frame table
 /// and lengthens the end by one, 1 takes them as given, 2 lengthens the end; `other`: the worker comes first.
 fn motion_range(g: &mut FieldState, c: &mut NativeCall, mode: u8, other: bool) {
@@ -929,6 +947,58 @@ fn motion_range(g: &mut FieldState, c: &mut NativeCall, mode: u8, other: bool) {
     }
 }
 
+/// A body of `model` hung on worker `w`'s body in its attachment slot `k` at a mount point (872190 and the engine's
+/// attach: 0006, and the return from a battle).
+pub(super) fn hold_body(g: &mut FieldState, w: usize, k: usize, model: u16, mount: i32) {
+    // The body: its resident motions read (836870(model, 0)); model 3 hides part 1 and shows part
+    // 2, model 7 shows part 1, models 0x10a0 and 0x1075 set every part's alpha to 1.0.
+    let mut ch = g.allocate_body(model);
+    g.read_motion_file((0, 0, model));
+    let (mut parts_hidden, mut parts_alpha) = (Vec::new(), None);
+    match model {
+        3 => parts_hidden = vec![false, true, false],
+        7 => parts_hidden = vec![false, false],
+        0x10a0 | 0x1075 => parts_alpha = Some(1.0),
+        _ => {}
+    }
+    ch.set_u8(0x184, 0xf);
+    let wk = &g.workers.list[w];
+    let (bind_id, flags) = (wk.u16(workers::BIND_ID), wk.u32(0xb08 + k as u32 * 4));
+    if bind_id == 7 && k == 0 {
+        let a = g.actor(w);
+        if a.parts_hidden.len() < 2 {
+            a.parts_hidden.resize(2, false);
+        }
+        a.parts_hidden[1] = true;
+    }
+    let parent_tag = chr_of(g, w).map_or(-1, |p| p.i32(0x190));
+    ch.set_u32(crate::chr::PARENT, w as u32 + 1);
+    ch.set_i32(0x1b8, parent_tag);
+    ch.set_i32(0x1a0, mount);
+    ch.set_u8(crate::chr::HEIGHT_MODE, 0);
+    // The body off the walk mesh (bit 0x80), ground normal (0, −1, 0), no walk-mesh shade.
+    ch.set_f32(0x7c, 0.0);
+    ch.set_f32(0x80, -1.0);
+    ch.set_f32(0x84, 0.0);
+    let f = ch.u32(crate::chr::FLAGS);
+    ch.set_u32(crate::chr::FLAGS, (f | 0x80) & !0x40000);
+    ch.set_u8(0x183, 0);
+    let f = ch.u32(crate::chr::FLAGS);
+    ch.set_u32(crate::chr::FLAGS, f & !(1 << 11) | (flags & 1) << 11);
+    let f2 = ch.u32(crate::chr::FLAGS2);
+    ch.set_u32(crate::chr::FLAGS2, f2 & !8 | (flags >> 1 & 1) << 3);
+    if g.attachments.len() <= w {
+        g.attachments.resize(w + 1, [None, None]);
+    }
+    g.attachments[w][k] =
+        Some(super::Attachment { model, chr: ch, hidden: false, parts_hidden, parts_alpha });
+    let wk = &mut g.workers.list[w];
+    wk.set_u32(0xaf4 + k as u32 * 4, 1);
+    wk.set_i32(0xafc + k as u32 * 4, mount);
+    wk.set_u16(0xb14, wk.u16(0xb14) | 1 << k);
+    wk.set_u16(0xb04 + k as u32 * 2, model);
+}
+
 pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     // 0006(slot, model, mount): attach a body of a model to the worker's body at a mount point (slot 0/1; the old
     // one goes first); returns 1 (0 without a body or model).
@@ -943,58 +1013,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
             if chr_of(g, c.worker).is_none() || model == 0 {
                 return Value::Int(0);
             }
-            // The body: its resident motions read (836870(model, 0)); model 3 hides part 1 and shows part
-            // 2, model 7 shows part 1, models 0x10a0 and 0x1075 set every part's alpha to 1.0.
-            let mut ch = g.allocate_body(model as u16);
-            g.read_motion_file((0, 0, model as u16));
-            let (mut parts_hidden, mut parts_alpha) = (Vec::new(), None);
-            match model {
-                3 => parts_hidden = vec![false, true, false],
-                7 => parts_hidden = vec![false, false],
-                0x10a0 | 0x1075 => parts_alpha = Some(1.0),
-                _ => {}
-            }
-            ch.set_u8(0x184, 0xf);
-            let wk = &g.workers.list[c.worker];
-            let (bind_id, flags) = (wk.u16(workers::BIND_ID), wk.u32(0xb08 + k as u32 * 4));
-            if bind_id == 7 && slot == 0 {
-                let a = g.actor(c.worker);
-                if a.parts_hidden.len() < 2 {
-                    a.parts_hidden.resize(2, false);
-                }
-                a.parts_hidden[1] = true;
-            }
-            let parent_tag = chr_of(g, c.worker).map_or(-1, |p| p.i32(0x190));
-            ch.set_u32(crate::chr::PARENT, c.worker as u32 + 1);
-            ch.set_i32(0x1b8, parent_tag);
-            ch.set_i32(0x1a0, mount);
-            ch.set_u8(crate::chr::HEIGHT_MODE, 0);
-            // The body off the walk mesh (bit 0x80), ground normal (0, −1, 0), no walk-mesh shade.
-            ch.set_f32(0x7c, 0.0);
-            ch.set_f32(0x80, -1.0);
-            ch.set_f32(0x84, 0.0);
-            let f = ch.u32(crate::chr::FLAGS);
-            ch.set_u32(crate::chr::FLAGS, (f | 0x80) & !0x40000);
-            ch.set_u8(0x183, 0);
-            let f = ch.u32(crate::chr::FLAGS);
-            ch.set_u32(crate::chr::FLAGS, f & !(1 << 11) | (flags & 1) << 11);
-            let f2 = ch.u32(crate::chr::FLAGS2);
-            ch.set_u32(crate::chr::FLAGS2, f2 & !8 | (flags >> 1 & 1) << 3);
-            if g.attachments.len() <= c.worker {
-                g.attachments.resize(c.worker + 1, [None, None]);
-            }
-            g.attachments[c.worker][k] = Some(super::Attachment {
-                model: model as u16,
-                chr: ch,
-                hidden: false,
-                parts_hidden,
-                parts_alpha,
-            });
-            let wk = &mut g.workers.list[c.worker];
-            wk.set_u32(0xaf4 + k as u32 * 4, 1);
-            wk.set_i32(0xafc + k as u32 * 4, mount);
-            wk.set_u16(0xb14, wk.u16(0xb14) | 1 << k);
-            wk.set_i16(0xb04 + k as u32 * 2, model as i16);
+            hold_body(g, c.worker, k, model as u16, mount);
             Value::Int(1)
         }),
     );

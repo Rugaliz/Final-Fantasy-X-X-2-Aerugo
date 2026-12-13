@@ -179,6 +179,49 @@ impl MapEffects {
 /// set), u16 part, then the position).
 const SLOTS: u32 = 0xb18;
 
+/// The ids of the effects in a worker's slots.
+pub(super) fn bound_effects(w: &crate::workers::Worker) -> Vec<u16> {
+    (0..4).map(|k| w.u16(SLOTS + k * 0x10) & 0x7fff).filter(|&id| id != 0).collect()
+}
+
+/// pppFpResetStick on the effects in the worker's slots: bound to nothing.
+pub(super) fn unstick(g: &mut FieldState, worker: usize) {
+    for id in bound_effects(&g.workers.list[worker]) {
+        if let Some(e) = g.map_effects.first(i32::from(id)) {
+            e.flags &= !0xf;
+            (e.bind_target, e.bind_element) = (0, 0);
+        }
+    }
+}
+
+/// AtelRecoverFPFromBattle (86e4c0), for kind 1: the effects in its slots bound again (one bound to another kind
+/// of thing ends it), with the place set on them.
+pub(super) fn stick_again(g: &mut FieldState, worker: usize) {
+    if g.workers.list[worker].kind != 1 {
+        return;
+    }
+    for k in 0..4 {
+        let w = &g.workers.list[worker];
+        let a = SLOTS + k * 0x10;
+        let (id, part) = (w.u16(a), w.i16(a + 2));
+        if id & 0x7fff == 0 {
+            continue;
+        }
+        if !matches!(w.bind(), 1 | 4 | 5) {
+            return;
+        }
+        let place = [w.f32(a + 4), w.f32(a + 8), w.f32(a + 0xc)];
+        let number = i32::from(id & 0x7fff);
+        stick(g, worker, number, i32::from(part));
+        if id & 0x8000 != 0
+            && let Some(e) = g.map_effects.first(number)
+        {
+            e.stick = IDENTITY;
+            e.stick[12..15].copy_from_slice(&place);
+        }
+    }
+}
+
 /// The worker (kind 1 only) takes the first free slot (id | effect, part), then the effect's second record
 /// is bound by the worker's bind kind: 1 with a live body → flags |= 1, +4 the body (its worker), +8 the part
 ///; 4 → flags |= 2, +4 the part, +8 = 0; 5 → flags |= 8.
@@ -191,7 +234,12 @@ fn bind_effect(g: &mut FieldState, worker: usize, id: i32, part: i32) {
     let a = SLOTS + k * 0x10;
     w.set_u16(a, w.u16(a) | id as u16);
     w.set_i16(a + 2, part as i16);
-    let bind = w.bind();
+    stick(g, worker, id, part);
+}
+
+/// The effect's second record bound by the worker's bind kind (pppFpSetStickChr / Map / MapDObj).
+fn stick(g: &mut FieldState, worker: usize, id: i32, part: i32) {
+    let bind = g.workers.list[worker].bind();
     let live = g.chrs.get(worker).is_some_and(Option::is_some);
     let Some(e) = g.map_effects.first(id) else { return };
     match bind {

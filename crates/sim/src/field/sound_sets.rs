@@ -138,6 +138,14 @@ impl SoundState {
         self.groups = 0;
     }
 
+    /// SndSepClearAll(−1) with the event's sets forgotten (DAT 1325b78 and 1326bdc 0): no sequence sound stays.
+    pub(super) fn forget_sets(&mut self) {
+        self.kept.clear();
+        self.kept_list.clear();
+        self.cmd(0x37, [0; 4]);
+        self.groups = 0;
+    }
+
     /// 8658d0: the event's background sounds start, at its start, or after a battle those with flag 4.
     pub(super) fn start_background(&mut self, script: &[u8], save28: u8, event_starts: bool) {
         for (sound, flags) in background(script) {

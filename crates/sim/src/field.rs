@@ -17,6 +17,7 @@ use aerugo_vfs::{Language, Vfs};
 pub mod albhed_read;
 pub mod autosave;
 pub mod battle_effects;
+pub mod battle_tasks;
 pub mod blitz_shot;
 pub mod cam_natives;
 pub mod chr_cache;
@@ -1409,6 +1410,8 @@ pub struct FieldState {
     /// The transition started for the battle to come, and the frames its picture may still take.
     pub transition: Option<Transition>,
     pub transition_hold: u8,
+    /// The battle to come with its records made, and system_01 (read step 7 to step 10).
+    pub battle_read: Option<(Box<crate::battle::Battle>, crate::battle::ChunkFile)>,
     /// The running battle once the host has read its files ([`Event::set_up_battle`]).
     pub battle_state: Option<Box<crate::battle::Battle>>,
     /// The summons' effect variant (DAT 1330830: native c05d sets it; 79d2f0 reads it through 887d00).
@@ -1424,6 +1427,8 @@ pub struct FieldState {
     /// The map the running battle is fought on when it is not the field's (its model and 2D layers), read at
     /// the battle's set-up (MsBattleExe's step 8: the battle map load).
     pub battle_map: Option<(String, Option<String>)>,
+    /// What the field does around the battle: its read's wait, the bodies kept, the return.
+    pub around_battle: battle_tasks::AroundBattle,
     /// The callback queue's group 0 (each task with its state word).
     pub callbacks: std::collections::VecDeque<(sound::Callback, u32)>,
     /// The battle's return mode as its end keeps it for the tasks and the results screen (DAT 1326b4c), whether
@@ -2947,7 +2952,6 @@ pub fn event_map_number(script: &[u8]) -> Option<u16> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transition {
     pub effect: u32,
-    pub sound: u32,
     pub id: u32,
 }
 
@@ -3285,6 +3289,14 @@ impl FieldState {
             if c.u8(2) != 0 {
                 c.set_u16(0x824, 0xffff);
             }
+        }
+    }
+
+    /// AtelRecoverPreBgPage (873cc0): the pages last asked for, applied again.
+    fn pages_again(&mut self) {
+        for kind in [1, 2] {
+            self.page_switch.0 = kind;
+            self.apply_page_switch();
         }
     }
 
@@ -3979,10 +3991,8 @@ impl Event {
         if let Some(pos) = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos) {
             self.state.player_prev = self.state.player_start.unwrap_or(pos);
         }
-        // A battle starts at the start of the next frame and holds the field's scripts until the host ends it
-        // (the battle's own scripts run meanwhile). In the original the battle's read waits at step 4 while the
-        // field's task queue has work (875180: DAT 1327f50, group 0; 8750b0 runs one step a frame from 867740, after
-        // a block's workers): those frames of the field are not ported (reported at each battle's start).
+        // A battle starts at the start of the next frame; the field goes on, its workers held, while the battle's
+        // read waits for its task queue (battle_tasks.rs), and stands still while the battle runs.
         // A menu that closed (8a9ca0's end, AtelRecoverFromMenuCallback): the field state byte 6.
         if self.state.menu_was_open && self.state.menu.is_none() {
             self.state.menu_was_open = false;
@@ -4013,22 +4023,22 @@ impl Event {
             self.state.distortion.render();
             return;
         }
+        // The battle's step comes first in the frame (790c10), then the event's.
         if let Some((_, started)) = &mut self.state.battle {
-            if !*started {
-                self.state.battle_scripted = self.state.battle.is_some_and(|(b, _)| b.scripted);
-                self.state.battle_start_field_side(&self.vm.memory.global[0]);
-                log::error!(
-                    "GAP: battle start: the field's frames while the battle's read waits for the task queue (step 4, \
-                     875180) are not ported"
-                );
-                self.battle_transition();
-            }
-            let Some((_, started)) = &mut self.state.battle else { return };
             *started = true;
-            // (The battle's set-up takes the message module's battle area: TOInitBtlWindow.)
-            if self.state.battle_state.is_some() {
-                self.state.enter_battle_messages();
+            if self.state.battle_state.is_none()
+                && self.battle_read_step()
+                && self.sets_up_battles
+                && let Some(vfs) = self.state.vfs.clone()
+                && let Err(e) = self.set_up_battle(&vfs)
+            {
+                log::error!("GAP: battle set-up failed: {e}");
             }
+        }
+        // (A battle that ends in its step leaves the rest of the frame to the field.)
+        let mut battle_ended = false;
+        if self.state.battle.is_some() && self.state.battle_state.is_some() {
+            self.state.battle_texts_in();
             // The magic module stopped last frame was unloaded at that frame's end (9dac60).
             if let Some(battle) = self.state.battle_state.as_mut() {
                 if battle.magic_kept {
@@ -4269,6 +4279,7 @@ impl Event {
                 crate::battle::effects::event_effect_process(battle);
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
             }
+            battle_ended = self.battle_finished().is_some();
             // The field natives the battle's scripts called on the stage's map.
             let calls = self
                 .state
@@ -4284,14 +4295,19 @@ impl Event {
                 }
                 self.state.battle_field_call(call);
             }
+            if battle_ended {
+                // (The camera is the field's again: its frame step comes with the field's part of the frame.)
+                if let Some(battle) = self.state.battle_state.as_mut() {
+                    std::mem::swap(&mut battle.cam, &mut self.state.cam);
+                }
+                self.finish_battle();
+            }
+        }
+        if self.state.battle.is_some() && self.state.battle_state.is_some() {
             let story =
                 self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
             film::frame(&mut self.state, story);
             self.state.screen.frame();
-            // The battle is still to come: the transition's frames over the field.
-            if self.state.battle_state.is_none() {
-                effects::frame_after_scripts(&mut self.state);
-            }
             // The message windows the scripts asked for; then the message module's frame.
             let calls = self
                 .state
@@ -4338,11 +4354,6 @@ impl Event {
                     crate::battle::menu::info_line::help_draw_step(battle, help_shown);
                 }
             }
-            if self.state.battle_state.is_none() {
-                effects::frame_draw(&mut self.state);
-                let held = self.state.transition_hold.saturating_sub(1);
-                self.state.transition_hold = if self.state.et.broken_screen.active { 0 } else { held };
-            }
             battle_effects::frame_draw(&mut self.state);
             // What the battle's scripts asked of the voice layer, and the voice's clock.
             let requests = self
@@ -4362,7 +4373,9 @@ impl Event {
             return;
         }
         // Triangle's request from the frame before (820750 → TOMenuOpen(0)): the menu opens if its gate lets it.
-        if std::mem::take(&mut self.state.main_menu_asked)
+        // (None of the main loop's menus in the frame a battle ends in: it comes after them.)
+        if !battle_ended
+            && std::mem::take(&mut self.state.main_menu_asked)
             && self.state.menu.is_none()
             && self.main_menu_may_open()
         {
@@ -4385,7 +4398,7 @@ impl Event {
             return;
         }
         // A requested menu opens at the start of the next frame and holds the scripts until the host closes it.
-        if let Some(m) = &mut self.state.menu {
+        if let Some(m) = self.state.menu.as_mut().filter(|_| !battle_ended) {
             if !m.open {
                 m.open = true;
                 self.state.menu_result = 0;
@@ -4503,7 +4516,7 @@ impl Event {
         }
         // After the workers the callback queue's head takes its step (867740).
         sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
-        // After the workers the windows' states follow their frames; then the message module's frame.
+        // After the block the windows' states follow their frames; then the message module's frame.
         msg_to::status(&mut self.state);
         let held = held_word(&self.state);
         msg_to::step(&mut self.state, held, &self.vm.memory.global[0]);
@@ -4566,6 +4579,9 @@ impl Event {
         water::update_status(&mut self.state, &mut self.vm.memory.global[0]);
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
+        // (The breaking screen of a battle's transition has its picture of the field.)
+        let held = self.state.transition_hold.saturating_sub(1);
+        self.state.transition_hold = if self.state.et.broken_screen.active { 0 } else { held };
         self.state.point_lights.flicker(1.0 / 30.0);
         let three_d = !pre_bg::cropped(self.state.map_id, self.map_model.is_some());
         guide_map::frame(&mut self.state, &mut self.vm.memory.global[0], three_d);
@@ -4580,14 +4596,6 @@ impl Event {
         if let Some(next) = map_change::frame(&mut self.state, &self.vm.memory.global[0]) {
             self.state.next_loading_screen = next.loading_screen;
             self.state.jump = Some((next.map, next.entrance));
-        }
-        if self.sets_up_battles
-            && self.running_battle().is_some()
-            && self.state.battle_state.is_none()
-            && let Some(vfs) = self.state.vfs.clone()
-            && let Err(e) = self.set_up_battle(&vfs)
-        {
-            log::error!("GAP: battle set-up failed: {e}");
         }
         // The main loop's menu request at its frame's end (820750), then PhyreScene's update runs the pause
         // (8ab340).
@@ -4613,11 +4621,14 @@ impl Event {
     /// Random encounters: the player's walk this tick, when the area allows them (save image byte 0x13 bits 1–2,
     /// the area id at 4 or the one scripts set, the group at 0x10).
     fn walk_encounters(&mut self, before: Option<[f32; 3]>) {
+        use crate::workers::holds;
         let s = &mut self.state;
         let image = &self.vm.memory.global[0];
         if s.battle.is_some()
             || s.encounters_off
             || !s.user_control
+            // (871bc0: none while a system window, a battle's set-up or its return holds the block.)
+            || s.workers.sys.holds & (holds::BATTLE_END | holds::SYSTEM_WINDOW | holds::BATTLE_MUSIC) != 0
             || image.len() < 0x14
             || image[0x13] & 6 == 0
         {
@@ -4662,13 +4673,57 @@ impl Event {
         format!("{area}_{:02}", b.formation_id)
     }
 
-    /// Read the running battle's files and set up its records (MsBattleExe's read steps up to the battle's
-    /// scripts). Once per battle.
+    /// Set the running battle up (read step 10 on: its scripts, then its reads at once), with what of the steps
+    /// before is still to do (a host's own set-up). Once per battle.
     pub fn set_up_battle(&mut self, vfs: &Vfs) -> Result<(), String> {
-        let Some(b) = self.running_battle() else { return Ok(()) };
-        if self.state.battle_state.is_some() || self.state.transition_hold > 0 {
+        if self.running_battle().is_none()
+            || self.state.battle_state.is_some()
+            || self.state.transition_hold > 0
+        {
             return Ok(());
         }
+        if self.state.battle_read.is_none() {
+            self.battle_records(vfs)?;
+            self.state.load_battle_map();
+        }
+        let Some((mut battle, system)) = self.state.battle_read.take() else { return Ok(()) };
+        // The machine over system_01 and the battle's file; its set-up pass, then the entries the read steps ask
+        // for (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).
+        let mut scripts = crate::battle::scripts::BattleScripts::new(system);
+        scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
+        battle.request_tables = Some(crate::battle::scripts::request_tables(&scripts));
+        battle.summon_variant = self.state.summon_variant;
+        crate::battle::scripts::bind_slots(&scripts, &mut battle);
+        battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
+        std::mem::swap(&mut battle.cam, &mut self.state.cam);
+        crate::battle::scripts::chr_init_cameras(&scripts, &mut battle);
+        let globals = &mut self.vm.memory.global;
+        crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
+        if self.state.battle_map.is_some() {
+            self.state.battle_map_setup(&mut battle.field_calls);
+        }
+        // Its transition's bind; a boss's (above water) holds the battle's start for its 90 frames since it began.
+        if let Some(t) = self.state.transition.take() {
+            battle.globals.encounter_effect = t.id;
+            if t.effect == 1 {
+                let gone = self.state.around_battle.frames.saturating_sub(1).min(0x59) as u8;
+                battle.globals.start_wait = 0x5a - gone;
+            }
+        }
+        self.battle_read_steps(&mut scripts, &mut battle);
+        std::mem::swap(&mut battle.cam, &mut self.state.cam);
+        // op_ovl_effect_init (7fcdd0): every effect sequence cued so far stopped and forgotten.
+        sound::effect_banks_free(&mut self.state, 0xffff);
+        self.state.et.battle_effect_init();
+        self.state.battle_state = Some(battle);
+        self.state.battle_scripts = Some(Box::new(scripts));
+        self.state.around_battle.read = battle_tasks::Read::None;
+        Ok(())
+    }
+
+    /// Read step 7 (783e20) with the battle's files in: the battle's records, and the event let go for it.
+    fn battle_records(&mut self, vfs: &Vfs) -> Result<(), String> {
+        let b = self.running_battle().ok_or("no battle")?;
         let encounters = self.state.encounters.clone().ok_or("no encounter table")?;
         let tables = self.state.battle_tables.clone().ok_or("the battle kernel tables are not loaded")?;
         let files = FileTable::load(vfs).ok_or("no battle file table")?;
@@ -4688,8 +4743,6 @@ impl Event {
                 None
             }
         });
-        // (The battle's map is in before its set-up places anyone on it.)
-        let battle_map_in = self.state.load_battle_map();
         self.state.engine.id_set = 1;
         let inputs = crate::battle::setup::Inputs { vfs, files: &files, tables: &tables };
         let save = &mut self.vm.memory.global[0];
@@ -4701,39 +4754,21 @@ impl Event {
         battle.encounters = self.state.encounters.clone();
         battle.item_tables = self.state.items.clone();
         (battle.magic_stop_count, battle.magic_coin) = (self.state.magic.stop_count, self.state.magic.coin);
-        // system_01 (battle file 1) and the machine; its set-up pass, then the entries the read steps ask for
-        // (0x18 at step 10, 0x75 at 0xc, 0x76 at 0xf, 0x7c as the battle starts).
+        // system_01 (battle file 1).
         let path = files.path(crate::battle::BATTLE_SET, 1).ok_or("system_01 is not in the file table")?;
         let system = vfs.read(&path).map_err(|e| format!("{path}: {e}"))?;
         let system = crate::battle::ChunkFile::parse(system).ok_or("system_01 is not a chunk file")?;
-        let mut scripts = crate::battle::scripts::BattleScripts::new(system);
-        scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
-        battle.request_tables = Some(crate::battle::scripts::request_tables(&scripts));
-        battle.summon_variant = self.state.summon_variant;
-        crate::battle::scripts::bind_slots(&scripts, &mut battle);
-        battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
-        std::mem::swap(&mut battle.cam, &mut self.state.cam);
-        crate::battle::scripts::chr_init_cameras(&scripts, &mut battle);
-        let globals = &mut self.vm.memory.global;
-        crate::battle::scripts::run_frame(&mut scripts, &mut battle, globals);
-        if battle_map_in {
-            self.state.battle_map_setup(&mut battle.field_calls);
+        // The field's bodies the battle takes over, then the event let go (7824e0, 865dc0).
+        {
+            use crate::battle::records::{self as r, Fields};
+            let slots: Vec<Option<u32>> = (0..r::FULL_SLOTS)
+                .map(|s| battle.records.get(s))
+                .map(|rec| (rec.u8_at(r::IN_BATTLE) != 0).then(|| rec.u32_at(r::MODEL)))
+                .collect();
+            self.state.bodies_to_battle(&slots);
         }
-        // Its sound and its bind; a boss's (above water) holds the battle's start for its 90 frames.
-        if let Some(t) = self.state.transition.take() {
-            crate::battle::sounds::reg_play_on(&mut battle, 0xff, t.sound);
-            battle.globals.encounter_effect = t.id;
-            if t.effect == 1 {
-                battle.globals.start_wait = 0x5a;
-            }
-        }
-        self.battle_read_steps(&mut scripts, &mut battle);
-        std::mem::swap(&mut battle.cam, &mut self.state.cam);
-        // op_ovl_effect_init (7fcdd0): every effect sequence cued so far stopped and forgotten.
-        sound::effect_banks_free(&mut self.state, 0xffff);
-        self.state.et.battle_effect_init();
-        self.state.battle_state = Some(Box::new(battle));
-        self.state.battle_scripts = Some(Box::new(scripts));
+        self.state.event_removed_for_battle();
+        self.state.battle_read = Some((Box::new(battle), system));
         Ok(())
     }
 
@@ -4749,7 +4784,16 @@ impl Event {
         let file = self.state.et.ffx;
         self.state.et.unit_from_file(file, 0, effect + 8, id, None);
         log::debug!("battle transition {effect} (flag {})", self.state.battle_flag);
-        self.state.transition = Some(Transition { effect, sound, id });
+        // (MsRegSEplay2(0xff, …): on no record, so in the middle at full volume.)
+        if sound != 0 {
+            let play = crate::battle::sounds::SoundCall::Play {
+                sound: (sound | 0x8000_0000) as i32,
+                pan: 0x3f,
+                volume: 0x7f,
+            };
+            sound::battle_sound(&mut self.state, play);
+        }
+        self.state.transition = Some(Transition { effect, id });
         self.state.transition_hold = if matches!(effect, 0 | 2) { 8 } else { 0 };
     }
 
@@ -5234,6 +5278,11 @@ impl Event {
 
     /// End the running battle (won); scripts go on with the next tick.
     pub fn finish_battle(&mut self) {
+        if self.state.battle.is_none() {
+            return;
+        }
+        // (MsBtlBridgeBtl2Event, as the battle is let go.)
+        self.state.bodies_from_battle();
         // A battle the host ends before its own end (the stand-in window's skip) returns as a won one (2), so
         // the field's side of the end still runs. One that never started has nothing to return from.
         let started = self.state.battle.is_some_and(|(_, started)| started);
@@ -5261,7 +5310,13 @@ impl Event {
             (self.state.windows, self.state.messages) = *event;
         }
         self.state.battle_scripts = None;
-        self.state.battle_map = None;
+        self.state.battle_read = None;
+        // (Its own map stays until the return reads the field's: MAPREG.)
+        if !self.state.around_battle.map_again {
+            self.state.battle_map = None;
+        }
+        self.state.around_battle.read = battle_tasks::Read::None;
+        self.state.transition = None;
         self.state.engine.id_set = 0;
         self.state.encounter_counters = Default::default();
     }
@@ -5722,11 +5777,14 @@ impl Event {
             };
             let earned = self.state.battle_earned.take().unwrap_or_default();
             let image = &mut self.vm.memory.global[0];
-            let results = crate::results::Results::open(earned, opening, self.state.battle_mode_copy, image);
+            let mut results =
+                crate::results::Results::open(earned, opening, self.state.battle_mode_copy, image);
+            results.returning = self.state.around_battle.returning;
             self.state.results = Some(Box::new(results));
         }
         let image = &mut self.vm.memory.global[0];
         let Some(results) = self.state.results.as_mut() else { return };
+        results.returning = self.state.around_battle.returning;
         for ask in results.step(&tables, image, (held, pressed), 1.0 / 30.0) {
             use crate::results::Ask;
             match ask {
@@ -5894,16 +5952,6 @@ impl MapYiq {
     }
 }
 
-/// A part of the battle's end not ported, reported once.
-fn battle_end_gap(what: &'static str) {
-    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !seen.contains(&what) {
-        seen.push(what);
-        log::error!("GAP: the battle's end: {what} is not ported");
-    }
-}
-
 impl FieldState {
     /// The battle's bodies let go: what the ET keeps of each goes too.
     pub(crate) fn battle_bodies_dispose(&mut self) {
@@ -5919,19 +5967,27 @@ impl FieldState {
         }
     }
 
-    /// The message module's battle area: the battle's windows and texts take the event's place.
+    /// The message module's battle area (TOInitBtlWindow at the battle's start): the battle's windows take the
+    /// event's place.
     fn enter_battle_messages(&mut self) {
         if self.event_messages.is_some() {
             return;
         }
-        let texts = self.battle_state.as_ref().and_then(|b| b.texts.clone());
-        let messages = match (texts, self.items.as_ref()) {
-            (Some(t), Some(items)) => decode_event_text(&t, &items.charset),
-            _ => Vec::new(),
-        };
         let windows = std::mem::take(&mut self.windows);
-        let messages = std::mem::replace(&mut self.messages, messages);
+        let messages = std::mem::take(&mut self.messages);
         self.event_messages = Some(Box::new((windows, messages)));
+        self.around_battle.texts_due = true;
+    }
+
+    /// The battle's texts, once its files are in.
+    fn battle_texts_in(&mut self) {
+        self.enter_battle_messages();
+        if std::mem::take(&mut self.around_battle.texts_due)
+            && let (Some(t), Some(items)) =
+                (self.battle_state.as_ref().and_then(|b| b.texts.clone()), self.items.as_ref())
+        {
+            self.messages = decode_event_text(&t, &items.charset);
+        }
     }
 
     /// A battle script's message call on the battle's windows.
@@ -5976,12 +6032,15 @@ impl FieldState {
         msg_to::open(self, window, image);
     }
 
-    /// The map's part of a battle's start: its state kept for the end (once).
+    /// The map's part of a battle's start: its state kept for the end. Its lights, groups and effects are kept (again)
+    /// as the event is let go.
     fn keep_map_for_battle(&mut self) {
-        if self.map_before_battle.is_some() {
+        self.lights_before_battle = Some(self.lights);
+        if let Some(kept) = &mut self.map_before_battle {
+            kept.hidden_groups = self.hidden_map_groups;
+            kept.effects = self.map_effects.save_stat();
             return;
         }
-        self.lights_before_battle = Some(self.lights);
         self.map_before_battle = Some(Box::new(MapBeforeBattle {
             hidden_groups: self.hidden_map_groups,
             effects: self.map_effects.save_stat(),
@@ -5999,7 +6058,6 @@ impl FieldState {
     /// → yiReset, whose 909ea0 unloads the field's map: the character lighting's reset). Its set-up comes later
     /// ([`FieldState::battle_map_setup`]). Whether it was loaded.
     fn load_battle_map(&mut self) -> bool {
-        self.keep_map_for_battle();
         if let Some((model, layers)) = self.battle_map.clone()
             && let Some(vfs) = self.vfs.clone()
         {
@@ -6150,19 +6208,17 @@ impl FieldState {
         }
     }
 
-    /// The field's side of a battle's start, as far as the field keeps its state (AtelEventSetUpForBattle
-    /// 866240, AtelEventRemoveForBattle 865dc0): every worker's engine flag bit 2 off, the field's lights kept
-    /// for the end, and the map's state (its groups drawn or not, its effects' on / off, yiPushRenderState's:
-    /// the display word, the PS2 fog block, the colour transform, the display objects' places). Not ported:
-    /// the bodies' field and gravity modes, the map effects of the workers' bind slots
-    /// let go and bound again.
+    /// AtelEventSetUpForBattle (866240), the field's side of a battle's start: the MUSIC task, the vibration
+    /// channels 1–3 masked, the steps silent, the map's state kept (yiPushRenderState: the display word, the PS2 fog
+    /// block, the colour transform, the display objects' places), every worker's engine flag bit 2 off with its
+    /// body's state kept, and control held off (the system block's +3 bit 7) until the return is over.
     pub(crate) fn battle_start_field_side(&mut self, save: &[u8]) {
-        for w in &mut self.workers.list {
-            let flags = w.flags();
-            w.set_u16(crate::workers::FLAGS, flags & !4);
-        }
+        self.vibration.mask &= !0xe;
+        self.map_before_battle = None;
         self.keep_map_for_battle();
-        guide_map::battle_start(self);
+        self.bodies_kept_for_battle();
+        self.workers.sys.holds |= crate::workers::holds::BATTLE_MUSIC;
+        self.control_recheck();
         // 866240: the field state byte [1326b80] 0.
         self.effects.request = 0;
         // 866240: for a battle no script started, the mode's bit 16 is the save's word +0xe4 (01c3); whether
@@ -6177,27 +6233,16 @@ impl FieldState {
         sound::foot_status_kept(self);
     }
 
-    /// AtelBattleEndCallback (861160)(scripted, label, guide map, result), as far as the field keeps its
-    /// state: the field's lights back; the result into save +0xd0; a lost battle (1) is the game over unless
-    /// the return mode (014a) lets the party lose (bit 9); else the script's battle-return table (86e8d0: each
-    /// line with the label, or every line while the save's word +0xe8 is set, asks its worker for its entry at
-    /// level 8, and the worker takes its best request: the (worker, entry) pairs returned, for the machine),
-    /// every worker's engine flag bit 2 on (8630c0); the mode back to 0x10001. Not ported, each reported
-    /// once: the tasks after it (a movie or event effect by the mode, the music's
-    /// return, the voices, the guide map and the field map's reload, the bodies' effects, the background
-    /// sounds' fade-in), the menu request 0x40010002 after an
-    /// unscripted battle, and result 6.
     /// AtelJumpGameOver (86da10): TOReset1 (8ade50: the message windows of both areas reset, 8ada30 / 8b81d0),
     /// the vibration stopped on every channel and every channel let through again (TkStopVibrateAll,
     /// TkSetVibrateMask(−1, 1)), the event's music fades out and the fanfare is let go, the movie state for the
     /// game over (AtelSetOnMemoryMovie(6): save +0xe0), the motion blur off (Sg_Blur(0)), the colour filter off
     /// (82cc70, as 400c), the screen distortion off (908450: as 01e3), both text
     /// reveal speeds 2.0, and the game goes to the system event 0x17 at entrance 0 (AtelSetEventJump2, the map
-    /// change open for it). Not ported (no state of theirs here): TOReset1's pad data and menu pause, 798b60's
-    /// battle item list, the music stream's tempo command 0x1a (67a190), SndSepClearAll, AtelEventRemove, the
-    /// control block flags ([1325ba0] |= 0x80, [1325db0] |= 2), Sg_EnFocus(0) (DAT 130076c: only the battle's copy
-    /// here), 86ece0's
-    /// language swap (none unless it changed), 8adee0's text parameters.
+    /// change open for it). The rest has nothing here to reset: TOReset1's pad words, menu pause and menu tables and
+    /// 798b60's battle item list (each made anew when a menu or a battle begins), SndClearWave (empty), the system
+    /// block's +0 bit 7 and +0x210 bit 1 (the map change sets them), Sg_EnFocus(0) (the battle's own switch, gone
+    /// with it), 86ece0's language swap (none unless it changed), 8adee0's text parameters.
     pub(crate) fn jump_game_over(&mut self, save: &mut [u8]) {
         log::info!("battle lost: the game over");
         self.game_over = true;
@@ -6209,10 +6254,6 @@ impl FieldState {
             self.vibration.stop(c);
         }
         self.vibration.mask = 0xff;
-        battle_end_gap(
-            "the game over's resets with no state here (TOReset1's pad data and menu pause, the sound \
-             sequences and waves (AtelEventRemove, SndClearWave), the focus switch (Sg_EnFocus 0))",
-        );
         sound::game_over(self);
         // Sg_Blur(0) (82bee0) and 82cc70 (as 400c: the colour filter's count 0).
         self.screen.blur(0);
@@ -6400,40 +6441,29 @@ impl FieldState {
         self.forget_triangles();
     }
 
-    /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, AtelSetMapIdPage,
-    /// pppFpLoadStat, yiSetDrawMask). When the battle had its own map the original reads the field's again and
-    /// then does this; here it was put aside. On the field's map AtelSetMapIdPage (873e60) asks for the walk mesh
-    /// page the save image names (TkGetNowEventJumpMapNo: its word +8), so a page the battle's scripts switched to
-    /// (0189: Luca's stadium floor, page 7) gives way to the field's again. A map read again takes that page at
-    /// its load (861650's yiFieldObjReadNB, 9097c0), then the pages last switched to, as they are
-    /// (AtelRecoverPreBgPage 873cc0: 8006's, then 0189's).
+    /// AtelEventSetupGuideMap2 (8615b0) after a battle on the field's own map: yiPopRenderState, AtelSetMapIdPage
+    /// (873e60: the walk mesh page of the map the save image names, TkGetNowEventJumpMapNo: its word +8, so a page
+    /// the battle's scripts switched to — 0189: Luca's stadium floor, page 7 — gives way to the field's), the guide
+    /// map's page, the effects' and the groups' state, all at once. After one on its own map the task MAPREG does it
+    /// once the field's map is read again ([`FieldState::map_back_step`]).
     fn map_after_battle(&mut self, save: &[u8]) {
-        let page = save.get(8).map_or(0, |&b| b as i8);
-        let Some(mut kept) = self.map_before_battle.take() else {
-            (self.page_switch.0, self.page_switch.2) = (2, page);
+        let own = self.map_before_battle.as_ref().is_some_and(|kept| kept.map.is_some());
+        self.around_battle.map_again = own;
+        if let Some(&page) = save.get(8) {
+            self.page_switch.0 = 2;
+            self.page_switch.2 = page as i8;
+        }
+        if own {
+            self.callbacks.push_back((sound::Callback::MapBack, 0));
             return;
-        };
+        }
+        self.map_state_back();
+    }
+
+    /// The render state, the guide map's page, the effects and the groups as the battle's start kept them.
+    fn map_state_back(&mut self) {
+        let Some(kept) = self.map_before_battle.take() else { return };
         guide_map::battle_map_back(self, kept.map.as_ref().map(|m| m.package.as_deref()));
-        if kept.map.is_none() {
-            (self.page_switch.0, self.page_switch.2) = (2, page);
-        }
-        if let Some(map) = kept.map.take() {
-            self.put_map(*map);
-            self.walk_mesh_page(page);
-            let (_, with_guide, alone) = self.page_switch;
-            self.walk_mesh_page(with_guide);
-            self.walk_mesh_page(alone);
-            // (The battle's map unloaded, the field's set up again: MAPREG 861650's yiFieldObjReadNB unloads
-            // the battle's (the lighting's reset); loadPhyreFieldMap then at its step 3 after a scripted
-            // battle, at CHRREG's end (861850) after a random one (872a00: the control's +3 & 3 == 1); the
-            // set-up at the render once the files are in.)
-            self.globals.chr_light.reset();
-            self.map_setup();
-            battle_end_gap(
-                "the field map's set-up's frames after a battle on its own map (here at once; the original's \
-                 comes after MAPREG or CHRREG, and field scripts' light and fog sets in between come before it)",
-            );
-        }
         self.map_display = kept.display;
         let fog = &mut self.ps_fog;
         (fog.rgba, fog.limit, fog.near, fog.far) =
@@ -6448,6 +6478,14 @@ impl FieldState {
         self.map_without_objects = false;
     }
 
+    /// AtelBattleEndCallback (861160)(scripted, label, guide map, result): the field's lights back; the result into
+    /// save +0xd0; a lost battle (1) is the game over unless the return mode (014a) lets the party lose (bit 9); else
+    /// the script's battle-return table (86e8d0: each line with the label, or every line while the save's word +0xe8
+    /// is set, asks its worker for its entry at level 8, and the worker takes its best request: the (worker, entry)
+    /// pairs returned, for the machine), every worker's engine flag bit 2 on (8630c0) with the block's holds keeping
+    /// them still until the tasks asked for here are done (battle_tasks.rs), and after an unscripted battle or with
+    /// no known mode the results screen's menu request (0x40010002); the mode back to 0x10001. Not ported, each
+    /// reported: a movie after it (mode 2) and result 6.
     pub(crate) fn battle_end(
         &mut self,
         save: &mut [u8],
@@ -6456,6 +6494,7 @@ impl FieldState {
         result: u8,
     ) -> Vec<(usize, u16)> {
         let mut asks = Vec::new();
+        self.party_after_battle(save);
         if let Some(lights) = self.lights_before_battle.take() {
             self.lights = lights;
             // (Each through the colour setter, the ambient last.)
@@ -6463,6 +6502,9 @@ impl FieldState {
                 self.light_colour_set(i);
             }
         }
+        // (SndStopStream; TkSetVibrateMask(1..3, 1).)
+        self.sound.cmd(0x0a, [0; 4]);
+        self.vibration.mask |= 0xe;
         if let Some(v) = save.get_mut(0xd0) {
             *v = result;
         }
@@ -6477,6 +6519,8 @@ impl FieldState {
         if result == 1 && mode & 0x200 == 0 {
             self.jump_game_over(save);
         } else {
+            // 873e80: the return's tasks are not done.
+            self.around_battle.returning = true;
             let every = save.get(0xe8..0xea).is_some_and(|b| b != [0, 0]);
             for line in &self.battle_returns {
                 if (line.label == label || every) && line.worker != 0xffff {
@@ -6487,19 +6531,22 @@ impl FieldState {
                 let flags = w.flags();
                 w.set_u16(crate::workers::FLAGS, flags | 4);
             }
-            self.map_after_battle(save);
             sound::foot_status_back(self);
-            battle_end_gap(
-                "the tasks after a battle but the music's and the sounds' (guide map, bodies' effects)",
-            );
             let kind = mode & 0xff;
+            // The system block's holds: the workers wait for DONE (1 a random battle, 2 a scripted one).
+            {
+                use crate::workers::holds::BATTLE_END;
+                let holds = &mut self.workers.sys.holds;
+                *holds = *holds & !BATTLE_END | if scripted { 2 } else { 1 };
+            }
             let mut plain = !scripted;
             let mut after = None;
             if scripted {
                 let [_, a, b] = self.workers.sys.battle_return_params;
                 match kind {
                     2 => {
-                        // A movie (873d00, the MOVIE task).
+                        // A movie (873d00, the MOVIE task). No script of the game gives this mode (every 014a
+                        // call scanned).
                         log::error!(
                             "GAP: the battle's return mode {mode:#x} (movie {a:#x} after it) is not ported"
                         );
@@ -6525,6 +6572,8 @@ impl FieldState {
             }
             self.callbacks.push_back((sound::Callback::MusicBack, 0));
             self.callbacks.push_back((sound::Callback::SoundSets, 0));
+            self.map_after_battle(save);
+            self.callbacks.push_back((sound::Callback::BodiesBack, 0));
             if scripted && kind == 3 {
                 self.callbacks.push_back((sound::Callback::EffectGone, 0));
             }

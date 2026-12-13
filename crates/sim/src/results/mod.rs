@@ -214,6 +214,8 @@ pub struct Results {
     earned: Earned,
     mode: u32,
     state: State,
+    /// The battle's return on the field's side still runs ([13270f0]); the host keeps it.
+    pub returning: bool,
     pub rows: Vec<Row>,
     pub fade: Slide,
     pub page: Slide,
@@ -292,6 +294,7 @@ impl Results {
         let gil = earned.spoils.gil;
         Results {
             mode: return_mode,
+            returning: false,
             state: match opening {
                 Opening::Battle => State::Start,
                 Opening::FullBag => State::Discard(discard::Step::OpenAlone),
@@ -572,9 +575,12 @@ impl Results {
                         continue;
                     }
                 }
+                // (872b50: it waits for the battle's return on the field's side, its last task DONE.)
                 State::Leave => {
-                    out.push(Ask::EventMusic);
-                    self.state = State::FadeOut;
+                    if !self.returning {
+                        out.push(Ask::EventMusic);
+                        self.state = State::FadeOut;
+                    }
                 }
                 State::FadeOut => {
                     if self.fade.at == 0 {

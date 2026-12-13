@@ -610,19 +610,31 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         }
     }
     if g.effects.state == 6 {
-        // MsEventEffectProcess (788c00): the overlay's second entry, then the free.
-        with_driver(g, |e, h| e.stop(h));
-        et_bodies(g, false);
-        camera_end(g);
-        if g.effects.effect.is_some() {
-            effect_free(g);
-        }
-        if let Some(kept) = g.effects.display_kept.take() {
-            kept.restore(g);
-        }
-        g.effects.shape_entries = ShapeEntries::default();
-        g.effects.state = 0;
-        g.effects.effect = None;
+        event_effect_over(g);
+    }
+}
+
+/// MsEventEffectProcess (788c00) at state 6: the overlay's second entry, then the free.
+fn event_effect_over(g: &mut FieldState) {
+    with_driver(g, |e, h| e.stop(h));
+    et_bodies(g, false);
+    camera_end(g);
+    if g.effects.effect.is_some() {
+        effect_free(g);
+    }
+    if let Some(kept) = g.effects.display_kept.take() {
+        kept.restore(g);
+    }
+    g.effects.shape_entries = ShapeEntries::default();
+    g.effects.state = 0;
+    g.effects.effect = None;
+}
+
+/// MsEventEffectFree (788b90) at a battle's start: an event effect loaded or running is let go.
+pub(super) fn freed_for_battle(g: &mut FieldState) {
+    if g.effects.state != 0 {
+        g.effects.state = 6;
+        event_effect_over(g);
     }
 }
 
