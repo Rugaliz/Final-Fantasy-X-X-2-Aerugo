@@ -18,6 +18,7 @@ pub mod ego_files;
 pub mod ego_layouts;
 pub mod et_layouts;
 pub mod overdrives;
+pub mod particle_model;
 pub mod programs;
 pub mod rcef;
 pub mod rcef_files;
@@ -235,7 +236,7 @@ impl Pool {
 
 /// The environment (the effect's state block): its pools and the group's three lists (header +0x14 / +0x18 /
 /// +0x1c as addresses).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Env {
     pub pool: Pool,
     /// The second pool, used when the first is full (none is set up for the event effects seen).
@@ -245,6 +246,9 @@ pub struct Env {
     pub alloc_failed: bool,
     /// The engine's scratch offset (the draw stage sets it for a moment; the i16 inits add it, then clear it).
     pub scratch_offset: u32,
+    /// The particle-simulated models (rcbgPSim's, in the engine's own memory), by the handle their program's
+    /// work keeps.
+    pub particle_models: std::collections::BTreeMap<u32, particle_model::ParticleModel>,
 }
 
 impl Env {
@@ -257,6 +261,7 @@ impl Env {
             lists: group_lists,
             alloc_failed: false,
             scratch_offset: 0,
+            particle_models: std::collections::BTreeMap::new(),
         }
     }
 
