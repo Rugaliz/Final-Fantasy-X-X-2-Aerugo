@@ -1454,7 +1454,7 @@ pub(super) fn place_frame(place: &[f32; 12]) -> crate::chr::elements::Mat {
 }
 
 /// 889b80: degrees to radians (the x87's double factor), then 88bc20: into [−π, π] (2π steps, as doubles).
-fn radians(deg: f32) -> f32 {
+pub(super) fn radians(deg: f32) -> f32 {
     let mut a = (f64::from(deg) * 0.017_453_292_384_743_69) as f32;
     let pi = f64::from(std::f32::consts::PI);
     let tau = f64::from(std::f32::consts::TAU);
