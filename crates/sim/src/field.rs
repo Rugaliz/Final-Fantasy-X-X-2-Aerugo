@@ -43,6 +43,7 @@ pub mod rng_streams;
 pub mod screen_fx;
 pub mod sea_waves;
 pub mod shapes;
+pub mod ship_spray;
 pub mod sound;
 pub mod sound_sets;
 pub mod sys_natives;
@@ -1166,6 +1167,8 @@ pub struct FieldState {
     pub map_effects: map_fx::MapEffects,
     /// The stadium's special shot object (map 0xad's background object 0x20008), made at the map's load.
     pub special_shot: Option<blitz_shot::SpecialShot>,
+    /// The S.S. Liki's spray, its map's background object.
+    pub ship_spray: ship_spray::ShipSpray,
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
@@ -1539,6 +1542,14 @@ impl FieldState {
             FieldCall::FogFar(v) => fog::set_far(self, v),
             FieldCall::FogLimit(v) => fog::set_limit(self, v),
             FieldCall::FogColour([r, g, b]) => fog::set_colour(self, [r, g, b, 0]),
+            FieldCall::MapObject { object, rotation, place } => {
+                self.keyframes.place(self.map_objects.as_deref(), 5, object, rotation, place);
+            }
+            FieldCall::MapObjectStop(object) => self.keyframes.stop(object, None),
+            FieldCall::RopeEnd(end, place) => map_fx::rope_end(self, end, place),
+            FieldCall::SeaPlace(place) => map_fx::set_sea(self, map_fx::SEA_PLACE, &place),
+            FieldCall::SeaTurn(turn) => map_fx::set_sea(self, map_fx::SEA_TURN, &turn),
+            FieldCall::SeaFlow(flow) => map_fx::set_sea_flow(self, flow),
             FieldCall::PageSwitch(page) => {
                 self.page_switch.0 = 2;
                 self.page_switch.2 = page as i8;
@@ -4275,6 +4286,7 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            ship_spray::frame(&mut self.state, &self.vm.memory.global[0]);
             self.state.point_light_bodies();
             self.state.map_animations();
             self.state.distortion.render();
@@ -4488,6 +4500,7 @@ impl Event {
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
             // The background's objects: the stadium's special shot.
             blitz_shot::frame(st);
+            ship_spray::frame(st, &self.vm.memory.global[0]);
             if let Some(t) = &mut st.layer_animations {
                 let scene = st.pre_bg.current;
                 for (i, l) in st.pre_bg.remaster.iter().enumerate() {
@@ -4655,6 +4668,7 @@ impl Event {
         let mut battle = crate::battle::setup::start(&inputs, encounter, save, &mut self.state.rng_streams)?;
         battle.tables = Some(tables.clone());
         battle.language_type = self.state.language_type;
+        battle.event = self.state.scene;
         battle.globals.return_mode = self.state.workers.sys.battle_return_params[0] as u32;
         battle.encounters = self.state.encounters.clone();
         battle.item_tables = self.state.items.clone();
@@ -6279,6 +6293,7 @@ impl FieldState {
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
         self.special_shot = None;
+        self.ship_spray = ship_spray::ShipSpray::New;
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
         self.map_colour = None;
         self.map_display = 0x11 | if self.pre_bg.main { 0x4000 } else { 0 };
@@ -6333,6 +6348,7 @@ impl FieldState {
         self.ps_fog = m.ps_fog;
         self.map_effects = m.effects;
         self.special_shot = None;
+        self.ship_spray = ship_spray::ShipSpray::New;
         self.map_runtime = m.runtime;
         self.map_display = m.display;
         self.map_objects = m.objects;

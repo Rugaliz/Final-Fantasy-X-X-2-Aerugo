@@ -27,6 +27,9 @@ pub trait CamEnv {
     }
     /// The game's random number generator, table 9.
     fn rng9(&mut self) -> i32;
+    /// 7be110's last step before the roll: while a battle has its special camera on (79dd70), the focus, the eye and
+    /// the up vector go with it (MsSpCameraProcess 79dfe0). A field has none.
+    fn special_camera(&mut self, _focus: &mut [f32; 4], _eye: &mut [f32; 4], _up: &mut [f32; 4]) {}
     /// The battle's character selection for a selector (a mask of battle characters); fields have no battle
     /// characters, so the battle supplies this.
     fn battle_select(&self, _selector: i32) -> u32 {
@@ -109,8 +112,12 @@ impl CamMem {
                     self.output_side(env, rec, sub, side, filter);
                 }
             }
-            // The battle's special camera runs here while a battle has it on; the field never
-            // does.
+            let (focus_at, eye_at) = (rec + 0x30 + 0x10, rec + 0x30 + SIDE + 0x10);
+            let (mut focus, mut eye, mut up) = (self.vec4(focus_at), self.vec4(eye_at), self.vec4(rec));
+            env.special_camera(&mut focus, &mut eye, &mut up);
+            for (at, v) in [(focus_at, focus), (eye_at, eye), (rec, up)] {
+                self.set_vec4(at, v);
+            }
             self.roll_and_distance(rec, sub, s);
         }
     }

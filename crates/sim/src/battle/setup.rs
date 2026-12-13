@@ -152,6 +152,7 @@ pub fn start(
         command_lists: Default::default(),
         item_lists: Default::default(),
         language_type: None,
+        event: None,
         item_tables: None,
         reactions: Vec::new(),
         motion_requests: Vec::new(),

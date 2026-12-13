@@ -291,6 +291,35 @@ impl Keyframes {
         }
     }
 
+    /// A display object's matrix (+0x6879c; yiRotMatrixSeq 9151c0 by its order, then its place): as its keyframes or
+    /// a binding left it, else at rest.
+    pub fn matrix(&self, objects: &MapObjects, object: usize) -> Option<crate::chr::elements::Mat> {
+        use crate::chr::elements::{IDENTITY, rot_x, rot_y, rot_z};
+        let o = objects.objects.get(object)?;
+        let pose = self.poses.get(object).copied().unwrap_or_default();
+        let (angles, order) = pose.rotation.unwrap_or((o.rotation, o.rotation_order));
+        let axes: &[u8] = match order {
+            0 => b"xyz",
+            1 => b"yxz",
+            2 => b"zxy",
+            3 => b"xzy",
+            4 => b"yzx",
+            5 => b"zyx",
+            _ => b"",
+        };
+        let mut m = IDENTITY;
+        for axis in axes {
+            m = match axis {
+                b'x' => rot_x(&m, angles[0]),
+                b'y' => rot_y(&m, angles[1]),
+                _ => rot_z(&m, angles[2]),
+            };
+        }
+        let place = pose.position.unwrap_or(o.position);
+        m[12..15].copy_from_slice(&place[..3]);
+        Some(m)
+    }
+
     fn free_slot(&self) -> Option<usize> {
         self.slots.iter().position(|s| !s.active)
     }

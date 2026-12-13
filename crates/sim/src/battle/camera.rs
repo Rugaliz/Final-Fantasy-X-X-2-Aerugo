@@ -64,6 +64,19 @@ impl CamEnv for BattleWorld<'_> {
     fn rng9(&mut self) -> i32 {
         self.random.next(9) as i32
     }
+    /// 79dd70 (the battle runs, the special camera not paused: its mode) and MsSpCameraProcess (79dfe0: its switch on):
+    /// the focus and the eye, then a new up vector (MsSetNormalUpVector 7c0ab0), through MsTransSpPos.
+    fn special_camera(&mut self, focus: &mut [f32; 4], eye: &mut [f32; 4], up: &mut [f32; 4]) {
+        let g = &self.b.globals;
+        let running = g.running_started == 1 && g.special_camera_paused == 0;
+        if !running || g.special_mode == 0 || !g.special_camera_on {
+            return;
+        }
+        places::trans_special(self.b, focus);
+        places::trans_special(self.b, eye);
+        *up = [0.0, -1.0, 0.0, 1.0];
+        places::trans_special(self.b, up);
+    }
     fn battle_select(&self, selector: i32) -> u32 {
         let slot = self.slot_of(self.current).unwrap_or(0xff) as u8;
         super::natives::select(self.b, slot, selector, false, true)
