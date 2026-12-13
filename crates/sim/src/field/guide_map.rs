@@ -81,8 +81,8 @@ pub struct Fade {
     pub alpha: i32,
 }
 
-/// The events whose model is tested against the stencil (graphicGuidemapSetup → 6a4800 → [ccb9d8] +0xf9c6): those of
-/// the maps with unexplored ground.
+/// The events whose model is drawn once over any place of the screen, its overlapping floors not added up (6a4800 →
+/// PhyreScene +0xf9c6: the "EnableStencilTest" pass counts the stencil up where it draws).
 const STENCIL_EVENTS: [u16; 4] = [0x10a, 0xdf, 0xcd, 0xdd];
 
 /// What the guide map hands the remaster in a frame: its 2D pieces (graphicDrawUIElement), its model and the
@@ -109,7 +109,7 @@ pub struct ShownModel {
     pub view: [f32; 16],
     /// What its corners' colours are taken times (the draw block's +0x38 … +0x3b / 128, the alpha halved: 717620).
     pub colour: [f32; 4],
-    /// Drawn only where the stencil lets it ("EnableStencilTest").
+    /// Each place of the screen drawn once ([`STENCIL_EVENTS`]).
     pub stencil: bool,
 }
 

@@ -7,7 +7,7 @@ use super::camera::Camera;
 use super::draw::FrameBox;
 use super::model::Model;
 
-/// The maps with a walk table (the save image's +4) and where the save keeps them (+0x350c, 0x200 bytes each).
+/// The maps with a walk table (the save image's +4; the game's event table has no file for any of them) and where the save keeps them (+0x350c, 0x200 bytes each).
 const MAPS: [u16; 4] = [0x246, 0x248, 0x24e, 0x24f];
 const TABLES: usize = 0x350c;
 const TABLE: usize = 0x200;
