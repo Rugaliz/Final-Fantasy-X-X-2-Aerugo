@@ -59,12 +59,13 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
-    /// The remaster's texture quality (0 high, 1 medium, 2 low) and its FXAA post filter, as its Esc menu sets them
-    /// (kept; Aerugo draws with the high textures and no FXAA).
+    /// The remaster's texture quality (0 high, 1 medium, 2 low), as its Esc menu sets it (kept; Aerugo draws with
+    /// the high textures).
     pub texture_quality: u32,
     /// The remaster's colour correction switch. Its Esc menu shows and keeps it, and nothing reads it: the
     /// remaster never draws the maps' colour correction, whatever it says.
     pub color_correction: bool,
+    /// The remaster's FXAA post filter, in SMAA's place (`smaa` 0).
     pub fxaa: bool,
 }
 
@@ -228,16 +229,27 @@ impl Preset {
 }
 
 impl GraphicsSettings {
-    /// These settings with a preset's quality. (The remaster's medium uses FXAA, which Aerugo does not have: SMAA's
-    /// lowest stands for it. Best is High with 16× filtering.)
+    /// These settings with a preset's quality: the remaster's own three (b7cbb8: the settings words 11 to 18,
+    /// the colour correction on in each), and Best, High with 16× filtering.
     pub fn with_preset(&self, p: Preset) -> GraphicsSettings {
-        let (anisotropy, shadow, msaa, smaa, sharpen, hdao) = match p {
-            Preset::Low => (1, 0, 1, 0, false, 0),
-            Preset::Medium => (2, 3, 2, 1, true, 1),
-            Preset::High => (4, 1, 8, 4, true, 3),
-            Preset::Best => (16, 1, 8, 4, true, 3),
+        let (texture_quality, anisotropy, shadow, msaa, (smaa, fxaa), sharpen, hdao) = match p {
+            Preset::Low => (2, 1, 0, 1, (0, false), false, 0),
+            Preset::Medium => (1, 2, 3, 2, (0, true), true, 1),
+            Preset::High => (0, 4, 1, 8, (4, false), true, 3),
+            Preset::Best => (0, 16, 1, 8, (4, false), true, 3),
         };
-        GraphicsSettings { anisotropy, shadow, msaa, smaa, sharpen, hdao, ..self.clone() }
+        GraphicsSettings {
+            texture_quality,
+            anisotropy,
+            shadow,
+            msaa,
+            smaa,
+            fxaa,
+            sharpen,
+            hdao,
+            color_correction: true,
+            ..self.clone()
+        }
     }
 
     /// The preset these settings are, if any.
@@ -249,6 +261,7 @@ impl GraphicsSettings {
         aerugo_gfx::PictureSettings {
             anisotropy: self.anisotropy.clamp(1, 16),
             smaa: self.smaa.min(4),
+            fxaa: self.fxaa,
             glow: self.glow,
             motion_blur: self.motion_blur,
             smooth_motion: self.smooth_motion,
@@ -372,9 +385,6 @@ impl Settings {
             w::COLOR_CORRECTION => g.color_correction = v != 0,
             w::POST_AA => {
                 g.fxaa = v == 1;
-                if v == 1 {
-                    log::error!("GAP: the FXAA post filter is kept, not drawn");
-                }
                 g.smaa = if v >= 2 { (u - 1).min(4) } else { 0 };
             }
             w::UNSHARP => g.sharpen = v != 0,
@@ -445,7 +455,10 @@ mod tests {
     fn the_esc_menu_words_go_back_to_the_same_settings() {
         let mut s = Settings::default();
         s.graphics.msaa = 4;
-        s.graphics.smaa = 2;
+        s.graphics.smaa = 0;
+        s.graphics.fxaa = true;
+        s.graphics.texture_quality = 2;
+        s.graphics.color_correction = false;
         s.graphics.anisotropy = 16;
         s.window.fullscreen = true;
         let words = s.esc_words();

@@ -124,6 +124,8 @@ pub struct PictureSettings {
     pub anisotropy: u32,
     /// The remaster's SMAA quality (0 off, 1–4).
     pub smaa: u32,
+    /// The remaster's FXAA, in SMAA's place.
+    pub fxaa: bool,
     pub glow: bool,
     pub motion_blur: bool,
     /// Bodies and the camera blended between the game's 30 steps a second.
@@ -140,6 +142,7 @@ impl Default for PictureSettings {
         Self {
             anisotropy: 4,
             smaa: 4,
+            fxaa: false,
             glow: true,
             motion_blur: true,
             smooth_motion: true,

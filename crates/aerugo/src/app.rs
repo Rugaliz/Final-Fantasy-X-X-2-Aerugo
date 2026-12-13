@@ -871,12 +871,15 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
         &[(1, "Off"), (2, "2×"), (4, "4× (the remaster's)"), (8, "8×"), (16, "16×")],
     );
     choice(ui, "Anti-aliasing (MSAA)", &mut g.msaa, &[(1, "Off"), (2, "2×"), (4, "4×"), (8, "8×")]);
+    // The remaster's one setting for both filters: off, FXAA, SMAA low … ultra.
+    let mut filter = if g.smaa > 0 { g.smaa + 1 } else { u32::from(g.fxaa) };
     choice(
         ui,
-        "Edge smoothing (SMAA)",
-        &mut g.smaa,
-        &[(0, "Off"), (1, "Low"), (2, "Medium"), (3, "High"), (4, "Ultra")],
+        "Edge smoothing",
+        &mut filter,
+        &[(0, "Off"), (1, "FXAA"), (2, "SMAA low"), (3, "SMAA medium"), (4, "SMAA high"), (5, "SMAA ultra")],
     );
+    (g.smaa, g.fxaa) = (filter.saturating_sub(1), filter == 1);
     choice(
         ui,
         "Shadows",
