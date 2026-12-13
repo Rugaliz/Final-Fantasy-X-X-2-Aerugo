@@ -4282,6 +4282,7 @@ impl Event {
             // 89b360 (the battle menu's draw): its scenes of layers 0 and 1 play their frame.
             if let Some(battle) = self.state.battle_state.as_mut() {
                 crate::battle::limit_windows::scenes_draw(battle);
+                crate::battle::menu::status::draw_step(battle);
                 crate::battle::menu::sensor::draw_step(battle);
                 crate::battle::menu::libra::draw_step(battle);
                 // 8936d0 (with a menu open): the help's running text.

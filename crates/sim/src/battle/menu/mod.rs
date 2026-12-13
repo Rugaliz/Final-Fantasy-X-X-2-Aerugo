@@ -13,7 +13,7 @@ pub mod turn_list;
 pub mod view;
 
 mod memory;
-mod status;
+pub mod status;
 mod targets;
 mod windows;
 
