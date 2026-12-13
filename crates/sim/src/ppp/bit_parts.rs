@@ -1,6 +1,6 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
 //! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
-//! lchb0800: one part, restarted and tinted); bjyt0200's (370) are in [`super::event_effects_bjyt`].
+//! lchb0800: one part, restarted and tinted); bjyt0200's (370 and 371) are in [`super::event_effects_bjyt`].
 //! Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
 //! and draw wait for a ticking frame ([`BitPartsLayout`]).
@@ -63,7 +63,7 @@ const PARAM_FLAGS: u32 = 0x0080_0000;
 pub enum Job {
     Part(usize),
     Pool,
-    /// One of bjyt0200's effects' own (370).
+    /// One of bjyt0200's effects' own (370 and 371).
     Bjyt(bjyt::Own),
 }
 

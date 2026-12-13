@@ -1,6 +1,6 @@
 //! The event effects bjyt0200 (Baaj) starts: 374 (the fall into the water, on the Ego toolkit, [`super::ego`]), and
-//! 370 on the bit-parts shape ([`super::bit_parts`]), with jobs of its own beside the shape's: a part on a
-//! character's element, sprite pools.
+//! 371 and 370 on the bit-parts shape ([`super::bit_parts`]), each with jobs of its own beside the shape's: parts on
+//! a character's element, sprite pools.
 //! Trace: re/spec/event-effects.md.
 
 use super::bit_parts::{BitParts, BitPartsLayout, PartDef, Spark, Update, place_frame, radians};
@@ -255,13 +255,16 @@ fn job_surface(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + SURFACE_FRAME, next);
 }
 
-// 370: the bit-parts shape with jobs of its own.
+// 370, 371: the bit-parts shape with jobs of their own.
 
 /// An effect's schedule entry that is not a part, by its update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Own {
     /// 0370's two pools (10001320 / 10001420).
     Sprays,
+    /// 0371's motes thrown at its body `n` (10001160, no start) and their pool (10001440 / 100014a0).
+    DustAt(usize),
+    Dust,
 }
 
 /// How an effect's own part starts and steps.
@@ -411,7 +414,81 @@ static FILE_370: File = File {
     jobs: &[(0x1000_1420, 0, Own::Sprays)],
 };
 
-static FILES: [&File; 1] = [&FILE_370];
+/// 0371 (bodies of actors 0x14, 0x15, 0x16): one schedule on bit 0 (ten entries), the end on bit 1.
+static FILE_371: File = File {
+    magic: 371,
+    data: Layout {
+        oef2: 0x1000_5020,
+        table: 0x1006_57d0,
+        work: super::driver::BIT_PARTS_WORK,
+        work_size: 0x8_0000,
+    },
+    layout: layout_of(
+        true,
+        &[(0x1006_56a0, 10)],
+        1,
+        &[
+            part(
+                (0x1000_1520, 0x1006_61a0),
+                0,
+                [0xc068_ce07, 0xc2f1_72b9, 0xc1d1_c300, ONE],
+                [0, 0, 0, 1],
+                0x3d99_999a,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1520, 0x1006_6220),
+                0,
+                [0xc26c_da4a, 0xc2f1_3f7e, 0xc207_06b1, ONE],
+                [0, 0, 0, 1],
+                0x3d99_999a,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1520, 0x1006_62a0),
+                0,
+                [0xc20a_c7e3, 0xc2f2_dd54, 0xc207_9ab6, ONE],
+                [0, 0, 0, 1],
+                0x3d48_b439,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1620, 0x1006_6010),
+                0,
+                [0xc2cc_6d31, 0xc2f0_e1bb, 0xbee2_0a0f, ONE],
+                [0, 0, 0, 1],
+                0x3d99_999a,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1620, 0x1006_6110),
+                0,
+                [0xc1f2_92b4, 0xc2f1_b088, 0x4276_290c, ONE],
+                [0, 0, 0, 1],
+                0x3dc8_b3b3,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1000, 0x1006_5f90),
+                2,
+                [0xc1cd_19c0, 0xc2f2_a5ef, 0xc1e9_c300, ONE],
+                [0, 0, 0, 1],
+                0x3d30_20c5,
+                Update::UntilDone,
+            ),
+        ],
+    ),
+    actors: &[0x14, 0x15, 0x16],
+    pools: &[1000],
+    jobs: &[
+        (0x1000_1160, 0, Own::DustAt(0)),
+        (0x1000_1160, 1, Own::DustAt(1)),
+        (0x1000_1160, 2, Own::DustAt(2)),
+        (0x1000_14a0, 0, Own::Dust),
+    ],
+};
+
+static FILES: [&File; 2] = [&FILE_370, &FILE_371];
 
 /// Where the file keeps its data.
 pub fn data(magic: u32) -> Option<Layout> {
@@ -431,6 +508,11 @@ fn file_of(layout: &'static BitPartsLayout) -> Option<&'static File> {
 pub fn own_job(layout: &'static BitPartsLayout, update: u32, arg: u32) -> Option<Own> {
     file_of(layout)?.jobs.iter().find(|j| (j.0, j.1) == (update, arg)).map(|j| j.2)
 }
+
+/// 0371's gravity on its motes (1.0 · 0.025 a frame, 10001440).
+const DUST_GRAVITY: f32 = f32::from_bits(0x3ccc_cccd);
+/// The tables the sprites' alpha is read from by their frames left (backwards from here): 0371's.
+const DUST_ALPHAS: u32 = 0x1006_5c10;
 
 /// A number of the master generator in 0–1 (its low 15 bits over 32767).
 fn unit(h: &mut Host) -> f32 {
@@ -533,6 +615,8 @@ impl Effect {
         let pools = match own {
             // (10001320: pool n with shape n.)
             Own::Sprays => &[(0usize, 0u32), (1, 1)][..],
+            Own::Dust => &[(0, 0)],
+            Own::DustAt(_) => &[],
         };
         for &(n, entry) in pools {
             let shape = relocate::oef2_get(&self.space, self.layout.oef2, 4, entry);
@@ -545,6 +629,19 @@ impl Effect {
     pub(super) fn bjyt_update(&mut self, b: &mut BitParts, own: Own, h: &mut Host) {
         match own {
             Own::Sprays => self.sprays_update(b, h),
+            Own::DustAt(n) => self.dust_at(b, n, h),
+            Own::Dust => {
+                // 100014a0.
+                self.bjyt_alphas(b, 0, DUST_ALPHAS, 0.5);
+                self.bjyt_pool_frame(b, 0, Some(DUST_GRAVITY), h);
+            }
+        }
+    }
+
+    /// Every live sprite's alpha from the file's table by its frames left, times `k`.
+    fn bjyt_alphas(&self, b: &mut BitParts, pool: usize, table: u32, k: f32) {
+        for s in b.bjyt.pools[pool].sprites.iter_mut().filter(|s| s.live) {
+            s.alpha = self.space.f32(table.wrapping_sub(4 * s.left as u32)) * k;
         }
     }
 
@@ -604,6 +701,26 @@ impl Effect {
         s.angle = radians(unit(h) * 360.0);
         s.size = 0.1875;
         s.colour = colour;
+    }
+
+    /// 10001160: five motes at element 0x39 of the file's body `n`: within ±7 each axis, moving up to 0.5 a frame,
+    /// turned at random, up to 0.015 in size, for 32 frames.
+    fn dust_at(&mut self, b: &mut BitParts, n: usize, h: &mut Host) {
+        let at = self.bjyt_element(b, h, n, 0x39);
+        let shape = b.bjyt.pools[0].shape;
+        for _ in 0..5 {
+            let Some(s) = self.bjyt_take(b, 0, shape) else { return };
+            s.left = 0x20;
+            for (p, at) in s.place.iter_mut().zip(at) {
+                *p = around(h, 7.0) + at;
+            }
+            for v in &mut s.velocity[0..3] {
+                *v = around(h, 0.5);
+            }
+            s.angle = radians(unit(h) * 360.0);
+            // (A double product, unlike the rest.)
+            s.size = (f64::from(unit(h)) * 0.015) as f32;
+        }
     }
 }
 
@@ -670,6 +787,26 @@ mod tests {
                 vec![(0, -1, Job::Part(1)), (0x39, -1, Job::Part(2)), (0x46, -1, Job::Part(3))],
                 vec![(0x1b, -1, Job::Part(4)), (0x25, 0x74, Job::Bjyt(Own::Sprays))],
             ]
+        );
+    }
+
+    #[test]
+    fn effect_371_schedule_runs_its_parts_and_dust() {
+        let Some(e) = load(371) else { return };
+        assert_eq!(
+            entries(&e),
+            [vec![
+                (9, -1, Job::Part(0)),
+                (0x32, -1, Job::Part(1)),
+                (0x5a, -1, Job::Part(2)),
+                (0x32, -1, Job::Part(3)),
+                (0x8c, -1, Job::Part(4)),
+                (9, 0x64, Job::Bjyt(Own::DustAt(0))),
+                (0x32, 0x64, Job::Bjyt(Own::DustAt(1))),
+                (0x5a, 0x64, Job::Bjyt(Own::DustAt(2))),
+                (0, -1, Job::Bjyt(Own::Dust)),
+                (0xe3, -1, Job::Part(5)),
+            ]]
         );
     }
 }
