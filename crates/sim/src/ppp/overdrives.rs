@@ -32,7 +32,7 @@ pub enum Overdrive {
     /// 0367 (Baaj Temple, bjyt0400): an event effect on the toolkit; sparks at the actor's hands as it strikes
     /// (its motion's frames 2 and 8), two parts on the element its option point 2 hangs on, a glow, a fire.
     FlintSparks,
-    /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before the actor, the scene's lights turned and
+    /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before actor 0, the scene's lights turned and
     /// dimmed (their ramps, put back at the end).
     TempleLights,
     /// 0318 (the salvage ship, after the battle with return mode 0x10504): no timeline; two parts at the actor,
@@ -519,7 +519,7 @@ pub fn layout(
                 kind: Overdrive::TempleLights,
                 script: 0x1000_6528,
                 dim_scale: 0,
-                actor: Some(0x14),
+                actor: Some(0),
             },
             ToolkitLayout {
                 kind: Kind::Overdrive,
