@@ -1130,6 +1130,8 @@ pub struct FieldState {
     pub effect_sounds: sound::EffectSounds,
     /// The guide map (the field's small map), when the field has one.
     pub guide_map: Option<GuideMap>,
+    /// The markers the event's script file gives it.
+    pub guide_markers: guide_map::markers::EventMarkers,
     /// The event machine's 32-entry table that native 1000 fills (8 bytes each: x / 8 with bit 7, y / 4, the
     /// worker, a value). Nothing in the remaster reads it.
     pub point_table: [[u8; 8]; 32],
@@ -3262,7 +3264,7 @@ impl FieldState {
         }
     }
 
-    /// Kind 1 loads the first page's walk mesh (and sets the guide map model), kind 2 the second page's
+    /// Kind 1 loads the first page's walk mesh (and sets the background's scene and the guide map's model), kind 2 the second page's
     ///; the kind is cleared.
     pub fn apply_page_switch(&mut self) {
         let (kind, a, b) = self.page_switch;
@@ -3278,6 +3280,9 @@ impl FieldState {
             self.walk_mesh = walk_mesh::WalkMesh::from_map_package(d, p as usize);
             self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
             self.forget_triangles();
+            if kind == 1 {
+                guide_map::set_scene(self, p as usize);
+            }
         }
         self.page_switch.0 = 0;
     }
@@ -3686,6 +3691,7 @@ impl Event {
             data_areas: script.workers.iter().map(|w| w.data_areas).collect(),
             battle_returns: script.battle_returns(),
             shared_data: script.shared_data(),
+            guide_markers: guide_map::markers::EventMarkers::read(script.data()),
             kinds: script.workers.iter().map(|w| w.kind).collect(),
             cam_slots: vec![0; script.workers.len()],
             camera_worker: script.header_u16(0x18).unwrap_or(0xFFFF),
@@ -4523,7 +4529,8 @@ impl Event {
         self.draw_map_effects();
         effects::frame_draw(&mut self.state);
         self.state.point_lights.flicker(1.0 / 30.0);
-        guide_map::frame(&mut self.state, &self.vm.memory.global[0]);
+        let three_d = !pre_bg::cropped(self.state.map_id, self.map_model.is_some());
+        guide_map::frame(&mut self.state, &mut self.vm.memory.global[0], three_d);
         // The message draw's effects on the reveal (late in the frame).
         msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
         self.walk_encounters(before);
@@ -6245,7 +6252,7 @@ impl FieldState {
         layers: Option<&str>,
         package: Option<(Vec<u8>, String)>,
     ) {
-        guide_map::map_set_up(self);
+        guide_map::map_set_up(self, package.as_ref().map(|(d, _)| d.as_slice()));
         self.point_lights = point_lights::PointLights::of_map(model);
         self.map_model = model.or(layers).map(str::to_owned);
         // The remaster's scene settings (the map cluster's GlobalCamera), which the fog getters read. The
@@ -6349,7 +6356,7 @@ impl FieldState {
             self.page_switch.2 = page as i8;
         }
         let Some(mut kept) = self.map_before_battle.take() else { return };
-        guide_map::battle_map_back(self, kept.map.is_some());
+        guide_map::battle_map_back(self, kept.map.as_ref().map(|m| m.package.as_deref()));
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
             // (The battle's map unloaded, the field's set up again: MAPREG 861650's yiFieldObjReadNB unloads

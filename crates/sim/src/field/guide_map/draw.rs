@@ -36,6 +36,8 @@ impl Margins {
 /// The UI element list the guide map's writers draw into ([ccc81c] +0x2be0, 638d90 / 6437c0): every writer sets 2
 /// when its last argument is set (the guide map always passes 1) and puts 0 back after.
 pub const GUIDE_KIND: u32 = 2;
+/// The 2D layer's own list: the doors' arrows and rings (91cf10 passes 0), which no frame cuts.
+pub const PLAIN_KIND: u32 = 0;
 /// A quad at least 100 wide (v3.x − v0.x) goes into list 1 instead, with its screen corner (643720 → [ccb9d8]
 /// +0x74: 1 top left, 2 bottom left, 3 top right, 4 bottom right).
 pub const WIDE_KIND: u32 = 1;
@@ -235,20 +237,21 @@ fn box_corners(
     ]
 }
 
-/// The shape writers, all with their last argument set (list 2).
+/// The shape writers and the list they write into (their last argument: 2 when it is set, else 0).
 #[derive(Debug)]
 pub struct Shapes {
     pub margins: Margins,
+    pub kind: u32,
     pub elements: Vec<Element>,
 }
 
 impl Shapes {
     pub fn new(margins: Margins) -> Self {
-        Shapes { margins, elements: Vec::new() }
+        Shapes { margins, kind: GUIDE_KIND, elements: Vec::new() }
     }
 
     fn draw(&mut self, v: &[[f32; 4]], colour: Colour) {
-        if let Some(e) = prim_draw_2d(v, colour, GUIDE_KIND, self.margins) {
+        if let Some(e) = prim_draw_2d(v, colour, self.kind, self.margins) {
             self.elements.push(e);
         }
     }
@@ -287,9 +290,10 @@ impl Shapes {
         );
     }
 
-    /// 9270c0: an arrow (a triangle of radius r) facing `angle` (0x10000 a turn): its point at the full colour,
-    /// its back corners at z 176.
-    pub fn arrow(&mut self, x: f32, y: f32, r: f32, angle: i32, colour: Colour) {
+    /// 9270c0: an arrow (a triangle of radius r) facing `angle` (radians): its point at the full colour, its back
+    /// corners at z 176.
+    pub fn arrow(&mut self, x: f32, y: f32, r: f32, angle: f32, colour: Colour) {
+        let angle = ftol(f64::from(angle) * 65536.0 / 6.283_185_482_025_146_5);
         let s = |offset: i32| sine((angle.wrapping_add(offset) >> 4 & 0xfff) as usize);
         let tip = [x + r * s(0x4000), y + (r * s(0x8000) * 1.166_666_6 * 416.0) / 448.0, Z_FULL, 0.0];
         let back = |cos: i32, sin: i32| {
@@ -309,7 +313,7 @@ impl Shapes {
 }
 
 /// 91da30: the scale (size / 256) and the centre made relative to the PS2 frame's (− (256, 208)).
-fn scale_and_centre(size: i32, centre: (i32, i32)) -> (f32, f32, f32) {
+pub(super) fn scale_and_centre(size: i32, centre: (i32, i32)) -> (f32, f32, f32) {
     (size as f32 * 0.003_906_25, centre.0 as f32 - 256.0, centre.1 as f32 - 208.0)
 }
 
@@ -343,6 +347,13 @@ pub fn frame_box(size: i32, centre: (i32, i32)) -> FrameBox {
     }
 }
 
+impl FrameBox {
+    /// The box as rcbgGuideUpdateWalk and the doors get it (in GS space): left, top, right, bottom.
+    pub fn placed(&self) -> [f32; 4] {
+        [self.x0 + 0x700, self.y0 + 0x730, self.x1 + 0x700, self.bottom + 0x72f].map(|v| v as f32)
+    }
+}
+
 /// The frame (91da80): a rectangle about the guide map's centre moved into GS space, W × H, in (0, 30, 20) at 80 of
 /// the fade's alpha / 128.
 pub fn frame(shapes: &mut Shapes, size: i32, centre: (i32, i32), alpha: i32) {
@@ -352,18 +363,21 @@ pub fn frame(shapes: &mut Shapes, size: i32, centre: (i32, i32), alpha: i32) {
     shapes.rectangle(cx + 2048.0, cy + 2048.0, b.width, b.height, [0.0, 30.0, 20.0, alpha * 80.0]);
 }
 
-/// The grid over the frame (91e342…91e577), in (60, 100, 80) at 48 of the fade's alpha / 128: `origin` is the map's
-/// origin (0, 0, 0, 1) through the guide camera and its divide (6ed2e0, 6ed420). ftol(W / 32 + 1) + 1 lines down,
+/// The place on the map the grid is hung on (91e37b: z 1).
+pub const GRID_ORIGIN: [f32; 3] = [0.0, 0.0, 1.0];
+
+/// The grid over the frame (91e342…91e577), in (60, 100, 80) at 48 of the fade's alpha / 128: `origin` is
+/// [`GRID_ORIGIN`] through the guide camera and its divide (6ed2e0, 6ed420). ftol(W / 32 + 1) + 1 lines down,
 /// every 32 from x0 + 0x700 + (ftol(origin x + 0.5 − 2048) − x0 + 0x100) % 32, from y0 + 0x730 to bottom + 0x730;
 /// ftol(H / 34 + 1) + 1 lines across, every 34 from y0 + 0x730 + (ftol(origin y + 0.5 − 2048) − y0 + 0xd0) % 34,
 /// from x0 + 0x700 to x1 + 0x701.
-pub fn grid(shapes: &mut Shapes, size: i32, centre: (i32, i32), alpha: i32, origin: (f32, f32)) {
+pub fn grid(shapes: &mut Shapes, size: i32, centre: (i32, i32), alpha: i32, origin: [f32; 2]) {
     let b = frame_box(size, centre);
     let colour = [60.0, 100.0, 80.0, alpha as f32 * 0.007_812_5 * 48.0];
-    let gy = ftol(f64::from(origin.1) + 0.5 - 2048.0);
+    let gy = ftol(f64::from(origin[1]) + 0.5 - 2048.0);
     let row_offset = (gy - b.y0 + 0xd0) % 0x22;
     let columns = ftol(f64::from(b.width) * 0.031_25 + 1.0);
-    let gx = ftol(0.5 + f64::from(origin.0) - 2048.0);
+    let gx = ftol(0.5 + f64::from(origin[0]) - 2048.0);
     let column_offset = (gx - b.x0 + 0x100) % 0x20;
     let mut x = (column_offset + 0x700 + b.x0) as f32;
     let (top, bottom) = ((b.y0 + 0x730) as f32, (b.bottom + 0x730) as f32);
@@ -387,8 +401,8 @@ pub fn grid(shapes: &mut Shapes, size: i32, centre: (i32, i32), alpha: i32, orig
 pub fn marker(
     shapes: &mut Shapes,
     flags: u32,
-    at: (f32, f32),
-    ends: Option<((f32, f32), (f32, f32))>,
+    at: [f32; 2],
+    ends: Option<[[f32; 2]; 2]>,
     angle: f32,
     alpha_factor: f32,
     blink: f32,
@@ -397,29 +411,29 @@ pub fn marker(
     colour[3] = if flags & 0x1000 == 0 { colour[3] * alpha_factor } else { blink };
     match flags & 0xf0300 {
         0x10000 => {
-            if let Some((a, b)) = ends {
-                shapes.line(a.0, a.1, b.0, b.1, colour);
+            if let Some([a, b]) = ends {
+                shapes.line(a[0], a[1], b[0], b[1], colour);
             }
         }
-        0x100 => shapes.rectangle(at.0, at.1, 6.0, 6.5, colour),
-        0x200 => shapes.arrow(at.0, at.1, 6.0, ftol(f64::from(angle)), colour),
-        0x20000 => shapes.diamond(at.0, at.1, 8.0, colour),
+        0x100 => shapes.rectangle(at[0], at[1], 6.0, 6.5, colour),
+        0x200 => shapes.arrow(at[0], at[1], 6.0, angle, colour),
+        0x20000 => shapes.diamond(at[0], at[1], 8.0, colour),
         _ => {}
     }
     if flags & 0x400 != 0 {
         // The ring takes the table's colour whole (925ea0 is handed the entry itself).
-        shapes.ring(at.0, at.1, 10.0, COLOURS[((flags as i32 >> 4) & 0xf) as usize]);
+        shapes.ring(at[0], at[1], 10.0, COLOURS[((flags as i32 >> 4) & 0xf) as usize]);
     }
 }
 
 /// The player's marker after the loop: the arrow in c5e3a0 and the ring in c5e3c0, both at the fade's alpha.
-pub fn player(shapes: &mut Shapes, at: (f32, f32), angle: f32, alpha_factor: f32) {
+pub fn player(shapes: &mut Shapes, at: [f32; 2], angle: f32, alpha_factor: f32) {
     let mut arrow = PLAYER_ARROW;
     arrow[3] *= alpha_factor;
-    shapes.arrow(at.0, at.1, 6.0, ftol(f64::from(angle)), arrow);
+    shapes.arrow(at[0], at[1], 6.0, angle, arrow);
     let mut ring = PLAYER_RING;
     ring[3] *= alpha_factor;
-    shapes.ring(at.0, at.1, 10.0, ring);
+    shapes.ring(at[0], at[1], 10.0, ring);
 }
 
 /// The blink's alpha of a 0x1000 marker: the frames drawn % 30 folded at 15, · 128 / 15 · the fade's factor.
@@ -478,7 +492,7 @@ mod tests {
     #[test]
     fn arrow_back_corners_are_darker() {
         let mut s = Shapes::new(Margins::SCENE_SET);
-        s.arrow(2048.0, 2048.0, 6.0, 0, PLAYER_ARROW);
+        s.arrow(2048.0, 2048.0, 6.0, 0.0, PLAYER_ARROW);
         let e = &s.elements[0];
         assert_eq!(e.corners[0].rgba, [192, 192, 64, 128]);
         // 192 · 176 >> 8 = 132, 64 · 176 >> 8 = 44.
@@ -502,7 +516,7 @@ mod tests {
         let b = frame_box(128, (0x1b0, 0x160));
         assert_eq!((b.x0, b.y0, b.x1, b.bottom), (368, 300, 495, 404));
         let mut s = Shapes::new(Margins::SCENE_SET);
-        grid(&mut s, 128, (0x1b0, 0x160), 128, (2048.0, 2048.0));
+        grid(&mut s, 128, (0x1b0, 0x160), 128, [2048.0, 2048.0]);
         // ftol(128 / 32 + 1) + 1 = 6 lines down, ftol(104 / 34 + 1) + 1 = 5 across.
         assert_eq!(s.elements.len(), 11);
         // The first line down: x = 0x700 + 368 + (0 − 368 + 256) % 32 = 2160 − 16 → GS x 2144.

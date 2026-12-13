@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub mod field;
+pub mod guide_map;
 pub mod model;
 pub mod order;
 pub mod post;

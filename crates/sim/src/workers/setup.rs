@@ -2,8 +2,8 @@
 //! starts on it or the level starts over.
 
 use super::{
-    CAMERA, CHR, FLAGS, MODE9_FRAMES, MOVE, MOVES, PLACE, ROT, ROTS, SIGNAL_MASK, SIGNAL_TABLE, Worker, mv,
-    p, rt,
+    CAMERA, CHR, FLAGS, FLAGS2, MODE9_FRAMES, MOVE, MOVES, PLACE, ROT, ROTS, SIGNAL_MASK, SIGNAL_TABLE,
+    Worker, mv, p, rt,
 };
 
 const PI: f32 = std::f32::consts::PI;
@@ -17,6 +17,9 @@ impl Worker {
     pub fn setup(kind: u8, id: u16) -> Worker {
         let mut w = Worker::new(kind, id);
         w.set_u16(PLACE, w.u16(PLACE) & 0xe020 | 0x20);
+        // AtelInitBasicWork 86cb00: bits 1 and 2, and shown on the guide map (bit 11). (Bit 6 as well while the system
+        // block's script mode is 2 or more: not kept.)
+        w.set_u16(FLAGS2, 0x806);
         w.set_u32(CHR, 0);
         w.set_u32(CAMERA, 0);
         w.set_i32(0x40, -1);

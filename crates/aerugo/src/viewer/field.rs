@@ -78,6 +78,7 @@ struct Session {
     /// The 2D layer (message windows) and the base font it lays text out with.
     ui: crate::phyre::ui::UiRenderer,
     grid: crate::phyre::sphere_grid::GridRenderer,
+    guide_map: crate::phyre::guide_map::GuideMapRenderer,
     font: Option<Option<aerugo_formats::ftc::Ftc>>,
 }
 
@@ -712,6 +713,7 @@ impl FieldView {
             phyre,
             ui: Default::default(),
             grid: Default::default(),
+            guide_map: Default::default(),
             font: None,
             snapshot: None,
             captures_seen: 0,
@@ -2611,6 +2613,26 @@ impl FieldView {
                             })
                         },
                     );
+                    // The guide map's frame and model, before the rest of the 2D layer.
+                    if let Some(shown) = &layer2d.guide_map {
+                        let fov_y = own_camera.map_or_else(
+                            || field_fov_y(snap.screen_distance, snap.lens_half_height),
+                            |c| c.fov_y(),
+                        );
+                        let aspect = if layer2d.prebg_cropped { 4.0 / 3.0 } else { FIELD_FRAME };
+                        s.guide_map.draw(
+                            vfs,
+                            renderer,
+                            &mut s.phyre.programs,
+                            &mut s.ui,
+                            shown,
+                            crate::phyre::guide_map::Lens { fov_y, aspect },
+                            lang.code(),
+                            px,
+                            area,
+                            &mut frame,
+                        );
+                    }
                     s.ui.draw(
                         vfs,
                         renderer,
@@ -3114,6 +3136,10 @@ fn message_canvas(
     canvas.effect_ui(&layer2d.film);
     if black_margins {
         canvas.black_margins();
+    }
+    // The guide map's grid and markers (AtelDrawSemiTrans, before the message windows).
+    if let Some(shown) = &layer2d.guide_map {
+        crate::phyre::guide_map::onto(&mut canvas, shown);
     }
     let metrics = msgwin::Metrics::font_screen();
     // The battle's screen.

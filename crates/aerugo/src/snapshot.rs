@@ -140,6 +140,8 @@ pub struct Layer2dSnapshot {
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
+    /// The guide map while it shows.
+    pub guide_map: Option<std::sync::Arc<aerugo_sim::field::guide_map::Shown>>,
     /// The remaster's film overlay of this frame (the flashback events).
     pub film: Vec<aerugo_sim::ui2d::UiCommand>,
     /// The running battle's screen.
@@ -236,6 +238,7 @@ impl Layer2dSnapshot {
             windows,
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
             film: st.film.quads.clone(),
+            guide_map: st.guide_map.as_ref().and_then(|m| m.shown.clone()),
             battle: event
                 .running_battle()
                 .and_then(|_| event.battle_state())

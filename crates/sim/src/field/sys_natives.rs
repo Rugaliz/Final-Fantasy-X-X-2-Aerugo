@@ -2365,12 +2365,16 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(i32::from(on))
         }),
     );
-    // 0149(on): a scene switch nothing reads; returns on.
+    // 0149(on): whether the controlled worker's guide map marker is the player's; returns on.
     n.register(
         0x0149,
         Native::result(|g, c| {
             let on = c.stack.pop_int() != 0;
-            crate::workers::set_flag(&mut g.workers.sys.scene, crate::workers::scene::UNREAD_SWITCH, on);
+            crate::workers::set_flag(
+                &mut g.workers.sys.scene,
+                crate::workers::scene::PLAYER_ON_GUIDE_MAP,
+                on,
+            );
             Value::Int(i32::from(on))
         }),
     );

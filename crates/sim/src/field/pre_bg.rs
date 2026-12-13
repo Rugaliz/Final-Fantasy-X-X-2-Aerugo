@@ -183,6 +183,8 @@ impl Layer {
 pub struct Scene {
     b: Vec<u8>,
     pub layers: Vec<Layer>,
+    /// Its guide map pages (the pointers at +0x1c, +0x18 of them; none: the chunk did not read).
+    pub guide_pages: Vec<Option<std::sync::Arc<super::guide_map::model::Model>>>,
 }
 
 impl Scene {
@@ -193,7 +195,7 @@ impl Scene {
 
     /// Cleared, +0xf4 = 10.0, +0 = 1.
     fn new() -> Scene {
-        let mut s = Scene { b: vec![0; SCENE], layers: Vec::new() };
+        let mut s = Scene { b: vec![0; SCENE], layers: Vec::new(), guide_pages: Vec::new() };
         s.set_u32(0xf4, 0x4120_0000);
         s.set_u32(0, 1);
         s
@@ -335,6 +337,8 @@ pub struct PreBg {
     pub scenes: Vec<Scene>,
     pub current: usize,
     pub remaster: Vec<Layer2d>,
+    /// What the remaster's layers of the scenes not shown were last told (its layers are named by their scene).
+    others: std::collections::BTreeMap<usize, Vec<Layer2d>>,
     /// The last switch of all the remaster's layers hid them.
     pub all_hidden: bool,
     /// The map's name (its folder, e.g. `genk12`) for the per-map cases.
@@ -369,6 +373,25 @@ const TAGS: [&[u8; 4]; 13] = [
 impl PreBg {
     pub fn scene(&self) -> Option<&Scene> {
         self.main.then(|| self.scenes.get(self.current)).flatten()
+    }
+
+    /// The scene shown (rcbgGuideSetModel 9217e0: record +8, 639d90 → 6587d0, 642d90): false when there is none of
+    /// that number. The remaster links every layer of the new scene in again, whatever hid it.
+    pub fn switch_scene(&mut self, scene: usize) -> bool {
+        if !self.main || scene >= self.scenes.len() {
+            return false;
+        }
+        if scene != self.current {
+            let before =
+                std::mem::replace(&mut self.remaster, self.others.remove(&scene).unwrap_or_default());
+            self.others.insert(self.current, before);
+            self.current = scene;
+        }
+        for l in &mut self.remaster {
+            l.hidden = false;
+        }
+        self.all_hidden = false;
+        true
     }
 
     pub(crate) fn scene_mut(&mut self) -> Option<&mut Scene> {
@@ -486,9 +509,15 @@ impl PreBg {
                         self.current = 0;
                     }
                     let k = d.get(at + 10..at + 12).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])) as usize;
+                    let model =
+                        d.get(body..body + size * 0x10).and_then(super::guide_map::model::Model::read);
+                    if model.is_none() {
+                        log::error!("GAP: a guide map page of {} did not read", self.map);
+                    }
                     if let Some(s) = self.scenes.get_mut(k) {
                         let n = s.i16(0x18);
                         s.set_i16(0x18, n.wrapping_add(1));
+                        s.guide_pages.push(model.map(std::sync::Arc::new));
                     }
                 }
                 Some(12) => return,

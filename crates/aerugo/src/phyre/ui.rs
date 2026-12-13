@@ -148,7 +148,13 @@ impl UiRenderer {
                     frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
                     set_target = false;
                 }
+                if let Some(corner) = d.guide_corner {
+                    frame.ops.push(GameOp::SetScissor(Some(super::guide_map::scissor(corner, size, area))));
+                }
                 frame.ops.push(GameOp::Draw(Box::new(draw)));
+                if d.guide_corner.is_some() {
+                    frame.ops.push(GameOp::SetScissor(None));
+                }
             }
         }
     }
@@ -172,7 +178,8 @@ impl UiRenderer {
         };
         let key = ProgramKey {
             cluster: format!("{SHADERS}/{effect}.fx.phyre"),
-            pass: "Transparent".into(),
+            // (The guide map's list: PhyreScene DrawNormalUI 650cb0.)
+            pass: if d.guide_corner.is_some() { "ScissorPass" } else { "Transparent" }.into(),
             shader: 0,
             index: 0,
         };

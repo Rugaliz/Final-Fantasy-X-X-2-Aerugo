@@ -248,7 +248,7 @@ fn turn_x(m: &Mat, angle: f32) -> Mat {
 }
 
 /// 7c3480: about Y (x' = z·(−s) + x·c, z' = z·c + x·s).
-fn turn_y(m: &Mat, angle: f32) -> Mat {
+pub(crate) fn turn_y(m: &Mat, angle: f32) -> Mat {
     turn(m, angle, 0, 2)
 }
 
