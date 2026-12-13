@@ -1,7 +1,7 @@
 //! The event effects bjyt0200 (Baaj) starts: 374 (the fall into the water, on the Ego toolkit, [`super::ego`]), and
-//! 371 and 370 on the bit-parts shape ([`super::bit_parts`]), each with jobs of its own beside the shape's: parts on
-//! a character's element, sprite pools.
-//! Trace: re/spec/event-effects.md.
+//! 371, 370 and 376 on the bit-parts shape ([`super::bit_parts`]), each with jobs of its own beside the shape's:
+//! parts on a character's element or along a line, parts that darken, sprite pools. Trace:
+//! re/spec/event-effects.md.
 
 use super::bit_parts::{BitParts, BitPartsLayout, PartDef, Spark, Update, place_frame, radians};
 use super::driver::{Effect, Host, Layout};
@@ -255,7 +255,7 @@ fn job_surface(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + SURFACE_FRAME, next);
 }
 
-// 370, 371: the bit-parts shape with jobs of their own.
+// 370, 371, 376: the bit-parts shape with jobs of their own.
 
 /// An effect's schedule entry that is not a part, by its update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +265,9 @@ pub enum Own {
     /// 0371's motes thrown at its body `n` (10001160, no start) and their pool (10001440 / 100014a0).
     DustAt(usize),
     Dust,
+    /// 0376's bubbles: at actor 0 (10001ca0 / 10001d00) and at actor 0x17 (10001ec0 / 10001f20).
+    Bubbles,
+    BubbleTrail,
 }
 
 /// How an effect's own part starts and steps.
@@ -275,6 +278,14 @@ pub enum PartKind {
     RestartUntilBit(u32),
     /// Until done, placed each update at an element of the file's body `body` (0370's 10001930).
     OnElement { body: usize, element: i32 },
+    /// As [`PartKind::OnElement`]; not stepped for the ten frames of schedule 4 from 0xa8, and on its frame 0xb2
+    /// started over from record 14 at another size (0376's 10001480).
+    OnElementTwice { body: usize, element: i32 },
+    /// From the first place to the second over 51 frames of schedule 4, from its frame 0x10a (0376's 10001260).
+    Along([[u32; 4]; 2]),
+    /// Sized at random at its start (0.07 to 0.1), its models darker by ten more each update after its 33rd, by at
+    /// most 60 (0376's 100015b0 / 10001780).
+    Darkening(usize),
 }
 
 /// A sprite pool of an effect's own: its sprites and their shape.
@@ -290,6 +301,8 @@ pub struct State {
     /// The bodies of the file's actors (0x410 at its set-up).
     bodies: Vec<Option<usize>>,
     pub pools: Vec<SpritePool>,
+    /// 0376: the updates of its four darkening parts since each started.
+    ages: [i32; 4],
 }
 
 /// A file: its layouts, the actors whose bodies it looks up, its pools' sizes, its entries that are no parts (by
@@ -488,7 +501,144 @@ static FILE_371: File = File {
     ],
 };
 
-static FILES: [&File; 2] = [&FILE_370, &FILE_371];
+/// 0376's darkening part `n` (100015b0, its block 10092320 + 0x80 · n).
+const fn darkening_part(n: u32, record: u32, x: u32, z: u32) -> PartDef {
+    let update = Update::Bjyt(PartKind::Darkening(n as usize));
+    part((0x1000_15b0, 0x1009_2320 + 0x80 * n), record, [x, 0xc2f4_0000, z, ONE], [0, 0, 0, 1], 0, update)
+}
+
+/// 0376 (bodies of actors 0 and 0x17): no schedule on bit 0; on bits 1 (eight entries), 2 and 3 (one each) and 4
+/// (eight), the end on bit 5. Its first pool is a whole megabyte. Neither its run nor its draw waits for a ticking
+/// frame.
+static FILE_376: File = File {
+    magic: 376,
+    data: Layout {
+        oef2: 0x1000_6020,
+        table: 0x1009_14f0,
+        work: super::driver::BIT_PARTS_WORK,
+        work_size: 0x10_0000,
+    },
+    layout: layout_of(
+        false,
+        &[(0, 0), (0x1009_1bd0, 8), (0x1009_1498, 1), (0x1009_1460, 1), (0x1009_1b10, 8)],
+        5,
+        &[
+            part(
+                (0x1000_2290, 0x1009_2010),
+                0,
+                [0xc323_b863, 0xc284_0000, 0xc23f_3bda, ONE],
+                [0, 0, 0, 1],
+                0x3e97_4ba5,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1a00, 0x1009_2830),
+                11,
+                [0xc1fd_c318, 0xc28a_0000, 0xc267_3bda, ONE],
+                [0, 0xffff_cc00, 0, 1],
+                0x3d8e_5365,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_18e0, 0x1009_2090),
+                6,
+                [0xc1ed_c318, 0xc324_0000, 0x41a1_884c, ONE],
+                [0, 0, 0, 1],
+                0x3e20_403a,
+                Update::UntilDone,
+            ),
+            darkening_part(0, 7, 0xc214_39ae, 0x425d_ac50),
+            darkening_part(1, 8, 0x4253_c651, 0x42d8_d628),
+            darkening_part(2, 9, 0x4233_c651, 0x4255_ac50),
+            darkening_part(3, 7, 0x421f_c651, 0x42fa_d628),
+            part(
+                (0x1000_21f0, 0x1009_22a0),
+                1,
+                [0xc349_b863, 0xc270_0000, 0xc2af_9ded, ONE],
+                [0, 0, 0, 1],
+                0x3e97_4ba5,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1ff0, 0x1009_21a0),
+                5,
+                [0xc1e8_0000, 0xc2f2_0000, 0xc0c0_0000, 0],
+                [0, 0, 0, 1],
+                0x3cff_2cd1,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_2090, 0x1009_2630),
+                2,
+                [0xc33d_b863, 0xc284_0000, 0xc1b6_77b4, ONE],
+                [0, 0, 0, 1],
+                0x3e97_4ba5,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_2090, 0x1009_26b0),
+                3,
+                [0xc2ef_70c6, 0xc228_0000, 0x41d1_884c, ONE],
+                [0, 0, 0, 1],
+                0x3f14_9b95,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_2090, 0x1009_2730),
+                4,
+                [0xc32f_b863, 0xc286_0000, 0x4240_c426, ONE],
+                [0, 0, 0, 1],
+                0x3f14_9b95,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_13e0, 0x1009_2220),
+                12,
+                [0, 0, 0, ONE],
+                [0x4000, 0x6000, 0, 1],
+                0x3d8c_47a1,
+                Update::Bjyt(PartKind::OnElementTwice { body: 1, element: 0xb }),
+            ),
+            part(
+                (0x1000_1170, 0x1009_2520),
+                15,
+                [0xc31b_0a62, 0xc2f2_25dc, 0x4312_0b44, 0],
+                [0, 0x7183, 0, 1],
+                0x3de2_49a1,
+                // (10091440, 10091450.)
+                Update::Bjyt(PartKind::Along([
+                    [0xc31d_b4c8, 0xc2f1_f2a9, 0x4312_deeb, 0],
+                    [0xc322_bb1b, 0xc2f1_bf76, 0x4319_90d3, 0],
+                ])),
+            ),
+            part(
+                (0x1000_1170, 0x1009_25a0),
+                16,
+                [0xc31f_7ff6, 0xc2f2_02cc, 0x4309_5152, 0],
+                [0, 0x6a24, 0, 1],
+                0x3dcd_99cc,
+                // (10091478, 10091488.)
+                Update::Bjyt(PartKind::Along([
+                    [0xc320_e47f, 0xc2f2_a835, 0x430b_2340, 0],
+                    [0xc326_4d6d, 0xc2f2_5d61, 0x4312_5148, 0],
+                ])),
+            ),
+            part(
+                (0x1000_1000, 0x1009_27b0),
+                13,
+                [0xc31f_1588, 0xc2f0_749a, 0x4315_bb2b, 0],
+                [0, 0x60d0, 0, 1],
+                0x3e6e_4580,
+                Update::UntilDone,
+            ),
+        ],
+    ),
+    actors: &[0, 0x17],
+    pools: &[100, 100],
+    jobs: &[(0x1000_1f20, 0x1009_2c40, Own::BubbleTrail), (0x1000_1d00, 0x1009_2c9c, Own::Bubbles)],
+};
+
+static FILES: [&File; 3] = [&FILE_370, &FILE_371, &FILE_376];
 
 /// Where the file keeps its data.
 pub fn data(magic: u32) -> Option<Layout> {
@@ -511,8 +661,12 @@ pub fn own_job(layout: &'static BitPartsLayout, update: u32, arg: u32) -> Option
 
 /// 0371's gravity on its motes (1.0 · 0.025 a frame, 10001440).
 const DUST_GRAVITY: f32 = f32::from_bits(0x3ccc_cccd);
-/// The tables the sprites' alpha is read from by their frames left (backwards from here): 0371's.
+/// The tables the sprites' alpha is read from by their frames left (backwards from here): 0371's, 0376's.
 const DUST_ALPHAS: u32 = 0x1006_5c10;
+const BUBBLE_ALPHAS: u32 = 0x1009_1b10;
+/// 0376's schedule of bit 1 and of bit 4, whose frames its jobs read (10092d20, 10092e40).
+const TRAIL_SCHEDULE: usize = 1;
+const LATE_SCHEDULE: usize = 4;
 
 /// A number of the master generator in 0–1 (its low 15 bits over 32767).
 fn unit(h: &mut Host) -> f32 {
@@ -524,6 +678,12 @@ fn around(h: &mut Host, spread: f32) -> f32 {
     (unit(h) - 0.5) * 2.0 * spread
 }
 
+/// What 0376's darkening parts' models are tinted by `age` updates after the part's start (10001780).
+fn darkening(age: i32) -> i32 {
+    let over = 0x20i32.wrapping_sub(age);
+    if over < 0 { over.wrapping_mul(10).max(-0x3c) } else { 0 }
+}
+
 impl State {
     pub fn new(layout: &'static BitPartsLayout) -> State {
         let pools = file_of(layout).map_or(&[][..], |f| f.pools);
@@ -533,6 +693,7 @@ impl State {
                 .iter()
                 .map(|&n| SpritePool { sprites: vec![Spark::default(); n], shape: 0 })
                 .collect(),
+            ages: [0; 4],
         }
     }
 }
@@ -563,6 +724,21 @@ impl Effect {
         }
     }
 
+    /// A part started by its file's start function: what the start sets beside the placing.
+    pub(super) fn bjyt_part_start(
+        &mut self,
+        b: &mut BitParts,
+        kind: PartKind,
+        part: &mut Part,
+        h: &mut Host,
+    ) {
+        if let PartKind::Darkening(n) = kind {
+            b.bjyt.ages[n] = 0;
+            let size = unit(h) * 0.03 + 0.07;
+            part.place[8..11].copy_from_slice(&[size; 3]);
+        }
+    }
+
     /// A part started again from `record` of the group, its placing kept.
     fn bjyt_restart(&mut self, part: &mut Part, record: u32, h: &mut Host) {
         let (place, group) = (part.place, self.group);
@@ -584,18 +760,43 @@ impl Effect {
     ) -> bool {
         let k = b.slot(p);
         let mut part = b.parts[k];
+        let late = b.schedules.get(LATE_SCHEDULE).map_or(0, |s| s.frame);
         match kind {
-            PartKind::OnElement { body, element } => {
+            PartKind::OnElement { body, element } | PartKind::OnElementTwice { body, element } => {
                 let at = self.bjyt_element(b, h, body, element);
                 part.place[0..3].copy_from_slice(&at);
             }
-            PartKind::RestartUntilBit(_) => {}
+            PartKind::Along([from, to]) => {
+                let t = late.wrapping_sub(0x10a) as i32 as f32 / 51.0;
+                for (k, p) in part.place.iter_mut().take(4).enumerate() {
+                    let from = f32::from_bits(from[k]);
+                    *p = from + (f32::from_bits(to[k]) - from) * t;
+                }
+            }
+            PartKind::RestartUntilBit(_) | PartKind::Darkening(_) => {}
         }
         self.world = h.view;
         self.frame = place_frame(&part.place);
         self.camera = mul(&self.world, &self.frame);
         self.view = self.camera;
+        if let PartKind::OnElementTwice { .. } = kind {
+            if (0xa8..=0xb1).contains(&late) {
+                b.parts[k] = part;
+                return true;
+            }
+            if late == 0xb2 {
+                // (The part it was is not freed.)
+                self.bjyt_restart(&mut part, 14, h);
+                let size = f32::from_bits(0x3dfc_80ef);
+                part.place[8..12].copy_from_slice(&[size, size, size, 1.0]);
+            }
+        }
+        if let PartKind::Darkening(n) = kind {
+            self.env.model_tint = darkening(b.bjyt.ages[n]);
+            b.bjyt.ages[n] = b.bjyt.ages[n].wrapping_add(1);
+        }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
+        self.env.model_tint = 0;
         let mut more = !done;
         if let PartKind::RestartUntilBit(bit) = kind
             && done
@@ -615,7 +816,8 @@ impl Effect {
         let pools = match own {
             // (10001320: pool n with shape n.)
             Own::Sprays => &[(0usize, 0u32), (1, 1)][..],
-            Own::Dust => &[(0, 0)],
+            Own::Dust | Own::BubbleTrail => &[(0, 0)],
+            Own::Bubbles => &[(1, 0)],
             Own::DustAt(_) => &[],
         };
         for &(n, entry) in pools {
@@ -635,6 +837,8 @@ impl Effect {
                 self.bjyt_alphas(b, 0, DUST_ALPHAS, 0.5);
                 self.bjyt_pool_frame(b, 0, Some(DUST_GRAVITY), h);
             }
+            Own::Bubbles => self.bubbles_update(b, h),
+            Own::BubbleTrail => self.bubble_trail_update(b, h),
         }
     }
 
@@ -722,6 +926,58 @@ impl Effect {
             s.size = (f64::from(unit(h)) * 0.015) as f32;
         }
     }
+
+    /// 10001aa0: a bubble within ±5 of `at`, moving up to 0.3 a frame, 1 to 1.5 in size, for 32 frames.
+    fn bubble_spawn<'a>(
+        &self,
+        b: &'a mut BitParts,
+        pool: usize,
+        at: [f32; 3],
+        h: &mut Host,
+    ) -> Option<&'a mut Spark> {
+        let shape = b.bjyt.pools[pool].shape;
+        let s = self.bjyt_take(b, pool, shape)?;
+        s.left = 0x20;
+        for (p, at) in s.place.iter_mut().zip(at) {
+            *p = around(h, 5.0) + at;
+        }
+        for v in &mut s.velocity[0..3] {
+            *v = around(h, 0.3);
+        }
+        s.size = unit(h) * 0.5 + 1.0;
+        s.colour = [0x12, 0x13, 0x10];
+        Some(s)
+    }
+
+    /// 10001d00: at element 0x85 of actor 0's body, while schedule 4 is before its frame 100, a bubble of half
+    /// the size within ±2, lighter; every bubble's alpha by the table; the pool's step and draw.
+    fn bubbles_update(&mut self, b: &mut BitParts, h: &mut Host) {
+        let at = self.bjyt_element(b, h, 0, 0x85);
+        if b.schedules[LATE_SCHEDULE].frame < 100 {
+            // (The original writes through a null sprite when the pool is full: 100 never are, at one a frame for 32.)
+            if let Some(s) = self.bubble_spawn(b, 1, at, h) {
+                s.size *= 0.5;
+                for (p, at) in s.place.iter_mut().zip(at) {
+                    *p = around(h, 2.0) + at;
+                }
+                s.colour = [0x46, 0x50, 0x5a];
+            }
+        }
+        self.bjyt_alphas(b, 1, BUBBLE_ALPHAS, 0.039_062_5);
+        self.bjyt_pool_frame(b, 1, None, h);
+    }
+
+    /// 10001f20: at element 10 of actor 0x17's body, every fifth frame of schedule 1 before its frame 0x235, a
+    /// bubble; their alpha by the table; the pool's step and draw.
+    fn bubble_trail_update(&mut self, b: &mut BitParts, h: &mut Host) {
+        let at = self.bjyt_element(b, h, 1, 10);
+        let frame = b.schedules[TRAIL_SCHEDULE].frame;
+        if frame < 0x235 && frame.is_multiple_of(5) {
+            self.bubble_spawn(b, 0, at, h);
+        }
+        self.bjyt_alphas(b, 0, BUBBLE_ALPHAS, 1.0);
+        self.bjyt_pool_frame(b, 0, None, h);
+    }
 }
 
 #[cfg(test)]
@@ -808,5 +1064,31 @@ mod tests {
                 (0xe3, -1, Job::Part(5)),
             ]]
         );
+    }
+
+    #[test]
+    fn effect_376_schedules_run_every_part_once() {
+        let Some(e) = load(376) else { return };
+        let all = entries(&e);
+        assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [0, 8, 1, 1, 8]);
+        let mut parts: Vec<_> = all
+            .iter()
+            .flatten()
+            .filter_map(|x| match x.2 {
+                Job::Part(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        parts.sort_unstable();
+        assert_eq!(parts, (0..16).collect::<Vec<_>>());
+        assert_eq!(all[1][1], (0x104, 0x8c, Job::Bjyt(Own::BubbleTrail)));
+        assert_eq!(all[4][3], (0, 0x84, Job::Bjyt(Own::Bubbles)));
+    }
+
+    /// The tints the file's own code gave run offline (0xe58: 0 for 33 updates, then ten less each to −60).
+    #[test]
+    fn darkening_parts_darken_after_their_33rd_update() {
+        let got: Vec<_> = (31..41).map(darkening).collect();
+        assert_eq!(got, [0, 0, -10, -20, -30, -40, -50, -60, -60, -60]);
     }
 }

@@ -246,6 +246,9 @@ pub struct Env {
     pub alloc_failed: bool,
     /// The engine's scratch offset (the draw stage sets it for a moment; the i16 inits add it, then clear it).
     pub scratch_offset: u32,
+    /// What pppDrawMdl2 adds to its colour's bytes (0xe58, DAT cec1a0; its low byte), its model's own vertices then
+    /// drawn: effect 0376 sets it around some parts' steps.
+    pub model_tint: i32,
 }
 
 impl Env {
@@ -258,6 +261,7 @@ impl Env {
             lists: group_lists,
             alloc_failed: false,
             scratch_offset: 0,
+            model_tint: 0,
         }
     }
 

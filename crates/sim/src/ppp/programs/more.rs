@@ -1286,9 +1286,13 @@ fn draw_mdl2(r: &mut Run, o: u32, key: u32, rf: u32) {
         return;
     }
     let (wa, _) = super::works(r, rf);
-    let colour = packed_colour(r, at(o, wa));
+    let mut colour = packed_colour(r, at(o, wa));
     if colour[3] == 0 {
         return;
+    }
+    let tint = r.env.model_tint;
+    for c in &mut colour[..3] {
+        *c = c.wrapping_add(tint as u8);
     }
     let model = r.m.u32(image_record(r, n) + 0x1c);
     let byte = r.m.u8(model);
@@ -1318,6 +1322,11 @@ fn draw_mdl2(r: &mut Run, o: u32, key: u32, rf: u32) {
         fade: None,
     };
     emit_model(r, o, args);
+    if tint != 0
+        && let Some(super::super::RenderCall::Model(d)) = r.render.last_mut()
+    {
+        d.vertices = 0;
+    }
 }
 
 /// PppFpPointLightVsf: pppFpPointLight at every vertex of the group's vertex set key +0x10 (its falling-off 2 when
