@@ -18,7 +18,6 @@ use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
 
 use crate::snapshot::SimCommand;
-use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::{Event, Input};
 use aerugo_sim::save::{SaveGame, write_atomically};
 use aerugo_vfs::{Language, Vfs};
@@ -266,13 +265,6 @@ pub fn field_fov_y(screen_distance: f32, half_height: f32) -> f32 {
 pub fn map_place() -> Mat4 {
     let s = crate::phyre::field::MAP_OBJECT_SCALE;
     Mat4::from_scale(Vec3::new(-s, -s, s))
-}
-
-/// Where a character model goes in game space, standing at `pos` and facing `yaw`. The remaster's world matrix
-/// for a character is a turn of yaw − 90° about Y after negating Y and Z, at the position with x and y negated
-/// (its frame is game space turned half round Z); brought into game space that is a turn of −yaw − 90° about Y.
-pub fn character_place(pos: [f32; 3], yaw: f32) -> Mat4 {
-    Mat4::from_translation(Vec3::from(pos)) * Mat4::from_rotation_y(-yaw - std::f32::consts::FRAC_PI_2)
 }
 
 /// The scene camera's view and projection in the field frame (before the aspect policy): eye and focus in game
@@ -642,17 +634,6 @@ impl FieldView {
         let layers = load(&event.map_layers);
         if event.map_model.is_none() {
             notes.push("No map found for this event name.".into());
-        }
-        // Walkable ground: the walk mesh (read with the event), else the map's triangles.
-        if event.state.ground.is_none()
-            && let Some(p) = &event.map_model
-            && let Ok(c) = vfs
-                .read(p)
-                .map_err(|e| e.to_string())
-                .and_then(|d| Cluster::parse(d).map_err(|e| e.to_string()))
-            && let Ok(model) = aerugo_formats::mesh::read_model(&c)
-        {
-            event.state.ground = Some(Arc::new(Ground::from_model(&c, &model)));
         }
         if let Some(m) = &map {
             let (lo, hi) = map_view_bounds(m);
@@ -2338,21 +2319,11 @@ impl FieldView {
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
             let pose = a.pose.clone().map(|p| (p, a.scale));
             let drawn = [pos[0] + a.draw_offset[0], pos[1] + a.draw_offset[1], pos[2] + a.draw_offset[2]];
-            let place = character_place(drawn, yaw) * Mat4::from_scale(Vec3::from(a.size));
-            // The walk-mesh shade is taken where the character is drawn: for an event motion that is where its
-            // root (joint 1) has carried it, not the actor's own position.
-            let shade = pose
-                .as_ref()
-                .filter(|_| a.event_motion && a.shade_from_ground)
-                .and_then(|(joints, sc)| {
-                    let root = Vec3::from(engine_joint(joints.get(1).copied().flatten()?).translation) * *sc;
-                    bodies.ground.as_ref().and_then(|g| g.shade_at(place.transform_point3(root).to_array()))
-                })
-                .unwrap_or(a.shade);
             // The remaster's run-time material colour: the character's colour × (shade × 0.85 + 0.15); the
-            // colour is also its shade colour.
+            // colour is also its shade colour. (The shade is the body's own, +0x36c: Ch_IdShadeCalc 834110 takes it
+            // at the body's place, wherever an event motion's root carries what is drawn.)
             let rgb = a.rgb;
-            let k = shade * 0.85 + 0.15;
+            let k = a.shade * 0.85 + 0.15;
             let world = match &a.world {
                 Some(w) => Mat4::from_cols_array(w),
                 None => {
