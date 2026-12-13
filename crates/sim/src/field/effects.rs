@@ -786,7 +786,14 @@ pub fn frame_draw(g: &mut FieldState) {
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         let first = vfx.len();
-        g.effects.shape_entries.draws(vfx, &e.space, &e.render, &scene, &textures, &mut alpha_scale);
+        let (entry, finals) =
+            e.render.split_at(e.finals_from().unwrap_or(e.render.len()).min(e.render.len()));
+        g.effects.shape_entries.draws(vfx, &e.space, entry, &scene, &textures, &mut alpha_scale);
+        if !finals.is_empty() {
+            let first = vfx.len();
+            g.effects.shape_entries.draws(vfx, &e.space, finals, &scene, &textures, &mut alpha_scale);
+            vfx[first..].iter_mut().for_each(|m| m.finals = true);
+        }
         if e.draws_in_finals() {
             vfx[first..].iter_mut().for_each(|m| m.finals = true);
         }
@@ -871,6 +878,14 @@ pub(super) fn load(g: &mut FieldState, id: i32) {
     if g.effects.state == 0 {
         g.effects.id = id;
         g.effects.state = 1;
+    }
+}
+
+impl FieldState {
+    /// Whether a message window's place is not held between the screen's sides (8af850): in events 0x5e and 0x12e
+    /// while magic 0x281 is loaded.
+    pub fn windows_past_sides(&self) -> bool {
+        matches!(self.scene, Some(0x5e | 0x12e)) && self.effects.state != 0 && self.effects.id == 0x281
     }
 }
 

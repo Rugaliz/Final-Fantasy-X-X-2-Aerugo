@@ -3005,7 +3005,8 @@ fn message_windows(
     icons: aerugo_sim::button_icons::ButtonIcons,
 ) -> Vec<usize> {
     use aerugo_sim::msgwin;
-    let metrics = *metrics;
+    let mut metrics = *metrics;
+    metrics.past_sides = layer2d.windows_past_sides;
     let mut drawn = Vec::new();
     let drawn = &mut drawn;
     for w in &layer2d.windows {

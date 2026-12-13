@@ -67,6 +67,9 @@ pub struct Metrics {
     /// The screen size the layout is made for.
     pub(crate) width: f32,
     pub(crate) height: f32,
+    /// Windows may stand past the screen's left and right edges (8af850: in events 0x5e and 0x12e while magic 0x281,
+    /// the Jecht Shot's effect, is loaded: its words go out to the marks at the sides of the wide screen).
+    pub past_sides: bool,
 }
 
 impl Metrics {
@@ -80,7 +83,15 @@ impl Metrics {
         let k = (width as f32) * (1.0 / 512.0);
         let ky = height as f32 / 416.0;
         let spacing = round(k * 0.7) / k;
-        Metrics { k, ky, spacing, y_offset: 1.0, width: width as f32, height: height as f32 }
+        Metrics {
+            k,
+            ky,
+            spacing,
+            y_offset: 1.0,
+            width: width as f32,
+            height: height as f32,
+            past_sides: false,
+        }
     }
 
     /// The pen snapped to whole render pixels.
@@ -635,7 +646,9 @@ pub fn place_page(
         _ => {}
     }
     w = w.min(512);
-    x = x.clamp(0, 512 - w);
+    if !m.past_sides {
+        x = x.clamp(0, 512 - w);
+    }
     y = y.min(412 - h).max(4);
     // On screens 720 tall and more the window also stays inside a safe area (TOSwapRenewMessage 8afbb0; frame
     // type 1 measures it from its text, the others from the frame). Frame type 1's horizontal check is in screen
@@ -1174,6 +1187,10 @@ mod tests {
         assert_eq!(place(&m, 2, 3, 300, 100, 40, 18).frame, [228.0, 66.0, 72.0, 34.0]);
         assert_eq!(place(&m, 2, 0, 500, 410, 40, 18).frame, [440.0, 378.0, 72.0, 34.0]);
         assert_eq!(place(&m, 3, 0, -5, 0, 40, 18).frame, [0.0, 4.0, 40.0, 18.0]);
+        // The Jecht Shot's words (swin0200: x −100 left, 612 right) stay past the sides.
+        let wide = Metrics { past_sides: true, ..m };
+        assert_eq!(place(&wide, 2, 0, -100, 48, 40, 18).frame[0], -100.0);
+        assert_eq!(place(&wide, 2, 2, 612, 80, 40, 18).frame[0], 540.0);
         // At 1080 lines the safe area pulls them in.
         let m = Metrics::new(1920, 1080);
         assert_eq!(place(&m, 2, 0, 500, 410, 40, 18).frame, [401.0, 350.0, 72.0, 34.0]);

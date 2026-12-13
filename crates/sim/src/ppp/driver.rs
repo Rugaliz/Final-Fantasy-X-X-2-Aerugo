@@ -65,7 +65,7 @@ pub enum Shape {
     ActorParts(super::actor_parts::ActorKind),
     /// Scan's own driver (magic_0020, see [`super::scan`]).
     Scan,
-    /// The route's event effects with a program of their own (489, see
+    /// The route's event effects with a program of their own (489 and 641, see
     /// [`super::event_effects_route`]).
     RouteEvent(super::event_effects_route::RouteEvent),
 }
@@ -607,7 +607,7 @@ impl Effect {
             Effect::rcef_regions(&mut space);
         }
         use super::event_effects_route::RouteEvent;
-        let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters));
+        let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
         if matches!(shape, Shape::BitParts | Shape::Scan) || simple_route {
             space
                 .regions
@@ -1002,6 +1002,12 @@ impl Effect {
     pub fn draws_in_finals(&self) -> bool {
         // (Scan's parts step in its final callback, list 0x40 too.)
         matches!(self.shape, Shape::LoopingPart | Shape::Scan)
+    }
+
+    /// Where the render calls of its callback of the frame's end start, when only some of its calls are that
+    /// callback's.
+    pub fn finals_from(&self) -> Option<usize> {
+        self.route.as_ref().and_then(|r| r.finals_from())
     }
 
     /// Whether its engine calls need the engine itself (the effect API), not only the bodies.

@@ -158,6 +158,8 @@ pub struct Layer2dSnapshot {
     /// The Al Bhed letters' table and the letters known (the save's primers, +0x3d10).
     pub albheddic: Option<std::sync::Arc<[u8]>>,
     pub al_bhed_known: u32,
+    /// The message windows may stand past the screen's sides ([`aerugo_sim::msgwin::Metrics::past_sides`]).
+    pub windows_past_sides: bool,
 }
 
 impl Layer2dSnapshot {
@@ -259,6 +261,7 @@ impl Layer2dSnapshot {
             windows_over_menu: st.lesson.is_some(),
             event_name: event.name.clone(),
             albheddic: st.texts.albheddic.clone(),
+            windows_past_sides: st.windows_past_sides(),
             al_bhed_known: image
                 .get(aerugo_sim::items::offset::PRIMERS..aerugo_sim::items::offset::PRIMERS + 4)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),

@@ -1,4 +1,5 @@
-//! Event effects of the route with a program of their own: 0489 (the S.S. Liki, slik1100). Their particle framework is the
+//! Event effects of the route with a program of their own: 0489 (the S.S. Liki, slik1100), 0641 (the S.S. Winno,
+//! swin0000 / swin0200: the Jecht Shot). Their particle framework is the
 //! one every event effect file carries; the schedules, parts and sprite pools below are each file's.
 //!
 //! A schedule (0x110 bytes: the frame, the entry count, the live count, each entry's live word, the entry table)
@@ -10,17 +11,26 @@
 //! schedules, one under each of the bits 0–4, the end of them all and of the effect on bit 5; the parts' places
 //! come from its actors' bodies. Schedule 1 (its two sprite pools, flung back along the path of actor 0x17's
 //! element 0) steps only before its frame 0xaa.
+//!
+//! 0641 (overlay 1004efb0: set-up 10001c70, run 10001e80, draw 10001f20): nine marks before the camera, one for
+//! each of the bits 0–8, drawn by a callback of the frame's end (100013a0, list 0x40) while bit 9 is set, over the
+//! picture (the depth cleared first): a mark shows while its bit is set; when the bit goes, the mark fades over
+//! eight frames and its burst plays for 24. Bit 10 drops every mark without a burst. Bit 11 steps a pool of sparks
+//! at actor 0x14 (the draw entry's); bit 12 ends both schedules and the effect, bit 13 (tested first) the marks'
+//! and the effect.
 
 use super::bit_parts::{place_frame, radians};
-use super::driver::{Effect, Host, Layout, Signals};
+use super::driver::{Effect, Host, Layout, Signals, rigid_inverse};
 use super::{Part, RenderCall, Space, SpriteDraw, relocate};
-use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
+use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_z};
 
 /// The files of this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteEvent {
     /// 0489.
     LikiWaters,
+    /// 0641.
+    JechtShot,
 }
 
 /// The file's driver and data layout.
@@ -28,6 +38,7 @@ pub fn layout(magic: u32) -> Option<(RouteEvent, Layout)> {
     let (work, work_size) = (super::driver::BIT_PARTS_WORK, 0x8_0000);
     Some(match magic {
         489 => (RouteEvent::LikiWaters, Layout { oef2: 0x1000_6020, table: 0x1007_9000, work, work_size }),
+        641 => (RouteEvent::JechtShot, Layout { oef2: 0x1000_5020, table: 0x1004_f080, work, work_size }),
         _ => return None,
     })
 }
@@ -48,6 +59,12 @@ enum Job {
     Motes,
     /// 0489's 10001680: the wake, grown and faded from its start colour.
     Wake,
+    /// 0641's 100019b0: the marks (record 1 nine times).
+    Marks,
+    /// 0641's 10001870: their bursts (record 0 nine times).
+    Bursts,
+    /// 0641's 10001280: the sparks at actor 0x14.
+    Sparks,
 }
 
 /// 0489's schedules by the bit that steps them: each entry table and its jobs (the tables' start functions and
@@ -79,6 +96,27 @@ const OPENING_PLACES: [[u32; 3]; 3] = [
 const MOTE_ALPHAS: u32 = 0x1007_9570;
 /// The depth of the path's history (1007a260..1007a300).
 const PATH_PLACES: usize = 10;
+
+/// 0641's schedules: the marks' (stepped by the frame's final callback) and the sparks' (bit 11).
+const JECHT_SCHEDULES: [(u32, &[Job]); 2] =
+    [(0x1004_ef5c, &[Job::Marks, Job::Bursts]), (0x1004_ef40, &[Job::Sparks])];
+const JECHT_ACTOR: i32 = 0x14;
+const MARKS: usize = 9;
+/// The marks' widths (a float each) and their places before the camera (four floats each).
+const MARK_WIDTHS: u32 = 0x1004_ef8c;
+const MARK_PLACES: u32 = 0x1004_eff0;
+/// The marks' distance from the camera, their height and the bursts' size.
+const MARK_DISTANCE: f32 = 20.0;
+const MARK_HEIGHT: f32 = f32::from_bits(0x3d4c_cccd);
+const BURST_SIZE: f32 = f32::from_bits(0x3cc4_9ba6);
+/// A burst's frames, and the frame count it starts its part at.
+const BURST_FRAMES: i32 = 0x18;
+/// 0641's bits past the marks'.
+const SHOWN_BIT: u32 = 9;
+const DROP_BIT: u32 = 10;
+const SPARKS_BIT: u32 = 11;
+const END_BIT: u32 = 12;
+const END_MARKS_BIT: u32 = 13;
 
 /// The sprites a pool of these files holds.
 const POOL_SPRITES: usize = 100;
@@ -251,11 +289,68 @@ fn wake_puff(s: &mut Sprite, mut random: impl FnMut() -> u32, base: [f32; 3], ba
     s.sizes = [size, size * 2.0];
 }
 
+/// 0641's 10001000 over a taken sprite: a spark within ±1 of `base`, moving up to 1 a frame on each axis, turned at
+/// random, growing to four times its size as it fades over 16 frames.
+fn jecht_spark(s: &mut Sprite, mut random: impl FnMut() -> u32, base: [f32; 3]) {
+    (s.life, s.left, s.flags) = (0x10, 0x10, BLENDS_COLOUR | BLENDS_SIZE);
+    for k in 0..3 {
+        s.place[k] = spread(random()) + base[k];
+    }
+    for k in 0..3 {
+        s.velocity[k] = spread(random());
+    }
+    s.angle = radians(unit(random()) * 360.0);
+    s.size = unit(random()) * 0.0625;
+    let size = unit(random()) * 0.0625;
+    s.colours = [[0x62, 0x74, 0xba, 0x10], [0x2b, 0x2a, 0x6b, 0]];
+    s.sizes = [size, size * 4.0];
+}
+
 /// A schedule: its frame and its entries (the start frame, the job, whether it is live).
 #[derive(Debug, Clone, PartialEq)]
 struct Schedule {
     frame: u32,
     entries: Vec<(u32, Job, bool)>,
+}
+
+/// A mark's state: its bit now and the frame before, shown, fading, its alpha, its burst on and the frames it has
+/// left.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Mark {
+    on: bool,
+    was_on: bool,
+    shown: bool,
+    fading: bool,
+    alpha: f32,
+    burst: bool,
+    burst_left: i32,
+}
+
+impl Mark {
+    /// 10001550 for one mark; `bursts`: a mark whose bit went starts its burst.
+    fn step(&mut self, bursts: bool) {
+        if self.on && !self.shown {
+            self.shown = true;
+            self.alpha = 1.0;
+        } else if !self.on && self.was_on {
+            self.fading = true;
+            if bursts {
+                self.burst = true;
+                self.burst_left = BURST_FRAMES;
+            }
+        }
+        if self.fading {
+            self.alpha = (self.alpha - 0.125).clamp(0.0, 1.0);
+            if self.alpha == 0.0 {
+                self.shown = false;
+                self.fading = false;
+            }
+        }
+        if self.burst {
+            self.burst_left -= 1;
+            self.burst = self.burst_left != 0;
+        }
+    }
 }
 
 /// The driver's state.
@@ -273,6 +368,12 @@ pub struct RouteEffect {
     bodies: Vec<(i32, Option<usize>)>,
     /// 0489: the last places of actor 0x17's element 0, the newest first.
     path: [[f32; 3]; PATH_PLACES],
+    marks: [Mark; MARKS],
+    /// 0641: its render calls from this one on are its final callback's.
+    finals_from: Option<usize>,
+    /// 0641: the depth clears asked for since the load (op_zbuf_clear's render data are five, taken in turn: the
+    /// first use of each only makes it).
+    depth_clears: u8,
     /// Frames drawn without the end (the original's idle count).
     idle: u32,
 }
@@ -294,6 +395,7 @@ impl RouteEffect {
     pub(super) fn new(event: RouteEvent, space: &Space) -> RouteEffect {
         let (schedules, parts) = match event {
             RouteEvent::LikiWaters => (RouteEffect::schedules(space, &LIKI_SCHEDULES), 10),
+            RouteEvent::JechtShot => (RouteEffect::schedules(space, &JECHT_SCHEDULES), 2 * MARKS),
         };
         RouteEffect {
             event,
@@ -303,8 +405,16 @@ impl RouteEffect {
             set_up: false,
             bodies: Vec::new(),
             path: [[0.0; 3]; PATH_PLACES],
+            marks: [Mark::default(); MARKS],
+            finals_from: None,
+            depth_clears: 0,
             idle: 0,
         }
+    }
+
+    /// Where its final callback's render calls start, of `calls` (none: there is no callback's).
+    pub fn finals_from(&self) -> Option<usize> {
+        self.finals_from
     }
 }
 
@@ -325,8 +435,12 @@ impl Effect {
                     LIKI_FOLLOWED[1],
                     LIKI_PATH,
                 ],
+                _ => &[],
             };
             r.bodies = actors.iter().map(|&a| (a, h.bodies.actor_body(a))).collect();
+        }
+        if r.event == RouteEvent::JechtShot && !h.ticking {
+            return s;
         }
         if !self.checked {
             if h.busy {
@@ -345,8 +459,18 @@ impl Effect {
     /// The draw entry and, for 0641, the final callback after it.
     pub(super) fn route_draw(&mut self, r: &mut RouteEffect, h: &mut Host) -> Signals {
         self.render.clear();
+        r.finals_from = None;
         match r.event {
             RouteEvent::LikiWaters => self.liki_draw(r, h),
+            RouteEvent::JechtShot => {
+                let s = self.jecht_draw(r, h);
+                // (The end takes the callback off before the frame's finals run.)
+                if !s.done {
+                    r.finals_from = Some(self.render.len());
+                    self.jecht_final(r, h);
+                }
+                s
+            }
         }
     }
 
@@ -445,6 +569,20 @@ impl Effect {
             }
             Job::Motes => r.pools[0].reset(shape(self, 0)),
             Job::Wake => r.pools[1].reset(shape(self, 1)),
+            Job::Marks => {
+                for i in 0..MARKS {
+                    r.parts[i] = self.route_part(h, 1, [0.0; 3], 1.0);
+                }
+            }
+            Job::Bursts => {
+                for i in MARKS..2 * MARKS {
+                    r.parts[i] = self.route_part(h, 0, [0.0; 3], 1.0);
+                }
+            }
+            Job::Sparks => {
+                r.bodies = vec![(JECHT_ACTOR, h.bodies.actor_body(JECHT_ACTOR))];
+                r.pools[0].reset(shape(self, 0));
+            }
         }
     }
 
@@ -470,6 +608,25 @@ impl Effect {
                 self.liki_wake(r, h);
                 true
             }
+            Job::Marks => {
+                self.jecht_marks(r, h);
+                true
+            }
+            Job::Bursts => {
+                self.jecht_bursts(r, h);
+                true
+            }
+            Job::Sparks => {
+                let base = self.route_element(r, h, JECHT_ACTOR, 0);
+                for _ in 0..2 {
+                    if let Some(s) = r.pools[0].take(&self.space) {
+                        jecht_spark(s, || h.master_random(), base);
+                    }
+                }
+                r.pools[0].step(&mut self.render);
+                r.pools[0].draw(&self.space, h, &mut self.render);
+                true
+            }
         }
     }
 
@@ -480,7 +637,9 @@ impl Effect {
             Job::OnPair(i) => 4 + i..5 + i,
             Job::Following(i) => 6 + i..7 + i,
             Job::Overhead(i) => 8 + i..9 + i,
-            Job::Motes | Job::Wake => 0..0,
+            Job::Marks => 0..MARKS,
+            Job::Bursts => MARKS..2 * MARKS,
+            Job::Motes | Job::Wake | Job::Sparks => 0..0,
         };
         for part in &mut r.parts[parts] {
             self.run_part(h, false, part, |run, part| part.free(run));
@@ -583,6 +742,107 @@ impl Effect {
         r.pools[1].step(&mut self.render);
         r.pools[1].draw(&self.space, h, &mut self.render);
     }
+
+    /// 0641's draw entry (10001f20).
+    fn jecht_draw(&mut self, r: &mut RouteEffect, h: &mut Host) -> Signals {
+        let mut s = Signals::default();
+        if !self.ready {
+            return s;
+        }
+        let bit = |n: u32| h.event_bits & (1 << n) != 0;
+        let (end_marks, sparks, end) = (bit(END_MARKS_BIT), bit(SPARKS_BIT), bit(END_BIT));
+        if end_marks {
+            self.route_schedule_end(r, 0, h);
+            s.done = true;
+            return s;
+        }
+        if sparks {
+            self.route_schedule_step(r, 1, h);
+        }
+        if end {
+            self.route_schedule_end(r, 0, h);
+            self.route_schedule_end(r, 1, h);
+            s.done = true;
+            return s;
+        }
+        r.idle = r.idle.wrapping_add(1);
+        s
+    }
+
+    /// 0641's final callback (100013a0): while the marks are shown, the effects' depth cleared, each mark's bit
+    /// taken (none with the drop bit) and its state stepped, the marks' schedule.
+    fn jecht_final(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        if h.event_bits & (1 << SHOWN_BIT) == 0 {
+            return;
+        }
+        if r.depth_clears < 5 {
+            r.depth_clears += 1;
+        } else {
+            self.render.push(RenderCall::DepthClear(1.0));
+        }
+        let dropped = h.event_bits & (1 << DROP_BIT) != 0;
+        for (i, mark) in r.marks.iter_mut().enumerate() {
+            mark.was_on = mark.on;
+            mark.on = !dropped && h.event_bits & (1 << i) != 0;
+            mark.step(!dropped);
+        }
+        self.route_schedule_step(r, 0, h);
+    }
+
+    /// The frame of a mark or a burst: the camera's turn undone, at the mark's place before the camera, scaled.
+    fn mark_frame(&self, view: &Mat, mark: usize, scale: [f32; 3]) -> Mat {
+        let mut m = rigid_inverse(view);
+        let at = MARK_PLACES + 0x10 * mark as u32;
+        let offset = [self.space.f32(at), self.space.f32(at + 4), MARK_DISTANCE, self.space.f32(at + 0xc)];
+        let moved = apply4(&m, offset);
+        for k in 0..4 {
+            m[12 + k] += moved[k];
+        }
+        let mut sized = IDENTITY;
+        sized[0] = scale[0];
+        sized[5] = scale[1];
+        sized[10] = scale[2];
+        mul(&m, &sized)
+    }
+
+    /// A mark's or a burst's part placed and stepped (what the step says is not read: a part over goes on as it is).
+    fn jecht_part(&mut self, part: &mut Part, mark: usize, scale: [f32; 3], h: &mut Host) {
+        part.place[8..12].copy_from_slice(&[scale[0], scale[1], scale[2], 1.0]);
+        self.world = h.view;
+        self.frame = self.mark_frame(&h.view, mark, scale);
+        self.camera = mul(&self.world, &self.frame);
+        self.view = self.camera;
+        self.run_part(h, true, part, |r, part| part.update(r, 0x30));
+    }
+
+    /// 0641's marks (10001a60): each shown mark at its width, its alpha its part's.
+    fn jecht_marks(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        for i in 0..MARKS {
+            if !r.marks[i].shown {
+                continue;
+            }
+            let width = self.space.f32(MARK_WIDTHS + 4 * i as u32);
+            let mut part = r.parts[i];
+            part.colour[3] = (r.marks[i].alpha * 4096.0) as i32 as u16;
+            self.jecht_part(&mut part, i, [width, MARK_HEIGHT, MARK_HEIGHT], h);
+            r.parts[i] = part;
+        }
+    }
+
+    /// 0641's bursts (10001920): each playing burst's part, started again on its first frame (10001640).
+    fn jecht_bursts(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        for i in 0..MARKS {
+            if !r.marks[i].burst {
+                continue;
+            }
+            if r.marks[i].burst_left == BURST_FRAMES - 1 {
+                r.parts[MARKS + i] = self.route_part(h, 0, [0.0; 3], 1.0);
+            }
+            let mut part = r.parts[MARKS + i];
+            self.jecht_part(&mut part, i, [BURST_SIZE; 3], h);
+            r.parts[MARKS + i] = part;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -634,6 +894,73 @@ mod tests {
         (0..5).for_each(|_| assert!(s.step()));
         assert_eq!(bits(&s.place[..3]), [0x413f_e3c8, 0xc051_c406, 0x42ca_eb81]);
         assert_eq!((s.colour, bits(&[s.size, s.alpha])), ([125, 133, 146], vec![0x3def_7f40, 0x3d4c_4331]));
+
+        let mut s = Sprite { live: true, ..Sprite::default() };
+        jecht_spark(&mut s, sequence(), BASE);
+        assert_eq!(bits(&s.place[..3]), [0x4138_1ec0, 0xc070_95c1, 0x42c9_f2cc]);
+        assert_eq!(bits(&s.velocity[..3]), [0x3eea_45d4, 0x3f70_dfe2, 0xbf13_6727]);
+        assert_eq!(bits(&[s.size, s.angle]), [0x3d32_0964, 0x4036_79c5]);
+        (0..5).for_each(|_| assert!(s.step()));
+        assert_eq!(bits(&s.place[..3]), [0x415c_b9ab, 0x3f72_0868, 0x42c4_30c6]);
+        assert_eq!((s.colour, bits(&[s.size, s.alpha])), ([80, 92, 161], vec![0x3de8_68a1, 0x3db1_62c6]));
+    }
+
+    /// 0641's 10001550 over the same bits: on at frames 2–5, 9–12 and 30, everything dropped at 31.
+    #[test]
+    fn a_mark_fades_and_bursts_as_the_file_does() {
+        let mut m = Mark::default();
+        let rows: Vec<(u32, u32, u32, i32)> = (0..40)
+            .map(|f| {
+                let dropped = f == 31;
+                m.was_on = m.on;
+                m.on = !dropped && (matches!(f, 2..=5 | 9..=12) || f == 30);
+                m.step(!dropped);
+                (u32::from(m.shown), (m.alpha * 8.0) as u32, u32::from(m.burst), m.burst_left)
+            })
+            .collect();
+        let mut expected = vec![(0, 0, 0, 0); 2];
+        expected.extend([(1, 8, 0, 0); 4]);
+        expected.extend((0..7).map(|k| (1, 7 - k, 1, 23 - k as i32)));
+        expected.extend((0..17).map(|k| (0, 0, 1, 23 - k)));
+        expected.push((1, 8, 1, 6));
+        expected.extend((0..5).map(|k| (1, 7 - k, 1, 5 - k as i32)));
+        expected.extend([(1, 2, 0, 0), (1, 1, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0)]);
+        assert_eq!(rows, expected);
+    }
+
+    /// 0641's 100016d0: a burst's frame before a turned camera.
+    #[test]
+    fn a_burst_stands_before_the_camera_as_the_file_places_it() {
+        let Some(e) = effect(641) else { return };
+        let view = [0.8, 0.36, 0.48, 0.0, 0.0, 0.8, -0.6, 0.0, -0.6, 0.48, 0.64, 0.0, 5.0, -3.0, 40.0, 1.0];
+        let turn = [
+            0x3c9d_4952u32,
+            0,
+            0xbc6b_edfb,
+            0,
+            0x3c0d_8eca,
+            0x3c9d_4952,
+            0x3c3c_be62,
+            0,
+            0x3c3c_be62,
+            0xbc6b_edfb,
+            0x3c7b_a882,
+            0,
+        ];
+        let places = [
+            (0, [0xc1a2_f1aau32, 0x4135_c290, 0xc0aa_5e34]),
+            (4, [0xc144_6a7e, 0x4171_eb86, 0xc0fb_c6a8]),
+            (8, [0xc09f_1758, 0x4194_6a80, 0xc122_0f91]),
+        ];
+        for (mark, place) in places {
+            let m = e.mark_frame(&view, mark, [BURST_SIZE; 3]);
+            for (got, want) in m[..12].iter().zip(turn) {
+                assert!((got - f32::from_bits(want)).abs() < 1e-8, "mark {mark}: {got}");
+            }
+            for (got, want) in m[12..15].iter().zip(place) {
+                assert!((got - f32::from_bits(want)).abs() < 4e-6, "mark {mark}: {got}");
+            }
+        }
     }
 
     /// The schedules' tables start at the traced frames, and every entry runs until its update says done.
@@ -651,6 +978,9 @@ mod tests {
             for (table, jobs) in LIKI_SCHEDULES {
                 (0..jobs.len() as u32).for_each(|i| assert_eq!(e.space.u32(table + i * 0x18 + 4), u32::MAX));
             }
+        }
+        if let Some(e) = effect(641) {
+            assert_eq!(starts(&e), [vec![0, 0], vec![0]]);
         }
     }
 }
