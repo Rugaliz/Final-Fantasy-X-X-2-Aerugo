@@ -1,6 +1,8 @@
 //! The screen after a battle: the characters' rows with the ability points running into their sphere levels, then
-//! the items, the equipment and the gil. The spoils are paid here: the battle only leaves them.
+//! the items, the equipment and the gil. The spoils are paid here: the battle only leaves them. A bag without room
+//! for the equipment is gone through in the window of `discard`, which a treasure opens on its own.
 
+pub mod discard;
 pub mod draw;
 
 use crate::battle::BattleTables;
@@ -8,8 +10,9 @@ use crate::battle::end::{self, Spoils};
 use crate::battle::menu::MenuPad;
 use crate::battle::records::Fields;
 use crate::items::{self, ItemTables};
+use discard::Discard;
 
-/// What a battle leaves for its results screen.
+/// What a battle leaves for its results screen (DAT 2310ea0: a treasure goes through it too).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Earned {
     pub spoils: Spoils,
@@ -29,6 +32,8 @@ const CONFIRM: u16 = 0x20;
 /// The screen's sounds.
 mod sound {
     pub const CONFIRM: u32 = 1;
+    pub const REFUSE: u32 = 3;
+    pub const CANCEL: u32 = 4;
     pub const LEVEL_UP: u32 = 0x17;
     pub const COUNTING: u32 = 0x18;
 }
@@ -39,8 +44,14 @@ mod text {
     pub const NEXT: u16 = 4;
     pub const EXIT: u16 = 5;
     pub const ITEMS: u16 = 6;
+    /// The bag is full (the help line), and what the buttons do there (two lines).
+    pub const MAKE_ROOM: u16 = 9;
+    pub const MAKE_ROOM_BUTTONS: u16 = 0xa;
     pub const NO_ABILITY_POINTS: u16 = 0x13;
     pub const NO_ITEMS: u16 = 0x14;
+    /// A piece that must not be lost is among those left behind ({12:30} its name); several are.
+    pub const KEPT_PIECE: u16 = 0x1b;
+    pub const KEPT_PIECES: u16 = 0x1c;
 }
 
 /// The save's words the screen reads.
@@ -54,6 +65,8 @@ mod save {
 
 /// The return mode's bits the screen looks at.
 mod mode {
+    /// No fanfare first.
+    pub const NO_FANFARE: u32 = 1 << 8;
     /// The screen does not fade back in by itself.
     pub const NO_FADE_IN: u32 = 1 << 12;
     /// It fades to white.
@@ -137,6 +150,12 @@ impl Slide {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
+    /// The scripts' screens first: the fanfare read and started.
+    Fanfare,
+    FanfareRead,
+    FanfareReady,
+    FanfareStandby,
+    FanfareStart,
     Start,
     Choose,
     RowsCome,
@@ -156,9 +175,21 @@ enum State {
     GilCounted,
     WaitPage,
     PageGoes,
+    Discard(discard::Step),
     Leave,
     FadeOut,
     Over,
+}
+
+/// How the screen opens (8bdeb0, by the menu mode's low byte).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// 2: after a battle, whose end has started the music.
+    Battle,
+    /// 1: a treasure did not fit the bag: the discarding alone.
+    FullBag,
+    /// Any other: the scripts', with the fanfare (whether it is the current music).
+    Script { fanfare_on: bool },
 }
 
 /// What the screen asks of the field this frame.
@@ -166,6 +197,9 @@ enum State {
 pub enum Ask {
     Play(u32),
     Stop(u32),
+    /// The fanfare is read, and started.
+    FanfareRead,
+    FanfareStart,
     /// The event's music comes back.
     EventMusic,
     /// The screen closes, and fades in from black over these frames.
@@ -192,6 +226,12 @@ pub struct Results {
     box_text: u16,
     paid_items: bool,
     pad: MenuPad,
+    fanfare_on: bool,
+    /// The equipment does not fit (186a184), and the window to make room.
+    no_room: bool,
+    pub discard: Discard,
+    /// The piece the box names.
+    box_piece: Option<discard::Piece>,
 }
 
 /// How much of a count runs in a frame.
@@ -213,8 +253,8 @@ fn toward(image: &[u8], slot: usize) -> i32 {
 }
 
 impl Results {
-    /// Open the screen on what a battle left. The equipment goes into the save at once.
-    pub fn open(earned: Earned, return_mode: u32, image: &mut [u8]) -> Results {
+    /// Open the screen on what a battle left. The equipment goes into the save at once when all of it fits.
+    pub fn open(mut earned: Earned, opening: Opening, return_mode: u32, image: &mut [u8]) -> Results {
         let party = &image[save::PARTY..save::PARTY + 3];
         let mut rows: Vec<Row> = (0..CHARACTERS)
             .filter(|&s| earned.spoils.appeared[s])
@@ -240,20 +280,23 @@ impl Results {
                 front += 1;
             }
         }
-        let used = (0..items::EQUIPMENT_SLOTS)
-            .filter(|&i| image.u8_at(items::offset::EQUIPMENT + i * items::EQUIPMENT_SIZE + 2) != 0)
-            .count();
-        if items::EQUIPMENT_SLOTS - used < earned.spoils.equipment.len() {
-            log::error!("GAP: the results screen's discarding (no room for the equipment) is not ported");
-        } else {
+        // (TkBtlEndInit takes the list before the pieces go into the bag.)
+        let discard = Discard::new(image);
+        let no_room = discard::room(image) < earned.spoils.equipment.len();
+        if !no_room {
             for e in &earned.spoils.equipment {
                 items::add_equipment(image, e);
             }
         }
+        discard::six(&mut earned.spoils.equipment);
         let gil = earned.spoils.gil;
         Results {
             mode: return_mode,
-            state: State::Start,
+            state: match opening {
+                Opening::Battle => State::Start,
+                Opening::FullBag => State::Discard(discard::Step::OpenAlone),
+                Opening::Script { .. } => State::Fanfare,
+            },
             rows,
             fade: Slide { at: 0, speed: 0x80 },
             page: Slide::default(),
@@ -266,6 +309,10 @@ impl Results {
             box_text: text::NO_ABILITY_POINTS,
             paid_items: false,
             pad: MenuPad::default(),
+            fanfare_on: opening == Opening::Script { fanfare_on: true },
+            no_room,
+            discard,
+            box_piece: None,
             earned,
         }
     }
@@ -351,6 +398,8 @@ impl Results {
         let confirm = self.pad.repeat & CONFIRM != 0;
         self.fade.step();
         self.page.step();
+        self.discard.slide.step();
+        self.discard.frames = self.discard.frames.wrapping_add(1);
         self.box_open.step();
         for row in &mut self.rows {
             row.level_up = (row.level_up - 1).max(0);
@@ -358,6 +407,24 @@ impl Results {
         // Some states go on to their next within the frame.
         loop {
             match self.state {
+                State::Fanfare => {
+                    self.state =
+                        if self.mode & mode::NO_FANFARE == 0 { State::FanfareRead } else { State::Start };
+                }
+                State::FanfareRead => self.state = State::FanfareReady,
+                State::FanfareReady => self.state = State::FanfareStandby,
+                State::FanfareStandby => {
+                    self.state = if self.fanfare_on {
+                        State::Start
+                    } else {
+                        out.push(Ask::FanfareRead);
+                        State::FanfareStart
+                    };
+                }
+                State::FanfareStart => {
+                    out.push(Ask::FanfareStart);
+                    self.state = State::Start;
+                }
                 State::Start => {
                     self.state = State::Choose;
                     continue;
@@ -442,7 +509,7 @@ impl Results {
                         self.box_text = text::NO_ITEMS;
                         if self.box_wait >= 7 {
                             let s = &self.earned.spoils;
-                            if s.items.is_empty() && s.equipment.is_empty() {
+                            if s.items.is_empty() && s.equipment.iter().all(|e| e[2] == 0) {
                                 self.box_open.speed = 0x200;
                             }
                             self.state = State::PageComes;
@@ -475,7 +542,9 @@ impl Results {
                 }
                 State::GilCounted => {
                     out.push(Ask::Stop(sound::COUNTING));
-                    self.button = text::EXIT;
+                    if !self.no_room {
+                        self.button = text::EXIT;
+                    }
                     self.state = State::WaitPage;
                 }
                 State::WaitPage => {
@@ -483,13 +552,24 @@ impl Results {
                         out.push(Ask::Play(sound::CONFIRM));
                         self.page.speed = -0x80;
                         self.box_open.speed = -0x200;
-                        self.fade.speed = -0x80;
-                        self.state = State::PageGoes;
+                        self.state = if self.no_room {
+                            State::Discard(discard::Step::Open)
+                        } else {
+                            self.fade.speed = -0x80;
+                            State::PageGoes
+                        };
                     }
                 }
                 State::PageGoes => {
                     if self.page.at == 0 {
                         self.state = State::Leave;
+                    }
+                }
+                State::Discard(step) => {
+                    let (next, on) = self.discard_step(step, image, &mut out);
+                    self.state = next;
+                    if on {
+                        continue;
                     }
                 }
                 State::Leave => {
@@ -550,6 +630,8 @@ pub struct ResultsView {
     pub help: Vec<u8>,
     pub button: Vec<u8>,
     pub box_text: Vec<u8>,
+    /// The window to make room, while any of it is in.
+    pub discard: Option<discard::DiscardView>,
 }
 
 impl Results {
@@ -595,6 +677,7 @@ impl Results {
             equipment: spoils
                 .equipment
                 .iter()
+                .filter(|e| e[2] != 0)
                 .map(|e| Prize {
                     icon: e[4] * 2 + 1 + e[5],
                     name: items.equipment_name_text(u16::from_le_bytes([e[0], e[1]]), e[4], variant),
@@ -609,9 +692,27 @@ impl Results {
             box_open: self.box_open.at,
             help: message(self.help),
             button: message(self.button),
-            box_text: message(self.box_text),
+            box_text: match self.box_piece {
+                Some(p) if self.box_text == text::KEPT_PIECE => {
+                    named(&message(self.box_text), &discard::piece_name(items, &p, variant))
+                }
+                _ => message(self.box_text),
+            },
+            discard: (self.discard.slide.at != 0).then(|| {
+                // 8b9f30: the two lines of the text.
+                let text = message(text::MAKE_ROOM_BUTTONS);
+                let cut = text.iter().position(|&b| b <= 3).unwrap_or(text.len());
+                let second = text.get(cut + 1..).unwrap_or_default().to_vec();
+                self.discard.view(items, image, &spoils.equipment, [text[..cut].to_vec(), second])
+            }),
         }
     }
+}
+
+/// A text with the name its {12:30} stands for (TkBtlEndCheckLegendWeapon's macro value 0 of window 7).
+fn named(text: &[u8], name: &[u8]) -> Vec<u8> {
+    let Some(at) = text.windows(2).position(|w| w == [0x12, 0x30]) else { return text.to_vec() };
+    [&text[..at], name, &text[at + 2..]].concat()
 }
 
 /// An item's icon in its record.
@@ -638,7 +739,7 @@ mod tests {
 
     #[test]
     fn the_active_party_comes_first() {
-        let r = Results::open(earned(), 0, &mut image());
+        let r = Results::open(earned(), Opening::Battle, 0, &mut image());
         let slots: Vec<usize> = r.rows.iter().map(|r| r.slot).collect();
         assert_eq!(slots, [0, 2, 1]);
         let waits: Vec<i32> = r.rows.iter().map(|r| r.value).collect();
@@ -650,7 +751,7 @@ mod tests {
         assert_eq!(count_step(0), 1);
         assert_eq!(count_step(1000), 7);
         let mut img = image();
-        let mut r = Results::open(earned(), 0, &mut img);
+        let mut r = Results::open(earned(), Opening::Battle, 0, &mut img);
         while r.count_gil(&mut img) {}
         assert_eq!((items::gil(&img), r.gil_left), (1000, 0));
     }

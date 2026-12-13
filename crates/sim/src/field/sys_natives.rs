@@ -480,16 +480,11 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(found)
         }),
     );
-    // 0217: the battle results buffer is reset (mode 7: cleared, its eight ids 0x7000 + i at
-    // +0xee); returns 1.
+    // 0217: the battle results buffer is reset (798b60); returns 1.
     n.register(
         0x0217,
         Native::result(|g, _| {
-            g.battle_get = vec![0; 0x1b0];
-            for i in 0..8u16 {
-                let at = 0xee + usize::from(i) * 2;
-                g.battle_get[at..at + 2].copy_from_slice(&(0x7000 + i).to_le_bytes());
-            }
+            g.battle_earned = None;
             Value::Int(1)
         }),
     );

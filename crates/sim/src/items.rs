@@ -476,27 +476,6 @@ pub fn add_equipment(save: &mut [u8], record: &[u8; EQUIPMENT_SIZE]) -> Option<u
     })
 }
 
-/// Give a treasure: add it to the save image. False when equipment did not fit.
-pub fn give(save: &mut [u8], got: &Treasure) -> bool {
-    match got {
-        Treasure::Gil(g) => {
-            if *g != 0 {
-                add_gil(save, *g);
-            }
-            true
-        }
-        Treasure::Item(id, n) => {
-            add_item(save, *id, i32::from(*n));
-            true
-        }
-        Treasure::KeyItem(id) => {
-            add_key_item(save, *id);
-            true
-        }
-        Treasure::Equipment(e) => add_equipment(save, e).is_some(),
-    }
-}
-
 /// The name an equipment record gets from its auto-abilities (weapons when byte 5 is 0, else armour), slot
 /// count and flags: the first rule that matches. The names are records of the equipment name table.
 pub fn equipment_name_id(e: &[u8; EQUIPMENT_SIZE]) -> u16 {

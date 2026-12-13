@@ -616,10 +616,14 @@ fn weapon_name_text(g: &FieldState, image: &[u8], id: i32) -> Result<Vec<u8>, St
     let slot = match weapon_record(id) {
         WeaponRecord::None => return Ok(Vec::new()),
         WeaponRecord::Save(slot) => slot,
-        WeaponRecord::BattleReward(_) => {
-            return Err(format!(
-                "equipment name {id:#x}: the battle's reward buffer (2310ea0) is not kept here"
-            ));
+        // (2310ea0: the results' buffer; an empty record past what it holds.)
+        WeaponRecord::BattleReward(n) => {
+            let won = g.battle_earned.as_ref().and_then(|e| e.spoils.equipment.get(n));
+            let rec = won.copied().unwrap_or([0; crate::items::EQUIPMENT_SIZE]);
+            let t =
+                g.items.as_ref().ok_or_else(|| format!("equipment name {id:#x}: no equipment name table"))?;
+            let name = u16::from_le_bytes([rec[0], rec[1]]);
+            return Ok(t.equipment_name_text(name, rec[4], crate::items::text_variant(image)));
         }
         WeaponRecord::WakkaReward(_) => {
             return Err(format!("equipment name {id:#x}: the '7' reward buffer (2310ce0) is not kept"));
