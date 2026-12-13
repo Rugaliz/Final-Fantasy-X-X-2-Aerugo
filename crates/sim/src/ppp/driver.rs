@@ -973,6 +973,11 @@ impl Effect {
         matches!(self.shape, Shape::LoopingPart | Shape::Scan)
     }
 
+    /// Whether its engine calls need the engine itself (the effect API), not only the bodies.
+    pub fn calls_engine(&self) -> bool {
+        self.toolkit.is_some() || self.ego.is_some() || self.et.is_some()
+    }
+
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
     pub fn et_final(&mut self, h: &mut Host) {
         if let Some(mut et) = self.et.take() {

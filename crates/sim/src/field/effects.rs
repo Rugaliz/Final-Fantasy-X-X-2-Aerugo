@@ -18,6 +18,10 @@ pub struct Effects {
     /// The loader's state (see the module notes) and the effect loaded.
     pub state: u8,
     pub id: i32,
+    /// The effect camera's handle (DAT 112c22c[0], the one ET opcode 39 opens; 0 none).
+    pub camera: u32,
+    /// The bodies (worker + 1) and models an ET overlay's bodies' status table holds while it runs.
+    pub et_bodies: Vec<(u32, u32)>,
     /// The event effects started so far (DAT 1133358: the start count in the effect's id).
     pub starts: u16,
     /// The event system's effect flags: `hold` (an effect holds the event), `request` ([1326b80]:
@@ -334,8 +338,8 @@ fn load_effect(g: &FieldState, id: i32) -> Option<Box<crate::ppp::driver::Effect
     crate::ppp::driver::Effect::load(magic, &dll).map(Box::new)
 }
 
-/// Run `f` on the running effect's driver with the engine around it. The effect toolkit's and the Ego
-/// library's files make their engine calls through the field's engine ([`super::field_engine`]).
+/// Run `f` on the running effect's driver with the engine around it. The effect toolkit's, the Ego library's and
+/// the ET overlays' files make their engine calls through the field's engine ([`super::field_engine`]).
 fn with_driver<T>(
     g: &mut FieldState,
     f: impl FnOnce(&mut crate::ppp::driver::Effect, &mut crate::ppp::driver::Host) -> T,
@@ -352,8 +356,7 @@ fn with_driver<T>(
         u32::from(g.scene.unwrap_or(0)),
         g.map_id,
     );
-    let toolkit = e.toolkit.is_some() || e.ego.is_some();
-    let out = if toolkit {
+    let out = if e.calls_engine() {
         let mut engine = super::field_engine::FieldEngine { st: g, rcef: Vec::new() };
         let mut h = crate::ppp::driver::Host {
             ticking: true,
@@ -579,6 +582,7 @@ pub fn frame_after_scripts(g: &mut FieldState) {
     );
     et_frame(g, false, None, view, screen);
     if matches!(g.effects.state, 4 | 5) {
+        et_bodies(g, true);
         let result = with_driver(g, |e, h| e.run(h));
         apply_field_asks(g);
         let (ready, done) = match result {
@@ -598,6 +602,8 @@ pub fn frame_after_scripts(g: &mut FieldState) {
     if g.effects.state == 6 {
         // MsEventEffectProcess (788c00): the overlay's second entry, then the free.
         with_driver(g, |e, h| e.stop(h));
+        et_bodies(g, false);
+        camera_end(g);
         if g.effects.effect.is_some() {
             effect_free(g);
         }
@@ -607,6 +613,49 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         g.effects.shape_entries = ShapeEntries::default();
         g.effects.state = 0;
         g.effects.effect = None;
+    }
+}
+
+/// The field's bodies in the ET machine's status table while an ET overlay runs as an event effect: its scripts name
+/// a body by its model (opcode 64 5). Ch_Allocate puts every body there for its life (op_et_monster_init) in the
+/// original; here the table holds the field's only while such an effect reads it.
+fn et_bodies(g: &mut FieldState, running: bool) {
+    let bound: Vec<(u32, u32)> = if running && g.effects.effect.as_ref().is_some_and(|e| e.et.is_some()) {
+        (0..g.actors.len())
+            .filter(|&w| g.chrs.get(w).is_some_and(Option::is_some))
+            .filter_map(|w| Some((w as u32 + 1, u32::from(g.actors[w].model?))))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if bound == g.effects.et_bodies {
+        return;
+    }
+    for (chr, _) in g.effects.et_bodies.iter().filter(|b| !bound.contains(b)) {
+        if let Ok(i) = usize::try_from(g.et.status.find(*chr)) {
+            g.et.status_free(i);
+        }
+    }
+    if !bound.is_empty() {
+        static OWN_DATA: std::sync::Once = std::sync::Once::new();
+        OWN_DATA.call_once(|| {
+            log::error!(
+                "GAP: the field's bodies enter the ET status table without their models' own ET data \
+                 (op_et_monster_init's file: its main script is not started)"
+            )
+        });
+    }
+    for &(chr, model) in &bound {
+        g.et.status_entry(chr, model, 0, true);
+    }
+    g.effects.et_bodies = bound;
+}
+
+/// MsEffectCameraEnd (787760) with no battle: the effect cameras freed.
+pub(super) fn camera_end(g: &mut FieldState) {
+    let camera = std::mem::take(&mut g.effects.camera);
+    if camera != 0 {
+        g.cam.free_handle(camera);
     }
 }
 
@@ -844,6 +893,7 @@ pub(super) fn start_wait(g: &mut FieldState, worker: u8) -> u32 {
                 );
             }
             g.effects.state = 4;
+            et_bodies(g, true);
             with_driver(g, |e, h| e.start(h, id));
             0
         }
