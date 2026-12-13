@@ -1,0 +1,490 @@
+//! Effects a battle's return starts (native 014a, kind 3 / 4) and two battle effects on the same
+//! toolkit frame: 0267, 0249, 0303, 0245, 0266.
+//!
+//! The overlay's start, stop, run and draw are the toolkit's. What each file adds is its set-up and
+//! the task that says it is done.
+
+use super::battle_magic::{Callback, Job, Toolkit};
+use super::driver::{Effect, Host};
+use super::overdrives::{MotionSeq, Overdrive, OverdriveState, turned};
+use super::sdk::{Task, TaskEnd};
+use super::timeline::Script;
+
+/// The shrink step 0267 writes (0xbc360b61).
+const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
+
+/// State beside the toolkit's for these five files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AfterBattle {
+    /// 0267: frames before the body shrinks (0x70), then the scale and its step, the turn and the place.
+    pub delay: i32,
+    pub scale: f32,
+    pub scale_step: f32,
+    pub turn: [f32; 3],
+    pub place: [f32; 4],
+    pub released: bool,
+    /// 0303's second timeline (1000877c). The first is the overdrive script.
+    pub script_b: Option<Script>,
+    /// 0245: a target's slot and the frames until its hits.
+    pub hits: Vec<(u8, i32)>,
+    /// 0266: the first countdown (0x9b), then the second (0x46). Phase 2 is open.
+    pub spin_a: i32,
+    pub spin_b: i32,
+    pub spin_phase: u8,
+    pub ended: bool,
+}
+
+impl AfterBattle {
+    fn sink(turn_y: f32, place: [f32; 4]) -> Self {
+        Self {
+            delay: 0x70,
+            scale: 1.0,
+            scale_step: SINK_STEP,
+            turn: [0.0, turn_y, 0.0],
+            place,
+            released: false,
+            script_b: None,
+            hits: Vec::new(),
+            spin_a: 0,
+            spin_b: 0,
+            spin_phase: 0,
+            ended: false,
+        }
+    }
+}
+
+/// Frames until a target's hits (0245's 10001340): 0x22 − (int)(distance on x, z · −0.2).
+pub fn hit_delay(dx: f32, dz: f32) -> i32 {
+    let d = (dx * dx + dz * dz).sqrt();
+    0x22 - (d * -0.2) as i32
+}
+
+fn gap(magic: u32, msg: &'static str) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&(magic, msg)) {
+        return;
+    }
+    seen.push((magic, msg));
+    log::error!("GAP: effect {magic}: {msg}");
+}
+
+fn gap_addr(magic: u32, addr: u32) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&(magic, addr)) {
+        return;
+    }
+    seen.push((magic, addr));
+    log::error!("GAP: effect {magic}: driver function {addr:#x} is not ported");
+}
+
+fn motion(t: &Toolkit, list: u32, mode: u16) -> MotionSeq {
+    MotionSeq {
+        list,
+        target: -1,
+        slot: t.frame.targets.attacker,
+        handle: t.frame.targets.attacker_handle,
+        at: -1,
+        done: false,
+        wait: 1,
+        count: 0,
+        mode,
+        ..MotionSeq::default()
+    }
+}
+
+impl Effect {
+    pub(super) fn after_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let handle = t.frame.targets.attacker_handle;
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+        let facing = h.api.as_deref().map_or(0.0, |a| a.chr_facing(handle));
+        let turn_y = turned(facing);
+        match od.layout.kind {
+            Overdrive::LikiSink => self.liki_set_up(t, od, h, handle, at, turn_y),
+            Overdrive::KilikaAfter => self.kilika_set_up(t, od, h, at, turn_y),
+            Overdrive::SalvageLift => self.lift_set_up(t, od, h, handle, at),
+            Overdrive::DistanceHits => self.hits_set_up(t, od, h, at, turn_y),
+            Overdrive::SpinGate => self.spin_set_up(t, od),
+            _ => {}
+        }
+    }
+
+    /// 0267's set-up (10002500): part record 0 (scale 10006378) and record 1 (1000637c, after 0xf0 frames)
+    /// at the actor, 35 higher, turned to its facing; the body held; the motion list 10007024; the body
+    /// task (kind 1) and the end task (kind 2).
+    fn liki_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        handle: u32,
+        at: [f32; 3],
+        turn_y: f32,
+    ) {
+        let place = [at[0], at[1] + 35.0, at[2], 1.0];
+        self.part_at(t, h, 0, self.file_f32(0x1000_6378), 0, place, turn_y);
+        self.part_at(t, h, 1, self.file_f32(0x1000_637c), 0xf0, place, turn_y);
+        od.motions = motion(t, 0x1000_7024, 1);
+        if let Some(api) = h.api.as_deref_mut() {
+            match api.chr_root(handle) {
+                Some(m) => api.set_org(handle, Some(m)),
+                None => gap(self.magic, "the body is held before it has a root matrix"),
+            }
+        }
+        od.after = Some(Box::new(AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0])));
+        // 10002ce0 draws the bubble from model 0x10b (100015b0): a mesh of the frame behind. The effect
+        // calls have no such mesh.
+        gap(self.magic, "the bubble mesh of the frame behind (model 0x10b) is not drawn");
+        t.frame.tasks.add(1, Job::AfterStep);
+        t.frame.tasks.add(2, Job::MotionEnd);
+    }
+
+    /// 0249's set-up (100013e0): six parts at the actor, turned to its facing, and the motion list 10007088.
+    fn kilika_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        at: [f32; 3],
+        turn_y: f32,
+    ) {
+        let place = |dy: f32| [at[0], at[1] + dy, at[2], 1.0];
+        // xmm3 was not reloaded before the fourth part, so it keeps the third's scale.
+        let parts = [
+            (3u32, 0x1000_6300, 10, -30.0),
+            (3, 0x1000_6300, 0x23, -30.0),
+            (1, 0x1000_6310, 0x62, -30.0),
+            (4, 0x1000_6310, 0x76, -10.0),
+            (5, 0x1000_630c, 0xa8, -20.0),
+            (2, 0x1000_6304, 0xd0, -12.0),
+        ];
+        for (record, scale, delay, dy) in parts {
+            self.part_at(t, h, record, self.file_f32(scale), delay, place(dy), turn_y);
+        }
+        od.motions = motion(t, 0x1000_7088, 1);
+        // The shell scales (10001f30, 0xd64) and the three mote tasks (10001b20) are not the end's gate.
+        gap(self.magic, "the shell scales on the actor's bones are not drawn");
+        gap(self.magic, "the motes at element 0x45 are not drawn");
+        gap(
+            self.magic,
+            "part blocks adjusted after the start (+500, −20, −5, −7) keep the place and the turn only. APPROXIMATE",
+        );
+        t.frame.tasks.add(2, Job::MotionEnd);
+    }
+
+    /// 0303's set-up (100017a0): part record 0 (scale 1000730c) at the actor's x, z and option point 6's y;
+    /// the motion list 100080c0; timelines 10008730 and 1000877c. The end task is kind 2.
+    fn lift_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        handle: u32,
+        at: [f32; 3],
+    ) {
+        let point = h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(handle, 6));
+        let place = [at[0], point[1], at[2], 1.0];
+        self.part_at(t, h, 0, self.file_f32(0x1000_730c), 0, place, 0.0);
+        od.motions = motion(t, 0x1000_80c0, 1);
+        od.script = Script { pc: 0x1000_8730, ..Script::default() };
+        let mut after = AfterBattle::sink(0.0, place);
+        after.script_b = Some(Script { pc: 0x1000_877c, ..Script::default() });
+        od.after = Some(Box::new(after));
+        gap(self.magic, "the sprite pool (100044e0) is not drawn");
+        gap(self.magic, "10001c00's further part starts are not ported");
+        t.frame.tasks.add(2, Job::AfterStep);
+    }
+
+    /// 0245's set-up (10001340): part record 0 (scale 10004230, its y scale then 0.8) at the attacker, 0.2
+    /// down; the motion list 10005024; each target's hit delay.
+    fn hits_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        at: [f32; 3],
+        turn_y: f32,
+    ) {
+        let place = [at[0], at[1] - 0.2, at[2], 1.0];
+        let scale = self.file_f32(0x1000_4230);
+        let mut p = self.start_sdk_part(h, 0, scale, 0, None::<Callback>);
+        p.offset = place;
+        p.turn[1] = turn_y;
+        // +0x64, written after the four scales (10001340).
+        p.part.place[9] = 0.8;
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+        od.motions = motion(t, 0x1000_5024, 0);
+        let mut hits = Vec::new();
+        if let Some(api) = h.api.as_deref() {
+            for i in 0..t.frame.targets.slots.len() {
+                let slot = t.frame.targets.slots[i];
+                let p = api.chr_position(t.frame.targets.handle(i as i32));
+                hits.push((slot, hit_delay(p[0] - at[0], p[2] - at[2])));
+            }
+        }
+        let mut after = AfterBattle::sink(turn_y, place);
+        after.hits = hits;
+        od.after = Some(Box::new(after));
+        t.frame.tasks.add(0, Job::AfterStep);
+    }
+
+    /// 0266's set-up: the motion list 10007024, then the gate (0x9b frames, then 0x46).
+    fn spin_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+        od.motions = motion(t, 0x1000_7024, 0);
+        let mut after = AfterBattle::sink(0.0, [0.0, 0.0, 0.0, 1.0]);
+        after.spin_a = 0x9b;
+        after.spin_b = 0x46;
+        od.after = Some(Box::new(after));
+        gap(self.magic, "the bodies' spin under the origin matrix is not drawn");
+        gap(
+            self.magic,
+            "the sequence walker (10002ea0) is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE",
+        );
+        t.frame.tasks.add(2, Job::AfterStep);
+    }
+
+    fn part_at(
+        &mut self,
+        t: &mut Toolkit,
+        h: &mut Host,
+        record: u32,
+        scale: f32,
+        delay: i32,
+        at: [f32; 4],
+        turn_y: f32,
+    ) {
+        let mut p = self.start_sdk_part(h, record, scale, 0, None::<Callback>);
+        p.delay = delay;
+        p.offset = at;
+        p.turn[1] = turn_y;
+        t.frame.parts.push(p);
+        let k = t.frame.parts.len() - 1;
+        t.frame.list_part(k);
+    }
+
+    pub(super) fn after_step(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) -> TaskEnd {
+        let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
+        match kind {
+            Some(Overdrive::LikiSink) => self.liki_body(t, h),
+            Some(Overdrive::SalvageLift) => self.lift_gate(t, h, task),
+            Some(Overdrive::DistanceHits) => self.hit_gate(t, h, task),
+            Some(Overdrive::SpinGate) => self.spin_gate(t, h),
+            _ => {}
+        }
+        TaskEnd::Keep
+    }
+
+    /// 0267's body task (100029c0, kind 1). The turn speed is 0, so the facing stays. After 0x70 frames
+    /// the bind is reset; then the scale steps down and the place rises 0.4 a frame. At scale 0 the body
+    /// is let go and hidden.
+    fn liki_body(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
+        if after.delay > 0 {
+            after.delay -= 1;
+            if after.delay == 0 {
+                let handle = t.frame.targets.attacker_handle;
+                if let Some(et) = h.et.as_deref_mut() {
+                    et.reset_bind_effect(handle);
+                }
+            }
+            return;
+        }
+        if after.scale == 0.0 || after.released {
+            return;
+        }
+        after.scale += after.scale_step;
+        if after.scale < 0.0 {
+            after.scale = 0.0;
+            after.scale_step = 0.0;
+        }
+        let done = after.scale == 0.0;
+        after.place[1] += 0.4;
+        let turn = after.turn;
+        let place = after.place;
+        let scale = after.scale;
+        if done {
+            after.released = true;
+        }
+        let handle = t.frame.targets.attacker_handle;
+        if let Some(api) = h.api.as_deref_mut() {
+            if done {
+                api.set_org(handle, None);
+                api.hide_effect(handle, true);
+            } else {
+                let mut m = super::overdrives::sized_body_matrix(api, handle, turn, scale);
+                m[12..16].copy_from_slice(&place);
+                api.set_org(handle, Some(m));
+            }
+        }
+    }
+
+    /// 0303's end task (10001370): the motion, both timelines, the parts. Then the actor hidden and three
+    /// frames (10001310).
+    fn lift_gate(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        let script_a = self.step_overdrive_script(t, &mut od, h);
+        let script_b = self.step_script_b(t, &mut od, h);
+        let moved = self.step_motions(t, &mut od, h);
+        t.overdrive = Some(od);
+        let none = self.parts_idle(t, h);
+        if script_a && script_b && moved && none {
+            let handle = t.frame.targets.attacker_handle;
+            if let Some(api) = h.api.as_deref_mut() {
+                api.hide_effect(handle, true);
+            }
+            task.count = 3;
+            task.job = Job::Ending;
+        }
+    }
+
+    fn step_script_b(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
+        let Some(mut script) = od.after.as_mut().and_then(|a| a.script_b.take()) else { return true };
+        std::mem::swap(&mut od.script, &mut script);
+        let done = self.step_overdrive_script(t, od, h);
+        std::mem::swap(&mut od.script, &mut script);
+        if let Some(after) = od.after.as_mut() {
+            after.script_b = Some(script);
+        }
+        done
+    }
+
+    /// 0245's task (100016e0): each target's hits when its delay reaches 0 (0x3bc); the motion and the parts
+    /// done, then three frames.
+    fn hit_gate(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        let attacker = t.frame.targets.attacker;
+        if let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) {
+            for (slot, left) in &mut after.hits {
+                if *left > 0 {
+                    *left -= 1;
+                    if *left == 0 {
+                        let slot = *slot;
+                        if let Some(api) = h.api.as_deref_mut() {
+                            api.set_damage_all(attacker, i32::from(slot), 0);
+                        }
+                    }
+                }
+            }
+        }
+        let Some(mut od) = t.overdrive.take() else { return };
+        let moved = self.step_motions(t, &mut od, h);
+        t.overdrive = Some(od);
+        if moved && self.parts_idle(t, h) {
+            task.count = 3;
+            task.job = Job::Ending;
+        }
+    }
+
+    /// 0266's end task (10001e00): the frame gate (10001f10), the motion and the parts. Done at once
+    /// (0x358), and the attacker's calc-norm off (0x63c).
+    fn spin_gate(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let open = t.overdrive.as_mut().and_then(|od| od.after.as_mut()).is_some_and(|a| {
+            // 10001f10: 0x9b frames of the first count (returning 0), then the second; 1 on the frame it hits 0.
+            match a.spin_phase {
+                0 if a.spin_a > 0 => {
+                    a.spin_a -= 1;
+                    false
+                }
+                0 => {
+                    a.spin_phase = 1;
+                    a.spin_b -= 1;
+                    a.spin_b == 0
+                }
+                1 if a.spin_b > 0 => {
+                    a.spin_b -= 1;
+                    a.spin_b == 0
+                }
+                _ => true,
+            }
+        });
+        let Some(mut od) = t.overdrive.take() else { return };
+        let moved = self.step_motions(t, &mut od, h);
+        let already = od.after.as_ref().is_some_and(|a| a.ended);
+        t.overdrive = Some(od);
+        let none = self.parts_idle(t, h);
+        if open && moved && none {
+            let handle = t.frame.targets.attacker_handle;
+            if let Some(api) = h.api.as_deref_mut() {
+                if !already {
+                    api.set_calc_norm(handle, false);
+                }
+                api.effect_done(t.id);
+            }
+            if let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) {
+                after.ended = true;
+                after.spin_phase = 2;
+            }
+        }
+    }
+
+    fn parts_idle(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
+        let aim = t.overdrive.as_ref().map(|od| od.aim).unwrap_or(0.0);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none =
+            self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
+        t.frame = frame;
+        none
+    }
+
+    /// 0303's timeline calls. 100014b0 is the blur (0x87c with 0x28). The rest are logged once.
+    pub(super) fn noted_call(&mut self, h: &mut Host, addr: u32) {
+        if addr == 0x1000_14b0 {
+            if let Some(api) = h.api.as_deref_mut() {
+                api.blur(0x28);
+            }
+            return;
+        }
+        gap_addr(self.magic, addr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_five_files_have_drivers() {
+        for magic in [245, 249, 266, 267, 303] {
+            assert!(super::super::driver::driver(magic).is_some(), "{magic}");
+        }
+    }
+
+    #[test]
+    fn a_target_further_away_is_hit_later() {
+        assert_eq!(hit_delay(0.0, 0.0), 0x22);
+        assert!(hit_delay(10.0, 0.0) > hit_delay(0.0, 0.0));
+        // 0x22 − (int)(5 · −0.2) = 34 − (int)(−1.0) = 35.
+        assert_eq!(hit_delay(3.0, 4.0), 35);
+    }
+
+    #[test]
+    fn the_files_load() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        for magic in [245, 249, 266, 267, 303] {
+            let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let e = super::super::driver::Effect::load(magic, &dll).unwrap();
+            let extra: Vec<_> =
+                e.missing.iter().filter(|n| n.as_str() != "pppDrawMdlSemi").cloned().collect();
+            assert!(extra.is_empty(), "{magic}: {extra:?}");
+        }
+    }
+
+    #[test]
+    fn the_sink_shrinks_only_after_its_delay() {
+        let mut s = AfterBattle::sink(0.0, [0.0, 1.0, 0.0, 1.0]);
+        let step = s.scale_step;
+        assert!(step < 0.0);
+        for _ in 0..0x70 {
+            assert_eq!(s.scale, 1.0);
+            s.delay -= 1;
+        }
+        s.scale += s.scale_step;
+        assert!(s.scale < 1.0);
+        assert!(s.scale > 0.0);
+    }
+}

@@ -62,6 +62,17 @@ pub enum Overdrive {
     /// Wakka's reels (magic_0565 and its language variants 0691 / 0693 / 0695 / 0697, each with its special
     /// variant, 0644 and the next number; [`super::reels`]): the reel game, then each result's attack.
     Reels,
+    /// 0267 (slik1100, after the battle): two parts at the actor, its motion sequence, then the body
+    /// held and shrunk. The bubble around it is a mesh of the frame behind.
+    LikiSink,
+    /// 0249 (klyt0100, after the battle): six parts at the actor and its motion sequence.
+    KilikaAfter,
+    /// 0303 (cdsp0700, after the battle): one part, two timelines and the actor's motion sequence.
+    SalvageLift,
+    /// 0245: a battle effect. One part, the attacker's motion, and each target's hits by its distance.
+    DistanceHits,
+    /// 0266: a battle effect. The attacker's motion, then a gate of 0x9b frames and 0x46 more.
+    SpinGate,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -155,6 +166,8 @@ pub enum Handler {
     SpawnPart0,
     WhiteFlash,
     HueShift,
+    /// A call in 0303's timelines. The address is the file's function.
+    Noted(u32),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -178,6 +191,9 @@ impl Overdrive {
         use Handler::*;
         if self == Overdrive::SinsPull {
             return super::sins_pull::PullStep::of(addr).map(Pull);
+        }
+        if self == Overdrive::SalvageLift {
+            return Some(Noted(addr));
         }
         if self == Overdrive::Reels {
             return super::reels::ReelStep::of(addr).map(Reel);
@@ -606,6 +622,91 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7d80, table: 0x1000_7068, work: 0x1006_d3f0, work_size: 0x4_0000 },
         ),
+        267 => (
+            OverdriveLayout { kind: Overdrive::LikiSink, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
+        ),
+        249 => (
+            OverdriveLayout { kind: Overdrive::KilikaAfter, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7e40, table: 0x1000_7168, work: 0x100b_1e40, work_size: 0x4_0000 },
+        ),
+        303 => (
+            OverdriveLayout {
+                kind: Overdrive::SalvageLift,
+                script: 0x1000_8730,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8d70, table: 0x1000_80f0, work: 0x1008_e9b0, work_size: 0x4_0000 },
+        ),
+        245 => (
+            OverdriveLayout { kind: Overdrive::DistanceHits, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5df0, table: 0x1000_50a0, work: 0x1004_f8e0, work_size: 0x5_0000 },
+        ),
+        266 => (
+            OverdriveLayout { kind: Overdrive::SpinGate, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8170, table: 0x1000_70a0, work: 0x1007_6340, work_size: 0x4_0000 },
+        ),
         _ => return None,
     })
 }
@@ -715,6 +816,8 @@ pub struct OverdriveState {
     pub blitz: Option<Box<super::blitz_ace::Blitz>>,
     /// The reel game's state.
     pub reels: Option<Box<super::reels::ReelGame>>,
+    /// 0267, 0249, 0303, 0245 and 0266.
+    pub after: Option<Box<super::after_battle::AfterBattle>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1010,6 +1113,7 @@ impl OverdriveState {
             pull: None,
             blitz: None,
             reels: None,
+            after: None,
         }
     }
 }
@@ -1129,7 +1233,7 @@ fn curve(t: f32, from: f32, to: f32, k: [f32; 3]) -> f32 {
 }
 
 /// 4.712389 − a facing, wrapped into ±π.
-fn turned(f: f32) -> f32 {
+pub(super) fn turned(f: f32) -> f32 {
     let v = 4.712_389 - f;
     if v > std::f32::consts::PI {
         v - 6.283_185_5
@@ -1145,6 +1249,18 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
+        if matches!(
+            od.layout.kind,
+            Overdrive::LikiSink
+                | Overdrive::KilikaAfter
+                | Overdrive::SalvageLift
+                | Overdrive::DistanceHits
+                | Overdrive::SpinGate
+        ) {
+            self.after_set_up(t, &mut od, h);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::TrailShots {
             self.trail_shots_set_up(t, &mut od, h);
             t.overdrive = Some(od);
@@ -1373,7 +1489,12 @@ impl Effect {
             | Overdrive::Reels
             | Overdrive::SalvageReturn
             | Overdrive::FadeAway
-            | Overdrive::TrailShots => {}
+            | Overdrive::TrailShots
+            | Overdrive::LikiSink
+            | Overdrive::KilikaAfter
+            | Overdrive::SalvageLift
+            | Overdrive::DistanceHits
+            | Overdrive::SpinGate => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -2629,6 +2750,7 @@ impl Effect {
                     api.texture_anim_timer(handle, 0);
                 }
             }
+            Handler::Noted(addr) => self.noted_call(h, addr),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {

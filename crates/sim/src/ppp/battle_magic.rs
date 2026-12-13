@@ -117,6 +117,8 @@ pub enum Job {
     PullParts,
     PullBlur(usize),
     PullZoom,
+    /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
+    AfterStep,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -526,6 +528,7 @@ impl Effect {
                 Job::PullParts => e.sins_pull_parts(t, h),
                 Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
                 Job::PullZoom => e.sins_pull_zoom(t, h),
+                Job::AfterStep => e.after_step(t, h, task),
                 Job::HueShift => e.hue_shift(t, h),
                 Job::MotionEnd => {
                     if e.motion_end(t, h) {
