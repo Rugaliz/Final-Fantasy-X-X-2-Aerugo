@@ -2402,14 +2402,12 @@ pub fn run(
             let frames = |m: &Space| {
                 if word & 0x800 != 0 { ftol(m.f32(rel(obj, s16(m, pc, 2)))) } else { s16(m, pc, 2) }
             };
-            let battle = api.is_some();
-            let Some(a) = api.as_deref_mut() else {
+            let Some(a) = api.as_deref_mut().filter(|a| a.in_battle()) else {
                 log::error!(
                     "GAP: ET opcode 48 outside the battle (the field bodies, Ch_SetPos3 / 82b1b0) is not ported"
                 );
                 return Some(pc + 2);
             };
-            let _ = battle;
             match word & 0xf000 {
                 0 => {
                     let p = [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98), m.f32(obj + 0x9c)];
@@ -3253,7 +3251,7 @@ pub fn run(
         0x3f => {
             let slot = m.u8(obj + object::TARGET);
             let handle = machine.chr(slot, api);
-            let battle = api.is_some();
+            let battle = api.as_deref().is_some_and(|a| a.in_battle());
             match word & 0xf000 {
                 0x0000 | 0x1000 => {
                     let (motion, len) = if word & 0xf000 == 0 {
@@ -3261,7 +3259,7 @@ pub fn run(
                     } else {
                         (u32::from(m.u16(pc + 2)), 4)
                     };
-                    if let Some(api) = api.as_deref_mut() {
+                    if let Some(api) = api.as_deref_mut().filter(|_| battle) {
                         if slot < 0x20 {
                             api.effect_motion(slot, motion);
                         } else if handle != 0 {
@@ -3274,7 +3272,7 @@ pub fn run(
                 }
                 0x2000 => {
                     let idle = match api.as_deref_mut() {
-                        Some(api) if slot < 0x20 => api.wait_motion_check(slot) != 0,
+                        Some(api) if battle && slot < 0x20 => api.wait_motion_check(slot) != 0,
                         Some(api) => api.wait_motion(handle) == 0,
                         None => {
                             log::error!(
@@ -3293,7 +3291,7 @@ pub fn run(
                 0x3000 => {
                     let at = rel(obj, s16(m, pc, 4));
                     let motion = u32::from(m.u16(pc + 2));
-                    let v = match api.as_deref_mut() {
+                    let v = match api.as_deref_mut().filter(|_| battle) {
                         None => {
                             m.set_u32(at, 0);
                             return Some(pc + 6);
@@ -3311,10 +3309,17 @@ pub fn run(
                     pc + 6
                 }
                 0x4000 => {
+                    // Outside the battle: the body's motion stopped and this one set.
                     if !battle && handle != 0 {
-                        log::error!(
-                            "GAP: ET opcode 3f 4: a field body's motion (chr_set_motion) is not ported"
-                        );
+                        match api.as_deref_mut() {
+                            Some(api) => {
+                                api.chr_motion_stop(handle);
+                                api.chr_set_motion(handle, m.u32(pc + 2));
+                            }
+                            None => log::error!(
+                                "GAP: ET opcode 3f 4: a field body's motion (chr_set_motion) with no engine"
+                            ),
+                        }
                     }
                     pc + 6
                 }
@@ -4220,7 +4225,7 @@ pub(super) fn rot_m(mx: &Mat, a: [f32; 3]) -> Mat {
 }
 
 /// op_rt_m (7e9850): op_rot_m, then the translation moved by `t`.
-fn rt_m(mx: &Mat, a: [f32; 3], t: [f32; 3]) -> Mat {
+pub(super) fn rt_m(mx: &Mat, a: [f32; 3], t: [f32; 3]) -> Mat {
     let mut r = rot_m(mx, a);
     for k in 0..3 {
         r[12 + k] += t[k];

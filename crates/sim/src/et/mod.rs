@@ -542,7 +542,7 @@ impl Machine {
     /// DAT 012a8100[index]: the body there (a battle slot's handle in the battle).
     pub fn chr(&self, index: u8, api: &Option<&mut (dyn EffectApi + '_)>) -> u32 {
         match api {
-            Some(api) if index < 0x20 => api.chr_handle(index),
+            Some(api) if index < 0x20 && api.in_battle() => api.chr_handle(index),
             _ => self.chrs.get(usize::from(index)).copied().unwrap_or(0),
         }
     }
@@ -574,6 +574,7 @@ impl Machine {
                 }
             }
         };
+        let api = api.filter(|a| a.in_battle());
         let in_battle = api.is_some();
         let target = if in_battle && (id as i32) >= 0 && id & 0xf000_0000 != 0 || !in_battle {
             Some(status_target(self))
@@ -741,7 +742,7 @@ impl Machine {
         m.set_u8(ctx + frame::PHASE, phase);
         let list = m.u32(ctx + frame::HEADER + header::RUN_LIST + u32::from(phase) * 4);
         m.set_u32(ctx + frame::LIST, list);
-        if api.is_some() {
+        if api.as_deref().is_some_and(|a| a.in_battle()) {
             m.set_u8(ctx + frame::IN_BATTLE, 1);
         }
         let mut guard = 0u32;

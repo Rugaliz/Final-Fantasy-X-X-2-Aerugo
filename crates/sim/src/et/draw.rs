@@ -152,7 +152,7 @@ impl Machine {
             m.set_f32(ctx + frame::VIEW + k * 4, self.view[k as usize]);
             m.set_f32(ctx + frame::VIEW2 + k * 4, self.screen[k as usize]);
         }
-        if api.is_some() {
+        if api.as_deref().is_some_and(|a| a.in_battle()) {
             m.set_u8(ctx + frame::IN_BATTLE, 1);
         }
         let objects = m.u32(inst + header::OBJECTS);
@@ -170,6 +170,7 @@ impl Machine {
                         at -= 1;
                     }
                 }
+                2 => self.draw_model_object(&mut d, obj),
                 4 => {
                     let c: [f32; 4] = std::array::from_fn(|k| {
                         let v = d.m.f32(obj + 0x40 + k as u32 * 4);
@@ -303,6 +304,63 @@ impl Machine {
             })));
         }
         true
+    }
+
+    /// 8020a0 (pppDrawMdlTs): the object's model (+0xe0) at its place, turned by its angles and sized (its size,
+    /// 256 unless given, · 2⁻²¹), under its parent's matrix; the two floats +0x3c / +0x4c are each, by +0xa8 / +0xa9, its size (1), its
+    /// alpha (2, held to 0..255) or one of the draw's two offsets (3, 4: whole, in the high half). Always sorted
+    /// (6458a0).
+    fn draw_model_object(&mut self, d: &mut Drawing, obj: u32) {
+        let m = &*d.m;
+        if m.u8(obj + 0xb3) & self.part_mask(m.u8(obj + object::TARGET)) != 0 {
+            return;
+        }
+        let mut colour: [u8; 4] = std::array::from_fn(|k| m.u8(obj + 0xc8 + k as u32));
+        let (mut size, mut offsets) = (256.0f32, (0, 0));
+        for (mode, at) in [(0xa8, 0x3c), (0xa9, 0x4c)] {
+            let v = m.f32(obj + at);
+            match m.u8(obj + mode) {
+                1 => size = v,
+                2 => colour[3] = v.clamp(0.0, 255.0) as u8,
+                3 => offsets.0 = (ops::ftol(v) as u32) << 16,
+                4 => offsets.1 = (ops::ftol(v) as u32) << 16,
+                _ => {}
+            }
+        }
+        // (The double at b58398.)
+        let scale = (f64::from(size) * 4.768_371_582_031_25e-7) as f32;
+        let mut sized: Mat = [0.0; 16];
+        sized[0] = scale;
+        sized[5] = scale;
+        sized[10] = scale;
+        sized[15] = 1.0;
+        let three = |at: u32| std::array::from_fn(|k| m.f32(at + k as u32 * 4));
+        let placed = ops::rt_m(&sized, three(obj + 0x30), three(obj + 0x90));
+        let parent = get_mat(m, ops::parent_matrix(self, m, d.ctx, obj));
+        let flags = u32::from(m.u16(obj + 0xc0));
+        let blend = m.u8(obj + 0xc2);
+        let untextured = if flags & 8 != 0 { 0x40 } else { 0 };
+        d.out.push(RenderCall::Model(Box::new(crate::ppp::ModelDraw {
+            object: obj,
+            ref_index: 0,
+            record: 0,
+            model: m.u32(obj + 0xe0),
+            flags,
+            blend,
+            texture_word: m.u16(obj + 0xd0),
+            offsets,
+            colour,
+            matrix: crate::chr::elements::mul(&parent, &placed),
+            work: 0,
+            work_matrix: None,
+            vertices: 0,
+            second: 0,
+            part_word: m.u32(obj + 0xc4),
+            create: crate::ppp::programs::blend_state(blend) | untextured,
+            semi: false,
+            finish: false,
+            fade: None,
+        })));
     }
 
     fn part_mask(&self, target: u8) -> u8 {

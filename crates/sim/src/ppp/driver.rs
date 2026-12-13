@@ -71,6 +71,9 @@ pub enum Shape {
     EventEffect(super::event_effects_bsil::EventKind),
     /// Scan's own driver (magic_0020, see [`super::scan`]).
     Scan,
+    /// The route's event effects with a program of their own (489, 641 and 244, see
+    /// [`super::event_effects_route`]).
+    RouteEvent(super::event_effects_route::RouteEvent),
 }
 
 /// Effect 505's work buffer (0xc8c(0x1000000, 0x10)): the particle instance's first half megabyte, the second
@@ -208,6 +211,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             }
             if let Some((e, l)) = super::ego::layout(magic) {
                 return Some((Shape::Ego(e), l));
+            }
+            if let Some((r, l)) = super::event_effects_route::layout(magic) {
+                return Some((Shape::RouteEvent(r), l));
             }
             let (t, l) = super::battle_magic::layout(magic)?;
             (Shape::Toolkit(t), l)
@@ -360,6 +366,7 @@ pub struct Effect {
     pub actor_parts: Option<Box<super::actor_parts::ActorParts>>,
     pub event_effect: Option<super::event_effects_bsil::EventEffect>,
     pub scan: Option<Box<super::scan::Scan>>,
+    pub route: Option<Box<super::event_effects_route::RouteEffect>>,
 }
 
 /// An ET overlay's state: the instance's header (0 before the start; the machine is the engine's), and the overlay's
@@ -532,6 +539,23 @@ fn intern(name: &str) -> &'static str {
     n
 }
 
+/// The programs the table at `table` of an effect file names, and the names the runtime does not have yet.
+pub(super) fn program_table(dll: &DllData, table: u32) -> (Vec<Program>, Vec<String>) {
+    let mut missing = Vec::new();
+    let programs = dll
+        .program_names(table)
+        .iter()
+        .map(|n| {
+            let name = intern(n);
+            super::programs::by_name(name).unwrap_or_else(|| {
+                missing.push(n.clone());
+                Program { name, ..Program::default() }
+            })
+        })
+        .collect();
+    (programs, missing)
+}
+
 impl PartialEq for Effect {
     fn eq(&self, o: &Effect) -> bool {
         let names = |e: &Effect| e.table.iter().map(|p| p.name).collect::<Vec<_>>();
@@ -598,7 +622,9 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
-        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::EventEffect(_)) {
+        use super::event_effects_route::RouteEvent;
+        let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
+        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::EventEffect(_)) || simple_route {
             space
                 .regions
                 .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
@@ -609,18 +635,7 @@ impl Effect {
                 bytes: vec![0; super::actor_parts::WORK_SIZE as usize],
             });
         }
-        let names = dll.program_names(layout.table);
-        let mut missing = Vec::new();
-        let table = names
-            .iter()
-            .map(|n| {
-                let name = intern(n);
-                super::programs::by_name(name).unwrap_or_else(|| {
-                    missing.push(n.clone());
-                    Program { name, ..Program::default() }
-                })
-            })
-            .collect();
+        let (table, mut missing) = program_table(dll, layout.table);
         if !missing.is_empty() {
             log::error!("GAP: effect {magic}: particle programs not ported: {missing:?}");
         }
@@ -651,7 +666,7 @@ impl Effect {
         // Effect 505: the second pool after the first (its size the group's byte +1 · 0x2000, as the map
         // effects' runtime reads it).
         let second = if et_shape { 0 } else { u32::from(space.u8(group + 1)) << 13 };
-        if matches!(shape, Shape::BitParts | Shape::EventEffect(_)) && second != 0 {
+        if (matches!(shape, Shape::BitParts | Shape::EventEffect(_)) || simple_route) && second != 0 {
             let at = layout.work
                 + match shape {
                     Shape::EventEffect(k) => k.second_pool(),
@@ -676,6 +691,12 @@ impl Effect {
             .map(|l| Box::new(super::bit_parts::BitParts::new(l, &space)));
         let event_effect = match shape {
             Shape::EventEffect(k) => Some(super::event_effects_bsil::EventEffect::new(k, &space)),
+            _ => None,
+        };
+        let route = match shape {
+            Shape::RouteEvent(r) => {
+                Some(Box::new(super::event_effects_route::RouteEffect::new(r, &mut space, dll, &mut missing)))
+            }
             _ => None,
         };
         Some(Effect {
@@ -715,6 +736,7 @@ impl Effect {
                 | Shape::EtOverlay { .. }
                 | Shape::Rcef(_)
                 | Shape::Ego(_)
+                | Shape::RouteEvent(_)
                 | Shape::Scan => None,
             },
             screen_shake: None,
@@ -740,6 +762,7 @@ impl Effect {
             actor_parts,
             event_effect,
             scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
+            route,
         })
     }
 
@@ -880,6 +903,11 @@ impl Effect {
             self.ego = Some(eg);
             return Signals::default();
         }
+        if let Some(mut r) = self.route.take() {
+            let s = self.route_run(&mut r, h);
+            self.route = Some(r);
+            return s;
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             let (s, out) = self.timeline_run(h);
             self.screen_shake = out.shake;
@@ -960,6 +988,11 @@ impl Effect {
             self.ego = Some(eg);
             return Signals::default();
         }
+        if let Some(mut r) = self.route.take() {
+            let s = self.route_draw(&mut r, h);
+            self.route = Some(r);
+            return s;
+        }
         if matches!(self.shape, Shape::Timeline(_)) {
             self.render.clear();
             return self.timeline_draw(h);
@@ -1006,6 +1039,21 @@ impl Effect {
     pub fn draws_in_finals(&self) -> bool {
         // (Scan's parts step in its final callback, list 0x40 too.)
         matches!(self.shape, Shape::LoopingPart | Shape::Scan)
+    }
+
+    /// Where the render calls of its callback of the frame's end start, when only some of its calls are that
+    /// callback's.
+    pub fn finals_from(&self) -> Option<usize> {
+        self.route.as_ref().and_then(|r| r.finals_from())
+    }
+
+    /// Whether its engine calls need the engine itself (the effect API), not only the bodies.
+    pub fn calls_engine(&self) -> bool {
+        use super::event_effects_route::RouteEvent;
+        self.toolkit.is_some()
+            || self.ego.is_some()
+            || self.et.is_some()
+            || self.shape == Shape::RouteEvent(RouteEvent::KilikaTemple)
     }
 
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
@@ -1094,6 +1142,10 @@ impl Effect {
             self.ego_start(&mut eg, h, id);
             self.ego = Some(eg);
         }
+        if let Some(mut r) = self.route.take() {
+            self.route_start(&mut r, h, id);
+            self.route = Some(r);
+        }
         if let Some(mut sc) = self.scan.take() {
             self.scan_start(&mut sc, h, id);
             self.scan = Some(sc);
@@ -1121,6 +1173,10 @@ impl Effect {
         if let Some(mut eg) = self.ego.take() {
             self.ego_stop(&mut eg, h);
             self.ego = Some(eg);
+        }
+        if let Some(mut r) = self.route.take() {
+            self.route_stop(&mut r, h);
+            self.route = Some(r);
         }
         if let Some(mut sc) = self.scan.take() {
             self.scan_stop(&mut sc, h);

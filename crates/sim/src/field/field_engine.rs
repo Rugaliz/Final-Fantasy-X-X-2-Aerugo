@@ -53,6 +53,9 @@ impl FieldEngine<'_> {
 }
 
 impl EffectApi for FieldEngine<'_> {
+    fn in_battle(&self) -> bool {
+        false
+    }
     fn busy(&self) -> bool {
         // 7fce10: the ET machine's latch (DAT 11a0061, opcode c0) is set.
         self.st.et.latch != 0
@@ -72,6 +75,72 @@ impl EffectApi for FieldEngine<'_> {
         if is_event(id) {
             self.st.effects.state = 6;
         }
+    }
+    fn magic_id(&self) -> i32 {
+        // MagicFile_GetMagicId (DAT c64ca0): the file loaded; 9da7a0 takes 0x2c7 as 0x296.
+        match (self.st.effects.state, self.st.effects.id) {
+            (0, _) => -1,
+            (_, 0x2c7) => 0x296,
+            (_, id) => id,
+        }
+    }
+    fn battle_label(&self) -> u32 {
+        // 782970: 0 with no battle.
+        0
+    }
+    fn effect_camera_open(&mut self) -> u32 {
+        // (MsBattleSpecialCameraPause(1) is the battle's camera's.) 7877d0(4, 0, 7), both sides' moves stopped.
+        let st = &mut *self.st;
+        if st.effects.camera == 0 {
+            st.effects.camera = st.cam.camera_get(4, 0, 7);
+        }
+        let h = st.effects.camera;
+        st.cam.move_stop(h, 0);
+        st.cam.move_stop(h, 1);
+        h
+    }
+    fn effect_camera_close(&mut self, handle: u32) {
+        // With no battle (MsBattleGetStatus 0) the effect cameras are freed (MsEffectCameraEnd(0)).
+        if handle != 0 {
+            super::effects::camera_end(self.st);
+        }
+    }
+    fn cloth_reset(&mut self, handle: u32) {
+        if let Some(reset) = (handle as usize).checked_sub(1).and_then(|w| self.st.cloth_reset.get_mut(w)) {
+            *reset = true;
+        }
+    }
+    fn chr_scale(&self, handle: u32, _slot: u8, _in_battle: bool) -> [f32; 3] {
+        self.body_scale(handle)
+    }
+    fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        let w = (handle as usize).checked_sub(1)?;
+        crate::ppp::driver::Bodies::body_root_matrix(&*self.st, w)
+    }
+    fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
+        // Ch_ElemGetBaseMatrix (833b80): a listed element's translation × 1000.
+        let w = (handle as usize).checked_sub(1)?;
+        let frame = self.st.chr_frames.get(w)?.as_ref()?;
+        let mut m = *frame.elems.get(element as usize)?;
+        if self.st.element_listed(w, element as i32) {
+            for t in &mut m[12..15] {
+                *t = (f64::from(*t) * 1000.0) as f32;
+            }
+        }
+        Some(m)
+    }
+    fn option_element(&self, handle: u32, point: u32) -> Option<(i32, [f32; 4])> {
+        let w = (handle as usize).checked_sub(1)?;
+        let model = self.st.actors.get(w)?.model?;
+        let points = self.st.model_optpos.get(&model).cloned().flatten()?;
+        points.element(point).map(|(e, offset, _)| (e, offset))
+    }
+    fn set_event_bit(&mut self, bit: u8) {
+        // [1326b70], as native 017a sets it.
+        self.st.engine.event_bits |= 1 << (bit & 31);
+    }
+    fn event_bit(&self, bit: u8) -> bool {
+        self.st.engine.event_bits & 1 << (bit & 31) != 0
     }
     fn colour_mul(&self) -> [f32; 4] {
         self.st.globals.colour_mul

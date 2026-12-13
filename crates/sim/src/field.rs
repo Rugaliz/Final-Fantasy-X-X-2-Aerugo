@@ -1596,15 +1596,23 @@ impl FieldState {
             return None;
         }
         let f = self.chr_frames.get(w)?.as_ref()?;
-        let n = f.elems.len();
-        let listed = match self.actors[w].player.as_ref().and_then(|p| p.relation()) {
-            Some(r) => r.map.iter().take(n).any(|&m| i32::from(m) == e),
-            None => usize::try_from(e).is_ok_and(|e| e < n),
-        };
+        let listed = self.element_listed(w, e);
         Some(
             crate::chr::elements::element_matrix(&f.world, &f.elems, e.max(0) as usize, listed)
                 .unwrap_or(f.world),
         )
+    }
+
+    /// Whether worker `w`'s body lists element `e` (Ch_ElemGetMatrix 8342c0: in its motion's element map, or, with
+    /// none, under the element count).
+    pub(crate) fn element_listed(&self, w: usize, e: i32) -> bool {
+        let Some(n) = self.chr_frames.get(w).and_then(Option::as_ref).map(|f| f.elems.len()) else {
+            return false;
+        };
+        match self.actors.get(w).and_then(|a| a.player.as_ref()).and_then(|p| p.relation()) {
+            Some(r) => r.map.iter().take(n).any(|&m| i32::from(m) == e),
+            None => usize::try_from(e).is_ok_and(|e| e < n),
+        }
     }
 
     /// Start a talk when a talk button is pressed while the player has control and no message window is open.

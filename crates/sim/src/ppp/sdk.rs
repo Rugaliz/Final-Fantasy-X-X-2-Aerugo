@@ -130,6 +130,10 @@ pub fn outside_battle(name: &'static str) {
 
 #[allow(unused_variables)]
 pub trait EffectApi: std::fmt::Debug {
+    /// MsBattleGetStatus: the calls are a battle's (the field answers for its event effects too).
+    fn in_battle(&self) -> bool {
+        true
+    }
     /// 0x384 (7fce10): the effect system is busy (the ET machine's latch, DAT 11a0061, set by its opcode c0).
     fn busy(&self) -> bool {
         outside_battle("busy");
