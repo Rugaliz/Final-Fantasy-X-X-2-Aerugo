@@ -1,5 +1,5 @@
 //! Event effects of the route with a program of their own: 0489 (the S.S. Liki, slik1100), 0641 (the S.S. Winno,
-//! swin0000 / swin0200: the Jecht Shot). Their particle framework is the
+//! swin0000 / swin0200: the Jecht Shot) and 0244 (the Kilika Temple, klyt0100). Their particle framework is the
 //! one every event effect file carries; the schedules, parts and sprite pools below are each file's.
 //!
 //! A schedule (0x110 bytes: the frame, the entry count, the live count, each entry's live word, the entry table)
@@ -18,11 +18,18 @@
 //! eight frames and its burst plays for 24. Bit 10 drops every mark without a burst. Bit 11 steps a pool of sparks
 //! at actor 0x14 (the draw entry's); bit 12 ends both schedules and the effect, bit 13 (tested first) the marks'
 //! and the effect.
+//!
+//! 0244 (overlay 10005028: set-up 10001000, stop 10001120, draw 10001210) is on the effect toolkit ([`super::sdk`]),
+//! but with two particle groups, each with its program table, its environment and its part list; it plays one part
+//! of each, the second 140 frames after the first, and is done three frames after both ended.
 
+use super::battle_magic::{Kept, Kind, Toolkit, ToolkitLayout};
 use super::bit_parts::{place_frame, radians};
 use super::driver::{Effect, Host, Layout, Signals, rigid_inverse};
-use super::{Part, RenderCall, Space, SpriteDraw, relocate};
+use super::sdk::Frame;
+use super::{Env, Part, Program, RenderCall, Space, SpriteDraw, relocate};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_z};
+use aerugo_formats::magic::DllData;
 
 /// The files of this module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +38,8 @@ pub enum RouteEvent {
     LikiWaters,
     /// 0641.
     JechtShot,
+    /// 0244.
+    KilikaTemple,
 }
 
 /// The file's driver and data layout.
@@ -39,6 +48,10 @@ pub fn layout(magic: u32) -> Option<(RouteEvent, Layout)> {
     Some(match magic {
         489 => (RouteEvent::LikiWaters, Layout { oef2: 0x1000_6020, table: 0x1007_9000, work, work_size }),
         641 => (RouteEvent::JechtShot, Layout { oef2: 0x1000_5020, table: 0x1004_f080, work, work_size }),
+        244 => (
+            RouteEvent::KilikaTemple,
+            Layout { oef2: TEMPLE_OEF2, table: 0x1000_5068, work: 0x1009_0388, work_size },
+        ),
         _ => return None,
     })
 }
@@ -117,6 +130,31 @@ const DROP_BIT: u32 = 10;
 const SPARKS_BIT: u32 = 11;
 const END_BIT: u32 = 12;
 const END_MARKS_BIT: u32 = 13;
+
+/// 0244's OEF2 file and its second group's program table, its work buffer, its part's delay; the two parts' scales (floats of the
+/// file) and place.
+const TEMPLE_OEF2: u32 = 0x1000_5f20;
+const TEMPLE_TABLE: u32 = 0x1000_5460;
+const TEMPLE_WORK: u32 = 0x1019_0388;
+const TEMPLE_SCALES: [u32; 2] = [0x1000_4284, 0x1000_4288];
+const TEMPLE_DELAY: i32 = 0x8c;
+const TEMPLE_PLACE: [f32; 3] =
+    [f32::from_bits(0xc2b4_0000), f32::from_bits(0xc31f_4ccd), f32::from_bits(0x440d_8000)];
+const TEMPLE_TURN: f32 = f32::from_bits(0xbfc9_0fdb);
+
+/// 0244's toolkit layout (only the stop's kept state is the toolkit's: the file has no targets, sounds or ramps).
+const NO_TARGETS: ToolkitLayout = ToolkitLayout {
+    kind: Kind::Overdrive,
+    ready_arg: 0,
+    scale: TEMPLE_SCALES[0],
+    sounds: 0,
+    own_sounds: 0,
+    point_ids: 0,
+    own_ids: 0,
+    ground_drop: 0,
+    light_low: 0,
+    light_high: 0,
+};
 
 /// The sprites a pool of these files holds.
 const POOL_SPRITES: usize = 100;
@@ -353,6 +391,15 @@ impl Mark {
     }
 }
 
+/// 0244's second particle group, its environment and its part list (the first group's are the effect's own).
+#[derive(Debug, Clone)]
+struct SecondGroup {
+    group: u32,
+    table_at: u32,
+    table: Vec<Program>,
+    env: Env,
+}
+
 /// The driver's state.
 #[derive(Debug, Clone)]
 pub struct RouteEffect {
@@ -374,6 +421,12 @@ pub struct RouteEffect {
     /// 0641: the depth clears asked for since the load (op_zbuf_clear's render data are five, taken in turn: the
     /// first use of each only makes it).
     depth_clears: u8,
+    /// 0244: the second group, the two part lists, the toolkit's state for the start and the stop.
+    second: Option<SecondGroup>,
+    frames: [Frame<(), ()>; 2],
+    toolkit: Toolkit,
+    /// 0244: the frames left before the end, once both parts are over.
+    ending: Option<i32>,
     /// Frames drawn without the end (the original's idle count).
     idle: u32,
 }
@@ -391,12 +444,31 @@ impl RouteEffect {
             .collect()
     }
 
-    /// The load's state.
-    pub(super) fn new(event: RouteEvent, space: &Space) -> RouteEffect {
+    /// The load's state (0244: its second group bound, its environment over its own work buffer).
+    pub(super) fn new(
+        event: RouteEvent,
+        space: &mut Space,
+        dll: &DllData,
+        missing: &mut Vec<String>,
+    ) -> RouteEffect {
         let (schedules, parts) = match event {
             RouteEvent::LikiWaters => (RouteEffect::schedules(space, &LIKI_SCHEDULES), 10),
             RouteEvent::JechtShot => (RouteEffect::schedules(space, &JECHT_SCHEDULES), 2 * MARKS),
+            RouteEvent::KilikaTemple => (Vec::new(), 0),
         };
+        let second = (event == RouteEvent::KilikaTemple).then(|| {
+            let group = relocate::oef2_particle(space, TEMPLE_OEF2, 1);
+            relocate::bind(space, group, TEMPLE_TABLE);
+            let lists = [0x14, 0x18, 0x1c].map(|o| space.u32(group + o));
+            // (The second pools the file keeps too, 10110388 and 10210388, are unused: both groups' byte +1 is 0.)
+            let env = Env::new(space, group, lists, TEMPLE_WORK, 0x8_0000);
+            let (table, unknown) = super::driver::program_table(dll, TEMPLE_TABLE);
+            if !unknown.is_empty() {
+                log::error!("GAP: the second group's particle programs not ported: {unknown:?}");
+            }
+            missing.extend(unknown);
+            SecondGroup { group, table_at: TEMPLE_TABLE, table, env }
+        });
         RouteEffect {
             event,
             schedules,
@@ -408,6 +480,10 @@ impl RouteEffect {
             marks: [Mark::default(); MARKS],
             finals_from: None,
             depth_clears: 0,
+            second,
+            frames: Default::default(),
+            toolkit: Toolkit::new(NO_TARGETS),
+            ending: None,
             idle: 0,
         }
     }
@@ -423,6 +499,14 @@ impl Effect {
     /// driver shares; 0244's, once set up (10001290), hands the screen offsets over (none of its tasks sets them).
     pub(super) fn route_run(&mut self, r: &mut RouteEffect, h: &mut Host) -> Signals {
         let mut s = Signals::default();
+        if r.event == RouteEvent::KilikaTemple {
+            if r.set_up
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                api.screen_offset(0, 0);
+            }
+            return s;
+        }
         if !r.set_up {
             r.set_up = true;
             let actors: &[i32] = match r.event {
@@ -470,6 +554,10 @@ impl Effect {
                     self.jecht_final(r, h);
                 }
                 s
+            }
+            RouteEvent::KilikaTemple => {
+                self.temple_draw(r, h);
+                Signals::default()
             }
         }
     }
@@ -843,6 +931,99 @@ impl Effect {
             r.parts[MARKS + i] = part;
         }
     }
+
+    /// 0244's start (10001000): the display state it puts back at its stop, the file's sounds.
+    pub(super) fn route_start(&mut self, r: &mut RouteEffect, h: &mut Host, id: u32) {
+        if r.event != RouteEvent::KilikaTemple {
+            return;
+        }
+        let Some(api) = h.api.as_deref_mut() else {
+            log::error!("effect {}: started without the engine's calls", self.magic);
+            return;
+        };
+        r.toolkit.id = id;
+        r.toolkit.kept = Kept {
+            colour_mul: api.colour_mul(),
+            colour_add: api.colour_add(),
+            back: api.back_colour(),
+            fog_limit: api.fog_limit(),
+        };
+        api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
+    }
+
+    /// 0244's stop (10001120); the others' only gives the work buffer back.
+    pub(super) fn route_stop(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        if r.event == RouteEvent::KilikaTemple {
+            self.toolkit_stop(&mut r.toolkit, h);
+        }
+    }
+
+    /// 0244's draw entry: before its set-up the ready sequence (10001210); after it (100012e0) its one task.
+    fn temple_draw(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        if !r.set_up {
+            let Some(api) = h.api.as_deref_mut() else { return };
+            if api.busy() {
+                return;
+            }
+            if !r.toolkit.ready_sent {
+                api.effect_ready(r.toolkit.id, 0);
+                r.toolkit.ready_sent = true;
+            }
+            if api.motion_level(r.toolkit.id) >= 1 {
+                self.temple_set_up(r, h);
+                r.set_up = true;
+            }
+            return;
+        }
+        // 10001310: the frames after the parts, then the effect is done.
+        if let Some(left) = r.ending.as_mut() {
+            if *left < 1 {
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.effect_done(r.toolkit.id);
+                }
+            } else {
+                *left -= 1;
+            }
+            return;
+        }
+        // 10001560: both part lists' frames.
+        let first = self.update_sdk_parts(&mut r.frames[0], h, |_, _, _, _, ()| {});
+        self.swap_group(r);
+        let second = self.update_sdk_parts(&mut r.frames[1], h, |_, _, _, _, ()| {});
+        self.swap_group(r);
+        if first && second {
+            r.ending = Some(3);
+        }
+    }
+
+    /// 0244's set-up (10001340): a part of each group at the one place, the second turned a quarter back about Y and
+    /// held 140 frames.
+    fn temple_set_up(&mut self, r: &mut RouteEffect, h: &mut Host) {
+        for i in 0..2 {
+            let scale = self.space.f32(TEMPLE_SCALES[i]);
+            if i == 1 {
+                self.swap_group(r);
+            }
+            let mut part = self.start_sdk_part(h, 0, scale, 0, None);
+            if i == 1 {
+                self.swap_group(r);
+                part.delay = TEMPLE_DELAY;
+                part.turn[1] = TEMPLE_TURN;
+            }
+            part.offset[..3].copy_from_slice(&TEMPLE_PLACE);
+            r.frames[i].parts.push(part);
+            r.frames[i].list_part(0);
+        }
+    }
+
+    /// The particle runtime turned to 0244's other group (its table, its environment).
+    fn swap_group(&mut self, r: &mut RouteEffect) {
+        let Some(other) = r.second.as_mut() else { return };
+        std::mem::swap(&mut self.group, &mut other.group);
+        std::mem::swap(&mut self.layout.table, &mut other.table_at);
+        std::mem::swap(&mut self.table, &mut other.table);
+        std::mem::swap(&mut self.env, &mut other.env);
+    }
 }
 
 #[cfg(test)]
@@ -982,5 +1163,16 @@ mod tests {
         if let Some(e) = effect(641) {
             assert_eq!(starts(&e), [vec![0, 0], vec![0]]);
         }
+    }
+
+    /// 0244's two groups are bound each to its own table, and its parts scaled by the file's floats.
+    #[test]
+    fn the_temples_second_group_has_its_own_table() {
+        let Some(e) = effect(244) else { return };
+        let r = e.route.as_ref().unwrap();
+        let second = r.second.as_ref().unwrap();
+        assert_ne!(second.group, e.group);
+        assert!(!second.table.is_empty() && !e.table.is_empty());
+        assert_eq!(TEMPLE_SCALES.map(|a| e.space.f32(a)), [0.01, 0.09]);
     }
 }

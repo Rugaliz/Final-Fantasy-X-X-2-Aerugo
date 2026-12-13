@@ -65,7 +65,7 @@ pub enum Shape {
     ActorParts(super::actor_parts::ActorKind),
     /// Scan's own driver (magic_0020, see [`super::scan`]).
     Scan,
-    /// The route's event effects with a program of their own (489 and 641, see
+    /// The route's event effects with a program of their own (489, 641 and 244, see
     /// [`super::event_effects_route`]).
     RouteEvent(super::event_effects_route::RouteEvent),
 }
@@ -619,7 +619,7 @@ impl Effect {
                 bytes: vec![0; super::actor_parts::WORK_SIZE as usize],
             });
         }
-        let (table, missing) = program_table(dll, layout.table);
+        let (table, mut missing) = program_table(dll, layout.table);
         if !missing.is_empty() {
             log::error!("GAP: effect {magic}: particle programs not ported: {missing:?}");
         }
@@ -667,7 +667,9 @@ impl Effect {
             .filter(|_| shape == Shape::BitParts)
             .map(|l| Box::new(super::bit_parts::BitParts::new(l, &space)));
         let route = match shape {
-            Shape::RouteEvent(r) => Some(Box::new(super::event_effects_route::RouteEffect::new(r, &space))),
+            Shape::RouteEvent(r) => {
+                Some(Box::new(super::event_effects_route::RouteEffect::new(r, &mut space, dll, &mut missing)))
+            }
             _ => None,
         };
         Some(Effect {
@@ -1012,7 +1014,11 @@ impl Effect {
 
     /// Whether its engine calls need the engine itself (the effect API), not only the bodies.
     pub fn calls_engine(&self) -> bool {
-        self.toolkit.is_some() || self.ego.is_some() || self.et.is_some()
+        use super::event_effects_route::RouteEvent;
+        self.toolkit.is_some()
+            || self.ego.is_some()
+            || self.et.is_some()
+            || self.shape == Shape::RouteEvent(RouteEvent::KilikaTemple)
     }
 
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).
@@ -1101,6 +1107,10 @@ impl Effect {
             self.ego_start(&mut eg, h, id);
             self.ego = Some(eg);
         }
+        if let Some(mut r) = self.route.take() {
+            self.route_start(&mut r, h, id);
+            self.route = Some(r);
+        }
         if let Some(mut sc) = self.scan.take() {
             self.scan_start(&mut sc, h, id);
             self.scan = Some(sc);
@@ -1128,6 +1138,10 @@ impl Effect {
         if let Some(mut eg) = self.ego.take() {
             self.ego_stop(&mut eg, h);
             self.ego = Some(eg);
+        }
+        if let Some(mut r) = self.route.take() {
+            self.route_stop(&mut r, h);
+            self.route = Some(r);
         }
         if let Some(mut sc) = self.scan.take() {
             self.scan_stop(&mut sc, h);
