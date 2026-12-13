@@ -3918,6 +3918,10 @@ impl Event {
                 }
                 self.state.texture_video_load();
             }
+            // AtelEventSetUp (872ef0 → 86dca0 / AtelMapLoadNoCache): the header's map is the save's, its page 0.
+            if let Some(map) = self.map_number() {
+                map_change::set_map_and_page(&mut self.vm.memory.global[0], map as u16, 0);
+            }
             self.vm.enter(usize::from(entrance));
             self.start_sounds();
             self.scene_start();
