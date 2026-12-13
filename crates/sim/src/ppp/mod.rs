@@ -9,6 +9,7 @@
 //! - The programs are in [`programs`], by name; an effect's driver lists the ones its table holds.
 
 pub mod actor_parts;
+pub mod after_battle;
 pub mod battle_magic;
 pub mod bit_parts;
 pub mod blitz_ace;
