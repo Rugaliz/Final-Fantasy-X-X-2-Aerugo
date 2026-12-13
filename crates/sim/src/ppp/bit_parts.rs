@@ -1,6 +1,7 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
 //! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
-//! lchb0800: one part, restarted and tinted). Each file
+//! lchb0800: one part, restarted and tinted); bjyt0200's (370) are in [`super::event_effects_bjyt`].
+//! Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
 //! and draw wait for a ticking frame ([`BitPartsLayout`]).
 //!
@@ -38,6 +39,7 @@
 //! re/spec/blitzball.md.
 
 use super::driver::{Effect, Host, Signals};
+use super::event_effects_bjyt as bjyt;
 use super::{Part, RenderCall, SpriteDraw, relocate};
 use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
 
@@ -61,6 +63,8 @@ const PARAM_FLAGS: u32 = 0x0080_0000;
 pub enum Job {
     Part(usize),
     Pool,
+    /// One of bjyt0200's effects' own (370).
+    Bjyt(bjyt::Own),
 }
 
 /// What a part's update returns, which ends an entry of length −1 when it is 0.
@@ -92,6 +96,8 @@ pub enum Update {
     /// Whether the part goes on; its start sizes it at random (0496's 100013c0: (unit − 0.5) · 2 · 0.0625 +
     /// 0.1875, from the master generator).
     UntilDoneRandomScale,
+    /// One of bjyt0200's effects' own (370).
+    Bjyt(bjyt::PartKind),
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -1329,27 +1335,27 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         372 => Some(&LAYOUT_372),
         487 => Some(&LAYOUT_487),
         496 => Some(&LAYOUT_496),
-        _ => None,
+        _ => bjyt::layout(magic),
     }
 }
 
 /// A schedule entry as the file holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Entry {
-    start: u32,
-    length: i32,
-    job: Option<Job>,
+pub(super) struct Entry {
+    pub(super) start: u32,
+    pub(super) length: i32,
+    pub(super) job: Option<Job>,
 }
 
 /// A schedule: its frame count and its entries, each live until it ends.
 #[derive(Debug, Clone, PartialEq)]
-struct Schedule {
-    frame: u32,
-    entries: Vec<(Entry, bool)>,
+pub(super) struct Schedule {
+    pub(super) frame: u32,
+    pub(super) entries: Vec<(Entry, bool)>,
 }
 
 impl Schedule {
-    fn live(&self) -> usize {
+    pub(super) fn live(&self) -> usize {
         self.entries.iter().filter(|j| j.1).count()
     }
 }
@@ -1381,8 +1387,8 @@ pub struct Spark {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BitParts {
     pub layout: &'static BitPartsLayout,
-    schedules: Vec<Schedule>,
-    parts: Vec<Part>,
+    pub(super) schedules: Vec<Schedule>,
+    pub(super) parts: Vec<Part>,
     pub sparks: Vec<Spark>,
     /// The worker whose body the sparks start at (looked up once, at the first run), and the spark shape.
     pub set_up: bool,
@@ -1392,11 +1398,13 @@ pub struct BitParts {
     pub shape: u32,
     /// Frames drawn without a bit (the original's idle count).
     pub idle: u32,
+    /// What bjyt0200's effects keep beside their parts.
+    pub bjyt: bjyt::State,
 }
 
 impl BitParts {
     /// The part record entry `p`'s part uses.
-    fn slot(&self, p: usize) -> usize {
+    pub(super) fn slot(&self, p: usize) -> usize {
         if self.layout.one_part { 0 } else { p }
     }
 
@@ -1413,6 +1421,8 @@ impl BitParts {
                         let (start_fn, arg) = (space.u32(e + 8), space.u32(e + 0x14));
                         let job = if layout.pool.is_some_and(|p| p.0 == start_fn) {
                             Some(Job::Pool)
+                        } else if let Some(own) = bjyt::own_job(layout, space.u32(e + 0xc), arg) {
+                            Some(Job::Bjyt(own))
                         } else {
                             layout
                                 .parts
@@ -1435,6 +1445,7 @@ impl BitParts {
             bodies: Vec::new(),
             shape: 0,
             idle: 0,
+            bjyt: bjyt::State::new(layout),
         }
     }
 }
@@ -1454,7 +1465,7 @@ pub(super) fn place_frame(place: &[f32; 12]) -> crate::chr::elements::Mat {
 }
 
 /// 889b80: degrees to radians (the x87's double factor), then 88bc20: into [−π, π] (2π steps, as doubles).
-fn radians(deg: f32) -> f32 {
+pub(super) fn radians(deg: f32) -> f32 {
     let mut a = (f64::from(deg) * 0.017_453_292_384_743_69) as f32;
     let pi = f64::from(std::f32::consts::PI);
     let tau = f64::from(std::f32::consts::TAU);
@@ -1475,6 +1486,7 @@ impl Effect {
             return;
         }
         b.set_up = true;
+        b.bjyt_bodies(h);
         match b.layout.pool.map(|p| p.1) {
             Some(PoolKind::Sparks) => {
                 b.body = h.bodies.actor_body(SPARK_ACTOR);
@@ -1659,13 +1671,21 @@ impl Effect {
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, kind, entry);
                 b.sparks = vec![Spark::default(); n];
             }
+            Job::Bjyt(own) => self.bjyt_start(b, own),
         }
     }
 
     /// An entry's update; what it returns (0: the entry ends, when its length is −1).
     fn job_update(&mut self, b: &mut BitParts, job: Job, h: &mut Host) -> bool {
         match job {
-            Job::Part(p) => self.bit_part_update(b, p, h),
+            Job::Part(p) => match b.layout.parts[p].update {
+                Update::Bjyt(kind) => self.bjyt_part_update(b, p, kind, h),
+                _ => self.bit_part_update(b, p, h),
+            },
+            Job::Bjyt(own) => {
+                self.bjyt_update(b, own, h);
+                true
+            }
             Job::Pool => match b.layout.pool.map(|p| p.1) {
                 Some(PoolKind::Sparks) => {
                     self.sparks_update(b, h);
@@ -1714,7 +1734,7 @@ impl Effect {
         }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
-            Update::Always => true,
+            Update::Always | Update::Bjyt(_) => true,
             Update::UntilDone
             | Update::OnBodyRoot(_)
             | Update::UntilDoneAtActorPoint(_)
@@ -1960,7 +1980,7 @@ impl Effect {
 
     /// 10002b70 (10002960): each live spark's frame (its life runs down, its alpha fades, it moves); a spent
     /// spark's shape entry is given back, the others fall.
-    fn sparks_step(&mut self, b: &mut BitParts, gravity: Option<f32>) {
+    pub(super) fn sparks_step(&mut self, b: &mut BitParts, gravity: Option<f32>) {
         for (i, s) in b.sparks.iter_mut().enumerate() {
             if !s.live {
                 continue;
@@ -1992,7 +2012,7 @@ impl Effect {
 
     /// 10002d70 (10002570): every live spark drawn: scaled, turned about Z, at its place through the camera
     /// view (the work matrix the same, lifted by 0), its frame stepped.
-    fn sparks_draw(&mut self, b: &mut BitParts, h: &Host) {
+    pub(super) fn sparks_draw(&mut self, b: &mut BitParts, h: &Host) {
         let m = &self.space;
         for (i, s) in b.sparks.iter_mut().enumerate() {
             if !s.live {

@@ -59,7 +59,8 @@ pub enum Shape {
     Rcef(super::rcef::RcefLayout),
     /// A battle effect on the Ego toolkit (Fire's family, see [`super::ego`]).
     Ego(super::ego::EgoLayout),
-    /// Particle parts on schedules switched by the event bits (effects 505, 490, 375, 561, 488, 372, 487 and 496, see [`super::bit_parts`]).
+    /// Particle parts on schedules switched by the event bits (effects 505, 490, 375, 561, 488, 372, 487 and 496, see [`super::bit_parts`];
+    /// 370, see [`super::event_effects_bjyt`]).
     BitParts,
     /// Particle parts on actors' bodies (effects 483 and 499, see [`super::actor_parts`]).
     ActorParts(super::actor_parts::ActorKind),
@@ -130,6 +131,7 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::BitParts,
             Layout { oef2: 0x1000_4020, table: 0x1005_62a8, work: BIT_PARTS_WORK, work_size },
         ),
+        370 => (Shape::BitParts, super::event_effects_bjyt::data(magic)?),
         662 => (
             Shape::LoopingPart,
             Layout { oef2: 0x1000_4020, table: 0x100c_0768, work: 0x100c_1340, work_size },

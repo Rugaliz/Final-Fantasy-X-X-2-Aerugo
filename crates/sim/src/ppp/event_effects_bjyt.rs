@@ -1,8 +1,13 @@
-//! The event effects bjyt0200 (Baaj) starts: 374 (the fall into the water, on the Ego toolkit, [`super::ego`]).
+//! The event effects bjyt0200 (Baaj) starts: 374 (the fall into the water, on the Ego toolkit, [`super::ego`]), and
+//! 370 on the bit-parts shape ([`super::bit_parts`]), with jobs of its own beside the shape's: a part on a
+//! character's element, sprite pools.
 //! Trace: re/spec/event-effects.md.
 
+use super::bit_parts::{BitParts, BitPartsLayout, PartDef, Spark, Update, place_frame, radians};
+use super::driver::{Effect, Host, Layout};
 use super::ego::{Class, Ctx};
-use super::relocate;
+use super::{Part, relocate};
+use crate::chr::elements::mul;
 
 // 0374: actor 0 falls into the water.
 
@@ -250,9 +255,361 @@ fn job_surface(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + SURFACE_FRAME, next);
 }
 
+// 370: the bit-parts shape with jobs of its own.
+
+/// An effect's schedule entry that is not a part, by its update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Own {
+    /// 0370's two pools (10001320 / 10001420).
+    Sprays,
+}
+
+/// How an effect's own part starts and steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartKind {
+    /// Started again from its record once done, while the event bit is clear; with it set, over once done (0370's
+    /// 100015c0).
+    RestartUntilBit(u32),
+    /// Until done, placed each update at an element of the file's body `body` (0370's 10001930).
+    OnElement { body: usize, element: i32 },
+}
+
+/// A sprite pool of an effect's own: its sprites and their shape.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpritePool {
+    pub sprites: Vec<Spark>,
+    pub shape: u32,
+}
+
+/// What the effects keep beside their parts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
+    /// The bodies of the file's actors (0x410 at its set-up).
+    bodies: Vec<Option<usize>>,
+    pub pools: Vec<SpritePool>,
+}
+
+/// A file: its layouts, the actors whose bodies it looks up, its pools' sizes, its entries that are no parts (by
+/// their update and argument).
+#[derive(Debug)]
+struct File {
+    magic: u32,
+    data: Layout,
+    layout: BitPartsLayout,
+    actors: &'static [i32],
+    pools: &'static [usize],
+    jobs: &'static [(u32, u32, Own)],
+}
+
+/// A part's definition with its values as the file's words (the scale the same on each axis, w 1).
+const fn part(
+    entry: (u32, u32),
+    record: u32,
+    place: [u32; 4],
+    angles: [u32; 4],
+    scale: u32,
+    update: Update,
+) -> PartDef {
+    let s = f32::from_bits(scale);
+    PartDef {
+        start: entry.0,
+        block: entry.1,
+        record,
+        place: [
+            f32::from_bits(place[0]),
+            f32::from_bits(place[1]),
+            f32::from_bits(place[2]),
+            f32::from_bits(place[3]),
+        ],
+        angles,
+        scale: [s, s, s, 1.0],
+        at: None,
+        update,
+    }
+}
+
+const ONE: u32 = 0x3f80_0000;
+
+const fn layout_of(
+    run_ticking_gate: bool,
+    schedules: &'static [(u32, u32)],
+    end_bit: u32,
+    parts: &'static [PartDef],
+) -> BitPartsLayout {
+    BitPartsLayout {
+        run_ticking_gate,
+        draw_ticking_gate: false,
+        schedules,
+        end_bit,
+        done_when_empty: false,
+        one_part: false,
+        all_on_bit_0: false,
+        parts,
+        pool: None,
+        end_oef2: false,
+    }
+}
+
+/// 0370 (bodies of actors 0x17 and 0x14): schedules on bits 0 (one entry), 1 (three) and 2 (two), the end on bit 3.
+static FILE_370: File = File {
+    magic: 370,
+    data: Layout {
+        oef2: 0x1000_5020,
+        table: 0x1004_3ff0,
+        work: super::driver::BIT_PARTS_WORK,
+        work_size: 0x8_0000,
+    },
+    layout: layout_of(
+        true,
+        &[(0x1004_3f98, 1), (0x1004_3f50, 3), (0x1004_4360, 2)],
+        3,
+        &[
+            part(
+                (0x1000_1550, 0),
+                2,
+                [0x4288_e5f7, 0xc1ed_d235, 0xc329_f024, 0],
+                [0, 0x8000, 0, 0],
+                0x3ea0_0000,
+                Update::Bjyt(PartKind::RestartUntilBit(1)),
+            ),
+            part(
+                (0x1000_1720, 0),
+                0,
+                [0x4185_5558, 0xc221_0707, 0xc31a_5f3a, ONE],
+                [0, 0, 0, 1],
+                0x3ea0_0000,
+                Update::Always,
+            ),
+            part(
+                (0x1000_1000, 0x1004_4790),
+                3,
+                [0x41a3_4d0f, 0xc20f_c5e4, 0xc30e_7724, ONE],
+                [0, 0xffff_aa00, 0, 1],
+                0x3ed3_32ad,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_1000, 0x1004_4810),
+                3,
+                [0x41dd_c4da, 0xc1d2_307c, 0xc338_51c9, ONE],
+                [0, 0, 0, 1],
+                0x3f39_36c6,
+                Update::UntilDone,
+            ),
+            part(
+                (0x1000_18c0, 0),
+                1,
+                [0, 0, 0, ONE],
+                [0, 0, 0, 1],
+                0x3e00_0000,
+                Update::Bjyt(PartKind::OnElement { body: 0, element: 0xb }),
+            ),
+        ],
+    ),
+    actors: &[0x17, 0x14],
+    pools: &[500, 500],
+    jobs: &[(0x1000_1420, 0, Own::Sprays)],
+};
+
+static FILES: [&File; 1] = [&FILE_370];
+
+/// Where the file keeps its data.
+pub fn data(magic: u32) -> Option<Layout> {
+    FILES.iter().find(|f| f.magic == magic).map(|f| f.data)
+}
+
+/// The file's bit-parts layout.
+pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
+    FILES.iter().find(|f| f.magic == magic).map(|f| &f.layout)
+}
+
+fn file_of(layout: &'static BitPartsLayout) -> Option<&'static File> {
+    FILES.iter().copied().find(|f| std::ptr::eq(&f.layout, layout))
+}
+
+/// The file's own job of a schedule entry (its update and argument), when it is one.
+pub fn own_job(layout: &'static BitPartsLayout, update: u32, arg: u32) -> Option<Own> {
+    file_of(layout)?.jobs.iter().find(|j| (j.0, j.1) == (update, arg)).map(|j| j.2)
+}
+
+/// A number of the master generator in 0–1 (its low 15 bits over 32767).
+fn unit(h: &mut Host) -> f32 {
+    (h.master_random() & 0x7fff) as f32 / 32767.0
+}
+
+/// One within ±`spread`.
+fn around(h: &mut Host, spread: f32) -> f32 {
+    (unit(h) - 0.5) * 2.0 * spread
+}
+
+impl State {
+    pub fn new(layout: &'static BitPartsLayout) -> State {
+        let pools = file_of(layout).map_or(&[][..], |f| f.pools);
+        State {
+            bodies: file_of(layout).map_or_else(Vec::new, |f| vec![None; f.actors.len()]),
+            pools: pools
+                .iter()
+                .map(|&n| SpritePool { sprites: vec![Spark::default(); n], shape: 0 })
+                .collect(),
+        }
+    }
+}
+
+impl BitParts {
+    /// The bodies of the file's actors (0x410).
+    pub(super) fn bjyt_bodies(&mut self, h: &Host) {
+        if let Some(f) = file_of(self.layout) {
+            self.bjyt.bodies = f.actors.iter().map(|&a| h.bodies.actor_body(a)).collect();
+        }
+    }
+}
+
+impl Effect {
+    /// The place of element `element` of the file's body `body` (0x3b4).
+    fn bjyt_element(&self, b: &BitParts, h: &Host, body: usize, element: i32) -> [f32; 3] {
+        let found = b.bjyt.bodies.get(body).copied().flatten();
+        match found.and_then(|w| h.bodies.body_element_matrix(w, element)) {
+            Some(m) => [m[12], m[13], m[14]],
+            None => {
+                log::error!(
+                    "GAP: effect {}: actor {:#x} has no body for its element {element:#x} (the original reads through a null body)",
+                    self.magic,
+                    file_of(b.layout).map_or(-1, |f| f.actors[body])
+                );
+                [0.0; 3]
+            }
+        }
+    }
+
+    /// A part started again from `record` of the group, its placing kept.
+    fn bjyt_restart(&mut self, part: &mut Part, record: u32, h: &mut Host) {
+        let (place, group) = (part.place, self.group);
+        self.run_part(h, true, part, |r, part| {
+            let record = r.m.u32(r.m.u32(group + 0x10) + 4 * record);
+            *part = Part::start(r, 0x1000, record);
+        });
+        part.place = place;
+    }
+
+    /// An own part's update: its placing, its matrices (pppSetMatrix; the camera and the view: world · frame), its
+    /// step with the own flag; whether it goes on.
+    pub(super) fn bjyt_part_update(
+        &mut self,
+        b: &mut BitParts,
+        p: usize,
+        kind: PartKind,
+        h: &mut Host,
+    ) -> bool {
+        let k = b.slot(p);
+        let mut part = b.parts[k];
+        match kind {
+            PartKind::OnElement { body, element } => {
+                let at = self.bjyt_element(b, h, body, element);
+                part.place[0..3].copy_from_slice(&at);
+            }
+            PartKind::RestartUntilBit(_) => {}
+        }
+        self.world = h.view;
+        self.frame = place_frame(&part.place);
+        self.camera = mul(&self.world, &self.frame);
+        self.view = self.camera;
+        let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
+        let mut more = !done;
+        if let PartKind::RestartUntilBit(bit) = kind
+            && done
+            && h.event_bits & (1 << bit) == 0
+        {
+            self.run_part(h, false, &mut part, |r, part| part.free(r));
+            let record = b.layout.parts[p].record;
+            self.bjyt_restart(&mut part, record, h);
+            more = true;
+        }
+        b.parts[k] = part;
+        more
+    }
+
+    /// An own job's start: its pools cleared, their shapes (OEF2 kind 4).
+    pub(super) fn bjyt_start(&mut self, b: &mut BitParts, own: Own) {
+        let pools = match own {
+            // (10001320: pool n with shape n.)
+            Own::Sprays => &[(0usize, 0u32), (1, 1)][..],
+        };
+        for &(n, entry) in pools {
+            let shape = relocate::oef2_get(&self.space, self.layout.oef2, 4, entry);
+            let pool = &mut b.bjyt.pools[n];
+            pool.shape = shape;
+            pool.sprites.fill(Spark::default());
+        }
+    }
+
+    pub(super) fn bjyt_update(&mut self, b: &mut BitParts, own: Own, h: &mut Host) {
+        match own {
+            Own::Sprays => self.sprays_update(b, h),
+        }
+    }
+
+    /// A pool's step and draw (no drag).
+    fn bjyt_pool_frame(&mut self, b: &mut BitParts, pool: usize, gravity: Option<f32>, h: &Host) {
+        std::mem::swap(&mut b.sparks, &mut b.bjyt.pools[pool].sprites);
+        self.sparks_step(b, gravity);
+        self.sparks_draw(b, h);
+        std::mem::swap(&mut b.sparks, &mut b.bjyt.pools[pool].sprites);
+    }
+
+    /// A free sprite of a pool, as the pool gives it (its shape's first frame, at the origin, still, its own size);
+    /// none when all are live.
+    fn bjyt_take<'a>(&self, b: &'a mut BitParts, pool: usize, shape: u32) -> Option<&'a mut Spark> {
+        let frame_time = self.space.u16(shape + 0x12) as i16;
+        let s = b.bjyt.pools[pool].sprites.iter_mut().find(|s| !s.live)?;
+        *s = Spark {
+            live: true,
+            place: [0.0, 0.0, 0.0, 1.0],
+            left: 0x3c,
+            shape,
+            frame_time,
+            size: 1.0,
+            colour: [0x80; 3],
+            alpha: 1.0,
+            ..*s
+        };
+        s.velocity = [0.0; 4];
+        (s.frame, s.angle) = (0, 0.0);
+        Some(s)
+    }
+
+    /// 10001420: at element 0x3c of actor 0x14's body, half the updates one sprite of the first pool (brown), a
+    /// quarter of them one of the second (bluish); both pools stepped and drawn, neither falling.
+    fn sprays_update(&mut self, b: &mut BitParts, h: &mut Host) {
+        let at = self.bjyt_element(b, h, 1, 0x3c);
+        if 0.0 < (unit(h) - 0.5) * 2.0 {
+            self.spray_spawn(b, 0, at, [0x18, 7, 6], h);
+        }
+        if unit(h) < 0.25 {
+            self.spray_spawn(b, 1, at, [0x3c, 0x6e, 0x5a], h);
+        }
+        for pool in 0..2 {
+            self.bjyt_pool_frame(b, pool, None, h);
+        }
+    }
+
+    /// 100011a0: a sprite at `at` for 16 frames, moving up to 0.75 a frame each way, turned at random, size 0.1875.
+    fn spray_spawn(&mut self, b: &mut BitParts, pool: usize, at: [f32; 3], colour: [u8; 3], h: &mut Host) {
+        let shape = b.bjyt.pools[pool].shape;
+        let Some(s) = self.bjyt_take(b, pool, shape) else { return };
+        (s.left, s.life) = (0x10, 0x10);
+        s.place[0..3].copy_from_slice(&at);
+        for v in &mut s.velocity[0..3] {
+            *v = around(h, 0.75);
+        }
+        s.angle = radians(unit(h) * 360.0);
+        s.size = 0.1875;
+        s.colour = colour;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::driver::{Effect, Host};
+    use super::super::bit_parts::Job;
     use super::*;
 
     fn load(magic: u32) -> Option<Effect> {
@@ -261,6 +618,15 @@ mod tests {
         let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file)?)?;
         assert!(e.missing.is_empty(), "{:?}", e.missing);
         Some(e)
+    }
+
+    /// Every schedule entry's start frame, length and job.
+    fn entries(e: &Effect) -> Vec<Vec<(u32, i32, Job)>> {
+        let b = e.bit_parts.as_ref().unwrap();
+        b.schedules
+            .iter()
+            .map(|s| s.entries.iter().map(|(e, _)| (e.start, e.length, e.job.unwrap())).collect())
+            .collect()
     }
 
     /// 0374's start leaves its two tasks in the list, the surface's first, and nothing in the roots.
@@ -292,5 +658,18 @@ mod tests {
         assert_eq!((first, e.space.u32(first + 8)), (m0374::SURFACE_TASK, m0374::PLUNGE_TASK));
         assert_eq!(e.space.u32(m0374::PLUNGE_TASK + 8), f.tag + 4);
         assert_eq!(f.roots.map(|r| e.space.u16(r + 0x18)), [0, 0]);
+    }
+
+    #[test]
+    fn effect_370_schedules_run_its_parts_and_sprays() {
+        let Some(e) = load(370) else { return };
+        assert_eq!(
+            entries(&e),
+            [
+                vec![(0x19, -1, Job::Part(0))],
+                vec![(0, -1, Job::Part(1)), (0x39, -1, Job::Part(2)), (0x46, -1, Job::Part(3))],
+                vec![(0x1b, -1, Job::Part(4)), (0x25, 0x74, Job::Bjyt(Own::Sprays))],
+            ]
+        );
     }
 }
