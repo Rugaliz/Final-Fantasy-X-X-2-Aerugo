@@ -303,6 +303,9 @@ pub enum GameOp {
     /// Depth, stencil, flags (1 depth, 2 stencil).
     ClearDepth(TargetHandle, f32, u8, u32),
     Draw(Box<GameDraw>),
+    /// What the draws after it are cut to when their state has the scissor on (`RSSetScissorRects`: x, y, width, height
+    /// in pixels; none: the whole target, as a frame starts).
+    SetScissor(Option<[u32; 4]>),
     /// A multisampled target resolved into a single-sampled one.
     Resolve {
         src: TargetHandle,
@@ -397,6 +400,16 @@ fn is_depth(f: vk::Format) -> bool {
             | vk::Format::D32_SFLOAT_S8_UINT
             | vk::Format::D16_UNORM
     )
+}
+
+/// A scissor rectangle within a target (the whole of it without one).
+fn scissor_rect(rect: Option<[u32; 4]>, extent: vk::Extent2D) -> vk::Rect2D {
+    let [x, y, w, h] = rect.unwrap_or([0, 0, extent.width, extent.height]);
+    let (x, y) = (x.min(extent.width), y.min(extent.height));
+    vk::Rect2D {
+        offset: vk::Offset2D { x: x as i32, y: y as i32 },
+        extent: vk::Extent2D { width: w.min(extent.width - x), height: h.min(extent.height - y) },
+    }
 }
 
 fn has_stencil(f: vk::Format) -> bool {
@@ -1125,6 +1138,7 @@ impl GameState {
         let mut uniform_at = 0u64;
         let mut colors: Vec<TargetRef> = Vec::new();
         let mut depth_target: Option<TargetHandle> = None;
+        let mut scissor: Option<[u32; 4]> = None;
         let mut rendering = false;
         let end = |rendering: &mut bool| {
             if *rendering {
@@ -1135,6 +1149,7 @@ impl GameState {
         };
         for op in &game.ops {
             match op {
+                GameOp::SetScissor(rect) => scissor = *rect,
                 GameOp::SetTargets { colors: c, depth: d } => {
                     end(&mut rendering);
                     colors = c.clone();
@@ -1515,7 +1530,7 @@ impl GameState {
                         device.cmd_set_scissor(
                             cmd,
                             0,
-                            &[vk::Rect2D { offset: vk::Offset2D::default(), extent }],
+                            &[scissor_rect(scissor.filter(|_| st.raster.scissor), extent)],
                         );
                         device.cmd_set_cull_mode(
                             cmd,

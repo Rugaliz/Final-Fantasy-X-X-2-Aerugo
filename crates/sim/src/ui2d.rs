@@ -128,6 +128,8 @@ pub struct Draw {
     /// mipmaps, wrap mode 1 on every axis; MenuDynamicGeometry 6a3100 → getLinearSampler 65e050; only a video
     /// frame takes the clamped second one). Not this: the pre-rendered pictures and the Flash pieces.
     pub repeat: bool,
+    /// Of the guide map's own list: cut to its place in this screen corner (PhyreScene +0x74).
+    pub guide_corner: Option<u32>,
 }
 
 /// Quads a reused mesh instance takes before a new one starts (a first quad, then an upgraded instance
@@ -299,7 +301,7 @@ impl Canvas {
 
     /// The draw an ungrouped quad on `image` goes to.
     fn run_draw(&mut self, shading: Shading, image: Option<Image>) -> usize {
-        self.run_draw_up_to(shading, image, RUN_LIMIT, true)
+        self.run_draw_up_to(shading, image, RUN_LIMIT, true, None)
     }
 
     fn run_draw_up_to(
@@ -308,17 +310,19 @@ impl Canvas {
         image: Option<Image>,
         limit: usize,
         repeat: bool,
+        guide: Option<u32>,
     ) -> usize {
         self.close_group();
         if let Some(i) = self.run
             && self.draws[i].image == image
             && self.draws[i].shading == shading
             && self.draws[i].repeat == repeat
+            && self.draws[i].guide_corner == guide
             && self.draws[i].quads.len() < limit
         {
             return i;
         }
-        self.draws.push(Draw { shading, image, quads: Vec::new(), repeat });
+        self.draws.push(Draw { shading, image, quads: Vec::new(), repeat, guide_corner: guide });
         self.run = Some(self.draws.len() - 1);
         self.draws.len() - 1
     }
@@ -338,7 +342,13 @@ impl Canvas {
                 self.close_group();
             }
         }
-        self.draws.push(Draw { shading: Shading::Font, image: Some(image), quads: Vec::new(), repeat: true });
+        self.draws.push(Draw {
+            shading: Shading::Font,
+            image: Some(image),
+            quads: Vec::new(),
+            repeat: true,
+            guide_corner: None,
+        });
         let i = self.draws.len() - 1;
         self.group.get_or_insert_with(Group::default).members.push((i, kind));
         i
@@ -407,7 +417,7 @@ impl Canvas {
     /// A quad of four corners in PS2 units, in the quads' order (0, 1, 3 and 3, 1, 2 are its triangles). Nothing
     /// clips it.
     pub fn quad_corners(&mut self, corners: [Corner; 4], image: Option<Image>) {
-        self.corners_up_to(corners, image, RUN_LIMIT);
+        self.corners_up_to(corners, image, RUN_LIMIT, None);
     }
 
     /// A piece of a Flash screen's picture (Iggy draws it, not the game's mesh batches): a draw takes as many as
@@ -419,18 +429,30 @@ impl Canvas {
         }
     }
 
-    pub fn flash_piece(&mut self, corners: [Corner; 4], image: Option<Image>) {
-        self.corners_up_to(corners, image, FLASH_RUN_LIMIT);
+    /// A quad of the guide map's list in a screen corner (its corners in PS2 units, as [`Canvas::quad_corners`]): the
+    /// menu manager gives that list meshes of its own.
+    pub fn guide_quad(&mut self, corners: [Corner; 4], image: Option<Image>, screen_corner: u32) {
+        self.corners_up_to(corners, image, RUN_LIMIT, Some(screen_corner));
     }
 
-    fn corners_up_to(&mut self, corners: [Corner; 4], image: Option<Image>, limit: usize) {
+    pub fn flash_piece(&mut self, corners: [Corner; 4], image: Option<Image>) {
+        self.corners_up_to(corners, image, FLASH_RUN_LIMIT, None);
+    }
+
+    fn corners_up_to(
+        &mut self,
+        corners: [Corner; 4],
+        image: Option<Image>,
+        limit: usize,
+        guide: Option<u32>,
+    ) {
         let vertex = |c: Corner| Vertex {
             pos: [c.x * SCALE_X - HD_W / 2.0, c.y * SCALE_Y - HD_H / 2.0],
             uv: [c.u, 1.0 - c.v],
             color: shade(c.rgba),
         };
         let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
-        let d = self.run_draw_up_to(shading, image, limit, limit != FLASH_RUN_LIMIT);
+        let d = self.run_draw_up_to(shading, image, limit, limit != FLASH_RUN_LIMIT, guide);
         self.draws[d].quads.push(corners.map(vertex));
     }
 
@@ -454,7 +476,7 @@ impl Canvas {
                 .map(|((x, u, color), y, v)| Vertex { pos: [x, hy(y)], uv: [u, v], color })
         };
         let (left, right) = ((hx(x0), u0, c), (hx(x1), u1, c));
-        let d = self.run_draw_up_to(Shading::Textured, Some(image), RUN_LIMIT, false);
+        let d = self.run_draw_up_to(Shading::Textured, Some(image), RUN_LIMIT, false, None);
         self.draws[d].quads.push(quad(left, right));
     }
 
@@ -702,7 +724,7 @@ impl Canvas {
 }
 
 fn empty_draw() -> Draw {
-    Draw { shading: Shading::Plain, image: None, quads: Vec::new(), repeat: true }
+    Draw { shading: Shading::Plain, image: None, quads: Vec::new(), repeat: true, guide_corner: None }
 }
 
 #[cfg(test)]

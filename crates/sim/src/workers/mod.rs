@@ -300,8 +300,8 @@ pub mod scene {
     pub const PLAYER_PLACED: u8 = 0x10;
     /// Party characters earn the per-event points when an event starts (012b).
     pub const EVENT_CREDIT_ON: u8 = 0x40;
-    /// The switch 0149 sets: nothing reads it.
-    pub const UNREAD_SWITCH: u8 = 0x80;
+    /// The controlled worker's guide map marker is the player's (0149; 86b740 reads it).
+    pub const PLAYER_ON_GUIDE_MAP: u8 = 0x80;
 }
 
 /// Bits of the system block's holds byte (+3).

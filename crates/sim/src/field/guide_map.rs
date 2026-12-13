@@ -13,9 +13,19 @@
 use aerugo_script::natives::{Native, Natives};
 use aerugo_script::vm::Value;
 
+use std::sync::Arc;
+
 use super::FieldState;
 
+pub mod camera;
+#[cfg(test)]
+mod checks;
 pub mod draw;
+pub mod fog;
+pub mod markers;
+pub mod model;
+
+use model::Model;
 
 /// The save image's menu settings word (MsGetSaveMenu); its bit 6 lets the guide map show.
 const MENU_SETTINGS: usize = 0x3d0c;
@@ -71,19 +81,43 @@ pub struct Fade {
     pub alpha: i32,
 }
 
-/// Where the guide object's model comes from (91d590): a guide map page of the map package's scene (`YNGM`,
-/// the scene's +0x1c table), or one built from the map's walk mesh (rcbgGuideSetModelFromIdMap 91d5e0, when the
-/// page has none).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuideModel {
-    Page { scene: usize, page: i16 },
-    WalkMesh,
+/// The events whose model is drawn once over any place of the screen, its overlapping floors not added up (6a4800 →
+/// PhyreScene +0xf9c6: the "EnableStencilTest" pass counts the stencil up where it draws).
+const STENCIL_EVENTS: [u16; 4] = [0x10a, 0xdf, 0xcd, 0xdd];
+
+/// What the guide map hands the remaster in a frame: its 2D pieces (graphicDrawUIElement), its model and the
+/// unexplored squares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    pub elements: Vec<draw::Element>,
+    /// The screen corner it stands in (PhyreScene +0x74: 1 top left, 2 bottom left, 3 top right, 4 bottom right).
+    pub corner: u32,
+    pub model: Option<ShownModel>,
+    pub fog: Vec<[[f32; 3]; 4]>,
+    /// The event's number (the model's place on the screen goes by it).
+    pub event: u16,
+    pub three_d: bool,
+    /// The guide camera's own vertical field of view (none: the scene's).
+    pub lens: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownModel {
+    pub model: Arc<Model>,
+    /// Its place in the scene, and the camera's view (both the game's; the remaster's space flips x and y).
+    pub world: [f32; 16],
+    pub view: [f32; 16],
+    /// What its corners' colours are taken times (the draw block's +0x38 … +0x3b / 128, the alpha halved: 717620).
+    pub colour: [f32; 4],
+    /// Each place of the screen drawn once ([`STENCIL_EVENTS`]).
+    pub stencil: bool,
 }
 
 /// The guide object of the map set up last.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuideMap {
-    pub model: Option<GuideModel>,
+    /// +0 / +8 (91d590): a guide map page of the map package's scene (`YNGM`), or one made from the map's walk mesh.
+    pub model: Option<Arc<Model>>,
     /// +0x6c: the farthest camera distance (8032; 350.0 when made).
     pub max_camera_dist: f32,
     /// +0x74: the frames drawn (the draw's blink).
@@ -93,7 +127,8 @@ pub struct GuideMap {
     /// frame: a new event is handed the statics it carries only after it is made.
     pub(crate) made_pending: bool,
     pub(crate) event_setup_pending: Option<bool>,
-    draw_gap_logged: bool,
+    /// What the last frame drew (none: hidden).
+    pub shown: Option<Arc<Shown>>,
 }
 
 impl GuideMap {
@@ -105,34 +140,36 @@ impl GuideMap {
             frames: 0,
             made_pending: true,
             event_setup_pending: None,
-            draw_gap_logged: false,
+            shown: None,
         }
     }
 
-    /// rcbgGuideSetModel 9217e0 for scene 0, after the map package's background chunks are read (91aa60 from
-    /// yiResetObj): with a main record (a scene), the scene's page +0x1a picks its guide page; a page the scene
-    /// has none for takes the walk mesh's model.
-    pub fn set_model_from_scenes(&mut self, pre_bg: &super::pre_bg::PreBg) {
+    /// The end of rcbgGuideSetModel 9217e0: with a main record (a scene), the first scene's page +0x1a picks its
+    /// guide page (91d590); a page it has none for takes the walk mesh's model (`walk_mesh`: its section of the map
+    /// package).
+    fn set_model_from_scenes(&mut self, pre_bg: &super::pre_bg::PreBg, walk_mesh: Option<&[u8]>) {
         let Some(scene) = pre_bg.main.then(|| pre_bg.scenes.first()).flatten() else { return };
-        self.model = Some(page_model(scene, 0, scene.i16(0x1a)));
+        let page = usize::try_from(scene.i16(0x1a)).ok().and_then(|i| scene.guide_pages.get(i));
+        self.model = match page {
+            Some(page) => page.clone(),
+            None => walk_mesh.and_then(Model::of_walk_mesh).map(Arc::new),
+        };
     }
+}
+
+/// The walk-mesh section of a map package's page (844bc0: the section `page + 2`).
+fn walk_mesh_section(package: &[u8], page: usize) -> Option<&[u8]> {
+    if !package.starts_with(b"MAP1") {
+        return None;
+    }
+    let at = 0x18 + 4 * page;
+    let offset = package.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))?;
+    package.get(Some(offset as usize).filter(|&o| o != 0)?..)
 }
 
 impl Default for GuideMap {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn page_model(scene: &super::pre_bg::Scene, index: usize, page: i16) -> GuideModel {
-    if page >= 0 && page < scene.i16(0x18) {
-        GuideModel::Page { scene: index, page }
-    } else {
-        log::error!(
-            "GAP: the guide map's walk-mesh model (rcbgGuideSetModelFromIdMap 91d5e0: its 0x1ff vertex limit and \
-             the model) is not ported"
-        );
-        GuideModel::WalkMesh
     }
 }
 
@@ -217,11 +254,25 @@ impl GuideMapGlobals {
 
 /// A map's set-up (yiMapSetup 909680 → 909ea0: the guide object made again) and the read of its package's
 /// background chunks (yiResetObj → 91aa60: rcbgGuideSetModel(0)). Also the field's map read again after a battle
-/// on its own map (MAPREG 861650).
-pub fn map_set_up(g: &mut FieldState) {
+/// on its own map (MAPREG 861650). `package` is the map's.
+pub fn map_set_up(g: &mut FieldState, package: Option<&[u8]>) {
     let mut m = GuideMap::new();
-    m.set_model_from_scenes(&g.pre_bg);
+    m.set_model_from_scenes(&g.pre_bg, package.and_then(|d| walk_mesh_section(d, 0)));
     g.guide_map = Some(m);
+}
+
+/// rcbgGuideSetModel 9217e0 for another scene of the background (8006's page: 90a6f0, once the walk mesh is that
+/// page's): the scene becomes the current one, here and in the remaster (639d90, 642d90), and the model is taken
+/// again from the first scene's page.
+pub fn set_scene(g: &mut FieldState, scene: usize) {
+    if g.guide_map.is_none() || !g.pre_bg.switch_scene(scene) {
+        return;
+    }
+    let package = g.map_package.clone();
+    let section = package.as_deref().and_then(|d| walk_mesh_section(d, scene));
+    if let Some(m) = &mut g.guide_map {
+        m.set_model_from_scenes(&g.pre_bg, section);
+    }
 }
 
 /// The constructor's and the event set-up's writes, before the script frame (see `GuideMap::made_pending`).
@@ -254,9 +305,10 @@ pub fn battle_start(g: &mut FieldState) {
 /// The field back after a battle (AtelEventSetupGuideMap2 8615b0; after a battle on its own map MAPREG 861650,
 /// whose read of the field's map makes the guide object again): the kept page (Yn_GuideMapSetMapNo), then the
 /// farthest camera distance back (919a40 → 91cce0).
-pub fn battle_map_back(g: &mut FieldState, map_read_again: bool) {
-    if map_read_again {
-        map_set_up(g);
+/// `map_read_again`: the field's map package, when its map was.
+pub fn battle_map_back(g: &mut FieldState, map_read_again: Option<Option<&[u8]>>) {
+    if let Some(package) = map_read_again {
+        map_set_up(g, package);
     }
     set_map_no(g, g.globals.guide_map.kept_page);
     if let Some(m) = &mut g.guide_map {
@@ -284,8 +336,12 @@ pub fn set_display(g: &mut FieldState, on: bool) {
 /// no battle, the guide map shows while control is not held (holds bit 4) and 00f2's bit (5) is set, or 015e's
 /// force bit (6) is set — and the menu settings' bit 6 allows it — or 015d's blitzball bit (3) is set; never in
 /// the setup's first three frames (+500). Then Yn_GuideMapProcEx → rcbgGuideUpdateEx 91da80.
-pub fn frame(g: &mut FieldState, image: &[u8]) {
+/// `three_d`: graphicIs3DScene.
+pub fn frame(g: &mut FieldState, image: &mut [u8], three_d: bool) {
     use crate::workers::holds;
+    if let Some(m) = &mut g.guide_map {
+        m.shown = None;
+    }
     let sys = &g.workers.sys;
     if sys.state & crate::workers::state::ON == 0 || g.battle.is_some() {
         return;
@@ -300,13 +356,13 @@ pub fn frame(g: &mut FieldState, image: &[u8]) {
         show = true;
     }
     let show = show && sys.frames as u32 >= 3;
-    update(g, show);
+    update(g, show, image, three_d);
 }
 
-/// rcbgGuideUpdateEx 91da80 as far as the statics and the object go: nothing with the debug switch off or no
-/// model; the display bit off resets the fade; else the fade steps, the remaster is handed its alpha (6425f0)
-/// and, while it is above 0, the guide map is drawn and the frame count runs.
-pub fn update(g: &mut FieldState, show: bool) {
+/// rcbgGuideUpdateEx 91da80: nothing with the debug switch off or no model; the display bit off resets the fade; else
+/// the fade steps, the remaster is handed its alpha (6425f0) and, while it is above 0, the guide map is drawn and the
+/// frame count runs.
+pub fn update(g: &mut FieldState, show: bool, image: &mut [u8], three_d: bool) {
     let gl = &mut g.globals.guide_map;
     let Some(m) = g.guide_map.as_mut() else { return };
     if !gl.enabled || m.model.is_none() {
@@ -318,17 +374,99 @@ pub fn update(g: &mut FieldState, show: bool) {
     }
     gl.fade_step(show);
     if gl.fade.alpha != 0 {
-        if !m.draw_gap_logged {
-            m.draw_gap_logged = true;
-            log::error!(
-                "GAP: the guide map's draw (rcbgGuideUpdateEx 91da80: the camera (91cb40 / 9204b0 / 9202e0) the grid \
-                 and markers are projected with, the model through InitGuildMapRenderData / \
-                 updateGuildMapRenderData, rcbgGuideUpdateWalk 91ecb0, the hand-off of its 2D shapes \
-                 (guide_map::draw) to the app's UI lists 1 / 2) is not ported"
-            );
+        let shown = draw_frame(g, image, three_d).map(Arc::new);
+        if let Some(m) = &mut g.guide_map {
+            m.shown = shown;
+            m.frames += 1;
         }
-        m.frames += 1;
     }
+}
+
+/// The draw of rcbgGuideUpdateEx, at the fade's alpha: the camera, the frame and the grid, the unexplored ground, the
+/// model, the markers and doors.
+fn draw_frame(g: &mut FieldState, image: &mut [u8], three_d: bool) -> Option<Shown> {
+    let word = |at: usize| image.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    let (event, map, story) = (word(0), word(4), word(0xbec));
+    let gl = g.globals.guide_map.clone();
+    let m = g.guide_map.as_ref()?;
+    let (model, frames, farthest) = (m.model.clone()?, m.frames, m.max_camera_dist);
+    // (With no scene the original reads its scale and page through a null pointer; every model comes with one.)
+    let scene = g.pre_bg.scene()?;
+    let turn = g.guide_markers.turn(scene.i16(0x1a));
+    let mut listed = markers::shown(g);
+    // (Event 0x99's marker 6 at story 0x618 is drawn by these flags, whatever its own.)
+    if event == 0x99 && story == 0x618 {
+        for (_, marker) in listed.iter_mut().filter(|(i, _)| *i == 6) {
+            marker.drawn_as = Some(0x107);
+        }
+    }
+    let listed: Vec<markers::Marker> = listed.into_iter().map(|(_, marker)| marker).collect();
+    let screen = |at: u32| g.cam.f32(crate::event_camera::SCREENS + at);
+    let around = camera::Surroundings {
+        event,
+        three_d,
+        distance: screen(0x1c),
+        middle: [screen(0x20), screen(0x24)],
+        depth: [screen(0), screen(4)],
+        planes: [screen(8), screen(0xc)],
+        units: scene.f32(0xf4),
+        deep: scene.u32(0xfc) != 0,
+        turn,
+        player: listed.iter().find(|marker| marker.flags & markers::PLAYER != 0).map(|marker| marker.pos),
+    };
+    let (scale, x, y) = draw::scale_and_centre(gl.size, gl.pos);
+    let camera = camera::camera(&model, scale, [x, y], farthest, &around);
+
+    let alpha = gl.fade.alpha;
+    let mut shapes = draw::Shapes::new(draw::Margins::SCENE_UNSET);
+    let frame = draw::frame_box(gl.size, gl.pos);
+    draw::frame(&mut shapes, gl.size, gl.pos, alpha);
+    let corner = shapes.elements.last().and_then(|e| e.screen_corner).unwrap_or(0);
+    draw::grid(&mut shapes, gl.size, gl.pos, alpha, camera.project(draw::GRID_ORIGIN));
+    let table = fog::table_of(map).filter(|t| t.end <= image.len());
+    let fog = match &table {
+        Some(t) => fog::squares(&image[t.clone()], &model, &camera, &frame, corner),
+        None => Vec::new(),
+    };
+    if model.flags & 1 != 0 {
+        log::error!("GAP: a guide map model the engine's camera may cull (92af60) is drawn unculled");
+    }
+    let shown_model = (gl.display & 0x100 != 0 && model.drawn).then(|| ShownModel {
+        world: camera.model_world,
+        view: camera.view,
+        // +0x38 … +0x3b: (0x20, 0x20, 0x40, alpha · 0x60 / 128).
+        colour: [0x20, 0x20, 0x40, (alpha * 0x60 / 128) >> 1].map(|c| c as f32 * 0.007_812_5),
+        stencil: STENCIL_EVENTS.contains(&event),
+        model: model.clone(),
+    });
+    let look = markers::Look { alpha_factor: alpha as f32 * 0.007_812_5, turn, frames, frame };
+    let mut kept = std::mem::take(&mut g.workers.list);
+    let angles = std::cell::RefCell::new(&mut kept);
+    markers::draw(
+        &mut shapes,
+        &listed,
+        &camera,
+        &look,
+        |w| angles.borrow().get(w).map_or(0.0, |worker| worker.f32(markers::DOOR_ANGLE)),
+        |w, angle| {
+            if let Some(worker) = angles.borrow_mut().get_mut(w) {
+                worker.set_f32(markers::DOOR_ANGLE, angle);
+            }
+        },
+    );
+    g.workers.list = kept;
+    if let (Some(t), Some([x, _, z])) = (table, around.player) {
+        fog::walk(&mut image[t], &model, x, z);
+    }
+    // PhyreScene 66cda0: the guide camera takes the scene's lens, but on three maps with layers.
+    let lens = match g.map_id {
+        0x107 => Some(0.673),
+        0xf48 => Some(0.817),
+        0xec1 => Some(0.471),
+        _ => None,
+    }
+    .filter(|_| g.map_has_layers);
+    Some(Shown { elements: shapes.elements, corner, model: shown_model, fog, event, three_d, lens })
 }
 
 /// The guide map natives.
@@ -367,6 +505,20 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(size)
         }),
     );
+    // 0147(flags) (858250): the running worker's own marker flags over the event's list (bit 31 set; 0 gives the
+    // list's back), its door's angle forgotten; returns them. (0148 the same for another worker.)
+    n.register(
+        0x0147,
+        Native::result(|g, c| {
+            let flags = c.stack.pop_int() as u32;
+            let stored = if flags != 0 { flags | 0x8000_0000 } else { 0 };
+            if let Some(worker) = g.workers.list.get_mut(c.worker) {
+                worker.set_u32(markers::SCRIPT_FLAGS, stored);
+                worker.set_f32(markers::DOOR_ANGLE, -10000.0);
+            }
+            Value::Int(stored as i32)
+        }),
+    );
     // 8032(v) (91b740 → 919df0 → Yn_GuideMapSetMaxCameraDist 91d580): the object's +0x6c; returns 1.
     n.register(
         0x8032,
@@ -393,13 +545,12 @@ pub fn register(n: &mut Natives<FieldState>) {
 /// Yn_GuideMapSetMapNo 919da0.
 pub fn set_map_no(g: &mut FieldState, page: i32) {
     let Some(m) = g.guide_map.as_mut() else { return };
-    let current = g.pre_bg.current;
     let Some(s) = g.pre_bg.scene_mut() else { return };
     if page < 0 || page >= i32::from(s.i16(0x18)) {
         return;
     }
     s.set_i16(0x1a, page as i16);
-    m.model = Some(GuideModel::Page { scene: current, page: page as i16 });
+    m.model = s.guide_pages.get(page as usize).cloned().flatten();
 }
 
 #[cfg(test)]
@@ -478,7 +629,7 @@ mod tests {
         battle_start(&mut g);
         assert_eq!(g.globals.guide_map.display & 1, 0);
         g.guide_map = Some(GuideMap::new());
-        battle_map_back(&mut g, false);
+        battle_map_back(&mut g, None);
         assert_eq!(g.guide_map.as_ref().unwrap().max_camera_dist, 500.0);
     }
 
@@ -496,13 +647,22 @@ mod tests {
     fn update_needs_model_and_display() {
         let mut g = FieldState::default();
         g.guide_map = Some(GuideMap::new());
-        update(&mut g, true);
+        let mut image = vec![0; 0x68c0];
+        update(&mut g, true, &mut image, true);
         assert_eq!(g.globals.guide_map.fade.count, 0);
-        g.guide_map.as_mut().unwrap().model = Some(GuideModel::Page { scene: 0, page: 0 });
-        update(&mut g, true);
+        let model = Model {
+            flags: 6,
+            min: [0.0; 4],
+            max: [1.0; 4],
+            local: crate::chr::elements::IDENTITY,
+            triangles: Vec::new(),
+            drawn: true,
+        };
+        g.guide_map.as_mut().unwrap().model = Some(Arc::new(model));
+        update(&mut g, true, &mut image, true);
         assert_eq!(g.globals.guide_map.fade.count, 1);
         g.globals.guide_map.set_display(false);
-        update(&mut g, true);
+        update(&mut g, true, &mut image, true);
         assert_eq!(g.globals.guide_map.fade, Fade::default());
     }
 }
