@@ -96,9 +96,16 @@ pub struct ActorDraw<'a> {
     /// (none: the materials' own).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
-    /// Its key among the frame's bodies (what an effect's specular slot names; none: no slot can name it).
+    /// Its key among the frame's bodies (what an effect's specular slot or copy names; none: none can name it).
     pub body: Option<usize>,
+    /// A hidden body, here for the effects' draws that name it: nothing else of it is drawn.
+    pub only_effects: bool,
 }
+
+/// The ops of one copy of a body (VFX draw event 5), by pass: processVFXDrawEvent_DrawChr 6673b0 draws all the
+/// body's instances in pass Opaque, then all in Transparent, then all in postTransparent.
+#[derive(Default)]
+struct CopyOps([Vec<GameOp>; 3]);
 
 /// A casting character's values for the shadow manager: its body (the grid key), model name and id, the
 /// length of its root's second column × 1000, its ground height and its shade.
@@ -1146,11 +1153,23 @@ impl FieldRenderer {
         let apart = post.is_some_and(|p| p.characters_after_blur);
         // The Z pre-pass's draws (651070), in the characters' order.
         let mut z_pre_ops: Vec<GameOp> = Vec::new();
+        // The effects' copies of bodies (VFX draw event 5), by the place of each one's event among the effects.
+        let body_copies: Vec<(usize, aerugo_sim::ppp::vfx::BodyCopy, Mat4)> = objects
+            .vfx
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                // 63c3e0 → 66d810 on every mesh instance, whatever part it is of: x and y of each column negated.
+                let flip = Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0));
+                Some((i, m.body_copy?, flip * Mat4::from_cols_array(&m.world)))
+            })
+            .collect();
+        let mut copy_ops: HashMap<usize, CopyOps> = HashMap::new();
         // The effects' specular slots (VFX draw event 4, renderCorrespondSpecular 6c59c0): their bodies' draws in
         // the slots' passes, by the place of each slot's event among the effects.
         let specular_slots: Vec<(usize, &aerugo_sim::ppp::vfx::Specular)> =
             objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.specular.as_deref()?))).collect();
-        let mut specular_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
+        let mut body_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
         for a in actors {
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -1220,15 +1239,18 @@ impl FieldRenderer {
                     let fading = a.material[3] < 1.0 || own.is_some();
                     let hsv =
                         if a.hsv_pass { self.programs.hsv_pass(vfs, model.game, material, 3) } else { None };
+                    let main = pass;
                     let pass = match (hsv, self.programs.fading_pass(vfs, model.game, material, 3)) {
                         (Some(p), _) => p.to_owned(),
                         (None, Some(p)) if fading => p.to_owned(),
-                        _ => pass,
+                        _ => main.clone(),
                     };
-                    let bones: Option<Vec<Mat4>> =
+                    let bones_at = |world: Mat4| -> Option<Vec<Mat4>> {
                         mesh.skeleton.as_ref().zip(joints.as_ref()).map(|(sk, j)| {
                             sk.palette(j, fseg).iter().map(|m| world * Mat4::from_cols_array(m)).collect()
-                        });
+                        })
+                    };
+                    let bones = bones_at(world);
                     // A face material (`m_texAnimID` "Mat_CTA…") shows the newest six entries of the face layer
                     // stack, oldest first (only the newest when its effect sets CHR_TEXTURE_ANIMATION_UV):
                     // AnimSampler k takes entry k's texture and layer k = 1; the slots past them show the empty
@@ -1304,21 +1326,51 @@ impl FieldRenderer {
                                 (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
                             })
                     };
-                    let draws = segment_draws(
-                        vfs,
-                        renderer,
-                        &mut self.programs,
-                        model,
-                        mesh,
-                        seg,
-                        &pass,
-                        3,
-                        &values,
-                        anisotropy,
-                        viewport,
-                        &overrides,
-                        &mut missing,
-                    );
+                    for &(at, copy, copy_world) in
+                        body_copies.iter().filter(|(_, c, _)| Some(c.body) == a.body)
+                    {
+                        let object = object_values(copy_world, scene.view, scene.projection);
+                        let copy_bones = bones_at(copy_world);
+                        let copy_values = |name: &str| match name {
+                            "MaterialColour" => Some(Value::Floats(vec![1.0, 1.0, 1.0, copy.alpha])),
+                            "BoneTransforms" => copy_bones.clone().map(Value::Matrices),
+                            _ => object(name).or_else(|| values(name)),
+                        };
+                        // (63b810 → 651400: an alpha below 1 swaps the Transparent pass for FakeTransparent, as a
+                        // fading body's, and 1 puts it back.)
+                        let faded = (copy.alpha < 1.0 && hsv.is_none())
+                            .then(|| self.programs.fading_pass(vfs, model.game, material, 3))
+                            .flatten();
+                        let first = hsv.or(faded).unwrap_or(&main).to_owned();
+                        let late = transparent || copy.alpha < 1.0 || hsv.is_some();
+                        let post = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                            .is_some_and(|c| {
+                                self.programs.has_pass(vfs, &c, "postTransparent", 3, 0)
+                                    || self.programs.has_pass(vfs, &c, "postTransparent", 0, 0)
+                            });
+                        let CopyOps(lists) = copy_ops.entry(at).or_default();
+                        let passes = (!first.starts_with("post")).then_some((usize::from(late), first));
+                        let passes =
+                            passes.into_iter().chain(post.then(|| (2, "postTransparent".to_owned())));
+                        for (list, pass) in passes {
+                            let drawn = segment_draws(
+                                vfs,
+                                renderer,
+                                &mut self.programs,
+                                model,
+                                mesh,
+                                seg,
+                                &pass,
+                                3,
+                                &copy_values,
+                                anisotropy,
+                                viewport,
+                                &overrides,
+                                &mut missing,
+                            );
+                            lists[list].extend(drawn.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                        }
+                    }
                     for &(at, slot) in specular_slots.iter().filter(|(_, s)| Some(s.body) == a.body) {
                         let pass = slot.pass();
                         let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
@@ -1326,7 +1378,7 @@ impl FieldRenderer {
                                 self.programs.has_pass(vfs, &c, pass, 3, 0)
                                     || self.programs.has_pass(vfs, &c, pass, 0, 0)
                             });
-                        specular_ops.entry(at).or_default();
+                        body_ops.entry(at).or_default();
                         if !has {
                             continue;
                         }
@@ -1373,11 +1425,29 @@ impl FieldRenderer {
                             &slot_overrides,
                             &mut missing,
                         );
-                        specular_ops
+                        body_ops
                             .entry(at)
                             .or_default()
                             .extend(slot_draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
+                    if a.only_effects {
+                        continue;
+                    }
+                    let draws = segment_draws(
+                        vfs,
+                        renderer,
+                        &mut self.programs,
+                        model,
+                        mesh,
+                        seg,
+                        &pass,
+                        3,
+                        &values,
+                        anisotropy,
+                        viewport,
+                        &overrides,
+                        &mut missing,
+                    );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                     if z_pre
                         && aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
@@ -1833,6 +1903,9 @@ impl FieldRenderer {
                 .map_or(0, |i| i.saturating_sub(1));
             ops.splice(at..at, pre);
         }
+        for (at, CopyOps(lists)) in copy_ops {
+            body_ops.entry(at).or_default().extend(lists.into_iter().flatten());
+        }
         // The effects after the scene's transparent draws.
         let frame_copy = self.post.frame_copy(renderer, size, msaa);
         let mut effects = self.vfx.draws(
@@ -1841,7 +1914,7 @@ impl FieldRenderer {
             &mut self.programs,
             objects.vfx,
             objects.vfx_sort,
-            &mut specular_ops,
+            &mut body_ops,
             frame_copy,
             scene,
             viewport,

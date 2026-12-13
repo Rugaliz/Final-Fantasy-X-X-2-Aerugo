@@ -56,8 +56,8 @@ pub enum Overdrive {
     /// Blitz Ace (magic_0393; [`super::blitz_ace`]): the ball from the partner (or juggled alone), the reel
     /// window, the kick and its flight into the target.
     BlitzAce,
-    /// Wakka's reels (magic_0565 and its language variants 0691 / 0693 / 0695 / 0697; [`super::reels`]): the reel
-    /// game, then each result's attack.
+    /// Wakka's reels (magic_0565 and its language variants 0691 / 0693 / 0695 / 0697, each with its special
+    /// variant, 0644 and the next number; [`super::reels`]): the reel game, then each result's attack.
     Reels,
 }
 
@@ -368,7 +368,7 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
         ),
-        565 | 691 | 693 | 695 | 697 => {
+        565 | 691 | 693 | 695 | 697 | 644 | 692 | 694 | 696 | 698 => {
             let f = super::reels::reel_file(magic)?;
             (
                 OverdriveLayout { kind: Overdrive::Reels, script: f.main_script, dim_scale: 0, actor: None },
@@ -1041,13 +1041,32 @@ pub(super) fn held_body_matrix(
     handle: u32,
     turn: [f32; 3],
 ) -> crate::chr::elements::Mat {
+    sized_body_matrix(api, handle, turn, 1.0)
+}
+
+/// [`held_body_matrix`] with its size times `unit` more (1000: the scene's own, 100074f0).
+pub(super) fn sized_body_matrix(
+    api: &dyn super::sdk::EffectApi,
+    handle: u32,
+    turn: [f32; 3],
+    unit: f32,
+) -> crate::chr::elements::Mat {
+    sized_matrix(api.data_scale(handle), api.chr_scale(handle, 0xff, false), turn, unit)
+}
+
+/// [`sized_body_matrix`] of a model size and scale.
+pub(super) fn sized_matrix(
+    size: f32,
+    scale: [f32; 3],
+    turn: [f32; 3],
+    unit: f32,
+) -> crate::chr::elements::Mat {
     use crate::chr::elements::{rot_x, rot_y, rot_z};
-    let k = api.data_scale(handle) * 0.001;
-    let s = api.chr_scale(handle, 0xff, false);
+    let k = size * 0.001;
     let mut m = crate::chr::elements::IDENTITY;
-    m[0] = k * s[0];
-    m[5] = k * s[1];
-    m[10] = k * s[2];
+    m[0] = k * scale[0] * unit;
+    m[5] = k * scale[1] * unit;
+    m[10] = k * scale[2] * unit;
     rot_y(&rot_x(&rot_z(&m, turn[2]), turn[0]), turn[1])
 }
 

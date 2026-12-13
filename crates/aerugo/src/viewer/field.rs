@@ -2335,7 +2335,14 @@ impl FieldView {
         };
         // Alpha 0 (native 5033) hides a character as the original does; under 1 it draws blended.
         let mut paths = Vec::new();
-        for a in &bodies.actors {
+        // (A hidden body only for the effects' draws that name it: a specular slot, a copy.)
+        let named = |a: &&crate::snapshot::BodySnapshot| {
+            geometry.vfx.iter().any(|m| {
+                m.specular.as_deref().map(|s| s.body).or(m.body_copy.map(|c| c.body)) == Some(a.worker)
+            })
+        };
+        let hidden = bodies.hidden.iter().filter(named).map(|a| (a, true));
+        for (a, hidden) in bodies.actors.iter().map(|a| (a, false)).chain(hidden) {
             let (pos, yaw) = (a.pos, a.yaw);
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
             let pose = a.pose.clone().map(|p| (p, a.scale));
@@ -2380,7 +2387,7 @@ impl FieldView {
                     a.parts_alpha.clone(),
                     a.point_light,
                 ),
-                (a.hsv_pass, a.hsv_scale, a.worker),
+                (a.hsv_pass, a.hsv_scale, a.worker, hidden),
             ));
         }
         let poses: Vec<_> = paths
@@ -2413,7 +2420,7 @@ impl FieldView {
                         alpha,
                         (face, layers),
                         (caster, cloth, hidden, alphas, point_light),
-                        (hsv_pass, hsv_scale, body),
+                        (hsv_pass, hsv_scale, body, only_effects),
                     ),
                     pose,
                 )| {
@@ -2435,6 +2442,7 @@ impl FieldView {
                         hsv_pass: *hsv_pass,
                         hsv_scale: *hsv_scale,
                         body: Some(*body),
+                        only_effects: *only_effects,
                     }
                 },
             )

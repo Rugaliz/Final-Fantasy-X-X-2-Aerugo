@@ -69,6 +69,10 @@ pub struct Body {
     pub anim_timer: Option<u8>,
 }
 
+/// The first key of a battle's bodies among the frame's drawn bodies (above every field worker): a slot's is this
+/// plus the slot.
+pub const BODY_KEYS: usize = 0x1_0000;
+
 /// The battle's bodies (one per record slot) and the character engine's motion groups they play from.
 #[derive(Debug, Clone, Default)]
 pub struct Bodies {

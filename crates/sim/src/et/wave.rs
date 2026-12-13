@@ -255,6 +255,7 @@ pub fn mesh(d: &WaveDraw, s: &Scene) -> Mesh {
         finals: false,
         flash: None,
         specular: None,
+        body_copy: None,
         segments: vec![seg],
         dim,
         z_correction: None,

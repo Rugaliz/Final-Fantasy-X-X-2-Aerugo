@@ -1,5 +1,5 @@
-//! Wakka's reels (magic_0565; 0644 in the special variant): the overdrive toolkit's timeline runs the reel game
-//! (script 0x1000eb1c: the window, the reels spun and stopped by the circle or the time limit, the stopped
+//! Wakka's reels (magic_0565; 0644 in the special variant, an underwater battle's): the overdrive toolkit's
+//! timeline runs the reel game (script 0x1000eb1c: the window, the reels spun and stopped by the circle or the time limit, the stopped
 //! symbols handed to MsSetReelResult), then one script per result (table 0x1000e108 by the result's kind) for
 //! its attack. The battle's side is battle::reels; the reel window's scenes and timer battle::limit_windows.
 //! The block's values (DAT 10323990 +): the actor's place (+0x2f80) and facing (+0xebf0), the results (+0xebf4,
@@ -20,8 +20,13 @@ use crate::chr::elements::Mat;
 /// program table and work, the result attacks' part tables (see [`ThrowSet::tables`]), the symbols' textures
 /// and corners (0xc each), the hit parts and scales by the weapon's model (indexed from model 0), the catch
 /// motion list.
+///
+/// The special variant (an underwater battle's: 0644, and one after each language variant) is another build of the
+/// same source with a few things changed (`second`): the ball that sinks slowly away, its sparks, the three 10s'
+/// places, some parts' records. Its functions matched to 0565's and every difference: re/spec/wakka-reels.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReelFile {
+    pub second: bool,
     pub oef2: u32,
     pub table: u32,
     pub work: u32,
@@ -150,6 +155,8 @@ pub struct ReelGame {
     pub hit_count: usize,
     pub hit_done: usize,
     pub aura_part: Option<usize>,
+    /// The alpha of the frame's last ball copy yet (10339920 + its number · 4).
+    pub copy_alpha: f32,
 }
 
 /// A throw of the ball at one hit's target (a 0x520 block): its start (the weapon's element 0: +0x260) and end
@@ -245,8 +252,32 @@ impl ThrowSet {
     }
 }
 
+/// A copy of the ball added to the frame's draws, none past the 0x15th, with the alpha the instance's draw callback
+/// (10007410) leaves on its material: its own, but 1.0 for the frame's last copy (the callback ends by putting the
+/// alpha back before that one is drawn), and at 0 the one set before it (63b810 only hides the instance then, which
+/// its event's draw does not read; a frame starts from the 1.0 the last one ended with). `last_alpha` keeps the own
+/// alpha of the last copy yet.
+fn add_copy(render: &mut Vec<super::RenderCall>, last_alpha: &mut f32, mut copy: super::BodyCopyDraw) {
+    use super::RenderCall;
+    let mut copies: Vec<&mut super::BodyCopyDraw> = render
+        .iter_mut()
+        .filter_map(|c| if let RenderCall::BodyCopy(d) = c { Some(&mut **d) } else { None })
+        .collect();
+    if copies.len() >= 0x15 {
+        return;
+    }
+    if let Some(last) = copies.len().checked_sub(1) {
+        let set_before = last.checked_sub(1).map_or(1.0, |k| copies[k].alpha);
+        copies[last].alpha = if *last_alpha > 0.0 { *last_alpha } else { set_before };
+    }
+    *last_alpha = copy.alpha;
+    copy.alpha = 1.0;
+    render.push(RenderCall::BodyCopy(Box::new(copy)));
+}
+
 /// The ball attacks' sparks: the shape, the sideways speed (±), the rise (a random up to `rise` plus `lift`),
-/// the fall a frame, the size, the life and fade frames, and the colours' alphas or whole colours changed.
+/// the fall a frame, the size, the life and fade frames, the colours' alphas or whole colours changed,
+/// and whether it goes down instead of up.
 struct Spark {
     shape: u32,
     side: f32,
@@ -258,6 +289,7 @@ struct Spark {
     fade: i32,
     from_alpha: Option<u8>,
     to: Option<[u8; 4]>,
+    down: bool,
 }
 
 /// The UI's place from the reels' 1/16ths (100020c0's): x / 16 − 2048 + 256, y / 16 − 2048 + 208, truncated.
@@ -341,33 +373,34 @@ pub enum ReelStep {
 }
 
 impl ReelStep {
+    /// The function at `addr` (the first build's address, then the special variant's; no address is in both).
     pub fn of(addr: u32) -> Option<ReelStep> {
         Some(match addr {
-            0x1000_1650 => ReelStep::Arm,
-            0x1000_16c0 => ReelStep::Window,
-            0x1000_17b0 => ReelStep::Disarm,
-            0x1000_30d0 => ReelStep::BallGlow,
-            0x1000_3bb0 => ReelStep::BallTrail,
-            0x1000_3c60 => ReelStep::BallFlash,
-            0x1000_40d0 => ReelStep::Throws,
-            0x1000_78b0 => ReelStep::BallBack,
-            0x1000_4540 => ReelStep::ThrowsLanded,
-            0x1000_4570 => ReelStep::ActorAura,
-            0x1000_45e0 => ReelStep::StatusGlow,
-            0x1000_48e0 => ReelStep::StatusThrows,
-            0x1000_4d30 => ReelStep::StatusLanded,
-            0x1000_6190 => ReelStep::TenAura,
-            0x1000_6240 => ReelStep::TenRise,
-            0x1000_62b0 => ReelStep::TenPoint,
-            0x1000_65e0 => ReelStep::TenThrows,
-            0x1000_6b10 => ReelStep::TenLanded,
-            0x1000_7910 => ReelStep::FromWeapon,
-            0x1000_4d60 => ReelStep::StormAura,
-            0x1000_5b00 => ReelStep::StormSet,
-            0x1000_5bd0 => ReelStep::StormBalls,
-            0x1000_60e0 => ReelStep::StormDone,
-            0x1000_6110 => ReelStep::StormHush,
-            0x1000_6140 => ReelStep::StormAuraOff,
+            0x1000_1650 | 0x1000_57e0 => ReelStep::Arm,
+            0x1000_16c0 | 0x1000_5850 => ReelStep::Window,
+            0x1000_17b0 | 0x1000_5940 => ReelStep::Disarm,
+            0x1000_30d0 | 0x1000_7260 => ReelStep::BallGlow,
+            0x1000_3bb0 | 0x1000_7bd0 => ReelStep::BallTrail,
+            0x1000_3c60 | 0x1000_7c80 => ReelStep::BallFlash,
+            0x1000_40d0 | 0x1000_80f0 => ReelStep::Throws,
+            0x1000_78b0 | 0x1000_b750 => ReelStep::BallBack,
+            0x1000_4540 | 0x1000_8560 => ReelStep::ThrowsLanded,
+            0x1000_4570 | 0x1000_8590 => ReelStep::ActorAura,
+            0x1000_45e0 | 0x1000_8600 => ReelStep::StatusGlow,
+            0x1000_48e0 | 0x1000_8900 => ReelStep::StatusThrows,
+            0x1000_4d30 | 0x1000_8d50 => ReelStep::StatusLanded,
+            0x1000_6190 | 0x1000_9fc0 => ReelStep::TenAura,
+            0x1000_6240 | 0x1000_a070 => ReelStep::TenRise,
+            0x1000_62b0 | 0x1000_a100 => ReelStep::TenPoint,
+            0x1000_65e0 | 0x1000_a430 => ReelStep::TenThrows,
+            0x1000_6b10 | 0x1000_a940 => ReelStep::TenLanded,
+            0x1000_7910 | 0x1000_b7b0 => ReelStep::FromWeapon,
+            0x1000_4d60 | 0x1000_8d80 => ReelStep::StormAura,
+            0x1000_5b00 | 0x1000_9940 => ReelStep::StormSet,
+            0x1000_5bd0 | 0x1000_9a00 => ReelStep::StormBalls,
+            0x1000_60e0 | 0x1000_9f10 => ReelStep::StormDone,
+            0x1000_6110 | 0x1000_9f40 => ReelStep::StormHush,
+            0x1000_6140 | 0x1000_9f70 => ReelStep::StormAuraOff,
             _ => return None,
         })
     }
@@ -377,6 +410,15 @@ impl Effect {
     /// The reel file's addresses (only reel effects reach the reels' code: their layouts are these files').
     fn rf(&self) -> &'static ReelFile {
         reel_file(self.magic).expect("the reels' code runs only for the reel files")
+    }
+
+    /// A float of the file's, its constants (.rdata) named by 0565's address.
+    fn reel_f32(&self, at: u32) -> f32 {
+        if !self.rf().second || !(0x1000_d000..0x1000_e000).contains(&at) {
+            return self.file_f32(at);
+        }
+        let there = super::reel_files::SECOND_CONSTANTS.iter().find(|(first, _)| *first == at);
+        self.file_f32(there.expect("every constant the reels read is in the generated table").1)
     }
 
     fn reels<'a>(&self, od: &'a mut OverdriveState) -> &'a mut ReelGame {
@@ -544,7 +586,7 @@ impl Effect {
                 // 10004570: part 0x10 (0.1) at the actor's place, turned by the facing.
                 let g = self.reels(od);
                 let (place, facing) = (g.place, g.facing);
-                let scale = self.file_f32(0x1000_d450);
+                let scale = self.reel_f32(0x1000_d450);
                 let k = self.reel_part(t, h, 0x10, scale, 0, None);
                 t.frame.parts[k].offset = place;
                 t.frame.parts[k].turn[1] = facing;
@@ -555,7 +597,7 @@ impl Effect {
                 let variant = od.script.registers[0];
                 let facing = self.reels(od).facing;
                 let record = self.space.u32(self.rf().status_glow_parts + variant * 4);
-                let scale = self.file_f32(0x1000_d454);
+                let scale = self.reel_f32(0x1000_d454);
                 let k = self.reel_part(t, h, record, scale, 0, None);
                 t.frame.parts[k].turn[1] = facing;
                 t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
@@ -572,35 +614,39 @@ impl Effect {
                 }
             }
             ReelStep::TenAura => {
-                // 10006190: part 5 (0.4) at the actor, turned by the facing, its origin z −5; part 0x21 (0.08)
-                // at the weapon each frame, so turned, the part kept.
+                // 10006190: part 5 (0.4) at the actor, turned by the facing, its origin z −5; part 0x21 (0.08; the
+                // special variant's 0x20) at the weapon each frame, so turned, the part kept.
+                let held = if self.rf().second { 0x20 } else { 0x21 };
                 let g = self.reels(od);
                 let (place, facing) = (g.place, g.facing);
-                let k = self.reel_part(t, h, 5, self.file_f32(0x1000_d460), 0, None);
+                let k = self.reel_part(t, h, 5, self.reel_f32(0x1000_d460), 0, None);
                 let p = &mut t.frame.parts[k];
                 p.offset = place;
                 p.turn[1] = facing;
                 p.origin[2] = -5.0;
-                let k = self.reel_part(t, h, 0x21, self.file_f32(0x1000_d44c), 0, None);
+                let k = self.reel_part(t, h, held, self.reel_f32(0x1000_d44c), 0, None);
                 t.frame.parts[k].turn[1] = facing;
                 t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
                 self.reels(od).weapon_part = Some(k);
             }
             ReelStep::TenRise => {
-                // 10006240: part 0x10 (0.2) at the actor, turned by the facing, its origin z −17.
+                // 10006240: part 0x10 (0.2) at the actor, turned by the facing, its origin z −17 (the special
+                // variant: 5 lower, z −18).
+                let (down, back) = if self.rf().second { (5.0, -18.0) } else { (0.0, -17.0) };
                 let g = self.reels(od);
-                let (place, facing) = (g.place, g.facing);
-                let k = self.reel_part(t, h, 0x10, self.file_f32(0x1000_d45c), 0, None);
+                let (mut place, facing) = (g.place, g.facing);
+                place[1] += down;
+                let k = self.reel_part(t, h, 0x10, self.reel_f32(0x1000_d45c), 0, None);
                 let p = &mut t.frame.parts[k];
                 p.offset = place;
                 p.turn[1] = facing;
-                p.origin[2] = -17.0;
+                p.origin[2] = back;
             }
             ReelStep::TenPoint => {
                 // 100062b0: part 2 (0.1) at the weapon, pitched π/100, turned by the facing, its origin y 4.
                 let facing = self.reels(od).facing;
                 let at = self.weapon_place(t, h);
-                let k = self.reel_part(t, h, 2, self.file_f32(0x1000_d450), 0, None);
+                let k = self.reel_part(t, h, 2, self.reel_f32(0x1000_d450), 0, None);
                 let p = &mut t.frame.parts[k];
                 if let Some(at) = at {
                     p.offset = at;
@@ -612,10 +658,12 @@ impl Effect {
             ReelStep::TenThrows => self.ten_throws(t, od, h),
             ReelStep::FromWeapon => self.reels(od).from_weapon = true,
             ReelStep::StormAura => {
-                // 10004d60: part 0xd (0.5) at the actor, turned by the facing; the balls from above.
+                // 10004d60: part 0xd (0.5; the special variant's 0xf) at the actor, turned by the facing; the balls
+                // from above.
+                let aura = if self.rf().second { 0xf } else { 0xd };
                 let g = self.reels(od);
                 let (place, facing) = (g.place, g.facing);
-                let k = self.reel_part(t, h, 0xd, self.file_f32(0x1000_d468), 0, None);
+                let k = self.reel_part(t, h, aura, self.reel_f32(0x1000_d468), 0, None);
                 t.frame.parts[k].offset = place;
                 t.frame.parts[k].turn[1] = facing;
                 let g = self.reels(od);
@@ -1250,16 +1298,29 @@ impl Effect {
         k
     }
 
-    /// The copies of the ball along a throw (100074f0: the weapon's model drawn again at each copy's matrix and
-    /// alpha through the render callback 10007410) draw straight to the renderer: not drawn yet.
-    fn copies_gap(&self) {
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!(
-                "GAP: effect {}: the ball's copies are not drawn (no extra draw of a body's model yet)",
-                self.magic
-            );
-        }
+    /// A copy of the ball along a throw (100074f0), turned as the throw, at `at`: the weapon's model (its size ·
+    /// 0.001 times its scale times 1000, turned about Z (0: no throw rolls), X by the pitch and Y by the turn) added
+    /// to the effects' draws (0xe8c with flag 0), its alpha `alpha` / 128 ([`add_copy`]). (The screen matrix products
+    /// and the packet are never read; the texture bases set are put back.)
+    fn ball_copy(
+        &mut self,
+        t: &Toolkit,
+        od: &mut OverdriveState,
+        h: &Host,
+        th: &Throw,
+        at: [f32; 4],
+        alpha: i32,
+    ) {
+        use super::BodyCopyDraw;
+        let Some(api) = h.api.as_deref() else { return };
+        let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+        let Some(body) = api.body_key(weapon) else { return };
+        let mut m = super::overdrives::sized_body_matrix(api, weapon, [th.turn[0], th.turn[1], 0.0], 1000.0);
+        m[12..16].copy_from_slice(&at);
+        let copy =
+            BodyCopyDraw { body, thing: th.number as u32, matrix: m, alpha: alpha as f32 * 0.007_812_5 };
+        let last_alpha = &mut self.reels(od).copy_alpha;
+        add_copy(&mut self.render, last_alpha, copy);
     }
 
     /// 10006e10 with its callers' settings (10003bb0 / 100040d0): the ribbon's shape (the group's second list,
@@ -1267,7 +1328,7 @@ impl Effect {
     /// rand() & 0xffff, no place set; then the callers' step 1.0, tail width 0.5 and head alpha 0x40.
     fn ribbon_set_up(&self, rand: i32) -> Ribbon {
         let mut r = Ribbon {
-            shape: self.space.u32(self.env.lists[1] + 0x28),
+            shape: self.space.u32(self.env.lists[1] + if self.rf().second { 0x2c } else { 0x28 }),
             animating: true,
             frame: -1,
             frame_time: 0x200,
@@ -1293,7 +1354,9 @@ impl Effect {
     /// screen matrix (0xb4c; the file's own: the trails of the other files stop at the camera), drawn
     /// (10007bb0) when its alpha is not 0: one render entry for the shape (0xc10(shape, 0)), the ribbon's
     /// frame, the blend of the frame its seed picks (the frame plus the seed modulo the frames). The seed is
-    /// not kept: every frame turns the sprites alike.
+    /// not kept: every frame turns the sprites alike. The special variant's (1000acd0) also takes a work matrix: the
+    /// camera-space matrix 3 nearer, through the screen matrix (the parameters' +0x1c, so the entry is made with
+    /// 0xc24's bit).
     fn draw_ribbon(&mut self, r: &mut Ribbon, count: i32, at: [f32; 4], view: &Mat, screen: &Mat) {
         use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
         let newest = r.head;
@@ -1309,7 +1372,7 @@ impl Effect {
             &mut r.frame_time,
         );
         let unit = 0.2f32;
-        let (half_turn, to_radians) = (self.file_f32(0x1000_d428), self.file_f32(0x1000_d488));
+        let (half_turn, to_radians) = (self.reel_f32(0x1000_d428), self.reel_f32(0x1000_d488));
         let frames = i32::from(self.space.u16(r.shape + 6) as i16);
         if frames < 1 {
             // (The file's idiv by the frames would fault.)
@@ -1365,6 +1428,11 @@ impl Effect {
                 sized[10] = unit * size;
                 let mut matrix = rot_z(&sized, (seed as i32 - 0x7fff) as f32 * half_turn * to_radians);
                 matrix[12..16].copy_from_slice(&apply4(view, [p[0], p[1], p[2], 1.0]));
+                let work_matrix = self.rf().second.then(|| {
+                    let mut nearer = matrix;
+                    nearer[14] -= 3.0;
+                    mul(screen, &nearer)
+                });
                 let matrix = mul(screen, &matrix);
                 if colour[3] != 0 {
                     let mut picked = i32::from(r.frame) + seed as i32 % frames;
@@ -1381,8 +1449,8 @@ impl Effect {
                         param_flags: 0,
                         colour,
                         matrix,
-                        work_matrix: None,
-                        create: super::programs::blend_state(blend),
+                        work_matrix,
+                        create: super::programs::blend_state(blend) | u32::from(work_matrix.is_some()),
                     })));
                 }
             }
@@ -1398,7 +1466,8 @@ impl Effect {
         let x = self.reel_random(h, 2.0);
         let z = self.reel_random(h, 2.0);
         let vx = self.reel_random(h, k.side);
-        let vy = -(self.reel_unit(h, k.rise) + k.lift);
+        let rise = self.reel_unit(h, k.rise) + k.lift;
+        let vy = if k.down { rise } else { -rise };
         let vz = self.reel_random(h, k.side);
         let angle = self.reel_random(h, std::f32::consts::PI);
         let size = self.reel_random(h, 0.2);
@@ -1425,12 +1494,14 @@ impl Effect {
 
     /// The trail of sparks behind the ball by its variant (10003170 / 10003450 / 10003730; variant 1 none): the
     /// shapes from the file's shape table (OEF2 kind 9 entry 0) and the group's second list; some only on the
-    /// main loop's every fourth or eighth frame.
+    /// main loop's every fourth or eighth frame. The special variant's (10007300 / 100075e0 / 100078c0): variant 2's
+    /// shapes the next ones of the list, variant 3 one spark that goes down.
     fn ball_sparks(&mut self, od: &mut OverdriveState, h: &mut Host, at: [f32; 4]) {
         let variant = self.reels(od).variant;
         let count = h.api.as_deref().map_or(0, |a| a.loop_count());
         let list = self.env.lists[1];
         let shape = |e: &Effect, off: u32| e.space.u32(list + off);
+        let second = self.rf().second;
         let sparks: Vec<Spark> = match variant {
             0 => {
                 let mut v = vec![Spark {
@@ -1444,6 +1515,7 @@ impl Effect {
                     fade: 32,
                     from_alpha: None,
                     to: Some([0x80, 0x80, 0x80, 0]),
+                    down: false,
                 }];
                 if count & 3 == 0 {
                     v.push(Spark {
@@ -1457,13 +1529,14 @@ impl Effect {
                         fade: 0,
                         from_alpha: None,
                         to: None,
+                        down: false,
                     });
                 }
                 v
             }
             2 => {
                 let mut v = vec![Spark {
-                    shape: shape(self, 0),
+                    shape: shape(self, if second { 4 } else { 0 }),
                     side: 0.1,
                     rise: 0.1,
                     lift: 0.2,
@@ -1473,10 +1546,11 @@ impl Effect {
                     fade: 0,
                     from_alpha: None,
                     to: Some([0x8c, 0x96, 0xb4, 0x18]),
+                    down: false,
                 }];
                 if count & 7 == 0 {
                     v.push(Spark {
-                        shape: shape(self, 0x30),
+                        shape: shape(self, if second { 0x34 } else { 0x30 }),
                         side: 0.25,
                         rise: 0.5,
                         lift: 0.0,
@@ -1486,10 +1560,24 @@ impl Effect {
                         fade: 0,
                         from_alpha: None,
                         to: None,
+                        down: false,
                     });
                 }
                 v
             }
+            3 if count & 3 == 0 && second => vec![Spark {
+                shape: shape(self, 0x28),
+                side: 0.1,
+                rise: 0.05,
+                lift: 0.1,
+                fall: -0.01,
+                size: 0.02,
+                life: 32,
+                fade: 32,
+                from_alpha: Some(0xa0),
+                to: Some([0x80, 0x80, 0x80, 0]),
+                down: true,
+            }],
             3 if count & 3 == 0 => vec![
                 Spark {
                     shape: shape(self, 0x40),
@@ -1502,6 +1590,7 @@ impl Effect {
                     fade: 32,
                     from_alpha: Some(0xa0),
                     to: Some([0x80, 0x80, 0x80, 0]),
+                    down: false,
                 },
                 Spark {
                     shape: shape(self, 0x44),
@@ -1514,6 +1603,7 @@ impl Effect {
                     fade: 0,
                     from_alpha: None,
                     to: Some([0xa0, 0xc8, 0xb4, 0x40]),
+                    down: false,
                 },
             ],
             _ => Vec::new(),
@@ -1534,19 +1624,20 @@ impl Effect {
     }
 
     /// 100030d0: the variant (register 0); its glow part [1000e05c] at the weapon each frame (10007860), turned by
-    /// the facing, 0.1; variant 2 also part 10 (callback frame 0x14, 0.06) by the weapon's matrix (10002f90,
-    /// mode 2), which is then the part kept.
+    /// the facing, 0.1; variant 2 also part 10 (callback frame 0x14, 0.06; the special variant's 9) by the weapon's
+    /// matrix (10002f90, mode 2), which is then the part kept.
     fn ball_glow(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let variant = od.script.registers[0];
         let facing = self.reels(od).facing;
         let record = self.space.u32(self.rf().glow_parts + variant * 4);
-        let scale = self.file_f32(0x1000_d450);
+        let scale = self.reel_f32(0x1000_d450);
         let mut k = self.reel_part(t, h, record, scale, 0, None);
         t.frame.parts[k].turn[1] = facing;
         t.frame.parts[k].each_frame = Some(Callback::WeaponPlace);
         if variant == 2 {
-            let scale = self.file_f32(0x1000_d444);
-            k = self.reel_part(t, h, 10, scale, 0x14, None);
+            let scale = self.reel_f32(0x1000_d444);
+            let second = if self.rf().second { 9 } else { 10 };
+            k = self.reel_part(t, h, second, scale, 0x14, None);
             t.frame.parts[k].each_frame = Some(Callback::WeaponMatrix);
             t.frame.parts[k].mode = 2;
         }
@@ -1618,7 +1709,7 @@ impl Effect {
         let g = self.reels(od);
         let (variant, facing) = (g.variant, g.facing);
         let record = self.space.u32(self.rf().flash_parts + variant * 4);
-        let scale = self.file_f32(0x1000_d45c);
+        let scale = self.reel_f32(0x1000_d45c);
         let at = self.weapon_place(t, h);
         let k = self.reel_part(t, h, record, scale, 0, None);
         let p = &mut t.frame.parts[k];
@@ -1661,9 +1752,9 @@ impl Effect {
                     .sqrt();
             // Element: distance / 6 (1000d494); status: distance · 0.125 (1000d458).
             let frames = match set {
-                ThrowSet::Element => (dist / self.file_f32(0x1000_d494)) as i32,
+                ThrowSet::Element => (dist / self.reel_f32(0x1000_d494)) as i32,
                 ThrowSet::Status | ThrowSet::Ten | ThrowSet::Hits => {
-                    (dist * self.file_f32(0x1000_d458)) as i32
+                    (dist * self.reel_f32(0x1000_d458)) as i32
                 }
             };
             let frames = if frames < 0 { 1 } else { frames };
@@ -1720,7 +1811,7 @@ impl Effect {
         if th.set == ThrowSet::Ten {
             let th = *th;
             let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
-            self.copies_gap();
+            self.ball_copy(t, &mut od, h, &th, at, 0x80);
             if let Some(p) = th.part {
                 t.frame.parts[p].offset = at;
             }
@@ -1748,7 +1839,7 @@ impl Effect {
                 1.0,
             ];
             let th = *th;
-            self.copies_gap();
+            self.ball_copy(t, &mut od, h, &th, at, 0x80);
             if let Some(p) = th.part {
                 t.frame.parts[p].offset = at;
             }
@@ -1781,10 +1872,10 @@ impl Effect {
                 th.end[2] * r + th.start[2] * k,
                 1.0,
             ];
+            let th = *th;
             let (left, part) = (th.left, th.part);
             self.ball_sparks(&mut od, h, at);
-            // 100074f0(0x80): the ball's copy at the place, as the throw is turned.
-            self.copies_gap();
+            self.ball_copy(t, &mut od, h, &th, at, 0x80);
             if let Some(p) = part {
                 t.frame.parts[p].offset = at;
             }
@@ -1821,7 +1912,7 @@ impl Effect {
     fn ball_lands(&mut self, t: &mut Toolkit, h: &mut Host, th: &Throw, variant: u32) {
         let (_, _, hit, hit_scale, sounds) = th.set.tables(self.rf(), variant);
         let record = self.space.u32(hit);
-        let scale = self.file_f32(hit_scale);
+        let scale = self.reel_f32(hit_scale);
         let slot = if th.target == -1 {
             t.frame.targets.attacker
         } else {
@@ -1877,7 +1968,9 @@ impl Effect {
     /// 100065e0: three throws from the weapon to round the targets' centre (10007d80: their places' mean, its
     /// height the first target's ground): 25 above it, then 40 to either side (±15 deep at random), turned by
     /// the facing; distance / 10 frames (the first two more); ball part 0x27 (0.08) so turned; each its task
-    /// (10006330). Then three thrown, none landed, the weapon's part freed, the weapon hidden and faded out.
+    /// (10006330). Then three thrown, none landed, the weapon's part freed, the weapon hidden and faded out. The
+    /// special variant's (1000a430): the centre at the targets' mean height, 15 above it and 10 below at the
+    /// sides, part 3.
     fn ten_throws(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let start = self.weapon_place(t, h).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         let facing = self.reels(od).facing;
@@ -1892,15 +1985,18 @@ impl Effect {
                 }
             }
             centre = [sum[0] / n as f32, sum[1] / n as f32, sum[2] / n as f32, 1.0];
-            centre[1] = api.chr_ground(t.frame.targets.handle(0));
+            if !self.rf().second {
+                centre[1] = api.chr_ground(t.frame.targets.handle(0));
+            }
         }
-        let scale = self.file_f32(0x1000_d44c);
+        let scale = self.reel_f32(0x1000_d44c);
+        let (above, beside, part) = if self.rf().second { (-15.0, 10.0, 3) } else { (-25.0, 0.0, 0x27) };
         let mut throws = Vec::new();
         for k in 0..3usize {
             let off = match k {
-                0 => [0.0, -25.0, 0.0, 1.0],
-                1 => [40.0, 0.0, self.reel_random(h, 15.0), 1.0],
-                _ => [-40.0, 0.0, self.reel_random(h, 15.0), 1.0],
+                0 => [0.0, above, 0.0, 1.0],
+                1 => [40.0, beside, self.reel_random(h, 15.0), 1.0],
+                _ => [-40.0, beside, self.reel_random(h, 15.0), 1.0],
             };
             let o = super::overdrives::turned_by(facing, off);
             let end = [centre[0] + o[0], centre[1] + o[1], centre[2] + o[2], 1.0];
@@ -1915,7 +2011,7 @@ impl Effect {
             if k == 0 {
                 frames += 2;
             }
-            let p = self.reel_part(t, h, 0x27, scale, 0, None);
+            let p = self.reel_part(t, h, part, scale, 0, None);
             t.frame.parts[p].turn = [pitch, turn, 0.0];
             throws.push(Throw {
                 start,
@@ -1945,8 +2041,8 @@ impl Effect {
     }
 
     /// 10006330's landing: the first ball lands every hit of the result (0x3bc on each target), the vibration
-    /// (channel 7, entry 2) and the sound (kind 6 entry 0x12) at its end, with part 0x19; the others part 4;
-    /// the part (0.4) at the end 0.5 higher, turned by the facing.
+    /// (channel 7, entry 2) and the sound (kind 6 entry 0x12) at its end, with part 0x19 (the special
+    /// variant's: part 4); the others part 4; the part (0.4) at the end 0.5 higher, turned by the facing.
     fn ten_lands(&mut self, t: &mut Toolkit, od: &OverdriveState, h: &mut Host, th: &Throw) {
         let record = if th.number == 0 {
             let g = od.reels.as_deref();
@@ -1971,12 +2067,12 @@ impl Effect {
                 api.vibration(7, 2, bytes);
                 api.sound_play(sound, th.end, 0x100);
             }
-            0x19
+            if self.rf().second { 4 } else { 0x19 }
         } else {
             4
         };
         let facing = od.reels.as_deref().map_or(0.0, |g| g.facing);
-        let k = self.reel_part(t, h, record, self.file_f32(0x1000_d460), 0, None);
+        let k = self.reel_part(t, h, record, self.reel_f32(0x1000_d460), 0, None);
         let p = &mut t.frame.parts[k];
         p.offset = th.end;
         p.offset[1] -= 0.5;
@@ -1999,7 +2095,7 @@ impl Effect {
         let mut start = if from_weapon { self.weapon_place(t, h).unwrap_or(place) } else { place };
         if !from_weapon {
             let x = self.reel_random(h, 5.0);
-            let y = self.reel_random(h, 2.0) - self.file_f32(0x1000_d4a4);
+            let y = self.reel_random(h, 2.0) - self.reel_f32(0x1000_d4a4);
             let o = turned(0.0, facing, [x, y, 0.0, 1.0]);
             start = [start[0] + o[0], start[1] + o[1], start[2] + o[2], 1.0];
         }
@@ -2057,7 +2153,7 @@ impl Effect {
         let mut th = self.reels(&mut od).throws[n];
         let out = match th.stage {
             ThrowStage::Flight => self.storm_flight(t, &mut od, h, &mut th),
-            ThrowStage::Bounce => self.storm_bounce(&mut od, &mut th),
+            ThrowStage::Bounce => self.storm_bounce(t, &mut od, h, &mut th),
             ThrowStage::Return => self.storm_return(t, &mut od, h, &mut th),
         };
         self.reels(&mut od).throws[n] = th;
@@ -2082,7 +2178,7 @@ impl Effect {
             th.left -= 1;
         }
         let at = lerp_to(th.start, th.end, th.left as f32 / th.frames as f32);
-        self.copies_gap();
+        self.ball_copy(t, od, h, th, at, 0x80);
         if th.left >= 1 {
             return TaskEnd::Keep;
         }
@@ -2106,11 +2202,15 @@ impl Effect {
             return TaskEnd::Keep;
         }
         th.start = at;
-        let x = self.reel_random(h, 1.0);
-        let y = -(self.reel_random(h, 1.0) + 3.0);
-        let mut back = self.reel_random(h, 0.2) + 0.1;
-        if back < 0.05 && -0.05 < back {
-            back = 0.1;
+        // (The special variant's (100092b0): ±0.5, up 1 ± 0.5, back 0.5 ± 0.5, never under 0.25.)
+        let (side, up, depth, least) =
+            if self.rf().second { (0.5, 1.0, 0.05, 0.025) } else { (1.0, 3.0, 0.1, 0.05) };
+        let spread = if self.rf().second { 0.05 } else { 0.2 };
+        let x = self.reel_random(h, side);
+        let y = -(self.reel_random(h, side) + up);
+        let mut back = self.reel_random(h, spread) + depth;
+        if back < least && -least < back {
+            back = depth;
         }
         let z = -(back * 10.0);
         let v = turned(th.turn[0], th.turn[1], [x, y, z, 1.0]);
@@ -2167,19 +2267,27 @@ impl Effect {
     /// 10004f00 (0x28 frames): the ball falls (0.4 a frame more); at the actor's ground less 2 it bounces (up
     /// 0.75 of its speed, 0.95 of its sideways speed, which stops if it would carry it on the way it left), set
     /// back to the ground along its last step, its spins slowed by its speed; it spins; its copies fade over
-    /// the last 0x14 frames; then it is done.
-    fn storm_bounce(&mut self, od: &mut OverdriveState, th: &mut Throw) -> super::sdk::TaskEnd {
+    /// the last 0x14 frames; then it is done. The special variant's (10008f20) sinks (0.05 a frame more) and meets no
+    /// ground.
+    fn storm_bounce(
+        &mut self,
+        t: &Toolkit,
+        od: &mut OverdriveState,
+        h: &Host,
+        th: &mut Throw,
+    ) -> super::sdk::TaskEnd {
         use super::sdk::TaskEnd;
         if th.left > 0 {
             th.left -= 1;
         }
+        let second = self.rf().second;
         let prev = th.start;
-        th.velocity[1] += 0.4;
+        th.velocity[1] += if second { 0.05 } else { 0.4 };
         th.start[0] += th.velocity[0];
         th.start[1] += th.velocity[1];
         th.start[2] += th.velocity[2];
         let floor = self.reels(od).place[1] - 2.0;
-        if th.start[1] >= floor {
+        if th.start[1] >= floor && !second {
             let ny = th.velocity[1] * -0.75;
             let nx = th.velocity[0] * 0.95;
             let nz = th.velocity[2] * 0.95;
@@ -2207,7 +2315,8 @@ impl Effect {
         }
         th.turn[0] = wrap(th.spin[0] + th.turn[0]);
         th.turn[1] = wrap(th.spin[2] + th.turn[1]);
-        self.copies_gap();
+        let alpha = if th.left < 0x14 { th.left * 0x80 / 0x14 } else { 0x80 };
+        self.ball_copy(t, od, h, th, th.start, alpha);
         if th.left < 1 {
             self.reels(od).hit_done += 1;
             return TaskEnd::Free;
@@ -2216,7 +2325,7 @@ impl Effect {
     }
 
     /// 10005220: the ball back from the hit to the actor's point 0xb (an arc 15 above it); 8 frames before, the
-    /// actor's catch motion (motion list 1000eeb0) and 0x1f frames to hold; at 0 the weapon shown; then the ball
+    /// actor's catch motion (motion list 1000eeb0) and 0x1f frames to hold (the special variant's 0x27); at 0 the weapon shown; then the ball
     /// at the actor's point 5 until the hold runs out, and it is done.
     fn storm_return(
         &mut self,
@@ -2246,7 +2355,7 @@ impl Effect {
                     count: 0,
                     mode: u16::from(f.actor),
                 };
-                self.reels(od).hit_delay = 0x1f;
+                self.reels(od).hit_delay = if self.rf().second { 0x27 } else { 0x1f };
             }
             if th.left == 0 {
                 if let Some(api) = h.api.as_deref_mut() {
@@ -2258,7 +2367,17 @@ impl Effect {
         if th.left < 1 {
             self.reels(od).hit_delay -= 1;
         } else {
-            self.copies_gap();
+            let back = th.left as f32 / th.frames as f32;
+            let gone = 1.0 - back;
+            let at = [
+                th.start[0] * gone + th.end[0] * back,
+                gone * back * 2.0 * (th.start[1] - 15.0)
+                    + gone * gone * th.start[1]
+                    + back * back * th.end[1],
+                th.start[2] * gone + th.end[2] * back,
+                1.0,
+            ];
+            self.ball_copy(t, od, h, th, at, 0x80);
             return TaskEnd::Keep;
         }
         let g = self.reels(od);
@@ -2273,6 +2392,38 @@ impl Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The copies' matrices and alphas as the file's own code sets them (re/tools/emu/reel_copies.py: 100074f0 and
+    /// 10007410 of both builds).
+    #[test]
+    fn the_balls_copies_are_the_files() {
+        use super::super::{BodyCopyDraw, RenderCall};
+        let m = super::super::overdrives::sized_matrix(0.9, [1.1, 1.2, 1.3], [1.3, -0.7, 0.0], 1000.0);
+        let file = [
+            [7.571_938_6e-1, 0.0, 6.377_755_4e-1],
+            [-6.704_005e-1, 2.888_987_9e-1, 7.959_275_8e-1],
+            [-2.016_231_9e-1, -1.127_363_2, 2.393_755e-1],
+        ];
+        for (r, row) in file.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                assert!((m[r * 4 + c] - v).abs() < 1e-5, "{r} {c}: {} {v}", m[r * 4 + c]);
+            }
+        }
+        let drawn = |own: &[f32]| -> Vec<f32> {
+            let (mut render, mut last) = (Vec::new(), 0.0);
+            for &alpha in own {
+                let copy = BodyCopyDraw { body: 1, thing: 0, matrix: m, alpha };
+                add_copy(&mut render, &mut last, copy);
+            }
+            let alpha = |c: &RenderCall| if let RenderCall::BodyCopy(d) = c { d.alpha } else { -1.0 };
+            render.iter().map(alpha).collect()
+        };
+        assert_eq!(drawn(&[1.0, 0.5, 0.148_437_5]), [1.0, 0.5, 1.0]);
+        assert_eq!(drawn(&[0.148_437_5]), [1.0]);
+        assert_eq!(drawn(&[0.5, 0.0, 0.25]), [0.5, 0.5, 1.0]);
+        assert_eq!(drawn(&[0.0, 0.25]), [1.0, 1.0]);
+        assert_eq!(drawn(&[1.0; 23]).len(), 21);
+    }
 
     /// The reel files, loaded with all their programs.
     fn reel_files() -> Vec<(Effect, &'static ReelFile, aerugo_vfs::Vfs)> {
@@ -2346,12 +2497,12 @@ mod tests {
     }
 
     /// Every reel symbol's texture (OEF2 kind 2 by the symbols' table) names a file of the effect's HD folder —
-    /// for the files the remaster plays (0565, the command's own, keeps them only in its `tex1`, which the draw
-    /// never names; the PC's language variant stays 0: magic_0697).
+    /// for the files the remaster plays (0565 and 0644, the command's own pair, keep them only in `tex1`, which the draw
+    /// never names; the PC's language variant stays 0: magic_0697 and 0698).
     #[test]
     fn the_symbols_textures_are_files() {
         for (e, f, vfs) in reel_files() {
-            if e.magic == 565 {
+            if matches!(e.magic, 565 | 644) {
                 continue;
             }
             for sym in 0..11u32 {
@@ -2446,12 +2597,21 @@ mod tests {
                 };
                 for (i, (d, w)) in drawn.iter().zip(want).enumerate() {
                     assert_eq!((d.index, d.shape, d.frame), (0, shape, w.0), "call {n} sprite {i}");
-                    assert_eq!(d.create, super::super::programs::blend_state(w.1), "call {n} sprite {i}");
-                    assert_eq!(
-                        (d.colour, d.param_flags, d.work_matrix),
-                        (w.2, 0, None),
-                        "call {n} sprite {i}"
-                    );
+                    let blend = super::super::programs::blend_state(w.1);
+                    assert_eq!(d.create, blend | u32::from(f.second), "call {n} sprite {i}");
+                    assert_eq!((d.colour, d.param_flags), (w.2, 0), "call {n} sprite {i}");
+                    // The special variant's work matrix: the sprite's 3 nearer (call 8's last as its own code has it:
+                    // reel_ribbon.py 0644).
+                    assert_eq!(d.work_matrix.is_some(), f.second);
+                    if let Some(work) = d.work_matrix {
+                        assert_eq!(work[..12], d.matrix[..12]);
+                        if n == 8 && i + 1 == drawn.len() {
+                            let place = [7.703_571e4, 7.445_547_7e4, 1.181_111_8e2, 3.622_236_3e1f32];
+                            for (got, exp) in work[12..].iter().zip(place) {
+                                assert!((got - exp).abs() <= exp.abs() * 1e-5, "{got} against {exp}");
+                            }
+                        }
+                    }
                     for k in 0..16 {
                         let (got, exp) = (d.matrix[k], w.3[k]);
                         assert!(

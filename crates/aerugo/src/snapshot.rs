@@ -60,6 +60,9 @@ impl FrameSnapshot {
         {
             let mut handed = HANDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if event.state.chr_globals.draw_chr != 0 {
+                if let Some((before, _)) = handed.as_ref() {
+                    bodies.keep_hidden(before, event, battle);
+                }
                 *handed = Some((bodies.clone(), view.actors.clone()));
             } else if let Some((b, a)) = handed.as_ref() {
                 bodies = b.clone();
@@ -531,6 +534,10 @@ fn body_size(ch: Option<&aerugo_sim::chr::Chr>, optpos: Option<&aerugo_sim::fiel
 #[derive(Debug, Clone, Default)]
 pub struct BodiesSnapshot {
     pub actors: Vec<BodySnapshot>,
+    /// The bodies in use that are hidden, as the scene was last handed them: 82ed50 gives a hidden body's render
+    /// instance nothing but its hiding (63c390), so what an effect's draw event shows it with (processVFXDrawEvent
+    /// 666e40, kinds 4 and 5) is its last shown pose, colours and lights.
+    pub hidden: Vec<BodySnapshot>,
     pub ground: Option<Arc<Ground>>,
 }
 
@@ -621,7 +628,7 @@ impl BodiesSnapshot {
                 path,
             });
         }
-        BodiesSnapshot { actors, ground: st.ground.clone() }
+        BodiesSnapshot { actors, hidden: Vec::new(), ground: st.ground.clone() }
     }
 
     /// The bodies of a running battle: its records' character objects in use with no hide bit (+0x180: the
@@ -636,9 +643,11 @@ impl BodiesSnapshot {
         for (slot, body) in battle.bodies.slots.iter().enumerate() {
             let Some(body) = body else { continue };
             let ch = &body.chr;
-            // (The record's shown byte, +0x38: the read processes set it; the scripts' hide natives clear it.)
+            // (The record's shown byte, +0x38: the read processes set it; the scripts' hide natives clear it. A body of
+            // alpha 0 is hidden: 82ed50.)
             if ch.u8(2) == 0
                 || ch.u8(0x180) != 0
+                || ch.f32(0x354) == 0.0
                 || (slot < FULL_SLOTS && battle.records.get(slot)[0x38] == 0)
             {
                 continue;
@@ -683,7 +692,39 @@ impl BodiesSnapshot {
                 path,
             });
         }
-        BodiesSnapshot { actors, ground: None }
+        BodiesSnapshot { actors, hidden: Vec::new(), ground: None }
+    }
+
+    /// The bodies handed over the step before (`before`) and not shown in this one that are still in use with the
+    /// same model: kept as they were last handed.
+    fn keep_hidden(
+        &mut self,
+        before: &BodiesSnapshot,
+        event: &Event,
+        battle: Option<&aerugo_sim::battle::Battle>,
+    ) {
+        let in_use = |a: &BodySnapshot| match battle {
+            Some(b) => a
+                .worker
+                .checked_sub(BATTLE_BODIES)
+                .and_then(|slot| b.bodies.slots.get(slot)?.as_ref())
+                .filter(|body| body.chr.u8(2) != 0)
+                .and_then(|body| aerugo_sim::field::model_path(event.game, body.model))
+                .is_some_and(|path| path == a.path),
+            // (What a worker's body holds is hidden with it, and no effect names it.)
+            None => event
+                .state
+                .actors
+                .get(a.worker)
+                .filter(|actor| actor.model.is_some())
+                .and_then(|actor| actor.model_path(event.game))
+                .is_some_and(|path| path == a.path),
+        };
+        for a in before.actors.iter().chain(&before.hidden) {
+            if !self.actors.iter().any(|shown| shown.worker == a.worker) && in_use(a) {
+                self.hidden.push(BodySnapshot { caster: None, ..a.clone() });
+            }
+        }
     }
 }
 
@@ -691,7 +732,7 @@ impl BodiesSnapshot {
 pub const HELD_BODIES: usize = 0x2_0000;
 
 /// The first body key of a battle's records (above every field worker).
-pub const BATTLE_BODIES: usize = 0x1_0000;
+pub const BATTLE_BODIES: usize = aerugo_sim::battle::bodies::BODY_KEYS;
 
 /// Ids that never cast a shadow.
 const NO_SHADOW: [u16; 9] = [0x106a, 0x106d, 0x1077, 0x1088, 0x1083, 0x1089, 0x108c, 0x109f, 0x3016];
