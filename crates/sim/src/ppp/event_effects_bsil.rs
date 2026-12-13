@@ -1,5 +1,5 @@
-//! Event effects with drivers of their own: 0477 (bsil0000: Tidus coming to in the sea). Trace:
-//! re/spec/event-effects.md.
+//! Event effects with drivers of their own in Besaid and on the salvage ship: 0477 (bsil0000: Tidus
+//! coming to in the sea) and 0481 (cdsp0000: Sin beside the ship). Trace: re/spec/event-effects.md.
 //!
 //! Their run entry is the ready sequence every simple driver shares (0x384, MsEffectReady(id, 0), the motion
 //! level), with no test of the frame; every part steps with the own flag up.
@@ -8,9 +8,15 @@
 //! (10003700), each stepped while its event bit (1 to 5) is set; everything is placed on actor 0's body. Bit 5's
 //! schedule running out, or bit 6, ends the effect. Every drawn frame the file's two sprite pools step and draw
 //! (the second is never filled). The parts are in [`WAKING_PARTS`].
+//!
+//! 0481 (overlay 100cf0b0: set-up 10001390, free 100014f0, run 10001560, draw 10001920): no schedules; each drawn
+//! frame one stage runs, the first event bit set in the order 10, 11, 8, 7, 6, 5, 9, 4, 3, 2, 1, 0 (4 only once
+//! stage 3 has run 48 frames, 2 only once stage 1 has seen it; 8 and 9 show nothing), each with its own frame
+//! count and its parts made on its first frame, the stage before's freed. Bit 15 ends the effect. The particle
+//! group is the file's own (10005020), bound on the first drawn frame. See [`Effect::deck_draw`].
 
 use super::bit_parts::{Spark, place_frame, radians};
-use super::driver::{Effect, Host, Signals};
+use super::driver::{Effect, FieldAsk, Host, Signals};
 use super::{Part, relocate};
 use crate::chr::elements::{Mat, mul};
 
@@ -19,6 +25,8 @@ use crate::chr::elements::{Mat, mul};
 pub enum EventKind {
     /// 0477 (bsil0000).
     SeaWaking,
+    /// 0481 (cdsp0000).
+    ShipWaters,
 }
 
 impl EventKind {
@@ -26,6 +34,7 @@ impl EventKind {
     pub fn group(self) -> Option<u32> {
         match self {
             EventKind::SeaWaking => None,
+            EventKind::ShipWaters => Some(0x1000_5020),
         }
     }
 
@@ -33,6 +42,7 @@ impl EventKind {
     pub fn second_pool(self) -> u32 {
         match self {
             EventKind::SeaWaking => 0x8_0000,
+            EventKind::ShipWaters => 0x8_0400,
         }
     }
 }
@@ -41,12 +51,14 @@ impl EventKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventEffect {
     SeaWaking(Box<SeaWaking>),
+    ShipWaters(Box<ShipWaters>),
 }
 
 impl EventEffect {
     pub fn new(kind: EventKind, space: &super::Space) -> EventEffect {
         match kind {
             EventKind::SeaWaking => EventEffect::SeaWaking(Box::new(SeaWaking::new(space))),
+            EventKind::ShipWaters => EventEffect::ShipWaters(Box::default()),
         }
     }
 }
@@ -256,6 +268,7 @@ impl Effect {
     pub(super) fn event_effect_draw(&mut self, e: &mut EventEffect, h: &mut Host) -> Signals {
         match e {
             EventEffect::SeaWaking(b) => self.sea_waking_draw(b, h),
+            EventEffect::ShipWaters(d) => self.deck_draw(d, h),
         }
     }
 
@@ -483,6 +496,385 @@ impl Effect {
     }
 }
 
+/// 0481's parts (its part records 100cfb70 ..), by what starts them.
+mod deck {
+    /// Stage 0's (100cfb70) and stage 1's along the first path (100cfec0).
+    pub const FIRST: usize = 0;
+    pub const PATH: usize = 1;
+    /// Stage 2's eight along the second path, taken in turn (100d0060, 0x80 apart).
+    pub const WAKE: usize = 2;
+    pub const WAKE_COUNT: usize = 8;
+    /// Stage 3's along the third path (100cfbf0), stage 4's (100d0530), stage 5's (100cfae0).
+    pub const LAST_PATH: usize = 10;
+    pub const FOURTH: usize = 11;
+    pub const FIFTH: usize = 12;
+    /// Stage 6's: the one that fades out (100cfd80) and the two in front of the camera (100cff50, 100cfc70).
+    pub const FADING: usize = 13;
+    pub const CAMERA: [usize; 2] = [14, 15];
+    /// Stage 7's two (100d0460, 100cfcf0), stage 11's (100cfe40), stage 10's (100cffd0).
+    pub const SEVENTH: [usize; 2] = [16, 17];
+    pub const ELEVENTH: usize = 18;
+    pub const TENTH: usize = 19;
+    pub const COUNT: usize = 20;
+}
+
+/// A 0481 part's start (100015f0): its record, its place, its turn about Y (as an integer), its scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DeckPart {
+    record: u32,
+    place: [f32; 3],
+    turn: i32,
+    scale: f32,
+}
+
+const fn deck_part(record: u32, place: [u32; 3], turn: i32, scale: u32) -> DeckPart {
+    DeckPart {
+        record,
+        place: [f32::from_bits(place[0]), f32::from_bits(place[1]), f32::from_bits(place[2])],
+        turn,
+        scale: f32::from_bits(scale),
+    }
+}
+
+const DECK_FIRST: DeckPart = deck_part(1, [0xc4e2_676c, 0x4233_b264, 0xc34f_8b28], 0, 0x3f66_6666);
+const DECK_FOURTH: DeckPart = deck_part(6, [0xc1f3_3d7c, 0x4190_94fd, 0xc377_203a], 0, 0x3fc0_0000);
+const DECK_FIFTH: DeckPart = deck_part(2, [0, 0, 0], -0x4000, 0x3f00_0000);
+const DECK_FADING: DeckPart = deck_part(7, [0xc214_0000, 0xbf00_0000, 0xc28c_0000], -0x4000, 0x3d23_d70a);
+const DECK_CAMERA: [DeckPart; 2] = [
+    deck_part(8, [0x4000_0000, 0x4100_0000, 0x4170_0000], -0x8e00, 0x3dcc_cccd),
+    deck_part(9, [0x4019_9ba2, 0xc020_3f4b, 0x41c6_420a], -0x600, 0x3dcc_cccd),
+];
+const DECK_SEVENTH: [DeckPart; 2] = [
+    deck_part(10, [0xc15e_a2d1, 0xc08d_5287, 0xc291_7eba], -0x4c00, 0x3e23_d684),
+    deck_part(11, [0xc248_0000, 0xbfc0_0000, 0xc228_0000], -0x4000, 0x3cf5_c28f),
+];
+const DECK_ELEVENTH: DeckPart = deck_part(12, [0xc250_ba10, 0x3fc0_0000, 0xc126_2f28], -0x3e00, 0x3cc4_9ba6);
+const DECK_TENTH: DeckPart = deck_part(5, [0xc323_a588, 0x4378_9380, 0xc28c_cc4a], -0x4000, 0x3f00_0000);
+/// The record of the parts that fly along a path, their scales (stage 1, stage 3) and the wake's record and scale.
+const DECK_PATH_RECORD: u32 = 14;
+const DECK_PATH_SCALE: [f32; 2] = [f32::from_bits(0x3f0a_3d71), f32::from_bits(0x3eb8_51ec)];
+const DECK_WAKE_RECORD: u32 = 0;
+const DECK_WAKE_SCALE: f32 = f32::from_bits(0x3ecc_cccd);
+
+/// A path of four points in the file and where its spline tables go (0x434), both the file's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DeckPath {
+    points: u32,
+    tables: u32,
+}
+
+const DECK_FIRST_PATH: DeckPath = DeckPath { points: 0x100c_f070, tables: 0x100c_fa70 };
+const DECK_WAKE_PATH: DeckPath = DeckPath { points: 0x100c_f618, tables: 0x100d_04e0 };
+const DECK_LAST_PATH: DeckPath = DeckPath { points: 0x100c_f030, tables: 0x100c_fe00 };
+const DECK_PATH_POINTS: i32 = 4;
+
+/// The display flag stage 1 puts up and stage 10 takes down (yiRenderEnable, 0x43c / 0x42c); nothing tests it.
+const DECK_DISPLAY_FLAG: u32 = 0x400;
+/// The motes' records (100d06a0, 0x30 bytes each) and their life.
+const DECK_MOTES: usize = 0x80;
+const DECK_MOTE_LIFE: u16 = 8;
+
+/// 0481's state: its parts, which are running (+0x1e), each stage's frames and whether it has started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShipWaters {
+    parts: [Part; deck::COUNT],
+    running: [bool; deck::COUNT],
+    frames: [i32; 12],
+    started: [bool; 12],
+    /// Stage 1 has run with bit 2 set (100cfa6c).
+    wake_asked: bool,
+    /// The wake's next part (100cf9dc).
+    wake_next: usize,
+    /// The motes' frames left (+0x28).
+    motes: [u16; DECK_MOTES],
+}
+
+impl Default for ShipWaters {
+    fn default() -> ShipWaters {
+        ShipWaters {
+            parts: [Part::default(); deck::COUNT],
+            running: [false; deck::COUNT],
+            frames: [0; 12],
+            started: [false; 12],
+            wake_asked: false,
+            wake_next: 0,
+            motes: [0; DECK_MOTES],
+        }
+    }
+}
+
+impl ShipWaters {
+    /// The stage the event bits ask for this frame, when it shows anything.
+    fn stage(&self, bits: u32) -> Option<usize> {
+        let set = |b: usize| bits & 1 << b != 0;
+        match [10, 11, 8, 7, 6, 5, 9].into_iter().find(|&b| set(b)) {
+            Some(8 | 9) => None,
+            Some(b) => Some(b),
+            None if set(4) && self.frames[3] >= 0x30 => Some(4),
+            None if set(3) => Some(3),
+            None if set(2) && self.wake_asked => Some(2),
+            None => [1, 0].into_iter().find(|&b| set(b)),
+        }
+    }
+}
+
+/// 100017f0: the axes of a thing flying along the way from `here` to `back` (z along it, x level).
+fn path_axes(here: [f32; 3], back: [f32; 3]) -> Mat {
+    use super::rcef::{cross, vu0_normalize};
+    let z = vu0_normalize([back[0] - here[0], back[1] - here[1], back[2] - here[2], 0.0]);
+    let x = vu0_normalize([z[2], 0.0, -z[0], 0.0]);
+    let y = vu0_normalize(cross(z, x));
+    [x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, here[0], here[1], here[2], 1.0]
+}
+
+impl Effect {
+    /// 0481's draw (10001920).
+    fn deck_draw(&mut self, d: &mut ShipWaters, h: &mut Host) -> Signals {
+        let mut s = Signals::default();
+        if !self.ready {
+            return s;
+        }
+        self.render.clear();
+        // The particle runtime's pause ([0230fd34]) while the engine's frames do not run.
+        *h.paused = !h.ticking;
+        if let Some(stage) = d.stage(h.event_bits) {
+            let first = !std::mem::replace(&mut d.started[stage], true);
+            let frame = d.frames[stage];
+            match stage {
+                0 => {
+                    if first {
+                        self.deck_start(d, h, deck::FIRST, &DECK_FIRST);
+                    }
+                    if frame >= 0xaa {
+                        self.deck_step(d, h, deck::FIRST);
+                    }
+                }
+                1 => {
+                    if first {
+                        self.field_asks.push(FieldAsk::DisplayFlags { on: true, flags: DECK_DISPLAY_FLAG });
+                        self.deck_free(d, h, deck::FIRST);
+                        self.deck_path_start(d, h, deck::PATH, DECK_FIRST_PATH, DECK_PATH_SCALE[0]);
+                    }
+                    let at = frame as f32 * 0.007_812_5;
+                    self.deck_fly(d, h, deck::PATH, DECK_FIRST_PATH, at, at - f32::from_bits(0x3bfc_0fc1));
+                }
+                2 => self.deck_wake(d, h, first, frame - 0xdc),
+                3 => {
+                    if first {
+                        self.deck_wake_free(d, h);
+                        self.deck_path_start(d, h, deck::LAST_PATH, DECK_LAST_PATH, DECK_PATH_SCALE[1]);
+                    }
+                    let at = frame as f32 / 48.0;
+                    self.deck_fly(d, h, deck::LAST_PATH, DECK_LAST_PATH, at, at - 0.02);
+                }
+                4 => {
+                    if first {
+                        self.deck_wake_free(d, h);
+                        self.deck_start(d, h, deck::FOURTH, &DECK_FOURTH);
+                    }
+                    if frame >= 0x19 {
+                        self.deck_step(d, h, deck::FOURTH);
+                    }
+                }
+                5 => {
+                    if first {
+                        self.deck_free(d, h, deck::FOURTH);
+                        self.deck_start(d, h, deck::FIFTH, &DECK_FIFTH);
+                    }
+                    self.deck_step(d, h, deck::FIFTH);
+                }
+                6 => {
+                    if first {
+                        self.deck_free(d, h, deck::FIFTH);
+                        self.deck_start(d, h, deck::FADING, &DECK_FADING);
+                        for k in 0..2 {
+                            self.deck_start(d, h, deck::CAMERA[k], &DECK_CAMERA[k]);
+                        }
+                    }
+                    if frame < 0x22 {
+                        // (It also puts the alpha and option point 6 of actor 0 in a part it never starts,
+                        // 100d05b0.)
+                        let t = frame as f32 / 34.0;
+                        d.parts[deck::FADING].colour[3] = ((1.0 - t * t) * 4096.0) as i32 as u16;
+                        self.deck_step(d, h, deck::FADING);
+                    }
+                    for k in deck::CAMERA {
+                        self.deck_camera_step(d, h, k);
+                    }
+                    self.deck_motes(d, h, 8);
+                }
+                7 => {
+                    if first {
+                        for k in [deck::FADING, deck::CAMERA[0], deck::CAMERA[1]] {
+                            self.deck_free(d, h, k);
+                        }
+                        for k in 0..2 {
+                            self.deck_start(d, h, deck::SEVENTH[k], &DECK_SEVENTH[k]);
+                        }
+                    }
+                    for k in deck::SEVENTH {
+                        self.deck_step(d, h, k);
+                    }
+                    self.deck_motes(d, h, 3);
+                }
+                11 => {
+                    if first {
+                        for k in deck::SEVENTH {
+                            self.deck_free(d, h, k);
+                        }
+                        self.deck_start(d, h, deck::ELEVENTH, &DECK_ELEVENTH);
+                    }
+                    self.deck_step(d, h, deck::ELEVENTH);
+                }
+                _ => {
+                    if first {
+                        self.field_asks.push(FieldAsk::DisplayFlags { on: false, flags: DECK_DISPLAY_FLAG });
+                        self.deck_free(d, h, deck::ELEVENTH);
+                        self.deck_start(d, h, deck::TENTH, &DECK_TENTH);
+                    }
+                    if frame >= 0x5a {
+                        self.deck_step(d, h, deck::TENTH);
+                    }
+                }
+            }
+            if h.ticking {
+                d.frames[stage] += 1;
+                d.wake_asked |= stage == 1 && h.event_bits & 1 << 2 != 0;
+            }
+        }
+        s.done = h.event_bits & 1 << 15 != 0;
+        s
+    }
+
+    /// 100015f0: a part made and placed, running.
+    fn deck_start(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize, def: &DeckPart) {
+        let mut part = self.event_part(h, def.record);
+        part.place = place_block(def.place, [0, def.turn, 0], def.scale);
+        d.parts[k] = part;
+        d.running[k] = true;
+    }
+
+    /// 0xb24 (whether the part is running stays as it was).
+    fn deck_free(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize) {
+        let mut part = d.parts[k];
+        self.event_part_free(h, &mut part);
+        d.parts[k] = part;
+    }
+
+    fn deck_wake_free(&mut self, d: &mut ShipWaters, h: &mut Host) {
+        for k in 0..deck::WAKE_COUNT {
+            self.deck_free(d, h, deck::WAKE + k);
+        }
+    }
+
+    fn deck_step_under(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize, frame: Mat) {
+        let mut part = d.parts[k];
+        let done = self.event_part_step(h, &mut part, frame);
+        d.parts[k] = part;
+        d.running[k] &= !done;
+    }
+
+    /// 100016c0: a running part's step at its place block.
+    fn deck_step(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize) {
+        if d.running[k] {
+            let frame = place_frame(&d.parts[k].place);
+            self.deck_step_under(d, h, k, frame);
+        }
+    }
+
+    /// 10001760: a part's step, running or not, with its place block in front of the camera (camera = view =
+    /// frame).
+    fn deck_camera_step(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize) {
+        let mut part = d.parts[k];
+        self.world = h.view;
+        self.frame = place_frame(&part.place);
+        self.camera = self.frame;
+        self.view = self.frame;
+        let done = self.event_part_run(h, &mut part);
+        d.parts[k] = part;
+        d.running[k] &= !done;
+    }
+
+    /// A path's tables (0x434) and the part that flies along it.
+    fn deck_path_start(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize, path: DeckPath, scale: f32) {
+        crate::et::ops::spline_tables(&mut self.space, path.tables, path.points, DECK_PATH_POINTS);
+        let mut part = self.event_part(h, DECK_PATH_RECORD);
+        part.place = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, scale, scale, scale, 0.0];
+        d.parts[k] = part;
+        d.running[k] = true;
+    }
+
+    /// A path's place at `at` of its length (0x438).
+    fn deck_path_place(&self, path: DeckPath, at: f32) -> [f32; 3] {
+        crate::et::ops::spline_point(&self.space, at, path.points, path.tables, DECK_PATH_POINTS)
+    }
+
+    /// The running part that flies along `path`, at `at`, its back toward where it was at `before`.
+    fn deck_fly(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize, path: DeckPath, at: f32, before: f32) {
+        if d.running[k] {
+            let here = self.deck_path_place(path, at);
+            let back = self.deck_path_place(path, before);
+            self.deck_step_under(d, h, k, path_axes(here, back));
+        }
+    }
+
+    /// Stage 2: from its frame 0xdc on (`frame` 0), every fifth frame the next of the eight parts at the second
+    /// path's place a fiftieth of its length a frame on; each running one stepped.
+    fn deck_wake(&mut self, d: &mut ShipWaters, h: &mut Host, first: bool, frame: i32) {
+        if first {
+            crate::et::ops::spline_tables(
+                &mut self.space,
+                DECK_WAKE_PATH.tables,
+                DECK_WAKE_PATH.points,
+                DECK_PATH_POINTS,
+            );
+            self.deck_free(d, h, deck::PATH);
+            d.running[deck::WAKE..][..deck::WAKE_COUNT].fill(false);
+        }
+        if frame < 0 {
+            return;
+        }
+        if frame % 5 == 0 {
+            let k = deck::WAKE + d.wake_next;
+            if d.running[k] {
+                self.deck_free(d, h, k);
+            }
+            let place = self.deck_path_place(DECK_WAKE_PATH, frame as f32 / 50.0);
+            let def = DeckPart { record: DECK_WAKE_RECORD, place, turn: 0, scale: DECK_WAKE_SCALE };
+            self.deck_start(d, h, k, &def);
+            d.wake_next = (d.wake_next + 1) % deck::WAKE_COUNT;
+        }
+        for k in 0..deck::WAKE_COUNT {
+            self.deck_step(d, h, deck::WAKE + k);
+        }
+    }
+
+    /// The motes about actor 0's body: `n` more a frame (10001070: each takes five numbers from the vector
+    /// unit's generator — its element, its size and its drift) and their frame (100011c0). The file draws them
+    /// with the engine's plain sprite (0x3c8, 7ed0c0) alone, not the remaster's shape entries: on the PC that
+    /// works out the sprite's corners and puts them nowhere, so a mote is never seen; what is left of them are
+    /// the numbers they take and the records they fill.
+    fn deck_motes(&mut self, d: &mut ShipWaters, h: &mut Host, n: usize) {
+        if !h.ticking {
+            return;
+        }
+        for _ in 0..n {
+            let Some(mote) = d.motes.iter_mut().find(|m| **m == 0) else { break };
+            *mote = DECK_MOTE_LIFE;
+            #[cfg(test)]
+            tests::log("mote".into());
+            self.run_part(h, false, &mut Part::default(), |r, _| {
+                for _ in 0..5 {
+                    r.vu_draw();
+                }
+            });
+        }
+        for m in &mut d.motes {
+            *m = m.saturating_sub(1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +1038,27 @@ mod tests {
     fn effect_477_draws_as_the_file() {
         let Some(mut e) = load(477) else { return };
         assert_eq!(run(&mut e, &[(0, 1), (10, 2), (20, 3), (60, 4), (600, 5)], 640), 0x9e04_fdb7_2735_2102);
+    }
+
+    /// 0481's draw over a script of its bits, as the file's own code does it.
+    #[test]
+    fn effect_481_draws_as_the_file() {
+        let Some(mut e) = load(481) else { return };
+        let script = [
+            (0, 0),
+            (190, 1),
+            (230, 2),
+            (560, 3),
+            (580, 4),
+            (700, 5),
+            (740, 6),
+            (790, 7),
+            (820, 8),
+            (822, 9),
+            (830, 11),
+            (850, 10),
+            (1000, 15),
+        ];
+        assert_eq!(run(&mut e, &script, 1001), 0x36a3_4299_0abf_0957);
     }
 }

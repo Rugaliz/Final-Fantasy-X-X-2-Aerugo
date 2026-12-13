@@ -41,6 +41,8 @@ pub enum FieldAsk {
     CalcNorm { worker: usize, on: bool },
     /// Sg_FilterAdd (0x61c): the screen's colour filter (mode 7) at `value`.
     FilterAdd { rgb: [u8; 3], value: i16 },
+    /// yiRenderEnable (0x43c) / graphicSkyBoxSetVisibility (0x42c): display flags put up or taken down.
+    DisplayFlags { on: bool, flags: u32 },
 }
 
 /// The driver shapes ported.
@@ -101,6 +103,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         477 => (
             Shape::EventEffect(super::event_effects_bsil::EventKind::SeaWaking),
             Layout { oef2: 0x1000_6020, table: 0x1004_9618, work: BIT_PARTS_WORK, work_size },
+        ),
+        481 => (
+            Shape::EventEffect(super::event_effects_bsil::EventKind::ShipWaters),
+            Layout { oef2: 0x1006_3db0, table: 0x100c_f0f0, work: BIT_PARTS_WORK, work_size },
         ),
         20 => {
             (Shape::Scan, Layout { oef2: 0x1000_5020, table: 0x1006_8d78, work: BIT_PARTS_WORK, work_size })

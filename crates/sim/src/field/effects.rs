@@ -399,8 +399,8 @@ fn with_driver<T>(
     };
     crate::et::give_back(&mut g.et, et, "field effect host");
     g.crt_rand = crt;
-    if paused {
-        g.particle_pause = 1;
+    if paused != (g.particle_pause != 0) {
+        g.particle_pause = i32::from(paused);
     }
     g.effects.vu = vu;
     g.effects.effect = Some(e);
@@ -662,6 +662,8 @@ fn apply_field_asks(g: &mut FieldState) {
                     ch.set_u32(crate::chr::FLAGS, f & !1 | u32::from(on));
                 }
             }
+            FieldAsk::DisplayFlags { on: true, flags } => g.map_display |= flags,
+            FieldAsk::DisplayFlags { on: false, flags } => g.map_display &= !flags,
             FieldAsk::FilterAdd { rgb, value } => g.screen.filter(rgb, value, 7),
         }
     }

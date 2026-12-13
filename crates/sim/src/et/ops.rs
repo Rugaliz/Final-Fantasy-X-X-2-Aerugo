@@ -4404,7 +4404,7 @@ fn two_point_m(a: [f32; 4], b: [f32; 4]) -> Mat {
 /// 7ea2d0(coeffs, points, n): the path's knots at `coeffs` (0, then the running sum of the chord lengths between
 /// the points (0x10 apart), over the whole; all 0 for a path of no length) and after them the three axes' tables
 /// (op_spline_xyz_table), n floats each.
-pub(super) fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
+pub(crate) fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
     let count = n.max(0) as usize;
     let mut t = vec![0.0f32; count.max(1)];
     let p = |m: &Space, i: usize, axis: u32| m.f32(points + i as u32 * 0x10 + axis * 4);
@@ -4476,7 +4476,7 @@ fn spline_xyz_table(t: &[f32], y: &[f32]) -> Vec<f32> {
 
 /// op_spline_draw_path3 (7ea120)(out, s, points, coeffs, n): the path's place at `s` (0 to 1), each axis by
 /// op_spline_xyz over the knots and that axis's table.
-pub(super) fn spline_point(m: &Space, s: f32, points: u32, coeffs: u32, n: i32) -> [f32; 3] {
+pub(crate) fn spline_point(m: &Space, s: f32, points: u32, coeffs: u32, n: i32) -> [f32; 3] {
     let count = n.max(0) as usize;
     let read = |at: u32| (0..count).map(|i| m.f32(at + 4 * i as u32)).collect::<Vec<f32>>();
     let t = read(coeffs);
