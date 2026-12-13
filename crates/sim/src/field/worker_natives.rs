@@ -95,7 +95,26 @@ fn rot_target(g: &mut FieldState, c: &mut NativeCall, k: u32, facing: u32) -> Va
     Value::Float(v)
 }
 
-/// Place a worker (the original's position set): its body goes there too, the player's tracked place moves, and
+impl FieldState {
+    /// Ch_SetPos3 (82b480) and MsSetChrPosReset on a worker's body: its place and previous place, the moved flag
+    /// 0x2000000, the triangle looked up again; flag 0x10 unless flag 1, and Ch_ClothReset.
+    pub(super) fn place_body(&mut self, w: usize, pos: [f32; 3]) {
+        self.actor(w).pos = pos;
+        if self.cloth_reset.len() <= w {
+            self.cloth_reset.resize(w + 1, false);
+        }
+        self.cloth_reset[w] = true;
+        if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
+            ch.set_pos(pos);
+            let f = ch.u32(crate::chr::FLAGS);
+            if f & 1 == 0 {
+                ch.set_u32(crate::chr::FLAGS, f | 0x10);
+            }
+        }
+    }
+}
+
+/// Place a worker (870b20 atel_worker_set_pos): its body goes there too, the player's tracked place moves, and
 /// unless placements keep the previous place (engine flag 0x10, `keep_prev` off) the previous place is the new one.
 pub(super) fn place_worker(
     g: &mut FieldState,
@@ -109,29 +128,36 @@ pub(super) fn place_worker(
         return;
     }
     wk.set_position(pos);
-    let bound = wk.chr_bound();
-    let bind = wk.bind();
-    let cam = wk.u32(workers::CAMERA);
-    let keep = wk.flags() & 0x10 == 0 || keep_prev_off;
-    if bound {
-        // The body's position set (position and previous position, moved flag 0x2000000, the triangle looked up again), then
-        // MsSetChrPosReset flag 0x10 unless flag 1 and Ch_ClothReset.
-        g.actor(w).pos = pos;
-        if g.cloth_reset.len() <= w {
-            g.cloth_reset.resize(w + 1, false);
-        }
-        g.cloth_reset[w] = true;
-        if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
-            ch.set_pos(pos);
-            let f = ch.u32(crate::chr::FLAGS);
-            if f & 1 == 0 {
-                ch.set_u32(crate::chr::FLAGS, f | 0x10);
-            }
-        }
+    let (bind, cam) = (wk.bind(), wk.u32(workers::CAMERA));
+    if wk.chr_bound() {
+        g.place_body(w, pos);
     } else if bind == 2 {
         // cam_set_vec(handle +0x3c, side 1, (pos, 1)).
         g.cam.set_vec(cam, 1, [pos[0], pos[1], pos[2], 1.0]);
     }
+    worker_placed(g, image, w, pos, keep_prev_off);
+}
+
+/// Place a worker on the ground plane (870970 AtelSetPos): the worker's height is 0, but its body keeps its own
+/// (82b440 MsSetChrPos sets x and z only), from which the ground step looks its triangle up; a camera bound to the
+/// worker stays.
+fn place_worker_flat(g: &mut FieldState, image: &mut [u8], w: usize, [x, z]: [f32; 2], keep_prev_off: bool) {
+    let Some(wk) = g.workers.list.get_mut(w) else { return };
+    if wk.pos().is_none() {
+        return;
+    }
+    wk.set_position([x, 0.0, z]);
+    if wk.chr_bound() {
+        let y = g.actor(w).pos[1];
+        g.place_body(w, [x, y, z]);
+    }
+    worker_placed(g, image, w, [x, 0.0, z], keep_prev_off);
+}
+
+/// What both placements do after the body's: the player's tracked place and the save's ground, the worker's
+/// previous place.
+fn worker_placed(g: &mut FieldState, image: &mut [u8], w: usize, pos: [f32; 3], keep_prev_off: bool) {
+    let keep = g.workers.list[w].flags() & 0x10 == 0 || keep_prev_off;
     if g.workers.sys.player == w as i16 {
         let s = &mut g.workers.sys;
         s.player_prev = s.player_pos;
@@ -165,13 +191,22 @@ pub(super) fn place_worker(
 }
 
 pub fn register(n: &mut Natives<FieldState>) {
-    // 0012(x, z): place on the ground plane (height 0).
+    // 0012(x, z): place on the ground plane; 0125(x, z): the same with the previous place set too.
     n.register(
         0x0012,
         Native::result(|g, c| {
             let z = c.stack.pop_float();
             let x = c.stack.pop_float();
-            place_worker(g, &mut c.memory.global[0], c.worker, [x, 0.0, z], false);
+            place_worker_flat(g, &mut c.memory.global[0], c.worker, [x, z], false);
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x0125,
+        Native::result(|g, c| {
+            let z = c.stack.pop_float();
+            let x = c.stack.pop_float();
+            place_worker_flat(g, &mut c.memory.global[0], c.worker, [x, z], true);
             Value::Int(0)
         }),
     );

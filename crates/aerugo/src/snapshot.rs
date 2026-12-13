@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use aerugo_sim::field::collision::Ground;
 use aerugo_sim::field::face::{CharFace, FaceLayer};
 use aerugo_sim::field::{ChrRig, Event, FieldLights, FieldState};
 
@@ -478,9 +477,6 @@ pub struct BodySnapshot {
     /// The character engine's pose (each PS2 joint the motions set), with the model's translation scale.
     pub pose: Option<Vec<Option<[f32; 9]>>>,
     pub scale: f32,
-    /// It plays an event motion (its root carries it), and takes its shade from the ground where it is drawn.
-    pub event_motion: bool,
-    pub shade_from_ground: bool,
     /// Its shade, colour and alpha (at most 1).
     pub shade: f32,
     pub rgb: [f32; 3],
@@ -530,7 +526,7 @@ fn body_size(ch: Option<&aerugo_sim::chr::Chr>, optpos: Option<&aerugo_sim::fiel
     k.map(|v| (f64::from(s) * f64::from(v) / 0.001) as f32)
 }
 
-/// The shown characters of a step, and the ground (the walk mesh's shades).
+/// The shown characters of a step.
 #[derive(Debug, Clone, Default)]
 pub struct BodiesSnapshot {
     pub actors: Vec<BodySnapshot>,
@@ -538,7 +534,6 @@ pub struct BodiesSnapshot {
     /// instance nothing but its hiding (63c390), so what an effect's draw event shows it with (processVFXDrawEvent
     /// 666e40, kinds 4 and 5) is its last shown pose, colours and lights.
     pub hidden: Vec<BodySnapshot>,
-    pub ground: Option<Arc<Ground>>,
 }
 
 impl BodiesSnapshot {
@@ -578,8 +573,6 @@ impl BodiesSnapshot {
                     draw_offset: [0.0; 3],
                     pose: None,
                     scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
-                    event_motion: false,
-                    shade_from_ground: a.shade_from_ground && st.walk_mesh_shade,
                     shade: a.shade.value,
                     rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
                     alpha: a.color[3].value.min(1.0) * held.parts_alpha.unwrap_or(1.0),
@@ -605,8 +598,6 @@ impl BodiesSnapshot {
                 draw_offset: a.draw_offset,
                 pose: a.player.as_ref().map(|p| p.pose()),
                 scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
-                event_motion: a.player.as_ref().and_then(|p| p.motion_file).is_some_and(|k| k.0 == 1),
-                shade_from_ground: a.shade_from_ground && st.walk_mesh_shade,
                 shade: a.shade.value,
                 rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
                 alpha: a.color[3].value.min(1.0),
@@ -628,7 +619,7 @@ impl BodiesSnapshot {
                 path,
             });
         }
-        BodiesSnapshot { actors, hidden: Vec::new(), ground: st.ground.clone() }
+        BodiesSnapshot { actors, hidden: Vec::new() }
     }
 
     /// The bodies of a running battle: its records' character objects in use with no hide bit (+0x180: the
@@ -670,8 +661,6 @@ impl BodiesSnapshot {
                 draw_offset: [0.0; 3],
                 pose: Some(body.player.pose()),
                 scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
-                event_motion: false,
-                shade_from_ground: false,
                 shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
                     .map(|(own, set)| ch.f32(own) * ch.f32(set)),
@@ -692,7 +681,7 @@ impl BodiesSnapshot {
                 path,
             });
         }
-        BodiesSnapshot { actors, hidden: Vec::new(), ground: None }
+        BodiesSnapshot { actors, hidden: Vec::new() }
     }
 
     /// The bodies handed over the step before (`before`) and not shown in this one that are still in use with the

@@ -21,7 +21,6 @@ pub mod blitz_shot;
 pub mod cam_natives;
 pub mod chr_cache;
 pub mod chr_light;
-pub mod collision;
 pub mod effects;
 pub mod face;
 pub mod field_engine;
@@ -57,8 +56,6 @@ pub mod water;
 pub mod wave;
 pub mod worker_bridge;
 pub mod worker_natives;
-
-use collision::Ground;
 
 /// A character's texture records as the PS2 engine keeps them (0x40 each at the character's +0x6ec): the image
 /// base to load (+0x38) and the one loaded (+0x3a), −1 for none. The remaster draws its own textures; this is
@@ -339,8 +336,6 @@ pub struct Actor {
     /// How lit the character is (its material colour is × shade × 0.85 + 0.15): the walk mesh's shade where it
     /// stands, or what native 5088 set while that is off.
     pub shade: Eased,
-    /// The shade follows the walk mesh (on for every character; native 5060 switches it).
-    pub shade_from_ground: bool,
     /// The character's colour and alpha (natives 5015 and 5033): its material colour and its shade colour; alpha 0
     /// hides it.
     pub color: [Eased; 4],
@@ -415,7 +410,6 @@ impl Default for Actor {
             level: 0,
             pitch: 0.0,
             shade: Eased::new(1.0),
-            shade_from_ground: true,
             color: [Eased::new(1.0); 4],
         }
     }
@@ -1154,7 +1148,6 @@ pub struct FieldState {
     pub input: Input,
     /// Worker the player controls.
     pub player: Option<usize>,
-    pub ground: Option<std::sync::Arc<Ground>>,
     /// The character engine's walk mesh (the map package's, page by page).
     pub walk_mesh: Option<walk_mesh::WalkMesh>,
     /// The walk-mesh shade switch (DAT_013034b8): set from each walk mesh loaded, kept when a map has none.
@@ -1453,8 +1446,8 @@ pub struct FieldState {
     pub kinds: Vec<u8>,
     /// The event's entrance records (the save image says which one the party arrived by).
     pub entrances: Vec<aerugo_formats::script::Entrance>,
-    /// The player's step for next tick (from this tick's push), on the ground plane.
-    player_step: Option<[f32; 2]>,
+    /// The player's step for next tick (from this tick's push), on the ground plane, and the speed behind it.
+    player_step: Option<([f32; 2], f32)>,
 }
 
 impl FieldState {
@@ -1702,20 +1695,20 @@ impl FieldState {
             });
             let is_player = Some(i) == self.controlled;
             let a = &mut self.actors[i];
-            let (vx, vz) = if is_player && !scripted {
+            let (vx, vz, speed) = if is_player && !scripted {
                 match player_push {
-                    Some([dx, dz]) => {
+                    Some(([dx, dz], speed)) => {
                         a.yaw = dz.atan2(dx);
-                        (dx, dz)
+                        (dx, dz, speed)
                     }
-                    None => (0.0, 0.0),
+                    None => (0.0, 0.0, 0.0),
                 }
             } else if a.engine_speed == 0.0 {
-                (0.0, 0.0)
+                (0.0, 0.0, 0.0)
             } else {
                 let v = (f64::from(a.engine_speed) * 0.05 * 30.0 * f64::from(FRAME_TIME)) as f32;
                 let h = f64::from(a.move_heading);
-                ((h.cos() as f32) * v, (h.sin() as f32) * v)
+                ((h.cos() as f32) * v, (h.sin() as f32) * v, a.engine_speed)
             };
             let rise = if is_player && !scripted { 0.0 } else { a.chr_rise };
             let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) else {
@@ -1730,9 +1723,9 @@ impl FieldState {
                 let v = ch.u32(crate::chr::POS + k * 4);
                 ch.set_u32(crate::chr::PREV + k * 4, v);
             }
-            // The body record takes what the actor holds for it: speed (+0x154), facing (+0x158, Ch_SetRot),
-            // heading of travel (+0x168, Ch_SetDirF).
-            ch.set_f32(crate::chr::SPEED, a.engine_speed);
+            // The body record takes what the actor holds for it: speed (+0x154; the player's from its push,
+            // Sg_ControlPlayer), facing (+0x158, Ch_SetRot), heading of travel (+0x168, Ch_SetDirF).
+            ch.set_f32(crate::chr::SPEED, speed);
             ch.set_f32(crate::chr::FACING, a.yaw);
             ch.set_f32(crate::chr::HEADING, a.move_heading);
             ch.set_f32(0x4c, vx);
@@ -1758,6 +1751,9 @@ impl FieldState {
                 crate::chr::height_step(ch, level, top);
                 // The moving draw values (transparency, shade, …), as for every body (833281).
                 crate::battle::bodies::step_values(ch);
+                // Ch_CalcMiddle_Batch (833530): flag 0x200 marks the body the player controls (Sg_GetPlayer); next
+                // frame's collision pass bumps what it walks into.
+                ch.set_flag(9, Some(i) == self.controlled);
             }
             self.actors[i].pos = ch.pos();
         }
@@ -1774,7 +1770,7 @@ impl FieldState {
             let vector = self.control.vector;
             let heading = self.sg.frame(cam, self.user_control, self.control.pushing(), vector, self.map_id);
             if let (Some(push), Some(h)) = (push.filter(|_| self.user_control), heading) {
-                self.player_step = Some([h.cos() * push.step, h.sin() * push.step]);
+                self.player_step = Some(([h.cos() * push.step, h.sin() * push.step], push.speed));
             }
         }
         self.engine_motions(player_speed);
@@ -3264,8 +3260,9 @@ impl FieldState {
         }
     }
 
-    /// Kind 1 loads the first page's walk mesh (and sets the background's scene and the guide map's model), kind 2 the second page's
-    ///; the kind is cleared.
+    /// The event step's page switch (872bd0): kind 1 loads the first page's walk mesh (90a6f0, which also sets the
+    /// background's scene and the guide map's model), kind 2 the second page's (90a4a0); the kind is cleared, the
+    /// pages stay.
     pub fn apply_page_switch(&mut self) {
         let (kind, a, b) = self.page_switch;
         let page = match kind {
@@ -3273,18 +3270,24 @@ impl FieldState {
             2 if b >= 0 => Some(b),
             _ => None,
         };
-        if let (Some(p), Some(d)) = (page, &self.map_package)
-            && let Some(g) = Ground::from_walk_mesh_page(d, p as usize)
-        {
-            self.ground = Some(std::sync::Arc::new(g));
-            self.walk_mesh = walk_mesh::WalkMesh::from_map_package(d, p as usize);
-            self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
-            self.forget_triangles();
+        if let Some(p) = page {
+            self.walk_mesh_page(p);
             if kind == 1 {
                 guide_map::set_scene(self, p as usize);
             }
         }
         self.page_switch.0 = 0;
+    }
+
+    /// The walk mesh of page `page` of the loaded map package (90a4a0: its section page + 2, through 844bc0: the
+    /// shade switch by its version, then Sg_IdSetPtr); a page the package lacks leaves the mesh as it is.
+    fn walk_mesh_page(&mut self, page: i8) {
+        let mesh = usize::try_from(page).ok().zip(self.map_package.as_deref());
+        if let Some(m) = mesh.and_then(|(p, d)| walk_mesh::WalkMesh::from_map_package(d, p)) {
+            self.walk_mesh_shade = m.shade;
+            self.walk_mesh = Some(m);
+            self.forget_triangles();
+        }
     }
 }
 
@@ -3496,12 +3499,12 @@ fn body_pass(
             let bottom = if ch.f32(0x51c) == 0.0 { ch.f32(0x6a8) } else { ch.f32(0x10) - ch.f32(0x51c) };
             ch.set_f32(0x520, bottom);
         }
-        // By depth (selection, the first of equals stays).
+        // By depth (83eb30: selection, the last of equals goes first).
         for a in 0..list.len() {
             let mut m = a;
             for b in a..list.len() {
                 let z = |k: usize| chrs[list[k]].as_ref().map_or(0.0, |c| c.f32(0x14));
-                if z(b) < z(m) {
+                if z(b) <= z(m) {
                     m = b;
                 }
             }
@@ -5733,9 +5736,9 @@ impl Event {
         g[..n].copy_from_slice(&save.image[..n]);
         self.tick = save.ticks;
         if let (Some(p), Some(pos)) = (self.state.player, save.position)
-            && let Some(a) = self.state.actors.get_mut(p)
+            && p < self.state.actors.len()
         {
-            a.pos = pos;
+            self.state.place_body(p, pos);
         }
     }
 
@@ -5800,8 +5803,6 @@ pub struct FieldMap {
     texture_animations: Option<texture_animation::TextureAnimations>,
     layer_animations: Option<texture_animation::TextureAnimations>,
     id: u32,
-    ground: Option<std::sync::Arc<Ground>>,
-    walk_mesh: Option<walk_mesh::WalkMesh>,
     fog: Option<MapFog>,
     ps_fog: fog::PsFog,
     effects: map_fx::MapEffects,
@@ -6273,12 +6274,12 @@ impl FieldState {
         self.map_set_up = package.is_some();
         self.texture_animations = model.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
         self.layer_animations = layers.and_then(|m| texture_animation::TextureAnimations::load(vfs, m));
+        // 9093b0: the old map's walk mesh goes first (Sg_IdSetPtr(0)), the new one's first page comes once the
+        // package is in (86dca0 always asks for page 0); a package without one leaves the bodies without a mesh.
+        self.walk_mesh = None;
+        self.forget_triangles();
         let Some((d, path)) = package else { return };
         self.map_id = map_id(&path);
-        self.ground = Ground::from_walk_mesh(&d).map(std::sync::Arc::new);
-        self.walk_mesh = walk_mesh::WalkMesh::from_map_package(&d, 0);
-        self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
-        self.forget_triangles();
         self.map_fog = MapFog::from_map_package(&d);
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
@@ -6293,6 +6294,7 @@ impl FieldState {
             self.keyframes.setup(m, self.map_clock);
         }
         self.map_package = Some(d.into());
+        self.walk_mesh_page(0);
     }
 
     /// The loaded map put aside while a battle is fought on its own.
@@ -6306,8 +6308,6 @@ impl FieldState {
             texture_animations: self.texture_animations.take(),
             layer_animations: self.layer_animations.take(),
             id: self.map_id,
-            ground: self.ground.take(),
-            walk_mesh: self.walk_mesh.take(),
             fog: self.map_fog.take(),
             ps_fog: self.ps_fog,
             effects: std::mem::take(&mut self.map_effects),
@@ -6329,10 +6329,8 @@ impl FieldState {
         self.texture_animations = m.texture_animations;
         self.layer_animations = m.layer_animations;
         self.map_id = m.id;
-        self.ground = m.ground;
-        self.walk_mesh = m.walk_mesh;
-        // The original reads the field's map again after a battle on its own map (Sg_MapInit sets the switch).
-        self.walk_mesh_shade = self.walk_mesh.as_ref().map_or(self.walk_mesh_shade, |m| m.shade);
+        // (Its walk mesh comes from the package again: map_after_battle.)
+        self.walk_mesh = None;
         self.map_fog = m.fog;
         self.ps_fog = m.ps_fog;
         self.map_effects = m.effects;
@@ -6348,18 +6346,27 @@ impl FieldState {
 
     /// The map as it was before the battle (AtelEventSetupGuideMap2: yiPopRenderState, AtelSetMapIdPage,
     /// pppFpLoadStat, yiSetDrawMask). When the battle had its own map the original reads the field's again and
-    /// then does this; here it was put aside. AtelSetMapIdPage (873e60) asks for the walk mesh page of the map
-    /// the save image names (TkGetNowEventJumpMapNo: its word +8), so a page the battle's scripts switched to
-    /// (0189: Luca's stadium floor, page 7) gives way to the field's again.
+    /// then does this; here it was put aside. On the field's map AtelSetMapIdPage (873e60) asks for the walk mesh
+    /// page the save image names (TkGetNowEventJumpMapNo: its word +8), so a page the battle's scripts switched to
+    /// (0189: Luca's stadium floor, page 7) gives way to the field's again. A map read again takes that page at
+    /// its load (861650's yiFieldObjReadNB, 9097c0), then the pages last switched to, as they are
+    /// (AtelRecoverPreBgPage 873cc0: 8006's, then 0189's).
     fn map_after_battle(&mut self, save: &[u8]) {
-        if let Some(&page) = save.get(8) {
-            self.page_switch.0 = 2;
-            self.page_switch.2 = page as i8;
-        }
-        let Some(mut kept) = self.map_before_battle.take() else { return };
+        let page = save.get(8).map_or(0, |&b| b as i8);
+        let Some(mut kept) = self.map_before_battle.take() else {
+            (self.page_switch.0, self.page_switch.2) = (2, page);
+            return;
+        };
         guide_map::battle_map_back(self, kept.map.as_ref().map(|m| m.package.as_deref()));
+        if kept.map.is_none() {
+            (self.page_switch.0, self.page_switch.2) = (2, page);
+        }
         if let Some(map) = kept.map.take() {
             self.put_map(*map);
+            self.walk_mesh_page(page);
+            let (_, with_guide, alone) = self.page_switch;
+            self.walk_mesh_page(with_guide);
+            self.walk_mesh_page(alone);
             // (The battle's map unloaded, the field's set up again: MAPREG 861650's yiFieldObjReadNB unloads
             // the battle's (the lighting's reset); loadPhyreFieldMap then at its step 3 after a scripted
             // battle, at CHRREG's end (861850) after a random one (872a00: the control's +3 & 3 == 1); the
@@ -6625,7 +6632,6 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
                     ch.set_f32(0x84, 0.0);
                 }
                 ch.set_u32(crate::chr::FLAGS, f & !0x40000 | (v ^ 1) << 18);
-                g.actor(w).shade_from_ground = v == 0;
             }
             Value::Int(0)
         }),
@@ -6637,7 +6643,6 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             let w = c.worker;
             if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut) {
                 ch.set_u32(crate::chr::FLAGS, ch.u32(crate::chr::FLAGS) & !0x40000 | v << 18);
-                g.actor(w).shade_from_ground = v != 0;
             }
             Value::Int(0)
         }),
@@ -8946,6 +8951,77 @@ mod tests {
     }
 
     use super::*;
+
+    /// A state with a worker of kind 1 for each body, at (x, z).
+    fn bodies(places: &[[f32; 2]]) -> FieldState {
+        let mut g = FieldState::default();
+        g.setup_workers(&vec![1; places.len()]);
+        for (w, [x, z]) in places.iter().enumerate() {
+            let mut ch = crate::chr::Chr::allocate(w as u16 + 1, crate::chr::Block::default());
+            ch.set_f32(0x4e4, 4.0);
+            ch.set_pos([*x, 0.0, *z]);
+            g.chrs.push(Some(ch));
+            let a = g.actor(w);
+            a.model = Some(w as u16 + 1);
+            a.pos = [*x, 0.0, *z];
+        }
+        g
+    }
+
+    /// The body the player walks is marked (833530), and what it walks into is bumped once, until they part; a
+    /// body walking into the player bumps nothing (83d3b0).
+    #[test]
+    fn the_player_bumps_what_it_walks_into() {
+        let mut g = bodies(&[[0.0, 0.0], [9.0, 0.0]]);
+        let mut bumps = |g: &mut FieldState, walk: bool, other: f32| {
+            g.player_step = walk.then_some(([1.9, 0.0], 38.0));
+            g.actor(1).engine_speed = other;
+            g.actor(1).move_heading = std::f32::consts::PI;
+            g.update();
+            std::mem::take(&mut g.bump_signals)
+        };
+        // Not controlled: the other walks into it, and no one is bumped.
+        assert_eq!(bumps(&mut g, false, 38.0), [0usize; 0]);
+        g.controlled = Some(0);
+        // Controlled and standing still.
+        assert_eq!(bumps(&mut g, false, 38.0), [0usize; 0]);
+        assert_eq!(g.chrs[0].as_ref().unwrap().u32(crate::chr::FLAGS) & 0x200, 0x200);
+        assert_eq!(bumps(&mut g, true, 0.0), [1]);
+        assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0], "still touching");
+        g.actor(1).pos[0] += 50.0;
+        assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0]);
+        g.actor(1).pos[0] = g.actor(0).pos[0] + 8.0;
+        assert_eq!(bumps(&mut g, true, 0.0), [1], "parted and met again");
+    }
+
+    /// 0012 places a worker at height 0 and its body at the height it has; both placements ask for the triangle
+    /// again.
+    #[test]
+    fn a_flat_placement_keeps_the_bodys_height() {
+        use aerugo_script::asm::{Op, WorkerSrc, assemble};
+        let w = WorkerSrc {
+            kind: 1,
+            entries: vec![vec![
+                Op(0x2E, Some(30)),
+                Op(0x2E, Some(40)),
+                Op(0x58, Some(0x0012)),
+                Op(0x3C, None),
+            ]],
+            ..Default::default()
+        };
+        let mut vm = Vm::new(Arc::new(Script::parse(&assemble(&[w])).unwrap()));
+        let mut natives = Natives::new(Game::Ffx);
+        register(&mut natives);
+        let mut g = bodies(&[[0.0, 0.0]]);
+        g.workers.list[0].set_u8(crate::workers::BIND, 1);
+        g.workers.list[0].set_u32(crate::workers::CHR, 1);
+        g.place_body(0, [1.0, -20.0, 2.0]);
+        g.chrs[0].as_mut().unwrap().set_u16(0x824, 7);
+        vm.frame(&mut natives.host(&mut g));
+        let ch = g.chrs[0].as_ref().unwrap();
+        assert_eq!((ch.pos(), ch.u16(0x824)), ([30.0, -20.0, 40.0], 0xffff));
+        assert_eq!(g.actors[0].pos, [30.0, -20.0, 40.0]);
+    }
 
     #[test]
     fn a_movie_plays_one_frame_a_tick_and_its_wait_ends_with_it() {
