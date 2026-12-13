@@ -390,7 +390,7 @@ pub(super) const VOICE_PAN: u8 = 0x3f;
 
 /// The music a battle plays unless its return mode keeps the event's, and the results screen's fanfare.
 const BATTLE_MUSIC: i32 = 0x10;
-const FANFARE: i32 = 0x8a;
+pub(super) const FANFARE: i32 = 0x8a;
 
 /// SndPushFootStatus, SndClearFootStatus: the event's steps are silent in a battle.
 pub(super) fn foot_status_kept(g: &mut FieldState) {

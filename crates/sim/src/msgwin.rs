@@ -267,12 +267,41 @@ impl AlBhed<'_> {
     }
 }
 
+/// Where a text's macros' texts and its number entries' digits lie in its bytes: the measures go through them on
+/// their own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Places<'a> {
+    pub macros: &'a [std::ops::Range<usize>],
+    pub numbers: &'a [std::ops::Range<usize>],
+}
+
+impl Places<'_> {
+    const NONE: Places<'static> = Places { macros: &[], numbers: &[] };
+}
+
+/// 8b6a30: a macro's text measured: its glyphs and {07:e1–ef} steps.
+fn macro_width(bytes: &[u8], font: &Ftc, m: &Metrics, kind: TextKind, wide: f32) -> f32 {
+    let (mut w, mut i) = (0.0, 0);
+    while i < bytes.len() {
+        w += match (bytes[i], bytes.get(i + 1)) {
+            (0x07, Some(&p @ 0xe1..0xf0)) => f32::from(p - 0xe0),
+            _ => glyph(&bytes[i..])
+                .map_or(0.0, |(index, _)| m.advance(font.width(index).unwrap_or(0.0), kind.scale()) * wide),
+        };
+        i += step(&bytes[i..]).max(1);
+    }
+    w
+}
+
 /// _TOGetMessageWH (8b9650) over `bytes` (their end reads as the text's end): the widest line, the height (16 a
 /// line, the tallest page, plus 2) and the offset past where it stopped. `stop` is the flags' low nibble: 0 runs
 /// to the end, 3 stops past the first line break (03), any other stops at the first page break. Size type 3 lines
 /// are 5 wider once they have something ({0e:40} turns that on, {0e:41} adds the 5 and turns it off); a button
 /// is its width and 1 (1.5 at the full sizes). `wide`: frame type 1's glyph scale (the WH sets DAT_018663ec for
-/// such windows and clears it when it returns).
+/// such windows and clears it when it returns). `places` (its texts from the offset on): a macro's text is measured on
+/// its own, and a number's digits by a WH of their own (its line's 5 with it), after which the rest goes without the
+/// wide scale.
+#[allow(clippy::too_many_arguments)]
 fn message_wh(
     bytes: &[u8],
     font: &Ftc,
@@ -281,12 +310,29 @@ fn message_wh(
     wide: f32,
     stop: u16,
     al_bhed: Option<(&AlBhed<'_>, usize)>,
+    places: (Places<'_>, usize),
 ) -> (f32, i32, usize) {
+    let (all, mut wide) = (wide, wide);
     let mut wider = kind.size_type == 3;
     let (mut widest, mut line, mut tallest, mut height) = (0f32, 0f32, 0i32, LINE as i32);
     let mut i = 0;
     loop {
         let b = bytes.get(i).copied().unwrap_or(0);
+        let here = |list: &[std::ops::Range<usize>]| {
+            let r = list.iter().find(|r| r.start == places.1 + i && !r.is_empty())?;
+            Some((r.end - places.1).min(bytes.len()))
+        };
+        if let Some(end) = here(places.0.numbers) {
+            line += message_wh(&bytes[i..end], font, m, kind, all, 0, None, (Places::NONE, 0)).0;
+            wide = 1.0;
+            i = end;
+            continue;
+        }
+        if let Some(end) = here(places.0.macros).filter(|&end| bytes[i..end].iter().all(|&b| b > 3)) {
+            line += macro_width(&bytes[i..end], font, m, kind, wide);
+            i = end;
+            continue;
+        }
         match b {
             0..=3 => {
                 if wider && line > 0.0 {
@@ -351,7 +397,7 @@ fn message_wh(
 /// scale off: DAT_018663ec is cleared while the battle menu draws, [133c948]): the widest line.
 pub(crate) fn plain_width(bytes: &[u8], font: &Ftc, m: &Metrics) -> f32 {
     let kind = TextKind { text_type: 0, size_type: 0, full_scale: 1.0 };
-    message_wh(bytes, font, m, kind, 1.0, 0, None).0
+    message_wh(bytes, font, m, kind, 1.0, 0, None, (Places::NONE, 0)).0
 }
 
 /// Frame type 1's glyph scale in the measures.
@@ -368,8 +414,10 @@ pub fn measure(
     kind: TextKind,
     frame_type: usize,
     al_bhed: Option<&AlBhed<'_>>,
+    places: Places<'_>,
 ) -> (i32, i32) {
-    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 0, al_bhed.map(|a| (a, 0)));
+    let (w, h, _) =
+        message_wh(bytes, font, m, kind, wide_of(m, frame_type), 0, al_bhed.map(|a| (a, 0)), (places, 0));
     (w as i32, h)
 }
 
@@ -381,8 +429,10 @@ pub fn measure_page(
     kind: TextKind,
     frame_type: usize,
     al_bhed: Option<&AlBhed<'_>>,
+    places: Places<'_>,
 ) -> (i32, i32) {
-    let (w, h, _) = message_wh(bytes, font, m, kind, wide_of(m, frame_type), 1, al_bhed.map(|a| (a, 0)));
+    let (w, h, _) =
+        message_wh(bytes, font, m, kind, wide_of(m, frame_type), 1, al_bhed.map(|a| (a, 0)), (places, 0));
     (w as i32, h)
 }
 
@@ -502,18 +552,21 @@ pub fn measure_dialogue(
     frame_type: usize,
     d: &Dialogue<'_>,
     al_bhed: Option<&AlBhed<'_>>,
+    places: Places<'_>,
 ) -> (i32, i32) {
     let wide = wide_of(m, frame_type);
     let (mut w, mut h, mut at) = (0i32, 0i32, 0usize);
     loop {
-        let (name, _, next) = message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)));
+        let (name, _, next) =
+            message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)), (places, at));
         at += next;
         let lead = if d.names {
             (if name > 0.0 { name + d.separator_width(font, m, kind) } else { name }) as i32
         } else {
             0
         };
-        let (text, text_h, next) = message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)));
+        let (text, text_h, next) =
+            message_wh(&bytes[at..], font, m, kind, wide, 3, al_bhed.map(|a| (a, at)), (places, at));
         at += next;
         let sum = f64::from(text) + f64::from(lead);
         if f64::from(w) < sum {
@@ -536,10 +589,12 @@ pub fn measure_dialogue_page(
     frame_type: usize,
     d: &Dialogue<'_>,
     al_bhed: Option<&AlBhed<'_>>,
+    places: Places<'_>,
 ) -> (i32, i32) {
     let wide = wide_of(m, frame_type);
-    let (name, _, next) = message_wh(bytes, font, m, kind, wide, 3, al_bhed.map(|a| (a, 0)));
-    let (text, h, _) = message_wh(&bytes[next..], font, m, kind, wide, 3, al_bhed.map(|a| (a, next)));
+    let (name, _, next) = message_wh(bytes, font, m, kind, wide, 3, al_bhed.map(|a| (a, 0)), (places, 0));
+    let (text, h, _) =
+        message_wh(&bytes[next..], font, m, kind, wide, 3, al_bhed.map(|a| (a, next)), (places, next));
     if !d.names {
         return (text as i32, h);
     }
@@ -714,6 +769,103 @@ pub fn place_title_choice(p: &mut Placement, spanish: bool) {
 /// How much further down each choice of the title stands than its line.
 const TITLE_CHOICE_STEP: f32 = 21.5;
 
+/// A marker's record (+0x3c / +0x3e + 8k), in whole units: x from the text's left, y its line's bottom (16 a line,
+/// whatever the text's line step).
+pub type Record = (i16, i16);
+
+/// 8b65e0: a button's width in the layout: by its code, and twice the full-size scale, whole units.
+fn layout_button(code: u8, full_scale: f32) -> f32 {
+    let w = match code {
+        0x30..=0x33 => 18.0,
+        0x34..=0x37 => 20.0,
+        0x38 | 0x39 => 42.0,
+        0x40..=0x4f => 14.0,
+        0x60 => 55.0,
+        _ => 0.0,
+    };
+    (w + f64::from(full_scale) * 2.0).trunc() as f32
+}
+
+/// 8b9a60 (and 8b8880 for a number): the records of a page whose text is `width` wide, in the window's text size: a
+/// choice {10:30+k} sets record k, a number the records of its digits from 0 on.
+/// Glyphs take their plain widths, the measures of lines and digits those of the window's frame type.
+pub fn records(
+    page: &crate::field::msg_to::Layout,
+    font: &Ftc,
+    m: &Metrics,
+    kind: TextKind,
+    frame_type: usize,
+    width: f32,
+    al_bhed: Option<&AlBhed<'_>>,
+) -> Vec<Record> {
+    let mut out: Vec<Record> = Vec::new();
+    let mut set = |k: usize, at: Record| {
+        if out.len() <= k {
+            out.resize(k + 1, (0, 0));
+        }
+        out[k] = at;
+    };
+    let wide = wide_of(m, frame_type);
+    let al_bhed = al_bhed.map(|a| AlBhed { macros: &page.macros, ..*a });
+    let digits: Vec<_> = page.numbers.iter().map(|(r, _)| r.clone()).collect();
+    let places = Places { macros: &page.macros, numbers: &digits };
+    let rest_of_line = |from: usize| {
+        let from = from.min(page.bytes.len());
+        message_wh(
+            &page.bytes[from..],
+            font,
+            m,
+            kind,
+            wide,
+            3,
+            al_bhed.as_ref().map(|a| (a, from)),
+            (places, from),
+        )
+        .0
+    };
+    let centred = |from: usize| (f64::from(width - rest_of_line(from)) * 0.5) as f32;
+    let glyph_width = |bytes: &[u8]| {
+        glyph(bytes).map_or(0.0, |(index, _)| m.advance(font.width(index).unwrap_or(0.0), kind.scale()))
+    };
+    let (mut x, mut line, mut i) = (0f32, 0x10i16, 0);
+    while let Some(&b) = page.bytes.get(i) {
+        let arg = page.bytes.get(i + 1).copied().unwrap_or(0);
+        if let Some((digits, count)) = page.numbers.iter().find(|(r, _)| r.start == i && !r.is_empty()) {
+            let w =
+                message_wh(&page.bytes[digits.clone()], font, m, kind, wide, 0, None, (Places::NONE, 0)).0;
+            let (left, each) = (x as i32, w as i32 / i32::from(*count).max(1));
+            for k in 0..i32::from(*count) {
+                set(k as usize, ((left + k * each) as i16, line));
+            }
+            x += w;
+            i = digits.end;
+            continue;
+        }
+        if let Some(text) = page.macros.iter().find(|r| r.start == i && !r.is_empty()) {
+            x += macro_width(&page.bytes[text.clone()], font, m, kind, 1.0);
+            i = text.end;
+            continue;
+        }
+        match (b, arg) {
+            (0..=3, _) => {
+                x = if page.centred { centred(i + 1) } else { 0.0 };
+                line = if b == 3 { line + 0x10 } else { 0x10 };
+            }
+            (0x07, 0x31 | 0x38) => x = centred(i + 2),
+            (0x07, 0x40..0xc0) => x = f32::from(arg) * 4.0 - 256.0,
+            (0x07, 0xe1..0xf0) => x += f32::from(arg - 0xe0),
+            (0x0b, _) => x += layout_button(arg, kind.full_scale),
+            (0x10, 0x30..0x50) => set(usize::from(arg - 0x30), (x as i16, line)),
+            _ => {
+                let shown = al_bhed.as_ref().map(|a| a.glyph(&page.bytes[i..]).0).filter(|_| b >= 0x2c);
+                x += glyph_width(shown.as_deref().unwrap_or(&page.bytes[i..]));
+            }
+        }
+        i += step(&page.bytes[i..]).max(1);
+    }
+    out
+}
+
 /// What a window draws this frame.
 #[derive(Debug)]
 pub struct WindowDraw<'a> {
@@ -737,8 +889,10 @@ pub struct WindowDraw<'a> {
     pub dialogue: Option<Dialogue<'a>>,
     /// An Al Bhed text's letters (its macros' places in `bytes`).
     pub al_bhed: Option<AlBhed<'a>>,
-    /// The number entry's digit box (its digits' place in `bytes`), while the entry runs.
+    /// The number entry's digit box, while the entry runs.
     pub number: Option<crate::field::msg_to::NumberCursor>,
+    /// The page's marker records ([`records`]).
+    pub records: Vec<Record>,
 }
 
 /// One glyph of a window's text at the pen (`x`, `y`): its shadow (full sizes: an outline of ten) and its face, in
@@ -800,28 +954,30 @@ pub fn draw(
     let [tx, ty, _, _] = w.placement.text;
     let wide = if w.frame_type == 1 { m.widescreen_scale() } else { 1.0 };
     // The number entry's box goes under the text (TODrawMessage 8b5dc0 draws it first; 8b5fb0): at the digits'
-    // place (the record's +0x3c / +0x3e, whole units) past the digits before the picked one, as wide as the
-    // picked one (both measured at text size 0), 14 high, its bottom 1 above the line's.
+    // first record past the digits before the picked one, as wide as the picked one (both measured at text size 0), 14
+    // high, its bottom 1 above the line's.
     if let Some(n) = &w.number
-        && let (_, Some((px, py))) = draw_text(&mut Canvas::new(), font, m, w, language_jp, icons)
+        && let Some(&(rx, ry)) = w.records.first()
     {
         let size0 = TextKind { text_type: 0, size_type: 0, full_scale: 1.0 };
-        let width =
-            |k: usize| message_wh(&n.digits[..k.min(n.digits.len())], font, m, size0, wide, 0, None).0;
+        let width = |k: usize| {
+            message_wh(&n.digits[..k.min(n.digits.len())], font, m, size0, wide, 0, None, (Places::NONE, 0)).0
+        };
         let (before, through) = (width(n.cursor), width(n.cursor + 1));
-        let (x, y) = (px.trunc() + tx + before, py + ty);
+        let (x, y) = (f32::from(rx) + tx + before, f32::from(ry) + ty);
         c.column_box([x, y - 15.0, through - before, 14.0], 0x8000_8080, 0x8000_8080);
     }
-    let (mut choices, _) = draw_text(c, font, m, w, language_jp, icons);
+    draw_text(c, font, m, w, language_jp, icons);
     c.finish();
-    if w.title_choice {
-        for (k, at) in choices.iter_mut().enumerate() {
-            *at = (0.0, (at.1 + k as f32 * TITLE_CHOICE_STEP).trunc());
-        }
-    }
     if let Some(k) = w.choice
-        && let Some(&(cx, cy)) = choices.get(k)
+        && let Some(&(cx, cy)) = w.records.get(k)
     {
+        // (The title's: at the text's left, each further down than its line.)
+        let (cx, cy) = if w.title_choice {
+            (0.0, (f32::from(cy) + k as f32 * TITLE_CHOICE_STEP).trunc())
+        } else {
+            (f32::from(cx), f32::from(cy))
+        };
         let (x, y) = (tx + cx, ty + cy - 2.0 - 12.0);
         let x = x - hd_to_ps2_x(68.0) + 3.0 * (w.time * 8.0).cos();
         let y = y - hd_to_ps2_y(5.0);
@@ -839,9 +995,7 @@ pub fn draw(
     }
 }
 
-/// The window's text drawn at its pen: the choices' places ({10:30+k}: x from the text's left, y its line's
-/// bottom) and the number entry's digits' place (the same way).
-#[allow(clippy::type_complexity)]
+/// The window's text drawn at its pen.
 fn draw_text(
     c: &mut Canvas,
     font: &Ftc,
@@ -849,11 +1003,10 @@ fn draw_text(
     w: &WindowDraw<'_>,
     language_jp: bool,
     icons: crate::button_icons::ButtonIcons,
-) -> (Vec<(f32, f32)>, Option<(f32, f32)>) {
+) {
     let [tx, ty, tw, _] = w.placement.text;
     let wide = if w.frame_type == 1 { m.widescreen_scale() } else { 1.0 };
     let scale = w.kind.scale();
-    let mut number_at = None;
     // The outline of full-size text: the glyph on the shadow pages at ten offsets.
     let outline_div = (m.width / 1920.0).max(1.0);
     const OUTLINE: [(f32, f32); 10] = [
@@ -874,7 +1027,6 @@ fn draw_text(
     let mut color = 0u8;
     // {07:38}: every line is centred.
     let mut centre_all = false;
-    let mut choices: Vec<(f32, f32)> = Vec::new();
     let mut drawn = 0;
     // The dialogue layouts (8dee00): the line (0 the speaker's) and where lines after it start; whether the
     // speaker's line has anything to count (+0x24, 8b8140 up to the first byte of 3 or less).
@@ -883,9 +1035,6 @@ fn draw_text(
     let mut i = 0;
     while i < w.bytes.len() {
         let b = w.bytes[i];
-        if w.number.as_ref().is_some_and(|n| n.at == i) {
-            number_at = Some((x - tx, y - ty + LINE));
-        }
         // A macro placed by line (not the speaker's line while names are off: 8dee00 skips those).
         if let Some(d) = w.dialogue
             && let Some(places) = d.macro_places
@@ -993,17 +1142,8 @@ fn draw_text(
                 }
                 None => log::error!("GAP: a button icon in a message window ({:02x?})", w.bytes.get(i + 1)),
             },
-            0x10 => {
-                if let Some(&p) = w.bytes.get(i + 1)
-                    && (0x30..0x50).contains(&p)
-                {
-                    let k = usize::from(p - 0x30);
-                    if choices.len() <= k {
-                        choices.resize(k + 1, (0.0, 0.0));
-                    }
-                    choices[k] = (x - tx, y - ty + LINE);
-                }
-            }
+            // (The markers' places are the layout's: [`records`].)
+            0x10 => {}
             _ => {
                 // An Al Bhed text (8dee00 / 8dea40 case 4): a dialogue's name line keeps its letters in colour 0;
                 // a macro's text keeps them, from its start in 0x56; other letters go through 906780, in 0x60 (in
@@ -1033,7 +1173,6 @@ fn draw_text(
         }
         i += step(&w.bytes[i..]).max(1);
     }
-    (choices, number_at)
 }
 
 #[cfg(test)]
@@ -1079,6 +1218,11 @@ mod tests {
         Ftc { slot: 4, image_w: 128, image_h: 234, widths: (0..230u32).map(|i| 28 + (i % 9) as u8).collect() }
     }
 
+    /// A page without macros.
+    fn page_of(text: &[u8]) -> crate::field::msg_to::Layout {
+        crate::field::msg_to::Layout { bytes: text.to_vec(), ..Default::default() }
+    }
+
     #[test]
     fn save_choice_layout() {
         // "Save" / "Cancel" as choices 0 and 1, shown at once.
@@ -1088,7 +1232,7 @@ mod tests {
         ];
         let f = font();
         let m = Metrics::new(1920, 1080);
-        let (w, h) = measure(&text, &f, &m, TextKind::from_flags(0), 0, None);
+        let (w, h) = measure(&text, &f, &m, TextKind::from_flags(0), 0, None, Places::NONE);
         assert_eq!(h, 34);
         let expect: f32 = [0x52u8, 0x70, 0x7d, 0x72, 0x74, 0x7b]
             .iter()
@@ -1118,6 +1262,7 @@ mod tests {
                 dialogue: None,
                 al_bhed: None,
                 number: None,
+                records: records(&page_of(&text), &f, &m, TextKind::from_flags(0), 0, p.text[2], None),
             },
             false,
             Default::default(),
@@ -1143,7 +1288,16 @@ mod tests {
         let p = place(&m, 3, 0, 100, 100, 40, 18);
         let [tx, ty, _, _] = p.text;
         let mut c = Canvas::new();
-        let number = crate::field::msg_to::NumberCursor { at: 0, digits: text.to_vec(), cursor: 1 };
+        let page = crate::field::msg_to::Layout {
+            bytes: text.to_vec(),
+            numbers: vec![(0..2, 2)],
+            macros: vec![0..2],
+            centred: false,
+        };
+        let records = records(&page, &f, &m, TextKind::from_flags(0), 3, 40.0, None);
+        let one = m.advance(f.width(1).unwrap(), GLYPH_SCALE) + m.advance(f.width(2).unwrap(), GLYPH_SCALE);
+        assert_eq!(records, [(0, 16), (one as i16 / 2, 16)]);
+        let number = crate::field::msg_to::NumberCursor { digits: text.to_vec(), cursor: 1 };
         draw(
             &mut c,
             &f,
@@ -1162,6 +1316,7 @@ mod tests {
                 dialogue: None,
                 al_bhed: None,
                 number: Some(number),
+                records,
             },
             false,
             Default::default(),
@@ -1220,7 +1375,7 @@ mod tests {
         let f = font();
         let m = Metrics::new(1920, 1080);
         let kind = TextKind::from_flags(0x2000);
-        let (w, h) = measure(&text, &f, &m, kind, 1, None);
+        let (w, h) = measure(&text, &f, &m, kind, 1, None, Places::NONE);
         let mut p = place(&m, 1, 2, 455, 199, w, h);
         place_title_choice(&mut p, false);
         assert_eq!(p.text[..2], [352.0, 210.0]);
@@ -1240,6 +1395,7 @@ mod tests {
                 dialogue: None,
                 al_bhed: None,
                 number: None,
+                records: records(&page_of(&text), &f, &m, kind, 1, p.text[2], None),
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             let q = c.draws.last().unwrap().quads[0];
@@ -1275,6 +1431,7 @@ mod tests {
                 dialogue: None,
                 al_bhed: None,
                 number: None,
+                records: Vec::new(),
             },
             false,
             Default::default(),
@@ -1292,8 +1449,8 @@ mod tests {
         let f = font();
         let m = Metrics::new(1920, 1080);
         let kind = TextKind::from_flags(0);
-        let (with, _) = measure(&text, &f, &m, kind, 3, None);
-        let (without, _) = measure(&[0x62, 0x62], &f, &m, kind, 3, None);
+        let (with, _) = measure(&text, &f, &m, kind, 3, None, Places::NONE);
+        let (without, _) = measure(&[0x62, 0x62], &f, &m, kind, 3, None, Places::NONE);
         assert_eq!(with - without, 10);
         let p = place(&m, 0, 0, 100, 100, with, 18);
         let mut c = Canvas::new();
@@ -1311,6 +1468,7 @@ mod tests {
             dialogue: None,
             al_bhed: None,
             number: None,
+            records: Vec::new(),
         };
         draw(&mut c, &f, &m, &window, false, Default::default());
         let keys: Vec<_> = c.draws.iter().filter(|d| d.image == Some(Image::KeyboardIcon)).collect();
@@ -1350,10 +1508,10 @@ mod tests {
             macro_places: None,
         };
         let sep = width(&[0x4a], 1.0);
-        let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d, None);
+        let (w, h) = measure_dialogue(&text, &f, &m, kind, 1, &d, None, Places::NONE);
         let expect = (width(&words, wide) as f64 + f64::from((width(&name, wide) + sep) as i32)) as i32;
         assert_eq!((w, h), (expect, 18));
-        let (pw, ph) = measure_dialogue_page(&text, &f, &m, kind, 1, &d, None);
+        let (pw, ph) = measure_dialogue_page(&text, &f, &m, kind, 1, &d, None, Places::NONE);
         assert_eq!((pw, ph), ((width(&words, wide) as i32 as f32 + width(&name, wide) + sep) as i32, 18));
         let p = place_page(&m, 1, 4, 256, 448, (w, h), (pw, ph));
         let draw_with = |d: Dialogue<'_>| {
@@ -1372,6 +1530,7 @@ mod tests {
                 dialogue: Some(d),
                 al_bhed: None,
                 number: None,
+                records: Vec::new(),
             };
             draw(&mut c, &f, &m, &window, false, Default::default());
             // The face pass's glyph quads: their left edges and tops.

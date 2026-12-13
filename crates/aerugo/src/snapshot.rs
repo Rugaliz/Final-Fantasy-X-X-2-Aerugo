@@ -96,7 +96,7 @@ pub struct WindowSnapshot {
     pub frame_state: i16,
     pub frame_t: i16,
     /// The text: on, left out of this frame's draw (a subtitle with subtitles off), the elements shown so far,
-    /// whether it has choices and the choice highlighted.
+    /// whether its markers are choices and the choice highlighted.
     pub text_on: bool,
     pub text_hidden: bool,
     pub shown: i32,
@@ -109,6 +109,9 @@ pub struct WindowSnapshot {
     /// Where the macros' texts lie in the page and in the whole message.
     pub page_macros: Vec<std::ops::Range<usize>>,
     pub whole_macros: Vec<std::ops::Range<usize>>,
+    /// Where the number entries' digits lie in them.
+    pub page_numbers: Vec<std::ops::Range<usize>>,
+    pub whole_numbers: Vec<std::ops::Range<usize>>,
     /// The text type (2 and 3: the dialogue layouts) and their speaker line: the name shows, the separator after
     /// it, an Al Bhed subtitle (flags 0x4000), the page is the name alone (its text is not drawn).
     pub text_type: u16,
@@ -121,6 +124,8 @@ pub struct WindowSnapshot {
     pub choice_lines: u8,
     /// The number entry's digit box while the entry runs (msg_to::number_cursor).
     pub number: Option<aerugo_sim::field::msg_to::NumberCursor>,
+    /// The page as its layout went through it (a text with markers).
+    pub layout: Option<aerugo_sim::field::msg_to::Layout>,
 }
 
 /// The 2D layer of a step: the pre-rendered background's scene and what its layers were told, the windows that
@@ -194,11 +199,14 @@ impl Layer2dSnapshot {
                     text_on: t.on,
                     text_hidden: t.hidden,
                     shown: t.shown,
-                    choices: t.choices,
+                    choices: t.choices && t.entry == aerugo_sim::field::msg_to::Entry::Choice,
                     highlighted: w.to.choice.highlighted,
-                    number: aerugo_sim::field::msg_to::number_cursor(st, image, i),
+                    number: aerugo_sim::field::msg_to::number_cursor(st, i),
+                    layout: w.to.layout.clone(),
                     page: page.as_ref().map(|p| p.0.clone()),
                     whole: whole.as_ref().map(|p| p.0.clone()),
+                    page_numbers: page.as_ref().map(|p| p.2.clone()).unwrap_or_default(),
+                    whole_numbers: whole.as_ref().map(|p| p.2.clone()).unwrap_or_default(),
                     page_macros: page.map(|p| p.1).unwrap_or_default(),
                     whole_macros: whole.map(|p| p.1).unwrap_or_default(),
                     text_type: t.kind,

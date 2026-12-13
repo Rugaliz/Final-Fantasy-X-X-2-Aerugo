@@ -1,7 +1,8 @@
 //! Drawing the results screen onto the 2D layer. Places are given in the remaster's 1920 × 1080 layout and drawn in
 //! the menu's 512 × 416 units.
 
-use super::{FULL, Place, Prize, ResultsView, RowView};
+use super::discard::{DiscardView, PieceView, ROWS};
+use super::{FULL, Place, Prize, ResultsView, RowView, Slide};
 use crate::menu_text::{MenuFont, colour, digits};
 use crate::ui2d::{Canvas, Image, hd_to_ps2_x as hx, hd_to_ps2_y as hy};
 
@@ -22,10 +23,16 @@ const GIL_END: [f32; 4] = [0.303_710_94, 0.884_765_6, 0.505_859_4, 0.918_945_3];
 /// The titles, in their image.
 mod title {
     pub const EQUIPMENT: usize = 6;
+    pub const ABILITIES: usize = 7;
     pub const POINTS: usize = 10;
     pub const ITEMS: usize = 11;
     pub const GIL: usize = 12;
+    pub const BAG: usize = 13;
+    pub const WON: usize = 14;
 }
+
+/// The icon of a piece its owner wears.
+const WORN_ICON: u8 = 0x31;
 
 /// The menus' easing: a part of the way falls by a tenth every 64th.
 fn ratio(v: i32) -> i32 {
@@ -39,6 +46,18 @@ fn ratio(v: i32) -> i32 {
 
 fn ratio_back(v: i32) -> i32 {
     ratio(FULL - v)
+}
+
+/// How far out a page is (8bc080 / 8bd940), in menu units.
+fn page_offset(page: Slide) -> f32 {
+    let way = if page.at == FULL {
+        0
+    } else if page.speed > 0 {
+        ratio_back(page.at)
+    } else {
+        (FULL - ratio(page.at)) * 5 / 4
+    };
+    (way * 0x200 / FULL) as f32
 }
 
 struct Draw<'a, 'b> {
@@ -60,7 +79,12 @@ pub fn draw(c: &mut Canvas, view: &ResultsView, font: MenuFont<'_>, time: f32) {
         d.title([590.0, 182.0], 0.0, title::POINTS, 155.0);
     }
     d.page();
-    d.button_line();
+    if let Some(v) = &view.discard {
+        d.discard(v);
+        d.discard_buttons(v);
+    } else {
+        d.button_line();
+    }
     d.text_box();
     d.help();
     d.c.black_margins();
@@ -185,14 +209,7 @@ impl Draw<'_, '_> {
         if page.at == 0 {
             return;
         }
-        let way = if page.at == FULL {
-            0
-        } else if page.speed > 0 {
-            ratio_back(page.at)
-        } else {
-            (FULL - ratio(page.at)) * 5 / 4
-        };
-        let offset = (way * 0x200 / FULL) as f32;
+        let offset = page_offset(page);
         let top = 270.0;
         self.title([210.0, top - 86.0], -offset, title::ITEMS, 155.0);
         for (i, p) in self.v.items.iter().enumerate() {
@@ -227,6 +244,162 @@ impl Draw<'_, '_> {
         self.f.text_shadowed(self.c, &p.name, [x + hx(240.0), y + hy(8.0)], colour::WHITE, 0.78);
     }
 
+    /// The window to make room (8bd940: the bag 8bd280, the ones won 8bd670, the slots 8bd020).
+    fn discard(&mut self, v: &DiscardView) {
+        let offset = page_offset(v.slide);
+        self.discard_bag(v, -offset);
+        self.discard_won(v, offset);
+        self.discard_slots(v, -offset);
+    }
+
+    /// A list's title over its first row, at the place its rows start (8f5f70 kind 2 and the title's words).
+    fn list_title(&mut self, x: f32, y: f32, n: usize) {
+        self.c.title_plate([x, y - hy(66.0), hx(740.0), hy(60.0)]);
+        let (u, v) = ((n / 9 * 170) as f32, (n % 9 * 14) as f32);
+        let uv = [u / 512.0, v / 128.0, (u + 170.0) / 512.0, (v + 14.0) / 128.0];
+        self.c.image_box(Image::Titles, hx(155.0) + x, y - hy(54.0), hx(430.0), hy(36.0), uv, PLAIN, PLAIN);
+    }
+
+    fn discard_bag(&mut self, v: &DiscardView, offset: f32) {
+        self.whole();
+        let (x, y) = (hx(210.0) + offset, hy(250.0));
+        self.list_title(x, y, title::BAG);
+        self.c.finish();
+        let clip = [x - 5.0, y, hx(740.0) + 10.0, hy(66.0) * 6.0 + hy(6.0)].map(f32::trunc);
+        self.c.set_scissor(clip[0], clip[1], clip[2], clip[3]);
+        let left = x.trunc();
+        let slide = v.scroll as f32 * hy(66.0) / 4096.0;
+        if v.top == v.next_top {
+            let mut at = y - hy(66.0);
+            for k in -1..=ROWS as i32 {
+                let row = (at.trunc() + slide).trunc();
+                self.bag_row(v, v.top + k, [left, row]);
+                at += hy(66.0);
+            }
+        } else {
+            // The page that goes stays where it is, the one that comes slides over it.
+            for (first, start) in [(v.top, y), (v.next_top, y + v.scroll as f32 * (hy(66.0) * 6.0) / 4096.0)]
+            {
+                let mut at = start;
+                for k in 0..ROWS as i32 {
+                    self.bag_row(v, first + k, [left, at.trunc()]);
+                    at += hy(66.0);
+                }
+            }
+        }
+        let on = if v.side == 0 { !v.picked || v.blink } else { v.picked };
+        if on {
+            self.hand((hx(180.0) + x).trunc(), (hy(66.0) * v.rows[0] as f32 + (y + 3.0)).trunc());
+        }
+        self.c.finish();
+        self.whole();
+        if offset == 0.0 {
+            let at = [hx(955.0), y, hx(10.0), hy(396.0)];
+            self.scroll_bar(at, v.top, ROWS as i32, v.bag.len() as i32);
+        }
+        self.c.finish();
+    }
+
+    /// 8be0d0: a row of the bag (nothing outside the list, or for an empty slot).
+    fn bag_row(&mut self, v: &DiscardView, n: i32, at: [f32; 2]) {
+        if let Some(Some(p)) = usize::try_from(n).ok().and_then(|n| v.bag.get(n)) {
+            self.piece(at, p);
+        }
+    }
+
+    fn discard_won(&mut self, v: &DiscardView, offset: f32) {
+        self.whole();
+        let (x, y) = (hx(970.0) + offset, hy(250.0));
+        self.list_title(x, y, title::WON);
+        self.c.finish();
+        let mut at = y;
+        for p in &v.won {
+            if let Some(p) = p {
+                self.piece([x, at], p);
+            }
+            at += hy(66.0);
+        }
+        let on = if v.side == 1 { !v.picked || v.blink } else { v.picked };
+        if on {
+            self.hand((hx(180.0) + x).trunc(), (hy(66.0) * v.rows[1] as f32 + (y + 3.0)).trunc());
+        }
+        self.c.finish();
+    }
+
+    fn discard_slots(&mut self, v: &DiscardView, offset: f32) {
+        self.whole();
+        self.title([210.0, 670.0], offset, title::ABILITIES, 155.0);
+        self.c.finish();
+        let x = hx(210.0) + offset;
+        let mut y = hy(736.0);
+        for slot in &v.slots {
+            self.c.strip_plate([x, y, hx(740.0), hy(60.0)]);
+            if let Some((icon, name)) = slot {
+                self.icon([hx(170.0) + x, y + hy(7.0)], *icon);
+                self.c.finish();
+                self.f.text_shadowed(self.c, name, [hx(236.0) + x, y + hy(10.0)], colour::WHITE, 0.78);
+            }
+            self.c.finish();
+            y += hy(66.0);
+        }
+    }
+
+    /// DrawCrossMenuIconWeaponName on a kind 5 plate.
+    fn piece(&mut self, at: [f32; 2], p: &PieceView) {
+        let [x, y] = at;
+        self.c.row_plate([x, y, hx(740.0), hy(60.0)], false);
+        self.icon([hx(180.0) + x, y + hy(7.0)], p.icon);
+        self.c.finish();
+        let colour = if p.grey { colour::GREY } else { colour::WHITE };
+        self.f.text_shadowed(self.c, &p.name, [hx(240.0) + x, y + hy(8.0)], colour, 0.78);
+        self.c.finish();
+        if p.worn {
+            self.icon([hx(180.0) + x, y + hy(7.0)], WORN_ICON);
+        }
+        self.c.finish();
+    }
+
+    /// An icon of the icon sheet.
+    fn icon(&mut self, at: [f32; 2], n: u8) {
+        let (u, v) = (f32::from(n % 0x11) * 15.0, f32::from(n / 0x11) * 18.0);
+        let uv = [u / 256.0, v / 128.0, (u + 15.0) / 256.0, (v + 18.0) / 128.0];
+        self.c.image_box(Image::Icon, at[0], at[1], hx(38.0), hy(46.0), uv, PLAIN, PLAIN);
+    }
+
+    /// TOBtlDrawInfoWin 0: the pointing hand.
+    fn hand(&mut self, x: f32, y: f32) {
+        let sway = (f64::from(self.time) * 8.0).cos() as f32 * 3.0;
+        let uv = [0.000_976_562_5, 0.634_765_6, 0.066_406_25, 0.678_710_94];
+        let at = [x + sway - hx(68.0), y - hy(5.0), hx(68.0), hy(45.0)];
+        self.c.image_box(Image::Battle, at[0], at[1], at[2], at[3], uv, PLAIN, PLAIN);
+    }
+
+    /// MsBattleCursorCalc: how far a list is scrolled.
+    fn scroll_bar(&mut self, at: [f32; 4], first: i32, rows: i32, total: i32) {
+        if rows >= total {
+            return;
+        }
+        let [x, y, w, h] = at;
+        let (bx, by) = (hx(1.0), hy(1.0));
+        let row = ((y + h - by) - (by + y)) / total as f32;
+        let top = row * first as f32 + (by + y);
+        let end = if total <= first + rows { y + h - by } else { row * rows as f32 + top };
+        self.c.column_box([x, y, w, h], 0x801a_1a1a, 0x801a_1a1a);
+        self.c.column_box([bx + x, top, (x + w - bx) - (bx + x), end - top], 0x80bb_a09f, 0x8097_6c6f);
+    }
+
+    /// 8b9f30 while the window is in: the two lines of what the buttons do, as wide as the wider.
+    fn discard_buttons(&mut self, v: &DiscardView) {
+        let w = v.buttons.iter().map(|t| self.f.width(t, 0.78)).fold(0.0, f32::max);
+        let width = if w <= hx(660.0) { hx(740.0) } else { hx(80.0) + w };
+        let x = hx(1806.0) - width;
+        for (text, y) in v.buttons.iter().zip([870.0, 925.0]) {
+            self.c.title_plate([x, hy(y), width, hy(48.0)]);
+            self.f.text(self.c, text, [(width - w) * 0.5 + x, hy(y + 2.0)], colour::WHITE, 0.78);
+        }
+        self.c.finish();
+    }
+
     /// What the buttons do, at the bottom right.
     fn button_line(&mut self) {
         let text = &self.v.button;
@@ -243,8 +416,10 @@ impl Draw<'_, '_> {
             return;
         }
         let text = &self.v.box_text;
-        let lines = text.split(|&b| b == 3).count() as f32;
-        let (w, h) = (self.f.width(text, 0.78), (16.0 * lines + 2.0) * 0.78);
+        // TOGetCrossMessageWH: the widest line, 16 a line.
+        let lines: Vec<&[u8]> = text.split(|&b| b == 3).collect();
+        let w = lines.iter().map(|line| self.f.width(line, 0.78)).fold(0.0, f32::max);
+        let h = (16.0 * lines.len() as f32 + 2.0) * 0.78;
         let (width, height) = ((w + 36.0).trunc(), (h + 10.0).trunc());
         let open = (self.v.box_open * width as i32 / FULL) as f32;
         let (x, y) = (((512.0 - open) * 0.5).trunc(), ((416.0 - height) * 0.5).trunc());

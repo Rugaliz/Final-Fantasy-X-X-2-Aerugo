@@ -642,18 +642,26 @@ const DIGIT_PLACES: [i32; 10] =
     [0x003b_3b3b, 1, 10, 100, 1000, 10000, 100_000, 1_000_000, 10_000_000, 100_000_000];
 
 impl NumberEntry {
-    /// The window opens on cursor `cursor` (and goes back to `start`) with `value`, for `digits` digits.
-    pub fn new(cursor: i32, start: i32, value: i32, digits: i8) -> Self {
-        let clamp = |v: i32| (v.clamp(0, 7) as i8).min(digits - 1);
+    /// 8af730: the window opens on cursor `cursor` (and goes back to `start`) with `value`; the page's layout gives
+    /// it its digits.
+    pub fn new(cursor: i32, start: i32, value: i32) -> Self {
+        let clamp = |v: i32| v.clamp(0, 7) as i8;
         NumberEntry {
             state: 0,
             cursor: clamp(cursor),
             start_cursor: clamp(start),
             first: 0,
-            digits,
+            digits: 0,
             value,
             start: value,
         }
+    }
+
+    /// 8b8880: the page's layout has come to the number's `digits`: not yet running, the cursors within them.
+    pub fn lay_out(&mut self, digits: i8) {
+        let within = |v: i8| if digits - 1 < v { digits - 1 } else { v.max(0) };
+        (self.state, self.first, self.digits) = (0, 0, digits);
+        (self.cursor, self.start_cursor) = (within(self.cursor), within(self.start_cursor));
     }
 
     /// One frame of input: `repeat` the pressed-with-repeat word, `pressed` the pressed word.
@@ -1139,8 +1147,6 @@ pub struct FieldState {
     pub stats: crate::stats::StatsState,
     /// What a new game's save image is made from (023d).
     pub new_game_tables: Option<Arc<crate::new_game::NewGameTables>>,
-    /// The battle results buffer 0217 resets (0x1b0 bytes).
-    pub battle_get: Vec<u8>,
     /// The Al Bhed primer word of the save as it was loaded (save +0x3d10 when the save was read), for
     /// the session to set; without it the save image's word now stands for it.
     pub primers_loaded: Option<i32>,
@@ -1428,7 +1434,10 @@ pub struct FieldState {
     pub battle_scripted: bool,
     pub battle_takes_music: bool,
     pub battle_sound_sets: bool,
-    /// What the last battle left for its results screen, and the screen while it is up.
+    /// The buttons held the frame before, as the menus read them.
+    pub menu_held_before: u16,
+    /// What the last battle left for its results screen (DAT 2310ea0: the treasures go through it too, and 0217
+    /// clears it), and the screen while it is up.
     pub battle_earned: Option<crate::results::Earned>,
     pub results: Option<Box<crate::results::Results>>,
     /// The event script's battle-return table: what a battle's end asks of the workers.
@@ -2800,12 +2809,12 @@ pub mod menu_mode {
     pub fn kind(mode: u32) -> u32 {
         mode & 0xFFFF_0000
     }
-    /// The results screen: kind 0x10000 starts module 0x11 alone with nothing of the mode's low half
-    /// (8aa780: TkBtlEndInit shows the battle's spoils kept); the battle's own (…0002) and the scripts' after a
-    /// scripted battle (…0100, …0900, …1100, …1900). (0x0001_0001, a full bag's, has no 0x4000_0000 and is the
-    /// same module's discarding, not ported: a GAP when it opens.)
+    /// A treasure's equipment does not fit the bag: the results module's window to make room, alone.
+    pub const FULL_BAG: u32 = 0x0001_0001;
+    /// The results module (0x11, 8aa780's kind 0x10000): the battle's own screen (…0002), the scripts' after a
+    /// scripted battle (…0100, …0900, …1100, …1900) and the full bag's.
     pub fn is_results(mode: u32) -> bool {
-        kind(mode) == kind(RESULTS)
+        kind(mode) & 0x3fff_ffff == 0x0001_0000
     }
     /// The menus 8aa780 starts as one module alone: the shops and the name entry.
     pub fn is_module_alone(mode: u32) -> bool {
@@ -3982,6 +3991,11 @@ impl Event {
         }
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
+        // The keyboard's Select and shoulder keys come as held alone: a menu takes their edges for their presses (the
+        // pad's trigger word, 888e80).
+        let keys_down =
+            u32::from(menu_held & !std::mem::replace(&mut self.state.menu_held_before, menu_held));
+        let menu_pressed = ((window_pad.0 | keys_down & 0x10f) & 0xffff) as u16;
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
         // from PhyreScene's update).
         if self.state.pause.pausing {
@@ -4315,6 +4329,7 @@ impl Event {
             // 89b360 (the battle menu's draw): its scenes of layers 0 and 1 play their frame.
             if let Some(battle) = self.state.battle_state.as_mut() {
                 crate::battle::limit_windows::scenes_draw(battle);
+                crate::battle::menu::status::draw_step(battle);
                 crate::battle::menu::sensor::draw_step(battle);
                 crate::battle::menu::libra::draw_step(battle);
                 // 8936d0 (with a menu open): the help's running text.
@@ -4384,11 +4399,6 @@ impl Event {
                 // TkMenuStart: the menu's party list for the mode (8a8f40).
                 self.state.globals.menu_party =
                     crate::main_menu::PartyList::read_for(&self.vm.memory.global[0], m.mode).list;
-                if m.mode == 0x0001_0001 {
-                    log::error!(
-                        "GAP: the results module's discarding (menu mode 0x00010001, a full bag) is not ported"
-                    );
-                }
             }
             // The menu's loop steps the callback queue too; the results screen takes its frame.
             let results = menu_mode::is_results(m.mode);
@@ -4397,18 +4407,18 @@ impl Event {
             self.state.film.quads.clear();
             self.state.screen.frame();
             if results {
-                self.results_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.results_step(menu_held, menu_pressed);
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::LESSON) {
-                self.lesson_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.lesson_step(menu_held, menu_pressed);
                 self.sync_menu_party();
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::HELP) {
-                self.help_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.help_step(menu_held, menu_pressed);
             } else if self
                 .state
                 .menu
                 .is_some_and(|m| m.mode == menu_mode::MAIN || menu_mode::is_module_alone(m.mode))
             {
-                self.main_menu_step(menu_held, (window_pad.0 & 0xffff) as u16);
+                self.main_menu_step(menu_held, menu_pressed);
                 self.sync_menu_party();
             } else if self
                 .state
@@ -5698,16 +5708,34 @@ impl Event {
             self.state.menu = None;
             return;
         };
-        let image = &mut self.vm.memory.global[0];
-        let results = self.state.results.get_or_insert_with(|| {
+        if self.state.results.is_none() {
+            use crate::results::Opening;
+            // 8aaab0 → TkBtlEndInit → 8bdeb0 with the menu's mode less its top bits.
+            let mode = self.state.menu.map_or(menu_mode::RESULTS, |m| m.mode) & 0x3fff_ffff;
+            let opening = match mode & 0xff {
+                1 => Opening::FullBag,
+                2 => Opening::Battle,
+                _ => {
+                    self.state.battle_mode_copy = mode & !0xff;
+                    Opening::Script { fanfare_on: self.state.sound.music_slot == sound::FANFARE }
+                }
+            };
             let earned = self.state.battle_earned.take().unwrap_or_default();
-            Box::new(crate::results::Results::open(earned, self.state.battle_mode_copy, image))
-        });
+            let image = &mut self.vm.memory.global[0];
+            let results = crate::results::Results::open(earned, opening, self.state.battle_mode_copy, image);
+            self.state.results = Some(Box::new(results));
+        }
+        let image = &mut self.vm.memory.global[0];
+        let Some(results) = self.state.results.as_mut() else { return };
         for ask in results.step(&tables, image, (held, pressed), 1.0 / 30.0) {
             use crate::results::Ask;
             match ask {
                 Ask::Play(n) => self.state.sound.play_simple_pub(n as i32, 0x3f, 0x7f),
                 Ask::Stop(n) => self.state.sound.stop_sequence(n as i32),
+                Ask::FanfareRead => self.state.sound.read_music(&mut self.state.voice, sound::FANFARE),
+                Ask::FanfareStart => {
+                    self.state.sound.play_music(sound::FANFARE);
+                }
                 Ask::EventMusic => sound::results_end(&mut self.state),
                 Ask::Close { fade_in } => {
                     if let Some(frames) = fade_in {
@@ -6894,12 +6922,13 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
         0x00FB,
         Native::result(|g, c| {
             let w = window(c);
+            // (One record in the original: a number's cursor is in it too.)
             let to = &g.windows[w].to;
-            Value::Int(if to.text.choices && to.choice.state > 0 {
-                i32::from(to.choice.highlighted)
-            } else {
-                -1
-            })
+            let (state, picked) = match g.windows[w].number {
+                Some(e) => (e.state, e.cursor),
+                None => (to.choice.state, to.choice.highlighted),
+            };
+            Value::Int(if to.text.choices && state > 0 { i32::from(picked) } else { -1 })
         }),
     );
     // 00a3(worker, x, y, z) (856e20 → AtelGetActorCenterPos 86a2f0): a worker's position into three float
@@ -7226,30 +7255,68 @@ fn choice_wait(g: &mut FieldState, c: &mut NativeCall<'_>) -> u32 {
     }
 }
 
-/// With mode flag 0x40 a window whose text has digits (+0x16 low nibble) takes a number entry: the cursor from
-/// +0x22, where cancel puts it back from +0x23, the number from +0x24.
+/// With mode flag 0x40 a window takes a number entry (8af730): the cursor from +0x22, where cancel puts it back
+/// from +0x23, the number from +0x24.
 fn open_number(g: &mut FieldState, w: usize, mode: i32) {
-    let word = g.windows[w].message.and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
     let win = &mut g.windows[w];
-    win.entry_counts = word;
-    let digits = (word & 0xf) as i8;
-    win.number = (mode & 0x40 != 0 && digits != 0).then(|| {
+    win.number = (mode & 0x40 != 0).then(|| {
         NumberEntry::new(
             i32::from(win.number_cursor),
             i32::from(win.number_start_cursor),
             win.number_value as i32,
-            digits,
         )
     });
 }
 
-/// Treasure: give treasure `index` (the item, key item, equipment or gil) into the save image. Returns whether
-/// the equipment it held did not fit.
-fn give_treasure(g: &FieldState, image: &mut [u8], index: i32) -> (crate::items::Treasure, bool) {
-    use crate::items::{Treasure, give};
-    let got = g.items.as_ref().map_or(Treasure::Gil(0), |t| t.treasure(index.max(0) as u16));
-    let full = !give(image, &got);
-    (got, full)
+/// What a treasure gave (the first of each in the buffer it went through).
+struct Got {
+    item: Option<(u16, u8)>,
+    key_item: Option<u16>,
+    equipment: Option<[u8; crate::items::EQUIPMENT_SIZE]>,
+    gil: i32,
+    /// The equipment did not fit: it stays in the buffer for the window to make room.
+    full: bool,
+}
+
+/// MsFieldItemGet (798fd0) into the results' buffer, then what 015b and 01a7 put into the save from it: the
+/// first item, the key item, the first piece of equipment, the gil. The buffer is cleared unless the piece did not
+/// fit. (Spoils a battle left there uncollected are in it still: the original's treasures add to them.)
+fn give_treasure(g: &mut FieldState, image: &mut [u8], index: i32) -> Got {
+    use crate::items::{self, Treasure};
+    let treasure = g.items.as_ref().map_or(Treasure::Gil(0), |t| t.treasure(index.max(0) as u16));
+    let mut earned = g.battle_earned.take().unwrap_or_default();
+    let mut key_item = None;
+    let spoils = &mut earned.spoils;
+    match treasure {
+        Treasure::Item(id, n) => crate::battle::end::add_item(spoils, id, i32::from(n)),
+        Treasure::KeyItem(id) => key_item = Some(id),
+        Treasure::Equipment(e) => {
+            if spoils.equipment.len() < 8 {
+                spoils.equipment.push(e);
+            }
+        }
+        Treasure::Gil(n) => spoils.gil += n,
+    }
+    let got = Got {
+        item: spoils.items.first().copied(),
+        key_item,
+        equipment: spoils.equipment.first().copied(),
+        gil: spoils.gil,
+        full: spoils.equipment.first().is_some_and(|e| items::add_equipment(image, e).is_none()),
+    };
+    if let Some((id, n)) = got.item {
+        items::add_item(image, id, i32::from(n));
+    }
+    if let Some(id) = key_item {
+        items::add_key_item(image, id);
+    }
+    if got.gil != 0 {
+        items::add_gil(image, got.gil);
+    }
+    if got.full {
+        g.battle_earned = Some(earned);
+    }
+    got
 }
 
 /// Menus, the save sphere's record of where the player saved, screen fades, choice windows.
@@ -7452,8 +7519,8 @@ fn register_menus(n: &mut Natives<FieldState>) {
         );
     }
     // 0139(window, message, number, cursor, cancel cursor, x, y, alignment): a number entry window placed (0065),
-    // given the message (+0x20 = 0, +0x18 flags = 0) and opened with mode 0x42, then the choice wait (007d); the
-    // result is the number entered.
+    // given the message and its counts (+0x16; +0x20 = 0, +0x18 flags = 0) and opened with mode 0x42, then the
+    // choice wait (007d); the result is the number entered.
     n.register(
         0x0139,
         Native {
@@ -7467,10 +7534,13 @@ fn register_menus(n: &mut Natives<FieldState>) {
                 let msg = c.stack.pop_int();
                 let w = window(c);
                 g.last_text = msg;
+                let word = usize::try_from(msg).ok().and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
                 let win = &mut g.windows[w];
                 win.x = x;
                 win.y = y;
                 win.align = align;
+                win.style = Some(0);
+                win.entry_counts = word;
                 win.message = usize::try_from(msg).ok();
                 win.flags = 0;
                 win.number_cursor = cursor as u8;
@@ -7846,30 +7916,34 @@ fn register_treasure(n: &mut Natives<FieldState>) {
         0x015B,
         Native {
             init: Some(|g, c| {
-                use crate::items::Treasure;
                 g.sound.play_simple_pub(0x8000_0026u32 as i32, 0x3f, 0x7f);
                 g.workers.sys.holds |= crate::workers::holds::SYSTEM_WINDOW;
                 let index = c.stack.pop_int();
                 let w = window(c);
-                let (got, full) = give_treasure(g, &mut c.memory.global[0], index);
+                let got = give_treasure(g, &mut c.memory.global[0], index);
                 let image = &c.memory.global[0];
                 let variant = crate::items::text_variant(image);
-                let (text, name, number) = match (&got, g.items.clone()) {
-                    (Treasure::Item(id, n), Some(t)) if *id != 0 && *n > 0 => (
-                        if *n == 1 { 0x4018 } else { 0x4019 },
-                        Some(g.texts.item_name(&t.items, u32::from(*id), variant)),
-                        Some(i32::from(*n)),
-                    ),
-                    (Treasure::KeyItem(id), Some(t)) => {
-                        (0x4017, Some(g.texts.key_item_name(&t.key_items, u32::from(*id), variant)), None)
+                // (Each found after another takes its place in the message.)
+                let (mut text, mut name, mut number) = (0x401d, None, None);
+                if let Some(t) = g.items.clone() {
+                    if let Some((id, n)) = got.item {
+                        text = if n == 1 { 0x4018 } else { 0x4019 };
+                        name = Some(g.texts.item_name(&t.items, u32::from(id), variant));
+                        number = Some(i32::from(n));
                     }
-                    (Treasure::Equipment(e), Some(t)) => {
-                        let name = u32::from(u16::from_le_bytes([e[0], e[1]]));
-                        (0x4016, Some(g.texts.equipment_name(&t.equipment_names, name, e[4], variant)), None)
+                    if let Some(id) = got.key_item {
+                        text = 0x4017;
+                        name = Some(g.texts.key_item_name(&t.key_items, u32::from(id), variant));
                     }
-                    (Treasure::Gil(gil), _) if *gil != 0 => (0x401a, None, Some(*gil)),
-                    _ => (0x401d, None, None),
-                };
+                    if let Some(e) = &got.equipment {
+                        text = 0x4016;
+                        let id = u32::from(u16::from_le_bytes([e[0], e[1]]));
+                        name = Some(g.texts.equipment_name(&t.equipment_names, id, e[4], variant));
+                    }
+                }
+                if got.gil != 0 {
+                    (text, number) = (0x401a, Some(got.gil));
+                }
                 let win = &mut g.windows[w];
                 if win.values.len() < 0x20 {
                     win.values.resize(0x20, (0xff, -1));
@@ -7885,7 +7959,7 @@ fn register_treasure(n: &mut Natives<FieldState>) {
                 system_message(g, image, w, text);
                 c.scratch[0] = w as i32;
                 c.scratch[1] = 0;
-                c.scratch[2] = i32::from(full);
+                c.scratch[2] = i32::from(got.full);
             }),
             wait: Some(|g, c| {
                 let r = msg_wait(g, c.scratch[0] as usize);
@@ -7898,7 +7972,7 @@ fn register_treasure(n: &mut Natives<FieldState>) {
                     }
                     1 => {
                         if c.scratch[2] != 0 {
-                            g.menu = Some(MenuRequest { mode: 0x10001, open: false });
+                            g.menu = Some(MenuRequest { mode: menu_mode::FULL_BAG, open: false });
                         }
                         c.scratch[1] = 2;
                         0
@@ -7920,22 +7994,28 @@ fn register_treasure(n: &mut Natives<FieldState>) {
         Native {
             init: Some(|g, c| {
                 let index = c.stack.pop_int();
-                let (_, full) = give_treasure(g, &mut c.memory.global[0], index);
+                let got = give_treasure(g, &mut c.memory.global[0], index);
                 c.scratch[1] = 0;
-                c.scratch[2] = i32::from(full);
+                c.scratch[2] = i32::from(got.full);
             }),
             wait: Some(|g, c| {
                 if c.scratch[2] == 0 {
                     return WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE;
                 }
                 if c.scratch[1] == 0 {
-                    g.menu = Some(MenuRequest { mode: 0x10001, open: false });
+                    g.menu = Some(MenuRequest { mode: menu_mode::FULL_BAG, open: false });
                     c.scratch[1] = 1;
                     return 0;
                 }
                 WAIT_DONE
             }),
-            result: Some(|_, _| Value::Int(1)),
+            result: Some(|g, c| {
+                // 798b60: the buffer cleared when it was kept.
+                if c.scratch[2] != 0 {
+                    g.battle_earned = None;
+                }
+                Value::Int(1)
+            }),
         },
     );
 }
@@ -9128,6 +9208,40 @@ mod tests {
         assert_eq!(hide(0x1089, 0x237, 0x21e8), 1);
         assert_eq!(hide(0x108a, 0x236, 0x21e8), 1);
         assert_eq!(hide(0x108a, 0x237, 0x21e9), 1);
+    }
+
+    /// 015b / 01a7's give (MsFieldItemGet into the results' buffer): what fits goes into the save and clears the
+    /// buffer, a piece without room stays in it, and spoils left there come first.
+    #[test]
+    fn treasures_go_through_the_results_buffer() {
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        let mut g = FieldState {
+            items: crate::items::ItemTables::load(&vfs, aerugo_vfs::Language::English),
+            ..Default::default()
+        };
+        let mut image = vec![0u8; 0x8000];
+        let slot = |n: usize| crate::items::offset::EQUIPMENT + n * crate::items::EQUIPMENT_SIZE;
+        // 480: a Dragoon Lance.
+        let got = give_treasure(&mut g, &mut image, 480);
+        assert!(!got.full && g.battle_earned.is_none() && image[slot(0) + 2] == 1);
+        for n in 0..crate::items::EQUIPMENT_SLOTS {
+            image[slot(n) + 2] = 1;
+        }
+        let got = give_treasure(&mut g, &mut image, 480);
+        assert!(got.full);
+        assert_eq!(g.battle_earned.as_ref().unwrap().spoils.equipment, [got.equipment.unwrap()]);
+        // A battle's item left there is what the next treasure gives (and gives itself with it).
+        let mut left = crate::results::Earned::default();
+        left.spoils.items.push((0x2002, 3));
+        g.battle_earned = Some(left);
+        let treasure = (0..600).find(|&n| {
+            matches!(g.items.as_ref().unwrap().treasure(n), crate::items::Treasure::Item(id, _) if id != 0x2002)
+        });
+        let got = give_treasure(&mut g, &mut image, i32::from(treasure.unwrap()));
+        assert_eq!(got.item, Some((0x2002, 3)));
+        assert!(g.battle_earned.is_none());
     }
 
     #[test]

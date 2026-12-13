@@ -28,7 +28,7 @@ pub struct Spoils {
 }
 
 /// 798ac0: an item joins the spoils.
-fn add_item(spoils: &mut Spoils, id: u16, amount: i32) {
+pub(crate) fn add_item(spoils: &mut Spoils, id: u16, amount: i32) {
     if id == 0 || amount < 1 {
         return;
     }

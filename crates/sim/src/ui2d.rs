@@ -663,6 +663,25 @@ impl Canvas {
         self.plate_edges(at, end);
     }
 
+    /// 8f5f70's kind 7: a plain plate with a strip of the battle's frames over its right.
+    pub fn strip_plate(&mut self, at: [f32; 4]) {
+        let [x, y, w, h] = at;
+        let end = hd_to_ps2_x(140.0);
+        self.faded_box([x, y + h, w, hd_to_ps2_y(4.0)], end, [0, 0], 0x2600_0000);
+        self.faded_box(at, end, [0x0070_3140, 0x0070_3140], 0x4070_3140);
+        self.image_box(
+            Image::BattleFrame,
+            x + hd_to_ps2_x(86.0),
+            y + hd_to_ps2_y(3.0),
+            hd_to_ps2_x(554.0),
+            hd_to_ps2_y(54.0),
+            [1515.0 / 2048.0, 170.0 / 1024.0, 1959.0 / 2048.0, 228.0 / 1024.0],
+            0x4080_8080,
+            0x4080_8080,
+        );
+        self.plate_edges(at, end);
+    }
+
     fn plate_edges(&mut self, at: [f32; 4], end: f32) {
         let [x, y, w, h] = at;
         let light = [x, y + hd_to_ps2_y(1.0), w, hd_to_ps2_y(2.0)];

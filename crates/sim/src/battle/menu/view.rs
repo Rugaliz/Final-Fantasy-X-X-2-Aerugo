@@ -135,6 +135,8 @@ pub struct MenuView {
     pub clock: f32,
     pub status_shown: bool,
     pub status: StatusWindow,
+    /// The status each row of it shows (menu_txt's second text), in its list of statuses.
+    pub status_texts: [Option<Vec<u8>>; 3],
     pub characters: Vec<CharacterView>,
     /// The character whose command is chosen, and their head's point.
     pub slot: Option<u8>,
@@ -449,6 +451,14 @@ fn info_line_view(b: &Battle, save: &[u8]) -> Option<([i16; 4], Vec<(Vec<u8>, [f
     Some((l.rect, texts))
 }
 
+/// MsMenuGetText(1, id, 1): a status' name (menu_txt's second text).
+fn status_text(b: &Battle, id: u16) -> Option<Vec<u8>> {
+    let texts = b.tables.as_ref()?.menu_text.as_ref()?;
+    crate::battle::kernel_record(texts, u32::from(id) & 0xfff)
+        .and_then(|k| texts.text(&k, 4))
+        .map(<[u8]>::to_vec)
+}
+
 /// The game's language type as the draws read it (thunk 6410e0), set at the battle's start.
 fn language_type(b: &Battle) -> u32 {
     b.language_type.unwrap_or_else(|| {
@@ -629,6 +639,10 @@ pub fn view(b: &Battle, save: &[u8]) -> MenuView {
         clock: m.clock,
         status_shown: in_battle && b.globals.menu_on,
         status: m.status.clone(),
+        status_texts: std::array::from_fn(|i| {
+            let row = m.status.rows[i].as_ref()?;
+            status_text(b, *row.statuses.get(row.status_at)?)
+        }),
         characters,
         slot: m.slot.filter(|_| open),
         head: m.slot.filter(|_| open && !auto).map(|s| {

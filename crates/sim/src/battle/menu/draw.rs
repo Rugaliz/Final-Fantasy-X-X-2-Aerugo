@@ -746,7 +746,8 @@ impl Draw<'_, '_> {
                         (row.hp.shown, who.max_hp, hp_colour)
                     } else {
                         self.mp_word(x + hx(240.0), y + hy(5.0));
-                        (row.mp.shown, who.max_mp, colour::WHITE)
+                        // (In the HP's colour too: the original passes the same byte.)
+                        (row.mp.shown, who.max_mp, hp_colour)
                     };
                     f.number(self.c, now, x + hx(395.0), y + hy(-2.0), c, 0.65);
                     // 901660("/", rx 420 + x, ry 6 + y, 0, 0.65, 0): the easy string.
@@ -761,10 +762,17 @@ impl Draw<'_, '_> {
                     );
                     f.number(self.c, most, x + hx(540.0), y + hy(-2.0), colour::WHITE, 0.65);
                 }
-                kind => {
-                    if kind == 2 {
-                        log::error!("GAP: the status window's list of statuses is not drawn");
+                // The name and, one at a time, the statuses.
+                2 => {
+                    if chosen {
+                        light(self);
                     }
+                    f.text(self.c, &who.name, [x + hx(21.0), y - hy(4.0)], hp_colour, 0.68);
+                    if let Some(text) = self.v.status_texts[i].clone() {
+                        f.text_shadowed(self.c, &text, [x + hx(279.0), y + hy(4.0)], colour::WHITE, 0.78);
+                    }
+                }
+                _ => {
                     if self.v.slot == Some(row.slot) {
                         self.frame_at(
                             [x - hx(65.0), y - hy(2.0), hx(680.0), hy(52.0)],
