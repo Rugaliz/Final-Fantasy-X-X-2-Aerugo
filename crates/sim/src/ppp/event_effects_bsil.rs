@@ -15,8 +15,11 @@
 //! count and its parts made on its first frame, the stage before's freed. Bit 15 ends the effect. The particle
 //! group is the file's own (10005020), bound on the first drawn frame. See [`Effect::deck_draw`].
 
+use super::battle_magic::{Job, Toolkit};
 use super::bit_parts::{Spark, place_frame, radians};
 use super::driver::{Effect, FieldAsk, Host, Signals};
+use super::overdrives::OverdriveState;
+use super::timeline::Script;
 use super::{Part, relocate};
 use crate::chr::elements::{Mat, mul};
 
@@ -875,6 +878,40 @@ impl Effect {
     }
 }
 
+/// 0479's part records (10085dd0, 0x130 apart), the scale they are shown at (10005288) and where (+0xd8).
+const BLAST_PARTS: u32 = 0x1008_5dd0;
+const BLAST_PART_SIZE: u32 = 0x130;
+const BLAST_SCALE: f32 = 0.03;
+const BLAST_Z: f32 = -190.0;
+
+impl Effect {
+    /// 0479's set-up (10003c60): the timeline (100066b8) and its task with the parts' (kind 0, 10003b70).
+    pub(super) fn door_blast_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+        od.ended = false;
+        od.motions.done = true;
+        od.script = Script { pc: od.layout.script, ..Script::default() };
+        t.frame.tasks.add(0, Job::EventTimeline);
+    }
+
+    /// 10003ba0: the slot of register 0 takes part record 0 (10002670), at (0, 0, −190), turned π about Y.
+    pub(super) fn door_blast_show(&mut self, t: &mut Toolkit, od: &OverdriveState, h: &mut Host) {
+        let mut p = self.start_sdk_part(h, 0, BLAST_SCALE, 0, None);
+        p.addr = BLAST_PARTS + od.script.registers[0] * BLAST_PART_SIZE;
+        p.offset[2] = BLAST_Z;
+        p.turn[1] = std::f32::consts::PI;
+        t.frame.parts.push(p);
+        t.frame.list_part(t.frame.parts.len() - 1);
+    }
+
+    /// 10003c00: the part of register 0's slot out of the list and freed, when it is still listed.
+    pub(super) fn door_blast_hide(&mut self, t: &mut Toolkit, od: &OverdriveState, h: &mut Host) {
+        let addr = BLAST_PARTS + od.script.registers[0] * BLAST_PART_SIZE;
+        if let Some(i) = t.frame.order.iter().copied().find(|&i| t.frame.parts[i].addr == addr) {
+            self.free_sdk_part(&mut t.frame, h, i);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,5 +1097,17 @@ mod tests {
             (1000, 15),
         ];
         assert_eq!(run(&mut e, &script, 1001), 0x36a3_4299_0abf_0957);
+    }
+
+    /// 0479's file binds every program, and its timeline shows and hides the parts at its slots 0 to 3.
+    #[test]
+    fn effect_479_shows_its_part_four_times() {
+        let Some(e) = load(479) else { return };
+        let words: Vec<u32> = (0..26).map(|k| e.space.u32(0x1000_66b8 + 4 * k)).collect();
+        let (show, hide) = (0x1000_3ba0, 0x1000_3c00);
+        let cut = |slot, frames: u32| vec![10, slot, 7, show, frames << 16, 7, hide];
+        let last = vec![10, 3, 7, show, 12];
+        assert_eq!(words, [cut(0, 15), cut(1, 40), cut(2, 16), last].concat());
+        assert!(e.toolkit.is_some());
     }
 }
