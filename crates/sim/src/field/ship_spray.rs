@@ -297,7 +297,7 @@ fn scaled(v: [f32; 3], by: f32) -> [f32; 3] {
 }
 
 /// RcMat4fSetScaleVec3f (7e9a30): `m` turned about Y, X and Z by the angles (4096 a turn), then moved.
-fn turned(m: &Mat, angles: [f32; 3], by: [f32; 3]) -> Mat {
+pub(crate) fn turned(m: &Mat, angles: [f32; 3], by: [f32; 3]) -> Mat {
     let mut m = turn(m, b'y', angles[1]);
     m = turn(&m, b'x', angles[0]);
     m = turn(&m, b'z', angles[2]);
