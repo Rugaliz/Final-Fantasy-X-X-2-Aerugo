@@ -2,8 +2,8 @@
 //! 0x870 bytes 79de60 takes) that MsBattleSpecial (79d430) moves each frame, and MsTransSpPos's turn by it
 //! (79e1b0). Yn_PSimTest and MsBattleSpecialInit are empty on PC (919f30, 91ade0).
 
-use super::Battle;
 use super::records::Fields;
+use super::{Battle, FieldCall};
 use crate::chr::elements::{self, Mat};
 
 type Vec4 = [f32; 4];
@@ -82,14 +82,16 @@ impl Default for Sea {
     }
 }
 
+/// The map objects the sea's three parts are.
+const PARTS: std::ops::Range<u16> = 0x1c..0x1f;
+/// The event slik0200, on the S.S. Liki's deck.
+const LIKI_EVENT: u16 = 0x3d;
+
 /// 79de60 (7056) with mode 1: the block set up, then the map's animated objects 0x1c..0x1e stopped
 /// (yiDisposeAnimDObj(n, −1)).
 pub fn start(b: &mut Battle) {
     b.globals.sea = Some(Sea::new());
-    super::natives::gap_once(
-        b,
-        "special battle 1: the map's animated objects 0x1c..0x1e are not stopped (yiDisposeAnimDObj)",
-    );
+    b.field_calls.extend(PARTS.map(FieldCall::MapObjectStop));
 }
 
 /// The runtime's double sine / cosine of a single (_CIsin / _CIcos), rounded to single.
@@ -194,32 +196,77 @@ pub fn sway(sea: &mut Sea, angle: f32, mut random: impl FnMut() -> u32) -> SeaFr
     SeaFrame { lean, part_turns, stern_turn }
 }
 
-/// MsBattleSpecial (79d430) for special battle 1: the sway from slot 0x17's heading; what it hands on (Yn_PSim's
-/// two points, the sea's place and turn, its object's lean, the map objects' turns, the bodies' origin matrices
-/// by 79e030) is reported.
+/// Where the ship's launcher stands (map objects 0x14 and 0x15), and the point of it the ropes are held at (before
+/// its turn); where map objects 0x18..0x1a stand.
+const LAUNCHER: Vec4 = [63.0, -60.0, 267.0, 1.0];
+const LAUNCHER_ROPES: Vec4 = [0.0, -13.3, -12.0, 1.0];
+const OTHER_LAUNCHER: Vec4 = [-61.0, -60.0, 267.0, 1.0];
+
+/// MsBattleSpecial (79d430) for special battle 1: the sway from slot 0x17's heading, then what it moves: the ropes'
+/// ends (Yn_PSimSetPos: one at slot 0x17's option point 0xe, the other at the launcher), the sea's place, turn and
+/// flow, the map's objects (MsAtelGetCameraID) and the bodies' origin matrices.
 pub fn frame(b: &mut Battle) {
     let Some(mut sea) = b.globals.sea.take() else { return };
     // 1.569738 (the float at b54cd0) without slot 0x17's body.
     let mut angle = 1.569_738_f32;
-    if let Some(body) = b.bodies.get(0x17) {
-        let p = body.chr.pos();
+    let place = b.bodies.get(0x17).map(|body| body.chr.pos());
+    if let Some(p) = place {
+        let [x, y, z, _] = super::places::option_point(b, 0x17, 0xe);
+        b.field_calls.push(FieldCall::RopeEnd(1, [x, y, z]));
         let (heading, _, _) = super::places::polar([p[0], p[1], p[2], 1.0], None);
         angle = near(0.0, heading);
     } else {
-        // Without the body the frame's ship point (63, −60, 267) is never written: map objects 0x14 / 0x15 and
-        // the stick point read unset stack memory.
+        // Without the body the frame's launcher place is never written: map objects 0x14 / 0x15 and the ropes'
+        // end there read unset stack memory.
         super::natives::gap_once(b, "special battle 1's frame without slot 0x17's body reads unset memory");
     }
     let random = &mut b.random;
-    sway(&mut sea, angle, || random.next(3));
+    let moved = sway(&mut sea, angle, || random.next(3));
+    if let Some(turn) = sea.turn {
+        b.field_calls.extend(map_moves(&moved, turn, place.is_some().then_some(angle), b.event));
+    }
     origin_matrices(b, &sea);
     b.globals.sea = Some(sea);
-    super::natives::gap_once(
-        b,
-        "special battle 1's frame: Yn_PSim's points, the sea's place and turn (Yn_SeaSetPos, Yn_SeaSetAng), its \
-         object's lean (yiSetRotTransDObj) and the map objects' turns (MsAtelGetCameraID 0x1c..0x1e, 2, 0x14, \
-         0x15, 0x18..0x1a) are the renderer's and not drawn",
-    );
+}
+
+/// What the frame hands the map (79d9f0..79dd50): the objects' turns and places, the sea's. `angle`: slot 0x17's
+/// heading, none without its body.
+fn map_moves(moved: &SeaFrame, turn: Vec4, angle: Option<f32>, event: Option<u16>) -> Vec<FieldCall> {
+    let d = f64::from;
+    const ORIGIN: Vec4 = [0.0, 0.0, 0.0, 1.0];
+    let half_turn = [0.0, std::f32::consts::PI, 0.0, 1.0];
+    let object = |object: u16, rotation: Vec4, place: Vec4| FieldCall::MapObject { object, rotation, place };
+    let mut calls = Vec::new();
+    for (part, mut rotation) in PARTS.zip(moved.part_turns) {
+        // In the S.S. Liki's event (slik0200: DAT 12fbc40, the event's number) the third part keeps its heading.
+        if event == Some(LIKI_EVENT) && part == PARTS.end - 1 {
+            rotation[1] = 0.0;
+        }
+        calls.push(object(part, rotation, ORIGIN));
+    }
+    let flow = |share: f32| (d(-share) * d(moved.lean)) as f32;
+    calls.push(FieldCall::SeaPlace([0.0; 3]));
+    calls.push(FieldCall::SeaTurn([turn[0], turn[1], turn[2]]));
+    calls.push(FieldCall::SeaFlow([flow(sin(turn[1])), flow(cos(turn[1]))]));
+    calls.push(object(2, [moved.stern_turn, 0.0, 0.0, 1.0], [0.0, -20.0, -140.0, 1.0]));
+    if let Some(angle) = angle {
+        calls.push(object(0x15, half_turn, LAUNCHER));
+        let aim = near(0.0, (-d(std::f32::consts::FRAC_PI_2) - d(angle)) as f32);
+        calls.push(object(0x14, [0.0, aim, 0.0, 1.0], LAUNCHER));
+        calls.push(FieldCall::RopeEnd(0, launcher_ropes(aim)));
+    }
+    calls.extend((0x18..=0x1a).map(|other| object(other, half_turn, OTHER_LAUNCHER)));
+    calls
+}
+
+/// The launcher's end of the ropes with the launcher turned to `aim`: its point turned back (7c3480, 7c3790 and
+/// 7c3170 by the less of its rotation's y, z and x), at its place (MsAddPoint).
+fn launcher_ropes(aim: f32) -> [f32; 3] {
+    let mut m = turn_y(&elements::IDENTITY, -aim);
+    m = turn_z(&m, -0.0);
+    m = turn_x(&m, -0.0);
+    let p = transform(&m, LAUNCHER_ROPES);
+    std::array::from_fn(|k| (f64::from(p[k]) + f64::from(LAUNCHER[k])) as f32)
 }
 
 /// 7c3790 / 7c3170 / 7c3480: `m` turned in the plane of rows `a`, `b` of every column (Z: 0, 1; X: 1, 2; Y:
@@ -602,6 +649,60 @@ mod tests {
             let lean_args =
                 [(-(f64::from(y).sin() as f32) * f.lean), (-(f64::from(y).cos() as f32) * f.lean)];
             assert_eq!(lean_args, [w.4[0] as f32, w.4[1] as f32], "frame {n} lean");
+        }
+    }
+
+    /// What five frames hand the map, against MsBattleSpecial run offline (re/tools/emu/sea_moves.py) in another event
+    /// and in slik0200: every call's numbers, hashed frame on frame.
+    #[test]
+    fn map_moves_match_the_original() {
+        let want = [
+            (
+                0u16,
+                [
+                    0x2ec0093a088e0252,
+                    0xb2ca87f68fbb1cc2,
+                    0x6caf6d7bfa9bac7d,
+                    0xddef25c46a04de60,
+                    0x3736eb7d5f0d5513,
+                ],
+            ),
+            (
+                LIKI_EVENT,
+                [
+                    0xac7bd2e40baceece,
+                    0xbf36e142641f933d,
+                    0x95e4dc8638730c16,
+                    0xe2208d947119783f,
+                    0x433590ae33e40a54,
+                ],
+            ),
+        ];
+        for (event, want) in want {
+            let mut sea = Sea::new();
+            let mut draws = [5u32, 3, 7, 1].into_iter();
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for (heading, want) in [2.0f32, 2.0, 1.2, -3.0, 0.579_212_1].into_iter().zip(want) {
+                let angle = near(0.0, heading);
+                let moved = sway(&mut sea, angle, || draws.next().unwrap());
+                for call in map_moves(&moved, sea.turn.unwrap(), Some(angle), Some(event)) {
+                    let (head, values) = match call {
+                        FieldCall::MapObject { object, rotation, place } => {
+                            (vec![1, u32::from(object)], [rotation, place].concat())
+                        }
+                        FieldCall::RopeEnd(end, p) => (vec![2, end as u32], p.to_vec()),
+                        FieldCall::SeaPlace(p) => (vec![3], p.to_vec()),
+                        FieldCall::SeaTurn(p) => (vec![4], p.to_vec()),
+                        FieldCall::SeaFlow(p) => (vec![5], p.to_vec()),
+                        _ => unreachable!(),
+                    };
+                    let bits = values.into_iter().map(|v| if v == 0.0 { 0 } else { v.to_bits() });
+                    for v in head.into_iter().chain(bits) {
+                        hash = (hash ^ u64::from(v)).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+                assert_eq!(hash, want, "event {event:#x} heading {heading}");
+            }
         }
     }
 

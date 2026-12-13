@@ -488,6 +488,64 @@ pub(crate) fn set_flag_10(g: &mut FieldState, id: i32, on: bool) {
     }
 }
 
+/// The effects the battle's sea code moves by their ids: the sea of model tiles, and the simulated ropes (91 + the
+/// rope's number, 0).
+const SEA: i32 = 0x5a;
+const ROPES: i32 = 0x5b;
+
+/// The sea program's place and turn in its work.
+pub(crate) const SEA_PLACE: u32 = 0x40;
+pub(crate) const SEA_TURN: u32 = 0x50;
+
+/// 923100(id, 6, 2): the third work of the seventh program of the first object of the effect `id`; none before
+/// the effect has objects.
+fn sea_work(g: &FieldState, id: i32) -> Option<u32> {
+    let rt = g.map_runtime.as_ref()?;
+    let e = g.map_effects.0.iter().find(|e| e.id as u16 == id as u16)?;
+    let object = e.part.objects;
+    if object == 0 {
+        return None;
+    }
+    let m = &rt.space;
+    let definition = m.u32(m.u32(object + 8));
+    let program = definition + 0x28 + 6 * 0x10;
+    Some(m.u32(m.u32(program + 0xc) + 2 * 4) + 0xa0 + object)
+}
+
+/// Yn_PSimSetPos (919f10): an end of the first simulated ropes (Yn_PSimGetHandle 9199f0).
+pub(crate) fn rope_end(g: &mut FieldState, end: usize, place: [f32; 3]) {
+    let Some(work) = sea_work(g, ROPES) else { return };
+    let Some(rt) = g.map_runtime.as_mut() else { return };
+    let handle = rt.space.u32(work);
+    if let Some(ropes) = rt.env.particle_models.get_mut(&handle) {
+        ropes.set_point(end, place);
+    }
+}
+
+/// Yn_SeaSetPos (91ae80) / Yn_SeaSetAng (91ae40): three values of the sea's work.
+pub(crate) fn set_sea(g: &mut FieldState, at: u32, values: &[f32]) {
+    let Some(work) = sea_work(g, SEA) else { return };
+    let Some(rt) = g.map_runtime.as_mut() else { return };
+    for (k, v) in values.iter().enumerate() {
+        rt.space.set_f32(work + at + 4 * k as u32, *v);
+    }
+}
+
+/// 91adf0 (the turn) / 91ae10 (the place): three values of the sea's work.
+pub(super) fn sea(g: &FieldState, at: u32) -> Option<[f32; 3]> {
+    let work = sea_work(g, SEA)?;
+    let m = &g.map_runtime.as_ref()?.space;
+    Some(std::array::from_fn(|k| m.f32(work + at + 4 * k as u32)))
+}
+
+/// yiSetRotTransDObj (91aea0): the sea's flow along its tiles each frame, in the place of its program's own.
+pub(crate) fn set_sea_flow(g: &mut FieldState, flow: [f32; 2]) {
+    set_sea(g, 0x60, &flow);
+    if let (Some(work), Some(rt)) = (sea_work(g, SEA), g.map_runtime.as_mut()) {
+        rt.space.set_u8(work + 0xe4, 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,15 +573,28 @@ pub fn frame_draw(g: &mut FieldState) {
     }
     let Some(mut rt) = g.map_runtime.take() else { return };
     let magic = super::battle_effects::running_magic(g);
-    // The bound bodies' elements as the character engine's batch left them (833c30).
+    // The bound bodies' elements as the character engine's batch left them (833c30), the bound map objects'
+    // matrices.
     let bound: Vec<Option<Mat>> = g
         .map_effects
         .0
         .iter()
         .map(|e| {
-            (e.flags & 1 != 0 && e.bind_target != 0)
-                .then(|| g.body_element_matrix(e.bind_target as usize, e.bind_element as i32))
-                .flatten()
+            if e.bind_target == 0 {
+                None
+            } else if e.flags & 1 != 0 {
+                g.body_element_matrix(e.bind_target as usize, e.bind_element as i32)
+            } else {
+                // A map object's matrix: of the first of its group (2: 908e30), or the object (8: 908df0).
+                let objects = g.map_objects.as_deref()?;
+                let target = e.bind_target as usize;
+                let object = match e.flags & 0xa {
+                    0 => return None,
+                    8 => target,
+                    _ => objects.objects.iter().position(|o| usize::from(o.group) == target)?,
+                };
+                g.keyframes.matrix(objects, object)
+            }
         })
         .collect();
     let mut h = MapHost {
@@ -613,7 +684,7 @@ pub struct MapHost<'a> {
     pub colour: [f32; 4],
     /// The remaster's map id.
     pub map_id: u32,
-    /// Each effect's bound body element's world matrix (833c30), for the effects bound to one (flag 1).
+    /// Each bound effect's matrix: a body element's in the world (833c30, flag 1) or a map object's (2 / 8).
     pub bound: Vec<Option<Mat>>,
 }
 
@@ -659,7 +730,7 @@ fn culled(world: &Mat, pos: [f32; 4], cull: [f32; 3]) -> u32 {
 
 /// The record's frame matrix: its angles turned in its order, rows scaled by its scale, at its position.
 /// 728ac0: an effect's frame matrix. Without a bind the record's frame, or the stick alone with flag 0x100. With
-/// one: the bind's matrix (a body's element: its axes · 1000; map objects (flags 2 / 8) are not ported), its axes
+/// one: the bind's matrix (a body's element: its axes · 1000; a map object's with flags 2 / 8), its axes
 /// made unit with flag 0x20, then the frame = bind · stick · record frame, or with flag 0x40 bind · stick and the
 /// part's scale read back from its axes.
 fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
@@ -668,17 +739,15 @@ fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
     }
     let mut local = IDENTITY;
     if e.bind_target != 0 {
-        if e.flags & 1 != 0 {
-            if let Some(m) = bound {
-                local = m;
+        if let Some(m) = bound {
+            local = m;
+            if e.flags & 1 != 0 {
                 for col in 0..3 {
                     for row in 0..3 {
                         local[col * 4 + row] *= 1000.0;
                     }
                 }
             }
-        } else if e.flags & 0xa != 0 {
-            gap_once("a map effect bound to a map object (flags 2 / 8: 908e30 / 908df0) is placed unbound");
         }
     }
     if e.flags & 0x20 != 0 {
@@ -707,15 +776,6 @@ fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
 
 /// 72ab20's constant added to an axis's length ([c0a004]).
 const AXIS_LENGTH_BIAS: f32 = 0.0;
-
-fn gap_once(what: &'static str) {
-    static SAID: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !said.contains(&what) {
-        log::error!("GAP: {what}");
-        said.push(what);
-    }
-}
 
 fn record_frame(e: &MapEffect) -> Mat {
     let p = &e.part.place;

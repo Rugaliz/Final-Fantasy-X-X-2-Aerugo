@@ -874,41 +874,41 @@ pub fn special_frame(b: &mut Battle) {
         }
         b.globals.special_matrix = Some(m);
     }
+    b.field_calls.push(super::FieldCall::SeaFlow([0.0, 6.0]));
     super::natives::gap_once(
         b,
-        "the special battle's sea and object (Yn_SeaSetMatrix, yiSetRotTransDObj) are not drawn",
+        "special battle 2 / 3's sea matrix (Yn_SeaSetMatrix) is not handed to its map's background object \
+         (rcbgFPm565Proc010 922fe0, maps 0x235 and 0x236)",
     );
 }
 
 /// MsTransSpPos (79e1b0)(0, p): in special battles 2 / 3 the place turned by the special matrix with its
 /// translation cleared (7c1550: the matrix times p, w included, `special::transform`); in special battle 1 by the sea
 /// (`special::trans`).
-pub fn trans_special(b: &mut Battle, p: &mut Vec4) {
+pub fn trans_special(b: &Battle, p: &mut Vec4) {
+    let unset = |what: &str| {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            log::error!("GAP: battle MsTransSpPos read {what} before its frame set it (unset memory)");
+        });
+    };
     match b.globals.special_mode {
         1 => {
             let done = b.globals.sea.as_ref().is_some_and(|sea| super::special::trans(sea, 0, p));
             if !done {
                 // The block's turn (+0x800) is user_malloc's until the first frame writes it.
-                super::natives::gap_once(
-                    b,
-                    "MsTransSpPos read special battle 1's turn before its frame set it (unset memory)",
-                );
+                unset("special battle 1's turn");
             }
         }
         2 | 3 => {
-            let Some(m) = b.globals.special_matrix.as_mut() else {
+            let Some(mut m) = b.globals.special_matrix else {
                 // The block is user_malloc's (79de60), never cleared: before the frame sets the matrix the original
                 // reads whatever that memory holds.
-                super::natives::gap_once(
-                    b,
-                    "MsTransSpPos read the special battle's matrix before its frame set it (unset memory)",
-                );
+                unset("the special battle's matrix");
                 return;
             };
-            m[12] = 0.0;
-            m[13] = 0.0;
-            m[14] = 0.0;
-            *p = super::special::transform(m, *p);
+            m[12..15].fill(0.0);
+            *p = super::special::transform(&m, *p);
         }
         _ => {}
     }

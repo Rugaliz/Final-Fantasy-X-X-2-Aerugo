@@ -52,6 +52,17 @@ fn set_byte(save: &mut [u8], at: usize, v: u8) {
     }
 }
 
+/// AtelSetPreBgPage (88eaf0): the save's map number (+4) and walk mesh page (+8), those before them at +6 and +0xa
+/// (a loaded file's from where it kept them, +0xc6 and +0xca, the first time).
+pub fn set_map_and_page(save: &mut [u8], map: u16, page: u16) {
+    let (was_map, was_page) = if byte(save, 0x2a) != 0 { (0xc6, 0xca) } else { (4, 8) };
+    set_u16(save, 6, u16_at(save, was_map));
+    set_u16(save, 0xa, u16_at(save, was_page));
+    set_u16(save, 4, map);
+    set_byte(save, 0x2a, 0);
+    set_u16(save, 8, page);
+}
+
 /// The save's place words for a change to `target` by `entrance` (TkSetEventJump 88ea60): the map and entrance
 /// before it move to +2 / +0xd and the new ones go to +0 / +0xc. Target −1 resumes a loaded file: the map and
 /// entrance it was saved for (+0xba, +0xb8, which is then cleared), and the map and entrance before them

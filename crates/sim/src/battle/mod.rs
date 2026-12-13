@@ -319,6 +319,20 @@ pub enum FieldCall {
         pitch: i32,
     },
     IdEffect(i32, i32),
+    /// MsAtelGetCameraID (90a750): a map object's turn and place. yiDisposeAnimDObj(object, −1) (9084b0): its
+    /// keyframes stopped.
+    MapObject {
+        object: u16,
+        rotation: [f32; 4],
+        place: [f32; 4],
+    },
+    MapObjectStop(u16),
+    /// Yn_PSimSetPos (919f10): an end of the map's simulated ropes. Yn_SeaSetPos (91ae80), Yn_SeaSetAng (91ae40) and
+    /// yiSetRotTransDObj (91aea0): the place, the turn and the flow of the map's sea of model tiles.
+    RopeEnd(usize, [f32; 3]),
+    SeaPlace([f32; 3]),
+    SeaTurn([f32; 3]),
+    SeaFlow([f32; 2]),
     /// The current music fades out over these frames; it is stopped and another one read; that one starts.
     MusicFade(i32),
     MusicRead(i32),
@@ -400,6 +414,8 @@ pub struct Battle {
     pub message_confirm: bool,
     /// The game's language type (graphicGetCurrentLanguageType +4), which a few battle rules read.
     pub language_type: Option<u32>,
+    /// The event the battle is fought in (DAT 12fbc40); none until the battle's set-up hands it in.
+    pub event: Option<u16>,
     /// The battle's own texts (DAT a9b8 = 23112c4: TKMallocAndReadEventMessage(name), the language's
     /// new_<code>pc/battle/btl/<name>/<name>.bin; none when it has none): u16 offsets 4 apart, two per entry
     /// (by the save's text variant).

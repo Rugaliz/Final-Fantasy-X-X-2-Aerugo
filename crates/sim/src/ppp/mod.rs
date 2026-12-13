@@ -21,6 +21,7 @@ pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
 pub mod overdrives;
+pub mod particle_model;
 pub mod programs;
 pub mod rcef;
 pub mod rcef_files;
@@ -238,7 +239,7 @@ impl Pool {
 
 /// The environment (the effect's state block): its pools and the group's three lists (header +0x14 / +0x18 /
 /// +0x1c as addresses).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Env {
     pub pool: Pool,
     /// The second pool, used when the first is full (none is set up for the event effects seen).
@@ -251,6 +252,9 @@ pub struct Env {
     /// What pppDrawMdl2 adds to its colour's bytes (0xe58, DAT cec1a0; its low byte), its model's own vertices then
     /// drawn: effect 0376 sets it around some parts' steps.
     pub model_tint: i32,
+    /// The particle-simulated models (rcbgPSim's, in the engine's own memory), by the handle their program's
+    /// work keeps.
+    pub particle_models: std::collections::BTreeMap<u32, particle_model::ParticleModel>,
 }
 
 impl Env {
@@ -264,6 +268,7 @@ impl Env {
             alloc_failed: false,
             scratch_offset: 0,
             model_tint: 0,
+            particle_models: std::collections::BTreeMap::new(),
         }
     }
 
