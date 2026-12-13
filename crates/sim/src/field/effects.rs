@@ -18,6 +18,8 @@ pub struct Effects {
     /// The loader's state (see the module notes) and the effect loaded.
     pub state: u8,
     pub id: i32,
+    /// The last load failed: the game has no file for `id`.
+    pub no_file: bool,
     /// The effect camera's handle (DAT 112c22c[0], the one ET opcode 39 opens; 0 none).
     pub camera: u32,
     /// The bodies (worker + 1) and models an ET overlay's bodies' status table holds while it runs.
@@ -873,10 +875,22 @@ pub fn vfx_scene(g: &FieldState, magic: u32, map_part: Option<u32>) -> crate::pp
 }
 
 /// 788c60: the event effect `id` asked for (the loader's request 1); a load starts when none is (state 0 → 1).
+///
+/// MagicFile_Load fails for a file that is not there and the state stays 0: 00db then waits for ever (swin0200's
+/// worker 23 entry 87, a test nothing requests, loads effect 0, of which the game has no file).
 pub(super) fn load(g: &mut FieldState, id: i32) {
     g.effects.request = 1;
     if g.effects.state == 0 {
+        if g.effects.id == id && g.effects.no_file {
+            return;
+        }
         g.effects.id = id;
+        g.effects.no_file =
+            g.vfs.as_ref().is_some_and(|v| !v.exists(&format!("FFX/magic_{:04}.dll", id as u32)));
+        if g.effects.no_file {
+            log::error!("event effect {id}: the game has no magic file for it: the load fails");
+            return;
+        }
         g.effects.state = 1;
     }
 }
@@ -943,11 +957,7 @@ pub fn register(n: &mut Natives<FieldState>) {
                 g.effects.hold = 1;
             }),
             wait: Some(|g, c| {
-                g.effects.request = 1;
-                if g.effects.state == 0 {
-                    g.effects.id = c.scratch[0];
-                    g.effects.state = 1;
-                }
+                load(g, c.scratch[0]);
                 match g.effects.state {
                     1 if g.scene == Some(0x10e) => 5,
                     3 => 5,
