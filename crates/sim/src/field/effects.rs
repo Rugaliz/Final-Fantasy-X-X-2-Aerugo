@@ -47,7 +47,7 @@ pub enum ShapeKey {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelEntry {
     model: u32,
-    files: Vec<Option<std::sync::Arc<str>>>,
+    files: Vec<Option<crate::ppp::vfx::PacketFile>>,
 }
 
 /// The remaster's render entries of the effects, made on a thing's first draw (with that draw's render state and
@@ -176,7 +176,8 @@ impl ShapeEntries {
                 let files = &self.models[&key].files;
                 for mut mesh in model(space, d, scene) {
                     for (seg, file) in mesh.segments.iter_mut().zip(files) {
-                        seg.file.clone_from(file);
+                        seg.file = file.as_ref().map(|f| f.file.clone());
+                        seg.wraps |= file.as_ref().is_some_and(|f| f.given);
                     }
                     vfx.push(mesh);
                 }
@@ -811,6 +812,7 @@ pub fn vfx_scene(g: &FieldState, magic: u32, map_part: Option<u32>) -> crate::pp
         map_id: g.map_id,
         event: u32::from(g.scene.unwrap_or(0)),
         map_part,
+        texture_variant: g.et.texture_variant,
         shake: g.cam.screen_shake_offset(),
         screen_offset: g.cam.screen_offset(),
     }

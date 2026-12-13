@@ -38,6 +38,12 @@ impl Loaded {
     }
 }
 
+/// A list of these names, as if read (for tests).
+#[cfg(test)]
+pub(super) fn loaded(folder: &str, names: &[&str]) -> Arc<[Loaded]> {
+    names.iter().map(|n| Loaded::new(folder, n)).collect()
+}
+
 /// Textures by page: each page's file.
 pub type Pages = Arc<[(u32, Arc<str>)]>;
 
@@ -427,11 +433,8 @@ impl Lookup {
 
 #[cfg(test)]
 mod tests {
+    use super::loaded as list;
     use super::*;
-
-    fn list(folder: &str, names: &[&str]) -> Arc<[Loaded]> {
-        names.iter().map(|n| Loaded::new(folder, n)).collect()
-    }
 
     fn ask(page: u32, width: u32, height: u32) -> Query {
         Query { page, format: 0x13, width, height }
