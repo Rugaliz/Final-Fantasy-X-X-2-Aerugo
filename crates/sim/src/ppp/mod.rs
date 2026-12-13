@@ -18,6 +18,7 @@ pub mod ego_files;
 pub mod ego_layouts;
 pub mod et_layouts;
 pub mod event_effects_bjyt;
+pub mod event_effects_bsil;
 pub mod overdrives;
 pub mod programs;
 pub mod rcef;

@@ -144,7 +144,9 @@ pub fn register(n: &mut Natives<FieldState>) {
                 c.scratch[1] = c.stack.pop_int();
                 c.scratch[0] = c.stack.pop_int();
             },
-            |g, c| u32::from(g.chr_cache.state(2, (c.scratch[1] as u32) << 16 | c.scratch[0] as u32) == 0),
+            // (ChN_ReadSystemMGRPsync 836a50: no entry counts as read, unlike 504f's chr_data_read_sync 82a040:
+            // a character without that motion file, as bsil0000's 50a7, holds no one up.)
+            |g, c| u32::from(g.chr_cache.state(2, (c.scratch[1] as u32) << 16 | c.scratch[0] as u32) != 1),
         ),
     );
     n.register(

@@ -375,6 +375,8 @@ impl Effect {
                 attacker_handle: api.actor_handle(a),
                 ..Targets::default()
             },
+            // (0479's start, 10003830, reads no one.)
+            None if t.overdrive.as_ref().is_some_and(|od| od.layout.kind.alone()) => Targets::default(),
             None => Targets::read(api, id),
         };
         t.kept = Kept {

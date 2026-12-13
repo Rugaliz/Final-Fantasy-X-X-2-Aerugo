@@ -32,7 +32,10 @@ pub enum Overdrive {
     /// 0367 (Baaj Temple, bjyt0400): an event effect on the toolkit; sparks at the actor's hands as it strikes
     /// (its motion's frames 2 and 8), two parts on the element its option point 2 hangs on, a glow, a fire.
     FlintSparks,
-    /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before the actor, the scene's lights turned and
+    /// 0479 (Baaj Temple, bjyt0400): the door blown in, the one part record from its start for each of four
+    /// cuts ([`super::event_effects_bsil`]); no actor.
+    DoorBlast,
+    /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before actor 0, the scene's lights turned and
     /// dimmed (their ramps, put back at the end).
     TempleLights,
     /// 0318 (the salvage ship, after the battle with return mode 0x10504): no timeline; two parts at the actor,
@@ -138,6 +141,9 @@ pub enum Handler {
     GlowPart,
     FirePart,
     SparkWatch,
+    /// 0479: the part at slot register 0 shown (10003ba0) and taken away (10003c00).
+    ShowPart,
+    HidePart,
     /// 0480: a part before the actor and light 2 turned and dimmed (100043e0, five times); lights 1 and 2 turned
     /// and every light's colour faded out (10004530).
     LightPart,
@@ -162,6 +168,11 @@ pub enum Final {
 }
 
 impl Overdrive {
+    /// An event effect on no one's body: no attacker, no targets.
+    pub(super) fn alone(self) -> bool {
+        self == Overdrive::DoorBlast
+    }
+
     /// The handler at `addr` of the file.
     pub(super) fn handler(self, addr: u32) -> Option<Handler> {
         use Handler::*;
@@ -249,6 +260,8 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
+            (Overdrive::DoorBlast, 0x1000_3ba0) => ShowPart,
+            (Overdrive::DoorBlast, 0x1000_3c00) => HidePart,
             (Overdrive::TempleLights, 0x1000_43e0) => LightPart,
             (Overdrive::TempleLights, 0x1000_4530) => LightsOut,
             (Overdrive::HueFade, 0x1000_1860) => ShellOn,
@@ -514,12 +527,28 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_5cf0, table: 0x1000_5090, work: 0x1007_f4b0, work_size: 0x4_0000 },
         ),
+        479 => (
+            OverdriveLayout { kind: Overdrive::DoorBlast, script: 0x1000_66b8, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6d80, table: 0x1000_61b0, work: 0x1008_62f0, work_size: 0x4_0000 },
+        ),
         480 => (
             OverdriveLayout {
                 kind: Overdrive::TempleLights,
                 script: 0x1000_6528,
                 dim_scale: 0,
-                actor: Some(0x14),
+                actor: Some(0),
             },
             ToolkitLayout {
                 kind: Kind::Overdrive,
@@ -1234,6 +1263,11 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
+        if od.layout.kind == Overdrive::DoorBlast {
+            self.door_blast_set_up(t, &mut od);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::FlintSparks {
             // 100019b0: the timeline (its pc, running, no per-frame callback), the sprite parameters' task
             // (kind 1), the sprite pool of 0x100 and its task (kind 0), the timeline and parts task (kind 2).
@@ -1332,6 +1366,7 @@ impl Effect {
             // task (10001460).
             // (Set up before the battle's shared start.)
             Overdrive::FlintSparks
+            | Overdrive::DoorBlast
             | Overdrive::TempleLights
             | Overdrive::HueFade
             | Overdrive::SinsPull
@@ -2520,6 +2555,8 @@ impl Effect {
                 let k = t.frame.parts.len() - 1;
                 t.frame.list_part(k);
             }
+            Handler::ShowPart => self.door_blast_show(t, od, h),
+            Handler::HidePart => self.door_blast_hide(t, od, h),
             Handler::LightPart => {
                 // A part (record 0, scale 1000_520c) at slot register 0: at the actor's place 6 up, turned 3π/2 less
                 // its facing, its origin 4 back; light 2 turned to (1.396, 0) at once, its colour from

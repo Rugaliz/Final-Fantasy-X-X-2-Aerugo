@@ -852,8 +852,8 @@ impl Effect {
     /// A pool's step and draw (no drag).
     fn bjyt_pool_frame(&mut self, b: &mut BitParts, pool: usize, gravity: Option<f32>, h: &Host) {
         std::mem::swap(&mut b.sparks, &mut b.bjyt.pools[pool].sprites);
-        self.sparks_step(b, gravity);
-        self.sparks_draw(b, h);
+        self.sparks_step(&mut b.sparks, gravity);
+        self.sparks_draw(&mut b.sparks, h);
         std::mem::swap(&mut b.sparks, &mut b.bjyt.pools[pool].sprites);
     }
 
