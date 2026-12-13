@@ -717,6 +717,7 @@ impl SphereGrid {
                             crate::msgwin::TextKind::from_flags(0),
                             0,
                             None,
+                            Default::default(),
                         )
                         .0,
                     ),

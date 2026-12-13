@@ -57,6 +57,39 @@ pub enum TextStep {
     Closed,
 }
 
+/// What a text's markers are for (+0x1c).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Entry {
+    #[default]
+    None,
+    /// 1: choices (the hand).
+    Choice,
+    /// 2: a number's digits (the box), as the page's layout finds them (8b8880).
+    Number,
+}
+
+/// A window's input handler (+0xfc).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Input {
+    /// 8b64a0: confirm turns the page.
+    #[default]
+    Page,
+    /// 8b64e0.
+    Choice,
+    /// 8b62b0.
+    Number,
+}
+
+/// The page as its layout goes through it (8b9a60, once when the page is set up): its macros as their texts and
+/// where those lie, each number's digits (their place and count), and every line centred (+0xe).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Layout {
+    pub bytes: Vec<u8>,
+    pub macros: Vec<std::ops::Range<usize>>,
+    pub numbers: Vec<(std::ops::Range<usize>, i8)>,
+    pub centred: bool,
+}
+
 /// The window's text object (the original's 0x130 record).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Text {
@@ -81,8 +114,11 @@ pub struct Text {
     pub resume: TextStep,
     /// +0x12: pages go on by themselves (flags 0x400).
     pub auto_next: bool,
-    /// +0x1e: the text has choices.
+    /// +0x1e: the text has markers {10:xx} (_TOGetMessageWH: a number's on any page, the choices' on a page shown).
     pub choices: bool,
+    /// +0x1c what the markers are for, +0xfc what the window's input does.
+    pub entry: Entry,
+    pub input: Input,
     /// +8 the text type (flags & 0xf), +0x1a the size type, +0xc (flags 0x1000, or the settings' bit 8 clear) and
     /// +0x10 (flags 0x4000): together with the settings' subtitle bit they decide whether a dialogue is drawn.
     pub kind: u16,
@@ -122,6 +158,8 @@ pub struct To {
     pub frame: Frame,
     pub text: Text,
     pub choice: Choice,
+    /// The shown page's layout, for a text with markers.
+    pub layout: Option<Layout>,
 }
 
 /// The menu pad's repeat: per button the time held and whether it fired, at 30 frames a second.
@@ -624,8 +662,11 @@ pub fn page_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
     page_expanded(g, image, w).0
 }
 
-/// [`page_bytes`] and where each macro's text lies in it.
-pub fn page_expanded(g: &FieldState, image: &[u8], w: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+/// A text with its macros as their texts, where each macro's lies in it, and each number entry's digits.
+pub type Expanded = (Vec<u8>, Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>);
+
+/// [`page_bytes`] and where its macros' texts and its numbers' digits lie in it.
+pub fn page_expanded(g: &FieldState, image: &[u8], w: usize) -> Expanded {
     let bytes = bytes_of(g, w);
     let t = &g.windows[w].to.text;
     let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
@@ -633,19 +674,12 @@ pub fn page_expanded(g: &FieldState, image: &[u8], w: usize) -> (Vec<u8>, Vec<st
 }
 
 /// `bytes[from..end]` with its macros as their texts, and where each lies in the result.
-fn expand(
-    g: &FieldState,
-    image: &[u8],
-    w: usize,
-    bytes: &[u8],
-    from: usize,
-    end: usize,
-) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
-    let (out, macros, _) = expand_marked(g, image, w, bytes, from, end);
-    (out, macros)
+fn expand(g: &FieldState, image: &[u8], w: usize, bytes: &[u8], from: usize, end: usize) -> Expanded {
+    let (out, macros, numbers) = expand_marked(g, image, w, bytes, from, end);
+    (out, macros, numbers.into_iter().map(|(r, _)| r).collect())
 }
 
-/// [`expand`], and where each number entry's digits ({10:50–57}) start in the result.
+/// [`expand`], and where each number entry's digits ({10:50–57}) lie in the result, with their count.
 #[allow(clippy::type_complexity)]
 fn expand_marked(
     g: &FieldState,
@@ -654,7 +688,7 @@ fn expand_marked(
     bytes: &[u8],
     from: usize,
     end: usize,
-) -> (Vec<u8>, Vec<std::ops::Range<usize>>, Vec<usize>) {
+) -> (Vec<u8>, Vec<std::ops::Range<usize>>, Vec<(std::ops::Range<usize>, i8)>) {
     let mut at = from;
     let (mut out, mut macros, mut numbers) = (Vec::new(), Vec::new(), Vec::new());
     while at < end {
@@ -667,7 +701,7 @@ fn expand_marked(
                 out.extend(text);
                 macros.push(start..out.len());
                 if number {
-                    numbers.push(start);
+                    numbers.push((start..out.len(), bytes[at + 1] as i8 - 0x4f));
                 }
             }
         } else {
@@ -718,46 +752,93 @@ fn draw_write_back(g: &mut FieldState, w: usize, image: &[u8]) {
     }
 }
 
-/// The number entry's digit box (8b5fb0, drawn under the text when the window's entry kind +0x1c is 2): where
-/// the digits start in the page drawn, the digits (TOIntToMes(+0xc, +5 digits, mode 1)) and the digit picked.
+/// The number entry's digit box (8b5fb0, drawn under the text when the window's entry kind +0x1c is 2): the digits
+/// (TOIntToMes(+0xc, +5 digits, mode 1)) and the digit picked; its place is the layout's ([`Layout`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberCursor {
-    pub at: usize,
     pub digits: Vec<u8>,
     pub cursor: usize,
 }
 
-/// The number entry's box of window `w` this frame: TODrawMessage (8b5dc0) draws it while the text has choices
-/// (+0x1e) and the frame is shown (906c20 = 2), and 8b5fb0 only while the entry runs (+1 = 1). The record's place
-/// is the last {10:50+n} the layout (8b9a60 → 8b8880) went through.
-pub fn number_cursor(g: &FieldState, image: &[u8], w: usize) -> Option<NumberCursor> {
+/// The number entry's box of window `w` this frame: TODrawMessage (8b5dc0) draws it while the text has markers
+/// (+0x1e) and the frame is shown (906c20 = 2), and 8b5fb0 only while the entry runs (+1 = 1).
+pub fn number_cursor(g: &FieldState, w: usize) -> Option<NumberCursor> {
     let win = &g.windows[w];
     let entry = win.number?;
-    if !win.to.text.choices || win.to.frame.state != 2 || entry.state != 1 {
+    let text = &win.to.text;
+    if text.entry != Entry::Number || !text.choices || win.to.frame.state != 2 || entry.state != 1 {
         return None;
     }
-    let bytes = bytes_of(g, w);
-    let t = &win.to.text;
-    let end = t.end.unwrap_or(bytes.len()).min(bytes.len());
-    let (_, _, numbers) = expand_marked(g, image, w, &bytes, t.start.min(end), end);
-    let at = *numbers.last()?;
     let digits = number_text(entry.value, u32::try_from(entry.digits).unwrap_or(0)).0;
-    Some(NumberCursor { at, digits, cursor: usize::try_from(entry.cursor).unwrap_or(0) })
+    Some(NumberCursor { digits, cursor: usize::try_from(entry.cursor).unwrap_or(0) })
 }
 
-/// 8b5fb0's start: once the page is shown (+0x2c = 2) an entry not yet running (+1 = 0) runs (1). Called where
-/// TODrawMessage calls it: the text has choices and the frame is shown.
-fn start_number_entry(g: &mut FieldState, w: usize) {
-    let to = &g.windows[w].to;
-    let (choices, frame_shown, page_shown) = (to.text.choices, to.frame.state == 2, to.text.phase == 2);
-    if let Some(e) = g.windows[w].number.as_mut()
-        && choices
-        && frame_shown
-        && page_shown
-        && e.state == 0
-    {
-        e.state = 1;
+/// 8b5fb0's start: once the page is shown (+0x2c = 2) a record not yet running (+1 = 0) runs (1). Called where
+/// TODrawMessage calls it: the text has markers, for choices or a number, and the frame is shown.
+fn start_entry(g: &mut FieldState, w: usize) {
+    let to = &mut g.windows[w].to;
+    if !to.text.choices || to.frame.state != 2 || to.text.phase != 2 {
+        return;
     }
+    match to.text.entry {
+        Entry::None => {}
+        Entry::Choice if to.choice.state == 0 => to.choice.state = 1,
+        Entry::Choice => {}
+        Entry::Number => {
+            if let Some(e) = g.windows[w].number.as_mut().filter(|e| e.state == 0) {
+                e.state = 1;
+            }
+        }
+    }
+}
+
+/// A text's markers {10:xx} from `from` to `end`: their arguments.
+fn markers(bytes: &[u8], from: usize, end: usize) -> Vec<u8> {
+    let (mut at, mut found) = (from, Vec::new());
+    while at < end.min(bytes.len()) {
+        if bytes[at] == 0x10 {
+            found.extend(bytes.get(at + 1));
+        }
+        at += step_len(&bytes[at..]).max(1);
+    }
+    found
+}
+
+/// The records of a page's markers (8b9a60, and 8b8880 for a number): the first is 0, their count one for each
+/// {10:xx} (not {10:ff}); a {10:50+n} starts the count over at n + 1 digits, makes the entry a number's, not yet
+/// running, and keeps its cursors within the digits. Their places are found with the font ([`Layout`]).
+fn lay_out(g: &mut FieldState, w: usize, image: &[u8], bytes: &[u8]) {
+    let t = &g.windows[w].to.text;
+    let (start, end) = (t.start, t.end.unwrap_or(bytes.len()).min(bytes.len()));
+    // +0xe: set by the measures at a {07:38}, cleared by a dialogue's page with a name.
+    let mut at = 0;
+    let mut centred = false;
+    while at < bytes.len() {
+        centred |= bytes[at..].starts_with(&[0x07, 0x38]);
+        at += step_len(&bytes[at..]).max(1);
+    }
+    centred &= !is_dialogue(t.kind) || t.lead <= 0;
+    let (page, macros, numbers) = expand_marked(g, image, w, bytes, start.min(end), end);
+    let win = &mut g.windows[w];
+    let mut count = 0i8;
+    for arg in markers(bytes, start, end) {
+        match arg {
+            0xff => {}
+            0x50..0x60 => {
+                count = arg as i8 - 0x4f;
+                win.to.text.entry = Entry::Number;
+                if let Some(e) = win.number.as_mut() {
+                    e.lay_out(count);
+                }
+            }
+            _ => count += 1,
+        }
+    }
+    if let Some(e) = win.number.as_mut() {
+        (e.first, e.digits) = (0, count);
+    }
+    (win.to.choice.first, win.to.choice.count) = (0, count);
+    win.to.layout = Some(Layout { bytes: page, macros, numbers, centred });
 }
 
 /// The whole message of window `w` with its macros as their texts (what the size handlers measure).
@@ -766,7 +847,7 @@ pub fn text_bytes(g: &FieldState, image: &[u8], w: usize) -> Vec<u8> {
 }
 
 /// [`text_bytes`] and where each macro's text lies in it.
-pub fn text_expanded(g: &FieldState, image: &[u8], w: usize) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+pub fn text_expanded(g: &FieldState, image: &[u8], w: usize) -> Expanded {
     let bytes = bytes_of(g, w);
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     expand(g, image, w, &bytes, 0, end)
@@ -874,23 +955,12 @@ fn new_page(g: &mut FieldState, w: usize, image: &[u8]) {
     t.phase = 1;
     t.state = 1;
     t.step = t.resume;
-    // A choice text's records: one per {10:xx} marker on the page (not {10:ff}, not the name markers
-    // 0x50–0x5f); the first is 0.
-    if t.choices {
-        let (start, end) = (t.start, t.end.unwrap_or(bytes.len()).min(bytes.len()));
-        let mut at = start;
-        let mut n = 0i8;
-        while at < end {
-            if bytes[at] == 0x10
-                && bytes.get(at + 1).is_some_and(|&a| a != 0xff && !(0x50..0x60).contains(&a))
-            {
-                n += 1;
-            }
-            at += step_len(&bytes[at..]).max(1);
-        }
-        let c = &mut g.windows[w].to.choice;
-        c.first = 0;
-        c.count = n;
+    // The page's measure finds its markers; a page of such a text is laid out (the dialogue layouts' only with an
+    // entry already).
+    let end = t.end.unwrap_or(bytes.len());
+    t.choices |= markers(&bytes, t.start, end).iter().any(|&a| a != 0xff);
+    if t.choices && (!is_dialogue(t.kind) || t.entry != Entry::None) {
+        lay_out(g, w, image, &bytes);
     }
 }
 
@@ -931,9 +1001,11 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8]) {
     }
     to.text.flag_c = flags & 0x1000 != 0 || settings & 0x100 == 0;
     to.text.auto_next = flags & 0x400 != 0;
-    // Choices without the number entry.
-    if win.mode & 2 != 0 && win.mode & 0x40 == 0 {
-        to.text.choices = true;
+    // The number entry (8af730), else choices (8b0020).
+    if win.mode & 0x40 != 0 {
+        to.text.input = Input::Number;
+    } else if win.mode & 2 != 0 {
+        (to.text.input, to.text.entry) = (Input::Choice, Entry::Choice);
         to.choice.highlighted = win.first_choice as i8;
         to.choice.cancel = win.cancel_choice as i8;
         to.choice.wanted = 1;
@@ -981,6 +1053,9 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8]) {
     t.resume = TextStep::None;
     t.start = 0;
     t.end = None;
+    // The whole text's measure (8de210, flag 0x100) sees a number's markers alone.
+    let bytes = bytes_of(g, w);
+    g.windows[w].to.text.choices = markers(&bytes, 0, bytes.len()).iter().any(|a| (0x50..0x60).contains(a));
     new_page(g, w, image);
 }
 
@@ -1185,9 +1260,9 @@ pub fn step(g: &mut FieldState, held: u32, image: &[u8]) {
         if g.windows[w].to.active {
             input(g, w, image);
         }
-        // What the window's draw (TODrawMessage 8b5dc0) changes: the number entry's start (8b5fb0) and the
+        // What the window's draw (TODrawMessage 8b5dc0) changes: the entry's start (8b5fb0) and the
         // number the text draw writes back.
-        start_number_entry(g, w);
+        start_entry(g, w);
         draw_write_back(g, w, image);
     }
 }
@@ -1247,30 +1322,60 @@ fn input(g: &mut FieldState, w: usize, image: &[u8]) {
         return;
     }
     let (pressed, repeat) = (g.menu_pad.pressed, g.menu_pad.repeat);
-    if !g.windows[w].to.text.choices {
-        if pressed & 0x20 != 0 {
-            next_page(g, w, image);
+    match g.windows[w].to.text.input {
+        Input::Page => {
+            if pressed & 0x20 != 0 {
+                next_page(g, w, image);
+            }
         }
-        return;
+        // (Its digit box is drawn by the message window's draw, `number_cursor`.)
+        Input::Number => {
+            if let Some(e) = g.windows[w].number.as_mut() {
+                e.step(repeat, pressed);
+                for bit in [0x2000, 0x8000, 0x1000, 0x4000] {
+                    if repeat & bit != 0 {
+                        click(g, CLICK);
+                    }
+                }
+                for (bit, sound) in [(0x40, CLICK_CANCEL), (0x20, CLICK)] {
+                    if pressed & bit != 0 {
+                        click(g, sound);
+                    }
+                }
+            }
+        }
+        Input::Choice => {
+            if let Some(sound) = choose(&mut g.windows[w].to.choice, pressed, repeat) {
+                click(g, sound);
+            }
+        }
     }
-    if let Some(e) = g.windows[w].number.as_mut() {
-        // The number entry (8b62b0); its digit box is drawn by the message window's draw (`number_cursor`).
-        e.step(repeat, pressed);
-        g.windows[w].to.choice.state = e.state;
-        return;
+}
+
+/// SndPlayClick's sounds.
+const CLICK: i32 = 1;
+const CLICK_CANCEL: i32 = 4;
+
+/// SndPlayClick (886ba0; silent in a battle the player does not command).
+fn click(g: &mut FieldState, sound: i32) {
+    if !g.battle_state.as_ref().is_some_and(|b| b.globals.auto_battle) {
+        g.sound.play_simple_pub(sound, 0x3f, 0x7f);
     }
-    let c = &mut g.windows[w].to.choice;
+}
+
+/// 8b64e0: a frame of a choice record's input; the click it makes.
+fn choose(c: &mut Choice, pressed: u32, repeat: u32) -> Option<i32> {
     let before = c.highlighted;
     if pressed & 0x40 != 0 {
         c.highlighted = c.cancel;
-        return;
+        return (before != c.cancel).then_some(CLICK_CANCEL);
     }
     if pressed & 0x20 != 0 {
         c.picks.push(before);
         if c.picks.len() == usize::from(c.wanted) {
             c.state = 2;
         }
-        return;
+        return Some(CLICK);
     }
     if repeat & 0x6000 != 0 {
         c.highlighted += 1;
@@ -1284,6 +1389,7 @@ fn input(g: &mut FieldState, w: usize, image: &[u8]) {
     if c.highlighted < c.first {
         c.highlighted = c.count - 1;
     }
+    (c.highlighted != before).then_some(CLICK)
 }
 
 /// The draw pass's effects on the reveal (TODrawMessageWindow → the text draw → TOSetDrawInfo): the page's
@@ -1333,7 +1439,13 @@ pub fn draw_pass(g: &mut FieldState, image: &[u8]) {
                         t.rate = if arg == 0x30 { 0 } else { i32::from(arg) - 0x30 };
                     }
                 }
-                2 if b == 0xb => drawn += 1,
+                // (A button counts, and shows the next at rate 0, as a glyph does.)
+                2 if b == 0xb => {
+                    drawn += 1;
+                    if t.rate == 0 && t.shown < t.count {
+                        t.shown += 1;
+                    }
+                }
                 _ => {}
             }
             at += step_len(&bytes[at..]).max(1);
@@ -1409,7 +1521,12 @@ fn dialogue_draw_pass(g: &mut FieldState, image: &[u8], w: usize) {
                     drawn += 1;
                 }
             }
-            2 if b == 0xb => drawn += 1,
+            2 if b == 0xb => {
+                drawn += 1;
+                if t.rate == 0 && t.shown < t.count {
+                    t.shown += 1;
+                }
+            }
             3 => {
                 let text = macros.iter().find(|m| m.0 == at).map(|m| m.1.as_slice()).unwrap_or_default();
                 if line == 0 && !t.names {
@@ -1486,7 +1603,7 @@ mod tests {
     fn number_entry_macros_read_the_entry() {
         let mut g = FieldState::default();
         assert!(macro_text(&g, &[], 0, 0x10, 0x51).is_err());
-        g.windows[0].number = Some(crate::field::NumberEntry::new(0, 0, 42, 2));
+        g.windows[0].number = Some(crate::field::NumberEntry::new(0, 0, 42));
         assert_eq!(macro_text(&g, &[], 0, 0x10, 0x51), Ok(b"42".to_vec()));
         assert_eq!(macro_text(&g, &[], 0, 0x10, 0x53), Ok(b"0042".to_vec()));
         assert_eq!(macro_text(&g, &[], 0, 0x10, 0x5a), Ok(Vec::new()));
@@ -1495,7 +1612,7 @@ mod tests {
         let len = |c, a| macro_text(&g, &[], 0, c, a).ok().map(|t| text_len(&t));
         assert_eq!(page(&bytes, 0, &len), (Some(3), 3));
         // Drawn as their text, as a macro.
-        assert_eq!(expand(&g, &[], 0, &bytes, 0, 3), (b"42a".to_vec(), vec![0..2]));
+        assert_eq!(expand(&g, &[], 0, &bytes, 0, 3), (b"42a".to_vec(), vec![0..2], vec![0..2]));
     }
 
     /// A window showing "{10:51} gil" with a two-digit entry holding `value`, its page shown and its frame up.
@@ -1504,8 +1621,10 @@ mod tests {
         g.messages.push(crate::field::Message { bytes: vec![0x10, 0x51, b'g', 0], ..Default::default() });
         let win = &mut g.windows[0];
         win.message = Some(0);
-        win.number = Some(crate::field::NumberEntry::new(1, 0, value, 2));
+        win.number = Some(crate::field::NumberEntry::new(1, 0, value));
+        win.number.as_mut().unwrap().lay_out(2);
         let t = &mut win.to.text;
+        (t.entry, t.input) = (Entry::Number, Input::Number);
         (t.on, t.choices, t.phase, t.start, t.end, t.shown) = (true, true, 2, 0, Some(3), 3);
         win.to.frame.state = 2;
         g
@@ -1535,24 +1654,69 @@ mod tests {
         assert_eq!(g.windows[0].number.unwrap().value, 1234);
     }
 
+    /// slik0400's "Lend {10:56} gil" (its word 0x01c7: seven digits), as 0139 opens it: the page's layout finds the
+    /// digits, the entry runs once the page is shown, and confirm ends it.
+    #[test]
+    fn a_number_window_takes_its_number() {
+        let mut g = FieldState::default();
+        let bytes = vec![0x09, 0x30, 0x5b, 0x03, 0x10, 0x56, 0x76, 0];
+        g.messages.push(crate::field::Message { bytes, word: 0x01c7, ..Default::default() });
+        let win = &mut g.windows[0];
+        (win.message, win.style, win.entry_counts) = (Some(0), Some(0), 0x01c7);
+        (win.number_cursor, win.number_start_cursor, win.number_value) = (9, 4, 100);
+        crate::field::msg_open(&mut g, &[], 0, 0x42);
+        let text = g.windows[0].to.text;
+        assert_eq!((text.entry, text.input, text.choices), (Entry::Number, Input::Number, true));
+        let e = g.windows[0].number.unwrap();
+        assert_eq!((e.digits, e.cursor, e.start_cursor, e.state), (7, 6, 4, 0));
+        let layout = g.windows[0].to.layout.clone().unwrap();
+        assert_eq!((layout.bytes.len(), layout.numbers), (12, vec![(4..11, 7)]));
+        let (mut started, mut running) = (None, false);
+        for k in 0..40 {
+            status(&mut g);
+            step(&mut g, 0, &[]);
+            draw_pass(&mut g, &[]);
+            running = number_cursor(&g, 0).is_some();
+            if running {
+                started.get_or_insert(k);
+            }
+        }
+        assert!(running && started.is_some_and(|k| k >= 7));
+        step(&mut g, 0x20, &[]);
+        assert_eq!(g.windows[0].number.unwrap().state, 2);
+    }
+
+    /// Buttons at rate 0 show what follows them, as glyphs do (slik0400's "{0b:41}{0b:44}{0b:48}{0b:42}: …").
+    #[test]
+    fn buttons_show_the_next_at_rate_0() {
+        let mut g = FieldState::default();
+        let bytes = vec![0x09, 0x30, 0x0b, 0x41, 0x0b, 0x44, 0x0b, 0x48, 0x4a, 0x62, 0];
+        g.messages.push(crate::field::Message { bytes, ..Default::default() });
+        (g.windows[0].message, g.windows[0].style) = (Some(0), Some(0));
+        crate::field::msg_open(&mut g, &[], 0, 0);
+        for _ in 0..12 {
+            status(&mut g);
+            step(&mut g, 0, &[]);
+            draw_pass(&mut g, &[]);
+        }
+        assert_eq!((g.windows[0].to.text.shown, g.windows[0].to.text.count), (5, 5));
+    }
+
     #[test]
     fn number_entry_box_while_it_runs() {
         let mut g = number_window(42);
         // Not running yet (+1 = 0): no box; the draw starts it once the page is shown.
-        assert_eq!(number_cursor(&g, &[], 0), None);
-        start_number_entry(&mut g, 0);
+        assert_eq!(number_cursor(&g, 0), None);
+        start_entry(&mut g, 0);
         assert_eq!(g.windows[0].number.unwrap().state, 1);
-        assert_eq!(
-            number_cursor(&g, &[], 0),
-            Some(NumberCursor { at: 0, digits: b"42".to_vec(), cursor: 1 })
-        );
+        assert_eq!(number_cursor(&g, 0), Some(NumberCursor { digits: b"42".to_vec(), cursor: 1 }));
         // Confirmed (2): gone.
         g.windows[0].number.as_mut().unwrap().state = 2;
-        assert_eq!(number_cursor(&g, &[], 0), None);
+        assert_eq!(number_cursor(&g, 0), None);
         // A page not shown yet does not start it.
         let mut g = number_window(42);
         g.windows[0].to.text.phase = 1;
-        start_number_entry(&mut g, 0);
+        start_entry(&mut g, 0);
         assert_eq!(g.windows[0].number.unwrap().state, 0);
     }
 

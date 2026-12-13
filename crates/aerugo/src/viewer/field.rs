@@ -3047,14 +3047,34 @@ fn message_windows(
             });
         }
         let (page_ab, whole_ab) = (al_bhed(&w.page_macros[..]), al_bhed(&w.whole_macros[..]));
+        let page_places = msgwin::Places { macros: &w.page_macros, numbers: &w.page_numbers };
+        let places = msgwin::Places { macros: &w.whole_macros, numbers: &w.whole_numbers };
         let (text, page_size) = match &dialogue {
             Some(d) => (
-                msgwin::measure_dialogue(whole, font, &metrics, kind, frame_type, d, whole_ab.as_ref()),
-                msgwin::measure_dialogue_page(page, font, &metrics, kind, frame_type, d, page_ab.as_ref()),
+                msgwin::measure_dialogue(
+                    whole,
+                    font,
+                    &metrics,
+                    kind,
+                    frame_type,
+                    d,
+                    whole_ab.as_ref(),
+                    places,
+                ),
+                msgwin::measure_dialogue_page(
+                    page,
+                    font,
+                    &metrics,
+                    kind,
+                    frame_type,
+                    d,
+                    page_ab.as_ref(),
+                    page_places,
+                ),
             ),
             None => (
-                msgwin::measure(whole, font, &metrics, kind, frame_type, whole_ab.as_ref()),
-                msgwin::measure_page(page, font, &metrics, kind, frame_type, page_ab.as_ref()),
+                msgwin::measure(whole, font, &metrics, kind, frame_type, whole_ab.as_ref(), places),
+                msgwin::measure_page(page, font, &metrics, kind, frame_type, page_ab.as_ref(), page_places),
             ),
         };
         let mut placement = msgwin::place_page(&metrics, frame_type, w.align, w.x, w.y, text, page_size);
@@ -3062,6 +3082,10 @@ fn message_windows(
         if title_choice {
             msgwin::place_title_choice(&mut placement, lang == Language::Spanish);
         }
+        let records = w.layout.as_ref().map(|l| {
+            let width = placement.text[2];
+            msgwin::records(l, font, &metrics, kind, frame_type, width, page_ab.as_ref())
+        });
         let draw = msgwin::WindowDraw {
             bytes: page,
             placement,
@@ -3076,6 +3100,7 @@ fn message_windows(
             dialogue,
             al_bhed: page_ab,
             number: w.number.clone(),
+            records: records.unwrap_or_default(),
         };
         msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
     }

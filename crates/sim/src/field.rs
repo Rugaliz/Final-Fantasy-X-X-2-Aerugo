@@ -647,18 +647,26 @@ const DIGIT_PLACES: [i32; 10] =
     [0x003b_3b3b, 1, 10, 100, 1000, 10000, 100_000, 1_000_000, 10_000_000, 100_000_000];
 
 impl NumberEntry {
-    /// The window opens on cursor `cursor` (and goes back to `start`) with `value`, for `digits` digits.
-    pub fn new(cursor: i32, start: i32, value: i32, digits: i8) -> Self {
-        let clamp = |v: i32| (v.clamp(0, 7) as i8).min(digits - 1);
+    /// 8af730: the window opens on cursor `cursor` (and goes back to `start`) with `value`; the page's layout gives
+    /// it its digits.
+    pub fn new(cursor: i32, start: i32, value: i32) -> Self {
+        let clamp = |v: i32| v.clamp(0, 7) as i8;
         NumberEntry {
             state: 0,
             cursor: clamp(cursor),
             start_cursor: clamp(start),
             first: 0,
-            digits,
+            digits: 0,
             value,
             start: value,
         }
+    }
+
+    /// 8b8880: the page's layout has come to the number's `digits`: not yet running, the cursors within them.
+    pub fn lay_out(&mut self, digits: i8) {
+        let within = |v: i8| if digits - 1 < v { digits - 1 } else { v.max(0) };
+        (self.state, self.first, self.digits) = (0, 0, digits);
+        (self.cursor, self.start_cursor) = (within(self.cursor), within(self.start_cursor));
     }
 
     /// One frame of input: `repeat` the pressed-with-repeat word, `pressed` the pressed word.
@@ -6854,12 +6862,13 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
         0x00FB,
         Native::result(|g, c| {
             let w = window(c);
+            // (One record in the original: a number's cursor is in it too.)
             let to = &g.windows[w].to;
-            Value::Int(if to.text.choices && to.choice.state > 0 {
-                i32::from(to.choice.highlighted)
-            } else {
-                -1
-            })
+            let (state, picked) = match g.windows[w].number {
+                Some(e) => (e.state, e.cursor),
+                None => (to.choice.state, to.choice.highlighted),
+            };
+            Value::Int(if to.text.choices && state > 0 { i32::from(picked) } else { -1 })
         }),
     );
     // 00a3(worker, x, y, z) (856e20 → AtelGetActorCenterPos 86a2f0): a worker's position into three float
@@ -7186,19 +7195,15 @@ fn choice_wait(g: &mut FieldState, c: &mut NativeCall<'_>) -> u32 {
     }
 }
 
-/// With mode flag 0x40 a window whose text has digits (+0x16 low nibble) takes a number entry: the cursor from
-/// +0x22, where cancel puts it back from +0x23, the number from +0x24.
+/// With mode flag 0x40 a window takes a number entry (8af730): the cursor from +0x22, where cancel puts it back
+/// from +0x23, the number from +0x24.
 fn open_number(g: &mut FieldState, w: usize, mode: i32) {
-    let word = g.windows[w].message.and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
     let win = &mut g.windows[w];
-    win.entry_counts = word;
-    let digits = (word & 0xf) as i8;
-    win.number = (mode & 0x40 != 0 && digits != 0).then(|| {
+    win.number = (mode & 0x40 != 0).then(|| {
         NumberEntry::new(
             i32::from(win.number_cursor),
             i32::from(win.number_start_cursor),
             win.number_value as i32,
-            digits,
         )
     });
 }
@@ -7412,8 +7417,8 @@ fn register_menus(n: &mut Natives<FieldState>) {
         );
     }
     // 0139(window, message, number, cursor, cancel cursor, x, y, alignment): a number entry window placed (0065),
-    // given the message (+0x20 = 0, +0x18 flags = 0) and opened with mode 0x42, then the choice wait (007d); the
-    // result is the number entered.
+    // given the message and its counts (+0x16; +0x20 = 0, +0x18 flags = 0) and opened with mode 0x42, then the
+    // choice wait (007d); the result is the number entered.
     n.register(
         0x0139,
         Native {
@@ -7427,10 +7432,13 @@ fn register_menus(n: &mut Natives<FieldState>) {
                 let msg = c.stack.pop_int();
                 let w = window(c);
                 g.last_text = msg;
+                let word = usize::try_from(msg).ok().and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
                 let win = &mut g.windows[w];
                 win.x = x;
                 win.y = y;
                 win.align = align;
+                win.style = Some(0);
+                win.entry_counts = word;
                 win.message = usize::try_from(msg).ok();
                 win.flags = 0;
                 win.number_cursor = cursor as u8;
