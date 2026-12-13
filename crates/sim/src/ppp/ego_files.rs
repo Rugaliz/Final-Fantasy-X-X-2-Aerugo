@@ -6,7 +6,7 @@ use super::relocate;
 /// The toolkit entries every file shares the shape of.
 impl Ctx<'_, '_, '_> {
     /// The task tag: its head item alone, the tag done (+0x10 bit 0) until a task is added.
-    fn tag_init(&mut self) {
+    pub(super) fn tag_init(&mut self) {
         let tag = self.eg.layout.file.tag;
         let head = tag + 4;
         let (d_tag, d_item) = (self.descriptor(Class::TaskTag), self.descriptor(Class::ListItm));
@@ -18,7 +18,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// A task (an EgoTask object at `t`) put first in the tag's list: its job `job` with its data `data`.
-    fn task_add(&mut self, t: u32, job: u32, data: u32) {
+    pub(super) fn task_add(&mut self, t: u32, job: u32, data: u32) {
         let tag = self.eg.layout.file.tag;
         let head = tag + 4;
         let first = self.u32(head + 8);
@@ -35,19 +35,27 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The node roots: EgoCtrl objects with no parent (`held`: they stop while the frames are held).
-    fn root_init(&mut self, n: u32, held: bool) {
+    pub(super) fn root_init(&mut self, n: u32, held: bool) {
         self.node_init(n, Class::Ctrl, 0);
         self.set_u8(n + 0x1b, u8::from(held));
     }
 
     /// A vector node with a value.
-    fn vec_init(&mut self, n: u32, class: Class, parent: u32, v: [f32; 4]) {
+    pub(super) fn vec_init(&mut self, n: u32, class: Class, parent: u32, v: [f32; 4]) {
         self.node_init(n, class, parent);
         self.set_vec(n + 0x1c, v);
     }
 
     /// EgoStdMat's construction (10005ba0): its parent matrix, place, angle and scale nodes, order 0.
-    fn std_mat_init(&mut self, n: u32, parent: u32, parent_mat: u32, place: u32, angles: u32, scale: u32) {
+    pub(super) fn std_mat_init(
+        &mut self,
+        n: u32,
+        parent: u32,
+        parent_mat: u32,
+        place: u32,
+        angles: u32,
+        scale: u32,
+    ) {
         self.node_init(n, Class::StdMat, parent);
         self.set_u32(n + 0x13c, place);
         self.set_u32(n + 0x144, angles);
@@ -189,7 +197,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The parts' matrix (10006180): an EgoStdMat at (0, 0, 0, 1), no turn, scale 1.
-    fn parts_mat_init(&mut self) {
+    pub(super) fn parts_mat_init(&mut self) {
         let f = self.eg.layout.file;
         let (pm, place, angles, scale) = (f.parts_mat, f.parts_place, f.parts_angles, f.parts_scale);
         self.vec_init(place, Class::Vec, 0, [0.0, 0.0, 0.0, 1.0]);
@@ -382,6 +390,11 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             m0042::EVENT_JOB => return job_rising_event(c, task, data),
             _ => {}
         }
+    }
+    if c.eg.layout.dll == super::ego::Dll::WaterPlunge
+        && super::event_effects_bjyt::plunge_job(c, job, task, data)
+    {
+        return;
     }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {

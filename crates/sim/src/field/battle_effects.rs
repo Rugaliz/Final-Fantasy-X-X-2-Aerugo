@@ -145,6 +145,10 @@ impl EffectApi for BattleEngine<'_> {
         };
         crate::battle::places::option_point(self.b, s, point as usize)
     }
+    fn chr_centre(&self, _handle: u32) -> [f32; 4] {
+        gap_once("a battle body's centre (0x74, +0x694) is not kept");
+        [0.0; 4]
+    }
     fn chr_ground(&self, handle: u32) -> f32 {
         handle_slot(handle)
             .and_then(|s| self.b.bodies.get(s))

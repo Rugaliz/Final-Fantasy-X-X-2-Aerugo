@@ -229,6 +229,8 @@ pub enum Dll {
     /// 0042 (Luca, an event effect): a body carried up out of the ground before the actor on the effect's own
     /// matrix, four models trailing about it, the camera driven by the effect's script.
     RisingSummon,
+    /// 0374 (Baaj, an event effect): actor 0 falling into the water (see [`super::event_effects_bjyt`]).
+    WaterPlunge,
 }
 
 /// The ported files.
@@ -240,6 +242,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     };
     let dll = match magic {
         42 => Dll::RisingSummon,
+        374 => Dll::WaterPlunge,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 => Dll::Throw,
@@ -1148,7 +1151,10 @@ impl Ctx<'_, '_, '_> {
                     self.set_f32(out + 4, g);
                 }
             }
-            1 => self.gap("0x74 (835600): a body's +0x694 place"),
+            1 => {
+                let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.chr_centre(h));
+                self.set_vec(out, p);
+            }
             2 => {
                 let point = self.u32(n + 0x3c);
                 let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, point));
@@ -2064,6 +2070,7 @@ impl Effect {
             Dll::Task => super::ego_files::task_start(&mut c, id),
             Dll::Throw => super::ego_files::throw_start(&mut c, id),
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
+            Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
         }
     }
 
@@ -2082,6 +2089,7 @@ impl Effect {
         match c.eg.layout.dll {
             Dll::Fire | Dll::Strike | Dll::Task | Dll::RisingSummon => super::ego_files::ready(&mut c, 1),
             Dll::Throw => super::ego_files::throw_ready(&mut c),
+            Dll::WaterPlunge => super::event_effects_bjyt::plunge_ready(&mut c),
         }
     }
 
@@ -2089,7 +2097,7 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw | Dll::RisingSummon => {
+            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw | Dll::RisingSummon | Dll::WaterPlunge => {
                 super::ego_files::draw(&mut c)
             }
         }

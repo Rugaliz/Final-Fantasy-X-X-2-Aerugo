@@ -227,6 +227,12 @@ impl EffectApi for FieldEngine<'_> {
             None => [0.0; 4],
         }
     }
+    fn chr_centre(&self, handle: u32) -> [f32; 4] {
+        self.body(handle).map_or([0.0; 4], |c| std::array::from_fn(|k| c.f32(0x694 + 4 * k as u32)))
+    }
+    fn water_height(&self) -> f32 {
+        self.st.water_level
+    }
     fn chr_ground(&self, handle: u32) -> f32 {
         self.body(handle).map_or(0.0, |c| c.f32(crate::chr::GROUND))
     }

@@ -930,6 +930,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("chr_step");
         Default::default()
     }
+    /// 835600 (0x74): a body's centre (+0x694, its shadow's: between its points 1, 7 and 8; four floats).
+    fn chr_centre(&self, handle: u32) -> [f32; 4] {
+        outside_battle("chr_centre");
+        Default::default()
+    }
     /// Sg_GetSuimen: the water surface's height (DAT 013009d8).
     fn water_height(&self) -> f32 {
         outside_battle("water_height");
