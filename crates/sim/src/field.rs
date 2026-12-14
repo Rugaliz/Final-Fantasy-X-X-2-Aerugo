@@ -4001,11 +4001,11 @@ impl Event {
         }
         let window_pad = (pad_word_of(&self.state.input), self.state.input);
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
-        // The keyboard's Select and shoulder keys come as held alone: a menu takes their edges for their presses (the
-        // pad's trigger word, 888e80).
+        // The keyboard's Select, shoulder keys and directions come as held: a menu takes their edges for
+        // its presses (the pad's trigger word, 888e80).
         let keys_down =
             u32::from(menu_held & !std::mem::replace(&mut self.state.menu_held_before, menu_held));
-        let menu_pressed = ((window_pad.0 | keys_down & 0x10f) & 0xffff) as u16;
+        let menu_pressed = menu_press(window_pad.0, keys_down);
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
         // from PhyreScene's update).
         if self.state.pause.pausing {
@@ -7678,6 +7678,13 @@ fn pad_word(g: &FieldState) -> u32 {
     pad_word_of(&g.input)
 }
 
+/// The menu's pressed word. `trigger` is the pad's trigger (888e80). Edges of the held word count for the
+/// low buttons (0x10f: shoulders, the face buttons, Select) and the directions (0xf000). Start, L3 and R3
+/// are not menu presses.
+pub(crate) fn menu_press(trigger: u32, held_edges: u32) -> u16 {
+    ((trigger | held_edges & 0xf10f) & 0xffff) as u16
+}
+
 /// The pad word of one tick's input.
 pub(crate) fn pad_word_of(i: &Input) -> u32 {
     if i.pad != 0 {
@@ -9094,6 +9101,16 @@ pub fn register(n: &mut Natives<FieldState>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_menus_press_includes_a_direction_edge() {
+        assert_eq!(menu_press(0, 0x1000), 0x1000);
+        assert_eq!(menu_press(0, 0x2000), 0x2000);
+        assert_eq!(menu_press(0, 0x800), 0);
+        assert_eq!(menu_press(0x20, 0), 0x20);
+        assert_eq!(menu_press(0, 0x10f), 0x10f);
+        assert_eq!(menu_press(0x1000, 0x1000), 0x1000);
+    }
 
     /// znkd06's package has no file 0 though its 2D file is in the archive: only the model loads.
     #[test]
