@@ -39,6 +39,18 @@ impl Default for PlayerControl {
     }
 }
 
+/// The stick Sg_ControlPlayer reads (82d180). A direction bit in the button word (0xf000: the d-pad, or a
+/// key bound to one) pushes that way to full and the analog stick is not read. With none of them held,
+/// `analog` is the left stick, −1..1.
+pub fn walk_stick(buttons: u32, analog: [f32; 2]) -> [f32; 2] {
+    let dirs = buttons & 0xf000;
+    if dirs == 0 {
+        return analog;
+    }
+    let on = |bit: u32| f32::from(u8::from(dirs & bit != 0));
+    [on(0x2000) - on(0x8000), on(0x1000) - on(0x4000)]
+}
+
 /// What one tick of control asks for: a direction on the screen (x right, y forward, unit length) and the
 /// distance to cover next tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +124,18 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(c.tick([0.3, -0.3], false, false), None);
         }
+    }
+
+    #[test]
+    fn a_direction_bit_walks_and_the_stick_does_not() {
+        assert_eq!(walk_stick(0, [0.5, -0.25]), [0.5, -0.25]);
+        assert_eq!(walk_stick(0x1000, [0.5, 0.0]), [0.0, 1.0]);
+        assert_eq!(walk_stick(0x8000, [0.0; 2]), [-1.0, 0.0]);
+        assert_eq!(walk_stick(0x2000 | 0x4000, [1.0, 1.0]), [1.0, -1.0]);
+        let mut c = PlayerControl::default();
+        assert_eq!(c.tick(walk_stick(0x1000, [0.0; 2]), false, false), None);
+        let step = c.tick(walk_stick(0x1000, [0.0; 2]), false, false).unwrap().step;
+        assert!((step - 38.0 * 64.0 / 256.0 / 20.0).abs() < 1e-6);
     }
 
     #[test]

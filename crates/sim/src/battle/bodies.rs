@@ -459,7 +459,7 @@ pub fn register_weapon(
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(model),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -728,6 +728,39 @@ pub fn free_effect_body(b: &mut Battle, slot: usize) {
     }
 }
 
+/// The mesh draw does not read a body's effect level (+0x408, stat 0x57). Ch_EffectGetEffectLevel's readers
+/// are that stat, field native 01e1 and opu_level. A level past the allocation's 1 is a damage stage the
+/// segments will not show. m170's hit entries 3–6 branch on the record's +0x420 (701d); nothing writes that
+/// byte before the entry, and the entry's own 701c writes it only after the branch.
+pub fn note_unseen_effect_level(model: u16, level: u32) {
+    if level <= 1 {
+        return;
+    }
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&model) {
+        return;
+    }
+    seen.push(model);
+    log::error!(
+        "GAP: model {model:#x} effect level {level} is stored on the body and the mesh draw does not read \
+         it, so the damage stage is not drawn. A hit entry that branches on record +0x420 sees 0 until the \
+         same script stores a phase"
+    );
+}
+
+/// TkCh_Allocate (872210) after Ch_Allocate: model 3 hides part 1 and shows part 2 (one arm, the coat's);
+/// model 7 shows part 1. MsBtlChrRegist allocates with Ch_Allocate alone, which leaves every part shown, so
+/// a battle body starts the same way or model 3 draws both arms.
+fn allocated_part_hidden(model: u16) -> Vec<bool> {
+    match model {
+        3 => vec![false, true, false],
+        7 => vec![false, false],
+        _ => Vec::new(),
+    }
+}
+
 /// The effect bodies kept past the records' slots at most (an effect's handles reach them).
 pub const EFFECT_BODIES: usize = 0x20;
 
@@ -758,7 +791,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         frame: None,
         org: None,
         part_alpha: Vec::new(),
-        part_hidden: Vec::new(),
+        part_hidden: allocated_part_hidden(model),
         cloth: None,
         cloth_draw: None,
         cloth_reset: false,
@@ -803,7 +836,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(model),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1747,7 +1780,7 @@ mod texture_animation_tests {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(1),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1786,5 +1819,21 @@ mod texture_animation_tests {
         body.face = None;
         // No face data (+0x6fc 0): nothing, as the original.
         assert!(body_texture_animation(&mut body, 4, 5));
+    }
+
+    #[test]
+    fn model_3_starts_with_part_1_hidden() {
+        assert_eq!(allocated_part_hidden(3), vec![false, true, false]);
+        assert_eq!(allocated_part_hidden(7), vec![false, false]);
+        assert!(allocated_part_hidden(1).is_empty());
+    }
+
+    #[test]
+    fn an_allocation_level_is_not_a_damage_stage() {
+        // The mesh draw ignores every level. 0 and 1 are what a new body is given; 3 and 4 are m170's
+        // stat 0x57 writes, and those are the ones the log names.
+        note_unseen_effect_level(0xaa, 1);
+        note_unseen_effect_level(0xaa, 3);
+        note_unseen_effect_level(0xaa, 4);
     }
 }
