@@ -18,8 +18,8 @@ const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 const BUBBLE: &str = "the bubble mesh of the frame behind (model 0x10b) is not drawn";
 const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
 const MOTES: &str = "the motes at element 0x45 are not drawn";
-const SPRITES: &str = "the sprite pool (100044e0) is not drawn";
-const LIFT_PARTS: &str = "the lift's further part starts (after its effect camera) are not ported";
+const SPRITES: &str = "the sprite pool (0x200 records of 0x50) is not drawn";
+const LIFT_PARTS: &str = "the lift's further parts stay unported: the effect camera is API 0x47c(0, 0, 7), then 0x46c on both sides, then 0x464(1), and none of those slots are in the effect calls";
 const SPIN: &str = "the bodies' spin under the origin matrix is not drawn";
 const WALKER: &str = "the sequence walker is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE";
 
@@ -301,6 +301,8 @@ impl Effect {
         od.script = Script { pc: 0x1000_8730, ..Script::default() };
         let mut after = AfterBattle::sink(0.0, place);
         after.script_b = Some(Script { pc: 0x1000_877c, ..Script::default() });
+        // 100044e0: 0x200 sprite records of 0x50. Their draw (0x518) is not in the effect calls.
+        after.sprite_pool = 0x200;
         od.after = Some(Box::new(after));
         // 100044e0 is the sprite pool. 10001c00 starts further parts after an effect camera
         // (0x47c(0, 0, 7), then 0x46c on both sides). Neither call is ported.
@@ -598,6 +600,11 @@ mod tests {
         assert!(BUBBLE.contains("0x10b"));
         assert!(MOTES.contains("0x45"));
         assert!(WALKER.contains("APPROXIMATE"));
+        assert!(SPRITES.contains("0x200"));
+        assert!(LIFT_PARTS.contains("0x47c"));
+        let mut lift = AfterBattle::sink(0.0, [0.0; 4]);
+        lift.sprite_pool = 0x200;
+        assert_eq!(lift.sprite_pool, 0x200);
         let mut s = AfterBattle::sink(0.0, [0.0, 1.0, 0.0, 1.0]);
         s.step_bubble();
         assert_eq!(s.bubble_n, 1);
