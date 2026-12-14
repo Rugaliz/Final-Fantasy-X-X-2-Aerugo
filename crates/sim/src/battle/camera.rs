@@ -166,10 +166,17 @@ pub fn frame(b: &mut Battle) {
     });
 }
 
+/// Whether MsAtelRequestMagicCamera returns at once when the hold byte is clear: `force` is off while a battle
+/// event is in state 2 or the battle waits on an effect.
+pub fn magic_camera_blocked(event_running: u8, effect_wait: bool, force: bool) -> bool {
+    !force && (event_running == 2 || effect_wait)
+}
+
 /// MsAtelRequestMagicCamera(space, slot, command id, entry, entry2, …): the camera worker of `space` runs the
 /// first of `entry` / `entry2` (and the kind's own by the command id's kind: 2 → 0x44, 3 → 0x41, 4 → 0x47, 6 →
 /// 0x4a, at the id's number) that the battle's script, the slot's monster script, the effect's camera script or
-/// system_01 has. Not while the camera is held (DAT a8fe) or a battle event runs without `force`.
+/// system_01 has. Not while the camera is held (DAT a8fe, only ever cleared here) or, without `force`, while a
+/// battle event is in state 2 (DAT a8e4) or the battle waits on an effect (DAT c9d7).
 #[allow(clippy::too_many_arguments)]
 pub fn request_magic_camera(
     scripts: &mut BattleScripts,
@@ -181,7 +188,8 @@ pub fn request_magic_camera(
     entry: u32,
     entry2: u32,
 ) -> bool {
-    if b.globals.event_running == 2 {
+    // The callers here pass force 0. The hold byte stays 0: every writer found clears it.
+    if magic_camera_blocked(b.globals.event_running, b.effect_wait, false) {
         return false;
     }
     let own = match command >> 12 {
@@ -291,4 +299,17 @@ pub fn effect_camera_end(b: &mut Battle, cam: &mut CamMem, keep: bool, in_battle
 pub fn screen_focus_reset_all(b: &mut Battle, cam: &mut CamMem) {
     cam.screens_reset_d0();
     b.globals.scene_focus = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::magic_camera_blocked;
+
+    #[test]
+    fn an_effect_camera_waits_out_a_battle_event_and_an_effect_wait() {
+        assert!(magic_camera_blocked(2, false, false));
+        assert!(magic_camera_blocked(0, true, false));
+        assert!(!magic_camera_blocked(0, false, false));
+        assert!(!magic_camera_blocked(2, true, true));
+    }
 }
