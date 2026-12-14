@@ -19,7 +19,7 @@ const BUBBLE: &str = "the bubble mesh of the frame behind (model 0x10b) is not d
 const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
 const MOTES: &str = "the motes at element 0x45 are not drawn";
 const SPRITES: &str = "the sprite pool (0x200 records of 0x50) is not drawn";
-const LIFT_PARTS: &str = "the lift's further parts stay unported: the effect camera is API 0x47c(0, 0, 7), then 0x46c on both sides, then 0x464(1), and none of those slots are in the effect calls";
+const LIFT_PARTS: &str = "the lift's sprite records start empty; 100045c0 draws one once its flag is set";
 const SPIN: &str = "the bodies' spin under the origin matrix is not drawn";
 const WALKER: &str = "the sequence walker is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE";
 
@@ -103,7 +103,11 @@ fn wrap_pi(a: f32) -> f32 {
     }
 }
 
-/// 10002ce0's two turn steps.
+/// 0x518 (62fd70): `out = c · (1 − t) + b · t`, and w copied from `b`.
+pub fn inter_xyz(b: [f32; 4], c: [f32; 4], t: f32) -> [f32; 4] {
+    let u = 1.0 - t;
+    [c[0] * u + b[0] * t, c[1] * u + b[1] * t, c[2] * u + b[2] * t, b[3]]
+}
 const BUBBLE_TURN_A: f32 = 0.062_831_86;
 const BUBBLE_TURN_B: f32 = 0.078_539_82;
 
@@ -367,8 +371,13 @@ impl Effect {
         // 100044e0: 0x200 sprite records of 0x50. Their draw (0x518) is not in the effect calls.
         after.sprite_pool = 0x200;
         od.after = Some(Box::new(after));
-        // 100044e0 is the sprite pool. 10001c00 starts further parts after an effect camera
-        // (0x47c(0, 0, 7), then 0x46c on both sides). Neither call is ported.
+        // 10001c00: effect camera 0 for owner 0 kind 7, both sides stopped, then the special camera paused.
+        if let Some(api) = h.api.as_deref_mut() {
+            let cam = api.camera_get(0, 0, 7);
+            api.camera_move_stop(cam, 0);
+            api.camera_move_stop(cam, 1);
+            api.special_camera_pause(1);
+        }
         gap(self.magic, SPRITES);
         gap(self.magic, LIFT_PARTS);
         t.frame.tasks.add(2, Job::AfterStep);
@@ -706,7 +715,7 @@ mod tests {
         assert!(MOTES.contains("0x45"));
         assert!(WALKER.contains("APPROXIMATE"));
         assert!(SPRITES.contains("0x200"));
-        assert!(LIFT_PARTS.contains("0x47c"));
+        assert!(LIFT_PARTS.contains("100045c0"));
         let mut w = Walker { delay: 0, index: 0, live: 0, flags: 0 };
         assert!(w.step(&[[0, 1, 0]]));
         assert!(!w.done());
@@ -742,6 +751,10 @@ mod tests {
         shell.scale = 99.5;
         shell.step();
         assert_eq!(shell.scale, 100.0);
+        let mid = inter_xyz([2.0, 0.0, 0.0, 1.0], [0.0, 4.0, 0.0, 9.0], 0.25);
+        assert!((mid[0] - 0.5).abs() < 1e-5);
+        assert!((mid[1] - 3.0).abs() < 1e-5);
+        assert_eq!(mid[3], 1.0);
     }
 
     #[test]

@@ -105,6 +105,23 @@ impl EffectApi for FieldEngine<'_> {
             super::effects::camera_end(self.st);
         }
     }
+    fn camera_get(&mut self, owner: u32, n: u32, kind: u32) -> u32 {
+        if n >= 8 {
+            return 0;
+        }
+        if self.st.effects.camera == 0 {
+            self.st.effects.camera = self.st.cam.camera_get(owner, n, kind);
+        }
+        self.st.effects.camera
+    }
+    fn camera_move_stop(&mut self, handle: u32, side: u32) {
+        self.st.cam.move_stop(handle, side);
+    }
+    fn special_camera_pause(&mut self, v: u8) {
+        if let Some(b) = self.st.battle_state.as_mut() {
+            crate::battle::camera::special_camera_pause(b, v);
+        }
+    }
     fn cloth_reset(&mut self, handle: u32) {
         if let Some(reset) = (handle as usize).checked_sub(1).and_then(|w| self.st.cloth_reset.get_mut(w)) {
             *reset = true;

@@ -300,6 +300,22 @@ pub trait EffectApi: std::fmt::Debug {
     fn effect_camera_close(&mut self, handle: u32) {
         outside_battle("effect_camera_close");
     }
+    /// 0x47c (7877d0): effect camera `n` for `owner` and `kind`, kept once taken.
+    fn camera_get(&mut self, owner: u32, n: u32, kind: u32) -> u32 {
+        let _ = (owner, n, kind);
+        outside_battle("camera_get");
+        Default::default()
+    }
+    /// 0x46c (7bed60): one side of a camera stops moving.
+    fn camera_move_stop(&mut self, handle: u32, side: u32) {
+        let _ = (handle, side);
+        outside_battle("camera_move_stop");
+    }
+    /// 0x464 (79ddb0): the battle's special camera paused.
+    fn special_camera_pause(&mut self, v: u8) {
+        let _ = v;
+        outside_battle("special_camera_pause");
+    }
     /// cam_set_vec (7bf940): a handle's side fixed at a point.
     fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
         outside_battle("camera_set_vec");
