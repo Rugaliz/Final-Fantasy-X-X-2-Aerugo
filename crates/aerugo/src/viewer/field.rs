@@ -131,6 +131,9 @@ pub struct FieldView {
     pending_open: Option<String>,
     /// The next open is a map change that activates the loading screen.
     loading_screen_due: bool,
+    /// The remaster's loading screen. Its meshes (ld00–ld19 over loadingbg) are not drawn.
+    loading: aerugo_sim::field::loading::LoadingScreen,
+    loading_draw_noted: bool,
     /// An FFX event number to open (a remaster save's first word), named once the game's files are at hand.
     pending_open_number: Option<i32>,
     /// The Load Game screen's list, read when the screen opens (dropped when it closes).
@@ -419,6 +422,8 @@ impl FieldView {
             follow_jumps: true,
             pending_open: None,
             loading_screen_due: false,
+            loading: aerugo_sim::field::loading::LoadingScreen::default(),
+            loading_draw_noted: false,
             pending_open_number: None,
             load_slots: None,
             save_screen: None,
@@ -1282,11 +1287,19 @@ impl FieldView {
             self.open(vfs, renderer, audio, &p);
             crate::phyre::slow("an event's open", &p, started);
             if std::mem::take(&mut self.loading_screen_due) && started.elapsed().as_secs_f32() > 1.5 {
-                log::error!(
-                    "GAP: the open of {p} took {:.2} s: the original fades its loading screen in after 1.5 s \
-                     (LoadingScreen, ld00–ld19 over loadingbg), which is not drawn",
-                    started.elapsed().as_secs_f32()
-                );
+                self.loading.activate();
+                self.loading.drawing = true;
+                self.loading.update(started.elapsed().as_secs_f32());
+                self.loading.drawing = false;
+                self.loading.asked = false;
+                if !self.loading_draw_noted {
+                    self.loading_draw_noted = true;
+                    log::error!(
+                        "GAP: the open of {p} took {:.2} s: the loading screen fades in after 1.5 s, and its \
+                         meshes (ld00–ld19 over loadingbg) are not drawn",
+                        started.elapsed().as_secs_f32()
+                    );
+                }
             }
         }
         // Input and timing.
@@ -1349,6 +1362,9 @@ impl FieldView {
             let esc_pressed = escape && self.opening.is_none();
             let held = keys_word | self.pad.buttons;
             let ms = self.last.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+            if self.loading.state != 0 {
+                self.loading.update((ms as f32) / 1000.0);
+            }
             let mouse = ui.input(|i| {
                 let wheel = i
                     .events
