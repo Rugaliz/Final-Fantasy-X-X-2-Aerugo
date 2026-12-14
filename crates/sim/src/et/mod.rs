@@ -566,6 +566,7 @@ impl Machine {
                 Ok(e) if e < status::ENTRIES => me.status.index(e) as u8,
                 // (A battle's transition is bound to nobody.)
                 _ if id >> 8 & 0xff == 10 => 0,
+                _ if id & 0xf000_0000 == 0 && (id >> 8) as u8 == 1 => id as u8,
                 _ => {
                     log::error!(
                         "ET: bind {id:#x} names no status entry: the original reads before the table"
@@ -938,5 +939,21 @@ impl Machine {
             m.set_f32(obj + object::SCALED + k as u32 * 4, 0.0625 * place[4 + k]);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bodys_own_effect_watches_that_body() {
+        let mut m = Machine::default();
+        let id = status::effect_attribute(3, 1, 7);
+        let i = m.bind(id, 0, true, None);
+        assert!(i > 0);
+        let b = m.binds[i as usize];
+        assert_eq!(b.targets[0], 7);
+        assert_eq!(b.caster, 7);
     }
 }

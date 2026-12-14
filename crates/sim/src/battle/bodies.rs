@@ -746,11 +746,12 @@ pub fn free_effect_body(b: &mut Battle, slot: usize) {
 }
 
 /// A damage stage the mesh will not show: level past the allocation's 1, and no part hidden beyond what
-/// allocate already hid. The model's ET script tests levels 1–4 (`opu_level`) and sets part alphas from
-/// there; the mesh draw hides a part whose alpha is 0. Record +0x420 (701d) stays 0 until the hit script's
-/// 701c, which runs after that read. Stat 0x57 writes the effect level, not +0x420.
+/// allocate already hid. Some models' ET scripts set a part's alpha to 0 (`opu_level` then Ch_ModelSetAlpha);
+/// the mesh draw hides that part. m170 does not: its thread fades an effect object's colour and starts a
+/// particle part, and that thread is aimed at the body (7082). Record +0x420 (701d) stays 0 until the hit
+/// script's 701c, which runs after that read. Stat 0x57 writes the effect level, not +0x420.
 pub fn effect_stage_unshown(model: u16, level: u32, hidden: &[bool]) -> bool {
-    if level <= 1 {
+    if level <= 1 || model == 0x170 {
         return false;
     }
     let allocate = allocated_part_hidden(model);
@@ -1954,6 +1955,7 @@ mod texture_animation_tests {
         assert!(!effect_stage_unshown(0xaa, 3, &[false, true]));
         // Model 3's allocate hide is not a damage stage.
         assert!(effect_stage_unshown(3, 4, &[false, true, false]));
+        assert!(!effect_stage_unshown(0x170, 4, &[]));
         note_unseen_effect_level(0xaa, 3, &[]);
     }
 }
