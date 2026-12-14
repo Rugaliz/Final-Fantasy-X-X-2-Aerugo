@@ -29,6 +29,7 @@ pub mod film;
 pub mod fog;
 pub mod footsteps;
 pub mod guide_map;
+pub mod loading;
 pub mod map_change;
 pub mod map_fx;
 pub mod map_objects;
