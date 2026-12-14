@@ -1,7 +1,7 @@
 //! The remaster's loading screen (LoadingScreen__update, 6e50a0).
 //!
 //! A map change asks for it. It stays clear for 1.5 seconds, fades in, holds, then fades out once nothing
-//! asks for it. The twenty animation frames and the two meshes (ld00–ld19 over loadingbg) are not drawn.
+//! asks for it. The view draws ld00–ld19 over loadingbg while it is visible.
 
 /// The screen's state while a scene is opening.
 #[derive(Debug, Clone, Copy, PartialEq)]

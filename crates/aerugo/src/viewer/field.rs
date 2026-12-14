@@ -13,7 +13,7 @@ use aerugo_debug_ui::egui;
 use aerugo_formats::Game;
 use aerugo_formats::motion::ps2_joint;
 use aerugo_formats::phyre::Cluster;
-use aerugo_gfx::Renderer;
+use aerugo_gfx::{Renderer, TextureHandle};
 use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
 
@@ -131,9 +131,11 @@ pub struct FieldView {
     pending_open: Option<String>,
     /// The next open is a map change that activates the loading screen.
     loading_screen_due: bool,
-    /// The remaster's loading screen. Its meshes (ld00–ld19 over loadingbg) are not drawn.
+    /// The remaster's loading screen (ld00–ld19 over loadingbg).
     loading: aerugo_sim::field::loading::LoadingScreen,
-    loading_draw_noted: bool,
+    loading_bg: Option<TextureHandle>,
+    loading_frames: [Option<TextureHandle>; 20],
+    loading_miss: bool,
     /// An FFX event number to open (a remaster save's first word), named once the game's files are at hand.
     pending_open_number: Option<i32>,
     /// The Load Game screen's list, read when the screen opens (dropped when it closes).
@@ -423,7 +425,9 @@ impl FieldView {
             pending_open: None,
             loading_screen_due: false,
             loading: aerugo_sim::field::loading::LoadingScreen::default(),
-            loading_draw_noted: false,
+            loading_bg: None,
+            loading_frames: [None; 20],
+            loading_miss: false,
             pending_open_number: None,
             load_slots: None,
             save_screen: None,
@@ -1292,14 +1296,6 @@ impl FieldView {
                 self.loading.update(started.elapsed().as_secs_f32());
                 self.loading.drawing = false;
                 self.loading.asked = false;
-                if !self.loading_draw_noted {
-                    self.loading_draw_noted = true;
-                    log::error!(
-                        "GAP: the open of {p} took {:.2} s: the loading screen fades in after 1.5 s, and its \
-                         meshes (ld00–ld19 over loadingbg) are not drawn",
-                        started.elapsed().as_secs_f32()
-                    );
-                }
             }
         }
         // Input and timing.
@@ -2054,6 +2050,50 @@ impl FieldView {
         }
     }
 
+    /// LoadingScreen__render (6e4ea0): loadingbg under the animation frame. ColourScale alpha is the screen
+    /// alpha / 0.6 for the background and the screen alpha for the frame. UvScaleBias flips V.
+    fn paint_loading(&mut self, ui: &egui::Ui, vfs: &Vfs, renderer: &mut Renderer, rect: egui::Rect) {
+        if !self.loading.visible() || self.loading.alpha <= 0.0 {
+            return;
+        }
+        const BG: &str = "ffx_data/gamedata/ps3data/menu/loading/D3D11/loadingbg.dds.phyre";
+        if self.loading_bg.is_none() && !self.loading_miss {
+            match crate::assets::load_texture(vfs, renderer, BG) {
+                Ok(h) => self.loading_bg = Some(h),
+                Err(e) => {
+                    self.loading_miss = true;
+                    log::error!("GAP: {BG} could not be read: {e}");
+                }
+            }
+        }
+        let frame = (self.loading.frame % 20) as usize;
+        if self.loading_frames[frame].is_none() && !self.loading_miss {
+            let path = format!("ffx_data/gamedata/ps3data/menu/loading/D3D11/ld{frame:02}.dds.phyre");
+            match crate::assets::load_texture(vfs, renderer, &path) {
+                Ok(h) => self.loading_frames[frame] = Some(h),
+                Err(e) => {
+                    self.loading_miss = true;
+                    log::error!("GAP: {path} could not be read: {e}");
+                }
+            }
+        }
+        let paint = |ui: &egui::Ui, renderer: &mut Renderer, handle: TextureHandle, alpha: f32| {
+            let Ok(id) = renderer.ui_texture(handle, 0, 0, false) else { return };
+            let a = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            let flip = egui::Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0));
+            egui::Image::new((id, rect.size()))
+                .tint(egui::Color32::from_rgba_unmultiplied(255, 255, 255, a))
+                .uv(flip)
+                .paint_at(ui, rect);
+        };
+        if let Some(h) = self.loading_bg {
+            paint(ui, renderer, h, self.loading.alpha / 0.6);
+        }
+        if let Some(h) = self.loading_frames[frame] {
+            paint(ui, renderer, h, self.loading.alpha);
+        }
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui, vfs: &Arc<Vfs>, renderer: &mut Renderer) {
         let Some(s) = &mut self.session else { return };
         // The scene's models are read on worker threads from the moment they are known: the map and its
@@ -2106,6 +2146,7 @@ impl FieldView {
             }
         };
         let response = ui.add(egui::Image::new((id, size)).sense(egui::Sense::click_and_drag()));
+        let loading_rect = response.rect;
         // The mouse on the 2D layer's 16:9 frame, in HD units (the Esc menu's stage covers it).
         let area = centred_16_9(px);
         self.esc_pointer = ui.input(|i| i.pointer.hover_pos()).map(|p| {
@@ -2921,6 +2962,7 @@ impl FieldView {
                 },
             );
         }
+        self.paint_loading(ui, vfs, renderer, loading_rect);
     }
 }
 
