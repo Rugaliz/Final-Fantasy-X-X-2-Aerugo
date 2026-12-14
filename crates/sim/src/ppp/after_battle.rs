@@ -18,6 +18,10 @@ const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 const BUBBLE: &str = "the bubble mesh of the frame behind (model 0x10b) is not drawn";
 const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
 const MOTES: &str = "the motes at element 0x45 are not drawn";
+const SPRITES: &str = "the sprite pool (100044e0) is not drawn";
+const LIFT_PARTS: &str = "the lift's further part starts (after its effect camera) are not ported";
+const SPIN: &str = "the bodies' spin under the origin matrix is not drawn";
+const WALKER: &str = "the sequence walker is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE";
 
 /// State beside the toolkit's for these five files.
 #[derive(Debug, Clone, PartialEq)]
@@ -212,8 +216,10 @@ impl Effect {
         let mut after = AfterBattle::sink(0.0, place);
         after.script_b = Some(Script { pc: 0x1000_877c, ..Script::default() });
         od.after = Some(Box::new(after));
-        gap(self.magic, "the sprite pool (100044e0) is not drawn");
-        gap(self.magic, "10001c00's further part starts are not ported");
+        // 100044e0 is the sprite pool. 10001c00 starts further parts after an effect camera
+        // (0x47c(0, 0, 7), then 0x46c on both sides). Neither call is ported.
+        gap(self.magic, SPRITES);
+        gap(self.magic, LIFT_PARTS);
         t.frame.tasks.add(2, Job::AfterStep);
     }
 
@@ -259,11 +265,9 @@ impl Effect {
         after.spin_a = 0x9b;
         after.spin_b = 0x46;
         od.after = Some(Box::new(after));
-        gap(self.magic, "the bodies' spin under the origin matrix is not drawn");
-        gap(
-            self.magic,
-            "the sequence walker (10002ea0) is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE",
-        );
+        // 10002ea0 walks the spin's command list and counts a delay down. The end does not wait for it.
+        gap(self.magic, SPIN);
+        gap(self.magic, WALKER);
         t.frame.tasks.add(2, Job::AfterStep);
     }
 
@@ -471,10 +475,11 @@ mod tests {
         assert_eq!(shell_pulse(0, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(4, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(1, 0, 1.0), 0.0);
-        let open = [BUBBLE, SHELLS, MOTES];
+        let open = [BUBBLE, SHELLS, MOTES, SPRITES, LIFT_PARTS, SPIN, WALKER];
         assert!(open.iter().all(|s| !s.is_empty()));
         assert!(BUBBLE.contains("0x10b"));
         assert!(MOTES.contains("0x45"));
+        assert!(WALKER.contains("APPROXIMATE"));
     }
 
     #[test]
