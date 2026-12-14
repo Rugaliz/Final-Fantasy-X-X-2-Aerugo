@@ -1229,6 +1229,19 @@ mod tests {
             let extra: Vec<_> =
                 e.missing.iter().filter(|n| n.as_str() != "pppDrawMdlSemi").cloned().collect();
             assert!(extra.is_empty(), "{magic}: {extra:?}");
+            // MagicFile_Load (9da430) and, after a battle, 014a kind 3/4 (861550 → 861f90) read this
+            // file. 267 is slik1100, 303 is cdsp0700, both on the way to Mi'ihen. 266 is a battle command.
+            if magic == 267 {
+                let shape = crate::ppp::relocate::oef2_get(&e.space, e.layout.oef2, 4, 0);
+                assert_ne!(shape, 0, "OEF2 kind 4 at {:#x}", e.layout.oef2);
+                assert!(e.space.u16(shape + 0x12) > 0, "model 0x10b has vertices");
+            }
+            if magic == 266 {
+                assert_ne!(e.group, 0, "particle group");
+                assert_ne!(e.space.u32(e.group + 0x10), 0, "particle-group list");
+                let sound = crate::ppp::relocate::oef2_get(&e.space, e.layout.oef2, 6, 0);
+                assert_eq!(e.space.u8(sound), 1, "OEF2 kind 6 sound");
+            }
         }
     }
 
