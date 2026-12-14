@@ -13,15 +13,19 @@ use super::timeline::Script;
 /// The shrink step 0267 writes (0xbc360b61).
 const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 
-/// Draws slice 56 left open on 267 and 249. The effect calls have no mesh of the frame and no bone-scale
-/// setter, so these stay loud.
-const BUBBLE: &str = "the bubble mesh of the frame behind (model 0x10b) is not drawn";
 const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
 const MOTES: &str = "the motes at element 0x45 are not drawn";
 const SPRITES: &str = "the sprite pool (0x200 records of 0x50) is not drawn";
 const LIFT_PARTS: &str = "the lift's sprite records start empty; 100045c0 draws one once its flag is set";
-const SPIN: &str = "the bodies' spin under the origin matrix is not drawn";
-const WALKER: &str = "the sequence walker is not stepped, so the effect ends on the motion, the parts and the frame gate. APPROXIMATE";
+
+/// 0266 writes this pointer at the walker object +0x24 (0x100761fc). The words there are kind 2, then kind 5.
+pub const WALKER_LIST: u32 = 0x1000_7088;
+/// The scale 10003a20 copies onto the spin part (0x10006264).
+const SPIN_SCALE: f32 = f32::from_bits(0x3e4c_cccd);
+/// The spin part waits this many frames before 10003b10 draws it (+0x114).
+const SPIN_DELAY: i32 = 0x76;
+/// 10004020 runs when the drawn frames reach this (+0x11c).
+const SPIN_HIT: i32 = 0x25;
 
 /// State beside the toolkit's for these five files.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +47,6 @@ pub struct AfterBattle {
     pub spin_phase: u8,
     pub ended: bool,
     /// 0267's bubble (10002ce0): frames up to 0x80, and the two turns, while the body's scale is above 0.
-    /// The mesh of model 0x10b is still not built.
     pub bubble_n: i32,
     pub bubble_a: f32,
     pub bubble_b: f32,
@@ -54,6 +57,8 @@ pub struct AfterBattle {
     pub shells: Vec<Shell>,
     /// 0303: the sprite pool's count (100044e0 clears 0x200 records of 0x50). 0 if this effect has none.
     pub sprite_pool: i32,
+    /// 0266's walker (the object at 0x100761d8). Its command list is [`WALKER_LIST`].
+    pub walker: Walker,
 }
 
 impl AfterBattle {
@@ -78,6 +83,7 @@ impl AfterBattle {
             shell_grow: 0,
             shells: Vec::new(),
             sprite_pool: 0,
+            walker: Walker { delay: 0, index: 0, live: 0, flags: 0 },
         }
     }
 
@@ -101,6 +107,92 @@ fn wrap_pi(a: f32) -> f32 {
     } else {
         a
     }
+}
+
+/// 100015b0's screen remap of a perspective-divided point: `(x − 1792) · 1/512`, `(y − 1840) · 1/512`.
+pub fn bubble_screen(x: f32, y: f32) -> [f32; 2] {
+    [(x - 1792.0) * 0.001953125, (y - 1840.0) * 0.001953125]
+}
+
+/// One axis of a bubble vertex's weight (100015b0): `(1−t)²·½ + (1−t)·t·2 + t²`.
+pub fn bubble_weight(t: f32) -> f32 {
+    let u = 1.0 - t;
+    u * u * 0.5 + u * t * 2.0 + t * t
+}
+
+/// A vertex 100015b0 writes into model 0x10b.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BubbleVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    pub colour: [f32; 4],
+}
+
+/// 100015b0's piece fill. `divided` is the transform after the perspective divide (w stored as 1/w). `second`
+/// is that transform undivided. `normals` are the shape normals through the turn, x and y absolute. A triangle
+/// is three position indices then three normal indices. The alpha is `count · 1/128`.
+pub fn bubble_vertices(
+    divided: &[[f32; 4]],
+    second: &[[f32; 4]],
+    normals: &[[f32; 4]],
+    tris: &[[u16; 6]],
+    count: i32,
+) -> Vec<BubbleVertex> {
+    let mut min_s = [100_000.0f32, 100_000.0];
+    let mut max_s = [-100_000.0f32, -100_000.0];
+    for p in second {
+        min_s[0] = min_s[0].min(p[0]);
+        max_s[0] = max_s[0].max(p[0]);
+        min_s[1] = min_s[1].min(p[1]);
+        max_s[1] = max_s[1].max(p[1]);
+    }
+    let span = [max_s[0] - min_s[0], max_s[1] - min_s[1]];
+    let mut min_u = [1.0f32, 1.0];
+    let mut max_u = [-1.0f32, -1.0];
+    for p in divided {
+        let s = bubble_screen(p[0], p[1]);
+        min_u[0] = min_u[0].min(s[0]);
+        max_u[0] = max_u[0].max(s[0]);
+        min_u[1] = min_u[1].min(s[1]);
+        max_u[1] = max_u[1].max(s[1]);
+    }
+    let alpha = count as f32 * 0.0078125;
+    let mut out = Vec::new();
+    for tri in tris {
+        for k in 0..3 {
+            let pos = divided.get(tri[k] as usize).copied().unwrap_or([0.0; 4]);
+            let sec = second.get(tri[k] as usize).copied().unwrap_or([0.0; 4]);
+            let n = normals.get(tri[3 + k] as usize).copied().unwrap_or([0.0; 4]);
+            let wx = (bubble_weight(n[0]) * sec[0] - min_s[0]) / span[0];
+            let wy = (bubble_weight(n[1]) * sec[1] - min_s[1]) / span[1];
+            out.push(BubbleVertex {
+                position: [pos[0] * 16.0, pos[1] * 16.0, pos[2]],
+                uv: [
+                    ((1.0 - wx) * min_u[0] + wx * max_u[0]) * pos[3],
+                    ((1.0 - wy) * min_u[1] + wy * max_u[1]) * pos[3],
+                ],
+                colour: [1.0, 1.0, 1.0, alpha],
+            });
+        }
+    }
+    out
+}
+
+/// 10003b10: the point through the unscaled matrix, the three rows scaled, the translation the extra plus
+/// that point.
+pub fn spin_scaled(m: [f32; 16], scale: [f32; 3], point: [f32; 4], extra: [f32; 3]) -> [f32; 16] {
+    use crate::chr::elements::apply4;
+    let p = apply4(&m, point);
+    let mut o = m;
+    for (row, s) in [(0usize, scale[0]), (4, scale[1]), (8, scale[2])] {
+        for c in 0..3 {
+            o[row + c] *= s;
+        }
+    }
+    o[12] = extra[0] + p[0];
+    o[13] = extra[1] + p[1];
+    o[14] = extra[2] + p[2];
+    o
 }
 
 /// 0x518 (62fd70): `out = c · (1 − t) + b · t`, and w copied from `b`.
@@ -167,9 +259,10 @@ pub fn shell_pulse(left: i32, span: i32, amplitude: f32) -> f32 {
     (1.0 - t) * t * 2.0 * amplitude
 }
 
-/// 0266's sequence walker (10002ea0). A command is three words. Kind 3 sets the delay and returns. Kind 5
-/// sets bit 0x8000 and stays on that command. Bit 0x4000 (done) is set when 0x8000 is set and nothing is
-/// live. Kinds 0 and the default ask for a shape (0xb3c); that draw is not here.
+/// 0266's sequence walker (10002ea0). A command is three words at the list stored at the object +0x24.
+/// Kind 3 sets the delay and returns. Kind 5 sets bit 0x8000 and stays. Bit 0x4000 is set when 0x8000 is
+/// set and nothing is live. The function's return is the 0x8000 bit (1 once kind 5 has run). Kind 0 plays
+/// the sound (0x370); kind 2 queues a live node and plays it (0x624).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Walker {
     pub delay: i32,
@@ -225,6 +318,145 @@ pub fn hit_delay(dx: f32, dz: f32) -> i32 {
     0x22 - (d * -0.2) as i32
 }
 
+fn region_has(space: &super::Space, at: u32, n: u32) -> bool {
+    space
+        .regions
+        .iter()
+        .any(|r| at.checked_sub(r.base).is_some_and(|o| o as usize + n as usize <= r.bytes.len()))
+}
+
+/// The commands at [`WALKER_LIST`], or the two words the DLL stores there when that address is not mapped.
+fn walker_commands(space: &super::Space) -> Vec<[u32; 3]> {
+    if !region_has(space, WALKER_LIST, 12) {
+        return vec![[2, 0, 0x0100_0000], [5, 0, 0]];
+    }
+    let mut out = Vec::new();
+    for i in 0..64 {
+        let at = WALKER_LIST + i * 12;
+        if !region_has(space, at, 12) {
+            break;
+        }
+        let c = [space.u32(at), space.u32(at + 4), space.u32(at + 8)];
+        let kind = c[0];
+        out.push(c);
+        if kind == 5 || kind > 5 {
+            break;
+        }
+    }
+    if out.is_empty() { vec![[2, 0, 0x0100_0000], [5, 0, 0]] } else { out }
+}
+
+impl Effect {
+    /// Kind 2 of 10002ea0: OEF2 kind 6, then 0x624 (the sound at the walker's place, volume the high short).
+    fn walker_sound(&mut self, h: &mut Host, handle: u32) {
+        const DIR: u32 = 0x1000_8170;
+        if !region_has(&self.space, DIR, 0x1c) {
+            return;
+        }
+        let rec = crate::ppp::relocate::oef2_get(&self.space, DIR, 6, 0);
+        if rec == 0 {
+            return;
+        }
+        let sound = super::sdk::EffectSound::of(&self.space, rec);
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+        if let Some(api) = h.api.as_deref_mut() {
+            api.sound_play(sound, [at[0], at[1], at[2], 1.0], 0x100);
+        }
+    }
+
+    /// 10002ce0 → 100015b0, twice (the frame count, then half). Model 0x10b, a copy of the frame.
+    fn write_bubble(&mut self, h: &Host, scale: f32, place: [f32; 4], turn_a: f32, turn_b: f32, count: i32) {
+        use crate::chr::elements::{IDENTITY, apply4, mul, rot_x, rot_y};
+        const DIR: u32 = 0x1000_7ea0;
+        if !region_has(&self.space, DIR, 0x14) {
+            gap(self.magic, "model 0x10b's shape (OEF2 kind 4 at 10007ea0) is not in the effect image");
+            return;
+        }
+        let shape = crate::ppp::relocate::oef2_get(&self.space, DIR, 4, 0);
+        if shape == 0 || !region_has(&self.space, shape, 0x16) {
+            gap(self.magic, "model 0x10b's shape (OEF2 kind 4 at 10007ea0) is not in the effect image");
+            return;
+        }
+        let m = &self.space;
+        let nvert = m.u16(shape + 0x12) as i16;
+        let nnorm = m.u16(shape + 0x14) as i16;
+        let voff = m.u32(shape + 8);
+        let noff = m.u32(shape + 0xc);
+        let mut scale_m = IDENTITY;
+        scale_m[0] = scale;
+        scale_m[5] = scale;
+        scale_m[10] = scale;
+        scale_m[12] = place[0];
+        scale_m[13] = place[1] + scale * 470.58823;
+        scale_m[14] = place[2];
+        // 0x39c(local_60, screen, scale) then copied to the transform (0x398 is a copy).
+        let placed = mul(&h.screen, &scale_m);
+        // param_3: the screen turned by the two bubble angles (0x520, then 0x524). The stick (0x3ac) is the
+        // screen's camera when the host has no separate stick matrix.
+        let turn = rot_y(&rot_x(&h.screen, turn_a), turn_b);
+        let mut divided = Vec::new();
+        let mut second = Vec::new();
+        for i in 0..nvert.max(0) {
+            let p = shape.wrapping_add(voff).wrapping_add(i as u32 * 6);
+            let v = [m.u16(p) as i16 as f32, m.u16(p + 2) as i16 as f32, m.u16(p + 4) as i16 as f32, 1.0];
+            let raw = apply4(&placed, v);
+            let inv = if raw[3] == 0.0 { 0.0 } else { 1.0 / raw[3] };
+            divided.push([raw[0] * inv, raw[1] * inv, raw[2] * inv, inv]);
+            second.push(raw);
+        }
+        let mut normals = Vec::new();
+        for i in 0..nnorm.max(0) {
+            let p = shape.wrapping_add(noff).wrapping_add(i as u32 * 6);
+            let v = [
+                m.u16(p) as i16 as f32 * 0.00024414062,
+                m.u16(p + 2) as i16 as f32 * 0.00024414062,
+                m.u16(p + 4) as i16 as f32 * 0.00024414062,
+                1.0,
+            ];
+            let n = apply4(&turn, v);
+            normals.push([n[0].abs(), n[1].abs(), n[2], n[3]]);
+        }
+        let mut tris = Vec::new();
+        let mut left = m.u16(shape + 0x10) as i16;
+        let mut piece = shape.wrapping_add(m.u32(shape + 4));
+        while left > 0 && region_has(m, piece, 0x10) {
+            let kind = m.u8(piece + 1);
+            let n = m.u16(piece + 2) as i16;
+            let mut tri = piece.wrapping_add(0x10);
+            if kind == 1 {
+                for _ in 0..n.max(0) {
+                    if !region_has(m, tri, 0x1c) {
+                        break;
+                    }
+                    let u = |o: u32| m.u16(tri + o);
+                    tris.push([u(0xc), u(0xe), u(0x10), u(0x14), u(0x16), u(0x18)]);
+                    tri = tri.wrapping_add(0x1c);
+                }
+            }
+            left -= n;
+            piece = tri;
+        }
+        for alpha_count in [count, count / 2] {
+            let verts = bubble_vertices(&divided, &second, &normals, &tris, alpha_count);
+            if verts.is_empty() {
+                continue;
+            }
+            let mut indices = Vec::with_capacity(verts.len());
+            for i in 0..verts.len() as u16 {
+                indices.push(i);
+            }
+            self.render.push(crate::ppp::RenderCall::Written(Box::new(crate::ppp::WrittenDraw {
+                object: 0x10b,
+                positions: verts.iter().map(|v| v.position).collect(),
+                uvs: verts.iter().map(|v| v.uv).collect(),
+                colours: verts.iter().map(|v| v.colour).collect(),
+                indices,
+                frame: true,
+            })));
+        }
+    }
+}
+
 fn gap(magic: u32, msg: &'static str) {
     use std::sync::Mutex;
     static SEEN: Mutex<Vec<(u32, &'static str)>> = Mutex::new(Vec::new());
@@ -273,7 +505,7 @@ impl Effect {
             Overdrive::KilikaAfter => self.kilika_set_up(t, od, h, at, turn_y),
             Overdrive::SalvageLift => self.lift_set_up(t, od, h, handle, at),
             Overdrive::DistanceHits => self.hits_set_up(t, od, h, at, turn_y),
-            Overdrive::SpinGate => self.spin_set_up(t, od),
+            Overdrive::SpinGate => self.spin_set_up(t, od, h),
             _ => {}
         }
     }
@@ -301,9 +533,6 @@ impl Effect {
             }
         }
         od.after = Some(Box::new(AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0])));
-        // 10002ce0 builds the bubble (100015b0) and draws model 0x10b over the frame behind. Nothing in
-        // the effect calls draws that mesh.
-        gap(self.magic, BUBBLE);
         t.frame.tasks.add(1, Job::AfterStep);
         t.frame.tasks.add(2, Job::MotionEnd);
     }
@@ -418,16 +647,27 @@ impl Effect {
         t.frame.tasks.add(0, Job::AfterStep);
     }
 
-    /// 0266's set-up: the motion list 10007024, then the gate (0x9b frames, then 0x46).
-    fn spin_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+    /// 0266's set-up: the motion list 10007024, the walker list at +0x24, one spin part (scale 0.2, delay
+    /// 0x76, the hit at frame 0x25), then the gate (0x9b frames, then 0x46).
+    fn spin_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         od.motions = motion(t, 0x1000_7024, 0);
         let mut after = AfterBattle::sink(0.0, [0.0, 0.0, 0.0, 1.0]);
         after.spin_a = 0x9b;
         after.spin_b = 0x46;
         od.after = Some(Box::new(after));
-        // 10002ea0 walks the spin's command list and counts a delay down. The end does not wait for it.
-        gap(self.magic, SPIN);
-        gap(self.magic, WALKER);
+        // 100014fe / 10003a20: one part, rows scaled by 0x10006264. 10003b10 draws it (0xb20) once the delay
+        // at +0x114 has run out. The part runner scales the rows and adds the transformed point the same way.
+        let list_at = self.group.wrapping_add(0x10);
+        if region_has(&self.space, list_at, 4) {
+            let list = self.space.u32(list_at);
+            if region_has(&self.space, list, 4) {
+                let mut p = self.start_sdk_part(h, 0, SPIN_SCALE, SPIN_HIT, Some(Callback::AllHits));
+                p.delay = SPIN_DELAY;
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+        }
         t.frame.tasks.add(2, Job::AfterStep);
     }
 
@@ -541,6 +781,11 @@ impl Effect {
         let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
         // The bubble task runs while the scale is above 0, including the wait before the shrink.
         after.step_bubble();
+        if after.scale > 0.0 {
+            let (scale, place, a, b, n) =
+                (after.scale, after.place, after.bubble_a, after.bubble_b, after.bubble_n);
+            self.write_bubble(h, scale, place, a, b, n);
+        }
         if after.delay > 0 {
             after.delay -= 1;
             if after.delay == 0 {
@@ -639,6 +884,19 @@ impl Effect {
     /// 0266's end task (10001e00): the frame gate (10001f10), the motion and the parts. Done at once
     /// (0x358), and the attacker's calc-norm off (0x63c).
     fn spin_gate(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let handle = t.frame.targets.attacker_handle;
+        let cmds = walker_commands(&self.space);
+        let mut play_sound = false;
+        let walker_done = t.overdrive.as_mut().and_then(|od| od.after.as_mut()).is_some_and(|a| {
+            let before = a.walker.live;
+            // The list the init stores at the walker object +0x24.
+            a.walker.step(&cmds);
+            play_sound = a.walker.live > before;
+            a.walker.flags & 0x8000 != 0
+        });
+        if play_sound {
+            self.walker_sound(h, handle);
+        }
         let open = t.overdrive.as_mut().and_then(|od| od.after.as_mut()).is_some_and(|a| {
             // 10001f10: 0x9b frames of the first count (returning 0), then the second; 1 on the frame it hits 0.
             match a.spin_phase {
@@ -663,7 +921,7 @@ impl Effect {
         let already = od.after.as_ref().is_some_and(|a| a.ended);
         t.overdrive = Some(od);
         let none = self.parts_idle(t, h);
-        if open && moved && none {
+        if open && moved && none && walker_done {
             let handle = t.frame.targets.attacker_handle;
             if let Some(api) = h.api.as_deref_mut() {
                 if !already {
@@ -709,13 +967,37 @@ mod tests {
         assert_eq!(shell_pulse(0, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(4, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(1, 0, 1.0), 0.0);
-        let open = [BUBBLE, SHELLS, MOTES, SPRITES, LIFT_PARTS, SPIN, WALKER];
+        let open = [SHELLS, MOTES, SPRITES, LIFT_PARTS];
         assert!(open.iter().all(|s| !s.is_empty()));
-        assert!(BUBBLE.contains("0x10b"));
         assert!(MOTES.contains("0x45"));
-        assert!(WALKER.contains("APPROXIMATE"));
         assert!(SPRITES.contains("0x200"));
         assert!(LIFT_PARTS.contains("100045c0"));
+        let screen = bubble_screen(1792.0 + 512.0, 1840.0);
+        assert!((screen[0] - 1.0).abs() < 1e-6);
+        assert_eq!(screen[1], 0.0);
+        let w = bubble_weight(0.5);
+        assert!((w - 0.875).abs() < 1e-5);
+        let divided = [[1792.0, 1840.0, 2.0, 0.5], [2304.0, 1840.0, 2.0, 0.5]];
+        let second = [[1.0, 2.0, 0.0, 1.0], [3.0, 6.0, 0.0, 1.0]];
+        let normals = [[0.5, 0.25, 0.0, 1.0]; 2];
+        let verts = bubble_vertices(&divided, &second, &normals, &[[0, 0, 1, 0, 1, 1]], 1);
+        assert_eq!(verts.len(), 3);
+        assert!((verts[0].position[0] - 1792.0 * 16.0).abs() < 1e-2);
+        assert!((verts[0].position[2] - 2.0).abs() < 1e-5);
+        assert!((verts[0].colour[3] - 0.0078125).abs() < 1e-6);
+        let spun = spin_scaled(
+            crate::chr::elements::IDENTITY,
+            [super::SPIN_SCALE; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0; 3],
+        );
+        assert!((spun[0] - super::SPIN_SCALE).abs() < 1e-6);
+        assert_eq!(spun[12], 0.0);
+        let mut walker = Walker { delay: 0, index: 0, live: 0, flags: 0 };
+        walker.step(&super::walker_commands(&crate::ppp::Space::default()));
+        assert_eq!(walker.live, 1);
+        assert!(walker.flags & 0x8000 != 0);
+        assert!(!walker.done());
         let mut w = Walker { delay: 0, index: 0, live: 0, flags: 0 };
         assert!(w.step(&[[0, 1, 0]]));
         assert!(!w.done());
