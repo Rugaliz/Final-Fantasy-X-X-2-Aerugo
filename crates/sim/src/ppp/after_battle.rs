@@ -15,8 +15,9 @@ const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 
 const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
 const MOTES: &str = "the motes at element 0x45 are not drawn";
-const SPRITES: &str = "the sprite pool (0x200 records of 0x50) is not drawn";
-const LIFT_PARTS: &str = "the lift's sprite records start empty; 100045c0 draws one once its flag is set";
+
+/// 100044e0 clears this many sprite records (stride 0x50) before 100045c0 steps them.
+pub const LIFT_SPRITES: usize = 0x200;
 
 /// 0266 writes this pointer at the walker object +0x24 (0x100761fc). The words there are kind 2, then kind 5.
 pub const WALKER_LIST: u32 = 0x1000_7088;
@@ -57,6 +58,8 @@ pub struct AfterBattle {
     pub shells: Vec<Shell>,
     /// 0303: the sprite pool's count (100044e0 clears 0x200 records of 0x50). 0 if this effect has none.
     pub sprite_pool: i32,
+    /// 100045c0's records. A flag of 0 is not drawn.
+    pub sprites: Vec<LiftSprite>,
     /// 0266's walker (the object at 0x100761d8). Its command list is [`WALKER_LIST`].
     pub walker: Walker,
 }
@@ -83,6 +86,7 @@ impl AfterBattle {
             shell_grow: 0,
             shells: Vec::new(),
             sprite_pool: 0,
+            sprites: Vec::new(),
             walker: Walker { delay: 0, index: 0, live: 0, flags: 0 },
         }
     }
@@ -309,6 +313,132 @@ impl Walker {
 
     pub fn done(&self) -> bool {
         self.flags & 0x4000 != 0
+    }
+}
+
+/// One sprite record of 0303 (0x50 bytes). `live` is the flag at +0x48. 100044e0 clears it. 100045c0 draws
+/// the record only while the flag is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiftSprite {
+    pub live: u32,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub angle: f32,
+    pub scale: f32,
+    /// Added to the work matrix's Y when `work` is set (+0x1c, bit 0 of +0x38).
+    pub extra: f32,
+    pub shape: u32,
+    pub frame: i16,
+    pub timer: i16,
+    /// Nonzero: the frame timer runs (+0x4, the word 100045c0 tests before stepping the frame).
+    pub anim: u32,
+    pub life: i32,
+    pub blend_len: i32,
+    pub blend_at: i32,
+    pub colour0: [u8; 4],
+    pub colour1: [u8; 4],
+    pub work: bool,
+}
+
+impl Default for LiftSprite {
+    fn default() -> Self {
+        Self {
+            live: 0,
+            pos: [0.0; 3],
+            vel: [0.0; 3],
+            angle: 0.0,
+            scale: 1.0,
+            extra: 0.0,
+            shape: 0,
+            frame: 0,
+            timer: 0,
+            anim: 0,
+            life: 0,
+            blend_len: 0,
+            blend_at: 0,
+            colour0: [0x80; 4],
+            colour1: [0x80; 4],
+            work: false,
+        }
+    }
+}
+
+/// 100045c0 for one record. A clear flag draws nothing. A set flag moves by its velocity, blends its colour,
+/// and draws (10001ab0), except a negative life whose animation flag is not 1: that frame only sets the life
+/// to 1. A positive life then counts down and clears the flag at 0.
+pub fn step_lift_sprite(s: &mut LiftSprite, screen: &[f32; 16]) -> Option<crate::ppp::SpriteDraw> {
+    if s.live == 0 {
+        return None;
+    }
+    for i in 0..3 {
+        s.pos[i] += s.vel[i];
+    }
+    let colour = if s.blend_len <= 0 {
+        s.colour1
+    } else {
+        let t = s.blend_at.abs();
+        let len = s.blend_len;
+        let mix = |a: u8, b: u8| ((i32::from(a) * (len - t) + i32::from(b) * t) / len) as u8;
+        let c = [
+            mix(s.colour0[0], s.colour1[0]),
+            mix(s.colour0[1], s.colour1[1]),
+            mix(s.colour0[2], s.colour1[2]),
+            mix(s.colour0[3], s.colour1[3]),
+        ];
+        s.blend_at += 1;
+        if s.blend_at > s.blend_len {
+            s.blend_len = 0;
+        }
+        c
+    };
+    if s.anim != 0 {
+        s.timer = s.timer.wrapping_add(-0x200);
+        if s.timer <= 0 {
+            s.frame = s.frame.saturating_add(1);
+            s.anim = 0;
+        }
+    }
+    let draw = if s.life < 0 && s.anim != 1 {
+        s.life = 1;
+        false
+    } else {
+        true
+    };
+    let out = draw.then(|| lift_sprite_draw(s, screen, colour));
+    if s.life > 0 {
+        s.life -= 1;
+        if s.life == 0 {
+            s.live = 0;
+        }
+    }
+    out
+}
+
+fn lift_sprite_draw(s: &LiftSprite, screen: &[f32; 16], colour: [u8; 4]) -> crate::ppp::SpriteDraw {
+    use crate::chr::elements::{IDENTITY, apply4, rot_z};
+    let mut matrix = IDENTITY;
+    matrix[0] = s.scale;
+    matrix[5] = s.scale;
+    matrix[10] = s.scale;
+    matrix = rot_z(&matrix, s.angle);
+    let p = apply4(screen, [s.pos[0], s.pos[1], s.pos[2], 1.0]);
+    matrix[12] = p[0];
+    matrix[13] = p[1];
+    matrix[14] = p[2];
+    let work_matrix = s.work.then(|| {
+        let mut w = matrix;
+        w[13] += s.extra;
+        w
+    });
+    crate::ppp::SpriteDraw {
+        index: 0,
+        shape: s.shape,
+        frame: s.frame.max(0) as u16,
+        param_flags: 0,
+        colour,
+        matrix,
+        work_matrix,
+        create: 1,
     }
 }
 
@@ -597,8 +727,9 @@ impl Effect {
         od.script = Script { pc: 0x1000_8730, ..Script::default() };
         let mut after = AfterBattle::sink(0.0, place);
         after.script_b = Some(Script { pc: 0x1000_877c, ..Script::default() });
-        // 100044e0: 0x200 sprite records of 0x50. Their draw (0x518) is not in the effect calls.
-        after.sprite_pool = 0x200;
+        // 100044e0: 0x200 records, each flag cleared. 100045c0 draws one once that flag is set.
+        after.sprite_pool = LIFT_SPRITES as i32;
+        after.sprites = vec![LiftSprite::default(); LIFT_SPRITES];
         od.after = Some(Box::new(after));
         // 10001c00: effect camera 0 for owner 0 kind 7, both sides stopped, then the special camera paused.
         if let Some(api) = h.api.as_deref_mut() {
@@ -607,8 +738,6 @@ impl Effect {
             api.camera_move_stop(cam, 1);
             api.special_camera_pause(1);
         }
-        gap(self.magic, SPRITES);
-        gap(self.magic, LIFT_PARTS);
         t.frame.tasks.add(2, Job::AfterStep);
     }
 
@@ -825,9 +954,29 @@ impl Effect {
         }
     }
 
+    /// 100045c0: each live sprite moves and is drawn (10001ab0).
+    fn step_sprites(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let screen = h.screen;
+        let draws = {
+            let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
+            let mut draws = Vec::new();
+            for (i, s) in after.sprites.iter_mut().enumerate() {
+                if let Some(mut d) = step_lift_sprite(s, &screen) {
+                    d.index = i as u32;
+                    draws.push(d);
+                }
+            }
+            draws
+        };
+        for d in draws {
+            self.render.push(crate::ppp::RenderCall::Sprite(Box::new(d)));
+        }
+    }
+
     /// 0303's end task (10001370): the motion, both timelines, the parts. Then the actor hidden and three
     /// frames (10001310).
     fn lift_gate(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        self.step_sprites(t, h);
         let Some(mut od) = t.overdrive.take() else { return };
         let script_a = self.step_overdrive_script(t, &mut od, h);
         let script_b = self.step_script_b(t, &mut od, h);
@@ -967,11 +1116,27 @@ mod tests {
         assert_eq!(shell_pulse(0, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(4, 4, 8.0), 0.0);
         assert_eq!(shell_pulse(1, 0, 1.0), 0.0);
-        let open = [SHELLS, MOTES, SPRITES, LIFT_PARTS];
+        let open = [SHELLS, MOTES];
         assert!(open.iter().all(|s| !s.is_empty()));
         assert!(MOTES.contains("0x45"));
-        assert!(SPRITES.contains("0x200"));
-        assert!(LIFT_PARTS.contains("100045c0"));
+        let mut quiet = LiftSprite::default();
+        assert!(step_lift_sprite(&mut quiet, &crate::chr::elements::IDENTITY).is_none());
+        let mut live = LiftSprite {
+            live: 1,
+            pos: [1.0, 2.0, 3.0],
+            vel: [0.5, 0.0, 0.0],
+            life: 1,
+            shape: 9,
+            ..LiftSprite::default()
+        };
+        let drawn = step_lift_sprite(&mut live, &crate::chr::elements::IDENTITY).expect("a set flag draws");
+        assert_eq!(drawn.shape, 9);
+        assert!((live.pos[0] - 1.5).abs() < 1e-5);
+        assert_eq!(live.live, 0);
+        let mut armed = LiftSprite { live: 1, life: -1, ..LiftSprite::default() };
+        assert!(step_lift_sprite(&mut armed, &crate::chr::elements::IDENTITY).is_none());
+        assert_eq!(armed.life, 0);
+        assert_eq!(armed.live, 0);
         let screen = bubble_screen(1792.0 + 512.0, 1840.0);
         assert!((screen[0] - 1.0).abs() < 1e-6);
         assert_eq!(screen[1], 0.0);
