@@ -1132,18 +1132,17 @@ pub fn register(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 70b4: the worker's weapons fade out over 8 frames (+0xf65 8; their looks end, 79ea90; MsBtlWeaponFadeOut).
+    // 70b4: +0xf65 becomes 8, the weapon looks end (79ea90), and the weapon +0xf64 names fades out over those
+    // 8 frames (MsBtlWeaponFadeOut). Any non-zero index is the second weapon.
     n.register(
         0x70B4,
         call(|b, c| {
             if let Some(s) = own(b, c) {
+                let which = b.records.get(usize::from(s)).u8_at(0xf64);
                 let rec = b.records.get_mut(usize::from(s));
                 rec.set_u8(0xf65, 8);
                 super::display::clear_weapon_looks(b, usize::from(s));
-                for k in 0..2 {
-                    let w = super::bodies::weapon_slot(usize::from(s), k);
-                    super::bodies::set_transparency(b, w, 0.0, 8);
-                }
+                super::bodies::weapon_fade_out(b, usize::from(s), usize::from(which), 8);
             }
             int(0)
         }),

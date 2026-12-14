@@ -320,9 +320,21 @@ pub fn set_transparency(b: &mut Battle, slot: usize, to: f32, frames: i32) {
 
 /// MsBtlWeaponFadeIn (7ad570): a weapon appears over `frames`.
 pub fn weapon_fade_in(b: &mut Battle, slot: usize, k: usize, frames: i32) {
-    let w = weapon_slot(slot, k);
+    let Some(w) = weapon_body(slot, k) else { return };
     set_transparency(b, w, 0.0, 0);
     set_transparency(b, w, 1.0, frames);
+}
+
+/// MsBtlWeaponFadeOut (7ad5b0): weapon `k` of `slot` (any non-zero `k` is the second) fades to 0 over `frames`.
+/// No weapon past slot 0x1e (MsGetWeapon returns none).
+pub fn weapon_fade_out(b: &mut Battle, slot: usize, k: usize, frames: i32) {
+    let Some(w) = weapon_body(slot, k) else { return };
+    set_transparency(b, w, 0.0, frames);
+}
+
+/// The body slot MsGetWeapon names, or none past slot 0x1e.
+pub fn weapon_body(slot: usize, k: usize) -> Option<usize> {
+    (slot <= 0x1e).then(|| weapon_slot(slot, k))
 }
 
 /// 796480: a record's transparency (+0x40) and its body's, and its two weapons', to `to` over `frames`.
@@ -1885,6 +1897,16 @@ mod texture_animation_tests {
         body.face = None;
         // No face data (+0x6fc 0): nothing, as the original.
         assert!(body_texture_animation(&mut body, 4, 5));
+    }
+
+    #[test]
+    fn a_weapon_fade_names_one_weapon() {
+        let first = weapon_body(3, 0).unwrap();
+        let second = weapon_body(3, 1).unwrap();
+        assert_ne!(first, second);
+        // Any non-zero index is the second weapon (MsGetWeapon).
+        assert_eq!(weapon_body(3, 5), Some(second));
+        assert_eq!(weapon_body(0x1f, 0), None);
     }
 
     #[test]
