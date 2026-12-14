@@ -152,6 +152,58 @@ pub fn shell_pulse(left: i32, span: i32, amplitude: f32) -> f32 {
     (1.0 - t) * t * 2.0 * amplitude
 }
 
+/// 0266's sequence walker (10002ea0). A command is three words. Kind 3 sets the delay and returns. Kind 5
+/// sets bit 0x8000 and stays on that command. Bit 0x4000 (done) is set when 0x8000 is set and nothing is
+/// live. Kinds 0 and the default ask for a shape (0xb3c); that draw is not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Walker {
+    pub delay: i32,
+    pub index: usize,
+    pub live: i32,
+    pub flags: u16,
+}
+
+impl Walker {
+    pub fn step(&mut self, cmds: &[[u32; 3]]) -> bool {
+        if self.delay > 0 {
+            self.delay -= 1;
+        }
+        let mut shape = false;
+        if self.delay == 0 {
+            while self.index < cmds.len() {
+                let c = cmds[self.index];
+                match c[0] {
+                    3 => {
+                        self.index += 1;
+                        self.delay = c[1] as i32;
+                        break;
+                    }
+                    5 => {
+                        self.flags |= 0x8000;
+                        break;
+                    }
+                    2 => {
+                        self.index += 1;
+                        self.live += 1;
+                    }
+                    _ => {
+                        self.index += 1;
+                        shape = true;
+                    }
+                }
+            }
+        }
+        if self.flags & 0x8000 != 0 && self.live == 0 {
+            self.flags |= 0x4000;
+        }
+        shape
+    }
+
+    pub fn done(&self) -> bool {
+        self.flags & 0x4000 != 0
+    }
+}
+
 /// Frames until a target's hits (0245's 10001340): 0x22 − (int)(distance on x, z · −0.2).
 pub fn hit_delay(dx: f32, dz: f32) -> i32 {
     let d = (dx * dx + dz * dz).sqrt();
@@ -602,6 +654,15 @@ mod tests {
         assert!(WALKER.contains("APPROXIMATE"));
         assert!(SPRITES.contains("0x200"));
         assert!(LIFT_PARTS.contains("0x47c"));
+        let mut w = Walker { delay: 0, index: 0, live: 0, flags: 0 };
+        assert!(w.step(&[[0, 1, 0]]));
+        assert!(!w.done());
+        let cmds = [[3, 1, 0], [5, 0, 0]];
+        let mut w = Walker { delay: 0, index: 0, live: 0, flags: 0 };
+        w.step(&cmds);
+        assert_eq!(w.delay, 1);
+        w.step(&cmds);
+        assert!(w.done());
         let mut lift = AfterBattle::sink(0.0, [0.0; 4]);
         lift.sprite_pool = 0x200;
         assert_eq!(lift.sprite_pool, 0x200);
