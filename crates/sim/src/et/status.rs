@@ -874,7 +874,14 @@ impl Machine {
         let obj = match self.bind_index(id) {
             Some(k) if k > 0 => self.bind_owners[k],
             _ => {
-                self.unit_from_file(self.battle_file, 0, 0x40, id, None);
+                // 7fd7f0 starts the battle effect file's thread 0x40. With no file it returns −1 and the last
+                // object stays whatever it was: writing the look onto that object would paint the wrong one.
+                if self.battle_file == 0 || self.unit_from_file(self.battle_file, 0, 0x40, id, None) < 0 {
+                    log::error!(
+                        "GAP: a status look starts with no battle effect file, so its overlay is not drawn"
+                    );
+                    return;
+                }
                 self.last_unit
             }
         };
@@ -949,5 +956,20 @@ impl Machine {
             self.status_held(chr, model, true);
             self.status_set(chr, 0x1000, 0xffff);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Machine;
+
+    #[test]
+    fn a_status_look_without_a_battle_file_leaves_the_last_object() {
+        let mut m = Machine::default();
+        assert!(m.status_entry(1, 0, 0, true) >= 0);
+        m.last_unit = 0x50;
+        m.battle_file = 0;
+        m.status_look(1, 1);
+        assert_eq!(m.last_unit, 0x50);
     }
 }
