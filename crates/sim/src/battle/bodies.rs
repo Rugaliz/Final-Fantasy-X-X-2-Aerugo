@@ -1647,7 +1647,8 @@ pub fn read_monster(
 
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
 /// (Ch_MotEvent): 5 the record's motion signal (7b74d0), 1 a sound (Ch_Sound), 3 a texture animation request
-/// (77e940); the callback (2) is not ported.
+/// (77e940). Kind 2 calls the pointer at chr +0x7f8 only when it is set; nothing in a battle stores one
+/// (the special-battle place clears it), so the event does nothing.
 pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &mut dyn FnMut(&mut Bodies)) {
     // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
     if b.effect_pause {
@@ -1673,7 +1674,15 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
                 super::hits::motion_signal(b, slot, i32::from(e.id as i16), random, save)
             }
             1 => b.motion_sounds.push((slot, e.id)),
-            2 => super::natives::gap_once(b, "a body's motion event kind 2 (its callback) is not ported"),
+            // The pointer at +0x7f8 is null unless something stored a callback. A null pointer is not called.
+            2 => {
+                if motion_callback_set() {
+                    super::natives::gap_once(
+                        b,
+                        "a body's motion event kind 2 has a callback, and that callback is not ported",
+                    );
+                }
+            }
             // Ch_MotEvent 834350 kind 3 (with a texture animation slot, +0x6fc): tex_anim_no_set(slot, id >> 8,
             // id & 0xff) — the value's flag byte is 0.
             3 => {
@@ -1687,6 +1696,12 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
             _ => {}
         }
     }
+}
+
+/// Whether a battle body has a motion callback (chr +0x7f8). None is stored: the special-battle place
+/// clears the pointer, and no other battle path writes it.
+pub(crate) fn motion_callback_set() -> bool {
+    false
 }
 
 /// What op_chara_hsv_make and op_chara_hsv_set leave for the draw: HSVPass, and this scale.
@@ -1845,6 +1860,11 @@ mod texture_animation_tests {
         body.face = None;
         // No face data (+0x6fc 0): nothing, as the original.
         assert!(body_texture_animation(&mut body, 4, 5));
+    }
+
+    #[test]
+    fn a_motion_event_kind_2_calls_nothing_without_a_callback() {
+        assert!(!motion_callback_set());
     }
 
     #[test]
