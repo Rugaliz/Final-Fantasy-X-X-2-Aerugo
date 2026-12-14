@@ -728,12 +728,21 @@ pub fn free_effect_body(b: &mut Battle, slot: usize) {
     }
 }
 
-/// The mesh draw does not read a body's effect level (+0x408, stat 0x57). Ch_EffectGetEffectLevel's readers
-/// are that stat, field native 01e1 and opu_level. A level past the allocation's 1 is a damage stage the
-/// segments will not show. m170's hit entries 3–6 branch on the record's +0x420 (701d); nothing writes that
-/// byte before the entry, and the entry's own 701c writes it only after the branch.
-pub fn note_unseen_effect_level(model: u16, level: u32) {
+/// A damage stage the mesh will not show: level past the allocation's 1, and no part hidden beyond what
+/// allocate already hid. The model's ET script tests levels 1–4 (`opu_level`) and sets part alphas from
+/// there; the mesh draw hides a part whose alpha is 0. Record +0x420 (701d) stays 0 until the hit script's
+/// 701c, which runs after that read. Stat 0x57 writes the effect level, not +0x420.
+pub fn effect_stage_unshown(model: u16, level: u32, hidden: &[bool]) -> bool {
     if level <= 1 {
+        return false;
+    }
+    let allocate = allocated_part_hidden(model);
+    !hidden.iter().enumerate().any(|(i, on)| *on && allocate.get(i).copied() != Some(true))
+}
+
+/// Log [`effect_stage_unshown`] once per model.
+pub fn note_unseen_effect_level(model: u16, level: u32, hidden: &[bool]) {
+    if !effect_stage_unshown(model, level, hidden) {
         return;
     }
     use std::sync::Mutex;
@@ -744,9 +753,9 @@ pub fn note_unseen_effect_level(model: u16, level: u32) {
     }
     seen.push(model);
     log::error!(
-        "GAP: model {model:#x} effect level {level} is stored on the body and the mesh draw does not read \
-         it, so the damage stage is not drawn. A hit entry that branches on record +0x420 sees 0 until the \
-         same script stores a phase"
+        "GAP: model {model:#x} effect level {level} hid no part past its allocation. Its ET script tests \
+         levels 1–4 and the mesh only hides a part the script set to alpha 0. Record +0x420 stays 0 until \
+         the hit script stores a phase after reading it"
     );
 }
 
@@ -1830,10 +1839,11 @@ mod texture_animation_tests {
 
     #[test]
     fn an_allocation_level_is_not_a_damage_stage() {
-        // The mesh draw ignores every level. 0 and 1 are what a new body is given; 3 and 4 are m170's
-        // stat 0x57 writes, and those are the ones the log names.
-        note_unseen_effect_level(0xaa, 1);
-        note_unseen_effect_level(0xaa, 3);
-        note_unseen_effect_level(0xaa, 4);
+        assert!(!effect_stage_unshown(0xaa, 1, &[]));
+        assert!(effect_stage_unshown(0xaa, 3, &[]));
+        assert!(!effect_stage_unshown(0xaa, 3, &[false, true]));
+        // Model 3's allocate hide is not a damage stage.
+        assert!(effect_stage_unshown(3, 4, &[false, true, false]));
+        note_unseen_effect_level(0xaa, 3, &[]);
     }
 }
