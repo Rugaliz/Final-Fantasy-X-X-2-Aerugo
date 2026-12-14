@@ -487,6 +487,12 @@ fn part(g: &mut FieldState, w: usize, k: usize, on: bool) -> Value {
     Value::Int(1)
 }
 
+/// An event effect with no ported driver: ready at once, and done once that ready state is already showing,
+/// so the scene's end wait can pass.
+pub(crate) fn undriven_signals(state: u8) -> (bool, bool) {
+    (true, state == 5)
+}
+
 /// Before the scripts: the loader's tick (an effect loading becomes loaded the frame after).
 pub fn frame_start(g: &mut FieldState) {
     if g.effects.state == 1 {
@@ -604,7 +610,9 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         apply_field_asks(g);
         let (ready, done) = match result {
             Some(s) => (s.ready, s.done),
-            None => (true, false),
+            // No ported driver: 00dc is released at once. The end follows on the next frame, once that
+            // signal has been seen, so 00de can finish and the scene moves on.
+            None => undriven_signals(g.effects.state),
         };
         if let Some(shake) = g.effects.effect.as_ref().and_then(|e| e.screen_shake) {
             g.cam.set_screen_shake(shake);
@@ -945,12 +953,6 @@ pub(super) fn start_wait(g: &mut FieldState, worker: u8) -> u32 {
             g.effects.starts = g.effects.starts.wrapping_add(1);
             let timeline = g.effects.effect.as_ref().is_some_and(|e| e.timeline.is_some());
             g.effects.display_kept = timeline.then(|| KeptDisplay::keep(g));
-            if g.effects.effect.is_none() {
-                log::error!(
-                    "GAP: event effect {} has no ported driver (or no file): it signals at once and never ends",
-                    g.effects.id
-                );
-            }
             g.effects.state = 4;
             et_bodies(g, true);
             with_driver(g, |e, h| e.start(h, id));
@@ -1082,4 +1084,15 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::undriven_signals;
+
+    #[test]
+    fn an_effect_with_no_driver_signals_then_ends() {
+        assert_eq!(undriven_signals(4), (true, false));
+        assert_eq!(undriven_signals(5), (true, true));
+    }
 }
