@@ -1982,6 +1982,41 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
     }
 }
 
+/// 100015b0's mesh: the vertices it wrote, drawn as a copy of the frame when `frame` is set.
+pub fn written_mesh(d: &crate::ppp::WrittenDraw, s: &Scene) -> Mesh {
+    let n = d.positions.len();
+    let seg = Segment {
+        positions: d.positions.clone(),
+        normals: vec![[0.0; 3]; n],
+        colours: d.colours.clone(),
+        uvs: d.uvs.clone(),
+        indices: d.indices.clone(),
+        texture: None,
+        file: None,
+        wraps: false,
+        z_quads: Vec::new(),
+    };
+    Mesh {
+        ref_index: 0,
+        object: d.object,
+        properties: if d.frame { DISTORTION } else { 0 },
+        world: shape_world(s),
+        z_matrix: None,
+        depth: Depth::At(0.0),
+        finals: false,
+        flash: None,
+        specular: None,
+        body_copy: None,
+        segments: vec![seg],
+        dim: false,
+        z_correction: None,
+        camera_fadeout: None,
+        distortion: d.frame.then_some(Distortion { mode: Some(0), last: true }),
+        life: 0,
+        motion: Motion::Vertices,
+    }
+}
+
 /// An octagon distortion's geometry (pppKeShpDtt's draw): its middle and its eight corners at one depth, each
 /// showing the frame's copy from where it is, moved by the shift and, around the middle, by the shift's depth;
 /// nothing while the middle is off the remaster's frame.

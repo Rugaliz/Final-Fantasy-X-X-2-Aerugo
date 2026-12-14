@@ -738,6 +738,20 @@ pub enum RenderCall {
         object: u32,
         ref_index: u32,
     },
+    /// Vertices written into a model this frame (0267's 100015b0, model 0x10b).
+    Written(Box<WrittenDraw>),
+}
+
+/// A mesh whose vertices, UVs and colours were written this frame (100015b0's piece loop).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenDraw {
+    pub object: u32,
+    pub positions: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colours: Vec<[f32; 4]>,
+    pub indices: Vec<u16>,
+    /// The texture is a copy of the frame (model 0x10b).
+    pub frame: bool,
 }
 
 impl Run<'_> {
