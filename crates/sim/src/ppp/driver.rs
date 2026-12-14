@@ -1212,6 +1212,18 @@ impl Effect {
 mod tests {
     use super::*;
 
+    /// The event effects a play from New Game to the Mi'ihen Highroad starts. Each has a driver. What is
+    /// still missing is inside that driver (a mesh, a pool, a bone write), not the "no driver" path.
+    #[test]
+    fn the_route_event_effects_have_a_driver() {
+        const ROUTE: &[u32] = &[
+            20, 208, 244, 249, 252, 260, 267, 303, 318, 367, 370, 371, 372, 374, 375, 376, 477, 479, 480,
+            481, 483, 484, 487, 488, 489, 490, 496, 499, 505, 561, 638, 641, 662, 672, 673, 688, 689, 711,
+        ];
+        let missing: Vec<u32> = ROUTE.iter().copied().filter(|&id| driver(id).is_none()).collect();
+        assert!(missing.is_empty(), "no driver: {missing:?}");
+    }
+
     #[test]
     fn rigid_inverse_undoes_a_turn_and_move() {
         let m = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 6.0, 7.0, 1.0];
