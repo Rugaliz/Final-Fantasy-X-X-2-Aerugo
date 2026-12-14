@@ -1704,6 +1704,31 @@ pub(crate) fn motion_callback_set() -> bool {
     false
 }
 
+/// 795c40: each record under 0x1f whose raise marker (+0x3d) is set clears it, then 7969c0 sets calc-norm 2
+/// from +0x3c alone (the marker is already 0). Returns how many markers it cleared.
+pub fn settle_raised(b: &mut Battle) -> i32 {
+    apply_settle(&mut b.records, &mut b.bodies)
+}
+
+fn apply_settle(records: &mut super::records::Records, bodies: &mut Bodies) -> i32 {
+    use super::records::Fields;
+    let mut n = 0;
+    for slot in 0..0x1f {
+        if records.get(slot).u8_at(0x3d) == 0 {
+            continue;
+        }
+        n += 1;
+        records.get_mut(slot).set_u8(0x3d, 0);
+        let on = records.get(slot).u8_at(0x3c) != 0;
+        if let Some(body) = bodies.get_mut(slot) {
+            let c = &mut body.chr;
+            let flags = c.u32(crate::chr::FLAGS) & !4 | u32::from(on) << 2;
+            c.set_u32(crate::chr::FLAGS, flags);
+        }
+    }
+    n
+}
+
 /// What op_chara_hsv_make and op_chara_hsv_set leave for the draw: HSVPass, and this scale.
 pub(crate) fn note_hsv(body: &mut Body, scale: [f32; 4]) {
     body.hsv_pass = true;
@@ -1865,6 +1890,21 @@ mod texture_animation_tests {
     #[test]
     fn a_motion_event_kind_2_calls_nothing_without_a_callback() {
         assert!(!motion_callback_set());
+    }
+
+    #[test]
+    fn a_raise_clears_its_marker_and_the_norm_follows_the_other_byte() {
+        use crate::battle::records::Records;
+        let mut records = Records::default();
+        records.get_mut(2)[0x3c] = 1;
+        records.get_mut(2)[0x3d] = 1;
+        records.get_mut(4)[0x3d] = 1;
+        let mut bodies = Bodies::default();
+        assert_eq!(apply_settle(&mut records, &mut bodies), 2);
+        assert_eq!(records.get(2)[0x3d], 0);
+        assert_eq!(records.get(2)[0x3c], 1);
+        assert_eq!(records.get(4)[0x3d], 0);
+        assert_eq!(apply_settle(&mut records, &mut bodies), 0);
     }
 
     #[test]

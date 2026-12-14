@@ -89,10 +89,10 @@ const HELD_BY_TITLE: [u32; 6] = [0x312c, 0x4125, 0x3022, 0x3108, 0x403c, 0x60bd]
 /// 790fb0: one frame of the turn order. Returns the slot that joined the input cue, if any.
 pub fn frame(b: &mut Battle, save: &mut [u8]) -> Option<u8> {
     // 790c10: the wait for the places (c9f5) ends once they settle (792170; with no motions, at once), then
-    // 795c40 sets them.
+    // 795c40 clears each raised record's marker and refreshes its calc-norm 2.
     if b.globals.positions_wait {
         b.globals.positions_wait = false;
-        super::natives::gap_once(b, "795c40 (the places set once they settle, after a raise) is not ported");
+        super::bodies::settle_raised(b);
     }
     // 790c10: the settle wait counts down every battle frame, whatever the battle's phase (the end's check waits
     // on it too).
