@@ -42,6 +42,11 @@ pub struct AfterBattle {
     pub spin_b: i32,
     pub spin_phase: u8,
     pub ended: bool,
+    /// 0267's bubble (10002ce0): frames up to 0x80, and the two turns, while the body's scale is above 0.
+    /// The mesh of model 0x10b is still not built.
+    pub bubble_n: i32,
+    pub bubble_a: f32,
+    pub bubble_b: f32,
 }
 
 impl AfterBattle {
@@ -59,9 +64,37 @@ impl AfterBattle {
             spin_b: 0,
             spin_phase: 0,
             ended: false,
+            bubble_n: 0,
+            bubble_a: 0.0,
+            bubble_b: 0.0,
         }
     }
+
+    /// 10002ce0 while the scale is above 0: the frame count stops at 0x80, and the two turns step and wrap.
+    fn step_bubble(&mut self) {
+        if self.scale <= 0.0 {
+            return;
+        }
+        self.bubble_n = (self.bubble_n + 1).min(0x80);
+        self.bubble_a = wrap_pi(self.bubble_a + BUBBLE_TURN_A);
+        self.bubble_b = wrap_pi(self.bubble_b + BUBBLE_TURN_B);
+    }
 }
+
+/// 10002ce0's turn wrap (±π, then ±2π).
+fn wrap_pi(a: f32) -> f32 {
+    if a > 3.141_592_7 {
+        a - 6.283_185_5
+    } else if a < -3.141_592_7 {
+        a + 6.283_185_5
+    } else {
+        a
+    }
+}
+
+/// 10002ce0's two turn steps.
+const BUBBLE_TURN_A: f32 = 0.062_831_86;
+const BUBBLE_TURN_B: f32 = 0.078_539_82;
 
 /// One shell bone's scale while its countdown runs (10001f30): (1 − t) · t · 2 · amplitude, t = left / span.
 /// The bone setter it is written with is not in the effect calls, so the value is not drawn.
@@ -307,6 +340,8 @@ impl Effect {
     /// is let go and hidden.
     fn liki_body(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
+        // The bubble task runs while the scale is above 0, including the wait before the shrink.
+        after.step_bubble();
         if after.delay > 0 {
             after.delay -= 1;
             if after.delay == 0 {
@@ -480,6 +515,17 @@ mod tests {
         assert!(BUBBLE.contains("0x10b"));
         assert!(MOTES.contains("0x45"));
         assert!(WALKER.contains("APPROXIMATE"));
+        let mut s = AfterBattle::sink(0.0, [0.0, 1.0, 0.0, 1.0]);
+        s.step_bubble();
+        assert_eq!(s.bubble_n, 1);
+        assert!((s.bubble_a - BUBBLE_TURN_A).abs() < 1e-6);
+        s.bubble_a = 3.141_592_7;
+        s.step_bubble();
+        assert!(s.bubble_a < 0.0);
+        s.scale = 0.0;
+        let n = s.bubble_n;
+        s.step_bubble();
+        assert_eq!(s.bubble_n, n);
     }
 
     #[test]
