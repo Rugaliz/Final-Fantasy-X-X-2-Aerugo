@@ -47,6 +47,13 @@ pub struct AfterBattle {
     pub bubble_n: i32,
     pub bubble_a: f32,
     pub bubble_b: f32,
+    /// 0249: frames until part 2's callback (delay 0xd0) turns the shells on, then frames until the growth
+    /// flag (0x50). Empty shells mean this effect has none.
+    pub shell_wait: i32,
+    pub shell_grow: i32,
+    pub shells: Vec<Shell>,
+    /// 0303: the sprite pool's count (100044e0 clears 0x200 records of 0x50). 0 if this effect has none.
+    pub sprite_pool: i32,
 }
 
 impl AfterBattle {
@@ -67,6 +74,10 @@ impl AfterBattle {
             bubble_n: 0,
             bubble_a: 0.0,
             bubble_b: 0.0,
+            shell_wait: 0,
+            shell_grow: 0,
+            shells: Vec::new(),
+            sprite_pool: 0,
         }
     }
 
@@ -95,6 +106,41 @@ fn wrap_pi(a: f32) -> f32 {
 /// 10002ce0's two turn steps.
 const BUBBLE_TURN_A: f32 = 0.062_831_86;
 const BUBBLE_TURN_B: f32 = 0.078_539_82;
+
+/// One of 0249's six shell bones (10001ee0 / 10001f30). `left` starts at 1, `mode` at 0, `scale` at 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shell {
+    pub scale: f32,
+    pub amp: f32,
+    pub left: i32,
+    pub span: i32,
+    pub mode: u8,
+}
+
+impl Shell {
+    fn new() -> Self {
+        Self { scale: 0.0, amp: 0.0, left: 1, span: 0, mode: 0 }
+    }
+
+    /// One frame. Growth (`mode` 1) adds 0.75 up to 100. A countdown that hits 0 needs the random reset
+    /// (0x650 and `rand`), which is not this function: it returns true and leaves `left` at 0.
+    fn step(&mut self) -> bool {
+        if self.mode == 0 {
+            if self.left > 0 {
+                self.left -= 1;
+            }
+            if self.left == 0 {
+                return true;
+            }
+            if self.span != 0 {
+                self.scale = shell_pulse(self.left, self.span, self.amp);
+            }
+            return false;
+        }
+        self.scale = (self.scale + 0.75).min(100.0);
+        false
+    }
+}
 
 /// One shell bone's scale while its countdown runs (10001f30): (1 − t) · t · 2 · amplitude, t = left / span.
 /// The bone setter it is written with is not in the effect calls, so the value is not drawn.
@@ -222,12 +268,19 @@ impl Effect {
         // ends of a countdown. 10001b20 spawns motes on element 0x45. Neither draw is in the effect
         // calls. They are not the end's gate.
         debug_assert_eq!(shell_pulse(0, 4, 1.0), 0.0);
+        let mut after = AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0]);
+        // Part record 2's callback (delay 0xd0) turns the shells on; 0x50 frames later the growth flag.
+        after.shell_wait = 0xd0;
+        after.shell_grow = 0x50;
+        after.shells = vec![Shell::new(); 6];
+        od.after = Some(Box::new(after));
         gap(self.magic, SHELLS);
         gap(self.magic, MOTES);
         gap(
             self.magic,
             "part blocks adjusted after the start (+500, −20, −5, −7) keep the place and the turn only. APPROXIMATE",
         );
+        t.frame.tasks.add(1, Job::AfterStep);
         t.frame.tasks.add(2, Job::MotionEnd);
     }
 
@@ -323,10 +376,40 @@ impl Effect {
         t.frame.list_part(k);
     }
 
+    /// 10001f30 after part 2's callback. Scales are kept; 0xd64 (the bone write) is not in the effect calls.
+    fn shells_frame(&mut self, t: &mut Toolkit) {
+        let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
+        if after.shells.is_empty() {
+            return;
+        }
+        if after.shell_wait > 0 {
+            after.shell_wait -= 1;
+            return;
+        }
+        if after.shell_grow > 0 {
+            after.shell_grow -= 1;
+        }
+        let growth = after.shell_grow == 0;
+        let mut reset = false;
+        for s in &mut after.shells {
+            if s.step() {
+                reset = true;
+                if growth {
+                    s.mode = 1;
+                }
+            }
+        }
+        if reset {
+            gap(self.magic, "a shell bone's new countdown (0x650 and rand) is not ported");
+        }
+        gap(self.magic, SHELLS);
+    }
+
     pub(super) fn after_step(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) -> TaskEnd {
         let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
         match kind {
             Some(Overdrive::LikiSink) => self.liki_body(t, h),
+            Some(Overdrive::KilikaAfter) => self.shells_frame(t),
             Some(Overdrive::SalvageLift) => self.lift_gate(t, h, task),
             Some(Overdrive::DistanceHits) => self.hit_gate(t, h, task),
             Some(Overdrive::SpinGate) => self.spin_gate(t, h),
@@ -526,6 +609,13 @@ mod tests {
         let n = s.bubble_n;
         s.step_bubble();
         assert_eq!(s.bubble_n, n);
+        let mut shell = Shell::new();
+        assert!(shell.step());
+        assert_eq!(shell.left, 0);
+        shell.mode = 1;
+        shell.scale = 99.5;
+        shell.step();
+        assert_eq!(shell.scale, 100.0);
     }
 
     #[test]
