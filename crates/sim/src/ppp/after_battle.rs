@@ -463,8 +463,53 @@ impl Effect {
                 s.arm(amp, span, growth);
             }
         }
-        gap(self.magic, SHELLS);
-        gap(self.magic, MOTES);
+        let scales: Vec<f32> = after.shells.iter().map(|s| s.scale).collect();
+        // 0xd64(actor, "sphereN", x, y, z, scale/2.5). The record's place words stay 0 (the init
+        // copy does not fill them).
+        let handle = t.frame.targets.attacker_handle;
+        if let Some(api) = h.api.as_deref_mut() {
+            for (i, scale) in scales.iter().enumerate() {
+                let name = format!("sphere{i}");
+                api.set_bone_param(handle, &name, [0.0, 0.0, 0.0, scale / 2.5]);
+            }
+        }
+        self.motes_frame(t, h);
+    }
+
+    /// 10001b20: one mote at element 0x45 plus (1200, 0, 0), then three more with y and z from 0x4e8(500).
+    /// The shape is OEF2 kind 9 entry 0 (0xb3c).
+    fn motes_frame(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let shape = crate::ppp::relocate::oef2_get(&self.space, 0x1000_7e40, 9, 0);
+        if shape == 0 {
+            gap(self.magic, MOTES);
+            return;
+        }
+        let handle = t.frame.targets.attacker_handle;
+        let Some(place) = h.api.as_deref().and_then(|api| api.element_place(handle, 0x45)) else {
+            gap(self.magic, MOTES);
+            return;
+        };
+        let mut offsets = vec![[1200.0, 0.0, 0.0]];
+        for _ in 0..3 {
+            offsets.push([1200.0, h.vu.sym(500.0), h.vu.sym(500.0)]);
+        }
+        for (i, off) in offsets.into_iter().enumerate() {
+            let at = [place[0] + off[0], place[1] + off[1], place[2] + off[2]];
+            let mut matrix = crate::chr::elements::IDENTITY;
+            matrix[12] = at[0];
+            matrix[13] = at[1];
+            matrix[14] = at[2];
+            self.render.push(crate::ppp::RenderCall::Sprite(Box::new(crate::ppp::SpriteDraw {
+                index: i as u32,
+                shape,
+                frame: 0,
+                param_flags: 0,
+                colour: [0x80, 0x80, 0x80, 0x80],
+                matrix,
+                work_matrix: Some(matrix),
+                create: 1,
+            })));
+        }
     }
 
     pub(super) fn after_step(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) -> TaskEnd {

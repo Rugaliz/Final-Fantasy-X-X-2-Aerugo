@@ -507,6 +507,16 @@ impl EffectApi for FieldEngine<'_> {
         let m = self.st.body_element_matrix(w, element as i32)?;
         Some([m[12], m[13], m[14]])
     }
+    fn set_bone_param(&mut self, handle: u32, name: &str, value: [f32; 4]) {
+        let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) else {
+            return;
+        };
+        if let Some(slot) = a.bone_params.iter_mut().find(|(n, _)| n == name) {
+            slot.1 = value;
+        } else {
+            a.bone_params.push((name.to_string(), value));
+        }
+    }
     fn map_groups(&self) -> u32 {
         // DAT 18ded0c: a bit per group drawn (Aerugo keeps the groups not drawn).
         !self.st.hidden_map_groups

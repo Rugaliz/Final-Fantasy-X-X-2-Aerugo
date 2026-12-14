@@ -220,6 +220,7 @@ impl ModelBrowser {
                 parts_alpha: &[],
                 hsv_pass: false,
                 hsv_scale: None,
+                bone_params: &[],
                 body: None,
                 only_effects: false,
                 path,

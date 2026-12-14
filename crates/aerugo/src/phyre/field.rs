@@ -96,6 +96,8 @@ pub struct ActorDraw<'a> {
     /// (none: the materials' own).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
+    /// Named mesh parameters an effect wrote (0xd64).
+    pub bone_params: &'a [(String, [f32; 4])],
     /// Its key among the frame's bodies (what an effect's specular slot or copy names; none: none can name it).
     pub body: Option<usize>,
     /// A hidden body, here for the effects' draws that name it: nothing else of it is drawn.
@@ -1320,6 +1322,12 @@ impl FieldRenderer {
                                     .flatten()
                                     .map(|v| Value::Floats(v.to_vec()))
                             })
+                            .or_else(|| {
+                                a.bone_params
+                                    .iter()
+                                    .find(|(n, _)| n == name)
+                                    .map(|(_, v)| Value::Floats(v.to_vec()))
+                            })
                             .or_else(|| character_value(name, a, light, &bones))
                             .or_else(|| shadow_value(name))
                             .or_else(|| {
@@ -1490,6 +1498,12 @@ impl FieldRenderer {
                                 lit(name)
                                     .or_else(|| camera(name))
                                     .or_else(|| scene.value(name))
+                                    .or_else(|| {
+                                        a.bone_params
+                                            .iter()
+                                            .find(|(n, _)| n == name)
+                                            .map(|(_, v)| Value::Floats(v.to_vec()))
+                                    })
                                     .or_else(|| character_value(name, a, light, &bones))
                                     .or_else(|| {
                                         (name == "ClothWorld")
@@ -1532,6 +1546,12 @@ impl FieldRenderer {
                                 lit(name)
                                     .or_else(|| camera(name))
                                     .or_else(|| scene.value(name))
+                                    .or_else(|| {
+                                        a.bone_params
+                                            .iter()
+                                            .find(|(n, _)| n == name)
+                                            .map(|(_, v)| Value::Floats(v.to_vec()))
+                                    })
                                     .or_else(|| character_value(name, a, light, &bones))
                                     .or_else(|| {
                                         (name == "ClothWorld")

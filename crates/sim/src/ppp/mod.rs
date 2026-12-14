@@ -360,6 +360,20 @@ impl VuRand {
         self.seed = ((l - 1.0) - 1.887_241_4).to_bits_f32();
         ((l - 1.0) * f64::from(p)) as f32
     }
+
+    /// 0x4e8: one draw in [−`p`, `p`).
+    pub fn sym(&mut self, p: f32) -> f32 {
+        let l = if self.on {
+            let s = self.seed;
+            f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
+        } else {
+            1.0
+        };
+        self.on = true;
+        let l = f64::from(l);
+        self.seed = ((l + l) - 1.887_241_4).to_bits_f32();
+        (((l + l) - 3.0) * f64::from(p)) as f32
+    }
 }
 
 /// The address the programs' shared target vector has in an effect's space (the engine's scratch vector, for

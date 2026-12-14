@@ -519,6 +519,8 @@ pub struct BodySnapshot {
     /// the materials' own).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
+    /// Named mesh parameters an effect wrote this frame (0xd64).
+    pub bone_params: Vec<(String, [f32; 4])>,
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it (chr +0x1d0), as
@@ -603,6 +605,7 @@ impl BodiesSnapshot {
                     point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                     hsv_pass: false,
                     hsv_scale: None,
+                    bone_params: Vec::new(),
                     path,
                 });
             }
@@ -631,6 +634,7 @@ impl BodiesSnapshot {
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 hsv_pass: a.hsv_pass,
                 hsv_scale: a.hsv_scale,
+                bone_params: a.bone_params.clone(),
                 path,
             });
         }
@@ -693,6 +697,7 @@ impl BodiesSnapshot {
                 point_light: body.point_light,
                 hsv_pass: body.hsv_pass,
                 hsv_scale: body.hsv_scale,
+                bone_params: Vec::new(),
                 path,
             });
         }

@@ -661,6 +661,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("element_place");
         Default::default()
     }
+    /// 0xd64 (63d940): a named parameter on the character's meshes, four floats (x, y, z, scale).
+    fn set_bone_param(&mut self, handle: u32, name: &str, value: [f32; 4]) {
+        let _ = (handle, name, value);
+        outside_battle("set_bone_param");
+    }
     /// Ch_ElemGetBaseMatrix (833b80): element `element`'s matrix in the body's model space (a listed element's
     /// translation × 1000, Ch_ElemGetMatrix); none past the last element or before the body's first batch.
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {

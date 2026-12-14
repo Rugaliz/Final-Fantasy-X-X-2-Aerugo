@@ -316,6 +316,8 @@ pub struct Actor {
     /// graphicSetHSVParam gave them (none: the materials' own).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
+    /// Named mesh parameters an effect wrote (0xd64: bone name, x, y, z, scale).
+    pub bone_params: Vec<(String, [f32; 4])>,
     /// The character engine's motion slots (5025): 0 standing, 1 walking, 2 running, 16–19 in water; a value
     /// under 0x1000 picks from the model's own list, others are motion ids.
     pub motion_slots: [i32; 20],
@@ -401,6 +403,7 @@ impl Default for Actor {
             chr_textures: ChrTextures::default(),
             hsv_pass: false,
             hsv_scale: None,
+            bone_params: Vec::new(),
             player: None,
             motion_slots: DEFAULT_MOTION_SLOTS,
             run_threshold: DEFAULT_RUN_THRESHOLD,
