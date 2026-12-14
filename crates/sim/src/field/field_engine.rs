@@ -394,8 +394,8 @@ impl EffectApi for FieldEngine<'_> {
         }
     }
     fn wait_motion(&self, handle: u32) -> i32 {
-        // Ch_GetWaitMotion (+0x736): its sequence's end (Ch_SeqFrame) clears it; Aerugo's motion player does not
-        // keep the byte, so (as the field's motion waits do) a set motion waits while the player plays.
+        // Ch_GetWaitMotion (+0x736). Ch_SeqFrame clears it when the sequence ends; the field's motion step
+        // writes that back onto the body.
         let w = (handle as usize).wrapping_sub(1);
         let playing = self.st.actors.get(w).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
         self.body(handle).map_or(0, |c| i32::from(c.i8(0x736) != 0 && playing))

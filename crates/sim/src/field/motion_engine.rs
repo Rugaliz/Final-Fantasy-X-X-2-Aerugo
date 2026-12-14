@@ -203,6 +203,10 @@ pub struct Player {
     /// The sequence stopped (code 5; Ch_SeqFrame 8377c0: chr +0x734 = 1, whose only reference in the exe is that
     /// write at 837840, so nothing reads it there either).
     pub stopped: bool,
+    /// This frame Ch_SeqFrame clears the motion wait (+0x736): code 2 once the range is done, or code 3.
+    pub clear_wait: bool,
+    /// This frame the sequence returned 3, so the body’s +0x734 is set.
+    pub seq_halt: bool,
     /// A motion is playing (what the motion waits watch).
     pub playing: bool,
     /// The play count codes 6 wait for (−1 until a script sets it).
@@ -310,6 +314,8 @@ impl Player {
             in_range: 0,
             wait: 0,
             stopped: false,
+            clear_wait: false,
+            seq_halt: false,
             playing: false,
             plays: 0,
             blend: 0,
@@ -622,15 +628,20 @@ impl Player {
             1 => {
                 self.range_frame();
             }
+            // Code 2: the range steps, and a finished range clears the motion wait (+0x728 == 0 → +0x736 = 0).
             2 => {
                 self.range_frame();
                 if self.in_range == 0 {
                     self.playing = false;
+                    self.clear_wait = true;
                 }
             }
+            // Code 3: stopped, the wait cleared, +0x734 set.
             3 => {
                 self.stopped = true;
                 self.playing = false;
+                self.clear_wait = true;
+                self.seq_halt = true;
             }
             _ => {}
         }
@@ -748,6 +759,8 @@ impl Player {
 
     pub fn frame(&mut self, alt_clock: Option<i32>) {
         self.dirty.iter_mut().for_each(|d| *d = false);
+        self.clear_wait = false;
+        self.seq_halt = false;
         if self.pc.is_none() {
             return;
         }
@@ -945,6 +958,43 @@ mod tests {
         assert_eq!(angle_approach(0.25, 0.25, 4), 0.25);
     }
 
+    #[test]
+    fn a_stopped_sequence_clears_the_motion_wait() {
+        use aerugo_formats::motion::MotionGroup;
+        let g = std::sync::Arc::new(MotionGroup {
+            chr_id: 0,
+            entries: vec![(0, 0)],
+            entry_jumps: vec![0],
+            record_frames: vec![],
+            data: std::sync::Arc::from([5u8].as_slice()),
+            motions: vec![],
+            entry_motion: vec![None],
+        });
+        let mut p = Player::new(1);
+        p.entry = Some((g, 0));
+        p.pc = Some(Pc::Data(0));
+        p.playing = true;
+        p.in_range = 1;
+        p.frame(None);
+        assert!(p.clear_wait && p.seq_halt && p.stopped && !p.playing);
+        let g = std::sync::Arc::new(MotionGroup {
+            chr_id: 0,
+            entries: vec![(0, 0)],
+            entry_jumps: vec![0],
+            record_frames: vec![],
+            data: std::sync::Arc::from([0u8].as_slice()),
+            motions: vec![],
+            entry_motion: vec![None],
+        });
+        let mut p = Player::new(1);
+        p.entry = Some((g, 0));
+        p.pc = Some(Pc::Data(0));
+        p.playing = true;
+        p.in_range = 0;
+        p.frame(None);
+        assert!(p.clear_wait && !p.seq_halt && !p.playing);
+    }
+
     /// Tidus's idle (resident0): the clock runs at the motion's rate, loops for ever, and the blend reaches the
     /// targets after four frames.
     #[test]
@@ -980,6 +1030,7 @@ mod tests {
                 assert_eq!(c.current.to_bits(), c.target.to_bits(), "channel {i}");
             }
         }
+        assert!(!p.clear_wait, "a looping motion does not clear the wait");
         let frames = i32::from(p.record.as_ref().map(|(g, r)| g.motions[*r].frames).unwrap());
         for _ in 0..frames * 2 {
             p.frame(None);

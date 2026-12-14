@@ -1672,6 +1672,12 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
         let Some(body) = body else { continue };
         step_values(&mut body.chr);
         body.player.frame(None);
+        if body.player.clear_wait {
+            body.chr.set_u8(0x736, 0);
+        }
+        if body.player.seq_halt {
+            body.chr.set_u8(0x734, 1);
+        }
         let mut events = Vec::new();
         body.player.events(&mut events);
         for e in events {

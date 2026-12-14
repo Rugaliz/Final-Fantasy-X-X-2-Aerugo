@@ -1818,9 +1818,19 @@ impl FieldState {
         self.engine_motions(player_speed);
         // The motion players (after the engine's picks), then the face players, then the motions' events.
         let alt = self.alt_clock.then_some(0x100);
-        for a in &mut self.actors {
-            if let Some(p) = &mut a.player {
+        for i in 0..self.actors.len() {
+            let (clear, halt) = {
+                let Some(p) = &mut self.actors[i].player else { continue };
                 p.frame(alt);
+                (p.clear_wait, p.seq_halt)
+            };
+            if let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) {
+                if clear {
+                    ch.set_u8(0x736, 0);
+                }
+                if halt {
+                    ch.set_u8(0x734, 1);
+                }
             }
         }
         self.chr_elements();
