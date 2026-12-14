@@ -1795,7 +1795,9 @@ impl FieldState {
         if let Some(p) = self.player.filter(|&p| p < self.actors.len()) {
             // The water speed while the character engine is in water (mode 2, as the player control reads it).
             let in_water = self.actors[p].chr_mode == 2;
-            let push = self.control.tick(self.input.stick, self.input.walk, in_water);
+            // Sg_ControlPlayer: direction bits (the d-pad) drive the walk; the analog stick only with none held.
+            let stick = crate::control::walk_stick(self.input.held, self.input.stick);
+            let push = self.control.tick(stick, self.input.walk, in_water);
             player_speed = push.filter(|_| self.user_control).map_or(0.0, |p| p.speed);
             // The heading: the player control's camera heading kept while the stick holds its direction.
             // The camera heading of the current camera record.
