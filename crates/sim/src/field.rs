@@ -1768,6 +1768,9 @@ impl FieldState {
         // The body step and the collision push over the worker bodies.
         let walk_mesh = self.walk_mesh.take();
         self.bump_signals = body_pass(&mut self.chrs, walk_mesh.as_ref(), event, &players, &remap);
+        if self.bump_signals.iter().any(|&w| self.actors.get(w).and_then(|a| a.model) == Some(0x5001)) {
+            log_save_sphere_bump();
+        }
         self.walk_mesh = walk_mesh;
         // Ch_Anim's height step: the second water height raised to the water level first.
         let level = self.water_level;
@@ -7672,6 +7675,18 @@ fn register_menus(n: &mut Natives<FieldState>) {
             g.shop_rate = Some(rate);
             Value::Int(rate)
         }),
+    );
+}
+
+fn log_save_sphere_bump() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    log::error!(
+        "GAP: a save sphere (model 0x5001) was bumped, so its script entry starts. Whether the original \
+         opens the save on that touch was not compared in the app"
     );
 }
 
