@@ -22,8 +22,12 @@ fn main() {
             crt: &mut crt,
             event: 0,
             map_id: 0x199,
+            bodies: &NoBodies,
+            api: None,
+            et: None,
+            streams: None,
         };
-        let r = e.run(&h);
+        let r = e.run(&mut h);
         let d = e.draw(&mut h);
         if f == 300 {
             let mut seen = std::collections::BTreeMap::new();
