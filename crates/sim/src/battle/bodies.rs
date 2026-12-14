@@ -459,7 +459,7 @@ pub fn register_weapon(
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(model),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -728,6 +728,17 @@ pub fn free_effect_body(b: &mut Battle, slot: usize) {
     }
 }
 
+/// TkCh_Allocate (872210) after Ch_Allocate: model 3 hides part 1 and shows part 2 (one arm, the coat's);
+/// model 7 shows part 1. MsBtlChrRegist allocates with Ch_Allocate alone, which leaves every part shown, so
+/// a battle body starts the same way or model 3 draws both arms.
+fn allocated_part_hidden(model: u16) -> Vec<bool> {
+    match model {
+        3 => vec![false, true, false],
+        7 => vec![false, false],
+        _ => Vec::new(),
+    }
+}
+
 /// The effect bodies kept past the records' slots at most (an effect's handles reach them).
 pub const EFFECT_BODIES: usize = 0x20;
 
@@ -758,7 +769,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         frame: None,
         org: None,
         part_alpha: Vec::new(),
-        part_hidden: Vec::new(),
+        part_hidden: allocated_part_hidden(model),
         cloth: None,
         cloth_draw: None,
         cloth_reset: false,
@@ -803,7 +814,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(model),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1747,7 +1758,7 @@ mod texture_animation_tests {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: Vec::new(),
+            part_hidden: allocated_part_hidden(1),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1786,5 +1797,12 @@ mod texture_animation_tests {
         body.face = None;
         // No face data (+0x6fc 0): nothing, as the original.
         assert!(body_texture_animation(&mut body, 4, 5));
+    }
+
+    #[test]
+    fn model_3_starts_with_part_1_hidden() {
+        assert_eq!(allocated_part_hidden(3), vec![false, true, false]);
+        assert_eq!(allocated_part_hidden(7), vec![false, false]);
+        assert!(allocated_part_hidden(1).is_empty());
     }
 }
