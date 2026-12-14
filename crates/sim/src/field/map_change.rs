@@ -93,10 +93,20 @@ fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
         return;
     }
     if target == 0x17 {
-        log::error!("GAP: map change to map 0x17: the remaster's scene release for it is not ported");
+        // 645310 → 69f000: clear every VFX the remaster's instance list is holding.
+        clear_vfx(g);
     }
     shift_place(save, target, entrance);
     g.map_change = Some(MapChange { frames: 0, extra: 0 });
+}
+
+/// 69f000: every VFX instance let go. The sim holds those draws on the field and in instance 0.
+fn clear_vfx(g: &mut FieldState) {
+    g.vfx = std::sync::Arc::new(Vec::new());
+    if let Some(e) = g.et.eternal.as_mut() {
+        e.render.clear();
+        e.render_finals.clear();
+    }
 }
 
 /// A map change request: `with_fade` for 0011 / 00ab.
