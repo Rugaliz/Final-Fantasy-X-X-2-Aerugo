@@ -67,6 +67,9 @@ pub struct Body {
     /// Its texture animation timer (Ch_TextureSetAnimTimer through 83d070: the face holds' drop a tick), when
     /// set.
     pub anim_timer: Option<u8>,
+    /// op_chara_hsv_make (0x574): its meshes draw with HSVPass, and the hsv_scale the effect last set (0x570).
+    pub hsv_pass: bool,
+    pub hsv_scale: Option<[f32; 4]>,
 }
 
 /// The first key of a battle's bodies among the frame's drawn bodies (above every field worker): a slot's is this
@@ -469,6 +472,8 @@ pub fn register_weapon(
             anim_timer: None,
             face_sprites: None,
             face_known: false,
+            hsv_pass: false,
+            hsv_scale: None,
         });
     }
     let special = weapon_special(slot, k);
@@ -810,6 +815,8 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         anim_timer: None,
         face_sprites: None,
         face_known: false,
+        hsv_pass: false,
+        hsv_scale: None,
     }));
     slot
 }
@@ -855,6 +862,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             anim_timer: None,
             face_sprites: None,
             face_known: false,
+            hsv_pass: false,
+            hsv_scale: None,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
@@ -1680,6 +1689,12 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
     }
 }
 
+/// What op_chara_hsv_make and op_chara_hsv_set leave for the draw: HSVPass, and this scale.
+pub(crate) fn note_hsv(body: &mut Body, scale: [f32; 4]) {
+    body.hsv_pass = true;
+    body.hsv_scale = Some(scale);
+}
+
 /// 83d040(chr, kind, value) / tex_anim_no_set 77e940: the body's texture animation request, through its slot
 /// (+0x700) when it has one (+0x6fc: its model's face data). Version 1 data (the only kind read: FaceData) goes to
 /// 77fce0, which acts on kind 4 alone: the pattern (value's low byte) takes its flag byte (the next byte); a new
@@ -1799,6 +1814,8 @@ mod texture_animation_tests {
             anim_timer: None,
             face_sprites: None,
             face_known: true,
+            hsv_pass: false,
+            hsv_scale: None,
         }
     }
 
@@ -1828,6 +1845,17 @@ mod texture_animation_tests {
         body.face = None;
         // No face data (+0x6fc 0): nothing, as the original.
         assert!(body_texture_animation(&mut body, 4, 5));
+    }
+
+    #[test]
+    fn an_effect_asks_the_body_to_draw_with_its_hsv() {
+        let mut body = body_with_face(1);
+        assert!(!body.hsv_pass);
+        note_hsv(&mut body, [0.0, 0.0, 0.0, -1.0]);
+        assert!(body.hsv_pass);
+        assert_eq!(body.hsv_scale, Some([0.0, 0.0, 0.0, -1.0]));
+        note_hsv(&mut body, [12.0, 3.0, -4.0, 1.0]);
+        assert_eq!(body.hsv_scale, Some([12.0, 3.0, -4.0, 1.0]));
     }
 
     #[test]

@@ -691,9 +691,8 @@ impl BodiesSnapshot {
                 parts_hidden: body.part_hidden.clone(),
                 parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),
                 point_light: body.point_light,
-                // (A battle's EffectApi answers no HSV call: 0x574 / 0x570 are reported there.)
-                hsv_pass: false,
-                hsv_scale: None,
+                hsv_pass: body.hsv_pass,
+                hsv_scale: body.hsv_scale,
                 path,
             });
         }

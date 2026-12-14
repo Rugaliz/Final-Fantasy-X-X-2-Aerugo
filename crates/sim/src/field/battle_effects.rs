@@ -400,6 +400,18 @@ impl EffectApi for BattleEngine<'_> {
         // situation events — 6589e0 and processVFXDrawEvent's case 0, made by Ch_SysDrawSetSituation (effect API
         // 0xd30, not called by any ported driver) — and by nothing else.)
     }
+    fn hsv_make(&mut self, handle: u32) {
+        // (The CLUT colours kept are the PS2 records'.) The remaster draws the body's meshes in HSVPass.
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::note_hsv(body, [0.0, 0.0, 0.0, -1.0]);
+        }
+    }
+    fn hsv_set(&mut self, handle: u32, h: i32, s: i32, v: i32, a: i32) {
+        // The CLUT shift is the PS2 records'. With s + v = 0 the shade ID put back is the body's own.
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::note_hsv(body, [h as f32, s as f32, v as f32, a as f32]);
+        }
+    }
     fn body_key(&self, handle: u32) -> Option<usize> {
         // A slot's body is keyed by its slot after the field's workers (the bodies snapshot's `worker`).
         let s = handle_slot(handle).filter(|&s| self.b.bodies.get(s).is_some())?;
