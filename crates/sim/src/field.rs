@@ -7675,6 +7675,11 @@ fn register_menus(n: &mut Natives<FieldState>) {
     );
 }
 
+/// 501e / 5003: done when the worker has a body and its motion byte (+0x736) is 0. No body waits.
+pub(crate) fn motion_wait_done(has_body: bool, marker: u8) -> bool {
+    has_body && marker == 0
+}
+
 /// The pad word the scripts read this tick.
 fn pad_word(g: &FieldState) -> u32 {
     pad_word_of(&g.input)
@@ -8643,9 +8648,12 @@ pub fn register(n: &mut Natives<FieldState>) {
                 init: None,
                 wait: Some(|g, c| {
                     let Some(ch) = g.chrs.get(c.worker).and_then(Option::as_ref) else { return 0 };
-                    let playing = ch.u8(0x736) != 0
-                        && g.actors.get(c.worker).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
-                    if playing { 0 } else { WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE }
+                    // The original ends when the body exists and +0x736 is 0. No body waits forever.
+                    if motion_wait_done(true, ch.u8(0x736)) {
+                        WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
+                    } else {
+                        0
+                    }
                 }),
                 result: None,
             },
@@ -9103,6 +9111,13 @@ pub fn register(n: &mut Natives<FieldState>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_motion_wait_ends_only_with_a_body_whose_marker_is_clear() {
+        assert!(!motion_wait_done(false, 0));
+        assert!(!motion_wait_done(true, 1));
+        assert!(motion_wait_done(true, 0));
+    }
 
     #[test]
     fn a_menus_press_includes_a_direction_edge() {
