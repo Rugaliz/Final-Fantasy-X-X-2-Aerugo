@@ -122,8 +122,8 @@ impl Shell {
         Self { scale: 0.0, amp: 0.0, left: 1, span: 0, mode: 0 }
     }
 
-    /// One frame. Growth (`mode` 1) adds 0.75 up to 100. A countdown that hits 0 needs the random reset
-    /// (0x650 and `rand`), which is not this function: it returns true and leaves `left` at 0.
+    /// One frame of the countdown. Growth adds 0.75 up to 100. A countdown that reaches 0 returns true
+    /// before the random reset (0x650 of 20, plus 20, and `rand` % 0x15 + 0x14).
     fn step(&mut self) -> bool {
         if self.mode == 0 {
             if self.left > 0 {
@@ -139,6 +139,17 @@ impl Shell {
         }
         self.scale = (self.scale + 0.75).min(100.0);
         false
+    }
+
+    /// The reset 10001f30 does on the frame the countdown hits 0, then the pulse (0 at both ends).
+    fn arm(&mut self, amp: f32, span: i32, growth: bool) {
+        self.amp = amp;
+        self.span = span;
+        self.left = span;
+        if growth {
+            self.mode = 1;
+        }
+        self.scale = shell_pulse(self.left, self.span, self.amp);
     }
 }
 
@@ -430,8 +441,9 @@ impl Effect {
         t.frame.list_part(k);
     }
 
-    /// 10001f30 after part 2's callback. Scales are kept; 0xd64 (the bone write) is not in the effect calls.
-    fn shells_frame(&mut self, t: &mut Toolkit) {
+    /// 10001f30 after part 2's callback. The countdown resets from 0x650 and `rand`. 0xd64 (the bone
+    /// write of that scale) is not in the effect calls, and neither are the motes on element 0x45.
+    fn shells_frame(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
         if after.shells.is_empty() {
             return;
@@ -444,26 +456,22 @@ impl Effect {
             after.shell_grow -= 1;
         }
         let growth = after.shell_grow == 0;
-        let mut reset = false;
         for s in &mut after.shells {
             if s.step() {
-                reset = true;
-                if growth {
-                    s.mode = 1;
-                }
+                let amp = h.vu.unit(20.0) + 20.0;
+                let span = h.crt.rand() % 0x15 + 0x14;
+                s.arm(amp, span, growth);
             }
         }
-        if reset {
-            gap(self.magic, "a shell bone's new countdown (0x650 and rand) is not ported");
-        }
         gap(self.magic, SHELLS);
+        gap(self.magic, MOTES);
     }
 
     pub(super) fn after_step(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) -> TaskEnd {
         let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
         match kind {
             Some(Overdrive::LikiSink) => self.liki_body(t, h),
-            Some(Overdrive::KilikaAfter) => self.shells_frame(t),
+            Some(Overdrive::KilikaAfter) => self.shells_frame(t, h),
             Some(Overdrive::SalvageLift) => self.lift_gate(t, h, task),
             Some(Overdrive::DistanceHits) => self.hit_gate(t, h, task),
             Some(Overdrive::SpinGate) => self.spin_gate(t, h),
@@ -680,7 +688,12 @@ mod tests {
         let mut shell = Shell::new();
         assert!(shell.step());
         assert_eq!(shell.left, 0);
-        shell.mode = 1;
+        shell.arm(20.0, 0x14, false);
+        assert_eq!(shell.left, 0x14);
+        assert_eq!(shell.scale, 0.0);
+        assert_eq!(shell.mode, 0);
+        shell.arm(20.0, 0x14, true);
+        assert_eq!(shell.mode, 1);
         shell.scale = 99.5;
         shell.step();
         assert_eq!(shell.scale, 100.0);

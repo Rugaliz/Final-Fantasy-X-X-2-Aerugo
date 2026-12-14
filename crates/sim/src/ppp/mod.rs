@@ -346,6 +346,22 @@ impl Default for VuRand {
     }
 }
 
+impl VuRand {
+    /// 0x650: one unit draw in [0, `p`).
+    pub fn unit(&mut self, p: f32) -> f32 {
+        let l = if self.on {
+            let s = self.seed;
+            f32::from_bits(((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1)
+        } else {
+            1.0
+        };
+        self.on = true;
+        let l = f64::from(l);
+        self.seed = ((l - 1.0) - 1.887_241_4).to_bits_f32();
+        ((l - 1.0) * f64::from(p)) as f32
+    }
+}
+
 /// The address the programs' shared target vector has in an effect's space (the engine's scratch vector, for
 /// keys that name no work offset). Aerugo's own place, outside every effect's data.
 pub const SCRATCH_VECTOR: u32 = 0xf000_0000;
