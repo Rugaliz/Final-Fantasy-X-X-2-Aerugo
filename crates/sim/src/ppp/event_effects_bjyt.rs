@@ -66,6 +66,18 @@ const RIPPLE_ABOVE: f32 = f32::from_bits(0x3dcc_cccd);
 /// How far under the actor's centre the splash lies, times its scale's y (1000a2dc).
 const SPLASH_BELOW: f32 = 30.0;
 
+fn log_flat_spray() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    log::error!(
+        "GAP: effect 370's brown spray is a sprite turned on z only, size 0.1875 (100011a0). No volume \
+         for the cloud was found"
+    );
+}
+
 impl Ctx<'_, '_, '_> {
     /// Sg_GetSuimen (0xb04).
     fn water(&self) -> f32 {
@@ -881,6 +893,8 @@ impl Effect {
     /// 10001420: at element 0x3c of actor 0x14's body, half the updates one sprite of the first pool (brown), a
     /// quarter of them one of the second (bluish); both pools stepped and drawn, neither falling.
     fn sprays_update(&mut self, b: &mut BitParts, h: &mut Host) {
+        // 100011a0 draws a sprite turned on z, size 0.1875. No volume for the brown cloud was found.
+        log_flat_spray();
         let at = self.bjyt_element(b, h, 1, 0x3c);
         if 0.0 < (unit(h) - 0.5) * 2.0 {
             self.spray_spawn(b, 0, at, [0x18, 7, 6], h);
