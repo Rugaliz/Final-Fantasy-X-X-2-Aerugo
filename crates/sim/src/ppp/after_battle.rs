@@ -13,6 +13,12 @@ use super::timeline::Script;
 /// The shrink step 0267 writes (0xbc360b61).
 const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 
+/// Draws slice 56 left open on 267 and 249. The effect calls have no mesh of the frame and no bone-scale
+/// setter, so these stay loud.
+const BUBBLE: &str = "the bubble mesh of the frame behind (model 0x10b) is not drawn";
+const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
+const MOTES: &str = "the motes at element 0x45 are not drawn";
+
 /// State beside the toolkit's for these five files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AfterBattle {
@@ -51,6 +57,16 @@ impl AfterBattle {
             ended: false,
         }
     }
+}
+
+/// One shell bone's scale while its countdown runs (10001f30): (1 − t) · t · 2 · amplitude, t = left / span.
+/// The bone setter it is written with is not in the effect calls, so the value is not drawn.
+pub fn shell_pulse(left: i32, span: i32, amplitude: f32) -> f32 {
+    if span == 0 {
+        return 0.0;
+    }
+    let t = left as f32 / span as f32;
+    (1.0 - t) * t * 2.0 * amplitude
 }
 
 /// Frames until a target's hits (0245's 10001340): 0x22 − (int)(distance on x, z · −0.2).
@@ -135,9 +151,9 @@ impl Effect {
             }
         }
         od.after = Some(Box::new(AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0])));
-        // 10002ce0 draws the bubble from model 0x10b (100015b0): a mesh of the frame behind. The effect
-        // calls have no such mesh.
-        gap(self.magic, "the bubble mesh of the frame behind (model 0x10b) is not drawn");
+        // 10002ce0 builds the bubble (100015b0) and draws model 0x10b over the frame behind. Nothing in
+        // the effect calls draws that mesh.
+        gap(self.magic, BUBBLE);
         t.frame.tasks.add(1, Job::AfterStep);
         t.frame.tasks.add(2, Job::MotionEnd);
     }
@@ -165,9 +181,12 @@ impl Effect {
             self.part_at(t, h, record, self.file_f32(scale), delay, place(dy), turn_y);
         }
         od.motions = motion(t, 0x1000_7088, 1);
-        // The shell scales (10001f30, 0xd64) and the three mote tasks (10001b20) are not the end's gate.
-        gap(self.magic, "the shell scales on the actor's bones are not drawn");
-        gap(self.magic, "the motes at element 0x45 are not drawn");
+        // 10001f30 walks the actor's shell bones and sets each scale (0xd64). The pulse is 0 at both
+        // ends of a countdown. 10001b20 spawns motes on element 0x45. Neither draw is in the effect
+        // calls. They are not the end's gate.
+        debug_assert_eq!(shell_pulse(0, 4, 1.0), 0.0);
+        gap(self.magic, SHELLS);
+        gap(self.magic, MOTES);
         gap(
             self.magic,
             "part blocks adjusted after the start (+500, −20, −5, −7) keep the place and the turn only. APPROXIMATE",
@@ -445,6 +464,18 @@ impl Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_pulse_peaks_halfway_and_the_open_draws_stay_named() {
+        assert!((shell_pulse(1, 2, 10.0) - 5.0).abs() < 1e-5);
+        assert_eq!(shell_pulse(0, 4, 8.0), 0.0);
+        assert_eq!(shell_pulse(4, 4, 8.0), 0.0);
+        assert_eq!(shell_pulse(1, 0, 1.0), 0.0);
+        let open = [BUBBLE, SHELLS, MOTES];
+        assert!(open.iter().all(|s| !s.is_empty()));
+        assert!(BUBBLE.contains("0x10b"));
+        assert!(MOTES.contains("0x45"));
+    }
 
     #[test]
     fn the_five_files_have_drivers() {
