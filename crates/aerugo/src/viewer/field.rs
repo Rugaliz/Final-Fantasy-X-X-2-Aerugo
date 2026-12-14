@@ -517,18 +517,12 @@ impl FieldView {
 
     /// Whether the player chose to leave the game (cleared by asking).
     pub fn set_pad(&mut self, pad: PadState, pressed: u32, covered: bool) {
+        let held_before = self.pad.buttons;
         self.pad = pad;
         self.pad_covered = covered;
         self.pad_pressed |= pressed;
-        // (The keys stand for the others. Start is the pause menu's.)
-        let keys = bit::CONFIRM | bit::CANCEL | bit::SQUARE | bit::DIRECTIONS | bit::START;
-        if pressed & !keys != 0 && !self.pause_menu && !covered {
-            self.window_pad |= pressed & !bit::START;
-        }
-        // Start is the game's own on its screen (the pause).
-        if self.takes_start() && !covered && pressed & bit::START != 0 {
-            self.window_pad |= bit::START;
-        }
+        self.window_pad |=
+            trigger_from_pad(pressed, held_before, self.pause_menu, covered, self.takes_start());
     }
 
     /// The keyboard's keys held, and the pad's confirm button (`swap`: its right face button).
@@ -3585,11 +3579,48 @@ impl ScriptedInput {
     }
 }
 
+/// Bits of `pressed` that join the game's trigger word (888e80, the pad block's +6). Confirm, cancel and
+/// square stay on the keyboard path. Start is the pause's, and only when the game screen takes it. A
+/// direction joins on the frame it goes down. The platform repeats a direction that is still held, for the
+/// app's own widgets; the game's menus repeat from the buttons held.
+fn trigger_from_pad(pressed: u32, held_before: u32, pause: bool, covered: bool, takes_start: bool) -> u32 {
+    let mut window = 0;
+    let keys = bit::CONFIRM | bit::CANCEL | bit::SQUARE | bit::DIRECTIONS | bit::START;
+    if pressed & !keys != 0 && !pause && !covered {
+        window |= pressed & !bit::START;
+    }
+    if !pause && !covered {
+        window |= pressed & bit::DIRECTIONS & !held_before;
+    }
+    if takes_start && !covered && pressed & bit::START != 0 {
+        window |= bit::START;
+    }
+    window
+}
+
 /// A loaded remaster file resumes where it was saved: after the load the title event's script asks for the map
 /// change to target −1 (test20: 010b(−1, 0)), whose TkSetEventJump (88ea60) takes the map and entrance from the
 /// file's +0xba / +0xb8. A save of the viewer's own (with its event named) keeps its image as it is.
 fn resume_place(save: &mut SaveGame) {
     if save.event.is_none() {
         aerugo_sim::field::map_change::shift_place(&mut save.image, -1, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_direction_press_reaches_the_trigger_word() {
+        let up = bit::UP;
+        assert_eq!(trigger_from_pad(up, 0, false, false, true), up);
+        // Still held: the platform's repeat is not another trigger.
+        assert_eq!(trigger_from_pad(up, up, false, false, true), 0);
+        assert_eq!(trigger_from_pad(bit::CONFIRM, 0, false, false, true), 0);
+        assert_eq!(trigger_from_pad(bit::TRIANGLE, 0, false, false, true), bit::TRIANGLE);
+        assert_eq!(trigger_from_pad(bit::LEFT | bit::RIGHT, 0, false, false, true), bit::LEFT | bit::RIGHT);
+        assert_eq!(trigger_from_pad(up, 0, true, false, true), 0);
+        assert_eq!(trigger_from_pad(up, 0, false, true, true), 0);
     }
 }
