@@ -84,6 +84,8 @@ pub struct ChrFrame {
     pub world: crate::chr::elements::Mat,
     pub elems: Vec<crate::chr::elements::Mat>,
     pub points: [[f32; 4]; 0x16],
+    /// The element the neck turned this frame (its matrix is not its own values' alone).
+    pub neck: Option<usize>,
 }
 
 /// One body for the element batch: its model, character record (none: only the element values start), element
@@ -201,6 +203,7 @@ pub(crate) fn batch_body(
     let parents: Vec<Option<usize>> =
         rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
     let joints = chr_joints.as_ref().map_or(&[][..], |(_, j)| &j[..]);
+    let neck_element = neck.map(|(e, ..)| e);
     let elems = el::element_matrices_with(&parents, joints, neck);
     let (scale, facing) = ([ch.f32(0x5c), ch.f32(0x60), ch.f32(0x64)], ch.f32(crate::chr::FACING));
     let (hung, elem, off, hang_scale) = (
@@ -257,7 +260,7 @@ pub(crate) fn batch_body(
     for (k, v) in [centre[0], feet[1] - span * 0.8, centre[2], p7[3]].into_iter().enumerate() {
         ch.set_f32(0x6c4 + k as u32 * 4, v);
     }
-    (face_frame, Some(ChrFrame { world: wm, elems, points }))
+    (face_frame, Some(ChrFrame { world: wm, elems, points, neck: neck_element }))
 }
 
 /// The body's X turn one step toward the target (by at most `speed`), wrapped.
@@ -317,8 +320,10 @@ pub struct Actor {
     pub hsv_scale: Option<[f32; 4]>,
     /// Named mesh parameters an effect wrote (0xd64: bone name, x, y, z, scale).
     pub bone_params: Vec<(String, [f32; 4])>,
-    /// The body's parts hidden by script (5054), by part number.
+    /// The body's parts hidden (Ch_ModelSetHide: at its making, by script 5054), by part number, and the alpha all its
+    /// parts were given at its making.
     pub parts_hidden: Vec<bool>,
+    pub parts_alpha: Option<f32>,
     /// The character's face animation player (for the model it was made for) and the remaster's face layer stack.
     pub face: Option<(u16, face::Face)>,
     pub face_layers: Vec<face::FaceLayer>,
@@ -387,6 +392,7 @@ impl Default for Actor {
             bone_params: Vec::new(),
             player: None,
             parts_hidden: Vec::new(),
+            parts_alpha: None,
             face: None,
             face_layers: Vec::new(),
             level: 0,
@@ -403,6 +409,17 @@ struct PathMove {
     path: crate::follow_camera::Path,
     t: f32,
     step: f32,
+}
+
+/// TkCh_Allocate (872210): the parts a new body hides and the alpha its parts get, by its model: 3 (Auron) hides part 1
+/// (his arm out of the sleeve) and shows part 2, 7 and 0x1153 show part 1, 0x10a0 and 0x1075 have every part's alpha 1.
+pub(crate) fn made_parts(model: u16) -> (Vec<bool>, Option<f32>) {
+    match model {
+        3 => (vec![false, true, false], None),
+        7 | 0x1153 => (vec![false, false], None),
+        0x10a0 | 0x1075 => (Vec::new(), Some(1.0)),
+        _ => (Vec::new(), None),
+    }
 }
 
 /// 82b720: the body of worker `w` eased to `shade` over `frames` (interp_set), then the bodies hung on it.
@@ -8357,11 +8374,24 @@ pub fn register(n: &mut Natives<FieldState>) {
     // Actors: bind a character model (0134 is the same native).
     fn bind_model(g: &mut FieldState, c: &mut NativeCall) -> Value {
         let id = c.stack.pop_int();
+        // (The body is a new record: nothing the last one was given stays.)
+        let (parts_hidden, parts_alpha) = made_parts(id as u16);
         let a = g.actor(c.worker);
-        a.model = Some(id as u16);
-        a.display_object = None;
-        a.bind_kind = 1;
-        a.bind_id = id as u16;
+        *a = Actor {
+            model: Some(id as u16),
+            bind_kind: 1,
+            bind_id: id as u16,
+            parts_hidden,
+            parts_alpha,
+            pos: a.pos,
+            yaw: a.yaw,
+            visible: a.visible,
+            params: a.params,
+            character: a.character,
+            flags: a.flags,
+            level: a.level,
+            ..Actor::default()
+        };
         g.bind_motions(c.worker, id as u16);
         // A new character record; the body faces the worker's heading of travel and stands where the worker is.
         if g.chrs.len() <= c.worker {

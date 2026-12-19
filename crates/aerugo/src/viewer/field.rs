@@ -318,17 +318,18 @@ fn ffx_event_path(n: i32) -> Option<String> {
 
 /// A joint of the character engine's pose: rotations in turns, translations in 1/4096 file units (the engine
 /// multiplies them by the model's scale and 4096), scales.
+/// A body's element values, the model's translation scale and its turned neck (see the snapshot's).
+type BodyPose = (Vec<Option<[f32; 9]>>, f32, Option<(usize, [f32; 16])>);
+
 /// A model's part matrices from its PS2 bones (as the character engine composes them each frame: a bone's world
 /// is its parent's × its own local matrix, the motion's values where a motion sets the joint and the `.chr`
 /// defaults elsewhere): World for skinned parts, World × the part's bone for rigid ones.
-fn rig_parts(
-    rig: &aerugo_sim::field::ChrRig,
-    pose: Option<&(Vec<Option<[f32; 9]>>, f32)>,
-    world: Mat4,
-) -> Vec<Mat4> {
+fn rig_parts(rig: &aerugo_sim::field::ChrRig, pose: Option<&BodyPose>, world: Mat4) -> Vec<Mat4> {
     let mut bones: Vec<Mat4> = Vec::with_capacity(rig.bones.len());
     for (i, b) in rig.bones.iter().enumerate() {
-        let local = match pose.and_then(|(j, scale)| j.get(i).copied().flatten().map(|v| (v, *scale))) {
+        let turned = pose.and_then(|(_, _, neck)| *neck).filter(|(e, _)| *e == i);
+        let local = match pose.and_then(|(j, scale, _)| j.get(i).copied().flatten().map(|v| (v, *scale))) {
+            _ if turned.is_some() => turned.unwrap_or_default().1,
             Some((v, scale)) => engine_joint(v).matrix(scale),
             None => aerugo_formats::motion::JointPose {
                 rotation: b.rotation,
@@ -2428,7 +2429,7 @@ impl FieldView {
         for (a, hidden) in bodies.actors.iter().map(|a| (a, false)).chain(hidden) {
             let (pos, yaw) = (a.pos, a.yaw);
             // The character engine's pose (each PS2 joint the motions set) and the model's translation scale.
-            let pose = a.pose.clone().map(|p| (p, a.scale));
+            let pose = a.pose.clone().map(|p| (p, a.scale, a.neck));
             let drawn = [pos[0] + a.draw_offset[0], pos[1] + a.draw_offset[1], pos[2] + a.draw_offset[2]];
             // The remaster's run-time material colour: the character's colour × (shade × 0.85 + 0.15); the
             // colour is also its shade colour. (The shade is the body's own, +0x36c: Ch_IdShadeCalc 834110 takes it
@@ -2468,9 +2469,12 @@ impl FieldView {
             .map(|(_, _, pose, ..)| {
                 move |_: usize, sk: &aerugo_formats::skeleton::Skeleton| {
                     let mut local = sk.default_pose.clone();
-                    if let Some((joints, scale)) = pose {
+                    if let Some((joints, scale, neck)) = pose {
                         for (i, name) in sk.names.iter().enumerate() {
-                            if let Some(v) = ps2_joint(name).and_then(|j| joints.get(j).copied().flatten()) {
+                            let Some(j) = ps2_joint(name) else { continue };
+                            if let Some((_, m)) = neck.filter(|(e, _)| *e == j) {
+                                local[i] = m;
+                            } else if let Some(v) = joints.get(j).copied().flatten() {
                                 local[i] = engine_joint(v).matrix(*scale);
                             }
                         }

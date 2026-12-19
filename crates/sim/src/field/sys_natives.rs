@@ -936,17 +936,10 @@ fn motion_range(g: &mut FieldState, c: &mut NativeCall, mode: u8, other: bool) {
 /// A body of `model` hung on worker `w`'s body in its attachment slot `k` at a mount point (872190 and the engine's
 /// attach: 0006, and the return from a battle).
 pub(super) fn hold_body(g: &mut FieldState, w: usize, k: usize, model: u16, mount: i32) {
-    // The body: its resident motions read (836870(model, 0)); model 3 hides part 1 and shows part
-    // 2, model 7 shows part 1, models 0x10a0 and 0x1075 set every part's alpha to 1.0.
+    // The body: its resident motions read (836870(model, 0)), its parts as they are made.
     let mut ch = g.allocate_body(model);
     g.read_motion_file((0, 0, model));
-    let (mut parts_hidden, mut parts_alpha) = (Vec::new(), None);
-    match model {
-        3 => parts_hidden = vec![false, true, false],
-        7 => parts_hidden = vec![false, false],
-        0x10a0 | 0x1075 => parts_alpha = Some(1.0),
-        _ => {}
-    }
+    let (parts_hidden, parts_alpha) = super::made_parts(model);
     ch.set_u8(0x184, 0xf);
     let wk = &g.workers.list[w];
     let (bind_id, flags) = (wk.u16(workers::BIND_ID), wk.u32(0xb08 + k as u32 * 4));

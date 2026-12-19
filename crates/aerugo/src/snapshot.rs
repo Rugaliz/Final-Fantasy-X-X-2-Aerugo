@@ -494,9 +494,11 @@ pub struct BodySnapshot {
     pub pos: [f32; 3],
     pub yaw: f32,
     pub draw_offset: [f32; 3],
-    /// The character engine's pose (each PS2 joint the motions set), with the model's translation scale.
+    /// The character engine's element values (each PS2 joint's: the motion's, the talking jaw's), with the model's
+    /// translation scale, and the element its neck turned with its matrix under its parent's.
     pub pose: Option<Vec<Option<[f32; 9]>>>,
     pub scale: f32,
+    pub neck: Option<(usize, [f32; 16])>,
     /// Its shade, colour and alpha (at most 1).
     pub shade: f32,
     pub rgb: [f32; 3],
@@ -538,6 +540,42 @@ fn engine_world(world: &[f32; 16]) -> [f32; 16] {
     let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
     (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0)))
         .to_cols_array()
+}
+
+/// A model's translation scale.
+fn motion_scale(st: &FieldState, model: u16) -> f32 {
+    st.model_motion_scales.get(&model).copied().flatten().unwrap_or(0.001)
+}
+
+/// A body's element values in the motions' units (rotations in turns, translations over 4096 × the scale).
+fn element_pose(
+    joints: Option<&(u16, Vec<aerugo_sim::chr::elements::Joint>)>,
+    model: u16,
+    scale: f32,
+) -> Option<Vec<Option<[f32; 9]>>> {
+    let (_, joints) = joints.filter(|(m, j)| *m == model && !j.is_empty())?;
+    let turn = |r: f32| r / std::f32::consts::TAU;
+    let place = |t: f32| t / (4096.0 * scale);
+    let values = |j: &aerugo_sim::chr::elements::Joint| {
+        let ([rx, ry, rz], [x, y, z], [sx, sy, sz]) = (j.rotation, j.translation, j.scale);
+        [turn(rx), turn(ry), turn(rz), place(x), place(y), place(z), sx, sy, sz]
+    };
+    Some(joints.iter().map(|j| Some(values(j))).collect())
+}
+
+/// The element a body's neck turned this frame, with its matrix under its parent's.
+fn neck_turn(
+    st: &FieldState,
+    model: u16,
+    frame: Option<&aerugo_sim::field::ChrFrame>,
+) -> Option<(usize, [f32; 16])> {
+    let frame = frame?;
+    let rig = st.model_rigs.get(&model)?.as_deref()?;
+    let e = frame.neck?;
+    let m = |i: usize| frame.elems.get(i).map(glam::Mat4::from_cols_array);
+    let own = m(e)?;
+    let parent = rig.bones.get(e)?.parent.and_then(m).unwrap_or(glam::Mat4::IDENTITY);
+    (parent.determinant() != 0.0).then(|| (e, (parent.inverse() * own).to_cols_array()))
 }
 
 /// The scale of a body the engine has no frame for yet (drawn from its place and facing): the engine's model scale
@@ -596,6 +634,7 @@ impl BodiesSnapshot {
                     yaw: a.yaw,
                     draw_offset: [0.0; 3],
                     pose: None,
+                    neck: None,
                     scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
                     shade: a.shade.value,
                     rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
@@ -622,8 +661,10 @@ impl BodiesSnapshot {
                 pos: a.pos,
                 yaw: a.yaw,
                 draw_offset: a.draw_offset,
-                pose: a.player.as_ref().map(|p| p.pose()),
-                scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
+                pose: element_pose(st.chr_joints.get(w).and_then(Option::as_ref), id, motion_scale(st, id))
+                    .or_else(|| a.player.as_ref().map(|p| p.pose())),
+                scale: motion_scale(st, id),
+                neck: neck_turn(st, id, st.chr_frames.get(w).and_then(Option::as_ref)),
                 shade: a.shade.value,
                 rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
                 alpha: a.color[3].value.min(1.0),
@@ -638,7 +679,9 @@ impl BodiesSnapshot {
                 ),
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
-                parts_alpha: Vec::new(),
+                parts_alpha: a.parts_alpha.map_or_else(Vec::new, |alpha| {
+                    vec![alpha; st.model_parts.get(&id).copied().unwrap_or(0)]
+                }),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 situation: 0,
                 hsv_pass: a.hsv_pass,
@@ -687,8 +730,10 @@ impl BodiesSnapshot {
                 pos: ch.pos(),
                 yaw: ch.f32(0x158),
                 draw_offset: [0.0; 3],
-                pose: Some(body.player.pose()),
-                scale: st.model_motion_scales.get(&id).copied().flatten().unwrap_or(0.001),
+                pose: element_pose(body.joints.as_ref(), id, motion_scale(st, id))
+                    .or_else(|| Some(body.player.pose())),
+                scale: motion_scale(st, id),
+                neck: neck_turn(st, id, body.frame.as_ref()),
                 shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
                     .map(|(own, set)| ch.f32(own) * ch.f32(set)),
@@ -864,6 +909,11 @@ impl BodySnapshot {
                     *b = blend_joint(*a, *b, t);
                 }
             }
+        }
+        if let (Some((ea, a)), Some((eb, b))) = (&prev.neck, &mut self.neck)
+            && ea == eb
+        {
+            *b = blend_matrix(a, b, t);
         }
         if let (Some(a), Some(b)) = (&prev.world, &mut self.world) {
             *b = blend_matrix(a, b, t);
