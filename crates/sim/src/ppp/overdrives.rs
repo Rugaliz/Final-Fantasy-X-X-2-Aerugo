@@ -79,8 +79,9 @@ pub enum Overdrive {
     Transform,
     /// 0199 (the piranhas' Gnaw; [`super::lunge`]).
     Gnaw,
-    /// 0311 (the Bomb's Self Destruct).
+    /// 0311 (the Bomb's Self Destruct) and 0508 (Kimahri's Jump).
     SelfDestruct,
+    Jump,
     /// 0149, 0182, 0189 and 0288 ([`super::monster_moves`]).
     SonicWings,
     SonicBoom,
@@ -784,6 +785,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_5b40, table: 0x1000_50a8, work: 0x1007_c280, work_size: 0x4_0000 },
         ),
+        508 => (
+            OverdriveLayout { kind: Overdrive::Jump, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_71e0, table: 0x1000_60d8, work: 0x100a_a180, work_size: 0x4_0000 },
+        ),
         311 => (
             OverdriveLayout { kind: Overdrive::SelfDestruct, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -977,8 +994,9 @@ pub struct OverdriveState {
     pub after: Option<Box<super::after_battle::AfterBattle>>,
     /// 0246, 0247 and 0248.
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
-    /// 0199 and 0311.
-    pub lunge: Option<Box<super::lunge::Lunge>>,
+    /// 0199, 0311 and 0508: the attacker's lunges; 0508's counts (its way back, its after-image's end).
+    pub lunges: Vec<super::lunge::Lunge>,
+    pub jump_counts: [i32; 2],
     /// The pad's shakes to come: the frames left and the entry of the file's table.
     pub pad_shakes: Vec<(i32, u32)>,
     /// 0288.
@@ -1280,7 +1298,8 @@ impl OverdriveState {
             reels: None,
             after: None,
             geneaux: None,
-            lunge: None,
+            lunges: Vec::new(),
+            jump_counts: [0; 2],
             pad_shakes: Vec::new(),
             crane: None,
         }
@@ -1444,6 +1463,7 @@ impl Effect {
             Overdrive::Crane => Some(Effect::crane_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
+            Overdrive::Jump => Some(Effect::jump_set_up as _),
             _ => None,
         };
         if let Some(set_up) = moves {
@@ -1690,6 +1710,7 @@ impl Effect {
             | Overdrive::Transform
             | Overdrive::Gnaw
             | Overdrive::SelfDestruct
+            | Overdrive::Jump
             | Overdrive::SonicWings
             | Overdrive::SonicBoom
             | Overdrive::SonicWave

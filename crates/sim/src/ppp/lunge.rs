@@ -1,19 +1,24 @@
 //! Battle effects on the toolkit's frame whose attacker's body lunges at its first target: the piranhas' Gnaw (0199; m069
 //! and m070: bsil03, cdsp00, cdsp07_01), through it while three bites splash there, and the Bomb's Self Destruct (0311;
-//! m193: mihn00, mihn04), to blow up there. Decompiles: work/decomp/magic0199, magic0311.
+//! m193: mihn00, mihn04), to blow up there; and Kimahri's Jump (0508; m112 in bsil04_00 and his own), there and back.
+//! Decompiles: work/decomp/magic0199, magic0311, magic0508.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
 use super::geneaux::motions;
-use super::overdrives::{Fade, OverdriveState, turned};
-use super::sdk::{Task, TaskEnd};
+use super::overdrives::{Fade, OverdriveState, Shake, turned};
+use super::sdk::{Frame, Task, TaskEnd};
 use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
 
 /// The lunges' frames (+0xa4) and their steps (+0x9c): Gnaw's 28, Self Destruct's 30.
 const GNAW: (i32, f32) = (0x1c, f32::from_bits(0x3d12_4925));
 const BOMB: (i32, f32) = (0x1e, f32::from_bits(0x3d08_8889));
-/// How far along the way the curve's three middle points lie.
+/// How far along the way the curve's three middle points lie: Gnaw's and Self Destruct's, Jump's there and back.
 const MIDDLE: [f32; 3] = [0.5, f32::from_bits(0x3f99_999a), f32::from_bits(0x3f7d_70a4)];
+const JUMP: [f32; 3] = [0.2, 1.0, 1.0];
+const JUMP_BACK: [f32; 3] = [0.1, f32::from_bits(0x3f99_999a), 1.0];
+/// The characters Jump bursts on as on one in the air (10006650, up to its -1).
+const IN_THE_AIR: [u32; 7] = [0x1088, 0x1089, 0x108c, 0x1083, 0x108a, 0x1081, 0x1071];
 
 /// A body's way along the curve (10002160's record): where it starts, its whole way, how far along it is (+0x98), the
 /// frames left (+0xa4, −1 there) and whether it is done (+0xb0 bit 15).
@@ -21,6 +26,9 @@ const MIDDLE: [f32; 3] = [0.5, f32::from_bits(0x3f99_999a), f32::from_bits(0x3f7
 pub struct Lunge {
     from: [f32; 3],
     to: [f32; 3],
+    middle: [f32; 3],
+    /// The frames before it starts (+0xa8).
+    wait: i32,
     along: f32,
     step: f32,
     left: i32,
@@ -31,21 +39,21 @@ pub struct Lunge {
     hide_in: i32,
 }
 
-/// 100023d0's curve: the points 0, [`MIDDLE`] of the way and all of it, weighed u⁴, 4u³t, 4u²t², 4ut³ and t⁴ (the file's
+/// 100023d0's curve: the points 0, `middle` of the way and all of it, weighed u⁴, 4u³t, 4u²t², 4ut³ and t⁴ (the file's
 /// own weights: the middle one is 4, not 6).
-fn along_curve(way: f32, t: f32) -> f32 {
+fn along_curve(way: f32, middle: [f32; 3], t: f32) -> f32 {
     let u = 1.0 - t;
     let (tt, uu) = (t * t, u * u);
-    u * t * uu * 4.0 * (way * MIDDLE[0])
+    u * t * uu * 4.0 * (way * middle[0])
         + uu * uu * 0.0
-        + tt * uu * 4.0 * (way * MIDDLE[1])
-        + tt * u * t * 4.0 * (way * MIDDLE[2])
+        + tt * uu * 4.0 * (way * middle[1])
+        + tt * u * t * 4.0 * (way * middle[2])
         + tt * tt * way
 }
 
 impl Lunge {
     fn new(from: [f32; 4], to: [f32; 3], (left, step): (i32, f32)) -> Lunge {
-        Lunge { from: [from[0], from[1], from[2]], to, left, step, ..Lunge::default() }
+        Lunge { from: [from[0], from[1], from[2]], to, middle: MIDDLE, left, step, ..Lunge::default() }
     }
 
     /// A frame: the body's place now.
@@ -57,7 +65,9 @@ impl Lunge {
             self.to
         } else {
             self.along += self.step;
-            std::array::from_fn(|k| self.from[k] + along_curve(self.to[k] - self.from[k], self.along))
+            std::array::from_fn(|k| {
+                self.from[k] + along_curve(self.to[k] - self.from[k], self.middle, self.along)
+            })
         };
         if self.left == 0 {
             self.left = -1;
@@ -103,22 +113,25 @@ impl Effect {
         let pitch = f64::from(dy).atan2(flat) as f32;
         let yaw = turned(f64::from(dz).atan2(f64::from(dx)) as f32);
         let past = apply4(&rot_y(&rot_x(&IDENTITY, pitch), yaw), [0.0, 0.0, 4.0, 1.0]);
-        od.lunge = Some(Box::new(Lunge::new(from, std::array::from_fn(|k| there[k] + past[k]), GNAW)));
-        t.frame.tasks.add(0, Job::Lunge);
+        od.lunges = vec![Lunge::new(from, std::array::from_fn(|k| there[k] + past[k]), GNAW)];
+        t.frame.tasks.add(1, Job::Lunge(0));
         let sounds = self.file_sounds(&mut t.frame, 0x1000_6080);
         t.frame.tasks.add(0, Job::FollowSounds(sounds));
         od.motions = motions(t, 0x1000_6024);
         t.frame.tasks.add(0, Job::PlainEnd);
     }
 
-    /// 100023d0: the attacker's body along its way.
-    pub(super) fn lunge_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+    /// 100023d0 (a task of the run's phase, kind 1): the attacker's body along its way `n`.
+    pub(super) fn lunge_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
         let attacker = t.frame.targets.attacker;
         let Some(mut od) = t.overdrive.take() else { return TaskEnd::Free };
-        let Some(mut lunge) = od.lunge.take() else {
+        let mut lunge = std::mem::take(&mut od.lunges[n]);
+        if lunge.wait > 0 {
+            lunge.wait -= 1;
+            od.lunges[n] = lunge;
             t.overdrive = Some(od);
-            return TaskEnd::Free;
-        };
+            return TaskEnd::Keep;
+        }
         let place = lunge.advance();
         if let Some(api) = h.api.as_deref_mut() {
             api.set_place(attacker, [place[0], place[1], place[2], 1.0]);
@@ -126,7 +139,7 @@ impl Effect {
         let moved = !lunge.moves || self.step_motions(t, &mut od, h);
         lunge.done = lunge.left < 1 && moved;
         let done = lunge.done;
-        od.lunge = Some(lunge);
+        od.lunges[n] = lunge;
         t.overdrive = Some(od);
         if done { TaskEnd::Free } else { TaskEnd::Keep }
     }
@@ -152,9 +165,9 @@ impl Effect {
         p.offset = [to[0], ground - 20.0, to[2], 1.0];
         p.turn[1] = turned(facing);
         p.sounds = Some(sounds);
-        od.lunge = Some(Box::new(Lunge { moves: true, hide_in: 0x20, ..Lunge::new(from, to, BOMB) }));
+        od.lunges = vec![Lunge { moves: true, hide_in: 0x20, ..Lunge::new(from, to, BOMB) }];
         od.motions = motions(t, 0x1000_64d8);
-        t.frame.tasks.add(0, Job::Lunge);
+        t.frame.tasks.add(1, Job::Lunge(0));
         od.fades.push(Fade {
             from: [0xff, 0xff, 0xff, 0x80],
             to: [0; 4],
@@ -176,7 +189,7 @@ impl Effect {
     /// 100018a0 (0311's end): the attacker hidden on its frame; the parts; with them done and the lunge over, three frames
     /// more.
     pub(super) fn bomb_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
-        let Some(lunge) = t.overdrive.as_mut().and_then(|od| od.lunge.as_mut()) else { return };
+        let Some(lunge) = t.overdrive.as_mut().and_then(|od| od.lunges.first_mut()) else { return };
         let there = lunge.done;
         if lunge.hide_in > 0 {
             lunge.hide_in -= 1;
@@ -210,6 +223,141 @@ impl Effect {
         }
     }
 
+    /// 0508's (10001340): after 0x38 frames the attacker's body leaps in 27 to before its first target (the target's reach
+    /// and 32 short of it, on its ground), and 0x78 frames on back to its own place. Part record 3 is at its feet after
+    /// 0x35. On a target in the air (its height mode, or one of [`IN_THE_AIR`]) record 0 bursts after 0x50 at its option
+    /// point 0x10's height and record 2 under it after 0x53; else record 1 does on the ground after 0x53; the burst has the
+    /// sounds 10006088 and every target's hits. The screen shakes from 0x53 over 20 frames and flashes grey with the burst;
+    /// an after-image follows the body for 0x53; the pad shakes, but for a monster's.
+    pub(super) fn jump_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let (handle, target) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let (attacker, slot) =
+            (t.frame.targets.attacker, t.frame.targets.slots.first().copied().unwrap_or(0xff));
+        let Some(api) = h.api.as_deref() else { return };
+        let turn = [0.0, turned(api.chr_facing(handle)), 0.0];
+        let (here, there) = (api.chr_position(handle), api.chr_position(target));
+        let back = apply4(&rot_y(&IDENTITY, turn[1]), [0.0, 0.0, api.reach(slot) + 32.0, 1.0]);
+        let to = [there[0] + back[0], api.chr_ground(target) + back[1], there[2] + back[2]];
+        let from = api.home_place_now(attacker);
+        let in_the_air = IN_THE_AIR.contains(&api.chr_id(slot)) || api.height_mode(slot) != 0;
+        let height = api.chr_point(target, 0x10)[1];
+        let f = &mut t.frame;
+        let i = self.file_part(f, h, 3, 0x1000_52bc, 0x35, None);
+        f.parts[i].offset = [here[0], here[1] - 0.5, here[2], 1.0];
+        f.parts[i].turn = turn;
+        f.parts[i].origin[2] = -4.0;
+        let leap = Lunge { wait: 0x38, ..Lunge::new(from, to, (0x1b, 1.0 / 27.0)) };
+        od.lunges = vec![Lunge { middle: JUMP, ..leap }];
+        f.tasks.add(1, Job::Lunge(0));
+        let hits = Some((0, Callback::AllHits));
+        let (burst, flash) = if in_the_air {
+            let i = self.file_part(f, h, 0, 0x1000_52c0, 0x50, hits);
+            f.parts[i].offset = [to[0], height, to[2], 1.0];
+            f.parts[i].origin[2] = -35.0;
+            f.parts[i].each_frame = Some(Callback::TargetHeight);
+            let under = self.file_part(f, h, 2, 0x1000_52c0, 0x53, None);
+            f.parts[under].offset = [to[0], to[1] - 0.5, to[2], 1.0];
+            f.parts[under].turn = turn;
+            f.parts[under].origin[2] = -32.0;
+            (i, 0x50)
+        } else {
+            let i = self.file_part(f, h, 1, 0x1000_52c0, 0x53, hits);
+            f.parts[i].offset = [to[0], to[1] - 0.5, to[2], 1.0];
+            f.parts[i].origin[2] = -35.0;
+            (i, 0x53)
+        };
+        f.parts[burst].turn = turn;
+        let sounds = self.file_sounds(f, 0x1000_6088);
+        f.parts[burst].sounds = Some(sounds);
+        od.shakes.push(Shake {
+            x: [1.0, 0.5, 0.0],
+            y: [3.0, 1.0, 0.0],
+            t: 0.0,
+            step: f32::from_bits(0x3d4c_cccd),
+            delay: 0x53,
+            frames: 0x14,
+            flags: 3,
+        });
+        f.tasks.add(1, Job::Shake(od.shakes.len() - 1));
+        od.fades.push(Fade {
+            from: [0x80; 4],
+            to: [0; 4],
+            delay: flash,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        f.tasks.add(0, Job::Fade(od.fades.len() - 1));
+        let sounds = self.file_sounds(f, 0x1000_6024);
+        f.tasks.add(0, Job::FollowSounds(sounds));
+        if let Some(m) = h.et.as_deref_mut() {
+            od.after_image = m.weapon_afterimage(handle);
+        }
+        od.jump_counts = [0x78, 0x53];
+        // 0x494: not for a monster (slots 0x14..0x1b).
+        if !(0x14..0x1c).contains(&attacker) {
+            self.pad_shake(h, 0);
+        }
+        od.motions = motions(t, 0x1000_60a4);
+        t.frame.tasks.add(2, Job::JumpEnd);
+    }
+
+    /// 0508's 10001b40, once: the burst at the height of its target's option point 0x10 now.
+    pub(super) fn jump_height(&mut self, f: &mut Frame<Job, Callback>, h: &mut Host, i: usize) {
+        let target = f.targets.handle(0);
+        let height = h.api.as_deref().map_or(0.0, |a| a.chr_point(target, 0x10)[1]);
+        f.parts[i].offset[1] = height;
+        f.parts[i].each_frame = None;
+    }
+
+    /// 10001a20 (0508's end, kind 2): on its frame the body starts back to its battle place (19 frames), on another the
+    /// after-image goes; the motions and the parts. With all done and the body back, the command's motion ends and three
+    /// frames are left.
+    pub(super) fn jump_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        let attacker = t.frame.targets.attacker;
+        if od.jump_counts[0] > 0 {
+            od.jump_counts[0] -= 1;
+            if od.jump_counts[0] == 0
+                && let Some(api) = h.api.as_deref()
+            {
+                let home = api.home_place(attacker);
+                let to = [home[0], home[1], home[2]];
+                let back = Lunge::new(api.home_place_now(attacker), to, (0x13, 1.0 / 19.0));
+                od.lunges.push(Lunge { middle: JUMP_BACK, ..back });
+                t.frame.tasks.add(1, Job::Lunge(1));
+            }
+        }
+        if od.jump_counts[1] > 0 {
+            od.jump_counts[1] -= 1;
+            if od.jump_counts[1] == 0 {
+                if let Some(m) = h.et.as_deref_mut() {
+                    m.after_image_off(od.after_image);
+                }
+                od.after_image = u32::MAX;
+            }
+        }
+        let moved = self.step_motions(t, &mut od, h);
+        let back = od.lunges.get(1).is_some_and(|l| l.done) && od.jump_counts[1] == 0;
+        let in_battle = od.motions.mode == 0;
+        t.overdrive = Some(od);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| match c {
+            Callback::TargetHeight => e.jump_height(f, h, i),
+            _ => e.toolkit_callback(f, h, i, c),
+        });
+        t.frame = frame;
+        if none && moved && back {
+            if in_battle && let Some(api) = h.api.as_deref_mut() {
+                api.end_motion(attacker, 0);
+            }
+            task.count = 3;
+            task.job = Job::Ending;
+        }
+    }
+
     /// 10001960: the attacker's motions and the parts every frame; with both done and the lunge over, three frames more.
     pub(super) fn plain_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
         let Some(mut od) = t.overdrive.take() else { return };
@@ -223,7 +371,7 @@ impl Effect {
             }
         }
         let moved = self.step_motions(t, &mut od, h);
-        let there = od.lunge.as_ref().is_none_or(|l| l.done);
+        let there = od.lunges.iter().all(|l| l.done);
         t.overdrive = Some(od);
         let mut frame = std::mem::take(&mut t.frame);
         let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
@@ -251,14 +399,16 @@ mod tests {
             }
             assert_eq!((frames, last), (count, [100.0, 0.0, -50.0]));
         }
-        assert_eq!(along_curve(100.0, 0.0), 0.0);
-        assert_eq!(along_curve(100.0, 1.0), 100.0);
+        for middle in [MIDDLE, JUMP, JUMP_BACK] {
+            assert_eq!(along_curve(100.0, middle, 0.0), 0.0);
+            assert_eq!(along_curve(100.0, middle, 1.0), 100.0);
+        }
     }
 
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [199, 311] {
+        for magic in [199, 311, 508] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = super::super::driver::Effect::load(magic, &dll).unwrap();

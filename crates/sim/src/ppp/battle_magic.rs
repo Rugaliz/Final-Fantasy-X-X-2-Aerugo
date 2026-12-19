@@ -120,11 +120,12 @@ pub enum Job {
     /// 0246's shot and the end of 0246, 0247 and 0248 ([`super::geneaux`]).
     VenomFlight,
     GeneauxEnd,
-    /// 0199's lunge ([`super::lunge`]); the end of a file that only waits for its motions, its parts and a lunge.
-    Lunge,
+    /// A lunge of the attacker's (its record; [`super::lunge`]); the end of a file that only waits for its motions, its parts and a lunge.
+    Lunge(usize),
     PlainEnd,
-    /// 0311's end.
+    /// 0311's and 0508's ends.
     BombEnd,
+    JumpEnd,
     /// 0288's whole course ([`super::monster_moves`]).
     Crane,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
@@ -144,6 +145,8 @@ pub enum Callback {
     TargetHitsHeld,
     /// 0246's 100019d0, on a drop of its burst.
     VenomDrop,
+    /// 0508's 10001b40, once: its target's option point 0x10's height.
+    TargetHeight,
     /// Banishing Blade's glow: the weapon's element matrix every frame (10004f90); at its frame 155 the colour
     /// fade starts (10005150) and runs 30 frames (10005100).
     WeaponFollow,
@@ -544,7 +547,11 @@ impl Effect {
                 Job::PullZoom => e.sins_pull_zoom(t, h),
                 Job::AfterStep => e.after_step(t, h, task),
                 Job::VenomFlight => e.venom_flight(t, h),
-                Job::Lunge => e.lunge_step(t, h),
+                Job::Lunge(n) => e.lunge_step(t, h, n),
+                Job::JumpEnd => {
+                    e.jump_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::BombEnd => {
                     e.bomb_end(t, h, task);
                     TaskEnd::Keep
@@ -646,6 +653,7 @@ impl Effect {
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
             | Callback::VenomDrop
+            | Callback::TargetHeight
             | Callback::ShadeFade(_)
             | Callback::CountdownFade
             | Callback::Lift
