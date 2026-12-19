@@ -79,7 +79,8 @@ pub enum Overdrive {
     Transform,
     /// 0199 (the piranhas' Gnaw; [`super::lunge`]).
     Gnaw,
-    /// 0182, 0189 and 0288 ([`super::monster_moves`]).
+    /// 0149, 0182, 0189 and 0288 ([`super::monster_moves`]).
+    SonicWings,
     SonicBoom,
     SonicWave,
     Crane,
@@ -717,6 +718,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
         ),
+        149 => (
+            OverdriveLayout { kind: Overdrive::SonicWings, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_74b0, table: 0x1000_6110, work: 0x1008_6c70, work_size: 0x8_0000 },
+        ),
         182 => (
             OverdriveLayout { kind: Overdrive::SonicBoom, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -944,6 +961,8 @@ pub struct OverdriveState {
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
     /// 0199.
     pub lunge: Option<Box<super::lunge::Lunge>>,
+    /// The pad's shakes to come: the frames left and the entry of the file's table.
+    pub pad_shakes: Vec<(i32, u32)>,
     /// 0288.
     pub crane: Option<Box<super::monster_moves::Crane>>,
 }
@@ -1244,6 +1263,7 @@ impl OverdriveState {
             after: None,
             geneaux: None,
             lunge: None,
+            pad_shakes: Vec::new(),
             crane: None,
         }
     }
@@ -1401,6 +1421,7 @@ impl Effect {
             Overdrive::SonicBoom => Some(
                 Effect::sonic_boom_set_up as fn(&mut Effect, &mut Toolkit, &mut OverdriveState, &mut Host),
             ),
+            Overdrive::SonicWings => Some(Effect::sonic_wings_set_up as _),
             Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
             Overdrive::Crane => Some(Effect::crane_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
@@ -1649,6 +1670,7 @@ impl Effect {
             | Overdrive::StaccatoSprays
             | Overdrive::Transform
             | Overdrive::Gnaw
+            | Overdrive::SonicWings
             | Overdrive::SonicBoom
             | Overdrive::SonicWave
             | Overdrive::Crane => {}

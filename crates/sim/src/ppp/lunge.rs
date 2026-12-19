@@ -119,9 +119,27 @@ impl Effect {
         if done { TaskEnd::Free } else { TaskEnd::Keep }
     }
 
+    /// 0x4c8(7, `entry`, the file's OEF2 kind 9 entry 0): the pad shakes.
+    fn pad_shake(&mut self, h: &mut Host, entry: u32) {
+        let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 0);
+        let bytes = super::sdk::vibration_bytes(&self.space, table, entry);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.vibration(7, entry, bytes);
+        }
+    }
+
     /// 10001960: the attacker's motions and the parts every frame; with both done and the lunge over, three frames more.
     pub(super) fn plain_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
         let Some(mut od) = t.overdrive.take() else { return };
+        // The pad's shakes whose frame has come: entries of the file's table (OEF2 kind 9).
+        for (left, entry) in &mut od.pad_shakes {
+            if *left > 0 {
+                *left -= 1;
+                if *left == 0 {
+                    self.pad_shake(h, *entry);
+                }
+            }
+        }
         let moved = self.step_motions(t, &mut od, h);
         let there = od.lunge.as_ref().is_none_or(|l| l.done);
         t.overdrive = Some(od);

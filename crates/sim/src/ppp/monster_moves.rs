@@ -1,6 +1,6 @@
-//! Monsters' moves on the toolkit's frame that only place their file's parts and wait: 0182 Sonic Boom (m044, m157,
+//! Moves on the toolkit's frame that only place their file's parts and wait: Valefor's Sonic Wings (0149), 0182 Sonic Boom (m044, m157,
 //! m230), 0189 Sonic Wave (m051) and 0288, the crane on Oblitzerator (cdsp02_00). Decompiles:
-//! work/decomp/magic0182, magic0189, magic0288.
+//! work/decomp/magic0149, magic0182, magic0189, magic0288.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -25,7 +25,61 @@ fn toward(dx: f32, dz: f32) -> f32 {
     turned(f64::from(dz).atan2(f64::from(dx)) as f32)
 }
 
+/// An angle and half a turn, within ±π.
+fn half_turned(a: f32) -> f32 {
+    let v = a + std::f32::consts::PI;
+    if v > std::f32::consts::PI {
+        v - std::f32::consts::TAU
+    } else if v < -std::f32::consts::PI {
+        v + std::f32::consts::TAU
+    } else {
+        v
+    }
+}
+
 impl Effect {
+    /// 0149's (10003450), all along the way from the attacker's option point 6 to the first target's: part record 3 after
+    /// 0x26 frames at the attacker, 8 back; record 1 after 0x2b half way; record 2 after 0x30 at the target, turned back,
+    /// 10 off it, with its sounds (10006638) and every target's hits on its frame 2; record 0 after 0x30 over the target's
+    /// ground. The sounds 100060ec follow the attacker, its motions are 100060dc; the pad shakes on frames 0x19 and 0x30.
+    pub(super) fn sonic_wings_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let (attacker, target) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let Some(api) = h.api.as_deref() else { return };
+        let point = |handle| {
+            let at = api.chr_position(handle);
+            [at[0], api.chr_point(handle, 6)[1], at[2], 1.0]
+        };
+        let (from, to) = (point(attacker), point(target));
+        let ground = api.chr_ground(target);
+        let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+        let pitch = f64::from(dy).atan2(f64::from(dz * dz + dx * dx).sqrt()) as f32;
+        let yaw = toward(dx, dz);
+        let f = &mut t.frame;
+        let i = self.file_part(f, h, 3, 0x1000_52a0, 0x26, None);
+        f.parts[i].offset = from;
+        f.parts[i].turn = [pitch, yaw, 0.0];
+        f.parts[i].origin[2] = -8.0;
+        let follow = self.file_sounds(f, 0x1000_60ec);
+        f.tasks.add(0, Job::FollowSounds(follow));
+        let i = self.file_part(f, h, 2, 0x1000_52a0, 0x30, Some((2, Callback::AllHits)));
+        let sounds = self.file_sounds(f, 0x1000_6638);
+        f.parts[i].offset = to;
+        f.parts[i].turn = [half_turned(pitch), yaw, 0.0];
+        f.parts[i].origin[2] = -10.0;
+        f.parts[i].sounds = Some(sounds);
+        let i = self.file_part(f, h, 0, 0x1000_529c, 0x30, None);
+        f.parts[i].offset = [to[0], ground - 12.0, to[2], 1.0];
+        f.parts[i].turn = [std::f32::consts::FRAC_PI_2, half_turned(yaw), 0.0];
+        f.parts[i].origin[1] = -15.0;
+        let i = self.file_part(f, h, 1, 0x1000_529c, 0x2b, None);
+        f.parts[i].offset = super::after_battle::inter_xyz(from, to, 0.5);
+        f.parts[i].turn = [pitch, yaw, 0.0];
+        od.pad_shakes = vec![(0x19, 0), (0x30, 1)];
+        od.motions = motions(t, 0x1000_60dc);
+        t.frame.tasks.add(0, Job::PlainEnd);
+    }
+
     /// 0182's (10003100): part record 0 after 0x14 frames with every target's hits, amid the targets and 6 over the
     /// attacker's ground, facing them from it, its origin 45 ahead, its depth 0.7 of its size; its sounds 100050ec, the
     /// motions 100050dc.
@@ -181,7 +235,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for (magic, records) in [(182, 1), (189, 2), (288, 2)] {
+        for (magic, records) in [(149, 4), (182, 1), (189, 2), (288, 2)] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = super::super::driver::Effect::load(magic, &dll).unwrap();
