@@ -133,12 +133,12 @@ pub struct ChannelState {
 enum Pc {
     /// In a group's data.
     Data(usize),
-    /// In the engine's own sequence for frame ranges: wait for the range, then end.
+    /// In the engine's own sequence for frame ranges.
     Range(usize),
 }
 
-/// The engine's own sequence for frame ranges.
-const RANGE_SEQUENCE: [u8; 2] = [2, 0];
+/// The engine's own sequence for frame ranges (the byte at c49789): over with its range.
+const RANGE_SEQUENCE: [u8; 1] = [0];
 
 /// A model's joint relation to another character's motions (`.chr` section 4): the motion's joint k drives the
 /// model's joint `map[k]` (0xFFFF: none).

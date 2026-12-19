@@ -186,7 +186,7 @@ mod tests {
         assert!(g.pre_bg.remaster[0].hidden && !g.pre_bg.remaster[0].material_visible);
         frame(&mut g, 0);
         // The noise, the tint, the vignette, three specks.
-        assert_eq!(alphas_of(&g.film), [0x1e, 0x5a, 0xc8, 0x6e, 0x6e, 0x6e]);
+        assert_eq!(alphas_of(&g.globals.film), [0x1e, 0x5a, 0xc8, 0x6e, 0x6e, 0x6e]);
         frame(&mut g, 0);
         assert_eq!(g.globals.film.quads.len(), 3);
         frame(&mut g, 0);
@@ -216,7 +216,7 @@ mod tests {
         g.globals.screen.film.ratio = 0.5;
         frame(&mut g, 0);
         // 0x1e, 0x5a, 0xc8 and 0x6e halved, ties to even: 15, 45, 100, 55.
-        assert_eq!(alphas_of(&g.film), [15, 45, 100, 55, 55, 55]);
+        assert_eq!(alphas_of(&g.globals.film), [15, 45, 100, 55, 55, 55]);
         g.globals.screen.film.ratio = 1.0;
         frame(&mut g, 0);
         assert!(g.globals.film.quads.is_empty());
