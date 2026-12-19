@@ -3939,13 +3939,16 @@ impl Event {
             self.state.effects.request = 6;
             guide_map::set_display(&mut self.state, true);
         }
-        let window_pad = (pad_word_of(&self.state.input), self.state.input);
+        // The pad's trigger word (888e80), one for everything that reads presses (the scripts, the windows' choices,
+        // the menus): the buttons that went down since the last step. The directions, the shoulder buttons and
+        // Select come from the host only as held.
         let menu_held = (held_word(&self.state) & 0xffff) as u16;
-        // The keyboard's Select, shoulder keys and directions come as held: a menu takes their edges for
-        // its presses (the pad's trigger word, 888e80).
         let keys_down =
             u32::from(menu_held & !std::mem::replace(&mut self.state.menu_held_before, menu_held));
-        let menu_pressed = menu_press(window_pad.0, keys_down);
+        let menu_pressed = menu_press(pad_word_of(&self.state.input), keys_down);
+        self.state.input.held = held_word(&self.state);
+        self.state.input.pad = pad_word_of(&self.state.input) | u32::from(menu_pressed);
+        let window_pad = (self.state.input.pad, self.state.input);
         // While the pause holds the field (Sg_MainLoop with [1340828]) only the pause's own frame runs (8ab340,
         // from PhyreScene's update).
         if self.state.pause.pausing {

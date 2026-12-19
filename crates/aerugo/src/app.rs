@@ -514,8 +514,14 @@ impl App {
         let lang = Language::from_code(&self.ui.settings.game.text_language).unwrap_or(Language::English);
         let japanese = self.ui.settings.game.voice == VoiceLanguage::Japanese;
         let original = self.ui.settings.game.music == MusicSet::Original;
-        self.ui.viewer =
-            Some(Viewer::open_game(self.ui.launcher.current(), lang, &self.platform.sdl, japanese, original));
+        self.ui.viewer = Some(Viewer::open_game(
+            self.ui.launcher.current(),
+            lang,
+            &self.platform.sdl,
+            japanese,
+            original,
+            self.ui.settings.game.skip_intro,
+        ));
         self.ui.screen = Screen::Viewer;
     }
 
@@ -953,6 +959,10 @@ fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pa
             ui.radio_value(&mut settings.game.music, m, m.label());
         }
     });
+
+    ui.separator();
+    ui.heading("Game start");
+    ui.checkbox(&mut settings.game.skip_intro, "Skip the logos and the intro: start at New Game / Load Game");
 
     ui.separator();
     ui.heading("Gamepad");

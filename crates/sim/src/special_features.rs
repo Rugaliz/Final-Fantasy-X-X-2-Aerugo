@@ -15,6 +15,9 @@ pub mod key {
     pub const ALL: u32 = TURBO | AUTO_BATTLE | HIDE_HUD | SUPERCHARGE | ENCOUNTER;
 }
 
+/// An icon's side on the 1280 × 720 screen.
+pub const ICON_SIZE: f32 = 43.0;
+
 /// The icon panel's icons (6f7700: their movies, flash/<name>.swf, and places).
 pub const ICONS: [(&str, u8); 7] = [
     ("speed_2", 0),
@@ -27,7 +30,7 @@ pub const ICONS: [(&str, u8); 7] = [
 ];
 /// An icon's rectangle on the 720p screen (6f7970: x = place · 53 + 10, y 10, 43 × 43).
 pub fn icon_rect(place: u8) -> [f32; 4] {
-    [f32::from(place) * 53.0 + 10.0, 10.0, 43.0, 43.0]
+    [f32::from(place) * 53.0 + 10.0, 10.0, ICON_SIZE, ICON_SIZE]
 }
 
 /// Turbo's speeds by its state (c38e1c).

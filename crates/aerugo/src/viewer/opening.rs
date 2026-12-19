@@ -58,13 +58,13 @@ pub fn pause_screen(vfs: &Vfs) -> Option<aerugo_sim::flash::pause::PauseView> {
 
 /// The autosave prompt's movie (PhyreScene::showAutoSavingPrompt makes the prompt from it at each autosave).
 pub fn autosave_movie(vfs: &Vfs) -> Option<Arc<Movie>> {
-    use aerugo_sim::flash::autosave::PATH;
+    use aerugo_sim::flash::autosave::{PATH, SCREEN_SHARE};
     match vfs
         .read(PATH)
         .map_err(|e| e.to_string())
         .and_then(|d| aerugo_formats::swf::Swf::parse(&d).map_err(|e| e.to_string()))
     {
-        Ok(swf) => Some(Movie::new(PATH, swf)),
+        Ok(swf) => Some(Movie::placed(PATH, swf, SCREEN_SHARE)),
         Err(e) => {
             log::error!("GAP: the autosave prompt's movie {PATH} did not read: {e}");
             None

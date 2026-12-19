@@ -147,6 +147,9 @@ pub struct FieldView {
     /// The opening screen the game plays at boot, before any game step (due: read at the first frame).
     opening: Option<aerugo_sim::flash::opening::OpeningView>,
     opening_due: bool,
+    /// Aerugo's own: the way to the title's New Game / Load Game choice is run through fast, behind black, with Start
+    /// held (the setting, or a button during the opening screen or the logos).
+    to_title_menu: bool,
     /// The pause screen's movie (made with the game screen; none when it did not read).
     pause_screen: Option<aerugo_sim::flash::pause::PauseView>,
     /// The autosave's prompt movie (read at boot) and the prompt while it is up.
@@ -361,6 +364,11 @@ const LOAD_GAME_MENU: u32 = 0x4010_0000;
 /// The first event of a new game: the title script (it checks the memory card, shows the title menu and starts
 /// the opening).
 const FFX_TITLE_EVENT: &str = "ffx_ps2/ffx/master/jppc/event/obj/te/test20/test20.ebp";
+/// The events the title script goes through before its menu: the logos and the credits scene.
+const LOGOS_EVENT: &str = "/memochek.ebp";
+const CREDITS_EVENT: &str = "/loopdemo.ebp";
+/// The steps a drawn frame takes on the way to the title menu when it is passed over.
+const TO_TITLE_STEPS: u32 = 20;
 
 impl std::fmt::Debug for FieldView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -434,6 +442,7 @@ impl FieldView {
             features: Default::default(),
             opening: None,
             opening_due: false,
+            to_title_menu: false,
             pause_screen: None,
             autosave_movie: None,
             autosave_prompt: None,
@@ -513,6 +522,7 @@ impl FieldView {
         let mut v = FieldView::game(lang);
         // (Resuming a file straight away is the viewer's own start, not the game's boot: no opening.)
         v.opening_due = false;
+        v.to_title_menu = false;
         v.pending_open = None;
         v.pending_open_number = Some(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])));
         v.pending_restore = Some(save);
@@ -540,6 +550,22 @@ impl FieldView {
     }
 
     /// Start goes to the game (its pause), unless the app's own menu is up.
+    /// The opening screen, the logos and the credits scene are passed over.
+    pub fn go_to_title_menu(&mut self) {
+        self.opening_due = false;
+        self.opening = None;
+        self.to_title_menu = true;
+    }
+
+    /// Where the way to the title menu stands: `Some(true)` once its choice is up, `None` in any other event.
+    fn title_way(&self) -> Option<bool> {
+        let s = self.session.as_ref()?;
+        if s.path == FFX_TITLE_EVENT {
+            return Some(s.event().state.windows.get(2).is_some_and(|w| w.atel_state == 2));
+        }
+        (s.path.ends_with(LOGOS_EVENT) || s.path.ends_with(CREDITS_EVENT)).then_some(false)
+    }
+
     pub fn takes_start(&self) -> bool {
         self.game && !self.pause_menu
     }
@@ -1349,6 +1375,20 @@ impl FieldView {
         if self.takes_start() && keys_pressed & bit::START != 0 {
             self.window_pad |= bit::START;
         }
+        // Aerugo's own: a button during the opening screen or the logos goes straight to the title menu.
+        if self.game && !self.pause_menu {
+            let button = now & (bit::CONFIRM | bit::CANCEL | bit::START) != 0;
+            let logos = self.session.as_ref().is_some_and(|s| s.path.ends_with(LOGOS_EVENT));
+            if button && (self.opening.is_some() || logos) {
+                self.go_to_title_menu();
+            }
+        }
+        if self.to_title_menu && (self.session.is_some() && self.title_way() != Some(false)) {
+            self.to_title_menu = false;
+        }
+        let (confirm_now, cancel_now, alt_now) =
+            if self.to_title_menu { (false, false, false) } else { (confirm_now, cancel_now, alt_now) };
+        let held = if self.to_title_menu { bit::START } else { held };
         let movie_playing =
             self.session.as_ref().is_some_and(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
         // The Esc menu (the keyboard's Esc; during a movie too, which it pauses, as the original). While it is up the
@@ -1439,12 +1479,17 @@ impl FieldView {
                 self.alpha = 1.0;
                 n
             }
+            _ if self.to_title_menu && !self.paused && !self.pause_menu => TO_TITLE_STEPS,
             _ => steps,
         };
         // The steps on a thread of their own (asked for, on the game screen, and not in a scripted or
         // fast-forward run): this frame only runs a new scene's first step itself (before its first draw), hands
         // the thread the buttons and takes in what it has published.
-        let threaded = self.sim_thread && self.game && self.scripted.is_none() && self.turbo.is_none();
+        let threaded = self.sim_thread
+            && self.game
+            && self.scripted.is_none()
+            && self.turbo.is_none()
+            && !self.to_title_menu;
         let steps = if threaded { u32::from(unstepped && !self.paused && !self.pause_menu) } else { steps };
         // While the opening plays the game takes no steps (initscene's loop only draws it): a movie frame for each
         // of the clock's.
@@ -1461,6 +1506,10 @@ impl FieldView {
             None => steps,
         };
         for _ in 0..steps {
+            // (The title's choice is up, or another event opens: the fast way ends on that very step.)
+            if self.to_title_menu && (self.title_way() != Some(false) || self.pending_open.is_some()) {
+                break;
+            }
             // (A fast-forward run draws the steps as they are.)
             if let Some(s) = &mut self.session {
                 self.previous = match self.turbo {
@@ -2684,11 +2733,14 @@ impl FieldView {
                         );
                     }
                     // The opening screen over black (its clear colour) and nothing else.
-                    if let Some(o) = &self.opening {
+                    // (On the fast way to the title menu the black alone.)
+                    if self.opening.is_some() || self.to_title_menu {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         let [x, y, w, h] = c.window();
                         c.fill_box(x, y, w, h, 0x8000_0000);
-                        o.draw(&mut c);
+                        if let Some(o) = &self.opening {
+                            o.draw(&mut c);
+                        }
                         s.ui.draw(
                             vfs,
                             renderer,

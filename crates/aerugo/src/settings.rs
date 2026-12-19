@@ -129,6 +129,9 @@ pub struct GameSettings {
     /// The key and pad bindings (GameSetting.ini's ffxKeyBinding: a key number a slot), as the Esc menu sets
     /// them; the remaster's defaults until changed.
     pub key_bindings: Vec<i32>,
+    /// Start at the title's New Game / Load Game choice: the opening screen, the logos and the credits scene before it
+    /// are passed over (Aerugo's own).
+    pub skip_intro: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -286,6 +289,7 @@ impl Default for GameSettings {
             music: MusicSet::Arranged,
             text_language: "us".into(),
             key_bindings: default_bindings(),
+            skip_intro: false,
         }
     }
 }

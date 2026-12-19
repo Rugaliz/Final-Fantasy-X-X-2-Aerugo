@@ -38,10 +38,18 @@ pub struct Movie {
     class_names: std::collections::HashMap<u16, String>,
     /// Bitmaps decoded when a filter needs their alpha.
     bitmaps: std::sync::Mutex<std::collections::HashMap<u16, Option<Arc<Pixels>>>>,
+    /// The part of the screen's width its stage is drawn over (1: the whole).
+    screen_share: f32,
 }
 
 impl Movie {
+    /// A movie whose stage covers the screen.
     pub fn new(path: &str, swf: Swf) -> Arc<Movie> {
+        Movie::placed(path, swf, 1.0)
+    }
+
+    /// A movie whose stage is drawn over a part of the screen's width.
+    pub fn placed(path: &str, swf: Swf, screen_share: f32) -> Arc<Movie> {
         let sizes = swf
             .characters
             .iter()
@@ -51,7 +59,14 @@ impl Movie {
             })
             .collect();
         let class_names = swf.classes.iter().map(|(n, &id)| (id, n.clone())).collect();
-        Arc::new(Movie { path: path.to_owned(), swf, sizes, class_names, bitmaps: Default::default() })
+        Arc::new(Movie {
+            path: path.to_owned(),
+            swf,
+            sizes,
+            class_names,
+            bitmaps: Default::default(),
+            screen_share,
+        })
     }
 
     /// A bitmap's pixels (decoded once).
@@ -822,6 +837,17 @@ fn shaded(c: &ColorTransform, rgba: [u8; 4]) -> [u8; 4] {
     out
 }
 
+/// The same for a fill without a picture: its colour as it is (the plain shader does not double it, as the textured
+/// one does), its alpha on the layer's scale.
+fn shaded_plain(c: &ColorTransform, rgba: [u8; 4]) -> [u8; 4] {
+    let alpha = shaded(c, rgba)[3];
+    let mut out = [0, 0, 0, alpha];
+    for k in 0..3 {
+        out[k] = (f32::from(rgba[k]) * c.mult[k] + c.add[k]).clamp(0.0, 255.0).round() as u8;
+    }
+    out
+}
+
 /// A gradient's colour at ratio `t` (0–255) between its stops.
 fn gradient_at(stops: &[(u8, [u8; 4])], t: f32) -> [u8; 4] {
     let Some(first) = stops.first() else { return [0; 4] };
@@ -869,7 +895,7 @@ fn paint<'a>(movie: &'a Movie, c: &'a ColorTransform, fill: Option<&'a Fill>) ->
         Fill::Solid(rgba) => Some(Paint {
             image: None,
             uv: Box::new(|_| [0.0, 0.0]),
-            colour: Box::new(|_| shaded(c, *rgba)),
+            colour: Box::new(|_| shaded_plain(c, *rgba)),
             curved: false,
         }),
         // A linear gradient: a point's colour at its place along the gradient's square (−16384 to 16384 twips
@@ -885,7 +911,7 @@ fn paint<'a>(movie: &'a Movie, c: &'a ColorTransform, fill: Option<&'a Fill>) ->
                     let [x, y] = inv.apply(p);
                     let along =
                         if radial { (x * x + y * y).sqrt() / 16384.0 } else { (x + 16384.0) / 32768.0 };
-                    shaded(c, gradient_at(stops, (along * 255.0).clamp(0.0, 255.0)))
+                    shaded_plain(c, gradient_at(stops, (along * 255.0).clamp(0.0, 255.0)))
                 }),
                 curved: radial,
             })

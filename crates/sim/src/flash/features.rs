@@ -126,6 +126,9 @@ pub struct TipBox {
 
 /// The box's rectangle (6e85f0) and its frame scripts (frames 17 and 30, from 1).
 const BOX_RECT: [f32; 4] = [0.0, 675.0, 942.0, 45.0];
+/// The parts of the screen's width the icons and the box take (what their movies are made for: [`Movie::placed`]).
+pub const ICON_SHARE: f32 = crate::special_features::ICON_SIZE / 1280.0;
+pub const BOX_SHARE: f32 = BOX_RECT[2] / 1280.0;
 const LOOP_FRAME: usize = 16;
 const HIDE_FRAME: usize = 29;
 

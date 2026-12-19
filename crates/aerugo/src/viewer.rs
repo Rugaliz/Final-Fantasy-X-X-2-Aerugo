@@ -163,10 +163,14 @@ impl Viewer {
         sdl: &aerugo_platform::sdl3::Sdl,
         japanese_voices: bool,
         original_music: bool,
+        skip_intro: bool,
     ) -> Viewer {
         let mut v = Viewer::open(install, text_language, sdl, japanese_voices, original_music, "field");
         v.tab = Tab::Field;
         v.field = FieldView::game(text_language);
+        if skip_intro {
+            v.field.go_to_title_menu();
+        }
         v.field.original_saves = field::original_save_dir(install.map(|i| i.root.as_path()));
         v.game = true;
         v

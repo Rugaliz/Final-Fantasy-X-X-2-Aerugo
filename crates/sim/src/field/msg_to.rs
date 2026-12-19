@@ -183,19 +183,18 @@ const FRAME_INSETS: [i16; 9] = [40, 64, 32, 0, 32, 32, 32, 32, 32];
 
 impl MenuPad {
     fn frame(&mut self, held: u32, stick: [f32; 2]) {
-        let mut held = held & 0xfff;
-        // The stick past a quarter of its travel reads as the d-pad.
-        if stick[1] > 0.5 {
-            held |= 0x1000;
-        }
-        if stick[1] < -0.5 {
-            held |= 0x4000;
-        }
-        if stick[0] < -0.5 {
-            held |= 0x8000;
-        }
-        if stick[0] > 0.5 {
-            held |= 0x2000;
+        // 8b7cd0: the pad's own word while a direction button is held, else its other buttons with the stick, near its
+        // end (under 0x18 or over 0xe8 of 0–255), as the directions.
+        let mut held = held & 0xffff;
+        if held & 0xf000 == 0 {
+            let axis = |v: f32| (128.0 + v * 128.0).clamp(0.0, 255.0) as i32;
+            let (x, y) = (axis(stick[0]), axis(-stick[1]));
+            for (on, bit) in [(y < 0x18, 0x1000), (0xe8 < y, 0x4000), (x < 0x18, 0x8000), (0xe8 < x, 0x2000)]
+            {
+                if on {
+                    held |= bit;
+                }
+            }
         }
         let pressed = (held ^ self.last_held) & held;
         let mut repeat = 0;

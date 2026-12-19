@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use aerugo_sim::flash::Movie;
-use aerugo_sim::flash::features::{DIR, IconView, TipBox, box_path};
+use aerugo_sim::flash::features::{BOX_SHARE, DIR, ICON_SHARE, IconView, TipBox, box_path};
 use aerugo_sim::special_features::{Ask, Game, ICONS, SpecialFeatures, icon_rect};
 use aerugo_sim::ui2d::Canvas;
 use aerugo_vfs::Vfs;
@@ -20,13 +20,13 @@ pub struct Features {
     loaded: bool,
 }
 
-fn read(vfs: &Vfs, path: &str) -> Option<Arc<Movie>> {
+fn read(vfs: &Vfs, path: &str, screen_share: f32) -> Option<Arc<Movie>> {
     match vfs
         .read(path)
         .map_err(|e| e.to_string())
         .and_then(|d| aerugo_formats::swf::Swf::parse(&d).map_err(|e| e.to_string()))
     {
-        Ok(swf) => Some(Movie::new(path, swf)),
+        Ok(swf) => Some(Movie::placed(path, swf, screen_share)),
         Err(e) => {
             log::error!("GAP: the special features' movie {path} did not read: {e}");
             None
@@ -42,9 +42,10 @@ impl Features {
         }
         self.loaded = true;
         self.state.boot();
-        self.movies = ICONS.iter().map(|(name, _)| read(vfs, &format!("{DIR}/{name}.swf"))).collect();
+        self.movies =
+            ICONS.iter().map(|(name, _)| read(vfs, &format!("{DIR}/{name}.swf"), ICON_SHARE)).collect();
         self.icons = vec![None; ICONS.len()];
-        self.tip = read(vfs, &box_path(language_type)).map(TipBox::new);
+        self.tip = read(vfs, &box_path(language_type), BOX_SHARE).map(TipBox::new);
     }
 
     /// Whether the tip box was made (ChangeId's answer).

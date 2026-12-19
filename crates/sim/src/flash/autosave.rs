@@ -17,6 +17,8 @@ pub const PATH: &str = "ffx_data/gamedata/ps3data/flash/chocobo.swf";
 const STOP_FRAME: usize = 69;
 /// CreateIggyUi720p's rectangle (of 1280 × 720).
 const PLACE: [f32; 4] = [1220.0, 660.0, 50.0, 50.0];
+/// The part of the screen's width the prompt takes (what its movie is made for: [`Movie::placed`]).
+pub const SCREEN_SHARE: f32 = PLACE[2] / 1280.0;
 
 /// The prompt while it is up.
 #[derive(Debug, Clone)]
@@ -75,7 +77,7 @@ mod tests {
         let mut vfs = aerugo_vfs::Vfs::new();
         vfs.mount_install(&inst).unwrap();
         let swf = aerugo_formats::swf::Swf::parse(&vfs.read(PATH).unwrap()).unwrap();
-        let mut v = AutoSavingView::new(Movie::new(PATH, swf));
+        let mut v = AutoSavingView::new(Movie::placed(PATH, swf, SCREEN_SHARE));
         for _ in 0..200 {
             v.advance();
         }

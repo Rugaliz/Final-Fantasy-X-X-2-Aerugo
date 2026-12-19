@@ -97,16 +97,18 @@ enum Kind {
     Blur { blur: [f32; 2], passes: u8 },
 }
 
-/// The HD pixels a stage pixel takes (the stage covers the 1920-wide screen).
+/// The HD pixels a stage pixel takes (the stage covers the 1920-wide screen, or the movie's share of it).
 fn hd_per_stage_pixel(movie: &Movie) -> f32 {
     let s = &movie.swf.stage;
-    1920.0 * 20.0 / (s.x_max - s.x_min) as f32
+    movie.screen_share * 1920.0 * 20.0 / (s.x_max - s.x_min) as f32
 }
 
 fn made(node: &Node, movie: &Movie, m: &Matrix, kind: Kind) -> Option<Arc<Made>> {
     // Grid pixels a twip of the object's own space takes (its scale on the stage; no rotation on these screens).
     let k = hd_per_stage_pixel(movie);
-    let scale = [(m.a.hypot(m.b) * k / 20.0).max(1e-4), (m.c.hypot(m.d) * k / 20.0).max(1e-4)];
+    // (`m` holds the placement on the screen already.)
+    let on_screen = k / movie.screen_share / 20.0;
+    let scale = [(m.a.hypot(m.b) * on_screen).max(1e-4), (m.c.hypot(m.d) * on_screen).max(1e-4)];
     let mut h = std::collections::hash_map::DefaultHasher::new();
     movie.path.hash(&mut h);
     signature(node, &mut h);
