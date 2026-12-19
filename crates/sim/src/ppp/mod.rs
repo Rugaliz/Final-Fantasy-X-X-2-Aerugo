@@ -23,6 +23,7 @@ pub mod event_effects_bsil;
 pub mod event_effects_route;
 pub mod geneaux;
 pub mod lunge;
+pub mod monster_moves;
 pub mod overdrives;
 pub mod particle_model;
 pub mod programs;

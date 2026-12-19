@@ -120,9 +120,11 @@ pub enum Job {
     /// 0246's shot and the end of 0246, 0247 and 0248 ([`super::geneaux`]).
     VenomFlight,
     GeneauxEnd,
-    /// 0199's lunge and its end ([`super::lunge`]).
+    /// 0199's lunge ([`super::lunge`]); the end of a file that only waits for its motions, its parts and a lunge.
     Lunge,
-    LungeEnd,
+    PlainEnd,
+    /// 0288's whole course ([`super::monster_moves`]).
+    Crane,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -541,8 +543,12 @@ impl Effect {
                 Job::AfterStep => e.after_step(t, h, task),
                 Job::VenomFlight => e.venom_flight(t, h),
                 Job::Lunge => e.lunge_step(t, h),
-                Job::LungeEnd => {
-                    e.lunge_end(t, h, task);
+                Job::Crane => {
+                    e.crane_step(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::PlainEnd => {
+                    e.plain_end(t, h, task);
                     TaskEnd::Keep
                 }
                 Job::GeneauxEnd => {

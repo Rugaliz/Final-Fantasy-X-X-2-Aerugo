@@ -104,7 +104,7 @@ impl Effect {
         let sounds = self.file_sounds(&mut t.frame, 0x1000_6080);
         t.frame.tasks.add(0, Job::FollowSounds(sounds));
         od.motions = motions(t, 0x1000_6024);
-        t.frame.tasks.add(0, Job::LungeEnd);
+        t.frame.tasks.add(0, Job::PlainEnd);
     }
 
     /// 100023d0: the attacker's body along its way.
@@ -120,7 +120,7 @@ impl Effect {
     }
 
     /// 10001960: the attacker's motions and the parts every frame; with both done and the lunge over, three frames more.
-    pub(super) fn lunge_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+    pub(super) fn plain_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
         let Some(mut od) = t.overdrive.take() else { return };
         let moved = self.step_motions(t, &mut od, h);
         let there = od.lunge.as_ref().is_none_or(|l| l.done);

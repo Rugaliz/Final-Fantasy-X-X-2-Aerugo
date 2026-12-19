@@ -79,6 +79,10 @@ pub enum Overdrive {
     Transform,
     /// 0199 (the piranhas' Gnaw; [`super::lunge`]).
     Gnaw,
+    /// 0182, 0189 and 0288 ([`super::monster_moves`]).
+    SonicBoom,
+    SonicWave,
+    Crane,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -713,6 +717,54 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
         ),
+        182 => (
+            OverdriveLayout { kind: Overdrive::SonicBoom, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6000, table: 0x1000_5110, work: 0x1007_3440, work_size: 0x4_0000 },
+        ),
+        189 => (
+            OverdriveLayout { kind: Overdrive::SonicWave, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5ee0, table: 0x1000_5120, work: 0x1008_8510, work_size: 0x4_0000 },
+        ),
+        288 => (
+            OverdriveLayout { kind: Overdrive::Crane, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5b40, table: 0x1000_50a8, work: 0x1007_c280, work_size: 0x4_0000 },
+        ),
         199 => (
             OverdriveLayout { kind: Overdrive::Gnaw, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -892,6 +944,8 @@ pub struct OverdriveState {
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
     /// 0199.
     pub lunge: Option<Box<super::lunge::Lunge>>,
+    /// 0288.
+    pub crane: Option<Box<super::monster_moves::Crane>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1190,6 +1244,7 @@ impl OverdriveState {
             after: None,
             geneaux: None,
             lunge: None,
+            crane: None,
         }
     }
 }
@@ -1342,8 +1397,17 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
-        if od.layout.kind == Overdrive::Gnaw {
-            self.gnaw_set_up(t, &mut od, h);
+        let moves = match od.layout.kind {
+            Overdrive::SonicBoom => Some(
+                Effect::sonic_boom_set_up as fn(&mut Effect, &mut Toolkit, &mut OverdriveState, &mut Host),
+            ),
+            Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
+            Overdrive::Crane => Some(Effect::crane_set_up as _),
+            Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
+            _ => None,
+        };
+        if let Some(set_up) = moves {
+            set_up(self, t, &mut od, h);
             t.overdrive = Some(od);
             return;
         }
@@ -1584,7 +1648,10 @@ impl Effect {
             | Overdrive::VenomShot
             | Overdrive::StaccatoSprays
             | Overdrive::Transform
-            | Overdrive::Gnaw => {}
+            | Overdrive::Gnaw
+            | Overdrive::SonicBoom
+            | Overdrive::SonicWave
+            | Overdrive::Crane => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
