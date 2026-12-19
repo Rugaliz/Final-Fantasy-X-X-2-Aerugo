@@ -192,6 +192,115 @@ impl Texture {
         Ok(texture)
     }
 
+    /// An 8-bit RGBA texture with nothing in it yet, for a compute shader to fill.
+    pub(crate) fn empty(ctx: &Context, size: (u32, u32), levels: u32, name: &str) -> Result<Texture> {
+        let device = &ctx.device;
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(TexFormat::Rgba8.to_vk())
+            .extent(vk::Extent3D { width: size.0, height: size.1, depth: 1 })
+            .mip_levels(levels)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(
+                vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        // SAFETY: valid device and create info.
+        let image = unsafe { device.create_image(&info, None) }.with_context(|| name.to_owned())?;
+        let mut texture = Texture {
+            image,
+            view: vk::ImageView::null(),
+            raw_view: vk::ImageView::null(),
+            format: TexFormat::Rgba8,
+            width: size.0,
+            height: size.1,
+            levels,
+            layers: 1,
+            cube: false,
+            allocation: None,
+        };
+        let result = (|| -> Result<()> {
+            // SAFETY: image was just created.
+            let requirements = unsafe { device.get_image_memory_requirements(image) };
+            let alloc = ctx.allocator().lock().expect("allocator lock").allocate(&AllocationCreateDesc {
+                name: "texture",
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear: false,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })?;
+            // SAFETY: memory satisfies the image's requirements and is bound once.
+            unsafe { device.bind_image_memory(image, alloc.memory(), alloc.offset()) }?;
+            texture.allocation = Some(alloc);
+            texture.view = texture.create_view(ctx, None, None)?;
+            texture.raw_view = texture.view;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            // SAFETY: nothing uses the image yet.
+            unsafe { texture.destroy(ctx) };
+            return Err(e);
+        }
+        Ok(texture)
+    }
+
+    /// One level's pixels (an 8-bit RGBA texture made by an enlargement; for tests and tools). Waits for the copy.
+    pub fn read_level(&self, ctx: &Context, level: u32) -> Result<Vec<u8>> {
+        let (w, h) = ((self.width >> level).max(1), (self.height >> level).max(1));
+        let size = self.format.level_size(w, h);
+        let mut buffer = crate::scene::Buffer::new(
+            ctx,
+            size as u64,
+            vk::BufferUsageFlags::TRANSFER_DST,
+            MemoryLocation::GpuToCpu,
+        )?;
+        let (image, to) = (self.image, buffer.buffer);
+        let device = &ctx.device;
+        let run = crate::scene::one_time_submit(ctx, |cmd| {
+            let range = full_range(self.levels, self.layers);
+            let turn = |from, to| {
+                let b = [vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+                    .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                    .dst_access_mask(vk::AccessFlags2::MEMORY_READ)
+                    .old_layout(from)
+                    .new_layout(to)
+                    .image(image)
+                    .subresource_range(range)];
+                // SAFETY: a recording command buffer; the image belongs to this device.
+                unsafe {
+                    device
+                        .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&b));
+                }
+            };
+            turn(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+            let copy = [vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: level,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_extent(vk::Extent3D { width: w, height: h, depth: 1 })];
+            // SAFETY: as above; the buffer holds the level.
+            unsafe {
+                device.cmd_copy_image_to_buffer(cmd, image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, to, &copy);
+            }
+            turn(vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        });
+        let data = run
+            .and_then(|()| Ok(buffer.mapped().context("the buffer is not host-visible")?[..size].to_vec()));
+        // SAFETY: the copy has run.
+        unsafe { buffer.destroy(ctx) };
+        data
+    }
+
     /// A view of the whole texture (`None`) or of one layer and level as a 2D image.
     pub fn create_view(
         &self,

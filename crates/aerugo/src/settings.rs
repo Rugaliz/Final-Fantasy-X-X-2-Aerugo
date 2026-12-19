@@ -62,6 +62,8 @@ pub struct GraphicsSettings {
     pub wide_bars: bool,
     /// The remaster's texture quality: 0 high, 1 medium, 2 low.
     pub texture_quality: u32,
+    /// Aerugo's own: how many times the textures are doubled as they are loaded, their edges followed (0 to 2).
+    pub texture_enlarge: u32,
     /// The remaster's colour correction switch. Its Esc menu shows and keeps it, and nothing reads it: the
     /// remaster never draws the maps' colour correction, whatever it says.
     pub color_correction: bool,
@@ -203,6 +205,7 @@ impl Default for GraphicsSettings {
             render_scale: 100,
             wide_bars: false,
             texture_quality: 0,
+            texture_enlarge: 1,
             color_correction: true,
             fxaa: false,
         }
@@ -266,6 +269,7 @@ impl GraphicsSettings {
             smaa: self.smaa.min(4),
             fxaa: self.fxaa,
             texture_quality: self.texture_quality.min(2),
+            texture_enlarge: self.texture_enlarge.min(2),
             glow: self.glow,
             motion_blur: self.motion_blur,
             smooth_motion: self.smooth_motion,

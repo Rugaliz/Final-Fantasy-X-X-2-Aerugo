@@ -581,7 +581,8 @@ impl App {
             self.renderer.set_shadow(new.graphics.shadow);
         }
         self.renderer.set_picture(new.graphics.picture());
-        if new.graphics.texture_quality != old.graphics.texture_quality
+        if (new.graphics.texture_quality, new.graphics.texture_enlarge)
+            != (old.graphics.texture_quality, old.graphics.texture_enlarge)
             && let Some(v) = &self.ui.viewer
         {
             v.reload_textures(&mut self.renderer);
@@ -899,6 +900,12 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
     );
     (g.smaa, g.fxaa) = (filter.saturating_sub(1), filter == 1);
     choice(ui, "Texture quality", &mut g.texture_quality, &[(2, "Low"), (1, "Medium"), (0, "High")]);
+    choice(
+        ui,
+        "Texture enlargement (smooth edges up close)",
+        &mut g.texture_enlarge,
+        &[(0, "Off (as the remaster)"), (1, "2×"), (2, "4× (more video memory)")],
+    );
     choice(
         ui,
         "Shadows",

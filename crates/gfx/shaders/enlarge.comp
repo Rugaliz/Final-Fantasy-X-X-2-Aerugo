@@ -1,0 +1,89 @@
+#version 450
+// A texture twice its size, its edges followed (Aerugo's own; the remaster has nothing like it). Each new texel is a
+// Lanczos average of the 36 around it, with the weights stretched along the edge that runs there (found from the
+// brightness's and the alpha's slopes) and kept short across it: a slanting edge stays one line where a plain
+// enlargement shows steps. The result stays within its four nearest texels, so nothing rings. The alpha goes the same way.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D from_texture;
+layout(set = 0, binding = 1) uniform sampler any_sampler;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D to_image;
+
+float lanczos2(float r) {
+    if (r >= 2.0) {
+        return 0.0;
+    }
+    if (r < 0.0001) {
+        return 1.0;
+    }
+    float x = 3.14159265 * r;
+    return 2.0 * sin(x) * sin(x * 0.5) / (x * x);
+}
+
+void main() {
+    ivec2 size = imageSize(to_image);
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy);
+    if (to.x >= size.x || to.y >= size.y) {
+        return;
+    }
+    ivec2 from_size = textureSize(sampler2D(from_texture, any_sampler), 0);
+    // (A texture of an odd side: the place by the share, not by halves.)
+    vec2 place = (vec2(to) + 0.5) * vec2(from_size) / vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(place));
+    vec2 f = place - vec2(base);
+
+    vec4 c[36];
+    vec2 g[36];
+    for (int y = 0; y < 6; y++) {
+        for (int x = 0; x < 6; x++) {
+            ivec2 at = clamp(base + ivec2(x - 2, y - 2), ivec2(0, 0), from_size - ivec2(1, 1));
+            vec4 t = texelFetch(sampler2D(from_texture, any_sampler), at, 0);
+            c[y * 6 + x] = t;
+            g[y * 6 + x] = vec2(dot(t.rgb, vec3(0.299, 0.587, 0.114)), t.a);
+        }
+    }
+
+    // The slopes' tensor over the inner 4 x 4, nearer ones heavier.
+    float xx = 0.0;
+    float yy = 0.0;
+    float xy = 0.0;
+    for (int y = 1; y < 5; y++) {
+        for (int x = 1; x < 5; x++) {
+            int k = y * 6 + x;
+            vec2 sx = (g[k - 5] + 2.0 * g[k + 1] + g[k + 7] - g[k - 7] - 2.0 * g[k - 1] - g[k + 5]) * 0.125;
+            vec2 sy = (g[k + 5] + 2.0 * g[k + 6] + g[k + 7] - g[k - 7] - 2.0 * g[k - 6] - g[k - 5]) * 0.125;
+            vec2 d = vec2(float(x - 2), float(y - 2)) - f;
+            float w = exp(-dot(d, d));
+            xx += w * dot(sx, sx);
+            yy += w * dot(sy, sy);
+            xy += w * dot(sx, sy);
+        }
+    }
+    float apart = sqrt((xx - yy) * (xx - yy) + 4.0 * xy * xy);
+    vec2 across = vec2(xx - yy + apart, 2.0 * xy);
+    float len = length(across);
+    if (len > 0.0000001) {
+        across = across / len;
+    } else {
+        across = vec2(0.0, 1.0);
+    }
+    // How much of an edge it is: one direction's slopes over both's (noise and flat parts: none).
+    float edge = apart / (xx + yy + 0.0002);
+    edge = edge * edge;
+    float along_by = mix(1.0, 0.4, edge);
+
+    vec4 sum = vec4(0.0);
+    float weights = 0.0;
+    for (int y = 0; y < 6; y++) {
+        for (int x = 0; x < 6; x++) {
+            vec2 d = vec2(float(x - 2), float(y - 2)) - f;
+            float a = dot(d, across);
+            float b = dot(d, vec2(-across.y, across.x)) * along_by;
+            float w = lanczos2(sqrt(a * a + b * b));
+            sum += c[y * 6 + x] * w;
+            weights += w;
+        }
+    }
+    vec4 low = min(min(c[14], c[15]), min(c[20], c[21]));
+    vec4 high = max(max(c[14], c[15]), max(c[20], c[21]));
+    imageStore(to_image, to, clamp(sum / weights, low, high));
+}

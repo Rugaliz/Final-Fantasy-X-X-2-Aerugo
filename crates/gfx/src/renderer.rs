@@ -130,6 +130,8 @@ pub struct PictureSettings {
     pub fxaa: bool,
     /// The remaster's texture quality: 0 high, 1 medium, 2 low.
     pub texture_quality: u32,
+    /// How many times the textures are doubled as they are loaded (0: as they are).
+    pub texture_enlarge: u32,
     pub glow: bool,
     pub motion_blur: bool,
     /// Bodies and the camera blended between the game's 30 steps a second.
@@ -148,6 +150,7 @@ impl Default for PictureSettings {
             smaa: 4,
             fxaa: false,
             texture_quality: 0,
+            texture_enlarge: 0,
             glow: true,
             motion_blur: true,
             smooth_motion: true,
@@ -168,6 +171,8 @@ pub struct Renderer {
     egui: Option<egui_ash_renderer::Renderer<egui_ash_renderer::allocator::GpuAllocator>>,
     ui_textures: UiTextures,
     scene: SceneState,
+    /// What enlarges the textures (made when the first one is).
+    enlarger: Option<crate::enlarge::Enlarger>,
     /// Drawing with the games' own (translated) shaders.
     game: crate::game::GameState,
     /// Samples per pixel of the 3D viewport (1 = no multisampling).
@@ -280,6 +285,7 @@ impl Renderer {
             egui: Some(egui),
             ui_textures,
             scene,
+            enlarger: None,
             game: Default::default(),
             samples: vk::SampleCountFlags::TYPE_1,
             sharpen: false,
@@ -316,6 +322,43 @@ impl Renderer {
         Ok(TextureHandle(id))
     }
 
+    /// Upload a texture, enlarged as the picture's setting says ([`crate::enlarge`]).
+    pub fn create_enlarged_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
+        let texture = self.made_enlarged(desc)?;
+        let id = self.next_texture;
+        self.next_texture += 1;
+        self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
+        Ok(TextureHandle(id))
+    }
+
+    fn made_enlarged(&mut self, desc: &TextureDesc<'_>) -> Result<Texture> {
+        let texture = Texture::create(&self.ctx, desc)?;
+        let n = crate::enlarge::doublings(
+            self.picture.texture_enlarge,
+            desc.format,
+            (desc.width, desc.height),
+            desc.layers,
+        );
+        if n == 0 {
+            return Ok(texture);
+        }
+        if self.enlarger.is_none() {
+            match crate::enlarge::Enlarger::new(&self.ctx) {
+                Ok(e) => self.enlarger = Some(e),
+                Err(e) => {
+                    log::error!("textures stay as they are: {e:#}");
+                    return Ok(texture);
+                }
+            }
+        }
+        let enlarger = self.enlarger.as_ref().expect("made above");
+        // (No memory for the larger one: the texture as it is.)
+        enlarger.enlarged(&self.ctx, texture, n, desc.name).or_else(|e| {
+            log::warn!("{} is not enlarged: {e:#}", desc.name);
+            Texture::create(&self.ctx, desc)
+        })
+    }
+
     /// Remember the archive file a texture came from, so that it can be read again when the texture quality
     /// changes ([`Renderer::sourced_textures`], [`Renderer::replace_texture`]).
     pub fn set_texture_source(&mut self, handle: TextureHandle, path: &str) {
@@ -332,7 +375,7 @@ impl Renderer {
 
     /// Make a texture anew under its handle (another size or number of levels). Waits for the GPU.
     pub fn replace_texture(&mut self, handle: TextureHandle, desc: &TextureDesc<'_>) -> Result<()> {
-        let texture = Texture::create(&self.ctx, desc)?;
+        let texture = self.made_enlarged(desc)?;
         let Some(old) = self.textures.get_mut(&handle.0) else {
             // SAFETY: the new texture was never used, and its upload is done.
             unsafe { { texture }.destroy(&self.ctx) };
@@ -934,6 +977,10 @@ impl Drop for Renderer {
         }
         // SAFETY: the device is idle.
         unsafe { self.game.destroy(&self.ctx) };
+        if let Some(mut e) = self.enlarger.take() {
+            // SAFETY: the device is idle.
+            unsafe { e.destroy(&self.ctx) };
+        }
         let device = &self.ctx.device;
         // SAFETY: the device is idle; every object below was created from it and is destroyed once.
         unsafe {

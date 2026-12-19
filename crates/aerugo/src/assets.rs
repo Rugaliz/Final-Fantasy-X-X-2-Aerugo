@@ -71,16 +71,13 @@ pub fn upload_texture(
     t: &Texture,
 ) -> Result<TextureHandle, String> {
     let desc = texture_desc(t, cluster.texture_data()).ok_or("unsupported format")?;
-    let has_levels = desc.levels > 1;
     let desc = without_levels(desc, levels_left_out(renderer.picture().texture_quality, t));
-    let handle = renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))?;
-    if has_levels {
-        renderer.set_texture_source(handle, path);
-    }
+    let handle = renderer.create_enlarged_texture(&desc).map_err(|e| format!("{e:#}"))?;
+    renderer.set_texture_source(handle, path);
     Ok(handle)
 }
 
-/// Read every loaded texture again for the texture quality now set (58e000).
+/// Read every loaded texture again for the texture quality (58e000) and the enlargement now set.
 pub fn reload_textures(vfs: &Vfs, renderer: &mut Renderer) {
     let quality = renderer.picture().texture_quality;
     let loaded = renderer.sourced_textures();

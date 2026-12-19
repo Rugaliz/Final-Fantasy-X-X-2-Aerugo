@@ -50,6 +50,9 @@ pub(crate) struct UploadBatch {
     pool: vk::CommandPool,
     pub cmd: vk::CommandBuffer,
     pub staging: Vec<(vk::Buffer, Option<gpu_allocator::vulkan::Allocation>)>,
+    /// What the enlargements among them read and were made with, and textures no longer wanted.
+    used: Vec<crate::enlarge::Used>,
+    textures: Vec<crate::texture::Texture>,
 }
 
 /// 32-bit float behaviour a device can set per shader (`VkPhysicalDeviceFloatControlsProperties`).
@@ -300,7 +303,13 @@ impl Context {
         };
         match begun {
             Ok(cmd) => {
-                *slot = Some(UploadBatch { pool, cmd, staging: Vec::new() });
+                *slot = Some(UploadBatch {
+                    pool,
+                    cmd,
+                    staging: Vec::new(),
+                    used: Vec::new(),
+                    textures: Vec::new(),
+                });
                 Ok(true)
             }
             Err(e) => {
@@ -343,9 +352,56 @@ impl Context {
                 self.allocator().lock().expect("allocator lock").free(a).ok();
             }
         }
+        for u in batch.used {
+            // SAFETY: the commands that use them have completed.
+            unsafe { u.destroy(self) };
+        }
+        for mut t in batch.textures {
+            // SAFETY: as above.
+            unsafe { t.destroy(self) };
+        }
         // SAFETY: no command buffer from the pool is pending.
         unsafe { device.destroy_command_pool(batch.pool, None) };
         result
+    }
+
+    /// Record into the uploads being gathered, after those so far; false when none are.
+    pub(crate) fn record_in_uploads(&self, f: impl FnOnce(vk::CommandBuffer)) -> bool {
+        let slot = self.uploads.lock().expect("uploads lock");
+        if let Some(batch) = slot.as_ref() {
+            f(batch.cmd);
+        }
+        slot.is_some()
+    }
+
+    /// Free what an enlargement used once the uploads being gathered have run (at once when none are).
+    pub(crate) fn after_uploads_used(&self, used: crate::enlarge::Used) {
+        let now = match self.uploads.lock().expect("uploads lock").as_mut() {
+            Some(batch) => {
+                batch.used.push(used);
+                None
+            }
+            None => Some(used),
+        };
+        if let Some(used) = now {
+            // SAFETY: what was not gathered has been waited for.
+            unsafe { used.destroy(self) };
+        }
+    }
+
+    /// The same for a texture.
+    pub(crate) fn after_uploads(&self, texture: crate::texture::Texture) {
+        let now = match self.uploads.lock().expect("uploads lock").as_mut() {
+            Some(batch) => {
+                batch.textures.push(texture);
+                None
+            }
+            None => Some(texture),
+        };
+        if let Some(mut texture) = now {
+            // SAFETY: what was not gathered has been waited for.
+            unsafe { texture.destroy(self) };
+        }
     }
 
     pub fn wait_idle(&self) {
