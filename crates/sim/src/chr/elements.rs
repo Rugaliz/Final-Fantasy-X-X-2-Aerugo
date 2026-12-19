@@ -83,12 +83,125 @@ pub fn rot_z(m: &Mat, angle: f32) -> Mat {
     o
 }
 
-/// An element's values (+0xe4 rotation in radians, +0xf4 translation, +0x104 scale).
+/// An element's values (+0xe4 rotation in radians, +0xf4 translation, +0x104 scale), and the rotation and translation
+/// a motion asked for last (+0x114, +0x124), which an eased element goes towards.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Joint {
     pub rotation: [f32; 3],
     pub translation: [f32; 3],
     pub scale: [f32; 3],
+    pub asked_rotation: [f32; 3],
+    pub asked_translation: [f32; 3],
+}
+
+impl Joint {
+    /// An element at its model's own values (nothing asked for yet).
+    pub fn at_rest(rotation: [f32; 3], translation: [f32; 3], scale: [f32; 3]) -> Joint {
+        Joint { rotation, translation, scale, asked_rotation: [0.0; 3], asked_translation: [0.0; 3] }
+    }
+}
+
+/// How a body's elements take its motion (838f70).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ease {
+    /// As they are.
+    None,
+    /// Every element eased.
+    All,
+    /// All but the hips', what hangs from them and what they hang from (the elements' +0x144).
+    ButLegs,
+}
+
+/// What the choice reads of the world: the event's number, the story value, whether a battle runs, whether the player
+/// has control, and the shown camera's eye with its pitch.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EaseWorld {
+    pub event: u32,
+    pub story: u16,
+    pub battle: bool,
+    pub control: bool,
+    pub eye: [f32; 3],
+    pub pitch: f32,
+}
+
+/// How `ch` (model `model`) takes its motion this frame: eased always with +0x871; with +0x870 (on for a new body) and
+/// without +0x820 bit 2, while a script holds control outside a battle and the body stands (839200: its shadow centre
+/// moved less than 2 on each axis), all of it near the camera (839140: nearer than 30, 50 for the models named c10…,
+/// unless the camera looks down steeper than 45 degrees), else all but the legs. Some events leave some bodies, or
+/// all, as they are.
+pub fn ease_of(ch: &super::Chr, model: u16, w: &EaseWorld) -> Ease {
+    if ch.u8(0x871) != 0 {
+        return Ease::All;
+    }
+    if ch.u8(0x870) == 0 || ch.u8(0x820) & 4 != 0 {
+        return Ease::None;
+    }
+    let id = ch.u16(0);
+    let left_alone = match w.event {
+        0x170 | 0x11d => true,
+        0x50 => id == 4,
+        0x137 => id == 0x5045,
+        0x64 => id != 0,
+        0x3c => w.story < 0x9a,
+        _ => false,
+    };
+    let centre = |at: u32, k: u32| d(ch.f32(at + 4 * k));
+    let stands =
+        !w.battle && !w.control && (0..3).all(|k| ((centre(0x684, k) - centre(0x694, k)) as f32).abs() < 2.0);
+    if left_alone || !stands {
+        return Ease::None;
+    }
+    let away: [f32; 3] = std::array::from_fn(|k| (centre(0x694, k as u32) - d(w.eye[k])) as f32);
+    let distance = away.iter().map(|&v| d(v) * d(v)).sum::<f64>() as f32;
+    let near = if matches!(model, 100..=109) { 2500.0 } else { 900.0 };
+    #[allow(clippy::approx_constant)]
+    let steep = -0.785_398_006_439_209;
+    if near > distance && d(w.pitch) > steep { Ease::All } else { Ease::ButLegs }
+}
+
+/// The elements eased under [`Ease::ButLegs`] (+0x144, set as the model is put on a body: Ch_TextureSetup): not the one
+/// both feet (option points 7 and 8) hang from, nor any under it or above it. Every one without both feet.
+pub fn eased_elements(parents: &[Option<usize>], feet: Option<(usize, usize)>) -> Vec<bool> {
+    let mut eased = vec![true; parents.len()];
+    let up = |e: Option<usize>| e.and_then(|e| parents.get(e).copied().flatten());
+    let Some((a, b)) = feet.filter(|f| f.0 != 0 && f.1 != 0) else { return eased };
+    let (mut a, mut b) = (Some(a), Some(b));
+    while a != b {
+        (a, b) = (up(a), up(b));
+    }
+    // (They meet at the body itself: everything hangs from it.)
+    let Some(hips) = a.filter(|&e| e < parents.len()) else { return vec![false; parents.len()] };
+    eased[hips] = false;
+    for e in 0..parents.len() {
+        if parents[e].is_some_and(|p| !eased.get(p).copied().unwrap_or(true)) {
+            eased[e] = false;
+        }
+    }
+    let mut above = Some(hips);
+    while let Some(e) = above {
+        eased[e] = false;
+        above = up(above);
+    }
+    eased
+}
+
+/// `now` part of the way to `asked` (839d70): the nearer, the less; `keep` of it stays at most.
+fn eased(asked: f32, now: f32, keep: f64, rate: f64) -> f32 {
+    let stays = ((keep - (d(asked) - d(now)).abs() * rate) as f32).max(0.0);
+    ((1.0 - d(stays)) * d(asked) + d(now) * d(stays)) as f32
+}
+
+/// The same for an angle, the short way round (839cd0).
+fn eased_angle(asked: f32, now: f32) -> f32 {
+    let (pi, turn) = (d(super::BODY_PI), 6.283_184);
+    let mut now = now;
+    if pi < d(asked) - d(now) {
+        now = (d(now) + turn) as f32;
+    }
+    if pi < d(now) - d(asked) {
+        now = (d(now) - turn) as f32;
+    }
+    eased(asked, now, d(0.7), 10.0)
 }
 
 /// A motion's channel values (turns, 1/4096 units, scale) as element values; `scale` is the model
@@ -101,18 +214,32 @@ pub fn joint_from_channels(v: [f32; 9], scale: f32) -> Joint {
         rotation: [rot(v[0]), rot(v[1]), rot(v[2])],
         translation: [trans(v[3]), trans(v[4]), trans(v[5])],
         scale: [v[6], v[7], v[8]],
+        asked_rotation: [0.0; 3],
+        asked_translation: [0.0; 3],
     }
 }
 
-/// For the channels marked: each moved channel's value into its element value.
-pub fn apply_channels(j: &mut Joint, v: [f32; 9], dirty: [bool; 9], scale: f32) {
+/// For the channels marked: each moved channel's value into its element value (838280); with `ease` the rotation and
+/// translation go towards the values asked for last instead, moved or not (838470).
+pub fn apply_channels(j: &mut Joint, v: [f32; 9], dirty: [bool; 9], scale: f32, ease: bool) {
     let c = joint_from_channels(v, scale);
     for k in 0..3 {
         if dirty[k] {
-            j.rotation[k] = c.rotation[k];
+            j.asked_rotation[k] = c.rotation[k];
         }
         if dirty[3 + k] {
-            j.translation[k] = c.translation[k];
+            j.asked_translation[k] = c.translation[k];
+        }
+        if ease {
+            j.rotation[k] = eased_angle(j.asked_rotation[k], j.rotation[k]);
+            j.translation[k] = eased(j.asked_translation[k], j.translation[k], 1.0, 1.0);
+        } else {
+            if dirty[k] {
+                j.rotation[k] = c.rotation[k];
+            }
+            if dirty[3 + k] {
+                j.translation[k] = c.translation[k];
+            }
         }
         if dirty[6 + k] {
             j.scale[k] = c.scale[k];
@@ -674,6 +801,49 @@ pub fn vu0_inverse(m: &Mat) -> Mat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Small changes are smoothed, large ones pass at once; an angle goes the short way round.
+    #[test]
+    fn an_eased_element_keeps_part_of_small_changes() {
+        assert!((eased_angle(0.01, 0.0) - 0.004).abs() < 1e-6);
+        assert_eq!(eased_angle(0.5, 0.0), 0.5);
+        assert!((eased(0.25, 0.0, 1.0, 1.0) - 0.0625).abs() < 1e-6);
+        assert!((eased_angle(3.14, -3.14) - 3.14).abs() < 0.01);
+        // It arrives, with nothing new asked for.
+        let mut j = Joint::at_rest([0.0; 3], [0.0; 3], [1.0; 3]);
+        apply_channels(&mut j, [0.01; 9], [true; 9], 1.0, true);
+        for _ in 0..60 {
+            apply_channels(&mut j, [9.0; 9], [false; 9], 1.0, true);
+        }
+        assert!((j.rotation[0] - j.asked_rotation[0]).abs() < 1e-5);
+    }
+
+    /// 0 the root, 1 the hips, 2 and 3 the legs, 4 a foot of each (5), 6 the spine beside the hips, 7 the head.
+    #[test]
+    fn the_legs_are_not_eased() {
+        let parents = [None, Some(0), Some(1), Some(1), Some(2), Some(3), Some(0), Some(6)];
+        let t = eased_elements(&parents, Some((4, 5)));
+        assert_eq!(t, [false, false, false, false, false, false, true, true]);
+        assert!(eased_elements(&parents, None).iter().all(|&e| e));
+    }
+
+    #[test]
+    fn a_standing_body_is_eased_while_a_script_has_control() {
+        let mut ch = super::super::Chr::allocate(1, super::super::Block::default());
+        let w = EaseWorld { eye: [0.0, 0.0, 10.0], ..Default::default() };
+        assert_eq!(ch.u8(0x870), 1);
+        assert_eq!(ease_of(&ch, 1, &w), Ease::All);
+        assert_eq!(ease_of(&ch, 1, &EaseWorld { eye: [0.0, 0.0, 40.0], ..w }), Ease::ButLegs);
+        assert_eq!(ease_of(&ch, 101, &EaseWorld { eye: [0.0, 0.0, 40.0], ..w }), Ease::All);
+        assert_eq!(ease_of(&ch, 1, &EaseWorld { pitch: -1.0, ..w }), Ease::ButLegs);
+        assert_eq!(ease_of(&ch, 1, &EaseWorld { control: true, ..w }), Ease::None);
+        assert_eq!(ease_of(&ch, 1, &EaseWorld { event: 0x64, ..w }), Ease::None);
+        assert_eq!(ease_of(&ch, 1, &EaseWorld { event: 0x3c, story: 0x9a, ..w }), Ease::All);
+        ch.set_f32(0x694, 3.0);
+        assert_eq!(ease_of(&ch, 1, &w), Ease::None);
+        ch.set_u8(0x871, 1);
+        assert_eq!(ease_of(&ch, 1, &w), Ease::All);
+    }
 
     #[test]
     fn identity_products() {

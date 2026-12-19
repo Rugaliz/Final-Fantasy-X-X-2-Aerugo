@@ -205,6 +205,8 @@ pub struct Player {
     /// The channels the last frame moved (the motion step sets their dirty bytes: all of them while the blend runs, then
     /// the ones with frame values); the element pass writes only those into the elements.
     pub dirty: Vec<bool>,
+    /// The motion step ran this frame: only then the joints take its values, or ease towards them (838e3a → 838f70).
+    pub posed: bool,
     /// Model joints × 9 channels: rotation X/Y/Z, translation X/Y/Z, scale X/Y/Z.
     pub channels: Vec<ChannelState>,
     streams: Vec<usize>,
@@ -284,6 +286,7 @@ impl Player {
             decoded: 0,
             rate: 0,
             dirty: vec![false; joints * 9],
+            posed: false,
             channels: vec![ChannelState::default(); joints * 9],
             streams: Vec::new(),
         }
@@ -709,7 +712,8 @@ impl Player {
     /// scale (0x100 normal) when the alternative clock (native 4022) is on.
     pub fn frame(&mut self, ch: &mut Chr, alt_clock: Option<i32>) {
         self.dirty.iter_mut().for_each(|d| *d = false);
-        if self.pc.is_none() {
+        self.posed = self.pc.is_some();
+        if !self.posed {
             return;
         }
         let speed = i32::from(ch.i16(RANGE_SPEED)) * i32::from(ch.i16(MOTION_SPEED));

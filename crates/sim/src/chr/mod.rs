@@ -398,6 +398,8 @@ impl Chr {
         c.set_u32(FLAGS2, f2 | 0x100);
         c.set_f32(0x110, 1.0);
         c.set_u32(0x408, 1);
+        // Its elements ease towards their motion while it stands (elements::ease_of).
+        c.set_u16(0x870, 1);
         c.set_u8(
             0x183,
             match id >> 12 {

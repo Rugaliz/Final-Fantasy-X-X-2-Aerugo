@@ -109,6 +109,7 @@ pub(crate) struct BatchWorld<'a> {
     pub optpos: &'a std::collections::HashMap<u16, Option<std::sync::Arc<OptPos>>>,
     pub scales: &'a std::collections::HashMap<u16, Option<f32>>,
     pub focus: Option<[f32; 3]>,
+    pub ease: crate::chr::elements::EaseWorld,
     pub frame_of: &'a dyn Fn(usize) -> Option<(ChrFrame, Option<u16>)>,
     pub chr_at: &'a dyn Fn(usize) -> bool,
 }
@@ -132,10 +133,7 @@ pub(crate) fn batch_body(
     let fresh = !matches!(&*chr_joints, Some((m, _)) if *m == model);
     if fresh {
         let joints = rig.as_ref().map_or_else(Vec::new, |r| {
-            r.bones
-                .iter()
-                .map(|b| el::Joint { rotation: b.rotation, translation: b.translation, scale: b.scale })
-                .collect()
+            r.bones.iter().map(|b| el::Joint::at_rest(b.rotation, b.translation, b.scale)).collect()
         });
         // At allocation (the model at rest).
         let parents: Vec<Option<usize>> =
@@ -154,10 +152,22 @@ pub(crate) fn batch_body(
         && let Some((_, joints)) = chr_joints.as_mut()
     {
         // The element values for the channels the motion moved this frame (it runs before the batch).
-        if let Some(p) = player {
+        if let Some(p) = player.filter(|p| p.posed) {
+            let ease = el::ease_of(ch, model, &world.ease);
+            let but_legs = (ease == el::Ease::ButLegs).then(|| {
+                let parents: Vec<Option<usize>> =
+                    rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
+                let foot =
+                    |k| opt.as_ref().and_then(|o| o.element(k)).and_then(|e| usize::try_from(e.0).ok());
+                el::eased_elements(&parents, foot(7).zip(foot(8)))
+            });
             for (j, v) in p.pose_dirty().into_iter().enumerate() {
                 if let (Some((v, d)), Some(joint)) = (v, joints.get_mut(j)) {
-                    el::apply_channels(joint, v, d, mscale);
+                    let eased = match &but_legs {
+                        Some(e) => e.get(j).copied().unwrap_or(false),
+                        None => ease == el::Ease::All,
+                    };
+                    el::apply_channels(joint, v, d, mscale, eased);
                 }
             }
         }
@@ -1781,11 +1791,7 @@ impl FieldState {
         let joints: Vec<crate::chr::elements::Joint> = rig
             .bones
             .iter()
-            .map(|b| crate::chr::elements::Joint {
-                rotation: b.rotation,
-                translation: b.translation,
-                scale: b.scale,
-            })
+            .map(|b| crate::chr::elements::Joint::at_rest(b.rotation, b.translation, b.scale))
             .collect();
         let parents: Vec<Option<usize>> = rig.bones.iter().map(|b| b.parent).collect();
         let rest = crate::chr::elements::element_matrices(&parents, &joints);
@@ -1885,6 +1891,22 @@ impl FieldState {
         }
     }
 
+    /// What the choice of eased elements reads: the shown camera record's eye side (its pitch where it moves by
+    /// angles, else the start of its move).
+    fn ease_world(&self) -> crate::chr::elements::EaseWorld {
+        use crate::event_camera::{SIDE, SIDES};
+        let side = self.cam.screen_record - crate::event_camera::RECORDS + SIDES + SIDE;
+        let pitch = if self.cam.u8(side + 1) != 0 { 0x64 } else { 0x84 };
+        crate::chr::elements::EaseWorld {
+            event: self.scene.map_or(0, u32::from),
+            story: self.story,
+            battle: self.battle_state.is_some(),
+            control: self.workers.sys.state & crate::workers::state::CONTROL_ON != 0,
+            eye: std::array::from_fn(|k| self.cam.f32(side + 0x10 + 4 * k as u32)),
+            pitch: self.cam.f32(side + pitch),
+        }
+    }
+
     /// One body's part of the batch (see chr_elements).
     fn chr_batch(&mut self, w: usize) {
         let Some(model) = self.actors[w].model else {
@@ -1900,6 +1922,7 @@ impl FieldState {
             optpos: &self.model_optpos,
             scales: &self.model_motion_scales,
             focus: self.camera.focus,
+            ease: self.ease_world(),
             frame_of: &|t: usize| {
                 let f = frames.get(t).cloned().flatten()?;
                 Some((f, actors.get(t).and_then(|a| a.model)))
@@ -3325,6 +3348,7 @@ fn battle_bodies_batch(
                 optpos,
                 scales,
                 focus,
+                ease: crate::chr::elements::EaseWorld { battle: true, ..Default::default() },
                 frame_of: &|t: usize| frames.get(t).cloned().flatten(),
                 chr_at: &|t: usize| present.get(t).copied().unwrap_or(false),
             };

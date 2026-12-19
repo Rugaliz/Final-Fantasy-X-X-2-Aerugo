@@ -225,14 +225,20 @@ mod tests {
         b.play("Turbo x2");
         let field = b.root.path("textboxmc.textbox").unwrap();
         assert!(text_field::text_width(&movie, field) > 50.0);
-        let mut c = Canvas::new();
-        b.draw(&mut c);
-        assert!(!c.draws.is_empty());
-        let mut frames = 0;
+        let draws = |b: &TipBox| {
+            let mut c = Canvas::new();
+            b.draw(&mut c);
+            !c.draws.is_empty()
+        };
+        // See-through on its first frame: it fades in, stays and fades out.
+        assert!(!draws(&b));
+        let (mut frames, mut seen) = (0, 0);
         while b.shown && frames < 400 {
             b.advance();
             frames += 1;
+            seen += i32::from(draws(&b));
         }
         assert!(!b.shown && frames > 20, "{frames}");
+        assert!(seen > 20 && seen >= frames - 4, "{seen} of {frames}");
     }
 }
