@@ -571,11 +571,17 @@ impl Node {
         if !self.visible {
             return;
         }
+        // (A see-through object shows nothing, and nothing under it or through its filters can: their alpha is taken
+        // times its own.)
+        let own = c.then(&self.color);
+        if own.mult[3] <= 0.0 && own.add[3] <= 0.0 {
+            return;
+        }
         let m = m.then(&self.matrix);
         if !self.filters.is_empty() && filters::draw_under(self, movie, canvas, &m, c) {
             return;
         }
-        let c = c.then(&self.color);
+        let c = own;
         text_field::draw(movie, self, canvas, &m, &c);
         if let Some(s) = self.shape(movie) {
             // Each fill with all its outlines (holes are outlines of the same fill), in the order of first use.
@@ -988,8 +994,11 @@ fn draw_fill(
     }
     ys.sort_by(f32::total_cmp);
     ys.dedup();
-    // (A radial gradient's pieces at most this many twips a side, so its rings stay round.)
+    // (A radial gradient's pieces at most this many twips of the stage a side, so its rings stay round: a shape drawn
+    // smaller has fewer.)
     const PIECE: f32 = 40.0;
+    let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
+    let piece = if scale > 0.0 { PIECE / scale } else { PIECE };
     let x_at =
         |e: &([f32; 2], [f32; 2], i32), y: f32| e.0[0] + (e.1[0] - e.0[0]) * (y - e.0[1]) / (e.1[1] - e.0[1]);
     for band in ys.windows(2) {
@@ -1012,9 +1021,9 @@ fn draw_fill(
                 && winding == 0
                 && let Some((left_top, left_bottom)) = from.take()
             {
-                let rows = if paint.curved { ((y1 - y0) / PIECE).ceil().max(1.0) as usize } else { 1 };
+                let rows = if paint.curved { ((y1 - y0) / piece).ceil().max(1.0) as usize } else { 1 };
                 let wide = (top - left_top).max(bottom - left_bottom);
-                let cols = if paint.curved { (wide / PIECE).ceil().max(1.0) as usize } else { 1 };
+                let cols = if paint.curved { (wide / piece).ceil().max(1.0) as usize } else { 1 };
                 for i in 0..rows {
                     let (t0, t1) = (i as f32 / rows as f32, (i + 1) as f32 / rows as f32);
                     let (ya, yb) = (y0 + (y1 - y0) * t0, y0 + (y1 - y0) * t1);
