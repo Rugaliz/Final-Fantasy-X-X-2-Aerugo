@@ -1253,6 +1253,9 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
 fn et_calls(e: &mut BattleEngine) {
     use crate::et::status::{EtCall, EtFile};
     for call in std::mem::take(&mut e.b.et_calls) {
+        if e.st.et.trace {
+            eprintln!("ETCALL {:.160}", format!("{call:?}"));
+        }
         let handle = |e: &BattleEngine, slot: u8| e.chr_handle(slot);
         match call {
             EtCall::MonsterInit { slot, model, effect } => {

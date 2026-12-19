@@ -2920,6 +2920,7 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     if pending && has_body {
         rec.set_u8(r::SHOW_PENDING, 0);
         rec.set_u8(0x1f, 1);
+        b.et_calls.push(crate::et::status::EtCall::BindEffectsOn(slot as u8));
     }
     // With a body: hidden, it leaves the walk mesh, its normals off and no shadow (part 1); shown, the record's
     // map id (+0x32), normals (+0x33) and shadow; body hit part 1 follows. A show pending on a record with no
