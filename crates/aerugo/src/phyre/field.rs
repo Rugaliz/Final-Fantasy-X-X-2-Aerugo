@@ -253,10 +253,25 @@ const ANIMATION_SAMPLER: SamplerState = SamplerState {
 /// magFilter 1 and wrap 1 on all three axes: repeat).
 const LINEAR_SAMPLER: SamplerState = SamplerState { wrap: [1, 1, 1], ..ANIMATION_SAMPLER };
 
-/// A face material's `layer1` … `layer6`: 1 for the layers the stack fills, else 0.
-fn layer_value(name: &str, filled: usize) -> Option<Value> {
-    let k: usize = name.strip_prefix("layer")?.parse().ok()?;
-    (1..=6).contains(&k).then(|| Value::Floats(vec![if k <= filled { 1.0 } else { 0.0 }]))
+/// What the layers of a face material's stack give it (6b3660): `layer1` … `layer6`, 1 for the layers filled, else 0, and
+/// each filled one's place on the model, `AnimTranslate_GAME` … `6` (its sprite's end) and `AnimScale_GAME` … `6` (its
+/// start); an empty one's place stays the file's.
+fn layer_value(name: &str, shown: &[FaceLayer], face: Option<&CharFace>) -> Option<Value> {
+    if let Some(k) = name.strip_prefix("layer") {
+        let k: usize = k.parse().ok()?;
+        return (1..=6).contains(&k).then(|| Value::Floats(vec![if k <= shown.len() { 1.0 } else { 0.0 }]));
+    }
+    let (scale, k) = match name.strip_prefix("AnimScale_GAME") {
+        Some(k) => (true, k),
+        None => (false, name.strip_prefix("AnimTranslate_GAME")?),
+    };
+    let k: usize = if k.is_empty() { 1 } else { k.parse().ok()? };
+    let layer = shown.get(k.checked_sub(1)?)?;
+    if let Some(place) = layer.scroll {
+        return Some(Value::Floats(if scale { vec![1.02; 2] } else { place.to_vec() }));
+    }
+    let [u_start, v_start, u_end, v_end] = face?.sprites.get(layer.sprite)?.uv;
+    Some(Value::Floats(if scale { vec![u_start, v_start] } else { vec![u_end, v_end] }))
 }
 
 /// A texture the engine shows at run time (a texture animation's frame), loaded on first use.
@@ -1411,13 +1426,13 @@ impl FieldRenderer {
                         })
                     };
                     let bones = bones_at(world);
-                    // A face material (`m_texAnimID` "Mat_CTA…") shows the newest six entries of the face layer
-                    // stack, oldest first (only the newest when its effect sets CHR_TEXTURE_ANIMATION_UV):
+                    // A face material (`m_texAnimID` "Mat_CTA…" with its groups) shows the newest six entries of its
+                    // groups' layers, oldest first (only the newest when its effect sets CHR_TEXTURE_ANIMATION_UV):
                     // AnimSampler k takes entry k's texture and layer k = 1; the slots past them show the empty
                     // texture with layer k = 0. Its AnimSamplerState is the manager's clamping sampler.
                     let shown = material.tex_anim_id.contains("Mat_CTA").then(|| {
                         let uv = uv_animation(&mut self.uv_effects, vfs, model.game, &material.effect);
-                        face::shown_layers(a.face_layers, uv)
+                        face::shown_layers(a.face_layers, &material.tex_anim_id, uv)
                     });
                     let mut overrides = Overrides::default();
                     shadow_textures(&mut overrides);
@@ -1457,7 +1472,7 @@ impl FieldRenderer {
                         }
                     }
                     overrides.streams.extend(cloth_stream);
-                    if let Some(shown) = shown {
+                    if let Some(shown) = &shown {
                         for (k, slot) in ANIM_SAMPLERS.into_iter().enumerate() {
                             let path =
                                 shown.get(k).zip(a.face).and_then(|(l, f)| f.texture(l.sprite, l.frame));
@@ -1467,13 +1482,12 @@ impl FieldRenderer {
                         }
                         overrides.samplers.push(("AnimSamplerState", ANIMATION_SAMPLER));
                     }
-                    let filled = shown.map(<[FaceLayer]>::len);
                     let values = |name: &str| {
                         own.clone()
                             .filter(|_| name == "MaterialColour")
                             .or_else(|| scene.value(name))
                             .or_else(|| object(name))
-                            .or_else(|| filled.and_then(|n| layer_value(name, n)))
+                            .or_else(|| shown.as_ref().and_then(|l| layer_value(name, l, a.face)))
                             .or_else(|| {
                                 (name == "hsv_scale")
                                     .then_some(a.hsv_scale)

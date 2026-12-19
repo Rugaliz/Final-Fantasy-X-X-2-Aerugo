@@ -150,8 +150,8 @@ pub struct Face {
     pub step: i16,
 }
 
-/// What the player reports: group, pattern and frame.
-pub type Report = (u8, u8, i32);
+/// What the player reports: group, pattern and frame, and a scrolling group's place (644150's: down its image, 0–1).
+pub type Report = (u8, u8, i32, Option<f32>);
 
 impl Face {
     /// A new player: every group's state from its mode byte.
@@ -227,7 +227,7 @@ impl Face {
                 s.jitter = 0;
                 s.countdown = 0;
                 s.phase = 0;
-                reports.push((g as u8, pattern, 0));
+                reports.push((g as u8, pattern, 0, None));
             }
         }
     }
@@ -355,7 +355,12 @@ impl Face {
                 }
             }
             s.off = false;
-            reports.push((g as u8, p, s.frame));
+            let scrolled = (s.mode == 3).then(|| {
+                let image = at(s.frame).map_or(0, |f| usize::from(f.image));
+                let height = data.images.get(image).map_or(0, |i| i.1);
+                1.0 - s.scroll[1] as f32 / f32::from(height)
+            });
+            reports.push((g as u8, p, s.frame, scrolled));
         }
     }
 }
@@ -437,6 +442,8 @@ pub struct FaceLayer {
     pub group: u8,
     pub sprite: usize,
     pub frame: i32,
+    /// A scrolling group's place on the model (6b33c0), in place of its sprite's.
+    pub scroll: Option<[f32; 2]>,
 }
 
 /// The remaster's face layer stacks hold 32 entries.
@@ -445,7 +452,7 @@ const LAYER_STACK: usize = 32;
 /// Pass the player's reports to the face layer stack (the remaster's character texture animations): a group whose pattern has a
 /// sprite (and a texture at that frame) replaces its entry and goes on top; the oldest goes when the stack is full.
 pub fn apply_reports(layers: &mut Vec<FaceLayer>, face: &CharFace, reports: &[Report]) {
-    for &(group, pattern, frame) in reports {
+    for &(group, pattern, frame, scrolled) in reports {
         let Some(sprite) = face.sprite(group, pattern) else { continue };
         if face.texture(sprite, frame).is_none() {
             continue;
@@ -454,14 +461,30 @@ pub fn apply_reports(layers: &mut Vec<FaceLayer>, face: &CharFace, reports: &[Re
         if layers.len() >= LAYER_STACK {
             layers.remove(0);
         }
-        layers.push(FaceLayer { group, sprite, frame });
+        let scroll = scrolled.map(|v| [-0.01, v - 0.01]);
+        layers.push(FaceLayer { group, sprite, frame, scroll });
     }
 }
 
-/// The entries a face material shows: the newest six, oldest first (all of them when fewer); a
-/// material whose effect sets `CHR_TEXTURE_ANIMATION_UV` (`uv`) shows only the newest.
-pub fn shown_layers(layers: &[FaceLayer], uv: bool) -> &[FaceLayer] {
-    &layers[layers.len().saturating_sub(if uv { 1 } else { 6 })..]
+/// Whether a material takes a group's animations (6b05d0): its id (`Mat_CTA_G0G7`) has the group's name, where it first
+/// comes followed by the end or another group.
+fn takes_group(material: &str, group: u8) -> bool {
+    let name = format!("G{group}");
+    material
+        .find(&name)
+        .is_some_and(|at| matches!(material.as_bytes().get(at + name.len()), None | Some(b'G')))
+}
+
+/// The entries an animated material (its id `material`) shows, of its own groups: the newest six, oldest first (all of
+/// them when fewer); one whose effect sets `CHR_TEXTURE_ANIMATION_UV` (`uv`) shows only the newest. A scrolling group
+/// takes two layers, the second an image's height above the first.
+pub fn shown_layers(layers: &[FaceLayer], material: &str, uv: bool) -> Vec<FaceLayer> {
+    let own: Vec<FaceLayer> = layers.iter().copied().filter(|l| takes_group(material, l.group)).collect();
+    let shown = own[own.len().saturating_sub(if uv { 1 } else { 6 })..].to_vec();
+    if let Some((l, [u, v])) = shown.iter().find_map(|l| Some((*l, l.scroll?))) {
+        return vec![l, FaceLayer { scroll: Some([u, v - 1.0]), ..l }];
+    }
+    shown
 }
 
 #[cfg(test)]
@@ -471,12 +494,26 @@ mod tests {
     /// A face material shows the newest six entries, oldest first (a UV-animated one only the newest).
     #[test]
     fn shows_the_newest_six() {
-        let stack: Vec<FaceLayer> = (0..8).map(|g| FaceLayer { group: g, sprite: 0, frame: 0 }).collect();
-        let groups = |l: &[FaceLayer]| l.iter().map(|l| l.group).collect::<Vec<_>>();
-        assert_eq!(groups(shown_layers(&stack[..3], false)), [0, 1, 2]);
-        assert_eq!(groups(shown_layers(&stack, false)), [2, 3, 4, 5, 6, 7]);
-        assert_eq!(groups(shown_layers(&stack, true)), [7]);
-        assert!(shown_layers(&[], true).is_empty());
+        let stack: Vec<FaceLayer> =
+            (0..8).map(|g| FaceLayer { group: g, sprite: 0, frame: 0, scroll: None }).collect();
+        let groups = |l: Vec<FaceLayer>| l.iter().map(|l| l.group).collect::<Vec<_>>();
+        let all = "Mat_CTA_G0G1G2G3G4G5G6G7";
+        assert_eq!(groups(shown_layers(&stack[..3], all, false)), [0, 1, 2]);
+        assert_eq!(groups(shown_layers(&stack, all, false)), [2, 3, 4, 5, 6, 7]);
+        assert_eq!(groups(shown_layers(&stack, all, true)), [7]);
+        assert!(shown_layers(&[], all, true).is_empty());
+    }
+
+    /// A Sinscale's materials (m147) each show their own groups' animation, not the newest of the body.
+    #[test]
+    fn a_material_shows_its_own_groups() {
+        let stack: Vec<FaceLayer> =
+            (0..14).map(|g| FaceLayer { group: g, sprite: 0, frame: 0, scroll: None }).collect();
+        let groups = |id: &str| shown_layers(&stack, id, true).iter().map(|l| l.group).collect::<Vec<_>>();
+        assert_eq!(groups("Mat_CTA_G0G7"), [7]);
+        assert_eq!(groups("Mat_CTA_G11"), [11]);
+        assert_eq!(groups("Mat_CTA_G1G8"), [8]);
+        assert!(!takes_group("Mat_CTA_G11", 1));
     }
 
     #[test]
