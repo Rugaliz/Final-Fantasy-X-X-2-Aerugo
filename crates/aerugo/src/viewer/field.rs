@@ -56,6 +56,8 @@ struct Session {
     /// The broken screen's keepings, and the step whose frame the motion blur kept last.
     broken_seen: u32,
     blur_tick: u64,
+    /// The game time (steps) of the picture the motion blur kept last.
+    blur_at: f64,
     lines_seen: u32,
     /// The radial blur's run count the last drawn frame saw (its first frame copies the picture once).
     radial_seen: u32,
@@ -753,6 +755,7 @@ impl FieldView {
             captures_seen: 0,
             broken_seen: 0,
             blur_tick: 0,
+            blur_at: 0.0,
             lines_seen: 0,
             radial_seen: 0,
         });
@@ -2231,12 +2234,14 @@ impl FieldView {
             [(o.x - margin[0]) * 1920.0 / area.0 as f32, (o.y - margin[1]) * 1080.0 / area.1 as f32]
         });
         // While the Esc menu shows its own cursor the system's is hidden (Mouse.hide).
-        if response.hovered()
-            && self
-                .esc_menu
-                .as_ref()
-                .is_some_and(|m| m.is_up() && m.view.shown() && m.view.hides_system_cursor())
-        {
+        // The game screen has no other use for it, but the app's own windows over it have.
+        let esc_menu = self.esc_menu.as_ref().filter(|m| m.is_up() && m.view.shown());
+        let over_window = ui
+            .input(|i| i.pointer.latest_pos())
+            .and_then(|p| ui.ctx().layer_id_at(p))
+            .is_some_and(|l| l.order != egui::Order::Background);
+        let own_cursor = esc_menu.is_none_or(|m| m.view.hides_system_cursor());
+        if own_cursor && (self.game && !over_window || response.hovered() && esc_menu.is_some()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
         }
         self.orbit.handle(ui, &response);
@@ -2590,9 +2595,17 @@ impl FieldView {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
                 (l, fresh)
             }),
-            motion_blur: snap.motion_blur.filter(|_| picture.motion_blur).map(|(w, skip)| MotionBlur {
-                weight: (!skip).then_some(w),
-                keep: std::mem::replace(&mut s.blur_tick, snap.tick) != snap.tick,
+            // (The game blends its last picture over each of its 30 a second. With pictures between the steps the
+            // last one weighs by the steps gone by: the trail fades as fast, and does not jump at every step.)
+            motion_blur: snap.motion_blur.filter(|_| picture.motion_blur).map(|(w, skip)| {
+                let now = snap.tick as f64 + f64::from(alpha);
+                let gone = (now - std::mem::replace(&mut s.blur_at, now)).clamp(0.0, 8.0) as f32;
+                let new_step = std::mem::replace(&mut s.blur_tick, snap.tick) != snap.tick;
+                MotionBlur {
+                    weight: (!skip).then_some(if smooth { w.clamp(0.0, 1.0).powf(gone) } else { w }),
+                    keep: new_step || smooth,
+                    smooth,
+                }
             }),
             glow_over_effects: geometry.magic == Some(0x2b9),
             keep_frame: geometry.magic.is_some_and(aerugo_sim::ppp::vfx::keeps_frame),
@@ -3264,7 +3277,7 @@ fn message_canvas(
         canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0);
     }
     // The film overlay (63df70, from the main loop before the frame's other 2D draws).
-    canvas.effect_ui(&layer2d.film);
+    canvas.film(&layer2d.film);
     if black_margins {
         canvas.black_margins();
     }

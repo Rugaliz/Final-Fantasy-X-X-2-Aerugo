@@ -39,6 +39,9 @@ use super::{ProgramKey, Programs, Value, fill, render_state};
 pub struct MotionBlur {
     pub weight: Option<f32>,
     pub keep: bool,
+    /// More pictures than the game's 30 a second: the result goes on from picture to picture (each weighs the kept one
+    /// by the time gone by), kept finer than the screen's colours, or the last of a faint trail would never go.
+    pub smooth: bool,
 }
 
 /// What the post chain does this frame.
@@ -112,8 +115,9 @@ struct Targets {
     a: TargetHandle,
     b: TargetHandle,
     usm: TargetHandle,
-    /// The accumulation's history.
+    /// The accumulation's history, and where a smooth motion blur makes the next one.
     history: TargetHandle,
+    next_history: TargetHandle,
     /// The copy of the frame the distortions show.
     frame_copy: TargetHandle,
     /// The water's: the scene's copy it refracts (the manager's +0xa4 target), and its mask (+0x9c: drawn
@@ -249,6 +253,7 @@ impl PostChain {
                 old.b,
                 old.usm,
                 old.history,
+                old.next_history,
                 old.frame_copy,
                 old.water_copy,
                 old.water_mask,
@@ -293,7 +298,8 @@ impl PostChain {
             a: make(w, h, 28)?,
             b: make(w, h, 28)?,
             usm: make(w, h, 28)?,
-            history: make(w, h, 28)?,
+            history: make(w, h, 10)?,
+            next_history: make(w, h, 10)?,
             frame_copy: make(w, h, 28)?,
             water_copy: make(w, h, 28)?,
             water_mask: make(w, h, 28)?,
@@ -1250,7 +1256,7 @@ impl PostChain {
         ops: &mut Vec<GameOp>,
     ) {
         let (w, h) = size;
-        let Some(t) = self.targets(renderer, w, h, msaa) else { return };
+        let Some(mut t) = self.targets(renderer, w, h, msaa) else { return };
         let (color, normal_ms, depth_ms) = scene_targets;
         let full = (w, h);
         let an = s.anisotropy;
@@ -1467,8 +1473,16 @@ impl PostChain {
             self.broken_screen(vfs, renderer, programs, game, m, &t, full, b, scene, an, transient, ops);
             ops.push(resolve(color, t.resolved));
         }
-        if let Some(MotionBlur { weight: Some(weight), .. }) = s.motion_blur {
-            self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
+        if let Some(MotionBlur { weight: Some(weight), smooth, .. }) = s.motion_blur {
+            if smooth {
+                let next = TargetRef::Target(t.next_history);
+                self.blend_history(vfs, renderer, programs, game, next, &t, full, weight, scene, an, ops);
+                std::mem::swap(&mut t.history, &mut t.next_history);
+                self.targets = Some(t);
+                self.copy(vfs, renderer, programs, game, tex(t.history), m, full, scene, an, ops);
+            } else {
+                self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
+            }
             ops.push(resolve(color, t.resolved));
         }
         if let Some((b, fresh)) = &s.radial_lines {
@@ -1539,7 +1553,7 @@ impl PostChain {
             self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
             ops.push(resolve(color, t.resolved));
         }
-        if s.motion_blur.is_some_and(|b| b.keep) {
+        if s.motion_blur.is_some_and(|b| b.keep && !(b.smooth && b.weight.is_some())) {
             let kept = TargetRef::Target(t.history);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
         }

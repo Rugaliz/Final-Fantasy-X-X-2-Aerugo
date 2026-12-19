@@ -147,6 +147,11 @@ struct Group {
     members: Vec<(usize, u8)>,
 }
 
+/// Whether a box covers the 2D layer's whole frame.
+fn covers_frame(a: &Corner, b: &Corner) -> bool {
+    a.x <= 0.5 && a.y <= 0.5 && b.x >= PS2_W - 0.5 && b.y >= PS2_H - 0.5
+}
+
 /// The draw list of one frame.
 #[derive(Debug, Default, Clone)]
 pub struct Canvas {
@@ -162,6 +167,8 @@ pub struct Canvas {
     /// How much further than the 2D layer's frame the window goes on each side and above and below (PS2 units): the
     /// frame keeps the remaster's 16:9 in the middle of a window of another shape.
     margin: [f32; 2],
+    /// A plain box over the whole frame goes on to the window's edges (the pause's fade).
+    pub frame_fills_window: bool,
     /// The pixels this frame's draws made ([`Image::Pixels`]), by key.
     pub pixels: Vec<(String, std::sync::Arc<aerugo_formats::swf::Pixels>)>,
 }
@@ -268,6 +275,30 @@ impl Canvas {
                 // The effect's ask for the reel window's draw: the battle answers it with its commands.
                 UiCommand::ReelWindow => {}
             }
+        }
+    }
+
+    /// The film mode's overlay over the whole window, whatever its shape: the noise sheet goes on at its own size, the
+    /// tint and the vignette cover it, the dirt falls anywhere on it.
+    pub fn film(&mut self, list: &[UiCommand]) {
+        let [x, y, w, h] = self.window();
+        let (kx, ky) = (w / PS2_W, h / PS2_H);
+        for c in list {
+            let UiCommand::Rect { a, b, image, fill } = c else { continue };
+            let (mut a, mut b) = (*a, *b);
+            if covers_frame(&a, &b) {
+                // (The vignette's picture is one for the screen; the noise repeats.)
+                if b.u - a.u > 1.0 {
+                    b.u = a.u + (b.u - a.u) * kx;
+                    b.v = a.v + (b.v - a.v) * ky;
+                }
+                (a.x, a.y, b.x, b.y) = (x, y, x + w, y + h);
+            } else {
+                let moved = [x + a.x * kx - a.x, y + a.y * ky - a.y];
+                (a.x, b.x) = (a.x + moved[0], b.x + moved[0]);
+                (a.y, b.y) = (a.y + moved[1], b.y + moved[1]);
+            }
+            self.quad(a, b, image.clone(), *fill);
         }
     }
 
@@ -381,6 +412,10 @@ impl Canvas {
 
     /// The quad bridge for a box in PS2 units: corners (x0, y1) (x1, y1) (x1, y0) (x0, y0).
     pub fn quad(&mut self, mut a: Corner, mut b: Corner, image: Option<Image>, fill: Fill) {
+        if self.frame_fills_window && image.is_none() && covers_frame(&a, &b) {
+            let [x, y, w, h] = self.window();
+            (a.x, a.y, b.x, b.y) = (x, y, x + w, y + h);
+        }
         if !self.clip(&mut a, &mut b) {
             return;
         }
@@ -839,6 +874,30 @@ mod tests {
             // Nothing of it goes on to a wider window's sides.
             assert_eq!(c.draws[0].quads.len(), 1);
         }
+    }
+
+    /// In an ultrawide window the film's overlay and the pause's fade reach its sides.
+    #[test]
+    fn whole_screen_filters_reach_the_windows_sides() {
+        let at = |x: f32, y: f32, u: f32, v: f32| Corner { x, y, u, v, rgba: [0x80; 4] };
+        let sheet = |u: f32| UiCommand::Rect {
+            a: at(0.0, 0.0, 0.0, 0.0),
+            b: at(512.0, 416.0, u, 1.0),
+            image: Some(Image::Meswin),
+            fill: Fill::Columns,
+        };
+        let mut c = Canvas::in_window((2560, 1440), (3440, 1440));
+        c.film(&[sheet(1.875), sheet(1.0)]);
+        c.frame_fills_window = true;
+        c.fill_box(0.0, 0.0, 512.0, 416.0, 0x8000_0000);
+        c.finish();
+        let quads: Vec<_> = c.draws.iter().flat_map(|d| &d.quads).collect();
+        assert_eq!(quads.len(), 3);
+        for q in &quads {
+            assert!((q[0].pos[0] + 1290.0).abs() < 0.1 && (q[1].pos[0] - 1290.0).abs() < 0.1, "{q:?}");
+        }
+        assert!((quads[0][1].uv[0] - 1.875 * 3440.0 / 2560.0).abs() < 1e-3);
+        assert!((quads[1][1].uv[0] - 1.0).abs() < 1e-6);
     }
 
     #[test]

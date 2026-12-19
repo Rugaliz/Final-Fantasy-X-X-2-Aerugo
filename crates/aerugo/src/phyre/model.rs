@@ -307,7 +307,7 @@ pub fn segment_draws(
     for index in 0.. {
         let key = ProgramKey { cluster: cluster.clone(), pass: pass.to_owned(), shader, index };
         let Some(p) = programs.get(vfs, renderer, &key) else { break };
-        let empty = programs.empty_texture(renderer);
+        let empty = programs.empty_textures(renderer);
         out.push(draw(
             &p, model, material, fseg, seg, values, anisotropy, viewport, empty, overrides, missing,
         ));
@@ -323,6 +323,9 @@ fn animation_slot(name: &str) -> bool {
     name.strip_prefix("AnimSampler").is_some_and(|n| matches!(n, "" | "2" | "3" | "4" | "5" | "6"))
 }
 
+/// `D3D_SRV_DIMENSION_TEXTURECUBE`.
+const CUBE: u32 = 9;
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     p: &Program,
@@ -333,7 +336,7 @@ fn draw(
     values: &Values<'_>,
     anisotropy: f32,
     viewport: [f32; 6],
-    empty: Option<aerugo_gfx::TextureHandle>,
+    empty: [Option<aerugo_gfx::TextureHandle>; 2],
     overrides: &Overrides,
     missing: &mut Vec<String>,
 ) -> GameDraw {
@@ -351,6 +354,7 @@ fn draw(
         for r in &shader.resources {
             match r.kind {
                 aerugo_formats::dxbc::ResourceKind::Texture => {
+                    let empty = empty[usize::from(r.dimension == CUBE)];
                     if let Some((_, h)) = overrides.textures.iter().find(|(n, _)| *n == r.name) {
                         match h.or(empty.map(ImageRef::Texture)) {
                             Some(h) => images.push((stage, r.bind_point, h)),
@@ -362,15 +366,18 @@ fn draw(
                     match binding.map(|t| (t, model.textures.get(&t.asset).copied().flatten())) {
                         Some((_, Some(h))) => images.push((stage, r.bind_point, ImageRef::Texture(h))),
                         Some((t, None)) => {
-                            missing.push(format!("texture {} ({} not loaded)", r.name, t.asset))
+                            missing.push(format!("texture {} ({} not loaded)", r.name, t.asset));
+                            images.extend(empty.map(|h| (stage, r.bind_point, ImageRef::Texture(h))));
                         }
-                        // An empty animation slot reads zeros (see `Programs::empty_texture`); any other empty
-                        // parameter is one the engine writes at run time that the port does not supply yet (a
-                        // gap: reported below).
-                        None => match empty.filter(|_| animation_slot(&r.name)) {
-                            Some(h) => images.push((stage, r.bind_point, ImageRef::Texture(h))),
-                            None => missing.push(format!("texture {} in {}", r.name, model.path)),
-                        },
+                        // An empty parameter reads zeros, and the object is drawn (see `Programs::empty_textures`). One
+                        // that is no animation slot is said once: the material names none (the Al Bhed ship's
+                        // EnvironmentMapSampler), or the engine writes it and the port does not yet.
+                        None => {
+                            if !animation_slot(&r.name) {
+                                missing.push(format!("texture {} in {}", r.name, model.path));
+                            }
+                            images.extend(empty.map(|h| (stage, r.bind_point, ImageRef::Texture(h))));
+                        }
                     }
                 }
                 aerugo_formats::dxbc::ResourceKind::Sampler => {

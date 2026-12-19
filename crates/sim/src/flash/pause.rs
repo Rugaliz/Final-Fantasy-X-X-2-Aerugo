@@ -80,8 +80,10 @@ impl PauseView {
 
     pub fn draw(&self, canvas: &mut Canvas) {
         if self.shown {
+            canvas.frame_fills_window = true;
             self.root.draw(&self.movie, canvas, &Matrix::IDENTITY, &ColorTransform::IDENTITY);
             canvas.finish();
+            canvas.frame_fills_window = false;
         }
     }
 }

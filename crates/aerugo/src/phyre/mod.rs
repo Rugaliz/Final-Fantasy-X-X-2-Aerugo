@@ -82,6 +82,7 @@ pub struct Programs {
     pub problems: Vec<String>,
     /// What an empty animation slot samples (see [`Programs::empty_texture`]).
     empty: Option<aerugo_gfx::TextureHandle>,
+    empty_cube: Option<aerugo_gfx::TextureHandle>,
 }
 
 fn bindings(shader: &Shader, stage: Stage) -> Vec<(Stage, u32, BindingKind)> {
@@ -101,13 +102,29 @@ fn bindings(shader: &Shader, stage: Stage) -> Vec<(Stage, u32, BindingKind)> {
 }
 
 impl Programs {
-    /// The texture an empty animation slot samples: 8×8 RGBA, all zeros. The texture animation manager gives the
-    /// AnimSampler–AnimSampler6 parameters of animated materials the shadow manager's 8×8 dummy shadow map, which
+    /// The textures (flat, cube) an empty parameter samples: 8×8 RGBA, all zeros. The texture animation manager gives
+    /// the AnimSampler–AnimSampler6 parameters of animated materials the shadow manager's 8×8 dummy shadow map, which
     /// is filled with zeros (colour 0, 0, 0, 0) before use; a parameter nothing sets binds a null view, which
     /// reads zeros too.
-    pub fn empty_texture(&mut self, renderer: &mut Renderer) -> Option<aerugo_gfx::TextureHandle> {
+    pub fn empty_textures(&mut self, renderer: &mut Renderer) -> [Option<aerugo_gfx::TextureHandle>; 2] {
+        let zeros = [0u8; 8 * 8 * 4];
+        if self.empty_cube.is_none() {
+            let desc = aerugo_gfx::TextureDesc {
+                format: aerugo_gfx::TexFormat::Rgba8,
+                width: 8,
+                height: 8,
+                levels: 1,
+                layers: 6,
+                cube: true,
+                data: vec![&zeros; 6],
+                name: "empty cube texture parameter",
+            };
+            match renderer.create_texture(&desc) {
+                Ok(h) => self.empty_cube = Some(h),
+                Err(e) => log::warn!("empty cube texture: {e:#}"),
+            }
+        }
         if self.empty.is_none() {
-            let zeros = [0u8; 8 * 8 * 4];
             let desc = aerugo_gfx::TextureDesc {
                 format: aerugo_gfx::TexFormat::Rgba8,
                 width: 8,
@@ -123,7 +140,7 @@ impl Programs {
                 Err(e) => log::warn!("empty texture: {e:#}"),
             }
         }
-        self.empty
+        [self.empty, self.empty_cube]
     }
 
     /// Each translated program's bytecode hashes (vertex, pixel).
