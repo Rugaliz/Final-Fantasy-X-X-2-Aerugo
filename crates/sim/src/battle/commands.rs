@@ -765,6 +765,7 @@ pub fn run(
     rec.set_u8(r::COMMAND_RUNNING, 2);
     // The command's end owes its camera event (DAT c023).
     b.globals.camera_end_owed = true;
+    super::turns::current_input(b, slot);
     // 793ef0: every record's motion signals clear.
     for t in 0..r::FULL_SLOTS {
         b.records.get_mut(t).set_u32(r::MOTION_SIGNALS, 0);
@@ -1042,6 +1043,8 @@ fn finish(
         }
         scripts::magic_release(scripts, b);
     }
+    // Nothing waits on the effect any more (787740(−1, 0)).
+    b.effect_wait = false;
     // MsMagicEffectEnd's camera: the effect cameras freed (MsEffectCameraEnd(1)), every screen's focus reset
     // (MsScreenFocusResetAll; DAT a927 is a debug menu's switch, off).
     let mut cam = std::mem::take(&mut b.cam);

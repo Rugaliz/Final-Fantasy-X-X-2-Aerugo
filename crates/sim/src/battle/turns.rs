@@ -213,6 +213,17 @@ pub fn insert_input(
     true
 }
 
+/// 7b2020 (MsBtlReadManage, as a record's command starts): the cue's head, when it is the record's and started, is its
+/// current input (+0xde4) if it has none: a turn that cut in is started as it joins and has no index until then. Without
+/// one its last hit could not end the turn.
+pub fn current_input(b: &mut Battle, slot: u8) {
+    let heads = b.turns.input_cue.first().is_some_and(|e| e.started && e.slot == slot);
+    let rec = b.records.get_mut(usize::from(slot));
+    if heads && rec.u8_at(r::INPUT_INDEX) == 0xff {
+        rec.set_u8(r::INPUT_INDEX, 0);
+    }
+}
+
 /// 7b2430: a record joins the input cue.
 pub fn join_input_cue(b: &mut Battle, slot: u8, extra: u8, turn: u8, kind: u8) -> bool {
     if b.turns.input_cue.len() >= INPUT_CUE_SIZE {
