@@ -374,6 +374,13 @@ pub enum Effect {
     Ask { worker: usize, level: u8, entry: u16 },
 }
 
+/// The sizes of the work areas of a control's workers as `order` (script, descriptor) has them: its actors' alone
+/// (they come first).
+fn work_sizes(scripts: &[Arc<Script>], order: &[(usize, usize)]) -> Vec<usize> {
+    let actors = order.iter().take_while(|&&(si, d)| d < scripts[si].actor_count());
+    actors.map(|&(si, d)| scripts[si].workers[d].work_size as usize).collect()
+}
+
 /// A worker of script `si`'s descriptor `d` as machine worker `i`, before its setup is queued.
 fn new_worker(scripts: &[Arc<Script>], i: usize, si: usize, d: usize) -> Worker {
     let w = &scripts[si].workers[d];
@@ -415,7 +422,7 @@ impl Vm {
     }
 
     /// Set up a group of scripts as one machine (AtelBattleSetUp): every script's actors in turn, then every
-    /// script's other workers; with `own_work` each worker gets a zeroed work area of its descriptor's size.
+    /// script's other workers; with `own_work` the actors get their work areas ([`Memory::add_work_buffer`]).
     pub fn group(scripts: Vec<Arc<Script>>, own_work: bool) -> Vm {
         Vm::controls(vec![scripts], own_work)
     }
@@ -440,10 +447,13 @@ impl Vm {
         }
         let n = order.len();
         let workers = order.iter().enumerate().map(|(i, &(si, d))| new_worker(&scripts, i, si, d)).collect();
-        let works = own_work.then(|| {
-            order.iter().map(|&(si, d)| scripts[si].workers[d].work_size as usize).collect::<Vec<_>>()
-        });
-        let memory = Memory::group(scripts.iter().map(|sc| sc.data().to_vec()).collect(), n, works);
+        let mut memory = Memory::group(scripts.iter().map(|sc| sc.data().to_vec()).collect(), n);
+        if own_work {
+            for (k, &start) in controls.iter().enumerate() {
+                let end = controls.get(k + 1).copied().unwrap_or(n);
+                memory.add_work_buffer(start, &work_sizes(&scripts, &order[start..end]));
+            }
+        }
         let script = scripts[0].clone();
         let order_kept = order.clone();
         let mut vm = Vm {
@@ -527,7 +537,7 @@ impl Vm {
     }
 
     /// A control set up while the machine runs (a battle effect's own script: atel control 2, MsAtelSetUp):
-    /// its scripts join the list and its workers the machine's (actors first), each with its own work area when
+    /// its scripts join the list and its workers the machine's (actors first), with a work buffer of its own when
     /// the machine keeps them, their setup queued. Returns the control's index.
     pub fn add_control(&mut self, group: Vec<Arc<Script>>) -> usize {
         let index = self.controls.len();
@@ -545,13 +555,15 @@ impl Vm {
             self.memory.group_scripts.push(sc.data().to_vec());
         }
         self.scripts.extend(group);
-        let own_work = self.memory.works.iter().any(Option::is_some);
+        let own_work = !self.memory.work_buffers.is_empty();
         for (n, &(si, d)) in order.iter().enumerate() {
             let w = new_worker(&self.scripts, start + n, si, d);
             self.workers.push(w);
-            let size = self.scripts[si].workers[d].work_size as usize;
-            self.memory.works.push(own_work.then(|| vec![0; size]));
+            self.memory.works.push(None);
             self.memory.registers.push([0; 56]);
+        }
+        if own_work {
+            self.memory.add_work_buffer(start, &work_sizes(&self.scripts, &order));
         }
         self.order.extend(order);
         self.queue_setup(start);
@@ -565,6 +577,9 @@ impl Vm {
         self.workers.truncate(start);
         self.order.truncate(start);
         self.memory.works.truncate(start);
+        if !self.memory.work_buffers.is_empty() {
+            self.memory.work_buffers.truncate(self.controls.len());
+        }
         self.memory.registers.truncate(start);
         self.scripts.truncate(first_script);
         self.memory.group_scripts.truncate(first_script.saturating_sub(1));

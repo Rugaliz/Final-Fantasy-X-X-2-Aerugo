@@ -1,9 +1,12 @@
 //! The memory scripts address by variable descriptors: two global blocks (the first is the save image), the
 //! script's own data (worker areas 2–4 and the shared area 6) and each worker's registers (area 5).
 //!
-//! A machine running several scripts as one group (a battle's) keeps each script's data, and its workers keep
-//! their own work area for area 3 (AtelSetMyWorkAdrs with a buffer: the control's area-3 callback reads
-//! worker +0xb8 instead of the script).
+//! A machine running several scripts as one group (a battle's) keeps each script's data, and its actors keep
+//! their own work area for area 3 (AtelSetMyWorkAdrs with a buffer: the control's area-3 callback 8756b0 reads
+//! worker +0xb8 instead of the script). The areas of a control lie one after the other in one buffer
+//! (AtelBattleSetUp 8756d0), each its size rounded up to 16 (AtelGetMyWorkSize 86c160), and nothing bounds a
+//! worker to its own: one whose descriptor has no area, running another script's code (a monster's motion script on
+//! system_01's worker), has its variables in the areas that follow.
 
 use aerugo_formats::script::{Var, VarType};
 
@@ -73,10 +76,19 @@ pub struct Memory {
     pub script: Vec<u8>,
     /// Writable copies of a group's other scripts (script 1 on).
     pub group_scripts: Vec<Vec<u8>>,
-    /// Each worker's own work area, when it has one (battle groups).
-    pub works: Vec<Option<Vec<u8>>>,
+    /// The work buffer of each control (battle groups), and where each worker's area begins in it: the control
+    /// and the offset (worker +0xb8; none outside battle groups).
+    pub work_buffers: Vec<Vec<u8>>,
+    pub works: Vec<Option<(usize, usize)>>,
     /// Each worker's 14 registers as bytes (4 int, 10 float).
     pub registers: Vec<[u8; 56]>,
+    /// The places past their block that were reported.
+    outside: Vec<Place>,
+}
+
+/// AtelGetMyWorkSize (86c160): a work area's size rounded up to 16.
+fn work_step(size: usize) -> usize {
+    size.next_multiple_of(16)
 }
 
 impl Memory {
@@ -85,22 +97,50 @@ impl Memory {
             global: [vec![0; GLOBAL_SIZE], vec![0; GLOBAL_SIZE]],
             script,
             group_scripts: Vec::new(),
+            work_buffers: Vec::new(),
             works: vec![None; workers],
             registers: vec![[0; 56]; workers],
+            outside: Vec::new(),
         }
     }
 
-    /// The memory of a group: each script's data (the first as [`Memory::script`]) and, when `works` is given,
-    /// each worker's zeroed work area of that size.
-    pub fn group(mut scripts: Vec<Vec<u8>>, workers: usize, works: Option<Vec<usize>>) -> Memory {
+    /// The memory of a group: each script's data (the first as [`Memory::script`]).
+    pub fn group(mut scripts: Vec<Vec<u8>>, workers: usize) -> Memory {
         let first = if scripts.is_empty() { Vec::new() } else { scripts.remove(0) };
         let mut m = Memory::new(first, workers);
         m.group_scripts = scripts;
-        if let Some(sizes) = works {
-            m.works = sizes.into_iter().map(|n| Some(vec![0; n])).collect();
-            m.works.resize(workers, None);
-        }
         m
+    }
+
+    /// A control's work buffer (AtelBattleSetUp 8756d0): its actors, from worker `start` on, take their areas of
+    /// the sizes given one after the other, zeroed.
+    pub fn add_work_buffer(&mut self, start: usize, sizes: &[usize]) {
+        let control = self.work_buffers.len();
+        let mut at = 0;
+        if self.works.len() < start + sizes.len() {
+            self.works.resize(start + sizes.len(), None);
+        }
+        for (k, &size) in sizes.iter().enumerate() {
+            self.works[start + k] = Some((control, at));
+            at += work_step(size);
+        }
+        self.work_buffers.push(vec![0; at]);
+    }
+
+    /// The control and the offset in its buffer of `off` in a worker's area.
+    fn work_at(&self, w: usize, off: usize) -> Option<(usize, usize)> {
+        let (control, start) = (*self.works.get(w)?)?;
+        Some((control, start + off))
+    }
+
+    /// A place past its block is reported once: the original reads or writes whatever lies there.
+    fn report_outside(&mut self, p: Place, what: &str) {
+        if !self.outside.contains(&p) {
+            self.outside.push(p);
+            log::error!(
+                "GAP: a script {what} past the end of its data at {p:?}: what lies there is not known"
+            );
+        }
     }
 
     /// The bytes of element `index` of `var` as seen by `worker` of the group's script `script` (with its data
@@ -153,7 +193,10 @@ impl Memory {
             Place::GroupScript(i, off) => {
                 self.group_scripts.get_mut(i.checked_sub(1)?)?.get_mut(off..off + n)
             }
-            Place::Work(w, off) => self.works.get_mut(w)?.as_mut()?.get_mut(off..off + n),
+            Place::Work(w, off) => {
+                let (control, at) = self.work_at(w, off)?;
+                self.work_buffers.get_mut(control)?.get_mut(at..at + n)
+            }
             Place::Registers(w, off) => self.registers.get_mut(w)?.get_mut(off..off + n),
         }
     }
@@ -164,7 +207,10 @@ impl Memory {
             Place::Global(b, off) => self.global[b].get(off..),
             Place::Script(off) => self.script.get(off..),
             Place::GroupScript(i, off) => self.group_scripts.get(i.checked_sub(1)?)?.get(off..),
-            Place::Work(w, off) => self.works.get(w)?.as_ref()?.get(off..),
+            Place::Work(w, off) => {
+                let (control, at) = self.work_at(w, off)?;
+                self.work_buffers.get(control)?.get(at..)
+            }
             Place::Registers(w, off) => self.registers.get(w)?.get(off..),
         }
     }
@@ -175,7 +221,10 @@ impl Memory {
             Place::Global(b, off) => self.global[b].get(off..off + n),
             Place::Script(off) => self.script.get(off..off + n),
             Place::GroupScript(i, off) => self.group_scripts.get(i.checked_sub(1)?)?.get(off..off + n),
-            Place::Work(w, off) => self.works.get(w)?.as_ref()?.get(off..off + n),
+            Place::Work(w, off) => {
+                let (control, at) = self.work_at(w, off)?;
+                self.work_buffers.get(control)?.get(at..at + n)
+            }
             Place::Registers(w, off) => self.registers.get(w)?.get(off..off + n),
         }
     }
@@ -193,7 +242,10 @@ impl Memory {
     fn read(&mut self, p: Place, n: usize) -> u32 {
         match self.bytes(p, n) {
             Some(b) => b.iter().rev().fold(0u32, |acc, &x| (acc << 8) | u32::from(x)),
-            None => 0,
+            None => {
+                self.report_outside(p, "reads");
+                0
+            }
         }
     }
 
@@ -202,6 +254,8 @@ impl Memory {
             for (i, x) in b.iter_mut().enumerate() {
                 *x = (v >> (8 * i)) as u8;
             }
+        } else {
+            self.report_outside(p, "writes");
         }
     }
 
@@ -286,6 +340,25 @@ mod tests {
         let p = m.place(&u, 0, 0, 0, [0; 3], 0);
         m.store_int(p, u.ty, -1, false);
         assert_eq!(m.load_float(p, u.ty), 4_294_967_295.0);
+    }
+
+    /// system_01's workers have no area of their own: code run on one keeps its variables in the next area of the
+    /// control's buffer (the tanker's hit count in znkd09_00 lies in the battle script's).
+    #[test]
+    fn a_worker_without_an_area_uses_the_next_ones() {
+        let mut m = Memory::group(vec![vec![0; 16]], 6);
+        m.add_work_buffer(0, &[18, 0, 0, 4, 4]);
+        m.add_work_buffer(5, &[4]);
+        let v = var(VarType::I32, 3, 0, 1);
+        let at = |m: &Memory, w| m.place(&v, 0, w, 0, [0; 3], 0);
+        let (none, next, after, other) = (at(&m, 1), at(&m, 3), at(&m, 4), at(&m, 5));
+        m.store_int(next, v.ty, 2, false);
+        assert_eq!(m.load_int(none, v.ty), 2);
+        m.store_int(none, v.ty, 3, false);
+        assert_eq!(m.load_int(next, v.ty), 3);
+        assert_eq!(m.load_int(after, v.ty), 0);
+        assert_eq!(m.load_int(other, v.ty), 0);
+        assert_eq!(m.work_buffers[0].len(), 32 + 16 + 16);
     }
 
     #[test]
