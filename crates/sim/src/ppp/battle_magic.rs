@@ -120,6 +120,9 @@ pub enum Job {
     /// 0246's shot and the end of 0246, 0247 and 0248 ([`super::geneaux`]).
     VenomFlight,
     GeneauxEnd,
+    /// 0199's lunge and its end ([`super::lunge`]).
+    Lunge,
+    LungeEnd,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -537,6 +540,11 @@ impl Effect {
                 Job::PullZoom => e.sins_pull_zoom(t, h),
                 Job::AfterStep => e.after_step(t, h, task),
                 Job::VenomFlight => e.venom_flight(t, h),
+                Job::Lunge => e.lunge_step(t, h),
+                Job::LungeEnd => {
+                    e.lunge_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::GeneauxEnd => {
                     e.geneaux_end(t, h, task);
                     TaskEnd::Keep

@@ -41,7 +41,7 @@ fn arc(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 /// The attacker's motion sequence at `list`.
-fn motions(t: &Toolkit, list: u32) -> MotionSeq {
+pub(super) fn motions(t: &Toolkit, list: u32) -> MotionSeq {
     MotionSeq {
         list,
         target: -1,
@@ -68,7 +68,7 @@ impl Effect {
     }
 
     /// A part of the file's record `record` in the list, `delay` frames on.
-    fn geneaux_part(
+    pub(super) fn file_part(
         &mut self,
         f: &mut Frame<Job, Callback>,
         h: &mut Host,
@@ -88,7 +88,7 @@ impl Effect {
     }
 
     /// A sound sequence of the file.
-    fn geneaux_sounds(&self, f: &mut Frame<Job, Callback>, events: u32) -> usize {
+    pub(super) fn file_sounds(&self, f: &mut Frame<Job, Callback>, events: u32) -> usize {
         f.sounds.push(SoundSeq { file: self.layout.oef2, events, ..SoundSeq::default() });
         f.sounds.len() - 1
     }
@@ -102,11 +102,11 @@ impl Effect {
         for (record, scale, delay) in
             [(0, 0x1000_41f8, 10), (0, 0x1000_41f8, 40), (0, 0x1000_41f8, 55), (1, 0x1000_41fc, 0x5f)]
         {
-            let i = self.geneaux_part(&mut t.frame, h, record, scale, delay, None);
+            let i = self.file_part(&mut t.frame, h, record, scale, delay, None);
             t.frame.parts[i].offset = [at[0], at[1], at[2], 1.0];
             t.frame.parts[i].turn[1] = turned(facing);
         }
-        let sounds = self.geneaux_sounds(&mut t.frame, 0x1000_503c);
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_503c);
         t.frame.tasks.add(0, Job::FollowSounds(sounds));
         od.motions = motions(t, 0x1000_5024);
         t.frame.tasks.add(0, Job::GeneauxEnd);
@@ -126,7 +126,7 @@ impl Effect {
             let mut delay = if distance <= 100.0 { 0x5c } else { 0x54 };
             for _ in 0..6 {
                 let hits = Some((0, Callback::TargetHitsHeld));
-                let i = self.geneaux_part(&mut t.frame, h, 0, 0x1000_5240, delay, hits);
+                let i = self.file_part(&mut t.frame, h, 0, 0x1000_5240, delay, hits);
                 let height = h.api.as_deref().map_or(0.0, |a| a.chr_point(handle, 6)[1]);
                 let mut dummy = super::Part::default();
                 let about = self.run_part(h, false, &mut dummy, |r, _| {
@@ -134,7 +134,7 @@ impl Effect {
                     let y = r.vu_sym(5.0) as f32;
                     [x, y, r.vu_sym(5.0) as f32]
                 });
-                let sounds = self.geneaux_sounds(&mut t.frame, 0x1000_64b0);
+                let sounds = self.file_sounds(&mut t.frame, 0x1000_64b0);
                 let value = u32::from(t.frame.targets.slots[target]);
                 let p = &mut t.frame.parts[i];
                 p.offset = [at[0] + about[0], height + about[1], at[2] + about[2], 1.0];
@@ -144,7 +144,7 @@ impl Effect {
                 delay += 8 + (h.crt.rand() & 3);
             }
         }
-        let sounds = self.geneaux_sounds(&mut t.frame, 0x1000_6088);
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_6088);
         t.frame.tasks.add(0, Job::FollowSounds(sounds));
         od.motions = motions(t, 0x1000_6024);
         t.frame.tasks.add(0, Job::GeneauxEnd);
@@ -160,8 +160,8 @@ impl Effect {
         let turn = turned(facing);
         let ahead = apply4(&rot_y(&IDENTITY, turn), [0.0, 0.0, -40.0, 1.0]);
         let from = [at[0] + ahead[0], at[1] + ahead[1] - 45.0, at[2] + ahead[2], 1.0];
-        let mouth = self.geneaux_part(&mut t.frame, h, 0, 0x1000_52a8, 0xc, None);
-        let sounds = self.geneaux_sounds(&mut t.frame, 0x1000_60a8);
+        let mouth = self.file_part(&mut t.frame, h, 0, 0x1000_52a8, 0xc, None);
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_60a8);
         let p = &mut t.frame.parts[mouth];
         p.offset = from;
         p.turn[1] = turn;
@@ -172,8 +172,8 @@ impl Effect {
             let height = a.chr_scale(target, 0xff, false)[1] * a.chr_model_height(target);
             [place[0], (a.chr_point(target, 6)[1] - height * 0.5) + 4.0, place[2], 1.0]
         });
-        let shot = self.geneaux_part(&mut t.frame, h, 1, 0x1000_52a0, 0x10, Some((0x14, Callback::AllHits)));
-        let sounds = self.geneaux_sounds(&mut t.frame, 0x1000_6044);
+        let shot = self.file_part(&mut t.frame, h, 1, 0x1000_52a0, 0x10, Some((0x14, Callback::AllHits)));
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_6044);
         t.frame.parts[shot].offset = from;
         t.frame.parts[shot].sounds = Some(sounds);
         od.geneaux =
@@ -195,7 +195,7 @@ impl Effect {
                 g.burst_in -= 1;
             }
             if g.burst_in == 0 {
-                g.burst = self.geneaux_part(&mut t.frame, h, 2, 0x1000_52a4, 0, None);
+                g.burst = self.file_part(&mut t.frame, h, 2, 0x1000_52a4, 0, None);
                 let p = &mut t.frame.parts[g.burst];
                 p.offset = g.to;
                 p.object_call = Some((DROPS, Callback::VenomDrop));
@@ -237,7 +237,7 @@ impl Effect {
         if g.spatters < SPATTERS {
             g.spatters += 1;
             let below = self.space.f32(0x1000_52b8);
-            let n = self.geneaux_part(f, h, 3, 0x1000_52ac, 0, None);
+            let n = self.file_part(f, h, 3, 0x1000_52ac, 0, None);
             f.parts[n].offset = [at[0], g.ground - below, at[2], 1.0];
         }
         self.space.set_u32(drop + 0xc, 0xffff_0000);

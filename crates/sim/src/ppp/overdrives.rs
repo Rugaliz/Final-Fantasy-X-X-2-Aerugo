@@ -77,6 +77,8 @@ pub enum Overdrive {
     VenomShot,
     StaccatoSprays,
     Transform,
+    /// 0199 (the piranhas' Gnaw; [`super::lunge`]).
+    Gnaw,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -711,6 +713,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
         ),
+        199 => (
+            OverdriveLayout { kind: Overdrive::Gnaw, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6bc0, table: 0x1000_6098, work: 0x1009_7fc0, work_size: 0x4_0000 },
+        ),
         248 => (
             OverdriveLayout { kind: Overdrive::Transform, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -872,6 +890,8 @@ pub struct OverdriveState {
     pub after: Option<Box<super::after_battle::AfterBattle>>,
     /// 0246, 0247 and 0248.
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
+    /// 0199.
+    pub lunge: Option<Box<super::lunge::Lunge>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1169,6 +1189,7 @@ impl OverdriveState {
             reels: None,
             after: None,
             geneaux: None,
+            lunge: None,
         }
     }
 }
@@ -1318,6 +1339,11 @@ impl Effect {
         }
         if matches!(od.layout.kind, Overdrive::VenomShot | Overdrive::StaccatoSprays | Overdrive::Transform) {
             self.geneaux_set_up(t, &mut od, h);
+            t.overdrive = Some(od);
+            return;
+        }
+        if od.layout.kind == Overdrive::Gnaw {
+            self.gnaw_set_up(t, &mut od, h);
             t.overdrive = Some(od);
             return;
         }
@@ -1557,7 +1583,8 @@ impl Effect {
             | Overdrive::SpinGate
             | Overdrive::VenomShot
             | Overdrive::StaccatoSprays
-            | Overdrive::Transform => {}
+            | Overdrive::Transform
+            | Overdrive::Gnaw => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
