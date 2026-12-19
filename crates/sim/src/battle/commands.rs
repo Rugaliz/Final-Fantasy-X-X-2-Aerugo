@@ -48,8 +48,8 @@ pub struct Commands {
     /// (MsSetReelResult: the slot, the stopped symbols, the time left and the total).
     pub reel_window: Option<super::limit_windows::ReelWindow>,
     pub reel_result: Option<(u8, [[u8; 3]; 4], f32, f32)>,
-    /// The command whose effect plays (MsMagicEffectEnd waits for it): the record and whether it happened.
-    pub effect: Option<(CommandRecord, bool)>,
+    /// The command whose effect plays (MsMagicEffectEnd waits for it).
+    pub effect: Option<CommandRecord>,
     /// The effect the command plays (DAT c8ec, MsEffectRead), whether an effect program's own overdrive window
     /// has been stood in for, and the window's screen fade (DAT ca07).
     pub effect_id: u32,
@@ -63,8 +63,8 @@ pub struct Commands {
     pub copy_failed: bool,
     /// The head command held before MsInsertCommandCue (its cue state +1): 2 while targets still wait (792880 of
     /// the targets it asked for, DAT c8c8), 3 while a cover's moves run (7af8a0), 6 while the payment's motion
-    /// runs (7afa60); with those targets and whether it happened.
-    pub held: Option<(u8, u32, bool)>,
+    /// runs (7afa60); with those targets.
+    pub held: Option<(u8, u32)>,
 }
 
 impl Default for Commands {
@@ -670,7 +670,7 @@ pub fn run(
     if b.commands.effect.is_some() || b.numbers.awaited() || b.notices.any() {
         return;
     }
-    if let Some((state, asked, happened)) = b.commands.held {
+    if let Some((state, asked)) = b.commands.held {
         let Some(record) = b.commands.cue.first().copied() else { return };
         let slot = record[command::SLOT];
         let s = usize::from(slot);
@@ -698,7 +698,7 @@ pub fn run(
         if let Some(tables) = b.tables.clone() {
             insert_command_cue(scripts, b, globals, random, &tables, &record, index);
         }
-        b.commands.effect = Some((record, happened));
+        b.commands.effect = Some(record);
         return;
     }
     let Some(head) = b.commands.cue.first().copied() else { return };
@@ -743,7 +743,6 @@ pub fn run(
     b.commands.copy_failed = mimic_failed;
     b.commands.cue[0] = head;
     b.commands.from_scripts = [0; COMMAND_SIZE];
-    let entry = if head[command::KIND] == 0 { action::COMMAND } else { action::COUNTER };
     b.globals.actor = slot;
     b.globals.chosen = slot;
     // MsBtlReadManage: an end camera put off until the cue emptied is asked for now (797bc0(0, slot, 0x1c)).
@@ -765,30 +764,47 @@ pub fn run(
     rec.set_u8(r::COMMAND_RUNNING, 2);
     // The command's end owes its camera event (DAT c023).
     b.globals.camera_end_owed = true;
+    super::effects::head_target_reset(b, usize::from(slot));
     super::turns::current_input(b, slot);
     // 793ef0: every record's motion signals clear.
     for t in 0..r::FULL_SLOTS {
         b.records.get_mut(t).set_u32(r::MOTION_SIGNALS, 0);
     }
-    // (The scripts' natives draw from the battle's streams, which `random` holds here.)
-    std::mem::swap(&mut b.random, random);
-    action_request(scripts, b, globals, slot, 0xff, entry, true, Some(head[command::KIND]));
-    std::mem::swap(&mut b.random, random);
     let mut record = head;
-    let filled = b.commands.from_scripts;
-    if filled[command::SET] != 0 {
-        // MsActionRequest's copy: what the scripts chose replaces the queued command.
-        let keep_state = record[command::STATE];
-        record = filled;
-        record[command::STATE] = keep_state;
-        b.commands.cue[0] = record;
+    // A record with +0x608 runs no script and has no targets.
+    let able = b.records.get(usize::from(slot)).u8_at(r::STATUS_COUNTERS) == 0;
+    if able {
+        // (The scripts' natives draw from the battle's streams, which `random` holds here.)
+        std::mem::swap(&mut b.random, random);
+        ask_scripts(scripts, b, globals, &head);
+        std::mem::swap(&mut b.random, random);
+        let filled = b.commands.from_scripts;
+        if filled[command::SET] != 0 {
+            // MsActionRequest's copy: what the scripts chose replaces the queued command.
+            let keep_state = record[command::STATE];
+            record = filled;
+            record[command::STATE] = keep_state;
+            b.commands.cue[0] = record;
+        }
     }
-    let index = usize::from(record[2]);
+    let index = if able { usize::from(record[2]) } else { 0 };
+    let mut targets = if able { record.u32_at(0x10 + index * 0x10) } else { 0 };
+    if able {
+        b.globals.command_targets = targets;
+    }
+    // A command of priority 0x30 whose record can no longer act has no targets.
+    if record[7] == 0x30
+        && !super::script_calls::auto_command_status(b.records.get(usize::from(slot)), true, true, true)
+    {
+        record.set_u32(0x10 + index * 0x10, 0);
+        targets = 0;
+    }
     // MsBtlReadManage: what the command's end does comes with it (+6).
     b.records.get_mut(usize::from(slot)).set_u8(r::AFTER_COMMAND, record[6]);
     // Whether the command happened (MsBtlReadManage's local_10): paid, its targets kept, and after the
     // calculation either no targets were asked for or some remain.
     let mut happened = false;
+    let mut out_of_reach = 0;
     let mut hold = None;
     let mut held_targets = 0;
     if let Some(tables) = b.tables.clone()
@@ -796,7 +812,6 @@ pub fn run(
         && record[command::SET] != 0
         && super::hits::can_pay(&tables, b, &record, index)
     {
-        let targets = record.u32_at(0x10 + index * 0x10);
         b.records.get_mut(usize::from(slot)).set_u32(r::TARGETS, targets);
         // MsActionTarget(targets, slot, 2, 1): each target takes the record as its last attacker and, with no
         // counter of its own queued (MsCheckCommandCue 1), runs its action entry 2 as a counter request
@@ -815,7 +830,11 @@ pub fn run(
         // MsParseCommand; a command with none in reach (or after battle 0x209/0's end struck during the one
         // counted command) gets no calculation (DAT 133d6ec).
         let parsed = super::hits::parse_targets(&tables, b, &mut record, index);
-        b.globals.command_dropped = !parsed || (b.globals.end_struck && b.globals.end_rule == 1);
+        out_of_reach = parsed.out_of_reach;
+        for cover in parsed.covers {
+            super::bodies::request_motion(scripts, b, globals, cover, 0x1c, false, 0, 1);
+        }
+        b.globals.command_dropped = !parsed.goes_on || (b.globals.end_struck && b.globals.end_rule == 1);
         if !b.globals.command_dropped {
             let kept = b.records.get(usize::from(slot)).u32_at(r::TARGETS);
             b.records.get_mut(usize::from(slot)).set_u32(r::OTHER_TARGETS, kept);
@@ -855,6 +874,13 @@ pub fn run(
         held_targets = targets;
     }
     b.globals.end_struck = false;
+    if !happened {
+        // The cue's entry is the record the calculation kept.
+        b.commands.cue[0] = record;
+        if not_done(scripts, b, globals, &record, mimic_failed, out_of_reach) {
+            return;
+        }
+    }
     // MsPaymentProcessStart: a record with +0x6e0 has record +0x6d1 play its motion 0x4e and waits (state 6).
     let s = usize::from(slot);
     if b.records.get(s).u8_at(0x6e0) != 0 {
@@ -866,13 +892,100 @@ pub fn run(
     // The cue's entry is the record the calculation kept (its targets).
     b.commands.cue[0] = record;
     if let Some(state) = hold {
-        b.commands.held = Some((state, held_targets, happened));
+        b.commands.held = Some((state, held_targets));
         return;
     }
     if happened && let Some(tables) = b.tables.clone() {
         insert_command_cue(scripts, b, globals, random, &tables, &record, index);
     }
-    b.commands.effect = Some((record, happened));
+    b.commands.effect = Some(record);
+}
+
+/// MsBtlReadManage's request of a command still to be chosen: 7b2980's own entries first (Yojimbo's 0x3057 / 0x3123 and
+/// the Magus Sisters' 0x3124..0x312b: entries 10, 9 and 0xd on; the paid ones mark +0xdf4), else the command's entry (a
+/// counter's 3) when the record names none (+3). One that does is not asked again (+0xdf4 cleared at its first).
+fn ask_scripts(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    head: &CommandRecord,
+) {
+    b.commands.from_scripts = [0; COMMAND_SIZE];
+    let (slot, kind) = (head[command::SLOT], head[command::KIND]);
+    let s = usize::from(slot);
+    let at = 8 + usize::from(head[2]) * 0x10;
+    if kind == 0 {
+        for id in [head.u16_at(at), head.u16_at(at + 2)] {
+            let entry = match (slot, id) {
+                (0xe, 0x3057) => {
+                    action_request(scripts, b, globals, slot, 0xff, 10, true, Some(2));
+                    b.commands.from_scripts = [0; COMMAND_SIZE];
+                    return;
+                }
+                (0xe, 0x3123) => 9,
+                (0xf..=0x11, 0x3124..=0x312b) => 0xd + usize::from(id - 0x3124),
+                _ => continue,
+            };
+            b.records.get_mut(s).set_u8(r::CHOSEN_BY_SCRIPT, 1);
+            action_request(scripts, b, globals, slot, 0xff, entry, true, Some(0));
+            return;
+        }
+    }
+    if head[command::SET] == 0 {
+        b.records.get_mut(s).set_u8(r::CHOSEN_BY_SCRIPT, 1);
+        let entry = if kind == 0 { action::COMMAND } else { action::COUNTER };
+        action_request(scripts, b, globals, slot, 0xff, entry, true, Some(kind));
+    } else if head[2] == 0 {
+        b.records.get_mut(s).set_u8(r::CHOSEN_BY_SCRIPT, 0);
+    }
+}
+
+/// MsBtlReadManage's end for a command that does not happen: Copycat with nothing to copy tells so (0x3016); else the
+/// items come back (MsUseItem), a Mix that failed tells so and plays motion 0x22 (0x3017), and a command chosen whose
+/// targets are all out of reach tells so (0x300e) and, in a turn, is chosen again: the input waits anew, the command
+/// goes. Nothing is owed for it. Whether it is chosen again.
+fn not_done(
+    scripts: &mut BattleScripts,
+    b: &mut Battle,
+    globals: &mut [Vec<u8>; 2],
+    record: &CommandRecord,
+    mimic_failed: bool,
+    out_of_reach: u32,
+) -> bool {
+    let slot = record[command::SLOT];
+    let s = usize::from(slot);
+    let tell = |b: &mut Battle, text| {
+        super::notices::cue(b, super::notices::Notice::About { slot, text }, 0x1b, 0x23);
+    };
+    let mut again = false;
+    if mimic_failed {
+        tell(b, 0x3016);
+    } else {
+        super::inventory::use_items(b, &mut globals[0], slot, record, 1);
+        if out_of_reach == 0 || b.records.get(s).u8_at(r::CHOSEN_BY_SCRIPT) != 0 {
+            if b.records.get(s).u8_at(0x717) != 0 {
+                tell(b, 0x3017);
+                super::bodies::request_motion(scripts, b, globals, slot, 0x22, true, 1, 1);
+            }
+        } else {
+            tell(b, 0x300e);
+            // 7b2060: its current input is a turn's; 7b2290: not started.
+            let at = usize::from(b.records.get(s).u8_at(r::INPUT_INDEX));
+            if let Some(e) = b.turns.input_cue.get_mut(at).filter(|e| e.slot == slot && e.turn != 0) {
+                e.started = false;
+                let rec = b.records.get_mut(s);
+                rec.set_u8(r::COMMAND_RUNNING, 0);
+                rec.set_u8(r::AUTO_COMMAND_DONE, 1);
+                let current = usize::from(rec.u8_at(r::COMMAND_INDEX));
+                drop_command(b, s, current);
+                again = true;
+            }
+        }
+    }
+    let rec = b.records.get_mut(s);
+    rec.set_u16(0x6cc, 0);
+    rec.set_u8(r::COMMAND_MOTION, 0);
+    again
 }
 
 /// 792880(targets): how many of the slots are in a motion that holds them (+0x40b and +0x40a).
@@ -936,7 +1049,7 @@ fn effect_end(
     globals: &mut [Vec<u8>; 2],
     random: &mut crate::field::rng_streams::RngStreams,
 ) {
-    let Some((record, happened)) = b.commands.effect else { return };
+    let Some(record) = b.commands.effect else { return };
     let slot = record[command::SLOT];
     let rec = b.records.get(usize::from(slot));
     if rec.u8_at(r::COMMAND_RUNNING) != 5 {
@@ -988,7 +1101,7 @@ fn effect_end(
         return;
     }
     b.commands.effect = None;
-    finish(scripts, b, globals, random, record, happened);
+    finish(scripts, b, globals, random, record);
 }
 
 /// Commands that end only once the title is gone (791690).
@@ -1030,7 +1143,6 @@ fn finish(
     globals: &mut [Vec<u8>; 2],
     random: &mut crate::field::rng_streams::RngStreams,
     record: CommandRecord,
-    happened: bool,
 ) {
     let slot = record[command::SLOT];
     // MsEffectFree, MsMessageCueRegist(0).
@@ -1051,15 +1163,6 @@ fn finish(
     super::camera::effect_camera_end(b, &mut cam, true, true);
     super::camera::screen_focus_reset_all(b, &mut cam);
     b.cam = cam;
-    if !happened {
-        if !b.commands.copy_failed {
-            // MsUseItem: the items come back.
-            super::inventory::use_items(b, &mut globals[0], slot, &record, 1);
-            log::trace!("battle: the command did not happen (its messages, 0x3017 / 0x300e, are not shown)");
-        } else {
-            log::trace!("battle: Copycat had nothing to copy (message 0x3016 not shown)");
-        }
-    }
     b.commands.outcome = outcome(b);
     b.commands.cue.remove(0);
     let rec = b.records.get_mut(usize::from(slot));
@@ -1644,17 +1747,28 @@ pub fn drop_commands(b: &mut Battle, slot: u8) {
         if b.commands.cue[at][command::SLOT] != slot {
             continue;
         }
-        let rec = b.records.get_mut(usize::from(slot));
-        if usize::from(rec.u8_at(r::COMMAND_INDEX)) == at {
+        if usize::from(b.records.get(usize::from(slot)).u8_at(r::COMMAND_INDEX)) == at {
             continue;
         }
-        let n = rec.u8_at(r::IN_COMMAND_CUE).wrapping_sub(1);
-        rec.set_u8(r::IN_COMMAND_CUE, n);
-        rec.set_u8(0x6de, 0);
-        rec.set_u8(0x717, 0);
-        rec.set_u8(r::HIT_MODE, 0);
-        b.commands.cue.remove(at);
+        drop_command(b, usize::from(slot), at);
     }
+}
+
+/// 7b0860 (its last argument 0): the record's command-cue entry `at` goes, its current one too.
+fn drop_command(b: &mut Battle, slot: usize, at: usize) {
+    if b.commands.cue.get(at).is_none_or(|c| usize::from(c[command::SLOT]) != slot) {
+        return;
+    }
+    let rec = b.records.get_mut(slot);
+    if usize::from(rec.u8_at(r::COMMAND_INDEX)) == at {
+        rec.set_u8(r::COMMAND_INDEX, 0xff);
+    }
+    let n = rec.u8_at(r::IN_COMMAND_CUE).wrapping_sub(1);
+    rec.set_u8(r::IN_COMMAND_CUE, n);
+    rec.set_u8(0x6de, 0);
+    rec.set_u8(0x717, 0);
+    rec.set_u8(r::HIT_MODE, 0);
+    b.commands.cue.remove(at);
 }
 
 /// MsDeleteInputCue: the input-cue entry `at` if it is the slot's (with `keep_current`, not its current one,

@@ -318,6 +318,8 @@ pub const COUNTS: usize = 0xdd2;
 pub const APPEARING: usize = 0x433;
 pub const COMMAND_HELD: usize = 0x50e;
 pub const AUTO_COMMAND_DONE: usize = 0x716;
+/// The running command was chosen by the record's scripts as it started (MsBtlReadManage).
+pub const CHOSEN_BY_SCRIPT: usize = 0xdf4;
 /// The boosts the attack formulas add to strength / magic and take off the target's damage (+0x65e / +0x660,
 /// out of 15).
 pub const BOOST_PHYSICAL: usize = 0x65e;

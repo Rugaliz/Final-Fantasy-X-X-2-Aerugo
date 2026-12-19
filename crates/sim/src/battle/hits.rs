@@ -1983,17 +1983,30 @@ pub fn can_pay(tables: &BattleTables, b: &mut Battle, record: &[u8], index: usiz
     false
 }
 
+/// What [`parse_targets`] made of a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Parsed {
+    pub goes_on: bool,
+    /// Targets too far for it.
+    pub out_of_reach: u32,
+    /// The records whose motion 0x1c it asks for (7ab360).
+    pub covers: Vec<u8>,
+}
+
 /// MsParseCommand: the command's targets in its reach (799690 against each target's +0x4ff) and standing
-/// (or any, with +0x1a bit 6); each remembers the attacker. Returns whether the command goes on.
-pub fn parse_targets(tables: &BattleTables, b: &mut Battle, record: &mut [u8], index: usize) -> bool {
+/// (or any, with +0x1a bit 6); each remembers the attacker, the record it stands for (+0x422) is to play motion 0x1c,
+/// and, standing and able to act, it turns its head to the attacker (with +0x1c bit 27 it looks ahead again).
+pub fn parse_targets(tables: &BattleTables, b: &mut Battle, record: &mut [u8], index: usize) -> Parsed {
     let slot = usize::from(record.u8_at(0));
     let at = index * 0x10;
     let ids: Vec<u8> = record[8 + at..12 + at].to_vec();
     let Some((cmd, _)) = command_record(tables, &ids) else {
         record.set_u32(0x10 + at, 0);
         b.globals.command_targets = 0;
-        return false;
+        return Parsed::default();
     };
+    let mut parsed = Parsed::default();
+    let looks_ahead = cmd.u32_at(damage::command::FLAGS) >> 27 & 1 != 0;
     let targets = record.u32_at(0x10 + at);
     let flags = cmd.u16_at(0x1a);
     let reach = if flags & 0x200 != 0 && matches!(slot, 4 | 8 | 0xd) { 3 } else { flags >> 7 & 3 };
@@ -2004,14 +2017,27 @@ pub fn parse_targets(tables: &BattleTables, b: &mut Battle, record: &mut [u8], i
         }
         let rec = b.records.get(s);
         if i32::from(reach) < i32::from(rec.u8_at(0x4ff) as i8) && s != slot {
+            parsed.out_of_reach += 1;
             continue;
         }
         if flags >> 6 & 1 != 0 || rec.u8_at(r::DEATH_STATE) == 0 {
             kept |= 1 << s;
-            b.records.get_mut(s).set_u8(r::LAST_ATTACKER, slot as u8);
+            let rec = b.records.get_mut(s);
+            rec.set_u8(r::LAST_ATTACKER, slot as u8);
+            parsed.covers.push(rec.u8_at(0x422));
+            if s != slot
+                && rec.u8_at(r::DEATH_STATE) == 0
+                && super::script_calls::auto_command_status(rec, true, true, true)
+            {
+                if looks_ahead {
+                    super::effects::head_target_reset(b, s);
+                } else {
+                    super::places::head_target(b, s, 1u32.wrapping_shl(slot as u32));
+                }
+            }
         }
     }
-    let goes_on = if cmd.u8_at(0x2b) != 0
+    parsed.goes_on = if cmd.u8_at(0x2b) != 0
         || cmd.u32_at(damage::command::FLAGS) & 0x200 != 0
         || cmd.u8_at(0x21) & 1 != 0
     {
@@ -2021,5 +2047,5 @@ pub fn parse_targets(tables: &BattleTables, b: &mut Battle, record: &mut [u8], i
     };
     record.set_u32(0x10 + at, kept);
     b.globals.command_targets = kept;
-    goes_on
+    parsed
 }
