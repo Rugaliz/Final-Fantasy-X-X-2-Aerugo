@@ -658,6 +658,8 @@ impl FieldView {
         };
         // The map and its layers start reading on worker threads now, beside the rest of the open.
         phyre.prefetch(vfs, event.map_model.iter().chain(event.map_layers.iter()).map(String::as_str));
+        // So do the models its header lists, which the original reads before the event runs.
+        phyre.prefetch(vfs, event.listed_models().iter().map(String::as_str));
         let mut notes = Vec::new();
         let mut load = |p: &Option<String>| -> Option<ModelInfo> {
             let p = p.as_ref()?;

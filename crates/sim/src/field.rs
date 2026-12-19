@@ -3851,6 +3851,23 @@ impl Event {
     }
 
     /// One 30 Hz tick: scripts first, then movement and player control.
+    /// The models the event's header lists (86ae20): Sg_EventjumpInit reads them all before the event runs.
+    pub fn listed_models(&self) -> Vec<String> {
+        let data = self.vm.script.data();
+        let long = |at: usize| {
+            data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        let word = |at: usize| data.get(at..at + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        let (header, list) = match long(0x2c) {
+            0 => return Vec::new(),
+            h => (h, long(h + 0x28)),
+        };
+        if header == 0 || list == 0 {
+            return Vec::new();
+        }
+        (1..=usize::from(word(list))).filter_map(|k| model_path(self.game, word(list + k * 2))).collect()
+    }
+
     /// The event's sounds as it starts: what the one before it left playing goes on as it says.
     fn start_sounds(&mut self) {
         let first = !std::mem::take(&mut self.follows);

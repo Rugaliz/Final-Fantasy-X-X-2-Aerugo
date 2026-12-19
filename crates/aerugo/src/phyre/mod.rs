@@ -71,8 +71,6 @@ pub struct Programs {
     shapes: HashMap<String, Vec<(String, Vec<usize>)>>,
     /// The effect variants read so far, by cluster.
     effects: HashMap<String, Option<Rc<aerugo_formats::effect::Effect>>>,
-    /// Translated shaders by their code's hash (a pixel shader's with its vertex shader's).
-    spirv: HashMap<(u64, u64), Vec<u32>>,
     /// Programs built since the count was last taken, and the milliseconds they took (for the frame log).
     pub built: (u32, f32),
     /// Per game and effect id: its main scene pass and whether it is transparent (see [`Programs::main_pass`]).
@@ -201,24 +199,9 @@ impl Programs {
             preserve_denorm32: fc.preserve_denorm32,
             preserve_inf_nan32: fc.preserve_inf_nan32,
         };
-        // The translations, kept by the code's hash (variants share their shaders).
-        let (vs_hash, ps_hash) = (fnv(vs_code), fnv(ps_code));
-        let vertex = match self.spirv.get(&(vs_hash, 0)) {
-            Some(v) => v.clone(),
-            None => {
-                let v = aerugo_dxbc::to_spirv(vs_code, None, &float).map_err(|e| e.to_string())?;
-                self.spirv.insert((vs_hash, 0), v.clone());
-                v
-            }
-        };
-        let pixel = match self.spirv.get(&(ps_hash, vs_hash)) {
-            Some(v) => v.clone(),
-            None => {
-                let v = aerugo_dxbc::to_spirv(ps_code, Some(vs_code), &float).map_err(|e| e.to_string())?;
-                self.spirv.insert((ps_hash, vs_hash), v.clone());
-                v
-            }
-        };
+        translations::seen(&float, (&key.pass, key.shader, key.index));
+        let vertex = translations::get(vs_code, None, &float)?;
+        let pixel = translations::get(ps_code, Some(vs_code), &float)?;
         let mut all = bindings(&vs, Stage::Vertex);
         all.extend(bindings(&ps, Stage::Pixel));
         // Vertex inputs: each input register reads the layout element of the same semantic.
@@ -250,6 +233,55 @@ impl Programs {
             state: pass.state,
             inputs: pass.inputs.clone(),
         })
+    }
+}
+
+/// The shaders translated so far, shared by the threads: a model's reader translates its materials' ahead of the
+/// frame that first draws them.
+mod translations {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+
+    use aerugo_dxbc::FloatControls;
+
+    use super::fnv;
+
+    /// By the code's hash (a pixel shader's with its vertex shader's: variants share their shaders).
+    static SPIRV: LazyLock<Mutex<HashMap<(u64, u64), Vec<u32>>>> = LazyLock::new(Default::default);
+    /// The device's float controls, and the effect passes programs were asked for (scene pass, shader, pass).
+    static FLOAT: OnceLock<FloatControls> = OnceLock::new();
+    static PASSES: LazyLock<Mutex<HashSet<(String, usize, usize)>>> = LazyLock::new(Default::default);
+
+    pub(super) fn seen(float: &FloatControls, (pass, shader, index): (&str, usize, usize)) {
+        let _ = FLOAT.set(*float);
+        let mut passes = PASSES.lock().unwrap_or_else(PoisonError::into_inner);
+        passes.insert((pass.to_owned(), shader, index));
+    }
+
+    /// A shader's SPIR-V (a pixel shader's with its vertex shader `vertex`).
+    pub(super) fn get(code: &[u8], vertex: Option<&[u8]>, float: &FloatControls) -> Result<Vec<u32>, String> {
+        let key = (fnv(code), vertex.map_or(0, fnv));
+        if let Some(v) = SPIRV.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
+            return Ok(v.clone());
+        }
+        let v = aerugo_dxbc::to_spirv(code, vertex, float).map_err(|e| e.to_string())?;
+        SPIRV.lock().unwrap_or_else(PoisonError::into_inner).insert(key, v.clone());
+        Ok(v)
+    }
+
+    /// Translate an effect variant's shaders of the passes programs were asked for so far (any thread; one that does
+    /// not translate is reported by the program that wants it).
+    pub(super) fn ahead(effect: &aerugo_formats::effect::Effect) {
+        let Some(float) = FLOAT.get() else { return };
+        let passes = PASSES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for (kind, shader, index) in passes {
+            let pass = effect.scene_passes.iter().find(|s| s.kind == kind);
+            let pass = pass.and_then(|s| s.shaders.get(shader)).and_then(|s| s.get(index));
+            if let Some((vs, ps)) = pass.and_then(|p| p.vertex.as_ref().zip(p.fragment.as_ref())) {
+                let _ = get(vs, None, float);
+                let _ = get(ps, Some(vs), float);
+            }
+        }
     }
 }
 

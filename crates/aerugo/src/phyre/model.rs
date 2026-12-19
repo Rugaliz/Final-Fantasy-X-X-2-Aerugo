@@ -101,9 +101,17 @@ impl PreparedModel {
             if let Some((id, class)) = cluster.import(u)
                 && class == "PEffectVariant"
                 && let Some(p) = aerugo_formats::effect::effect_cluster_path(game, &id)
-                && let Err(e) = vfs.read(&p)
             {
-                log::error!("GAP: {path} imports {id}, which does not load: {e}");
+                match vfs.read(&p) {
+                    Ok(d) => {
+                        let effect =
+                            Cluster::parse(d).ok().and_then(|c| aerugo_formats::effect::read_effect(&c));
+                        if let Some(e) = effect {
+                            super::translations::ahead(&e);
+                        }
+                    }
+                    Err(e) => log::error!("GAP: {path} imports {id}, which does not load: {e}"),
+                }
             }
         }
         let mut textures: Vec<(String, Result<PreparedTexture, String>)> = Vec::new();
