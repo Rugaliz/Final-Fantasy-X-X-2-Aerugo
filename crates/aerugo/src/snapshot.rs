@@ -499,6 +499,9 @@ pub struct BodySnapshot {
     pub pose: Option<Vec<Option<[f32; 9]>>>,
     pub scale: f32,
     pub neck: Option<(usize, [f32; 16])>,
+    /// The HD model's joints kept at the model's own pose, whatever the elements do (body 0x66 in motion 0x21092:
+    /// 832760's end).
+    pub joints_at_rest: &'static [usize],
     /// Its shade, colour and alpha (at most 1).
     pub shade: f32,
     pub rgb: [f32; 3],
@@ -561,6 +564,11 @@ fn element_pose(
         [turn(rx), turn(ry), turn(rz), place(x), place(y), place(z), sx, sy, sz]
     };
     Some(joints.iter().map(|j| Some(values(j))).collect())
+}
+
+/// The HD joints a body holds at its model's own pose.
+fn joints_at_rest(st: &FieldState, model: u16) -> &'static [usize] {
+    if model == 0x66 && st.chr_globals.hd_joints_at_rest != 0 { &[0x6b, 0x6c] } else { &[] }
 }
 
 /// The element a body's neck turned this frame, with its matrix under its parent's.
@@ -635,6 +643,7 @@ impl BodiesSnapshot {
                     draw_offset: [0.0; 3],
                     pose: None,
                     neck: None,
+                    joints_at_rest: &[],
                     scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
                     shade: a.shade.value,
                     rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
@@ -665,6 +674,7 @@ impl BodiesSnapshot {
                     .or_else(|| a.player.as_ref().map(|p| p.pose())),
                 scale: motion_scale(st, id),
                 neck: neck_turn(st, id, st.chr_frames.get(w).and_then(Option::as_ref)),
+                joints_at_rest: joints_at_rest(st, id),
                 shade: a.shade.value,
                 rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
                 alpha: a.color[3].value.min(1.0),
@@ -734,6 +744,7 @@ impl BodiesSnapshot {
                     .or_else(|| Some(body.player.pose())),
                 scale: motion_scale(st, id),
                 neck: neck_turn(st, id, body.frame.as_ref()),
+                joints_at_rest: joints_at_rest(st, id),
                 shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
                     .map(|(own, set)| ch.f32(own) * ch.f32(set)),
