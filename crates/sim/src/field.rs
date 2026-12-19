@@ -3876,12 +3876,14 @@ impl Event {
         st.globals.autosave = autosave;
     }
 
-    /// A save file was loaded (648540(3)): its music is the one 0188 starts next.
+    /// A save file was loaded (648540(3)): its music is the one to start next, and the title's script starts it as it
+    /// goes on (test20 at 0024e: 0188(60), the title's own fading out), before the map change to the save's place.
     pub fn loaded(&mut self, image: &[u8]) {
         if let Some((m, (video, flag))) = autosave::loaded(image, self.state.workers.sys.al_bhed_letters) {
             self.state.sound.pending_music = m;
             self.state.set_texture_video(video, flag);
         }
+        sound::music_over(&mut self.state, 60);
     }
 
     /// The event ends: its sounds stop, and the sound driver is for the next one to take (`follow`).

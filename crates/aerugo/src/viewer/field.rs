@@ -176,7 +176,7 @@ pub struct FieldView {
     /// The engine's file table (event numbers to scripts), read at the first frame.
     file_table: Option<aerugo_sim::field::FileTable>,
     /// A save to put in place once its event is open.
-    pending_restore: Option<SaveGame>,
+    pending_restore: Option<Restore>,
     slot: u32,
     /// The original game's save folder (its `FINAL FANTASY X` folder), when it was found.
     pub original_saves: Option<std::path::PathBuf>,
@@ -359,6 +359,14 @@ fn engine_joint(v: [f32; 9]) -> aerugo_formats::motion::JointPose {
     }
 }
 
+/// The game state the next event starts with: a save file's (its music and texture video start too), or the running
+/// game's, carried through a map change.
+#[derive(Debug)]
+enum Restore {
+    Loaded(SaveGame),
+    MapChange(SaveGame),
+}
+
 /// The menu the title asks for to load a game.
 const LOAD_GAME_MENU: u32 = 0x4010_0000;
 
@@ -526,7 +534,7 @@ impl FieldView {
         v.to_title_menu = false;
         v.pending_open = None;
         v.pending_open_number = Some(i32::from(u16::from_le_bytes([save.image[0], save.image[1]])));
-        v.pending_restore = Some(save);
+        v.pending_restore = Some(Restore::Loaded(save));
         Ok(v)
     }
 
@@ -690,16 +698,20 @@ impl FieldView {
         if let Some(d) = driver {
             event.follow(d);
         }
-        if self.pending_restore.is_some() || from_title {
+        if matches!(self.pending_restore, Some(Restore::Loaded(_))) || from_title {
             event.state.motion_groups.party_pending = true;
         }
         let mut restore_position = None;
-        if let Some(save) = self.pending_restore.take() {
-            event.restore(&save);
-            // 648540(3) once the file is in: its music and texture video.
-            event.loaded(&save.image);
-            restore_position = save.position;
-            notes.push("save image restored".into());
+        match self.pending_restore.take() {
+            Some(Restore::Loaded(save)) => {
+                event.restore(&save);
+                // 648540(3) once the file is in: its music and texture video.
+                event.loaded(&save.image);
+                restore_position = save.position;
+                notes.push("save image restored".into());
+            }
+            Some(Restore::MapChange(save)) => event.restore(&save),
+            None => {}
         }
         let map_cameras = event
             .map_layers
@@ -837,7 +849,7 @@ impl FieldView {
             match save.event.clone().or_else(|| self.event_path(number)) {
                 Some(ev) => {
                     self.pending_open = Some(ev);
-                    self.pending_restore = Some(save);
+                    self.pending_restore = Some(Restore::Loaded(save));
                 }
                 None => log::error!("load: event {number} of the save is not in the game's file table"),
             }
@@ -929,7 +941,7 @@ impl FieldView {
         match save.event.clone().or_else(|| self.event_path(number)) {
             Some(ev) => {
                 self.pending_open = Some(ev);
-                self.pending_restore = Some(save);
+                self.pending_restore = Some(Restore::Loaded(save));
             }
             None => log::error!("load: event {number} of the save is not in the game's file table"),
         }
@@ -1222,7 +1234,7 @@ impl FieldView {
                     if let Some(ev) = save.event.clone() {
                         self.pending_open = Some(ev);
                     }
-                    self.pending_restore = Some(save);
+                    self.pending_restore = Some(Restore::Loaded(save));
                     "quick save loaded".to_owned()
                 }
                 Err(e) => format!("quick load failed: {e}"),
@@ -1932,7 +1944,7 @@ impl FieldView {
             // The loading screen is activated for this change (graphicActivateLoadingScreen): the original
             // fades it in only once the blocking load has run 1.5 s (LoadingScreen__update, state 0 → 1).
             self.loading_screen_due = event.state.next_loading_screen;
-            self.pending_restore = Some(save);
+            self.pending_restore = Some(Restore::MapChange(save));
         } else {
             s.notes.push(format!(
                 "jump to map {target} entrance {entrance}: {} candidate events",
@@ -2004,7 +2016,7 @@ impl FieldView {
                         if let Some(ev) = save.event.clone() {
                             self.pending_open = Some(ev);
                         }
-                        self.pending_restore = Some(save);
+                        self.pending_restore = Some(Restore::Loaded(save));
                     }
                     Err(e) => s.notes.push(format!("load failed: {e}")),
                 }

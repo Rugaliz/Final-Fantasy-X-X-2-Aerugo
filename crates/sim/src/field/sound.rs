@@ -655,6 +655,34 @@ pub fn results_end(g: &mut FieldState) {
     g.sound.fade_out(current, 0x78);
 }
 
+/// 0188(frames): the event's music fades out over the frames (below 1: stops at once), then the music kept to start next
+/// (a loaded save's) starts.
+pub(super) fn music_over(g: &mut FieldState, frames: i32) {
+    let s = &mut g.sound;
+    let m = s.music;
+    if frames < 1 {
+        s.stop(m);
+        s.free(m);
+        s.music = -1;
+        return;
+    }
+    if m >= 0 {
+        s.fade_out(m, frames);
+        s.music = -1;
+    }
+    if s.pending_music != -1 {
+        let id = s.pending_music & 0xff;
+        let volume = (s.pending_music >> 8) & 0xff;
+        g.sound.read_music(&mut g.voice, id);
+        let s = &mut g.sound;
+        s.cmd(0x1a, [id, 0, 0, 0]);
+        s.play_music(id);
+        s.set_volume(id, volume);
+        s.music = id;
+        s.pending_music = -1;
+    }
+}
+
 /// 0102(n) reads a music (its wait is done once the frame is on time); 0104(n) plays it; 0188(frames) fades the
 /// current music out over that many frames (below 1: stops it) and starts a pending one.
 pub fn register(n: &mut Natives<FieldState>) {
@@ -888,40 +916,9 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x0188,
         Native::result(|g, c| {
-            let v = c.stack.pop_int();
-            let s = &mut g.sound;
-            let m = s.music;
-            if v < 1 {
-                if (0..0x100).contains(&m) {
-                    s.cmd(0x26, [m, 0, 0, 0]);
-                    s.release(m);
-                    s.cmd(0x25, [m, 0, 0, 0]);
-                    s.release(m);
-                }
-                s.music = -1;
-                return Value::Int(v);
-            }
-            if m >= 0 {
-                if m < 0x100 {
-                    s.cmd(0x1c, [m, v, 0, 0]);
-                    s.music_volume[m as usize] = 0;
-                    s.faded_music = m;
-                    s.release(m);
-                }
-                s.music = -1;
-            }
-            if s.pending_music != -1 {
-                let id = s.pending_music & 0xff;
-                let vol = (s.pending_music >> 8) & 0xff;
-                g.sound.read_music(&mut g.voice, id);
-                let s = &mut g.sound;
-                s.cmd(0x1a, [id, 0, 0, 0]);
-                s.play_music(id);
-                s.set_volume(id, vol);
-                s.music = id;
-                s.pending_music = -1;
-            }
-            Value::Int(v)
+            let frames = c.stack.pop_int();
+            music_over(g, frames);
+            Value::Int(frames)
         }),
     );
     // 0103(m): free a music (it stops being the current one); 0166(m): play it as the current one; 016c: stop the
