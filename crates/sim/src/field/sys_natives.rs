@@ -731,16 +731,9 @@ pub(super) fn register_chr(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 5051 / 5075(worker): the body's motion clock +0x740 (0 without a body). Aerugo's motion player keeps
-    // that clock (chr_motion_start sets it to the range start, the motion update advances and loops it).
+    // 5051 / 5075(worker): the body's motion clock (0 without a body).
     fn motion_clock(g: &mut FieldState, w: usize) -> i32 {
-        if chr_of(g, w).is_none() {
-            return 0;
-        }
-        g.actors.get(w).and_then(|a| a.player.as_ref()).map_or_else(
-            || g.chrs.get(w).and_then(Option::as_ref).map_or(0, |ch| ch.i32(0x740)),
-            super::motion_engine::Player::clock,
-        )
+        chr_of(g, w).map_or(0, |ch| ch.i32(crate::chr::MOTION_CLOCK))
     }
     n.register(0x5051, Native::result(|g, c| Value::Int(motion_clock(g, c.worker))));
     n.register(
@@ -759,7 +752,7 @@ pub(super) fn register_chr(n: &mut Natives<FieldState>) {
             let i = c.stack.pop_int();
             let w = index(g, i);
             if let Some(ch) = chr_of(g, w) {
-                ch.set_u8(0x737, v as u8);
+                ch.set_u8(crate::chr::PLAY_COUNT, v as u8);
             }
             Value::Int(0)
         }),
@@ -878,16 +871,12 @@ pub(super) fn play_frames(g: &mut FieldState, w: usize, motion: i32, loops: i16,
     let Some(model) = g.actors.get(w).and_then(|a| a.model) else { return };
     let relations = g.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
     let groups = &g.motion_groups;
-    let started = g.actors[w]
-        .player
-        .as_mut()
-        .is_some_and(|p| p.play_range(groups, model, relations, motion, loops, start, end, false, false));
+    let body = g.chrs.get_mut(w).and_then(Option::as_mut);
+    let started = g.actors[w].player.as_mut().zip(body).is_some_and(|(p, ch)| {
+        p.play_range(ch, groups, model, relations, motion, loops, start, end, false, false)
+    });
     if started {
         g.actors[w].motion = Some(motion);
-        if let Some(ch) = chr_of(g, w) {
-            ch.set_u8(0x736, 1);
-            ch.set_u8(0x738, 1);
-        }
     }
 }
 
@@ -935,15 +924,12 @@ fn motion_range(g: &mut FieldState, c: &mut NativeCall, mode: u8, other: bool) {
     };
     let groups = &g.motion_groups;
     let relations = g.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
-    let started = g.actors[w].player.as_mut().is_some_and(|p| {
-        p.play_range(groups, model, relations, motion, loops as i16, start, end, table, extend)
+    let body = g.chrs.get_mut(w).and_then(Option::as_mut);
+    let started = g.actors[w].player.as_mut().zip(body).is_some_and(|(p, ch)| {
+        p.play_range(ch, groups, model, relations, motion, loops as i16, start, end, table, extend)
     });
     if started {
         g.actors[w].motion = Some(motion);
-        if let Some(ch) = chr_of(g, w) {
-            ch.set_u8(0x736, 1);
-            ch.set_u8(0x738, 1);
-        }
     }
 }
 
@@ -1337,9 +1323,8 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
                     return 0;
                 }
                 let w = (w - 1) as usize;
-                let playing = chr_of(g, w).is_some_and(|ch| ch.u8(0x736) != 0)
-                    && g.actors.get(w).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
-                if playing { 0 } else { 5 }
+                // (The body is looked at through the pointer the start took; one freed since reads as done.)
+                if chr_of(g, w).is_some_and(|ch| ch.motion_plays()) { 0 } else { 5 }
             }),
             result: None,
         },
@@ -1452,12 +1437,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     // 505d: the motion the body set last (+0x72c; 0 without a body).
     n.register(
         0x505D,
-        Native::result(|g, c| {
-            if chr_of(g, c.worker).is_none() {
-                return Value::Int(0);
-            }
-            Value::Int(g.actors.get(c.worker).and_then(|a| a.player.as_ref()).map_or(0, |p| p.motion))
-        }),
+        Native::result(|g, c| Value::Int(chr_of(g, c.worker).map_or(0, |ch| ch.i32(crate::chr::MOTION)))),
     );
     // 503f(motion) / 5048(worker, motion): set a body's motion.
     n.register(
@@ -1653,7 +1633,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             if let Some(ch) = chr_of(g, c.worker) {
-                ch.set_u16(0x750, v as u16);
+                ch.set_u16(crate::chr::MOTION_SPEED, v as u16);
             }
             Value::Int(0)
         }),
@@ -1665,7 +1645,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
             let i = c.stack.pop_int();
             let w = index(g, i);
             if let Some(ch) = chr_of(g, w) {
-                ch.set_u16(0x750, v as u16);
+                ch.set_u16(crate::chr::MOTION_SPEED, v as u16);
             }
             Value::Int(0)
         }),
@@ -1673,7 +1653,7 @@ pub(super) fn register_chr2(n: &mut Natives<FieldState>) {
     // 501f: the body's +0x736 byte is set.
     n.register(
         0x501F,
-        Native::result(|g, c| Value::Int(i32::from(chr_of(g, c.worker).is_some_and(|ch| ch.u8(0x736) != 0)))),
+        Native::result(|g, c| Value::Int(i32::from(chr_of(g, c.worker).is_some_and(|ch| ch.motion_plays())))),
     );
     // 5056(v): bit 0 of the body's flags; returns the bit before. 5058(v): every body's.
     n.register(
@@ -2896,39 +2876,25 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let i = c.stack.pop_int();
             let w = index(g, i);
-            let on = g.chrs.get(w).is_some_and(Option::is_some)
-                && g.actors.get(w).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
-            Value::Int(i32::from(on))
+            Value::Int(i32::from(chr_of(g, w).is_some_and(|ch| ch.motion_plays())))
         }),
     );
     // 504b(worker): chr_motion_stop (+0x730 = 1, +0x736 = 0, +0x728 = 0); returns 0. 505e: the body's speed
-    // (+0x154; Aerugo keeps it as the actor's engine speed), 0.0 without a body.
+    // (+0x154), 0.0 without a body.
     n.register(
         0x504B,
         Native::result(|g, c| {
             let i = c.stack.pop_int();
             let w = index(g, i);
             if let Some(ch) = chr_of(g, w) {
-                ch.set_u32(0x730, 1);
-                ch.set_u8(0x736, 0);
-                ch.set_u16(0x728, 0);
-                if let Some(p) = g.actors.get_mut(w).and_then(|a| a.player.as_mut()) {
-                    p.playing = false;
-                }
+                ch.stop_motion();
             }
             Value::Int(0)
         }),
     );
     n.register(
         0x505E,
-        Native::result(|g, c| {
-            let speed = if g.chrs.get(c.worker).is_some_and(Option::is_some) {
-                g.actors.get(c.worker).map_or(0.0, |a| a.engine_speed)
-            } else {
-                0.0
-            };
-            Value::Float(speed)
-        }),
+        Native::result(|g, c| Value::Float(chr_of(g, c.worker).map_or(0.0, |ch| ch.f32(crate::chr::SPEED)))),
     );
     // 5065(n): the event's motion file n starts reading; returns 0. 5066(n): waits
     // for it (Aerugo's reads are done at once); the result is its +0xc, which the init clears.

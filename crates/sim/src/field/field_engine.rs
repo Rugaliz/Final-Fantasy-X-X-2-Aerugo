@@ -369,9 +369,7 @@ impl EffectApi for FieldEngine<'_> {
     }
     fn chr_motion_stop(&mut self, handle: u32) {
         if let Some(c) = self.body_mut(handle) {
-            c.set_u32(0x730, 1);
-            c.set_u8(0x736, 0);
-            c.set_u16(0x728, 0);
+            c.stop_motion();
         }
     }
     fn chr_set_motion(&mut self, handle: u32, motion: u32) {
@@ -381,24 +379,16 @@ impl EffectApi for FieldEngine<'_> {
     }
     fn chr_motion_length(&self, handle: u32) -> i32 {
         let w = (handle as usize).wrapping_sub(1);
-        self.st.actors.get(w).and_then(|a| a.player.as_ref()).map_or(-1, |p| p.sequence_length())
+        let player = self.st.actors.get(w).and_then(|a| a.player.as_ref());
+        player.zip(self.body(handle)).map_or(-1, |(p, ch)| p.sequence_length(ch))
     }
     fn chr_motion_repeat(&mut self, handle: u32, n: i32) {
         if let Some(c) = self.body_mut(handle) {
-            let v = match n {
-                -1 => 0,
-                0 => 1,
-                n => n,
-            };
-            c.set_u16(0x73c, v as u16);
+            c.set_next_blend(n);
         }
     }
     fn wait_motion(&self, handle: u32) -> i32 {
-        // Ch_GetWaitMotion (+0x736). Ch_SeqFrame clears it when the sequence ends; the field's motion step
-        // writes that back onto the body.
-        let w = (handle as usize).wrapping_sub(1);
-        let playing = self.st.actors.get(w).and_then(|a| a.player.as_ref()).is_some_and(|p| p.playing);
-        self.body(handle).map_or(0, |c| i32::from(c.i8(0x736) != 0 && playing))
+        self.body(handle).map_or(0, |c| i32::from(c.i8(crate::chr::MOTION_WAIT)))
     }
     fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
         if let Some(c) = self.body_mut(handle) {
@@ -420,7 +410,7 @@ impl EffectApi for FieldEngine<'_> {
         self.st.body_element_matrix(w, i32::from(element))
     }
     fn motion_clock(&self, handle: u32) -> i32 {
-        self.body(handle).map_or(0, |c| c.i32(0x740))
+        self.body(handle).map_or(0, |c| c.i32(crate::chr::MOTION_CLOCK))
     }
     fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
         self.st.cam.set_vec(handle, side, v);
@@ -498,15 +488,7 @@ impl EffectApi for FieldEngine<'_> {
     }
     fn chr_motion_blend(&mut self, handle: u32, frames: i32) {
         if let Some(c) = self.body_mut(handle) {
-            let f = c.u32(crate::chr::FLAGS) & !0x1_0000;
-            c.set_u32(crate::chr::FLAGS, f);
-        }
-        let w = (handle as usize).wrapping_sub(1);
-        if let Some(p) = self.st.actors.get_mut(w).and_then(|a| a.player.as_mut()) {
-            p.blend = frames as i16;
-            if frames == 0 {
-                p.unblend();
-            }
+            c.set_blend(frames);
         }
     }
     fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {

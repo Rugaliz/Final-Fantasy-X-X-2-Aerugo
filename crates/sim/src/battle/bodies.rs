@@ -854,8 +854,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
     }
     let speed = b.records.get(slot).u16_at(r::MOTION_SPEED) as i16;
     if let Some(body) = b.bodies.get_mut(slot) {
-        body.player.speed = speed;
-        body.chr.set_u16(0x750, speed as u16);
+        body.chr.set_i16(crate::chr::MOTION_SPEED, speed);
     }
     let facing = super::places::battle_facing(b.records.get(slot));
     super::places::set_facing(b, slot, facing);
@@ -1093,15 +1092,6 @@ fn motion_id(data: &ModelData, set: i8, number: i32) -> Option<i32> {
     }
 }
 
-/// Ch_MotionSetHokan (82afb0): the motion's blend frames (chr +0x73a); 0 also blends every channel again
-/// (+0x820 bit 2).
-fn set_hokan(player: &mut Player, frames: u8) {
-    player.blend = i16::from(frames);
-    if frames == 0 {
-        player.unblend();
-    }
-}
-
 /// MsCalcMotionSpeed: the motion speed factor in eighths (+0x406): a part's is its owner's; a falling record's
 /// 0; under status bit 11 with no +0x5c6, 0 unless a motion runs or +0x508; 0x10 with +0x613; 4 with +0x614 in
 /// motions 0x10–0x2a; else 8. The speed is the record's own (+0x402 while +0x404 is 1) or the base × the factor;
@@ -1141,7 +1131,7 @@ pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
         if before != 0 && speed == 0 {
             body.anim_timer = Some(0);
         }
-        body.player.speed = speed as i16;
+        body.chr.set_i16(crate::chr::MOTION_SPEED, speed as i16);
         b.records.get_mut(slot).set_u16(r::MOTION_SPEED, speed);
     }
     speed
@@ -1156,11 +1146,9 @@ pub fn set_motion_now(b: &mut Battle, slot: usize, number: i32) {
     let at = b.bodies.slot_of(slot);
     let groups = &b.bodies.groups;
     let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return };
-    body.chr.set_u32(0x730, 1);
-    body.chr.set_u8(0x736, 0);
-    body.chr.set_u16(0x728, 0);
+    body.chr.stop_motion();
     if let Some(id) = motion_id(&body.data, set, translated) {
-        body.player.set_motion(groups, body.model, &body.data.relations, id);
+        body.player.set_motion(&mut body.chr, groups, body.model, &body.data.relations, id);
     }
 }
 
@@ -1188,19 +1176,19 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     let at = b.bodies.slot_of(slot);
     let groups = &b.bodies.groups;
     let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return 1 };
-    body.player.stop();
+    body.chr.stop_motion();
     if let Some(id) = motion_id(&body.data, set, translated) {
-        body.player.set_motion(groups, body.model, &body.data.relations, id);
+        body.player.set_motion(&mut body.chr, groups, body.model, &body.data.relations, id);
     }
     // Ch_MotionSetNextHokan(0) (a blended start keeps it unless +0x4ac bit 7) and Ch_MotionSetHokan with
     // MsMotionSpeedSetNormal's blend; bit 15 sets both to 0.
     if number & 0x8000 != 0 || blends {
-        body.player.next_blend = 1;
+        body.chr.set_next_blend(0);
     }
     let last = u32::from(b.records.get(slot).u8_at(r::MOTION_NUMBER));
     let blend = if number & 0x8000 == 0 { motion_blend(b, slot, translated as u32, last) } else { 0 };
     let Some(body) = b.bodies.get_mut(slot) else { return 1 };
-    set_hokan(&mut body.player, blend);
+    body.chr.set_blend(i32::from(blend));
     let rec = b.records.get_mut(slot);
     if rec.u8_at(0x405) != 0 {
         // 7aa280: the move flag and its kind (+0x404 1, +0x402 0x100).
@@ -1211,7 +1199,7 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
     rec.set_u8(r::MOTION_NUMBER, translated as u8);
     rec.set_u8(0x40a, flag);
     motion_speed(b, slot);
-    let length = b.bodies.get(slot).map_or(-1, |body| body.player.sequence_length());
+    let length = b.bodies.get(slot).map_or(-1, |body| body.player.sequence_length(&body.chr));
     log::trace!("battle: slot {slot:#x} plays motion {number:#x} ({translated:#x}): length {length}");
     if length > 0 {
         let rec = b.records.get(slot);
@@ -1261,21 +1249,21 @@ pub fn effect_motion(b: &mut Battle, slot: u8, motion: u32) -> i32 {
     let at = b.bodies.slot_of(s);
     let groups = &b.bodies.groups;
     let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return 0 };
-    body.player.stop();
+    body.chr.stop_motion();
     if let Some(id) = motion_id(&body.data, set, number as i32) {
-        body.player.set_motion(groups, body.model, &body.data.relations, id);
+        body.player.set_motion(&mut body.chr, groups, body.model, &body.data.relations, id);
     }
     if motion & 0x8000 == 0 && blends {
-        body.player.next_blend = 1;
+        body.chr.set_next_blend(0);
     }
     if motion & 0x8000 != 0 {
-        body.player.next_blend = 1;
+        body.chr.set_next_blend(0);
     }
     let last = u32::from(b.records.get(s).u8_at(r::MOTION_NUMBER));
     let blend = if motion & 0x8000 == 0 { motion_blend(b, s, number, last) } else { 0 };
     let Some(body) = b.bodies.get_mut(s) else { return 0 };
-    set_hokan(&mut body.player, blend);
-    let length = body.player.sequence_length();
+    body.chr.set_blend(i32::from(blend));
+    let length = body.player.sequence_length(&body.chr);
     let rec = b.records.get_mut(s);
     rec.set_u8(r::MOTION_NUMBER, number as u8);
     rec.set_u8(0x434, u8::from(length < 1));
@@ -1295,7 +1283,7 @@ pub fn motion_wait(b: &Battle, slot: u8) -> u32 {
         return 0;
     }
     match b.bodies.get(slot) {
-        Some(body) if body.player.playing && rec.u8_at(r::MOTION_STARTING) == 0 => 0,
+        Some(body) if body.chr.motion_plays() && rec.u8_at(r::MOTION_STARTING) == 0 => 0,
         _ => 5,
     }
 }
@@ -1628,15 +1616,9 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
     for (slot, body) in b.bodies.slots.iter_mut().enumerate() {
         let Some(body) = body else { continue };
         step_values(&mut body.chr);
-        body.player.frame(None);
-        if body.player.clear_wait {
-            body.chr.set_u8(0x736, 0);
-        }
-        if body.player.seq_halt {
-            body.chr.set_u8(0x734, 1);
-        }
+        body.player.frame(&mut body.chr, None);
         let mut events = Vec::new();
-        body.player.events(&mut events);
+        body.player.events(&mut body.chr, &mut events);
         for e in events {
             fired.push((slot, e));
         }

@@ -28,6 +28,15 @@ impl Bridge<'_> {
     }
 }
 
+impl Bridge<'_> {
+    fn chr(&self, w: usize) -> Option<&crate::chr::Chr> {
+        self.chrs.get(w)?.as_ref()
+    }
+    fn chr_mut(&mut self, w: usize) -> Option<&mut crate::chr::Chr> {
+        self.chrs.get_mut(w)?.as_mut()
+    }
+}
+
 impl Env for Bridge<'_> {
     /// 872310 → Ch_SetPos3 (82b480): the previous place too, and the triangle looked up again.
     fn chr_set_pos(&mut self, w: usize, pos: [f32; 3]) {
@@ -37,25 +46,33 @@ impl Env for Bridge<'_> {
         }
     }
     fn chr_mode(&self, w: usize) -> i8 {
-        self.actors.get(w).map_or(0, |a| a.chr_mode as i8)
+        self.chr(w).map_or(0, |ch| ch.i8(crate::chr::MOVE_MODE))
     }
     fn chr_set_speed(&mut self, w: usize, v: f32) {
-        self.actor(w).engine_speed = v;
+        if let Some(ch) = self.chr_mut(w) {
+            ch.set_f32(crate::chr::SPEED, v);
+        }
     }
     fn chr_set_rise(&mut self, w: usize, v: f32) {
-        self.actor(w).chr_rise = (f64::from(v) * 0.05) as f32;
+        if let Some(ch) = self.chr_mut(w) {
+            ch.set_f32(crate::chr::VEL + 4, (f64::from(v) * 0.05) as f32);
+        }
     }
     fn chr_set_dir(&mut self, w: usize, v: f32) {
-        self.actor(w).move_heading = v;
+        if let Some(ch) = self.chr_mut(w) {
+            ch.set_f32(crate::chr::HEADING, v);
+        }
     }
     fn chr_dir(&self, w: usize) -> f32 {
-        self.actors.get(w).map_or(0.0, |a| a.move_heading)
+        self.chr(w).map_or(0.0, |ch| ch.f32(crate::chr::HEADING))
     }
     fn chr_yaw(&self, w: usize) -> f32 {
-        self.actors.get(w).map_or(0.0, |a| a.yaw)
+        self.chr(w).map_or(0.0, |ch| ch.f32(crate::chr::FACING))
     }
     fn chr_set_yaw(&mut self, w: usize, v: f32) {
-        // The body refuses a rotation that is not a number (and faces 0).
+        if let Some(ch) = self.chr_mut(w) {
+            ch.set_facing(v);
+        }
         self.actor(w).yaw = if v.is_finite() { v } else { 0.0 };
     }
     fn camera_point(&mut self, handle: u32, v: [f32; 4]) {
@@ -102,7 +119,8 @@ impl FieldState {
             let wk = &mut self.workers.list[w];
             wk.set_u16(workers::PLACE, wk.u16(workers::PLACE) & 0xfffe);
         }
-        let body = self.actors.get(w).map(|a| (a.pos, a.chr_mode));
+        let body =
+            self.chrs.get(w).and_then(Option::as_ref).map(|ch| (ch.pos(), ch.u8(crate::chr::MOVE_MODE)));
         let wk = &mut self.workers.list[w];
         if wk.pos().is_none() {
             return;

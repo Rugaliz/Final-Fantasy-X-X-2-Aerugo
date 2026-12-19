@@ -3948,7 +3948,7 @@ pub fn register(n: &mut Natives<Battle>) {
         0x702B,
         call(|b, c| {
             let slot = usize::from(own_slot(b, c));
-            let playing = b.bodies.get(slot).is_some_and(|body| body.player.playing);
+            let playing = b.bodies.get(slot).is_some_and(|body| body.chr.motion_plays());
             Value::Int(if playing { -1 } else { 0 })
         }),
     );

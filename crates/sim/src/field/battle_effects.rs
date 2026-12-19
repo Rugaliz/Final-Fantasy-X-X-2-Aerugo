@@ -466,7 +466,7 @@ impl EffectApi for BattleEngine<'_> {
         }
         let rec = self.b.records.get(s);
         match self.b.bodies.get(s) {
-            Some(body) if rec.u16_at(r::MOTION_SPEED) != 0 && body.player.playing => 0,
+            Some(body) if rec.u16_at(r::MOTION_SPEED) != 0 && body.chr.motion_plays() => 0,
             _ => -1,
         }
     }
@@ -673,10 +673,7 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn set_chr_motion_speed(&mut self, handle: u32, v: u16) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
-            body.chr.set_u16(0x750, v);
-            gap_once(
-                "a body's +0x750 motion speed (Ch_SetMotionSpeed) is kept but not read by the motion player",
-            );
+            body.chr.set_u16(crate::chr::MOTION_SPEED, v);
         }
     }
     fn chr_effect_index(&self, handle: u32) -> u32 {

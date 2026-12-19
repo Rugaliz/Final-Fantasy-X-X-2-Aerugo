@@ -21,6 +21,11 @@
 //! round within a turn). The character's joints then move towards those values by a 1/n share of the way, n
 //! counting down from the motion's blend length (4 frames unless a script set another) to 1.
 
+use crate::chr::{
+    BLEND, BLEND_LEFT, BLENDED, Chr, EVENTS_SHOWN, FLAGS, MOTION, MOTION_CLOCK, MOTION_SHOWN, MOTION_SPEED,
+    MOTION_STEP, MOTION_STOPPED, MOTION_WAIT, NEXT_BLEND, NEXT_PLAYS, PLAY_COUNT, PLAYS_FRAMES, RANGE_RUNS,
+    RANGE_SPEED, SEQUENCE_HALTED,
+};
 use std::sync::Arc;
 
 use aerugo_formats::motion::{Channel, MotionEvent, MotionGroup};
@@ -174,12 +179,11 @@ pub enum SetMotion {
     Missing,
 }
 
-/// A character's motion player.
+/// A character's motion player: what a motion needs beside the body's record. The state the scripts, the effects and
+/// the battle read and set too (the motion, its clock, speed, blend, the motion wait …) is in the record
+/// ([`crate::chr`]) alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Player {
-    /// The motion set last.
-    pub motion: i32,
-    stop_flag: bool,
     /// The entry the sequence belongs to, and the file it came from.
     entry: Option<(Arc<MotionGroup>, usize)>,
     pub motion_file: Option<FileKey>,
@@ -195,46 +199,15 @@ pub struct Player {
     last_frame: i32,
     len: i32,
     loops: i16,
-    /// Plays for the next range (−1: the sequence's own).
-    pub loops_next: i16,
-    /// The range is still playing.
-    pub in_range: i16,
     wait: i16,
-    /// The sequence stopped (code 5; Ch_SeqFrame 8377c0: chr +0x734 = 1, whose only reference in the exe is that
-    /// write at 837840, so nothing reads it there either).
-    pub stopped: bool,
-    /// This frame Ch_SeqFrame clears the motion wait (+0x736): code 2 once the range is done, or code 3.
-    pub clear_wait: bool,
-    /// This frame the sequence returned 3, so the body’s +0x734 is set.
-    pub seq_halt: bool,
-    /// A motion is playing (what the motion waits watch).
-    pub playing: bool,
-    /// The play count codes 6 wait for (−1 until a script sets it).
-    pub plays: i8,
-    /// Frames a new motion blends over (0: none).
-    pub blend: i16,
-    /// The blend length for the next motion set (0: the default 4).
-    pub next_blend: i16,
-    /// Speed (0x100 normal).
-    pub speed: i16,
-    /// The range's own speed factor: 0x100 while it plays, 0 once its last play ends (the step multiplies the
-    /// speed by it).
-    range_speed: i16,
-    step_size: i16,
-    blend_count: i16,
-    clock: i32,
-    /// The frame the pose shows (1/256 frames).
-    pub shown: i32,
     decoded: i32,
     rate: i32,
-    blended: bool,
     /// The channels the last frame moved (the motion step sets their dirty bytes: all of them while the blend runs, then
     /// the ones with frame values); the element pass writes only those into the elements.
     pub dirty: Vec<bool>,
     /// Model joints × 9 channels: rotation X/Y/Z, translation X/Y/Z, scale X/Y/Z.
     pub channels: Vec<ChannelState>,
     streams: Vec<usize>,
-    last_event: i16,
 }
 
 /// The sequences' numbers: two bytes, the low one sign-extended into the high bits.
@@ -294,12 +267,9 @@ fn angle_approach(current: f32, target: f32, n: i32) -> f32 {
 }
 
 impl Player {
-    /// A player for a model with `joints` joints, as a new character starts: speed 0x100, nothing playing, and
-    /// the first motion set blends in one frame.
+    /// A player for a model with `joints` joints, nothing playing.
     pub fn new(joints: usize) -> Player {
         Player {
-            motion: 0,
-            stop_flag: false,
             entry: None,
             motion_file: None,
             remap: None,
@@ -310,37 +280,13 @@ impl Player {
             last_frame: 0,
             len: 0,
             loops: 0,
-            loops_next: -1,
-            in_range: 0,
             wait: 0,
-            stopped: false,
-            clear_wait: false,
-            seq_halt: false,
-            playing: false,
-            plays: 0,
-            blend: 0,
-            next_blend: 1,
-            speed: 0x100,
-            range_speed: 0,
-            step_size: 0,
-            blend_count: 0,
-            clock: 0,
-            shown: 0,
             decoded: 0,
             rate: 0,
-            blended: false,
             dirty: vec![false; joints * 9],
             channels: vec![ChannelState::default(); joints * 9],
             streams: Vec::new(),
-            last_event: 0,
         }
-    }
-
-    /// Stop the motion: it no longer plays and the next set starts it again.
-    pub fn stop(&mut self) {
-        self.stop_flag = true;
-        self.playing = false;
-        self.in_range = 0;
     }
 
     /// Set a motion: point the sequence at its entry (the sequence starts it on the next frame). `chr` is the
@@ -348,50 +294,50 @@ impl Player {
     /// character (without one it does not play).
     pub fn set_motion(
         &mut self,
+        ch: &mut Chr,
         groups: &Groups,
         chr: u16,
         relations: &[Arc<Relation>],
         id: i32,
     ) -> SetMotion {
+        let missing = |ch: &mut Chr| {
+            ch.set_u8(MOTION_WAIT, 0);
+            ch.set_i16(RANGE_RUNS, 1);
+            SetMotion::Missing
+        };
         let owner = ((id >> 16) & 0xFFFF) as u16;
         self.remap = None;
         if owner != chr {
             self.remap = relations.iter().find(|r| r.owner == owner).cloned();
             if self.remap.is_none() {
                 log::debug!("motion {id:#x} of character {owner:#x} set on {chr:#x}: no joint relation");
-                self.playing = false;
-                self.in_range = 1;
-                return SetMotion::Missing;
+                return missing(ch);
             }
         }
-        if self.motion == id && !self.stop_flag {
+        if ch.i32(MOTION) == id && ch.u32(MOTION_STOPPED) == 0 {
             return SetMotion::Same;
         }
-        self.stop_flag = false;
-        if chr & 0xF000 == 0 && ((self.motion ^ id) as u32 & 0xFFFF_0000) != 0 {
-            self.next_blend = 1;
+        ch.set_u32(MOTION_STOPPED, 0);
+        if chr & 0xF000 == 0 && ((ch.i32(MOTION) ^ id) as u32 & 0xFFFF_0000) != 0 {
+            ch.set_i16(NEXT_BLEND, 1);
         }
-        self.motion = id;
+        ch.set_i32(MOTION, id);
         let Some((file, group, entry)) = groups.find(id) else {
             log::debug!("motion {id:#x} is in no loaded group (files {:?})", groups.files());
-            self.playing = false;
-            self.in_range = 1;
-            return SetMotion::Missing;
+            return missing(ch);
         };
         self.pc = Some(Pc::Data(group.entries[entry].1 as usize));
         self.entry = Some((group, entry));
         self.motion_file = Some(file);
-        self.in_range = 0;
         self.wait = 0;
-        self.loops_next = -1;
-        self.plays = -1;
-        self.playing = true;
-        if self.next_blend == 0 {
-            self.blend = 4;
-        } else {
-            self.blend = self.next_blend;
-            self.next_blend = 0;
-        }
+        ch.set_i16(RANGE_RUNS, 0);
+        ch.set_i16(NEXT_PLAYS, -1);
+        ch.set_u8(PLAY_COUNT, 0xff);
+        ch.set_u8(PLAYS_FRAMES, 0);
+        ch.set_u8(MOTION_WAIT, 1);
+        let next = ch.i16(NEXT_BLEND);
+        ch.set_i16(BLEND, if next == 0 { 4 } else { next });
+        ch.set_i16(NEXT_BLEND, 0);
         SetMotion::Set
     }
 
@@ -423,6 +369,7 @@ impl Player {
     #[allow(clippy::too_many_arguments)]
     pub fn play_range(
         &mut self,
+        ch: &mut Chr,
         groups: &Groups,
         chr: u16,
         relations: &[Arc<Relation>],
@@ -433,8 +380,8 @@ impl Player {
         table: bool,
         extend: bool,
     ) -> bool {
-        self.stop();
-        if self.set_motion(groups, chr, relations, id) != SetMotion::Set {
+        ch.stop_motion();
+        if self.set_motion(ch, groups, chr, relations, id) != SetMotion::Set {
             return false;
         }
         let Some(record) = self.first_record() else { return false };
@@ -461,14 +408,23 @@ impl Player {
         if extend && loops != 1 && end > 0 {
             end += 1;
         }
-        self.start_range(&group, record, loops, start << 8, end << 8);
-        self.playing = true;
+        self.start_range(ch, &group, record, loops, start << 8, end << 8);
+        ch.set_u8(MOTION_WAIT, 1);
+        ch.set_u8(PLAYS_FRAMES, 1);
         self.pc = Some(Pc::Range(0));
         true
     }
 
     /// Start a frame range (1/256 frames; a negative end is the motion's end).
-    fn start_range(&mut self, group: &Arc<MotionGroup>, record: usize, loops: i16, start: i32, end: i32) {
+    fn start_range(
+        &mut self,
+        ch: &mut Chr,
+        group: &Arc<MotionGroup>,
+        record: usize,
+        loops: i16,
+        start: i32,
+        end: i32,
+    ) {
         self.rate = 0x1E00;
         self.setup(group, record);
         self.start = start;
@@ -476,13 +432,15 @@ impl Player {
         let end = if end < 0 { frames << 8 } else { end };
         self.len = end - start;
         self.last_frame = end - 1;
-        self.loops = if self.loops_next == -1 { loops } else { self.loops_next };
-        self.loops_next = -1;
-        self.range_speed = 0x100;
-        self.clock = self.start;
-        self.blend_count = if self.blend == 0 { 1 } else { self.blend };
-        self.blended = false;
-        self.in_range = 1;
+        let given = ch.i16(NEXT_PLAYS);
+        self.loops = if given == -1 { loops } else { given };
+        ch.set_i16(NEXT_PLAYS, -1);
+        ch.set_i16(RANGE_SPEED, 0x100);
+        ch.set_i32(MOTION_CLOCK, self.start);
+        let blend = ch.i16(BLEND);
+        ch.set_i16(BLEND_LEFT, if blend == 0 { 1 } else { blend });
+        ch.set_flag(BLENDED, false);
+        ch.set_i16(RANGE_RUNS, 1);
     }
 
     /// Take a motion record: its rate and events, each channel's kind (values for still ones), the frame decoder
@@ -545,7 +503,7 @@ impl Player {
     }
 
     /// One frame of the sequence.
-    fn run_sequence(&mut self) -> i32 {
+    fn run_sequence(&mut self, ch: &mut Chr) -> i32 {
         let (data, at, range) = match (&self.pc, &self.entry) {
             (Some(Pc::Range(at)), _) => (Arc::<[u8]>::from(&RANGE_SEQUENCE[..]), *at, true),
             (Some(Pc::Data(at)), Some((g, _))) => (g.data.clone(), *at, false),
@@ -566,12 +524,12 @@ impl Player {
                 if to != 1 && loops != 1 {
                     end += 1;
                 }
-                self.start_range(&group, record.max(0) as usize, loops, start << 8, end << 8);
+                self.start_range(ch, &group, record.max(0) as usize, loops, start << 8, end << 8);
                 set_pc(self, at + 9);
                 0
             }
             2 => {
-                if self.in_range == 0 {
+                if ch.i16(RANGE_RUNS) == 0 {
                     set_pc(self, at + 1);
                     0
                 } else {
@@ -601,7 +559,7 @@ impl Player {
             }
             5 => 3,
             6 => {
-                if seq_value(&data, at + 1) <= i16::from(self.plays) {
+                if seq_value(&data, at + 1) <= i16::from(ch.i8(PLAY_COUNT)) {
                     set_pc(self, at + 3);
                     0
                 } else {
@@ -609,83 +567,80 @@ impl Player {
                 }
             }
             _ => {
-                log::warn!("motion {:#x}: unknown sequence code at {at:#x}", self.motion);
+                log::warn!("motion {:#x}: unknown sequence code at {at:#x}", ch.i32(MOTION));
                 -1
             }
         }
     }
 
     /// The sequence for this frame: run it to its wait, then keep the range going.
-    fn sequence_frame(&mut self) {
+    fn sequence_frame(&mut self, ch: &mut Chr) {
         let mut r = 0;
         for _ in 0..256 {
-            r = self.run_sequence();
+            r = self.run_sequence(ch);
             if r != 0 {
                 break;
             }
         }
         match r {
             1 => {
-                self.range_frame();
+                self.range_frame(ch);
             }
-            // Code 2: the range steps, and a finished range clears the motion wait (+0x728 == 0 → +0x736 = 0).
+            // The sequence is over: the motion wait ends with its range.
             2 => {
-                self.range_frame();
-                if self.in_range == 0 {
-                    self.playing = false;
-                    self.clear_wait = true;
+                self.range_frame(ch);
+                if ch.i16(RANGE_RUNS) == 0 {
+                    ch.set_u8(MOTION_WAIT, 0);
                 }
             }
-            // Code 3: stopped, the wait cleared, +0x734 set.
+            // The sequence stops here (nothing in the original reads the halted byte).
             3 => {
-                self.stopped = true;
-                self.playing = false;
-                self.clear_wait = true;
-                self.seq_halt = true;
+                ch.set_u8(SEQUENCE_HALTED, 1);
+                ch.set_u8(MOTION_WAIT, 0);
             }
             _ => {}
         }
     }
 
     /// Loop the clock within the range, or end the range on its last play.
-    fn range_frame(&mut self) -> i32 {
-        if self.clock < 0 {
-            self.clock = 0;
-        }
+    fn range_frame(&mut self, ch: &mut Chr) -> i32 {
+        let mut clock = ch.i32(MOTION_CLOCK).max(0);
+        ch.set_i32(MOTION_CLOCK, clock);
         let last_frame = self.last_frame;
-        if ((last_frame + 1) & !0xFF) < ((i32::from(self.step_size) + 0x1FF + self.clock) & !0xFF)
+        if ((last_frame + 1) & !0xFF) < ((i32::from(ch.i16(MOTION_STEP)) + 0x1FF + clock) & !0xFF)
             && self.loops == 1
         {
-            self.clock = last_frame & !0xFF;
-            self.in_range = 0;
+            ch.set_i32(MOTION_CLOCK, last_frame & !0xFF);
+            ch.set_i16(RANGE_RUNS, 0);
             return 1;
         }
         loop {
-            if self.clock <= last_frame {
+            if clock <= last_frame {
                 return 0;
             }
             if self.loops == 0 {
                 if self.len == 0 {
-                    self.clock = self.start;
+                    ch.set_i32(MOTION_CLOCK, self.start);
                     return 1;
                 }
             } else {
                 self.loops -= 1;
                 if self.loops == 0 {
-                    self.clock = last_frame & !0xFF;
-                    self.in_range = 0;
-                    self.range_speed = 0;
+                    ch.set_i32(MOTION_CLOCK, last_frame & !0xFF);
+                    ch.set_i16(RANGE_RUNS, 0);
+                    ch.set_i16(RANGE_SPEED, 0);
                     return 1;
                 }
             }
-            self.clock -= self.len;
+            clock -= self.len;
+            ch.set_i32(MOTION_CLOCK, clock);
         }
     }
 
     /// The channel targets at the clock: decoded up to the next frame, interpolated by the fraction.
-    fn interpolate(&mut self) {
-        let clock = self.clock;
-        self.shown = clock;
+    fn interpolate(&mut self, ch: &mut Chr) {
+        let clock = ch.i32(MOTION_CLOCK);
+        ch.set_i32(MOTION_SHOWN, clock);
         let mut want = (clock + 0x1FF) >> 8;
         let last = (self.last_frame + 1) >> 8;
         if last < want {
@@ -720,8 +675,8 @@ impl Player {
 
     /// Move the joints a 1/n share of the way to the targets (all channels while a blend runs, then only those
     /// with frame values).
-    fn blend_to_targets(&mut self, n: i16) {
-        let n = i32::from(n.max(1));
+    fn blend_to_targets(&mut self, ch: &mut Chr) {
+        let n = i32::from(ch.i16(BLEND_LEFT).max(1));
         let towards = |c: &mut ChannelState| {
             if c.rotation {
                 c.current = angle_approach(c.current, c.target, n);
@@ -731,14 +686,14 @@ impl Player {
             }
         };
         self.dirty.resize(self.channels.len(), false);
-        if !self.blended {
+        if ch.u32(FLAGS) & 1 << BLENDED == 0 {
             for (i, c) in self.channels.iter_mut().enumerate() {
                 c.rotation = i % 9 < 3;
                 towards(c);
             }
             self.dirty.iter_mut().for_each(|d| *d = true);
             if n == 1 {
-                self.blended = true;
+                ch.set_flag(BLENDED, true);
             }
         } else {
             for &i in &self.streams {
@@ -752,44 +707,37 @@ impl Player {
 
     /// One frame: the sequence, the pose at the clock, then the clock moves on. `alt_clock` is the frame-time
     /// scale (0x100 normal) when the alternative clock (native 4022) is on.
-    /// The motion clock (the body's +0x740: 1/256 frames, from the range start).
-    pub fn clock(&self) -> i32 {
-        self.clock
-    }
-
-    pub fn frame(&mut self, alt_clock: Option<i32>) {
+    pub fn frame(&mut self, ch: &mut Chr, alt_clock: Option<i32>) {
         self.dirty.iter_mut().for_each(|d| *d = false);
-        self.clear_wait = false;
-        self.seq_halt = false;
         if self.pc.is_none() {
             return;
         }
-        let mut step = ((i32::from(self.range_speed) * i32::from(self.speed)) >> 8) * self.rate / 0x1E00;
+        let speed = i32::from(ch.i16(RANGE_SPEED)) * i32::from(ch.i16(MOTION_SPEED));
+        let mut step = (speed >> 8) * self.rate / 0x1E00;
         if let Some(scale) = alt_clock {
             step = ((step as u32).wrapping_mul(scale as u32) >> 8) as i32;
         }
-        self.step_size = step as i16;
-        self.sequence_frame();
-        self.interpolate();
-        self.blend_to_targets(self.blend_count);
-        if self.blend_count > 1 {
-            self.blend_count -= 1;
-            if self.blend_count < 1 {
-                self.blend_count = 1;
-            }
+        ch.set_i16(MOTION_STEP, step as i16);
+        self.sequence_frame(ch);
+        self.interpolate(ch);
+        self.blend_to_targets(ch);
+        let left = ch.i16(BLEND_LEFT);
+        if left > 1 {
+            ch.set_i16(BLEND_LEFT, left - 1);
         }
-        self.clock = self.clock.wrapping_add(step);
+        ch.set_i32(MOTION_CLOCK, ch.i32(MOTION_CLOCK).wrapping_add(step));
     }
 
     /// The motion's events the shown frame reached since the last call.
-    pub fn events(&mut self, out: &mut Vec<MotionEvent>) {
+    pub fn events(&self, ch: &mut Chr, out: &mut Vec<MotionEvent>) {
         let Some((group, record)) = &self.record else { return };
         let Some(m) = group.motions.get(*record) else { return };
         if m.events.is_empty() {
             return;
         }
-        let frame = self.shown >> 8;
-        let last = i32::from(self.last_event);
+        let shown = ch.i32(MOTION_SHOWN);
+        let frame = shown >> 8;
+        let last = i32::from(ch.i16(EVENTS_SHOWN));
         if last < frame {
             for e in &m.events {
                 if last < i32::from(e.end) && i32::from(e.start) <= frame {
@@ -797,29 +745,29 @@ impl Player {
                 }
             }
         }
-        self.last_event = ((self.shown as u32) >> 8) as i16;
+        ch.set_i16(EVENTS_SHOWN, ((shown as u32) >> 8) as i16);
     }
 
     /// The player's state in the oracle's log form (for comparisons).
-    pub fn trace(&self) -> String {
+    pub fn trace(&self, ch: &Chr) -> String {
         let j1: Vec<String> =
             (0..9).map(|k| format!("{:.4}", self.channels.get(9 + k).map_or(0.0, |c| c.current))).collect();
         format!(
             "m{:x} r{:x}/{:x}/{:x} l{} in{} p{} n{} b{} v{:x}/{:x} st{:x} a{:x} s{:x} rate{:x} j1[{}]",
-            self.motion,
+            ch.i32(MOTION),
             self.start,
             self.last_frame,
             self.len,
             self.loops,
-            self.in_range,
-            u8::from(self.playing),
-            self.plays,
-            self.blend_count,
-            self.speed,
-            self.range_speed,
-            self.step_size,
-            self.clock,
-            self.shown,
+            ch.i16(RANGE_RUNS),
+            u8::from(ch.motion_plays()),
+            ch.i8(PLAY_COUNT),
+            ch.i16(BLEND_LEFT),
+            ch.i16(MOTION_SPEED),
+            ch.i16(RANGE_SPEED),
+            ch.i16(MOTION_STEP),
+            ch.i32(MOTION_CLOCK),
+            ch.i32(MOTION_SHOWN),
             self.rate,
             j1.join(",")
         )
@@ -828,7 +776,7 @@ impl Player {
     /// The frames the sequence has left from where it is: each play of a range adds its length times its
     /// plays, each wait its frames; −1 without a sequence, for a range record that is not there or plays 0
     /// times, or an unknown code.
-    pub fn sequence_length(&self) -> i32 {
+    pub fn sequence_length(&self, ch: &Chr) -> i32 {
         let (data, mut at) = match (&self.pc, &self.entry) {
             (Some(Pc::Range(at)), _) => (Arc::<[u8]>::from(&RANGE_SEQUENCE[..]), *at),
             (Some(Pc::Data(at)), Some((g, _))) => (g.data.clone(), *at),
@@ -872,7 +820,7 @@ impl Player {
                         .max(0) as usize;
                 }
                 _ => {
-                    log::warn!("motion {:#x}: unknown sequence code at {at:#x}", self.motion);
+                    log::warn!("motion {:#x}: unknown sequence code at {at:#x}", ch.i32(MOTION));
                     return -1;
                 }
             }
@@ -906,11 +854,6 @@ impl Player {
     /// The joint relation the motion plays through (the character's +0x758), if any.
     pub fn relation(&self) -> Option<&Relation> {
         self.remap.as_deref()
-    }
-
-    /// Blend all channels again from the next frame (a script set the blend length).
-    pub fn unblend(&mut self) {
-        self.blended = false;
     }
 
     /// The pose: for each model joint a motion has set, its nine current values (rotation X/Y/Z in turns,
@@ -973,10 +916,11 @@ mod tests {
         let mut p = Player::new(1);
         p.entry = Some((g, 0));
         p.pc = Some(Pc::Data(0));
-        p.playing = true;
-        p.in_range = 1;
-        p.frame(None);
-        assert!(p.clear_wait && p.seq_halt && p.stopped && !p.playing);
+        let mut ch = Chr::allocate(1, Default::default());
+        ch.set_u8(MOTION_WAIT, 1);
+        ch.set_i16(RANGE_RUNS, 1);
+        p.frame(&mut ch, None);
+        assert_eq!((ch.u8(SEQUENCE_HALTED), ch.u8(MOTION_WAIT)), (1, 0));
         let g = std::sync::Arc::new(MotionGroup {
             chr_id: 0,
             entries: vec![(0, 0)],
@@ -989,10 +933,10 @@ mod tests {
         let mut p = Player::new(1);
         p.entry = Some((g, 0));
         p.pc = Some(Pc::Data(0));
-        p.playing = true;
-        p.in_range = 0;
-        p.frame(None);
-        assert!(p.clear_wait && !p.seq_halt && !p.playing);
+        let mut ch = Chr::allocate(1, Default::default());
+        ch.set_u8(MOTION_WAIT, 1);
+        p.frame(&mut ch, None);
+        assert_eq!((ch.u8(SEQUENCE_HALTED), ch.u8(MOTION_WAIT)), (0, 0));
     }
 
     /// Tidus's idle (resident0): the clock runs at the motion's rate, loops for ever, and the blend reaches the
@@ -1009,17 +953,18 @@ mod tests {
         let mut groups = Groups::default();
         groups.add((0, 0, 1), MotionGroup::parse_all(&d).unwrap());
         let mut p = Player::new(136);
-        assert_eq!(p.set_motion(&groups, 1, &[], 0x11040), SetMotion::Set);
-        assert_eq!(p.set_motion(&groups, 1, &[], 0x11040), SetMotion::Same);
+        let mut ch = Chr::allocate(1, Default::default());
+        assert_eq!(p.set_motion(&mut ch, &groups, 1, &[], 0x11040), SetMotion::Set);
+        assert_eq!(p.set_motion(&mut ch, &groups, 1, &[], 0x11040), SetMotion::Same);
         for _ in 0..8 {
-            p.frame(None);
+            p.frame(&mut ch, None);
         }
-        assert!(p.playing && p.in_range == 1 && p.loops == 0);
+        assert!(ch.motion_plays() && ch.i16(RANGE_RUNS) == 1 && p.loops == 0);
         assert_eq!(p.rate, 0x1E00);
         // Eight frames: the first one's step is taken before its sequence starts the motion (no rate yet), so
         // the clock showed 6.0 last.
-        assert_eq!(p.shown, 6 << 8);
-        assert!(p.blended);
+        assert_eq!(ch.i32(MOTION_SHOWN), 6 << 8);
+        assert!(ch.u32(FLAGS) & 1 << BLENDED != 0);
         for &i in &p.streams {
             let c = p.channels[i];
             if c.rotation {
@@ -1030,11 +975,11 @@ mod tests {
                 assert_eq!(c.current.to_bits(), c.target.to_bits(), "channel {i}");
             }
         }
-        assert!(!p.clear_wait, "a looping motion does not clear the wait");
+        assert!(ch.motion_plays(), "a looping motion does not clear the wait");
         let frames = i32::from(p.record.as_ref().map(|(g, r)| g.motions[*r].frames).unwrap());
         for _ in 0..frames * 2 {
-            p.frame(None);
+            p.frame(&mut ch, None);
         }
-        assert!(p.shown >> 8 < frames, "loops within the motion");
+        assert!(ch.i32(MOTION_SHOWN) >> 8 < frames, "loops within the motion");
     }
 }

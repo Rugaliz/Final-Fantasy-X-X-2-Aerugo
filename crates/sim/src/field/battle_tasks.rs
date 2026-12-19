@@ -238,7 +238,6 @@ impl FieldState {
             let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) else { continue };
             if !stays {
                 ch.set_f32(crate::chr::SPEED, 0.0);
-                self.actors[w].engine_speed = 0.0;
             }
             for (group, bit) in [(0u16, 0x2000u16), (2, 0x4000)] {
                 if self.motion_groups.has((0, group, model)) {
@@ -354,8 +353,8 @@ impl FieldState {
             a.player = Some(from.player.clone());
             a.parts_hidden = from.part_hidden.clone();
             a.pos = ch.pos();
-            (a.yaw, a.move_heading) = (ch.f32(crate::chr::FACING), ch.f32(crate::chr::HEADING));
-            a.engine_speed = 0.0;
+            a.yaw = ch.f32(crate::chr::FACING);
+            ch.set_f32(crate::chr::SPEED, 0.0);
             self.chrs[w] = Some(ch);
             if hidden {
                 let wk = &mut self.workers.list[w];
@@ -631,7 +630,7 @@ impl FieldState {
             self.workers.sys.body_slots[usize::from(slot)] = i32::from(self.workers.list[w].id());
         }
         let a = self.actor(w);
-        (a.pos, a.yaw, a.move_heading) = (pos, yaw, dir);
+        (a.pos, a.yaw) = (pos, yaw);
         map_fx::stick_again(self, w);
         let holds = self.workers.list[w].u16(0xb14) & 1 != 0;
         let keep_parts = self.workers.sys.keep_parts_after_battle != 0;
@@ -685,10 +684,6 @@ impl FieldState {
             // (What the record's fields are here.)
             a.visible = ch.u8(0x180) & 1 == 0;
             a.draw_offset = kept.draw_offset;
-            a.motion_slots = kept.motion_slots;
-            a.run_threshold = kept.run_threshold;
-            a.chr_mode = kept.chr_mode;
-            a.chr_rise = 0.0;
             a.pitch = kept.pitch;
             a.shade = kept.shade;
             a.color = kept.color;
@@ -725,12 +720,7 @@ impl FieldState {
         // (MagicFile_GetMagicId: the event effect's file while one is loaded. Those of sins07 keep the motions.)
         let magic = if self.effects.state != 0 { self.effects.id } else { -1 };
         if flags & place::KEEPS_MOTION == 0 && !(0x26e..=0x275).contains(&magic) {
-            ch.set_u32(0x730, 1);
-            ch.set_u8(0x736, 0);
-            ch.set_u16(0x728, 0);
-            if let Some(p) = &mut self.actors[w].player {
-                p.stop();
-            }
+            ch.stop_motion();
         }
         self.chrs[w] = Some(ch);
     }

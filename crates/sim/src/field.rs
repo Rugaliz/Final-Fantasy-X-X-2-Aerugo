@@ -282,7 +282,8 @@ fn tilt_step(a: f32, target: f32, speed: f32) -> f32 {
 pub struct Actor {
     /// Model id (`type << 12 | number`): 0 party, 1 monster, 2 npc, 3 summon, 4 weapon, 5 object.
     pub model: Option<u16>,
-    /// Position in the map's space (Y points down).
+    /// Position in the map's space (Y points down) and the facing: a bound body's as its record had them after the last
+    /// step (the record is what moves), else the worker's own.
     pub pos: [f32; 3],
     /// Added to the position where the model is drawn (native 5016; the character's +0x6c).
     pub draw_offset: [f32; 3],
@@ -299,8 +300,6 @@ pub struct Actor {
     pub flags: u32,
     /// The origin matrix an effect gives the body (Ch_SetOrgMatrix, chr +0x10c): it is drawn by that matrix.
     pub org: Option<crate::chr::elements::Mat>,
-    /// The heading a move goes along (scripts set and read it).
-    pub move_heading: f32,
     /// The map display object this worker is bound to (0197), which its 0198/0199 keyframe requests act for.
     pub display_object: Option<u16>,
     /// What the worker is bound to (the original's worker +0xaa and +0xa8): 0 nothing, 1 a character model
@@ -318,17 +317,6 @@ pub struct Actor {
     pub hsv_scale: Option<[f32; 4]>,
     /// Named mesh parameters an effect wrote (0xd64: bone name, x, y, z, scale).
     pub bone_params: Vec<(String, [f32; 4])>,
-    /// The character engine's motion slots (5025): 0 standing, 1 walking, 2 running, 16–19 in water; a value
-    /// under 0x1000 picks from the model's own list, others are motion ids.
-    pub motion_slots: [i32; 20],
-    /// Above this speed a moving character runs (5028; 18 by default).
-    pub run_threshold: f32,
-    /// The speed the character engine moves the body at this tick (the player's push or the running move's).
-    pub engine_speed: f32,
-    /// The character engine's mode (5013): 0 on the ground, 2 in water.
-    pub chr_mode: u8,
-    /// The body's rise this tick (the engine's vertical step, ×0.05).
-    pub chr_rise: f32,
     /// The body's parts hidden by script (5054), by part number.
     pub parts_hidden: Vec<bool>,
     /// The character's face animation player (for the model it was made for) and the remaster's face layer stack.
@@ -346,12 +334,6 @@ pub struct Actor {
     pub color: [Eased; 4],
 }
 
-/// The motion slots a character starts with (a new character: 0, 1, 2 for standing, walking, running and the
-/// defaults 0, 1, 2, 3 for slots 16–19; the rest start at 0).
-const DEFAULT_MOTION_SLOTS: [i32; 20] = [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3];
-/// The value a slot set to −1 takes (by slot).
-const MOTION_SLOT_DEFAULTS: [i32; 20] = [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3];
-const DEFAULT_RUN_THRESHOLD: f32 = 18.0;
 /// The water level an event starts with.
 const WATER_LEVEL_AT_START: f32 = 1_000_000.0;
 
@@ -396,7 +378,6 @@ impl Default for Actor {
             character: None,
             flags: 0,
             org: None,
-            move_heading: 0.0,
             display_object: None,
             bind_kind: 0,
             bind_id: 0,
@@ -405,11 +386,6 @@ impl Default for Actor {
             hsv_scale: None,
             bone_params: Vec::new(),
             player: None,
-            motion_slots: DEFAULT_MOTION_SLOTS,
-            run_threshold: DEFAULT_RUN_THRESHOLD,
-            engine_speed: 0.0,
-            chr_mode: 0,
-            chr_rise: 0.0,
             parts_hidden: Vec::new(),
             face: None,
             face_layers: Vec::new(),
@@ -1467,8 +1443,6 @@ pub struct FieldState {
     pub kinds: Vec<u8>,
     /// The event's entrance records (the save image says which one the party arrived by).
     pub entrances: Vec<aerugo_formats::script::Entrance>,
-    /// The player's step for next tick (from this tick's push), on the ground plane, and the speed behind it.
-    player_step: Option<([f32; 2], f32)>,
 }
 
 impl FieldState {
@@ -1710,65 +1684,19 @@ impl FieldState {
             self.hidden_map_groups &= !0x100;
         }
         self.hidden_map_groups |= 1 << 3;
-        // The character engine's step of each body: the velocity this frame (from the speed its worker's engine
-        // handed over, along the heading of travel: speed · 0.05 · 30 · the frame time; the player's from last
-        // tick's push unless a script move runs on it), then the body step: a body that follows the ground
-        // (flag 0x80 of +0x194 clear) takes the ground step on the walk mesh and its rise, else it moves by the
-        // whole velocity; the velocity is cleared. A walking body (height mode 0) stays above its ground height.
-        let player_push = self.player_step.take();
+        // Ch_Anim (832e10): each body in use and shown picks its own motion, turns towards its heading and gets its
+        // velocity along it from its speed.
+        self.engine_motions();
+        for i in 0..self.chrs.len() {
+            let Some(ch) = self.chrs[i].as_mut().filter(|ch| crate::chr::steps(ch)) else { continue };
+            crate::chr::start_step(ch, FRAME_TIME);
+        }
         let event = self.scene.unwrap_or(0);
         let mut remap = [0u32; 64];
         for (k, v) in self.engine.id_vars.iter().take(64).enumerate() {
             remap[k] = *v as u32;
         }
-        let players: Vec<bool> = (0..self.actors.len()).map(|i| Some(i) == self.controlled).collect();
-        for i in 0..self.actors.len() {
-            if self.actors[i].model.is_none() {
-                continue;
-            }
-            let scripted = self.workers.list.get(i).is_some_and(|wk| {
-                let m = wk.move_of(i32::from(wk.level()));
-                wk.u16(m + crate::workers::mv::MODE) & 0x7f != 0
-            });
-            let is_player = Some(i) == self.controlled;
-            let a = &mut self.actors[i];
-            let (vx, vz, speed) = if is_player && !scripted {
-                match player_push {
-                    Some(([dx, dz], speed)) => {
-                        a.yaw = dz.atan2(dx);
-                        (dx, dz, speed)
-                    }
-                    None => (0.0, 0.0, 0.0),
-                }
-            } else if a.engine_speed == 0.0 {
-                (0.0, 0.0, 0.0)
-            } else {
-                let v = (f64::from(a.engine_speed) * 0.05 * 30.0 * f64::from(FRAME_TIME)) as f32;
-                let h = f64::from(a.move_heading);
-                ((h.cos() as f32) * v, (h.sin() as f32) * v, a.engine_speed)
-            };
-            let rise = if is_player && !scripted { 0.0 } else { a.chr_rise };
-            let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) else {
-                a.pos[0] += vx;
-                a.pos[1] += rise;
-                a.pos[2] += vz;
-                continue;
-            };
-            ch.set_pos_keep_previous(a.pos);
-            // Where it was before this frame's step.
-            for k in 0..4u32 {
-                let v = ch.u32(crate::chr::POS + k * 4);
-                ch.set_u32(crate::chr::PREV + k * 4, v);
-            }
-            // The body record takes what the actor holds for it: speed (+0x154; the player's from its push,
-            // Sg_ControlPlayer), facing (+0x158, Ch_SetRot), heading of travel (+0x168, Ch_SetDirF).
-            ch.set_f32(crate::chr::SPEED, speed);
-            ch.set_f32(crate::chr::FACING, a.yaw);
-            ch.set_f32(crate::chr::HEADING, a.move_heading);
-            ch.set_f32(0x4c, vx);
-            ch.set_f32(0x50, rise);
-            ch.set_f32(0x54, vz);
-        }
+        let players: Vec<bool> = (0..self.chrs.len()).map(|i| Some(i) == self.controlled).collect();
         // The body step and the collision push over the worker bodies.
         let walk_mesh = self.walk_mesh.take();
         self.bump_signals = body_pass(&mut self.chrs, walk_mesh.as_ref(), event, &players, &remap);
@@ -1784,7 +1712,7 @@ impl FieldState {
             if self.actors[i].model.is_none() {
                 continue;
             }
-            if ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0) {
+            if crate::chr::steps(ch) {
                 crate::chr::height_step(ch, level, top);
                 // The moving draw values (transparency, shade, …), as for every body (833281).
                 crate::battle::bodies::step_values(ch);
@@ -1792,42 +1720,14 @@ impl FieldState {
                 // frame's collision pass bumps what it walks into.
                 ch.set_flag(9, Some(i) == self.controlled);
             }
-            self.actors[i].pos = ch.pos();
+            (self.actors[i].pos, self.actors[i].yaw) = (ch.pos(), ch.f32(crate::chr::FACING));
         }
-        let mut player_speed = 0.0;
-        // This tick's input makes the player's next push (only while the player has control).
-        if let Some(p) = self.player.filter(|&p| p < self.actors.len()) {
-            // The water speed while the character engine is in water (mode 2, as the player control reads it).
-            let in_water = self.actors[p].chr_mode == 2;
-            // Sg_ControlPlayer: direction bits (the d-pad) drive the walk; the analog stick only with none held.
-            let stick = crate::control::walk_stick(self.input.held, self.input.stick);
-            let push = self.control.tick(stick, self.input.walk, in_water);
-            player_speed = push.filter(|_| self.user_control).map_or(0.0, |p| p.speed);
-            // The heading: the player control's camera heading kept while the stick holds its direction.
-            // The camera heading of the current camera record.
-            let cam = self.cam.heading();
-            let vector = self.control.vector;
-            let heading = self.sg.frame(cam, self.user_control, self.control.pushing(), vector, self.map_id);
-            if let (Some(push), Some(h)) = (push.filter(|_| self.user_control), heading) {
-                self.player_step = Some(([h.cos() * push.step, h.sin() * push.step], push.speed));
-            }
-        }
-        self.engine_motions(player_speed);
-        // The motion players (after the engine's picks), then the face players, then the motions' events.
+        // The motion players, then the face players, then the motions' events.
         let alt = self.alt_clock.then_some(0x100);
         for i in 0..self.actors.len() {
-            let (clear, halt) = {
-                let Some(p) = &mut self.actors[i].player else { continue };
-                p.frame(alt);
-                (p.clear_wait, p.seq_halt)
-            };
+            let Some(p) = &mut self.actors[i].player else { continue };
             if let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) {
-                if clear {
-                    ch.set_u8(0x736, 0);
-                }
-                if halt {
-                    ch.set_u8(0x734, 1);
-                }
+                p.frame(ch, alt);
             }
         }
         self.chr_elements();
@@ -1835,9 +1735,9 @@ impl FieldState {
         // AERUGO_MOTION_TRACE: each character's motion player state, in the oracle's log form, every tick.
         if std::env::var_os("AERUGO_MOTION_TRACE").is_some() {
             let mut out = Vec::new();
-            for a in &self.actors {
-                if let (Some(m), Some(p)) = (a.model, &a.player) {
-                    out.push(format!("c{m:x} {}", p.trace()));
+            for (a, ch) in self.actors.iter().zip(&self.chrs) {
+                if let (Some(m), Some(p), Some(ch)) = (a.model, &a.player, ch) {
+                    out.push(format!("c{m:x} {}", p.trace(ch)));
                 }
             }
             if !out.is_empty() {
@@ -2012,8 +1912,9 @@ impl FieldState {
         let mut events = Vec::new();
         for w in 0..self.actors.len() {
             events.clear();
-            let Some(p) = &mut self.actors[w].player else { continue };
-            p.events(&mut events);
+            let Some(p) = &self.actors[w].player else { continue };
+            let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) else { continue };
+            p.events(ch, &mut events);
             for e in &events {
                 if e.kind == 3 && e.id >> 8 == 4 {
                     self.set_face_pattern(w, i32::from(e.id & 0xFF));
@@ -2205,22 +2106,9 @@ impl FieldState {
         let groups = &self.motion_groups;
         let relations = self.model_relations.get(&model).map_or(&[][..], Vec::as_slice);
         let a = self.actors.get_mut(w)?;
-        let r = a.player.as_mut()?.set_motion(groups, model, relations, id);
+        let ch = self.chrs.get_mut(w)?.as_mut()?;
+        let r = a.player.as_mut()?.set_motion(ch, groups, model, relations, id);
         a.motion = Some(id);
-        // 837ac0's marks on the body: a motion found and set waits for the motion waits (+0x736 = 1) and plays
-        // as many times as its data says (+0x737 = 0xff, +0x738 = 0); one not found leaves +0x736 clear (the same
-        // motion again changes nothing).
-        if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
-            match r {
-                motion_engine::SetMotion::Set => {
-                    ch.set_u8(0x736, 1);
-                    ch.set_u8(0x737, 0xff);
-                    ch.set_u8(0x738, 0);
-                }
-                motion_engine::SetMotion::Missing => ch.set_u8(0x736, 0),
-                motion_engine::SetMotion::Same => {}
-            }
-        }
         Some(r)
     }
 
@@ -2249,54 +2137,87 @@ impl FieldState {
         }
     }
 
-    /// The character engine's own motions: a body bound to a character with no script
-    /// motion playing stands, walks or runs by the speed the engine moves it at (the running move's, or the
-    /// player's push), picking its standing, walking or running slot; a slot under 0x1000 picks from the model's
-    /// own list.
-    fn engine_motions(&mut self, player_speed: f32) {
-        for w in 0..self.actors.len() {
-            let a = &self.actors[w];
-            let Some(model) = a.model else { continue };
-            // The speed the body moves at: what its worker's engine handed over, or the player's push.
-            let scripted = self.workers.list.get(w).is_some_and(|wk| {
-                let m = wk.move_of(i32::from(wk.level()));
-                wk.u16(m + crate::workers::mv::MODE) & 0x7f != 0
-            });
-            let speed = if Some(w) == self.player && !scripted { player_speed } else { a.engine_speed };
-            self.actors[w].engine_speed = speed;
-            if self.actors[w].player.as_ref().is_none_or(|p| p.playing) {
+    /// The character engine's own motions (chr_motion_update 835bb0 on the ground, Ch_CalcMain 835d30 in water; other
+    /// modes have none) of the bodies in use, shown and not held (flag 0x40): each turns towards its heading, then,
+    /// with no motion a script set, stands, walks or runs (swims, or dives below one under the water level) by its
+    /// speed: the slot's motion, a value under 0x1000 from the model's own list. A motion the engine picked is not one
+    /// a script waits for.
+    fn engine_motions(&mut self) {
+        use crate::chr::{FLAGS, MOTION_WAIT, MOVE_MODE, NEXT_PLAYS, POS, RUN_AT, SPEED};
+        for w in 0..self.chrs.len() {
+            let Some(ch) =
+                self.chrs[w].as_mut().filter(|ch| crate::chr::steps(ch) && ch.u32(FLAGS) & 0x40 == 0)
+            else {
+                continue;
+            };
+            let mode = ch.u8(MOVE_MODE);
+            if mode != 0 && mode != 2 {
                 continue;
             }
-            let a = &self.actors[w];
-            // On the ground: standing, walking or running; in water: still, or diving below one under
-            // the water level, else swimming at the surface.
-            let (group, slot) = match a.chr_mode {
-                0 if speed == 0.0 => (0, 0),
-                0 if speed <= a.run_threshold => (0, 1),
-                0 => (0, 2),
-                2 if speed == 0.0 => (2, 16),
-                2 if self.water_level + 1.0 <= a.pos[1] => (2, 19),
-                2 => (2, 18),
-                _ => continue,
-            };
-            let value = a.motion_slots[slot];
-            let id = if value & 0xFFFF < 0x1000 {
-                // The model's list for the group, else the first of its ground list.
-                let lists = self.model_motion_lists.get(&model).and_then(|l| l.as_ref());
-                let pick =
-                    |g: usize, i: usize| lists.and_then(|l| l[g].get(i)).copied().filter(|&id| id != 0);
-                match pick(group, value as usize).or_else(|| if group != 0 { pick(0, 0) } else { None }) {
-                    Some(id) => id as i32,
-                    None => continue,
+            crate::chr::turn_to_heading(ch);
+            let speed = ch.f32(SPEED);
+            let plays = ch.motion_plays();
+            if mode == 0 {
+                let moved = ch.u32(FLAGS) & 0x800_0000 != 0;
+                ch.set_flag(27, !plays && speed != 0.0);
+                if !plays && speed == 0.0 && moved {
+                    // Ch_Sound(5): the foot put down as a walk ends.
+                    self.footsteps.motion_sound(&mut self.sound, ch, 5);
                 }
-            } else {
-                value
-            };
-            // The engine's own motions do not count as playing.
-            self.set_motion(w, id);
-            if let Some(p) = &mut self.actors[w].player {
-                p.playing = false;
             }
+            if plays {
+                continue;
+            }
+            let (list, slot) = match mode {
+                0 if speed == 0.0 => (0, 0),
+                0 if speed <= ch.f32(RUN_AT) => (0, 1),
+                0 => (0, 2),
+                _ if speed == 0.0 => (2, 16),
+                _ if self.water_level + 1.0 <= ch.f32(POS + 4) => (2, 19),
+                _ => (2, 18),
+            };
+            let value = ch.motion_slot(slot);
+            if mode == 2 && speed != 0.0 && ch.f32(crate::chr::DIVE) < 1.0 {
+                ch.set_f32(crate::chr::DIVE, ch.f32(crate::chr::DIVE) + 0.15);
+            }
+            if value & 0xFFFF < 0x1000 {
+                self.mode_motion(w, list, (value & 0xFFFF) as usize);
+            } else {
+                self.set_motion(w, value);
+            }
+            if let Some(ch) = self.chrs[w].as_mut() {
+                ch.set_u8(MOTION_WAIT, 0);
+                if mode == 0 {
+                    ch.set_flag(26, speed == 0.0 || ch.u32(FLAGS) & 0x400_0000 != 0);
+                    ch.set_i16(NEXT_PLAYS, 0);
+                }
+            }
+        }
+    }
+
+    /// Sg_ControlPlayer (82d180), before the scripts: the pad's push sets the controlled body's speed and the heading
+    /// it travels along, and lets it turn that way by itself. A swimming one sinks while the cancel button is held, if
+    /// a script allows diving (4045).
+    fn control_player(&mut self) {
+        use crate::chr::{AUTO_FACE, DIVE, HEADING, MOVE_MODE, SPEED};
+        let Some(w) = self.controlled else { return };
+        let held = held_word(self);
+        let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) else { return };
+        ch.set_flag(AUTO_FACE, true);
+        let walk = self.input.walk || held & 0x40 != 0;
+        let swims = ch.u8(MOVE_MODE) == 2;
+        // The d-pad's bits drive the walk; the stick only with none held.
+        let stick = crate::control::walk_stick(held, self.input.stick);
+        let push = self.control.tick(stick, walk, swims);
+        if swims && walk && self.chr_globals.swim_dive != 0 && ch.f32(DIVE) < 2.0 {
+            ch.set_f32(DIVE, 0.2 + ch.f32(DIVE));
+        }
+        let moving = self.control.vector != [0.0; 2];
+        let heading =
+            self.sg.frame(self.cam.heading(), true, self.control.pushing(), self.control.vector, self.map_id);
+        ch.set_f32(SPEED, if moving { push.map_or(0.0, |p| p.speed) } else { 0.0 });
+        if let Some(h) = heading {
+            ch.set_f32(HEADING, h);
         }
     }
 }
@@ -4477,6 +4398,7 @@ impl Event {
             let stick = self.state.input.stick;
             self.state.pad.refresh(held, stick);
         }
+        self.state.control_player();
         self.state.begin_talk();
         self.state.talk_begin();
         // The shapes step twice before the scripts run, then the vibration channels.
@@ -7041,11 +6963,9 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
     n.register(
         0x5035,
         Native::result(|g, c| {
-            let a = g.actor(c.worker);
-            if a.model.is_none() {
-                return Value::Int(0);
-            }
-            Value::Int(a.player.as_ref().map_or(-1, |p| p.sequence_length()))
+            let Some(ch) = g.chrs.get(c.worker).and_then(Option::as_ref) else { return Value::Int(0) };
+            let player = g.actors.get(c.worker).and_then(|a| a.player.as_ref());
+            Value::Int(player.map_or(-1, |p| p.sequence_length(ch)))
         }),
     );
     // 505a(record, base): texture record `record` (−1: all of them) takes image base `base` (
@@ -7765,7 +7685,9 @@ fn register_queries(n: &mut Natives<FieldState>) {
         0x0023,
         Native::result(|g, c| {
             let v = c.stack.pop_float();
-            g.actor(c.worker).move_heading = v;
+            if let Some(wk) = g.workers.list.get_mut(c.worker) {
+                wk.set_pf(crate::workers::p::DIR_YAW, v);
+            }
             Value::Float(v)
         }),
     );
@@ -8320,7 +8242,7 @@ fn register_engine_values(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let v = c.stack.pop_int();
             if let Some(ch) = body(g, c.worker) {
-                ch.set_u16(0x726, v as u16);
+                ch.set_u16(crate::chr::NEXT_PLAYS, v as u16);
             }
             Value::Int(0)
         }),
@@ -8449,9 +8371,10 @@ pub fn register(n: &mut Natives<FieldState>) {
         g.sync_bind(c.worker);
         if let Some(wk) = g.workers.list.get(c.worker) {
             let (pos, dir) = (wk.position(), wk.pf(crate::workers::p::DIR_YAW));
-            let a = g.actor(c.worker);
-            a.yaw = dir;
-            a.move_heading = dir;
+            if let Some(ch) = g.chrs[c.worker].as_mut() {
+                ch.set_facing(dir);
+                ch.set_f32(crate::chr::HEADING, dir);
+            }
             worker_natives::place_worker(g, &mut c.memory.global[0], c.worker, pos, false);
         }
         Value::Int(0)
@@ -8635,10 +8558,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let n = c.stack.pop_int();
             if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
-                ch.set_u8(0x737, n as u8);
-                if let Some(p) = &mut g.actor(c.worker).player {
-                    p.plays = n as i8;
-                }
+                ch.set_u8(crate::chr::PLAY_COUNT, n as u8);
             }
             Value::Int(0)
         }),
@@ -8647,8 +8567,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x5021,
         Native::result(|g, c| {
             let v = c.stack.pop_int();
-            if let Some(p) = &mut g.actor(c.worker).player {
-                p.speed = v as i16;
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                ch.set_i16(crate::chr::MOTION_SPEED, v as i16);
             }
             Value::Int(0)
         }),
@@ -8708,11 +8628,10 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let motion = c.stack.pop_int();
             let slot = c.stack.pop_int();
-            if let Ok(slot) = usize::try_from(slot)
-                && slot < MOTION_SLOT_DEFAULTS.len()
+            if let (Ok(slot), Some(ch)) =
+                (usize::try_from(slot), g.chrs.get_mut(c.worker).and_then(Option::as_mut))
             {
-                g.actor(c.worker).motion_slots[slot] =
-                    if motion == -1 { MOTION_SLOT_DEFAULTS[slot] } else { motion };
+                ch.set_motion_slot(slot, motion);
             }
             Value::Int(0)
         }),
@@ -8722,10 +8641,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x5028,
         Native::result(|g, c| {
             let v = c.stack.pop_float();
-            let a = g.actor(c.worker);
-            let old = a.run_threshold;
-            a.run_threshold = if v <= 0.0 { DEFAULT_RUN_THRESHOLD } else { v };
-            Value::Float(old)
+            let ch = g.chrs.get_mut(c.worker).and_then(Option::as_mut);
+            Value::Float(ch.map_or(0.0, |ch| ch.set_run_threshold(v)))
         }),
     );
     // A character's texture animation (5078(kind, value)): kind 4 sets the face pattern (value's low byte) and its
@@ -8757,9 +8674,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let m = c.stack.pop_int();
             if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
-                ch.set_u8(0x185, m as u8);
-                ch.set_u8(0x186, m as u8);
-                g.actor(c.worker).chr_mode = m as u8;
+                ch.set_u8(crate::chr::MODE, m as u8);
+                ch.set_u8(crate::chr::MOVE_MODE, m as u8);
             }
             Value::Int(0)
         }),
@@ -8780,12 +8696,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             id,
             Native::result(|g, c| {
                 if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
-                    ch.set_u32(0x730, 1);
-                    ch.set_u8(0x736, 0);
-                    ch.set_u16(0x728, 0);
-                    if let Some(p) = &mut g.actor(c.worker).player {
-                        p.stop();
-                    }
+                    ch.stop_motion();
                 }
                 Value::Int(0)
             }),
@@ -8797,9 +8708,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x5034,
         Native::result(|g, c| {
             let v = c.stack.pop_int();
-            if let Some(p) = &mut g.actor(c.worker).player {
-                p.blend = v as i16;
-                p.unblend();
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                ch.set_blend(v);
             }
             Value::Int(0)
         }),
@@ -8808,12 +8718,8 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x505C,
         Native::result(|g, c| {
             let v = c.stack.pop_int();
-            if let Some(p) = &mut g.actor(c.worker).player {
-                p.next_blend = match v {
-                    -1 => 0,
-                    0 => 1,
-                    v => v as i16,
-                };
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                ch.set_next_blend(v);
             }
             Value::Int(0)
         }),
@@ -9179,10 +9085,12 @@ mod tests {
     #[test]
     fn the_player_bumps_what_it_walks_into() {
         let mut g = bodies(&[[0.0, 0.0], [9.0, 0.0]]);
-        let mut bumps = |g: &mut FieldState, walk: bool, other: f32| {
-            g.player_step = walk.then_some(([1.9, 0.0], 38.0));
-            g.actor(1).engine_speed = other;
-            g.actor(1).move_heading = std::f32::consts::PI;
+        let bumps = |g: &mut FieldState, walk: bool, other: f32| {
+            let speeds = [if walk { 38.0 } else { 0.0 }, other];
+            for (ch, speed) in g.chrs.iter_mut().flatten().zip(speeds) {
+                ch.set_f32(crate::chr::SPEED, speed);
+            }
+            g.chrs[1].as_mut().unwrap().set_f32(crate::chr::HEADING, std::f32::consts::PI);
             g.update();
             std::mem::take(&mut g.bump_signals)
         };
@@ -9194,9 +9102,12 @@ mod tests {
         assert_eq!(g.chrs[0].as_ref().unwrap().u32(crate::chr::FLAGS) & 0x200, 0x200);
         assert_eq!(bumps(&mut g, true, 0.0), [1]);
         assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0], "still touching");
-        g.actor(1).pos[0] += 50.0;
+        let mut away = g.chrs[1].as_ref().unwrap().pos();
+        away[0] += 50.0;
+        g.place_body(1, away);
         assert_eq!(bumps(&mut g, true, 0.0), [0usize; 0]);
-        g.actor(1).pos[0] = g.actor(0).pos[0] + 8.0;
+        away[0] = g.actor(0).pos[0] + 8.0;
+        g.place_body(1, away);
         assert_eq!(bumps(&mut g, true, 0.0), [1], "parted and met again");
     }
 

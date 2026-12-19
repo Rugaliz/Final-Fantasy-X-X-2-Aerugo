@@ -26,7 +26,45 @@ pub const FLAGS: u32 = 0x194;
 pub const FLAGS2: u32 = 0x198;
 pub const PARENT: u32 = 0x19c;
 pub const PUSH_WEIGHT: u32 = 0x500;
+/// The mode the body moves in (5013 sets it with [`MODE`]; the engine's step reads this one): 0 on the ground, 2 in
+/// water.
+pub const MOVE_MODE: u32 = 0x186;
+/// How far a swimming body is pushed under its water height (and what it falls by).
+pub const DIVE: u32 = 0x504;
+/// The motion state: the plays the next range takes (−1: the sequence's own), a range runs, the motion, stopped (the
+/// same motion set again starts over), the sequence halted, a motion a script set plays (what the motion waits
+/// watch), the play count the sequence waits for, the motion plays frames a script gave, the blend frames, those of
+/// the next motion (0: 4), the clock and the clock the pose shows (1/256 frames), the speed (0x100 normal), the
+/// blend frames left, the range's own speed and the step.
+pub const NEXT_PLAYS: u32 = 0x726;
+pub const RANGE_RUNS: u32 = 0x728;
 pub const MOTION: u32 = 0x72c;
+pub const MOTION_STOPPED: u32 = 0x730;
+pub const SEQUENCE_HALTED: u32 = 0x734;
+pub const MOTION_WAIT: u32 = 0x736;
+pub const PLAY_COUNT: u32 = 0x737;
+pub const PLAYS_FRAMES: u32 = 0x738;
+pub const BLEND: u32 = 0x73a;
+pub const NEXT_BLEND: u32 = 0x73c;
+pub const MOTION_CLOCK: u32 = 0x740;
+pub const MOTION_SHOWN: u32 = 0x744;
+pub const MOTION_SPEED: u32 = 0x750;
+pub const BLEND_LEFT: u32 = 0x752;
+pub const RANGE_SPEED: u32 = 0x754;
+pub const MOTION_STEP: u32 = 0x756;
+/// The motion slots (5025), 4 bytes each: 0 standing, 1 walking, 2 running, 16–19 in water; a value under 0x1000
+/// picks from the model's own list, others are motion ids.
+pub const MOTION_SLOTS: u32 = 0x75c;
+/// The last frame whose motion events fired.
+pub const EVENTS_SHOWN: u32 = 0x7f2;
+/// The flag bit (of +0x194) set once a motion's blend is over.
+pub const BLENDED: u32 = 16;
+/// The flag bit with which the body turns towards its heading of travel by itself.
+pub const AUTO_FACE: u32 = 10;
+/// The speed above which a moving body runs, when none is given.
+pub const RUN_THRESHOLD: f32 = 18.0;
+/// The value a motion slot set to −1 takes.
+pub const MOTION_SLOT_DEFAULTS: [i32; 20] = [0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3];
 
 /// The model block values a new record takes defaults from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +114,58 @@ pub struct Globals {
     /// Diving (4045): a swimming player body sinks while the pad's 0x40 button is held (its water depth offset
     /// +0x504 grows by 0.2 a frame up to 2).
     pub swim_dive: u8,
+}
+
+/// Whether the engine steps the body: in use and shown (or kept moving while hidden).
+pub fn steps(ch: &Chr) -> bool {
+    ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0)
+}
+
+/// The turn a body makes by itself (flag [`AUTO_FACE`]) towards its heading of travel: at most 18 degrees a frame
+/// standing, 20 walking, 30 running.
+pub fn turn_to_heading(ch: &mut Chr) {
+    if ch.u32(FLAGS) & 1 << AUTO_FACE == 0 {
+        return;
+    }
+    let speed = ch.f32(SPEED);
+    let most = f32::from_bits(if speed > ch.f32(RUN_AT) {
+        0x3f06_0a90
+    } else if speed == 0.0 {
+        0x3ea0_d97a
+    } else {
+        0x3eb2_b8c0
+    });
+    let (from, to) = (wrap(ch.f32(FACING)), wrap(ch.f32(HEADING)));
+    let d = wrap((f64::from(from) - f64::from(to)) as f32);
+    let facing = if d == 0.0 {
+        to
+    } else if d > 0.0 {
+        wrap((f64::from(from) - f64::from(if most <= d { most } else { d })) as f32)
+    } else {
+        wrap((f64::from(if -most < d { -d } else { most }) + f64::from(from)) as f32)
+    };
+    ch.set_f32(FACING, facing);
+}
+
+/// The start of a body's step: the running flag, the velocity this frame along the heading (speed · 0.05 · 30 · the
+/// frame time; the rise stays as its worker's move set it) and the place it leaves.
+pub fn start_step(ch: &mut Chr, frame_time: f32) {
+    let speed = ch.f32(SPEED);
+    ch.set_flag(17, ch.f32(RUN_AT) < speed);
+    if speed == 0.0 {
+        ch.set_f32(VEL, 0.0);
+        ch.set_f32(VEL + 8, 0.0);
+    } else {
+        let v = (f64::from(speed) * 0.05 * 30.0 * f64::from(frame_time)) as f32;
+        let h = f64::from(ch.f32(HEADING));
+        ch.set_f32(VEL, (h.cos() as f32) * v);
+        ch.set_flag(25, true);
+        ch.set_f32(VEL + 8, (h.sin() as f32) * v);
+    }
+    for k in 0..4 {
+        let at = ch.u32(POS + k * 4);
+        ch.set_u32(PREV + k * 4, at);
+    }
 }
 
 /// Ch_Anim's height step (832e10, after the body step) for one body in use: the under-water flag (+0x194 bit
@@ -184,14 +274,6 @@ impl Chr {
     }
 
     /// Place the body (its previous place too), as the engine's position set does.
-    /// The position the body step starts from (the actor's, which the scripts and the engine bridge move),
-    /// without the placement's side effects.
-    pub fn set_pos_keep_previous(&mut self, p: [f32; 3]) {
-        for k in 0..3 {
-            self.set_f32(POS + k * 4, p[k as usize]);
-        }
-    }
-
     pub fn set_pos(&mut self, p: [f32; 3]) {
         for k in 0..3 {
             self.set_f32(POS + k * 4, p[k as usize]);
@@ -201,6 +283,60 @@ impl Chr {
         self.set_u32(PREV + 0xc, w);
         self.set_u32(FLAGS, self.u32(FLAGS) | 0x0200_0000);
         self.set_u16(0x824, 0xffff);
+    }
+
+    /// The facing (82b520): one that is not a number is refused and leaves 0.
+    pub fn set_facing(&mut self, v: f32) {
+        self.set_f32(FACING, if v.is_finite() { v } else { 0.0 });
+    }
+
+    /// The speed above which a moving body runs (0 or less: the default); the old one back.
+    pub fn set_run_threshold(&mut self, v: f32) -> f32 {
+        let old = self.f32(RUN_AT);
+        self.set_f32(RUN_AT, if v <= 0.0 { RUN_THRESHOLD } else { v });
+        old
+    }
+
+    /// A motion slot (−1: the slot's default).
+    pub fn set_motion_slot(&mut self, slot: usize, motion: i32) {
+        if let Some(&default) = MOTION_SLOT_DEFAULTS.get(slot) {
+            self.set_i32(MOTION_SLOTS + slot as u32 * 4, if motion == -1 { default } else { motion });
+        }
+    }
+
+    /// A motion slot's value.
+    pub fn motion_slot(&self, slot: usize) -> i32 {
+        self.i32(MOTION_SLOTS + slot as u32 * 4)
+    }
+
+    /// Ch_MotionSetHokan: the frames the motion blends over; 0 blends every channel again at once.
+    pub fn set_blend(&mut self, frames: i32) {
+        self.set_flag(BLENDED, false);
+        self.set_i16(BLEND, frames as i16);
+    }
+
+    /// Ch_MotionSetNextHokan: the frames the next motion set blends over (−1: the default 4, 0: one).
+    pub fn set_next_blend(&mut self, frames: i32) {
+        self.set_i16(
+            NEXT_BLEND,
+            match frames {
+                -1 => 0,
+                0 => 1,
+                v => v as i16,
+            },
+        );
+    }
+
+    /// chr_motion_stop: no script's motion plays, and the same one set again starts over.
+    pub fn stop_motion(&mut self) {
+        self.set_u32(MOTION_STOPPED, 1);
+        self.set_u8(MOTION_WAIT, 0);
+        self.set_u16(RANGE_RUNS, 0);
+    }
+
+    /// A motion a script set plays (what the motion waits watch).
+    pub fn motion_plays(&self) -> bool {
+        self.u8(MOTION_WAIT) != 0
     }
 
     /// The record's bytes.
@@ -243,9 +379,12 @@ impl Chr {
         c.set_f32(0x4ec, block.camera_width);
         c.set_f32(0x17c, f32::from_bits(0x3e4c_cccd));
         c.set_flag(20, true);
-        c.set_i16(0x73c, 1);
+        for (slot, motion) in [(0, 0), (1, 1), (2, 2), (16, -1), (17, -1), (18, -1), (19, -1)] {
+            c.set_motion_slot(slot, motion);
+        }
+        c.set_i16(NEXT_BLEND, 1);
         c.set_flag(11, true);
-        c.set_f32(RUN_AT, -1.0);
+        c.set_run_threshold(-1.0);
         c.set_flag(10, true);
         c.set_flag(18, true);
         c.set_u32(0x828, 0xfffe_0000);

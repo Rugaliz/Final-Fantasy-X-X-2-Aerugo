@@ -988,9 +988,11 @@ fn set_facing(g: &mut FieldState, c: &mut NativeCall) -> Value {
     // The body's auto-face switch off, then the bound body's facing and heading.
     body_flag_400_off(g, c.worker);
     if bound {
-        let a = g.actor(c.worker);
-        a.yaw = v;
-        a.move_heading = v;
+        if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+            ch.set_facing(v);
+            ch.set_f32(crate::chr::HEADING, v);
+        }
+        g.actor(c.worker).yaw = v;
     } else if matches!(bind, 4 | 5) {
         g.bind_follow(c.worker);
     }
