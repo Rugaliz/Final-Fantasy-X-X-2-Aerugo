@@ -132,6 +132,8 @@ pub enum Job {
     QuakeEnd,
     /// 0288's whole course ([`super::monster_moves`]).
     Crane,
+    /// A thrown item's flight ([`super::throw`]).
+    ItemFlight,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -311,6 +313,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         221 => (
             simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
+        ),
+        229 => (
+            simple(Kind::Potion { hit_frame: 0x14 }, 0x1000_420c, 0x1000_5068),
+            Layout { oef2: 0x1000_82d0, table: 0x1000_5080, work: 0x1008_d840, work_size: 0x4_0000 },
         ),
         74 => (
             simple(Kind::Blizzard, 0x1000_41e8, 0x1000_5068),
@@ -564,6 +570,7 @@ impl Effect {
                     e.crane_step(t, h, task);
                     TaskEnd::Keep
                 }
+                Job::ItemFlight => e.item_flight(t, h),
                 Job::QuakeThrow(n) => e.quake_throw(t, h, n),
                 Job::QuakeBlur => e.quake_blur(t, h),
                 Job::QuakeEnd => {

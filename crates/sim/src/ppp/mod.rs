@@ -38,6 +38,7 @@ pub mod scan;
 pub mod sdk;
 pub mod sins_pull;
 pub mod textures;
+pub mod throw;
 pub mod timeline;
 pub mod vfx;
 

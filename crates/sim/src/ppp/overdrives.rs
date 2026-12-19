@@ -89,6 +89,9 @@ pub enum Overdrive {
     SonicBoom,
     SonicWave,
     Crane,
+    /// The thrown items, on one target and on several ([`super::throw`]).
+    ThrowOne,
+    ThrowSeveral,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -723,6 +726,38 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
         ),
+        241 | 650 | 652 | 653 | 656 => (
+            OverdriveLayout { kind: Overdrive::ThrowOne, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5ee0, table: 0x1000_50a8, work: 0x1009_03e0, work_size: 0x4_0000 },
+        ),
+        242 | 651 | 654 | 655 | 657 => (
+            OverdriveLayout { kind: Overdrive::ThrowSeveral, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6ee0, table: 0x1000_6120, work: 0x1009_cdf0, work_size: 0x4_0000 },
+        ),
         149 => (
             OverdriveLayout { kind: Overdrive::SonicWings, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1021,6 +1056,8 @@ pub struct OverdriveState {
     pub pad_shakes: Vec<(i32, u32)>,
     /// 0288.
     pub crane: Option<Box<super::monster_moves::Crane>>,
+    /// A thrown item.
+    pub throw: Option<Box<super::throw::Throw>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1323,6 +1360,7 @@ impl OverdriveState {
             quake: None,
             pad_shakes: Vec::new(),
             crane: None,
+            throw: None,
         }
     }
 }
@@ -1482,6 +1520,8 @@ impl Effect {
             Overdrive::SonicWings => Some(Effect::sonic_wings_set_up as _),
             Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
             Overdrive::Crane => Some(Effect::crane_set_up as _),
+            Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
+            Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
             Overdrive::Jump => Some(Effect::jump_set_up as _),
@@ -1737,7 +1777,9 @@ impl Effect {
             | Overdrive::SonicWings
             | Overdrive::SonicBoom
             | Overdrive::SonicWave
-            | Overdrive::Crane => {}
+            | Overdrive::Crane
+            | Overdrive::ThrowOne
+            | Overdrive::ThrowSeveral => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
