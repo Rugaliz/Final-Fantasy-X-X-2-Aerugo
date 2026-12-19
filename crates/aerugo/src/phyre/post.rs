@@ -76,6 +76,9 @@ pub struct PostSettings {
     /// second world): the characters are left out of the scene and drawn after the post-process, over the
     /// radial blur, which is drawn there and not at its usual place.
     pub characters_after_blur: bool,
+    /// Its order for any other magic then: after the post-process the characters of draw situation 0, the others at
+    /// their situations among the effects.
+    pub characters_by_situation: bool,
     /// A boss's transition blur, and whether it starts with this frame.
     pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
     /// The screen wave (the remaster's Distortion, 6c2dc0): the game step it belongs to, the copy it takes of
@@ -1443,6 +1446,8 @@ impl PostChain {
                 let kept = TargetRef::Target(t.radial);
                 self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
             }
+        }
+        if !characters.is_empty() {
             ops.push(GameOp::SetTargets {
                 colors: vec![m, TargetRef::Target(normal_ms)],
                 depth: Some(depth_ms),

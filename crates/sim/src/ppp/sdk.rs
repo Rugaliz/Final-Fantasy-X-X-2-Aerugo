@@ -439,6 +439,11 @@ pub trait EffectApi: std::fmt::Debug {
     }
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
+    /// 0xd68 (642fe0): the map drawn once into a texture, which every texture of its page then shows.
+    fn world_to_texture(&mut self, ask: super::vfx::WorldToTexture) {
+        let _ = ask;
+        outside_battle("world_to_texture");
+    }
     /// 830160 (slot 0x450): the body's draw situation (+0x187; its render instance's).
     fn set_draw_situation(&mut self, handle: u32, v: u8) {
         outside_battle("set_draw_situation");

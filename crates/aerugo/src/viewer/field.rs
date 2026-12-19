@@ -2409,7 +2409,7 @@ impl FieldView {
                     a.parts_alpha.clone(),
                     a.point_light,
                 ),
-                (a.hsv_pass, a.hsv_scale, a.worker, hidden, a.bone_params.as_slice()),
+                (a.hsv_pass, a.hsv_scale, a.worker, hidden, a.bone_params.as_slice(), a.situation),
             ));
         }
         let poses: Vec<_> = paths
@@ -2442,7 +2442,7 @@ impl FieldView {
                         alpha,
                         (face, layers),
                         (caster, cloth, hidden, alphas, point_light),
-                        (hsv_pass, hsv_scale, body, only_effects, bones),
+                        (hsv_pass, hsv_scale, body, only_effects, bones, situation),
                     ),
                     pose,
                 )| {
@@ -2466,6 +2466,7 @@ impl FieldView {
                         bone_params: bones,
                         body: Some(*body),
                         only_effects: *only_effects,
+                        situation: *situation,
                     }
                 },
             )
@@ -2494,21 +2495,8 @@ impl FieldView {
             keep_last: std::mem::replace(&mut s.broken_seen, snap.broken_captures) != snap.broken_captures,
             // A centre given as a point of the scene (6c4290): (−x, −y, z, 1) through the view-projection,
             // ((x / w + 1) / 2, (y / w + 1) / 2).
-            characters_after_blur: match snap.characters_apart {
-                Some(0x14) => true,
-                Some(magic) => {
-                    static SAID: std::sync::Once = std::sync::Once::new();
-                    SAID.call_once(|| {
-                        log::error!(
-                            "GAP: the characters are drawn apart for magic {magic}: the scene's order for a \
-                             magic other than 0x14 (668930: the characters of draw situation 0 after the \
-                             scene, the others at their draw situations) is not ported"
-                        )
-                    });
-                    false
-                }
-                None => false,
-            },
+            characters_after_blur: snap.characters_apart == Some(0x14),
+            characters_by_situation: snap.characters_apart.is_some_and(|magic| magic != 0x14),
             radial_blur: snap.radial_blur.map(|mut b| {
                 // The first frame of a run (BlurEffectEx +0x3c = 1) takes the picture itself first, once.
                 let first = std::mem::replace(&mut s.radial_seen, b.run) != b.run && b.run == 1;
@@ -2561,6 +2549,7 @@ impl FieldView {
             vfx: if no_camera { &[] } else { &geometry.vfx },
             vfx_sort: aerugo_sim::ppp::vfx::sort_mode(geometry.magic, snap.map_id),
             texture_video: geometry.texture_video.as_ref().filter(|_| !no_camera),
+            world_texture: geometry.world_texture.filter(|_| !no_camera),
             // The map table's story progress: the save image's u16 at 0xbec (global area 0 is the save image).
             shadow: Some(crate::phyre::field::ShadowSetup {
                 map_id: snap.map_id,

@@ -287,6 +287,7 @@ impl VfxRenderer {
         transient: &mut Vec<u8>,
         missing: &mut Vec<String>,
         texture_video: Option<&aerugo_sim::field::texture_video::Shown>,
+        world_texture: Option<TargetHandle>,
     ) -> EffectOps {
         let mut out = EffectOps::default();
         self.video_planes = self.video.frame(vfs, renderer, texture_video);
@@ -358,6 +359,11 @@ impl VfxRenderer {
                 }
                 continue;
             }
+            // (The bodies of a draw situation: none where no body has it.)
+            if mesh.situation.is_some() {
+                out.effects.extend(bodies.remove(&i).unwrap_or_default());
+                continue;
+            }
             if let Some(flash) = mesh.flash {
                 let draw =
                     self.flash_draw(vfs, renderer, programs, flash, viewport, anisotropy, transient, missing);
@@ -417,6 +423,15 @@ impl VfxRenderer {
                 }
                 let texture = match (&seg.file, seg.texture) {
                     _ if mesh.distortion.is_some() => frame_copy.map(ImageRef::Target),
+                    (Some(file), _) if **file == *aerugo_sim::ppp::vfx::WORLD_TEXTURE => {
+                        match world_texture {
+                            Some(t) => Some(ImageRef::Target(t)),
+                            None => {
+                                missing.push("the map drawn into a texture".into());
+                                continue;
+                            }
+                        }
+                    }
                     (Some(file), _) => match self.texture(vfs, renderer, file) {
                         Some(h) => Some(ImageRef::Texture(h)),
                         None => {

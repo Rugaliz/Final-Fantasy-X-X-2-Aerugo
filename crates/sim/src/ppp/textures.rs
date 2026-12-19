@@ -151,6 +151,8 @@ pub struct Lookup {
     pub bodies: Vec<(std::ops::Range<u32>, Pages)>,
     /// The Sphere Grid is up (its manager, [ccc838], exists): the table's lines for its own textures hold.
     pub grid: bool,
+    /// The page whose textures show the map drawn into a texture, while it is (the scene's +0xfc00, +0xfc64).
+    pub world: Option<u32>,
 }
 
 /// A line of the remaster's table: where it holds, what is asked for (a size of 0: any) and the file given.
@@ -393,6 +395,9 @@ impl Lookup {
     /// The file of the texture `q` names for a draw of the map effect `map_effect` (its index; none for others):
     /// none when it is not loaded.
     pub fn find(&self, q: &Query, map_effect: Option<u32>) -> Option<Arc<str>> {
+        if self.world == Some(q.page) {
+            return Some(super::vfx::WORLD_TEXTURE.into());
+        }
         let magic = self.magic.unwrap_or(u32::MAX);
         for f in FIXED.iter().filter(|f| f.page == q.page && q.format == 0x13) {
             let holds = match f.at {

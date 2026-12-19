@@ -374,6 +374,7 @@ impl GridRenderer {
             &mut frame.transient,
             &mut missing,
             None,
+            None,
         );
         frame.ops.extend(ops.effects);
         frame.ops.extend(ops.distortions);

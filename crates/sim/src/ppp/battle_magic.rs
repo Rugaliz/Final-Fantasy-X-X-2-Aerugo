@@ -126,6 +126,10 @@ pub enum Job {
     /// 0311's and 0508's ends.
     BombEnd,
     JumpEnd,
+    /// 0298's thrown target (its index), motion blur and end ([`super::quake`]).
+    QuakeThrow(usize),
+    QuakeBlur,
+    QuakeEnd,
     /// 0288's whole course ([`super::monster_moves`]).
     Crane,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
@@ -558,6 +562,12 @@ impl Effect {
                 }
                 Job::Crane => {
                     e.crane_step(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::QuakeThrow(n) => e.quake_throw(t, h, n),
+                Job::QuakeBlur => e.quake_blur(t, h),
+                Job::QuakeEnd => {
+                    e.quake_end(t, h, task);
                     TaskEnd::Keep
                 }
                 Job::PlainEnd => {

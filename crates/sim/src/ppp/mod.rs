@@ -27,6 +27,7 @@ pub mod monster_moves;
 pub mod overdrives;
 pub mod particle_model;
 pub mod programs;
+pub mod quake;
 pub mod rcef;
 pub mod rcef_files;
 pub mod rcef_layouts;
@@ -699,6 +700,8 @@ pub enum RenderCall {
     },
     /// op_zbuf_clear's draw: the depth cleared to this value at this point of the effects' draws.
     DepthClear(f32),
+    /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
+    Situation(u8),
     /// A body's specular slot set at this point of the effects' draws (its texture still to be found).
     Specular(Box<SpecularDraw>),
     /// A body's model drawn at this point of the effects' draws.

@@ -6186,6 +6186,7 @@ impl FieldState {
                 flash: None,
                 specular: None,
                 body_copy: None,
+                situation: None,
                 segments: vec![seg.clone()],
                 dim: false,
                 z_correction: None,

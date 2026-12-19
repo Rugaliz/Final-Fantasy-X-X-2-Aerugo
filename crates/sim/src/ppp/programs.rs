@@ -1706,8 +1706,18 @@ fn ramp3(r: &mut Run, o: u32, key: u32, v: u32, k: u32, accel: Option<f32>) {
 /// together (2 semi-transparent, 1 flag 0x80, 4 / 8 flags 0x200 / 0x100, 0x10 facing the camera, 0x20 the
 /// fourth work as the entry's matrix), colour from the first work.
 fn ke_mdl_tfd3(r: &mut Run, o: u32, key: u32, rf: u32) {
-    let pair = r.m.u32(rf + 0xc);
-    let (wa, wc, wd) = (r.m.u32(pair), r.m.u32(pair + 8), r.m.u32(pair + 0xc));
+    let wd = r.m.u32(r.m.u32(rf + 0xc) + 0xc);
+    let sw = (0x1d..=0x21).fold(0u8, |acc, b| acc | r.m.u8(key + b));
+    fading_model(r, o, key, rf, sw, at(o, wd));
+}
+
+/// PppKeMdlTfd (749810): pppKeMdlTfd3's draw with flag 0x80 alone, and no matrix of its own.
+fn ke_mdl_tfd(r: &mut Run, o: u32, key: u32, rf: u32) {
+    fading_model(r, o, key, rf, 1, 0);
+}
+
+fn fading_model(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32) {
+    let (wa, _, wc) = works3(r, rf);
     let c = at(o, wc);
     ramp3(r, o, key, c, key + 8, None);
     let n = r.m.u32(key + 4);
@@ -1715,9 +1725,8 @@ fn ke_mdl_tfd3(r: &mut Run, o: u32, key: u32, rf: u32) {
         return;
     }
     let fade = (r.m.u32(key + 0x14), r.m.u32(key + 0x18), r.m.f32(c));
-    let sw = (0x1d..=0x21).fold(0u8, |acc, b| acc | r.m.u8(key + b));
     let word = u16::from(r.m.u8(key + 0x1c)) << 2;
-    draw_mdl(r, o, n, at(o, wa), word, (0, 0), sw, at(o, wd), fade);
+    draw_mdl(r, o, n, at(o, wa), word, (0, 0), sw, work_at, fade);
 }
 
 /// PppDrawMdl (the model draw other programs call): switches `sw` as pppKeMdlTfd3 gives them; the blend is the
@@ -4134,6 +4143,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             second: Some(ke_shp_dtt),
             init: Some(ke_mdl_dtt_init),
             restart: Some(ke_mdl_dtt_init),
+            ..Program::default()
+        },
+        "pppKeMdlTfd" => Program {
+            name,
+            second: Some(ke_mdl_tfd),
+            init: Some(ke_mdl_tfd3_init),
+            restart: Some(ke_mdl_tfd3_init),
             ..Program::default()
         },
         "pppKeMdlTfd3" => Program {

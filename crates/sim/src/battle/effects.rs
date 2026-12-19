@@ -224,6 +224,7 @@ pub fn file_loaded(b: &mut Battle, slot: u8, magic: u32, program: Option<Box<cra
 /// made under VFX types 1, 2 and 8: op_zbuf_clear's, made outside an effect's entries (type 4), go.
 pub fn magic_unloaded(b: &mut Battle) {
     b.depth_clears_made = 0;
+    b.world_texture = None;
 }
 
 /// op_zbuf_clear (7ec7e0; effect API 0x4ec): the effects' depth cleared at this point of the frame's draws, to

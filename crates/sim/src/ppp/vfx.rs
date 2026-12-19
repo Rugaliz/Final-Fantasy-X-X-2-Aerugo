@@ -155,6 +155,7 @@ impl BodyCopy {
             ref_index: thing,
             flash: None,
             body_copy: Some(self),
+            situation: None,
             world,
             motion: Motion::World,
             ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
@@ -201,6 +202,7 @@ impl Flash {
             flash: Some(self),
             specular: None,
             body_copy: None,
+            situation: None,
             segments: Vec::new(),
             dim: false,
             z_correction: None,
@@ -255,6 +257,27 @@ impl Specular {
     }
 }
 
+/// The bodies of draw situation `n` at this place among the frame's unsorted effects (6564a0).
+pub fn situation(n: u8) -> Mesh {
+    Mesh { situation: Some(n), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
+}
+
+/// The file the lookup names for the texture the map is drawn into.
+pub const WORLD_TEXTURE: &str = "RWTT";
+
+/// The map's world asked to be drawn into a texture from above (0xd68 = 642fe0 → graphicSetEnableRenderWorldToTexture
+/// 66d000; PhyreScene::renderWorldToTexture 66b560 draws it once): the texture's page, the matrix the camera is made
+/// from and the corners it sees between (each a tenth of the game's units), and which
+/// of the battle's asks it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldToTexture {
+    pub page: u32,
+    pub matrix: Mat,
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    pub asked: u32,
+}
+
 /// op_zbuf_clear's render data as updateVFXZBufClearRenderData (71e330) fills it: the screen's four corners at
 /// the depth, two triangles, drawn by the shader of property Z_BUF_CLEAR (VfxZClearShader: depth always
 /// written, no colour) among the unsorted effects (645600).
@@ -276,6 +299,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments: vec![segment],
         dim: false,
         z_correction: None,
@@ -316,6 +340,8 @@ pub struct Mesh {
     pub specular: Option<Box<Specular>>,
     /// Not a mesh: a body's model drawn here at the mesh's world (VFX draw event 5).
     pub body_copy: Option<BodyCopy>,
+    /// Not a mesh: the bodies of this draw situation drawn here (VFX draw event 0).
+    pub situation: Option<u8>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
@@ -994,6 +1020,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments: Vec::new(),
         dim,
         z_correction: None,
@@ -1371,6 +1398,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             flash: None,
             specular: None,
             body_copy: None,
+            situation: None,
             dim,
             z_correction,
             camera_fadeout: None,
@@ -1517,6 +1545,7 @@ pub fn shape_field(
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -1555,6 +1584,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments,
         dim: false,
         z_correction: None,
@@ -1972,6 +2002,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,
@@ -2007,6 +2038,7 @@ pub fn written_mesh(d: &crate::ppp::WrittenDraw, s: &Scene) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        situation: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,

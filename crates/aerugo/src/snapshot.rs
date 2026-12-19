@@ -299,6 +299,8 @@ pub struct GeometrySnapshot {
     pub magic: Option<u32>,
     /// The texture video shown (its movie and clock).
     pub texture_video: Option<aerugo_sim::field::texture_video::Shown>,
+    /// The map asked to be drawn into a texture.
+    pub world_texture: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
 }
 
 impl GeometrySnapshot {
@@ -310,6 +312,7 @@ impl GeometrySnapshot {
             vfx: if st.world_undrawn() { Default::default() } else { st.vfx.clone() },
             magic: aerugo_sim::field::battle_effects::running_magic(st),
             texture_video: st.texture_video_shown.clone(),
+            world_texture: st.battle_state.as_ref().and_then(|b| b.world_texture),
         }
     }
 }
@@ -323,6 +326,7 @@ impl GeometrySnapshot {
             vfx: Arc::new(crate::blend::effects(&prev.vfx, &self.vfx, t)),
             magic: self.magic,
             texture_video: self.texture_video.clone(),
+            world_texture: self.world_texture,
         }
     }
 }
@@ -515,6 +519,8 @@ pub struct BodySnapshot {
     pub parts_alpha: Vec<f32>,
     /// What it takes from the effects' point lights.
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
+    /// Its draw situation (+0x187).
+    pub situation: u8,
     /// Its meshes drawn with their HSVPass (an effect's op_chara_hsv_make), and the hsv_scale they take (none:
     /// the materials' own).
     pub hsv_pass: bool,
@@ -603,6 +609,7 @@ impl BodiesSnapshot {
                     parts_hidden: held.parts_hidden.clone(),
                     parts_alpha: Vec::new(),
                     point_light: st.point_lit.get(w).copied().unwrap_or_default(),
+                    situation: 0,
                     hsv_pass: false,
                     hsv_scale: None,
                     bone_params: Vec::new(),
@@ -632,6 +639,7 @@ impl BodiesSnapshot {
                 parts_hidden: a.parts_hidden.clone(),
                 parts_alpha: Vec::new(),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
+                situation: 0,
                 hsv_pass: a.hsv_pass,
                 hsv_scale: a.hsv_scale,
                 bone_params: a.bone_params.clone(),
@@ -694,6 +702,7 @@ impl BodiesSnapshot {
                 parts_hidden: body.part_hidden.clone(),
                 parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),
                 point_light: body.point_light,
+                situation: ch.u8(0x187),
                 hsv_pass: body.hsv_pass,
                 hsv_scale: body.hsv_scale,
                 bone_params: Vec::new(),

@@ -392,13 +392,17 @@ impl EffectApi for BattleEngine<'_> {
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
     }
+    fn world_to_texture(&mut self, ask: crate::ppp::vfx::WorldToTexture) {
+        self.b.world_textures_asked += 1;
+        let asked = self.b.world_textures_asked;
+        self.b.world_texture = Some(crate::ppp::vfx::WorldToTexture { asked, ..ask });
+    }
     fn set_draw_situation(&mut self, handle: u32, v: u8) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             body.chr.set_u8(0x187, v);
         }
         // (graphicCharacterInstanceSetDrawSituation: the render instance's +0x15, read by the scene's draw
-        // situation events — 6589e0 and processVFXDrawEvent's case 0, made by Ch_SysDrawSetSituation (effect API
-        // 0xd30, not called by any ported driver) — and by nothing else.)
+        // situation events — 6589e0 and processVFXDrawEvent's case 0, made by Ch_SysDrawSetSituation.)
     }
     fn hsv_make(&mut self, handle: u32) {
         // (The CLUT colours kept are the PS2 records'.) The remaster draws the body's meshes in HSVPass.
@@ -1366,9 +1370,11 @@ pub fn frame_draw(g: &mut FieldState) {
     }
     let Some(mut battle) = g.battle_state.take() else { return };
     let event = matches!(battle.globals.event_effect_state, 4 | 5);
+    let world = battle.world_texture.map(|w| w.page);
     let program = |g: &mut FieldState, p: &mut Effect| {
         let scene = super::effects::vfx_scene(g, p.magic, None);
-        let textures = super::effects::texture_lookup(g, Some(p.magic), true);
+        let mut textures = super::effects::texture_lookup(g, Some(p.magic), true);
+        textures.world = world;
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         let first = vfx.len();

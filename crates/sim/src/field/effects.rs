@@ -153,6 +153,10 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::depth_clear(*depth));
                 return;
             }
+            RenderCall::Situation(n) => {
+                vfx.push(crate::ppp::vfx::situation(*n));
+                return;
+            }
             RenderCall::Specular(d) => {
                 // The texture 645450 asks the lookup for (isVFXTextureLoaded; none: the effect sets no slot);
                 // the slot's event among the unsorted effects (6c56f0 → 656940).
@@ -867,6 +871,7 @@ pub fn texture_lookup(g: &mut FieldState, magic: Option<u32>, own: bool) -> crat
         japanese: g.language_region == 0,
         bodies: Vec::new(),
         grid: false,
+        world: None,
     }
 }
 

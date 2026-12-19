@@ -218,6 +218,7 @@ impl ModelBrowser {
                 point_light: Default::default(),
                 parts_hidden: &[],
                 parts_alpha: &[],
+                situation: 0,
                 hsv_pass: false,
                 hsv_scale: None,
                 bone_params: &[],
@@ -268,6 +269,7 @@ impl ModelBrowser {
                 vfx: &[],
                 vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
                 texture_video: None,
+                world_texture: None,
             };
             let msaa = renderer.msaa();
             let culling = self.culling;

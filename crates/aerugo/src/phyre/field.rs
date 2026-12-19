@@ -102,6 +102,8 @@ pub struct ActorDraw<'a> {
     pub body: Option<usize>,
     /// A hidden body, here for the effects' draws that name it: nothing else of it is drawn.
     pub only_effects: bool,
+    /// Its draw situation (its render instance's +0x15).
+    pub situation: u8,
 }
 
 /// The ops of one copy of a body (VFX draw event 5), by pass: processVFXDrawEvent_DrawChr 6673b0 draws all the
@@ -318,8 +320,67 @@ pub struct Objects<'a> {
     pub vfx_sort: aerugo_sim::ppp::vfx::SortMode,
     /// The texture video shown (its movie and clock).
     pub texture_video: Option<&'a aerugo_sim::field::texture_video::Shown>,
+    /// The map asked to be drawn into a texture.
+    pub world_texture: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
     /// What the shadow manager needs for a field map (none for the viewers' bare maps and models).
     pub shadow: Option<ShadowSetup>,
+}
+
+/// How the map's own world is looked at: the main scene's view, or the one from above into a texture.
+#[derive(Clone, Copy)]
+struct MapView<'a> {
+    viewport: [f32; 6],
+    anisotropy: f32,
+    /// Passes Opaque and Transparent as they are; else their no-MSAA twins.
+    plain_passes: bool,
+    water: Option<(TargetHandle, TargetHandle)>,
+    receivers: Option<&'a super::shadow::Receivers>,
+    /// The main scene's: the water's passes too, and the effects' colour scale on the materials.
+    main: bool,
+}
+
+/// The side of the texture the map is drawn into (659c30).
+const WORLD_TEXTURE_SIDE: u32 = 512;
+
+/// The maps whose view from above takes another of the asked place's parts for each (66b560's tests of the map id).
+const PLACE_SHIFTED: [u32; 2] = [0xc04, 0xb48];
+
+/// The view renderWorldToTexture (66b560) draws with: straight down from 40 over the place the asked matrix gives (its
+/// place · 10, z negated), turned as the matrix is and a quarter on, orthographic between the corners · 10, from 1 to
+/// 100000 away.
+fn from_above(
+    ask: &aerugo_sim::ppp::vfx::WorldToTexture,
+    map_id: u32,
+    scene: &SceneConstants,
+) -> SceneConstants {
+    let mut asked = Mat4::from_cols_array(&ask.matrix);
+    let mut place = asked.w_axis.truncate();
+    if PLACE_SHIFTED.contains(&map_id) {
+        place = Vec3::new(place.y, place.y, place.x);
+    }
+    asked.w_axis = glam::Vec4::W;
+    let down = Mat4::from_cols(
+        glam::Vec4::new(0.0, 0.0, -1.0, 0.0),
+        glam::Vec4::new(-1.0, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 1.0, 0.0, 0.0),
+        glam::Vec4::W,
+    );
+    let mut camera = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2) * (asked * down);
+    let eye = Vec3::new(place.x * 10.0, 40.0, -place.z * 10.0);
+    camera.w_axis = eye.extend(1.0);
+    let (near, far) = (1.0, 100_000.0);
+    let (left, right) = (ask.from[0] * 10.0, ask.to[0] * 10.0);
+    let (bottom, top) = (ask.from[2] * 10.0, ask.to[2] * 10.0);
+    SceneConstants {
+        eye,
+        view: camera.inverse(),
+        projection: Mat4::orthographic_rh(left, right, bottom, top, near, far),
+        projection_gl: Mat4::orthographic_rh_gl(left, right, bottom, top, near, far),
+        near,
+        far,
+        viewport: [WORLD_TEXTURE_SIDE as f32; 2],
+        ..*scene
+    }
 }
 
 /// The shadow manager's inputs: the scene's map id, the event number, the story progress (the map table's
@@ -361,6 +422,9 @@ pub struct FieldRenderer {
     vfx: super::vfx::VfxRenderer,
     /// The shadow manager's maps.
     shadow: super::shadow::ShadowMaps,
+    /// The texture the map is drawn into, and what it was last drawn for.
+    world_texture: Option<TargetHandle>,
+    world_texture_asked: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
 }
 
 /// Whether a material's effect variant sets the switch `CHR_TEXTURE_ANIMATION_UV` (to anything but ""), as
@@ -450,6 +514,196 @@ impl FieldRenderer {
         let t = [make(28, msaa)?, make(28, msaa)?, make(44, msaa)?, make(28, 1)?];
         self.targets = Some((key, t));
         Some(t)
+    }
+
+    /// The map's own world as the two passes take it, seen by `scene`.
+    #[allow(clippy::too_many_arguments)]
+    fn map_lists(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        objects: &Objects<'_>,
+        path: &str,
+        scene: &SceneConstants,
+        view: &MapView<'_>,
+        missing: &mut Vec<String>,
+    ) -> WorldLists {
+        let mut map_world = WorldLists::default();
+        let MapView { viewport, anisotropy, plain_passes, water: water_targets, receivers, main } = *view;
+        let shadow_textures = |o: &mut Overrides| {
+            if let Some(r) = receivers {
+                o.textures.push(("MySMSampler", Some(ImageRef::Target(r.map))));
+                o.textures.push(("MySMSampler2", Some(ImageRef::Target(r.map2))));
+            }
+        };
+        let shadow_value = |name: &str| receivers.and_then(|r| r.value(name));
+        // (66b560: the map's materials' colour scale is 1 while they draw into the texture.)
+        let colour_one =
+            |name: &str| (!main && name == "clrScaleFactor").then(|| Value::Floats(vec![1.0; 4]));
+        let model = self.models[path].as_ref().expect("loaded above");
+        // graphicWaveStrength's sea: the first material of display object 0x1e's second instance's set.
+        let sea_material = model
+            .model
+            .meshes
+            .iter()
+            .filter(|m| m.object == aerugo_sim::field::sea_waves::SEA_OBJECT)
+            .nth(aerugo_sim::field::sea_waves::SEA_INSTANCE)
+            .and_then(|m| m.materials.first())
+            .and_then(|m| m.object);
+        for mesh in &model.meshes {
+            let source = &model.model.meshes[mesh.source];
+            if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
+                continue;
+            }
+            // (8001(0): the sky's bounds no longer name it, 66e7b0.)
+            if objects.sky_off && source.kind == 1 {
+                continue;
+            }
+            let world =
+                Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
+            let world = usize::try_from(source.object)
+                .ok()
+                .and_then(|o| objects.map_poses.get(o))
+                .map_or(world, |p| posed_world(world, p));
+            let object = object_values(world, scene.view, scene.projection);
+            let values = |name: &str| {
+                colour_one(name)
+                    .or_else(|| map_value(objects, name))
+                    .or_else(|| scene.value(name))
+                    .or_else(|| object(name))
+                    .or_else(|| shadow_value(name))
+            };
+            let (mut solid, mut later) = (Vec::new(), Vec::new());
+            let (mut post_solid, mut post_later) = (Vec::new(), Vec::new());
+            for seg in &mesh.segments {
+                let fseg = &source.segments[seg.source];
+                let Some(material) = source.materials.get(fseg.material as usize) else { continue };
+                let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
+                    continue;
+                };
+                let sea =
+                    (sea_material.is_some() && material.object == sea_material).then_some(&objects.sea_waves);
+                let values = |name: &str| {
+                    sea.and_then(|s| s.value(name, |n| material.value(n).is_some()))
+                        .map(|v| Value::Floats(vec![v]))
+                        .or_else(|| values(name))
+                };
+                // The map's world draws with the no-MSAA twins of its two passes when the scene is not
+                // multisampled (64fbb0); a material without the twin is not drawn then.
+                let pass = match (plain_passes, pass.as_str()) {
+                    (false, "Opaque" | "Transparent") => {
+                        let twin = format!("{pass}NoMSAA");
+                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                            .is_some_and(|c| self.programs.has_pass(vfs, &c, &twin, 0, 0));
+                        if !has {
+                            continue;
+                        }
+                        twin
+                    }
+                    _ => pass,
+                };
+                // A material naming a texture animation shows the animation's current swap texture.
+                let id = &material.tex_anim_id;
+                let swap = (!id.is_empty() && !id.contains("Mat_CTA"))
+                    .then(|| objects.texture_animations.and_then(|t| t.texture(id)))
+                    .flatten()
+                    .and_then(|p| runtime_texture(&mut self.swaps, vfs, renderer, p));
+                let mut overrides = Overrides {
+                    textures: swap
+                        .map(|h| ("TextureSampler", Some(ImageRef::Texture(h))))
+                        .into_iter()
+                        .collect(),
+                    ..Overrides::default()
+                };
+                shadow_textures(&mut overrides);
+                // The water's passes: postOpaque for its mask, postTransparent with the scene's copy and
+                // the mask the delegation gives every material that takes them (6f54f0).
+                if pass.starts_with("post") {
+                    if !main {
+                        continue;
+                    }
+                    let Some((copy, mask)) = water_targets else {
+                        post_pass_gap(&mut self.reported, &pass, path);
+                        continue;
+                    };
+                    let cluster = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect);
+                    for kind in ["postOpaque", "postTransparent"] {
+                        if !cluster.as_ref().is_some_and(|c| self.programs.has_pass(vfs, c, kind, 0, 0)) {
+                            continue;
+                        }
+                        let mut o =
+                            Overrides { textures: overrides.textures.clone(), ..Overrides::default() };
+                        if kind == "postTransparent" {
+                            o.textures.push(("ColorBuffer", Some(ImageRef::Target(copy))));
+                            o.textures.push(("DepthStencilBuffer", Some(ImageRef::Target(mask))));
+                            o.samplers.push(("ColorBufferState", WATER_COPY_SAMPLER));
+                            o.samplers.push(("DepthStencilBufferState", WATER_MASK_SAMPLER));
+                        }
+                        let draws = segment_draws(
+                            vfs,
+                            renderer,
+                            &mut self.programs,
+                            model,
+                            mesh,
+                            seg,
+                            kind,
+                            0,
+                            &values,
+                            anisotropy,
+                            viewport,
+                            &o,
+                            missing,
+                        );
+                        let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
+                        if kind == "postOpaque" { post_solid.extend(draws) } else { post_later.extend(draws) }
+                    }
+                    continue;
+                }
+                let draws = segment_draws(
+                    vfs,
+                    renderer,
+                    &mut self.programs,
+                    model,
+                    mesh,
+                    seg,
+                    &pass,
+                    0,
+                    &values,
+                    anisotropy,
+                    viewport,
+                    &overrides,
+                    missing,
+                );
+                let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
+                if transparent { later.extend(draws) } else { solid.extend(draws) }
+            }
+            // The map set-up marks the instances of draw object kind 1 (the sky) to draw first.
+            map_world.add(
+                scene.view,
+                world,
+                source,
+                (source.bounds_min, source.bounds_size),
+                source.kind == 1,
+                solid,
+                later,
+                &mut self.reported,
+                path,
+            );
+            map_world.add_post(scene.view, world, source, source.kind == 1, post_solid, post_later);
+        }
+        map_world
+    }
+
+    /// The texture the map is drawn into (PhyreScene::createRWTTTarget 659c30: 512 × 512).
+    fn world_target(&mut self, renderer: &mut Renderer) -> Option<TargetHandle> {
+        if self.world_texture.is_none() {
+            let side = WORLD_TEXTURE_SIDE;
+            self.world_texture = renderer
+                .create_target(&TargetDesc { width: side, height: side, dxgi_format: 28, samples: 1 })
+                .map_err(|e| log::error!("GAP: the target the map is drawn into: {e:#}"))
+                .ok();
+        }
+        self.world_texture
     }
 
     /// The casting characters' registration in the shadow manager's grid this frame: each one's instances
@@ -938,164 +1192,63 @@ impl FieldRenderer {
         // the world of the characters drawn apart, each with what its opaque and its see-through pass take.
         let water_targets = post.and_then(|_| self.post.water_targets(renderer, size, msaa));
         let mut map_world = WorldLists::default();
+        let mut world_texture_ops: Vec<GameOp> = Vec::new();
         let mut main_world = WorldLists::default();
         let mut apart_world = WorldLists::default();
         if let Some(path) = map
             && self.model(vfs, renderer, path)
         {
-            let model = self.models[path].as_ref().expect("loaded above");
-            // graphicWaveStrength's sea: the first material of display object 0x1e's second instance's set.
-            let sea_material = model
-                .model
-                .meshes
-                .iter()
-                .filter(|m| m.object == aerugo_sim::field::sea_waves::SEA_OBJECT)
-                .nth(aerugo_sim::field::sea_waves::SEA_INSTANCE)
-                .and_then(|m| m.materials.first())
-                .and_then(|m| m.object);
-            for mesh in &model.meshes {
-                let source = &model.model.meshes[mesh.source];
-                if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0 {
-                    continue;
-                }
-                // (8001(0): the sky's bounds no longer name it, 66e7b0.)
-                if objects.sky_off && source.kind == 1 {
-                    continue;
-                }
-                let world =
-                    Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
-                let world = usize::try_from(source.object)
-                    .ok()
-                    .and_then(|o| objects.map_poses.get(o))
-                    .map_or(world, |p| posed_world(world, p));
-                let object = object_values(world, scene.view, scene.projection);
-                let values = |name: &str| {
-                    map_value(objects, name)
-                        .or_else(|| scene.value(name))
-                        .or_else(|| object(name))
-                        .or_else(|| shadow_value(name))
-                };
-                let (mut solid, mut later) = (Vec::new(), Vec::new());
-                let (mut post_solid, mut post_later) = (Vec::new(), Vec::new());
-                for seg in &mesh.segments {
-                    let fseg = &source.segments[seg.source];
-                    let Some(material) = source.materials.get(fseg.material as usize) else { continue };
-                    let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
-                        continue;
-                    };
-                    let sea = (sea_material.is_some() && material.object == sea_material)
-                        .then_some(&objects.sea_waves);
-                    let values = |name: &str| {
-                        sea.and_then(|s| s.value(name, |n| material.value(n).is_some()))
-                            .map(|v| Value::Floats(vec![v]))
-                            .or_else(|| values(name))
-                    };
-                    // The map's world draws with the no-MSAA twins of its two passes when the scene is not
-                    // multisampled (64fbb0); a material without the twin is not drawn then.
-                    let pass = match (msaa > 1, pass.as_str()) {
-                        (false, "Opaque" | "Transparent") => {
-                            let twin = format!("{pass}NoMSAA");
-                            let has =
-                                aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                                    .is_some_and(|c| self.programs.has_pass(vfs, &c, &twin, 0, 0));
-                            if !has {
-                                continue;
-                            }
-                            twin
-                        }
-                        _ => pass,
-                    };
-                    // A material naming a texture animation shows the animation's current swap texture.
-                    let id = &material.tex_anim_id;
-                    let swap = (!id.is_empty() && !id.contains("Mat_CTA"))
-                        .then(|| objects.texture_animations.and_then(|t| t.texture(id)))
-                        .flatten()
-                        .and_then(|p| runtime_texture(&mut self.swaps, vfs, renderer, p));
-                    let mut overrides = Overrides {
-                        textures: swap
-                            .map(|h| ("TextureSampler", Some(ImageRef::Texture(h))))
-                            .into_iter()
-                            .collect(),
-                        ..Overrides::default()
-                    };
-                    shadow_textures(&mut overrides);
-                    // The water's passes: postOpaque for its mask, postTransparent with the scene's copy and
-                    // the mask the delegation gives every material that takes them (6f54f0).
-                    if pass.starts_with("post") {
-                        let Some((copy, mask)) = water_targets else {
-                            post_pass_gap(&mut self.reported, &pass, path);
-                            continue;
-                        };
-                        let cluster =
-                            aerugo_formats::effect::effect_cluster_path(model.game, &material.effect);
-                        for kind in ["postOpaque", "postTransparent"] {
-                            if !cluster.as_ref().is_some_and(|c| self.programs.has_pass(vfs, c, kind, 0, 0)) {
-                                continue;
-                            }
-                            let mut o =
-                                Overrides { textures: overrides.textures.clone(), ..Overrides::default() };
-                            if kind == "postTransparent" {
-                                o.textures.push(("ColorBuffer", Some(ImageRef::Target(copy))));
-                                o.textures.push(("DepthStencilBuffer", Some(ImageRef::Target(mask))));
-                                o.samplers.push(("ColorBufferState", WATER_COPY_SAMPLER));
-                                o.samplers.push(("DepthStencilBufferState", WATER_MASK_SAMPLER));
-                            }
-                            let draws = segment_draws(
-                                vfs,
-                                renderer,
-                                &mut self.programs,
-                                model,
-                                mesh,
-                                seg,
-                                kind,
-                                0,
-                                &values,
-                                anisotropy,
-                                viewport,
-                                &o,
-                                &mut missing,
-                            );
-                            let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                            if kind == "postOpaque" {
-                                post_solid.extend(draws)
-                            } else {
-                                post_later.extend(draws)
-                            }
-                        }
-                        continue;
-                    }
-                    let draws = segment_draws(
-                        vfs,
-                        renderer,
-                        &mut self.programs,
-                        model,
-                        mesh,
-                        seg,
-                        &pass,
-                        0,
-                        &values,
-                        anisotropy,
-                        viewport,
-                        &overrides,
-                        &mut missing,
-                    );
-                    let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
-                    if transparent { later.extend(draws) } else { solid.extend(draws) }
-                }
-                // The map set-up marks the instances of draw object kind 1 (the sky) to draw first.
-                map_world.add(
-                    scene.view,
-                    world,
-                    source,
-                    (source.bounds_min, source.bounds_size),
-                    source.kind == 1,
-                    solid,
-                    later,
-                    &mut self.reported,
+            map_world = self.map_lists(
+                vfs,
+                renderer,
+                objects,
+                path,
+                scene,
+                &MapView {
+                    viewport,
+                    anisotropy,
+                    plain_passes: msaa > 1,
+                    water: water_targets,
+                    receivers: receivers.as_ref(),
+                    main: true,
+                },
+                &mut missing,
+            );
+            // PhyreScene::renderWorldToTexture (66b560): once for each time it is asked for.
+            if let Some(ask) = objects.world_texture
+                && self.world_texture_asked != Some(ask)
+                && let Some(target) = self.world_target(renderer)
+            {
+                let seen = from_above(&ask, objects.shadow.map_or(0, |s| s.map_id), scene);
+                let side = WORLD_TEXTURE_SIDE as f32;
+                let lists = self.map_lists(
+                    vfs,
+                    renderer,
+                    objects,
                     path,
+                    &seen,
+                    &MapView {
+                        viewport: [0.0, 0.0, side, side, 0.0, 1.0],
+                        anisotropy,
+                        plain_passes: true,
+                        water: None,
+                        receivers: receivers.as_ref(),
+                        main: false,
+                    },
+                    &mut missing,
                 );
-                map_world.add_post(scene.view, world, source, source.kind == 1, post_solid, post_later);
+                // (No depth target: the later draw over the earlier.)
+                world_texture_ops.extend([
+                    GameOp::SetTargets { colors: vec![TargetRef::Target(target)], depth: None },
+                    GameOp::ClearColor(TargetRef::Target(target), [0.0, 0.0, 0.0, 1.0]),
+                ]);
+                world_texture_ops.extend(super::order::world(vec![lists.opaque]).into_iter().flatten());
+                world_texture_ops.extend(super::order::world(vec![lists.see_through]).into_iter().flatten());
+                self.world_texture_asked = Some(ask);
             }
+        }
+        if objects.world_texture.is_none() {
+            self.world_texture_asked = None;
         }
         for &(path, place) in objects.models {
             if !self.model(vfs, renderer, path) {
@@ -1152,7 +1305,11 @@ impl FieldRenderer {
         let mut transient: Vec<u8> = vec![0; super::model::NO_STREAM_BYTES];
         // The characters drawn apart from the scene (their cluster in the scene's second world): their opaque
         // and see-through draws are kept for the post chain, which places them.
-        let apart = post.is_some_and(|p| p.characters_after_blur);
+        let apart = post.is_some_and(|p| p.characters_after_blur || p.characters_by_situation);
+        let by_situation = post.is_some_and(|p| p.characters_by_situation);
+        // The characters of other draw situations than 0 then: body by body, what they draw in the two passes
+        // (processVFXDrawEvent 666e40's case 0 → 6673b0: each body's instances in pass Opaque, then in Transparent).
+        let mut situations: Vec<(u8, [Vec<GameOp>; 2])> = Vec::new();
         // The Z pre-pass's draws (651070), in the characters' order.
         let mut z_pre_ops: Vec<GameOp> = Vec::new();
         // The effects' copies of bodies (VFX draw event 5), by the place of each one's event among the effects.
@@ -1173,6 +1330,7 @@ impl FieldRenderer {
             objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.specular.as_deref()?))).collect();
         let mut body_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
         for a in actors {
+            let mut body_situation: [Vec<GameOp>; 2] = Default::default();
             if !self.model(vfs, renderer, a.path) {
                 continue;
             }
@@ -1594,6 +1752,11 @@ impl FieldRenderer {
                         }
                     }
                 }
+                if by_situation && a.situation != 0 {
+                    body_situation[0].append(&mut solid);
+                    body_situation[1].append(&mut later);
+                    continue;
+                }
                 let lists = if apart { &mut apart_world } else { &mut main_world };
                 // (A character's bounds follow its pose: the hand-off's updateBoundsFromSkeleton.)
                 let bounds = mesh
@@ -1603,6 +1766,9 @@ impl FieldRenderer {
                     .and_then(|(sk, j)| sk.bounds_of(j))
                     .unwrap_or((source.bounds_min, source.bounds_size));
                 lists.add(scene.view, world, source, bounds, false, solid, later, &mut self.reported, a.path);
+            }
+            if body_situation.iter().any(|l| !l.is_empty()) {
+                situations.push((a.situation, body_situation));
             }
         }
         // The pre-rendered layers (6507d0: their own world, pass preTransparentATC, farthest first), with the
@@ -1923,6 +2089,17 @@ impl FieldRenderer {
                 .map_or(0, |i| i.saturating_sub(1));
             ops.splice(at..at, pre);
         }
+        for (at, n) in objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.situation?))) {
+            let of = situations.iter().filter(|(s, _)| *s == n).flat_map(|(_, lists)| lists.iter().flatten());
+            body_ops.entry(at).or_default().extend(of.cloned());
+        }
+        if !world_texture_ops.is_empty() {
+            let at = ops
+                .iter()
+                .position(|o| matches!(o, GameOp::ClearDepth(..)))
+                .map_or(0, |i| i.saturating_sub(1));
+            ops.splice(at..at, world_texture_ops);
+        }
         for (at, CopyOps(lists)) in copy_ops {
             body_ops.entry(at).or_default().extend(lists.into_iter().flatten());
         }
@@ -1942,6 +2119,7 @@ impl FieldRenderer {
             &mut transient,
             &mut missing,
             objects.texture_video,
+            self.world_texture.filter(|_| self.world_texture_asked.is_some()),
         );
         if both_sides {
             for op in ops

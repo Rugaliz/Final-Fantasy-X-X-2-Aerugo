@@ -479,6 +479,9 @@ pub struct Battle {
     /// clear. MagicFile_Unload frees them (ClearByType(0xb): the VFX type outside an effect's entries is 4).
     pub depth_clear_next: u8,
     pub depth_clears_made: u8,
+    /// The map drawn into a texture (PhyreScene +0xfc00 ..): on until the magic's module is unloaded.
+    pub world_texture: Option<crate::ppp::vfx::WorldToTexture>,
+    pub world_textures_asked: u32,
     /// The battle file's place table (chunk 3; MsBtlGetPos also writes it).
     pub places: Vec<u8>,
     /// The records' bodies and the motion groups they play from.
