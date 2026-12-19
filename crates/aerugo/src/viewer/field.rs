@@ -619,14 +619,24 @@ impl FieldView {
         }
     }
 
+    /// The clock's value for the random streams (798950: the local time's bytes XORed, plus 1). None in scripted and fast
+    /// runs, which are meant to repeat.
+    fn clock_seed(&self) -> u32 {
+        if self.scripted.is_some() || self.turbo.is_some() {
+            return 0;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let (s, ms) = (now.as_secs(), now.subsec_millis());
+        let parts = [s % 60, s / 60 % 60, s / 3600 % 24, s / 86400 % 31, u64::from(ms / 4)];
+        parts.iter().fold(0, |a, b| a ^ (*b as u32 & 0xff)) + 1
+    }
+
     fn open(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>, path: &str) {
         // The character engine's motion files carry over: an event change drops all but the shared party file.
         // A game that starts (from the title) or loads reads the party file with its first motion file.
         let previous = self.session.as_ref().map(|s| (s.event().state.motion_groups.clone(), s.path.clone()));
-        // The engine's globals outlive the event.
-        let globals = self.session.as_ref().map(|s| s.event().state.globals.clone());
-        // So does the sound driver; the event's sounds stop.
-        let driver = self.session.as_ref().map(|s| s.event().end_sounds());
+        // The engine's globals and the sound driver outlive the event; its sounds stop.
+        let kept = self.session.as_ref().map(|s| s.event().hand_over());
         // The music and the voice play on across an event change.
         let (music, voices, sfx) = (self.music.take(), self.voices.take(), self.sfx.take());
         // The field renderer goes on to the next scene with its programs (built once, whatever scene uses
@@ -685,7 +695,7 @@ impl FieldView {
             groups.remove_all_but_party();
             event.state.motion_groups = groups;
         }
-        if globals.is_none() && path != FFX_TITLE_EVENT {
+        if kept.is_none() && path != FFX_TITLE_EVENT {
             // A start past the boot event (a save continued, an event opened): what it sets for the rest of the game.
             event.state.globals.reveal_speed = [2.0; 2];
             event.state.globals.chr_light =
@@ -694,11 +704,8 @@ impl FieldView {
             // The title fades out before it loads a save or starts a game; the event fades in.
             event.state.globals.screen.fade(1, false, false);
         }
-        if let Some(g) = globals {
-            event.state.globals = g;
-        }
-        if let Some(d) = driver {
-            event.follow(d);
+        if let Some(k) = kept {
+            event.take_over(k);
         }
         if matches!(self.pending_restore, Some(Restore::Loaded(_))) || from_title {
             event.state.motion_groups.party_pending = true;
@@ -1629,6 +1636,7 @@ impl FieldView {
                 held: if self.pause_menu { 0 } else { held },
                 right_stick: if self.pause_menu { [0.0; 2] } else { self.pad.right },
                 analog: self.pad.connected,
+                clock: self.clock_seed(),
             };
             let started = Instant::now();
             self.tick(input, vfs);
@@ -1640,6 +1648,7 @@ impl FieldView {
             self.sound_step(vfs, audio, 1);
         }
         if threaded {
+            let clock = self.clock_seed();
             let stepper = self.stepper.get_or_insert_with(|| crate::stepper::Stepper::new(vfs.clone()));
             match &mut self.session {
                 Some(s) => {
@@ -1662,6 +1671,7 @@ impl FieldView {
                 pad: std::mem::take(&mut self.window_pad),
                 right_stick: if self.pause_menu { [0.0; 2] } else { self.pad.right },
                 analog: self.pad.connected,
+                clock,
             });
             let (ran, at) = {
                 let p = stepper.published();

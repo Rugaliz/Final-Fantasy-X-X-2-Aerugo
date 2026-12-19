@@ -254,6 +254,10 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let lt = g.language_type.unwrap_or(0) as u8;
                 crate::new_game::save_ram_init(&t, &items, &st, &mut g.stats, &mut c.memory.global[0], lt);
             }
+            // Its end seeds the random streams anew (798890).
+            if g.input.clock != 0 {
+                g.rng_streams = super::rng_streams::RngStreams::seeded(g.input.clock, 0);
+            }
             Value::Int(1)
         }),
     );

@@ -142,7 +142,7 @@ fn main() {
                             .get(p)
                             .and_then(Option::as_ref)
                             .map(|c| (c.u32(aerugo_sim::chr::FLAGS), c.pos())),
-                        st.actors[p].engine_speed
+                        st.chrs[p].as_ref().map_or(0.0, |c| c.f32(aerugo_sim::chr::SPEED))
                     );
                     println!(
                         "{f}: walking at {pos:?} actor {:?} step {:?} vec {:?} stick {:?} toward {:?}",
@@ -541,12 +541,10 @@ fn main() {
             path = next;
             walk_i = 0;
             hold = 0;
-            let globals = ev.state.globals.clone();
-            let driver = ev.end_sounds();
+            let kept = ev.hand_over();
             ev = Event::load(&vfs, game, &path, lang).unwrap();
             ev.restore(&save);
-            ev.state.globals = globals;
-            ev.follow(driver);
+            ev.take_over(kept);
         }
     }
 }

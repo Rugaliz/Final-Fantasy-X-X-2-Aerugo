@@ -45,6 +45,8 @@ pub struct StepInput {
     /// The right stick, and whether a pad with sticks is there.
     pub right_stick: [f32; 2],
     pub analog: bool,
+    /// The clock's value for the random streams.
+    pub clock: u32,
 }
 
 /// What the thread has published: its steps so far, when the last one ended, the snapshot before it (for the
@@ -144,6 +146,7 @@ impl Stepper {
         i.stick = now.stick;
         i.walk = now.walk;
         i.held = now.held;
+        i.clock = now.clock;
         i.confirm |= now.confirm;
         i.cancel |= now.cancel;
         i.alt |= now.alt;
@@ -213,6 +216,7 @@ fn run(shared: &Shared, vfs: &Vfs) {
             held: taken.held,
             right_stick: taken.right_stick,
             analog: taken.analog,
+            clock: taken.clock,
         };
         step_event(&mut event, vfs, input, &mut slot.restore_position);
         let snapshot = Arc::new(FrameSnapshot::of(&event));

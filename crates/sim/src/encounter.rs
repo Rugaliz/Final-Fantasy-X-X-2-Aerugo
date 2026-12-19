@@ -184,31 +184,6 @@ impl Counters {
     }
 }
 
-/// The random streams battles use (0: encounter rolls, 1: formation picks): the scripts' generator with each
-/// stream's own constants.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BattleRandom {
-    pub state: [u32; 2],
-    /// Values to hand out first (from a recording), per stream.
-    pub replay: [std::collections::VecDeque<u32>; 2],
-}
-
-impl BattleRandom {
-    const MUL: [u32; 2] = [0x7D2B_89DD, 0x6554_2E9B];
-    const XOR: [u32; 2] = [0x2813, 0x5FF3];
-
-    pub fn next(&mut self, stream: u8) -> u32 {
-        let i = usize::from(stream.min(1));
-        if let Some(v) = self.replay[i].pop_front() {
-            return v;
-        }
-        let s = Self::MUL[i].wrapping_mul(self.state[i]) ^ Self::XOR[i];
-        let s = (((s as i32) >> 16) as u32).wrapping_add(s << 16);
-        self.state[i] = s;
-        s & 0x7FFF_FFFF
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,15 +237,5 @@ mod tests {
         let b = t.label(0x0032_0001).unwrap();
         assert_eq!((b.area, b.group, b.formation, b.scripted), (0, 0, 1, true));
         assert!(t.label(0x0033_0001).is_none());
-    }
-
-    #[test]
-    fn streams_use_their_own_constants() {
-        let mut r = BattleRandom { state: [1, 1], ..Default::default() };
-        let a = r.next(0);
-        let b = r.next(1);
-        assert_ne!(a, b);
-        r.replay[0].push_back(7);
-        assert_eq!(r.next(0), 7);
     }
 }

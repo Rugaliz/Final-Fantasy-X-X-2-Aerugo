@@ -141,7 +141,7 @@ fn make(vfs: &aerugo_vfs::Vfs, table: &FileTable, plan: &str, bases: &str, out: 
         set_u16(&mut image, 0xcc, u16::from(b12));
         set_u16(&mut image, 0xce, u16::from(b13));
         let save = SaveGame { game, event: None, position: None, ticks: 0, image };
-        let file = save.export_steam(k + 1, 0);
+        let file = save.export_steam(k + 1, 0, &ev.state.globals.menu_party);
         std::fs::write(format!("{out}/ffx_{k:03}"), file).unwrap();
         manifest += &format!("ffx_{k:03}\t{n}\t{name}\t{sphere}\t{story}\t{}\n", f[5]);
     }
@@ -205,7 +205,7 @@ fn run(vfs: &aerugo_vfs::Vfs, table: &FileTable, save: &SaveGame, frames: u32) -
             let mut s = ev.save();
             s.position = None;
             path = next;
-            let globals = ev.state.globals.clone();
+            let kept = ev.hand_over();
             ev = match Event::load(vfs, game, &path, lang) {
                 Ok(ev) => ev,
                 Err(e) => {
@@ -214,7 +214,7 @@ fn run(vfs: &aerugo_vfs::Vfs, table: &FileTable, save: &SaveGame, frames: u32) -
                 }
             };
             ev.restore(&s);
-            ev.state.globals = globals;
+            ev.take_over(kept);
             ev.sets_up_battles = true;
         }
     }

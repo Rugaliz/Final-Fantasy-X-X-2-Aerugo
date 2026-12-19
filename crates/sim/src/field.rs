@@ -894,6 +894,24 @@ pub struct Input {
     /// reads it; without one it takes left / right presses).
     pub right_stick: [f32; 2],
     pub analog: bool,
+    /// The clock's value the random streams are seeded from (1–256: 798950), as the host reads it; 0: none (runs
+    /// meant to repeat).
+    pub clock: u32,
+}
+
+/// What the engine keeps in globals from one event to the next, besides the save image and the motion files.
+#[derive(Debug, Clone)]
+pub struct HandOver {
+    pub globals: Globals,
+    pub sound: sound::SoundState,
+    pub rng_streams: rng_streams::RngStreams,
+    pub crt_rand: face::CrtRand,
+    /// The player control's heading (Sg_EventjumpInit clears only its fixed one).
+    pub heading: SgControl,
+    pub pad_prev_held: u32,
+    pub summon_variant: i8,
+    pub walk_mesh_shade: bool,
+    pub menu_exit_value: i32,
 }
 
 /// A value moving linearly to a target over a number of ticks (the original's interpolated character values).
@@ -1404,7 +1422,6 @@ pub struct FieldState {
     /// of the save image's, and encounters switched off by the host.
     pub encounters: Option<Arc<crate::encounter::EncounterTable>>,
     pub encounter_counters: crate::encounter::Counters,
-    pub battle_random: crate::encounter::BattleRandom,
     pub encounter_area: i32,
     pub encounters_off: bool,
     /// The remaster's special features as the host keeps them (copied in each frame: the original's globals).
@@ -3943,7 +3960,45 @@ impl Event {
         self.follows = true;
     }
 
+    /// The event ends: what the engine keeps for the next one ([`Event::take_over`]).
+    pub fn hand_over(&mut self) -> HandOver {
+        let sound = self.end_sounds();
+        let st = &self.state;
+        HandOver {
+            globals: st.globals.clone(),
+            sound,
+            rng_streams: st.rng_streams.clone(),
+            crt_rand: st.crt_rand.clone(),
+            heading: SgControl { fixed_on: false, fixed: 0.0, ..st.sg },
+            pad_prev_held: st.pad_prev_held,
+            summon_variant: st.summon_variant,
+            walk_mesh_shade: st.walk_mesh_shade,
+            menu_exit_value: st.menu_exit_value,
+        }
+    }
+
+    /// The event goes on with what the one before it left.
+    pub fn take_over(&mut self, kept: HandOver) {
+        let st = &mut self.state;
+        st.globals = kept.globals;
+        st.rng_streams = kept.rng_streams;
+        st.crt_rand = kept.crt_rand;
+        st.sg = kept.heading;
+        st.pad_prev_held = kept.pad_prev_held;
+        st.summon_variant = kept.summon_variant;
+        st.menu_exit_value = kept.menu_exit_value;
+        if st.walk_mesh.is_none() {
+            st.walk_mesh_shade = kept.walk_mesh_shade;
+        }
+        self.follow(kept.sound);
+    }
+
     pub fn step(&mut self, input: Input) {
+        // The random streams are seeded from the clock as the game starts (MsBattleInit), and by a new game (023d).
+        self.state.input.clock = input.clock;
+        if !self.arrived && !self.follows && input.clock != 0 {
+            self.state.rng_streams = rng_streams::RngStreams::seeded(input.clock, 0);
+        }
         // Arriving: the entrance the save image names picks the entrance worker's entry (read on the first step,
         // once a loaded or restored image is in place; the tick count itself goes on across map changes).
         if !std::mem::replace(&mut self.arrived, true) {
@@ -4658,9 +4713,10 @@ impl Event {
             2 => distance * 10.0,
             _ => distance,
         };
-        let random = &mut s.battle_random;
-        if let Some(b) =
-            s.encounter_counters.walk(&table, area, usize::from(image[0x10]), distance, |k| random.next(k))
+        let random = &mut s.rng_streams;
+        if let Some(b) = s
+            .encounter_counters
+            .walk(&table, area, usize::from(image[0x10]), distance, |k| random.next(usize::from(k)))
         {
             s.battle_flag = 0;
             s.battle = Some((b, false));
@@ -9376,6 +9432,17 @@ mod tests {
         }
         let next = next.expect("the map change comes due");
         assert_eq!((next.map, next.entrance), (165, 2));
+    }
+
+    /// What a map change keeps: the random streams go on, the walking heading too but for its fixed one.
+    #[test]
+    fn a_hand_over_keeps_the_streams() {
+        let mut from = FieldState::default();
+        let first = from.rng_streams.next(0);
+        let (mut a, mut b) = (from.rng_streams.clone(), rng_streams::RngStreams::default());
+        assert_ne!(a.next(0), first);
+        assert_eq!(b.next(0), first);
+        assert_ne!(rng_streams::RngStreams::seeded(7, 0), rng_streams::RngStreams::seeded(8, 0));
     }
 
     #[test]
