@@ -46,7 +46,7 @@ pub enum FieldAsk {
 }
 
 /// The driver shapes ported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Shape {
     LoopingPart,
     /// A timeline script that starts parts (see [`super::timeline`]).

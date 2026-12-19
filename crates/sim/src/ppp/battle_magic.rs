@@ -24,7 +24,7 @@ use std::f32::consts::FRAC_PI_2;
 use super::sdk::{EffectApi, Frame, SdkPart, SoundSeq, Targets, TaskEnd};
 
 /// The toolkit drivers ported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Demi,
     /// The Potion (0108) and 0221, the same code: the frame of its parts that lands the hits (10001af0's +0x11c).
@@ -38,13 +38,92 @@ pub enum Kind {
     Blizzard,
     /// 0176: the attacker's motion, a part at its mouth and one on the target, turned from the one to the other.
     Spit,
+    /// The items and small spells whose whole set-up is one part over its target or targets.
+    Over(Over),
+    /// The second Phoenix Down pair (0116, 0117): Life's two parts with sizes of their own, another sound list for a
+    /// single target, and the scene dimmed to a third.
+    LifeDimmed {
+        light_scale: u32,
+        one_sounds: u32,
+    },
+    /// 0103: two parts at the targets' middle, the scene lit half up again.
+    Middle,
+    /// 0054: one part at the attacker, the next 20 frames on at the target, both 12 over the ground.
+    Handed,
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
 
+/// Which targets get a part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Whom {
+    /// The first alone, every hit on the part's frame.
+    First,
+    /// Each, 15 frames apart, its own hits on its part's frame.
+    Each,
+    /// Each once per hit it takes (MsGetTargetRandomList), 15 frames apart.
+    EachHit,
+}
+
+/// Where a part stands on its target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// The option point over it, this much lower (y runs down).
+    Overhead(f32),
+    /// That point, at this much below the ground under it.
+    Ground(f32),
+    /// Its place, 3 below the point 6 raised by half its height.
+    Chest,
+    /// A monster's point 16; a character's place at the height 2 over its point 6; tilted back 15 degrees.
+    Face,
+}
+
+/// The scene's light while the parts run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Dim {
+    pub to: [f32; 3],
+    /// The frame it comes back from: this many a target, and these.
+    pub a_target: i32,
+    pub back: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Over {
+    pub whom: Whom,
+    pub hit_frame: i32,
+    pub place: Place,
+    /// Turned against its target's facing.
+    pub turned: bool,
+    pub dim: Option<Dim>,
+    /// The sound list when there is one target (0: the same).
+    pub one_sounds: u32,
+    /// The size is times the body's height over 17, from 1 to 3.
+    pub by_height: bool,
+    /// The start asks for the file's streamed sound 1.
+    pub stream: bool,
+}
+
+/// [`Over`] as the Potion has it: each target, overhead, nothing more.
+const fn over(whom: Whom, hit_frame: i32) -> Over {
+    Over {
+        whom,
+        hit_frame,
+        place: Place::Overhead(0.0),
+        turned: false,
+        dim: None,
+        one_sounds: 0,
+        by_height: false,
+        stream: false,
+    }
+}
+
+const fn dim(to: f32, back: i32) -> Option<Dim> {
+    Some(Dim { to: [to; 3], a_target: 15, back })
+}
+
 /// Where a toolkit driver keeps what its code reads from the file: the lists of character ids (−1 ended) and
 /// the sound event lists, and its constants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToolkitLayout {
     pub kind: Kind,
     /// MsEffectReady's second argument.
@@ -261,6 +340,11 @@ impl Toolkit {
 }
 
 /// The layout of a file that reads only its parts' scale and their sound events.
+/// A part's one size.
+fn size_part(p: &mut SdkPart<Callback>, scale: f32) {
+    p.part.place[8..].fill(scale);
+}
+
 const fn simple(kind: Kind, scale: u32, sounds: u32) -> ToolkitLayout {
     ToolkitLayout {
         kind,
@@ -313,6 +397,133 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         221 => (
             simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
+        ),
+        10 => (
+            simple(
+                Kind::Over(Over { place: Place::Overhead(-3.0), turned: true, ..over(Whom::EachHit, 0x14) }),
+                0x1000_41f4,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8250, table: 0x1000_5080, work: 0x1007_0720, work_size: 0x4_0000 },
+        ),
+        14 => (
+            simple(
+                Kind::Over(Over { place: Place::Overhead(-3.0), turned: true, ..over(Whom::EachHit, 0x14) }),
+                0x1000_4274,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_6480, table: 0x1000_5080, work: 0x1008_77c0, work_size: 0x4_0000 },
+        ),
+        32 => (
+            simple(Kind::Over(over(Whom::First, 0x14)), 0x1000_426c, 0x1000_5068),
+            Layout { oef2: 0x1000_6480, table: 0x1000_5080, work: 0x1008_5eb0, work_size: 0x4_0000 },
+        ),
+        40 => (
+            simple(Kind::Over(over(Whom::First, 0x14)), 0x1000_4254, 0x1000_5068),
+            Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1008_01d0, work_size: 0x4_0000 },
+        ),
+        46 => (
+            simple(Kind::Over(over(Whom::First, 0)), 0x1000_4254, 0x1000_5068),
+            Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1008_2590, work_size: 0x4_0000 },
+        ),
+        50 => (
+            simple(Kind::Over(over(Whom::First, 0x14)), 0x1000_4254, 0x1000_5068),
+            Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1008_2790, work_size: 0x4_0000 },
+        ),
+        54 => (
+            simple(Kind::Handed, 0x1000_4300, 0x1000_56a8),
+            Layout { oef2: 0x1000_8570, table: 0x1000_5028, work: 0x1008_4c00, work_size: 0x6_0000 },
+        ),
+        103 => (
+            simple(Kind::Middle, 0x1000_430c, 0x1000_50e0),
+            Layout { oef2: 0x1000_6b90, table: 0x1000_5108, work: 0x100a_3940, work_size: 0x4_0000 },
+        ),
+        105 => (
+            simple(
+                Kind::Over(Over {
+                    dim: Some(Dim { to: [0.45, 0.33, 0.33], a_target: 0, back: 0x45 }),
+                    stream: true,
+                    ..over(Whom::First, 0x1e)
+                }),
+                0x1000_42d0,
+                0x1000_50e0,
+            ),
+            Layout { oef2: 0x1000_6e80, table: 0x1000_5108, work: 0x100b_4230, work_size: 0x4_0000 },
+        ),
+        112 => (
+            simple(
+                Kind::Over(Over { dim: dim(0.33, 0x11), ..over(Whom::Each, 0x12) }),
+                0x1000_425c,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8390, table: 0x1000_5080, work: 0x1007_0f30, work_size: 0x4_0000 },
+        ),
+        116 => (
+            simple(
+                Kind::LifeDimmed { light_scale: 0x1000_4298, one_sounds: 0x1000_5024 },
+                0x1000_4294,
+                0x1000_5088,
+            ),
+            Layout { oef2: 0x1000_8480, table: 0x1000_50a0, work: 0x1009_75d0, work_size: 0x4_0000 },
+        ),
+        117 => (
+            simple(
+                Kind::LifeDimmed { light_scale: 0x1000_4288, one_sounds: 0x1000_55f8 },
+                0x1000_4284,
+                0x1000_50e0,
+            ),
+            Layout { oef2: 0x1000_8450, table: 0x1000_50f8, work: 0x1009_c160, work_size: 0x4_0000 },
+        ),
+        120 => (
+            simple(
+                Kind::Over(Over { place: Place::Ground(-0.5), dim: dim(0.5, 9), ..over(Whom::Each, 0x14) }),
+                0x1000_42ac,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8480, table: 0x1000_5080, work: 0x1005_5c70, work_size: 0x4_0000 },
+        ),
+        121 => (
+            simple(Kind::Over(Over { dim: dim(0.5, 9), ..over(Whom::Each, 0x14) }), 0x1000_42a0, 0x1000_50e0),
+            Layout { oef2: 0x1000_8460, table: 0x1000_50f8, work: 0x1004_5760, work_size: 0x4_0000 },
+        ),
+        127 => (
+            simple(
+                Kind::Over(Over {
+                    place: Place::Overhead(10.0),
+                    dim: dim(0.5, 0xe),
+                    one_sounds: 0x1000_5440,
+                    by_height: true,
+                    stream: true,
+                    ..over(Whom::Each, 0x14)
+                }),
+                0x1000_41f4,
+                0x1000_50e0,
+            ),
+            Layout { oef2: 0x1000_82a0, table: 0x1000_50f8, work: 0x1003_a720, work_size: 0x5_0000 },
+        ),
+        217 => (
+            simple(Kind::Over(over(Whom::First, 0xf)), 0x1000_4210, 0x1000_5068),
+            Layout { oef2: 0x1000_82d0, table: 0x1000_5080, work: 0x1003_5b90, work_size: 0x4_0000 },
+        ),
+        219 => (
+            simple(Kind::Over(over(Whom::First, 0xf)), 0x1000_4230, 0x1000_5068),
+            Layout { oef2: 0x1000_8320, table: 0x1000_5080, work: 0x1003_7110, work_size: 0x4_0000 },
+        ),
+        231 => (
+            simple(
+                Kind::Over(Over { place: Place::Face, turned: true, ..over(Whom::First, 0x14) }),
+                0x1000_4224,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8320, table: 0x1000_5080, work: 0x1008_8230, work_size: 0x4_0000 },
+        ),
+        233 => (
+            simple(
+                Kind::Over(Over { place: Place::Chest, ..over(Whom::Each, 0x14) }),
+                0x1000_4258,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8390, table: 0x1000_5080, work: 0x1006_62a0, work_size: 0x4_0000 },
         ),
         229 => (
             simple(Kind::Potion { hit_frame: 0x14 }, 0x1000_420c, 0x1000_5068),
@@ -422,7 +633,8 @@ impl Effect {
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
         let stream = match t.layout.kind {
             Kind::Demi => Some(2),
-            Kind::Spit => Some(1),
+            Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle => Some(1),
+            Kind::Over(over) if over.stream => Some(1),
             _ => None,
         };
         if let Some(n) = stream {
@@ -483,7 +695,13 @@ impl Effect {
                 Kind::Demi => self.demi_set_up(t, h),
                 Kind::Potion { hit_frame } => self.potion_set_up(t, h, hit_frame),
                 Kind::Cure => self.cure_set_up(t, h),
-                Kind::Life => self.life_set_up(t, h),
+                Kind::Life => self.life_set_up(t, h, None),
+                Kind::Over(over) => self.over_set_up(t, h, over),
+                Kind::LifeDimmed { light_scale, one_sounds } => {
+                    self.life_set_up(t, h, Some((light_scale, one_sounds)));
+                }
+                Kind::Middle => self.middle_set_up(t, h),
+                Kind::Handed => self.handed_set_up(t, h),
                 Kind::Blizzard => self.blizzard_set_up(t, h),
                 Kind::Spit => self.spit_set_up(t, h),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
@@ -825,9 +1043,14 @@ impl Effect {
     }
 
     /// The part into the parts' list, with the file's sound events when asked.
-    fn list_target_part(&mut self, t: &mut Toolkit, mut p: SdkPart<Callback>, sounds: bool) {
-        if sounds {
-            t.frame.sounds.push(self.sdk_sound(t.layout.sounds));
+    fn list_target_part(&mut self, t: &mut Toolkit, p: SdkPart<Callback>, sounds: bool) {
+        self.list_part_with_sounds(t, p, if sounds { t.layout.sounds } else { 0 });
+    }
+
+    /// The part into the parts' list, with the sound events at `sounds` (0: none).
+    fn list_part_with_sounds(&mut self, t: &mut Toolkit, mut p: SdkPart<Callback>, sounds: u32) {
+        if sounds != 0 {
+            t.frame.sounds.push(self.sdk_sound(sounds));
             p.sounds = Some(t.frame.sounds.len() - 1);
         }
         t.frame.parts.push(p);
@@ -863,8 +1086,15 @@ impl Effect {
 
     /// Life's set-up: two parts per target, 15 frames apart: the feather from above (90 over the ground, twice as
     /// tall, with the sounds) and, 22 frames later, the light at the ground whose start lands the target's hits.
-    fn life_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
-        for i in 0..t.frame.targets.slots.len() {
+    fn life_set_up(&mut self, t: &mut Toolkit, h: &mut Host, dimmed: Option<(u32, u32)>) {
+        let n = t.frame.targets.slots.len();
+        // The dimmed pair's: the light's own size, a single target's sounds.
+        let light_scale = dimmed.map(|(scale, _)| self.file_f32(scale));
+        let sounds = match dimmed {
+            Some((_, one)) if n == 1 => one,
+            _ => t.layout.sounds,
+        };
+        for i in 0..n {
             let handle = t.frame.targets.handle(i as i32);
             let ground = h.api.as_deref_mut().map_or(0.0, |api| api.chr_position(handle)[1]);
             let delay = 15 * i as i32;
@@ -872,11 +1102,134 @@ impl Effect {
             feather.offset[1] = ground - 90.0;
             feather.part.place[9] *= 2.0;
             feather.value = 0;
-            self.list_target_part(t, feather, true);
+            self.list_part_with_sounds(t, feather, sounds);
             let mut light = self.target_part(t, h, i, 0, delay + 0x16, 0, true);
+            if let Some(scale) = light_scale {
+                size_part(&mut light, scale);
+            }
             light.offset[1] = ground - 6.0;
             self.list_target_part(t, light, false);
         }
+        if dimmed.is_some() {
+            self.dim_scene(t, h, [0.33; 3], 15 * n as i32 + 0x1f);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// The scene to `to` over 8 frames, back over 16 from frame `back`.
+    fn dim_scene(&mut self, t: &mut Toolkit, h: &mut Host, to: [f32; 3], back: i32) {
+        self.add_light(t, 1.0, to[2], 8, 0);
+        self.add_light(t, to[2], 1.0, 0x10, back);
+        let n = t.lights.len();
+        t.lights[n - 2].to[..3].copy_from_slice(&to);
+        t.lights[n - 1].from[..3].copy_from_slice(&to);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+    }
+
+    /// [`Over`]'s set-up: 0010 and 0014's 10001370; 0032, 0040, 0046, 0050, 0217, 0219 and 0231's 10001370; 0112's
+    /// 10001470; 0120's 10001470; 0121's 10002ec0; 0127's 10002d30; 0105's 10003130; 0233's 10001370.
+    fn over_set_up(&mut self, t: &mut Toolkit, h: &mut Host, over: Over) {
+        let n = t.frame.targets.slots.len();
+        let on: Vec<usize> = match over.whom {
+            Whom::First => vec![0],
+            Whom::Each => (0..n).collect(),
+            Whom::EachHit => {
+                let attacker = t.frame.targets.attacker;
+                let Some(api) = h.api.as_deref_mut() else { return };
+                // (A slot the list does not hold is the first, as the file has it.)
+                let slots = &t.frame.targets.slots;
+                let hits = api.target_random_list(attacker);
+                hits.iter().map(|s| slots.iter().position(|k| k == s).unwrap_or(0)).collect()
+            }
+        };
+        let sounds = if n == 1 && over.one_sounds != 0 { over.one_sounds } else { t.layout.sounds };
+        for (i, &target) in on.iter().enumerate() {
+            if target >= n {
+                return;
+            }
+            let mut p = self.target_part(t, h, target, 0, 15 * i as i32, over.hit_frame, true);
+            if over.whom == Whom::First {
+                p.at_frame = Some(Callback::AllHits);
+            }
+            let handle = t.frame.targets.handle(target as i32);
+            let Some(api) = h.api.as_deref_mut() else { return };
+            match over.place {
+                Place::Overhead(lower) => p.offset[1] += lower,
+                Place::Ground(lower) => p.offset[1] = api.chr_ground(handle) + lower,
+                Place::Chest => {
+                    let at = api.chr_position(handle);
+                    let half = api.body_scale(handle)[1] * api.chr_model_height(handle) * 0.5;
+                    p.offset = [at[0], api.chr_point(handle, 6)[1] - half + 3.0, at[2], 1.0];
+                }
+                Place::Face => {
+                    if crate::battle::records::is_monster_slot(usize::from(t.frame.targets.slots[target])) {
+                        p.offset = api.chr_point(handle, 0x10);
+                        p.offset[3] = 1.0;
+                    } else {
+                        let at = api.chr_position(handle);
+                        p.offset = [at[0], api.chr_point(handle, 6)[1] - 2.0, at[2], 1.0];
+                    }
+                    p.turn[0] = f32::from_bits(0xbe86_0a92);
+                }
+            }
+            if over.turned {
+                p.turn[1] = super::overdrives::turned(api.chr_facing(handle));
+            }
+            if over.by_height {
+                let tall = api.body_scale(handle)[1] * api.chr_model_height(handle) / 17.0;
+                let scale = self.file_f32(t.layout.scale);
+                size_part(&mut p, if 1.0 > tall { 1.0 } else { tall.min(3.0) } * scale);
+            }
+            self.list_part_with_sounds(t, p, sounds);
+        }
+        if let Some(dim) = over.dim {
+            self.dim_scene(t, h, dim.to, dim.a_target * n as i32 + dim.back);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// 0103's set-up (10003380): its two parts where the targets' places average, the first landing every hit on its
+    /// frame 30; the scene up to one and a half over 8 frames, back over 16 from frame 80.
+    fn middle_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(api) = h.api.as_deref() else { return };
+        let targets = &t.frame.targets;
+        let n = targets.slots.len();
+        let mut amid = [0.0f32; 3];
+        for i in 0..n {
+            let p = api.chr_position(targets.handle(i as i32));
+            amid = std::array::from_fn(|c| amid[c] + p[c]);
+        }
+        let amid = amid.map(|v| v / n as f32);
+        let scale = self.file_f32(t.layout.scale);
+        let mut first = self.start_sdk_part(h, 0, scale, 0x1e, Some(Callback::AllHits));
+        first.offset[..3].copy_from_slice(&amid);
+        self.list_target_part(t, first, true);
+        let mut second = self.start_sdk_part(h, 1, scale, 0, None);
+        second.offset[..3].copy_from_slice(&amid);
+        self.list_target_part(t, second, false);
+        self.add_light(t, 1.0, 1.5, 8, 0);
+        self.add_light(t, 1.5, 1.0, 0x10, 0x50);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+        t.frame.tasks.add(0, Job::Parts);
+    }
+
+    /// 0054's set-up (10001370): a part over the attacker with the sounds, 20 frames on one over the first target.
+    fn handed_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let scale = self.file_f32(t.layout.scale);
+        let Some(api) = h.api.as_deref() else { return };
+        let from = api.chr_position(t.frame.targets.attacker_handle);
+        let to = api.chr_position(t.frame.targets.handle(0));
+        let mut a = self.start_sdk_part(h, 0, scale, 0, None);
+        a.offset = [from[0], from[1] - 12.0, from[2], 1.0];
+        self.list_target_part(t, a, true);
+        let mut b = self.start_sdk_part(h, 1, scale, 0, None);
+        b.delay = 0x14;
+        b.offset = [to[0], to[1] - 12.0, to[2], 1.0];
+        self.list_target_part(t, b, false);
         t.frame.tasks.add(0, Job::Parts);
     }
 
@@ -952,5 +1305,51 @@ impl Effect {
             _ => {}
         }
         *step == 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The items' and small spells' files load, hold their part records, and their sizes are where the layouts say.
+    #[test]
+    fn the_small_files_load() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let small =
+            [10, 14, 32, 40, 46, 50, 54, 103, 105, 112, 116, 117, 120, 121, 127, 217, 219, 229, 231, 233];
+        for magic in small {
+            let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let e = Effect::load(magic, &dll).unwrap();
+            // (0014's lit model draw is not ported: the load says so, and the rest of the effect plays.)
+            let known: &[&str] = if magic == 14 { &["pppNeiDrawMdlPointLight"] } else { &[] };
+            assert_eq!(e.missing, known, "{magic}");
+            let (lay, _) = layout(magic).unwrap();
+            let parts = match lay.kind {
+                Kind::LifeDimmed { .. } | Kind::Middle | Kind::Handed => 2,
+                _ => 1,
+            };
+            let list = e.space.u32(e.group + 0x10);
+            for k in 0..parts {
+                assert_ne!(e.space.u32(list + 4 * k), 0, "{magic}: part record {k}");
+            }
+            let scale = e.space.f32(lay.scale);
+            assert!((0.02..0.5).contains(&scale), "{magic}: size {scale}");
+            // Its sound list: whole entries (kind 0 to 5), ended by a 5.
+            for list in [
+                lay.sounds,
+                match lay.kind {
+                    Kind::Over(o) => o.one_sounds,
+                    Kind::LifeDimmed { one_sounds, .. } => one_sounds,
+                    _ => 0,
+                },
+            ] {
+                if list != 0 {
+                    let end = (0..32).find(|k| e.space.u32(list + 12 * k) == 5);
+                    assert!(end.is_some(), "{magic}: the sound list {list:#x} has no end");
+                }
+            }
+        }
     }
 }
