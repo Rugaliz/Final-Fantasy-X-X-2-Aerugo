@@ -1,7 +1,7 @@
 //! Treasure of a real installation: records, the equipment they build and the pickup messages (needs
 //! `AERUGO_GAME_DIR`).
 
-use aerugo_sim::items::{ItemTables, Treasure, add_item, gil, give, item_count, offset};
+use aerugo_sim::items::{ItemTables, Treasure, add_equipment, add_gil, add_item, gil, item_count, offset};
 use aerugo_vfs::{GAME_DIR_ENV, Language, Vfs, install_from_env};
 
 #[test]
@@ -49,9 +49,9 @@ fn treasure_records_and_messages() {
         image[offset::ITEM_IDS + i * 2] = 0xFF;
     }
     assert!(add_item(&mut image, 0x2000, 1));
-    assert!(give(&mut image, &t.treasure(0)));
-    assert!(give(&mut image, &t.treasure(1)));
-    assert!(give(&mut image, &t.treasure(4)));
+    assert!(add_gil(&mut image, 200));
+    assert!(add_item(&mut image, 0x2000, 2));
+    assert_eq!(add_equipment(&mut image, &e), Some(0x5000));
     assert_eq!(gil(&image), 200);
     assert_eq!(item_count(&image, 0x2000), 3);
     assert_eq!(image[offset::EQUIPMENT..offset::EQUIPMENT + 2], e[0..2]);

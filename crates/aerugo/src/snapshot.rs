@@ -669,7 +669,6 @@ impl BodiesSnapshot {
                 (None, false) => None,
             };
             let id = body.model;
-            aerugo_sim::battle::bodies::note_unseen_effect_level(id, ch.u32(0x408), &body.part_hidden);
             let Some(path) = aerugo_sim::field::model_path(event.game, id) else { continue };
             let shade = ch.f32(0x360) * ch.f32(0x36c);
             let root = body.frame.as_ref().map(|f| &f.world);

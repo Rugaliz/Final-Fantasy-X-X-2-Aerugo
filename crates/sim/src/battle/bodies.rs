@@ -474,7 +474,7 @@ pub fn register_weapon(
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: allocated_part_hidden(model),
+            part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -745,49 +745,6 @@ pub fn free_effect_body(b: &mut Battle, slot: usize) {
     }
 }
 
-/// A damage stage the mesh will not show: level past the allocation's 1, and no part hidden beyond what
-/// allocate already hid. Some models' ET scripts set a part's alpha to 0 (`opu_level` then Ch_ModelSetAlpha);
-/// the mesh draw hides that part. m170 does not: its thread fades an effect object's colour and starts a
-/// particle part, and that thread is aimed at the body (7082). Record +0x420 (701d) stays 0 until the hit
-/// script's 701c, which runs after that read. Stat 0x57 writes the effect level, not +0x420.
-pub fn effect_stage_unshown(model: u16, level: u32, hidden: &[bool]) -> bool {
-    if level <= 1 || model == 0x170 {
-        return false;
-    }
-    let allocate = allocated_part_hidden(model);
-    !hidden.iter().enumerate().any(|(i, on)| *on && allocate.get(i).copied() != Some(true))
-}
-
-/// Log [`effect_stage_unshown`] once per model.
-pub fn note_unseen_effect_level(model: u16, level: u32, hidden: &[bool]) {
-    if !effect_stage_unshown(model, level, hidden) {
-        return;
-    }
-    use std::sync::Mutex;
-    static SEEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if seen.contains(&model) {
-        return;
-    }
-    seen.push(model);
-    log::error!(
-        "GAP: model {model:#x} effect level {level} hid no part past its allocation. Its ET script tests \
-         levels 1–4 and the mesh only hides a part the script set to alpha 0. Record +0x420 stays 0 until \
-         the hit script stores a phase after reading it"
-    );
-}
-
-/// TkCh_Allocate (872210) after Ch_Allocate: model 3 hides part 1 and shows part 2 (one arm, the coat's);
-/// model 7 shows part 1. MsBtlChrRegist allocates with Ch_Allocate alone, which leaves every part shown, so
-/// a battle body starts the same way or model 3 draws both arms.
-fn allocated_part_hidden(model: u16) -> Vec<bool> {
-    match model {
-        3 => vec![false, true, false],
-        7 => vec![false, false],
-        _ => Vec::new(),
-    }
-}
-
 /// The effect bodies kept past the records' slots at most (an effect's handles reach them).
 pub const EFFECT_BODIES: usize = 0x20;
 
@@ -818,7 +775,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         frame: None,
         org: None,
         part_alpha: Vec::new(),
-        part_hidden: allocated_part_hidden(model),
+        part_hidden: Vec::new(),
         cloth: None,
         cloth_draw: None,
         cloth_reset: false,
@@ -865,7 +822,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: allocated_part_hidden(model),
+            part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1863,7 +1820,7 @@ mod texture_animation_tests {
             frame: None,
             org: None,
             part_alpha: Vec::new(),
-            part_hidden: allocated_part_hidden(1),
+            part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
             cloth_reset: false,
@@ -1945,23 +1902,5 @@ mod texture_animation_tests {
         assert_eq!(body.hsv_scale, Some([0.0, 0.0, 0.0, -1.0]));
         note_hsv(&mut body, [12.0, 3.0, -4.0, 1.0]);
         assert_eq!(body.hsv_scale, Some([12.0, 3.0, -4.0, 1.0]));
-    }
-
-    #[test]
-    fn model_3_starts_with_part_1_hidden() {
-        assert_eq!(allocated_part_hidden(3), vec![false, true, false]);
-        assert_eq!(allocated_part_hidden(7), vec![false, false]);
-        assert!(allocated_part_hidden(1).is_empty());
-    }
-
-    #[test]
-    fn an_allocation_level_is_not_a_damage_stage() {
-        assert!(!effect_stage_unshown(0xaa, 1, &[]));
-        assert!(effect_stage_unshown(0xaa, 3, &[]));
-        assert!(!effect_stage_unshown(0xaa, 3, &[false, true]));
-        // Model 3's allocate hide is not a damage stage.
-        assert!(effect_stage_unshown(3, 4, &[false, true, false]));
-        assert!(!effect_stage_unshown(0x170, 4, &[]));
-        note_unseen_effect_level(0xaa, 3, &[]);
     }
 }
