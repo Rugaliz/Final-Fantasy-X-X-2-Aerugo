@@ -3684,6 +3684,8 @@ impl Event {
                 map_alpha: 1,
                 draw_map: 1,
                 draw_chr: 1,
+                // Sg_PlayerEventjumpInit: diving is on until a script turns it off.
+                swim_dive: 1,
                 ..Default::default()
             },
             actors,
