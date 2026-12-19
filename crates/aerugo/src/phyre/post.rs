@@ -44,6 +44,19 @@ pub struct MotionBlur {
     pub smooth: bool,
 }
 
+/// The screen wave of a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenWave {
+    /// The game step it belongs to.
+    pub step: u64,
+    /// The weight the scene is copied at over the picture the wave holds (none: a plain copy).
+    pub copy: Option<f32>,
+    /// More pictures than the game's 30 a second: every one takes its copy (its weight already that of the time gone
+    /// by). Else the step's first picture does, as the game's one does.
+    pub smooth: bool,
+    pub grid: std::sync::Arc<[aerugo_sim::field::wave::GridPoint; 81]>,
+}
+
 /// What the post chain does this frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostSettings {
@@ -87,7 +100,7 @@ pub struct PostSettings {
     /// The screen wave (the remaster's Distortion, 6c2dc0): the game step it belongs to, the copy it takes of
     /// the scene (plain, or blended over its last picture at a weight), and its 9 × 9 grid's colours and
     /// picture points.
-    pub wave: Option<(u64, Option<f32>, std::sync::Arc<[aerugo_sim::field::wave::GridPoint; 81]>)>,
+    pub wave: Option<ScreenWave>,
     /// The glow comes after the effects (one magic's), and the frame is kept for the next one's distortions
     /// whether this one has any or not (some magics).
     pub glow_over_effects: bool,
@@ -308,7 +321,9 @@ impl PostChain {
             radial: make(w, h, 28)?,
             broken_depth,
             lines: [make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?],
-            wave: make(w, h, 28)?,
+            // (The remaster's has 8 bits a channel; many light copies in place of one need finer ones, or a faint
+            // trail never goes.)
+            wave: make(w, h, 10)?,
             glow_x: [gx[0], gx[1], gx[2]],
             glow_y: [gy[0], gy[1], gy[2]],
             smaa_depth: make(w, h, 44)?,
@@ -968,7 +983,8 @@ impl PostChain {
         self.blur_layer(vfs, renderer, programs, game, tex(front), m, full, &show, scene, an, ops);
     }
 
-    /// The screen wave over the frame `m` (Distortion::renderDistortion 6c2dc0): once a game step the scene
+    /// The screen wave over the frame `m` (Distortion::renderDistortion 6c2dc0; the game draws one picture a
+    /// step, each taking its copy: [`ScreenWave::smooth`] has every picture between the steps take one too): the scene
     /// is copied into the wave's own picture — plainly, or (PostProcessManager::copyBuffer 692e90) with
     /// copybuffer's CopyRGBBufferWithAlphaBlend at the weight as its ColorScale's alpha, over what the picture
     /// held — then the frame is cleared and the grid drawn from that picture with phyredistortionshader's
@@ -984,9 +1000,7 @@ impl PostChain {
         m: TargetRef,
         t: &Targets,
         full: (u32, u32),
-        step: u64,
-        copy: Option<f32>,
-        grid: &[aerugo_sim::field::wave::GridPoint; 81],
+        wave: &ScreenWave,
         scene: &SceneConstants,
         an: f32,
         transient: &mut Vec<u8>,
@@ -994,8 +1008,10 @@ impl PostChain {
     ) {
         let tex = ImageRef::Target;
         let own = TargetRef::Target(t.wave);
-        if self.wave_step.replace(step) != Some(step) {
-            match copy {
+        let grid = &wave.grid;
+        let new_step = self.wave_step.replace(wave.step) != Some(wave.step);
+        if new_step || wave.smooth {
+            match wave.copy {
                 None => self.copy(vfs, renderer, programs, game, tex(t.resolved), own, full, scene, an, ops),
                 Some(weight) => {
                     self.set("copy", "ColorScale", floats(&[1.0, 1.0, 1.0, weight]));
@@ -1506,10 +1522,8 @@ impl PostChain {
             self.copy(vfs, renderer, programs, game, tex(t.resolved), kept, full, scene, an, ops);
         }
         // (668930: Distortion::renderDistortion, not while the broken screen is drawn.)
-        if let Some((step, copy, grid)) = s.wave.as_ref().filter(|_| s.broken_screen.is_none()) {
-            self.wave(
-                vfs, renderer, programs, game, m, &t, full, *step, *copy, grid, scene, an, transient, ops,
-            );
+        if let Some(wave) = s.wave.as_ref().filter(|_| s.broken_screen.is_none()) {
+            self.wave(vfs, renderer, programs, game, m, &t, full, wave, scene, an, transient, ops);
             ops.push(resolve(color, t.resolved));
         }
         if s.broken_screen.is_some() {

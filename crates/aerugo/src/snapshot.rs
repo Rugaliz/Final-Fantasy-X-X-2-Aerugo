@@ -356,6 +356,13 @@ impl SceneSnapshot {
                 }
             }
         }
+        if let (Some((_, from)), Some((_, to))) = (&prev.wave, &mut self.wave) {
+            let to = Arc::make_mut(to);
+            for (a, b) in from.iter().zip(to.iter_mut()) {
+                b.colour = std::array::from_fn(|k| mix(a.colour[k], b.colour[k]));
+                b.uv = std::array::from_fn(|k| mix(a.uv[k], b.uv[k]));
+            }
+        }
         if prev.fades.len() == self.fades.len() {
             for ((a, from), (b, to)) in prev.fades.iter().zip(&mut self.fades) {
                 if from == to {

@@ -56,8 +56,8 @@ struct Session {
     /// The broken screen's keepings, and the step whose frame the motion blur kept last.
     broken_seen: u32,
     blur_tick: u64,
-    /// The game time (steps) of the picture the motion blur kept last.
-    blur_at: f64,
+    /// The game time (steps) of the last picture drawn.
+    picture_at: f64,
     lines_seen: u32,
     /// The radial blur's run count the last drawn frame saw (its first frame copies the picture once).
     radial_seen: u32,
@@ -755,7 +755,7 @@ impl FieldView {
             captures_seen: 0,
             broken_seen: 0,
             blur_tick: 0,
-            blur_at: 0.0,
+            picture_at: 0.0,
             lines_seen: 0,
             radial_seen: 0,
         });
@@ -2285,6 +2285,20 @@ impl FieldView {
         let previous =
             self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
         let view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
+        // (RUST_LOG=smooth=trace: each drawn picture's share of the step and where its camera is.)
+        log::trace!(
+            target: "smooth",
+            "at {:.2} ms: share {alpha:.3} of step {}, {}; eye {:?}, player {:?}",
+            self.started.elapsed().as_secs_f64() * 1000.0,
+            self.steps_run,
+            match (&self.previous, previous) {
+                (None, _) => "no step before",
+                (Some(_), None) => "the view cut, or no blend",
+                _ => "blended",
+            },
+            view.eye,
+            view.actors.first().map(|a| a.0)
+        );
         let blended = previous.map(|p| bodies.blended_from(&p.bodies, alpha));
         let bodies = blended.as_ref().unwrap_or(bodies);
         // (Another map's objects and effects are not the ones of a step ago.)
@@ -2559,6 +2573,9 @@ impl FieldView {
         let (hdao, unsharp, brightness) = renderer.post_settings();
         let anisotropy = picture.anisotropy as f32;
         use crate::phyre::post::MotionBlur;
+        // The steps gone by since the last picture.
+        let now = snap.tick as f64 + f64::from(alpha);
+        let gone = (now - std::mem::replace(&mut s.picture_at, now)).clamp(0.0, 8.0) as f32;
         let post = crate::phyre::post::PostSettings {
             hdao,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
@@ -2590,7 +2607,12 @@ impl FieldView {
                 }
                 (b, first)
             }),
-            wave: snap.wave.clone().map(|(copy, grid)| (snap.tick, copy, grid)),
+            wave: snap.wave.clone().map(|(copy, grid)| crate::phyre::post::ScreenWave {
+                step: snap.tick,
+                copy: copy.map(|w| if smooth { 1.0 - (1.0 - w.clamp(0.0, 1.0)).powf(gone) } else { w }),
+                smooth,
+                grid,
+            }),
             radial_lines: snap.radial_lines.clone().map(|l| {
                 let fresh = std::mem::replace(&mut s.lines_seen, l.starts) != l.starts;
                 (l, fresh)
@@ -2598,8 +2620,6 @@ impl FieldView {
             // (The game blends its last picture over each of its 30 a second. With pictures between the steps the
             // last one weighs by the steps gone by: the trail fades as fast, and does not jump at every step.)
             motion_blur: snap.motion_blur.filter(|_| picture.motion_blur).map(|(w, skip)| {
-                let now = snap.tick as f64 + f64::from(alpha);
-                let gone = (now - std::mem::replace(&mut s.blur_at, now)).clamp(0.0, 8.0) as f32;
                 let new_step = std::mem::replace(&mut s.blur_tick, snap.tick) != snap.tick;
                 MotionBlur {
                     weight: (!skip).then_some(if smooth { w.clamp(0.0, 1.0).powf(gone) } else { w }),
