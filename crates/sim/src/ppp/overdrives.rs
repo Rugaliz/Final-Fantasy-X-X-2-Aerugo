@@ -73,6 +73,10 @@ pub enum Overdrive {
     DistanceHits,
     /// 0266: a battle effect. The attacker's motion, then a gate of 0x9b frames and 0x46 more.
     SpinGate,
+    /// 0246, 0247 and 0248 (Geneaux's Venom, Staccato and Transform; [`super::geneaux`]).
+    VenomShot,
+    StaccatoSprays,
+    Transform,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -675,6 +679,54 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_8d70, table: 0x1000_80f0, work: 0x1008_e9b0, work_size: 0x4_0000 },
         ),
+        246 => (
+            OverdriveLayout { kind: Overdrive::VenomShot, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6e90, table: 0x1000_60c0, work: 0x1008_d6c0, work_size: 0x4_0000 },
+        ),
+        247 => (
+            OverdriveLayout { kind: Overdrive::StaccatoSprays, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
+        ),
+        248 => (
+            OverdriveLayout { kind: Overdrive::Transform, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5c00, table: 0x1000_50a0, work: 0x1007_ba60, work_size: 0x4_0000 },
+        ),
         245 => (
             OverdriveLayout { kind: Overdrive::DistanceHits, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -818,6 +870,8 @@ pub struct OverdriveState {
     pub reels: Option<Box<super::reels::ReelGame>>,
     /// 0267, 0249, 0303, 0245 and 0266.
     pub after: Option<Box<super::after_battle::AfterBattle>>,
+    /// 0246, 0247 and 0248.
+    pub geneaux: Option<Box<super::geneaux::Geneaux>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1114,6 +1168,7 @@ impl OverdriveState {
             blitz: None,
             reels: None,
             after: None,
+            geneaux: None,
         }
     }
 }
@@ -1258,6 +1313,11 @@ impl Effect {
                 | Overdrive::SpinGate
         ) {
             self.after_set_up(t, &mut od, h);
+            t.overdrive = Some(od);
+            return;
+        }
+        if matches!(od.layout.kind, Overdrive::VenomShot | Overdrive::StaccatoSprays | Overdrive::Transform) {
+            self.geneaux_set_up(t, &mut od, h);
             t.overdrive = Some(od);
             return;
         }
@@ -1494,7 +1554,10 @@ impl Effect {
             | Overdrive::KilikaAfter
             | Overdrive::SalvageLift
             | Overdrive::DistanceHits
-            | Overdrive::SpinGate => {}
+            | Overdrive::SpinGate
+            | Overdrive::VenomShot
+            | Overdrive::StaccatoSprays
+            | Overdrive::Transform => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);

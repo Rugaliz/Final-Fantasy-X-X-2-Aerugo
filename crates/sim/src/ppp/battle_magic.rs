@@ -117,6 +117,9 @@ pub enum Job {
     PullParts,
     PullBlur(usize),
     PullZoom,
+    /// 0246's shot and the end of 0246, 0247 and 0248 ([`super::geneaux`]).
+    VenomFlight,
+    GeneauxEnd,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -130,6 +133,10 @@ pub enum Callback {
     MouthFollow,
     /// Potion: the part's target's hits land.
     TargetHits,
+    /// 0247's 10002be0: the part's target's hits, held (0x3bc with 8).
+    TargetHitsHeld,
+    /// 0246's 100019d0, on a drop of its burst.
+    VenomDrop,
     /// Banishing Blade's glow: the weapon's element matrix every frame (10004f90); at its frame 155 the colour
     /// fade starts (10005150) and runs 30 frames (10005100).
     WeaponFollow,
@@ -529,6 +536,11 @@ impl Effect {
                 Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
                 Job::PullZoom => e.sins_pull_zoom(t, h),
                 Job::AfterStep => e.after_step(t, h, task),
+                Job::VenomFlight => e.venom_flight(t, h),
+                Job::GeneauxEnd => {
+                    e.geneaux_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::HueShift => e.hue_shift(t, h),
                 Job::MotionEnd => {
                     if e.motion_end(t, h) {
@@ -574,6 +586,9 @@ impl Effect {
             Callback::TargetHits => {
                 api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
             }
+            Callback::TargetHitsHeld => {
+                api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 8);
+            }
             Callback::MouthFollow => {
                 let Some(p) = api.element_place(f.targets.attacker_handle, 0x34) else {
                     log::error!("GAP: effect {}: no element place of the attacker's", self.magic);
@@ -610,6 +625,7 @@ impl Effect {
             | Callback::FollowTarget
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
+            | Callback::VenomDrop
             | Callback::ShadeFade(_)
             | Callback::CountdownFade
             | Callback::Lift

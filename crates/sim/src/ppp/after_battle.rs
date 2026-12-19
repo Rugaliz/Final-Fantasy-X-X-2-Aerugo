@@ -1024,7 +1024,9 @@ impl Effect {
         let Some(mut od) = t.overdrive.take() else { return };
         let moved = self.step_motions(t, &mut od, h);
         t.overdrive = Some(od);
-        if moved && self.parts_idle(t, h) {
+        // (Both every frame: the parts play while the attacker moves.)
+        let none = self.parts_idle(t, h);
+        if moved && none {
             task.count = 3;
             task.job = Job::Ending;
         }

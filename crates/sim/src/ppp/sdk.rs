@@ -1193,10 +1193,11 @@ pub struct SdkPart<C> {
     pub at_frame: Option<C>,
     pub callback_frame: i32,
     pub each_frame: Option<C>,
-    /// +0x108: the target matrix handed to the engine; +0x10c: the per-object functions (none in the files
-    /// ported).
+    /// +0x108: the target matrix handed to the engine (none in the files ported).
     pub target_matrix: u32,
-    pub object_functions: u32,
+    /// +0x10c: the callback run on every object of one program index after each step (pppCallUsrFunc 716710 with
+    /// the file's function table).
+    pub object_call: Option<(u8, C)>,
     /// +0x110: the sound sequence that follows the part.
     pub sounds: Option<usize>,
     /// +0x114 frames before it starts, +0x118 frames run, +0x120 the driver's value.
@@ -1225,7 +1226,7 @@ impl<C> SdkPart<C> {
             callback_frame,
             each_frame: None,
             target_matrix: 0,
-            object_functions: 0,
+            object_call: None,
             sounds: None,
             delay: 0,
             frames: 0,
@@ -1314,6 +1315,8 @@ pub struct Frame<J, C> {
     pub order: Vec<usize>,
     pub sounds: Vec<SoundSeq>,
     pub targets: Targets,
+    /// The object an object callback runs on ([`SdkPart::object_call`]).
+    pub object: u32,
 }
 
 impl<J, C> Default for Frame<J, C> {
@@ -1324,6 +1327,7 @@ impl<J, C> Default for Frame<J, C> {
             order: Vec::new(),
             sounds: Vec::new(),
             targets: Targets::default(),
+            object: 0,
         }
     }
 }
@@ -1458,11 +1462,18 @@ impl Effect {
                 true
             } else {
                 let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
-                if !done && f.parts[i].object_functions != 0 {
-                    log::error!(
-                        "GAP: effect {}: a part's object functions (pppCallUsrFunc) are not ported",
-                        self.magic
-                    );
+                if !done && let Some((index, c)) = f.parts[i].object_call {
+                    // 716710: the part's objects, each by its definition's index (the next read before the call).
+                    f.parts[i].part = part;
+                    let mut next = part.objects;
+                    while next != 0 {
+                        let object = next;
+                        next = self.space.u32(object);
+                        if self.space.u8(self.space.u32(object + 8) + 0xe) == index {
+                            f.object = object;
+                            callback(self, f, h, i, c);
+                        }
+                    }
                 }
                 done
             };
