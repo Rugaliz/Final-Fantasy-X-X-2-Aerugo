@@ -2952,7 +2952,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     n.register(
         0x400B,
         Native::result(|g, _| {
-            g.screen.channels[4].count = 0;
+            g.globals.screen.channels[4].count = 0;
             Value::Int(0)
         }),
     );

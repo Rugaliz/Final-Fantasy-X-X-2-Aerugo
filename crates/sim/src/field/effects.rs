@@ -343,7 +343,7 @@ impl KeptDisplay {
         f.far = self.fog_far;
         f.back = self.back;
         g.background = self.background;
-        g.screen.blur(0);
+        g.globals.screen.blur(0);
     }
 }
 
@@ -567,7 +567,7 @@ pub fn et_draw(g: &mut FieldState) {
         vfx.extend(flashes.iter().map(|&(f, finals)| f.mesh(finals)));
     }
     if let Some(v) = g.et.motion_blur.take() {
-        g.screen.blur(v);
+        g.globals.screen.blur(v);
     }
     g.et.radial_lines.step();
     if g.et.broken_screen.active {
@@ -746,7 +746,7 @@ fn apply_field_asks(g: &mut FieldState) {
             }
             FieldAsk::DisplayFlags { on: true, flags } => g.map_display |= flags,
             FieldAsk::DisplayFlags { on: false, flags } => g.map_display &= !flags,
-            FieldAsk::FilterAdd { rgb, value } => g.screen.filter(rgb, value, 7),
+            FieldAsk::FilterAdd { rgb, value } => g.globals.screen.filter(rgb, value, 7),
         }
     }
 }

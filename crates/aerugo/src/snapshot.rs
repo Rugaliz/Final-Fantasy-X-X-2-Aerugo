@@ -251,7 +251,7 @@ impl Layer2dSnapshot {
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
-            film: st.film.quads.clone(),
+            film: st.globals.film.quads.clone(),
             guide_map: st.guide_map.as_ref().and_then(|m| m.shown.clone()),
             battle: event
                 .running_battle()
@@ -440,6 +440,7 @@ impl SceneSnapshot {
             chr_light: st.globals.chr_light.shader_values(&st.lights),
             scene_glow: st.globals.chr_light.glow,
             fades: st
+                .globals
                 .screen
                 .passes
                 .iter()
@@ -455,9 +456,9 @@ impl SceneSnapshot {
                 .then(|| st.battle_state.as_ref().and_then(|b| b.magic_file).unwrap_or(-1)),
             radial_lines: st.et.radial_lines.on.then(|| Arc::new(st.et.radial_lines.clone())),
             wave: st.distortion.shown.map(|copy| (copy, Arc::new(st.distortion.grid))),
-            motion_blur: st.screen.motion_blur.map(|w| (w, st.screen.motion_blur_skip)),
-            accumulation_captures: st.screen.accumulation_captures,
-            accumulation_blend: st.screen.accumulation_blend,
+            motion_blur: st.globals.screen.motion_blur.map(|w| (w, st.globals.screen.motion_blur_skip)),
+            accumulation_captures: st.globals.screen.accumulation_captures,
+            accumulation_blend: st.globals.screen.accumulation_blend,
             // The scene hides the groups its mask does not show (the mask the map's draw last applied).
             // (No map at all while the field's is out and the battle's own still to come, nor while the world
             // is left out of the picture.)

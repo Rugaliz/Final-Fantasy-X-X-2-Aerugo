@@ -33,18 +33,18 @@ pub struct Film {
 
 /// One frame (8223a0): the film mode by the event's grain layers.
 pub fn frame(g: &mut FieldState, story: u16) {
-    g.film.quads.clear();
+    g.globals.film.quads.clear();
     // The loads asked for come back from the loader's own thread in the original (666740 counts them); here
     // they are in by the frame after the one that asked.
-    if std::mem::take(&mut g.film.loading) {
-        g.film.loads = 5;
+    if std::mem::take(&mut g.globals.film.loading) {
+        g.globals.film.loads = 5;
     }
     match g.scene {
         Some(0x86 | 0xa5 | 0xbf | 0xf9 | 0xfc) => one_layer(g, story, 0),
         Some(0x129) => two_layers(g, story, 3, 4),
         Some(0x187) => two_layers(g, story, 7, 8),
         _ => {
-            if g.screen.film.on {
+            if g.globals.screen.film.on {
                 reset(g);
             }
         }
@@ -60,10 +60,10 @@ fn one_layer(g: &mut FieldState, story: u16, layer: i32) {
     if flags & 3 == 0 {
         start(g);
         g.pre_bg.film_layer(layer, false);
-        if g.film.loads == 5 {
+        if g.globals.film.loads == 5 {
             overlay(g, story);
         }
-    } else if g.screen.film.on && g.film.loads != 0 {
+    } else if g.globals.screen.film.on && g.globals.film.loads != 0 {
         reset(g);
         g.pre_bg.film_layer(layer, true);
     }
@@ -80,10 +80,10 @@ fn two_layers(g: &mut FieldState, story: u16, a: i32, b: i32) {
                 g.pre_bg.film_layer(layer, false);
             }
         }
-        if g.film.loads == 5 {
+        if g.globals.film.loads == 5 {
             overlay(g, story);
         }
-    } else if (fa & 3 != 0 || fb & 3 != 0) && g.screen.film.on && g.film.loads != 0 {
+    } else if (fa & 3 != 0 || fb & 3 != 0) && g.globals.screen.film.on && g.globals.film.loads != 0 {
         reset(g);
         for (layer, f) in [(a, fa), (b, fb)] {
             if f as u8 != 0 {
@@ -95,25 +95,25 @@ fn two_layers(g: &mut FieldState, story: u16, a: i32, b: i32) {
 
 /// The mode goes on: its textures are asked for (67c8c0).
 fn start(g: &mut FieldState) {
-    if !g.screen.film.on {
-        g.screen.film.on = true;
-        g.film.loads = 0;
-        g.film.loading = true;
+    if !g.globals.screen.film.on {
+        g.globals.screen.film.on = true;
+        g.globals.film.loads = 0;
+        g.globals.film.loading = true;
         log::trace!("film: the mode goes on (event {:#x})", g.scene.unwrap_or(0));
     }
 }
 
 /// 822410 (with the textures let go, 67ebc0): the mode and its fade back to their start.
 fn reset(g: &mut FieldState) {
-    g.screen.film.reset();
-    g.film.loads = 0;
-    g.film.loading = false;
+    g.globals.screen.film.reset();
+    g.globals.film.loads = 0;
+    g.globals.film.loading = false;
     log::trace!("film: the mode goes off");
 }
 
 /// 63df70: the overlay's quads, their alphas by the fade.
 fn overlay(g: &mut FieldState, story: u16) {
-    let fade = g.screen.film;
+    let fade = g.globals.screen.film;
     let mut alphas = ALPHAS;
     let kept_whole = g.scene == Some(0x86) && story == 0x38e && fade.mode == 0;
     if !kept_whole && (0..6).contains(&fade.mode) {
@@ -137,9 +137,9 @@ fn overlay(g: &mut FieldState, story: u16) {
         (whole(0.0, 0.0, 1.0, 1.0, [0xba, 0x9e, 0x55, tint]), None),
         (whole(0.0, 0.0, 1.0, 1.0, [0x80, 0x80, 0x80, vignette]), texture("vignette")),
     ];
-    g.film.quads.extend(sheets.into_iter().map(|(c, image)| rect(c, image)));
-    if g.film.dirt_turn == 0 {
-        g.film.dirt_turn = 1;
+    g.globals.film.quads.extend(sheets.into_iter().map(|(c, image)| rect(c, image)));
+    if g.globals.film.dirt_turn == 0 {
+        g.globals.film.dirt_turn = 1;
         for name in DIRT {
             let x = (f64::from(g.crt_rand.rand()) * 512.0 / 32767.0) as f32;
             let y = (f64::from(g.crt_rand.rand()) * 416.0 / 32767.0) as f32;
@@ -148,12 +148,12 @@ fn overlay(g: &mut FieldState, story: u16) {
                 Corner { x, y, u: 0.0, v: 0.0, rgba },
                 Corner { x: x + 10.5, y: y + 10.5, u: 1.0, v: 1.0, rgba },
             );
-            g.film.quads.push(rect(speck, texture(name)));
+            g.globals.film.quads.push(rect(speck, texture(name)));
         }
     } else {
-        g.film.dirt_turn += 1;
-        if g.film.dirt_turn == 3 {
-            g.film.dirt_turn = 0;
+        g.globals.film.dirt_turn += 1;
+        if g.globals.film.dirt_turn == 3 {
+            g.globals.film.dirt_turn = 0;
         }
     }
 }
@@ -182,17 +182,17 @@ mod tests {
     fn the_overlay_comes_once_the_textures_are_in_and_throws_dirt_every_third_frame() {
         let mut g = state_with_layer(0x10);
         frame(&mut g, 0);
-        assert!(g.screen.film.on && g.film.quads.is_empty());
+        assert!(g.globals.screen.film.on && g.globals.film.quads.is_empty());
         assert!(g.pre_bg.remaster[0].hidden && !g.pre_bg.remaster[0].material_visible);
         frame(&mut g, 0);
         // The noise, the tint, the vignette, three specks.
         assert_eq!(alphas_of(&g.film), [0x1e, 0x5a, 0xc8, 0x6e, 0x6e, 0x6e]);
         frame(&mut g, 0);
-        assert_eq!(g.film.quads.len(), 3);
+        assert_eq!(g.globals.film.quads.len(), 3);
         frame(&mut g, 0);
-        assert_eq!(g.film.quads.len(), 3);
+        assert_eq!(g.globals.film.quads.len(), 3);
         frame(&mut g, 0);
-        assert_eq!(g.film.quads.len(), 6);
+        assert_eq!(g.globals.film.quads.len(), 6);
     }
 
     #[test]
@@ -203,7 +203,7 @@ mod tests {
         g.pre_bg = super::super::pre_bg::PreBg::with_layer_flags(&[0x11]);
         g.pre_bg.film_layer(0, false);
         frame(&mut g, 0);
-        assert!(!g.screen.film.on && g.film.quads.is_empty() && g.film.loads == 0);
+        assert!(!g.globals.screen.film.on && g.globals.film.quads.is_empty() && g.globals.film.loads == 0);
         assert!(!g.pre_bg.remaster[0].hidden && g.pre_bg.remaster[0].material_visible);
     }
 
@@ -211,21 +211,21 @@ mod tests {
     fn a_fade_scales_the_alphas_and_a_full_one_draws_nothing() {
         let mut g = state_with_layer(0x10);
         frame(&mut g, 0);
-        g.screen.film.mode = 4;
-        g.screen.film.seen = true;
-        g.screen.film.ratio = 0.5;
+        g.globals.screen.film.mode = 4;
+        g.globals.screen.film.seen = true;
+        g.globals.screen.film.ratio = 0.5;
         frame(&mut g, 0);
         // 0x1e, 0x5a, 0xc8 and 0x6e halved, ties to even: 15, 45, 100, 55.
         assert_eq!(alphas_of(&g.film), [15, 45, 100, 55, 55, 55]);
-        g.screen.film.ratio = 1.0;
+        g.globals.screen.film.ratio = 1.0;
         frame(&mut g, 0);
-        assert!(g.film.quads.is_empty());
+        assert!(g.globals.film.quads.is_empty());
         // A fade that never set the ratio: nothing either.
-        g.screen.film.ratio = 0.0;
-        g.screen.film.seen = false;
-        g.screen.film.mode = 5;
+        g.globals.screen.film.ratio = 0.0;
+        g.globals.screen.film.seen = false;
+        g.globals.screen.film.mode = 5;
         frame(&mut g, 0);
-        assert!(g.film.quads.is_empty());
+        assert!(g.globals.film.quads.is_empty());
     }
 
     #[test]
@@ -234,6 +234,6 @@ mod tests {
         frame(&mut g, 0);
         g.scene = Some(0x11);
         frame(&mut g, 0);
-        assert!(!g.screen.film.on);
+        assert!(!g.globals.screen.film.on);
     }
 }

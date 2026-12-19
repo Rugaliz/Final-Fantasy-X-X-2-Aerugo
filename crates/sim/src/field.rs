@@ -515,6 +515,11 @@ pub struct Globals {
     /// The sea's wave switch ([25d5eb8]: 805c sets 0 / 1, 806b 2; nothing clears it), which
     /// graphicWaveStrength (66e850) applies to the map's sea when either native runs.
     pub wave_switch: u32,
+    /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation), cleared only as the game
+    /// starts (82cd50, from Sg_MainInit): a fade out before a map change covers the next event until it fades in.
+    pub screen: screen_fx::ScreenFx,
+    /// The remaster's film overlay on the flashback events.
+    pub film: film::Film,
 }
 
 impl Default for Globals {
@@ -540,6 +545,8 @@ impl Default for Globals {
             guide_map: guide_map::GuideMapGlobals::default(),
             bg_alternate: false,
             wave_switch: 0,
+            screen: screen_fx::ScreenFx::default(),
+            film: film::Film::default(),
         }
     }
 }
@@ -1363,10 +1370,6 @@ pub struct FieldState {
     pub menu_pads: Vec<(u16, [f32; 2])>,
     /// The soundtrack the Config screen chose, for the sound layer to take.
     pub music_original: Option<bool>,
-    /// The screen effect channels (fades, colour fade and filter, motion blur, accumulation).
-    pub screen: screen_fx::ScreenFx,
-    /// The remaster's film overlay on the flashback events.
-    pub film: film::Film,
     /// The screen copy entries (4015) and their switch bits.
     pub screen_copies: [i32; 4],
     pub screen_copy_bits: u32,
@@ -1521,9 +1524,9 @@ impl FieldState {
             FieldCall::Sound(call) => sound::battle_sound(self, call),
             FieldCall::MapEffectGroup(group, v) => map_fx::set_group_flag_10(self, group, v == 0),
             FieldCall::MapEffectsOn(on) => self.map_effects_on = map_fx::EffectsOn(on),
-            FieldCall::AccumulationCurrent => self.screen.accumulation_set_current(),
-            FieldCall::Accumulation(alpha, frames) => self.screen.accumulation(alpha, frames),
-            FieldCall::MotionBlur(v) => self.screen.blur(v),
+            FieldCall::AccumulationCurrent => self.globals.screen.accumulation_set_current(),
+            FieldCall::Accumulation(alpha, frames) => self.globals.screen.accumulation(alpha, frames),
+            FieldCall::MotionBlur(v) => self.globals.screen.blur(v),
             FieldCall::MapAlpha(v) => self.chr_globals.map_alpha = v,
             FieldCall::FogNear(v) => fog::set_near(self, v),
             FieldCall::FogFar(v) => fog::set_far(self, v),
@@ -1586,7 +1589,7 @@ impl FieldState {
                 }
             }
             FieldCall::IdEffect(i, v) => self.engine.set_id_effect(i, v as u8),
-            FieldCall::FadeOut(frames) => self.screen.fade(frames, false, false),
+            FieldCall::FadeOut(frames) => self.globals.screen.fade(frames, false, false),
             // (The event's script has the sounds: the machine's side runs it.)
             FieldCall::BackgroundFade(_) => {}
         }
@@ -1664,7 +1667,7 @@ impl FieldState {
                 a.shade = Eased::new(a.shade.value + (s - a.shade.value) / 3.0);
             }
         }
-        self.screen.frame();
+        self.globals.screen.frame();
         self.voice.tick();
         if let Some(m) = self.movie.as_mut().filter(|m| m.playing) {
             m.elapsed += 1;
@@ -3755,7 +3758,6 @@ impl Event {
                 .and_then(|p| vfs.read(&p).ok())
                 .map(Into::into);
         }
-        state.screen.mode_0x102 = state.scene == Some(0x102);
         // The map's group mask at load: every group but 3 (all of them only under a debug option).
         state.hidden_map_groups = 1 << 3;
         if game == Game::Ffx {
@@ -3894,6 +3896,7 @@ impl Event {
             for i in 0..4 {
                 self.state.light_colour_set(i);
             }
+            self.state.globals.screen.mode_0x102 = self.state.scene == Some(0x102);
             if self.state.map_named {
                 self.state.globals.chr_light.reset();
                 self.state.map_setup_pending = self.state.map_set_up;
@@ -3947,7 +3950,7 @@ impl Event {
         // from PhyreScene's update).
         if self.state.pause.pausing {
             // (The main loop returns before the film's frame under the pause: no overlay is drawn.)
-            self.state.film.quads.clear();
+            self.state.globals.film.quads.clear();
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
             // (The scene's render goes on under the pause: UpdateTextureVideo sees the game's pause. The
             // effect list stays the last frame's.)
@@ -4244,7 +4247,7 @@ impl Event {
             let story =
                 self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
             film::frame(&mut self.state, story);
-            self.state.screen.frame();
+            self.state.globals.screen.frame();
             // The message windows the scripts asked for; then the message module's frame.
             let calls = self
                 .state
@@ -4354,8 +4357,8 @@ impl Event {
             let results = menu_mode::is_results(m.mode);
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
             // (The main loop's film frame does not run under a menu: no overlay is drawn.)
-            self.state.film.quads.clear();
-            self.state.screen.frame();
+            self.state.globals.film.quads.clear();
+            self.state.globals.screen.frame();
             if results {
                 self.results_step(menu_held, menu_pressed);
             } else if self.state.menu.is_some_and(|m| menu_mode::kind(m.mode) == menu_mode::LESSON) {
@@ -5735,7 +5738,7 @@ impl Event {
                 Ask::EventMusic => sound::results_end(&mut self.state),
                 Ask::Close { fade_in } => {
                     if let Some(frames) = fade_in {
-                        self.state.screen.fade(frames, true, false);
+                        self.state.globals.screen.fade(frames, true, false);
                     }
                     self.state.results = None;
                     self.state.menu = None;
@@ -6195,8 +6198,8 @@ impl FieldState {
         self.vibration.mask = 0xff;
         sound::game_over(self);
         // Sg_Blur(0) (82bee0) and 82cc70 (as 400c: the colour filter's count 0).
-        self.screen.blur(0);
-        self.screen.filter_off();
+        self.globals.screen.blur(0);
+        self.globals.screen.filter_off();
         if let Some(b) = save.get_mut(0xe0..0xe4) {
             b.copy_from_slice(&6u32.to_le_bytes());
         }
@@ -7360,13 +7363,17 @@ fn register_menus(n: &mut Natives<FieldState>) {
     // Screen fades over n frames: 4004 in from black, 4005 out to black, 4006 in from white, 4007 out to white.
     fn fade(g: &mut FieldState, c: &mut NativeCall<'_>, fade_in: bool, white: bool) -> Value {
         let frames = c.stack.pop_int() as i16;
-        g.screen.fade(frames, fade_in, white);
+        g.globals.screen.fade(frames, fade_in, white);
         Value::Int(0)
     }
     // 400d: wait until the black/white fade channel's frames run out.
     n.register(
         0x400D,
-        Native { init: None, wait: Some(|g, _| u32::from(g.screen.channels[4].count == 0)), result: None },
+        Native {
+            init: None,
+            wait: Some(|g, _| u32::from(g.globals.screen.channels[4].count == 0)),
+            result: None,
+        },
     );
     n.register(0x4004, Native::result(|g, c| fade(g, c, true, false)));
     n.register(0x4005, Native::result(|g, c| fade(g, c, false, false)));
@@ -7380,7 +7387,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
             let gr = c.stack.pop_int() as u8;
             let r = c.stack.pop_int() as u8;
             let frames = c.stack.pop_int() as i16;
-            g.screen.colour_fade(frames, [r, gr, b]);
+            g.globals.screen.colour_fade(frames, [r, gr, b]);
             Value::Int(0)
         }),
     );
@@ -7390,7 +7397,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
         let b = c.stack.pop_int() as u8;
         let gr = c.stack.pop_int() as u8;
         let r = c.stack.pop_int() as u8;
-        g.screen.filter([r, gr, b], v, mode);
+        g.globals.screen.filter([r, gr, b], v, mode);
         Value::Int(0)
     }
     n.register(0x4008, Native::result(|g, c| filter(g, c, 7)));
@@ -7398,7 +7405,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
     n.register(
         0x400C,
         Native::result(|g, _| {
-            g.screen.filter_off();
+            g.globals.screen.filter_off();
             Value::Int(0)
         }),
     );
@@ -7407,7 +7414,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
         0x400A,
         Native::result(|g, c| {
             let v = c.stack.pop_int() as i16;
-            g.screen.blur(v);
+            g.globals.screen.blur(v);
             Value::Int(0)
         }),
     );
@@ -7417,7 +7424,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
         0x4019,
         Native::result(|g, c| {
             c.stack.pop_int();
-            g.screen.accumulation_set_current();
+            g.globals.screen.accumulation_set_current();
             Value::Int(0)
         }),
     );
@@ -7426,7 +7433,7 @@ fn register_menus(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let frames = c.stack.pop_int() as i16;
             let alpha = c.stack.pop_int() as i16;
-            g.screen.accumulation(alpha, frames);
+            g.globals.screen.accumulation(alpha, frames);
             Value::Int(0)
         }),
     );

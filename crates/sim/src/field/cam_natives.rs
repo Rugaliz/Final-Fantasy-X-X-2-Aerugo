@@ -200,7 +200,7 @@ impl CamHost for FieldState {
         self.rng_streams.next(stream)
     }
     fn blur(&mut self, v: i16) {
-        self.screen.blur(v);
+        self.globals.screen.blur(v);
     }
     /// Magic effect 0x92 once its effect starts the count: the second stop sets the coin 6080 then forces.
     fn eye_stopped(&mut self) {

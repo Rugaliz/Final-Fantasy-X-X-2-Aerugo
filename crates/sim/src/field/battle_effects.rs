@@ -273,7 +273,7 @@ impl EffectApi for BattleEngine<'_> {
         self.st.globals.hd_scene.transformed_fog_colour = c;
     }
     fn blur(&mut self, v: i32) {
-        self.st.screen.blur(v as i16);
+        self.st.globals.screen.blur(v as i16);
     }
     fn screen_offset(&mut self, x: u32, y: u32) {
         self.cam().set_screen_shake([x, y]);

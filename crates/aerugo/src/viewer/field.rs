@@ -654,6 +654,8 @@ impl FieldView {
             event.state.globals.chr_light =
                 aerugo_sim::field::chr_light::CharacterLighting::past_the_boot_event();
             event.state.globals.hd_scene = aerugo_sim::field::fog::HdScene::past_the_boot_event();
+            // The title fades out before it loads a save or starts a game; the event fades in.
+            event.state.globals.screen.fade(1, false, false);
         }
         if let Some(g) = globals {
             event.state.globals = g;
@@ -1527,7 +1529,7 @@ impl FieldView {
                                     )
                                 })
                                 .collect::<Vec<_>>(),
-                            st.screen.passes.iter().map(|p| p.alpha).collect::<Vec<_>>(),
+                            st.globals.screen.passes.iter().map(|p| p.alpha).collect::<Vec<_>>(),
                             st.voice.playing,
                             st.talk.is_some(),
                         );

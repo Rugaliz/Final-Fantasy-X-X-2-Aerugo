@@ -140,7 +140,7 @@ pub fn request_with(g: &mut FieldState, save: &mut [u8], target: i32, entrance: 
             _ => None,
         };
         if let Some(white) = white {
-            g.screen.fade(i16::from(frames), false, white);
+            g.globals.screen.fade(i16::from(frames), false, white);
         }
         i32::from(frames)
     } else if u16_at(save, 2) == 0x109 {

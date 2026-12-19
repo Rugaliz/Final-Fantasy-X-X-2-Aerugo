@@ -476,8 +476,8 @@ fn main() {
                 st.battle.as_ref().map(|b| b.1),
                 st.menu.as_ref().map(|m| (m.mode, m.open)),
                 st.movie.as_ref().map(|m| (m.playing, m.elapsed, m.frames)),
-                st.screen.channels[4].count,
-                st.screen.active
+                st.globals.screen.channels[4].count,
+                st.globals.screen.active
             );
             let img = &ev.vm.memory.global[0];
             println!(
