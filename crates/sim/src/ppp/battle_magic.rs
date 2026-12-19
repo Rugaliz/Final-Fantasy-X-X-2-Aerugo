@@ -123,6 +123,8 @@ pub enum Job {
     /// 0199's lunge ([`super::lunge`]); the end of a file that only waits for its motions, its parts and a lunge.
     Lunge,
     PlainEnd,
+    /// 0311's end.
+    BombEnd,
     /// 0288's whole course ([`super::monster_moves`]).
     Crane,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
@@ -543,6 +545,10 @@ impl Effect {
                 Job::AfterStep => e.after_step(t, h, task),
                 Job::VenomFlight => e.venom_flight(t, h),
                 Job::Lunge => e.lunge_step(t, h),
+                Job::BombEnd => {
+                    e.bomb_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::Crane => {
                     e.crane_step(t, h, task);
                     TaskEnd::Keep
