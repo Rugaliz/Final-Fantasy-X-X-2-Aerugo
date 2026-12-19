@@ -912,6 +912,9 @@ pub struct HandOver {
     pub summon_variant: i8,
     pub walk_mesh_shade: bool,
     pub menu_exit_value: i32,
+    /// The view and screen matrices last published: the camera's records start anew with an event, these stay until the
+    /// first camera of the next one.
+    pub view: (Option<[f32; 16]>, Option<[f32; 16]>),
 }
 
 /// A value moving linearly to a target over a number of ticks (the original's interpolated character values).
@@ -3974,6 +3977,7 @@ impl Event {
             summon_variant: st.summon_variant,
             walk_mesh_shade: st.walk_mesh_shade,
             menu_exit_value: st.menu_exit_value,
+            view: (st.cam_view, st.cam_screen),
         }
     }
 
@@ -3987,6 +3991,7 @@ impl Event {
         st.pad_prev_held = kept.pad_prev_held;
         st.summon_variant = kept.summon_variant;
         st.menu_exit_value = kept.menu_exit_value;
+        (st.cam_view, st.cam_screen) = kept.view;
         if st.walk_mesh.is_none() {
             st.walk_mesh_shade = kept.walk_mesh_shade;
         }
