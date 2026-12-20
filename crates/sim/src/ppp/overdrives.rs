@@ -71,6 +71,8 @@ pub enum Overdrive {
     TrosEnd,
     /// 0245 Sigh and Toxic Cloud ([`super::sigh`]).
     Sigh,
+    /// 0250 and 0251, the Chocobo Eater's Thwacks ([`super::thwack`]).
+    Thwack,
     /// 0246, 0247 and 0248 (Geneaux's Venom, Staccato and Transform; [`super::geneaux`]).
     VenomShot,
     StaccatoSprays,
@@ -844,6 +846,38 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_8170, table: 0x1000_70a0, work: 0x100a_6840, work_size: 0x4_0000 },
         ),
+        250 => (
+            OverdriveLayout { kind: Overdrive::Thwack, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7b90, table: 0x1000_7130, work: 0x1006_fb10, work_size: 0x4_0000 },
+        ),
+        251 => (
+            OverdriveLayout { kind: Overdrive::Thwack, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8bc0, table: 0x1000_8160, work: 0x1009_2050, work_size: 0x4_0000 },
+        ),
         241 | 650 | 652 | 653 | 656 => (
             OverdriveLayout { kind: Overdrive::ThrowOne, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1169,6 +1203,8 @@ pub struct OverdriveState {
     pub blender: Option<Box<super::echuilles::Blender>>,
     pub sinking: Option<Box<super::echuilles::Sinking>>,
     pub tros_end: Option<Box<super::tros_end::TrosEnd>>,
+    /// 0250 and 0251.
+    pub thwack: Option<Box<super::thwack::Thwack>>,
     /// 0246, 0247 and 0248.
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
     /// 0199, 0311 and 0508: the attacker's lunges; 0508's counts (its way back, its after-image's end).
@@ -1488,6 +1524,7 @@ impl OverdriveState {
             blender: None,
             sinking: None,
             tros_end: None,
+            thwack: None,
             geneaux: None,
             lunges: Vec::new(),
             jump_counts: [0; 2],
@@ -1657,6 +1694,7 @@ impl Effect {
             Overdrive::Blender => Some(Effect::blender_set_up as _),
             Overdrive::TrosEnd => Some(Effect::tros_end_set_up as _),
             Overdrive::Sigh => Some(Effect::sigh_set_up as _),
+            Overdrive::Thwack => Some(Effect::thwack_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
             Overdrive::Jump => Some(Effect::jump_set_up as _),
@@ -1902,6 +1940,7 @@ impl Effect {
             | Overdrive::TrosEnd
             | Overdrive::Sigh
             | Overdrive::Blender
+            | Overdrive::Thwack
             | Overdrive::VenomShot
             | Overdrive::StaccatoSprays
             | Overdrive::Transform

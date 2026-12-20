@@ -653,6 +653,11 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (slot, x, z);
         log::error!("GAP: MsSetChrPos (a body's x / z) has no engine here");
     }
+    /// 0x95c / 0x960 (794280, 795d40) over the first 18 records: every one's row in the battle's place table (+0x4fc, and
+    /// the one kept at +0x509) one further back.
+    fn step_back_rows(&mut self) {
+        outside_battle("step_back_rows");
+    }
     /// 0x84c MsGetChrBtlPos: the slot's battle place.
     fn home_place(&self, slot: u8) -> [f32; 4] {
         outside_battle("home_place");

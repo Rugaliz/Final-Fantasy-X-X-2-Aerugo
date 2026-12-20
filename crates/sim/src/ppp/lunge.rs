@@ -41,7 +41,7 @@ pub struct Lunge {
 
 /// 100023d0's curve: the points 0, `middle` of the way and all of it, weighed u⁴, 4u³t, 4u²t², 4ut³ and t⁴ (the file's
 /// own weights: the middle one is 4, not 6).
-fn along_curve(way: f32, middle: [f32; 3], t: f32) -> f32 {
+pub(super) fn along_curve(way: f32, middle: [f32; 3], t: f32) -> f32 {
     let u = 1.0 - t;
     let (tt, uu) = (t * t, u * u);
     u * t * uu * 4.0 * (way * middle[0])

@@ -321,6 +321,11 @@ pub enum Job {
     TrosEnd,
     /// 0245's hits and end.
     SighEnd,
+    /// 0250's and 0251's bodies pushed and thrown, their chips, their end.
+    ThwackPush(usize),
+    ThwackThrown(usize),
+    ThwackChips,
+    ThwackEnd,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -328,6 +333,8 @@ pub enum Job {
 pub enum Callback {
     /// Every target's hits land (78d980 with −5): Demi's, Banishing Blade's hitting blade (100042c0).
     AllHits,
+    /// 0250's 100033e0: every target's hits, with flag 2.
+    AllHitsPushed,
     /// 0176: the part at the attacker's element 0x34.
     MouthFollow,
     /// Potion: the part's target's hits land.
@@ -916,11 +923,15 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::Sinking => e.sinking_step(t, h),
+                Job::ThwackPush(n) => e.thwack_push(t, h, n),
+                Job::ThwackThrown(n) => e.thwack_thrown(t, h, n),
+                Job::ThwackChips => e.thwack_chips(t, h),
                 Job::TrosCamera => e.tros_camera(t, h),
-                Job::SinkingEnd | Job::TrosEnd | Job::SighEnd => {
+                Job::SinkingEnd | Job::TrosEnd | Job::SighEnd | Job::ThwackEnd => {
                     let over = match task.job {
                         Job::SinkingEnd => e.sinking_end(t, h),
                         Job::TrosEnd => e.tros_end(t, h),
+                        Job::ThwackEnd => e.thwack_end(t, h),
                         _ => e.sigh_end(t, h),
                     };
                     if over {
@@ -1042,6 +1053,9 @@ impl Effect {
         match c {
             Callback::AllHits => {
                 api.set_damage_all(f.targets.attacker, -5, 0);
+            }
+            Callback::AllHitsPushed => {
+                api.set_damage_all(f.targets.attacker, -5, 2);
             }
             Callback::TargetHits => {
                 api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);

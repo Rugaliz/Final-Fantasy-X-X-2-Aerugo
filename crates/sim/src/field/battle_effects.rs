@@ -603,6 +603,14 @@ impl EffectApi for BattleEngine<'_> {
     fn set_texture_base(&mut self, _handle: u32, _clut: bool, _record: i32, _base: i32) {
         // (The PS2 texture records' bases: the remaster's draw takes the character's own materials.)
     }
+    fn step_back_rows(&mut self) {
+        for s in 0..0x12 {
+            let rec = self.b.records.get_mut(s);
+            let row = rec.u8_at(0x4fc).wrapping_sub(1);
+            rec.set_u8(0x4fc, row);
+            rec.set_u8(0x509, row);
+        }
+    }
     fn set_calc_norm(&mut self, handle: u32, on: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_calc_norm(&mut body.chr, i32::from(on));

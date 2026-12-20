@@ -45,6 +45,7 @@ pub mod sigh;
 pub mod sins_pull;
 pub mod textures;
 pub mod throw;
+pub mod thwack;
 pub mod timeline;
 pub mod tros_end;
 pub mod vfx;
