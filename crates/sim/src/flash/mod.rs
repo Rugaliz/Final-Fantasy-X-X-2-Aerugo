@@ -309,9 +309,8 @@ impl Node {
             DisplayOp::Place(p) => {
                 let depth = i32::from(p.depth);
                 let at = self.children.iter().position(|c| c.depth == depth);
-                let replace = p.character.is_some() && (!p.is_move || at.is_none());
-                let node = match (at, replace) {
-                    (Some(k), false) => &mut self.children[k],
+                let node = match (at, p.character) {
+                    (Some(k), None) => &mut self.children[k],
                     _ => {
                         let mut n = Node::new(movie, p.character.unwrap_or(0));
                         n.depth = depth;
