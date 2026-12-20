@@ -287,11 +287,12 @@ impl App {
 
             let info = self.render_info();
             let clipboard = self.platform.video.clipboard();
+            let mouse = self.platform.sdl.mouse();
             let mut actions = Vec::new();
             let ui_state = &mut self.ui;
             let renderer = &mut self.renderer;
             let ui_start = Instant::now();
-            let mut frame = self.egui.run(&self.platform.window, &clipboard, |ui| {
+            let mut frame = self.egui.run(&self.platform.window, &mouse, &clipboard, |ui| {
                 draw_ui(ui, ui_state, renderer, &info, &mut actions);
             });
             let ui_time = ui_start.elapsed();

@@ -164,10 +164,11 @@ impl EguiSdl {
         )
     }
 
-    /// Run one egui frame and tessellate its output. `window` provides sizes and receives cursor changes.
+    /// Run one egui frame and tessellate its output. `window` provides sizes, `mouse` receives cursor changes.
     pub fn run(
         &mut self,
         window: &Window,
+        mouse: &sdl3::mouse::MouseUtil,
         clipboard: &sdl3::clipboard::ClipboardUtil,
         ui: impl FnMut(&mut egui::Ui),
     ) -> PreparedFrame {
@@ -197,7 +198,7 @@ impl EguiSdl {
         }
 
         let output = self.ctx.run_ui(raw, ui);
-        self.apply_platform_output(&output.platform_output, clipboard);
+        self.apply_platform_output(&output.platform_output, mouse, clipboard);
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         PreparedFrame {
             textures: output.textures_delta,
@@ -209,6 +210,7 @@ impl EguiSdl {
     fn apply_platform_output(
         &mut self,
         out: &egui::PlatformOutput,
+        mouse: &sdl3::mouse::MouseUtil,
         clipboard: &sdl3::clipboard::ClipboardUtil,
     ) {
         for cmd in &out.commands {
@@ -220,8 +222,12 @@ impl EguiSdl {
         }
         if out.cursor_icon != self.cursor_icon {
             self.cursor_icon = out.cursor_icon;
-            let system = map_cursor(out.cursor_icon);
-            match Cursor::from_system(system) {
+            let hidden = out.cursor_icon == egui::CursorIcon::None;
+            mouse.show_cursor(!hidden);
+            if hidden {
+                return;
+            }
+            match Cursor::from_system(map_cursor(out.cursor_icon)) {
                 Ok(c) => {
                     c.set();
                     self.cursor = Some(c);
