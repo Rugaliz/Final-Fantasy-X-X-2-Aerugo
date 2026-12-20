@@ -1,13 +1,17 @@
 #version 450
 // The finished picture for the window (Aerugo's own): a dither of less than half a step of the window's colours, so
 // that a dark fade shows no bands, and the values decoded as the interface's renderer takes its pictures. A colour the
-// window has exactly stays as it is.
+// window has exactly stays as it is. With a full-screen menu up in a window wider than its 16:9 frame, the columns
+// beside the frame (`fill_from` to `fill_to` is the frame) show the frame's own picture enlarged to the window's width,
+// blurred and dimmed: the menu's backdrop carried out to the sides, nothing of it stretched or cut.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D from_texture;
 layout(set = 0, binding = 1) uniform sampler any_sampler;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D to_image;
 layout(push_constant) uniform Window {
     float steps;
+    int fill_from;
+    int fill_to;
 } window;
 
 // Jimenez's interleaved gradient noise, 0 to 1.
@@ -28,7 +32,26 @@ void main() {
     if (to.x >= size.x || to.y >= size.y) {
         return;
     }
-    vec3 c = texelFetch(sampler2D(from_texture, any_sampler), to, 0).rgb;
+    vec3 c;
+    if (window.fill_to > window.fill_from && (to.x < window.fill_from || to.x >= window.fill_to)) {
+        float frame = float(window.fill_to - window.fill_from);
+        float grow = float(size.x) / frame;
+        vec2 centre = vec2(size) * 0.5;
+        vec2 at = centre + (vec2(to) + 0.5 - centre) / grow;
+        float spread = frame / 90.0;
+        vec3 sum = vec3(0.0);
+        for (int y = -3; y <= 3; y++) {
+            for (int x = -3; x <= 3; x++) {
+                vec2 q = at + vec2(x, y) * spread;
+                q.x = clamp(q.x, float(window.fill_from), float(window.fill_to - 1));
+                q.y = clamp(q.y, 0.0, float(size.y - 1));
+                sum += texelFetch(sampler2D(from_texture, any_sampler), ivec2(q), 0).rgb;
+            }
+        }
+        c = sum / 49.0 * 0.55;
+    } else {
+        c = texelFetch(sampler2D(from_texture, any_sampler), to, 0).rgb;
+    }
     vec2 p = vec2(to);
     vec3 n = vec3(noise(p), noise(p + vec2(47.0, 17.0)), noise(p + vec2(13.0, 71.0)));
     c = clamp(c + (n - 0.5) * 0.98 / window.steps, vec3(0.0), vec3(1.0));

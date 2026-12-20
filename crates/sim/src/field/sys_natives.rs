@@ -3054,11 +3054,12 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     // 0264(v): save +0x5ec = (v ≠ 0) and the remaster's music type follows it (iMuiscSetBgmType_Atel); returns 0.
     n.register(
         0x0264,
-        Native::result(|_, c| {
+        Native::result(|g, c| {
             let v = c.stack.pop_int();
             if let Some(b) = c.memory.global[0].get_mut(0x5ec) {
                 *b = u8::from(v != 0);
             }
+            g.music_original = Some(v != 0);
             Value::Int(0)
         }),
     );
@@ -3700,15 +3701,19 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     // the workers the script's battle-return table names for the label are asked for their entries.
     n.register(
         0xC024,
-        Native::result(|g, c| {
-            c.stack.pop_int();
-            let label = c.stack.pop_int() as u32;
-            g.battle_start_field_side(&c.memory.global[0]);
-            for (worker, entry) in g.battle_end(&mut c.memory.global[0], true, label, 0) {
-                c.effects.push(aerugo_script::vm::Effect::Ask { worker, level: 8, entry });
-            }
-            Value::Int(0)
-        }),
+        // (Its wait, 878c60, is done at once and ends the worker's turn.)
+        Native {
+            init: Some(|g, c| {
+                c.stack.pop_int();
+                let label = c.stack.pop_int() as u32;
+                g.battle_start_field_side(&c.memory.global[0]);
+                for (worker, entry) in g.battle_end(&mut c.memory.global[0], true, label, 0) {
+                    c.effects.push(aerugo_script::vm::Effect::Ask { worker, level: 8, entry });
+                }
+            }),
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE),
+            result: Some(|_, _| Value::Int(0)),
+        },
     );
     // c030: the event system's frame count (frames run since its setup ended); c013: settings bit 3 is set.
     n.register(0xC030, Native::result(|g, _| Value::Int(g.workers.sys.frames)));

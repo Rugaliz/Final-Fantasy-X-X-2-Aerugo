@@ -171,6 +171,8 @@ pub struct FieldView {
     pub esc_settings: Vec<i32>,
     pub esc_modes: Vec<(u32, u32)>,
     setting_changes: Vec<(usize, i32)>,
+    /// The soundtrack the game chose (its Config's Music, or a script), for the app's settings.
+    music_choice: Option<bool>,
     esc_held_before: u32,
     /// The mouse on the HD screen (1920 × 1080) as the last frame's picture placed it (none off it).
     esc_pointer: Option<[f32; 2]>,
@@ -215,6 +217,8 @@ pub struct FieldView {
     pad: PadState,
     pad_covered: bool,
     menu_up: bool,
+    /// One of the game's full-screen menus is up.
+    full_menu_up: bool,
     pub vibration: [u8; 2],
     /// The keyboard's keys held and the pad word they gave the frame before; the device used last (the input
     /// manager's +0xa8: a pad button sets it, a bound key with the pad idle clears it) and the pad's confirm
@@ -471,6 +475,7 @@ impl FieldView {
             esc_settings: Vec::new(),
             esc_modes: Vec::new(),
             setting_changes: Vec::new(),
+            music_choice: None,
             esc_held_before: 0,
             esc_pointer: None,
             feature_script_at: 0.0,
@@ -513,6 +518,7 @@ impl FieldView {
             pad: PadState::default(),
             pad_covered: false,
             menu_up: false,
+            full_menu_up: false,
             vibration: [0; 2],
             keys: Default::default(),
             keys_before: 0,
@@ -605,6 +611,10 @@ impl FieldView {
     /// The settings words the Esc menu changed (word, value), for the app's settings.
     pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {
         std::mem::take(&mut self.setting_changes)
+    }
+
+    pub fn take_music_choice(&mut self) -> Option<bool> {
+        self.music_choice.take()
     }
 
     pub fn close(&mut self, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
@@ -1049,6 +1059,7 @@ impl FieldView {
         let event = u32::from(st.scene.unwrap_or(0));
         if let Some(original) = st.music_original.take() {
             self.original_music = original;
+            self.music_choice = Some(original);
         }
         music.set_original(vfs, audio, event, self.original_music);
         music.voice_single_project = st.voice.single_project;
@@ -1768,6 +1779,7 @@ impl FieldView {
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
         self.vibration = if self.pause_menu { [0; 2] } else { host.vibration };
+        self.full_menu_up = host.open_menu.is_some();
         self.menu_up = host.open_menu.is_some()
             || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
         // (The results screen and the main menu are the game's own.)
@@ -2257,6 +2269,9 @@ impl FieldView {
         let px = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);
         // The 3D picture's size (the 2D layer is drawn at the window's).
         let picture = renderer.picture();
+        // A full-screen menu of the game's (main menu, shops, name entry, results, save screen) fills a wide window's sides
+        // with its own picture.
+        renderer.set_side_fill(self.game && self.full_menu_up);
         let drawn_px = match self.game {
             true => (scaled(px.0, picture.render_scale), scaled(px.1, picture.render_scale)),
             false => px,

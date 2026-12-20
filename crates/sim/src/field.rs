@@ -1519,6 +1519,12 @@ impl World for FieldState {
             && (mode != 2 || f2 & 0x8000 != 0)
     }
 
+    fn set_up(&mut self, w: usize) {
+        if let Some(wk) = self.workers.list.get_mut(w) {
+            wk.set_u16(crate::workers::FLAGS, wk.flags() | crate::workers::SET_UP);
+        }
+    }
+
     fn level_started(&mut self, w: usize, level: u8) {
         if let Some(wk) = self.workers.list.get_mut(w) {
             wk.reset_level(i32::from(level));
@@ -4689,13 +4695,17 @@ impl Event {
     }
 
     /// Random encounters: the player's walk this tick, when the area allows them (save image byte 0x13 bits 1–2,
-    /// the area id at 4 or the one scripts set, the group at 0x10).
+    /// the area id at 4 or the one scripts set, the group at 0x10) and the event counts the walk (AtelUpdateBattleStatus
+    /// 871bc0: the play word's bit 0, which 00aa sets and every event starts with, and no main menu opened this
+    /// frame).
     fn walk_encounters(&mut self, before: Option<[f32; 3]>) {
-        use crate::workers::holds;
+        use crate::workers::{holds, play};
         let s = &mut self.state;
         let image = &self.vm.memory.global[0];
         if s.battle.is_some()
             || s.encounters_off
+            || s.workers.sys.play & play::COUNT_DISTANCE == 0
+            || s.workers.sys.play & play::MENU_OPENED != 0
             || !s.user_control
             // (871bc0: none while a system window, a battle's set-up or its return holds the block.)
             || s.workers.sys.holds & (holds::BATTLE_END | holds::SYSTEM_WINDOW | holds::BATTLE_MUSIC) != 0
@@ -8684,13 +8694,26 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         },
     );
-    // Stop and close.
+    // Stop and close (76ea50); its wait (76ea60) is done at once and ends the worker's turn. After movies 0x20, 0x2e, 0x46
+    // and 0x48 without a camera of their own the wait also resets the camera and two more systems (7c06d0, 821a20,
+    // 6f6f80): not ported.
     n.register(
         0xB004,
-        Native::result(|g, _| {
-            g.movie = None;
-            Value::Int(0)
-        }),
+        Native {
+            init: Some(|g, _| {
+                if let Some(m) = &g.movie
+                    && matches!(m.number, 0x20 | 0x2e | 0x46 | 0x48)
+                {
+                    log::error!(
+                        "GAP: b004 after movie {:#x}: its camera reset (7c06d0, 821a20, 6f6f80) is not ported",
+                        m.number
+                    );
+                }
+                g.movie = None;
+            }),
+            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE),
+            result: Some(|_, _| Value::Int(0)),
+        },
     );
     // b00b (76ec30 → 6da240): wait until the movie no longer plays or shows its last picture; only movie 0x34 is closed
     // here (76ec40), the others stay up for b004.

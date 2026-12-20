@@ -4,7 +4,8 @@
 use aerugo_gfx::{Context, ContextOptions, Quad, offscreen};
 
 fn context() -> Option<Context> {
-    match Context::new_headless(&ContextOptions { validation: true, preferred_gpu: None, deep_colour: false }) {
+    match Context::new_headless(&ContextOptions { validation: true, preferred_gpu: None, deep_colour: false })
+    {
         Ok(ctx) => Some(ctx),
         Err(e) => {
             eprintln!("skipping: no usable Vulkan device ({e:#})");

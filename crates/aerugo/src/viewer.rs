@@ -187,6 +187,11 @@ impl Viewer {
         self.field.take_setting_changes()
     }
 
+    /// The soundtrack the game itself chose since the last call (true: the original one).
+    pub fn take_music_choice(&mut self) -> Option<bool> {
+        self.field.take_music_choice()
+    }
+
     /// The sound options.
     pub fn set_audio(&mut self, volumes: aerugo_audio::Volumes, japanese_voices: bool, original_music: bool) {
         if self.volumes != Some(volumes) {

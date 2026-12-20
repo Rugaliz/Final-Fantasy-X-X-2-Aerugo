@@ -266,6 +266,10 @@ impl App {
                 }
                 v.set_esc_settings(self.ui.settings.esc_words(), modes);
             }
+            // The game's Config has the soundtrack too: its choice is the setting from then on.
+            if let Some(original) = self.ui.viewer.as_mut().and_then(Viewer::take_music_choice) {
+                self.ui.settings.game.music = if original { MusicSet::Original } else { MusicSet::Arranged };
+            }
             let settings = &self.ui.settings;
             if let Some(v) = &mut self.ui.viewer {
                 v.set_audio(

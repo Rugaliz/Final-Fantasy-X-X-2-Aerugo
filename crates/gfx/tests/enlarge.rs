@@ -47,7 +47,11 @@ fn off(a: &[u8], b: &[u8]) -> f64 {
 
 #[test]
 fn an_edge_is_followed_and_the_texture_itself_stays() {
-    let ctx = match Context::new_headless(&ContextOptions { validation: true, preferred_gpu: None, deep_colour: false }) {
+    let ctx = match Context::new_headless(&ContextOptions {
+        validation: true,
+        preferred_gpu: None,
+        deep_colour: false,
+    }) {
         Ok(ctx) => ctx,
         Err(e) => {
             eprintln!("skipping: no usable Vulkan device ({e:#})");

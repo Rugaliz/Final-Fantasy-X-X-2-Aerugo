@@ -112,6 +112,8 @@ struct StreamVoice {
     pos: f64,
     /// Held where it is, silent (its stream not read on), until let go.
     paused: bool,
+    ramp: Ramp,
+    ending: bool,
 }
 
 #[derive(Debug)]
@@ -121,34 +123,114 @@ struct Voice {
     params: VoiceParams,
     /// Position in source frames.
     pos: f64,
+    /// It went round its loop: what comes before the loop's start is then its end.
+    looped: bool,
+    ramp: Ramp,
+    /// Stopped: it goes silent, then it is gone.
+    ending: bool,
     /// Kernel for this voice's rate ratio (shared table unless it downsamples).
     table: Option<Arc<SincTable>>,
 }
 
-/// Peak limiter: instant attack, smooth release, stereo-linked.
+/// Frames a voice's volume takes to a new value (some 10 ms: the game sets volumes 30 times a second, and a step
+/// in the middle of a wave is a click), and those it takes to silence when it stops or pauses.
+const RAMP: u32 = 512;
+const STOP_RAMP: u32 = 192;
+
+/// A pair of gains (left, right) on its way to a target.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ramp {
+    now: [f32; 2],
+    target: [f32; 2],
+    left: u32,
+    /// A voice starts at its volume at once.
+    started: bool,
+}
+
+impl Ramp {
+    fn toward(&mut self, target: [f32; 2], frames: u32) {
+        if !self.started {
+            *self = Ramp { now: target, target, left: 0, started: true };
+        } else if self.target != target {
+            self.target = target;
+            self.left = frames;
+        }
+    }
+
+    fn next(&mut self) -> [f32; 2] {
+        if self.left > 0 {
+            for c in 0..2 {
+                self.now[c] += (self.target[c] - self.now[c]) / self.left as f32;
+            }
+            self.left -= 1;
+            if self.left == 0 {
+                self.now = self.target;
+            }
+        }
+        self.now
+    }
+
+    fn silent(&self) -> bool {
+        self.started && self.left == 0 && self.now == [0.0; 2]
+    }
+}
+
+/// Peak limiter, stereo-linked: it hears some 5 ms ahead, so its gain is down before a peak comes and the wave keeps
+/// its shape (one that acts on the peak itself cuts the wave's top off: the very clipping it is there to stop).
 #[derive(Debug, Clone)]
 pub struct Limiter {
     pub threshold: f32,
-    gain: f32,
     release: f32,
+    /// The frames that wait, and for each the gain it asks for.
+    ahead: std::collections::VecDeque<([f32; 2], f32)>,
+    /// The envelope: the lowest gain asked for over the window, released slowly; its last values and their sum.
+    envelope: f32,
+    last: std::collections::VecDeque<f32>,
+    sum: f64,
+    gain: f32,
 }
 
 impl Limiter {
+    /// Frames it is behind.
+    pub const AHEAD: usize = 240;
+
     pub fn new(rate: u32) -> Limiter {
-        // About 80 ms to recover.
-        Limiter { threshold: 0.98, gain: 1.0, release: 1.0 - (-1.0 / (0.08 * rate as f32)).exp() }
+        Limiter {
+            threshold: 0.98,
+            // About 80 ms to recover.
+            release: 1.0 - (-1.0 / (0.08 * rate as f32)).exp(),
+            ahead: std::iter::repeat_n(([0.0; 2], 1.0), Self::AHEAD).collect(),
+            envelope: 1.0,
+            last: std::iter::repeat_n(1.0, Self::AHEAD + 1).collect(),
+            sum: (Self::AHEAD + 1) as f64,
+            gain: 1.0,
+        }
     }
 
     pub fn process(&mut self, frame: &mut [f32; 2]) {
         let peak = frame[0].abs().max(frame[1].abs());
-        let target = if peak > self.threshold { self.threshold / peak } else { 1.0 };
-        if target < self.gain {
-            self.gain = target;
+        let asked = if peak > self.threshold { self.threshold / peak } else { 1.0 };
+        self.ahead.push_back((*frame, asked));
+        // (Nothing is too loud nearly always: then there is nothing to look through.)
+        let lowest = if self.envelope >= 1.0 && asked >= 1.0 {
+            1.0
         } else {
-            self.gain += (target - self.gain) * self.release;
+            self.ahead.iter().fold(1.0f32, |m, f| m.min(f.1))
+        };
+        if lowest < self.envelope {
+            self.envelope = lowest;
+        } else {
+            self.envelope += (lowest - self.envelope) * self.release;
+            if self.envelope > 0.9999 && lowest >= 1.0 {
+                self.envelope = 1.0;
+            }
         }
-        frame[0] *= self.gain;
-        frame[1] *= self.gain;
+        let gone = self.last.pop_front().unwrap_or(1.0);
+        self.last.push_back(self.envelope);
+        self.sum += f64::from(self.envelope) - f64::from(gone);
+        self.gain = (self.sum / self.last.len() as f64).min(1.0) as f32;
+        let (out, _) = self.ahead.pop_front().unwrap_or_default();
+        *frame = [out[0] * self.gain, out[1] * self.gain];
     }
 
     pub fn gain(&self) -> f32 {
@@ -189,7 +271,16 @@ impl Mixer {
         let step = f64::from(sound.rate) / f64::from(self.rate) * f64::from(params.pitch.max(0.01));
         // Downsampling needs a lower cutoff to avoid aliasing.
         let table = (step > 1.0).then(|| Arc::new(SincTable::new((1.0 / step) as f32 * 0.95)));
-        self.voices.push(Voice { id, sound, params, pos: 0.0, table });
+        self.voices.push(Voice {
+            id,
+            sound,
+            params,
+            pos: 0.0,
+            looped: false,
+            ramp: Ramp::default(),
+            ending: false,
+            table,
+        });
     }
 
     /// Play a stream; samples are pulled from `shared` as needed.
@@ -204,12 +295,17 @@ impl Mixer {
             base: 0,
             pos: 0.0,
             paused: false,
+            ramp: Ramp::default(),
+            ending: false,
         });
     }
 
     pub fn stop(&mut self, id: VoiceId) {
-        self.voices.retain(|v| v.id != id);
-        self.streams.retain(|v| v.id != id);
+        // (One not heard yet is gone at once.)
+        self.voices.retain(|v| v.id != id || v.ramp.started);
+        self.streams.retain(|v| v.id != id || v.ramp.started);
+        self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.ending = true);
+        self.streams.iter_mut().filter(|v| v.id == id).for_each(|v| v.ending = true);
     }
 
     pub fn stop_all(&mut self) {
@@ -229,7 +325,7 @@ impl Mixer {
     }
 
     pub fn is_playing(&self, id: VoiceId) -> bool {
-        self.voices.iter().any(|v| v.id == id)
+        self.voices.iter().any(|v| v.id == id && !v.ending)
     }
 
     /// Position of a voice in seconds.
@@ -238,7 +334,7 @@ impl Mixer {
     }
 
     pub fn voice_count(&self) -> usize {
-        self.voices.len() + self.streams.len()
+        self.voices.iter().filter(|v| !v.ending).count() + self.streams.iter().filter(|s| !s.ending).count()
     }
 
     /// Mix into interleaved stereo `out` (overwrites it).
@@ -248,7 +344,11 @@ impl Mixer {
         let rate = f64::from(self.rate);
         let mut finished = Vec::new();
         for v in &mut self.voices {
-            if v.params.paused {
+            let silent = v.params.paused || v.ending;
+            if silent && (!v.ramp.started || v.ramp.silent()) {
+                if v.ending {
+                    finished.push(v.id);
+                }
                 continue;
             }
             let ch = v.sound.channels as usize;
@@ -261,10 +361,12 @@ impl Mixer {
                 None
             };
             let samples = &v.sound.samples;
-            // Frames past a loop end wrap to its start; outside the sound they are silent.
-            let fetch = |i: i64, c: usize| -> f32 {
+            // Frames past a loop end wrap to its start, and those before its start to its end once it went round;
+            // outside the sound they are silent.
+            let mut looped = v.looped;
+            let fetch = |i: i64, c: usize, looped: bool| -> f32 {
                 let i = match loop_range {
-                    Some((a, b)) if i > b => a + (i - a) % (b - a + 1),
+                    Some((a, b)) if i > b || looped && i < a => a + (i - a).rem_euclid(b - a + 1),
                     _ => i,
                 };
                 if i < 0 || i >= n { 0.0 } else { samples[i as usize * ch + c] }
@@ -277,17 +379,25 @@ impl Mixer {
             } else {
                 ((1.0 - pan).min(1.0) * gain, (1.0 + pan).min(1.0) * gain)
             };
+            match silent {
+                true => v.ramp.toward([0.0; 2], STOP_RAMP),
+                false => v.ramp.toward([gl, gr], RAMP),
+            }
             for f in 0..frames {
                 if loop_range.is_none() && v.pos >= n as f64 + crate::resample::HALF_TAPS as f64 {
                     finished.push(v.id);
                     break;
                 }
                 let (l, r) = if ch == 1 {
-                    let s = table.interpolate(v.pos, |i| fetch(i, 0));
+                    let s = table.interpolate(v.pos, |i| fetch(i, 0, looped));
                     (s, s)
                 } else {
-                    (table.interpolate(v.pos, |i| fetch(i, 0)), table.interpolate(v.pos, |i| fetch(i, 1)))
+                    (
+                        table.interpolate(v.pos, |i| fetch(i, 0, looped)),
+                        table.interpolate(v.pos, |i| fetch(i, 1, looped)),
+                    )
                 };
+                let [gl, gr] = v.ramp.next();
                 out[2 * f] += l * gl;
                 out[2 * f + 1] += r * gr;
                 v.pos += step;
@@ -295,8 +405,10 @@ impl Mixer {
                     && v.pos > b as f64 + 1.0
                 {
                     v.pos -= (b - a + 1) as f64;
+                    looped = true;
                 }
             }
+            v.looped = looped;
         }
         self.voices.retain(|v| !finished.contains(&v.id));
         self.render_streams(out);
@@ -318,7 +430,18 @@ impl Mixer {
         let half = crate::resample::HALF_TAPS as i64;
         let table = &self.table;
         let mut ended = Vec::new();
-        for s in self.streams.iter_mut().filter(|s| !s.paused) {
+        for s in &mut self.streams {
+            let silent = s.paused || s.ending;
+            if silent && (!s.ramp.started || s.ramp.silent()) {
+                if s.ending {
+                    ended.push(s.id);
+                }
+                continue;
+            }
+            match silent {
+                true => s.ramp.toward([0.0; 2], STOP_RAMP),
+                false => s.ramp.toward([s.gain; 2], RAMP),
+            }
             let ch = s.channels;
             let step = f64::from(s.rate) / rate;
             let need_frames = (s.pos + step * frames as f64).ceil() as i64 + half + 1 - s.base;
@@ -347,8 +470,9 @@ impl Mixer {
                 }
                 let l = table.interpolate(s.pos, |i| fetch(i, 0));
                 let r = if ch > 1 { table.interpolate(s.pos, |i| fetch(i, 1)) } else { l };
-                out[2 * f] += l * s.gain;
-                out[2 * f + 1] += r * s.gain;
+                let [gl, gr] = s.ramp.next();
+                out[2 * f] += l * gl;
+                out[2 * f + 1] += r * gr;
                 s.pos += step;
             }
             let played = (s.pos.floor() - start_pos.floor()).max(0.0) as u64;
@@ -441,6 +565,80 @@ mod tests {
         assert!(m.last_peak > 1.0);
     }
 
+    /// The largest second difference: a click's size.
+    fn step(out: &[f32]) -> f32 {
+        let l: Vec<f32> = out.iter().step_by(2).copied().collect();
+        l.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max)
+    }
+
+    /// Too loud a tone comes out lower and still a tone: no tops cut off.
+    #[test]
+    fn the_limiter_keeps_the_waves_shape() {
+        let mut m = Mixer::new(48000);
+        for i in 0..2 {
+            let params = VoiceParams { pan: -1.0, ..VoiceParams::default() };
+            m.play(VoiceId(i), tone(48000, 200.0, 0.5, 0.9), params);
+        }
+        let mut out = vec![0.0; 2 * 23000];
+        m.render(&mut out);
+        let clean = (std::f32::consts::TAU * 200.0 / 48000.0).powi(2) * 0.98;
+        // (The tone's own start is no distortion.)
+        let worst = step(&out[2 * (Limiter::AHEAD + 3)..]);
+        assert!(worst < clean * 1.6, "{worst} against {clean}");
+        assert!(out.iter().all(|s| s.abs() <= 0.981));
+    }
+
+    /// Volumes set in steps, a pause and a stop in the middle of a wave do not click.
+    #[test]
+    fn volume_steps_and_stops_do_not_click() {
+        let mut m = Mixer::new(48000);
+        let mut params = VoiceParams { pan: -1.0, ..VoiceParams::default() };
+        m.play(VoiceId(1), tone(48000, 100.0, 2.0, 0.8), params);
+        let mut all = Vec::new();
+        let mut run = |m: &mut Mixer, frames: usize| {
+            let mut out = vec![0.0; 2 * frames];
+            m.render(&mut out);
+            all.extend(out);
+        };
+        run(&mut m, 1000);
+        for gain in [0.2, 0.9, 0.5] {
+            params.gain = gain;
+            m.set_params(VoiceId(1), params);
+            run(&mut m, 1000);
+        }
+        params.paused = true;
+        m.set_params(VoiceId(1), params);
+        run(&mut m, 1000);
+        params.paused = false;
+        m.set_params(VoiceId(1), params);
+        run(&mut m, 1037);
+        m.stop(VoiceId(1));
+        assert!(!m.is_playing(VoiceId(1)));
+        run(&mut m, 1000);
+        run(&mut m, 10);
+        assert!(m.voices.is_empty());
+        // (The tone's own start is no click of ours.)
+        let worst = step(&all[2 * (Limiter::AHEAD + 3)..]);
+        assert!(worst < 0.006, "{worst}");
+    }
+
+    /// A whole-waveform loop of whole periods goes round without a step.
+    #[test]
+    fn a_loop_goes_round_without_a_click() {
+        let mut m = Mixer::new(48000);
+        let frames = 4410;
+        let wave = |i: f32| 0.5 * (std::f32::consts::TAU * i / 441.0 + 1.0).sin();
+        let pcm: Vec<i16> = (0..frames).map(|i| (wave(i as f32) * 32767.0) as i16).collect();
+        let s = Sound::from_i16(&pcm, 1, 44100, Some((0, frames - 1)));
+        m.play(VoiceId(1), s, VoiceParams { looping: true, pan: -1.0, ..VoiceParams::default() });
+        let mut out = vec![0.0f32; 2 * 48000];
+        m.render(&mut out);
+        let late = Limiter::AHEAD;
+        let worst =
+            (200..48000 - late).map(|k| (out[2 * (k + late)] - wave(k as f32 * 44100.0 / 48000.0)).abs());
+        assert!(worst.fold(0.0f32, f32::max) < 0.005);
+    }
+
     #[test]
     fn looping_voice_keeps_playing_and_stop_removes_it() {
         let mut m = Mixer::new(48000);
@@ -469,7 +667,8 @@ mod tests {
             s.finished = true;
         }
         m.render(&mut out);
-        assert!((out[200] - 0.5).abs() < 0.01 && (out[201] + 0.25).abs() < 0.01);
+        let at = 2 * (Limiter::AHEAD + 100);
+        assert!((out[at] - 0.5).abs() < 0.01 && (out[at + 1] + 0.25).abs() < 0.01);
         for _ in 0..12 {
             m.render(&mut out);
         }

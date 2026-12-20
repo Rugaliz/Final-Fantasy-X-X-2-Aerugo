@@ -68,7 +68,7 @@ impl Finish {
             .collect();
         let sizes = kinds.map(|k| vk::DescriptorPoolSize::default().ty(k).descriptor_count(1));
         let steps =
-            [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(4)];
+            [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(12)];
         // SAFETY: valid device and create infos; what was made is destroyed in `destroy`.
         unsafe {
             self.set_layout = device.create_descriptor_set_layout(
@@ -112,7 +112,8 @@ impl Finish {
         Ok(())
     }
 
-    /// The picture (`from`, left to be sampled by fragment shaders) finished for a window of `steps` steps a colour.
+    /// The picture (`from`, left to be sampled by fragment shaders) finished for a window of `steps` steps a colour;
+    /// `fill`: the columns of the 16:9 frame whose sides take its picture (a full-screen menu).
     pub fn record(
         &self,
         ctx: &Context,
@@ -120,6 +121,7 @@ impl Finish {
         from: vk::Image,
         extent: vk::Extent2D,
         steps: f32,
+        fill: Option<(i32, i32)>,
     ) {
         use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as S};
         let device = &ctx.device;
@@ -144,7 +146,11 @@ impl Finish {
             let sets = [self.set];
             device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &sets, &[]);
             let stage = vk::ShaderStageFlags::COMPUTE;
-            device.cmd_push_constants(cmd, self.layout, stage, 0, &steps.to_le_bytes());
+            let (from_x, to_x) = fill.unwrap_or((0, 0));
+            let mut push = steps.to_le_bytes().to_vec();
+            push.extend(from_x.to_le_bytes());
+            push.extend(to_x.to_le_bytes());
+            device.cmd_push_constants(cmd, self.layout, stage, 0, &push);
             device.cmd_dispatch(cmd, extent.width.div_ceil(8), extent.height.div_ceil(8), 1);
             crate::renderer::image_barrier(
                 device,
@@ -185,6 +191,32 @@ pub(crate) fn to_8_bits(pixels: &[u8], width: u32) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The finished picture (half floats, decoded) as 8-bit RGBA, encoded again.
+pub(crate) fn shown_to_8_bits(pixels: &[u8]) -> Vec<u8> {
+    let half = |h: u16| {
+        let (sign, exp, man) = (h >> 15, i32::from(h >> 10 & 0x1f), f32::from(h & 0x3ff));
+        let v = match exp {
+            0 => man * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+        };
+        if sign == 1 { -v } else { v }
+    };
+    let encoded = |v: f32| match v {
+        v if v <= 0.003_130_8 => v * 12.92,
+        v => 1.055 * v.powf(1.0 / 2.4) - 0.055,
+    };
+    pixels
+        .chunks_exact(2)
+        .enumerate()
+        .map(|(i, b)| {
+            let v = half(u16::from_le_bytes([b[0], b[1]])).clamp(0.0, 1.0);
+            let v = if i % 4 == 3 { v } else { encoded(v) };
+            (v * 255.0).round() as u8
+        })
+        .collect()
 }
 
 #[cfg(test)]

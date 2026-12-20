@@ -146,6 +146,30 @@ impl SoundState {
         self.groups = 0;
     }
 
+    /// TkSndUpdate2 and the start of 8658d0: the sounds that went on past the last event's end and are none of this
+    /// one's fade out, over the frames their flags say.
+    fn fade_others(&mut self, script: &[u8]) {
+        let ours = background(script);
+        let mut gone = Vec::new();
+        for (sound, flags) in &mut self.kept {
+            if *flags & 0x8000 == 0 || ours.iter().any(|(s, _)| s == sound) {
+                continue;
+            }
+            *flags &= !0x8000;
+            gone.push((
+                *sound,
+                match *flags {
+                    f if f & 0x4000 != 0 => 0x168,
+                    f if f & 0x2000 != 0 => 0x78,
+                    _ => 0xf0,
+                },
+            ));
+        }
+        for (sound, frames) in gone {
+            super::sound::sound_volume(self, sound, frames, 0);
+        }
+    }
+
     /// 8658d0: the event's background sounds start, at its start, or after a battle those with flag 4.
     pub(super) fn start_background(&mut self, script: &[u8], save28: u8, event_starts: bool) {
         for (sound, flags) in background(script) {
@@ -205,6 +229,7 @@ impl SoundState {
         self.load_group(-1);
         self.seq_off = false;
         (self.mask_a, self.mask_b) = (!0, !0);
+        self.fade_others(script);
         self.start_background(script, save28, true);
         // 865ac0.
         match music {
@@ -327,5 +352,26 @@ mod tests {
         s.event_starts(&mut v, &d, 0, false);
         assert!(!s.cmds.iter().any(|c| c.id == 0x33 && c.args[0] == 60001));
         assert!(s.cmds.iter().any(|c| c.id == 0x33 && c.args[0] == 60002));
+    }
+
+    /// The village's birds, then the temple: what the next event does not list fades out, once.
+    #[test]
+    fn a_sound_the_next_event_does_not_have_fades_out() {
+        let mut v = super::super::voice::VoiceState::default();
+        for (flags, frames) in [(3, 0xf0), (0x2003, 0x78), (0x4003, 0x168)] {
+            let mut s = SoundState::default();
+            let village = script(&[(60001, flags)], 0);
+            s.event_starts(&mut v, &village, 0, false);
+            s.event_ends(&village);
+            s.cmds.clear();
+            let temple = script(&[(60002, 3)], 0);
+            s.event_starts(&mut v, &temple, 0, false);
+            let fades: Vec<[i32; 4]> = s.cmds.iter().filter(|c| c.id == 0x3c).map(|c| c.args).collect();
+            assert_eq!(fades, vec![[60001, 0, frames, 0]]);
+            assert!(s.cmds.iter().any(|c| c.id == 0x33 && c.args[0] == 60002));
+            // And it stops for good when the temple ends.
+            s.event_ends(&temple);
+            assert_eq!(s.kept_list, vec![60002]);
+        }
     }
 }

@@ -31,6 +31,8 @@ pub const SIZE: u32 = 0xb58;
 pub const ID: u32 = 0x2e;
 pub const LEVEL: u32 = 0x32;
 pub const FLAGS: u32 = 0x34;
+/// [`FLAGS`]: its first entry ended. A placement from then on is a move: a line between the two places is crossed.
+pub const SET_UP: u16 = 0x10;
 pub const FLAGS2: u32 = 0x36;
 pub const PLACE: u32 = 0x38;
 pub const CAMERA: u32 = 0x3c;

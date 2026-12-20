@@ -250,7 +250,12 @@ impl MusicLayer {
             (0..).zip(&self.musics).filter(|(_, r)| f(r)).map(|(m, _)| m).collect()
         };
         let read = of(|r| r.event.is_some());
-        let played = of(|r| r.event.is_some() && r.playing && r.kept_volume > 0.0 && !r.stopping);
+        let mut played = of(|r| r.event.is_some() && r.playing && r.kept_volume > 0.0 && !r.stopping);
+        // (The original reads a music at once; one that still waits for its waveform here counts as playing.)
+        let waits = self.start_pending && read.contains(&self.current);
+        if waits && !played.contains(&self.current) {
+            played.push(self.current);
+        }
         for r in &mut self.musics {
             if let Some(e) = &mut r.event {
                 Self::halt(audio, e);
@@ -746,4 +751,44 @@ fn load_bank(vfs: &Arc<Vfs>, path: &str) -> Option<Bank> {
     let len = Bank::header_len(&first).ok()?;
     let head = vfs.read_range(path, 0, len as u64).ok()?;
     Bank::parse_header(&head, size).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other set of music while one plays (the settings, or the Esc menu): the same music goes on, out of the other
+    /// project. (The game's files: skipped without them.)
+    #[test]
+    fn the_other_set_plays_the_same_music_on() {
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        let vfs = Arc::new(vfs);
+        let mut l = MusicLayer::new(&vfs, false);
+        let cmd = |id: u32, m: i32| SoundCmd { id, args: [m, 0, 0, 0] };
+        for m in [11, 22, 0x14] {
+            let mut cmds = vec![cmd(0x28, m), cmd(0x27, m)];
+            l.run(&vfs, None, 0, &mut cmds);
+            let plays = |l: &mut MusicLayer| {
+                for _ in 0..400 {
+                    l.tick(None, 0);
+                    if l.musics[m as usize].playing {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                false
+            };
+            assert!(plays(&mut l), "music {m:#x} starts");
+            // Twice before the waveform is read: it still goes on.
+            l.set_original(&vfs, None, 0, true);
+            l.set_original(&vfs, None, 0, false);
+            assert!(plays(&mut l), "music {m:#x} goes on after two changes at once");
+            for original in [true, false] {
+                l.set_original(&vfs, None, 0, original);
+                assert!(plays(&mut l), "music {m:#x} goes on in the other set ({original})");
+            }
+        }
+    }
 }

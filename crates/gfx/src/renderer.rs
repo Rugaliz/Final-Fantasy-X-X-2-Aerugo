@@ -182,6 +182,8 @@ pub struct Renderer {
     /// The remaster's shadow setting (0 none, 1–3 the map size).
     shadow: u32,
     picture: PictureSettings,
+    /// A full-screen menu is up: the sides beside its 16:9 frame take its picture (see `finish.comp`).
+    side_fill: bool,
     textures: HashMap<u64, TextureEntry>,
     next_texture: u64,
     wanted_size: (u32, u32),
@@ -297,6 +299,7 @@ impl Renderer {
             samples: vk::SampleCountFlags::TYPE_1,
             sharpen: false,
             picture: PictureSettings::default(),
+            side_fill: false,
             shadow: 1,
             textures: HashMap::new(),
             next_texture: 1,
@@ -519,6 +522,11 @@ impl Renderer {
         self.picture = p;
     }
 
+    /// A full-screen menu is up (its sides are filled from its own picture in wide windows).
+    pub fn set_side_fill(&mut self, on: bool) {
+        self.side_fill = on;
+    }
+
     pub fn picture(&self) -> PictureSettings {
         self.picture
     }
@@ -708,6 +716,9 @@ impl Renderer {
         self.ctx.wait_idle();
         let extent = self.scene.viewport.as_ref().expect("viewport was just created").extent;
         let deep = self.ctx.deep_colour;
+        // With a full-screen menu's sides filled, the finished picture (the fill is the finishing pass's), with a dither too
+        // small to change an 8-bit value.
+        let finished = self.side_fill && self.scene.viewport.as_ref().is_some_and(|vp| vp.finish.is_some());
         let bytes = u64::from(extent.width) * u64::from(extent.height) * if deep { 8 } else { 4 };
         let mut buffer = crate::scene::Buffer::new(
             &self.ctx,
@@ -719,8 +730,13 @@ impl Renderer {
         let mut recorded = Ok(false);
         let (game, scene, textures, ctx) = (&mut self.game, &mut self.scene, &self.textures, &self.ctx);
         let submitted = crate::scene::one_time_submit(ctx, |cmd| {
-            recorded = record_game(game, scene, textures, ctx, cmd, 0, None);
-            let image = scene.viewport.as_ref().expect("viewport exists").color.image;
+            let steps = finished.then_some(65535.0);
+            recorded = record_game(game, scene, textures, ctx, cmd, 0, steps, finished);
+            let vp = scene.viewport.as_ref().expect("viewport exists");
+            let image = match (&vp.finish, finished) {
+                (Some(f), true) => f.shown.image,
+                _ => vp.color.image,
+            };
             let device = &ctx.device;
             // SAFETY: recording outside rendering; the image and buffer belong to this device.
             unsafe {
@@ -772,6 +788,7 @@ impl Renderer {
             }
         });
         let pixels = buffer.mapped().map(|m| match deep {
+            true if finished => crate::finish::shown_to_8_bits(&m[..bytes as usize]),
             true => crate::finish::to_8_bits(&m[..bytes as usize], extent.width),
             false => m[..bytes as usize].to_vec(),
         });
@@ -908,6 +925,7 @@ impl Renderer {
                 cmd,
                 self.frame_index,
                 Some(swapchain.steps()),
+                self.side_fill,
             )?;
             image_barrier(
                 &device,
@@ -1000,6 +1018,7 @@ fn record_game(
     cmd: vk::CommandBuffer,
     frame: usize,
     steps: Option<f32>,
+    side_fill: bool,
 ) -> Result<bool> {
     if game.pending.is_none() {
         return Ok(false);
@@ -1021,7 +1040,11 @@ fn record_game(
     if recorded {
         vp.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         if let (Some(f), Some(steps)) = (&vp.finish, steps) {
-            f.record(ctx, cmd, vp.color.image, vp.extent, steps);
+            // The 2D frame: 16:9 of the picture's height, in the middle.
+            let (w, h) = (vp.extent.width as i32, vp.extent.height as i32);
+            let frame = h * 16 / 9;
+            let fill = (side_fill && w > frame + 1).then(|| ((w - frame) / 2, (w - frame) / 2 + frame));
+            f.record(ctx, cmd, vp.color.image, vp.extent, steps, fill);
         }
     }
     Ok(recorded)

@@ -285,6 +285,8 @@ pub trait Host {
     /// player's records the save's place): state callback +0x58, 866800, which reads only the worker record (its
     /// kind byte included; the level context it is handed goes unread, as in graphicShowAutoSavePrompt 869e40).
     fn worker_will_run(&mut self, _w: usize, _save: &mut [u8]) {}
+    /// Worker `w`'s first entry ended (8691d0 at its END: the record's flag 0x10).
+    fn set_up(&mut self, _w: usize) {}
     /// A request started on level `level` of worker `w`, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the run gate at the top of atel_run_worker, past the worker's on bit.
@@ -923,6 +925,14 @@ impl Vm {
     }
 
     pub fn run_worker(&mut self, w: usize, host: &mut dyn Host) {
+        let was_set_up = self.workers[w].ended_entry;
+        self.worker_turn(w, host);
+        if !was_set_up && self.workers[w].ended_entry {
+            host.set_up(w);
+        }
+    }
+
+    fn worker_turn(&mut self, w: usize, host: &mut dyn Host) {
         if !self.workers[w].active || !self.workers[w].enabled || !host.may_run(w) {
             return;
         }

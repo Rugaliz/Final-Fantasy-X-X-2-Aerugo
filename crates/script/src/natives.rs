@@ -292,6 +292,10 @@ impl<G: World> Host for Bound<'_, G> {
         self.game.worker_will_run(w, save)
     }
 
+    fn set_up(&mut self, w: usize) {
+        self.game.set_up(w)
+    }
+
     fn level_started(&mut self, w: usize, level: u8) {
         self.game.level_started(w, level)
     }
@@ -319,6 +323,8 @@ pub trait World {
     }
     /// Worker `w` is about to take its turn (main or setup pass; 866800 reads only the worker record).
     fn worker_will_run(&mut self, _w: usize, _save: &mut [u8]) {}
+    /// Worker `w`'s first entry ended.
+    fn set_up(&mut self, _w: usize) {}
     /// A request started on a worker's level, or the level started over.
     fn level_started(&mut self, _w: usize, _level: u8) {}
     /// The engine's part of the worker run gate (atel_run_worker) past the worker's on bit.

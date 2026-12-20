@@ -157,7 +157,7 @@ fn place_worker_flat(g: &mut FieldState, image: &mut [u8], w: usize, [x, z]: [f3
 /// What both placements do after the body's: the player's tracked place and the save's ground, the worker's
 /// previous place.
 fn worker_placed(g: &mut FieldState, image: &mut [u8], w: usize, pos: [f32; 3], keep_prev_off: bool) {
-    let keep = g.workers.list[w].flags() & 0x10 == 0 || keep_prev_off;
+    let keep = g.workers.list[w].flags() & workers::SET_UP == 0 || keep_prev_off;
     if g.workers.sys.player == w as i16 {
         let s = &mut g.workers.sys;
         s.player_prev = s.player_pos;
