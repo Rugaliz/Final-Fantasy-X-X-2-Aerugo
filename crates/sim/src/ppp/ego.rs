@@ -222,6 +222,8 @@ pub enum Dll {
     Fire,
     /// One part at the first target (0078, 0079 Thunder; 0080, 0081 Water).
     Strike,
+    /// One part at the first target turned as it is, the scene's colours down (0082, 0083, 0086 to 0091, 0094 to 0097).
+    Element,
     /// A file whose start adds one task (the job its own; 0405's shape).
     Task,
     /// 0178: the attacker turns to the first target, plays its motion 0xb2 and throws a model at it.
@@ -246,6 +248,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 => Dll::Throw,
+        m if super::ego_files::is_element(m) => Dll::Element,
         // A task file whose job is ported.
         _ if file.task != 0
             && (super::ego_files::burst_a_values(magic).is_some()
@@ -2067,6 +2070,7 @@ impl Effect {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
             Dll::Fire | Dll::Strike => super::ego_files::fire_start(&mut c, id),
+            Dll::Element => super::ego_files::element_start(&mut c, id),
             Dll::Task => super::ego_files::task_start(&mut c, id),
             Dll::Throw => super::ego_files::throw_start(&mut c, id),
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
@@ -2087,7 +2091,9 @@ impl Effect {
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task | Dll::RisingSummon => super::ego_files::ready(&mut c, 1),
+            Dll::Fire | Dll::Strike | Dll::Element | Dll::Task | Dll::RisingSummon => {
+                super::ego_files::ready(&mut c, 1)
+            }
             Dll::Throw => super::ego_files::throw_ready(&mut c),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_ready(&mut c),
         }
@@ -2097,9 +2103,13 @@ impl Effect {
         self.render.clear();
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Task | Dll::Throw | Dll::RisingSummon | Dll::WaterPlunge => {
-                super::ego_files::draw(&mut c)
-            }
+            Dll::Fire
+            | Dll::Strike
+            | Dll::Element
+            | Dll::Task
+            | Dll::Throw
+            | Dll::RisingSummon
+            | Dll::WaterPlunge => super::ego_files::draw(&mut c),
         }
     }
 }

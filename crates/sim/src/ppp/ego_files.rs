@@ -349,6 +349,379 @@ fn strike(c: &mut Ctx, task: u32, o: u32) {
     }
 }
 
+// The elemental items and the -ra spells' files (0082, 0083, 0086 to 0091, 0094 to 0097): one part at the first
+// target, two sounds and the scene's colour down and back.
+
+/// The two files with later parts: 0094 and 0095 (their objects hold three parts each).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Later {
+    No,
+    /// 0082: at the hit, over a target on the ground, a part (record 0) 0.4 over the ground.
+    Ground,
+    /// 0094: at its time a part (record 2) `[ground, air]` under the first one's place, at 1.9 s one (record 1) 50 over it;
+    /// their scales.
+    Shared {
+        below: [f32; 2],
+        scales: [f32; 2],
+    },
+    /// 0095: the same from the option point as it now is: (record 0) 10 under, (record 2) 50 over it.
+    Fresh {
+        below: f32,
+        scale: f32,
+    },
+}
+
+/// One file's values.
+#[derive(Debug, Clone, Copy)]
+struct Element {
+    /// When the hits land and when it ends (seconds).
+    hit: f32,
+    end: f32,
+    /// The first part's record and scale (`[on the ground, in the air]`).
+    record: [u32; 2],
+    scale: [f32; 2],
+    /// Its place over the ground for a target on it (else its option point 0x11).
+    over_ground: bool,
+    /// The scene's colours at their lowest: the first of each four, the others.
+    dim: [f32; 2],
+    /// The place node before the scale node in the object.
+    place_first: bool,
+    /// The sounds: how many, at the matrix of the target (else the part's own), their vector (the part's place, else
+    /// the file's origin), and when the first starts (0: at once).
+    sounds: u32,
+    at_target: bool,
+    at_place: bool,
+    first_sound: f32,
+    later: Later,
+}
+
+fn element_values(magic: u32) -> Option<Element> {
+    let third = 0.333_333_34;
+    let base = Element {
+        hit: 0.25,
+        end: 1.0,
+        record: [0, 0],
+        scale: [1.0, 1.0],
+        over_ground: false,
+        dim: [0.5, 0.5],
+        place_first: false,
+        sounds: 2,
+        at_target: false,
+        at_place: false,
+        first_sound: 0.0,
+        later: Later::No,
+    };
+    Some(match magic {
+        82 => Element { record: [1, 2], at_target: true, later: Later::Ground, ..base },
+        83 => Element { record: [3, 3], at_target: true, ..base },
+        86 | 87 => Element { hit: 0.15, scale: [0.9, 0.9], ..base },
+        88 => Element { hit: 0.5, record: [0, 1], scale: [1.1, 1.1], over_ground: true, sounds: 1, ..base },
+        89 => Element { hit: 0.5, scale: [1.1, 1.1], sounds: 1, ..base },
+        90 | 91 => Element {
+            hit: 0.8,
+            end: 2.0,
+            scale: [0.9, 0.9],
+            dim: [0.5, third],
+            place_first: true,
+            at_place: true,
+            first_sound: if magic == 90 { 0.1 } else { 0.0 },
+            ..base
+        },
+        94 => Element {
+            hit: 1.0,
+            end: 2.0,
+            record: [0, 3],
+            scale: [f32::from_bits(0x3e75_c290), f32::from_bits(0x3f75_c290)],
+            over_ground: true,
+            dim: [third, third],
+            later: Later::Shared {
+                below: [4.0, 20.0],
+                scales: [f32::from_bits(0x3e93_74bd), f32::from_bits(0x3e23_d70b)],
+            },
+            ..base
+        },
+        95 => Element {
+            hit: 1.35,
+            end: 2.0,
+            record: [1, 1],
+            scale: [0.8, 0.8],
+            dim: [third, third],
+            later: Later::Fresh { below: 10.0, scale: 0.8 },
+            ..base
+        },
+        96 => Element {
+            hit: 0.95,
+            end: 2.0,
+            record: [0, 1],
+            over_ground: true,
+            dim: [third, third],
+            place_first: true,
+            ..base
+        },
+        97 => Element { hit: 0.95, end: 2.0, dim: [third, third], place_first: true, ..base },
+        _ => return None,
+    })
+}
+
+/// The files [`Element`] ports.
+pub fn is_element(magic: u32) -> bool {
+    element_values(magic).is_some()
+}
+
+/// Their one job's marker (its address differs by file).
+const ELEMENT_JOB: u32 = 0x1000_66c0;
+/// 0082's job for a target on the ground.
+const ELEMENT_GROUND_JOB: u32 = 0x1000_69d0;
+
+/// A file's addresses: the task's object (its part at +0x20, then one or two more, the place and scale nodes, the
+/// matrices, the time and the state), and what lies beside the parts' matrix.
+struct ElementAt {
+    task: u32,
+    chr: u32,
+    colour: u32,
+    place: u32,
+    scale: u32,
+    mat: u32,
+    time: u32,
+    state: u32,
+    /// The target's place, angles and scale, and its matrix.
+    target_place: u32,
+    target_angles: u32,
+    target_scale: u32,
+    target_mat: u32,
+}
+
+fn element_at(c: &Ctx, v: &Element) -> ElementAt {
+    let f = c.eg.layout.file;
+    let task = f.held + 0x10;
+    let (place, scale, mat, time, state) = match v.later {
+        Later::Ground => (0x220, 0x278, 0x2d0, 0x568, 0x56c),
+        Later::Shared { .. } => (0x378, 0x3a4, 0x428, 0x80c, 0x814),
+        Later::Fresh { .. } => (0x378, 0x3a4, 0x428, 0x80c, 0x810),
+        Later::No if v.place_first => (0x120, 0x14c, 0x178, 0x2c4, 0x2c8),
+        Later::No => (0x14c, 0x120, 0x178, 0x2c4, 0x2c8),
+    };
+    ElementAt {
+        task,
+        chr: f.parts_mat - 0x160,
+        colour: f.parts_mat - 0xc0,
+        place: task + place,
+        scale: task + scale,
+        mat: task + mat,
+        time: task + time,
+        state: task + state,
+        target_place: f.view - 0x40,
+        target_angles: f.parts_place + 0x40,
+        target_scale: f.parts_angles - 0x40,
+        target_mat: f.parts_mat - 0x4a0,
+    }
+}
+
+/// The first target stands on the ground: not one of the bodies that float, not in the air (0x858 0).
+fn on_the_ground(c: &Ctx, slot: u8) -> bool {
+    c.h.api.as_deref().is_some_and(|x| {
+        !matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
+            && x.height_mode(slot) == 0
+    })
+}
+
+/// Their start (10006c50 in 0083): the targets, the task tag and the roots; the first target's place, angles, scale and
+/// matrix (0090: its angles alone); the file; the set-up.
+pub fn element_start(c: &mut Ctx, id: u32) {
+    let Some(v) = element_values(c.eg.layout.magic) else { return };
+    let f = c.eg.layout.file;
+    let a = element_at(c, &v);
+    c.set_u32(f.id, id);
+    c.targets_init(id);
+    c.tag_init();
+    c.root_init(f.roots[0], true);
+    c.root_init(f.roots[1], false);
+    let slot = c.u8(f.targets);
+    if c.eg.layout.magic == 90 {
+        c.node_init(a.target_angles, Class::ChrAng, f.roots[0]);
+        c.set_ints(a.target_angles + 0x1c, [0, 0, 0, c.u32(a.target_angles + 0x28)]);
+        c.set_u32(a.target_angles + 0x2c, 0);
+        c.set_u8(a.target_angles + 0x30, slot);
+    } else {
+        c.node_init(a.target_place, Class::ChrPos, f.roots[0]);
+        c.set_f32(a.target_place + 0x28, 1.0);
+        c.set_u8(a.target_place + 0x2d, 0);
+        c.set_u8(a.target_place + 0x2c, slot);
+        chr_angles_scale(c, a.target_angles, a.target_scale, slot);
+        c.std_mat_init(
+            a.target_mat,
+            f.roots[0],
+            f.parts_mat,
+            a.target_place,
+            a.target_angles,
+            a.target_scale,
+        );
+    }
+    c.file_init();
+    element_setup(c, &v);
+}
+
+/// Their set-up (10006860 in 0083): the task, the target's character, the part's place (its option point 0x11, or 0.2
+/// over the ground), scale and matrix (turned as the target), the part, the sounds, the scene's colours down (0.1 a
+/// frame).
+fn element_setup(c: &mut Ctx, v: &Element) {
+    let f = c.eg.layout.file;
+    let a = element_at(c, v);
+    let slot = c.u8(f.targets);
+    let ground = on_the_ground(c, slot);
+    let job = if ground && v.later == Later::Ground { ELEMENT_GROUND_JOB } else { ELEMENT_JOB };
+    c.task_add(a.task, job, a.task);
+    c.set_u16(a.state, 0);
+    c.set_f32(a.time, 0.0);
+    c.chr_init(a.chr, f.roots[0], u32::from(slot), 0);
+    let k = usize::from(!ground);
+    c.node_init(a.place, Class::Vec, f.roots[0]);
+    c.vec_init(a.scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, v.scale[k]]);
+    c.std_mat_init(a.mat, f.roots[0], f.parts_mat, a.place, a.target_angles, a.scale);
+    let mut at = element_point(c, a.chr);
+    if v.over_ground && ground {
+        at[1] = element_ground(c, a.chr) - 0.2;
+    }
+    c.set_vec(a.place + 0x1c, at);
+    if let Later::Shared { .. } = v.later {
+        c.set_f32(a.task + 0x810, if ground { 1.0 } else { 1.3 });
+    }
+    let group = c.eg.group;
+    c.part_init(a.task + 0x20, f.roots[1], a.mat, group, f.env, v.record[k]);
+    let mat = if v.at_target { a.target_mat } else { a.mat };
+    let vec = if v.at_place { a.place } else { f.parts_place };
+    for i in 0..v.sounds {
+        let se = f.tag + 0x40 + 0x38 * i;
+        c.se_init(se, f.roots[0], mat, vec, f.oef2, i);
+        if i != 0 || v.first_sound == 0.0 {
+            element_sound(c, se);
+        }
+    }
+    c.colour_init(a.colour, f.roots[1]);
+    element_colours(c, a.colour, v.dim);
+    c.colour_ramp(a.colour, 0.1);
+}
+
+fn element_point(c: &Ctx, chr: u32) -> [f32; 4] {
+    let h = c.u32(chr + 0x54);
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    [p[0], p[1], p[2], 1.0]
+}
+
+fn element_ground(c: &Ctx, chr: u32) -> f32 {
+    let h = c.u32(chr + 0x54);
+    c.h.api.as_deref().map_or(0.0, |x| x.chr_ground(h))
+}
+
+/// A sound started at once.
+fn element_sound(c: &mut Ctx, se: u32) {
+    let flags = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, flags);
+    c.set_u32(se + 0x30, 0);
+}
+
+/// The colours a ramp goes to: the first of each four, the others.
+fn element_colours(c: &mut Ctx, colour: u32, to: [f32; 2]) {
+    for k in 0..3 {
+        c.set_f32(colour + 0x2c + 4 * k, to[usize::from(k != 0)]);
+    }
+    for k in 0..4 {
+        c.set_f32(colour + 0x5c + 4 * k, to[usize::from(k != 0)]);
+    }
+}
+
+/// A later part (`n` 1 or 2): its place, scale and matrix nodes, its record.
+fn element_part(c: &mut Ctx, a: &ElementAt, nodes: [u32; 3], n: u32, at: [f32; 4], size: f32, record: u32) {
+    let f = c.eg.layout.file;
+    let [place, scale, mat] = nodes.map(|o| a.task + o);
+    c.vec_init(place, Class::Vec, f.roots[0], at);
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, size]);
+    c.std_mat_init(mat, f.roots[0], f.parts_mat, place, a.target_angles, scale);
+    let group = c.eg.group;
+    c.part_init(a.task + 0x20 + 0x100 * n, f.roots[1], mat, group, f.env, record);
+}
+
+/// Their job (100066c0 in 0083): the hits at their time (0094, 0095 and 0082 on the ground with a further part), 0094's and
+/// 0095's third part at 1.9 s, and at the end the colours back (0.05 a frame, to 1) and the task out. One state a frame.
+fn element(c: &mut Ctx, v: &Element, job: u32, task: u32) {
+    let a = element_at(c, v);
+    let t = c.f32(a.time) + 0.033_333_335;
+    c.set_f32(a.time, t);
+    let state = c.u16(a.state);
+    let next = |c: &mut Ctx| c.set_u16(a.state, state + 1);
+    let third = matches!(v.later, Later::Shared { .. } | Later::Fresh { .. });
+    let waits_for_sound = v.first_sound != 0.0;
+    let (hits, last) = match (waits_for_sound, third) {
+        (true, _) => (1, 2),
+        (_, true) => (0, 2),
+        _ => (0, 1),
+    };
+    if waits_for_sound && state == 0 {
+        if v.first_sound <= t {
+            element_sound(c, c.eg.layout.file.tag + 0x40);
+            next(c);
+        }
+    } else if state == hits {
+        let when = if let Later::Shared { .. } = v.later { c.f32(a.task + 0x810) } else { v.hit };
+        if when <= t {
+            element_hit(c, v, &a, job);
+            next(c);
+        }
+    } else if third && state == 1 {
+        if 1.9 <= t {
+            let nodes = [0x320, 0x3fc, 0x6c0];
+            match v.later {
+                Later::Shared { scales, .. } => {
+                    let mut at = c.vec(a.place + 0x1c);
+                    at[1] -= 50.0;
+                    element_part(c, &a, nodes, 2, at, scales[1], 1);
+                }
+                Later::Fresh { scale, .. } => {
+                    let mut at = element_point(c, a.chr);
+                    at[1] -= 50.0;
+                    element_part(c, &a, nodes, 2, at, scale, 2);
+                }
+                _ => {}
+            }
+            next(c);
+        }
+    } else if state == last && v.end <= t {
+        element_colours(c, a.colour, [1.0, 1.0]);
+        c.colour_ramp_end(a.colour, 0.05, 1.0);
+        c.item_remove(task);
+    }
+}
+
+/// The hits (0x3bc(attacker, −5, 0)), after the part that comes with them.
+fn element_hit(c: &mut Ctx, v: &Element, a: &ElementAt, job: u32) {
+    let f = c.eg.layout.file;
+    let ground = on_the_ground(c, c.u8(f.targets));
+    match v.later {
+        Later::No => {}
+        Later::Ground => {
+            if job == ELEMENT_GROUND_JOB {
+                let mut at = element_point(c, a.chr);
+                at[1] = element_ground(c, a.chr) - 0.4;
+                element_part(c, a, [0x24c, 0x2a4, 0x41c], 1, at, 1.0, 0);
+            }
+        }
+        Later::Shared { below, scales } => {
+            let mut at = c.vec(a.place + 0x1c);
+            at[1] += below[usize::from(!ground)];
+            element_part(c, a, [0x34c, 0x3d0, 0x574], 1, at, scales[0], 2);
+        }
+        Later::Fresh { below, scale } => {
+            let mut at = element_point(c, a.chr);
+            at[1] += below;
+            element_part(c, a, [0x34c, 0x3d0, 0x574], 1, at, scale, 0);
+        }
+    }
+    let attacker = c.u32(f.attacker) as u8;
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_damage_all(attacker, -5, 0);
+    }
+}
+
 /// The ready sequence (10006b90 in Fire, `n` the ready call's).
 pub fn ready(c: &mut Ctx, n: i32) {
     c.ready_run(n);
@@ -383,6 +756,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     }
     if c.eg.layout.dll == super::ego::Dll::Strike && job == STRIKE_JOB {
         return strike(c, task, data);
+    }
+    if let Some(v) = element_values(m) {
+        return element(c, &v, job, task);
     }
     if c.eg.layout.dll == super::ego::Dll::RisingSummon {
         match job {
@@ -3397,4 +3773,41 @@ fn rising_late(c: &mut Ctx, d: u32) {
     c.rising_part(d + 0xc70, d + 0xd70, 2);
     log::trace!("Ego effect {}: texture 0xc of OEF2 A cued (0x378) is the renderer's", c.e.magic);
     c.set_u32(d + 0x2a88, 0xcb);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ppp::driver::Effect;
+
+    /// The elemental items' and spells' files load with every program they name, hold the part records their parts
+    /// take, and their sounds.
+    #[test]
+    fn the_elemental_files_load() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        for magic in [82, 83, 86, 87, 88, 89, 90, 91, 94, 95, 96, 97] {
+            let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let mut e = Effect::load(magic, &dll).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+            let v = element_values(magic).unwrap();
+            let f = super::super::ego_layouts::EGO_GLOBALS.iter().find(|g| g.0 == magic).unwrap().1.unwrap();
+            relocate::oef2_set(&mut e.space, f.oef2);
+            let group = relocate::oef2_get(&e.space, f.oef2, 8, f.group);
+            relocate::bind(&mut e.space, group, f.table);
+            let records = e.space.u32(group + 0x10);
+            let later: &[u32] = match v.later {
+                Later::No => &[],
+                Later::Ground => &[0],
+                Later::Shared { .. } => &[2, 1],
+                Later::Fresh { .. } => &[0, 2],
+            };
+            for &k in v.record.iter().chain(later) {
+                assert_ne!(e.space.u32(records + 4 * k), 0, "{magic}: part record {k}");
+            }
+            for i in 0..v.sounds {
+                assert_ne!(relocate::oef2_get(&e.space, f.oef2, 6, i), 0, "{magic}: sound {i}");
+            }
+        }
+    }
 }
