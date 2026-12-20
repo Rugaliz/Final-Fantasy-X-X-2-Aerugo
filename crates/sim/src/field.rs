@@ -1711,9 +1711,9 @@ impl FieldState {
         self.voice.tick();
         if let Some(m) = self.movie.as_mut().filter(|m| m.playing) {
             m.elapsed += 1;
-            if let Some(f) = m.frames.filter(|&f| !m.looping && m.elapsed > f) {
+            if let Some(f) = m.frames.filter(|&f| m.elapsed > f) {
                 m.elapsed = f;
-                m.playing = false;
+                m.playing = m.holds_last;
             }
         }
         self.camera.update();
@@ -2824,19 +2824,20 @@ pub mod menu_mode {
     }
 }
 
-/// A movie the scripts opened: its number and file, whether it plays (and loops), video frames shown so far
-/// (one per tick while playing), and its length in frames once the host has read it.
+/// A movie the scripts opened: its number and file, whether it plays (and stays at its last picture, still playing,
+/// until a script stops it), video frames shown so far (one per tick while playing), and its length in frames once the
+/// host has read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Movie {
     pub number: u32,
     pub path: Option<String>,
     pub playing: bool,
-    pub looping: bool,
+    pub holds_last: bool,
     pub elapsed: u32,
     pub frames: Option<u32>,
 }
 
-/// Open a movie (pops flags, then the number): paused unless `playing`; flag 0x2000 loops it.
+/// Open a movie (pops flags, then the number): paused unless `playing`; flag 0x2000 keeps its last picture (6437f0).
 fn open_movie(g: &mut FieldState, c: &mut NativeCall<'_>, playing: bool) {
     let flags = c.stack.pop_int();
     let number = c.stack.pop_int().max(0) as u32;
@@ -2846,10 +2847,10 @@ fn open_movie(g: &mut FieldState, c: &mut NativeCall<'_>, playing: bool) {
 /// A movie by number with its flags.
 pub(crate) fn start_movie(g: &mut FieldState, number: u32, flags: i32, playing: bool) {
     let path = g.movies.path(number, g.voice.japanese, g.language_region).cloned();
-    let looping = flags & 0x2000 != 0;
+    let holds_last = flags & 0x2000 != 0;
     // A movie missing from the list counts as already over.
     let frames = if path.is_none() { Some(0) } else { None };
-    g.movie = Some(Movie { number, path, playing, looping, elapsed: u32::from(playing), frames });
+    g.movie = Some(Movie { number, path, playing, holds_last, elapsed: u32::from(playing), frames });
 }
 
 /// The game's video lists (video/{us,jp,asia}/ffx_videolist.txt) as movie number → archive path. The us and jp
@@ -4677,13 +4678,13 @@ impl Event {
 
     /// Stop the playing movie (the player skipped it); scripts waiting for its end go on.
     /// Aerugo's own: the movie goes to its end at once, as if it had played through (scripts that count its frames
-    /// with b003 see its last one; a looping movie is left alone).
+    /// with b003 see its last one; one that keeps its last picture goes on showing it).
     pub fn skip_movie(&mut self) {
-        if let Some(m) = self.state.movie.as_mut().filter(|m| m.playing && !m.looping) {
+        if let Some(m) = self.state.movie.as_mut().filter(|m| m.playing) {
             if let Some(f) = m.frames {
                 m.elapsed = f;
             }
-            m.playing = false;
+            m.playing = m.holds_last;
         }
     }
 
@@ -8651,7 +8652,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         );
     }
-    // Movies. Open (number, flags): loaded paused, flag 0x2000 loops it; open and play at once (b00a).
+    // Movies. Open (number, flags): loaded paused, flag 0x2000 keeps the last picture up; open and play at once (b00a).
     n.register(
         0xB000,
         Native { init: Some(|g, c| open_movie(g, c, false)), ..Native::result(|_, _| Value::Int(0)) },
@@ -8683,16 +8684,33 @@ pub fn register(n: &mut Natives<FieldState>) {
             }),
         },
     );
-    // Stop and close; force close.
-    for id in [0xB004, 0xB00B] {
-        n.register(
-            id,
-            Native::result(|g, _| {
-                g.movie = None;
+    // Stop and close.
+    n.register(
+        0xB004,
+        Native::result(|g, _| {
+            g.movie = None;
+            Value::Int(0)
+        }),
+    );
+    // b00b (76ec30 → 6da240): wait until the movie no longer plays or shows its last picture; only movie 0x34 is closed
+    // here (76ec40), the others stay up for b004.
+    n.register(
+        0xB00B,
+        Native {
+            init: None,
+            wait: Some(|g, _| {
+                let on =
+                    g.movie.as_ref().is_some_and(|m| m.playing && m.frames.is_none_or(|f| m.elapsed < f));
+                if on { 0 } else { 5 }
+            }),
+            result: Some(|g, _| {
+                if g.movie.as_ref().is_some_and(|m| m.number == 0x34) {
+                    g.movie = None;
+                }
                 Value::Int(0)
             }),
-        );
-    }
+        },
+    );
     // Frames shown so far; the movie's length.
     n.register(0xB003, Native::result(|g, _| Value::Int(g.movie.as_ref().map_or(0, |m| m.elapsed as i32))));
     n.register(
@@ -9291,6 +9309,46 @@ mod tests {
         let ch = g.chrs[0].as_ref().unwrap();
         assert_eq!((ch.pos(), ch.u16(0x824)), ([30.0, -20.0, 40.0], 0xffff));
         assert_eq!(g.actors[0].pos, [30.0, -20.0, 40.0]);
+    }
+
+    /// The films the scripts close themselves (0x2500, then b009, b00b, a fade, b004: Yuna at the cloister's door and 15
+    /// more rooms): b00b holds the script until the last picture, which stays up until b004.
+    #[test]
+    fn a_movie_that_keeps_its_last_picture_is_waited_for() {
+        use aerugo_script::asm::{Op, WorkerSrc, assemble};
+        let w = WorkerSrc {
+            kind: 1,
+            entries: vec![vec![
+                Op(0x2E, Some(4)),
+                Op(0x2E, Some(0x2500)),
+                Op(0x58, Some(0xB000)),
+                Op(0x58, Some(0xB009)),
+                Op(0x58, Some(0xB00B)),
+                Op(0x2E, Some(1)),
+                Op(0x58, Some(0x0000)),
+                Op(0x58, Some(0xB004)),
+                Op(0x3C, None),
+            ]],
+            ..Default::default()
+        };
+        let mut vm = Vm::new(Arc::new(Script::parse(&assemble(&[w])).unwrap()));
+        let mut natives = Natives::new(Game::Ffx);
+        register(&mut natives);
+        let mut g = FieldState::default();
+        g.movies.us.insert(4, "film".into());
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            vm.frame(&mut natives.host(&mut g));
+            if let Some(m) = g.movie.as_mut() {
+                m.frames = Some(6);
+            }
+            g.update();
+            seen.push(g.movie.as_ref().map(|m| (m.playing, m.elapsed)));
+        }
+        let shown = seen.iter().flatten().filter(|m| m.0).count();
+        assert!(shown >= 6, "{seen:?}");
+        assert!(seen.contains(&Some((true, 6))), "the last picture: {seen:?}");
+        assert_eq!(seen.last(), Some(&None), "closed by b004: {seen:?}");
     }
 
     #[test]
