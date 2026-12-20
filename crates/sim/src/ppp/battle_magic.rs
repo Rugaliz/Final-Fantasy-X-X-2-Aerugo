@@ -306,6 +306,10 @@ pub enum Job {
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
+    /// 0171's attacker, its balls, its end.
+    Breath,
+    BreathBall(usize),
+    BreathEnd,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -909,6 +913,15 @@ impl Effect {
                 Job::Streaks => e.streaks_step(t, h),
                 Job::ChargeBubbles => e.charge_bubbles(t, h),
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
+                Job::Breath => e.breath_step(t, h),
+                Job::BreathBall(n) => e.breath_ball(t, h, n),
+                Job::BreathEnd => {
+                    if e.breath_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::BurstEnd => {
                     if e.burst_end(t, h) {
                         task.count = 3;

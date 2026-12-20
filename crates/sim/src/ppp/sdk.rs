@@ -1551,6 +1551,8 @@ impl Effect {
                 let b = i32::from(self.space.u16(ev + 0xa) as i16);
                 match self.space.u32(ev) {
                     0 => api.sound_on(record(self), a, b),
+                    // (Where the part is now; it does not follow it.)
+                    1 => api.sound_play(record(self), s.place, b),
                     2 => {
                         s.playing.push(ev);
                         api.sound_play(record(self), s.place, b);

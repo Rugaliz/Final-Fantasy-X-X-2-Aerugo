@@ -14,6 +14,7 @@ pub mod balls;
 pub mod battle_magic;
 pub mod bit_parts;
 pub mod blitz_ace;
+pub mod breath;
 pub mod charge;
 pub mod driver;
 pub mod ego;

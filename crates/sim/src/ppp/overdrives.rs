@@ -98,6 +98,8 @@ pub enum Overdrive {
     Balls,
     /// 0243 Nautilus Charge ([`super::charge`]).
     Charge,
+    /// 0171 Breath ([`super::breath`]).
+    Breath,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -828,6 +830,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6cc0, table: 0x1000_6020, work: 0x1008_f580, work_size: 0x10_0000 },
         ),
+        171 => (
+            OverdriveLayout { kind: Overdrive::Breath, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8170, table: 0x1000_70a0, work: 0x100a_6840, work_size: 0x4_0000 },
+        ),
         241 | 650 | 652 | 653 | 656 => (
             OverdriveLayout { kind: Overdrive::ThrowOne, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1164,6 +1182,8 @@ pub struct OverdriveState {
     pub balls: Option<Box<super::balls::Balls>>,
     /// 0249.
     pub burst: Option<Box<super::kilika::Burst>>,
+    /// 0171.
+    pub breath: Option<Box<super::breath::Breath>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1470,6 +1490,7 @@ impl OverdriveState {
             streaks: None,
             balls: None,
             burst: None,
+            breath: None,
         }
     }
 }
@@ -1634,6 +1655,7 @@ impl Effect {
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
             Overdrive::Balls => Some(Effect::balls_set_up as _),
             Overdrive::Charge => Some(Effect::charge_set_up as _),
+            Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
             Overdrive::Jump => Some(Effect::jump_set_up as _),
@@ -1894,7 +1916,8 @@ impl Effect {
             | Overdrive::ThrowSeveral
             | Overdrive::Lancet
             | Overdrive::Balls
-            | Overdrive::Charge => {}
+            | Overdrive::Charge
+            | Overdrive::Breath => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
