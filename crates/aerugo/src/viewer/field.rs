@@ -51,6 +51,9 @@ struct Session {
     map_layers: Option<String>,
     /// The newest step's snapshot (made when the draw first asks after a step).
     snapshot: Option<Arc<crate::snapshot::FrameSnapshot>>,
+    /// The step a button in a menu brought on before its time: its 2D layer is drawn already, the scene takes it at
+    /// the clock's next step, which it stands for.
+    ahead: Option<Arc<crate::snapshot::FrameSnapshot>>,
     /// The accumulation captures the draw has taken (the snapshot's number once drawn).
     captures_seen: u32,
     /// The broken screen's keepings, and the step whose frame the motion blur kept last.
@@ -116,6 +119,10 @@ pub struct FieldView {
     /// `AERUGO_TURBO`: steps per drawn frame, and the steps run so far (the shots' clock then).
     turbo: Option<u32>,
     steps_run: u64,
+    /// The 2D lists' ways between the steps.
+    glides: crate::glide::Glides,
+    /// When the last picture was asked for, and how long pictures take.
+    picture: (Option<Instant>, f32),
     /// Draw between the last two ticks (smooth above 30 Hz); the share of the next tick elapsed.
     interpolate: bool,
     alpha: f32,
@@ -430,6 +437,8 @@ impl FieldView {
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
             turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
             steps_run: 0,
+            glides: Default::default(),
+            picture: (None, 0.0),
             interpolate: true,
             alpha: 1.0,
             previous: None,
@@ -752,6 +761,7 @@ impl FieldView {
             guide_map: Default::default(),
             font: None,
             snapshot: None,
+            ahead: None,
             captures_seen: 0,
             broken_seen: 0,
             blur_tick: 0,
@@ -1530,11 +1540,34 @@ impl FieldView {
             }
             None => steps,
         };
-        for _ in 0..steps {
+        // A button in a menu is answered at once: the next step is run before its time, its 2D layer drawn from now on;
+        // the clock's next step is then that one (so the game keeps its 30 steps a second, and its scene its pace).
+        let pressed = self.confirm || self.cancel || self.alt || self.window_pad != 0;
+        let early = pressed
+            && steps == 0
+            && self.menu_up
+            && !threaded
+            && self.game
+            && !self.paused
+            && !self.pause_menu
+            && self.scripted.is_none()
+            && self.turbo.is_none()
+            && self.opening.is_none()
+            && self.session.as_ref().is_some_and(|s| s.ahead.is_none());
+        let mut steps = steps;
+        if steps > 0
+            && let Some(s) = &mut self.session
+            && let Some(ahead) = s.ahead.take()
+        {
+            self.previous = s.snapshot.replace(ahead);
+            steps -= 1;
+        }
+        for _ in 0..steps + u32::from(early) {
             // (The title's choice is up, or another event opens: the fast way ends on that very step.)
             if self.to_title_menu && (self.title_way() != Some(false) || self.pending_open.is_some()) {
                 break;
             }
+            let scene_from = self.previous.clone().filter(|_| early);
             // (A fast-forward run draws the steps as they are.)
             if let Some(s) = &mut self.session {
                 self.previous = match self.turbo {
@@ -1645,6 +1678,12 @@ impl FieldView {
             self.tick(input, vfs);
             if let Some(s) = &mut self.session {
                 s.snapshot = None;
+                if early {
+                    // (The scene goes on between the two steps it was between.)
+                    let step = Arc::new(crate::snapshot::FrameSnapshot::of(&s.event()));
+                    s.ahead = Some(step);
+                    s.snapshot = std::mem::replace(&mut self.previous, scene_from);
+                }
             }
             crate::phyre::slow("a game step", "", started);
             self.steps_run += 1;
@@ -2256,7 +2295,7 @@ impl FieldView {
             &frame_snapshot.scene,
             &frame_snapshot.bodies,
             &frame_snapshot.geometry,
-            &frame_snapshot.layer2d,
+            &s.ahead.as_ref().unwrap_or(&frame_snapshot).layer2d,
         );
         if self.follow_player
             && let Some(pos) = frame_snapshot.player_pos
@@ -2286,6 +2325,11 @@ impl FieldView {
         // Between the last two ticks: positions, headings and the camera blend by the share of the next tick
         // elapsed, except across jumps (teleports, camera cuts, new actors).
         let smooth = self.interpolate && (!self.game || renderer.picture().smooth_motion);
+        // How long this picture is shown, as the last ones were (a hitch counts as a step).
+        let asked = Instant::now();
+        let took = self.picture.0.replace(asked).map_or(0.0, |t| (asked - t).as_secs_f32()).min(1.0 / 30.0);
+        self.picture.1 += (took - self.picture.1) * 0.2;
+        let glide = (smooth && self.turbo.is_none()).then_some(self.picture.1);
         let alpha = if smooth { self.alpha } else { 1.0 };
         let previous =
             self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
@@ -2772,6 +2816,7 @@ impl FieldView {
                             &mut frame,
                         );
                     }
+                    let canvas = self.glides.show("windows", canvas, glide);
                     s.ui.draw(
                         vfs,
                         renderer,
@@ -2807,6 +2852,7 @@ impl FieldView {
                         if let Some(o) = &self.opening {
                             o.draw(&mut c);
                         }
+                        let c = self.glides.show("opening", c, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2822,6 +2868,7 @@ impl FieldView {
                     if let Some(view) = &self.autosave_prompt {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         view.draw(&mut c);
+                        let c = self.glides.show("autosave", c, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2837,6 +2884,7 @@ impl FieldView {
                     if let Some(view) = self.pause_screen.as_ref().filter(|v| v.shown) {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         view.draw(&mut c);
+                        let c = self.glides.show("pause", c, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2852,6 +2900,7 @@ impl FieldView {
                     if let Some(screen) = &self.save_screen {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         screen.screen.view.draw(&mut c);
+                        let c = self.glides.show("save", c, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2867,6 +2916,7 @@ impl FieldView {
                     {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         self.features.draw(&mut c);
+                        let c = self.glides.show("features", c, glide);
                         if !c.draws.is_empty() {
                             s.ui.draw(
                                 vfs,
@@ -2885,6 +2935,7 @@ impl FieldView {
                     if let Some(menu) = self.esc_menu.as_ref().filter(|m| m.is_up() && m.view.shown()) {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         menu.view.draw(&mut c);
+                        let c = self.glides.show("esc", c, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2899,6 +2950,7 @@ impl FieldView {
                     // The Sphere Grid (the layer manager's lists, DrawMiniMap 652a10), over the 2D layer.
                     if let Some(g) = layer2d.main_menu.as_ref().and_then(|m| m.sphere_grid.as_ref()) {
                         // (Its particle effects through the scene's main camera, the field's: PhyreScene's view projection.)
+                        let g = &self.glides.board(g, glide);
                         let camera = crate::phyre::sphere_grid::EffectCamera { scene: &scene, anisotropy };
                         s.grid.draw(
                             vfs,
@@ -2917,6 +2969,7 @@ impl FieldView {
                         for l in &g.labels {
                             f.text_shadowed_alpha(&mut names, &l.name, l.at, 0, 0.78, l.alpha);
                         }
+                        let names = self.glides.show("grid names", names, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -2947,6 +3000,7 @@ impl FieldView {
                                 texts.set_window_scissor();
                             }
                         }
+                        let texts = self.glides.show("grid texts", texts, glide);
                         s.ui.draw(
                             vfs,
                             renderer,
