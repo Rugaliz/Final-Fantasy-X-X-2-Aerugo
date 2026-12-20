@@ -120,6 +120,31 @@ fn draw_mdl(r: &mut Run, o: u32, key: u32, rf: u32) {
     emit_model(r, o, args);
 }
 
+/// PppDrawHook (757370): the key's word into the first work; then the file's own draw for this program ([`DrawHook`]):
+/// its model unlit by the part's colour, with the model's blend and no other switch.
+fn draw_hook(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let work = at(o, r.m.u32(r.m.u32(rf + 0xc)));
+    r.m.set_u32(work, r.m.u32(key + 4));
+    let index = r.m.u8(r.m.u32(o + 8) + 0xe);
+    let Some(hook) = r.draw_hook.filter(|h| h.index == index) else { return };
+    let model = r.m.u32(image_record(r, hook.model) + 0x1c);
+    let blend = r.m.u8(model + 0x16);
+    let alpha = (r.m.u16(o + hook.alpha) as i16 >> 7) as u8;
+    let args = ModelArgs {
+        model_no: hook.model,
+        flags: 0,
+        blend,
+        texture_word: 0,
+        offsets: (0, 0),
+        colour: [0xff, 0xff, 0xff, alpha],
+        work: 0,
+        create: blend_state(blend),
+        finish: false,
+        fade: None,
+    };
+    emit_model(r, o, args);
+}
+
 /// The texture scroll the Ts draws keep in the third work: u, its speed and acceleration, then v's: each frame
 /// the speeds take the accelerations and the places the speeds; on the key's time all six take the key's
 /// floats (+8..+0x1c). Returns the two offsets the draw takes (each · 65536, truncated).
@@ -1481,6 +1506,9 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         "pppEiZCrctDisPos" => second(ei_z_crct_dis_pos),
         "pppDrawMatrixWood" => second(draw_matrix_wood),
         "pppDrawMdl" => second(draw_mdl),
+        "pppDrawHook" => second(draw_hook),
+        // (The engine's entries have no function.)
+        "pppDummyFunc" | "pppMatrixFront" => Program { name, ..Program::default() },
         "pppDrawMdlTs" => scrolling(draw_mdl_ts),
         "pppDrawMdlTs2" => scrolling(draw_mdl_ts2),
         "pppDrawMdlTs3" => scrolling(draw_mdl_ts3),

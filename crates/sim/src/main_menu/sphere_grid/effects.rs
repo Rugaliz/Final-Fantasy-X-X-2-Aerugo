@@ -211,6 +211,7 @@ impl GridEffects {
             map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            draw_hook: None,
             magic: u32::MAX,
             scene: Scene::default(),
             render: Vec::new(),

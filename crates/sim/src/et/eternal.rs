@@ -168,6 +168,7 @@ impl EternalHooks<'_, '_, '_> {
             map_id: self.host.map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            draw_hook: None,
             magic: u32::MAX,
             scene: Scene { event: self.host.event, own_magic: false, map_part: None, map_part_id: 0 },
             render: Vec::new(),

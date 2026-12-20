@@ -17,6 +17,7 @@
 //! its part's frame 10; 0221 the same at frame 5), Blizzard (0074), Cure (0110), Life (0114, 0115), a monster's
 //! spit (0176).
 
+use super::DrawHook;
 use super::driver::{Effect, Host};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, rot_z};
 use std::f32::consts::FRAC_PI_2;
@@ -50,9 +51,87 @@ pub enum Kind {
     Middle,
     /// 0054: one part at the attacker, the next 20 frames on at the target, both 12 over the ground.
     Handed,
+    /// The second and third ice spells and their items: parts on the first target with a model the file draws itself.
+    Ice(Ice),
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
+
+/// One part of an ice file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IcePart {
+    pub record: u32,
+    /// Its size, where the file keeps it.
+    pub scale: u32,
+    pub delay: i32,
+    /// The frame every hit lands on.
+    pub hit_frame: Option<i32>,
+    pub hook: Option<DrawHook>,
+    /// Half over the ground, not at the target's option point.
+    pub on_ground: bool,
+    pub sounds: bool,
+}
+
+/// The parts for a target on the ground and for one in the air; the scene's light and the frame it comes back from;
+/// whether the parts turn against the attacker's facing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ice {
+    pub ground: &'static [IcePart],
+    pub air: &'static [IcePart],
+    pub light: [f32; 3],
+    pub back: i32,
+    pub turned: bool,
+}
+
+const fn hook(index: u8, model: u32, alpha: u32) -> Option<DrawHook> {
+    Some(DrawHook { index, model, alpha })
+}
+
+const fn ice_part(record: u32, scale: u32, hit_frame: i32, hook: Option<DrawHook>) -> IcePart {
+    IcePart { record, scale, delay: 0, hit_frame: Some(hit_frame), hook, on_ground: false, sounds: true }
+}
+
+/// The light of the third spells' files.
+const ICY: [f32; 3] = [0.33, 0.33, 0.45];
+
+/// 0084 (Blizzara and the Antarctic Wind on one target), 0085 (on several), 0092 and 0093 (Blizzaga and the Arctic Wind).
+const ICE_84: Ice = Ice {
+    ground: &[IcePart { on_ground: true, ..ice_part(0, 0x1000_5230, 0x14, hook(10, 1, 0x136)) }],
+    air: &[ice_part(1, 0x1000_5230, 0x14, hook(13, 8, 0x136))],
+    light: [0.5; 3],
+    back: 0x28,
+    turned: true,
+};
+const ICE_85: Ice = Ice {
+    ground: &[ice_part(0, 0x1000_4230, 0x14, hook(15, 7, 0x136))],
+    air: &[ice_part(0, 0x1000_4230, 0x14, hook(15, 7, 0x136))],
+    light: [0.5; 3],
+    back: 0x28,
+    turned: true,
+};
+const ICE_92: Ice = Ice {
+    ground: &[
+        ice_part(1, 0x1000_5254, 0x12, None),
+        IcePart {
+            delay: 0x14,
+            hit_frame: None,
+            on_ground: true,
+            sounds: false,
+            ..ice_part(0, 0x1000_5248, 0, hook(30, 2, 0x116))
+        },
+    ],
+    air: &[ice_part(2, 0x1000_5248, 0x12, hook(30, 17, 0x136))],
+    light: ICY,
+    back: 0x46,
+    turned: true,
+};
+const ICE_93: Ice = Ice {
+    ground: &[ice_part(0, 0x1000_4258, 0x12, hook(30, 10, 0x136))],
+    air: &[ice_part(0, 0x1000_4258, 0x12, hook(30, 10, 0x136))],
+    light: ICY,
+    back: 0x46,
+    turned: false,
+};
 
 /// Which targets get a part.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -147,6 +226,8 @@ pub struct ToolkitLayout {
 pub enum Job {
     /// The attacker's motion beside the parts task.
     MotionParts,
+    /// The parts and the light ramps beside them: both done before the end.
+    LitParts,
     /// The parts task; then the three frames before the end.
     Parts,
     Ending,
@@ -398,6 +479,22 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
         ),
+        84 => (
+            simple(Kind::Ice(ICE_84), 0x1000_5230, 0x1000_6024),
+            Layout { oef2: 0x1000_8120, table: 0x1000_6088, work: 0x1008_aa60, work_size: 0x4_0000 },
+        ),
+        85 => (
+            simple(Kind::Ice(ICE_85), 0x1000_4230, 0x1000_50e0),
+            Layout { oef2: 0x1000_7120, table: 0x1000_5108, work: 0x1008_41c0, work_size: 0x4_0000 },
+        ),
+        92 => (
+            simple(Kind::Ice(ICE_92), 0x1000_5254, 0x1000_6024),
+            Layout { oef2: 0x1000_7e70, table: 0x1000_6048, work: 0x100a_cb10, work_size: 0x4_0000 },
+        ),
+        93 => (
+            simple(Kind::Ice(ICE_93), 0x1000_4258, 0x1000_50e0),
+            Layout { oef2: 0x1000_6e90, table: 0x1000_5108, work: 0x100a_07a0, work_size: 0x4_0000 },
+        ),
         10 => (
             simple(
                 Kind::Over(Over { place: Place::Overhead(-3.0), turned: true, ..over(Whom::EachHit, 0x14) }),
@@ -633,7 +730,7 @@ impl Effect {
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
         let stream = match t.layout.kind {
             Kind::Demi => Some(2),
-            Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle => Some(1),
+            Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle | Kind::Ice(_) => Some(1),
             Kind::Over(over) if over.stream => Some(1),
             _ => None,
         };
@@ -704,6 +801,7 @@ impl Effect {
                 Kind::Handed => self.handed_set_up(t, h),
                 Kind::Blizzard => self.blizzard_set_up(t, h),
                 Kind::Spit => self.spit_set_up(t, h),
+                Kind::Ice(ice) => self.ice_set_up(t, h, ice),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -715,12 +813,12 @@ impl Effect {
         tasks.run(kind, &mut (&mut *self, &mut *t, &mut *h), |(e, t, h), tasks, i| {
             let task = &mut tasks.list[i];
             match task.job {
-                Job::Parts => {
+                Job::Parts | Job::LitParts => {
                     let mut frame = std::mem::take(&mut t.frame);
                     let none =
                         e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
                     t.frame = frame;
-                    if none {
+                    if none && (task.job == Job::Parts || t.lights.iter().all(|l| l.left < 1)) {
                         task.count = 3;
                         task.job = Job::Ending;
                     }
@@ -1190,6 +1288,30 @@ impl Effect {
         t.frame.tasks.add(0, Job::Parts);
     }
 
+    /// [`Ice`]'s set-up: 0084's 10001430, 0085's 100031d0, 0092's 10001430, 0093's 10003250. It ends when its parts and its
+    /// light are done.
+    fn ice_set_up(&mut self, t: &mut Toolkit, h: &mut Host, ice: Ice) {
+        let Some(&first) = t.frame.targets.slots.first() else { return };
+        let (attacker, handle) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let Some(api) = h.api.as_deref() else { return };
+        let in_the_air = super::lunge::IN_THE_AIR.contains(&api.chr_id(first)) || api.height_mode(first) != 0;
+        let turn = if ice.turned { super::overdrives::turned(api.chr_facing(attacker)) } else { 0.0 };
+        let point = api.chr_point(handle, 0x11);
+        let ground = api.chr_ground(handle) - 0.5;
+        for part in if in_the_air { ice.air } else { ice.ground } {
+            let scale = self.file_f32(part.scale);
+            let hits = part.hit_frame.map(|_| Callback::AllHits);
+            let mut p = self.start_sdk_part(h, part.record, scale, part.hit_frame.unwrap_or(0), hits);
+            p.delay = part.delay;
+            p.draw_hook = part.hook;
+            p.turn[1] = turn;
+            p.offset = [point[0], if part.on_ground { ground } else { point[1] }, point[2], 1.0];
+            self.list_target_part(t, p, part.sounds);
+        }
+        self.dim_scene(t, h, ice.light, ice.back);
+        t.frame.tasks.add(0, Job::LitParts);
+    }
+
     /// 0103's set-up (10003380): its two parts where the targets' places average, the first landing every hit on its
     /// frame 30; the scene up to one and a half over 8 frames, back over 16 from frame 80.
     fn middle_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
@@ -1316,8 +1438,10 @@ mod tests {
     #[test]
     fn the_small_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        let small =
-            [10, 14, 32, 40, 46, 50, 54, 103, 105, 112, 116, 117, 120, 121, 127, 217, 219, 229, 231, 233];
+        let small = [
+            10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 103, 105, 112, 116, 117, 120, 121, 127, 217, 219,
+            229, 231, 233,
+        ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
@@ -1331,6 +1455,21 @@ mod tests {
                 _ => 1,
             };
             let list = e.space.u32(e.group + 0x10);
+            if let Kind::Ice(ice) = lay.kind {
+                for part in ice.ground.iter().chain(ice.air) {
+                    assert_ne!(
+                        e.space.u32(list + 4 * part.record),
+                        0,
+                        "{magic}: part record {}",
+                        part.record
+                    );
+                    assert!((0.1..0.5).contains(&e.space.f32(part.scale)), "{magic}");
+                    // Its own draw's model is a model.
+                    let Some(hook) = part.hook else { continue };
+                    let record = e.space.u32(e.group + 0x14) + hook.model * 0x20;
+                    assert_ne!(e.space.u32(record + 0x1c), 0, "{magic}: model {}", hook.model);
+                }
+            }
             for k in 0..parts {
                 assert_ne!(e.space.u32(list + 4 * k), 0, "{magic}: part record {k}");
             }

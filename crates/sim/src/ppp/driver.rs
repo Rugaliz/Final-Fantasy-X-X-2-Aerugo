@@ -348,6 +348,8 @@ pub struct Effect {
     pub view: Mat,
     /// The render requests of the last callback.
     pub render: Vec<RenderCall>,
+    /// The file's own draw its last such part brought ([`super::DrawHook`]).
+    pub draw_hook: Option<super::DrawHook>,
     /// The render entries its draws made (a battle program's; the field's effect has the field's).
     pub shape_entries: crate::field::effects::ShapeEntries,
     /// A timeline effect's driver state, and the screen shake offsets its last run set.
@@ -725,6 +727,7 @@ impl Effect {
             camera: IDENTITY,
             view: IDENTITY,
             render: Vec::new(),
+            draw_hook: None,
             shape_entries: Default::default(),
             timeline: match shape {
                 Shape::Timeline(t) => Some(Box::new(super::timeline::Timeline::new(t))),
@@ -823,6 +826,7 @@ impl Effect {
             map_id: h.map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            draw_hook: self.draw_hook,
             magic: self.magic,
             scene: Scene { event: h.event, own_magic: own, map_part: None, map_part_id: 0 },
             render: std::mem::take(&mut self.render),

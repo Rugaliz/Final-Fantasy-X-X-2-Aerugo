@@ -1198,8 +1198,8 @@ pub struct SdkPart<C> {
     pub at_frame: Option<C>,
     pub callback_frame: i32,
     pub each_frame: Option<C>,
-    /// +0x108: the target matrix handed to the engine (none in the files ported).
-    pub target_matrix: u32,
+    /// +0x108: the file's own draw for one of the part's programs.
+    pub draw_hook: Option<super::DrawHook>,
     /// +0x10c: the callback run on every object of one program index after each step (pppCallUsrFunc 716710 with
     /// the file's function table).
     pub object_call: Option<(u8, C)>,
@@ -1230,7 +1230,7 @@ impl<C> SdkPart<C> {
             at_frame,
             callback_frame,
             each_frame: None,
-            target_matrix: 0,
+            draw_hook: None,
             object_call: None,
             sounds: None,
             delay: 0,
@@ -1451,8 +1451,9 @@ impl Effect {
             m[12] = place[0];
             m[13] = place[1];
             m[14] = place[2];
-            if p.target_matrix != 0 {
-                log::error!("GAP: effect {}: a part's target matrix (+0x108) is not ported", self.magic);
+            // (Kept by the engine until another part brings its own.)
+            if p.draw_hook.is_some() {
+                self.draw_hook = p.draw_hook;
             }
             let mut part = p.part;
             part.place[0] = place[0];

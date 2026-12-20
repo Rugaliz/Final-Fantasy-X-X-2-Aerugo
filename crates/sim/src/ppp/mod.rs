@@ -434,8 +434,21 @@ pub struct Run<'a> {
     pub magic: u32,
     /// The engine state the remaster's draw adjustments test (the host sets it).
     pub scene: Scene,
+    /// What the running part's pppDrawHook draws (the engine's table of a file's own functions, DAT 230fd30).
+    pub draw_hook: Option<DrawHook>,
     /// What the programs ask of the renderer this step, in order (the host's renderer acts on them).
     pub render: Vec<RenderCall>,
+}
+
+/// A part's own draw (its +0x108, a table of functions by the object's definition): every file that has one draws one of its
+/// models there as it stands, white, with the alpha of the object's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawHook {
+    /// The index of the object's definition.
+    pub index: u8,
+    pub model: u32,
+    /// Where in the object its alpha lies (a half word, 128 to 1).
+    pub alpha: u32,
 }
 
 /// The engine state the remaster's draw adjustments test.

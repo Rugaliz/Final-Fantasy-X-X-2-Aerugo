@@ -18,7 +18,7 @@ const MIDDLE: [f32; 3] = [0.5, f32::from_bits(0x3f99_999a), f32::from_bits(0x3f7
 const JUMP: [f32; 3] = [0.2, 1.0, 1.0];
 const JUMP_BACK: [f32; 3] = [0.1, f32::from_bits(0x3f99_999a), 1.0];
 /// The characters Jump bursts on as on one in the air (10006650, up to its -1).
-const IN_THE_AIR: [u32; 7] = [0x1088, 0x1089, 0x108c, 0x1083, 0x108a, 0x1081, 0x1071];
+pub(super) const IN_THE_AIR: [u32; 7] = [0x1088, 0x1089, 0x108c, 0x1083, 0x108a, 0x1081, 0x1071];
 
 /// A body's way along the curve (10002160's record): where it starts, its whole way, how far along it is (+0x98), the
 /// frames left (+0xa4, −1 there) and whether it is done (+0xb0 bit 15).

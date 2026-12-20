@@ -1090,6 +1090,7 @@ impl MapRuntime {
             map_id: h.map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            draw_hook: None,
             magic: h.magic,
             scene,
             render: std::mem::take(&mut self.render),
