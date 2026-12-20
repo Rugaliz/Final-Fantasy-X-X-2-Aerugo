@@ -10,9 +10,11 @@
 
 pub mod actor_parts;
 pub mod after_battle;
+pub mod balls;
 pub mod battle_magic;
 pub mod bit_parts;
 pub mod blitz_ace;
+pub mod charge;
 pub mod driver;
 pub mod ego;
 pub mod ego_files;
@@ -22,6 +24,8 @@ pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
 pub mod geneaux;
+pub mod kilika;
+pub mod lancet;
 pub mod lunge;
 pub mod monster_moves;
 pub mod overdrives;

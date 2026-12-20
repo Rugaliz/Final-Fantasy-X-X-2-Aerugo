@@ -1259,13 +1259,13 @@ impl Effect {
 
 impl Effect {
     /// op_random(x) (0x4e8): the VU random in [−x, x).
-    fn reel_random(&mut self, h: &mut Host, x: f32) -> f32 {
+    pub(super) fn reel_random(&mut self, h: &mut Host, x: f32) -> f32 {
         let mut dummy = super::Part::default();
         self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(x) as f32)
     }
 
     /// 0x650: the VU random in [0, x).
-    fn reel_unit(&mut self, h: &mut Host, x: f32) -> f32 {
+    pub(super) fn reel_unit(&mut self, h: &mut Host, x: f32) -> f32 {
         let mut dummy = super::Part::default();
         self.run_part(h, false, &mut dummy, |r, _| r.vu_unit(x) as f32)
     }

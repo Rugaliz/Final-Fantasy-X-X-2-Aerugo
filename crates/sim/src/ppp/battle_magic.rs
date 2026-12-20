@@ -294,6 +294,18 @@ pub enum Job {
     Crane,
     /// A thrown item's flight ([`super::throw`]).
     ItemFlight,
+    /// Lancet's streaks on their way, and its parts and end.
+    Streaks,
+    StreaksEnd,
+    /// One of the Oblitzerator's balls, the ones bounced away, their end.
+    Ball(usize),
+    BouncedBalls,
+    BallsEnd,
+    /// Nautilus Charge's bubbles.
+    ChargeBubbles,
+    /// 0249's streams of motes, and its shells, parts and end.
+    BurstMotes(usize),
+    BurstEnd,
     /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
     AfterStep,
 }
@@ -325,6 +337,13 @@ pub enum Callback {
     /// a rumble (10005870).
     TornadoFollow,
     FollowTarget,
+    /// 0243's 10001e00, every frame: the part at the attacker's element 6 as it starts, turned its way, 30 ahead.
+    ChargeAhead,
+    /// 0243's 10001d50: the targets' parts turned half round from the attacker.
+    ChargeThrough,
+    /// 0249's: the part at the body's element, and the shells started, then grown (its driver runs both).
+    BurstBody,
+    BurstShells,
     TargetHitsRumble,
     /// Spiral Cut: once, the part at the attacker's element 3 by its matrix (100015f0).
     ElementOnce,
@@ -887,6 +906,32 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::ItemFlight => e.item_flight(t, h),
+                Job::Streaks => e.streaks_step(t, h),
+                Job::ChargeBubbles => e.charge_bubbles(t, h),
+                Job::BurstMotes(n) => e.burst_motes(t, h, n),
+                Job::BurstEnd => {
+                    if e.burst_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::Ball(n) => e.ball_step(t, h, n),
+                Job::BouncedBalls => e.bounced_balls(t, h),
+                Job::BallsEnd => {
+                    if e.balls_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::StreaksEnd => {
+                    if e.streaks_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::QuakeThrow(n) => e.quake_throw(t, h, n),
                 Job::QuakeBlur => e.quake_blur(t, h),
                 Job::QuakeEnd => {
@@ -996,8 +1041,32 @@ impl Effect {
             | Callback::CameraFrontFade
             | Callback::WeaponPlace
             | Callback::FadeOut(_)
+            | Callback::BurstBody
+            | Callback::BurstShells
             | Callback::WeaponMatrix => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
+            }
+            Callback::ChargeAhead => {
+                if f.parts[i].frames == 0 {
+                    let handle = f.targets.attacker_handle;
+                    let Some(api) = h.api.as_deref() else { return };
+                    match api.element_place(handle, 6) {
+                        Some(p) => f.parts[i].offset = [p[0], p[1], p[2], 1.0],
+                        None => {
+                            log::error!("GAP: effect {}: the attacker's body has no place yet", self.magic)
+                        }
+                    }
+                    f.parts[i].turn[1] = super::overdrives::turned(api.chr_facing(handle));
+                    f.parts[i].origin[2] = -30.0;
+                }
+            }
+            Callback::ChargeThrough => {
+                let facing = h.api.as_deref().map_or(0.0, |a| a.chr_facing(f.targets.attacker_handle));
+                let n = f.targets.slots.len();
+                // (The parts on the targets are the ones after its own.)
+                for p in f.parts.iter_mut().skip(1).take(n) {
+                    p.turn[1] = super::charge::through(facing);
+                }
             }
             Callback::GlowFade => {
                 let p = &mut f.parts[i];

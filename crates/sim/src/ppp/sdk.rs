@@ -591,6 +591,21 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("effect_random");
         Default::default()
     }
+    /// 0x950 MsMoveSplineSet: one of the three move paths emptied.
+    fn path_clear(&mut self, path: usize) {
+        let _ = path;
+        outside_battle("path_clear");
+    }
+    /// 0x954 MsMoveSplineRegist: a point added to a path: `point`, else the slot's move point of `kind`.
+    fn path_add(&mut self, path: usize, slot: u8, kind: u8, point: Option<[f32; 4]>) {
+        let _ = (path, slot, kind, point);
+        outside_battle("path_add");
+    }
+    /// 0x958 (7ab010): the slot's record moves along a path over `frames`.
+    fn path_move(&mut self, path: usize, slot: u8, frames: u16, speed: f32, turn: u8) {
+        let _ = (path, slot, frames, speed, turn);
+        outside_battle("path_move");
+    }
     /// 0x3fc (796150): the slot's body goes to a place (gravity mode 0: all of it, else x and z).
     fn set_place(&mut self, slot: u8, p: [f32; 4]) {
         outside_battle("set_place");
@@ -686,6 +701,10 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_bone_param(&mut self, handle: u32, name: &str, value: [f32; 4]) {
         let _ = (handle, name, value);
         outside_battle("set_bone_param");
+    }
+    /// 0xd60 (63d870): every named parameter let go.
+    fn clear_bone_params(&mut self) {
+        outside_battle("clear_bone_params");
     }
     /// Ch_ElemGetBaseMatrix (833b80): element `element`'s matrix in the body's model space (a listed element's
     /// translation × 1000, Ch_ElemGetMatrix); none past the last element or before the body's first batch.

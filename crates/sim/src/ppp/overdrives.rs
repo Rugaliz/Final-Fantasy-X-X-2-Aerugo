@@ -92,6 +92,12 @@ pub enum Overdrive {
     /// The thrown items, on one target and on several ([`super::throw`]).
     ThrowOne,
     ThrowSeveral,
+    /// 0009 Lancet ([`super::lancet`]).
+    Lancet,
+    /// 0284 to 0287, the Oblitzerator's balls ([`super::balls`]).
+    Balls,
+    /// 0243 Nautilus Charge ([`super::charge`]).
+    Charge,
 }
 
 /// Where an overdrive file keeps what its code reads: its timeline script and constants.
@@ -726,6 +732,102 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6df0, table: 0x1000_60a0, work: 0x1006_7d90, work_size: 0x4_0000 },
         ),
+        9 => (
+            OverdriveLayout { kind: Overdrive::Lancet, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 1,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7120, table: 0x1000_6080, work: 0x1005_7f70, work_size: 0x4_0000 },
+        ),
+        284 => (
+            OverdriveLayout { kind: Overdrive::Balls, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7b20, table: 0x1000_70c8, work: 0x1006_e370, work_size: 0x4_0000 },
+        ),
+        285 => (
+            OverdriveLayout { kind: Overdrive::Balls, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7ba0, table: 0x1000_7118, work: 0x100a_4ca0, work_size: 0x4_0000 },
+        ),
+        286 => (
+            OverdriveLayout { kind: Overdrive::Balls, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7b70, table: 0x1000_70a0, work: 0x100a_25b0, work_size: 0x4_0000 },
+        ),
+        287 => (
+            OverdriveLayout { kind: Overdrive::Balls, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7ba0, table: 0x1000_7118, work: 0x100a_64c0, work_size: 0x4_0000 },
+        ),
+        243 => (
+            OverdriveLayout { kind: Overdrive::Charge, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6cc0, table: 0x1000_6020, work: 0x1008_f580, work_size: 0x10_0000 },
+        ),
         241 | 650 | 652 | 653 | 656 => (
             OverdriveLayout { kind: Overdrive::ThrowOne, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1058,6 +1160,10 @@ pub struct OverdriveState {
     pub crane: Option<Box<super::monster_moves::Crane>>,
     /// A thrown item.
     pub throw: Option<Box<super::throw::Throw>>,
+    pub streaks: Option<Box<super::lancet::Streaks>>,
+    pub balls: Option<Box<super::balls::Balls>>,
+    /// 0249.
+    pub burst: Option<Box<super::kilika::Burst>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1361,6 +1467,9 @@ impl OverdriveState {
             pad_shakes: Vec::new(),
             crane: None,
             throw: None,
+            streaks: None,
+            balls: None,
+            burst: None,
         }
     }
 }
@@ -1522,6 +1631,9 @@ impl Effect {
             Overdrive::Crane => Some(Effect::crane_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
+            Overdrive::Lancet => Some(Effect::lancet_set_up as _),
+            Overdrive::Balls => Some(Effect::balls_set_up as _),
+            Overdrive::Charge => Some(Effect::charge_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
             Overdrive::Jump => Some(Effect::jump_set_up as _),
@@ -1779,7 +1891,10 @@ impl Effect {
             | Overdrive::SonicWave
             | Overdrive::Crane
             | Overdrive::ThrowOne
-            | Overdrive::ThrowSeveral => {}
+            | Overdrive::ThrowSeveral
+            | Overdrive::Lancet
+            | Overdrive::Balls
+            | Overdrive::Charge => {}
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -5678,17 +5793,28 @@ impl Effect {
         t.frame.list_part(k);
     }
 
-    /// A shot's trail drawn (10001080) with `at` its newest place: the shape's frame stepped; then from the
-    /// newest place back, up to 32 places, a sprite every `spacing` along the way, `count` in all (a place
-    /// as far as the one before it starts no sprite), each coloured from the head's colour to the tail's,
-    /// sized the shot's width times its own (from the head's to the tail's) and drawn at its point through the
-    /// camera view when its alpha is not 0.
+    /// A shot's trail drawn ([`Effect::draw_trail_back`]), each 0x40 entries.
     fn draw_trail(&mut self, od: &mut OverdriveState, n: usize, at: [f32; 4], h: &Host) {
-        use crate::chr::elements::{IDENTITY, apply4};
         let param_flags = od.sprites.as_ref().map_or(0, |p| p.param_flags);
         let s = &mut od.shots[n];
-        let width = s.width;
-        let tr = &mut s.trail;
+        self.draw_trail_back(&mut s.trail, s.width, n as u32 * 0x40, param_flags, at, h);
+    }
+
+    /// A trail drawn (10001080 in 0260, 100024f0 in 0009) with `at` its newest place: the shape's frame stepped; then
+    /// from the newest place back, up to 32 places, a sprite every `spacing` along the way, `count` in all (a place
+    /// as far as the one before it starts no sprite), each coloured from the head's colour to the tail's, sized `width`
+    /// times its own (from the head's to the tail's) and drawn at its point through the camera view when its alpha is
+    /// not 0. Its render entries are numbered from `first`.
+    pub(super) fn draw_trail_back(
+        &mut self,
+        tr: &mut Trail,
+        width: f32,
+        first: u32,
+        param_flags: u32,
+        at: [f32; 4],
+        h: &Host,
+    ) {
+        use crate::chr::elements::{IDENTITY, apply4};
         let record = super::timeline::shape_frame_step(
             &self.space,
             tr.shape,
@@ -5748,7 +5874,7 @@ impl Effect {
                     let sprites = tr.shape.wrapping_add(self.space.u16(record) as i16 as i32 as u32);
                     let blend = self.space.u8(sprites.wrapping_add(self.space.u32(sprites + 4)) + 4);
                     draws.push(super::RenderCall::Sprite(Box::new(super::SpriteDraw {
-                        index: n as u32 * 0x40 + i as u32,
+                        index: first + i as u32,
                         shape: tr.shape,
                         frame: tr.frame as u16,
                         param_flags,

@@ -533,6 +533,17 @@ impl EffectApi for BattleEngine<'_> {
             body.chr.set_pos([x, y, z]);
         }
     }
+    fn path_clear(&mut self, path: usize) {
+        if let Some(n) = self.b.globals.spline_counts.get_mut(path) {
+            *n = 0;
+        }
+    }
+    fn path_add(&mut self, path: usize, slot: u8, kind: u8, point: Option<[f32; 4]>) {
+        crate::battle::script_calls::spline_add(self.b, path, usize::from(slot), kind, point);
+    }
+    fn path_move(&mut self, path: usize, slot: u8, frames: u16, speed: f32, turn: u8) {
+        crate::battle::script_calls::spline_move(self.b, path, usize::from(slot), frames, speed, turn);
+    }
     fn set_place(&mut self, slot: u8, p: [f32; 4]) {
         if usize::from(slot) < r::FULL_SLOTS {
             crate::battle::places::set_body_place(self.b, usize::from(slot), p);

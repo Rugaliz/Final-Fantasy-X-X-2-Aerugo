@@ -229,6 +229,30 @@ impl Machine {
         self.status_flags(chr, or, and);
     }
 
+    /// 7fc190: a body's part masks put by (with bit 7) and cleared while an effect holds it.
+    pub fn status_hold(&mut self, chr: u32) {
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let body = usize::from(self.status.index(i));
+        if body >= ENTRIES {
+            log::error!("ET: status entry {i}'s body index {body:#x} is outside the body table");
+            return;
+        }
+        self.status.kept_masks[body] = self.part_masks[body] | 0x80;
+        self.part_masks[body] = 0;
+    }
+
+    /// 7fc130: the masks put by are the body's again.
+    pub fn status_release(&mut self, chr: u32) {
+        let Ok(i) = usize::try_from(self.status.find(chr)) else { return };
+        let body = usize::from(self.status.index(i));
+        if body >= ENTRIES {
+            log::error!("ET: status entry {i}'s body index {body:#x} is outside the body table");
+            return;
+        }
+        self.part_masks[body] = self.status.kept_masks[body] & 0x7f;
+        self.status.kept_masks[body] = 0;
+    }
+
     /// The body index's mask byte: the kept one (DAT 012a85b0) when it is set, else the parts' (012a84c0).
     fn mask_of(&mut self, index: usize) -> &mut u8 {
         if self.status.kept_masks[index] == 0 {

@@ -13,9 +13,6 @@ use super::timeline::Script;
 /// The shrink step 0267 writes (0xbc360b61).
 const SINK_STEP: f32 = f32::from_bits(0xbc36_0b61);
 
-const SHELLS: &str = "the shell scales on the actor's bones are not drawn";
-const MOTES: &str = "the motes at element 0x45 are not drawn";
-
 /// 100044e0 clears this many sprite records (stride 0x50) before 100045c0 steps them.
 pub const LIFT_SPRITES: usize = 0x200;
 
@@ -51,11 +48,6 @@ pub struct AfterBattle {
     pub bubble_n: i32,
     pub bubble_a: f32,
     pub bubble_b: f32,
-    /// 0249: frames until part 2's callback (delay 0xd0) turns the shells on, then frames until the growth
-    /// flag (0x50). Empty shells mean this effect has none.
-    pub shell_wait: i32,
-    pub shell_grow: i32,
-    pub shells: Vec<Shell>,
     /// 0303: the sprite pool's count (100044e0 clears 0x200 records of 0x50). 0 if this effect has none.
     pub sprite_pool: i32,
     /// 100045c0's records. A flag of 0 is not drawn.
@@ -82,9 +74,6 @@ impl AfterBattle {
             bubble_n: 0,
             bubble_a: 0.0,
             bubble_b: 0.0,
-            shell_wait: 0,
-            shell_grow: 0,
-            shells: Vec::new(),
             sprite_pool: 0,
             sprites: Vec::new(),
             walker: Walker { delay: 0, index: 0, live: 0, flags: 0 },
@@ -206,62 +195,6 @@ pub fn inter_xyz(b: [f32; 4], c: [f32; 4], t: f32) -> [f32; 4] {
 }
 const BUBBLE_TURN_A: f32 = 0.062_831_86;
 const BUBBLE_TURN_B: f32 = 0.078_539_82;
-
-/// One of 0249's six shell bones (10001ee0 / 10001f30). `left` starts at 1, `mode` at 0, `scale` at 0.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shell {
-    pub scale: f32,
-    pub amp: f32,
-    pub left: i32,
-    pub span: i32,
-    pub mode: u8,
-}
-
-impl Shell {
-    fn new() -> Self {
-        Self { scale: 0.0, amp: 0.0, left: 1, span: 0, mode: 0 }
-    }
-
-    /// One frame of the countdown. Growth adds 0.75 up to 100. A countdown that reaches 0 returns true
-    /// before the random reset (0x650 of 20, plus 20, and `rand` % 0x15 + 0x14).
-    fn step(&mut self) -> bool {
-        if self.mode == 0 {
-            if self.left > 0 {
-                self.left -= 1;
-            }
-            if self.left == 0 {
-                return true;
-            }
-            if self.span != 0 {
-                self.scale = shell_pulse(self.left, self.span, self.amp);
-            }
-            return false;
-        }
-        self.scale = (self.scale + 0.75).min(100.0);
-        false
-    }
-
-    /// The reset 10001f30 does on the frame the countdown hits 0, then the pulse (0 at both ends).
-    fn arm(&mut self, amp: f32, span: i32, growth: bool) {
-        self.amp = amp;
-        self.span = span;
-        self.left = span;
-        if growth {
-            self.mode = 1;
-        }
-        self.scale = shell_pulse(self.left, self.span, self.amp);
-    }
-}
-
-/// One shell bone's scale while its countdown runs (10001f30): (1 − t) · t · 2 · amplitude, t = left / span.
-/// The bone setter it is written with is not in the effect calls, so the value is not drawn.
-pub fn shell_pulse(left: i32, span: i32, amplitude: f32) -> f32 {
-    if span == 0 {
-        return 0.0;
-    }
-    let t = left as f32 / span as f32;
-    (1.0 - t) * t * 2.0 * amplitude
-}
 
 /// 0266's sequence walker (10002ea0). A command is three words at the list stored at the object +0x24.
 /// Kind 3 sets the delay and returns. Kind 5 sets bit 0x8000 and stays. Bit 0x4000 is set when 0x8000 is
@@ -609,7 +542,7 @@ fn gap_addr(magic: u32, addr: u32) {
     log::error!("GAP: effect {magic}: driver function {addr:#x} is not ported");
 }
 
-fn motion(t: &Toolkit, list: u32, mode: u16) -> MotionSeq {
+pub(super) fn motion(t: &Toolkit, list: u32, mode: u16) -> MotionSeq {
     MotionSeq {
         list,
         target: -1,
@@ -632,7 +565,7 @@ impl Effect {
         let turn_y = turned(facing);
         match od.layout.kind {
             Overdrive::LikiSink => self.liki_set_up(t, od, h, handle, at, turn_y),
-            Overdrive::KilikaAfter => self.kilika_set_up(t, od, h, at, turn_y),
+            Overdrive::KilikaAfter => self.burst_set_up(t, od, h),
             Overdrive::SalvageLift => self.lift_set_up(t, od, h, handle, at),
             Overdrive::DistanceHits => self.hits_set_up(t, od, h, at, turn_y),
             Overdrive::SpinGate => self.spin_set_up(t, od, h),
@@ -663,49 +596,6 @@ impl Effect {
             }
         }
         od.after = Some(Box::new(AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0])));
-        t.frame.tasks.add(1, Job::AfterStep);
-        t.frame.tasks.add(2, Job::MotionEnd);
-    }
-
-    /// 0249's set-up (100013e0): six parts at the actor, turned to its facing, and the motion list 10007088.
-    fn kilika_set_up(
-        &mut self,
-        t: &mut Toolkit,
-        od: &mut OverdriveState,
-        h: &mut Host,
-        at: [f32; 3],
-        turn_y: f32,
-    ) {
-        let place = |dy: f32| [at[0], at[1] + dy, at[2], 1.0];
-        // xmm3 was not reloaded before the fourth part, so it keeps the third's scale.
-        let parts = [
-            (3u32, 0x1000_6300, 10, -30.0),
-            (3, 0x1000_6300, 0x23, -30.0),
-            (1, 0x1000_6310, 0x62, -30.0),
-            (4, 0x1000_6310, 0x76, -10.0),
-            (5, 0x1000_630c, 0xa8, -20.0),
-            (2, 0x1000_6304, 0xd0, -12.0),
-        ];
-        for (record, scale, delay, dy) in parts {
-            self.part_at(t, h, record, self.file_f32(scale), delay, place(dy), turn_y);
-        }
-        od.motions = motion(t, 0x1000_7088, 1);
-        // 10001f30 walks the actor's shell bones and sets each scale (0xd64). The pulse is 0 at both
-        // ends of a countdown. 10001b20 spawns motes on element 0x45. Neither draw is in the effect
-        // calls. They are not the end's gate.
-        debug_assert_eq!(shell_pulse(0, 4, 1.0), 0.0);
-        let mut after = AfterBattle::sink(turn_y, [at[0], at[1], at[2], 1.0]);
-        // Part record 2's callback (delay 0xd0) turns the shells on; 0x50 frames later the growth flag.
-        after.shell_wait = 0xd0;
-        after.shell_grow = 0x50;
-        after.shells = vec![Shell::new(); 6];
-        od.after = Some(Box::new(after));
-        gap(self.magic, SHELLS);
-        gap(self.magic, MOTES);
-        gap(
-            self.magic,
-            "part blocks adjusted after the start (+500, −20, −5, −7) keep the place and the turn only. APPROXIMATE",
-        );
         t.frame.tasks.add(1, Job::AfterStep);
         t.frame.tasks.add(2, Job::MotionEnd);
     }
@@ -819,82 +709,10 @@ impl Effect {
         t.frame.list_part(k);
     }
 
-    /// 10001f30 after part 2's callback. The countdown resets from 0x650 and `rand`. 0xd64 (the bone
-    /// write of that scale) is not in the effect calls, and neither are the motes on element 0x45.
-    fn shells_frame(&mut self, t: &mut Toolkit, h: &mut Host) {
-        let Some(after) = t.overdrive.as_mut().and_then(|od| od.after.as_mut()) else { return };
-        if after.shells.is_empty() {
-            return;
-        }
-        if after.shell_wait > 0 {
-            after.shell_wait -= 1;
-            return;
-        }
-        if after.shell_grow > 0 {
-            after.shell_grow -= 1;
-        }
-        let growth = after.shell_grow == 0;
-        for s in &mut after.shells {
-            if s.step() {
-                let amp = h.vu.unit(20.0) + 20.0;
-                let span = h.crt.rand() % 0x15 + 0x14;
-                s.arm(amp, span, growth);
-            }
-        }
-        let scales: Vec<f32> = after.shells.iter().map(|s| s.scale).collect();
-        // 0xd64(actor, "sphereN", x, y, z, scale/2.5). The record's place words stay 0 (the init
-        // copy does not fill them).
-        let handle = t.frame.targets.attacker_handle;
-        if let Some(api) = h.api.as_deref_mut() {
-            for (i, scale) in scales.iter().enumerate() {
-                let name = format!("sphere{i}");
-                api.set_bone_param(handle, &name, [0.0, 0.0, 0.0, scale / 2.5]);
-            }
-        }
-        self.motes_frame(t, h);
-    }
-
-    /// 10001b20: one mote at element 0x45 plus (1200, 0, 0), then three more with y and z from 0x4e8(500).
-    /// The shape is OEF2 kind 9 entry 0 (0xb3c).
-    fn motes_frame(&mut self, t: &mut Toolkit, h: &mut Host) {
-        let shape = crate::ppp::relocate::oef2_get(&self.space, 0x1000_7e40, 9, 0);
-        if shape == 0 {
-            gap(self.magic, MOTES);
-            return;
-        }
-        let handle = t.frame.targets.attacker_handle;
-        let Some(place) = h.api.as_deref().and_then(|api| api.element_place(handle, 0x45)) else {
-            gap(self.magic, MOTES);
-            return;
-        };
-        let mut offsets = vec![[1200.0, 0.0, 0.0]];
-        for _ in 0..3 {
-            offsets.push([1200.0, h.vu.sym(500.0), h.vu.sym(500.0)]);
-        }
-        for (i, off) in offsets.into_iter().enumerate() {
-            let at = [place[0] + off[0], place[1] + off[1], place[2] + off[2]];
-            let mut matrix = crate::chr::elements::IDENTITY;
-            matrix[12] = at[0];
-            matrix[13] = at[1];
-            matrix[14] = at[2];
-            self.render.push(crate::ppp::RenderCall::Sprite(Box::new(crate::ppp::SpriteDraw {
-                index: i as u32,
-                shape,
-                frame: 0,
-                param_flags: 0,
-                colour: [0x80, 0x80, 0x80, 0x80],
-                matrix,
-                work_matrix: Some(matrix),
-                create: 1,
-            })));
-        }
-    }
-
     pub(super) fn after_step(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) -> TaskEnd {
         let kind = t.overdrive.as_ref().map(|od| od.layout.kind);
         match kind {
             Some(Overdrive::LikiSink) => self.liki_body(t, h),
-            Some(Overdrive::KilikaAfter) => self.shells_frame(t, h),
             Some(Overdrive::SalvageLift) => self.lift_gate(t, h, task),
             Some(Overdrive::DistanceHits) => self.hit_gate(t, h, task),
             Some(Overdrive::SpinGate) => self.spin_gate(t, h),
@@ -1113,14 +931,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_shell_pulse_peaks_halfway_and_the_open_draws_stay_named() {
-        assert!((shell_pulse(1, 2, 10.0) - 5.0).abs() < 1e-5);
-        assert_eq!(shell_pulse(0, 4, 8.0), 0.0);
-        assert_eq!(shell_pulse(4, 4, 8.0), 0.0);
-        assert_eq!(shell_pulse(1, 0, 1.0), 0.0);
-        let open = [SHELLS, MOTES];
-        assert!(open.iter().all(|s| !s.is_empty()));
-        assert!(MOTES.contains("0x45"));
+    fn the_pieces_step() {
         let mut quiet = LiftSprite::default();
         assert!(step_lift_sprite(&mut quiet, &crate::chr::elements::IDENTITY).is_none());
         let mut live = LiftSprite {
@@ -1188,18 +999,6 @@ mod tests {
         let n = s.bubble_n;
         s.step_bubble();
         assert_eq!(s.bubble_n, n);
-        let mut shell = Shell::new();
-        assert!(shell.step());
-        assert_eq!(shell.left, 0);
-        shell.arm(20.0, 0x14, false);
-        assert_eq!(shell.left, 0x14);
-        assert_eq!(shell.scale, 0.0);
-        assert_eq!(shell.mode, 0);
-        shell.arm(20.0, 0x14, true);
-        assert_eq!(shell.mode, 1);
-        shell.scale = 99.5;
-        shell.step();
-        assert_eq!(shell.scale, 100.0);
         let mid = inter_xyz([2.0, 0.0, 0.0, 1.0], [0.0, 4.0, 0.0, 9.0], 0.25);
         assert!((mid[0] - 0.5).abs() < 1e-5);
         assert!((mid[1] - 3.0).abs() < 1e-5);
