@@ -292,7 +292,11 @@ impl Enlarger {
     }
 }
 
-fn pipeline(device: &ash::Device, layout: vk::PipelineLayout, code: &[u8]) -> Result<vk::Pipeline> {
+pub(crate) fn pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    code: &[u8],
+) -> Result<vk::Pipeline> {
     let module = crate::quad::shader_module(device, code)?;
     let stage = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)

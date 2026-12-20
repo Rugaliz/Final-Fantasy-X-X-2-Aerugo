@@ -6,6 +6,7 @@
 pub mod aspect;
 pub mod context;
 pub mod enlarge;
+pub mod finish;
 pub mod game;
 pub mod offscreen;
 pub mod quad;

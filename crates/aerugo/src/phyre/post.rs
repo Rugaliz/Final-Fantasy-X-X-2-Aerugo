@@ -285,6 +285,7 @@ impl PostChain {
                 renderer.destroy_target(t);
             }
         }
+        let picture = renderer.picture_format();
         let mut make_in = |w: u32, h: u32, f: u32, samples: u32| {
             renderer
                 .create_target(&TargetDesc { width: w.max(1), height: h.max(1), dxgi_format: f, samples })
@@ -300,27 +301,27 @@ impl PostChain {
         let mut gy = Vec::new();
         for i in 0..GLOW_LEVELS as u32 {
             let (lw, lh) = level(i);
-            gx.push(make(lw, lh, 28)?);
-            gy.push(make(lw, lh, 28)?);
+            gx.push(make(lw, lh, picture)?);
+            gy.push(make(lw, lh, picture)?);
         }
         let t = Targets {
             size: (w, h, msaa),
-            resolved: make(w, h, 28)?,
+            resolved: make(w, h, picture)?,
             normal: make(w, h, 28)?,
             depth: make(w, h, 41)?,
-            a: make(w, h, 28)?,
-            b: make(w, h, 28)?,
-            usm: make(w, h, 28)?,
+            a: make(w, h, picture)?,
+            b: make(w, h, picture)?,
+            usm: make(w, h, picture)?,
             history: make(w, h, 10)?,
             next_history: make(w, h, 10)?,
-            frame_copy: make(w, h, 28)?,
-            water_copy: make(w, h, 28)?,
+            frame_copy: make(w, h, picture)?,
+            water_copy: make(w, h, picture)?,
             water_mask: make(w, h, 28)?,
             water_mask_ms,
-            broken: make(w, h, 28)?,
-            radial: make(w, h, 28)?,
+            broken: make(w, h, picture)?,
+            radial: make(w, h, picture)?,
             broken_depth,
-            lines: [make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?, make(w, h, 28)?],
+            lines: [make(w, h, picture)?, make(w, h, picture)?, make(w, h, picture)?, make(w, h, picture)?],
             // (The remaster's has 8 bits a channel; many light copies in place of one need finer ones, or a faint
             // trail never goes.)
             wave: make(w, h, 10)?,

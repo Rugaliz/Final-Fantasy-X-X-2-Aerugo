@@ -90,13 +90,16 @@ impl Swapchain {
                 surface_fn.get_physical_device_surface_present_modes(pd, ctx.surface)?,
             )
         };
-        // 8-bit UNORM output: the games blend in display space, so the swapchain must not apply sRGB encoding.
-        let format = formats
-            .iter()
-            .find(|f| {
-                matches!(f.format, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM)
-                    && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-            })
+        // UNORM output: the games blend in display space, so the swapchain must not apply sRGB encoding. 10 bits a
+        // colour where the picture has them and the window takes them, else 8.
+        let of = |wanted: [vk::Format; 2]| {
+            let plain = vk::ColorSpaceKHR::SRGB_NONLINEAR;
+            formats.iter().find(|f| wanted.contains(&f.format) && f.color_space == plain)
+        };
+        let ten = [vk::Format::A2B10G10R10_UNORM_PACK32, vk::Format::A2R10G10B10_UNORM_PACK32];
+        let format = of(ten)
+            .filter(|_| ctx.deep_colour)
+            .or(of([vk::Format::B8G8R8A8_UNORM, vk::Format::R8G8B8A8_UNORM]))
             .or(formats.first())
             .copied()
             .ok_or_else(|| anyhow!("surface reports no formats"))?;
@@ -170,6 +173,14 @@ impl Swapchain {
             present_mode,
             available_modes,
         })
+    }
+
+    /// The steps between black and a full colour.
+    pub fn steps(&self) -> f32 {
+        match self.format {
+            vk::Format::A2B10G10R10_UNORM_PACK32 | vk::Format::A2R10G10B10_UNORM_PACK32 => 1023.0,
+            _ => 255.0,
+        }
     }
 
     /// # Safety

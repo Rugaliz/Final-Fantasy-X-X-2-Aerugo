@@ -17,6 +17,8 @@ pub struct ContextOptions {
     pub validation: bool,
     /// Prefer the first GPU whose name contains this text (case-insensitive).
     pub preferred_gpu: Option<String>,
+    /// Keep the picture with more than 8 bits a colour, and ask the window for 10.
+    pub deep_colour: bool,
 }
 
 /// Vulkan objects that live for the whole run.
@@ -36,6 +38,10 @@ pub struct Context {
     pub max_anisotropy: f32,
     /// RGBA8 images can be written from compute shaders (post-processing in place).
     pub storage_rgba8: bool,
+    /// The picture is kept with 16 bits a colour (asked for, and the device can).
+    pub deep_colour: bool,
+    /// The device tells when a picture was shown (VK_KHR_present_wait).
+    pub present_wait: bool,
     /// Sample counts usable for multisampled colour and depth targets together.
     pub msaa_counts: vk::SampleCountFlags,
     /// 32-bit float controls the device offers (for translating the games' shaders as DXVK does).
@@ -178,8 +184,14 @@ impl Context {
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family)
             .queue_priorities(&priorities)];
-        let device_exts: Vec<*const c_char> =
+        let mut device_exts: Vec<*const c_char> =
             if surface_fn.is_some() { vec![ash::khr::swapchain::NAME.as_ptr()] } else { vec![] };
+        let present_wait = surface_fn.is_some()
+            && std::env::var_os("AERUGO_HEADLESS_SURFACE").is_none()
+            && has_present_wait(&instance, physical_device);
+        if present_wait {
+            device_exts.extend([ash::khr::present_id::NAME.as_ptr(), ash::khr::present_wait::NAME.as_ptr()]);
+        }
         // The games' translated shaders (SPIR-V 1.6 from dxbc-spirv) use the Vulkan memory model, physical
         // storage buffer addressing, demote-to-helper and draw parameters; Direct3D's depth clip off is depth clamp.
         let mut features11 = vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(true);
@@ -216,6 +228,12 @@ impl Context {
         let rgba8 = unsafe {
             instance.get_physical_device_format_properties(physical_device, vk::Format::R8G8B8A8_UNORM)
         };
+        let deep_colour = options.deep_colour && keeps_deep_colour(&instance, physical_device);
+        log::info!(
+            "the picture is kept with {} bits a colour{}",
+            if deep_colour { 16 } else { 8 },
+            if options.deep_colour && !deep_colour { " (the device cannot do more)" } else { "" }
+        );
         let storage_rgba8 = rgba8.optimal_tiling_features.contains(vk::FormatFeatureFlags::STORAGE_IMAGE);
         let msaa_counts = limits.framebuffer_color_sample_counts & limits.framebuffer_depth_sample_counts;
         let core = vk::PhysicalDeviceFeatures::default()
@@ -225,13 +243,18 @@ impl Context {
             .independent_blend(true)
             .depth_clamp(supported.depth_clamp == vk::TRUE);
         let mut features2 = vk::PhysicalDeviceFeatures2::default().features(core);
-        let device_info = vk::DeviceCreateInfo::default()
+        let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+        let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default().present_wait(true);
+        let mut device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_exts)
             .push_next(&mut features2)
             .push_next(&mut features11)
             .push_next(&mut features12)
             .push_next(&mut features13);
+        if present_wait {
+            device_info = device_info.push_next(&mut present_id).push_next(&mut wait);
+        }
         // SAFETY: physical device and queue family were validated by pick_device.
         let device = unsafe { instance.create_device(physical_device, &device_info, None) }
             .context("creating the Vulkan device")?;
@@ -262,6 +285,8 @@ impl Context {
             allocator: Some(Arc::new(Mutex::new(allocator))),
             max_anisotropy,
             storage_rgba8,
+            deep_colour,
+            present_wait,
             msaa_counts,
             float_controls,
             uploads: Mutex::new(None),
@@ -433,6 +458,48 @@ impl Drop for Context {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+/// Whether the device takes picture numbers and waits for a picture to be shown.
+fn has_present_wait(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    // SAFETY: valid physical device.
+    let exts = unsafe { instance.enumerate_device_extension_properties(device) }.unwrap_or_default();
+    let has = |name| exts.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name));
+    if !has(ash::khr::present_id::NAME) || !has(ash::khr::present_wait::NAME) {
+        return false;
+    }
+    let mut id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+    let mut wait = vk::PhysicalDevicePresentWaitFeaturesKHR::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut id).push_next(&mut wait);
+    // SAFETY: as above; the chain lives for the call.
+    unsafe { instance.get_physical_device_features2(device, &mut features) };
+    id.present_id == vk::TRUE && wait.present_wait == vk::TRUE
+}
+
+/// Whether the device draws, blends and filters 16 bits a colour with as many samples as 8 bits.
+fn keeps_deep_colour(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    use vk::{FormatFeatureFlags as F, ImageUsageFlags as U};
+    let format = crate::finish::PICTURE_FORMAT;
+    let needed = F::COLOR_ATTACHMENT_BLEND | F::SAMPLED_IMAGE_FILTER_LINEAR;
+    let samples = |format| {
+        // SAFETY: valid physical device.
+        unsafe {
+            instance.get_physical_device_image_format_properties(
+                device,
+                format,
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                U::COLOR_ATTACHMENT | U::SAMPLED | U::TRANSFER_SRC | U::TRANSFER_DST,
+                vk::ImageCreateFlags::empty(),
+            )
+        }
+        .map(|p| p.sample_counts)
+    };
+    // SAFETY: as above.
+    let features = unsafe { instance.get_physical_device_format_properties(device, format) };
+    features.optimal_tiling_features.contains(needed)
+        && samples(format)
+            .is_ok_and(|s| samples(vk::Format::R8G8B8A8_UNORM).is_ok_and(|of_8| s.contains(of_8)))
 }
 
 fn pick_device(

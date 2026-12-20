@@ -186,6 +186,11 @@ pub struct Renderer {
     next_texture: u64,
     wanted_size: (u32, u32),
     wanted_mode: PresentMode,
+    /// How the driver is asked whether a picture was shown; the number of the last one handed in, and of the last before
+    /// this swapchain.
+    present_wait: Option<ash::khr::present_wait::Device>,
+    presented: u64,
+    first_presented: u64,
     needs_recreate: bool,
     ctx: Context,
 }
@@ -274,6 +279,8 @@ impl Renderer {
         .context("creating the egui renderer")?;
 
         let ui_textures = UiTextures::new(device)?;
+        let present_wait =
+            ctx.present_wait.then(|| ash::khr::present_wait::Device::new(&ctx.instance, &ctx.device));
         let scene = SceneState::default();
 
         let renderer = Self {
@@ -296,6 +303,9 @@ impl Renderer {
             wanted_size: size,
             wanted_mode: present_mode,
             needs_recreate: false,
+            present_wait,
+            presented: 0,
+            first_presented: 0,
             ctx,
         };
         Ok(renderer)
@@ -518,6 +528,23 @@ impl Renderer {
         self.shadow
     }
 
+    /// The DXGI format of the targets that hold the picture: 16 bits a colour where it is kept so, else the games' 8.
+    pub fn picture_format(&self) -> u32 {
+        if self.ctx.deep_colour { 11 } else { 28 }
+    }
+
+    /// With v-sync, wait until the picture before the last one handed in is on the screen: at most one waits its turn, so
+    /// what is drawn next answers the buttons as they are now. (Not where the driver cannot tell.)
+    pub fn wait_shown(&self) {
+        let (Some(wait), Some(sc)) = (&self.present_wait, &self.swapchain) else { return };
+        let queued = matches!(sc.present_mode, PresentMode::Fifo | PresentMode::FifoRelaxed);
+        if queued && self.presented > self.first_presented + 1 {
+            // SAFETY: the picture of that number was handed to this swapchain. (A window out of sight may show none:
+            // not waited for long.)
+            unsafe { wait.wait_for_present(sc.handle, self.presented - 1, 50_000_000) }.ok();
+        }
+    }
+
     /// The post-processing settings: HDAO level (0 off, 1–3), the unsharp mask, and the brightness offset
     /// ((setting − 50) / 100).
     pub fn post_settings(&self) -> (u32, bool, f32) {
@@ -538,39 +565,47 @@ impl Renderer {
         // The scene writes display-ready values; the UI renderer takes texture samples as linear and encodes
         // its output for a non-sRGB swapchain, so it samples the viewport through an sRGB view (which decodes
         // them) to show the scene unchanged.
+        // (A picture of more than 8 bits goes through its last pass, which gives the decoded values: `finish`.)
+        let deep = ctx.deep_colour;
         let color = Target::new(
             ctx,
-            VIEWPORT_FORMAT,
+            if deep { crate::finish::PICTURE_FORMAT } else { VIEWPORT_FORMAT },
             extent,
             vk::ImageUsageFlags::COLOR_ATTACHMENT
                 | vk::ImageUsageFlags::SAMPLED
                 | vk::ImageUsageFlags::TRANSFER_SRC
                 | vk::ImageUsageFlags::TRANSFER_DST
-                | if self.ctx.storage_rgba8 {
+                | if self.ctx.storage_rgba8 && !deep {
                     vk::ImageUsageFlags::STORAGE
                 } else {
                     vk::ImageUsageFlags::empty()
                 },
             vk::ImageAspectFlags::COLOR,
-            Some(vk::Format::R8G8B8A8_SRGB),
+            (!deep).then_some(vk::Format::R8G8B8A8_SRGB),
             vk::SampleCountFlags::TYPE_1,
         )?;
+        let finish = match deep {
+            true => Some(crate::finish::Finish::new(ctx, color.view, extent)?),
+            false => None,
+        };
         // Start in the layout the UI samples from.
         crate::scene::one_time_submit(ctx, |cmd| {
-            // SAFETY: recording; the image is ours.
-            unsafe {
-                image_barrier(
-                    &ctx.device,
-                    cmd,
-                    color.image,
-                    (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
-                    (
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        vk::PipelineStageFlags2::FRAGMENT_SHADER,
-                        vk::AccessFlags2::SHADER_SAMPLED_READ,
-                    ),
-                )
-            };
+            for image in [Some(color.image), finish.as_ref().map(|f| f.shown.image)].into_iter().flatten() {
+                // SAFETY: recording; the image is ours.
+                unsafe {
+                    image_barrier(
+                        &ctx.device,
+                        cmd,
+                        image,
+                        (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                        (
+                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+                            vk::AccessFlags2::SHADER_SAMPLED_READ,
+                        ),
+                    )
+                };
+            }
         })?;
         let layouts = [self.ui_textures.layout];
         // SAFETY: valid pool and layout.
@@ -583,7 +618,7 @@ impl Renderer {
         }?[0];
         let info = [vk::DescriptorImageInfo::default()
             .sampler(self.ui_textures.linear)
-            .image_view(color.alt_view)
+            .image_view(finish.as_ref().map_or(color.alt_view, |f| f.shown.view))
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let write = [vk::WriteDescriptorSet::default()
             .dst_set(set)
@@ -597,6 +632,7 @@ impl Renderer {
         self.scene.viewport = Some(Viewport {
             color,
             extent,
+            finish,
             ui_set: set,
             ui_id,
             color_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -620,6 +656,9 @@ impl Renderer {
             // SAFETY: callers waited for the device.
             unsafe {
                 self.ctx.device.free_descriptor_sets(self.ui_textures.pool, &[vp.ui_set]).ok();
+                if let Some(mut f) = vp.finish.take() {
+                    f.destroy(&self.ctx);
+                }
                 vp.color.destroy(&self.ctx);
             }
         }
@@ -668,7 +707,8 @@ impl Renderer {
         self.viewport_texture(size)?;
         self.ctx.wait_idle();
         let extent = self.scene.viewport.as_ref().expect("viewport was just created").extent;
-        let bytes = u64::from(extent.width) * u64::from(extent.height) * 4;
+        let deep = self.ctx.deep_colour;
+        let bytes = u64::from(extent.width) * u64::from(extent.height) * if deep { 8 } else { 4 };
         let mut buffer = crate::scene::Buffer::new(
             &self.ctx,
             bytes,
@@ -679,7 +719,7 @@ impl Renderer {
         let mut recorded = Ok(false);
         let (game, scene, textures, ctx) = (&mut self.game, &mut self.scene, &self.textures, &self.ctx);
         let submitted = crate::scene::one_time_submit(ctx, |cmd| {
-            recorded = record_game(game, scene, textures, ctx, cmd, 0);
+            recorded = record_game(game, scene, textures, ctx, cmd, 0, None);
             let image = scene.viewport.as_ref().expect("viewport exists").color.image;
             let device = &ctx.device;
             // SAFETY: recording outside rendering; the image and buffer belong to this device.
@@ -731,7 +771,10 @@ impl Renderer {
                 );
             }
         });
-        let pixels = buffer.mapped().map(|m| m[..bytes as usize].to_vec());
+        let pixels = buffer.mapped().map(|m| match deep {
+            true => crate::finish::to_8_bits(&m[..bytes as usize], extent.width),
+            false => m[..bytes as usize].to_vec(),
+        });
         // SAFETY: the submission has completed (one_time_submit waits).
         unsafe { buffer.destroy(&self.ctx) };
         submitted?;
@@ -783,6 +826,7 @@ impl Renderer {
             unsafe { old.destroy(&self.ctx.device) };
         }
         self.swapchain = Some(new?);
+        self.first_presented = self.presented;
         self.needs_recreate = false;
         Ok(())
     }
@@ -856,7 +900,15 @@ impl Renderer {
                 cmd,
                 &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            record_game(&mut self.game, &mut self.scene, &self.textures, &self.ctx, cmd, self.frame_index)?;
+            record_game(
+                &mut self.game,
+                &mut self.scene,
+                &self.textures,
+                &self.ctx,
+                cmd,
+                self.frame_index,
+                Some(swapchain.steps()),
+            )?;
             image_barrier(
                 &device,
                 cmd,
@@ -918,10 +970,16 @@ impl Renderer {
             let wait_present = [render_finished];
             let swapchains = [swapchain.handle];
             let indices = [image_index];
-            let present = vk::PresentInfoKHR::default()
+            let mut present = vk::PresentInfoKHR::default()
                 .wait_semaphores(&wait_present)
                 .swapchains(&swapchains)
                 .image_indices(&indices);
+            self.presented += 1;
+            let ids = [self.presented];
+            let mut id = vk::PresentIdKHR::default().present_ids(&ids);
+            if self.present_wait.is_some() {
+                present = present.push_next(&mut id);
+            }
             match swapchain.loader.queue_present(self.ctx.queue, &present) {
                 Ok(false) => {}
                 Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.needs_recreate = true,
@@ -941,6 +999,7 @@ fn record_game(
     ctx: &Context,
     cmd: vk::CommandBuffer,
     frame: usize,
+    steps: Option<f32>,
 ) -> Result<bool> {
     if game.pending.is_none() {
         return Ok(false);
@@ -953,7 +1012,7 @@ fn record_game(
     let out = crate::game::Output {
         image: vp.color.image,
         view: vp.color.view,
-        format: crate::scene::VIEWPORT_FORMAT,
+        format: if vp.finish.is_some() { crate::finish::PICTURE_FORMAT } else { VIEWPORT_FORMAT },
         extent: vp.extent,
         layout: vp.color_layout,
         textures: &lookup,
@@ -961,6 +1020,9 @@ fn record_game(
     let recorded = game.record(ctx, cmd, frame, &out)?;
     if recorded {
         vp.color_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        if let (Some(f), Some(steps)) = (&vp.finish, steps) {
+            f.record(ctx, cmd, vp.color.image, vp.extent, steps);
+        }
     }
     Ok(recorded)
 }

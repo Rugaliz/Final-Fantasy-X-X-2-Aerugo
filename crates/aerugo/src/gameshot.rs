@@ -45,7 +45,8 @@ fn game_shot() {
     let (w, h) = (size[0] as u32, size[1] as u32);
     let msaa: u32 = std::env::var("AERUGO_GAMESHOT_MSAA").map_or(8, |s| s.parse().unwrap());
     let mut renderer =
-        Renderer::new_headless(&ContextOptions { validation: true, preferred_gpu: None }).unwrap();
+        Renderer::new_headless(&ContextOptions { validation: true, preferred_gpu: None, deep_colour: false })
+            .unwrap();
     let mut vfs = Vfs::new();
     vfs.mount_install(&inst).unwrap();
     let model = GameModel::load(&vfs, &mut renderer, path).unwrap();

@@ -520,13 +520,14 @@ impl FieldRenderer {
                 renderer.destroy_target(t);
             }
         }
+        let picture = renderer.picture_format();
         let mut make = |format, samples| {
             renderer
                 .create_target(&TargetDesc { width: size.0, height: size.1, dxgi_format: format, samples })
                 .map_err(|e| log::warn!("field target: {e:#}"))
                 .ok()
         };
-        let t = [make(28, msaa)?, make(28, msaa)?, make(44, msaa)?, make(28, 1)?];
+        let t = [make(picture, msaa)?, make(28, msaa)?, make(44, msaa)?, make(picture, 1)?];
         self.targets = Some((key, t));
         Some(t)
     }

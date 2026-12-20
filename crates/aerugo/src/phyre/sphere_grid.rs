@@ -114,6 +114,7 @@ impl GridRenderer {
                 renderer.destroy_target(h);
             }
         }
+        let picture = renderer.picture_format();
         let mut make = |f: u32, n: u32| {
             renderer
                 .create_target(&TargetDesc { width: key.0, height: key.1, dxgi_format: f, samples: n })
@@ -121,10 +122,10 @@ impl GridRenderer {
         };
         let t = Targets {
             size: key,
-            color: make(28, samples).ok()?,
+            color: make(picture, samples).ok()?,
             depth: make(44, samples).ok()?,
-            resolved: make(28, 1).ok()?,
-            frame_copy: make(28, 1).ok()?,
+            resolved: make(picture, 1).ok()?,
+            frame_copy: make(picture, 1).ok()?,
         };
         self.targets = Some(t);
         Some(t)

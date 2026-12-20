@@ -143,7 +143,11 @@ impl App {
             &extensions,
             platform.drawable_size(),
             present_mode,
-            &ContextOptions { validation: settings.graphics.validation, preferred_gpu: gpu },
+            &ContextOptions {
+                validation: settings.graphics.validation,
+                preferred_gpu: gpu,
+                deep_colour: settings.graphics.deep_colour,
+            },
         )?;
         log::info!("renderer ready on {}", renderer.device_name());
         match renderer.set_msaa(settings.graphics.msaa) {
@@ -223,6 +227,7 @@ impl App {
     pub fn run(&mut self) -> Result<()> {
         while !self.quit {
             self.limiter.wait();
+            self.renderer.wait_shown();
             let now = Instant::now();
             let elapsed = now - self.last_frame;
             self.last_frame = now;
@@ -931,6 +936,7 @@ fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
     ui.checkbox(&mut g.glow, "Glow");
     ui.checkbox(&mut g.motion_blur, "Motion blur");
     ui.checkbox(&mut g.smooth_motion, "Smooth motion (more than the game's 30 pictures a second)");
+    ui.checkbox(&mut g.deep_colour, "10-bit colour, against bands in fades (from the next start)");
     ui.add(egui::Slider::new(&mut g.brightness, 0..=100).text("Brightness (50: as the game)"));
 }
 

@@ -278,6 +278,8 @@ impl Target {
 pub(crate) struct Viewport {
     pub color: Target,
     pub extent: vk::Extent2D,
+    /// The last pass of a picture of more than 8 bits (none: the interface samples the picture itself).
+    pub finish: Option<crate::finish::Finish>,
     pub ui_set: vk::DescriptorSet,
     pub ui_id: egui::TextureId,
     pub color_layout: vk::ImageLayout,

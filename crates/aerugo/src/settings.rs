@@ -56,6 +56,9 @@ pub struct GraphicsSettings {
     pub motion_blur: bool,
     /// Motion blended between the game's 30 steps a second.
     pub smooth_motion: bool,
+    /// The picture kept with more than 8 bits a colour and shown with 10 where the screen takes them (from the next
+    /// start).
+    pub deep_colour: bool,
     /// The 3D picture's size in percent of the window's.
     pub render_scale: u32,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
@@ -202,6 +205,7 @@ impl Default for GraphicsSettings {
             glow: true,
             motion_blur: true,
             smooth_motion: true,
+            deep_colour: true,
             render_scale: 100,
             wide_bars: false,
             texture_quality: 0,

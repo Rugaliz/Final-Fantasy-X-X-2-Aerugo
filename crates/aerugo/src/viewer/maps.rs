@@ -587,14 +587,17 @@ mod tests {
             eprintln!("skipped: set AERUGO_GAME_DIR");
             return;
         };
-        let mut renderer =
-            match Renderer::new_headless(&ContextOptions { validation: true, preferred_gpu: None }) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("skipped: no usable Vulkan device ({e:#})");
-                    return;
-                }
-            };
+        let mut renderer = match Renderer::new_headless(&ContextOptions {
+            validation: true,
+            preferred_gpu: None,
+            deep_colour: false,
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipped: no usable Vulkan device ({e:#})");
+                return;
+            }
+        };
         let mut vfs = Vfs::new();
         vfs.mount_install(&inst).unwrap();
         let entries: Vec<MapEntry> =

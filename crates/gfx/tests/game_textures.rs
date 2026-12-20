@@ -24,7 +24,7 @@ fn game_textures_upload() {
         eprintln!("skipped: no game installation (AERUGO_GAME_DIR)");
         return;
     };
-    let ctx = match Context::new_headless(&ContextOptions { validation: true, preferred_gpu: None }) {
+    let ctx = match Context::new_headless(&ContextOptions { validation: true, preferred_gpu: None, deep_colour: false }) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("skipped: no usable Vulkan device ({e:#})");
