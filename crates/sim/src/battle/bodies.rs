@@ -279,7 +279,6 @@ pub fn cue_weapons(b: &mut Battle, save: &[u8], slot: usize, mask: u32) {
 /// shade (+0x360), its colour, its id's and the transparency (+0x354).
 const MOVING: u32 = 0x330;
 const MOVING_COUNT: u32 = 7;
-const TRANSPARENCY: u32 = 0x354;
 
 /// 82b990: a moving value to `target` over `frames` (at once with none).
 pub fn move_value(c: &mut crate::chr::Chr, at: u32, target: f32, frames: i32) {
@@ -314,7 +313,7 @@ pub(crate) fn step_values(c: &mut crate::chr::Chr) {
 /// Ch_SetTransparent on the body of record `slot`.
 pub fn set_transparency(b: &mut Battle, slot: usize, to: f32, frames: i32) {
     if let Some(body) = b.bodies.get_mut(slot) {
-        move_value(&mut body.chr, TRANSPARENCY, to, frames);
+        move_value(&mut body.chr, crate::chr::TRANSPARENCY, to, frames);
     }
 }
 
@@ -1765,12 +1764,12 @@ mod moving_tests {
     fn moving_values_step_as_ch_motion_apply() {
         let mut c = crate::chr::Chr::allocate(1, Default::default());
         // The transparency 1 → 0 over 4 frames: a quarter, a third of the rest, …; the last frame lands on it.
-        c.set_f32(TRANSPARENCY, 1.0);
-        move_value(&mut c, TRANSPARENCY, 0.0, 4);
+        c.set_f32(crate::chr::TRANSPARENCY, 1.0);
+        move_value(&mut c, crate::chr::TRANSPARENCY, 0.0, 4);
         let mut seen = Vec::new();
         for _ in 0..5 {
             step_values(&mut c);
-            seen.push((c.f32(TRANSPARENCY), c.u32(TRANSPARENCY + 8)));
+            seen.push((c.f32(crate::chr::TRANSPARENCY), c.u32(crate::chr::TRANSPARENCY + 8)));
         }
         assert_eq!(seen, [(0.75, 3), (0.5, 2), (0.25, 1), (0.0, 0), (0.0, 0)]);
         // With no frames left a value off its target goes there at once (+0x378, the seventh, too).

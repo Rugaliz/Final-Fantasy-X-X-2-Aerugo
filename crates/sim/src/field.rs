@@ -301,7 +301,6 @@ pub struct Actor {
     /// Added to the position where the model is drawn (native 5016; the character's +0x6c).
     pub draw_offset: [f32; 3],
     pub yaw: f32,
-    pub visible: bool,
     /// Motion id requested by the script (played by the renderer when it has the motion).
     pub motion: Option<i32>,
     /// Four values scripts keep per worker.
@@ -344,9 +343,6 @@ pub struct Actor {
     /// How lit the character is (its material colour is × shade × 0.85 + 0.15): the walk mesh's shade where it
     /// stands, or what native 5088 set while that is off.
     pub shade: Eased,
-    /// The character's colour and alpha (natives 5015 and 5033): its material colour and its shade colour; alpha 0
-    /// hides it.
-    pub color: [Eased; 4],
 }
 
 /// The water level an event starts with.
@@ -387,7 +383,6 @@ impl Default for Actor {
             pos: [0.0; 3],
             draw_offset: [0.0; 3],
             yaw: 0.0,
-            visible: true,
             motion: None,
             params: [0; 4],
             character: None,
@@ -408,7 +403,6 @@ impl Default for Actor {
             level: 0,
             pitch: 0.0,
             shade: Eased::new(1.0),
-            color: [Eased::new(1.0); 4],
         }
     }
 }
@@ -1694,9 +1688,6 @@ impl FieldState {
         let mut shaded: Vec<(usize, f32)> = Vec::new();
         for (w, a) in self.actors.iter_mut().enumerate() {
             a.shade.tick();
-            for c in &mut a.color {
-                c.tick();
-            }
             if switch
                 && let Some(ch) = self.chrs.get(w).and_then(Option::as_ref)
                 && ch.u8(2) != 0
@@ -4014,6 +4005,7 @@ impl Event {
         // once a loaded or restored image is in place; the tick count itself goes on across map changes).
         if !std::mem::replace(&mut self.arrived, true) {
             let entrance = self.vm.memory.global[0].get(ENTRANCE_INDEX).copied().unwrap_or(0);
+            clear_event_words(&mut self.vm.memory.global[0]);
             // The map's set-up of the character lighting, now that the save image (its story value) is in.
             self.state.story =
                 self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
@@ -4155,78 +4147,6 @@ impl Event {
                 crate::battle::moves::motion_upkeep(scripts, battle, &mut self.vm.memory.global);
                 // MsBattleSpecial.
                 crate::battle::places::special_frame(battle);
-                // The character engine's step (Ch_Anim): the bodies' engine passes (velocity, ground, push,
-                // height), then their motions play on and fire their events.
-                let event = self.state.scene.unwrap_or(0);
-                let mut remap = [0u32; 64];
-                for (k, v) in self.state.engine.id_vars.iter().take(64).enumerate() {
-                    remap[k] = *v as u32;
-                }
-                let level = self.state.water_level;
-                if self.state.chr_globals.second_water_height < level {
-                    self.state.chr_globals.second_water_height = level;
-                }
-                battle_bodies_step(
-                    battle,
-                    self.state.walk_mesh.as_ref(),
-                    level,
-                    self.state.chr_globals.second_water_height,
-                    event,
-                    &remap,
-                );
-                let mut random = std::mem::take(&mut battle.random);
-                let (rigs, optpos, scales, crt, faces) = (
-                    &self.state.model_rigs,
-                    &self.state.model_optpos,
-                    &self.state.model_motion_scales,
-                    &mut self.state.crt_rand,
-                    &self.state.model_faces,
-                );
-                let focus = self.state.camera.focus;
-                crate::battle::bodies::frame(
-                    battle,
-                    &mut random,
-                    &mut self.vm.memory.global[0],
-                    &mut |bodies| battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt, faces),
-                );
-                battle.random = random;
-                for (slot, id) in std::mem::take(&mut battle.motion_sounds) {
-                    let Some(body) = battle.bodies.slots.get_mut(slot).and_then(Option::as_mut) else {
-                        continue;
-                    };
-                    let own = self.state.footsteps.motion_sound(&mut self.state.sound, &mut body.chr, id);
-                    // Ch_EffectOutWalk: the record's own sound, while it is shown.
-                    if let Some(n) = own {
-                        crate::battle::sounds::motion_play(battle, slot, n);
-                    }
-                }
-                // The bodies' cloth (the draw's set-up and the cloth job, after the batch).
-                let env = crate::chr::cloth::Env {
-                    scene: u32::from(event),
-                    story: self.vm.memory.global[0]
-                        .get(0xbec..0xbee)
-                        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
-                    battle: true,
-                    magic: battle.magic_file.unwrap_or(-1),
-                    wind: self.state.engine.cloth_wind.unwrap_or([f32::from_bits(0x3c23_d70a), 0.0, 0.0]),
-                };
-                for body in battle.bodies.slots.iter_mut().flatten() {
-                    let data = self.state.model_cloth.get(&body.model).cloned().flatten();
-                    let (Some(data), Some(frame)) = (data, body.frame.as_ref()) else {
-                        body.cloth = None;
-                        body.cloth_draw = None;
-                        continue;
-                    };
-                    let chr = &mut body.chr;
-                    let state = body.cloth.get_or_insert_with(|| {
-                        crate::chr::cloth::ClothState::new(chr, &data.model, Some(&data.triangles))
-                    });
-                    if std::mem::take(&mut body.cloth_reset) {
-                        state.reset(&mut body.chr, &data.model);
-                    }
-                    let draw = data.frame(state, &mut body.chr, &frame.world, &frame.elems, &env);
-                    body.cloth_draw = Some(std::sync::Arc::new(draw));
-                }
                 // 790c10: the frames since the last command's end (DAT c900), the turn order (790fb0), the command
                 // choice (792a90), the command run (MsBtlReadManage).
                 battle.globals.command_frames += 1;
@@ -4404,6 +4324,7 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            self.battle_characters_step();
             ship_spray::frame(&mut self.state, &self.vm.memory.global[0]);
             self.state.point_light_bodies();
             self.state.map_animations();
@@ -4597,6 +4518,9 @@ impl Event {
             self.state.workers.sys.frames = self.state.workers.sys.frames.wrapping_add(1);
         }
         self.state.player_start = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos);
+        // The running effect's update (op_effect_run_after(0)): after the scripts and the messages, before the camera
+        // and the characters (the main loop 820ae0).
+        effects::frame_after_scripts(&mut self.state);
         // The background layers step after the scripts, before the characters.
         {
             let st = &mut self.state;
@@ -4628,8 +4552,6 @@ impl Event {
         self.state.update();
         self.state.cloth_step(&self.vm.memory.global[0]);
         self.state.point_light_bodies();
-        // The running effect's update (the main loop's effect step after the field's process).
-        effects::frame_after_scripts(&mut self.state);
         self.state.map_animations();
         // (The frame's render: what the Distortion does with it.)
         self.state.distortion.render();
@@ -4676,6 +4598,81 @@ impl Event {
         if self.state.pause.asked {
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
         }
+    }
+
+    /// The character engine's step in a battle (Ch_Anim 832e10): after the effects and the camera, as the main loop
+    /// 820ae0 has it (so a motion's end is seen by the next frame's scripts and effects, not by this frame's effects).
+    fn battle_characters_step(&mut self) {
+        let Some(battle) = self.state.battle_state.as_mut() else { return };
+        std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
+        // The character engine's step (Ch_Anim): the bodies' engine passes (velocity, ground, push,
+        // height), then their motions play on and fire their events.
+        let event = self.state.scene.unwrap_or(0);
+        let mut remap = [0u32; 64];
+        for (k, v) in self.state.engine.id_vars.iter().take(64).enumerate() {
+            remap[k] = *v as u32;
+        }
+        let level = self.state.water_level;
+        if self.state.chr_globals.second_water_height < level {
+            self.state.chr_globals.second_water_height = level;
+        }
+        battle_bodies_step(
+            battle,
+            self.state.walk_mesh.as_ref(),
+            level,
+            self.state.chr_globals.second_water_height,
+            event,
+            &remap,
+        );
+        let mut random = std::mem::take(&mut battle.random);
+        let (rigs, optpos, scales, crt, faces) = (
+            &self.state.model_rigs,
+            &self.state.model_optpos,
+            &self.state.model_motion_scales,
+            &mut self.state.crt_rand,
+            &self.state.model_faces,
+        );
+        let focus = self.state.camera.focus;
+        crate::battle::bodies::frame(battle, &mut random, &mut self.vm.memory.global[0], &mut |bodies| {
+            battle_bodies_batch(bodies, rigs, optpos, scales, focus, crt, faces)
+        });
+        battle.random = random;
+        for (slot, id) in std::mem::take(&mut battle.motion_sounds) {
+            let Some(body) = battle.bodies.slots.get_mut(slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            let own = self.state.footsteps.motion_sound(&mut self.state.sound, &mut body.chr, id);
+            // Ch_EffectOutWalk: the record's own sound, while it is shown.
+            if let Some(n) = own {
+                crate::battle::sounds::motion_play(battle, slot, n);
+            }
+        }
+        // The bodies' cloth (the draw's set-up and the cloth job, after the batch).
+        let env = crate::chr::cloth::Env {
+            scene: u32::from(event),
+            story: self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])),
+            battle: true,
+            magic: battle.magic_file.unwrap_or(-1),
+            wind: self.state.engine.cloth_wind.unwrap_or([f32::from_bits(0x3c23_d70a), 0.0, 0.0]),
+        };
+        for body in battle.bodies.slots.iter_mut().flatten() {
+            let data = self.state.model_cloth.get(&body.model).cloned().flatten();
+            let (Some(data), Some(frame)) = (data, body.frame.as_ref()) else {
+                body.cloth = None;
+                body.cloth_draw = None;
+                continue;
+            };
+            let chr = &mut body.chr;
+            let state = body.cloth.get_or_insert_with(|| {
+                crate::chr::cloth::ClothState::new(chr, &data.model, Some(&data.triangles))
+            });
+            if std::mem::take(&mut body.cloth_reset) {
+                state.reset(&mut body.chr, &data.model);
+            }
+            let draw = data.frame(state, &mut body.chr, &frame.world, &frame.elems, &env);
+            body.cloth_draw = Some(std::sync::Arc::new(draw));
+        }
+        std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
     }
 
     /// Stop the playing movie (the player skipped it); scripts waiting for its end go on.
@@ -5962,6 +5959,16 @@ impl Event {
     }
 }
 
+/// The save's words that hold for one event only, cleared as the events change (872d20): the battles' return mode bit
+/// (01c3), every after-battle scene answering any battle (01c4) and the save menu's place name (01bc; 8638b0).
+fn clear_event_words(save: &mut [u8]) {
+    for at in [0xe4..0xe8, 0xe8..0xea, 0xd6..0xd7] {
+        if let Some(b) = save.get_mut(at) {
+            b.fill(0);
+        }
+    }
+}
+
 /// The map's state a battle's start keeps for its end.
 #[derive(Debug, Clone, Default)]
 pub struct MapBeforeBattle {
@@ -6834,13 +6841,10 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
             let b = c.stack.pop_float();
             let gr = c.stack.pop_float();
             let r = c.stack.pop_float();
-            let w = c.worker;
-            if g.chrs.get(w).is_none_or(Option::is_none) {
-                return Value::Int(0);
-            }
-            let a = g.actor(w);
-            for (k, v) in [r, gr, b].into_iter().enumerate() {
-                a.color[k].set(v, frames);
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                for (at, v) in crate::chr::SHADE_COLOUR.into_iter().zip([r, gr, b]) {
+                    crate::battle::bodies::move_value(ch, at, v, frames);
+                }
             }
             Value::Int(0)
         }),
@@ -6850,9 +6854,8 @@ fn register_engine_settings(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let frames = c.stack.pop_int();
             let alpha = c.stack.pop_float();
-            let w = c.worker;
-            if g.chrs.get(w).is_some_and(Option::is_some) {
-                g.actor(w).color[3].set(alpha, frames);
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                crate::battle::bodies::move_value(ch, crate::chr::TRANSPARENCY, alpha, frames);
             }
             Value::Int(0)
         }),
@@ -8497,7 +8500,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             parts_alpha,
             pos: a.pos,
             yaw: a.yaw,
-            visible: a.visible,
             params: a.params,
             character: a.character,
             flags: a.flags,
@@ -8644,7 +8646,6 @@ pub fn register(n: &mut Natives<FieldState>) {
                     } else {
                         ch.set_u8(0x180, b | 1);
                     }
-                    g.actor(w).visible = v == 0;
                 }
                 Value::Int(0)
             }),

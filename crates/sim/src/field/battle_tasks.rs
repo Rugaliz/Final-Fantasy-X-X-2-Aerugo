@@ -251,7 +251,6 @@ impl FieldState {
             if flags & place::HIDE_LEFT == 0 {
                 // (Ch_SetResHide.)
                 ch.set_u8(0x180, 0);
-                self.actors[w].visible = true;
             }
             wk.set_u16(workers::PLACE, flags & !place::HIDE_LEFT);
             let bits = wk.u8(BODY);
@@ -349,7 +348,6 @@ impl FieldState {
             let hides = hidden || battle_id(self) == 0x0237_0000 && self.map_id == level::SSBT02;
             set_hidden(&mut ch, hides);
             let a = &mut self.actors[w];
-            a.visible = !hides;
             a.player = Some(from.player.clone());
             a.parts_hidden = from.part_hidden.clone();
             a.pos = ch.pos();
@@ -682,11 +680,9 @@ impl FieldState {
             ch.set_u32(crate::chr::PARENT, hung);
             let a = &mut self.actors[w];
             // (What the record's fields are here.)
-            a.visible = ch.u8(0x180) & 1 == 0;
             a.draw_offset = kept.draw_offset;
             a.pitch = kept.pitch;
             a.shade = kept.shade;
-            a.color = kept.color;
             (a.org, a.hsv_pass, a.hsv_scale) = (None, false, None);
             a.chr_textures = ChrTextures::default();
             (a.face, a.face_layers) = (None, Vec::new());
@@ -704,7 +700,6 @@ impl FieldState {
         }
         if let Some(hide) = hide {
             set_hidden(&mut ch, hide);
-            self.actors[w].visible = !hide;
             // MsSetChrShadowMode 872380: the held bodies too.
             let held = self.workers.list[w].u16(0xb14);
             if let Some(slots) = self.attachments.get_mut(w) {

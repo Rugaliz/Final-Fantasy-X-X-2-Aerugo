@@ -402,7 +402,7 @@ impl EffectApi for FieldEngine<'_> {
     }
     fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
         if let Some(c) = self.body_mut(handle) {
-            crate::battle::bodies::move_value(c, 0x354, to, frames);
+            crate::battle::bodies::move_value(c, crate::chr::TRANSPARENCY, to, frames);
         }
     }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
@@ -481,7 +481,6 @@ impl EffectApi for FieldEngine<'_> {
         // 82ba30(handle, on, 1): the field's hide bit (+0x180 bit 0, as natives 5008 / 500d set it; showing
         // marks +0x820 bit 2); the body drawn as the bit says. (0xa7c's map exception is a battle's: 782970 is 0
         // in the field.)
-        let w = (handle as usize).wrapping_sub(1);
         let Some(c) = self.body_mut(handle) else { return false };
         let held = c.u8(0x180);
         if on {
@@ -490,9 +489,6 @@ impl EffectApi for FieldEngine<'_> {
             let v = c.u32(0x820) | 4;
             c.set_u32(0x820, v);
             c.set_u8(0x180, held & !1);
-        }
-        if let Some(a) = self.st.actors.get_mut(w) {
-            a.visible = !on;
         }
         held & 1 != 0
     }

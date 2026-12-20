@@ -617,8 +617,14 @@ impl BodiesSnapshot {
     pub fn of(event: &Event) -> BodiesSnapshot {
         let st = &event.state;
         let mut actors = Vec::new();
-        // Alpha 0 (native 5033) hides a character as the original does.
-        for (w, a) in st.actors.iter().enumerate().filter(|(_, a)| a.visible && a.color[3].value > 0.0) {
+        for (w, a) in st.actors.iter().enumerate() {
+            let body = st.chrs.get(w).and_then(Option::as_ref);
+            if body.is_some_and(|ch| !aerugo_sim::chr::drawn(ch)) {
+                continue;
+            }
+            let value = |at| body.map_or(1.0, |ch| ch.f32(at));
+            let rgb = aerugo_sim::chr::SHADE_COLOUR.map(value);
+            let alpha = value(aerugo_sim::chr::TRANSPARENCY).min(1.0);
             let (Some(id), Some(path)) = (a.model, a.model_path(event.game)) else { continue };
             let caster = st.chrs.get(w).and_then(Option::as_ref).and_then(|ch| {
                 let root = st.chr_frames.get(w).and_then(Option::as_ref).map(|f| &f.world);
@@ -653,8 +659,8 @@ impl BodiesSnapshot {
                     joints_at_rest: &[],
                     scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
                     shade: a.shade.value,
-                    rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
-                    alpha: a.color[3].value.min(1.0) * held.parts_alpha.unwrap_or(1.0),
+                    rgb,
+                    alpha: alpha * held.parts_alpha.unwrap_or(1.0),
                     rig: st.model_rigs.get(&held.model).cloned().flatten(),
                     face: None,
                     face_layers: Vec::new(),
@@ -683,8 +689,8 @@ impl BodiesSnapshot {
                 neck: neck_turn(st, id, st.chr_frames.get(w).and_then(Option::as_ref)),
                 joints_at_rest: joints_at_rest(st, id),
                 shade: a.shade.value,
-                rgb: [a.color[0].value, a.color[1].value, a.color[2].value],
-                alpha: a.color[3].value.min(1.0),
+                rgb,
+                alpha,
                 rig: st.model_rigs.get(&id).cloned().flatten(),
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: a.face_layers.clone(),
@@ -696,9 +702,9 @@ impl BodiesSnapshot {
                 ),
                 cloth: st.cloth_draws.get(w).cloned().flatten(),
                 parts_hidden: a.parts_hidden.clone(),
-                parts_alpha: a.parts_alpha.map_or_else(Vec::new, |alpha| {
-                    vec![alpha; st.model_parts.get(&id).copied().unwrap_or(0)]
-                }),
+                parts_alpha: a
+                    .parts_alpha
+                    .map_or_else(Vec::new, |part| vec![part; st.model_parts.get(&id).copied().unwrap_or(0)]),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 situation: 0,
                 hsv_pass: a.hsv_pass,
@@ -725,8 +731,7 @@ impl BodiesSnapshot {
             // (The record's shown byte, +0x38: the read processes set it; the scripts' hide natives clear it. A body of
             // alpha 0 is hidden: 82ed50.)
             if ch.u8(2) == 0
-                || ch.u8(0x180) != 0
-                || ch.f32(0x354) == 0.0
+                || !aerugo_sim::chr::drawn(ch)
                 || (slot < FULL_SLOTS && battle.records.get(slot)[0x38] == 0)
             {
                 continue;
@@ -755,7 +760,7 @@ impl BodiesSnapshot {
                 shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
                     .map(|(own, set)| ch.f32(own) * ch.f32(set)),
-                alpha: ch.f32(0x354).min(1.0),
+                alpha: ch.f32(aerugo_sim::chr::TRANSPARENCY).min(1.0),
                 rig: st.model_rigs.get(&id).cloned().flatten(),
                 face: st.model_faces.get(&id).and_then(|f| f.1.clone()),
                 face_layers: body.face_layers.clone(),
@@ -832,8 +837,7 @@ fn caster_source(
 ) -> Option<CasterSource> {
     // (The hand-off notes as shown each frame a body in use with no hide bit, not held back by its flags and not
     // wholly transparent.)
-    let shown =
-        ch.u8(0x180) == 0 && ch.u32(0x198) & 0x20 == 0 && ch.u32(0x194) & 0x2000 == 0 && ch.f32(0x354) != 0.0;
+    let shown = aerugo_sim::chr::drawn(ch) && ch.u32(0x198) & 0x20 == 0 && ch.u32(0x194) & 0x2000 == 0;
     if ch.u8(2) == 0 || !shown || matches!(ch.u8(0x186), 2 | 3) || NO_SHADOW.contains(&id) {
         return None;
     }

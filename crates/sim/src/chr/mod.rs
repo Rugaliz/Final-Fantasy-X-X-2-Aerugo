@@ -42,6 +42,9 @@ pub const MOTION: u32 = 0x72c;
 pub const MOTION_STOPPED: u32 = 0x730;
 pub const SEQUENCE_HALTED: u32 = 0x734;
 pub const MOTION_WAIT: u32 = 0x736;
+/// The moving values (value, target, frames: 82b990) of the body's colour (5015) and transparency (5033).
+pub const SHADE_COLOUR: [u32; 3] = [0x330, 0x33c, 0x348];
+pub const TRANSPARENCY: u32 = 0x354;
 pub const PLAY_COUNT: u32 = 0x737;
 pub const PLAYS_FRAMES: u32 = 0x738;
 pub const BLEND: u32 = 0x73a;
@@ -114,6 +117,11 @@ pub struct Globals {
     /// Diving (4045): a swimming player body sinks while the pad's 0x40 button is held (its water depth offset
     /// +0x504 grows by 0.2 a frame up to 2).
     pub swim_dive: u8,
+}
+
+/// Whether the body is drawn (82ed50): no hide bit, not wholly transparent.
+pub fn drawn(ch: &Chr) -> bool {
+    ch.u8(0x180) == 0 && ch.f32(TRANSPARENCY) != 0.0
 }
 
 /// Whether the engine steps the body: in use and shown (or kept moving while hidden).

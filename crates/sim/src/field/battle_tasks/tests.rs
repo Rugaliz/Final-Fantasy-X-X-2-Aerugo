@@ -174,7 +174,8 @@ fn the_bodies_take_what_the_scripts_asked() {
     assert_eq!(g.workers.list[0].pf(p::YAW), 2.0);
     let ch = g.chrs[0].as_ref().unwrap();
     assert_eq!((ch.u8(0x180) & 1, ch.u8(0x736)), (1, 1));
-    assert!(!g.actors[0].visible && !g.actors[1].visible);
+    let hidden = |w: usize| g.chrs[w].as_ref().is_some_and(|c| c.u8(0x180) != 0);
+    assert!(hidden(0) && hidden(1));
     // The asks are used up.
     let asks = place::FROM_BODY | place::KEEPS_MOTION | place::BY_PARTY;
     assert!(g.workers.list.iter().all(|w| w.u16(workers::PLACE) & asks == 0));
