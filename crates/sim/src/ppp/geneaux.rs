@@ -34,7 +34,7 @@ pub struct Geneaux {
 
 /// 10001810's arc: the way from `from` to `to` at `t` (0x518), lifted by 60 · t(1 − t).
 pub(super) fn arc(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
-    let mut p = super::after_battle::inter_xyz(to, from, t);
+    let mut p = super::overdrives::inter_xyz(to, from, t);
     let back = 1.0 - t;
     p[1] -= t * back * 2.0 * 30.0 + back * back * 0.0 + t * t * 0.0;
     p

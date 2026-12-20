@@ -275,7 +275,6 @@ pub enum Job {
     ReelBallTrail,
     ReelThrow(usize),
     PullParts,
-    PullBlur(usize),
     PullZoom,
     /// 0246's shot and the end of 0246, 0247 and 0248 ([`super::geneaux`]).
     VenomFlight,
@@ -310,8 +309,18 @@ pub enum Job {
     Breath,
     BreathBall(usize),
     BreathEnd,
-    /// 0267's body, 0245's hits, 0266's gate and 0303's two timelines (their end tasks).
-    AfterStep,
+    /// A ramp of the motion blur.
+    Blur(usize),
+    /// 0266's sprites and its end; 0267's body and end.
+    BlenderStream,
+    BlenderEnd,
+    Sinking,
+    SinkingEnd,
+    /// 0303's camera and end.
+    TrosCamera,
+    TrosEnd,
+    /// 0245's hits and end.
+    SighEnd,
 }
 
 /// The callbacks a toolkit driver gives its parts.
@@ -676,6 +685,13 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
     })
 }
 
+/// The point `p` of an element's own frame in the world (0x3b4 = 833d10: the body's matrix times the element's).
+pub(super) fn element_point(api: &dyn EffectApi, handle: u32, element: u32, p: [f32; 4]) -> Option<[f32; 4]> {
+    let m = mul(&api.chr_root(handle)?, &api.element_base(handle, element)?);
+    let at = crate::chr::elements::apply4(&m, p);
+    Some([at[0], at[1], at[2], 1.0])
+}
+
 /// An element's world matrix with its turn freed of the model's size.
 pub(super) fn element_frame(api: &dyn EffectApi, handle: u32, element: u32) -> Option<Mat> {
     let mut m = mul(&api.chr_root(handle)?, &api.element_base(handle, element)?);
@@ -892,9 +908,27 @@ impl Effect {
                 Job::ReelBallTrail => e.reel_ball_trail(t, h),
                 Job::ReelThrow(n) => e.reel_throw(t, h, n),
                 Job::PullParts => e.sins_pull_parts(t, h),
-                Job::PullBlur(n) => e.sins_pull_blur(t, h, n),
+                Job::Blur(n) => e.blur_step(t, h, n),
                 Job::PullZoom => e.sins_pull_zoom(t, h),
-                Job::AfterStep => e.after_step(t, h, task),
+                Job::BlenderStream => e.blender_stream(t, h),
+                Job::BlenderEnd => {
+                    e.blender_end(t, h);
+                    TaskEnd::Keep
+                }
+                Job::Sinking => e.sinking_step(t, h),
+                Job::TrosCamera => e.tros_camera(t, h),
+                Job::SinkingEnd | Job::TrosEnd | Job::SighEnd => {
+                    let over = match task.job {
+                        Job::SinkingEnd => e.sinking_end(t, h),
+                        Job::TrosEnd => e.tros_end(t, h),
+                        _ => e.sigh_end(t, h),
+                    };
+                    if over {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::VenomFlight => e.venom_flight(t, h),
                 Job::Lunge(n) => e.lunge_step(t, h, n),
                 Job::JumpEnd => {
@@ -986,6 +1020,14 @@ impl Effect {
         let added = std::mem::take(&mut t.frame.tasks);
         tasks.list.extend(added.list);
         t.frame.tasks = tasks;
+    }
+
+    /// The parts' frame with the toolkit's callbacks; true with none left.
+    pub(super) fn toolkit_parts(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
+        let mut frame = std::mem::take(&mut t.frame);
+        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+        t.frame = frame;
+        none
     }
 
     /// A part's callback.

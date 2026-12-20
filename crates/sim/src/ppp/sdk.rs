@@ -306,6 +306,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("camera_get");
         Default::default()
     }
+    /// 0x84 Ch_SetPos3 (82b480), or 0x80 MsSetChrPos (82b440: x and z only) for a body whose height mode (0x2c) is not
+    /// 0: an actor's body put at a place, its previous place with it.
+    fn place_chr(&mut self, handle: u32, p: [f32; 3]) {
+        let _ = (handle, p);
+        outside_battle("place_chr");
+    }
     /// 0x46c (7bed60): one side of a camera stops moving.
     fn camera_move_stop(&mut self, handle: u32, side: u32) {
         let _ = (handle, side);

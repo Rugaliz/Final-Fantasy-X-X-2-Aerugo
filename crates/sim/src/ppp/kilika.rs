@@ -2,14 +2,12 @@
 //! six places until they reach their full size, motes streaming from its element 0x45, a screen fade, the scene dimmed;
 //! the end waits for the motions, the parts and the shells, and hides the body. Decompile: work/decomp/magic0249.
 
-use super::after_battle::motion;
-use super::battle_magic::{Callback, Job, Toolkit, element_frame};
+use super::battle_magic::{Callback, Job, Toolkit, element_frame, element_point};
 use super::driver::{Effect, Host};
-use super::overdrives::{Fade, OverdriveState, turned};
+use super::overdrives::{Fade, OverdriveState, motion, turned};
 use super::relocate;
 use super::sdk::TaskEnd;
 use super::timeline::SpritePool;
-use crate::chr::elements::{apply4, mul};
 use std::f32::consts::PI;
 
 const MOTIONS: u32 = 0x1000_7088;
@@ -45,14 +43,6 @@ pub struct Burst {
 }
 
 impl Effect {
-    /// The point `p` of the body's element's frame in the world (0x3b4).
-    fn burst_point(&self, handle: u32, p: [f32; 4], h: &Host) -> Option<[f32; 4]> {
-        let api = h.api.as_deref()?;
-        let m = mul(&api.chr_root(handle)?, &api.element_base(handle, MOUTH)?);
-        let at = apply4(&m, p);
-        Some([at[0], at[1], at[2], 1.0])
-    }
-
     /// 100013e0.
     pub(super) fn burst_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let handle = t.frame.targets.attacker_handle;
@@ -167,7 +157,8 @@ impl Effect {
                 let y = self.reel_random(h, 500.0);
                 [1200.0, y, self.reel_random(h, 500.0), 1.0]
             };
-            let Some(at) = self.burst_point(handle, about, h) else {
+            let at = h.api.as_deref().and_then(|a| element_point(a, handle, MOUTH, about));
+            let Some(at) = at else {
                 log::error!("GAP: effect 249: the body its motes come from has no matrices yet");
                 break;
             };
@@ -249,8 +240,10 @@ impl Effect {
             Callback::BurstShells => b.grow = true,
             // 10001d70: the part by the element's matrix, at a point ahead of it.
             Callback::BurstBody => {
-                let frame = h.api.as_deref().and_then(|a| element_frame(a, handle, MOUTH));
-                let (Some(m), Some(at)) = (frame, e.burst_point(handle, [600.0, 0.0, 0.0, 1.0], h)) else {
+                let api = h.api.as_deref();
+                let frame = api.and_then(|a| element_frame(a, handle, MOUTH));
+                let at = api.and_then(|a| element_point(a, handle, MOUTH, [600.0, 0.0, 0.0, 1.0]));
+                let (Some(m), Some(at)) = (frame, at) else {
                     log::error!("GAP: effect 249: the body its burst stands at has no matrices yet");
                     return;
                 };

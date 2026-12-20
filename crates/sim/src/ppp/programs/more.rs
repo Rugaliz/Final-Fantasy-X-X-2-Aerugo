@@ -120,6 +120,36 @@ fn draw_mdl(r: &mut Run, o: u32, key: u32, rf: u32) {
     emit_model(r, o, args);
 }
 
+/// PppDrawMdlSemi (737b20): model key +4 with the blend at +8, the colour from the first work, the object's own matrix
+/// for its depth.
+fn draw_mdl_semi(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let (wa, _) = works(r, rf);
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    let flags = if r.m.u8(model) & 2 == 0 { 0x90 } else { 0x80 };
+    let blend = r.m.u8(key + 8);
+    let args = ModelArgs {
+        model_no: n,
+        flags,
+        blend,
+        texture_word: 0,
+        offsets: (0, 0),
+        colour,
+        work: o + 0x50,
+        create: blend_state(blend) | 1,
+        finish: false,
+        fade: None,
+    };
+    emit_model(r, o, args);
+}
+
 /// PppDrawHook (757370): the key's word into the first work; then the file's own draw for this program ([`DrawHook`]):
 /// its model unlit by the part's colour, with the model's blend and no other switch.
 fn draw_hook(r: &mut Run, o: u32, key: u32, rf: u32) {
@@ -1506,6 +1536,7 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         "pppEiZCrctDisPos" => second(ei_z_crct_dis_pos),
         "pppDrawMatrixWood" => second(draw_matrix_wood),
         "pppDrawMdl" => second(draw_mdl),
+        "pppDrawMdlSemi" => second(draw_mdl_semi),
         "pppDrawHook" => second(draw_hook),
         // (The engine's entries have no function.)
         "pppDummyFunc" | "pppMatrixFront" => Program { name, ..Program::default() },

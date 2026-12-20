@@ -73,7 +73,7 @@ impl Effect {
         f.parts[i].turn = [std::f32::consts::FRAC_PI_2, half_turned(yaw), 0.0];
         f.parts[i].origin[1] = -15.0;
         let i = self.file_part(f, h, 1, 0x1000_529c, 0x2b, None);
-        f.parts[i].offset = super::after_battle::inter_xyz(from, to, 0.5);
+        f.parts[i].offset = super::overdrives::inter_xyz(from, to, 0.5);
         f.parts[i].turn = [pitch, yaw, 0.0];
         od.pad_shakes = vec![(0x19, 0), (0x30, 1)];
         od.motions = motions(t, 0x1000_60dc);

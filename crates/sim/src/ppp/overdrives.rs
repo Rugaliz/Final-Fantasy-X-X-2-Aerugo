@@ -62,17 +62,15 @@ pub enum Overdrive {
     /// Wakka's reels (magic_0565 and its language variants 0691 / 0693 / 0695 / 0697, each with its special
     /// variant, 0644 and the next number; [`super::reels`]): the reel game, then each result's attack.
     Reels,
-    /// 0267 (slik1100, after the battle): two parts at the actor, its motion sequence, then the body
-    /// held and shrunk. The bubble around it is a mesh of the frame behind.
-    LikiSink,
-    /// 0249 (klyt0100, after the battle): six parts at the actor and its motion sequence.
+    /// 0267 (slik1100, after the battle with Echuilles) and 0266, its Blender ([`super::echuilles`]).
+    EchuillesEnd,
+    Blender,
+    /// 0249 (klyt0100, after the battle with Geneaux; [`super::kilika`]).
     KilikaAfter,
-    /// 0303 (cdsp0700, after the battle): one part, two timelines and the actor's motion sequence.
-    SalvageLift,
-    /// 0245: a battle effect. One part, the attacker's motion, and each target's hits by its distance.
-    DistanceHits,
-    /// 0266: a battle effect. The attacker's motion, then a gate of 0x9b frames and 0x46 more.
-    SpinGate,
+    /// 0303 (cdsp0700, after the battle with Tros; [`super::tros_end`]).
+    TrosEnd,
+    /// 0245 Sigh and Toxic Cloud ([`super::sigh`]).
+    Sigh,
     /// 0246, 0247 and 0248 (Geneaux's Venom, Staccato and Transform; [`super::geneaux`]).
     VenomShot,
     StaccatoSprays,
@@ -193,8 +191,8 @@ pub enum Handler {
     SpawnPart0,
     WhiteFlash,
     HueShift,
-    /// A call in 0303's timelines. The address is the file's function.
-    Noted(u32),
+    /// 0303's.
+    Tros(super::tros_end::TrosStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -219,8 +217,8 @@ impl Overdrive {
         if self == Overdrive::SinsPull {
             return super::sins_pull::PullStep::of(addr).map(Pull);
         }
-        if self == Overdrive::SalvageLift {
-            return Some(Noted(addr));
+        if self == Overdrive::TrosEnd {
+            return super::tros_end::TrosStep::of(addr).map(Tros);
         }
         if self == Overdrive::Reels {
             return super::reels::ReelStep::of(addr).map(Reel);
@@ -650,7 +648,7 @@ pub fn layout(
             Layout { oef2: 0x1000_7d80, table: 0x1000_7068, work: 0x1006_d3f0, work_size: 0x4_0000 },
         ),
         267 => (
-            OverdriveLayout { kind: Overdrive::LikiSink, script: 0, dim_scale: 0, actor: Some(0x14) },
+            OverdriveLayout { kind: Overdrive::EchuillesEnd, script: 0, dim_scale: 0, actor: Some(0x14) },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -683,7 +681,7 @@ pub fn layout(
         ),
         303 => (
             OverdriveLayout {
-                kind: Overdrive::SalvageLift,
+                kind: Overdrive::TrosEnd,
                 script: 0x1000_8730,
                 dim_scale: 0,
                 actor: Some(0x14),
@@ -1023,7 +1021,7 @@ pub fn layout(
             Layout { oef2: 0x1000_5c00, table: 0x1000_50a0, work: 0x1007_ba60, work_size: 0x4_0000 },
         ),
         245 => (
-            OverdriveLayout { kind: Overdrive::DistanceHits, script: 0, dim_scale: 0, actor: None },
+            OverdriveLayout { kind: Overdrive::Sigh, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -1039,7 +1037,7 @@ pub fn layout(
             Layout { oef2: 0x1000_5df0, table: 0x1000_50a0, work: 0x1004_f8e0, work_size: 0x5_0000 },
         ),
         266 => (
-            OverdriveLayout { kind: Overdrive::SpinGate, script: 0, dim_scale: 0, actor: None },
+            OverdriveLayout { kind: Overdrive::Blender, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
                 kind: Kind::Overdrive,
                 ready_arg: 0,
@@ -1163,8 +1161,14 @@ pub struct OverdriveState {
     pub blitz: Option<Box<super::blitz_ace::Blitz>>,
     /// The reel game's state.
     pub reels: Option<Box<super::reels::ReelGame>>,
-    /// 0267, 0249, 0303, 0245 and 0266.
-    pub after: Option<Box<super::after_battle::AfterBattle>>,
+    /// The motion blur's ramps.
+    pub blurs: Vec<super::sins_pull::BlurRamp>,
+    /// 0245: each target's slot and the frames until its hits.
+    pub hit_waits: Vec<(u8, i32)>,
+    /// 0266, 0267 and 0303.
+    pub blender: Option<Box<super::echuilles::Blender>>,
+    pub sinking: Option<Box<super::echuilles::Sinking>>,
+    pub tros_end: Option<Box<super::tros_end::TrosEnd>>,
     /// 0246, 0247 and 0248.
     pub geneaux: Option<Box<super::geneaux::Geneaux>>,
     /// 0199, 0311 and 0508: the attacker's lunges; 0508's counts (its way back, its after-image's end).
@@ -1479,7 +1483,11 @@ impl OverdriveState {
             pull: None,
             blitz: None,
             reels: None,
-            after: None,
+            blurs: Vec::new(),
+            hit_waits: Vec::new(),
+            blender: None,
+            sinking: None,
+            tros_end: None,
             geneaux: None,
             lunges: Vec::new(),
             jump_counts: [0; 2],
@@ -1626,18 +1634,6 @@ impl Effect {
     /// the timeline at its script, the colour transform on, the timeline task (kind 1) and the parts task (kind 2).
     pub(super) fn overdrive_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
-        if matches!(
-            od.layout.kind,
-            Overdrive::LikiSink
-                | Overdrive::KilikaAfter
-                | Overdrive::SalvageLift
-                | Overdrive::DistanceHits
-                | Overdrive::SpinGate
-        ) {
-            self.after_set_up(t, &mut od, h);
-            t.overdrive = Some(od);
-            return;
-        }
         if matches!(od.layout.kind, Overdrive::VenomShot | Overdrive::StaccatoSprays | Overdrive::Transform) {
             self.geneaux_set_up(t, &mut od, h);
             t.overdrive = Some(od);
@@ -1656,6 +1652,11 @@ impl Effect {
             Overdrive::Balls => Some(Effect::balls_set_up as _),
             Overdrive::Charge => Some(Effect::charge_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
+            Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
+            Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
+            Overdrive::Blender => Some(Effect::blender_set_up as _),
+            Overdrive::TrosEnd => Some(Effect::tros_end_set_up as _),
+            Overdrive::Sigh => Some(Effect::sigh_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
             Overdrive::SelfDestruct => Some(Effect::self_destruct_set_up as _),
             Overdrive::Jump => Some(Effect::jump_set_up as _),
@@ -1896,11 +1897,11 @@ impl Effect {
             | Overdrive::SalvageReturn
             | Overdrive::FadeAway
             | Overdrive::TrailShots
-            | Overdrive::LikiSink
+            | Overdrive::EchuillesEnd
             | Overdrive::KilikaAfter
-            | Overdrive::SalvageLift
-            | Overdrive::DistanceHits
-            | Overdrive::SpinGate
+            | Overdrive::TrosEnd
+            | Overdrive::Sigh
+            | Overdrive::Blender
             | Overdrive::VenomShot
             | Overdrive::StaccatoSprays
             | Overdrive::Transform
@@ -3173,7 +3174,7 @@ impl Effect {
                     api.texture_anim_timer(handle, 0);
                 }
             }
-            Handler::Noted(addr) => self.noted_call(h, addr),
+            Handler::Tros(s) => self.tros_step(t, od, h, s),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {
@@ -5534,7 +5535,7 @@ impl Effect {
 /// trunc(t) and the next (the last stays), the nearer end pulled toward the middle of its neighbours by
 /// (0.5 − f) / 1.51 (or (f − 0.499999) / 1.51 past the middle; the first point's no pull), then the straight
 /// point at the fraction f.
-fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
+pub(super) fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
     let i = t as i32;
     let at = |k: i32| points[k as usize][c];
     let n = n as i32;
@@ -5552,6 +5553,28 @@ fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
         p1 += ((at(j) + p0) * 0.5 - p1) / d;
     }
     if f == 0.0 { p0 } else { (p1 - p0) / (1.0 / f) + p0 }
+}
+
+/// 0x518 (62fd70): `out = c · (1 − t) + b · t`, and w copied from `b`.
+pub fn inter_xyz(b: [f32; 4], c: [f32; 4], t: f32) -> [f32; 4] {
+    let u = 1.0 - t;
+    [c[0] * u + b[0] * t, c[1] * u + b[1] * t, c[2] * u + b[2] * t, b[3]]
+}
+
+/// A motion sequence of the attacker's ([`MotionSeq::mode`]).
+pub(super) fn motion(t: &Toolkit, list: u32, mode: u16) -> MotionSeq {
+    MotionSeq {
+        list,
+        target: -1,
+        slot: t.frame.targets.attacker,
+        handle: t.frame.targets.attacker_handle,
+        at: -1,
+        done: false,
+        wait: 1,
+        count: 0,
+        mode,
+        ..MotionSeq::default()
+    }
 }
 
 /// The distance on the ground between two points (z² + x², in double for the root).

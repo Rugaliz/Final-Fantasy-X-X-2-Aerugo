@@ -114,6 +114,16 @@ impl EffectApi for FieldEngine<'_> {
         }
         self.st.effects.camera
     }
+    fn place_chr(&mut self, handle: u32, mut p: [f32; 3]) {
+        let Some(c) = self.body_mut(handle) else { return };
+        if c.u8(crate::chr::HEIGHT_MODE) != 0 {
+            p[1] = c.pos()[1];
+        }
+        c.set_pos(p);
+        if let Some(a) = self.st.actors.get_mut(handle as usize - 1) {
+            a.pos = p;
+        }
+    }
     fn camera_move_stop(&mut self, handle: u32, side: u32) {
         self.st.cam.move_stop(handle, side);
     }

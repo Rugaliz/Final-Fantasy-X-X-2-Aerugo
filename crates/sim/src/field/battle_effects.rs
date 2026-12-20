@@ -579,6 +579,11 @@ impl EffectApi for BattleEngine<'_> {
     fn battle_list(&self, kind: u32) -> Vec<u8> {
         crate::battle::effects::battle_list(self.b, kind)
     }
+    fn set_calc_norm(&mut self, handle: u32, on: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_calc_norm(&mut body.chr, i32::from(on));
+        }
+    }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
         let slot = handle.checked_sub(1).map(|s| s as usize).filter(|&s| s < r::SLOTS);
         if let Some(body) = slot.and_then(|s| self.b.bodies.get_mut(s)) {

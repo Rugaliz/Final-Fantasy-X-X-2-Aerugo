@@ -66,7 +66,7 @@ fn wrapped(a: f32) -> f32 {
 impl Streaks {
     /// Where the way is with `t` of it left: along it, raised by the arc.
     fn along(&self, t: f32) -> [f32; 4] {
-        let mut p = super::after_battle::inter_xyz([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, self.length, 1.0], t);
+        let mut p = super::overdrives::inter_xyz([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, self.length, 1.0], t);
         let gone = 1.0 - t;
         p[1] -= gone * t * 2.0 * 30.0 + gone * gone * 0.0 + t * t * 0.0;
         p

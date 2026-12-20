@@ -291,10 +291,6 @@ impl ShapeEntries {
                 self.threads.remove(&(*object, 0));
                 return;
             }
-            RenderCall::Written(d) => {
-                vfx.push(crate::ppp::vfx::written_mesh(d, scene));
-                return;
-            }
             _ => return,
         };
         let entry = match self.shapes.entry(key) {

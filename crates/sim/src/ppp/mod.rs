@@ -9,7 +9,6 @@
 //! - The programs are in [`programs`], by name; an effect's driver lists the ones its table holds.
 
 pub mod actor_parts;
-pub mod after_battle;
 pub mod balls;
 pub mod battle_magic;
 pub mod bit_parts;
@@ -17,6 +16,7 @@ pub mod blitz_ace;
 pub mod breath;
 pub mod charge;
 pub mod driver;
+pub mod echuilles;
 pub mod ego;
 pub mod ego_files;
 pub mod ego_layouts;
@@ -41,10 +41,12 @@ pub mod reels;
 pub mod relocate;
 pub mod scan;
 pub mod sdk;
+pub mod sigh;
 pub mod sins_pull;
 pub mod textures;
 pub mod throw;
 pub mod timeline;
+pub mod tros_end;
 pub mod vfx;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
@@ -763,20 +765,6 @@ pub enum RenderCall {
         object: u32,
         ref_index: u32,
     },
-    /// Vertices written into a model this frame (0267's 100015b0, model 0x10b).
-    Written(Box<WrittenDraw>),
-}
-
-/// A mesh whose vertices, UVs and colours were written this frame (100015b0's piece loop).
-#[derive(Debug, Clone, PartialEq)]
-pub struct WrittenDraw {
-    pub object: u32,
-    pub positions: Vec<[f32; 3]>,
-    pub uvs: Vec<[f32; 2]>,
-    pub colours: Vec<[f32; 4]>,
-    pub indices: Vec<u16>,
-    /// The texture is a copy of the frame (model 0x10b).
-    pub frame: bool,
 }
 
 impl Run<'_> {

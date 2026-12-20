@@ -27,7 +27,6 @@ pub struct Pull {
     pub lift: f32,
     /// The parts by their place in the file's part block (+0x64bc + n·0x130; 10001cd0's pairs from slot 0x2e).
     pub slots: Vec<Option<usize>>,
-    pub blurs: Vec<BlurRamp>,
     pub zoom: Option<Zoom>,
     /// The main timeline has ended (work +0x5e84).
     pub ended: bool,
@@ -201,11 +200,8 @@ impl Effect {
 
     /// 10003900 (kind 1): after its delay the blur at the ramp's point (0x87c), its frames counting down; at the
     /// end the ramp goes unless kept (flag 1).
-    pub(super) fn sins_pull_blur(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
-        let Some(b) = t.overdrive.as_mut().and_then(|od| od.pull.as_mut()).and_then(|p| p.blurs.get_mut(n))
-        else {
-            return TaskEnd::Free;
-        };
+    pub(super) fn blur_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let Some(b) = t.overdrive.as_mut().and_then(|od| od.blurs.get_mut(n)) else { return TaskEnd::Free };
         if b.delay > 0 {
             b.delay -= 1;
             return TaskEnd::Keep;
@@ -312,9 +308,13 @@ impl Effect {
     }
 
     fn pull_blur(t: &mut Toolkit, od: &mut OverdriveState, from: i32, to: i32, frames: i32) {
-        let Some(pull) = od.pull.as_mut() else { return };
-        pull.blurs.push(BlurRamp { from, to, delay: 0, left: frames, frames, flags: 0 });
-        t.frame.tasks.add(1, Job::PullBlur(pull.blurs.len() - 1));
+        Self::add_blur(t, od, BlurRamp { from, to, delay: 0, left: frames, frames, flags: 0 });
+    }
+
+    /// A ramp of the motion blur and its task.
+    pub(super) fn add_blur(t: &mut Toolkit, od: &mut OverdriveState, ramp: BlurRamp) {
+        od.blurs.push(ramp);
+        t.frame.tasks.add(1, Job::Blur(od.blurs.len() - 1));
     }
 
     /// One of 0673's driver functions.
