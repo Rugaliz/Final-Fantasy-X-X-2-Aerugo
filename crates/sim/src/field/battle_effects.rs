@@ -579,6 +579,9 @@ impl EffectApi for BattleEngine<'_> {
     fn battle_list(&self, kind: u32) -> Vec<u8> {
         crate::battle::effects::battle_list(self.b, kind)
     }
+    fn set_texture_base(&mut self, _handle: u32, _clut: bool, _record: i32, _base: i32) {
+        // (The PS2 texture records' bases: the remaster's draw takes the character's own materials.)
+    }
     fn set_calc_norm(&mut self, handle: u32, on: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_calc_norm(&mut body.chr, i32::from(on));
@@ -962,6 +965,15 @@ impl EffectApi for BattleEngine<'_> {
         let m = crate::chr::elements::element_matrix(&f.world, &f.elems, e, body_listed(body, e))
             .unwrap_or(f.world);
         Some([m[12], m[13], m[14]])
+    }
+    fn standing_mesh(&self, handle: u32) -> Option<crate::chr::solid::Standing> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let solid = self.st.model_solids.get(&body.model)?.as_ref()?;
+        let path = crate::field::model_path(self.st.game?, body.model)?;
+        solid.standing(&body.frame.as_ref()?.elems, &body.part_hidden, &path)
+    }
+    fn clut_copy(&mut self, _handle: u32, _on: bool) {
+        // (The PS2 texture records' palettes: the remaster's draw takes the character's own materials.)
     }
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;

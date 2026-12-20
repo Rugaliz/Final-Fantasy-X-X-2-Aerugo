@@ -4185,6 +4185,132 @@ pub fn run(
             }
             _ => pc,
         },
+        // 28 (808000 pppSetFpTex): the body's colours. 1 its meshes in HSVPass, 2 / 5 the shift (+0x40 the hue, +0x44
+        // the saturation, +0x48 the value, +0x3c the alpha; 2 not on a stone body), 3 off; the palettes and images it
+        // changes (0, 4, 6 those alone) are the PS2 models'.
+        0x28 => {
+            let sub = word & 0xf000;
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let stone = machine.status_stone(handle) != 0;
+            if let Some(a) = api.as_deref_mut() {
+                // (Rikku's weapon with her.)
+                let weapon = if slot == 6 { a.weapon_handle(6, 0) } else { 0 };
+                let bodies = [handle, weapon].into_iter().filter(|&h| h != 0);
+                match sub {
+                    0x1000 => {
+                        a.clut_copy(handle, true);
+                        if !stone {
+                            bodies.for_each(|h| a.hsv_make(h));
+                        }
+                    }
+                    0x2000 | 0x5000 if sub == 0x5000 || !stone => {
+                        let v = [0x40, 0x44, 0x48, 0x3c].map(|k| ftol(m.f32(obj + k)));
+                        bodies.for_each(|h| a.hsv_set(h, v[0], v[1], v[2], v[3]));
+                    }
+                    0x3000 => a.clut_copy(handle, false),
+                    _ => {}
+                }
+            }
+            match sub {
+                0 | 0x6000 => pc + 4,
+                0x4000 => pc + 6,
+                0x1000 | 0x2000 | 0x3000 | 0x5000 => pc + 2,
+                _ => pc,
+            }
+        }
+        // 82 (804270): the body in pieces ([`super::pieces`]): 0 broken by the numbers at pc + s16 (waiting for one of the
+        // three places), 1 a step and the draw with the battle held, 2 let go.
+        0x82 => {
+            let slot = m.u8(obj + object::TARGET);
+            let handle = machine.chr(slot, api);
+            let taken = m.u8(ctx + 0x33b);
+            match word & 0xf000 {
+                0 => {
+                    let Some(k) = (0..3u32).find(|k| taken >> k & 1 == 0) else {
+                        m.set_u8(ctx + frame::YIELD, 1);
+                        return Some(pc);
+                    };
+                    m.set_u8(ctx + 0x33b, taken | 1 << k);
+                    m.set_u8(obj + 0xad, k as u8);
+                    let in_battle = m.u8(ctx + frame::IN_BATTLE) != 0;
+                    let at = rel(pc, s16(m, pc, 2));
+                    let numbers = std::array::from_fn(|i| m.u16(at + 2 * i as u32) as i16);
+                    let Some(a) = api.as_deref_mut() else {
+                        log::error!(
+                            "GAP: ET opcode 82 outside the battle (the field's bodies) is not ported"
+                        );
+                        return Some(pc + 4);
+                    };
+                    a.set_texture_base(handle, false, -1, 0x3c00);
+                    a.set_texture_base(handle, true, -1, 12000);
+                    a.set_calc_norm(handle, true);
+                    let size = chara_scale(a, handle, slot, m.f32(obj + 0x3c), in_battle);
+                    let place = [m.f32(obj + 0x90), m.f32(obj + 0x94), m.f32(obj + 0x98)];
+                    let body = rt_m(&size, angles3(m, obj + 0x30), place);
+                    let ground = if slot <= 0x1e { a.chr_ground(handle) } else { 0.0 };
+                    match a.standing_mesh(handle) {
+                        Some(s) => {
+                            let middle = a.chr_point(handle, 0x10);
+                            machine.broken[k as usize] = Some(Box::new(super::pieces::Broken::new(
+                                &s,
+                                &body,
+                                middle,
+                                ground,
+                                numbers,
+                                hooks.vu(),
+                            )));
+                        }
+                        None => log::error!("GAP: ET opcode 82: body {handle:#x} has no mesh to break"),
+                    }
+                    pc + 4
+                }
+                0x1000 => {
+                    let k = usize::from(m.u8(obj + 0xad)).min(2);
+                    let paused = m.u16(ctx + 0x212) != 0;
+                    match machine.broken[k].as_mut().map(|b| (b.over, b.step(paused, obj))) {
+                        Some((_, Some(d))) => {
+                            hooks.release_render(crate::ppp::RenderCall::Pieces(Box::new(d)));
+                        }
+                        Some((over, None)) => m.set_u16(obj + 0xb0, m.u16(obj + 0xb0) | over),
+                        None => {}
+                    }
+                    if let Some(a) = api.as_deref_mut() {
+                        a.set_hold_switch(true);
+                    }
+                    m.set_u8(obj + object::MOTION_FLAGS, m.u8(obj + object::MOTION_FLAGS) | 1);
+                    pc + 2
+                }
+                0x2000 => {
+                    let k = u32::from(m.u8(obj + 0xad)).min(2);
+                    machine.broken[k as usize] = None;
+                    m.set_u8(ctx + 0x33b, taken & !(1 << k));
+                    m.set_u8(obj + object::MOTION_FLAGS, m.u8(obj + object::MOTION_FLAGS) & !1);
+                    if let Some(a) = api.as_deref_mut() {
+                        a.set_texture_base(handle, false, -1, -1);
+                        a.set_texture_base(handle, true, -1, -1);
+                        if taken & !(1 << k) == 0 {
+                            a.set_hold_switch(false);
+                        }
+                    }
+                    pc + 2
+                }
+                _ => pc,
+            }
+        }
+        // 89 (803c00 opu_mdc): a copy of the body's PS2 mesh of the effect's own (0 made, 1 freed, 2 / 6 drawn); 4 the
+        // body's texture records and palettes put back, 5 its textures loaded again (the PS2 models').
+        0x89 if matches!(word & 0xf000, 0x4000 | 0x5000) => {
+            if word & 0xf000 == 0x4000 {
+                let handle = machine.chr(m.u8(obj + object::TARGET), api);
+                if let Some(a) = api.as_deref_mut() {
+                    a.set_texture_base(handle, false, -1, -1);
+                    a.set_texture_base(handle, true, -1, -1);
+                    a.clut_copy(handle, false);
+                }
+            }
+            pc + 2
+        }
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {

@@ -11,6 +11,7 @@ pub mod draw;
 pub mod encount;
 pub mod eternal;
 pub mod ops;
+pub mod pieces;
 pub mod plane;
 pub mod radial_lines;
 pub mod status;
@@ -282,6 +283,8 @@ pub struct Machine {
     pub broken_screen: broken_screen::BrokenScreen,
     pub shards_start: bool,
     pub motion_blur: Option<i16>,
+    /// DAT 012f20a4: the bodies in pieces (three at most).
+    pub broken: [Option<Box<pieces::Broken>>; 3],
     /// The screen fades and the radial blur the objects asked for this frame; the draw kinds met with no port.
     pub fades: Vec<([f32; 4], u32)>,
     /// The screen flashes asked for this frame, and whether by its finals.
@@ -311,6 +314,7 @@ impl Default for Machine {
             trace: std::env::var_os("AERUGO_ET_TRACE").is_some(),
             chrs: vec![0; 0xf0],
             latch: 0,
+            broken: [None, None, None],
             view: IDENTITY,
             screen: IDENTITY,
             part_masks: vec![0; 0x100],

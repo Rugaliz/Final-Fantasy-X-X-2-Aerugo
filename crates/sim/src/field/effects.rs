@@ -232,6 +232,10 @@ impl ShapeEntries {
                 return;
             }
             // An emitter's first draw only makes its entry.
+            RenderCall::Pieces(d) => {
+                vfx.push(crate::ppp::vfx::pieces(d));
+                return;
+            }
             RenderCall::Threads(d) => {
                 if let Some(entry) = self.threads.get(&(d.object, d.ref_index)) {
                     vfx.extend(threads(d, entry, scene));

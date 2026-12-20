@@ -714,6 +714,12 @@ pub trait EffectApi: std::fmt::Debug {
     }
     /// Ch_ElemGetBaseMatrix (833b80): element `element`'s matrix in the body's model space (a listed element's
     /// translation × 1000, Ch_ElemGetMatrix); none past the last element or before the body's first batch.
+    /// 803360: the body's PS2 mesh as it stands.
+    fn standing_mesh(&self, handle: u32) -> Option<crate::chr::solid::Standing> {
+        let _ = handle;
+        outside_battle("standing_mesh");
+        None
+    }
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
         outside_battle("element_base");
         Default::default()

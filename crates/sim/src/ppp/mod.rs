@@ -734,6 +734,8 @@ pub enum RenderCall {
     Sprite(Box<SpriteDraw>),
     ShapeField(Box<ShapeFieldDraw>),
     Threads(Box<ThreadsDraw>),
+    /// A broken body's pieces.
+    Pieces(Box<crate::et::pieces::PiecesDraw>),
     /// A weapon's trail.
     Trail(Box<crate::et::trail::TrailDraw>),
     /// The wave transition's sheet.

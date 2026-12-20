@@ -2013,6 +2013,40 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
     }
 }
 
+/// A broken body's pieces: places in the world, the body's texture in greys.
+pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
+    let n = d.positions.len();
+    Mesh {
+        ref_index: 0,
+        object: d.object,
+        properties: aerugo_formats::vfx_shader::GRAY_SCALE,
+        world: crate::chr::elements::IDENTITY,
+        z_matrix: None,
+        depth: Depth::At(0.0),
+        finals: false,
+        flash: None,
+        specular: None,
+        body_copy: None,
+        situation: None,
+        segments: vec![Segment {
+            positions: d.positions.clone(),
+            normals: vec![[0.0; 3]; n],
+            colours: d.colours.clone(),
+            uvs: d.uvs.clone(),
+            indices: (0..n as u16).collect(),
+            file: Some(d.texture.clone()),
+            wraps: true,
+            ..Segment::default()
+        }],
+        dim: false,
+        z_correction: None,
+        camera_fadeout: None,
+        distortion: None,
+        life: 0,
+        motion: Motion::Vertices,
+    }
+}
+
 /// An octagon distortion's geometry (pppKeShpDtt's draw): its middle and its eight corners at one depth, each
 /// showing the frame's copy from where it is, moved by the shift and, around the middle, by the shift's depth;
 /// nothing while the middle is off the remaster's frame.

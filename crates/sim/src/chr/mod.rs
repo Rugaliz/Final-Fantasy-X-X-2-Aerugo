@@ -419,6 +419,7 @@ impl Chr {
 
 pub mod cloth;
 pub mod elements;
+pub mod solid;
 
 /// The character engine's π (3.141592 as a float).
 pub const BODY_PI: f32 = f32::from_bits(0x4049_0fd8);

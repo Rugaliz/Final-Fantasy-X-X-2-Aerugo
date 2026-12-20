@@ -1143,6 +1143,8 @@ pub struct FieldState {
     /// The models' cloth (none for a model without), each body's cloth state (with the model it is for) and
     /// what its last frame gave the draw.
     pub model_cloth: std::collections::HashMap<u16, Option<std::sync::Arc<crate::chr::cloth::ClothData>>>,
+    /// The models' PS2 meshes (what an effect breaks into pieces).
+    pub model_solids: std::collections::HashMap<u16, Option<std::sync::Arc<crate::chr::solid::SolidModel>>>,
     pub cloth: Vec<Option<(u16, crate::chr::cloth::ClothState)>>,
     pub cloth_draws: Vec<Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>>,
     /// Ch_ClothReset asked for a body: its cloth starts over from the mesh before its next frame.
@@ -2079,6 +2081,10 @@ impl FieldState {
             cloth
         });
         self.model_cloth.insert(m, cloth);
+        self.model_solids.insert(
+            m,
+            chr.as_deref().and_then(crate::chr::solid::SolidModel::from_chr).map(std::sync::Arc::new),
+        );
         self.model_relations.insert(
             m,
             chr.as_deref()

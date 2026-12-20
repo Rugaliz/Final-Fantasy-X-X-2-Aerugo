@@ -181,22 +181,28 @@ impl ClothModel {
                 })
             })
             .collect::<Option<_>>()?;
-        let skin_count = usize::from(u16_at(d, model + 8)?);
-        let skin_at = model + u32_at(d, model + 0x14)?;
-        let mut skin = Vec::with_capacity(skin_count);
-        for k in 0..skin_count {
-            let a = skin_at + k * 12;
-            let kind = u16_at(d, a + 6)?;
-            let (at, bone, part, base) =
-                (model + u32_at(d, a + 8)?, u16_at(d, a)?, u16_at(d, a + 2)?, u16_at(d, a + 4)?);
-            skin.push(if kind == 0 {
-                skin_record_bytes(d, at, bone, part, base)?
-            } else {
-                skin_record(d, at, bone, part, base)?
-            });
-        }
+        let skin = skin_records(d, model)?;
         Some(ClothModel { parts, colliders, skin })
     }
+}
+
+/// The model block's skin records (+8 the count, +0x14 the list).
+pub(super) fn skin_records(d: &[u8], model: usize) -> Option<Vec<SkinRecord>> {
+    let skin_count = usize::from(u16_at(d, model + 8)?);
+    let skin_at = model + u32_at(d, model + 0x14)?;
+    let mut skin = Vec::with_capacity(skin_count);
+    for k in 0..skin_count {
+        let a = skin_at + k * 12;
+        let kind = u16_at(d, a + 6)?;
+        let (at, bone, part, base) =
+            (model + u32_at(d, a + 8)?, u16_at(d, a)?, u16_at(d, a + 2)?, u16_at(d, a + 4)?);
+        skin.push(if kind == 0 {
+            skin_record_bytes(d, at, bone, part, base)?
+        } else {
+            skin_record(d, at, bone, part, base)?
+        });
+    }
+    Some(skin)
 }
 
 fn group(d: &[u8], model: usize, at: usize) -> Option<Group> {
