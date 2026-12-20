@@ -45,6 +45,23 @@ impl BattleEngine<'_> {
     fn cam(&mut self) -> &mut crate::event_camera::CamMem {
         if self.battle_holds_cam { &mut self.b.cam } else { &mut self.st.cam }
     }
+    /// A call that runs the battle's scripts: they draw from the game's random streams and move its camera, wherever the
+    /// frame keeps both at that point.
+    fn with_scripts<R>(
+        &mut self,
+        f: impl FnOnce(&mut BattleScripts, &mut crate::battle::Battle, &mut [Vec<u8>; 2]) -> R,
+    ) -> R {
+        let lend = |e: &mut Self| {
+            std::mem::swap(&mut e.b.random, &mut e.st.rng_streams);
+            if !e.battle_holds_cam {
+                std::mem::swap(&mut e.b.cam, &mut e.st.cam);
+            }
+        };
+        lend(self);
+        let out = f(self.scripts, self.b, self.globals);
+        lend(self);
+        out
+    }
     fn cam_ref(&self) -> &crate::event_camera::CamMem {
         if self.battle_holds_cam { &self.b.cam } else { &self.st.cam }
     }
@@ -109,7 +126,7 @@ impl EffectApi for BattleEngine<'_> {
         self.st.et.latch != 0
     }
     fn effect_ready(&mut self, id: u32, n: i32) {
-        crate::battle::effects::ready(self.scripts, self.b, self.globals, id, n);
+        self.with_scripts(|scripts, b, globals| crate::battle::effects::ready(scripts, b, globals, id, n));
     }
     fn motion_level(&self, id: u32) -> i32 {
         crate::battle::effects::motion_level(self.b, id)
@@ -453,11 +470,15 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn end_motion(&mut self, slot: u8, how: i32) {
         if usize::from(slot) < r::FULL_SLOTS {
-            crate::battle::effects::end_motion(self.scripts, self.b, self.globals, usize::from(slot), how);
+            self.with_scripts(|scripts, b, globals| {
+                crate::battle::effects::end_motion(scripts, b, globals, usize::from(slot), how)
+            });
         }
     }
     fn second_motion(&mut self, id: u32) {
-        crate::battle::effects::effect_second_motion(self.scripts, self.b, self.globals, id);
+        self.with_scripts(|scripts, b, globals| {
+            crate::battle::effects::effect_second_motion(scripts, b, globals, id)
+        });
     }
     fn motion_check(&self, slot: u8) -> i32 {
         let s = usize::from(slot);
@@ -1132,7 +1153,9 @@ impl EffectApi for BattleEngine<'_> {
         rec.set_u8(0xdff, 1);
         rec.set_u8(0x50a, kind);
         rec.set_u8(0x436, 0);
-        crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x12, true, 0, 1);
+        self.with_scripts(|scripts, b, globals| {
+            crate::battle::bodies::request_motion(scripts, b, globals, slot, 0x12, true, 0, 1)
+        });
     }
     fn step_in(&mut self, slot: u8) {
         // MsEffectChrMotionIn: once stepped out, the kind back (+0x4fd − 3, kept in +0x50a), +0x3f0 0xff, +0x41c
@@ -1153,7 +1176,9 @@ impl EffectApi for BattleEngine<'_> {
         let p = crate::battle::places::escape_place(self.b, s);
         crate::battle::places::reset_body_place(self.b, s, p);
         log::trace!("battle: the display updates (79eff0, 79ed40) are not run");
-        crate::battle::bodies::request_motion(self.scripts, self.b, self.globals, slot, 0x32, true, 0, 1);
+        self.with_scripts(|scripts, b, globals| {
+            crate::battle::bodies::request_motion(scripts, b, globals, slot, 0x32, true, 0, 1)
+        });
     }
     fn set_gravity(&mut self, slot: u8, mode: i32) -> i32 {
         let s = usize::from(slot);
