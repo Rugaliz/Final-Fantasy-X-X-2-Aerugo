@@ -43,6 +43,7 @@ pub mod scan;
 pub mod sdk;
 pub mod sigh;
 pub mod sins_pull;
+mod spiral_cut_water;
 pub mod textures;
 pub mod throw;
 pub mod thwack;

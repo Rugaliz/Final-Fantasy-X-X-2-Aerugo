@@ -27,6 +27,8 @@ pub enum Overdrive {
     BanishingBlade,
     Tornado,
     SpiralCut,
+    /// Spiral Cut under water (magic_0447, the command's second effect).
+    SpiralCutWater,
     SliceDice,
     EnergyRain,
     /// 0367 (Baaj Temple, bjyt0400): an event effect on the toolkit; sparks at the actor's hands as it strikes
@@ -162,6 +164,11 @@ pub enum Handler {
     SpiralLeap,
     LeapStep,
     SpiralStrike,
+    /// The same under water (magic_0447).
+    SwimOut,
+    SwimStep,
+    SwimStrike,
+    SwimBack,
     /// Slice & Dice (magic_0391).
     SliceStart,
     SliceRun,
@@ -287,6 +294,11 @@ impl Overdrive {
             (Overdrive::SpiralCut, 0x1000_1be0) => LeapStep,
             (Overdrive::SpiralCut, 0x1000_1ef0) => SpiralStrike,
             (Overdrive::SpiralCut, 0x1000_2100) => AfterImageOff,
+            (Overdrive::SpiralCutWater, 0x1000_4cb0) => SwimOut,
+            (Overdrive::SpiralCutWater, 0x1000_4f60) => SwimStep,
+            (Overdrive::SpiralCutWater, 0x1000_5290) => SwimStrike,
+            (Overdrive::SpiralCutWater, 0x1000_5430) => SwimBack,
+            (Overdrive::SpiralCutWater, 0x1000_54b0) => AfterImageOff,
             (Overdrive::SliceDice, 0x1000_1680) => AfterImageOn,
             (Overdrive::SliceDice, 0x1000_2a20) => SliceStart,
             (Overdrive::SliceDice, 0x1000_3990) => SliceRun,
@@ -407,6 +419,27 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_9740, table: 0x1000_80a0, work: 0x100c_2b80, work_size: 0x4_0000 },
+        ),
+        447 => (
+            OverdriveLayout {
+                kind: Overdrive::SpiralCutWater,
+                script: 0x1000_7828,
+                dim_scale: 0x1000_6308,
+                actor: None,
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0x1000_71d0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8380, table: 0x1000_71e8, work: 0x100c_67e0, work_size: 0x4_0000 },
         ),
         391 => (
             OverdriveLayout { kind: Overdrive::SliceDice, script: 0x1000_a240, dim_scale: 0, actor: None },
@@ -1179,6 +1212,8 @@ pub struct OverdriveState {
     /// Spiral Cut: the leap's arc height (+0xc64) and the gravity mode kept over it (+0xc74).
     pub arc: f32,
     pub gravity: i32,
+    /// Spiral Cut under water: the swim's two ends (+0x610, +0x620).
+    pub swim: [[f32; 4]; 2],
     /// Slice & Dice's runner.
     pub slice: Slice,
     /// Energy Rain's path, beams and bounces.
@@ -1494,6 +1529,7 @@ impl OverdriveState {
             counter: 0,
             paused: false,
             limit: false,
+            swim: [[0.0; 4]; 2],
             dest: [0.0; 4],
             home: [0.0; 4],
             count: 0,
@@ -1641,7 +1677,7 @@ pub(super) fn turned_by(facing: f32, v: [f32; 4]) -> [f32; 4] {
 
 /// The leap and return curves (a quartic from `from` toward `to`, the curve's weights k1 and k2 on the middle
 /// terms and k3 on the fourth): r·t·r²·4·d·k0 + r⁴·d + t²·r²·4·d·k1 + t²·r·t·4·d·k2 + from.
-fn curve(t: f32, from: f32, to: f32, k: [f32; 3]) -> f32 {
+pub(super) fn curve(t: f32, from: f32, to: f32, k: [f32; 3]) -> f32 {
     let r = 1.0 - t;
     let d = to - from;
     let rr = r * r;
@@ -1860,7 +1896,8 @@ impl Effect {
             }
             // 10001430 / 10002130: the limit read now (MsGetDamageLimit), the attacker's sounds following it
             // (10003fe0, kind 0); the timeline task (100013b0), the parts task (100013f0); the fog limit kept.
-            Overdrive::SpiralCut => {
+            // 0447 (10004b30) the same way.
+            Overdrive::SpiralCut | Overdrive::SpiralCutWater => {
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
                 od.limit = api.damage_limit(t.id as u8, first) != 0;
                 t.frame.sounds.push(SoundSeq {
@@ -2017,10 +2054,17 @@ impl Effect {
                 if od.layout.kind == Overdrive::BlitzAce {
                     self.blitz_end(t, &mut od, h);
                 }
-                let lit = matches!(od.layout.kind, Overdrive::DragonFang | Overdrive::SpiralCut);
+                let lit = matches!(
+                    od.layout.kind,
+                    Overdrive::DragonFang | Overdrive::SpiralCut | Overdrive::SpiralCutWater
+                );
                 let own_end = matches!(
                     od.layout.kind,
-                    Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain | Overdrive::BlitzAce
+                    Overdrive::SpiralCut
+                        | Overdrive::SpiralCutWater
+                        | Overdrive::SliceDice
+                        | Overdrive::EnergyRain
+                        | Overdrive::BlitzAce
                 );
                 if od.layout.kind == Overdrive::EnergyRain {
                     // 100014a0: the attacker let go; the beams' shapes given back (10004830).
@@ -2482,7 +2526,15 @@ impl Effect {
         // Spiral Cut's and Slice & Dice's parts tasks (100013f0, 10001380) have no pause test.
         let paused = h.api.as_deref().is_some_and(|a| a.effect_pause());
         if paused
-            && !matches!(kind, Some(Overdrive::SpiralCut | Overdrive::SliceDice | Overdrive::EnergyRain))
+            && !matches!(
+                kind,
+                Some(
+                    Overdrive::SpiralCut
+                        | Overdrive::SpiralCutWater
+                        | Overdrive::SliceDice
+                        | Overdrive::EnergyRain
+                )
+            )
         {
             return TaskEnd::Keep;
         }
@@ -3073,6 +3125,10 @@ impl Effect {
             Handler::SpiralLeap => self.spiral_leap(t, od, h),
             Handler::LeapStep => self.spiral_leap_step(t, od, h),
             Handler::SpiralStrike => self.spiral_strike(t, od, h),
+            Handler::SwimOut => self.swim_out(t, od, h),
+            Handler::SwimStep => Self::swim_step(t, od, h),
+            Handler::SwimStrike => self.swim_strike(t, od, h),
+            Handler::SwimBack => Self::swim_back(od),
             Handler::RainRise => self.rain_rise(t, od, h),
             Handler::RainRun => self.rain_run(t, od),
             Handler::RainJump => self.rain_jump(t, od, h),

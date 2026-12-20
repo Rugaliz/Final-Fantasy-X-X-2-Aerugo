@@ -1813,7 +1813,7 @@ impl FieldView {
             }
             // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
             // enemy standing, or the command `AERUGO_BATTLE_COMMANDS` names for the character
-            // (`<slot>:<command>[:<target slot>]` separated by commas, all hexadecimal).
+            // (`<slot>:<command>[+<technique>][:<target slot>]` separated by commas, all hexadecimal).
             if self.scripted.is_some()
                 && let Some(slot) = waiting
                 && self.battle_keys.as_ref().is_none_or(|k| k.over(self.battle_waited))
@@ -1826,14 +1826,19 @@ impl FieldView {
                 let target = roster.iter().find(|c| c.slot >= 0x14 && c.hp > 0);
                 let forced = std::env::var("AERUGO_BATTLE_COMMANDS").ok().and_then(|t| {
                     t.split(',').find_map(|entry| {
-                        let mut v = entry.split(':').map(|x| u16::from_str_radix(x.trim(), 16));
-                        (v.next()?.ok()? == u16::from(slot)).then_some(())?;
-                        Some((v.next()?.ok()?, v.next().and_then(Result::ok)))
+                        let number = |x: &str| u16::from_str_radix(x.trim(), 16).ok();
+                        let mut v = entry.split(':');
+                        (number(v.next()?)? == u16::from(slot)).then_some(())?;
+                        let (command, technique) = v.next()?.split_once('+').map_or_else(
+                            || entry.split(':').nth(1).and_then(number).map(|c| (c, 0xff)),
+                            |(c, t)| number(c).zip(number(t)),
+                        )?;
+                        Some(([command, technique], v.next().and_then(number)))
                     })
                 });
                 if let (Some((id, on)), Some(t)) = (forced, target) {
-                    log::info!("scripted run: {slot:#04x} uses the command {id:#x}");
-                    pick = Some(([id, 0xff], String::new()));
+                    log::info!("scripted run: {slot:#04x} uses the command {id:x?}");
+                    pick = Some((id, String::new()));
                     chosen = Some(on.unwrap_or(t.slot as u16));
                 } else if let (Some(e), Some(t)) = (command, target) {
                     log::info!("scripted run: {:#04x} uses {} on {:#04x}", slot, e.name, t.slot);
