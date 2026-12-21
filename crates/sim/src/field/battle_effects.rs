@@ -622,6 +622,12 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
         }
     }
+    /// 0x98 chr_set_shade_a (82b900 → 82b990): the body's transparency (+0x354) to `to` over `frames`.
+    fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::move_value(&mut body.chr, crate::chr::TRANSPARENCY, to, frames);
+        }
+    }
     fn set_cloth_wind(&mut self, handle: u32, wind: Option<[f32; 3]>) {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
         let c = &mut body.chr;

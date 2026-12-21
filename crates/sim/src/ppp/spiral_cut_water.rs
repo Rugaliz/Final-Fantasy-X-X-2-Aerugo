@@ -92,4 +92,15 @@ mod tests {
             assert!(o.kind.handler(f).is_some(), "{f:#x}");
         }
     }
+
+    /// Slice & Dice under water (448): 391's handlers on its own four timeline functions.
+    #[test]
+    fn slice_and_dice_under_water_has_its_timeline() {
+        let Some((o, _, l)) = layout(448) else { panic!("no layout") };
+        assert_eq!(o.kind, Overdrive::SliceDice);
+        assert_eq!((o.script, l.oef2), (0x1000_9174, 0x1000_9ff0));
+        for f in [0x1000_4e80, 0x1000_6440, 0x1000_7100, 0x1000_74b0] {
+            assert!(o.kind.handler(f).is_some(), "{f:#x}");
+        }
+    }
 }

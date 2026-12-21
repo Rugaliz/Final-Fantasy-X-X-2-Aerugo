@@ -303,6 +303,11 @@ impl Overdrive {
             (Overdrive::SliceDice, 0x1000_2a20) => SliceStart,
             (Overdrive::SliceDice, 0x1000_3990) => SliceRun,
             (Overdrive::SliceDice, 0x1000_31a0) => AfterImageOff,
+            // 0448 (under water): the same four steps.
+            (Overdrive::SliceDice, 0x1000_4e80) => AfterImageOn,
+            (Overdrive::SliceDice, 0x1000_6440) => SliceStart,
+            (Overdrive::SliceDice, 0x1000_7100) => SliceRun,
+            (Overdrive::SliceDice, 0x1000_74b0) => AfterImageOff,
             (Overdrive::EnergyRain, 0x1000_1e10) => AfterImageOn,
             (Overdrive::EnergyRain, 0x1000_1e50) => RainRise,
             (Overdrive::EnergyRain, 0x1000_3c30) => RainRun,
@@ -456,6 +461,24 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_b1f0, table: 0x1000_a280, work: 0x1006_c0a0, work_size: 0x4_0000 },
+        ),
+        // Slice & Dice under water (448): 391's code on its own addresses, with the differences of
+        // [`SLICE_WATER`].
+        448 => (
+            OverdriveLayout { kind: Overdrive::SliceDice, script: 0x1000_9174, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_9ff0, table: 0x1000_9328, work: 0x1007_3a70, work_size: 0x4_0000 },
         ),
         565 | 691 | 693 | 695 | 697 | 644 | 692 | 694 | 696 | 698 => {
             let f = super::reels::reel_file(magic)?;
@@ -1414,6 +1437,57 @@ pub struct Bounce {
     pub roll: f32,
 }
 
+/// What a Slice & Dice file keeps where (391 on land, 448 under water): the battles with a path of their own
+/// and the bodies whose id gives one, their ends (land: x, z pairs; under water: x, y, z points 0x10 apart),
+/// the motion lists of the run, of the slash (by side, then by the turn's way: toward lower, toward higher) and
+/// of the own path's slash (lower, higher), the slash's sounds, its part record and its scale's two constants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SliceFile {
+    pub water: bool,
+    pub battles: u32,
+    pub by_ids: u32,
+    pub battle_ends: [u32; 2],
+    pub id_ends: [u32; 2],
+    pub run_motions: u32,
+    pub slash_motions: [u32; 4],
+    pub path_motions: [u32; 2],
+    pub slash_sounds: u32,
+    pub slash_record: u32,
+    pub scale: [u32; 2],
+}
+
+/// 391.
+pub const SLICE_LAND: SliceFile = SliceFile {
+    water: false,
+    battles: 0x1000_a024,
+    by_ids: 0x1000_a268,
+    battle_ends: [0x1000_a098, 0x1000_a0a0],
+    id_ends: [0x1000_a1c0, 0x1000_a1c8],
+    run_motions: 0x1000_a6e0,
+    slash_motions: [0x1000_a200, 0x1000_a218, 0x1000_a05c, 0x1000_a074],
+    path_motions: [0x1000_a230, 0x1000_a6f4],
+    slash_sounds: 0x1000_a168,
+    slash_record: 1,
+    scale: [0x1000_9264, 0x1000_9254],
+};
+
+/// 448 (under water): its battles' path ends are points (first 10009250, second 100092f8, by the battle's index),
+/// by the target's id 100092e0 / 100092d0 (turned by that body's facing about its place); the slash's part is
+/// record 0.
+pub const SLICE_WATER: SliceFile = SliceFile {
+    water: true,
+    battles: 0x1000_91e8,
+    by_ids: 0x1000_92f0,
+    battle_ends: [0x1000_9250, 0x1000_92f8],
+    id_ends: [0x1000_92e0, 0x1000_92d0],
+    run_motions: 0x1000_9788,
+    slash_motions: [0x1000_9280, 0x1000_92a0, 0x1000_91f8, 0x1000_9218],
+    path_motions: [0x1000_92c0, 0x1000_979c],
+    slash_sounds: 0x1000_9238,
+    slash_record: 0,
+    scale: [0x1000_826c, 0x1000_825c],
+};
+
 /// Slice & Dice's runner (its block +0x280 of the driver's): the battle's own path (+0xba8: its index in the
 /// battles listed, −2 by the first target's id at +0xbac, −1 none), the circle it keeps inside (+0xbb0, radius
 /// +0xb88) and the alternation of the listed paths' ends (+0xbb4), the state (+0xba4), the runs made and to make
@@ -2011,7 +2085,10 @@ impl Effect {
                 t.frame.tasks.add(2, Job::OverdriveParts);
             }
             Overdrive::SliceDice => {
-                self.patch_programs(0x3420);
+                // (100074e0, the file under water, patches no programs.)
+                if !self.slice_file().water {
+                    self.patch_programs(0x3420);
+                }
                 self.slice_set_up(t, &mut od, api);
                 t.frame.tasks.add(1, Job::Timeline);
                 od.sprites = Some(super::timeline::SpritePool::new());
@@ -4715,26 +4792,41 @@ impl Effect {
                 i += 1;
             }
         };
+        let f = self.slice_file();
         let s = &mut od.slice;
         *s = Slice::default();
-        s.battle = find(self, 0x1000_a024, label);
-        let mut radius = 100.0;
-        if s.battle == -1 && label != 0x0205_0000 {
-            if find(self, 0x1000_a08c, label) != -1 {
-                radius = 50.0;
+        s.battle = find(self, f.battles, label);
+        if f.water {
+            // 10004cc0: a path by the first target's id when the battle has none; the circle never kept.
+            if s.battle == -1 {
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                let by = find(self, f.by_ids, api.chr_id(first));
+                if by != -1 {
+                    s.battle = -2;
+                    s.by_id = by;
+                }
             }
-            let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
-            let by = find(self, 0x1000_a268, api.chr_id(first));
-            if by != -1 {
-                s.battle = -2;
-                s.by_id = by;
-            }
-            s.keep_in = true;
-        }
-        s.radius = radius;
-        let c = api.battle_centre();
-        if xz_dist(c, od.place) > s.radius {
+            s.radius = 100.0;
             s.keep_in = false;
+        } else {
+            let mut radius = 100.0;
+            if s.battle == -1 && label != 0x0205_0000 {
+                if find(self, 0x1000_a08c, label) != -1 {
+                    radius = 50.0;
+                }
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                let by = find(self, f.by_ids, api.chr_id(first));
+                if by != -1 {
+                    s.battle = -2;
+                    s.by_id = by;
+                }
+                s.keep_in = true;
+            }
+            s.radius = radius;
+            let c = api.battle_centre();
+            if xz_dist(c, od.place) > s.radius {
+                s.keep_in = false;
+            }
         }
         s.alternate = 0;
         for &slot in &t.frame.targets.slots {
@@ -4794,7 +4886,13 @@ impl Effect {
                 let at =
                     h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(t.frame.targets.attacker_handle));
                 let to = if od.slice.state == 1 { od.slice.near } else { od.slice.dest };
-                let d = xz_dist([at[0], at[1], at[2], 1.0], to);
+                // (Under water, 10007100: the distance takes the height too.)
+                let d = if self.slice_file().water {
+                    let (dx, dy, dz) = (at[0] - to[0], at[1] - to[1], at[2] - to[2]);
+                    ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32
+                } else {
+                    xz_dist([at[0], at[1], at[2], 1.0], to)
+                };
                 if 30.0 <= d && !done {
                 } else {
                     if od.slice.state == 1 {
@@ -4862,20 +4960,30 @@ impl Effect {
             od.slice.turn_to = od.slice.aim;
             od.slice.turn = 6;
             od.slice.alternate = 1;
-            Self::slice_motions(t, od, 0x1000_a6e0);
+            Self::slice_motions(t, od, self.slice_file().run_motions);
         }
+        let water = self.slice_file().water;
         let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
         let here = [at[0], at[1], at[2], 1.0];
         let s = &mut od.slice;
-        let n = ((xz_dist(here, s.dest) / 3.5) as i32).min(300);
+        // (Under water, 100061b0: the distance takes the height too, and the step is made each frame.)
+        let dist = if water {
+            let (dx, dy, dz) = (here[0] - s.dest[0], here[1] - s.dest[1], here[2] - s.dest[2]);
+            ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32
+        } else {
+            xz_dist(here, s.dest)
+        };
+        let n = ((dist / 3.5) as i32).min(300);
         s.total = n + 1;
         s.frames = n + 1;
         s.near = s.point;
         s.from = here;
         s.to = s.near;
         s.base = s.dest;
-        let d = turned_by(s.aim, [0.0, 0.0, -3.5, 1.0]);
-        s.step = [d[0], d[1], d[2], 1.0];
+        if !water {
+            let d = turned_by(s.aim, [0.0, 0.0, -3.5, 1.0]);
+            s.step = [d[0], d[1], d[2], 1.0];
+        }
     }
 
     /// A run's frame (10002ab0): while frames are left the attacker steps on (x and z), unless that leaves the
@@ -4887,6 +4995,22 @@ impl Effect {
         }
         let Some(api) = h.api.as_deref_mut() else { return false };
         let at = api.chr_position(t.frame.targets.attacker_handle);
+        if self.slice_file().water {
+            // 100064d0: toward the run's end, turned by its pitch (atan2 of the rise over the level distance)
+            // and its heading, 3.5 a frame (x, y and z; the circle is never kept under water).
+            let (dx, dy, dz) = (s.base[0] - at[0], s.base[1] - at[1], s.base[2] - at[2]);
+            let level = ((dz * dz + dx * dx) as f64).sqrt();
+            let pitch = (f64::from(dy)).atan2(level) as f32;
+            let heading = turned((f64::from(dz)).atan2(f64::from(dx)) as f32);
+            let m = crate::chr::elements::rot_y(
+                &crate::chr::elements::rot_x(&crate::chr::elements::IDENTITY, pitch),
+                heading,
+            );
+            let d = crate::chr::elements::apply4(&m, [0.0, 0.0, -3.5, 1.0]);
+            api.set_place(t.frame.targets.attacker, [at[0] + d[0], at[1] + d[1], at[2] + d[2], 1.0]);
+            s.frames -= 1;
+            return false;
+        }
         let p = [s.step[0] + at[0], at[1], s.step[2] + at[2], 1.0];
         let blocked = s.keep_in && s.radius - 2.0 <= xz_dist(api.battle_centre(), p);
         if !blocked {
@@ -4905,16 +5029,12 @@ impl Effect {
         self.slice_path(t, od, h);
         let a = od.slice.facing;
         let b = unwrap_near(a, od.slice.aim);
-        let list = match (side, b < a) {
-            (false, true) => 0x1000_a200,
-            (false, false) => 0x1000_a218,
-            (true, true) => 0x1000_a05c,
-            (true, false) => 0x1000_a074,
-        };
+        let f = self.slice_file();
+        let list = f.slash_motions[usize::from(side) * 2 + usize::from(b >= a)];
         Self::slice_motions(t, od, list);
         let mut dummy = super::Part::default();
         let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.2)) as f32;
-        let scale = (r + self.file_f32(0x1000_9264)) * self.file_f32(0x1000_9254);
+        let scale = (r + self.file_f32(f.scale[0])) * self.file_f32(f.scale[1]);
         let i = (od.slice.run - 1).max(0) as usize;
         let ti = od.slice.order.get(i).copied().unwrap_or(0);
         // An empty list reads its end mark (0xff): the slash lands on nothing.
@@ -4928,14 +5048,14 @@ impl Effect {
             od.slice.side,
             od.slice.aim
         );
-        let mut p = self.start_sdk_part(h, 1, scale, 0, Some(Callback::TargetHits));
+        let mut p = self.start_sdk_part(h, f.slash_record, scale, 0, Some(Callback::TargetHits));
         p.delay = 3;
         let Some(api) = h.api.as_deref_mut() else { return };
         p.offset = api.chr_point(handle, 0x10);
         p.offset[3] = 1.0;
         p.turn[1] = od.slice.facing;
         p.value = u32::from(slot);
-        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_a168, ..SoundSeq::default() });
+        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: f.slash_sounds, ..SoundSeq::default() });
         p.sounds = Some(t.frame.sounds.len() - 1);
         t.frame.parts.push(p);
         let k = t.frame.parts.len() - 1;
@@ -4957,7 +5077,8 @@ impl Effect {
         self.slice_path(t, od, h);
         let a = od.slice.facing;
         let b = unwrap_near(a, od.slice.aim);
-        Self::slice_motions(t, od, if b < a { 0x1000_a230 } else { 0x1000_a6f4 });
+        let lists = self.slice_file().path_motions;
+        Self::slice_motions(t, od, if b < a { lists[0] } else { lists[1] });
         let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(t.frame.targets.attacker_handle));
         let s = &mut od.slice;
         s.from = [at[0], at[1], at[2], 1.0];
@@ -4991,7 +5112,11 @@ impl Effect {
             }
         }
         if left < 0x14 {
-            self.slice_dust(t, od, h);
+            if self.slice_file().water {
+                self.slice_dust_water(t, od, h);
+            } else {
+                self.slice_dust(t, od, h);
+            }
         }
         left <= 0
     }
@@ -5144,15 +5269,20 @@ impl Effect {
     fn slice_own_path(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let Some(api) = h.api.as_deref_mut() else { return };
         let handle0 = t.frame.targets.handle(0);
+        let f = self.slice_file();
+        if f.water {
+            self.slice_own_path_water(t, od, h);
+            return;
+        }
         let ends: [f32; 4] = if od.slice.battle == -2 {
-            let at = 0x1000_a1c0 + od.slice.by_id as u32 * 0x10;
+            let at = f.id_ends[0] + od.slice.by_id as u32 * 0x10;
             let f = turned(api.chr_facing(handle0));
             let tp = api.chr_position(handle0);
             let a = turned_by(f, [self.file_f32(at), 0.0, self.file_f32(at + 4), 1.0]);
             let b = turned_by(f, [self.file_f32(at + 8), 0.0, self.file_f32(at + 0xc), 1.0]);
             [tp[0] + a[0], tp[2] + a[2], tp[0] + b[0], tp[2] + b[2]]
         } else {
-            let at = 0x1000_a098 + od.slice.battle as u32 * 0x10;
+            let at = f.battle_ends[0] + od.slice.battle as u32 * 0x10;
             std::array::from_fn(|k| self.file_f32(at + 4 * k as u32))
         };
         let s = &od.slice;
@@ -5169,6 +5299,92 @@ impl Effect {
         s.facing = facing;
         s.aim = aim;
         s.side = a2 < aim;
+    }
+
+    /// The Slice & Dice file's table.
+    pub(super) fn slice_file(&self) -> &'static SliceFile {
+        if self.magic == 448 { &SLICE_WATER } else { &SLICE_LAND }
+    }
+
+    /// The battle's own path under water (10005230): its two ends as points (the battle's from 10009250 and
+    /// 100092f8; by the target's id from 100092e0 and 100092d0, each made w 1 in the file, turned by the first
+    /// target's facing and added to its place), the run's end the first or (alternating, odd runs) the second,
+    /// the point beside the middle of the two (its height too), the aim toward the end, the side by the first
+    /// target's aim.
+    fn slice_own_path_water(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let f = self.slice_file();
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let handle0 = t.frame.targets.handle(0);
+        let point = |e: &Effect, at: u32| [e.file_f32(at), e.file_f32(at + 4), e.file_f32(at + 8)];
+        let (first, second) = if od.slice.battle == -2 {
+            let k = od.slice.by_id as u32 * 0x10;
+            let facing = turned(api.chr_facing(handle0));
+            let tp = api.chr_position(handle0);
+            let mut end = |at: u32| {
+                self.space.set_u32(at + 0xc, 1.0f32.to_bits());
+                let p = point(self, at);
+                let d = turned_by(facing, [p[0], p[1], p[2], 1.0]);
+                [tp[0] + d[0], tp[1] + d[1], tp[2] + d[2]]
+            };
+            let a = end(f.id_ends[0] + k);
+            let b = end(f.id_ends[1] + k);
+            (a, b)
+        } else {
+            let k = od.slice.battle as u32 * 0x10;
+            (point(self, f.battle_ends[0] + k), point(self, f.battle_ends[1] + k))
+        };
+        let s = &od.slice;
+        let end = if s.alternate == 0 || s.run & 1 != 0 { first } else { second };
+        let base = s.base;
+        let aim = turned(((end[2] - base[2]) as f64).atan2((end[0] - base[0]) as f64) as f32);
+        let middle = std::array::from_fn::<f32, 3, _>(|c| (second[c] - first[c]) * 0.5 + first[c]);
+        let facing = turned(api.chr_facing(t.frame.targets.attacker_handle));
+        let tp = api.chr_position(handle0);
+        let a2 = unwrap_near(aim, turned(((tp[2] - base[2]) as f64).atan2((tp[0] - base[0]) as f64) as f32));
+        let s = &mut od.slice;
+        s.point = [middle[0], middle[1], middle[2], 1.0];
+        s.dest = [end[0], end[1], end[2], 1.0];
+        s.facing = facing;
+        s.aim = aim;
+        s.side = a2 < aim;
+    }
+
+    /// The dust under water (10006700): one sprite of the shape at the particle environment's second list
+    /// (+0xc) at the attacker's place (x and z scattered within ±5), sinking (−(0.2 + 0.5·VU)) and slowing
+    /// upward by 0.02 a frame, a random turn, size (1 ± 0.2)·0.02, living 24 frames and fading out over them.
+    fn slice_dust_water(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let shape = self.space.u32(self.env.lists[1] + 0xc);
+        let Some(api) = h.api.as_deref() else { return };
+        let at = api.chr_position(t.frame.targets.attacker_handle);
+        let Some(mut pool) = od.sprites.take() else { return };
+        if let Some(i) = pool.take() {
+            let mut dummy = super::Part::default();
+            let v = self.run_part(h, false, &mut dummy, |r, _| {
+                let x = r.vu_sym(5.0) as f32;
+                let z = r.vu_sym(5.0) as f32;
+                let vx = r.vu_sym(0.25) as f32;
+                let vy = -((r.vu_sym(0.5) as f32) + 0.2);
+                let vz = r.vu_sym(0.25) as f32;
+                let a = r.vu_sym(std::f32::consts::PI) as f32;
+                let sc = ((r.vu_sym(0.2) as f32) + 1.0) * 0.02;
+                [x, z, vx, vy, vz, a, sc]
+            });
+            let s = &mut pool.sprites[i];
+            s.shape = shape;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.animating = true;
+            s.position = [at[0] + v[0], at[1], at[2] + v[1], 1.0];
+            s.velocity = [v[2], v[3], v[4]];
+            s.angle = v[5];
+            s.acceleration = [0.0, -0.02, 0.0];
+            s.damping = 1.0;
+            s.life = 0x18;
+            s.fade_frames = 0x18;
+            s.colour_to[3] = 0;
+            s.scale = v[6];
+        }
+        od.sprites = Some(pool);
     }
 
     /// An overdrive's own work in the start entry: Energy Rain's path (10004100).
