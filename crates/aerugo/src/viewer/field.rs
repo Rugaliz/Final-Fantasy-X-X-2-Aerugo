@@ -2550,7 +2550,12 @@ impl FieldView {
         // (A hidden body only for the effects' draws that name it: a specular slot, a copy.)
         let named = |a: &&crate::snapshot::BodySnapshot| {
             geometry.vfx.iter().any(|m| {
-                m.specular.as_deref().map(|s| s.body).or(m.body_copy.map(|c| c.body)) == Some(a.worker)
+                m.specular
+                    .as_deref()
+                    .map(|s| s.body)
+                    .or(m.body_copy.map(|c| c.body))
+                    .or(m.ps2_light.as_deref().map(|p| p.body))
+                    == Some(a.worker)
             })
         };
         let hidden = bodies.hidden.iter().filter(named).map(|a| (a, true));

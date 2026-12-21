@@ -4299,17 +4299,7 @@ pub fn run(
         }
         // 89 (803c00 opu_mdc): a copy of the body's PS2 mesh of the effect's own (0 made, 1 freed, 2 / 6 drawn); 4 the
         // body's texture records and palettes put back, 5 its textures loaded again (the PS2 models').
-        0x89 if matches!(word & 0xf000, 0x4000 | 0x5000) => {
-            if word & 0xf000 == 0x4000 {
-                let handle = machine.chr(m.u8(obj + object::TARGET), api);
-                if let Some(a) = api.as_deref_mut() {
-                    a.set_texture_base(handle, false, -1, -1);
-                    a.set_texture_base(handle, true, -1, -1);
-                    a.clut_copy(handle, false);
-                }
-            }
-            pc + 2
-        }
+        0x89 => return super::mdc::opu_mdc(machine, m, ctx, pc, word, api, hooks),
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {
@@ -4360,7 +4350,7 @@ pub(super) fn rt_m(mx: &Mat, a: [f32; 3], t: [f32; 3]) -> Mat {
 
 /// opus_rt_m_chara (8062c0) without turn or move: the body's scale (in a battle the record slot's) × its model
 /// size × f / 256000 on the diagonal (opus_local_get).
-fn chara_scale(a: &(dyn EffectApi + '_), handle: u32, slot: u8, f: f32, in_battle: bool) -> Mat {
+pub(super) fn chara_scale(a: &(dyn EffectApi + '_), handle: u32, slot: u8, f: f32, in_battle: bool) -> Mat {
     let s = a.chr_scale(handle, slot, in_battle);
     let k = (f64::from(a.data_scale(handle)) * f64::from(f) * 0.0010000000474974513 * 0.00390625) as f32;
     let mut out = [0.0; 16];

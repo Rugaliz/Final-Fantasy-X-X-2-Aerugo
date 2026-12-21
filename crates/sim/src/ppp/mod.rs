@@ -561,6 +561,24 @@ pub struct BodyCopyDraw {
     pub alpha: f32,
 }
 
+/// A body drawn lit by an effect's point lights (ET opcode 0x89 → 642750 → graphicPS2LightingSetupEffect 6e5c90:
+/// VFX draw event 3, drawn by hasDrawWithPS2Lighting 6e5a40): its meshes in the PS2Lighting pass with these eight
+/// values on its materials, the body hidden from the scene's own draw (63c390 0), and its MaterialColour alpha
+/// (63b810).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ps2LightDraw {
+    pub body: usize,
+    pub lv: crate::chr::elements::Mat,
+    pub lc: crate::chr::elements::Mat,
+    pub charlight: f32,
+    pub ffx_lv: crate::chr::elements::Mat,
+    pub ffx_lc: crate::chr::elements::Mat,
+    pub ffx_charlight: f32,
+    pub shade: [f32; 4],
+    pub ambient: [f32; 4],
+    pub alpha: f32,
+}
+
 /// A sprite a driver keeps and draws itself through the engine's shape entries (effect 688's rising sprites):
 /// one frame of a shape, the entry keyed by the sprite's index in its pool and the shape, drawn with the
 /// magic's own flag up.
@@ -730,6 +748,8 @@ pub enum RenderCall {
     Specular(Box<SpecularDraw>),
     /// A body's model drawn at this point of the effects' draws.
     BodyCopy(Box<BodyCopyDraw>),
+    /// A body drawn lit by the effect's point lights at this point of the effects' draws.
+    Ps2Light(Box<Ps2LightDraw>),
     Model(Box<ModelDraw>),
     Distort(Box<DistortDraw>),
     ShapeDistort(Box<ShapeDistortDraw>),

@@ -633,6 +633,32 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, on);
         outside_battle("chr_map_id");
     }
+    /// Ch_GetNbModel / Ch_ModelGetHide / each part's bone (its model record's first u16, 830500): the body's model
+    /// parts in order, each its bone and whether it is hidden; none for the special models (80f630: 0x10fb–0x10fd,
+    /// 0x1100), empty without a model.
+    fn model_parts(&self, handle: u32) -> Option<Vec<(u16, bool)>> {
+        let _ = handle;
+        outside_battle("model_parts");
+        Some(Vec::new())
+    }
+    /// The element matrix table's own entry (chr +0x328 + 0x88 + element × 0x160, what 830500 points at): as the
+    /// last batch left it, its translation as kept (not × 1000).
+    fn element_raw(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
+        let _ = (handle, element);
+        outside_battle("element_raw");
+        None
+    }
+    /// Ch_DrawCalcShade (82eaf0): the body's shade (its colour × the shade value, by the shade ID: DAT c496ea on).
+    fn calc_shade(&self, handle: u32) -> [f32; 3] {
+        let _ = handle;
+        outside_battle("calc_shade");
+        [0.0; 3]
+    }
+    /// Ch_SetHideBattle (82b260): a body's battle-hide bit (+0x180 bit 4).
+    fn set_hide_battle(&mut self, handle: u32, hide: bool) {
+        let _ = (handle, hide);
+        outside_battle("set_hide_battle");
+    }
     /// 82eb60(handle, on): a body's +0x194 bit 13.
     fn chr_bit13(&mut self, handle: u32, on: bool) {
         let _ = (handle, on);

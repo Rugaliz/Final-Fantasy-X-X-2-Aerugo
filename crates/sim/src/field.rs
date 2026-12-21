@@ -1047,6 +1047,7 @@ impl FieldState {
             relations: self.model_relations.get(&model).cloned().unwrap_or_default(),
             effect: self.model_effects.get(&model).cloned().flatten(),
             parts: self.model_parts.get(&model).copied().unwrap_or(0),
+            part_bones: self.model_part_bones.get(&model).cloned().unwrap_or_default(),
             optpos: self.model_optpos.get(&model).cloned().flatten(),
         }
     }
@@ -1381,6 +1382,8 @@ pub struct FieldState {
     /// Models' PS2 bones and parts (from their `.chr` data).
     /// The models' part counts (header +6).
     pub model_parts: std::collections::HashMap<u16, usize>,
+    /// Each model part's bone (its part record's first u16).
+    pub model_part_bones: std::collections::HashMap<u16, Vec<u16>>,
     pub model_rigs: std::collections::HashMap<u16, Option<std::sync::Arc<ChrRig>>>,
     /// Collision radii of models by id (None: no character data).
     pub model_radii: std::collections::HashMap<u16, Option<f32>>,
@@ -2066,6 +2069,7 @@ impl FieldState {
         self.model_rigs.insert(m, chr.as_deref().and_then(chr_rig).map(std::sync::Arc::new));
         self.model_joints.insert(m, chr.as_deref().and_then(chr_joints).unwrap_or(0));
         self.model_parts.insert(m, chr.as_deref().and_then(chr_parts).unwrap_or(0));
+        self.model_part_bones.insert(m, chr.as_deref().and_then(chr_part_bones).unwrap_or_default());
         self.model_effects.insert(m, chr.as_deref().and_then(chr_effect).map(std::sync::Arc::new));
         // A model's cloth is the same in every scene: read (and its remaster segments mapped) once a run.
         type ClothCache =
@@ -2706,6 +2710,15 @@ pub fn chr_rig(d: &[u8]) -> Option<ChrRig> {
 pub fn chr_parts(d: &[u8]) -> Option<usize> {
     let model = d.get(0x10..0x14).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))? as usize;
     d.get(model + 6..model + 8).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
+}
+
+/// Each model part's bone: the first u16 of its 0x28-byte record (the model block's part list at +0x10).
+pub fn chr_part_bones(d: &[u8]) -> Option<Vec<u16>> {
+    let u32_at = |at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u16_at = |at: usize| d.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let model = u32_at(0x10)? as usize;
+    let list = model + u32_at(model + 0x10)? as usize;
+    (0..usize::from(u16_at(model + 6)?)).map(|k| u16_at(list + k * 0x28)).collect()
 }
 
 pub fn chr_joints(d: &[u8]) -> Option<usize> {
@@ -6392,6 +6405,7 @@ impl FieldState {
                 flash: None,
                 specular: None,
                 body_copy: None,
+                ps2_light: None,
                 situation: None,
                 segments: vec![seg.clone()],
                 dim: false,

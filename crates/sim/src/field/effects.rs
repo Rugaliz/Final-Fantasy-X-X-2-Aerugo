@@ -174,6 +174,10 @@ impl ShapeEntries {
                 }
                 return;
             }
+            RenderCall::Ps2Light(d) => {
+                vfx.push(crate::ppp::vfx::ps2_light((**d).clone()));
+                return;
+            }
             RenderCall::BodyCopy(d) => {
                 let copy = crate::ppp::vfx::BodyCopy { body: d.body, alpha: d.alpha };
                 vfx.push(copy.mesh(d.thing, d.matrix));

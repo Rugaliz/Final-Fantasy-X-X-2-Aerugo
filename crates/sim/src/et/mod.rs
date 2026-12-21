@@ -9,6 +9,7 @@
 pub mod broken_screen;
 pub mod draw;
 pub mod encount;
+pub mod mdc;
 pub mod eternal;
 pub mod ops;
 pub mod pieces;
@@ -287,6 +288,8 @@ pub struct Machine {
     pub motion_blur: Option<i16>,
     /// DAT 012f20a4: the bodies in pieces (three at most).
     pub broken: [Option<Box<pieces::Broken>>; 3],
+    /// ET opcode 0x89's copies of bodies' model parts (OEF2 kind 4 slots).
+    pub mdc: Vec<mdc::Copy>,
     /// The screen fades and the radial blur the objects asked for this frame; the draw kinds met with no port.
     pub fades: Vec<([f32; 4], u32)>,
     /// The screen flashes asked for this frame, and whether by its finals.
@@ -317,6 +320,7 @@ impl Default for Machine {
             chrs: vec![0; 0xf0],
             latch: 0,
             broken: [None, None, None],
+            mdc: Vec::new(),
             view: IDENTITY,
             screen: IDENTITY,
             part_masks: vec![0; 0x100],
@@ -829,8 +833,12 @@ impl Machine {
                     }
                     let next = if word & 0x100 == 0 {
                         ops::run(self, m, ctx, pc, word as u8, &mut api, hooks)
-                    } else if !hooks.own_ops() {
-                        // 80d59a: no table: the remaster skips the call ("Virtuos: skipping overlay function ptr
+                    } else if !hooks.own_ops() || {
+                        // 80d56x: the instance table (header +0x50)'s own opcode array (+0x7c).
+                        let table = m.u32(ctx + frame::HEADER + 0x50);
+                        table == 0 || m.u32(table + 0x7c) == 0
+                    } {
+                        // 80d59a: no array: the remaster skips the call ("Virtuos: skipping overlay function ptr
                         // call") and the thread stays on the word this frame.
                         // The yield byte stays 0, so the wait below gains 0xff: 255 frames before it tries again.
                         log::trace!("ET: opcode word {word:#06x} with no instance table: skipped");

@@ -202,6 +202,7 @@ impl Flash {
             flash: Some(self),
             specular: None,
             body_copy: None,
+        ps2_light: None,
             situation: None,
             segments: Vec::new(),
             dim: false,
@@ -257,6 +258,11 @@ impl Specular {
     }
 }
 
+/// A body's PS2Lighting slot at this place among the frame's unsorted effects (6e5c90 → 656940 kind 3).
+pub fn ps2_light(d: crate::ppp::Ps2LightDraw) -> Mesh {
+    Mesh { ps2_light: Some(Box::new(d)), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
+}
+
 /// The bodies of draw situation `n` at this place among the frame's unsorted effects (6564a0).
 pub fn situation(n: u8) -> Mesh {
     Mesh { situation: Some(n), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
@@ -299,6 +305,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments: vec![segment],
         dim: false,
@@ -340,6 +347,8 @@ pub struct Mesh {
     pub specular: Option<Box<Specular>>,
     /// Not a mesh: a body's model drawn here at the mesh's world (VFX draw event 5).
     pub body_copy: Option<BodyCopy>,
+    /// Not a mesh: a body drawn here in the PS2Lighting pass (VFX draw event 3).
+    pub ps2_light: Option<Box<crate::ppp::Ps2LightDraw>>,
     /// Not a mesh: the bodies of this draw situation drawn here (VFX draw event 0).
     pub situation: Option<u8>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
@@ -1020,6 +1029,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments: Vec::new(),
         dim,
@@ -1398,6 +1408,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             flash: None,
             specular: None,
             body_copy: None,
+        ps2_light: None,
             situation: None,
             dim,
             z_correction,
@@ -1545,6 +1556,7 @@ pub fn shape_field(
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments: vec![seg],
         dim,
@@ -1584,6 +1596,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments,
         dim: false,
@@ -2002,6 +2015,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments: vec![seg],
         dim: false,
@@ -2027,6 +2041,7 @@ pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        ps2_light: None,
         situation: None,
         segments: vec![Segment {
             positions: d.positions.clone(),

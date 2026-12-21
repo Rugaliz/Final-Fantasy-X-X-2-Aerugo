@@ -1349,8 +1349,14 @@ impl FieldRenderer {
         // the slots' passes, by the place of each slot's event among the effects.
         let specular_slots: Vec<(usize, &aerugo_sim::ppp::vfx::Specular)> =
             objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.specular.as_deref()?))).collect();
+        // The effects' PS2Lighting slots (VFX draw event 3, hasDrawWithPS2Lighting 6e5a40): their bodies' meshes in
+        // PS2Lighting with the slot's eight values, by the place of each slot's event; the body hidden from the
+        // scene's own draw (6e5c90: graphicCharacterInstanceSetVisible 0).
+        let ps2_slots: Vec<(usize, &aerugo_sim::ppp::Ps2LightDraw)> =
+            objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.ps2_light.as_deref()?))).collect();
         let mut body_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
         for a in actors {
+            let ps2_lit = ps2_slots.iter().any(|(_, d)| Some(d.body) == a.body);
             let mut body_situation: [Vec<GameOp>; 2] = Default::default();
             if !self.model(vfs, renderer, a.path) {
                 continue;
@@ -1616,7 +1622,55 @@ impl FieldRenderer {
                             .or_default()
                             .extend(slot_draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
-                    if a.only_effects {
+                    for &(at, d) in ps2_slots.iter().filter(|(_, d)| Some(d.body) == a.body) {
+                        const PASS: &str = "PS2Lighting";
+                        body_ops.entry(at).or_default();
+                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                            .is_some_and(|c| {
+                                self.programs.has_pass(vfs, &c, PASS, 3, 0)
+                                    || self.programs.has_pass(vfs, &c, PASS, 0, 0)
+                            });
+                        if !has {
+                            continue;
+                        }
+                        let floats = |v: &[f32]| Some(Value::Floats(v.to_vec()));
+                        let slot_values = |name: &str| {
+                            match name {
+                                "LvMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.lv))),
+                                "LcMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.lc))),
+                                "charlight" => floats(&[d.charlight]),
+                                "ffxLvMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.ffx_lv))),
+                                "ffxLcMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.ffx_lc))),
+                                "ffxcharlight" => floats(&[d.ffx_charlight]),
+                                "ffxshade" => floats(&d.shade),
+                                "ambientlt" => floats(&d.ambient),
+                                // (63b810: the instance's MaterialColour alpha.)
+                                "MaterialColour" => floats(&[1.0, 1.0, 1.0, d.alpha]),
+                                _ => None,
+                            }
+                            .or_else(|| values(name))
+                        };
+                        let slot_draws = segment_draws(
+                            vfs,
+                            renderer,
+                            &mut self.programs,
+                            model,
+                            mesh,
+                            seg,
+                            PASS,
+                            3,
+                            &slot_values,
+                            anisotropy,
+                            viewport,
+                            &overrides,
+                            &mut missing,
+                        );
+                        body_ops
+                            .entry(at)
+                            .or_default()
+                            .extend(slot_draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
+                    }
+                    if a.only_effects || ps2_lit {
                         continue;
                     }
                     let draws = segment_draws(

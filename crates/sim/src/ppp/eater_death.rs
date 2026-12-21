@@ -115,14 +115,14 @@ impl Effect {
         w.left -= 1;
         let point = |e: &Effect, k: i32, c: usize| e.space.f32(w.from.wrapping_add((0xc * k + 4 * c as i32) as u32));
         if w.left == 0 {
-            for c in 0..3 {
-                out[c] = point(self, w.n - 1, c);
+            for (c, o) in out.iter_mut().enumerate().take(3) {
+                *o = point(self, w.n - 1, c);
             }
             return false;
         }
         w.along += w.step;
-        for c in 0..3 {
-            out[c] = path_point_by(|k| point(self, k, c), w.n, w.along);
+        for (c, o) in out.iter_mut().enumerate().take(3) {
+            *o = path_point_by(|k| point(self, k, c), w.n, w.along);
         }
         true
     }

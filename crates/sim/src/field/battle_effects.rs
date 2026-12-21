@@ -65,6 +65,19 @@ impl BattleEngine<'_> {
     fn cam_ref(&self) -> &crate::event_camera::CamMem {
         if self.battle_holds_cam { &self.b.cam } else { &self.st.cam }
     }
+    /// Ch_DrawCalcShade (82eaf0): the body's colour × its shade value (DAT c496ea, a debug toggle, on: × the shade
+    /// ID's too).
+    fn drawn_shade_rgb(&self, handle: u32) -> Option<[f32; 3]> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let c = &body.chr;
+        let d = |at: u32| f64::from(c.f32(at));
+        let f = (d(0x36c) * d(0x360)) as f32 as f64;
+        Some([
+            (d(0xbc) * f * d(0x330)) as f32,
+            (d(0x33c) * f * d(0xc0)) as f32,
+            (f * d(0x348) * d(0xc4)) as f32,
+        ])
+    }
 }
 
 impl std::fmt::Debug for BattleEngine<'_> {
@@ -568,6 +581,26 @@ impl EffectApi for BattleEngine<'_> {
             body.chr.set_u8(0x180, held & !1);
         }
         held & 1 != 0
+    }
+    fn model_parts(&self, handle: u32) -> Option<Vec<(u16, bool)>> {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return Some(Vec::new()) };
+        if matches!(body.model, 0x10fb..=0x10fd | 0x1100) {
+            return None;
+        }
+        let d = &body.data;
+        Some(
+            (0..d.parts)
+                .map(|k| {
+                    let bone = d.part_bones.get(k).copied().unwrap_or(0);
+                    (bone, body.part_hidden.get(k).copied().unwrap_or(false))
+                })
+                .collect(),
+        )
+    }
+    fn set_hide_battle(&mut self, handle: u32, hide: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_BATTLE);
+        }
     }
     fn chr_map_id(&mut self, handle: u32, on: i32) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
@@ -1161,17 +1194,33 @@ impl EffectApi for BattleEngine<'_> {
         }
         true
     }
+    fn element_raw(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        body.frame.as_ref()?.elems.get(element as usize).copied()
+    }
+    fn calc_shade(&self, handle: u32) -> [f32; 3] {
+        self.drawn_shade_rgb(handle).unwrap_or([0.0; 3])
+    }
+    fn light_dir(&self, i: i32) -> [f32; 4] {
+        // (The character engine's one light set, the field's and the battle's: only lights 0–2 have a direction.)
+        match i {
+            0..=2 => self.st.lights.0[i as usize].dir,
+            _ => [0.0; 4],
+        }
+    }
+    fn light_colour(&self, i: i32) -> [f32; 4] {
+        match i {
+            0..=3 => {
+                let l = &self.st.lights.0[i as usize];
+                [l.color[0], l.color[1], l.color[2], l.color_w]
+            }
+            _ => [0.0; 4],
+        }
+    }
     fn drawn_shade(&self, handle: u32) -> Option<([f32; 3], f32)> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
-        let c = &body.chr;
-        let d = |at: u32| f64::from(c.f32(at));
-        // DAT c496ea (a debug toggle, on): the shade ID counts.
-        let f = (d(0x36c) * d(0x360)) as f32 as f64;
-        let rgb = [
-            (d(0xbc) * f * d(0x330)) as f32,
-            (d(0x33c) * f * d(0xc0)) as f32,
-            (f * d(0x348) * d(0xc4)) as f32,
-        ];
+        let rgb = self.drawn_shade_rgb(handle)?;
+        let d = |at: u32| f64::from(body.chr.f32(at));
         let part = body.part_alpha.first().copied().flatten()?;
         Some((rgb, (f64::from(part) * d(0x354)) as f32))
     }

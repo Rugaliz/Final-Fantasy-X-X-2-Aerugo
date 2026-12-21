@@ -343,7 +343,13 @@ impl VfxRenderer {
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
             // A specular slot's event or a body's copy: its body's draws (made with the characters' draws).
-            if let Some(body) = mesh.specular.as_deref().map(|s| s.body).or(mesh.body_copy.map(|c| c.body)) {
+            if let Some(body) = mesh
+                .specular
+                .as_deref()
+                .map(|s| s.body)
+                .or(mesh.body_copy.map(|c| c.body))
+                .or(mesh.ps2_light.as_deref().map(|p| p.body))
+            {
                 match bodies.remove(&i) {
                     Some(ops) => out.effects.extend(ops),
                     None => {

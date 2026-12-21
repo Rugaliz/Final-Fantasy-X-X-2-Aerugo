@@ -26,8 +26,10 @@ pub struct ModelData {
     pub relations: Vec<Arc<Relation>>,
     /// The model's own ET data (the block's +0x124), none without one.
     pub effect: Option<Arc<Vec<u8>>>,
-    /// The model's part count (its header +6: the parts Ch_ModelSetAlpha addresses).
+    /// The model's part count (its header +6: the parts Ch_ModelSetAlpha addresses) and each part's bone (its part
+    /// record's first u16: what 830500 reads through the character's part table +0x1bc).
     pub parts: usize,
+    pub part_bones: Vec<u16>,
     /// The model's option points (Ch_OptposGetElement: each key's element and offset).
     pub optpos: Option<Arc<crate::field::OptPos>>,
 }
