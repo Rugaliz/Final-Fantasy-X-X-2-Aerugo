@@ -93,6 +93,18 @@ mod tests {
         }
     }
 
+    /// Energy Rain under water (449): its six timeline functions (the rise, the swim up, the air, the flash, the
+    /// beams, the finale).
+    #[test]
+    fn energy_rain_under_water_has_its_timeline() {
+        let Some((o, _, l)) = layout(449) else { panic!("no layout") };
+        assert_eq!(o.kind, Overdrive::EnergyRain);
+        assert_eq!((o.script, l.oef2), (0x1000_a928, 0x1000_be00));
+        for f in [0x1000_5660, 0x1000_5850, 0x1000_5cf0, 0x1000_6060, 0x1000_6670, 0x1000_7150] {
+            assert!(o.kind.handler(f).is_some(), "{f:#x}");
+        }
+    }
+
     /// Slice & Dice under water (448): 391's handlers on its own four timeline functions.
     #[test]
     fn slice_and_dice_under_water_has_its_timeline() {

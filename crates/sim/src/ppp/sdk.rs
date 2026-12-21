@@ -700,6 +700,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("fixed_body");
         Default::default()
     }
+    /// 0x854 (794db0): the slot's record is not to be pushed (+0x41e or +0xdce set).
+    fn unpushable(&self, slot: u8) -> bool {
+        outside_battle("unpushable");
+        Default::default()
+    }
     /// 0x840 MsChrSEfoot: the slot's footstep sounds (+0x40f).
     fn set_footsteps(&mut self, slot: u8, on: u8) {
         outside_battle("set_footsteps");

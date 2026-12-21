@@ -622,6 +622,12 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
         }
     }
+    /// A motion sequence's code −3: the body's next blend (as the field's).
+    fn chr_motion_repeat(&mut self, handle: u32, n: i32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_next_blend(n);
+        }
+    }
     /// 0x98 chr_set_shade_a (82b900 → 82b990): the body's transparency (+0x354) to `to` over `frames`.
     fn chr_transparency(&mut self, handle: u32, to: f32, frames: i32) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
@@ -987,6 +993,13 @@ impl EffectApi for BattleEngine<'_> {
     fn fixed_body(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0x41f) != 0
+    }
+    fn unpushable(&self, slot: u8) -> bool {
+        let s = usize::from(slot);
+        s < r::FULL_SLOTS && {
+            let rec = self.b.records.get(s);
+            rec.u8_at(0x41e) != 0 || rec.u8_at(0xdce) != 0
+        }
     }
     fn set_footsteps(&mut self, slot: u8, on: u8) {
         let s = usize::from(slot);

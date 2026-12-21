@@ -177,6 +177,8 @@ pub enum Handler {
     RainRun,
     RainJump,
     RainAir,
+    /// 0449's (under water) 10005850: the swim up toward the air point.
+    RainSwim,
     RainFlash,
     RainBeams,
     RainFinale,
@@ -322,6 +324,13 @@ impl Overdrive {
             (Overdrive::EnergyRain, 0x1000_2530) => RainFlash,
             (Overdrive::EnergyRain, 0x1000_2950) => RainBeams,
             (Overdrive::EnergyRain, 0x1000_3400) => RainFinale,
+            // 0449 (under water).
+            (Overdrive::EnergyRain, 0x1000_5660) => RainRise,
+            (Overdrive::EnergyRain, 0x1000_5850) => RainSwim,
+            (Overdrive::EnergyRain, 0x1000_5cf0) => RainAir,
+            (Overdrive::EnergyRain, 0x1000_6060) => RainFlash,
+            (Overdrive::EnergyRain, 0x1000_6670) => RainBeams,
+            (Overdrive::EnergyRain, 0x1000_7150) => RainFinale,
             (Overdrive::FlintSparks, 0x1000_1410) => SparkParts,
             (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
@@ -563,6 +572,23 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_c940, table: 0x1000_a028, work: 0x100d_6a90, work_size: 0x4_0000 },
+        ),
+        // Energy Rain under water (449): 392's code with its own steps and values ([`Effect::rain_water`]).
+        449 => (
+            OverdriveLayout { kind: Overdrive::EnergyRain, script: 0x1000_a928, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_be00, table: 0x1000_a1b8, work: 0x100d_ad20, work_size: 0x4_0000 },
         ),
         397 => (
             OverdriveLayout {
@@ -1463,6 +1489,10 @@ pub struct Bounce {
     pub spin: f32,
     pub pitch: f32,
     pub roll: f32,
+    /// Under water (10007150): the push toward the targets' centre (1.2 a frame at first, +0x5004) and what it
+    /// loses each frame (+0x5014: the push over −frames).
+    pub push: [f32; 3],
+    pub slow: [f32; 3],
 }
 
 /// What a Slice & Dice file keeps where (391 on land, 448 under water): the battles with a path of their own
@@ -2097,6 +2127,19 @@ impl Effect {
             | Overdrive::Balls
             | Overdrive::Charge
             | Overdrive::Breath => {}
+            Overdrive::EnergyRain if self.rain_water() => {
+                // 10007930 / 10005500: no programs patched; the attacker's place and facing kept, the limit read,
+                // no turn toward a target; the timeline and the parts tasks.
+                let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                let at = api.chr_position(t.frame.targets.attacker_handle);
+                let place = [at[0], at[1], at[2], 1.0];
+                let aim = turned(api.chr_facing(t.frame.targets.attacker_handle));
+                od.rain = Rain { aim, place, held: place, ..Rain::default() };
+                od.limit = api.damage_limit(t.id as u8, first) != 0;
+                od.after_image = u32::MAX;
+                t.frame.tasks.add(1, Job::Timeline);
+                t.frame.tasks.add(2, Job::OverdriveParts);
+            }
             Overdrive::EnergyRain => {
                 self.patch_programs(0x3520);
                 let first = t.frame.targets.slots.first().copied().unwrap_or(0xff);
@@ -2172,8 +2215,11 @@ impl Effect {
                         | Overdrive::BlitzAce
                 );
                 if od.layout.kind == Overdrive::EnergyRain {
-                    // 100014a0: the attacker let go; the beams' shapes given back (10004830).
-                    if let Some(api) = h.api.as_deref_mut() {
+                    // 100014a0: the attacker let go; the beams' shapes given back (10004830). (Under water,
+                    // 100055e0, the parts task lets it go: 10005450.)
+                    if !self.rain_water()
+                        && let Some(api) = h.api.as_deref_mut()
+                    {
                         api.hold_body(t.frame.targets.attacker, false);
                     }
                     od.rain.held_matrix = None;
@@ -2658,6 +2704,13 @@ impl Effect {
             // (Each frame until the effect is let go, as the files' parts tasks do.)
             if kind == Some(Overdrive::BlitzAce) {
                 self.blitz_parts_end(t, h);
+            }
+            // Energy Rain under water's (10005450): the attacker's place back and let go.
+            if kind == Some(Overdrive::EnergyRain)
+                && self.rain_water()
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                api.hold_body(t.frame.targets.attacker, false);
             }
             if let Some(api) = h.api.as_deref_mut() {
                 api.effect_done(t.id);
@@ -3256,6 +3309,7 @@ impl Effect {
             }
             Handler::RainBeams => self.rain_beams(t, od, h),
             Handler::RainFinale => self.rain_finale(t, od, h),
+            Handler::RainSwim => self.rain_swim(t, od, h),
             Handler::SparkParts => {
                 // Record 2 twice, scale 1000_62b4, on option point 2's element; their origins (3000, 100, ±650).
                 let scale = self.space.f32(0x1000_62b4);
@@ -5421,7 +5475,8 @@ impl Effect {
     /// An overdrive's own work in the start entry: Energy Rain's path (10004100).
     pub(super) fn overdrive_start(&mut self, t: &mut Toolkit, h: &mut Host) {
         let Some(mut od) = t.overdrive.take() else { return };
-        if od.layout.kind == Overdrive::EnergyRain {
+        // (Under water, 100050a0: no path.)
+        if od.layout.kind == Overdrive::EnergyRain && !self.rain_water() {
             self.rain_path(t, &mut od, h);
         }
         t.overdrive = Some(od);
@@ -5535,11 +5590,17 @@ impl Effect {
     /// Energy Rain's rise (10001e50): part 7 (scale 0.15) at the attacker 0.5 up, turned to the aim; the attacker
     /// held by the effect (0x348) at its place (+0xd10, turned by the aim).
     fn rain_rise(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let water = self.rain_water();
         let scale = self.file_f32(0x1000_9374);
-        let mut p = self.start_sdk_part(h, 7, scale, 0, None::<Callback>);
+        // (Under water, 10005660: part 8, 2 up, with its sounds 1000a9a4.)
+        let mut p = self.start_sdk_part(h, if water { 8 } else { 7 }, scale, 0, None::<Callback>);
         p.offset = od.rain.place;
-        p.offset[1] -= 0.5;
+        p.offset[1] -= if water { 2.0 } else { 0.5 };
         p.turn[1] = od.rain.aim;
+        if water {
+            t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_a9a4, ..SoundSeq::default() });
+            p.sounds = Some(t.frame.sounds.len() - 1);
+        }
         t.frame.parts.push(p);
         let k = t.frame.parts.len() - 1;
         t.frame.list_part(k);
@@ -5618,14 +5679,16 @@ impl Effect {
     /// (10002120: part 4 (scale 0.09) on the weapon's element 0, turned to the aim, its sounds 1000a7c8; the light
     /// from 1.0 to 0.5 over 50); at the end the held place is the air point and the timeline on.
     fn rain_air(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let water = self.rain_water();
         let r = &mut od.rain;
         if r.air.0 > 0 {
             r.air.0 -= 1;
         }
         let k = r.air.0 as f32 / r.air.1 as f32;
-        let w = [1.01, 1.5, 1.0];
+        // (Under water, 10005cf0: from the attacker's place, the curve (0.99, 1.1, 0.8), the charge at 50 left.)
+        let (w, from) = if water { ([0.99, 1.1, 0.8], r.place) } else { ([1.01, 1.5, 1.0], r.jump_to) };
         for c in 0..3 {
-            r.held[c] = curve(k, r.jump_to[c], r.air_to[c], w);
+            r.held[c] = curve(k, from[c], r.air_to[c], w);
         }
         let b = unwrap_near(r.held_turn, r.air_turn);
         r.held_turn = wrap(r.held_turn * k + (1.0 - k) * b);
@@ -5635,14 +5698,14 @@ impl Effect {
             r.held_matrix = Some(m);
         }
         let left = r.air.0;
-        if left == 10 {
+        if left == if water { 0x32 } else { 10 } {
             let scale = self.file_f32(0x1000_936c);
             let mut p = self.start_sdk_part(h, 4, scale, 0, None::<Callback>);
             p.turn[1] = od.rain.aim;
             p.each_frame = Some(Callback::WeaponPoint);
             t.frame.sounds.push(SoundSeq {
                 file: self.layout.oef2,
-                events: 0x1000_a7c8,
+                events: if water { 0x1000_a910 } else { 0x1000_a7c8 },
                 ..SoundSeq::default()
             });
             p.sounds = Some(t.frame.sounds.len() - 1);
@@ -5676,12 +5739,16 @@ impl Effect {
             r.air_turn,
         );
         let mut beams = Vec::with_capacity(16);
+        let water = self.rain_water();
         for _ in 0..16 {
             let mut dummy = super::Part::default();
+            // (Under water, 10006670: a height ±20 first.)
+            let rise =
+                if water { self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(20.0)) as f32 } else { 0.0 };
             let along = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(50.0)) as f32;
             let spin = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(std::f32::consts::PI)) as f32;
             let m = mul(&flat, &rot_y(&IDENTITY, spin));
-            let o = apply4(&m, [0.0, 0.0, along, 1.0]);
+            let o = apply4(&m, [0.0, rise, along, 1.0]);
             let end = [r.centre[0] + o[0], r.centre[1] + o[1], r.centre[2] + o[2], 1.0];
             let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
             let mut mid = [start[0] + dx * 0.1, start[1] + dy * 0.1, start[2] + dz * 0.1, 1.0];
@@ -5716,6 +5783,7 @@ impl Effect {
     pub(super) fn rain_beams_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
         let turn = od.rain.air_turn;
+        let water = self.rain_water();
         for n in 0..od.rain.beams.len() {
             let b = &mut od.rain.beams[n];
             if b.frames < 1 {
@@ -5729,11 +5797,16 @@ impl Effect {
             if b.frames == 0 {
                 let mut dummy = super::Part::default();
                 let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.5)) as f32;
-                let scale = (r + self.file_f32(0x1000_9384)) * self.file_f32(0x1000_937c);
-                let mut p = self.start_sdk_part(h, 1, scale, 0, None::<Callback>);
+                // (Under water, 10006110: part 2 at the end itself; its trail then drifts on along the last step
+                // and fades over 16 frames: the trail's drawing is not ported.)
+                let (one, k) = if water { (0x1000_9388, 0x1000_9378) } else { (0x1000_9384, 0x1000_937c) };
+                let scale = (r + self.file_f32(one)) * self.file_f32(k);
+                let mut p = self.start_sdk_part(h, if water { 2 } else { 1 }, scale, 0, None::<Callback>);
                 p.turn[1] = turn;
                 p.offset = end;
-                p.offset[1] -= 0.5;
+                if !water {
+                    p.offset[1] -= 0.5;
+                }
                 t.frame.parts.push(p);
                 let k = t.frame.parts.len() - 1;
                 t.frame.list_part(k);
@@ -5749,8 +5822,15 @@ impl Effect {
     /// place) while it bounces up and tumbles (10003180), its hits landing as it is let go; the light from 0.5
     /// (red 0.6) to 1.0 over 30 after 50; the after-image off.
     fn rain_finale(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
-        let (record, events) = if od.limit { (3, 0x1000_a760) } else { (10, 0x1000_a748) };
-        let scale = self.file_f32(0x1000_937c);
+        let water = self.rain_water();
+        // (Under water, 10007150: parts 0 / 9, sounds 1000a8e8 / 1000a8d0, the scale [10009378].)
+        let (record, events) = match (water, od.limit) {
+            (false, true) => (3, 0x1000_a760),
+            (false, false) => (10, 0x1000_a748),
+            (true, true) => (0, 0x1000_a8e8),
+            (true, false) => (9, 0x1000_a8d0),
+        };
+        let scale = self.file_f32(if water { 0x1000_9378 } else { 0x1000_937c });
         let mut p = self.start_sdk_part(h, record, scale, 0, None::<Callback>);
         p.turn[1] = od.rain.air_turn;
         p.offset = od.rain.centre;
@@ -5783,7 +5863,13 @@ impl Effect {
         let s = od.shakes.len() - 1;
         t.frame.tasks.add(1, Job::Shake(s));
         od.rain.bounces.clear();
+        if water {
+            self.rain_pushes(t, od, h);
+        }
         for (i, &slot) in t.frame.targets.slots.clone().iter().enumerate() {
+            if water {
+                break;
+            }
             let Some(api) = h.api.as_deref_mut() else { return };
             api.hold_body(slot, true);
             let frames = h.crt.rand() % 6 + 0x2d;
@@ -5830,9 +5916,138 @@ impl Effect {
         od.after_image = u32::MAX;
     }
 
+    /// The file is Energy Rain under water (0449).
+    pub(super) fn rain_water(&self) -> bool {
+        self.magic == 449
+    }
+
+    /// Energy Rain's swim up (10005850, under water): the air point 10 up and 30 on along the aim from the
+    /// attacker's place, 60 frames; the targets' centre (10001770: their places' mean); the pitch and turn from
+    /// the air point toward it; the weapon's after-image on (0x9bc).
+    fn rain_swim(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let r = &mut od.rain;
+        let d = turned_by(r.aim, [0.0, -10.0, 30.0, 1.0]);
+        r.air_to = [r.place[0] + d[0], r.place[1] + d[1], r.place[2] + d[2], 1.0];
+        r.air = (0x3c, 0x3c);
+        let Some(api) = h.api.as_deref() else { return };
+        let n = t.frame.targets.slots.len();
+        let mut sum = [0.0f32; 3];
+        for i in 0..n as i32 {
+            let p = api.chr_position(t.frame.targets.handle(i));
+            sum = [p[0] + sum[0], p[1] + sum[1], p[2] + sum[2]];
+        }
+        let n = n as f32;
+        r.centre = [sum[0] / n, sum[1] / n, sum[2] / n, 1.0];
+        let (dx, dy, dz) = (r.centre[0] - r.air_to[0], r.centre[1] - r.air_to[1], r.centre[2] - r.air_to[2]);
+        let level = ((dz * dz + dx * dx) as f64).sqrt();
+        r.pitch = (f64::from(dy)).atan2(level) as f32;
+        r.air_turn = turned((dz as f64).atan2(dx as f64) as f32);
+        if let Some(m) = h.et.as_deref_mut() {
+            od.after_image = m.weapon_afterimage(t.frame.targets.attacker_handle);
+        }
+    }
+
+    /// The finale's targets under water (10007150): each held by the effect for 45 + rand() % 6 frames (4 for one
+    /// the battle keeps from being pushed, 0x854) while it is pushed toward the targets' centre (1.2 a frame along
+    /// its pitch and turn there, slowing to nothing) and tumbles as on land.
+    fn rain_pushes(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
+        let centre = od.rain.centre;
+        for (i, &slot) in t.frame.targets.slots.clone().iter().enumerate() {
+            let Some(api) = h.api.as_deref_mut() else { return };
+            api.hold_body(slot, true);
+            let frames = h.crt.rand() % 6 + 0x2d;
+            let Some(api) = h.api.as_deref_mut() else { return };
+            let free = !api.unpushable(slot);
+            let handle = api.chr_handle(slot);
+            let base = api.chr_root(handle).unwrap_or(IDENTITY);
+            let mut b = Bounce { slot, frames, total: frames, free, base, start_y: base[13], ..Bounce::default() };
+            if free {
+                let (dx, dy, dz) = (centre[0] - base[12], centre[1] - base[13], centre[2] - base[14]);
+                let level = ((dz * dz + dx * dx) as f64).sqrt();
+                let pitch = (f64::from(dy)).atan2(level) as f32;
+                let turn = turned((dz as f64).atan2(dx as f64) as f32);
+                let v = apply4(&rot_y(&rot_x(&IDENTITY, pitch), turn), [0.0, 0.0, 1.2, 1.0]);
+                let n = frames as f32 * -1.0;
+                b.push = [v[0], v[1], v[2]];
+                b.slow = [v[0] / n, v[1] / n, v[2] / n];
+                b.spin = if h.crt.rand() & 1 == 0 { 6.283_185_5 } else { -6.283_185_5 };
+                let mut dummy = super::Part::default();
+                b.pitch = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.314_159_3)) as f32;
+                b.roll = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(1.570_796_4)) as f32;
+                let Some(api) = h.api.as_deref() else { return };
+                let reach = if !t.frame.targets.actor && slot < 0x20 {
+                    api.reach(slot)
+                } else {
+                    log::error!(
+                        "GAP: effect {}: target {i}'s model block height (0x4c) is not read",
+                        self.magic
+                    );
+                    0.0
+                };
+                let height = api.chr_model_height(handle) * api.chr_scale(handle, 0xff, false)[1];
+                b.tumbles = !(13.0 < reach || 26.0 < height);
+            } else {
+                b.frames = 4;
+            }
+            od.rain.bounces.push(b);
+        }
+    }
+
+    /// The targets' push (10006eb0, kind 1, under water): each pushed target's push slows and moves its matrix
+    /// (all three axes), its tumble easing in; at its end the target let go (10001ac0) and placed where it was
+    /// pushed to (100016b0: a record's place, else its body's), and the attacker's hits on it land.
+    fn rain_push_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
+        for b in &mut od.rain.bounces {
+            if b.frames < 1 {
+                continue;
+            }
+            b.frames -= 1;
+            if b.free {
+                for c in 0..3 {
+                    b.push[c] += b.slow[c];
+                    b.base[12 + c] += b.push[c];
+                }
+                let k = 1.0 - b.frames as f32 / b.total as f32;
+                let turn = [wrap(b.spin * k), wrap(b.pitch * k), wrap(b.roll * k)];
+                let m = if b.tumbles {
+                    use crate::chr::elements::{IDENTITY, mul, rot_x, rot_y, rot_z};
+                    let rot = rot_y(&rot_x(&rot_z(&IDENTITY, turn[2]), turn[0]), turn[1]);
+                    let mut m = mul(&b.base, &rot);
+                    m[12..16].copy_from_slice(&b.base[12..16]);
+                    m
+                } else {
+                    b.base
+                };
+                if let Some(api) = h.api.as_deref_mut() {
+                    let handle = api.chr_handle(b.slot);
+                    move_held(api, handle, m);
+                }
+            }
+            if b.frames == 0
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                api.hold_body(b.slot, false);
+                let p = [b.base[12], b.base[13], b.base[14], 1.0];
+                if !t.frame.targets.actor && b.slot < 0x20 {
+                    api.set_place(b.slot, p);
+                } else {
+                    let handle = api.chr_handle(b.slot);
+                    api.place_chr(handle, [p[0], p[1], p[2]]);
+                }
+                api.set_damage_all(t.frame.targets.attacker, i32::from(b.slot), 0);
+            }
+        }
+        TaskEnd::Keep
+    }
+
     /// The targets' bounce (10003180, kind 1): each target's frames down (a free one rising by its velocity, its
     /// tumble easing in: the effect's own matrix); at its end let go (10004ce0) and the attacker's hits on it land.
     pub(super) fn rain_bounce_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        if self.rain_water() {
+            return self.rain_push_step(t, h);
+        }
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Keep };
         for b in &mut od.rain.bounces {
             if b.frames < 1 {
