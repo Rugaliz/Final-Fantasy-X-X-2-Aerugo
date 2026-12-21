@@ -49,6 +49,7 @@ pub mod throw;
 pub mod thwack;
 pub mod timeline;
 pub mod tros_end;
+pub mod eater_death;
 pub mod vfx;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).

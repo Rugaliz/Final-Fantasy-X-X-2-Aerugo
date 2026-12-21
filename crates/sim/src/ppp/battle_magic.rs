@@ -319,6 +319,10 @@ pub enum Job {
     /// 0303's camera and end.
     TrosCamera,
     TrosEnd,
+    /// 0253's mover, camera and end.
+    EaterMover,
+    EaterCamera,
+    EaterEnd,
     /// 0245's hits and end.
     SighEnd,
     /// 0250's and 0251's bodies pushed and thrown, their chips, their end.
@@ -929,10 +933,13 @@ impl Effect {
                 Job::ThwackThrown(n) => e.thwack_thrown(t, h, n),
                 Job::ThwackChips => e.thwack_chips(t, h),
                 Job::TrosCamera => e.tros_camera(t, h),
-                Job::SinkingEnd | Job::TrosEnd | Job::SighEnd | Job::ThwackEnd => {
+                Job::EaterMover => e.eater_mover(t, h),
+                Job::EaterCamera => e.eater_camera(t, h),
+                Job::SinkingEnd | Job::TrosEnd | Job::EaterEnd | Job::SighEnd | Job::ThwackEnd => {
                     let over = match task.job {
                         Job::SinkingEnd => e.sinking_end(t, h),
                         Job::TrosEnd => e.tros_end(t, h),
+                        Job::EaterEnd => e.eater_end(t, h),
                         Job::ThwackEnd => e.thwack_end(t, h),
                         _ => e.sigh_end(t, h),
                     };

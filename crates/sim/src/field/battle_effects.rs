@@ -315,6 +315,24 @@ impl EffectApi for BattleEngine<'_> {
             // MsBattleGetStatus: a battle runs while its effects do, so MsEffectCameraEnd(0) is not called here.
         }
     }
+    fn camera_get(&mut self, owner: u32, n: u32, kind: u32) -> u32 {
+        // 7877d0: effect camera n kept once taken (MsCameraGet); the effects' camera is the same one the field's
+        // effects keep.
+        if n >= 8 {
+            return 0;
+        }
+        if self.st.effects.camera == 0 {
+            let c = self.cam().camera_get(owner, n, kind);
+            self.st.effects.camera = c;
+        }
+        self.st.effects.camera
+    }
+    fn camera_move_stop(&mut self, handle: u32, side: u32) {
+        self.cam().move_stop(handle, side);
+    }
+    fn special_camera_pause(&mut self, v: u8) {
+        crate::battle::camera::special_camera_pause(self.b, v);
+    }
     fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
         self.cam().set_vec(handle, side, v);
     }
@@ -550,6 +568,11 @@ impl EffectApi for BattleEngine<'_> {
             body.chr.set_u8(0x180, held & !1);
         }
         held & 1 != 0
+    }
+    fn chr_map_id(&mut self, handle: u32, on: i32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_map_id(&mut body.chr, on);
+        }
     }
     fn chr_bit13(&mut self, handle: u32, on: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {

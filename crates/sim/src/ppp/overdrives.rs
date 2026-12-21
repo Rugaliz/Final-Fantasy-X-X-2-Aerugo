@@ -71,6 +71,8 @@ pub enum Overdrive {
     KilikaAfter,
     /// 0303 (cdsp0700, after the battle with Tros; [`super::tros_end`]).
     TrosEnd,
+    /// 0253 (mihn02_00, the Chocobo Eater's death; [`super::eater_death`]).
+    EaterDeath,
     /// 0245 Sigh and Toxic Cloud ([`super::sigh`]).
     Sigh,
     /// 0250 and 0251, the Chocobo Eater's Thwacks ([`super::thwack`]).
@@ -204,6 +206,8 @@ pub enum Handler {
     HueShift,
     /// 0303's.
     Tros(super::tros_end::TrosStep),
+    /// 0253's.
+    Eater(super::eater_death::EaterStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -230,6 +234,9 @@ impl Overdrive {
         }
         if self == Overdrive::TrosEnd {
             return super::tros_end::TrosStep::of(addr).map(Tros);
+        }
+        if self == Overdrive::EaterDeath {
+            return super::eater_death::EaterStep::of(addr).map(Eater);
         }
         if self == Overdrive::Reels {
             return super::reels::ReelStep::of(addr).map(Reel);
@@ -791,6 +798,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7e40, table: 0x1000_7168, work: 0x100b_1e40, work_size: 0x4_0000 },
         ),
+        253 => (
+            OverdriveLayout { kind: Overdrive::EaterDeath, script: 0x1000_8620, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8e20, table: 0x1000_80d0, work: 0x100c_a720, work_size: 0x4_0000 },
+        ),
         303 => (
             OverdriveLayout {
                 kind: Overdrive::TrosEnd,
@@ -1315,6 +1338,8 @@ pub struct OverdriveState {
     pub blender: Option<Box<super::echuilles::Blender>>,
     pub sinking: Option<Box<super::echuilles::Sinking>>,
     pub tros_end: Option<Box<super::tros_end::TrosEnd>>,
+    /// 0253.
+    pub eater: Option<Box<super::eater_death::EaterDeath>>,
     /// 0250 and 0251.
     pub thwack: Option<Box<super::thwack::Thwack>>,
     /// 0246, 0247 and 0248.
@@ -1692,6 +1717,7 @@ impl OverdriveState {
             blender: None,
             sinking: None,
             tros_end: None,
+            eater: None,
             thwack: None,
             geneaux: None,
             lunges: Vec::new(),
@@ -1861,6 +1887,7 @@ impl Effect {
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
             Overdrive::Blender => Some(Effect::blender_set_up as _),
             Overdrive::TrosEnd => Some(Effect::tros_end_set_up as _),
+            Overdrive::EaterDeath => Some(Effect::eater_death_set_up as _),
             Overdrive::Sigh => Some(Effect::sigh_set_up as _),
             Overdrive::Thwack => Some(Effect::thwack_set_up as _),
             Overdrive::Gnaw => Some(Effect::gnaw_set_up as _),
@@ -2107,6 +2134,7 @@ impl Effect {
             | Overdrive::EchuillesEnd
             | Overdrive::KilikaAfter
             | Overdrive::TrosEnd
+            | Overdrive::EaterDeath
             | Overdrive::Sigh
             | Overdrive::Blender
             | Overdrive::Thwack
@@ -3431,6 +3459,7 @@ impl Effect {
                 }
             }
             Handler::Tros(s) => self.tros_step(t, od, h, s),
+            Handler::Eater(s) => self.eater_step(t, od, h, s),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {
@@ -6093,9 +6122,12 @@ impl Effect {
 /// (0.5 − f) / 1.51 (or (f − 0.499999) / 1.51 past the middle; the first point's no pull), then the straight
 /// point at the fraction f.
 pub(super) fn path_point(points: &[[f32; 4]], c: usize, n: usize, t: f32) -> f32 {
+    path_point_by(|k| points[k as usize][c], n as i32, t)
+}
+
+/// [`path_point`] over a point reader (the file's words: a curve's points as the original reads them).
+pub(super) fn path_point_by(at: impl Fn(i32) -> f32, n: i32, t: f32) -> f32 {
     let i = t as i32;
-    let at = |k: i32| points[k as usize][c];
-    let n = n as i32;
     let mut p0 = at(i);
     let mut p1 = if i == n - 1 { p0 } else { at(i + 1) };
     let f = t - i as f32;

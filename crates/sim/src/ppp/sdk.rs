@@ -628,6 +628,11 @@ pub trait EffectApi: std::fmt::Debug {
         log::error!("GAP: 82ba30 (a body's hold bit) has no engine here");
         false
     }
+    /// 0x968 Ch_EnMapID(handle, on) (82aa70): the body follows the walk mesh, or not (the ground normal (0, −1, 0)).
+    fn chr_map_id(&mut self, handle: u32, on: i32) {
+        let _ = (handle, on);
+        outside_battle("chr_map_id");
+    }
     /// 82eb60(handle, on): a body's +0x194 bit 13.
     fn chr_bit13(&mut self, handle: u32, on: bool) {
         let _ = (handle, on);
