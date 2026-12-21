@@ -1453,6 +1453,27 @@ impl Ctx<'_, '_, '_> {
         self.set_f32(n + 0x8c, f);
     }
 
+    /// EgoChr's fade (100023f0 in 0257): a slot's shown again (0x4a0 MsSetMonVisible part 1) and its shade to
+    /// `to` over `frames` (0x874), else the body's effects shown (0x404) and its transparency so (0x98); to 0
+    /// the node hides it once the count (+0x58 = `frames`, flag 2) runs out.
+    pub fn chr_fade(&mut self, n: u32, to: f32, frames: i32) {
+        let flags = self.u16(n + 0x90);
+        let (slot, h) = (self.u32(n + 0x50) as u8, self.u32(n + 0x54));
+        if let Some(api) = self.h.api.as_deref_mut() {
+            if flags & 1 == 0 {
+                api.set_visible(slot, 1, 1);
+                api.shade(slot, to.to_bits() as i32, frames);
+            } else {
+                api.hide_effect(h, false);
+                api.chr_transparency(h, to, frames);
+            }
+        }
+        if to == 0.0 {
+            self.set_u32(n + 0x58, frames as u32);
+            self.set_u16(n + 0x90, flags | 2);
+        }
+    }
+
     /// EgoChr's end (100024b0): the gravity mode and the motion back (a slot's), the origin matrix off (flag
     /// 0x10), the scale and facing back; flag 0x800: the bind effect reset and the draw situation 0 (and the
     /// slot's weapons').

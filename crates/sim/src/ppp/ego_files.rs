@@ -819,6 +819,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if m == 295 {
             return job_0295(c, task, data);
         }
+        if m == 257 {
+            return job_0257(c, task, data);
+        }
         if m == 333 {
             return job_0333(c, task, data);
         }
@@ -1508,7 +1511,105 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    matches!(magic, 144 | 295 | 333)
+    matches!(magic, 144 | 257 | 295 | 333)
+}
+
+// 0257 (Geosgaeno's Death).
+
+mod m0257 {
+    pub const TGTS: u32 = 0x1032_0600;
+    pub const CHR: u32 = 0x1032_0b00;
+    /// The two bursts' place nodes (EgoVec: the attacker's centre, the second 10 lower), scales (EgoVec), matrices
+    /// (EgoStdMat) and parts; the sound.
+    pub const PLACES: [u32; 2] = [0x1032_0320, 0x1032_0378];
+    pub const SCALES: [u32; 2] = [0x1032_034c, 0x1032_03a4];
+    pub const MATS: [u32; 2] = [0x1032_0dc0, 0x1032_0f0c];
+    pub const PARTS: [u32; 2] = [0x1009_ffd0, 0x100a_00d0];
+    pub const SOUND: u32 = 0x1032_0d40;
+}
+
+/// 0257's job (10006690), a state machine (+0x18; +0x2c counts the frames since a state began):
+/// - 0: the targets (flags 1) and a character node for the attacker; then as 10: its effect motion 0x4a; at its
+///   centre (a slot's: MsGetChrCenterPos) part 0 (scale w 0.26) with the file's sound 0; its body's effect level's
+///   low two bits cleared;
+/// - 0x1e: past 169 frames the attacker fades to nothing over 10 (100023f0); then (0x3c) at its centre 10 lower
+///   part 1 (scale w 1.8);
+/// - 0x3d: past 199 frames the node let go (10006630), the character node's end, the task gone.
+fn job_0257(c: &mut Ctx, task: u32, o: u32) {
+    use m0257::*;
+    let f = c.eg.layout.file;
+    let frames = |c: &mut Ctx, n: u32| c.set_u32(o + 0x2c, n);
+    let tick = |c: &mut Ctx| {
+        let n = c.u32(o + 0x2c).wrapping_add(1);
+        c.set_u32(o + 0x2c, n);
+    };
+    // A burst: the place (the character's centre, `lower` further down), the scale, the matrix, the part.
+    let burst = |c: &mut Ctx, k: usize, lower: f32, w: f32, part: u32| {
+        c.node_init(PLACES[k], Class::Vec, f.roots[0]);
+        if c.u16(CHR + 0x90) & 1 == 0 {
+            let slot = c.u32(CHR + 0x50) as u8;
+            let p = c.centre_place(slot, 0.5);
+            c.set_vec(PLACES[k] + 0x1c, p);
+        }
+        let y = c.f32(PLACES[k] + 0x20) + lower;
+        c.set_f32(PLACES[k] + 0x20, y);
+        c.set_f32(PLACES[k] + 0x28, 1.0);
+        c.vec_init(SCALES[k], Class::Vec, f.roots[0], [1.0, 1.0, 1.0, w]);
+        c.std_mat_init(MATS[k], f.roots[0], f.parts_mat, PLACES[k], f.parts_angles, SCALES[k]);
+        c.set_u8(MATS[k] + 0x148, 1);
+        let group = c.eg.group;
+        c.part_init(PARTS[k], f.roots[1], MATS[k], group, f.env, part);
+    };
+    match c.u32(o + 0x18) {
+        state @ (0 | 10) => {
+            if state == 0 {
+                let id = c.u32(f.id);
+                c.tgts_init(TGTS, f.roots[0], id, 0, 1);
+                let attacker = c.u32(f.attacker);
+                c.chr_init(CHR, f.roots[0], attacker, 0);
+                c.set_u32(o + 0x18, 10);
+            }
+            let attacker = c.u32(f.attacker) as u8;
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.effect_motion(attacker, 0x4a);
+            }
+            burst(c, 0, 0.0, f32::from_bits(0x3e85_1eb8), 0);
+            let h = c.u32(CHR + 0x54);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                let level = api.chr_effect_level(h);
+                api.set_chr_effect_level(h, level & 0xffff_fffc);
+            }
+            c.se_init(SOUND, f.roots[0], MATS[0], f.parts_place, f.oef2, 0);
+            let fl = c.u32(SOUND + 0x2c) | 1;
+            c.set_u32(SOUND + 0x2c, fl);
+            c.set_u32(SOUND + 0x30, 0);
+            frames(c, 1);
+            c.set_u32(o + 0x18, 0x1e);
+        }
+        0x1e if (c.u32(o + 0x2c) as i32) > 0xa9 => {
+            c.chr_fade(CHR, 0.0, 10);
+            frames(c, 1);
+            c.set_u32(o + 0x18, 0x3c);
+        }
+        0x3c => {
+            burst(c, 1, 10.0, f32::from_bits(0x3fe6_6666), 1);
+            c.set_u32(o + 0x18, 0x3d);
+            frames(c, 1);
+        }
+        0x3d => {
+            if (c.u32(o + 0x2c) as i32) > 199 {
+                c.set_u32(o + 0x18, 10000);
+            }
+            tick(c);
+        }
+        10000 => {
+            c.unlink(CHR);
+            c.chr_end(CHR);
+            c.item_remove(task);
+            tick(c);
+        }
+        _ => tick(c),
+    }
 }
 
 // 0144.
