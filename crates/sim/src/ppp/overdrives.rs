@@ -239,6 +239,12 @@ impl Overdrive {
                 0x1000_14b0 => WindowArm,
                 0x1000_14f0 => WindowWait,
                 0x1000_15a0 => WindowEnd,
+                // 0450 (under water).
+                0x1000_5ad0 => AfterImageOn,
+                0x1000_5b10 => AfterImageOff,
+                0x1000_5560 => WindowArm,
+                0x1000_55a0 => WindowWait,
+                0x1000_5650 => WindowEnd,
                 _ => return super::blitz_ace::BlitzStep::of(addr).map(Blitz),
             });
         }
@@ -499,6 +505,28 @@ pub fn layout(
                 Layout { oef2: f.oef2, table: f.table, work: f.work, work_size: 0x4_0000 },
             )
         }
+        // Blitz Ace under water (450): 393's framework, its own choreography (blitz_ace.rs).
+        450 => (
+            OverdriveLayout {
+                kind: Overdrive::BlitzAce,
+                script: 0x1000_a2a0,
+                dim_scale: 0x1000_9348,
+                actor: None,
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_d850, table: 0x1000_a480, work: 0x100f_a040, work_size: 0x4_0000 },
+        ),
         393 => (
             OverdriveLayout {
                 kind: Overdrive::BlitzAce,
@@ -2626,12 +2654,14 @@ impl Effect {
         let none =
             self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.overdrive_callback(f, h, i, c, aim));
         t.frame = frame;
-        if none
-            && !sprites_left
-            && t.overdrive.as_ref().is_some_and(|od| od.ended)
-            && let Some(api) = h.api.as_deref_mut()
-        {
-            api.effect_done(t.id);
+        if none && !sprites_left && t.overdrive.as_ref().is_some_and(|od| od.ended) {
+            // (Each frame until the effect is let go, as the files' parts tasks do.)
+            if kind == Some(Overdrive::BlitzAce) {
+                self.blitz_parts_end(t, h);
+            }
+            if let Some(api) = h.api.as_deref_mut() {
+                api.effect_done(t.id);
+            }
         }
         TaskEnd::Keep
     }
@@ -4220,11 +4250,12 @@ impl Effect {
                 p.offset = [at[0], at[1], at[2], 1.0];
                 p.each_frame = None;
             }
-            Callback::CameraFrontFade => {
+            Callback::CameraFrontFade | Callback::CameraFrontFadeOut => {
                 Self::camera_front(f, h, i, 0.001);
+                let fade_in = c == Callback::CameraFrontFade;
                 let p = &mut f.parts[i];
                 let n = p.frames;
-                if n < 9 {
+                if fade_in && n < 9 {
                     p.part.colour = [((n * 0x1000) / 8) as u16; 4];
                 }
                 if 0x1b < n {

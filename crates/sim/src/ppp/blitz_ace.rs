@@ -134,6 +134,10 @@ pub enum BlitzStep {
     /// The tests (opcode 49): no partner (100024b0), the input failed (10002f70).
     NoPartner,
     InputFailed,
+    /// 0450's own: the tilt down (10006190), its frame (100063e0), upright again (10006490).
+    Tilt,
+    TiltFrame,
+    Upright,
 }
 
 impl BlitzStep {
@@ -163,12 +167,98 @@ impl BlitzStep {
             0x1000_3e40 => Return,
             0x1000_24b0 => NoPartner,
             0x1000_2f70 => InputFailed,
+            // 0450 (under water): 393's steps at its own addresses, and its own three.
+            0x1000_59a0 => Load,
+            0x1000_5b40 => Raise,
+            0x1000_5e00 => Aim,
+            0x1000_5fa0 => Burst,
+            0x1000_5a00 => Take,
+            0x1000_6ed0 => Catch,
+            0x1000_6ff0 => Flare,
+            0x1000_7040 => Release,
+            0x1000_7070 => FreeCamera,
+            0x1000_7100 => Kick,
+            0x1000_7980 => Flight,
+            0x1000_7c40 => Finish,
+            0x1000_65e0 => Juggle,
+            0x1000_6a70 => JuggleFrame,
+            0x1000_6c80 => JuggleEnd,
+            0x1000_7ca0 => Miss,
+            0x1000_7d50 => Return,
+            0x1000_6f90 => InputFailed,
+            0x1000_6190 => Tilt,
+            0x1000_63e0 => TiltFrame,
+            0x1000_6490 => Upright,
             _ => return None,
         })
     }
 }
 
+/// The under-water return's curves (10003520 on 1000a174's eight keys, 10003620 on 1000ab88's twelve angles): a
+/// key `x` along the table, each end of its span pulled toward the middle of its neighbours by its distance from
+/// the span's middle (over 1.51), then the two ends mixed by the fraction; the angles offset by π and taken the
+/// short way round, the result in a turn less π.
+fn table_curve(keys: &[f32], x: f32) -> f32 {
+    let n = keys.len() as i32;
+    let i = x as i32;
+    let key = |k: i32| keys.get(k.clamp(0, n - 1) as usize).copied().unwrap_or(0.0);
+    let mut a = key(i);
+    let mut b = if i == n - 1 { a } else { key(i + 1) };
+    let f = x - i as f32;
+    if f < 0.5 {
+        if i != 0 {
+            a += ((key(i - 1) + b) * 0.5 - a) / (1.51 / (0.5 - f));
+        }
+    } else {
+        let j = if i < n - 2 { i + 2 } else { n - 1 };
+        b += ((key(j) + a) * 0.5 - b) / (1.51 / (f - 0.499_999));
+    }
+    if f == 0.0 { a } else { (b - a) / (1.0 / f) + a }
+}
+
+fn table_angle(keys: &[f32], x: f32) -> f32 {
+    use std::f32::consts::PI;
+    const TAU: f32 = 6.283_185_5;
+    let n = keys.len() as i32;
+    let i = x as i32;
+    let key = |k: i32| keys.get(k.clamp(0, n - 1) as usize).copied().unwrap_or(0.0) + PI;
+    // `v` taken the short way from `from`.
+    let near = |from: f32, v: f32| {
+        if from > v {
+            if from - v > PI { v + TAU } else { v }
+        } else if v - from > PI {
+            v - TAU
+        } else {
+            v
+        }
+    };
+    let mut a = key(i);
+    let mut b = if i == n - 1 { a } else { near(a, key(i + 1)) };
+    let f = x - i as f32;
+    if f < 0.5 {
+        if i != 0 {
+            let c = near(a, key(i - 1));
+            a += ((c + b) * 0.5 - a) / (1.51 / (0.5 - f));
+        }
+    } else {
+        let j = if i < n - 2 { i + 2 } else { n - 1 };
+        let c = near(b, key(j));
+        b += ((c + a) * 0.5 - b) / (1.51 / (f - 0.499_999));
+    }
+    let mut r = if f == 0.0 { a } else { (b - a) / (1.0 / f) + a };
+    let turns = (r / TAU) as i32;
+    if turns > 0 {
+        r -= turns as f32 * TAU;
+    }
+    if r < 0.0 { r + PI } else { r - PI }
+}
+
 impl Effect {
+    /// The file is Blitz Ace under water (0450).
+    pub(super) fn blitz_water(&self) -> bool {
+        self.magic == 450
+    }
+
     fn blitz<'a>(&self, od: &'a mut OverdriveState) -> &'a mut Blitz {
         od.blitz.get_or_insert_with(Default::default)
     }
@@ -254,7 +344,9 @@ impl Effect {
     /// matrix (turns 0, facing, 0 at its place); the zoom ramp (10005d80(0)).
     pub(super) fn blitz_raise(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let (place, facing) = (od.place, od.facing);
-        let k = self.blitz_part(t, od, h, 10, 10, 0.015, 0, None);
+        // (Under water, 10005b40: part 2.)
+        let n = if self.blitz_water() { 2 } else { 10 };
+        let k = self.blitz_part(t, od, h, n, n as u32, 0.015, 0, None);
         t.frame.parts[k].offset = [place[0], place[1] - 0.5, place[2], 1.0];
         t.frame.parts[k].turn[1] = facing;
         let b = self.blitz(od);
@@ -282,6 +374,12 @@ impl Effect {
             0.0
         } + 35.0;
         let p = api.chr_position(handle);
+        if self.blitz_water() {
+            // 10005e00: at the target's own height; no parts.
+            let at = add([p[0], p[1], p[2], 1.0], turned(od.facing, [0.0, 0.0, height, 0.0]));
+            self.blitz(od).focus = at;
+            return;
+        }
         let at = add([p[0], od.place[1], p[2], 1.0], turned(od.facing, [0.0, 0.0, height, 0.0]));
         self.blitz(od).focus = at;
         let facing = od.facing;
@@ -404,9 +502,11 @@ impl Effect {
     /// the actor's weapon hidden (0x36c MsGetWeaponHandle / 0x404); partner 6's model part 1 hidden.
     pub(super) fn blitz_catch(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let place = od.place;
+        let water = self.blitz_water();
         let (ball, partner_body, partner) = {
             let b = self.blitz(od);
-            b.focus = [place[0], place[1] - 40.0, place[2], 1.0];
+            // (Under water, 10006ed0: at the actor's own height.)
+            b.focus = [place[0], place[1] - if water { 0.0 } else { 40.0 }, place[2], 1.0];
             (b.ball, b.partner_body, b.partner)
         };
         let attacker = t.frame.targets.attacker_handle;
@@ -418,9 +518,13 @@ impl Effect {
         }
         let k = self.blitz_part(t, od, h, 7, 7, 0.001, 0, None);
         let p = &mut t.frame.parts[k];
-        p.each_frame = Some(Callback::CameraFrontFade);
+        p.each_frame = Some(if water { Callback::CameraFrontFadeOut } else { Callback::CameraFrontFade });
         p.mode = 2;
         p.value = 6;
+        if water {
+            // (No weapon hidden, no partner.)
+            return;
+        }
         let attacker_slot = t.frame.targets.attacker;
         if let Some(api) = h.api.as_deref_mut() {
             let weapon = api.weapon_handle(attacker_slot, 0);
@@ -437,7 +541,8 @@ impl Effect {
     pub(super) fn blitz_flare(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let facing = od.facing;
         let ball = self.blitz(od).ball;
-        let k = self.blitz_part(t, od, h, 5, 5, 0.007, 0xd, None);
+        let frame = if self.blitz_water() { 0xc } else { 0xd };
+        let k = self.blitz_part(t, od, h, 5, 5, 0.007, frame, None);
         let p = &mut t.frame.parts[k];
         p.turn[0] = std::f32::consts::FRAC_PI_4;
         p.turn[1] = facing;
@@ -469,7 +574,8 @@ impl Effect {
             log::error!("GAP: Blitz Ace: the target's element 0x10 is not placed yet");
             return;
         };
-        let big = self.blitz_big_target(h, slot);
+        // (Under water, 10007100: always the element's own height.)
+        let big = self.blitz_water() || self.blitz_big_target(h, slot);
         let api = h.api.as_deref().expect("api");
         let to_y = if big { e[1] } else { api.chr_ground(target) - 0.5 };
         let to = [e[0], to_y, e[2], 1.0];
@@ -541,7 +647,8 @@ impl Effect {
         }
         self.blitz_free(t, od, h, 1);
         let (slot, _) = Self::blitz_target(t, h);
-        let block = if self.blitz_big_target(h, slot) { 3 } else { 4 };
+        // (Under water, 10007980: always part 3.)
+        let block = if self.blitz_water() || self.blitz_big_target(h, slot) { 3 } else { 4 };
         let (to, facing) = (self.blitz(od).kick_to, od.facing);
         let k = self.blitz_part(t, od, h, block, block as u32, 0.02, 0, Some(Callback::AllHits));
         t.frame.parts[k].offset = to;
@@ -619,8 +726,10 @@ impl Effect {
     pub(super) fn blitz_juggle(&mut self, od: &mut OverdriveState, h: &mut Host) {
         let place = od.place;
         let turn = wrap(od.facing + 2.356_194_5);
-        let from = add(place, turned(turn, [0.0, -17.0, 100.0, 0.0]));
-        let to = add(place, turned(turn, [0.0, -40.0, -10.0, 0.0]));
+        // (Under water, 100065e0: from 20 up, to 20 down.)
+        let (up, down) = if self.blitz_water() { (20.0, -20.0) } else { (-17.0, -40.0) };
+        let from = add(place, turned(turn, [0.0, up, 100.0, 0.0]));
+        let to = add(place, turned(turn, [0.0, down, -10.0, 0.0]));
         let ball = self.blitz(od).ball;
         let m = Self::held_matrix(h, ball, [0.0, turn, 0.0], place);
         let root = h.api.as_deref().and_then(|a| a.chr_root(ball));
@@ -662,19 +771,25 @@ impl Effect {
     /// 10003d90 (the input failed): the return starts where the held actor is, its height the actor's place less
     /// [1000939c] (100); the actor's pitch turned by [1000937c] (π); 20 frames.
     pub(super) fn blitz_miss(&mut self, od: &mut OverdriveState) {
+        // (Under water, 10007ca0: [1000939c] is 80, the turn [10009378], 60 frames.)
+        let water = self.blitz_water();
         let lower = self.space.f32(0x1000_939c);
-        let step = self.space.f32(0x1000_937c);
+        let step = self.space.f32(if water { 0x1000_9378 } else { 0x1000_937c });
         let y = od.place[1];
         let b = self.blitz(od);
         b.kick_from = b.focus;
         b.kick_from[1] = y - lower;
         b.actor_turn[0] = wrap(b.actor_turn[0] + step);
-        b.return_left = 20;
+        b.return_left = if water { 60 } else { 20 };
     }
 
     /// 10003e40 (each frame): 20 frames the actor back from there to its place, spinning π/10 a frame about Y,
     /// held by its matrix; at the end let go, part 0 at its place (0.02) and the zoom back.
     pub(super) fn blitz_return(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if self.blitz_water() {
+            self.blitz_return_water(t, od, h);
+            return;
+        }
         let place = od.place;
         let facing = od.facing;
         let attacker = t.frame.targets.attacker_handle;
@@ -718,6 +833,11 @@ impl Effect {
     pub(super) fn blitz_finish(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let (place, facing) = (od.place, od.facing);
         self.blitz(od).focus = place;
+        if self.blitz_water() {
+            // 10007c40: no part; the light back after 60 frames.
+            self.add_light(t, 0.5, 1.0, 0x1e, 0x3c);
+            return;
+        }
         let k = self.blitz_part(t, od, h, 9, 9, 0.016, 0x60, None);
         let p = &mut t.frame.parts[k];
         p.offset = place;
@@ -726,6 +846,22 @@ impl Effect {
     }
 
     /// The actor's place given back to its record (a battle slot's: 0x364 / 0x3fc) and its body let go (0x34c 0).
+    /// The parts task's end (393's 100016f0: the actor's weapon shown again (0x36c / 0x404) and 0x9dc, which clears
+    /// the ET machine's flag [11a006e] bit 0, which nothing ported reads; 450's 100057a0: the actor's place back and
+    /// let go), before the effect is reported done.
+    pub(super) fn blitz_parts_end(&mut self, t: &Toolkit, h: &mut Host) {
+        if self.blitz_water() {
+            self.blitz_let_go(t, h);
+            return;
+        }
+        let slot = t.frame.targets.attacker;
+        if let Some(api) = h.api.as_deref_mut() {
+            let weapon = api.weapon_handle(slot, 0);
+            api.hide_effect(weapon, false);
+        }
+        log::trace!("Blitz Ace: 0x9dc clears the ET machine's flag [11a006e] bit 0 (nothing ported reads it)");
+    }
+
     fn blitz_let_go(&mut self, t: &Toolkit, h: &mut Host) {
         let (slot, handle) = (t.frame.targets.attacker, t.frame.targets.attacker_handle);
         let Some(api) = h.api.as_deref_mut() else { return };
@@ -739,9 +875,81 @@ impl Effect {
     /// The set-up (10001770, in 100041c0; 100010a0's at the load): the actor's place and facing, the partner
     /// (0x9cc; its model 0x618, its voice's OEF2 kind-6 entry 1000a364 + partner · 4 streamed: 0x89c), the
     /// partner stored for the battle (0x82c(0, partner)), the fog limit kept (0xc58), the light 1, the tasks.
+    /// The actor's held matrix rebuilt from its turns (10006190 / 10006490 / 10007d50: the unit, sized, turned;
+    /// its place row the zero point until the timeline task writes the zoom's place).
+    fn blitz_actor_matrix(&mut self, t: &Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let attacker = t.frame.targets.attacker_handle;
+        let turn = self.blitz(od).actor_turn;
+        let m = Self::held_matrix(h, attacker, turn, [0.0, 0.0, 0.0, 1.0]);
+        self.hold(od, h, attacker, false, Some(m));
+    }
+
+    /// 10006190 (under water): the kick's line from the zoom's place to 50 along the actor's new pitch
+    /// (−1.4137167) and its heading; the actor's matrix rebuilt so; 30 frames.
+    pub(super) fn blitz_tilt(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let b = self.blitz(od);
+        b.kick_from = b.focus;
+        b.actor_turn[0] = f32::from_bits(0xbfb4_f4ab);
+        let m = rot_y(&rot_x(&IDENTITY, b.actor_turn[0]), b.actor_turn[1]);
+        let d = apply4(&m, [0.0, -50.0, 0.0, 1.0]);
+        b.kick_to = add(b.focus, d);
+        self.blitz_actor_matrix(t, od, h);
+        self.blitz(od).flight_left = 0x1e;
+    }
+
+    /// 100063e0 (each frame): the zoom's place from the line's start to its end over 30 frames.
+    pub(super) fn blitz_tilt_frame(&mut self, od: &mut OverdriveState) {
+        let b = self.blitz(od);
+        let k = if b.flight_left < 1 {
+            1.0
+        } else {
+            b.flight_left -= 1;
+            b.flight_left as f32 / 30.0
+        };
+        b.focus = lerp(b.kick_from, b.kick_to, k);
+    }
+
+    /// 10006490: the actor upright again (pitch 0, its matrix rebuilt), the zoom back at its place.
+    pub(super) fn blitz_upright(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        self.blitz(od).actor_turn[0] = 0.0;
+        self.blitz_actor_matrix(t, od, h);
+        let place = od.place;
+        self.blitz(od).focus = place;
+    }
+
+    /// 10007d50 (under water, each frame): 60 frames the zoom back from the miss's place to the actor's along
+    /// 1000a174's curve (eight keys over them), the actor's pitch along 1000ab88's (twelve), its matrix rebuilt; at
+    /// the end the light back up.
+    fn blitz_return_water(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        if self.blitz(od).return_left <= 0 {
+            return;
+        }
+        let keys8: Vec<f32> = (0..8).map(|k| self.space.f32(0x1000_a174 + 4 * k)).collect();
+        let keys12: Vec<f32> = (0..12).map(|k| self.space.f32(0x1000_ab88 + 4 * k)).collect();
+        let place = od.place;
+        let b = self.blitz(od);
+        b.return_left -= 1;
+        let left = b.return_left as f32;
+        let k = table_curve(&keys8, left / 60.0 * 8.0);
+        let u = 1.0 - k;
+        b.focus = [
+            b.kick_from[0] * k + place[0] * u,
+            b.kick_from[1] * k + place[1] * u,
+            b.kick_from[2] * k + place[2] * u,
+            1.0,
+        ];
+        b.actor_turn[0] = wrap(table_angle(&keys12, left / 60.0 * 12.0));
+        let done = b.return_left == 0;
+        self.blitz_actor_matrix(t, od, h);
+        if done {
+            self.add_light(t, 0.5, 1.0, 0x1e, 0);
+        }
+    }
+
     pub(super) fn blitz_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, api: &mut dyn EffectApi) {
         t.kept.fog_limit = api.fog_limit();
-        let partner = api.blitz_partner();
+        // (Under water, 10005860: no partner.)
+        let partner = if self.blitz_water() { -1 } else { api.blitz_partner() };
         let mut b = Blitz::default();
         if partner >= 0 {
             b.partner = partner;
@@ -791,7 +999,10 @@ impl Effect {
                 api.free_effect_body(partner_body);
             }
         }
-        self.blitz_let_go(t, h);
+        // (Under water, 10005930: the parts task lets the actor go: blitz_parts_end.)
+        if !self.blitz_water() {
+            self.blitz_let_go(t, h);
+        }
         if let Some(pool) = od.sprites.as_ref() {
             self.release_sprite_pool(pool);
         }
@@ -809,6 +1020,9 @@ impl Effect {
         use BlitzStep::*;
         match s {
             Load => self.blitz_load(od),
+            Tilt => self.blitz_tilt(t, od, h),
+            TiltFrame => self.blitz_tilt_frame(od),
+            Upright => self.blitz_upright(t, od, h),
             Raise => self.blitz_raise(t, od, h),
             Aim => self.blitz_aim(t, od, h),
             Burst => self.blitz_burst(t, od, h),
@@ -890,6 +1104,74 @@ mod tests {
             assert!(Overdrive::BlitzAce.handler(*f).is_some(), "function {f:#x} has no handler");
         }
         assert_eq!(overdrives::layout(393).map(|l| l.0.kind), Some(Overdrive::BlitzAce));
+    }
+
+    /// 0450 (under water): every function its scripts name has its handler.
+    #[test]
+    fn blitz_ace_under_water_names_only_ported_functions() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let file = vfs.read("FFX/magic_0450.dll").unwrap();
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(450, &dll).expect("effect 0450 loads");
+        assert!(e.missing.is_empty(), "programs missing: {:?}", e.missing);
+        // The main script and the juggle the table at 1000a174 names.
+        let mut starts = vec![0x1000_a2a0u32, 0x1000_abe0];
+        let mut seen = Vec::new();
+        let mut named = Vec::new();
+        while let Some(mut pc) = starts.pop() {
+            if seen.contains(&pc) {
+                continue;
+            }
+            seen.push(pc);
+            loop {
+                let op = e.space.u16(pc);
+                let word = |k: u32| e.space.u32(pc + 4 * k);
+                pc += match op {
+                    0 | 11 => 4,
+                    1 => {
+                        starts.push(word(1));
+                        break;
+                    }
+                    12 => break,
+                    7..=9 => {
+                        if word(1) != 0 {
+                            named.push(word(1));
+                        }
+                        8
+                    }
+                    19 | 51 => 8,
+                    13 | 14 | 35 | 50 => 0xc,
+                    49 => {
+                        named.push(word(1));
+                        starts.push(word(2));
+                        0xc
+                    }
+                    _ => panic!("opcode {op} at {pc:#x} has no size here"),
+                };
+            }
+        }
+        assert!(seen.len() >= 3, "the branches walked: {seen:x?}");
+        for f in &named {
+            assert!(Overdrive::BlitzAce.handler(*f).is_some(), "function {f:#x} has no handler");
+        }
+        assert_eq!(overdrives::layout(393).map(|l| l.0.kind), Some(Overdrive::BlitzAce));
+    }
+
+    #[test]
+    fn the_return_curves_follow_the_files_formula() {
+        let keys = [0.0, -0.05, -0.1, -0.2, -0.15, 0.0, 0.5, 1.0];
+        // The first key is untouched; past it a span's start is pulled toward its neighbours' middle even on a
+        // whole key: −0.2 + ((−0.1 − 0.15) / 2 + 0.2) / (1.51 / 0.5).
+        assert_eq!(table_curve(&keys, 0.0), 0.0);
+        assert!((table_curve(&keys, 3.0) - (-0.2 + 0.075 / 3.02)).abs() < 1e-6);
+        // Half-way past the middle the end is pulled instead, then mixed by the fraction.
+        let b = -0.15 + ((0.0 + -0.2) * 0.5 - -0.15) / (1.51 / (0.75 - 0.499_999));
+        assert!((table_curve(&keys, 3.75) - ((b - -0.2) / (1.0 / 0.75) + -0.2)).abs() < 1e-6);
+        // The angles: the first key comes back as itself.
+        let angles = [0.0, 0.0, -0.314_159_27, -0.942_477_8];
+        assert!(table_angle(&angles, 0.0).abs() < 1e-6);
     }
 
     #[test]
