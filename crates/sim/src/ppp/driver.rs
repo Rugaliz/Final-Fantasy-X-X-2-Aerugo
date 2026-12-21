@@ -125,6 +125,14 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::BitParts,
             Layout { oef2: 0x1000_5020, table: 0x1004_65e8, work: BIT_PARTS_WORK, work_size },
         ),
+        292 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1002_6278, work: BIT_PARTS_WORK, work_size },
+        ),
+        293 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1003_d428, work: BIT_PARTS_WORK, work_size },
+        ),
         490 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_4020, table: 0x1003_8bc8, work: BIT_PARTS_WORK, work_size },

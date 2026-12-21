@@ -1,6 +1,7 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
 //! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
-//! lchb0800: one part, restarted and tinted); bjyt0200's (370, 371, 376) are in [`super::event_effects_bjyt`].
+//! lchb0800: one part, restarted and tinted), 0292 and 0293 (Mushroom Rock Road, kino0200: one part each);
+//! bjyt0200's (370, 371, 376) are in [`super::event_effects_bjyt`].
 //! Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
 //! and draw wait for a ticking frame ([`BitPartsLayout`]).
@@ -196,6 +197,60 @@ const LAYOUT_490: BitPartsLayout = BitPartsLayout {
         place: [f32::from_bits(0x4299_f9f4), f32::from_bits(0x3ff0_8fe2), f32::from_bits(0x4390_d46d), 1.0],
         angles: [0, 0xffff_b200, 0, 1],
         scale: [f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), f32::from_bits(0x3df7_cfe6), 1.0],
+        at: None,
+        update: Update::UntilDone,
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0292 (Mushroom Rock Road, kino0200, story 845): one schedule under bit 0 (10026220: from frame
+/// 200 one part, record 0 at (840.8, −330.5, 2760.0), scale 0.262, started again whenever it ends, 10001110),
+/// the end on bit 1 (btl_on_event_done); the run waits for a ticking frame, the draw does not. Its part start
+/// (10001000) also writes the place of the map object the effect's parameter 0 names (0x654 → 908df0, its
+/// matrix's last row, y + 20) to its particle environment's +0x30, which the port's environment does not keep:
+/// of the engine's 245 loads of the environment cell (c3a4cc), none reads +0x30 in the 25 instructions after; a
+/// reader through another path is not ruled out (to-do).
+const LAYOUT_292: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1002_6220, 1)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x1000_1000,
+        block: 0,
+        record: 0,
+        place: [f32::from_bits(0x4452_33a6), f32::from_bits(0xc3a5_4168), f32::from_bits(0x452c_806f), 1.0],
+        angles: [0, 0, 0, 1],
+        scale: [f32::from_bits(0x3e86_24bc), f32::from_bits(0x3e86_24bc), f32::from_bits(0x3e86_24bc), 1.0],
+        at: None,
+        update: Update::Restart,
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0293 (Mushroom Rock Road, kino0200, after 0292): one schedule under bit 0 (1003d3d0: from frame 5 one part, record 0
+/// at (393.8, −300.0, 3130.0), scale 0.265, until it ends, 10001070), the end on bit 1; the run waits for a
+/// ticking frame, the draw does not.
+const LAYOUT_293: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1003_d3d0, 1)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x1000_1000,
+        block: 0,
+        record: 0,
+        place: [f32::from_bits(0x43c4_e74c), f32::from_bits(0xc396_0000), f32::from_bits(0x4543_a06f), 1.0],
+        angles: [0, 0, 0, 1],
+        scale: [f32::from_bits(0x3e87_adf3), f32::from_bits(0x3e87_adf3), f32::from_bits(0x3e87_adf3), 1.0],
         at: None,
         update: Update::UntilDone,
     }],
@@ -1329,6 +1384,8 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
     match magic {
         505 => Some(&LAYOUT_505),
         490 => Some(&LAYOUT_490),
+        292 => Some(&LAYOUT_292),
+        293 => Some(&LAYOUT_293),
         375 => Some(&LAYOUT_375),
         561 => Some(&LAYOUT_561),
         488 => Some(&LAYOUT_488),
@@ -2065,6 +2122,25 @@ mod tests {
         assert_eq!(radians(0.0), 0.0);
         assert!((radians(90.0) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((radians(270.0) + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    /// 0292's entry (10026220) restarts its part from frame 200 and 0293's (1003d3d0) runs its part once from
+    /// frame 5; both bind every program.
+    #[test]
+    fn effects_292_and_293_schedules_run_their_one_part() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        for (magic, start, update) in [(292, 200, Update::Restart), (293, 5, Update::UntilDone)] {
+            let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else { return };
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let e = Effect::load(magic, &dll).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+            let b = e.bit_parts.as_ref().unwrap();
+            assert_eq!(b.schedules.len(), 1);
+            let (entry, live) = b.schedules[0].entries[0];
+            assert!(live);
+            assert_eq!((entry.start, entry.length, entry.job), (start, -1, Some(Job::Part(0))));
+            assert_eq!(b.layout.parts[0].update, update);
+        }
     }
 
     /// 0561's one schedule entry (10011170) runs its part (10001000 with block 10011970) from frame 0 until its
