@@ -541,12 +541,16 @@ pub struct Globals {
     pub screen: screen_fx::ScreenFx,
     /// The remaster's film overlay on the flashback events.
     pub film: film::Film,
+    /// DAT 018ded30: the number of the last map package read (yiResetObj keeps yiReset's file index): the
+    /// field's map (save +4, MAPREG's 908630) or a battle's own map (its number & 0x3ff, MsBattleExe's step 8).
+    pub map_package_number: u32,
 }
 
 impl Default for Globals {
     fn default() -> Self {
         Globals {
             hd_scene: fog::HdScene::new(),
+            map_package_number: 0,
             chr_light: chr_light::CharacterLighting::new(),
             turn_limit_deg: 179.0,
             fresh_boot: 1,
@@ -1386,6 +1390,10 @@ pub struct FieldState {
     pub movies: MovieLists,
     /// The movie playing, if any.
     pub movie: Option<Movie>,
+    /// The film camera's table (LoadCameraData 6f6dc0, by the map: video/<film>.dat, 0xa8 bytes a film frame) and
+    /// whether the map's films carry their own camera ([scene +0x10d2e]: lchb12).
+    pub movie_camera: Option<std::sync::Arc<Vec<u8>>>,
+    pub movie_own_camera: bool,
     /// A menu the scripts asked for (save, shop, name entry, ... by mode) and whether it is open; scripts stop
     /// while it is open. The result scripts read afterwards.
     pub menu: Option<MenuRequest>,
@@ -1453,6 +1461,8 @@ pub struct FieldState {
     /// The map the running battle is fought on when it is not the field's (its model and 2D layers), read at
     /// the battle's set-up (MsBattleExe's step 8: the battle map load).
     pub battle_map: Option<(String, Option<String>)>,
+    /// The running battle's own map number (the encounter group's word), while it has one.
+    pub battle_map_number: Option<u16>,
     /// What the field does around the battle: its read's wait, the bodies kept, the return.
     pub around_battle: battle_tasks::AroundBattle,
     /// The callback queue's group 0 (each task with its state word).
@@ -2836,11 +2846,115 @@ pub mod menu_mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Movie {
     pub number: u32,
+    /// The scene is drawn over it when the film path takes the scene ([c40e2c]: b000 / b00a set it, b00d clears it).
+    pub scene_over: bool,
     pub path: Option<String>,
     pub playing: bool,
     pub holds_last: bool,
     pub elapsed: u32,
     pub frames: Option<u32>,
+}
+
+/// The films whose path takes the scene and the film camera (76efc0: [c40e28] 0x2e, 0x48, 0x20 or 0x46).
+const SCENE_FILMS: [u32; 4] = [0x2e, 0x48, 0x20, 0x46];
+
+/// LoadCameraData (6f6dc0, from the scene's load 65cbf0): the map decides the film camera's table — 0x1f20 film 0x2e,
+/// 0x220 0x48, 0xc04 0x20, 0xa6c 0x46; another map lets it go (Sg_SetDispMode 6f6f80). The table is the file's whole
+/// records of 0xa8 bytes, up to the buffer the original makes for that film. The map lchb12's films carry their own
+/// camera (+0x10d2e).
+fn movie_camera_load(g: &mut FieldState, vfs: &Vfs, map_path: &str) {
+    let film = match g.map_id {
+        0x1f20 => Some((0x2e, 0x38658)),
+        0x220 => Some((0x48, 0xfff0)),
+        0xc04 => Some((0x20, 0x3ba30)),
+        0xa6c => Some((0x46, 0x29388)),
+        _ => None,
+    };
+    g.movie_camera = film.and_then(|(film, size)| {
+        let path = format!("ffx_data/gamedata/ps3data/video/{film}.dat");
+        match vfs.read(&path) {
+            Ok(d) => {
+                let whole = d.len() / 0xa8 * 0xa8;
+                let mut table = vec![0u8; size];
+                let n = whole.min(size);
+                table[..n].copy_from_slice(&d[..n]);
+                Some(std::sync::Arc::new(table))
+            }
+            Err(e) => {
+                log::error!("GAP: the film camera's table {path} does not read ({e}); the original goes on without it");
+                Some(std::sync::Arc::new(vec![0u8; size]))
+            }
+        }
+    });
+    g.movie_own_camera = map_path.contains("lchb12");
+}
+
+/// 76efc0: the film path takes the scene and the film camera (no camera of the film's own, one of the four films).
+pub fn movie_takes_scene(g: &FieldState) -> bool {
+    !g.movie_own_camera && g.movie.as_ref().is_some_and(|m| SCENE_FILMS.contains(&m.number))
+}
+
+/// 76edc0: while a film plays ([112a008]) through the scene path, the camera is the table's record of the film's
+/// frame (film 0x2e skips record 0x47b's step and ends at 0x4d8; 0x46 holds at 0x3ca): its flag, view and screen
+/// matrices, eye, focus and distance (7c06d0, with the screen distance 7c0e60). Past the table: nothing.
+fn movie_camera_frame(g: &mut FieldState) {
+    let Some(m) = g.movie.as_ref().filter(|m| m.playing) else { return };
+    if !movie_takes_scene(g) {
+        return;
+    }
+    let mut frame = m.elapsed as i32;
+    match m.number {
+        0x2e => {
+            if frame != 0x47b {
+                frame += 1;
+            }
+            frame = frame.min(0x4d8);
+        }
+        0x46 => frame = frame.min(0x3ca),
+        _ => {}
+    }
+    let Some(table) = g.movie_camera.clone() else {
+        // (No table: the flag is 0, the camera's own targets stay.)
+        if frame >= 0 {
+            g.cam.scene_view = None;
+        }
+        return;
+    };
+    let count = (table.len() / 0xa8) as i32;
+    if frame < 0 || frame >= count {
+        return;
+    }
+    let r = &table[frame as usize * 0xa8..][..0xa8];
+    let f = |at: usize| f32::from_le_bytes([r[at], r[at + 1], r[at + 2], r[at + 3]]);
+    let floats = |at: usize, n: usize| (0..n).map(|i| f(at + 4 * i)).collect::<Vec<f32>>();
+    let distance = f(0xa4);
+    g.cam.set_f32(crate::event_camera::SCREENS + 0x1c, distance);
+    // (The flag is the record's first float, cut to an integer; its bit 0.)
+    if (f(0) as i32) & 1 == 0 {
+        g.cam.scene_view = None;
+        return;
+    }
+    let (view, screen) = (floats(4, 16), floats(0x44, 16));
+    let (eye, focus) = (floats(0x84, 4), floats(0x94, 4));
+    g.cam.set_f32(crate::event_camera::SCENE_DISTANCE, distance);
+    g.cam.scene_view = Some(crate::event_camera::SceneView {
+        focus: [focus[0], focus[1], focus[2], focus[3]],
+        eye: [eye[0], eye[1], eye[2], eye[3]],
+        distance,
+        view: view.try_into().expect("16 floats"),
+        screen: screen.try_into().expect("16 floats"),
+    });
+    g.cam_view = g.cam.scene_view.map(|v| v.view);
+    g.cam_screen = g.cam.scene_view.map(|v| v.screen);
+}
+
+/// The film camera's end (b001's end 76e9f0, b004's wait 76ea60): when the film took the scene, the scene view off
+/// (7c06d0(0)), the display mode 0 (821a20, always 0 in the remaster) and the table let go (6f6f80).
+fn movie_camera_off(g: &mut FieldState) {
+    if movie_takes_scene(g) {
+        g.cam.scene_view = None;
+        g.movie_camera = None;
+    }
 }
 
 /// Open a movie (pops flags, then the number): paused unless `playing`; flag 0x2000 keeps its last picture (6437f0).
@@ -2856,7 +2970,7 @@ pub(crate) fn start_movie(g: &mut FieldState, number: u32, flags: i32, playing: 
     let holds_last = flags & 0x2000 != 0;
     // A movie missing from the list counts as already over.
     let frames = if path.is_none() { Some(0) } else { None };
-    g.movie = Some(Movie { number, path, playing, holds_last, elapsed: u32::from(playing), frames });
+    g.movie = Some(Movie { number, scene_over: true, path, playing, holds_last, elapsed: u32::from(playing), frames });
 }
 
 /// The game's video lists (video/{us,jp,asia}/ffx_videolist.txt) as movie number → archive path. The us and jp
@@ -4038,6 +4152,12 @@ impl Event {
             if let Some(map) = self.map_number() {
                 map_change::set_map_and_page(&mut self.vm.memory.global[0], map as u16, 0);
             }
+            // The map's read (MAPREG 908630 → yiReset) takes the save's map number.
+            if self.state.map_named
+                && let Some(b) = self.vm.memory.global[0].get(4..6)
+            {
+                self.state.globals.map_package_number = u32::from(u16::from_le_bytes([b[0], b[1]]));
+            }
             self.vm.enter(usize::from(entrance));
             self.start_sounds();
             self.scene_start();
@@ -4272,6 +4392,11 @@ impl Event {
                     battle.globals.et_hold = e.space.u8(crate::et::eternal::HEADER + 0x3a) != 0;
                 }
                 crate::battle::commands::end_over(battle, globals);
+                if let Some(t) = self.state.stat_tables.clone() {
+                    for chr in std::mem::take(&mut battle.save_param_requests) {
+                        crate::stats::set_save_param(&t, &mut globals[0], &mut self.state.stats, chr);
+                    }
+                }
                 // 790c10's end: the pad kept (c908), MsEventEffectProcess.
                 battle.globals.pad_last = battle.globals.pad;
                 crate::battle::effects::event_effect_process(battle);
@@ -4540,6 +4665,8 @@ impl Event {
                 st.cam_view = Some(view.view);
                 st.cam_screen = Some(view.screen);
             }
+            // The film camera (76edc0, the main loop's, before the camera's step).
+            movie_camera_frame(st);
             st.pre_bg.frame(&mut st.crt_rand, crate::traced_tables::sine(), st.map_id, st.language_type);
             // The background's objects: the stadium's special shot.
             blitz_shot::frame(st);
@@ -4817,6 +4944,7 @@ impl Event {
             .and_then(|a| a.groups.get(b.group))
             .map(|g| g.map)
             .filter(|&m| Some(m) != self.map_number().and_then(|n| u16::try_from(n).ok()));
+        self.state.battle_map_number = battle_map;
         self.state.battle_map = battle_map.and_then(|m| match map_paths_by_number(vfs, &files, m) {
             (Some(model), layers) => Some((model, layers)),
             _ => {
@@ -6170,6 +6298,9 @@ impl FieldState {
                 None => (Some(model), layers),
             };
             self.load_map(&vfs, model.as_deref(), layers.as_deref(), package);
+            if let Some(m) = self.battle_map_number {
+                self.globals.map_package_number = u32::from(m & 0x3ff);
+            }
             // (The field's map unloaded.)
             self.globals.chr_light.reset();
             return true;
@@ -6467,6 +6598,7 @@ impl FieldState {
         self.forget_triangles();
         let Some((d, path)) = package else { return };
         self.map_id = map_id(&path);
+        movie_camera_load(self, vfs, &path);
         self.map_fog = MapFog::from_map_package(&d);
         self.ps_fog = fog::PsFog::from_map_package(&d).unwrap_or_default();
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
@@ -8689,29 +8821,28 @@ pub fn register(n: &mut Natives<FieldState>) {
             init: None,
             wait: Some(|g, _| if g.movie.as_ref().is_some_and(|m| m.playing) { 0 } else { 5 }),
             result: Some(|g, _| {
+                movie_camera_off(g);
                 g.movie = None;
                 Value::Int(0)
             }),
         },
     );
-    // Stop and close (76ea50); its wait (76ea60) is done at once and ends the worker's turn. After movies 0x20, 0x2e, 0x46
-    // and 0x48 without a camera of their own the wait also resets the camera and two more systems (7c06d0, 821a20,
-    // 6f6f80): not ported.
+    // Stop (76ea50) and close: its wait (76ea60) ends the film camera (as b001's end does) and is done at once, ending
+    // the worker's turn.
     n.register(
         0xB004,
         Native {
+            // (6437f0(0): the last picture is not kept.)
             init: Some(|g, _| {
-                if let Some(m) = &g.movie
-                    && matches!(m.number, 0x20 | 0x2e | 0x46 | 0x48)
-                {
-                    log::error!(
-                        "GAP: b004 after movie {:#x}: its camera reset (7c06d0, 821a20, 6f6f80) is not ported",
-                        m.number
-                    );
+                if let Some(m) = &mut g.movie {
+                    m.holds_last = false;
                 }
-                g.movie = None;
             }),
-            wait: Some(|_, _| aerugo_script::vm::WAIT_DONE),
+            wait: Some(|g, _| {
+                movie_camera_off(g);
+                g.movie = None;
+                aerugo_script::vm::WAIT_DONE
+            }),
             result: Some(|_, _| Value::Int(0)),
         },
     );
@@ -8742,7 +8873,17 @@ pub fn register(n: &mut Natives<FieldState>) {
     );
     // Calls the original leaves empty (status, pause, channel, volume, debug start, overlay, palette) or that
     // only switch drawing off.
-    for id in [0xB002, 0xB005, 0xB006, 0xB007, 0xB008, 0xB00D, 0xB00E, 0xB00F] {
+    // b00d (76ebd0): the scene is no longer drawn over the film ([c40e2c] = 0).
+    n.register(
+        0xB00D,
+        Native::result(|g, _| {
+            if let Some(m) = &mut g.movie {
+                m.scene_over = false;
+            }
+            Value::Int(0)
+        }),
+    );
+    for id in [0xB002, 0xB005, 0xB006, 0xB007, 0xB008, 0xB00E, 0xB00F] {
         n.register(id, Native::result(|_, _| Value::Int(0)));
     }
     // How many more times the motion plays (0: once; 0xFF: for ever): 5022(n) → 837570 (body +0x737 = n; without

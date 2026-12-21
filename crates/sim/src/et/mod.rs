@@ -235,6 +235,8 @@ pub struct Machine {
     pub texture_variant: u32,
     /// The magic file the machine runs (DAT c64ca0; −1 none).
     pub magic: u32,
+    /// DAT 011a0084: the effect served by the last instance made in slot 1 (7fda80).
+    pub instance_one_effect: u32,
     /// DAT 011a006e: the overlay's flags opcode 52 tests (cleared at the start, 7ff960).
     pub overlay_flags: u8,
     /// DAT 011a0063 (and its opposite DAT ccb9d0 the renderer reads): the bodies' shadow switch (7ff090; 1 at
@@ -322,6 +324,7 @@ impl Default for Machine {
             tex_queue: std::collections::VecDeque::new(),
             texture_variant: 0,
             magic: u32::MAX,
+            instance_one_effect: 0,
             overlay_flags: 0,
             shadow_switch: true,
             flag_6b: 0,
@@ -652,6 +655,9 @@ impl Machine {
         api: Option<&mut (dyn EffectApi + '_)>,
     ) -> u32 {
         self.instances[usize::from(slot) & 0xf] = work;
+        if slot == 1 {
+            self.instance_one_effect = id;
+        }
         for k in 0..0x100 {
             m.set_u8(work + k, 0);
         }

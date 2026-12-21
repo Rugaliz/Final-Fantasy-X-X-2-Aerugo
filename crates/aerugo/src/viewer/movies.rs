@@ -464,13 +464,42 @@ impl MoviePlayer {
     /// main target to black and draws the movie into it (Render 6d7570; nothing before the first picture is in),
     /// and the scene is not drawn; the caller draws the 2D layer and the rest over this base.
     pub fn base_frame(&mut self, vfs: &Vfs, renderer: &mut Renderer, px: (u32, u32)) -> Option<GameFrame> {
+        self.base_frame_into(vfs, renderer, px, TargetRef::Output)
+    }
+
+    /// [`Self::base_frame`] drawn into `target` (the scene's colour, when the film path draws the scene over it).
+    pub fn base_frame_into(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        px: (u32, u32),
+        target: TargetRef,
+    ) -> Option<GameFrame> {
         let p = self.playing.as_mut()?;
         let (_, error) = Self::advance(p, renderer);
         if error.is_some() {
             self.error = error;
         }
-        let frame = Self::frame(p, &mut self.programs, vfs, renderer, px, AspectMode::Fit);
+        let mut frame = Self::frame(p, &mut self.programs, vfs, renderer, px, AspectMode::Fit);
         Self::shot(p, renderer, &frame, px);
+        if target != TargetRef::Output {
+            retarget(&mut frame.ops, target);
+        }
         Some(frame)
+    }
+}
+
+/// The film's ops drawn into `target` in place of the window's picture.
+fn retarget(ops: &mut [GameOp], target: TargetRef) {
+    for op in ops {
+        match op {
+            GameOp::ClearColor(t, _) if *t == TargetRef::Output => *t = target,
+            GameOp::SetTargets { colors, .. } => {
+                for c in colors.iter_mut().filter(|c| **c == TargetRef::Output) {
+                    *c = target;
+                }
+            }
+            _ => {}
+        }
     }
 }

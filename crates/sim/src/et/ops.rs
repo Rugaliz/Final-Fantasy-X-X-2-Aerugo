@@ -1243,8 +1243,7 @@ pub fn run(
                 }
                 0x5000 | 0x6000 => {
                     let v = if word & 0xf000 == 0x5000 {
-                        log::error!("GAP: ET opcode a1 5: DAT 018ded30 (908f40) is not kept");
-                        0
+                        api.as_deref().map_or(0, |a| a.map_package_number())
                     } else if battle {
                         api.as_deref().map_or(0, |a| a.battle_label())
                     } else {

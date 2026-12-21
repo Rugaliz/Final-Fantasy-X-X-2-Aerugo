@@ -688,6 +688,8 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_chr_facing(&mut self, handle: u32, f: f32) {
         outside_battle("set_chr_facing");
     }
+    /// DAT 018ded30 (908f40): the number of the last map package read (the field's map, or a battle's own).
+    fn map_package_number(&self) -> u32;
     /// 0x820 (782970, native 7024): the battle's label (area id << 16 | formation).
     fn battle_label(&self) -> u32 {
         outside_battle("battle_label");

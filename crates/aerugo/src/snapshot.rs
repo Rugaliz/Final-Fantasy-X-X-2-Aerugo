@@ -427,6 +427,8 @@ pub struct SceneSnapshot {
     /// The map a running battle is fought on when it is not the field's (its model and 2D layers).
     pub battle_map: Option<(String, Option<String>)>,
     /// The scene's map id and event number, and the story progress (the save image's u16 at 0xbec).
+    /// The film path draws the scene over the film (653960 step 2: 76efc0 and [c40e2c]).
+    pub film_scene: bool,
     pub map_id: u32,
     pub event: u32,
     pub progress: u32,
@@ -476,6 +478,7 @@ impl SceneSnapshot {
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),
             battle_map: st.battle_map.clone(),
+            film_scene: aerugo_sim::field::movie_takes_scene(st) && st.movie.as_ref().is_some_and(|m| m.scene_over),
             map_id: st.map_id,
             event: u32::from(st.scene.unwrap_or(0)),
             // (Global area 0 is the save image.)

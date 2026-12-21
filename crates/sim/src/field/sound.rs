@@ -449,7 +449,7 @@ pub fn callbacks_step(g: &mut FieldState, script: &[u8], save: &[u8]) {
                 false
             }
         }
-        Callback::MapBack => g.map_back_step(&mut state),
+        Callback::MapBack => g.map_back_step(&mut state, save),
         Callback::BodiesBack => g.bodies_back_step(&mut state, save),
         Callback::Done | Callback::Done2 => {
             if matches!(task, Callback::Done2) {

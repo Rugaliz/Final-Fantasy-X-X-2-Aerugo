@@ -56,6 +56,8 @@ pub enum Shape {
     /// A battle effect that is an ET script (driver group c13c7631cb): the overlay table the instance takes.
     EtOverlay {
         overlay: u32,
+        /// The overlay's end turns the effect's actor back to its battle facing (group ffa3321225's 10001820).
+        faces_back: bool,
     },
     /// A battle effect on the rcef framework (driver group 00983bd694, see [`super::rcef`]).
     Rcef(super::rcef::RcefLayout),
@@ -192,9 +194,17 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Layout { oef2: 0x1000_6ea0, table: 0x1000_6170, work: 0x100c_f750, work_size: 0x4_0000 },
         ),
         _ => {
-            if let Some(&(_, oef2, overlay, table)) =
-                super::et_layouts::ET_OVERLAYS.iter().find(|e| e.0 == magic)
-            {
+            let row = super::et_layouts::ET_OVERLAYS
+                .iter()
+                .find(|e| e.0 == magic)
+                .map(|&(_, oef2, overlay, table)| (oef2, overlay, table, false))
+                .or_else(|| {
+                    super::et_layouts::ET_OVERLAYS_WITH_END
+                        .iter()
+                        .find(|e| e.0 == magic)
+                        .map(|&(_, oef2, overlay, table, faces_back)| (oef2, overlay, table, faces_back))
+                });
+            if let Some((oef2, overlay, table, faces_back)) = row {
                 // The ET machine is not complete (its gaps are loud, its draw is not ported), but an effect with
                 // no program never ends when it is an event effect (the game over's, 670): the overlays run
                 // unless turned off (AERUGO_NO_ET: the effect then plays without its program).
@@ -202,7 +212,7 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
                     return None;
                 }
                 return Some((
-                    Shape::EtOverlay { overlay },
+                    Shape::EtOverlay { overlay, faces_back },
                     Layout { oef2, table, work: ET_WORK, work_size: ET_WORK_SIZE },
                 ));
             }
@@ -1110,7 +1120,7 @@ impl Effect {
             // table to the instance (+0x50), the file's own tables cleared, +0xc = work + 0x21200.
             log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
             let data = relocate::oef2_entry(&self.space, self.layout.oef2, 1, 0);
-            let Shape::EtOverlay { overlay } = self.shape else { return };
+            let Shape::EtOverlay { overlay, .. } = self.shape else { return };
             let Some(machine) = h.et.as_deref_mut() else {
                 log::error!("effect {}: an ET overlay starts without the engine's ET machine", self.magic);
                 self.et = Some(et);
@@ -1159,7 +1169,17 @@ impl Effect {
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
     pub fn stop(&mut self, h: &mut Host) {
         if let Some(et) = self.et.as_mut() {
-            // 100010d0: the work freed (0xc90).
+            // 10001820 (group ffa3321225): the actor of the last kind-1 instance made (DAT 11a0084's effect, its
+            // low byte by 0x2a0) faces its battle facing again (0x2a4 7948a0, 0x2a8 MsSetBtlPosReset).
+            if let Shape::EtOverlay { faces_back: true, .. } = self.shape {
+                let id = h.et.as_deref().map_or(0, |m| m.instance_one_effect);
+                if let Some(api) = h.api.as_deref_mut() {
+                    let slot = id as u8;
+                    let f = api.battle_facing(slot);
+                    api.face(slot, f);
+                }
+            }
+            // 100010d0: the work freed (0xc90); 0xcc4 (80a460) does nothing.
             et.instance = 0;
             if let Some(machine) = h.et.as_deref_mut() {
                 machine.instances[1] = 0;

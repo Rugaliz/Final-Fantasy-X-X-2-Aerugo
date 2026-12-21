@@ -373,13 +373,17 @@ impl FieldState {
     /// field's read (yiFieldObjReadNB 908630 → yiReset 909a20); 3 the read is in (render status bit 0x20: the next
     /// step here): its scene loads (loadPhyreFieldMap), unless it waits for CHRREG's end (872a00: after a random
     /// battle or on bvyt00); 4 the render state, the guide map, the effects, the pages and the groups back, done.
-    pub(super) fn map_back_step(&mut self, state: &mut u32) -> bool {
+    pub(super) fn map_back_step(&mut self, state: &mut u32, save: &[u8]) -> bool {
         match *state {
             0 => *state = 2,
             2 => {
                 let field = self.map_before_battle.as_mut().and_then(|kept| kept.map.take());
                 if let Some(map) = field {
                     self.put_map(*map);
+                    // yiFieldObjReadNB (908630) reads the field's map by the save's number (+4) again.
+                    if let Some(b) = save.get(4..6) {
+                        self.globals.map_package_number = u32::from(u16::from_le_bytes([b[0], b[1]]));
+                    }
                     // AtelSetMapIdPage: the walk mesh page the save image named (map_after_battle stored it
                     // as the alone page), then the page last switched with the guide.
                     let (_, with_guide, alone) = self.page_switch;
@@ -387,6 +391,7 @@ impl FieldState {
                     self.walk_mesh_page(alone);
                 }
                 self.battle_map = None;
+                self.battle_map_number = None;
                 self.globals.chr_light.reset();
                 let package = self.map_package.clone();
                 guide_map::map_set_up(self, package.as_deref());

@@ -972,6 +972,9 @@ impl EffectApi for BattleEngine<'_> {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
         body.chr.set_f32(crate::chr::FACING, if f.is_finite() { f } else { 0.0 });
     }
+    fn map_package_number(&self) -> u32 {
+        self.st.globals.map_package_number
+    }
     fn battle_label(&self) -> u32 {
         u32::from(self.b.area_id) << 16 | u32::from(self.b.encounter.battle.formation_id)
     }

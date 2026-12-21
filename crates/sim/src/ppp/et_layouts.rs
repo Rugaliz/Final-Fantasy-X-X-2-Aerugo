@@ -108,3 +108,14 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (710, 0x10004680, 0x1004c460, 0x1004c4e0),
     (712, 0x10004630, 0x10051910, 0x10051990),
 ];
+
+/// The ET overlay files of driver groups ad7e6cc8ca, 34a075b65e and ffa3321225 (their start at 10001660, the table's
+/// second entry their own end, 10001820): the code above but for two engine calls with empty bodies (0xcc0 at
+/// the start's end, 80a4a0; 0xcc4 in the end, 80a460) and, in group ffa3321225, the end turning the effect's
+/// actor back to its battle facing first; rows read by re/tools/et_layout_of.py (OEF2 the immediate the start
+/// stores, the program table the bind hook's array's first entry). (magic, OEF2, overlay table, program table,
+/// the end turns the actor back.) Only Valefor's entrance (148) is listed: an aeon's dismissal (279: 10004990,
+/// 10071580, 10071600) and Energy Blast (151: 10004e70, 100b46b0, 100b4730; 604: 10004660, 100b3ea0, 100b3f20)
+/// run ET opcode 0x89's modes 0–2 and 6 (opu_mdc 803c00: the body's mesh copied, drawn breaking up, let go),
+/// which are not ported: their scripts would stop there and the battle with them.
+pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[(148, 0x10004680, 0x10100a70, 0x10100af0, true)];

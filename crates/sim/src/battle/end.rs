@@ -256,9 +256,11 @@ mod save {
     pub const RECORD_SIZE: usize = 0x94;
 }
 
-/// 785fc0 with 786930 / 7860b0: the records back into the save: equipment, HP (a fallen character with no
-/// +0x6d8 countdown comes back with 1), MP, the countdown, overdrive mode / charge / maximum; the party order.
-fn write_back(b: &Battle, save: &mut [u8]) {
+/// 785fc0 with 786930 / 7860b0: an aeon still out gives the party kept at its call back (7aeec0), then the
+/// records back into the save: equipment, HP (a fallen character with no +0x6d8 countdown comes back with 1),
+/// MP, the countdown, overdrive mode / charge / maximum; the party order.
+fn write_back(b: &mut Battle, save: &mut [u8]) {
+    super::party::restore_called_from(b);
     for slot in 0..r::PARTY_SLOTS {
         let rec = b.records.get(slot);
         let base = save::RECORDS + slot * save::RECORD_SIZE;
@@ -329,6 +331,8 @@ pub fn gain_ap(tables: &super::BattleTables, save: &mut [u8], slot: usize, ap: i
 pub fn finish(b: &mut Battle, save: &mut [u8]) -> u8 {
     settle(b, save);
     write_back(b, save);
+    // 785fc0's end: MsSetSaveParam of the aeons (8–0x11).
+    b.save_param_requests.extend(8..r::PARTY_SLOTS);
     // The field decides on a game over from the result (Event::finish_battle, AtelBattleEndCallback).
     b.commands.outcome
 }

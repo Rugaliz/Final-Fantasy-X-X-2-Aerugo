@@ -13,6 +13,7 @@ use aerugo_debug_ui::egui;
 use aerugo_formats::Game;
 use aerugo_formats::motion::ps2_joint;
 use aerugo_formats::phyre::Cluster;
+use aerugo_gfx::game::{BufferHandle, GameOp, TargetRef};
 use aerugo_gfx::{Renderer, TextureHandle};
 use aerugo_script::Wait;
 use aerugo_sim::FixedTimestep;
@@ -93,6 +94,8 @@ pub struct FieldView {
     lang: Language,
     /// The graphics clock (the choice cursor sways with it).
     started: std::time::Instant,
+    /// The play time counter's last time (DAT 1325b84: whole seconds of the application's clock).
+    play_clock_last: f32,
     /// `AERUGO_SHOTS`: the next shot's number.
     shots: u32,
     clock: FixedTimestep,
@@ -422,6 +425,7 @@ impl FieldView {
             error: None,
             lang,
             started: std::time::Instant::now(),
+            play_clock_last: 0.0,
             shots: 0,
             clock: FixedTimestep::new(30, 4),
             last: None,
@@ -1295,22 +1299,38 @@ impl FieldView {
         }
     }
 
+    /// The play time (86ca20, a callback of the original's display interrupt: every displayed frame, whatever runs):
+    /// the save image's +0xbc counts the application clock's seconds — once more than 1.001 s went by since the last
+    /// count, the time gone added and cut to a whole second, the last count the clock's whole seconds — up to
+    /// 3599999 (999:59:59), where it stays. (Runs with nobody at the keyboard count game time, so that they repeat.)
+    fn count_play_time(&mut self) {
+        let Some(s) = &self.session else { return };
+        let now = match self.turbo {
+            Some(_) => (self.steps_run as f64 / 30.0) as f32,
+            None => self.started.elapsed().as_secs_f32(),
+        };
+        let mut e = s.event();
+        let Some(play) = e.vm.memory.global[0].get_mut(0xbc..0xc0) else { return };
+        let count = u32::from_le_bytes([play[0], play[1], play[2], play[3]]);
+        let gone = now - self.play_clock_last;
+        if count > 3_599_998 {
+            play.copy_from_slice(&3_599_999u32.to_le_bytes());
+            return;
+        }
+        if gone <= 1.001 {
+            return;
+        }
+        // (The count through a float, the time gone added in the x87's precision, cut.)
+        let counted = (f64::from(count as f32) + f64::from(gone)).trunc() as u32;
+        play.copy_from_slice(&counted.to_le_bytes());
+        self.play_clock_last = now.trunc();
+    }
+
     /// Start or stop the movie player to follow the scripts' movie.
     fn sync_movie(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer, audio: Option<&AudioOutput>) {
         let want = self.session.as_ref().and_then(|s| crate::snapshot::HostView::of(&s.event()).movie);
         if want.as_deref() != self.movie.playing_path() {
-            // RenderVideoAndItsUI 653960 draws the scene (64fbb0, unless native b00d cleared [c40e2c]) and the
-            // effects over the movie when 76efc0 holds (movies 0x20, 0x2e, 0x46, 0x48 without a movie camera) or
-            // [112a00c] (native b00a: only ikai0800 and test events open with it).
-            let number = self.session.as_ref().and_then(|s| s.event().state.movie.as_ref().map(|m| m.number));
-            if want.is_some()
-                && let Some(n) = number.filter(|n| matches!(n, 0x20 | 0x2e | 0x46 | 0x48))
-            {
-                log::error!(
-                    "GAP: movie {n:#x}: the original draws the scene and its effects over it unless it has a movie \
-                     camera (653960 with 76efc0; movie_have_camera untraced); only the movie and the 2D layer are drawn"
-                );
-            }
+            // (RenderVideoAndItsUI 653960's scene over the film: the frame's draw, with the snapshot's film_scene.)
             match want {
                 Some(path) => self.movie.open(vfs, renderer, audio, path),
                 None => self.movie.close(renderer, audio),
@@ -1779,6 +1799,7 @@ impl FieldView {
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
         self.vibration = if self.pause_menu { [0; 2] } else { host.vibration };
+        self.count_play_time();
         self.full_menu_up = host.open_menu.is_some();
         self.menu_up = host.open_menu.is_some()
             || host.battle.as_ref().is_some_and(|b| b.limit_window.is_some() || b.waiting.is_some());
@@ -2722,7 +2743,8 @@ impl FieldView {
                 }
             }),
             actors: if no_camera { &[] } else { &actors },
-            vfx: if no_camera { &[] } else { &geometry.vfx },
+            // (Over a film the scene is drawn without the effects: they come only with b00a's [112a00c].)
+            vfx: if no_camera || snap.film_scene { &[] } else { &geometry.vfx },
             vfx_sort: aerugo_sim::ppp::vfx::sort_mode(geometry.magic, snap.map_id),
             texture_video: geometry.texture_video.as_ref().filter(|_| !no_camera),
             world_texture: geometry.world_texture.filter(|_| !no_camera),
@@ -2741,7 +2763,35 @@ impl FieldView {
         // While a movie plays the frame takes the movie path (PhyreScene::render 668930 with [112a008] →
         // RenderVideoAndItsUI 653960): the movie is the frame's base (black before its first picture) and the
         // scene is not drawn; the 2D layer, the screen fades and the screens go over it below.
-        let movie_base = self.movie.base_frame(vfs, renderer, px);
+        // With 76efc0 and [c40e2c] (films 0x20, 0x2e, 0x46, 0x48 on their maps, until b00d) the main colour and depth are
+        // cleared, the film drawn into them, then the scene over it (64fbb0: no post chain, no effects).
+        let movie_base = if self.movie.is_playing() && snap.film_scene {
+            let scene_frame = s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, px, 1, None, anisotropy, false);
+            scene_frame.and_then(|mut scene_frame| {
+                let color = s.phyre.main_color()?;
+                let mut film = self.movie.base_frame_into(vfs, renderer, px, TargetRef::Target(color))?;
+                scene_frame.ops.retain(|op| !matches!(op, GameOp::ClearColor(TargetRef::Target(t), _) if *t == color));
+                // (The film goes in after the scene's other clears and shadow maps, before its first draw.)
+                let at = scene_frame.ops.iter().position(|op| matches!(op, GameOp::Draw(_))).unwrap_or(0);
+                // (The film's vertices go after the scene's transient data, its bindings moved with them.)
+                while !scene_frame.transient.len().is_multiple_of(16) {
+                    scene_frame.transient.push(0);
+                }
+                let base = scene_frame.transient.len() as u64;
+                scene_frame.transient.extend_from_slice(&film.transient);
+                for op in &mut film.ops {
+                    if let GameOp::Draw(d) = op {
+                        for b in d.vertex_buffers.iter_mut().filter(|b| b.buffer == BufferHandle::TRANSIENT) {
+                            b.offset += base;
+                        }
+                    }
+                }
+                scene_frame.ops.splice(at..at, film.ops);
+                Some(scene_frame)
+            })
+        } else {
+            self.movie.base_frame(vfs, renderer, px)
+        };
         let movie_path = movie_base.is_some();
         let built = match movie_base {
             Some(base) => Some(base),

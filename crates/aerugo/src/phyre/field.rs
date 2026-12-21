@@ -508,6 +508,11 @@ impl FieldRenderer {
         self.models.get(path).is_some_and(Option::is_some)
     }
 
+    /// The main colour target of the last frame built.
+    pub fn main_color(&self) -> Option<TargetHandle> {
+        self.targets.map(|(_, t)| t[0])
+    }
+
     fn targets(&mut self, renderer: &mut Renderer, size: (u32, u32), msaa: u32) -> Option<[TargetHandle; 4]> {
         let key = (size.0, size.1, msaa);
         if let Some((k, t)) = self.targets

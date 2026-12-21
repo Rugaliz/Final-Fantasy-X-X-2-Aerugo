@@ -84,6 +84,9 @@ impl EffectApi for FieldEngine<'_> {
             (_, id) => id,
         }
     }
+    fn map_package_number(&self) -> u32 {
+        self.st.globals.map_package_number
+    }
     fn battle_label(&self) -> u32 {
         // 782970: 0 with no battle.
         0

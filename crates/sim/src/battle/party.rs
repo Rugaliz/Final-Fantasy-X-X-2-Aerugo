@@ -434,12 +434,7 @@ pub fn return_summon(b: &mut Battle, raise: bool) {
         }
         super::natives::set_visible(b, usize::from(s), 1, 0);
     }
-    if b.globals.aeon_out {
-        b.globals.aeon_out = false;
-        let (front, reserve) = b.called_from;
-        b.front_line = front;
-        b.reserve_order[..0x11].copy_from_slice(&reserve);
-    }
+    restore_called_from(b);
     let summoner = b.globals.summoner;
     for i in 0..7 {
         let s = b.front_line[i];
@@ -457,6 +452,16 @@ pub fn return_summon(b: &mut Battle, raise: bool) {
     b.globals.positions_wait = true;
     b.globals.called_aeon = 0;
     b.globals.summoner = 0xff;
+}
+
+/// 7aeec0: with an aeon out (DAT c9e7, cleared) the front line and the reserve order kept at the call come back.
+pub fn restore_called_from(b: &mut Battle) {
+    if b.globals.aeon_out {
+        b.globals.aeon_out = false;
+        let (front, reserve) = b.called_from;
+        b.front_line = front;
+        b.reserve_order[..0x11].copy_from_slice(&reserve);
+    }
 }
 
 /// MsDefenseEndProcess: the monsters on the field, standing, face the party again: their facing mode
