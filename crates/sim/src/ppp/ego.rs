@@ -375,11 +375,11 @@ fn scale4(v: [f32; 4], k: f32) -> [f32; 4] {
     [k * v[0], v[1] * k, v[2] * k, k * v[3]]
 }
 
-fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn add4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-fn sub4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn sub4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
@@ -703,6 +703,24 @@ impl Ctx<'_, '_, '_> {
             Class::TrwGdHit => {
                 if self.children_first(w) {
                     self.throw_ground_hit(n);
+                }
+            }
+            Class::MoveVec => {
+                if self.children_first(w) {
+                    self.move_vec(n, w.frame);
+                }
+            }
+            Class::SpinAng => {
+                if self.children_first(w) {
+                    // EgoSpinAng (100045a0 in 0262): its turn (+0x38..) eased by +0x44 each frame (single
+                    // multiplies, truncated), the value its start (+0x2c..) and that turn.
+                    let k = self.f32(n + 0x44);
+                    for i in 0..3 {
+                        let d = ((self.u32(n + 0x38 + 4 * i) as i32) as f32 * k) as i32;
+                        self.set_u32(n + 0x38 + 4 * i, d as u32);
+                        let v = (self.u32(n + 0x2c + 4 * i) as i32).wrapping_add(d);
+                        self.set_u32(n + 0x1c + 4 * i, v as u32);
+                    }
                 }
             }
             Class::Optpos => {
@@ -1451,6 +1469,31 @@ impl Ctx<'_, '_, '_> {
         }
         let f = self.h.api.as_deref().map_or(0.0, |x| x.chr_facing(h));
         self.set_f32(n + 0x8c, f);
+    }
+
+    /// EgoMoveVec (10003510 in 0262): its goal (+0x3c) run, then its speed (+0x48) quickened by +0x4c, the
+    /// frames (+0x50) counted and the way (+0x44) gone on by the speed; the part of the way (+0x40) the way
+    /// squared times the frames, at most 1; the value its start (+0x2c..) moved that part toward the goal (x, y, z).
+    fn move_vec(&mut self, n: u32, frame: u8) {
+        let goal = self.u32(n + 0x3c);
+        self.run_node(goal, frame);
+        let speed = self.f32(n + 0x4c) + self.f32(n + 0x48);
+        let frames = self.f32(n + 0x50) + 1.0;
+        let way = self.f32(n + 0x44) + speed;
+        self.set_f32(n + 0x48, speed);
+        self.set_f32(n + 0x50, frames);
+        self.set_f32(n + 0x44, way);
+        let mut part = way * way * frames;
+        self.set_f32(n + 0x40, part);
+        if 1.0 <= part {
+            part = 1.0;
+            self.set_f32(n + 0x40, 1.0);
+        }
+        let start = self.vec(n + 0x2c);
+        let d = scale4(sub4(self.vec(goal + node::VALUE), start), part);
+        for k in 0..3 {
+            self.set_f32(n + 0x1c + 4 * k as u32, start[k] + d[k]);
+        }
     }
 
     /// EgoChr's fade (100023f0 in 0257): a slot's shown again (0x4a0 MsSetMonVisible part 1) and its shade to

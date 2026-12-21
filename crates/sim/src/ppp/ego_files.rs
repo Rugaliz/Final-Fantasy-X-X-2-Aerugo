@@ -1,6 +1,6 @@
 //! The Ego-toolkit files' own code (each file's start, ready sequence, draw and task jobs), on [`super::ego`].
 
-use super::ego::{Class, Ctx, W};
+use super::ego::{Class, Ctx, W, add4, mat, sub4};
 use super::relocate;
 
 /// The toolkit entries every file shares the shape of.
@@ -779,6 +779,11 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             _ => {}
         }
     }
+    match (m, job) {
+        (262, m0262::CARRY_JOB) => return job_carry_0262(c, task, data),
+        (263, m0263::CARRY_JOB) => return job_carry_0263(c, task, data),
+        _ => {}
+    }
     if job == c.eg.layout.file.job {
         if let Some(v) = burst_a_values(m) {
             return job_burst_a(c, v, task, data);
@@ -821,6 +826,12 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         }
         if m == 257 {
             return job_0257(c, task, data);
+        }
+        if m == 262 {
+            return job_0262(c, task, data);
+        }
+        if m == 263 {
+            return job_0263(c, task, data);
         }
         if m == 333 {
             return job_0333(c, task, data);
@@ -1511,7 +1522,7 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    matches!(magic, 144 | 257 | 295 | 333)
+    matches!(magic, 144 | 257 | 262 | 263 | 295 | 333)
 }
 
 // 0257 (Geosgaeno's Death).
@@ -1605,6 +1616,777 @@ fn job_0257(c: &mut Ctx, task: u32, o: u32) {
         10000 => {
             c.unlink(CHR);
             c.chr_end(CHR);
+            c.item_remove(task);
+            tick(c);
+        }
+        _ => tick(c),
+    }
+}
+
+// 0262 and 0263 (Geosgaeno's Swallow and Regurgitate): the shared nodes and character calls.
+
+impl Ctx<'_, '_, '_> {
+    /// EgoBoneMat's construction (10002360 in 0262): its place, angle and scale nodes, no parent matrix, order 0;
+    /// then the body and its element the file sets.
+    fn bone_mat_init(&mut self, n: u32, parent: u32, nodes: [u32; 3], handle: u32, element: u32) {
+        self.node_init(n, Class::BoneMat, parent);
+        self.set_u32(n + mat::PLACE_NODE, nodes[0]);
+        self.set_u32(n + mat::ANGLE_NODE, nodes[1]);
+        self.set_u32(n + mat::SCALE_NODE, nodes[2]);
+        self.set_u32(n + mat::PARENT, 0);
+        self.set_u8(n + mat::ORDER, 0);
+        self.set_u32(n + mat::HANDLE, handle);
+        self.set_u32(n + mat::ELEMENT, element);
+    }
+
+    /// EgoBonePos's construction (100023e0 in 0262): a body's element place, w 1, no offset.
+    fn bone_pos_init(&mut self, n: u32, parent: u32, handle: u32, element: u32) {
+        self.node_init(n, Class::BonePos, parent);
+        self.set_f32(n + 0x28, 1.0);
+        self.set_u32(n + 0x3c, handle);
+        self.set_u32(n + 0x40, element);
+        self.set_vec(n + 0x2c, [0.0; 4]);
+    }
+
+    /// An EgoRtPos (10006dc0 in 0262): `v` carried by matrix `m`.
+    fn rt_pos_init(&mut self, n: u32, parent: u32, v: u32, m: u32) {
+        self.node_init(n, Class::RtPos, parent);
+        self.set_u32(n + 0x2c, v);
+        self.set_u32(n + 0x30, m);
+    }
+
+    /// An EgoChrAng (10006c50 in 0262) for `slot`, its values 0.
+    fn chr_ang_init(&mut self, n: u32, parent: u32, slot: u8) {
+        self.node_init(n, Class::ChrAng, parent);
+        self.set_u32(n + 0x2c, 0);
+        self.set_u32(n + 0x20, 0);
+        self.set_u32(n + 0x1c, 0);
+        self.set_u32(n + 0x24, 0);
+        self.set_u8(n + 0x30, slot);
+    }
+
+    /// An EgoOfsIVec (10006cc0 in 0262): `op`'s angles and an offset.
+    fn ofs_ivec_init(&mut self, n: u32, parent: u32, op: u32, v: [u32; 3]) {
+        self.node_init(n, Class::OfsIVec, parent);
+        self.set_u32(n + 0x38, op);
+        for (k, x) in v.iter().enumerate() {
+            self.set_u32(n + 0x2c + 4 * k as u32, *x);
+        }
+    }
+
+    /// An EgoMoveVec (10006e90 in 0262) toward `goal`: no start, way, speed, quickening or frames, w 1.
+    fn move_vec_init(&mut self, n: u32, parent: u32, goal: u32) {
+        self.node_init(n, Class::MoveVec, parent);
+        self.set_u32(n + 0x3c, goal);
+        for at in [0x40, 0x44, 0x48, 0x4c, 0x50] {
+            self.set_u32(n + at, 0);
+        }
+        self.set_f32(n + 0x28, 1.0);
+    }
+
+    /// A move begun again (10006f40 in 0263, inline in 0262): from where its value is (`start`) toward `goal`,
+    /// way `way`, speed `speed`, its frames and part of the way 0, no quickening.
+    fn move_vec_again(&mut self, n: u32, start: [f32; 4], goal: u32, way: f32, speed: f32) {
+        self.set_vec(n + 0x2c, start);
+        self.set_u32(n + 0x3c, goal);
+        self.set_u32(n + 0x40, 0);
+        self.set_u32(n + 0x50, 0);
+        self.set_f32(n + 0x44, way);
+        self.set_u32(n + 0x4c, 0);
+        self.set_f32(n + 0x48, speed);
+    }
+
+    /// An EgoSpinAng (10006f50 in 0262) easing by `k`: its start a ChrAng's angles, its turn ±`turns` by three
+    /// draws of the master generator (bit 1 of each: the minus sign for the first and last, the plus for the second).
+    fn spin_ang_init(&mut self, n: u32, parent: u32, k: f32, from: u32, turns: [i32; 3]) {
+        self.node_init(n, Class::SpinAng, parent);
+        self.set_f32(n + 0x44, k);
+        for i in 0..3 {
+            let v = self.u32(from + 0x1c + 4 * i);
+            self.set_u32(n + 0x2c + 4 * i, v);
+        }
+        let signs = [-1, 1, -1];
+        for (i, t) in turns.iter().enumerate() {
+            let r = self.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
+            let v = (r & 2) as i32 * signs[i] * t + -signs[i] * t;
+            self.set_u32(n + 0x38 + 4 * i as u32, v as u32);
+        }
+    }
+
+    /// The character's effect motion (10006af0 in 0262): a slot's 0x390, an actor's body's 0x90 (+0x90 |= 0x200);
+    /// +0x60 the motion, +0x90 |= 0x120 (its end watched, then played again).
+    fn chr_effect_motion(&mut self, chr: u32, motion: u32) {
+        let (slot, body) = (self.u32(chr + 0x50) as u8, self.u32(chr + 0x54));
+        let mut f = self.u16(chr + 0x90);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            if f & 1 == 0 {
+                api.effect_motion(slot, motion);
+            } else {
+                api.chr_set_motion(body, motion);
+                f |= 0x200;
+            }
+        }
+        self.set_u16(chr + 0x90, f | 0x120);
+        self.set_u32(chr + 0x60, motion);
+    }
+
+    /// The character's pull (10006b60 in 0262), a slot's only: from where its body is (+0x1c, 0x364) toward that
+    /// place raised by `by` (w 0) at `rate` of the way a frame (+0x2c, +0x74, flag 8).
+    fn chr_pull(&mut self, chr: u32, by: [f32; 3], rate: f32) {
+        if self.u16(chr + 0x90) & 1 != 0 {
+            return;
+        }
+        let slot = self.u32(chr + 0x50) as u8;
+        let at = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(slot));
+        self.set_vec(chr + 0x1c, at);
+        self.set_vec(chr + 0x2c, add4(at, [by[0], by[1], by[2], 0.0]));
+        let f = self.u16(chr + 0x90) | 8;
+        self.set_u16(chr + 0x90, f);
+        self.set_f32(chr + 0x74, rate);
+    }
+
+    /// How far the character's place must rise to look at `to` along angle `a` (100024d0 in 0262): the distance
+    /// from `to` over the angle's cosine times its tangent (the engine's sine table), less the height between them.
+    fn chr_lift(&mut self, chr: u32, to: [f32; 4], a: u32) -> f32 {
+        if self.u16(chr + 0x90) & 1 != 0 {
+            self.gap("100024d0 for an actor's character (its height is left as it was)");
+            return 0.0;
+        }
+        let t = crate::traced_tables::sine();
+        let c = t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize];
+        let tan = t[(a >> 4 & 0xfff) as usize] / c;
+        let slot = self.u32(chr + 0x50) as u8;
+        let at = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(slot));
+        let d = sub4(at, to);
+        let len = (f64::from(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt()) as f32;
+        len / c * tan - d[1]
+    }
+
+    /// The character held by matrix node `m` (0x34c: the body follows its world matrix, read each frame; +0x90
+    /// |= 0x10, +0x4c the node).
+    fn chr_hold_by(&mut self, chr: u32, m: u32) {
+        let body = self.u32(chr + 0x54);
+        let world = self.mat(m + mat::WORLD);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_org(body, Some(world));
+        }
+        self.eg.orgs.push((body, m + mat::WORLD));
+        let f = self.u16(chr + 0x90) | 0x10;
+        self.set_u16(chr + 0x90, f);
+        self.set_u32(chr + 0x4c, m);
+    }
+
+    /// The character let go (10006aa0 in 0262), a slot's only: the body its own again (0x34c 0), flag 0x10 off,
+    /// the record's place where the holding matrix put it (0x3fc, its world place).
+    fn chr_let_go(&mut self, chr: u32) {
+        if self.u16(chr + 0x90) & 1 != 0 {
+            return;
+        }
+        let (slot, body) = (self.u32(chr + 0x50) as u8, self.u32(chr + 0x54));
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_org(body, None);
+        }
+        self.eg.orgs.retain(|o| o.0 != body);
+        let f = self.u16(chr + 0x90) & 0xffef;
+        self.set_u16(chr + 0x90, f);
+        let at = self.vec(self.u32(chr + 0x4c) + mat::WORLD_PLACE);
+        if let Some(api) = self.h.api.as_deref_mut() {
+            api.set_place(slot, at);
+        }
+    }
+
+    /// 0xaf8 MsSetBindToElem(slot, parent, key) (795c90): a record's body hung on `parent`'s option point `key`
+    /// and put there (0x3fc); parent below 0: hung on nothing.
+    fn bind_to_element(&mut self, slot: u8, parent: i32, key: u32) {
+        let Some(api) = self.h.api.as_deref_mut() else { return };
+        if usize::from(slot) >= crate::battle::records::FULL_SLOTS {
+            return;
+        }
+        let h = api.chr_handle(slot);
+        if h == 0 {
+            return;
+        }
+        if parent < 0 {
+            api.chr_attach(h, 0, key);
+            return;
+        }
+        let hp = api.chr_handle(parent as u8);
+        if hp != 0 {
+            api.chr_attach(h, hp, key);
+            let p = api.chr_point(hp, key);
+            api.set_place(slot, p);
+        }
+    }
+
+    /// The targets' character nodes, then the targets node, taken off their parents (10006290 in 0262).
+    fn tgts_let_go(&mut self, tgts: u32) {
+        for i in 0..self.u32(tgts + 0x4dc) {
+            self.unlink(tgts + 0x1c + i * 0x98);
+        }
+        self.unlink(tgts);
+    }
+
+    /// The middle of the targets' battle places (100061c0 in 0263): each one's way from `base` (0x84c) averaged,
+    /// `base` added back, w 1.
+    fn targets_middle(&mut self, tgts: u32, base: [f32; 4]) -> [f32; 4] {
+        let count = self.u32(tgts + 0x4dc) as i32;
+        let mut sum = [0.0f32; 3];
+        for i in 0..count.max(0) as u32 {
+            let slot = self.u32(tgts + 0x6c + i * 0x98) as u8;
+            let p = self.h.api.as_deref().map_or([0.0; 4], |x| x.home_place(slot));
+            for k in 0..3 {
+                sum[k] += p[k] - base[k];
+            }
+        }
+        let k = 1.0 / count as f32;
+        [base[0] + sum[0] * k, base[1] + sum[1] * k, base[2] + sum[2] * k, 1.0]
+    }
+
+    /// A sound of the file's under root 0 at matrix `m` and the parts' place, flag 1, no wait.
+    fn file_se(&mut self, n: u32, m: u32, index: u32) {
+        let f = self.eg.layout.file;
+        self.se_init(n, f.roots[0], m, f.parts_place, f.oef2, index);
+        let fl = self.u32(n + 0x2c) | 1;
+        self.set_u32(n + 0x2c, fl);
+        self.set_u32(n + 0x30, 0);
+    }
+
+    /// A part of the group under root 1 at matrix `m`.
+    fn file_part(&mut self, n: u32, m: u32, index: u32) {
+        let f = self.eg.layout.file;
+        let group = self.eg.group;
+        self.part_init(n, f.roots[1], m, group, f.env, index);
+    }
+
+    /// A state's frame count begun again at 1.
+    fn frames_from_one(&mut self, o: u32) {
+        self.set_u32(o + 0x2c, 1);
+    }
+}
+
+mod m0262 {
+    /// Geosgaeno's character node, the bone matrix of its mouth (element 0xc), the point 15 in front of it (its
+    /// offset and the carried point), the mouth's place, Geosgaeno's facing and the angles from it.
+    pub const CHR: u32 = 0x1030_60e0;
+    pub const MOUTH_MAT: u32 = 0x1030_6820;
+    pub const FRONT_OFFSET: u32 = 0x1030_5978;
+    pub const FRONT: u32 = 0x1030_5aa0;
+    pub const MOUTH: u32 = 0x1030_6300;
+    pub const FACING: u32 = 0x1030_6980;
+    pub const ANGLES: u32 = 0x1030_6a20;
+    /// The targets, the first target's character node; the carrying task and its job.
+    pub const TGTS: u32 = 0x1030_5be0;
+    pub const TARGET: u32 = 0x1030_5bfc;
+    pub const CARRY_TASK: u32 = 0x1030_6740;
+    pub const CARRY_JOB: u32 = 0x1000_7010;
+    /// The burst at the mouth: scale, matrix, part, sounds.
+    pub const BURST_SCALE: u32 = 0x1030_5920;
+    pub const BURST_MAT: u32 = 0x1030_64a0;
+    pub const BURST_PART: u32 = 0x1008_56d0;
+    pub const SOUNDS: [u32; 2] = [0x1030_63e0, 0x1030_6418];
+    /// The carried target's move, scale (its w eased), matrix; the point inside Geosgaeno (option 0xf) and the spin.
+    pub const MOVE: u32 = 0x1030_6780;
+    pub const CARRY_SCALE: u32 = 0x1030_594c;
+    pub const CARRY_MAT: u32 = 0x1030_65ec;
+    pub const INSIDE: u32 = 0x1030_6460;
+    pub const SPIN: u32 = 0x1030_6380;
+}
+
+/// 0262's job (100074e0), Geosgaeno's side:
+/// - 0: its character node; the bone matrix of its mouth (element 0xc), the point 15 in front of it, the mouth's
+///   place, its facing (ChrAng) and those angles turned 0x1555; the carrying task (10007440) with the targets;
+/// - 10: its effect motion 0xb2; its body pulled up (0.02 a frame) by what it takes to look down on the first
+///   target at angle −1820 (100024d0);
+/// - 0xb: past 24 frames the burst at the mouth (scale w 0.15, part 0, sounds 0 and 1); 0xc: past 4, → 0x3c;
+/// - 0x3c: past 134 frames its body pulled back down (to where it is, 0.01 a frame); 0x3d: once its motion ends,
+///   the motion ended (0x354 0) and the task gone.
+fn job_0262(c: &mut Ctx, task: u32, o: u32) {
+    use m0262::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let tick = |c: &mut Ctx| {
+        let n = c.u32(o + 0x2c).wrapping_add(1);
+        c.set_u32(o + 0x2c, n);
+    };
+    let state = c.u32(o + 0x18);
+    match state {
+        0 | 10 => {
+            let attacker = c.u32(f.attacker);
+            if state == 0 {
+                c.chr_init(CHR, root, attacker, 0);
+                let body = c.u32(CHR + 0x54);
+                c.bone_mat_init(MOUTH_MAT, root, [f.parts_place, f.parts_angles, f.parts_scale], body, 0xc);
+                c.vec_init(FRONT_OFFSET, Class::Vec, root, [0.0, 0.0, 15.0, 1.0]);
+                c.rt_pos_init(FRONT, root, FRONT_OFFSET, MOUTH_MAT);
+                let h = c.h.api.as_deref().map_or(0, |x| x.chr_handle(attacker as u8));
+                c.bone_pos_init(MOUTH, root, h, 0xc);
+                c.chr_ang_init(FACING, root, attacker as u8);
+                c.ofs_ivec_init(ANGLES, root, FACING, [0x1555, 0, 0]);
+                c.task_add(CARRY_TASK, CARRY_JOB, CARRY_TASK);
+                let id = c.u32(f.id);
+                c.tgts_init(TGTS, root, id, 0, 1);
+                c.set_u32(CARRY_TASK + 0x18, 0);
+                c.set_u32(o + 0x18, 10);
+            }
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.effect_motion(attacker as u8, 0xb2);
+            }
+            let target = c.u32(TARGET + 0x50) as u8;
+            let to = c.h.api.as_deref().map_or([0.0; 4], |x| x.home_place_now(target));
+            let h = c.chr_lift(CHR, to, 0xffff_f8e4);
+            c.chr_pull(CHR, [0.0, h, 0.0], f32::from_bits(0x3ca3_d70a));
+            c.set_u32(o + 0x18, 0xb);
+            c.set_u32(o + 0x2c, 0);
+            tick(c);
+        }
+        0xb => {
+            if (c.u32(o + 0x2c) as i32) >= 0x19 {
+                c.vec_init(BURST_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3e19_999a)]);
+                c.std_mat_init(BURST_MAT, root, f.parts_mat, MOUTH, ANGLES, BURST_SCALE);
+                c.set_u8(BURST_MAT + 0x148, 1);
+                c.file_part(BURST_PART, BURST_MAT, 0);
+                c.file_se(SOUNDS[0], BURST_MAT, 0);
+                c.file_se(SOUNDS[1], BURST_MAT, 1);
+                c.set_u32(o + 0x2c, 0);
+                c.set_u32(o + 0x18, 0xc);
+            }
+            tick(c);
+        }
+        0xc if (c.u32(o + 0x2c) as i32) > 4 => {
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 0x3c);
+        }
+        0x3c => {
+            if (c.u32(o + 0x2c) as i32) >= 0x87 {
+                if c.u16(CHR + 0x90) & 1 == 0 {
+                    let at = c.vec(CHR + 0x1c);
+                    c.set_vec(CHR + 0x2c, at);
+                    let fl = c.u16(CHR + 0x90) | 8;
+                    c.set_u16(CHR + 0x90, fl);
+                    c.set_f32(CHR + 0x74, f32::from_bits(0x3c23_d70a));
+                }
+                c.set_u32(o + 0x18, 0x3d);
+            }
+            tick(c);
+        }
+        0x3d => {
+            let attacker = c.u32(f.attacker) as u8;
+            if c.h.api.as_deref().map_or(0, |x| x.motion_check(attacker)) != 0 {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.end_motion(attacker, 0);
+                }
+                tick(c);
+                c.set_u32(o + 0x18, 10000);
+                return;
+            }
+            tick(c);
+        }
+        10000 => {
+            c.item_remove(task);
+            tick(c);
+        }
+        _ => tick(c),
+    }
+}
+
+/// 0262's carrying job (10007010), the first target's side (+0x18 the state, +0x2c the frames):
+/// - 0 → 1; 1: past 29 frames → 10 → 0xb; 0xb: past 44 its move from where its body is into the mouth (way
+///   0, speed 0.0005, quickening 0.000005), its scale (0.001, w 1), its matrix (the move, Geosgaeno's angles)
+///   holding its body; its effect motion 0x51 and the motion again, its speed 0x200;
+/// - 0xc: past 89 its speed 0x300 and the quickening 0.00008; 0xd: its scale's w less 1/60 a frame; past 29 →
+///   0x14: the move again from the point in front of the mouth to the point inside Geosgaeno (option 0xf of its
+///   body; way 0.4), the matrix turned by a spin from Geosgaeno's facing (±0x10000, ∓0x8000, ±0x4000 eased 0.95),
+///   its effect motion 0x10;
+/// - 0x15: the w back up by 0.1 a frame to 1; past 9 → 0x16: past 49 its body let go (10006aa0) → 10000: hung
+///   on Geosgaeno's option point 0xf (0xaf8), the targets taken off, their nodes' ends, the task gone.
+fn job_carry_0262(c: &mut Ctx, task: u32, o: u32) {
+    use m0262::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let tick = |c: &mut Ctx| {
+        let n = c.u32(o + 0x2c).wrapping_add(1);
+        c.set_u32(o + 0x2c, n);
+    };
+    let frames = c.u32(o + 0x2c) as i32;
+    let slot = c.u32(TARGET + 0x50) as u8;
+    match c.u32(o + 0x18) {
+        0 => {
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 1);
+        }
+        1 if frames > 0x1d => {
+            c.set_u32(o + 0x18, 10);
+            tick(c);
+        }
+        state @ (10 | 0xb) => {
+            if state == 10 {
+                c.set_u32(o + 0x18, 0xb);
+            }
+            if frames > 0x2c {
+                c.move_vec_init(MOVE, root, MOUTH);
+                let body = c.u32(TARGET + 0x54);
+                let at = c.h.api.as_deref().map_or([0.0; 3], |x| x.chr_position(body));
+                for (k, v) in at.iter().enumerate() {
+                    c.set_f32(MOVE + 0x2c + 4 * k as u32, *v);
+                }
+                c.set_f32(MOVE + 0x48, f32::from_bits(0x3a03_126f));
+                let small = f32::from_bits(0x3a83_126f);
+                c.vec_init(CARRY_SCALE, Class::Vec, root, [small, small, small, 1.0]);
+                c.std_mat_init(CARRY_MAT, root, f.parts_mat, MOVE, ANGLES, CARRY_SCALE);
+                c.set_u8(CARRY_MAT + 0x148, 1);
+                c.chr_hold_by(TARGET, CARRY_MAT);
+                c.chr_effect_motion(TARGET, 0x51);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.effect_motion(slot, 0x51);
+                    api.effect_speed(slot, 0x200);
+                }
+                c.set_f32(MOVE + 0x4c, f32::from_bits(0x36a7_c5ac));
+                c.set_u32(o + 0x18, 0xc);
+                c.frames_from_one(o);
+                return;
+            }
+            tick(c);
+        }
+        0xc if frames > 0x59 => {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.effect_speed(slot, 0x300);
+            }
+            c.set_f32(MOVE + 0x4c, f32::from_bits(0x38a7_c5ac));
+            c.set_u32(o + 0x18, 0xd);
+            c.frames_from_one(o);
+        }
+        0xd => {
+            let w = c.f32(CARRY_SCALE + 0x28) - f32::from_bits(0x3c88_8889);
+            c.set_f32(CARRY_SCALE + 0x28, w);
+            if frames > 0x1d {
+                c.set_u32(o + 0x18, 0x14);
+            }
+            tick(c);
+        }
+        0x14 => {
+            let h = c.u32(CHR + 0x54);
+            c.node_init(INSIDE, Class::Optpos, root);
+            c.set_f32(INSIDE + 0x28, 1.0);
+            c.set_u32(INSIDE + 0x2c, h);
+            c.set_u32(INSIDE + 0x30, 0xf);
+            let start = c.vec(FRONT + 0x1c);
+            c.move_vec_again(MOVE, start, INSIDE, f32::from_bits(0x3ecc_cccd), 0.0);
+            c.spin_ang_init(SPIN, root, f32::from_bits(0x3f73_3333), FACING, [0x10000, 0x8000, 0x4000]);
+            c.set_u32(CARRY_MAT + mat::ANGLE_NODE, SPIN);
+            c.chr_effect_motion(TARGET, 0x10);
+            c.set_u32(o + 0x18, 0x15);
+            c.frames_from_one(o);
+        }
+        0x15 => {
+            let w = c.f32(CARRY_SCALE + 0x28) + 0.1;
+            c.set_f32(CARRY_SCALE + 0x28, if 1.0 <= w { 1.0 } else { w });
+            if frames > 9 {
+                c.set_u32(o + 0x18, 0x16);
+                c.set_u32(o + 0x2c, 0);
+            }
+            tick(c);
+        }
+        0x16 if frames > 0x31 => {
+            c.chr_let_go(TARGET);
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 10000);
+        }
+        10000 => {
+            let (first, attacker) = (c.u8(f.targets), c.u32(f.attacker) as i32);
+            c.bind_to_element(first, attacker, 0xf);
+            c.tgts_let_go(TGTS);
+            for i in 0..c.u32(TGTS + 0x4dc) {
+                c.chr_end(TGTS + 0x1c + i * 0x98);
+            }
+            c.item_remove(task);
+            tick(c);
+        }
+        _ => tick(c),
+    }
+}
+
+mod m0263 {
+    /// As 0262's: Geosgaeno's character node, its mouth's bone matrix, the point 15 in front of the mouth, the
+    /// mouth's place, its facing and the angles from it; the point 15 behind the mouth in the model's size.
+    pub const CHR: u32 = 0x1036_3e00;
+    pub const MOUTH_MAT: u32 = 0x1036_48e0;
+    pub const FRONT_OFFSET: u32 = 0x1036_361c;
+    pub const FRONT: u32 = 0x1036_3780;
+    pub const MOUTH: u32 = 0x1036_4020;
+    pub const FACING: u32 = 0x1036_4a40;
+    pub const ANGLES: u32 = 0x1036_4ae0;
+    pub const OUT_OFFSET: u32 = 0x1036_3598;
+    pub const OUT: u32 = 0x1036_37b4;
+    /// The targets, the swallowed one's character node (found by the record's +0xe0c), the carrying task.
+    pub const TGTS: u32 = 0x1036_3900;
+    pub const SWALLOWED: u32 = 0x100e_2fec;
+    pub const CARRY_TASK: u32 = 0x1036_4800;
+    pub const CARRY_JOB: u32 = 0x1000_7030;
+    /// The first burst at the mouth: scale, matrix, part, sounds; the big burst out of it; the last at the mouth.
+    pub const BURST_SCALE: u32 = 0x1036_3540;
+    pub const BURST_MAT: u32 = 0x1036_4180;
+    pub const BURST_PART: u32 = 0x100e_2ff0;
+    pub const SOUNDS: [u32; 2] = [0x1036_4100, 0x1036_4138];
+    pub const OUT_SCALE: u32 = 0x1036_356c;
+    pub const OUT_MAT: u32 = 0x1036_4418;
+    pub const OUT_PART: u32 = 0x100e_30f0;
+    pub const LAST_SCALE: u32 = 0x1036_35c4;
+    pub const LAST_MAT: u32 = 0x1036_4564;
+    pub const LAST_PART: u32 = 0x100e_31f0;
+    /// The carried one's move, scale, matrix, spin; the middle of the targets, its burst.
+    pub const MOVE: u32 = 0x1036_4840;
+    pub const CARRY_SCALE: u32 = 0x1036_35f0;
+    pub const CARRY_MAT: u32 = 0x1036_42cc;
+    pub const SPIN: u32 = 0x1036_40a0;
+    pub const MIDDLE: u32 = 0x1036_3648;
+    pub const LAND_SCALE: u32 = 0x1036_3674;
+    pub const LAND_MAT: u32 = 0x1036_46b0;
+    pub const LAND_PART: u32 = 0x100e_32f0;
+}
+
+/// 0263's job (10007630), Geosgaeno's side:
+/// - 0: as 0262's nodes, and the point 15 behind the mouth over the model's size (Ch_GetDataScale); the carrying
+///   task (10007530) with the targets and the swallowed one's node;
+/// - 10: its effect motion 0xba; its body pulled up (0.02) by what it takes to look at the targets' middle;
+/// - 0xb: past 4 the first burst at the mouth (w 0.05, part 3, sounds 0 and 1); 0xc: past 24 → 0x3c: past 19 the
+///   big burst at the point behind the mouth (w 1, part 0); 0x3d: past 44 the last burst at the mouth (w 0.12,
+///   part 1) and the point behind the mouth taken off; 0x3e: past 11 → 0x3f: once its motion ends, the motion
+///   ended (0x354 0) and the task gone.
+fn job_0263(c: &mut Ctx, task: u32, o: u32) {
+    use m0263::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let tick = |c: &mut Ctx| {
+        let n = c.u32(o + 0x2c).wrapping_add(1);
+        c.set_u32(o + 0x2c, n);
+    };
+    let frames = c.u32(o + 0x2c) as i32;
+    let state = c.u32(o + 0x18);
+    match state {
+        0 | 10 => {
+            let attacker = c.u32(f.attacker);
+            if state == 0 {
+                c.chr_init(CHR, root, attacker, 0);
+                let body = c.u32(CHR + 0x54);
+                c.bone_mat_init(MOUTH_MAT, root, [f.parts_place, f.parts_angles, f.parts_scale], body, 0xc);
+                c.vec_init(FRONT_OFFSET, Class::Vec, root, [0.0, 0.0, 15.0, 1.0]);
+                c.rt_pos_init(FRONT, root, FRONT_OFFSET, MOUTH_MAT);
+                let h = c.h.api.as_deref().map_or(0, |x| x.chr_handle(attacker as u8));
+                c.bone_pos_init(MOUTH, root, h, 0xc);
+                c.chr_ang_init(FACING, root, attacker as u8);
+                c.ofs_ivec_init(ANGLES, root, FACING, [0x1555, 0, 0]);
+                let size = c.h.api.as_deref().map_or(1.0, |x| x.data_scale(body));
+                c.vec_init(OUT_OFFSET, Class::Vec, root, [0.0, 0.0, -15.0 / size, 1.0]);
+                c.rt_pos_init(OUT, root, OUT_OFFSET, MOUTH_MAT);
+                carry_start_0263(c);
+                c.set_u32(o + 0x18, 10);
+            }
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.effect_motion(attacker as u8, 0xba);
+            }
+            let base = c.vec(f.parts_place + 0x1c);
+            let middle = c.targets_middle(TGTS, base);
+            let h = c.chr_lift(CHR, middle, 0xffff_f8e4);
+            c.chr_pull(CHR, [0.0, h, 0.0], f32::from_bits(0x3ca3_d70a));
+            c.set_u32(o + 0x18, 0xb);
+            c.set_u32(o + 0x2c, 0);
+            tick(c);
+        }
+        0xb if frames > 4 => {
+            c.vec_init(BURST_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3d4c_cccd)]);
+            c.std_mat_init(BURST_MAT, root, f.parts_mat, MOUTH, ANGLES, BURST_SCALE);
+            c.set_u8(BURST_MAT + 0x148, 1);
+            c.file_part(BURST_PART, BURST_MAT, 3);
+            c.file_se(SOUNDS[0], BURST_MAT, 0);
+            c.file_se(SOUNDS[1], BURST_MAT, 1);
+            c.set_u32(o + 0x18, 0xc);
+            c.frames_from_one(o);
+        }
+        0xc if frames > 0x18 => {
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 0x3c);
+        }
+        0x3c if frames > 0x13 => {
+            c.vec_init(OUT_SCALE, Class::Vec, root, [1.0; 4]);
+            c.std_mat_init(OUT_MAT, root, f.parts_mat, OUT, f.parts_angles, OUT_SCALE);
+            c.set_u8(OUT_MAT + 0x148, 1);
+            c.file_part(OUT_PART, OUT_MAT, 0);
+            c.set_u32(o + 0x18, 0x3d);
+            c.frames_from_one(o);
+        }
+        0x3d if frames > 0x2c => {
+            c.vec_init(LAST_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3df5_c28f)]);
+            c.std_mat_init(LAST_MAT, root, f.parts_mat, MOUTH, ANGLES, LAST_SCALE);
+            c.set_u8(LAST_MAT + 0x148, 1);
+            c.file_part(LAST_PART, LAST_MAT, 1);
+            c.unlink(OUT);
+            c.set_u32(o + 0x18, 0x3e);
+            c.frames_from_one(o);
+        }
+        0x3e if frames > 0xb => {
+            tick(c);
+            c.set_u32(o + 0x18, 0x3f);
+        }
+        0x3f => {
+            let attacker = c.u32(f.attacker) as u8;
+            if c.h.api.as_deref().map_or(0, |x| x.motion_check(attacker)) != 0 {
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.end_motion(attacker, 0);
+                }
+                tick(c);
+                c.set_u32(o + 0x18, 10000);
+                return;
+            }
+            tick(c);
+        }
+        10000 => {
+            c.item_remove(task);
+            tick(c);
+        }
+        _ => tick(c),
+    }
+}
+
+/// 0263's carrying task (10007530): its targets (flags 1); the swallowed one the target whose slot is the
+/// attacker's record's +0xe0c (0xafc).
+fn carry_start_0263(c: &mut Ctx) {
+    use m0263::*;
+    let f = c.eg.layout.file;
+    c.task_add(CARRY_TASK, CARRY_JOB, CARRY_TASK);
+    let id = c.u32(f.id);
+    c.tgts_init(TGTS, f.roots[0], id, 0, 1);
+    let attacker = c.u32(f.attacker) as u8;
+    let held = c.h.api.as_deref().map_or(0, |x| x.record_u8(attacker, 0xe0c));
+    for i in 0..c.u32(TGTS + 0x4dc) {
+        if c.u32(TGTS + 0x6c + i * 0x98) == u32::from(held) {
+            c.set_u32(SWALLOWED, TGTS + 0x1c + i * 0x98);
+            break;
+        }
+    }
+    c.set_u32(CARRY_TASK + 0x18, 0);
+}
+
+/// 0263's carrying job (10007030), the swallowed one's side:
+/// - 0 → 1; 1: past 29 → 10: past 44 its move from Geosgaeno's option point 0xf (0x430) to the point in front of
+///   the mouth (speed 0.02), its scale (0.001, w 1), its matrix (the move, Geosgaeno's facing) holding its body,
+///   no longer hung on Geosgaeno (0xaf8 −1);
+/// - 0xb: the w less 1/15 a frame; past 14 → 0x14: the move again from the mouth to the point behind it (way 0.4),
+///   the matrix turned by a spin (±0x40000, ∓0x20000, ±0x10000 eased 0.95), its effect motion 0x10;
+/// - 0x15: the w back to 1 by 0.1; past 9 → 0x16: past 24 → 0x1e: the move again from where it is to the
+///   targets' middle (way 0.4, speed −0.001); 0x32: past 5 a burst there (w 0.28, part 2) and its body let go;
+/// - 0x33: past 4 the hits land (0x3bc(attacker, −5, 0)); 0x34: the big burst's w halved each frame; past 29 →
+///   10000: the node off its parent, its end, the task gone.
+fn job_carry_0263(c: &mut Ctx, task: u32, o: u32) {
+    use m0263::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let tick = |c: &mut Ctx| {
+        let n = c.u32(o + 0x2c).wrapping_add(1);
+        c.set_u32(o + 0x2c, n);
+    };
+    let frames = c.u32(o + 0x2c) as i32;
+    let state = c.u32(o + 0x18);
+    let held = c.u32(SWALLOWED);
+    if held == 0 && state >= 10 {
+        // (The original reads through a null node here.)
+        c.gap("0263: no target is the record's swallowed one (+0xe0c); its carrying task ends");
+        c.item_remove(task);
+        return;
+    }
+    match state {
+        0 => {
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 1);
+        }
+        1 if frames > 0x1d => {
+            c.set_u32(o + 0x18, 10);
+            tick(c);
+        }
+        10 if frames > 0x2c => {
+            c.move_vec_init(MOVE, root, FRONT);
+            let h = c.u32(CHR + 0x54);
+            let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0xf));
+            c.set_vec(MOVE + 0x2c, p);
+            c.set_f32(MOVE + 0x48, f32::from_bits(0x3ca3_d70a));
+            let small = f32::from_bits(0x3a83_126f);
+            c.vec_init(CARRY_SCALE, Class::Vec, root, [small, small, small, 1.0]);
+            c.std_mat_init(CARRY_MAT, root, f.parts_mat, MOVE, FACING, CARRY_SCALE);
+            c.set_u8(CARRY_MAT + 0x148, 1);
+            let slot = c.u32(held + 0x50) as u8;
+            c.bind_to_element(slot, -1, 0xf);
+            c.chr_hold_by(held, CARRY_MAT);
+            c.set_u32(o + 0x18, 0xb);
+            c.frames_from_one(o);
+        }
+        0xb => {
+            let w = c.f32(CARRY_SCALE + 0x28) - f32::from_bits(0x3d88_8889);
+            c.set_f32(CARRY_SCALE + 0x28, w);
+            if frames > 0xe {
+                c.set_u32(o + 0x18, 0x14);
+            }
+            tick(c);
+        }
+        0x14 => {
+            let start = c.vec(MOUTH + 0x1c);
+            c.move_vec_again(MOVE, start, OUT, f32::from_bits(0x3ecc_cccd), 0.0);
+            c.spin_ang_init(SPIN, root, f32::from_bits(0x3f73_3333), FACING, [0x40000, 0x20000, 0x10000]);
+            c.set_u32(CARRY_MAT + mat::ANGLE_NODE, SPIN);
+            c.chr_effect_motion(held, 0x10);
+            c.set_u32(o + 0x18, 0x15);
+            c.frames_from_one(o);
+        }
+        0x15 => {
+            let w = c.f32(CARRY_SCALE + 0x28) + 0.1;
+            c.set_f32(CARRY_SCALE + 0x28, if 1.0 <= w { 1.0 } else { w });
+            if frames > 9 {
+                c.set_u32(o + 0x18, 0x16);
+                c.frames_from_one(o);
+                return;
+            }
+            tick(c);
+        }
+        0x16 if frames > 0x18 => {
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 0x1e);
+        }
+        0x1e => {
+            c.node_init(MIDDLE, Class::Vec, root);
+            // (The base is the parts' place node itself, not its value: its first words as floats.)
+            let base = c.vec(f.parts_place);
+            let m = c.targets_middle(TGTS, base);
+            c.set_vec(MIDDLE + 0x1c, m);
+            let start = c.vec(MOVE + 0x1c);
+            c.move_vec_again(MOVE, start, MIDDLE, f32::from_bits(0x3ecc_cccd), f32::from_bits(0xba83_126f));
+            c.frames_from_one(o);
+            c.set_u32(o + 0x18, 0x32);
+        }
+        0x32 if frames > 5 => {
+            c.vec_init(LAND_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3e8f_5c29)]);
+            c.std_mat_init(LAND_MAT, root, f.parts_mat, MIDDLE, f.parts_angles, LAND_SCALE);
+            c.file_part(LAND_PART, LAND_MAT, 2);
+            c.chr_let_go(held);
+            c.set_u32(o + 0x18, 0x33);
+            c.frames_from_one(o);
+        }
+        0x33 if frames > 4 => {
+            let attacker = c.u32(f.attacker) as u8;
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_damage_all(attacker, -5, 0);
+            }
+            c.set_u32(o + 0x18, 0x34);
+            c.frames_from_one(o);
+        }
+        0x34 => {
+            let w = c.f32(OUT_SCALE + 0x28) * 0.5;
+            c.set_f32(OUT_SCALE + 0x28, w);
+            if frames > 0x1d {
+                c.set_u32(o + 0x18, 10000);
+            }
+            tick(c);
+        }
+        10000 => {
+            c.unlink(held);
+            c.chr_end(held);
             c.item_remove(task);
             tick(c);
         }

@@ -468,6 +468,20 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_motion(&mut self, slot: u8, motion: u32) -> i32 {
         crate::battle::bodies::effect_motion(self.b, slot, motion)
     }
+    fn effect_speed(&mut self, slot: u8, speed: i32) {
+        let s = usize::from(slot);
+        if s >= r::FULL_SLOTS {
+            return;
+        }
+        let rec = self.b.records.get_mut(s);
+        if speed < 0 {
+            rec.set_u8(r::USES_OWN_MOTION_SPEED, 0);
+        } else {
+            rec.set_u16(r::OWN_MOTION_SPEED, speed as u16);
+            rec.set_u8(r::USES_OWN_MOTION_SPEED, 1);
+        }
+        crate::battle::bodies::motion_speed(self.b, s);
+    }
     fn end_motion(&mut self, slot: u8, how: i32) {
         if usize::from(slot) < r::FULL_SLOTS {
             self.with_scripts(|scripts, b, globals| {

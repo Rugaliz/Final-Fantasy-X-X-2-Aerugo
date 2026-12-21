@@ -488,6 +488,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("effect_motion");
         Default::default()
     }
+    /// 0x848 MsEffectSetSpeed(slot, speed): the record's own motion speed (+0x402, +0x404 1; below 0: the
+    /// base one again, +0x404 0), its motion speed worked out again (MsCalcMotionSpeed).
+    fn effect_speed(&mut self, slot: u8, speed: i32) {
+        let _ = (slot, speed);
+        outside_battle("effect_speed");
+    }
     /// 0x354 MsEffectEndMotion(slot, how).
     fn end_motion(&mut self, slot: u8, how: i32) {
         outside_battle("end_motion");
