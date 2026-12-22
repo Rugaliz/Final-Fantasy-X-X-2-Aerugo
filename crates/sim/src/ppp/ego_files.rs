@@ -7,7 +7,11 @@ use super::relocate;
 impl Ctx<'_, '_, '_> {
     /// The task tag: its head item alone, the tag done (+0x10 bit 0) until a task is added.
     pub(super) fn tag_init(&mut self) {
-        let tag = self.eg.layout.file.tag;
+        self.tag_init_at(self.eg.layout.file.tag);
+    }
+
+    /// A task tag of the file.
+    pub(super) fn tag_init_at(&mut self, tag: u32) {
         let head = tag + 4;
         let (d_tag, d_item) = (self.descriptor(Class::TaskTag), self.descriptor(Class::ListItm));
         self.set_u32(tag, d_tag);
@@ -19,7 +23,11 @@ impl Ctx<'_, '_, '_> {
 
     /// A task (an EgoTask object at `t`) put first in the tag's list: its job `job` with its data `data`.
     pub(super) fn task_add(&mut self, t: u32, job: u32, data: u32) {
-        let tag = self.eg.layout.file.tag;
+        self.task_add_to(self.eg.layout.file.tag, t, job, data);
+    }
+
+    /// The same in tag `tag`.
+    pub(super) fn task_add_to(&mut self, tag: u32, t: u32, job: u32, data: u32) {
         let head = tag + 4;
         let first = self.u32(head + 8);
         let d = self.descriptor(Class::Task);
@@ -68,7 +76,7 @@ impl Ctx<'_, '_, '_> {
     /// up, the environment over the heap; its textures and sounds cued, the stream cue (kind 6 entry `stream`).
     /// The targets (100062c0): the attacker (788de0: the id's low byte), the target list, each target's battle
     /// place (w 1), the attacker's ground (0x484); then the parts' matrix.
-    fn targets_init(&mut self, id: u32) {
+    pub(super) fn targets_init(&mut self, id: u32) {
         let f = self.eg.layout.file;
         let attacker = id & 0xff;
         self.set_u32(f.attacker, attacker);
@@ -90,6 +98,11 @@ impl Ctx<'_, '_, '_> {
     }
 
     fn file_init(&mut self) -> u32 {
+        self.file_init_for(1)
+    }
+
+    /// The same with its sounds cued in bank set `mask`.
+    pub(super) fn file_init_for(&mut self, mask: u32) -> u32 {
         let f = self.eg.layout.file;
         let (group, stream) = (f.group, f.stream);
         relocate::oef2_set(&mut self.e.space, f.oef2);
@@ -103,7 +116,7 @@ impl Ctx<'_, '_, '_> {
         self.set_u32(f.env + 0x14, 0);
         log::trace!("Ego effect {}: its textures (7e4830) are the renderer's", self.e.magic);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, f.oef2, 0, 1000), 1);
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, f.oef2, 0, 1000), mask);
         }
         if stream != u32::MAX {
             let s = relocate::oef2_get(&self.e.space, f.oef2, 6, stream);
@@ -154,7 +167,7 @@ impl Ctx<'_, '_, '_> {
 
     /// The camera matrices (100063c0): the screen and view kept, the runtime's world = the view; the frames held
     /// (and the runtime paused) while the engine's do not run (0x3f4 0).
-    fn camera_matrices(&mut self) {
+    pub(super) fn camera_matrices(&mut self) {
         let f = self.eg.layout.file;
         let (screen, view) = (self.h.screen, self.h.view);
         self.set_mat(f.screen, &screen);
@@ -181,17 +194,21 @@ impl Ctx<'_, '_, '_> {
             let mut w = W { node: n, frame, ran: false };
             self.run(&mut w);
         }
-        // Ch_SetOrgMatrix keeps a pointer into the file's memory: the bodies read the matrix as it now is.
-        for (body, at) in self.eg.orgs.clone() {
-            let m = self.mat(at);
-            if let Some(api) = self.h.api.as_deref_mut() {
-                api.set_org(body, Some(m));
-            }
-        }
+        self.orgs_follow();
         if self.u32(f.tag + 0x10) & 1 != 0 && self.u16(f.roots[1] + 0x18) == 0 {
             let id = self.u32(f.id);
             if let Some(api) = self.h.api.as_deref_mut() {
                 api.effect_done(id);
+            }
+        }
+    }
+
+    /// Ch_SetOrgMatrix keeps a pointer into the file's memory: the bodies read the matrix as it now is.
+    pub(super) fn orgs_follow(&mut self) {
+        for (body, at) in self.eg.orgs.clone() {
+            let m = self.mat(at);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.set_org(body, Some(m));
             }
         }
     }
@@ -766,6 +783,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             m0042::EVENT_JOB => return job_rising_event(c, task, data),
             _ => {}
         }
+    }
+    if c.eg.layout.dll == super::ego::Dll::EnergyRay && super::energy_ray::job(c, job, task, data) {
+        return;
     }
     if c.eg.layout.dll == super::ego::Dll::WaterPlunge
         && super::event_effects_bjyt::plunge_job(c, job, task, data)
@@ -1628,7 +1648,7 @@ fn job_0257(c: &mut Ctx, task: u32, o: u32) {
 impl Ctx<'_, '_, '_> {
     /// EgoBoneMat's construction (10002360 in 0262): its place, angle and scale nodes, no parent matrix, order 0;
     /// then the body and its element the file sets.
-    fn bone_mat_init(&mut self, n: u32, parent: u32, nodes: [u32; 3], handle: u32, element: u32) {
+    pub(super) fn bone_mat_init(&mut self, n: u32, parent: u32, nodes: [u32; 3], handle: u32, element: u32) {
         self.node_init(n, Class::BoneMat, parent);
         self.set_u32(n + mat::PLACE_NODE, nodes[0]);
         self.set_u32(n + mat::ANGLE_NODE, nodes[1]);
@@ -3270,7 +3290,7 @@ fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
 }
 
 /// 0x4cc: a float in [1, 2) from the master generator.
-fn random_unit(c: &mut Ctx) -> f32 {
+pub(super) fn random_unit(c: &mut Ctx) -> f32 {
     let r = c.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
     f32::from_bits((r & 0x7f_ffff) + 0x3f80_0000)
 }
@@ -3815,13 +3835,13 @@ mod m0042 {
 }
 
 /// 3π/2 less a facing in the sine table's turn units (10003de0).
-fn facing_units(facing: f32) -> u32 {
+pub(super) fn facing_units(facing: f32) -> u32 {
     ((((4.712_389 - facing) * 32768.0) / std::f32::consts::PI) as i32) as u32
 }
 
 impl Ctx<'_, '_, '_> {
     /// An IVec node with three ints (w left as it was).
-    fn ivec_init(&mut self, n: u32, parent: u32, v: [u32; 3]) {
+    pub(super) fn ivec_init(&mut self, n: u32, parent: u32, v: [u32; 3]) {
         self.node_init(n, Class::IVec, parent);
         for (k, x) in v.iter().enumerate() {
             self.set_u32(n + 0x1c + 4 * k as u32, *x);
@@ -3999,7 +4019,7 @@ pub fn rising_stop(c: &mut Ctx) {
 }
 
 /// A frame's time (1/30 s as the files add it).
-const FRAME_TIME: f32 = 0.033_333_335;
+pub(super) const FRAME_TIME: f32 = 0.033_333_335;
 
 impl Ctx<'_, '_, '_> {
     fn set_xyz(&mut self, at: u32, v: [f32; 3]) {

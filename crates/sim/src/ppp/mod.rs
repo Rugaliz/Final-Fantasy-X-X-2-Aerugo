@@ -21,6 +21,7 @@ pub mod echuilles;
 pub mod ego;
 pub mod ego_files;
 pub mod ego_layouts;
+pub mod energy_ray;
 pub mod et_layouts;
 pub mod event_effects_bjyt;
 pub mod event_effects_bsil;

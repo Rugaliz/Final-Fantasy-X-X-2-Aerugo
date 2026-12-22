@@ -233,6 +233,8 @@ pub enum Dll {
     RisingSummon,
     /// 0374 (Baaj, an event effect): actor 0 falling into the water (see [`super::event_effects_bjyt`]).
     WaterPlunge,
+    /// 0150 Energy Ray (see [`super::energy_ray`]).
+    EnergyRay,
 }
 
 /// The ported files.
@@ -240,11 +242,13 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let classes = super::ego_layouts::EGO_FILES.iter().find(|f| f.0 == magic)?.1;
     let file = match magic {
         42 => super::ego_files::RISING_FILE,
+        150 => super::energy_ray::FILE,
         _ => super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
     };
     let dll = match magic {
         42 => Dll::RisingSummon,
         374 => Dll::WaterPlunge,
+        150 => Dll::EnergyRay,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 => Dll::Throw,
@@ -289,11 +293,13 @@ pub struct Ego {
     pub group: u32,
     /// The bodies an origin matrix of the file's memory draws (Ch_SetOrgMatrix's pointer): body, matrix.
     pub orgs: Vec<(u32, u32)>,
+    /// The mesh Energy Ray's beam meets (a big body's).
+    pub hit_mesh: Option<Box<super::energy_ray::HitMesh>>,
 }
 
 impl Ego {
     pub fn new(layout: EgoLayout) -> Ego {
-        Ego { layout, gaps: Vec::new(), group: 0, orgs: Vec::new() }
+        Ego { layout, gaps: Vec::new(), group: 0, orgs: Vec::new(), hit_mesh: None }
     }
 }
 
@@ -837,6 +843,36 @@ impl Ctx<'_, '_, '_> {
                     self.omd_draw(n);
                 }
             }
+            Class::Camera if self.eg.layout.dll == Dll::EnergyRay => {
+                if self.children_first(w) {
+                    super::energy_ray::camera_run(self, n, w.frame);
+                }
+            }
+            Class::LookAng if self.eg.layout.dll == Dll::EnergyRay => {
+                if self.children_first(w) {
+                    super::energy_ray::look_run(self, n, w.frame);
+                }
+            }
+            Class::LzrMv if self.eg.layout.dll == Dll::EnergyRay => {
+                if self.children_first(w) {
+                    super::energy_ray::path_run(self, n, w.frame);
+                }
+            }
+            Class::Lzr if self.eg.layout.dll == Dll::EnergyRay => {
+                if self.children_first(w) {
+                    super::energy_ray::laser_run(self, n, w.frame);
+                }
+            }
+            Class::EgdBlur if self.eg.layout.dll == Dll::EnergyRay => {
+                if self.children_first(w) {
+                    super::energy_ray::blur_run(self, n);
+                }
+            }
+            // (These files' EgdBlur is drawn too, each its own way.)
+            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 533 | 570 | 597 | 601 | 603) => {
+                self.gap("this file's EgdBlur draw");
+                self.children_first(w);
+            }
             // EgdBlur (100010b0) builds GS packets for op_ot_add (0x914), and EgoDttTail (10004c90) only works
             // out its points: neither draws in the remaster (op_ot_add is an empty function).
             Class::EgdBlur | Class::DttTail => {
@@ -988,7 +1024,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The frames are held (the engine's frames not running: 0x3f4 0).
-    fn held(&self) -> bool {
+    pub(super) fn held(&self) -> bool {
         self.u32(self.eg.layout.file.held) != 0
     }
 
@@ -2139,6 +2175,7 @@ impl Effect {
             Dll::Throw => super::ego_files::throw_start(&mut c, id),
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
+            Dll::EnergyRay => super::energy_ray::start(&mut c, id),
         }
     }
 
@@ -2148,6 +2185,7 @@ impl Effect {
         match c.eg.layout.dll {
             Dll::Throw => super::ego_files::throw_stop(&mut c),
             Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
+            Dll::EnergyRay => super::energy_ray::stop(&mut c),
             _ => {}
         }
     }
@@ -2160,6 +2198,7 @@ impl Effect {
             }
             Dll::Throw => super::ego_files::throw_ready(&mut c),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_ready(&mut c),
+            Dll::EnergyRay => super::energy_ray::ready(&mut c),
         }
     }
 
@@ -2174,6 +2213,7 @@ impl Effect {
             | Dll::Throw
             | Dll::RisingSummon
             | Dll::WaterPlunge => super::ego_files::draw(&mut c),
+            Dll::EnergyRay => super::energy_ray::draw(&mut c),
         }
     }
 }

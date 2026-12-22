@@ -829,6 +829,14 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         let p = verts + 6 * i;
         [f32::from(m.u16(p) as i16), f32::from(m.u16(p + 2) as i16), f32::from(m.u16(p + 4) as i16)]
     };
+    // A quad's vertices: floats of 16 bytes each with the flag.
+    let quad_position = |i: u32| -> [f32; 3] {
+        if d.flags & 0x400 == 0 {
+            return position(i);
+        }
+        let p = verts + 0x10 * i;
+        [m.f32(p), m.f32(p + 4), m.f32(p + 8)]
+    };
     let back = |a: u32, b: u32, c2: u32| -> bool {
         let (pa, pb, pc) = (projected(a), projected(b), projected(c2));
         let (x1, y1) = (pa[0] - pb[0], pa[1] - pb[1]);
@@ -928,7 +936,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
                     let base = seg.positions.len() as u16;
                     let wide = s.magic == 0x241 && matches!(tex.page, 0x3900 | 0x39c0 | 0x3940 | 0x3980);
                     for &v in &idx {
-                        let mut q = position(u32::from(v));
+                        let mut q = quad_position(u32::from(v));
                         if wide {
                             q[0] *= 1.333_333_4;
                         }
@@ -978,7 +986,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
                     let idx = [m.u16(r + 0x10), m.u16(r + 0x12), m.u16(r + 0x14), m.u16(r + 0x16)];
                     let base = seg.positions.len() as u16;
                     for &v in &idx {
-                        seg.positions.push(position(u32::from(v)));
+                        seg.positions.push(quad_position(u32::from(v)));
                         seg.normals.push(if kind == 4 { [0.0; 3] } else { [0.0, 0.0, 1.0] });
                     }
                     for j in 0..4 {
