@@ -245,6 +245,10 @@ pub enum Job {
     /// Threaten ([`super::party_skills`]): the sounds at the first target, the start of its voice, the frame.
     TargetSounds(usize),
     VoiceStart,
+    /// Provoke: a body's flash (its record), the provoked target, the end.
+    Flash(usize),
+    Provoked,
+    ProvokeEnd,
     Threaten,
     /// Banishing Blade: a blade's flight along its path and its trail (its record).
     BladeTrail(usize),
@@ -914,6 +918,12 @@ impl Effect {
                 Job::Sprites => e.sprites_step(t, h),
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
                 Job::TargetSounds(n) => e.target_sounds(t, h, n),
+                Job::Provoked => e.provoked_step(t, h),
+                Job::ProvokeEnd => {
+                    e.provoke_end(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::Flash(n) => e.flash_step(t, h, n),
                 Job::VoiceStart => e.voice_start_step(t, h),
                 Job::Threaten => {
                     e.threaten_step(t, h, task);

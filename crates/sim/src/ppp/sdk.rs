@@ -520,6 +520,11 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, v);
         outside_battle("set_vertex_colours");
     }
+    /// 0x400 chr_set_shade_rgb (82b5d0): the body's colour to `rgb` (its largest at most 1.3) over `frames`.
+    fn shade_rgb(&mut self, handle: u32, rgb: [f32; 3], frames: i32) {
+        let _ = (handle, rgb, frames);
+        outside_battle("shade_rgb");
+    }
     /// 0x354 MsEffectEndMotion(slot, how).
     fn end_motion(&mut self, slot: u8, how: i32) {
         outside_battle("end_motion");

@@ -666,6 +666,8 @@ impl Effect {
         // (An actor-parts file and 0481 bind their own group, not the OEF2's.)
         let group = match shape {
             _ if et_shape => 0,
+            // A toolkit file with no programs has no group either.
+            Shape::Toolkit(_) if layout.table == 0 => 0,
             Shape::ActorParts(k) => {
                 k.group().unwrap_or_else(|| relocate::oef2_entry(&space, layout.oef2, 8, 0))
             }
@@ -674,10 +676,11 @@ impl Effect {
             }
             _ => relocate::oef2_particle(&mut space, layout.oef2, 0),
         };
-        if !et_shape {
+        let no_group = et_shape || group == 0;
+        if !no_group {
             relocate::bind(&mut space, group, layout.table);
         }
-        let lists = if et_shape {
+        let lists = if no_group {
             [0; 3]
         } else {
             [space.u32(group + 0x14), space.u32(group + 0x18), space.u32(group + 0x1c)]
@@ -685,7 +688,7 @@ impl Effect {
         let mut env = Env::new(&mut space, group, lists, layout.work, layout.work_size);
         // Effect 505: the second pool after the first (its size the group's byte +1 · 0x2000, as the map
         // effects' runtime reads it).
-        let second = if et_shape { 0 } else { u32::from(space.u8(group + 1)) << 13 };
+        let second = if no_group { 0 } else { u32::from(space.u8(group + 1)) << 13 };
         if (matches!(shape, Shape::BitParts | Shape::EventEffect(_)) || simple_route) && second != 0 {
             let at = layout.work
                 + match shape {

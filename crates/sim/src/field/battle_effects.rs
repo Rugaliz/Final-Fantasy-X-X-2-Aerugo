@@ -513,6 +513,11 @@ impl EffectApi for BattleEngine<'_> {
         }
         crate::battle::bodies::motion_speed(self.b, s);
     }
+    fn shade_rgb(&mut self, handle: u32, rgb: [f32; 3], frames: i32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::shade_rgb(&mut body.chr, rgb, frames);
+        }
+    }
     fn keep_part_masks(&mut self, handle: u32, keep: bool) {
         self.st.et.status_keep(handle, keep);
     }

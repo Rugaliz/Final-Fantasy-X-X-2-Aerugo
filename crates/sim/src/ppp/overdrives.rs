@@ -96,8 +96,9 @@ pub enum Overdrive {
     /// The thrown items, on one target and on several ([`super::throw`]).
     ThrowOne,
     ThrowSeveral,
-    /// 0052 and 0064 ([`super::party_skills`]).
+    /// 0052 and 0064, 0053 and 0065 ([`super::party_skills`]).
     Threaten,
+    Provoke,
     /// 0009 Lancet ([`super::lancet`]).
     Lancet,
     /// 0284 to 0287, the Oblitzerator's balls ([`super::balls`]).
@@ -1077,6 +1078,38 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_64b0, table: 0, work: 0x1000_b670, work_size: 0x5_0000 },
         ),
+        53 => (
+            OverdriveLayout { kind: Overdrive::Provoke, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_64d0, table: 0, work: 0x1002_78f0, work_size: 0x2_0000 },
+        ),
+        65 => (
+            OverdriveLayout { kind: Overdrive::Provoke, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_64d0, table: 0, work: 0x1002_e540, work_size: 0x2_0000 },
+        ),
         149 => (
             OverdriveLayout { kind: Overdrive::SonicWings, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1388,6 +1421,9 @@ pub struct OverdriveState {
     /// 0288.
     pub crane: Option<Box<super::monster_moves::Crane>>,
     pub threaten: Option<Box<super::party_skills::Threaten>>,
+    pub provoke: Option<Box<super::party_skills::Provoke>>,
+    /// The attacker's voice was started (or there is none).
+    pub voice_started: bool,
     /// A thrown item.
     pub throw: Option<Box<super::throw::Throw>>,
     pub streaks: Option<Box<super::lancet::Streaks>>,
@@ -1761,6 +1797,8 @@ impl OverdriveState {
             pad_shakes: Vec::new(),
             crane: None,
             threaten: None,
+            provoke: None,
+            voice_started: false,
             throw: None,
             streaks: None,
             balls: None,
@@ -1914,6 +1952,7 @@ impl Effect {
             Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
             Overdrive::Crane => Some(Effect::crane_set_up as _),
             Overdrive::Threaten => Some(Effect::threaten_set_up as _),
+            Overdrive::Provoke => Some(Effect::provoke_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
@@ -2187,6 +2226,7 @@ impl Effect {
             | Overdrive::SonicWave
             | Overdrive::Crane
             | Overdrive::Threaten
+            | Overdrive::Provoke
             | Overdrive::ThrowOne
             | Overdrive::ThrowSeveral
             | Overdrive::Lancet
@@ -5554,6 +5594,9 @@ impl Effect {
         }
         if od.layout.kind == Overdrive::Threaten {
             self.threaten_start(t, &mut od, h);
+        }
+        if od.layout.kind == Overdrive::Provoke {
+            self.provoke_start(t, &mut od, h);
         }
         t.overdrive = Some(od);
     }

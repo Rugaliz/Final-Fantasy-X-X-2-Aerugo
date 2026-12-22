@@ -118,6 +118,8 @@ pub struct SpritePool {
     pub body: Option<usize>,
     /// The draw parameters' flags word (cleared, then bit 23 set, by the script task each frame).
     pub param_flags: u32,
+    /// The sprites live as its last frame began.
+    pub live: usize,
 }
 
 impl SpritePool {
@@ -614,6 +616,7 @@ impl Effect {
     /// The sprite pool's frame (the update and draw every pool file shares).
     pub(super) fn update_sprite_pool(&mut self, pool: &mut SpritePool, h: &Host) {
         let mut draws = Vec::new();
+        pool.live = pool.sprites.iter().filter(|s| s.live).count();
         for (i, s) in pool.sprites.iter_mut().enumerate() {
             if !s.live {
                 continue;

@@ -293,6 +293,20 @@ pub fn move_value(c: &mut crate::chr::Chr, at: u32, target: f32, frames: i32) {
     }
 }
 
+/// chr_set_shade_rgb (82b5d0): the body's colour to `rgb` over `frames`, all three scaled so that the largest is at
+/// most 1.3. (Its render instance's colour, set at once, is the drawn frame's own.)
+pub fn shade_rgb(c: &mut crate::chr::Chr, mut rgb: [f32; 3], frames: i32) {
+    let two = if rgb[0] <= rgb[1] { rgb[1] } else { rgb[0] };
+    let big = if two <= rgb[2] { rgb[2] } else { two };
+    if big > 1.3 {
+        let k = 1.3 / big;
+        rgb = rgb.map(|v| k * v);
+    }
+    for (at, v) in [0x330, 0x33c, 0x348].into_iter().zip(rgb) {
+        move_value(c, at, v, frames);
+    }
+}
+
 /// A frame of the moving values (Ch_Anim, for every body in use and not held: Ch_MotionApply 836020 on each): a value
 /// not at its target moves a frame's share of the way (its frames as an integer), or there at once with none left;
 /// the frames count down while not 0.
