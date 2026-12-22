@@ -309,10 +309,47 @@ pub struct Layer2d {
     pub frame: Option<u32>,
     /// The alpha (×1/128 of the material colour).
     pub alpha: Option<i32>,
-    /// The moves passed (added to the node's translation).
-    pub moved: [i32; 2],
-    /// The last scale (width, height, x, y).
-    pub scale: Option<(i32, i32, f32, f32)>,
+    /// The layer's node as the moves and scales left it.
+    pub node: LayerNode,
+}
+
+/// The node of a remaster layer: its two axes and its place, both −2.5 times the picture's pixels (658350, 658570).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerNode {
+    axes: [f32; 2],
+    /// From where the file has it.
+    place: [f32; 2],
+}
+
+/// The size of a picture's pixel in the layers' nodes.
+const LAYER_PIXEL: f32 = 2.5;
+
+impl Default for LayerNode {
+    fn default() -> Self {
+        LayerNode { axes: [-LAYER_PIXEL; 2], place: [0.0; 2] }
+    }
+}
+
+impl LayerNode {
+    /// graphicChange2DLayerPos (658350): moved by picture pixels at the scale it has.
+    fn shift(&mut self, by: [i32; 2]) {
+        for ((place, axis), by) in self.place.iter_mut().zip(self.axes).zip(by) {
+            *place += by as f32 * axis;
+        }
+    }
+
+    /// graphicChange2DLayerScale (658570): a new scale about the middle of the layer's size.
+    fn set_scale(&mut self, size: [i32; 2], scale: [f32; 2]) {
+        for (k, axis) in self.axes.iter_mut().enumerate() {
+            self.place[k] += size[k] as f32 * (*axis + scale[k] * LAYER_PIXEL) * 0.5;
+            *axis = -scale[k] * LAYER_PIXEL;
+        }
+    }
+
+    /// The scale and the shift in the picture's pixels.
+    pub fn pixels(&self) -> ([f32; 2], [f32; 2]) {
+        (self.axes.map(|a| a / -LAYER_PIXEL), self.place.map(|p| p / -LAYER_PIXEL))
+    }
 }
 
 impl Default for Layer2d {
@@ -323,8 +360,7 @@ impl Default for Layer2d {
             auto: true,
             frame: None,
             alpha: None,
-            moved: [0; 2],
-            scale: None,
+            node: LayerNode::default(),
         }
     }
 }
@@ -631,9 +667,38 @@ impl PreBg {
         }
     }
 
+    /// The nodes a move or a scale of layer `i` reaches: every node whose name has `layer<i>` in it, so those of all the
+    /// scenes, and layers 10 to 19 with layer 1.
+    fn each_node(&mut self, i: i32, f: impl Fn(&mut LayerNode)) {
+        if self.layer2d(i).is_none() {
+            return;
+        }
+        let name = i.to_string();
+        for scene in 0..self.scenes.len().max(1) {
+            let count = self.scenes.get(scene).map_or(0, |s| s.layers.len());
+            let hidden = self.all_hidden;
+            let layers = if scene == self.current {
+                &mut self.remaster
+            } else {
+                self.others.entry(scene).or_default()
+            };
+            if layers.len() < count {
+                layers.resize(count, Layer2d { hidden, ..Layer2d::default() });
+            }
+            for (_, l) in layers.iter_mut().enumerate().filter(|(k, _)| k.to_string().starts_with(&name)) {
+                f(&mut l.node);
+            }
+        }
+    }
+
     fn apply(&mut self, i: i32, op: Op) {
+        if let Op::Scale((w, h, x, y)) = op {
+            self.each_node(i, |n| n.set_scale([w, h], [x, y]));
+            return;
+        }
         let Some(r) = self.layer2d(i) else { return };
         match op {
+            Op::Scale(_) => {}
             Op::Auto(on) => r.auto = on,
             Op::Frame(f) => {
                 r.auto = false;
@@ -647,7 +712,6 @@ impl PreBg {
                 r.hidden = false;
                 r.material_visible = true;
             }
-            Op::Scale(s) => r.scale = Some(s),
         }
     }
 
@@ -1016,10 +1080,7 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let moved = [x.wrapping_sub(l.i32(0xc)), y.wrapping_sub(l.i32(0x10))];
                 l.set_i32(0x10, y);
                 l.set_i32(0xc, x);
-                if let Some(r) = g.pre_bg.layer2d(i) {
-                    r.moved[0] = r.moved[0].wrapping_add(moved[0]);
-                    r.moved[1] = r.moved[1].wrapping_add(moved[1]);
-                }
+                g.pre_bg.each_node(i, |n| n.shift(moved));
             }
             Value::Int(1)
         }),
@@ -1216,5 +1277,18 @@ mod tests {
         assert_eq!(localized_layer(Some(10), 0x199f), 2);
         assert_eq!(localized_layer(Some(7), 0xcbc), -1);
         assert_eq!(localized_layer(Some(1), 5), -1);
+    }
+
+    /// A scale keeps the layer's middle where it was, and a move after it counts in scaled pixels.
+    #[test]
+    fn layer_nodes_scale_about_their_middle() {
+        let mut n = LayerNode::default();
+        n.set_scale([512, 448], [6.0, 6.0]);
+        let ([sx, sy], [mx, my]) = n.pixels();
+        assert_eq!([256.0 * sx + mx, 224.0 * sy + my], [256.0, 224.0]);
+        n.shift([1, 2]);
+        assert_eq!(n.pixels(), ([6.0, 6.0], [mx + 6.0, my + 12.0]));
+        n.set_scale([512, 448], [1.0, 1.0]);
+        assert_eq!(n.pixels(), ([1.0, 1.0], [6.0, 12.0]));
     }
 }

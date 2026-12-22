@@ -1871,14 +1871,10 @@ impl FieldRenderer {
                 let mesh = &model.meshes[k];
                 let source = &model.model.meshes[mesh.source];
                 let told = &bg.layers[layer];
-                if told.scale.is_some_and(|s| (s.2, s.3) != (1.0, 1.0))
-                    && self.reported.insert(format!("prebg scale {}", bg.model))
-                {
-                    log::error!("GAP: a pre-rendered layer's scale is not drawn ({})", bg.model);
-                }
-                let [mx, my] = told.moved.map(|v| v as f32);
-                let world =
-                    Mat4::from_translation(Vec3::new(mx, my, 0.0)) * Mat4::from_cols_array(&source.world);
+                let ([sx, sy], [mx, my]) = told.node.pixels();
+                let world = Mat4::from_translation(Vec3::new(mx, my, 0.0))
+                    * Mat4::from_scale(Vec3::new(sx, sy, 1.0))
+                    * Mat4::from_cols_array(&source.world);
                 let object = object_values(world, Mat4::IDENTITY, bg.projection);
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];

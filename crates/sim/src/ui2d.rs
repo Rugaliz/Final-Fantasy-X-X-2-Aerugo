@@ -495,11 +495,19 @@ impl Canvas {
     /// with its texture coordinates at the top-left and bottom-right corners as the layer mesh holds them, at
     /// `alpha` (0x80 = opaque). The prerender scene's orthographic camera sees the whole frame; its picture is then
     /// made 4 / 3 as tall and moved, so that 336 of its 448 rows fill the screen: the last ones at `bias` 0, the first
-    /// ones at 1 / 3.
-    pub fn prebg_layer(&mut self, image: Image, rect: [f32; 4], uv: [[f32; 2]; 2], alpha: u8, bias: f32) {
+    /// ones at 1 / 3. Without a bias the whole frame fills the screen.
+    pub fn prebg_layer(
+        &mut self,
+        image: Image,
+        rect: [f32; 4],
+        uv: [[f32; 2]; 2],
+        alpha: u8,
+        bias: Option<f32>,
+    ) {
         let hx = |x: f32| x * SCALE_X - HD_W / 2.0;
+        let (tall, down) = bias.map_or((1.0, 0.0), |b| (4.0 / 3.0, 1.0 / 3.0 - 2.0 * b));
         let hy = |y: f32| {
-            let clip = (1.0 - y / 224.0) * (4.0 / 3.0) + (1.0 / 3.0 - 2.0 * bias);
+            let clip = (1.0 - y / 224.0) * tall + down;
             -clip * HD_H / 2.0
         };
         let c = shade([0x80, 0x80, 0x80, alpha]);
@@ -858,7 +866,9 @@ mod tests {
     /// The last 336 rows of a pre-rendered picture fill the screen, or the first ones at the far end of the bias.
     #[test]
     fn prebg_layers_crop_to_the_screen() {
-        for (bias, rows) in [(0.0, [112.0, 448.0]), (1.0 / 3.0, [0.0, 336.0])] {
+        for (bias, rows) in
+            [(Some(0.0), [112.0, 448.0]), (Some(1.0 / 3.0), [0.0, 336.0]), (None, [0.0, 448.0])]
+        {
             let mut c = Canvas::in_window((2560, 1440), (3440, 1440));
             c.prebg_layer(
                 Image::Meswin,

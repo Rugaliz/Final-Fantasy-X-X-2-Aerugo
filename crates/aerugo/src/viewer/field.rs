@@ -2403,8 +2403,10 @@ impl FieldView {
         let snap = &blended;
         // A pre-rendered background's picture (the title's is drawn flat, with the 2D layer).
         let title = aerugo_sim::field::pre_bg::TITLE_MAPS.contains(&snap.map_id);
+        let over_scene = prebg_over_scene(&s.prebg);
         let backdrop = map_layers.as_deref().filter(|_| self.game && layer2d.prebg_on && !title);
         let own_camera = backdrop.and(layer2d.prebg_camera);
+        let backdrop = backdrop.filter(|_| !over_scene);
         let (cam_eye, cam_focus) = match own_camera {
             Some(c) => (Some(c.eye), Some(c.at)),
             None => (view.eye, view.focus),
@@ -2844,12 +2846,17 @@ impl FieldView {
                     .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()))
                 });
                 if let Some(font) = font.as_ref() {
-                    let picture = if title { shown_prebg(layer2d, &s.prebg) } else { Vec::new() };
-                    let black = !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
+                    let picture = if title || over_scene && layer2d.prebg_on {
+                        shown_prebg(layer2d, &s.prebg)
+                    } else {
+                        Vec::new()
+                    };
+                    let black = title && !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
                     let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use };
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         &picture,
+                        over_scene,
                         black,
                         font,
                         area,
@@ -3256,6 +3263,12 @@ impl FieldView {
     }
 }
 
+/// Whether a map's layers go over its finished picture and not into the scene (65b8a0's scene flag, 650f80): one of them
+/// stands nearer than 1. Those are the maps that show where a journey has got to.
+fn prebg_over_scene(prebg: &[PreBgQuad]) -> bool {
+    prebg.iter().any(|q| q.layer_z > 0.0 && q.layer_z < 1.0)
+}
+
 /// The layers of the pre-rendered background's current scene that are shown, farthest first.
 fn shown_prebg<'a>(layer2d: &crate::snapshot::Layer2dSnapshot, prebg: &'a [PreBgQuad]) -> Vec<&'a PreBgQuad> {
     let mut layers: Vec<&PreBgQuad> = prebg
@@ -3413,6 +3426,7 @@ fn message_windows(
 fn message_canvas(
     layer2d: &crate::snapshot::Layer2dSnapshot,
     picture: &[&PreBgQuad],
+    over_scene: bool,
     black_margins: bool,
     font: &aerugo_formats::ftc::Ftc,
     px: (u32, u32),
@@ -3429,9 +3443,12 @@ fn message_canvas(
     for q in picture {
         let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
         let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
-        let [mx, my] = l.moved.map(|v| v as f32);
-        let rect = [q.rect[0] + mx, q.rect[1] + my, q.rect[2] + mx, q.rect[3] + my];
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(q.texture.clone()), rect, q.uv, alpha, 0.0);
+        let ([sx, sy], [mx, my]) = l.node.pixels();
+        let rect = [q.rect[0] * sx + mx, q.rect[1] * sy + my, q.rect[2] * sx + mx, q.rect[3] * sy + my];
+        let animated = layer2d.prebg_animations.as_ref().and_then(|a| a.texture(&q.animation));
+        let texture = animated.map_or_else(|| q.texture.clone(), str::to_owned);
+        let bias = (!over_scene).then_some(0.0);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(texture), rect, q.uv, alpha, bias);
     }
     // The film overlay (63df70, from the main loop before the frame's other 2D draws).
     canvas.film(&layer2d.film);
@@ -3565,9 +3582,13 @@ struct PreBgQuad {
     scene: usize,
     layer: usize,
     z: f32,
+    /// The mesh's `m_layerz0`.
+    layer_z: f32,
     rect: [f32; 4],
     uv: [[f32; 2]; 2],
     texture: String,
+    /// The name its texture animation goes by.
+    animation: String,
 }
 
 /// The layer meshes of a map's 2D model.
@@ -3588,11 +3609,9 @@ fn read_prebg_quads(vfs: &Vfs, path: &str) -> Vec<PreBgQuad> {
             .zip(uv.chunks_exact(2))
             .map(|(p, t)| ([p[0], p[1], p[2]], [t[0], t[1]]))
             .collect();
-        let Some(texture) = m
-            .materials
-            .get(seg.material as usize)
-            .and_then(|mat| mat.textures.first())
-            .map(|t| aerugo_formats::mesh::texture_cluster_path(path, &t.asset))
+        let Some(material) = m.materials.get(seg.material as usize) else { continue };
+        let Some(texture) =
+            material.textures.first().map(|t| aerugo_formats::mesh::texture_cluster_path(path, &t.asset))
         else {
             continue;
         };
@@ -3603,7 +3622,16 @@ fn read_prebg_quads(vfs: &Vfs, path: &str) -> Vec<PreBgQuad> {
         let at = |x: f32, y: f32| verts.iter().find(|v| v.0[0] == x && v.0[1] == y).map(|v| v.1);
         let (Some(tl), Some(br)) = (at(x0, y0), at(x1, y1)) else { continue };
         let z = verts.first().map_or(0.0, |v| v.0[2]);
-        out.push(PreBgQuad { scene, layer, z, rect: [x0, y0, x1, y1], uv: [tl, br], texture });
+        out.push(PreBgQuad {
+            scene,
+            layer,
+            z,
+            layer_z: m.layer_z,
+            rect: [x0, y0, x1, y1],
+            uv: [tl, br],
+            texture,
+            animation: material.tex_anim_id.clone(),
+        });
     }
     out
 }
