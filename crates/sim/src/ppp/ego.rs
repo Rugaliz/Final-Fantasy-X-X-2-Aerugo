@@ -243,6 +243,9 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let file = match magic {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
+        493 => super::ego_files::fire_fury_file(
+            super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
+        ),
         _ => super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
     };
     let dll = match magic {
