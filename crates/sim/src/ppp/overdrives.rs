@@ -2472,10 +2472,12 @@ impl Effect {
             self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
                 body,
                 mode: 3,
-                texture: [self.space.u32(record), self.space.u32(record + 4)],
-                matrix: crate::chr::elements::IDENTITY,
-                vector2: [0.0, scroll, tiny, tiny],
-                vector1: [0.75, 0.75, 1.0, (alpha * 0x80 / 0x80) as f32 * 0.007_812_5],
+                texture: super::vfx::Texture::from_words(self.space.u32(record), self.space.u32(record + 4)),
+                parameters: super::SpecularParameters::still(
+                    crate::chr::elements::IDENTITY,
+                    [0.75, 0.75, 1.0, (alpha * 0x80 / 0x80) as f32 * 0.007_812_5],
+                    [0.0, scroll, tiny, tiny],
+                ),
             })));
         }
         if out { TaskEnd::Free } else { TaskEnd::Keep }
@@ -5169,7 +5171,11 @@ impl Effect {
         p.offset[3] = 1.0;
         p.turn[1] = od.slice.facing;
         p.value = u32::from(slot);
-        t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: f.slash_sounds, ..SoundSeq::default() });
+        t.frame.sounds.push(SoundSeq {
+            file: self.layout.oef2,
+            events: f.slash_sounds,
+            ..SoundSeq::default()
+        });
         p.sounds = Some(t.frame.sounds.len() - 1);
         t.frame.parts.push(p);
         let k = t.frame.parts.len() - 1;
@@ -5627,7 +5633,11 @@ impl Effect {
         p.offset[1] -= if water { 2.0 } else { 0.5 };
         p.turn[1] = od.rain.aim;
         if water {
-            t.frame.sounds.push(SoundSeq { file: self.layout.oef2, events: 0x1000_a9a4, ..SoundSeq::default() });
+            t.frame.sounds.push(SoundSeq {
+                file: self.layout.oef2,
+                events: 0x1000_a9a4,
+                ..SoundSeq::default()
+            });
             p.sounds = Some(t.frame.sounds.len() - 1);
         }
         t.frame.parts.push(p);
@@ -5990,7 +6000,8 @@ impl Effect {
             let free = !api.unpushable(slot);
             let handle = api.chr_handle(slot);
             let base = api.chr_root(handle).unwrap_or(IDENTITY);
-            let mut b = Bounce { slot, frames, total: frames, free, base, start_y: base[13], ..Bounce::default() };
+            let mut b =
+                Bounce { slot, frames, total: frames, free, base, start_y: base[13], ..Bounce::default() };
             if free {
                 let (dx, dy, dz) = (centre[0] - base[12], centre[1] - base[13], centre[2] - base[14]);
                 let level = ((dz * dz + dx * dx) as f64).sqrt();

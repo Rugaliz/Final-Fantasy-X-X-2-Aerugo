@@ -2894,7 +2894,9 @@ fn movie_camera_load(g: &mut FieldState, vfs: &Vfs, map_path: &str) {
                 Some(std::sync::Arc::new(table))
             }
             Err(e) => {
-                log::error!("GAP: the film camera's table {path} does not read ({e}); the original goes on without it");
+                log::error!(
+                    "GAP: the film camera's table {path} does not read ({e}); the original goes on without it"
+                );
                 Some(std::sync::Arc::new(vec![0u8; size]))
             }
         }
@@ -2983,7 +2985,15 @@ pub(crate) fn start_movie(g: &mut FieldState, number: u32, flags: i32, playing: 
     let holds_last = flags & 0x2000 != 0;
     // A movie missing from the list counts as already over.
     let frames = if path.is_none() { Some(0) } else { None };
-    g.movie = Some(Movie { number, scene_over: true, path, playing, holds_last, elapsed: u32::from(playing), frames });
+    g.movie = Some(Movie {
+        number,
+        scene_over: true,
+        path,
+        playing,
+        holds_last,
+        elapsed: u32::from(playing),
+        frames,
+    });
 }
 
 /// The game's video lists (video/{us,jp,asia}/ffx_videolist.txt) as movie number → archive path. The us and jp

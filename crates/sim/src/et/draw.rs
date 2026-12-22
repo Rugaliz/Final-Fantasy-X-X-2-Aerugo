@@ -394,7 +394,8 @@ impl Machine {
         }
         let three = |m: &Space, at: u32| std::array::from_fn(|k| m.f32(at + k as u32 * 4));
         let parent = ops::no_get(self, m, head, obj, m.u16(obj + 0xb8));
-        let aim = ops::rt_m(&crate::chr::elements::IDENTITY, three(m, parent + 0x30), three(m, parent + 0x90));
+        let aim =
+            ops::rt_m(&crate::chr::elements::IDENTITY, three(m, parent + 0x30), three(m, parent + 0x90));
         let end = ops::no_get(self, m, head, obj, m.u16(words + 4));
         if end == m.u32(head + header::OBJECTS) {
             return;
@@ -443,7 +444,9 @@ impl Machine {
                     m.set_f32(end + 0x40 + k * 4, p[k as usize] * 16.0);
                 }
             }
-            None => log::error!("GAP: an ET laser of {count} points: its end is read before the scratch memory"),
+            None => {
+                log::error!("GAP: an ET laser of {count} points: its end is read before the scratch memory")
+            }
         }
         let pieces = shape.wrapping_add(s16(m, shape + 0x10) as u32);
         let blend = m.u8(pieces.wrapping_add(m.u32(pieces + 4)) + 4);

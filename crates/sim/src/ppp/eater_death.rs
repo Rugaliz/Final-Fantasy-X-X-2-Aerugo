@@ -113,7 +113,8 @@ impl Effect {
     /// One step of a kind-3 way (10002520): its last frame puts the last point (the way ends), else the curve.
     fn eater_way(&self, w: &mut Way, out: &mut [f32; 4]) -> bool {
         w.left -= 1;
-        let point = |e: &Effect, k: i32, c: usize| e.space.f32(w.from.wrapping_add((0xc * k + 4 * c as i32) as u32));
+        let point =
+            |e: &Effect, k: i32, c: usize| e.space.f32(w.from.wrapping_add((0xc * k + 4 * c as i32) as u32));
         if w.left == 0 {
             for (c, o) in out.iter_mut().enumerate().take(3) {
                 *o = point(self, w.n - 1, c);
@@ -175,7 +176,12 @@ impl Effect {
             camera,
             filming: true,
             eye: [f32::from_bits(0xc3bc_0000), f32::from_bits(0x4282_0000), f32::from_bits(0x4347_0000), 1.0],
-            target: [f32::from_bits(0xc347_0000), f32::from_bits(0xc0a0_0000), f32::from_bits(0x4280_0000), 1.0],
+            target: [
+                f32::from_bits(0xc347_0000),
+                f32::from_bits(0xc0a0_0000),
+                f32::from_bits(0x4280_0000),
+                1.0,
+            ],
             eye_way: None,
             target_way: None,
             mover,
@@ -270,7 +276,13 @@ impl Effect {
     }
 
     /// A function of its timeline.
-    pub(super) fn eater_step(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, step: EaterStep) {
+    pub(super) fn eater_step(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        step: EaterStep,
+    ) {
         let Some(mut c) = od.eater.take() else { return };
         let f = t.frame.targets.clone();
         let handle = f.attacker_handle;
@@ -284,10 +296,8 @@ impl Effect {
                 let mut a = self.start_sdk_part(h, 2, scale, 0, None);
                 let p = at(h);
                 // (10002bf0: the model's height times its y scale.)
-                let tall = h
-                    .api
-                    .as_deref()
-                    .map_or(0.0, |x| x.body_scale(handle)[1] * x.chr_model_height(handle));
+                let tall =
+                    h.api.as_deref().map_or(0.0, |x| x.body_scale(handle)[1] * x.chr_model_height(handle));
                 let y = point_y(h) - tall * self.file_f32(HALF);
                 a.offset = [p[0], y, p[2], 1.0];
                 a.turn[1] = facing(h);
@@ -386,7 +396,8 @@ impl Effect {
                 t.frame.tasks.add(1, Job::Shake(n));
             }
             EaterStep::Ways => {
-                let way = |from: u32| Way { from, n: 2, along: 0.0, step: f32::from_bits(0x3ccc_cccd), left: 0x50 };
+                let way =
+                    |from: u32| Way { from, n: 2, along: 0.0, step: f32::from_bits(0x3ccc_cccd), left: 0x50 };
                 c.eye_way = Some(way(EYE_WAY));
                 c.target_way = Some(way(TARGET_WAY));
             }

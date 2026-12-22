@@ -478,7 +478,8 @@ impl SceneSnapshot {
             map_colour: st.map_colour,
             map_yiq: st.map_yiq.value(),
             battle_map: st.battle_map.clone(),
-            film_scene: aerugo_sim::field::movie_takes_scene(st) && st.movie.as_ref().is_some_and(|m| m.scene_over),
+            film_scene: aerugo_sim::field::movie_takes_scene(st)
+                && st.movie.as_ref().is_some_and(|m| m.scene_over),
             map_id: st.map_id,
             event: u32::from(st.scene.unwrap_or(0)),
             // (Global area 0 is the save image.)

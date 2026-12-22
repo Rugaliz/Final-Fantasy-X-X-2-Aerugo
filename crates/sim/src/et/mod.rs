@@ -9,9 +9,10 @@
 pub mod broken_screen;
 pub mod draw;
 pub mod encount;
-pub mod mdc;
 pub mod eternal;
+pub mod mdc;
 pub mod ops;
+pub mod own;
 pub mod pieces;
 pub mod plane;
 pub mod radial_lines;
@@ -290,6 +291,8 @@ pub struct Machine {
     pub broken: [Option<Box<pieces::Broken>>; 3],
     /// ET opcode 0x89's copies of bodies' model parts (OEF2 kind 4 slots).
     pub mdc: Vec<mdc::Copy>,
+    /// opp_dbg_draw_line's calls for magic 0x2c6 so far (022fb3f8: never taken back).
+    pub specular_calls: i32,
     /// The screen fades and the radial blur the objects asked for this frame; the draw kinds met with no port.
     pub fades: Vec<([f32; 4], u32)>,
     /// The screen flashes asked for this frame, and whether by its finals.
@@ -321,6 +324,7 @@ impl Default for Machine {
             latch: 0,
             broken: [None, None, None],
             mdc: Vec::new(),
+            specular_calls: 0,
             view: IDENTITY,
             screen: IDENTITY,
             part_masks: vec![0; 0x100],
@@ -844,11 +848,7 @@ impl Machine {
                         log::trace!("ET: opcode word {word:#06x} with no instance table: skipped");
                         break;
                     } else {
-                        log::error!(
-                            "GAP: ET opcode {:#x} of the instance's own table (header +0x50 → +0x7c) is not ported",
-                            word & 0xff
-                        );
-                        None
+                        own::run(self, m, ctx, pc, word, &mut api, hooks)
                     };
                     match next {
                         Some(n) => pc = n,

@@ -117,10 +117,9 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
 /// the end turns the actor back.) Valefor's entrance (148), her Energy Blast (151; 604 the same file again: the
 /// OEF2 is byte for byte its own) and an aeon falling (279: its own opcode 7 = 0xb80 opp_dbg_draw_line still a
 /// GAP).
-pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] =
-    &[
-        (148, 0x10004680, 0x10100a70, 0x10100af0, true),
-        (151, 0x10004e70, 0x100b46b0, 0x100b4730, false),
-        (279, 0x10004990, 0x10071580, 0x10071600, false),
-        (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
-    ];
+pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[
+    (148, 0x10004680, 0x10100a70, 0x10100af0, true),
+    (151, 0x10004e70, 0x100b46b0, 0x100b4730, false),
+    (279, 0x10004990, 0x10071580, 0x10071600, false),
+    (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
+];

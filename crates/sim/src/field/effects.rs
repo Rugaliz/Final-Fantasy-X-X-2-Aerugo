@@ -160,15 +160,23 @@ impl ShapeEntries {
             RenderCall::Specular(d) => {
                 // The texture 645450 asks the lookup for (isVFXTextureLoaded; none: the effect sets no slot);
                 // the slot's event among the unsorted effects (6c56f0 → 656940).
-                let texture = crate::ppp::vfx::Texture::from_words(d.texture[0], d.texture[1]);
-                if let Some(file) = textures.file_of(texture, None) {
+                if let Some(file) = textures.file_of(d.texture, None) {
+                    // (Modes 0 to 2: a body that has a slot already keeps it, mode and event, and only takes the
+                    // parameters: 6c5e30, 6c7090.)
+                    let own =
+                        vfx.iter_mut().filter_map(|m| m.specular.as_deref_mut()).find(|s| s.body == d.body);
+                    if let Some(slot) = own.filter(|_| d.mode < 3) {
+                        slot.file = file;
+                        let kept = slot.parameters.vector1;
+                        slot.parameters = d.parameters;
+                        slot.parameters.vector1 = d.parameters.vector1.or(kept);
+                        return;
+                    }
                     let slot = crate::ppp::vfx::Specular {
                         body: d.body,
                         mode: d.mode,
                         file,
-                        matrix: d.matrix,
-                        vector2: d.vector2,
-                        vector1: d.vector1,
+                        parameters: d.parameters,
                     };
                     vfx.push(slot.mesh(false));
                 }

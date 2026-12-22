@@ -859,7 +859,9 @@ impl Effect {
             let weapon = api.weapon_handle(slot, 0);
             api.hide_effect(weapon, false);
         }
-        log::trace!("Blitz Ace: 0x9dc clears the ET machine's flag [11a006e] bit 0 (nothing ported reads it)");
+        log::trace!(
+            "Blitz Ace: 0x9dc clears the ET machine's flag [11a006e] bit 0 (nothing ported reads it)"
+        );
     }
 
     fn blitz_let_go(&mut self, t: &Toolkit, h: &mut Host) {

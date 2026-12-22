@@ -126,7 +126,9 @@ pub fn opu_mdc(
             a.set_texture_base(body, true, -1, 12000);
             // 8037c0's size: none without parts (the effect's copy is not made).
             let Some(parts) = a.model_parts(body) else {
-                log::error!("GAP: ET opcode 89 0: body {body:#x} is one of the special models (80f630 / 80f580)");
+                log::error!(
+                    "GAP: ET opcode 89 0: body {body:#x} is one of the special models (80f630 / 80f580)"
+                );
                 return Some(pc + 6);
             };
             if parts.is_empty() {
@@ -134,7 +136,9 @@ pub fn opu_mdc(
             }
             // (832110(body, 1) makes the PS2 skinned vertices the copy takes: nothing of them is drawn on PC.)
             let Some(sizes) = a.part_packet_sizes(body) else {
-                log::error!("GAP: ET opcode 89 0: body {body:#x}'s PS2 mesh is not read: its copy has no size");
+                log::error!(
+                    "GAP: ET opcode 89 0: body {body:#x}'s PS2 mesh is not read: its copy has no size"
+                );
                 return Some(pc + 6);
             };
             let heap = m.u32(ctx + 0x3a8);
@@ -149,7 +153,9 @@ pub fn opu_mdc(
             if word & 0x400 == 0 {
                 let e = machine.status_entry(body, 0, 0, false);
                 if e < 0 {
-                    log::error!("GAP: ET opcode 89 0: body {body:#x} has no status entry (the original writes before the table)");
+                    log::error!(
+                        "GAP: ET opcode 89 0: body {body:#x} has no status entry (the original writes before the table)"
+                    );
                 } else {
                     let at = copy_byte(m, ctx);
                     machine.status.set_u8(e as usize, at, slot as u8);
@@ -166,7 +172,9 @@ pub fn opu_mdc(
                 }
                 if how & 2 != 0 {
                     if a.battle_label() == 0x0237_0000 {
-                        log::error!("GAP: ET opcode 89 1: 82b2c0's rule for battle 0x02370000 (+0xfaf4 0x21e8) is not ported");
+                        log::error!(
+                            "GAP: ET opcode 89 1: 82b2c0's rule for battle 0x02370000 (+0xfaf4 0x21e8) is not ported"
+                        );
                     }
                     a.chr_hold(body, true);
                 }
@@ -245,11 +253,7 @@ fn light_byte(v: f32) -> u8 {
 fn ambient_bytes(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| {
         let x = w(v) * 256.0;
-        if x <= 255.0 {
-            if x >= 0.0 { x.round_ties_even() as u8 } else { 0 }
-        } else {
-            0xff
-        }
+        if x <= 255.0 { if x >= 0.0 { x.round_ties_even() as u8 } else { 0 } } else { 0xff }
     })
 }
 
@@ -313,8 +317,11 @@ fn draw(
     let slot = m.u8(obj + object::TARGET);
     let in_battle = m.u8(ctx + frame::IN_BATTLE) != 0;
     let size = super::ops::chara_scale(a, body, slot, m.f32(obj + 0x3c), in_battle);
-    let world =
-        super::ops::rt_m(&size, [0.0, m.f32(obj + 0x34), m.f32(obj + 0x38)], [0x90, 0x94, 0x98].map(|k| m.f32(obj + k)));
+    let world = super::ops::rt_m(
+        &size,
+        [0.0, m.f32(obj + 0x34), m.f32(obj + 0x38)],
+        [0x90, 0x94, 0x98].map(|k| m.f32(obj + k)),
+    );
     // 80e900: the four lights.
     let mut places = [0.0f32; 16];
     let mut colours = [0.0f32; 16];

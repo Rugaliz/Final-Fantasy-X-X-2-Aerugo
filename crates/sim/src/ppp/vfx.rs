@@ -202,7 +202,7 @@ impl Flash {
             flash: Some(self),
             specular: None,
             body_copy: None,
-        ps2_light: None,
+            ps2_light: None,
             situation: None,
             segments: Vec::new(),
             dim: false,
@@ -228,10 +228,7 @@ pub struct Specular {
     pub mode: u8,
     /// The slot's texture as the effects' lookup found it (graphicVFXIsTextureWithBpLoaded).
     pub file: std::sync::Arc<str>,
-    /// Specular_SpecialMat1 (+0x100), Specular_SpecialVector2 (+0x140), Specular_SpecialVector1 (+0x150).
-    pub matrix: Mat,
-    pub vector2: [f32; 4],
-    pub vector1: [f32; 4],
+    pub parameters: crate::ppp::SpecularParameters,
 }
 
 impl Specular {
@@ -1408,7 +1405,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             flash: None,
             specular: None,
             body_copy: None,
-        ps2_light: None,
+            ps2_light: None,
             situation: None,
             dim,
             z_correction,

@@ -2771,11 +2771,14 @@ impl FieldView {
         // With 76efc0 and [c40e2c] (films 0x20, 0x2e, 0x46, 0x48 on their maps, until b00d) the main colour and depth are
         // cleared, the film drawn into them, then the scene over it (64fbb0: no post chain, no effects).
         let movie_base = if self.movie.is_playing() && snap.film_scene {
-            let scene_frame = s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, px, 1, None, anisotropy, false);
+            let scene_frame =
+                s.phyre.frame(vfs, renderer, &objects, &scene, &lighting, px, px, 1, None, anisotropy, false);
             scene_frame.and_then(|mut scene_frame| {
                 let color = s.phyre.main_color()?;
                 let mut film = self.movie.base_frame_into(vfs, renderer, px, TargetRef::Target(color))?;
-                scene_frame.ops.retain(|op| !matches!(op, GameOp::ClearColor(TargetRef::Target(t), _) if *t == color));
+                scene_frame
+                    .ops
+                    .retain(|op| !matches!(op, GameOp::ClearColor(TargetRef::Target(t), _) if *t == color));
                 // (The film goes in after the scene's other clears and shadow maps, before its first draw.)
                 let at = scene_frame.ops.iter().position(|op| matches!(op, GameOp::Draw(_))).unwrap_or(0);
                 // (The film's vertices go after the scene's transient data, its bindings moved with them.)

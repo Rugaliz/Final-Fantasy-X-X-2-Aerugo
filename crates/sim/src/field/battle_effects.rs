@@ -583,7 +583,9 @@ impl EffectApi for BattleEngine<'_> {
         held & 1 != 0
     }
     fn model_parts(&self, handle: u32) -> Option<Vec<(u16, bool)>> {
-        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else { return Some(Vec::new()) };
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get(s)) else {
+            return Some(Vec::new());
+        };
         if matches!(body.model, 0x10fb..=0x10fd | 0x1100) {
             return None;
         }

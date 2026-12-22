@@ -228,10 +228,12 @@ impl Effect {
         self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
             body,
             mode: 3,
-            texture: [self.space.u32(record), self.space.u32(record + 4)],
-            matrix: IDENTITY,
-            vector2: [0.0, b.scroll, 0.0, 0.0],
-            vector1: [0.5, 0.5, 1.0, alpha as f32 * 0.007_812_5],
+            texture: super::vfx::Texture::from_words(self.space.u32(record), self.space.u32(record + 4)),
+            parameters: super::SpecularParameters::still(
+                IDENTITY,
+                [0.5, 0.5, 1.0, alpha as f32 * 0.007_812_5],
+                [0.0, b.scroll, 0.0, 0.0],
+            ),
         })));
     }
 

@@ -2130,7 +2130,9 @@ mod tests {
     fn effects_292_and_293_schedules_run_their_one_part() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         for (magic, start, update) in [(292, 200, Update::Restart), (293, 5, Update::UntilDone)] {
-            let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else { return };
+            let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else {
+                return;
+            };
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = Effect::load(magic, &dll).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

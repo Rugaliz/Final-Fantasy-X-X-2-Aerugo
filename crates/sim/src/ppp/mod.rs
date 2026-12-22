@@ -16,6 +16,7 @@ pub mod blitz_ace;
 pub mod breath;
 pub mod charge;
 pub mod driver;
+pub mod eater_death;
 pub mod echuilles;
 pub mod ego;
 pub mod ego_files;
@@ -49,7 +50,6 @@ pub mod throw;
 pub mod thwack;
 pub mod timeline;
 pub mod tros_end;
-pub mod eater_death;
 pub mod vfx;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
@@ -539,15 +539,31 @@ pub struct ShapeDraw {
 }
 
 /// An effect's specular slot as it asks for it (0xe24 = 642e00 → 6c5b80 and the like): the body, the slot's mode,
-/// its texture's packet words (the lookup's, 645450) and its parameters.
+/// its texture (the lookup's, 645450) and its parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpecularDraw {
     pub body: usize,
     pub mode: u8,
-    pub texture: [u32; 2],
+    pub texture: vfx::Texture,
+    pub parameters: SpecularParameters,
+}
+
+/// What a specular slot's setter puts on its body's materials: SpecularUvOffset, Specular_SpecialFloat1, Mat1,
+/// Vector1 (the setter of the lit pass, 6c6c30, leaves the material's own) and Vector2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpecularParameters {
+    pub uv_offset: [f32; 2],
+    pub float1: f32,
     pub matrix: crate::chr::elements::Mat,
+    pub vector1: Option<[f32; 4]>,
     pub vector2: [f32; 4],
-    pub vector1: [f32; 4],
+}
+
+impl SpecularParameters {
+    /// Modes 3 to 5's (6c5ec0): no offset and a first float of 1.
+    pub fn still(matrix: crate::chr::elements::Mat, vector1: [f32; 4], vector2: [f32; 4]) -> Self {
+        SpecularParameters { uv_offset: [0.0; 2], float1: 1.0, matrix, vector1: Some(vector1), vector2 }
+    }
 }
 
 /// A copy of a body's model as an effect asks for it (0xe8c = 644ca0 with flag 0, and the matrix and alpha its

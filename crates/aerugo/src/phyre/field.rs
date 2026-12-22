@@ -1574,12 +1574,14 @@ impl FieldRenderer {
                         if !has {
                             continue;
                         }
-                        // Modes 3, 4 and 5 set the slot's parameters first (6c5ec0): its texture on
-                        // SpecularMapSampler and SpecularMapSamplerState, both with the scene's linear sampler
-                        // (getLinearSampler(1) 65e050: +0xfaa8), SpecularUvOffset (0, 0), Specular_SpecialMat1,
-                        // Specular_SpecialVector1 / 2 and Specular_SpecialFloat1 1.
+                        // The slot's parameters (modes 3 to 5 set them here, 6c5ec0; 0 and 1 as the effect asked,
+                        // 6c6390 / 6c6c30): its texture on SpecularMapSampler and SpecularMapSamplerState, both
+                        // with the scene's linear sampler (getLinearSampler(1) 65e050: +0xfaa8),
+                        // SpecularUvOffset, Specular_SpecialMat1, Specular_SpecialVector1 / 2 and
+                        // Specular_SpecialFloat1.
                         let mut slot_overrides = overrides.clone();
-                        let parameters = matches!(slot.mode, 3..=5);
+                        let parameters = matches!(slot.mode, 0 | 1 | 3..=5);
+                        let given = &slot.parameters;
                         if parameters {
                             let texture = runtime_texture(&mut self.swaps, vfs, renderer, &slot.file);
                             slot_overrides
@@ -1590,13 +1592,15 @@ impl FieldRenderer {
                         let slot_values = |name: &str| {
                             parameters
                                 .then(|| match name {
-                                    "SpecularUvOffset" => Some(Value::Floats(vec![0.0, 0.0])),
+                                    "SpecularUvOffset" => Some(Value::Floats(given.uv_offset.to_vec())),
                                     "Specular_SpecialMat1" => {
-                                        Some(Value::Matrix(Mat4::from_cols_array(&slot.matrix)))
+                                        Some(Value::Matrix(Mat4::from_cols_array(&given.matrix)))
                                     }
-                                    "Specular_SpecialVector1" => Some(Value::Floats(slot.vector1.to_vec())),
-                                    "Specular_SpecialVector2" => Some(Value::Floats(slot.vector2.to_vec())),
-                                    "Specular_SpecialFloat1" => Some(Value::Floats(vec![1.0])),
+                                    "Specular_SpecialVector1" => {
+                                        given.vector1.map(|v| Value::Floats(v.to_vec()))
+                                    }
+                                    "Specular_SpecialVector2" => Some(Value::Floats(given.vector2.to_vec())),
+                                    "Specular_SpecialFloat1" => Some(Value::Floats(vec![given.float1])),
                                     _ => None,
                                 })
                                 .flatten()
