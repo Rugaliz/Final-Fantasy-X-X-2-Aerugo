@@ -1883,9 +1883,11 @@ impl FieldView {
                     }
                 });
             }
+            let mut pays = 0;
             // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
             // enemy standing, or the command `AERUGO_BATTLE_COMMANDS` names for the character
-            // (`<slot>:<command>[+<technique>][:<target slot>]` separated by commas, all hexadecimal).
+            // (`<slot>:<command>[+<technique>][:<target slot>[:<gil>]]` separated by commas, hexadecimal but
+            // for the gil it pays).
             if self.scripted.is_some()
                 && let Some(slot) = waiting
                 && self.battle_keys.as_ref().is_none_or(|k| k.over(self.battle_waited))
@@ -1905,13 +1907,16 @@ impl FieldView {
                             || entry.split(':').nth(1).and_then(number).map(|c| (c, 0xff)),
                             |(c, t)| number(c).zip(number(t)),
                         )?;
-                        Some(([command, technique], v.next().and_then(number)))
+                        let on = v.next().and_then(number);
+                        let gil = v.next().and_then(|g| g.trim().parse().ok()).unwrap_or(0);
+                        Some(([command, technique], on, gil))
                     })
                 });
-                if let (Some((id, on)), Some(t)) = (forced, target) {
+                if let (Some((id, on, gil)), Some(t)) = (forced, target) {
                     log::info!("scripted run: {slot:#04x} uses the command {id:x?}");
                     pick = Some((id, String::new()));
                     chosen = Some(on.unwrap_or(t.slot as u16));
+                    pays = gil;
                 } else if let (Some(e), Some(t)) = (command, target) {
                     log::info!("scripted run: {:#04x} uses {} on {:#04x}", slot, e.name, t.slot);
                     pick = Some(([e.id, 0xff], e.name.clone()));
@@ -1919,7 +1924,7 @@ impl FieldView {
                 }
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
-                SimCommand::BattleCommand { command, targets: 1 << target, gil: 0 }
+                SimCommand::BattleCommand { command, targets: 1 << target, gil: pays }
                     .apply(&mut s.event(), None);
             }
             if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event(), None) {

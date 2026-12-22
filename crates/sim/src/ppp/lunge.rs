@@ -56,6 +56,11 @@ impl Lunge {
         Lunge { from: [from[0], from[1], from[2]], to, middle: MIDDLE, left, step, ..Lunge::default() }
     }
 
+    /// A run from `from` to `to` in `frames`, after `wait`, by the curve's middle points.
+    pub(super) fn run(from: [f32; 4], to: [f32; 3], middle: [f32; 3], wait: i32, frames: i32) -> Lunge {
+        Lunge { middle, wait, ..Lunge::new(from, to, (frames, 1.0 / frames as f32)) }
+    }
+
     /// A frame: the body's place now.
     fn advance(&mut self) -> [f32; 3] {
         if self.left > 0 {

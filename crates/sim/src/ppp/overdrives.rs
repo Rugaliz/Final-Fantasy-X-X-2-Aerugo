@@ -99,6 +99,8 @@ pub enum Overdrive {
     /// 0052 and 0064, 0053 and 0065 ([`super::party_skills`]).
     Threaten,
     Provoke,
+    /// 0055 and 0067 ([`super::bribe`]).
+    Bribe,
     /// 0009 Lancet ([`super::lancet`]).
     Lancet,
     /// 0284 to 0287, the Oblitzerator's balls ([`super::balls`]).
@@ -357,6 +359,26 @@ impl Overdrive {
             _ => return None,
         })
     }
+}
+
+/// A file whose set-up is all its own: no table of the shared toolkit's is read.
+fn plain(
+    kind: Overdrive,
+    layout: super::driver::Layout,
+) -> (OverdriveLayout, super::battle_magic::ToolkitLayout, super::driver::Layout) {
+    let toolkit = super::battle_magic::ToolkitLayout {
+        kind: super::battle_magic::Kind::Overdrive,
+        ready_arg: 0,
+        scale: 0,
+        sounds: 0,
+        own_sounds: 0,
+        point_ids: 0,
+        own_ids: 0,
+        ground_drop: 0,
+        light_low: 0,
+        light_high: 0,
+    };
+    (OverdriveLayout { kind, script: 0, dim_scale: 0, actor: None }, toolkit, layout)
 }
 
 /// The overdrive file for magic file `magic`, when ported, with its toolkit layout.
@@ -1046,6 +1068,14 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6ee0, table: 0x1000_6120, work: 0x1009_cdf0, work_size: 0x4_0000 },
         ),
+        55 => plain(
+            Overdrive::Bribe,
+            Layout { oef2: 0x1000_8240, table: 0x1000_70f8, work: 0x1003_fb00, work_size: 0x4_0000 },
+        ),
+        67 => plain(
+            Overdrive::Bribe,
+            Layout { oef2: 0x1000_71e0, table: 0x1000_6120, work: 0x1004_36e0, work_size: 0x4_0000 },
+        ),
         52 => (
             OverdriveLayout { kind: Overdrive::Threaten, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1422,6 +1452,8 @@ pub struct OverdriveState {
     pub crane: Option<Box<super::monster_moves::Crane>>,
     pub threaten: Option<Box<super::party_skills::Threaten>>,
     pub provoke: Option<Box<super::party_skills::Provoke>>,
+    /// 0055 and 0067.
+    pub bribe: Option<Box<super::bribe::Bribe>>,
     /// The attacker's voice was started (or there is none).
     pub voice_started: bool,
     /// A thrown item.
@@ -1798,6 +1830,7 @@ impl OverdriveState {
             crane: None,
             threaten: None,
             provoke: None,
+            bribe: None,
             voice_started: false,
             throw: None,
             streaks: None,
@@ -1953,6 +1986,7 @@ impl Effect {
             Overdrive::Crane => Some(Effect::crane_set_up as _),
             Overdrive::Threaten => Some(Effect::threaten_set_up as _),
             Overdrive::Provoke => Some(Effect::provoke_set_up as _),
+            Overdrive::Bribe => Some(Effect::bribe_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
@@ -2227,6 +2261,7 @@ impl Effect {
             | Overdrive::Crane
             | Overdrive::Threaten
             | Overdrive::Provoke
+            | Overdrive::Bribe
             | Overdrive::ThrowOne
             | Overdrive::ThrowSeveral
             | Overdrive::Lancet
@@ -3120,8 +3155,8 @@ impl Effect {
 
     /// The motion sequence's frame (100015e0): true once it is done. Each frame its wait counts down (or, with no
     /// wait, the motion must be past its play: 787840 for the effect motion, the character engine's for the
-    /// others); then the next entries: −5 the effect's second motion and the end, −4 a cloth reset, −3 / −2 not
-    /// ported, −1 the end, else a motion; then the motion's "then": −7 repeat it while it has no length, −6 / −5
+    /// others); then the next entries: −5 the effect's second motion and the end, −4 a cloth reset, −3 no
+    /// repeat, −2 a motion speed, −1 the end, else a motion; then the motion's "then": −7 repeat it while it has no length, −6 / −5
     /// / −3 / −1 MsEffectEndMotion 2 / 3 / 1 / 0, −4 the end with none, −2 wait for the motion, else that many
     /// frames.
     pub(super) fn step_motions(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
@@ -3166,7 +3201,21 @@ impl Effect {
                 }
                 -3 => api.chr_motion_repeat(m.handle, 0),
                 -2 => {
-                    log::error!("GAP: effect {}: motion sequence code {code} is not ported", self.magic);
+                    // The body's motion speed (below 0: its own again).
+                    let speed = self.space.u32(entry + 4) as i32;
+                    let slot = if m.target == -1 {
+                        t.frame.targets.attacker
+                    } else {
+                        t.frame.targets.slots.get(m.target as usize).copied().unwrap_or(0xff)
+                    };
+                    if !t.frame.targets.actor && slot < 0x20 {
+                        api.effect_speed(slot, speed);
+                    } else {
+                        log::error!(
+                            "GAP: effect {}: a motion sequence sets the speed of a body that is no battle slot",
+                            self.magic
+                        );
+                    }
                 }
                 -1 => {
                     length = 1;
@@ -5597,6 +5646,9 @@ impl Effect {
         }
         if od.layout.kind == Overdrive::Provoke {
             self.provoke_start(t, &mut od, h);
+        }
+        if od.layout.kind == Overdrive::Bribe {
+            self.bribe_start(t, &mut od, h);
         }
         t.overdrive = Some(od);
     }

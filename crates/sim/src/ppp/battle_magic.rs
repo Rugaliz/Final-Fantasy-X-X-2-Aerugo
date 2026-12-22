@@ -249,6 +249,9 @@ pub enum Job {
     Flash(usize),
     Provoked,
     ProvokeEnd,
+    /// Bribe ([`super::bribe`]): its frame, and the paid-off target's way out.
+    Bribe,
+    WayOut,
     Threaten,
     /// Banishing Blade: a blade's flight along its path and its trail (its record).
     BladeTrail(usize),
@@ -919,6 +922,11 @@ impl Effect {
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
                 Job::TargetSounds(n) => e.target_sounds(t, h, n),
                 Job::Provoked => e.provoked_step(t, h),
+                Job::Bribe => {
+                    e.bribe_step(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::WayOut => e.way_out_step(t, h),
                 Job::ProvokeEnd => {
                     e.provoke_end(t, h, task);
                     TaskEnd::Keep
@@ -1127,6 +1135,11 @@ impl Effect {
                 f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
                 f.parts[i].each_frame = None;
             }
+            Callback::ElementPlace { handle, element } => {
+                let Some(p) = api.element_place(handle, element) else { return no_element(self.magic) };
+                f.parts[i].offset = [p[0], p[1], p[2], 1.0];
+                f.parts[i].each_frame = None;
+            }
             Callback::TornadoFollow
             | Callback::FollowTarget
             | Callback::TargetHitsRumble
@@ -1138,7 +1151,6 @@ impl Effect {
             | Callback::Lift
             | Callback::LiftFade
             | Callback::CameraFront
-            | Callback::ElementPlace { .. }
             | Callback::CameraFrontFade
             | Callback::CameraFrontFadeOut
             | Callback::WeaponPlace
