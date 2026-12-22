@@ -494,6 +494,32 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (slot, speed);
         outside_battle("effect_speed");
     }
+    /// 0x88c / 0x890 (7fc130, 7fc190): the body's ET part masks kept aside and cleared, or put back.
+    fn keep_part_masks(&mut self, handle: u32, keep: bool) {
+        let _ = (handle, keep);
+        outside_battle("keep_part_masks");
+    }
+    /// 0x944 (7b2b70): the voice the command's script named (MsVoiceSetID) stood by; true while the voice layer is
+    /// not free for it (msVoiceCheckStanby). No voice named: nothing.
+    fn voice_standby(&mut self) -> bool {
+        outside_battle("voice_standby");
+        false
+    }
+    /// 0x94c (7b2ba0): the voice standing by started; true while the voice layer is not free.
+    fn voice_start(&mut self) -> bool {
+        outside_battle("voice_start");
+        false
+    }
+    /// 0x948 (7b2be0): whether a sound stream or a system message runs.
+    fn voice_running(&self) -> bool {
+        outside_battle("voice_running");
+        false
+    }
+    /// 0xcc8 (642110, on the body's render instance): its materials' vertex colours; they stay until set again.
+    fn set_vertex_colours(&mut self, handle: u32, v: super::party_skills::VertexColours) {
+        let _ = (handle, v);
+        outside_battle("set_vertex_colours");
+    }
     /// 0x354 MsEffectEndMotion(slot, how).
     fn end_motion(&mut self, slot: u8, how: i32) {
         outside_battle("end_motion");

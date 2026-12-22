@@ -242,6 +242,10 @@ pub enum Job {
     Flight,
     Sprites,
     FollowSounds(usize),
+    /// Threaten ([`super::party_skills`]): the sounds at the first target, the start of its voice, the frame.
+    TargetSounds(usize),
+    VoiceStart,
+    Threaten,
     /// Banishing Blade: a blade's flight along its path and its trail (its record).
     BladeTrail(usize),
     /// Tornado: the lifted targets' spin (10004c50) and their drop (10005480).
@@ -835,6 +839,9 @@ impl Effect {
         if api.busy() {
             return;
         }
+        if super::party_skills::speaks(self.magic) && api.voice_standby() {
+            return;
+        }
         if !t.ready_sent {
             api.effect_ready(t.id, t.layout.ready_arg);
             t.ready_sent = true;
@@ -906,6 +913,12 @@ impl Effect {
                 Job::Flight => e.flight_step(t, h),
                 Job::Sprites => e.sprites_step(t, h),
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
+                Job::TargetSounds(n) => e.target_sounds(t, h, n),
+                Job::VoiceStart => e.voice_start_step(t, h),
+                Job::Threaten => {
+                    e.threaten_step(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::BladeTrail(n) => e.blade_trail(t, h, n),
                 Job::Lift => e.tornado_lift(t, h),
                 Job::Drop => e.tornado_drop(t, h),

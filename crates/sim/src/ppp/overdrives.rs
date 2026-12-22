@@ -96,6 +96,8 @@ pub enum Overdrive {
     /// The thrown items, on one target and on several ([`super::throw`]).
     ThrowOne,
     ThrowSeveral,
+    /// 0052 and 0064 ([`super::party_skills`]).
+    Threaten,
     /// 0009 Lancet ([`super::lancet`]).
     Lancet,
     /// 0284 to 0287, the Oblitzerator's balls ([`super::balls`]).
@@ -1043,6 +1045,38 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6ee0, table: 0x1000_6120, work: 0x1009_cdf0, work_size: 0x4_0000 },
         ),
+        52 => (
+            OverdriveLayout { kind: Overdrive::Threaten, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_64b0, table: 0, work: 0x1000_6a30, work_size: 0x5_0000 },
+        ),
+        64 => (
+            OverdriveLayout { kind: Overdrive::Threaten, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_64b0, table: 0, work: 0x1000_b670, work_size: 0x5_0000 },
+        ),
         149 => (
             OverdriveLayout { kind: Overdrive::SonicWings, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1353,6 +1387,7 @@ pub struct OverdriveState {
     pub pad_shakes: Vec<(i32, u32)>,
     /// 0288.
     pub crane: Option<Box<super::monster_moves::Crane>>,
+    pub threaten: Option<Box<super::party_skills::Threaten>>,
     /// A thrown item.
     pub throw: Option<Box<super::throw::Throw>>,
     pub streaks: Option<Box<super::lancet::Streaks>>,
@@ -1725,6 +1760,7 @@ impl OverdriveState {
             quake: None,
             pad_shakes: Vec::new(),
             crane: None,
+            threaten: None,
             throw: None,
             streaks: None,
             balls: None,
@@ -1877,6 +1913,7 @@ impl Effect {
             Overdrive::SonicWings => Some(Effect::sonic_wings_set_up as _),
             Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
             Overdrive::Crane => Some(Effect::crane_set_up as _),
+            Overdrive::Threaten => Some(Effect::threaten_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
@@ -2149,6 +2186,7 @@ impl Effect {
             | Overdrive::SonicBoom
             | Overdrive::SonicWave
             | Overdrive::Crane
+            | Overdrive::Threaten
             | Overdrive::ThrowOne
             | Overdrive::ThrowSeveral
             | Overdrive::Lancet
@@ -5513,6 +5551,9 @@ impl Effect {
         // (Under water, 100050a0: no path.)
         if od.layout.kind == Overdrive::EnergyRain && !self.rain_water() {
             self.rain_path(t, &mut od, h);
+        }
+        if od.layout.kind == Overdrive::Threaten {
+            self.threaten_start(t, &mut od, h);
         }
         t.overdrive = Some(od);
     }

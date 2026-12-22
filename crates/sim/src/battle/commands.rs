@@ -423,6 +423,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             continue;
         }
         b.globals.paid_gil = 0;
+        b.globals.voice_id = 0;
         b.globals.chosen = slot;
         if scripts::request(scripts, b, 0, Some(usize::from(slot)), TURN_EVENT).is_none() {
             log::trace!("battle: no script has the turn event for slot {slot:#x}");

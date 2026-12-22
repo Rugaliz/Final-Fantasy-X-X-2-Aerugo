@@ -72,6 +72,8 @@ pub struct Body {
     /// op_chara_hsv_make (0x574): its meshes draw with HSVPass, and the hsv_scale the effect last set (0x570).
     pub hsv_pass: bool,
     pub hsv_scale: Option<[f32; 4]>,
+    /// Its materials' vertex colours as an effect last set them (0xcc8); none: the model's own.
+    pub vertex_colours: Option<crate::ppp::party_skills::VertexColours>,
 }
 
 /// The first key of a battle's bodies among the frame's drawn bodies (above every field worker): a slot's is this
@@ -487,6 +489,7 @@ pub fn register_weapon(
             face_known: false,
             hsv_pass: false,
             hsv_scale: None,
+            vertex_colours: None,
         });
     }
     let special = weapon_special(slot, k);
@@ -788,6 +791,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         face_known: false,
         hsv_pass: false,
         hsv_scale: None,
+        vertex_colours: None,
     }));
     slot
 }
@@ -835,6 +839,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             face_known: false,
             hsv_pass: false,
             hsv_scale: None,
+            vertex_colours: None,
         });
     }
     if let Some(body) = b.bodies.get_mut(slot) {
@@ -1815,6 +1820,7 @@ mod texture_animation_tests {
             face_known: true,
             hsv_pass: false,
             hsv_scale: None,
+            vertex_colours: None,
         }
     }
 

@@ -513,6 +513,40 @@ impl EffectApi for BattleEngine<'_> {
         }
         crate::battle::bodies::motion_speed(self.b, s);
     }
+    fn keep_part_masks(&mut self, handle: u32, keep: bool) {
+        self.st.et.status_keep(handle, keep);
+    }
+    fn voice_standby(&mut self) -> bool {
+        use crate::battle::natives::VoiceRequest;
+        let g = &mut self.b.globals;
+        if g.voice_id == 0 {
+            return false;
+        }
+        if !g.voice_stream {
+            g.voice_requests.push(VoiceRequest::Standby(g.voice_id as i32));
+        }
+        g.voice_stream
+    }
+    fn voice_start(&mut self) -> bool {
+        use crate::battle::natives::VoiceRequest;
+        let g = &mut self.b.globals;
+        if g.voice_id == 0 {
+            return false;
+        }
+        // (The system text set beside it, 79d090, only a development switch shows.)
+        if !g.voice_stream {
+            g.voice_requests.push(VoiceRequest::Start);
+        }
+        g.voice_stream
+    }
+    fn voice_running(&self) -> bool {
+        self.b.globals.voice_stream
+    }
+    fn set_vertex_colours(&mut self, handle: u32, v: crate::ppp::party_skills::VertexColours) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.vertex_colours = Some(v);
+        }
+    }
     fn end_motion(&mut self, slot: u8, how: i32) {
         if usize::from(slot) < r::FULL_SLOTS {
             self.with_scripts(|scripts, b, globals| {

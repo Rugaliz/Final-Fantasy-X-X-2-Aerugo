@@ -33,6 +33,7 @@ pub mod lunge;
 pub mod monster_moves;
 pub mod overdrives;
 pub mod particle_model;
+pub mod party_skills;
 pub mod programs;
 pub mod quake;
 pub mod rcef;

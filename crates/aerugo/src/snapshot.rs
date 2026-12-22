@@ -607,6 +607,18 @@ fn body_size(ch: Option<&aerugo_sim::chr::Chr>, optpos: Option<&aerugo_sim::fiel
     k.map(|v| (f64::from(s) * f64::from(v) / 0.001) as f32)
 }
 
+/// A body's vertex colours (0xcc8) by the names its shader gives them.
+fn vertex_colour_params(v: aerugo_sim::ppp::party_skills::VertexColours) -> Vec<(String, [f32; 4])> {
+    [
+        ("VertexColorOrigin", v.origin),
+        ("VertexColorModify", v.modify),
+        ("VertexColorHeightNow", [v.now, 0.0, 0.0, 0.0]),
+        ("VertexColorHeightGradient", [v.gradient, 0.0, 0.0, 0.0]),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+    .to_vec()
+}
+
 /// The shown characters of a step.
 #[derive(Debug, Clone, Default)]
 pub struct BodiesSnapshot {
@@ -778,7 +790,7 @@ impl BodiesSnapshot {
                 situation: ch.u8(0x187),
                 hsv_pass: body.hsv_pass,
                 hsv_scale: body.hsv_scale,
-                bone_params: Vec::new(),
+                bone_params: body.vertex_colours.map_or_else(Vec::new, vertex_colour_params),
                 path,
             });
         }
