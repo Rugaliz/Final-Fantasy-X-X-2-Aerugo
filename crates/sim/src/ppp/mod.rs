@@ -34,6 +34,7 @@ pub mod monster_moves;
 pub mod overdrives;
 pub mod particle_model;
 pub mod bribe;
+pub mod drain;
 pub mod party_skills;
 pub mod spare_change;
 pub mod programs;

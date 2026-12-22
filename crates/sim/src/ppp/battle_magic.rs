@@ -287,6 +287,9 @@ pub enum Job {
     ProvokeEnd,
     /// Bribe ([`super::bribe`]): its frame, and the paid-off target's way out.
     Bribe,
+    /// Drain and Osmose ([`super::drain`]): the streak, the end.
+    Drain,
+    DrainEnd,
     WayOut,
     /// Spare Change ([`super::spare_change`]): the landed coins, the throw, a coin on its way (its index), the end.
     CoinBounces,
@@ -1020,6 +1023,14 @@ impl Effect {
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
                 Job::TargetSounds(n) => e.target_sounds(t, h, n),
                 Job::Provoked => e.provoked_step(t, h),
+                Job::Drain => e.drain_step(t, h),
+                Job::DrainEnd => {
+                    if e.drain_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::Bribe => {
                     e.bribe_step(t, h, task);
                     TaskEnd::Keep
@@ -1506,7 +1517,7 @@ impl Effect {
     }
 
     /// The scene to `to` over 8 frames, back over 16 from frame `back`.
-    fn dim_scene(&mut self, t: &mut Toolkit, h: &mut Host, to: [f32; 3], back: i32) {
+    pub(super) fn dim_scene(&mut self, t: &mut Toolkit, h: &mut Host, to: [f32; 3], back: i32) {
         self.add_light(t, 1.0, to[2], 8, 0);
         self.add_light(t, to[2], 1.0, 0x10, back);
         let n = t.lights.len();

@@ -101,6 +101,8 @@ pub enum Overdrive {
     Provoke,
     /// 0055 and 0067 ([`super::bribe`]).
     Bribe,
+    /// 0132 to 0135, Drain and Osmose ([`super::drain`]).
+    Drain,
     /// 0018 and 0019 ([`super::spare_change`]).
     SpareChange,
     /// 0009 Lancet ([`super::lancet`]).
@@ -1078,6 +1080,22 @@ pub fn layout(
             Overdrive::SpareChange,
             Layout { oef2: 0x1000_85b0, table: 0x1000_71a8, work: 0x1007_eb70, work_size: 0x4_0000 },
         ),
+        132 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_8470, table: 0x1000_7068, work: 0x1008_f0f0, work_size: 0x4_0000 },
+        ),
+        133 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_8470, table: 0x1000_70e0, work: 0x1009_5960, work_size: 0x4_0000 },
+        ),
+        134 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_84e0, table: 0x1000_7068, work: 0x100a_28b0, work_size: 0x4_0000 },
+        ),
+        135 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_8510, table: 0x1000_70e0, work: 0x100a_8ca0, work_size: 0x4_0000 },
+        ),
         55 => plain(
             Overdrive::Bribe,
             Layout { oef2: 0x1000_8240, table: 0x1000_70f8, work: 0x1003_fb00, work_size: 0x4_0000 },
@@ -1464,6 +1482,8 @@ pub struct OverdriveState {
     pub provoke: Option<Box<super::party_skills::Provoke>>,
     /// 0055 and 0067.
     pub bribe: Option<Box<super::bribe::Bribe>>,
+    /// Drain's and Osmose's streak.
+    pub drain: Option<Box<super::drain::Drain>>,
     /// 0018 and 0019: the coins thrown.
     pub coins: Vec<super::spare_change::Coin>,
     /// The attacker's voice was started (or there is none).
@@ -1843,6 +1863,7 @@ impl OverdriveState {
             threaten: None,
             provoke: None,
             bribe: None,
+            drain: None,
             coins: Vec::new(),
             voice_started: false,
             throw: None,
@@ -2000,6 +2021,7 @@ impl Effect {
             Overdrive::Threaten => Some(Effect::threaten_set_up as _),
             Overdrive::Provoke => Some(Effect::provoke_set_up as _),
             Overdrive::Bribe => Some(Effect::bribe_set_up as _),
+            Overdrive::Drain => Some(Effect::drain_set_up as _),
             Overdrive::SpareChange => Some(Effect::spare_change_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
@@ -2276,6 +2298,7 @@ impl Effect {
             | Overdrive::Threaten
             | Overdrive::Provoke
             | Overdrive::Bribe
+            | Overdrive::Drain
             | Overdrive::SpareChange
             | Overdrive::ThrowOne
             | Overdrive::ThrowSeveral
