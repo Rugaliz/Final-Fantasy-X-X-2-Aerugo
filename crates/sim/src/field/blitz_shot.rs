@@ -163,7 +163,7 @@ fn stick_body(g: &mut FieldState, id: i32, worker: u32, elem: u32) {
     }
     if let Some(e) = g.map_effects.first(id) {
         e.flags |= 1;
-        e.bind_target = worker;
+        e.bind_target = worker + 1;
         e.bind_element = elem;
     }
 }

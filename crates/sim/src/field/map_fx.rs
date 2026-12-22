@@ -35,7 +35,7 @@ pub struct MapEffect {
     pub mode: u8,
     /// The second record: the bind flags (+0: 1 a body's element, 2 / 8 a map object, 0x20 the bind's axes made
     /// unit, 0x40 the stick taken as it is with the scale read back, 0x100 the stick alone), what the effect is
-    /// bound to (+4: the worker for a body bind, the part for binds 4 and 5), the body's element (+8), and the
+    /// bound to (+4: the worker + 1 for a body bind, 0 for none, the part for binds 4 and 5), the body's element (+8), and the
     /// stick matrix (+0xc; its translation +0x3c the place 805b gives).
     pub flags: u32,
     pub bind_target: u32,
@@ -245,7 +245,7 @@ fn stick(g: &mut FieldState, worker: usize, id: i32, part: i32) {
     match bind {
         1 if live => {
             e.flags |= 1;
-            e.bind_target = worker as u32;
+            e.bind_target = worker as u32 + 1;
             e.bind_element = part as u32;
         }
         4 => {
@@ -631,7 +631,7 @@ pub fn frame_draw(g: &mut FieldState) {
             if e.bind_target == 0 {
                 None
             } else if e.flags & 1 != 0 {
-                g.body_element_matrix(e.bind_target as usize, e.bind_element as i32)
+                g.body_element_matrix(e.bind_target as usize - 1, e.bind_element as i32)
             } else {
                 // A map object's matrix: of the first of its group (2: 908e30), or the object (8: 908df0).
                 let objects = g.map_objects.as_deref()?;
