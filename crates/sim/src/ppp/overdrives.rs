@@ -3215,7 +3215,11 @@ impl Effect {
     /// / −3 / −1 MsEffectEndMotion 2 / 3 / 1 / 0, −4 the end with none, −2 wait for the motion, else that many
     /// frames.
     pub(super) fn step_motions(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) -> bool {
-        let m = &mut od.motions;
+        self.step_motion_list(t, &mut od.motions, h)
+    }
+
+    /// [`Effect::step_motions`] for a sequence of its own.
+    pub(super) fn step_motion_list(&mut self, t: &mut Toolkit, m: &mut MotionSeq, h: &mut Host) -> bool {
         if m.done {
             return true;
         }

@@ -56,7 +56,11 @@ pub enum Kind {
     Ice(Ice),
     /// The same for each hit, 45 frames apart, on the targets in a random order; a little larger or smaller each, turned
     /// at random where not against the attacker's facing.
-    IceEach(Ice),
+    /// The ice files' parts for each hit, the frames from one to the next, and (the Furies) where the attacker's closing
+    /// motions lie.
+    IceEach(Ice, i32, Option<u32>),
+    /// Blizzard Fury (0494): a part for each hit, 15 frames apart, and the attacker's closing motions at this place.
+    BlizzardEach(u32),
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
@@ -174,6 +178,17 @@ const ICE_681: Ice = Ice {
     turned: true,
     ..ICE_680
 };
+
+/// Blizzara Fury (0413): 0084's parts again for each hit.
+const ICE_413: Ice = Ice {
+    ground: &[IcePart { on_ground: true, ..ice_part(0, 0x1000_522c, 0x14, hook(10, 1, 0x136)) }],
+    air: &[ice_part(1, 0x1000_522c, 0x14, hook(13, 8, 0x136))],
+    back: 0x14,
+    stream: false,
+    ..ICE_84
+};
+/// Blizzaga Fury (0440): Icefall's (0680) with its own closing motion.
+const ICE_440: Ice = ICE_680;
 
 /// 0100 (Bio) and 0101 (on several, all in one): a green light, and the first target green for a while.
 const BIO_100: Ice = Ice {
@@ -294,6 +309,8 @@ pub enum Job {
     MotionParts,
     /// The parts and the light ramps beside them: both done before the end.
     LitParts,
+    /// The parts beside the attacker's closing motions; the end once both and the lights are over.
+    ClosingParts,
     /// The parts task; then the three frames before the end.
     Parts,
     Ending,
@@ -541,6 +558,8 @@ pub struct Toolkit {
     pub light_level: f32,
     /// An overdrive's state beside the toolkit's.
     pub overdrive: Option<Box<super::overdrives::OverdriveState>>,
+    /// The attacker's motions in a file that only closes with them.
+    pub motions: super::overdrives::MotionSeq,
 }
 
 impl Toolkit {
@@ -557,6 +576,7 @@ impl Toolkit {
             shake: [0, 0],
             light_level: 1.0,
             overdrive: None,
+            motions: Default::default(),
         }
     }
 }
@@ -621,11 +641,23 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
         ),
         680 => (
-            simple(Kind::IceEach(ICE_680), 0x1000_5248, 0x1000_6478),
+            simple(Kind::IceEach(ICE_680, 0x2d, None), 0x1000_5248, 0x1000_6478),
             Layout { oef2: 0x1000_8460, table: 0x1000_6028, work: 0x100a_0b20, work_size: 0x4_0000 },
         ),
+        413 => (
+            simple(Kind::IceEach(ICE_413, 0x14, Some(0x1000_64a0)), 0x1000_522c, 0x1000_60a0),
+            Layout { oef2: 0x1000_8450, table: 0x1000_60b8, work: 0x1008_2920, work_size: 0x4_0000 },
+        ),
+        440 => (
+            simple(Kind::IceEach(ICE_440, 0x2d, Some(0x1000_64c8)), 0x1000_5248, 0x1000_64b0),
+            Layout { oef2: 0x1000_8480, table: 0x1000_6060, work: 0x100a_57a0, work_size: 0x4_0000 },
+        ),
+        494 => (
+            simple(Kind::BlizzardEach(0x1000_53d4), 0x1000_41e8, 0x1000_5098),
+            Layout { oef2: 0x1000_7390, table: 0x1000_50b0, work: 0x1004_9e90, work_size: 0x4_0000 },
+        ),
         681 => (
-            simple(Kind::IceEach(ICE_681), 0x1000_5254, 0x1000_60e0),
+            simple(Kind::IceEach(ICE_681, 0x2d, None), 0x1000_5254, 0x1000_60e0),
             Layout { oef2: 0x1000_8490, table: 0x1000_60f8, work: 0x1009_4710, work_size: 0x4_0000 },
         ),
         100 => (
@@ -1014,7 +1046,8 @@ impl Effect {
                 Kind::Blizzard => self.blizzard_set_up(t, h),
                 Kind::Spit => self.spit_set_up(t, h),
                 Kind::Ice(ice) => self.ice_set_up(t, h, ice),
-                Kind::IceEach(ice) => self.ice_each_set_up(t, h, ice),
+                Kind::IceEach(ice, step, motions) => self.ice_each_set_up(t, h, ice, step, motions),
+                Kind::BlizzardEach(motions) => self.blizzard_each_set_up(t, h, motions),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -1033,6 +1066,20 @@ impl Effect {
                     t.frame = frame;
                     let lit = t.lights.iter().any(|l| l.left > 0) || t.flashes.iter().any(|f| !f.over);
                     if none && (task.job == Job::Parts || !lit) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::ClosingParts => {
+                    let mut motions = std::mem::take(&mut t.motions);
+                    let moved = e.step_motion_list(t, &mut motions, h);
+                    t.motions = motions;
+                    let mut frame = std::mem::take(&mut t.frame);
+                    let none =
+                        e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+                    t.frame = frame;
+                    if none && moved && !t.lights.iter().any(|l| l.left > 0) {
                         task.count = 3;
                         task.job = Job::Ending;
                     }
@@ -1730,8 +1777,8 @@ impl Effect {
         order
     }
 
-    /// 0680's 100013e0, 0681's 10003220.
-    fn ice_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host, ice: Ice) {
+    /// 0680's 100013e0, 0681's 10003220, 0413's 10002cb0, 0440's 10002ca0.
+    fn ice_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host, ice: Ice, step: i32, motions: Option<u32>) {
         if t.frame.targets.slots.is_empty() {
             return;
         }
@@ -1761,10 +1808,39 @@ impl Effect {
                 p.value = u32::from(slot);
                 self.list_target_part(t, p, part.sounds);
             }
-            delay += 0x2d;
+            delay += step;
         }
         self.dim_scene(t, h, ice.light, delay + ice.back);
-        t.frame.tasks.add(0, Job::LitParts);
+        if let Some(list) = motions {
+            self.close_after(t, list, delay - step);
+            t.frame.tasks.add(0, Job::ClosingParts);
+        } else {
+            t.frame.tasks.add(0, Job::LitParts);
+        }
+    }
+
+    /// The attacker's closing motions at `list` once the last part starts: its first entry waits those frames, or
+    /// is left out when there are none.
+    fn close_after(&mut self, t: &mut Toolkit, list: u32, wait: i32) {
+        self.space.set_u32(list + 4, wait as u32);
+        t.motions = super::geneaux::motions(t, if wait > 0 { list } else { list + 8 });
+    }
+
+    /// 0494's 10002550.
+    fn blizzard_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host, motions: u32) {
+        if t.frame.targets.slots.is_empty() {
+            return;
+        }
+        let mut delay = 0;
+        for i in self.hits_shuffled(t, h) {
+            let size = self.reel_unit(h, 0.2) + 1.0;
+            let mut p = self.target_part(t, h, i, 0, delay, 0x12, true);
+            size_part(&mut p, self.file_f32(t.layout.scale) * size);
+            self.list_target_part(t, p, true);
+            delay += 0xf;
+        }
+        self.close_after(t, motions, delay - 0xf);
+        t.frame.tasks.add(0, Job::ClosingParts);
     }
 
     /// 0103's set-up (10003380): its two parts where the targets' places average, the first landing every hit on its
@@ -1895,7 +1971,7 @@ mod tests {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
             10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
-            126, 127, 128, 217, 219, 229, 231, 233, 680, 681,
+            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 680, 681,
         ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
@@ -1910,7 +1986,7 @@ mod tests {
                 _ => 1,
             };
             let list = e.space.u32(e.group + 0x10);
-            if let Kind::Ice(ice) | Kind::IceEach(ice) = lay.kind {
+            if let Kind::Ice(ice) | Kind::IceEach(ice, ..) = lay.kind {
                 for part in ice.ground.iter().chain(ice.air) {
                     assert_ne!(
                         e.space.u32(list + 4 * part.record),
