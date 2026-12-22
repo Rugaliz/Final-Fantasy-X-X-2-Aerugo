@@ -54,6 +54,9 @@ pub enum Kind {
     /// The second and third ice spells and their items, and Bio: parts on the first target, the ice with a model the file
     /// draws itself.
     Ice(Ice),
+    /// The same for each hit, 45 frames apart, on the targets in a random order; a little larger or smaller each, turned
+    /// at random where not against the attacker's facing.
+    IceEach(Ice),
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
@@ -143,6 +146,33 @@ const ICE_93: Ice = Ice {
     turned: false,
     stream: true,
     tint: None,
+};
+
+/// 0680 and 0681 (Icefall, Winter Storm, Krysta and the Ice Gem): 0092's and 0093's parts again for each hit.
+const ICE_680: Ice = Ice {
+    ground: &[
+        ice_part(1, 0x1000_5248, 0x12, None),
+        IcePart {
+            delay: 0x14,
+            hit_frame: None,
+            on_ground: true,
+            sounds: false,
+            ..ice_part(0, 0x1000_5240, 0, hook(30, 2, 0x116))
+        },
+    ],
+    air: &[ice_part(2, 0x1000_5240, 0x12, hook(30, 17, 0x136))],
+    light: ICY,
+    back: 0x28,
+    turned: false,
+    stream: false,
+    tint: None,
+};
+const ICE_681: Ice = Ice {
+    ground: &[ice_part(0, 0x1000_5254, 0x12, hook(30, 10, 0x136))],
+    air: &[ice_part(0, 0x1000_5254, 0x12, hook(30, 10, 0x136))],
+    back: 0x14,
+    turned: true,
+    ..ICE_680
 };
 
 /// 0100 (Bio) and 0101 (on several, all in one): a green light, and the first target green for a while.
@@ -582,6 +612,14 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
         ),
+        680 => (
+            simple(Kind::IceEach(ICE_680), 0x1000_5248, 0x1000_6478),
+            Layout { oef2: 0x1000_8460, table: 0x1000_6028, work: 0x100a_0b20, work_size: 0x4_0000 },
+        ),
+        681 => (
+            simple(Kind::IceEach(ICE_681), 0x1000_5254, 0x1000_60e0),
+            Layout { oef2: 0x1000_8490, table: 0x1000_60f8, work: 0x1009_4710, work_size: 0x4_0000 },
+        ),
         100 => (
             simple(Kind::Ice(BIO_100), 0x1000_4234, 0x1000_5068),
             Layout { oef2: 0x1000_6ba0, table: 0x1000_5080, work: 0x1005_15f0, work_size: 0x4_0000 },
@@ -968,6 +1006,7 @@ impl Effect {
                 Kind::Blizzard => self.blizzard_set_up(t, h),
                 Kind::Spit => self.spit_set_up(t, h),
                 Kind::Ice(ice) => self.ice_set_up(t, h, ice),
+                Kind::IceEach(ice) => self.ice_each_set_up(t, h, ice),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -1641,6 +1680,63 @@ impl Effect {
         t.frame.tasks.add(0, Job::LitParts);
     }
 
+    /// The target of each hit, in a random order that gives every target its hits (0680's 10001ee0, 0681's 10001080).
+    fn hits_shuffled(&self, t: &Toolkit, h: &mut Host) -> Vec<usize> {
+        let targets = &t.frame.targets;
+        let total = targets.total_hits.max(0) as usize;
+        if targets.slots.len() < 2 {
+            return vec![0; total];
+        }
+        let mut left: Vec<i32> = targets.hits.iter().map(|hits| hits[0]).collect();
+        let mut order = Vec::with_capacity(total);
+        for _ in 0..total {
+            let each = left.iter().enumerate();
+            let pool: Vec<usize> =
+                each.flat_map(|(i, &n)| std::iter::repeat_n(i, n.max(0) as usize)).collect();
+            let r = h.api.as_deref_mut().map_or(0, |api| api.effect_random());
+            let Some(&i) = pool.get(r as usize % pool.len().max(1)) else { break };
+            left[i] -= 1;
+            order.push(i);
+        }
+        order
+    }
+
+    /// 0680's 100013e0, 0681's 10003220.
+    fn ice_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host, ice: Ice) {
+        if t.frame.targets.slots.is_empty() {
+            return;
+        }
+        let mut delay = 0;
+        for i in self.hits_shuffled(t, h) {
+            let against = h.api.as_deref().map_or(0.0, |api| api.chr_facing(t.frame.targets.attacker_handle));
+            let turn = if ice.turned {
+                super::overdrives::turned(against)
+            } else {
+                self.reel_random(h, std::f32::consts::PI)
+            };
+            let size = self.reel_unit(h, 0.2) + 1.0;
+            let (slot, handle) = (t.frame.targets.slots[i], t.frame.targets.handle(i as i32));
+            let Some(api) = h.api.as_deref() else { return };
+            let in_the_air = super::lunge::IN_THE_AIR.contains(&api.chr_id(slot)) || api.height_mode(slot) != 0;
+            let point = api.chr_point(handle, 0x11);
+            let ground = api.chr_ground(handle) - 0.5;
+            for part in if in_the_air { ice.air } else { ice.ground } {
+                let scale = self.file_f32(part.scale) * size;
+                let hits = part.hit_frame.map(|_| Callback::TargetHits);
+                let mut p = self.start_sdk_part(h, part.record, scale, part.hit_frame.unwrap_or(0), hits);
+                p.delay = delay + part.delay;
+                p.draw_hook = part.hook;
+                p.turn[1] = turn;
+                p.offset = [point[0], if part.on_ground { ground } else { point[1] }, point[2], 1.0];
+                p.value = u32::from(slot);
+                self.list_target_part(t, p, part.sounds);
+            }
+            delay += 0x2d;
+        }
+        self.dim_scene(t, h, ice.light, delay + ice.back);
+        t.frame.tasks.add(0, Job::LitParts);
+    }
+
     /// 0103's set-up (10003380): its two parts where the targets' places average, the first landing every hit on its
     /// frame 30; the scene up to one and a half over 8 frames, back over 16 from frame 80.
     fn middle_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
@@ -1768,8 +1864,8 @@ mod tests {
     fn the_small_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
-            10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 103, 105, 112, 116, 117, 120, 121, 127, 217, 219,
-            229, 231, 233,
+            10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
+            126, 127, 128, 217, 219, 229, 231, 233, 680, 681,
         ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
@@ -1784,7 +1880,7 @@ mod tests {
                 _ => 1,
             };
             let list = e.space.u32(e.group + 0x10);
-            if let Kind::Ice(ice) = lay.kind {
+            if let Kind::Ice(ice) | Kind::IceEach(ice) = lay.kind {
                 for part in ice.ground.iter().chain(ice.air) {
                     assert_ne!(
                         e.space.u32(list + 4 * part.record),
