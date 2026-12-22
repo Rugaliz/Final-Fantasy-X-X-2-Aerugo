@@ -394,6 +394,12 @@ pub enum Job {
     Breath,
     BreathBall(usize),
     BreathEnd,
+    /// Stone Breath's dust ([`super::stone_breath`]) and its end.
+    StoneDust,
+    StoneBreathEnd,
+    /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
+    BodySparks,
+    RonsoEnd,
     /// A ramp of the motion blur.
     Blur(usize),
     /// 0266's sprites and its end; 0267's body and end.
@@ -471,6 +477,8 @@ pub enum Callback {
     LiftFade,
     /// 0673's 10001610: the part 5 in front of the camera (mode 2), scaled by the screen distance.
     CameraFront,
+    /// The pad shakes (0x4c8, channel 7) by the first entry of the file's table `n` (OEF2 kind 9); no every-frame callback after it.
+    PadShake(u32),
     /// Blitz Ace's 10002370 / 10002f80: once, the part at the body's element (its place, w 1).
     ElementPlace {
         handle: u32,
@@ -1158,6 +1166,22 @@ impl Effect {
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
+                Job::StoneDust => e.stone_dust(t, h),
+                Job::StoneBreathEnd => {
+                    if e.stone_breath_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
+                Job::BodySparks => e.body_sparks(t, h),
+                Job::RonsoEnd => {
+                    if e.ronso_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::BreathEnd => {
                     if e.breath_end(t, h) {
                         task.count = 3;
@@ -1278,6 +1302,11 @@ impl Effect {
                 let weapon = api.weapon_handle(f.targets.attacker, 0);
                 let Some(m) = element_frame(api, weapon, 0) else { return no_element(self.magic) };
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
+            }
+            Callback::PadShake(n) => {
+                let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, n);
+                api.vibration(7, 0, super::sdk::vibration_bytes(&self.space, table, 0));
+                f.parts[i].each_frame = None;
             }
             Callback::GlowFadeStart => {
                 f.parts[i].each_frame = Some(Callback::GlowFade);
@@ -1717,7 +1746,8 @@ impl Effect {
             let size = self.reel_unit(h, 0.2) + 1.0;
             let (slot, handle) = (t.frame.targets.slots[i], t.frame.targets.handle(i as i32));
             let Some(api) = h.api.as_deref() else { return };
-            let in_the_air = super::lunge::IN_THE_AIR.contains(&api.chr_id(slot)) || api.height_mode(slot) != 0;
+            let in_the_air =
+                super::lunge::IN_THE_AIR.contains(&api.chr_id(slot)) || api.height_mode(slot) != 0;
             let point = api.chr_point(handle, 0x11);
             let ground = api.chr_ground(handle) - 0.5;
             for part in if in_the_air { ice.air } else { ice.ground } {

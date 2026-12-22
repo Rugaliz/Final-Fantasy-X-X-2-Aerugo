@@ -86,6 +86,9 @@ pub enum Overdrive {
     /// 0311 (the Bomb's Self Destruct) and 0508 (Kimahri's Jump).
     SelfDestruct,
     Jump,
+    /// 0417, Kimahri's Stone Breath ([`super::stone_breath`]), and 0419, his Self-Destruct ([`super::lunge`]).
+    StoneBreath,
+    RonsoSelfDestruct,
     /// 0298 (the Ochu's Earthquake).
     Earthquake,
     /// 0149, 0182, 0189 and 0288 ([`super::monster_moves`]).
@@ -1096,6 +1099,14 @@ pub fn layout(
             Overdrive::Drain,
             Layout { oef2: 0x1000_8510, table: 0x1000_70e0, work: 0x100a_8ca0, work_size: 0x4_0000 },
         ),
+        417 => plain(
+            Overdrive::StoneBreath,
+            Layout { oef2: 0x1000_8c60, table: 0x1000_7118, work: 0x1008_03e0, work_size: 0x8_0000 },
+        ),
+        419 => plain(
+            Overdrive::RonsoSelfDestruct,
+            Layout { oef2: 0x1000_8500, table: 0x1000_7028, work: 0x1006_68d0, work_size: 0x4_0000 },
+        ),
         55 => plain(
             Overdrive::Bribe,
             Layout { oef2: 0x1000_8240, table: 0x1000_70f8, work: 0x1003_fb00, work_size: 0x4_0000 },
@@ -1496,6 +1507,7 @@ pub struct OverdriveState {
     pub burst: Option<Box<super::kilika::Burst>>,
     /// 0171.
     pub breath: Option<Box<super::breath::Breath>>,
+    pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1871,6 +1883,7 @@ impl OverdriveState {
             balls: None,
             burst: None,
             breath: None,
+            stone_breath: None,
         }
     }
 }
@@ -2029,6 +2042,8 @@ impl Effect {
             Overdrive::Balls => Some(Effect::balls_set_up as _),
             Overdrive::Charge => Some(Effect::charge_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
+            Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
+            Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
             Overdrive::Blender => Some(Effect::blender_set_up as _),
@@ -2305,6 +2320,8 @@ impl Effect {
             | Overdrive::Lancet
             | Overdrive::Balls
             | Overdrive::Charge
+            | Overdrive::StoneBreath
+            | Overdrive::RonsoSelfDestruct
             | Overdrive::Breath => {}
             Overdrive::EnergyRain if self.rain_water() => {
                 // 10007930 / 10005500: no programs patched; the attacker's place and facing kept, the limit read,

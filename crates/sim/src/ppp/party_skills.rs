@@ -339,7 +339,8 @@ impl Effect {
         let Some(mut od) = t.overdrive.take() else { return };
         let moved = self.step_motions(t, &mut od, h);
         let steam = od.sprites.as_ref().is_some_and(|p| p.live != 0);
-        let shown = od.provoke.as_deref().is_none_or(|s| !s.works || t.flashes.iter().all(|f| f.over) && !steam);
+        let shown =
+            od.provoke.as_deref().is_none_or(|s| !s.works || t.flashes.iter().all(|f| f.over) && !steam);
         let speaking = speaks(self.magic)
             && t.frame.targets.attacker == 0
             && (!od.voice_started || h.api.as_deref().is_some_and(|a| a.voice_running()));

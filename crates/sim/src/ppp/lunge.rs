@@ -1,13 +1,15 @@
 //! Battle effects on the toolkit's frame whose attacker's body lunges at its first target: the piranhas' Gnaw (0199; m069
 //! and m070: bsil03, cdsp00, cdsp07_01), through it while three bites splash there, and the Bomb's Self Destruct (0311;
 //! m193: mihn00, mihn04), to blow up there; and Kimahri's Jump (0508; m112 in bsil04_00 and his own), there and back.
-//! Decompiles: work/decomp/magic0199, magic0311, magic0508.
+//! And Kimahri's Self-Destruct (0419). Decompiles: work/decomp/magic0199, magic0311, magic0419, magic0508.
 
 use super::battle_magic::{Callback, Job, Toolkit};
+use super::drain::random_one;
 use super::driver::{Effect, Host};
 use super::geneaux::motions;
 use super::overdrives::{Fade, OverdriveState, Shake, turned};
 use super::sdk::{Frame, Task, TaskEnd};
+use super::timeline::SpritePool;
 use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
 
 /// The lunges' frames (+0xa4) and their steps (+0x9c): Gnaw's 28, Self Destruct's 30.
@@ -15,6 +17,8 @@ const GNAW: (i32, f32) = (0x1c, f32::from_bits(0x3d12_4925));
 const BOMB: (i32, f32) = (0x1e, f32::from_bits(0x3d08_8889));
 /// How far along the way the curve's three middle points lie: Gnaw's and Self Destruct's, Jump's there and back.
 const MIDDLE: [f32; 3] = [0.5, f32::from_bits(0x3f99_999a), f32::from_bits(0x3f7d_70a4)];
+/// Kimahri's Self-Destruct's.
+const RONSO: [f32; 3] = [0.25, 0.7, 1.0];
 const JUMP: [f32; 3] = [0.2, 1.0, 1.0];
 const JUMP_BACK: [f32; 3] = [0.1, f32::from_bits(0x3f99_999a), 1.0];
 /// The characters Jump bursts on as on one in the air (10006650, up to its -1).
@@ -132,6 +136,9 @@ impl Effect {
         let Some(mut od) = t.overdrive.take() else { return TaskEnd::Free };
         let mut lunge = std::mem::take(&mut od.lunges[n]);
         if lunge.wait > 0 {
+            if lunge.moves {
+                self.step_motions(t, &mut od, h);
+            }
             lunge.wait -= 1;
             od.lunges[n] = lunge;
             t.overdrive = Some(od);
@@ -189,6 +196,142 @@ impl Effect {
             api.display_set(4);
         }
         t.frame.tasks.add(0, Job::BombEnd);
+    }
+
+    /// 0419's (100013e0): the attacker, reddening, runs from its 9th frame to its first target's reach short of it, at its
+    /// own height, a frame for every 3 of the way, with its motions (100074d8), and sheds sparks until it blows up: part
+    /// record 0 there, 20 over the attacker's ground, 3 frames after the way's, with its sounds (10007528), the pad's
+    /// shake and on its frame 2 every target's hits. 2 later the attacker is hidden and the screen flashes from half white
+    /// over 20; the light goes down to a half and, as the attacker is there, up again over 16.
+    pub(super) fn ronso_self_destruct_set_up(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+    ) {
+        od.ended = false;
+        let (handle, target) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let attacker = t.frame.targets.attacker;
+        let slot = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+        let Some(api) = h.api.as_deref() else { return };
+        let (here, there) = (api.chr_position(handle), api.chr_position(target));
+        let (facing, ground) = (api.chr_facing(handle), api.chr_ground(handle));
+        let from = api.home_place_now(attacker);
+        let way = f64::from(there[2] - here[2]).atan2(f64::from(there[0] - here[0])) as f32;
+        let short = apply4(&rot_y(&IDENTITY, turned(way)), [0.0, 0.0, api.reach(slot), 1.0]);
+        let to = [there[0] + short[0], here[1] + short[1], there[2] + short[2]];
+        let d: [f32; 3] = std::array::from_fn(|c| here[c] - to[c]);
+        let frames = (f64::from(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt() as f32 / 3.0) as i32;
+        let hits = Some((2, Callback::AllHits));
+        let i = self.file_part(&mut t.frame, h, 0, 0x1000_6288, frames + 3, hits);
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_7528);
+        let p = &mut t.frame.parts[i];
+        p.offset = [to[0], ground - 20.0, to[2], 1.0];
+        p.turn[1] = turned(facing);
+        p.each_frame = Some(Callback::PadShake(1));
+        p.sounds = Some(sounds);
+        let run = Lunge::run(from, to, RONSO, 9, frames);
+        od.lunges = vec![Lunge { moves: true, hide_in: frames + 5, ..run }];
+        t.frame.tasks.add(1, Job::Lunge(0));
+        od.motions = motions(t, 0x1000_74d8);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.shade_rgb(handle, [2.0, 0.3, 0.3], frames);
+        }
+        od.fades.push(Fade {
+            from: [0xff, 0xff, 0xff, 0x80],
+            to: [0; 4],
+            delay: frames + 5,
+            left: 0x14,
+            frames: 0x14,
+            hold: 0,
+            blend: 0x48,
+        });
+        t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
+        let down = if frames < 7 { 9 } else { 0x10 };
+        self.add_light(t, 1.0, 0.5, down, 0);
+        self.add_light(t, 0.5, 1.0, 0x10, frames - 1 + down);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+        }
+        od.sprites = Some(SpritePool::with_size(0x100));
+        t.frame.tasks.add(1, Job::SpriteParams);
+        t.frame.tasks.add(0, Job::BodySparks);
+        t.frame.tasks.add(0, Job::Sprites);
+        t.frame.tasks.add(2, Job::RonsoEnd);
+    }
+
+    /// 10001b60: two sparks off the attacker's elements a frame, until it is hidden.
+    pub(super) fn body_sparks(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let handle = t.frame.targets.attacker_handle;
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
+        if od.lunges.first().is_none_or(|l| l.hide_in < 1) {
+            return TaskEnd::Free;
+        }
+        let Some(pool) = od.sprites.as_mut() else { return TaskEnd::Free };
+        let shape = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 0);
+        for _ in 0..2 {
+            let Some(i) = pool.take() else { return TaskEnd::Keep };
+            let element = (h.crt.rand() % 0x9b + 2) as u32;
+            let place = h.api.as_deref().and_then(|a| a.element_place(handle, element));
+            let x = (random_one(h) - 1.5) * 0.5;
+            let y = (random_one(h) - 1.0) * 0.4;
+            let z = (random_one(h) - 1.5) * 0.5;
+            let angle = self.reel_random(h, std::f32::consts::PI);
+            let size = self.reel_unit(h, f32::from_bits(0x3f66_6666));
+            let s = &mut pool.sprites[i];
+            let Some(p) = place else {
+                log::error!("GAP: effect {}: the attacker has no element {element:#x}", self.magic);
+                s.live = false;
+                continue;
+            };
+            s.shape = shape;
+            s.animating = true;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.position = [p[0], p[1], p[2], 1.0];
+            s.velocity = [x, y, z];
+            s.angle = angle;
+            s.acceleration = [0.0, f32::from_bits(0xbca3_d70a), 0.0];
+            s.damping = 1.0;
+            s.scale = (size + 0.1) * 0.1;
+            s.life = 0x20;
+            s.fade_frames = 0x20;
+            s.colour_from = [0xd0, 0x70, 0x20, 0x80];
+            s.colour_to = [0xd0, 0x70, 0x20, 0];
+        }
+        TaskEnd::Keep
+    }
+
+    /// 10001a70 (0419's end): on its frame the attacker is hidden, its colour its own again and its motion ended; the
+    /// parts; over with them, the way and the light. The sparks' entries are given back every frame.
+    pub(super) fn ronso_end(&mut self, t: &mut Toolkit, h: &mut Host) -> bool {
+        let Some(od) = t.overdrive.as_mut() else { return true };
+        let Some(lunge) = od.lunges.first_mut() else { return true };
+        if lunge.hide_in > 0 {
+            lunge.hide_in -= 1;
+            if lunge.hide_in == 0
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                let tg = &t.frame.targets;
+                if !tg.actor && tg.attacker < 0x20 {
+                    api.set_visible(tg.attacker, 2, 0);
+                } else {
+                    api.hide_effect(tg.attacker_handle, true);
+                }
+                api.shade_rgb(tg.attacker_handle, [1.0; 3], 1);
+                if od.motions.mode == 0 {
+                    api.end_motion(tg.attacker, 1);
+                }
+                od.motions.done = true;
+            }
+        }
+        let none = self.toolkit_parts(t, h);
+        let lit = t.lights.last().is_none_or(|l| l.left < 1);
+        let Some(od) = t.overdrive.as_ref() else { return true };
+        if let Some(pool) = od.sprites.as_ref() {
+            self.release_sprite_pool(pool);
+        }
+        none && lit && od.lunges.iter().all(|l| l.done)
     }
 
     /// 100018a0 (0311's end): the attacker hidden on its frame; the parts; with them done and the lunge over, three frames
@@ -404,7 +547,7 @@ mod tests {
             }
             assert_eq!((frames, last), (count, [100.0, 0.0, -50.0]));
         }
-        for middle in [MIDDLE, JUMP, JUMP_BACK] {
+        for middle in [MIDDLE, RONSO, JUMP, JUMP_BACK] {
             assert_eq!(along_curve(100.0, middle, 0.0), 0.0);
             assert_eq!(along_curve(100.0, middle, 1.0), 100.0);
         }
@@ -413,7 +556,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [199, 298, 311, 508] {
+        for magic in [199, 298, 311, 419, 508] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = super::super::driver::Effect::load(magic, &dll).unwrap();

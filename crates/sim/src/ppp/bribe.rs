@@ -138,9 +138,11 @@ impl Effect {
     pub(super) fn bribe_start(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         let targets = &t.frame.targets;
         let first = targets.slots.first().copied();
-        let paid_off = h.api.as_deref().zip(first).is_some_and(|(api, s)| {
-            api.damage_status(targets.attacker, s).words_on[1] & 0x100 != 0
-        });
+        let paid_off = h
+            .api
+            .as_deref()
+            .zip(first)
+            .is_some_and(|(api, s)| api.damage_status(targets.attacker, s).words_on[1] & 0x100 != 0);
         log::trace!("effect {}: the target is paid off: {paid_off}", self.magic);
         od.bribe = Some(Box::new(Bribe { paid_off, ..Bribe::default() }));
     }
@@ -249,7 +251,10 @@ impl Effect {
         let Some(api) = h.api.as_deref() else { return };
         let id = api.chr_id(slot);
         s.backs_away = file.backing != 0
-            && (0..).map(|n| self.space.u32(file.backing + 4 * n)).take_while(|&v| v != u32::MAX).any(|v| v == id);
+            && (0..)
+                .map(|n| self.space.u32(file.backing + 4 * n))
+                .take_while(|&v| v != u32::MAX)
+                .any(|v| v == id);
         let (from, here) = (api.chr_position(targets.attacker_handle), api.chr_position(target));
         let facing = turned(api.chr_facing(target));
         let away = if s.backs_away {

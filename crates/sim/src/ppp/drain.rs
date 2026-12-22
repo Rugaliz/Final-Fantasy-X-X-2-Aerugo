@@ -48,9 +48,15 @@ fn file(magic: u32) -> DrainFile {
     match magic {
         132 => base,
         133 => DrainFile { taken: 1, small: 0, more: 2, sounds: 0x1000_7568, rising: true, ..base },
-        134 => {
-            DrainFile { small: 1, more: 2, scale: 0x1000_628c, sounds: 0x1000_7568, streak: 4, mp: true, ..base }
-        }
+        134 => DrainFile {
+            small: 1,
+            more: 2,
+            scale: 0x1000_628c,
+            sounds: 0x1000_7568,
+            streak: 4,
+            mp: true,
+            ..base
+        },
         _ => DrainFile {
             small: 1,
             more: 2,
@@ -140,7 +146,9 @@ impl Effect {
     /// 10002210 (0133: 10004ac0, 0135: 10004bc0).
     pub(super) fn drain_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
-        let (Some(mut d), Some(mut pool)) = (od.drain.take(), od.sprites.take()) else { return TaskEnd::Free };
+        let (Some(mut d), Some(mut pool)) = (od.drain.take(), od.sprites.take()) else {
+            return TaskEnd::Free;
+        };
         let end = self.drain_frame(t, h, &mut d, &mut pool);
         if let Some(od) = t.overdrive.as_mut() {
             od.drain = Some(d);
@@ -149,7 +157,13 @@ impl Effect {
         end
     }
 
-    fn drain_frame(&mut self, t: &mut Toolkit, h: &mut Host, d: &mut Drain, pool: &mut SpritePool) -> TaskEnd {
+    fn drain_frame(
+        &mut self,
+        t: &mut Toolkit,
+        h: &mut Host,
+        d: &mut Drain,
+        pool: &mut SpritePool,
+    ) -> TaskEnd {
         if d.wait > 0 {
             d.wait -= 1;
             if d.wait == 0 {
@@ -307,7 +321,7 @@ impl Effect {
 }
 
 /// 0x4cc: a float in [1, 2) from the master generator.
-fn random_one(h: &mut Host) -> f32 {
+pub(super) fn random_one(h: &mut Host) -> f32 {
     let r = h.api.as_deref_mut().map_or(0, |x| x.effect_random());
     f32::from_bits((r & 0x7f_ffff) + 0x3f80_0000)
 }
@@ -348,9 +362,11 @@ mod tests {
                 assert_ne!(e.space.u32(records + 4 * k), 0, "{magic}: record {k}");
             }
             let streak = e.space.u32(e.space.u32(e.group + 0x18) + 4 * f.streak);
-            for shape in [streak, 0, 1].iter().enumerate().map(|(n, &v)| {
-                if n == 0 { v } else { relocate::oef2_get(&e.space, e.layout.oef2, 9, v) }
-            }) {
+            for shape in [streak, 0, 1]
+                .iter()
+                .enumerate()
+                .map(|(n, &v)| if n == 0 { v } else { relocate::oef2_get(&e.space, e.layout.oef2, 9, v) })
+            {
                 assert!((1..64).contains(&e.space.u16(shape + 6)), "{magic}: a shape");
             }
             // A sound at once, looped by the caller's place, then the list's end.
