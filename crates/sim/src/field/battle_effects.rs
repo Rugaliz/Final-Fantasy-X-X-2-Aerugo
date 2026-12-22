@@ -774,6 +774,13 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
         }
     }
+    fn weapon_flag(&mut self, slot: u8, on: bool) {
+        let body = crate::battle::bodies::weapon_handle(self.b, usize::from(slot), 0);
+        if let Some(body) = body.and_then(|s| self.b.bodies.get_mut(s)) {
+            let f = body.chr.u32(crate::chr::FLAGS2);
+            body.chr.set_u32(crate::chr::FLAGS2, f & !8 | u32::from(on) << 3);
+        }
+    }
     fn chr_effect_level(&self, handle: u32) -> u32 {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0, |body| body.chr.u32(0x408))
     }

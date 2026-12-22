@@ -1716,6 +1716,12 @@ fn ke_mdl_tfd(r: &mut Run, o: u32, key: u32, rf: u32) {
     fading_model(r, o, key, rf, 1, 0);
 }
 
+/// PppKeMdlTfd2 (749b40): the same with the switches of the key's byte +0x1d.
+fn ke_mdl_tfd2(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let sw = r.m.u8(key + 0x1d);
+    fading_model(r, o, key, rf, sw, 0);
+}
+
 fn fading_model(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32) {
     let (wa, _, wc) = works3(r, rf);
     let c = at(o, wc);
@@ -4148,6 +4154,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppKeMdlTfd" => Program {
             name,
             second: Some(ke_mdl_tfd),
+            init: Some(ke_mdl_tfd3_init),
+            restart: Some(ke_mdl_tfd3_init),
+            ..Program::default()
+        },
+        "pppKeMdlTfd2" => Program {
+            name,
+            second: Some(ke_mdl_tfd2),
             init: Some(ke_mdl_tfd3_init),
             restart: Some(ke_mdl_tfd3_init),
             ..Program::default()

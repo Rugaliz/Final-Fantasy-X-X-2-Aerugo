@@ -198,7 +198,7 @@ impl Effect {
                 g.burst = self.file_part(&mut t.frame, h, 2, 0x1000_52a4, 0, None);
                 let p = &mut t.frame.parts[g.burst];
                 p.offset = g.to;
-                p.object_call = Some((DROPS, Callback::VenomDrop));
+                p.object_call = Some(([DROPS; 2], Callback::VenomDrop));
                 let target = t.frame.targets.handle(0);
                 g.ground = h.api.as_deref().map_or(0.0, |a| a.chr_position(target)[1]);
                 g.spatters = 0;

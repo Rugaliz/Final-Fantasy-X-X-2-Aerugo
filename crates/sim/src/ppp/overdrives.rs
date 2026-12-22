@@ -86,6 +86,8 @@ pub enum Overdrive {
     /// 0311 (the Bomb's Self Destruct) and 0508 (Kimahri's Jump).
     SelfDestruct,
     Jump,
+    /// 0304, Ifrit's summoning ([`super::ifrit_summon`]).
+    IfritSummon,
     /// 0305, Ifrit's Meteor Strike ([`super::meteor_strike`]).
     MeteorStrike,
     /// 0417, Kimahri's Stone Breath ([`super::stone_breath`]), and 0419, his Self-Destruct ([`super::lunge`]).
@@ -222,6 +224,8 @@ pub enum Handler {
     Tros(super::tros_end::TrosStep),
     /// 0253's.
     Eater(super::eater_death::EaterStep),
+    /// Ifrit's summoning's.
+    Summon(super::ifrit_summon::SummonStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -248,6 +252,9 @@ impl Overdrive {
         }
         if self == Overdrive::TrosEnd {
             return super::tros_end::TrosStep::of(addr).map(Tros);
+        }
+        if self == Overdrive::IfritSummon {
+            return super::ifrit_summon::SummonStep::of(addr).map(Summon);
         }
         if self == Overdrive::EaterDeath {
             return super::eater_death::EaterStep::of(addr).map(Eater);
@@ -388,6 +395,14 @@ fn plain(
         light_high: 0,
     };
     (OverdriveLayout { kind, script: 0, dim_scale: 0, actor: None }, toolkit, layout)
+}
+
+/// The particle groups file `magic` has past its first.
+pub(super) fn more_groups(magic: u32) -> &'static [super::driver::GroupLayout] {
+    match magic {
+        304 => &super::ifrit_summon::GROUPS,
+        _ => &[],
+    }
 }
 
 /// The overdrive file for magic file `magic`, when ported, with its toolkit layout.
@@ -1101,6 +1116,10 @@ pub fn layout(
             Overdrive::Drain,
             Layout { oef2: 0x1000_8510, table: 0x1000_70e0, work: 0x100a_8ca0, work_size: 0x4_0000 },
         ),
+        304 => plain(
+            Overdrive::IfritSummon,
+            Layout { oef2: 0x1009_c7e0, table: 0x1000_b718, work: 0x1018_d160, work_size: 0x5_0000 },
+        ),
         305 => plain(
             Overdrive::MeteorStrike,
             Layout { oef2: 0x1000_8560, table: 0x1000_7090, work: 0x100b_e680, work_size: 0x4_0000 },
@@ -1515,6 +1534,9 @@ pub struct OverdriveState {
     pub breath: Option<Box<super::breath::Breath>>,
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
+    pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
+    /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
+    pub zoom: Option<super::sins_pull::Zoom>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1892,6 +1914,8 @@ impl OverdriveState {
             breath: None,
             stone_breath: None,
             meteor: None,
+            summon: None,
+            zoom: None,
         }
     }
 }
@@ -2052,6 +2076,7 @@ impl Effect {
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
+            Overdrive::IfritSummon => Some(Effect::ifrit_summon_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
@@ -2331,6 +2356,7 @@ impl Effect {
             | Overdrive::Charge
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
+            | Overdrive::IfritSummon
             | Overdrive::RonsoSelfDestruct
             | Overdrive::Breath => {}
             Overdrive::EnergyRain if self.rain_water() => {
@@ -3058,7 +3084,7 @@ impl Effect {
                     h.api.as_deref().map_or(0, |a| a.chr_handle(slot))
                 };
                 let event = op == 13 && f.actor;
-                od.motions = MotionSeq {
+                let motions = MotionSeq {
                     list,
                     target,
                     slot,
@@ -3075,7 +3101,32 @@ impl Effect {
                         0
                     },
                 };
+                if od.layout.kind == Overdrive::IfritSummon {
+                    Effect::summon_motions(od, word(self, 1), motions);
+                } else {
+                    od.motions = motions;
+                }
                 pc + 0xc
+            }
+            // 23–31: the camera's (the files with the toolkit's camera rig).
+            23..=31 if od.layout.kind == Overdrive::IfritSummon => return self.summon_camera(od, op, pc),
+            // 36: a sound stream cued (the file's OEF2 kind-6 entry `arg` in place `+8`, 0x89c).
+            36 => {
+                let record =
+                    super::relocate::oef2_get(&self.space, word(self, 1), 6, u32::from(arg as i16 as u16));
+                let n = word(self, 2) as i32;
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n);
+                }
+                pc + 0xc
+            }
+            // 43: a target's (arg; −1 the attacker) bind effects on (0x888).
+            43 => {
+                let handle = t.frame.targets.handle(i32::from(arg as i16));
+                if let Some(m) = h.et.as_deref_mut() {
+                    m.bind_effects_on(handle);
+                }
+                pc + 4
             }
             // 17: a part freed and out of the list (the part at +8, with the instance at +4).
             17 => {
@@ -3167,7 +3218,14 @@ impl Effect {
             }
             // 15: an OEF2's textures (0x378, 7e4830): the remaster's come from the effect's HD texture folder.
             15 => {
-                log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
+                // Which of a page's textures is found moves on with some magics' cues.
+                let (first, last) = (self.space.u16(pc + 8), self.space.u16(pc + 10) as i16);
+                match h.et.as_deref_mut() {
+                    Some(m) => {
+                        crate::et::ops::texture_variant(&mut m.texture_variant, self.magic, first, last)
+                    }
+                    None => log::error!("GAP: effect {}: textures cued without the ET machine", self.magic),
+                }
                 pc + 0xc
             }
             // 16: the textures' load checked (0x4e4) and let go (0x5e8): the renderer's.
@@ -3658,6 +3716,7 @@ impl Effect {
             }
             Handler::Tros(s) => self.tros_step(t, od, h, s),
             Handler::Eater(s) => self.eater_step(t, od, h, s),
+            Handler::Summon(s) => self.summon_step(t, od, h, s),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {

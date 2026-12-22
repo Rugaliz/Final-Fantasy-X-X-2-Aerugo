@@ -728,6 +728,11 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (slot, hide);
         log::error!("GAP: 92eb70 (a weapon's effect hide) has no engine here");
     }
+    /// 0x978 (82b970) on the slot's weapon (MsGetWeaponHandle(slot, 0)): its body's +0x198 bit 3.
+    fn weapon_flag(&mut self, slot: u8, on: bool) {
+        let _ = (slot, on);
+        outside_battle("weapon_flag");
+    }
     /// 7961d0: the slot's body's x and z (MsSetChrPos; its height kept).
     fn set_place_xz(&mut self, slot: u8, x: f32, z: f32) {
         let _ = (slot, x, z);
@@ -1323,9 +1328,9 @@ pub struct SdkPart<C> {
     pub each_frame: Option<C>,
     /// +0x108: the file's own draw for one of the part's programs.
     pub draw_hook: Option<super::DrawHook>,
-    /// +0x10c: the callback run on every object of one program index after each step (pppCallUsrFunc 716710 with
-    /// the file's function table).
-    pub object_call: Option<(u8, C)>,
+    /// +0x10c: the callback run on every object of the definitions from the one index to the other after each step
+    /// (pppCallUsrFunc 716710 with the file's function table).
+    pub object_call: Option<([u8; 2], C)>,
     /// +0x110: the sound sequence that follows the part.
     pub sounds: Option<usize>,
     /// +0x114 frames before it starts, +0x118 frames run, +0x120 the driver's value.
@@ -1591,14 +1596,14 @@ impl Effect {
                 true
             } else {
                 let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
-                if !done && let Some((index, c)) = f.parts[i].object_call {
+                if !done && let Some(([first, last], c)) = f.parts[i].object_call {
                     // 716710: the part's objects, each by its definition's index (the next read before the call).
                     f.parts[i].part = part;
                     let mut next = part.objects;
                     while next != 0 {
                         let object = next;
                         next = self.space.u32(object);
-                        if self.space.u8(self.space.u32(object + 8) + 0xe) == index {
+                        if (first..=last).contains(&self.space.u8(self.space.u32(object + 8) + 0xe)) {
                             f.object = object;
                             callback(self, f, h, i, c);
                         }

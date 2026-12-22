@@ -8,6 +8,7 @@ use super::driver::{Effect, Host};
 use super::overdrives::{Fade, OverdriveState, Shake};
 use super::sdk::TaskEnd;
 use super::timeline::{Script, SpritePool};
+use crate::chr::elements::{apply4, mul};
 
 /// The file's part table (10001520): per part 0x1c bytes: its place (4 floats), scale, turn about Y, record.
 const PART_TABLE: u32 = 0x1000_8d30;
@@ -27,7 +28,6 @@ pub struct Pull {
     pub lift: f32,
     /// The parts by their place in the file's part block (+0x64bc + n·0x130; 10001cd0's pairs from slot 0x2e).
     pub slots: Vec<Option<usize>>,
-    pub zoom: Option<Zoom>,
     /// The main timeline has ended (work +0x5e84).
     pub ended: bool,
 }
@@ -54,6 +54,8 @@ pub struct Zoom {
     pub fades: i32,
     pub delay: i32,
     pub size: [i32; 2],
+    /// The body and its element it is about, each frame (none: the middle `size` gives).
+    pub element: Option<(u32, u32)>,
 }
 
 /// The file's driver functions (by the timelines' call opcodes).
@@ -226,13 +228,22 @@ impl Effect {
     /// 512 × 416, w 0); its PS2 packet goes nowhere in the remaster. After its frames its alpha halves each frame,
     /// 8 times, then the task goes.
     pub(super) fn sins_pull_zoom(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
-        let Some(z) = t.overdrive.as_mut().and_then(|od| od.pull.as_mut()).and_then(|p| p.zoom.as_mut())
-        else {
-            return TaskEnd::Free;
-        };
+        let Some(z) = t.overdrive.as_mut().and_then(|od| od.zoom.as_mut()) else { return TaskEnd::Free };
         if z.delay > 0 {
             z.delay -= 1;
             return TaskEnd::Keep;
+        }
+        // 10007530 (0304) / 10004860: the middle, a body's element taken as it is on the screen or the size's own.
+        let mut about = None;
+        if let Some((handle, element)) = z.element {
+            let Some(p) = h.api.as_deref().and_then(|a| a.element_place(handle, element)) else {
+                log::error!("GAP: effect {}: no body element {element:#x} for its radial blur", self.magic);
+                return TaskEnd::Free;
+            };
+            let p = [p[0], p[1], p[2], 1.0];
+            let on_screen = apply4(&mul(&h.screen, &h.view), p);
+            z.size = [((on_screen[0] as i32) >> 4) - 0x700, ((on_screen[1] as i32) >> 4) - 0x730];
+            about = Some(p);
         }
         let k = (z.frames - z.left) as f32 / z.frames as f32;
         let r = 1.0 - k;
@@ -243,7 +254,7 @@ impl Effect {
         let y0 = ht * 0.004_807_692_5 * s * 0.8125;
         let y1 = (1.0 - (416.0 - ht) * 0.004_807_692_5 * s) * 0.8125;
         let colour = z.colour.map(|c| f32::from(c) * 0.007_812_5);
-        let centre = [w * 0.001_953_125, ht / 416.0, 0.0, 0.0];
+        let centre = about.unwrap_or([w * 0.001_953_125, ht / 416.0, 0.0, 0.0]);
         if let Some(m) = h.et.as_deref_mut() {
             m.blur_effect(0);
             m.blur_params(colour, [1.0 / (x1 - x0), 0.8125 / (y1 - y0)], centre);
@@ -407,8 +418,7 @@ impl Effect {
             }
             PullStep::Rubble => self.pull_rubble(t, od, h, regs[2]),
             PullStep::Zoom => {
-                let Some(pull) = od.pull.as_mut() else { return };
-                pull.zoom = Some(Zoom {
+                od.zoom = Some(Zoom {
                     colour: [0x80, 0x80, 0x80, 0x30],
                     curve: [0.0, f32::from_bits(0x3d75_c28f), f32::from_bits(0x3d75_c28f)],
                     frames: 0x82,
@@ -416,6 +426,7 @@ impl Effect {
                     fades: 8,
                     delay: 0,
                     size: [0x100, 0xd0],
+                    element: None,
                 });
                 t.frame.tasks.add(0, Job::PullZoom);
             }

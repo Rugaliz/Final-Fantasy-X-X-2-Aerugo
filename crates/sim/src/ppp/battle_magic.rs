@@ -416,6 +416,9 @@ pub enum Job {
     StoneBreathEnd,
     /// Meteor Strike's ball ([`super::meteor_strike`]).
     MeteorBall,
+    /// Ifrit's summoning: its timelines, bodies and camera; its parts ([`super::ifrit_summon`]).
+    SummonScene,
+    SummonParts,
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -457,6 +460,9 @@ pub enum Callback {
     TargetHitsHeld,
     /// 0246's 100019d0, on a drop of its burst.
     VenomDrop,
+    /// Ifrit's summoning: the circle's first part; a shard of the block (0) or of the ground (1).
+    CircleSink,
+    Shard(usize),
     /// 0508's 10001b40, once: its target's option point 0x10's height.
     TargetHeight,
     /// Banishing Blade's glow: the weapon's element matrix every frame (10004f90); at its frame 155 the colour
@@ -979,6 +985,15 @@ impl Effect {
         let Some(api) = h.api.as_deref_mut() else { return };
         log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
+        if t.overdrive.as_ref().is_some_and(|od| od.layout.kind == super::overdrives::Overdrive::IfritSummon)
+        {
+            let file = super::ifrit_summon::SOUNDS;
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
+            for n in 0..2 {
+                let record = super::relocate::oef2_get(&self.space, file, 6, n);
+                api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
+            }
+        }
         let stream = match t.layout.kind {
             Kind::Demi => Some(2),
             Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle => Some(1),
@@ -1225,6 +1240,8 @@ impl Effect {
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
                 Job::MeteorBall => e.meteor_ball(t, h),
+                Job::SummonScene => e.summon_scene(t, h),
+                Job::SummonParts => e.summon_parts(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {
@@ -1395,6 +1412,8 @@ impl Effect {
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
             | Callback::VenomDrop
+            | Callback::CircleSink
+            | Callback::Shard(_)
             | Callback::TargetHeight
             | Callback::ShadeFade(_)
             | Callback::CountdownFade

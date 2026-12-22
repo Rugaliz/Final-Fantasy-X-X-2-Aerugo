@@ -4924,7 +4924,7 @@ fn tex_cue(machine: &mut Machine, m: &Space, file: u32, first: u16, last: i16, m
 }
 
 /// The remaster's texture variant (DAT ccb9d4) a cue of `first` ..= `last` picks for some magics (7e4830's end).
-fn texture_variant(v: &mut u32, magic: u32, a: u16, b: i16) {
+pub(crate) fn texture_variant(v: &mut u32, magic: u32, a: u16, b: i16) {
     let one = |v: &mut u32, cond: bool| {
         if cond {
             *v = 1;

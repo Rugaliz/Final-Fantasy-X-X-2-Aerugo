@@ -345,6 +345,8 @@ pub struct Effect {
     /// The engine calls on the field's state this entry made ([`FieldAsk`]), for the field to apply.
     pub field_asks: Vec<FieldAsk>,
     pub group: u32,
+    /// The file's other particle groups, each with its own pool and programs ([`Effect::with_group`]).
+    pub more_groups: Vec<ParticleGroup>,
     pub part: Part,
     /// The run's three steps done: the busy check, the ready call, the ready answer.
     pub checked: bool,
@@ -582,6 +584,12 @@ impl PartialEq for Effect {
         self.magic == o.magic
             && self.space == o.space
             && self.env == o.env
+            && self.more_groups.len() == o.more_groups.len()
+            && self
+                .more_groups
+                .iter()
+                .zip(&o.more_groups)
+                .all(|(a, b)| (a.group, &a.env) == (b.group, &b.env))
             && names(self) == names(o)
             && self.part == o.part
             && (
@@ -602,6 +610,25 @@ impl PartialEq for Effect {
             && self.rcef == o.rcef
             && self.scan == o.scan
     }
+}
+
+/// One of a file's particle groups past its first: its pool over its own work memory, its program table and programs.
+#[derive(Debug, Clone)]
+pub struct ParticleGroup {
+    pub group: u32,
+    pub env: Env,
+    pub table: u32,
+    pub programs: Vec<Program>,
+}
+
+/// Where such a group lies: its OEF2 file and its entry there, its program table, its work memory.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupLayout {
+    pub oef2: u32,
+    pub entry: u32,
+    pub table: u32,
+    pub work: u32,
+    pub work_size: u32,
 }
 
 /// The rigid inverse of a matrix: its turn transposed and the translation turned back (w row 0, 0, 0, 1).
@@ -709,6 +736,28 @@ impl Effect {
             let at = layout.work + k.second_pool();
             env.overflow_pool = Some(super::Pool::init(&mut space, at, second));
         }
+        let more_groups = super::overdrives::more_groups(magic)
+            .iter()
+            .map(|g| {
+                if g.oef2 != layout.oef2 {
+                    relocate::oef2_set(&mut space, g.oef2);
+                }
+                let group = relocate::oef2_particle(&mut space, g.oef2, g.entry);
+                let (programs, unknown) = program_table(dll, g.table);
+                if !unknown.is_empty() {
+                    log::error!("GAP: effect {magic}: particle programs not ported: {unknown:?}");
+                    missing.extend(unknown);
+                }
+                relocate::bind(&mut space, group, g.table);
+                let lists = [0x14, 0x18, 0x1c].map(|o| space.u32(group + o));
+                let env = Env::new(&mut space, group, lists, g.work, g.work_size);
+                ParticleGroup { group, env, table: g.table, programs }
+            })
+            .collect();
+        // (0304's start sets its second file, its sounds and later textures, as well.)
+        if magic == 304 {
+            relocate::oef2_set(&mut space, super::ifrit_summon::SOUNDS);
+        }
         let actor_parts = match shape {
             Shape::ActorParts(k) => Some(Box::new(super::actor_parts::ActorParts::new(k))),
             _ => None,
@@ -737,6 +786,7 @@ impl Effect {
             missing,
             field_asks: Vec::new(),
             group,
+            more_groups,
             part: Part::default(),
             checked: false,
             ready_sent: false,
@@ -792,6 +842,22 @@ impl Effect {
             scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
             route,
         })
+    }
+
+    /// `f` with the file's particle group `n` in place of its first (0: the first itself).
+    pub(super) fn with_group<T>(&mut self, n: usize, f: impl FnOnce(&mut Effect) -> T) -> T {
+        self.take_group(n);
+        let out = f(self);
+        self.take_group(n);
+        out
+    }
+
+    fn take_group(&mut self, n: usize) {
+        let Some(g) = n.checked_sub(1).and_then(|k| self.more_groups.get_mut(k)) else { return };
+        std::mem::swap(&mut self.group, &mut g.group);
+        std::mem::swap(&mut self.env, &mut g.env);
+        std::mem::swap(&mut self.layout.table, &mut g.table);
+        std::mem::swap(&mut self.table, &mut g.programs);
     }
 
     fn run_with<T>(&mut self, h: &mut Host, own: bool, f: impl FnOnce(&mut Run, &mut Part) -> T) -> T {
@@ -1183,6 +1249,10 @@ impl Effect {
 
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
     pub fn stop(&mut self, h: &mut Host) {
+        // MagicFile_Stop right after it: the texture variant is the first again.
+        if let Some(machine) = h.et.as_deref_mut() {
+            machine.texture_variant = 0;
+        }
         if let Some(et) = self.et.as_mut() {
             // 10001820 (group ffa3321225): the actor of the last kind-1 instance made (DAT 11a0084's effect, its
             // low byte by 0x2a0) faces its battle facing again (0x2a4 7948a0, 0x2a8 MsSetBtlPosReset).
