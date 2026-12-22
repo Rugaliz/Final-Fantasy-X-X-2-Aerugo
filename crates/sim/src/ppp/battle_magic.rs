@@ -51,7 +51,8 @@ pub enum Kind {
     Middle,
     /// 0054: one part at the attacker, the next 20 frames on at the target, both 12 over the ground.
     Handed,
-    /// The second and third ice spells and their items: parts on the first target with a model the file draws itself.
+    /// The second and third ice spells and their items, and Bio: parts on the first target, the ice with a model the file
+    /// draws itself.
     Ice(Ice),
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
@@ -73,7 +74,8 @@ pub struct IcePart {
 }
 
 /// The parts for a target on the ground and for one in the air; the scene's light and the frame it comes back from;
-/// whether the parts turn against the attacker's facing.
+/// whether the parts turn against the attacker's facing, whether the start asks for the file's streamed sound 1, and
+/// the colour the first target takes for a while.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ice {
     pub ground: &'static [IcePart],
@@ -81,6 +83,8 @@ pub struct Ice {
     pub light: [f32; 3],
     pub back: i32,
     pub turned: bool,
+    pub stream: bool,
+    pub tint: Option<[f32; 3]>,
 }
 
 const fn hook(index: u8, model: u32, alpha: u32) -> Option<DrawHook> {
@@ -101,6 +105,8 @@ const ICE_84: Ice = Ice {
     light: [0.5; 3],
     back: 0x28,
     turned: true,
+    stream: true,
+    tint: None,
 };
 const ICE_85: Ice = Ice {
     ground: &[ice_part(0, 0x1000_4230, 0x14, hook(15, 7, 0x136))],
@@ -108,6 +114,8 @@ const ICE_85: Ice = Ice {
     light: [0.5; 3],
     back: 0x28,
     turned: true,
+    stream: true,
+    tint: None,
 };
 const ICE_92: Ice = Ice {
     ground: &[
@@ -124,6 +132,8 @@ const ICE_92: Ice = Ice {
     light: ICY,
     back: 0x46,
     turned: true,
+    stream: true,
+    tint: None,
 };
 const ICE_93: Ice = Ice {
     ground: &[ice_part(0, 0x1000_4258, 0x12, hook(30, 10, 0x136))],
@@ -131,6 +141,24 @@ const ICE_93: Ice = Ice {
     light: ICY,
     back: 0x46,
     turned: false,
+    stream: true,
+    tint: None,
+};
+
+/// 0100 (Bio) and 0101 (on several, all in one): a green light, and the first target green for a while.
+const BIO_100: Ice = Ice {
+    ground: &[IcePart { on_ground: true, ..ice_part(0, 0x1000_4234, 0x1e, None) }],
+    air: &[ice_part(1, 0x1000_4234, 0x1e, None)],
+    light: [0.5, 0.7, 0.5],
+    back: 0x4a,
+    turned: false,
+    stream: false,
+    tint: Some([0.5, 1.3, 0.5]),
+};
+const BIO_101: Ice = Ice {
+    ground: &[ice_part(0, 0x1000_420c, 0x1e, None)],
+    air: &[ice_part(0, 0x1000_420c, 0x1e, None)],
+    ..BIO_100
 };
 
 /// Which targets get a part.
@@ -151,6 +179,11 @@ pub enum Place {
     Overhead(f32),
     /// That point, at this much below the ground under it.
     Ground(f32),
+    /// This much lower too, but not under the ground (then half over it).
+    AboveGround(f32),
+    /// Half over the ground under it (under the attacker for some of the great, 0x1077 and 0x1158 to 0x115a), for the
+    /// Sinspawn high up half over the option point.
+    Flare,
     /// Its place, 3 below the point 6 raised by half its height.
     Chest,
     /// A monster's point 16; a character's place at the height 2 over its point 6; tilted back 15 degrees.
@@ -180,6 +213,8 @@ pub struct Over {
     pub by_height: bool,
     /// The start asks for the file's streamed sound 1.
     pub stream: bool,
+    /// The part record for a target in the air.
+    pub air_record: u32,
 }
 
 /// [`Over`] as the Potion has it: each target, overhead, nothing more.
@@ -193,6 +228,7 @@ const fn over(whom: Whom, hit_frame: i32) -> Over {
         one_sounds: 0,
         by_height: false,
         stream: false,
+        air_record: 0,
     }
 }
 
@@ -456,6 +492,8 @@ pub struct Toolkit {
     pub set_up: bool,
     pub frame: Frame<Job, Callback>,
     pub lights: Vec<Light>,
+    /// The targets' colours for a while.
+    pub flashes: Vec<super::party_skills::Flash>,
     /// The screen shake offsets the run pass hands over (no job of the ported files sets them).
     pub shake: [u32; 2],
     /// The light level the light ramps last set (a global of the file that nothing ported reads).
@@ -474,6 +512,7 @@ impl Toolkit {
             set_up: false,
             frame: Frame::default(),
             lights: Vec::new(),
+            flashes: Vec::new(),
             shake: [0, 0],
             light_level: 1.0,
             overdrive: None,
@@ -539,6 +578,58 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         221 => (
             simple(Kind::Potion { hit_frame: 5 }, 0x1000_4280, 0x1000_5068),
             Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x100a_23c0, work_size: 0x4_0000 },
+        ),
+        100 => (
+            simple(Kind::Ice(BIO_100), 0x1000_4234, 0x1000_5068),
+            Layout { oef2: 0x1000_6ba0, table: 0x1000_5080, work: 0x1005_15f0, work_size: 0x4_0000 },
+        ),
+        101 => (
+            simple(Kind::Ice(BIO_101), 0x1000_420c, 0x1000_50e0),
+            Layout { oef2: 0x1000_6b30, table: 0x1000_50f8, work: 0x1005_09e0, work_size: 0x4_0000 },
+        ),
+        104 => (
+            simple(
+                Kind::Over(Over {
+                    place: Place::Flare,
+                    dim: Some(Dim { to: [0.45, 0.33, 0.33], a_target: 0, back: 0x45 }),
+                    stream: true,
+                    ..over(Whom::First, 0x1e)
+                }),
+                0x1000_42b4,
+                0x1000_5034,
+            ),
+            Layout { oef2: 0x1000_6e40, table: 0x1000_5098, work: 0x100a_98a0, work_size: 0x4_0000 },
+        ),
+        126 => (
+            simple(
+                Kind::Over(Over {
+                    place: Place::AboveGround(10.0),
+                    dim: dim(0.5, 0xe),
+                    one_sounds: 0x1000_5024,
+                    by_height: true,
+                    stream: true,
+                    air_record: 1,
+                    ..over(Whom::Each, 0x14)
+                }),
+                0x1000_426c,
+                0x1000_5088,
+            ),
+            Layout { oef2: 0x1000_8400, table: 0x1000_50a0, work: 0x1005_9f10, work_size: 0x5_0000 },
+        ),
+        128 => (
+            simple(
+                Kind::Over(Over {
+                    turned: true,
+                    dim: dim(0.5, 9),
+                    one_sounds: 0x1000_5024,
+                    by_height: true,
+                    stream: true,
+                    ..over(Whom::Each, 0x14)
+                }),
+                0x1000_4228,
+                0x1000_5088,
+            ),
+            Layout { oef2: 0x1000_8310, table: 0x1000_50a0, work: 0x1006_6e30, work_size: 0x4_0000 },
         ),
         84 => (
             simple(Kind::Ice(ICE_84), 0x1000_5230, 0x1000_6024),
@@ -798,7 +889,8 @@ impl Effect {
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
         let stream = match t.layout.kind {
             Kind::Demi => Some(2),
-            Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle | Kind::Ice(_) => Some(1),
+            Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle => Some(1),
+            Kind::Ice(ice) if ice.stream => Some(1),
             Kind::Over(over) if over.stream => Some(1),
             _ => None,
         };
@@ -889,7 +981,8 @@ impl Effect {
                     let none =
                         e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
                     t.frame = frame;
-                    if none && (task.job == Job::Parts || t.lights.iter().all(|l| l.left < 1)) {
+                    let lit = t.lights.iter().any(|l| l.left > 0) || t.flashes.iter().any(|f| !f.over);
+                    if none && (task.job == Job::Parts || !lit) {
                         task.count = 3;
                         task.job = Job::Ending;
                     }
@@ -946,7 +1039,7 @@ impl Effect {
                     e.provoke_end(t, h, task);
                     TaskEnd::Keep
                 }
-                Job::Flash(n) => e.flash_step(t, h, n),
+                Job::Flash(n) => super::party_skills::flash_step(t, h, n),
                 Job::VoiceStart => e.voice_start_step(t, h),
                 Job::Threaten => {
                     e.threaten_step(t, h, task);
@@ -1425,7 +1518,8 @@ impl Effect {
     }
 
     /// [`Over`]'s set-up: 0010 and 0014's 10001370; 0032, 0040, 0046, 0050, 0217, 0219 and 0231's 10001370; 0112's
-    /// 10001470; 0120's 10001470; 0121's 10002ec0; 0127's 10002d30; 0105's 10003130; 0233's 10001370.
+    /// 10001470; 0120's 10001470; 0121's 10002ec0; 0127's 10002d30; 0105's 10003130; 0233's 10001370; 0104's,
+    /// 0126's and 0128's 10001460.
     fn over_set_up(&mut self, t: &mut Toolkit, h: &mut Host, over: Over) {
         let n = t.frame.targets.slots.len();
         let on: Vec<usize> = match over.whom {
@@ -1445,7 +1539,13 @@ impl Effect {
             if target >= n {
                 return;
             }
-            let mut p = self.target_part(t, h, target, 0, 15 * i as i32, over.hit_frame, true);
+            let slot = t.frame.targets.slots[target];
+            let in_the_air = over.air_record != 0
+                && h.api.as_deref().is_some_and(|api| {
+                    super::lunge::IN_THE_AIR.contains(&api.chr_id(slot)) || api.height_mode(slot) != 0
+                });
+            let record = if in_the_air { over.air_record } else { 0 };
+            let mut p = self.target_part(t, h, target, record, 15 * i as i32, over.hit_frame, true);
             if over.whom == Whom::First {
                 p.at_frame = Some(Callback::AllHits);
             }
@@ -1454,6 +1554,22 @@ impl Effect {
             match over.place {
                 Place::Overhead(lower) => p.offset[1] += lower,
                 Place::Ground(lower) => p.offset[1] = api.chr_ground(handle) + lower,
+                Place::AboveGround(lower) => {
+                    p.offset[1] += lower;
+                    let ground = api.chr_ground(handle);
+                    if ground < p.offset[1] {
+                        p.offset[1] = ground - 0.5;
+                    }
+                }
+                Place::Flare => {
+                    let id = api.chr_id(slot);
+                    if matches!(id, 0x1077 | 0x1158..=0x115a) {
+                        p.offset[1] = api.chr_ground(t.frame.targets.attacker_handle);
+                    } else if !matches!(id, 0x1088 | 0x1089 | 0x108c) {
+                        p.offset[1] = api.chr_ground(handle);
+                    }
+                    p.offset[1] -= 0.5;
+                }
                 Place::Chest => {
                     let at = api.chr_position(handle);
                     let half = api.body_scale(handle)[1] * api.chr_model_height(handle) * 0.5;
@@ -1486,8 +1602,8 @@ impl Effect {
         t.frame.tasks.add(0, Job::Parts);
     }
 
-    /// [`Ice`]'s set-up: 0084's 10001430, 0085's 100031d0, 0092's 10001430, 0093's 10003250. It ends when its parts and its
-    /// light are done.
+    /// [`Ice`]'s set-up: 0084's 10001430, 0085's 100031d0, 0092's 10001430, 0093's 10003250, 0100's 100013e0,
+    /// 0101's 10002fa0. It ends when its parts, its light and its tint are done.
     fn ice_set_up(&mut self, t: &mut Toolkit, h: &mut Host, ice: Ice) {
         let Some(&first) = t.frame.targets.slots.first() else { return };
         let (attacker, handle) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
@@ -1505,6 +1621,10 @@ impl Effect {
             p.turn[1] = turn;
             p.offset = [point[0], if part.on_ground { ground } else { point[1] }, point[2], 1.0];
             self.list_target_part(t, p, part.sounds);
+        }
+        if let Some(to) = ice.tint {
+            t.flashes.push(super::party_skills::Flash::new(0, to, [0x20, 0xc, 0x10, 0x3a]));
+            t.frame.tasks.add(0, Job::Flash(0));
         }
         self.dim_scene(t, h, ice.light, ice.back);
         t.frame.tasks.add(0, Job::LitParts);

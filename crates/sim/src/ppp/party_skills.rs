@@ -50,13 +50,14 @@ pub struct Provoke {
     /// The frames until it strikes, and the frames gone.
     wait: i32,
     count: i32,
-    flash: Flash,
 }
 
 /// A body's flash (53's 10002b60): after `wait` frames its colour goes to `to` in `in_frames`, after `hold` more to
 /// `back` in `out_frames`, and it is over once those are gone.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Flash {
+    /// The target whose body it is.
+    target: i32,
     to: [f32; 3],
     back: [f32; 3],
     in_frames: i32,
@@ -64,10 +65,15 @@ pub struct Flash {
     out_frames: i32,
     hold: i32,
     left: i32,
-    over: bool,
+    pub over: bool,
 }
 
 impl Flash {
+    /// A flash to `to` and back to the body's own colour; its frames in, before, out and held.
+    pub fn new(target: i32, to: [f32; 3], [in_frames, wait, out_frames, hold]: [i32; 4]) -> Flash {
+        Flash { target, to, back: [1.0; 3], in_frames, wait, out_frames, hold, ..Flash::default() }
+    }
+
     /// A frame: the colour the body takes now and its frames.
     fn step(&mut self) -> Option<([f32; 3], i32)> {
         if self.wait >= 0 {
@@ -252,15 +258,7 @@ impl Effect {
         let file = skill_file(self.magic);
         let Some(s) = od.provoke.as_deref_mut() else { return };
         if s.works {
-            s.flash = Flash {
-                to: [1.5, 0.5, 0.5],
-                back: [1.0; 3],
-                in_frames: 0x20,
-                wait: s.wait,
-                out_frames: 0x10,
-                hold: 0x28,
-                ..Flash::default()
-            };
+            t.flashes.push(Flash::new(0, [1.5, 0.5, 0.5], [0x20, s.wait, 0x10, 0x28]));
             t.frame.tasks.add(0, Job::Flash(0));
         }
         let events = if s.works { file.sounds } else { file.miss_sounds };
@@ -280,25 +278,16 @@ impl Effect {
         t.frame.tasks.add(2, Job::ProvokeEnd);
     }
 
-    /// A flash of the first target.
-    pub(super) fn flash_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
-        let target = t.frame.targets.handle(n as i32);
-        let Some(s) = t.overdrive.as_mut().and_then(|od| od.provoke.as_deref_mut()) else {
-            return TaskEnd::Free;
-        };
-        if let (Some((rgb, frames)), Some(api)) = (s.flash.step(), h.api.as_deref_mut()) {
-            api.shade_rgb(target, rgb, frames);
-        }
-        if s.flash.over { TaskEnd::Free } else { TaskEnd::Keep }
-    }
-
     /// The provoked target until its flash is over: from the strike on it moves at twice its speed; 10, 26 and 34
     /// frames after it four puffs of steam leave its point 1.
     pub(super) fn provoked_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let target = t.frame.targets.handle(0);
         let slot = t.frame.targets.slots.first().copied().unwrap_or(0xff);
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
-        let Some(s) = od.provoke.as_deref_mut().filter(|s| !s.flash.over) else { return TaskEnd::Free };
+        let Some(s) = od.provoke.as_deref_mut() else { return TaskEnd::Free };
+        if t.flashes.iter().all(|f| f.over) {
+            return TaskEnd::Free;
+        }
         s.count += 1;
         let since = s.count - s.wait;
         let Some(api) = h.api.as_deref_mut() else { return TaskEnd::Keep };
@@ -350,7 +339,7 @@ impl Effect {
         let Some(mut od) = t.overdrive.take() else { return };
         let moved = self.step_motions(t, &mut od, h);
         let steam = od.sprites.as_ref().is_some_and(|p| p.live != 0);
-        let shown = od.provoke.as_deref().is_none_or(|s| !s.works || s.flash.over && !steam);
+        let shown = od.provoke.as_deref().is_none_or(|s| !s.works || t.flashes.iter().all(|f| f.over) && !steam);
         let speaking = speaks(self.magic)
             && t.frame.targets.attacker == 0
             && (!od.voice_started || h.api.as_deref().is_some_and(|a| a.voice_running()));
@@ -366,6 +355,15 @@ impl Effect {
         }
         t.overdrive = Some(od);
     }
+}
+
+/// A frame of a target's flash.
+pub(super) fn flash_step(t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+    let flash = &mut t.flashes[n];
+    if let (Some((rgb, frames)), Some(api)) = (flash.step(), h.api.as_deref_mut()) {
+        api.shade_rgb(t.frame.targets.handle(flash.target), rgb, frames);
+    }
+    if flash.over { TaskEnd::Free } else { TaskEnd::Keep }
 }
 
 /// The target's shake over 50 frames: up to 0.4 to its sides in turn, more in the middle; then its own place.
@@ -411,15 +409,7 @@ mod tests {
 
     #[test]
     fn a_flash_goes_in_and_out() {
-        let mut f = Flash {
-            to: [1.5, 0.5, 0.5],
-            back: [1.0; 3],
-            in_frames: 0x20,
-            wait: 2,
-            out_frames: 3,
-            hold: 1,
-            ..Flash::default()
-        };
+        let mut f = Flash::new(0, [1.5, 0.5, 0.5], [0x20, 2, 3, 1]);
         let steps: Vec<_> = (0..9).map(|_| (f.step(), f.over)).collect();
         assert_eq!(steps[2], (Some(([1.5, 0.5, 0.5], 0x20)), false));
         assert_eq!(steps[4], (Some(([1.0; 3], 3)), false));
