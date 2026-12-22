@@ -179,7 +179,7 @@ const ICE_681: Ice = Ice {
     ..ICE_680
 };
 
-/// Blizzara Fury (0413): 0084's parts again for each hit.
+/// Blizzara Fury (0413), Snow Flurry and Black Ice (0675): 0084's parts again for each hit.
 const ICE_413: Ice = Ice {
     ground: &[IcePart { on_ground: true, ..ice_part(0, 0x1000_522c, 0x14, hook(10, 1, 0x136)) }],
     air: &[ice_part(1, 0x1000_522c, 0x14, hook(13, 8, 0x136))],
@@ -647,6 +647,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         413 => (
             simple(Kind::IceEach(ICE_413, 0x14, Some(0x1000_64a0)), 0x1000_522c, 0x1000_60a0),
             Layout { oef2: 0x1000_8450, table: 0x1000_60b8, work: 0x1008_2920, work_size: 0x4_0000 },
+        ),
+        675 => (
+            simple(Kind::IceEach(ICE_413, 0x14, None), 0x1000_522c, 0x1000_6068),
+            Layout { oef2: 0x1000_8440, table: 0x1000_6080, work: 0x1007_dcd0, work_size: 0x4_0000 },
         ),
         440 => (
             simple(Kind::IceEach(ICE_440, 0x2d, Some(0x1000_64c8)), 0x1000_5248, 0x1000_64b0),
@@ -1971,7 +1975,7 @@ mod tests {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
             10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
-            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 680, 681,
+            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 675, 680, 681,
         ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();

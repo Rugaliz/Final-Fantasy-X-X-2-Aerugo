@@ -858,12 +858,19 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         }
     }
     if let Some(v) = hits_values(m)
+        && v.spawn_kind == SPAWN_FIRA
+        && job == FIRA_RAISED
+    {
+        return hit_burst_fira_run(c, v, task, data, false);
+    }
+    if let Some(v) = hits_values(m)
         && job == v.sub_job
     {
         return match v.spawn_kind {
             1 => hit_burst_end(c, task, data),
             4 | 7 => hit_burst_bolt_run(c, v, task, data),
             SPAWN_FOUR => hit_burst_four_run(c, task, data),
+            SPAWN_FIRA => hit_burst_fira_run(c, v, task, data, true),
             _ => hit_burst_end_late(c, task, data, f32::from_bits(v.late)),
         };
     }
@@ -3165,9 +3172,48 @@ pub fn hits_values(magic: u32) -> Option<JobHits> {
     a.iter().chain(b).chain(&FURIES).find(|j| j.0 == magic).map(|j| j.1)
 }
 
-/// The hit jobs of Lulu's Fire, Thunder and Water Fury (10006c30 in 0493, 10006960 in 0495, 10006a20 in 0500): as the
+/// The hit jobs of Lulu's Fira Fury and the Heat Blaster (10007210 in 0411 and 0674: the hit-shaped files' with a burst
+/// of its own; the Heat Blaster without the closing motion), and of Fire, Thunder and Water Fury (10006c30 in 0493, 10006960 in 0495, 10006a20 in 0500): as the
 /// hit-shaped files' with no colour ramp (`colour` 0), the attacker's motion right after the last hit.
-const FURIES: [(u32, JobHits); 3] = [
+const FURIES: [(u32, JobHits); 5] = [
+    (
+        411,
+        JobHits {
+            tgts: 0x102f_bf20,
+            colour: 0x102f_c420,
+            spawner: 0x1000_6d30,
+            dim: 0.5f32.to_bits(),
+            wait: 0x16,
+            end: 0x28,
+            motion: 0x6a,
+            sub_job: 0x1000_6af0,
+            spawn_kind: SPAWN_FIRA,
+            slot_base: 0x70,
+            slot_stride: 0x5c0,
+            slot_free: 0x574,
+            size: 0,
+            late: 0.25f32.to_bits(),
+        },
+    ),
+    (
+        674,
+        JobHits {
+            tgts: 0x102f_bf20,
+            colour: 0x102f_c420,
+            spawner: 0x1000_6d30,
+            dim: 0.5f32.to_bits(),
+            wait: 0x16,
+            end: 0x28,
+            motion: 0,
+            sub_job: 0x1000_6af0,
+            spawn_kind: SPAWN_FIRA,
+            slot_base: 0x70,
+            slot_stride: 0x5c0,
+            slot_free: 0x574,
+            size: 0,
+            late: 0.25f32.to_bits(),
+        },
+    ),
     (
         493,
         JobHits {
@@ -3227,13 +3273,21 @@ const FURIES: [(u32, JobHits); 3] = [
     ),
 ];
 
-/// 0493's spawner (a burst of four parts; the generated kinds end at 8).
+/// 0493's spawner (a burst of four parts; the generated kinds end at 8), 0411's (a part, on the ground a second).
 const SPAWN_FOUR: u32 = 9;
+const SPAWN_FIRA: u32 = 10;
+/// The task 0411's spawner gives a burst on a target kept up (one on the ground has the values' `sub_job`).
+const FIRA_RAISED: u32 = 0x1000_6a20;
 
 /// 0493's globals: the generated ones with its task and job (its start, 10006f10, binds group 2 and the generator
 /// reads the task of group 0's starts only).
 pub fn fire_fury_file(file: super::ego::EgoFile) -> super::ego::EgoFile {
     super::ego::EgoFile { task: 0x1005_0570, job: 0x1000_6c30, ..file }
+}
+
+/// 0411's and 0674's (their start, 100075e0, binds group 3), as [`fire_fury_file`].
+pub fn fira_fury_file(file: super::ego::EgoFile) -> super::ego::EgoFile {
+    super::ego::EgoFile { task: 0x1007_9950, job: 0x1000_7210, ..file }
 }
 
 /// The hit job (10006d80 in 0620): the targets and a colour ramp to `dim` (0.1 a frame); each target's hits
@@ -3325,6 +3379,7 @@ fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
                 2 | 5 | 6 => hit_burst_b(c, v, slot, chr, scale),
                 4 | 7 => hit_burst_bolt(c, v, slot, chr, scale),
                 SPAWN_FOUR => hit_burst_four(c, v, slot, chr, scale),
+                SPAWN_FIRA => hit_burst_fira(c, v, slot, chr, scale),
                 _ => c.gap("a hit burst's spawner of this kind"),
             }
             let left = c.u32(left_at).wrapping_sub(1);
@@ -3598,6 +3653,88 @@ fn hit_burst_bolt_run(c: &mut Ctx, v: JobHits, task: u32, s: u32) {
         }
         1 if c.u8(s + 0x108) & 4 != 0 && c.u8(s + 0x208) & 4 != 0 => {
             for n in [0x220, 0x278, 0x2d0, 0x24c, 0x2a4, 0x41c, 0x57c] {
+                c.unlink(s + n);
+            }
+            c.item_remove(task);
+            c.set_u32(s + 0x574, 0xff);
+        }
+        _ => {}
+    }
+}
+
+/// Fira Fury's burst (10006d30 in 0411): its task, its place at the target's option point 0x11 shaken (x, z ±5, y
+/// ±2), its scale (1, 1, 1, k), its matrix, part 2 of the group on a target on the ground and part 3 on one kept
+/// up, sound 0 at the place. Slot: +0x20 and +0x120 the parts, +0x220 and +0x24c the places, +0x278 and +0x2a4 the
+/// scales, +0x2d0 and +0x41c the matrices, +0x568 the time, +0x56c k, +0x574 the state (0xff free), +0x578 the
+/// character node, +0x57c the sound.
+fn hit_burst_fira(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
+    let f = c.eg.layout.file;
+    let slot = c.u32(chr + 0x50) as u8;
+    let raised = kept_up(c, slot);
+    c.set_u32(s + 8, s);
+    c.set_u32(s + 4, s);
+    c.task_add(s, if raised { FIRA_RAISED } else { v.sub_job }, s);
+    let place = s + 0x220;
+    c.node_init(place, Class::Vec, f.roots[0]);
+    let h = c.u32(chr + 0x54);
+    let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+    c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+    let scale = s + 0x278;
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k]);
+    let m = s + 0x2d0;
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    let group = c.eg.group;
+    c.part_init(s + 0x20, f.roots[1], m, group, f.env, if raised { 3 } else { 2 });
+    let se = s + 0x57c;
+    c.se_init(se, f.roots[0], f.parts_mat, place, f.oef2, 0);
+    let fl = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, fl);
+    c.set_u32(se + 0x30, 0);
+    for (at, span, half) in [(0x1c, 10.0, 5.0), (0x20, 4.0, 2.0), (0x24, 10.0, 5.0)] {
+        let x = ((random_unit(c) - 0.99) * span - half) + c.f32(place + at);
+        c.set_f32(place + at, x);
+    }
+    c.set_u32(s + 0x578, chr);
+    c.set_u32(s + 0x568, 0);
+    c.set_u32(s + 0x570, 0);
+    c.set_u32(s + 0x574, 0);
+    c.set_f32(s + 0x56c, k);
+}
+
+/// A Fira Fury burst's task (10006af0, for a target kept up 10006a20): 0.25 s on the target's hits, on the ground
+/// with part 1 under the burst's place, the ground 0.2 up; once its parts are done their nodes out of the tree, the
+/// task gone and the slot free.
+fn hit_burst_fira_run(c: &mut Ctx, v: JobHits, task: u32, s: u32, ground: bool) {
+    let f = c.eg.layout.file;
+    let t = c.f32(s + 0x568) + 0.033_333_335;
+    c.set_f32(s + 0x568, t);
+    match c.u32(s + 0x574) {
+        0 if t >= f32::from_bits(v.late) => {
+            let chr = c.u32(s + 0x578);
+            if ground {
+                let h = c.u32(chr + 0x54);
+                let g = c.h.api.as_deref().map_or(0.0, |x| x.chr_ground(h));
+                let at = c.vec(s + 0x220 + 0x1c);
+                let place = s + 0x24c;
+                c.vec_init(place, Class::Vec, f.roots[0], [at[0], g - 0.2, at[2], 1.0]);
+                let k = c.f32(s + 0x56c);
+                let scale = s + 0x2a4;
+                c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, k]);
+                let m = s + 0x41c;
+                c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+                let group = c.eg.group;
+                c.part_init(s + 0x120, f.roots[1], m, group, f.env, 1);
+            }
+            let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_damage_all(attacker, slot, 0x20);
+            }
+            c.set_u32(s + 0x574, 1);
+        }
+        1 if c.u8(s + 0x108) & 4 != 0 && (!ground || c.u8(s + 0x208) & 4 != 0) => {
+            let both = [0x220, 0x278, 0x2d0, 0x24c, 0x2a4, 0x41c, 0x57c];
+            let one = [0x220, 0x278, 0x2d0, 0x57c];
+            for &n in if ground { &both[..] } else { &one[..] } {
                 c.unlink(s + n);
             }
             c.item_remove(task);
@@ -4962,9 +5099,10 @@ mod tests {
     #[test]
     fn the_hit_files_hold_their_targets() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in
-            [412, 414, 425, 439, 441, 493, 495, 500, 620, 621, 676, 677, 678, 679, 682, 683, 684, 685]
-        {
+        for magic in [
+            411, 412, 414, 425, 439, 441, 493, 495, 500, 674, 620, 621, 676, 677, 678, 679, 682, 683, 684,
+            685,
+        ] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let mut e = Effect::load(magic, &dll).unwrap();
@@ -4980,6 +5118,7 @@ mod tests {
             let records = e.space.u32(group + 0x10);
             let parts = match v.spawn_kind {
                 1 | 2 | 5 | 6 | SPAWN_FOUR => 0..1,
+                SPAWN_FIRA => 1..4,
                 3 | 8 => 1..2,
                 _ => 0..3,
             };
