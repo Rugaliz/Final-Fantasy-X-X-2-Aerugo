@@ -86,6 +86,8 @@ pub enum Overdrive {
     /// 0311 (the Bomb's Self Destruct) and 0508 (Kimahri's Jump).
     SelfDestruct,
     Jump,
+    /// 0305, Ifrit's Meteor Strike ([`super::meteor_strike`]).
+    MeteorStrike,
     /// 0417, Kimahri's Stone Breath ([`super::stone_breath`]), and 0419, his Self-Destruct ([`super::lunge`]).
     StoneBreath,
     RonsoSelfDestruct,
@@ -1099,6 +1101,10 @@ pub fn layout(
             Overdrive::Drain,
             Layout { oef2: 0x1000_8510, table: 0x1000_70e0, work: 0x100a_8ca0, work_size: 0x4_0000 },
         ),
+        305 => plain(
+            Overdrive::MeteorStrike,
+            Layout { oef2: 0x1000_8560, table: 0x1000_7090, work: 0x100b_e680, work_size: 0x4_0000 },
+        ),
         417 => plain(
             Overdrive::StoneBreath,
             Layout { oef2: 0x1000_8c60, table: 0x1000_7118, work: 0x1008_03e0, work_size: 0x8_0000 },
@@ -1508,6 +1514,7 @@ pub struct OverdriveState {
     /// 0171.
     pub breath: Option<Box<super::breath::Breath>>,
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
+    pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
 }
 
 /// 0672's block (1023_3bf0..): the actor's place at its ground height (+0x270, w 1) and its facing turn
@@ -1884,6 +1891,7 @@ impl OverdriveState {
             burst: None,
             breath: None,
             stone_breath: None,
+            meteor: None,
         }
     }
 }
@@ -2043,6 +2051,7 @@ impl Effect {
             Overdrive::Charge => Some(Effect::charge_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
+            Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
@@ -2321,6 +2330,7 @@ impl Effect {
             | Overdrive::Balls
             | Overdrive::Charge
             | Overdrive::StoneBreath
+            | Overdrive::MeteorStrike
             | Overdrive::RonsoSelfDestruct
             | Overdrive::Breath => {}
             Overdrive::EnergyRain if self.rain_water() => {

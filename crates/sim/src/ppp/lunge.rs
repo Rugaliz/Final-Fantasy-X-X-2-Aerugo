@@ -519,12 +519,17 @@ impl Effect {
             }
         }
         let moved = self.step_motions(t, &mut od, h);
-        let there = od.lunges.iter().all(|l| l.done);
+        let there = od.lunges.iter().all(|l| l.done) && self.meteor_there(&od);
         t.overdrive = Some(od);
         let mut frame = std::mem::take(&mut t.frame);
         let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
         t.frame = frame;
         if moved && none && there {
+            if let Some(od) = t.overdrive.as_ref().filter(|od| od.meteor.is_some())
+                && let Some(pool) = od.sprites.as_ref()
+            {
+                self.release_sprite_pool(pool);
+            }
             task.count = 3;
             task.job = Job::Ending;
         }

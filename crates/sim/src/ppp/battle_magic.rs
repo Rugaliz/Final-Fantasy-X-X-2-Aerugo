@@ -414,6 +414,8 @@ pub enum Job {
     /// Stone Breath's dust ([`super::stone_breath`]) and its end.
     StoneDust,
     StoneBreathEnd,
+    /// Meteor Strike's ball ([`super::meteor_strike`]).
+    MeteorBall,
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -498,6 +500,11 @@ pub enum Callback {
     PadShake(u32),
     /// Blitz Ace's 10002370 / 10002f80: once, the part at the body's element (its place, w 1).
     ElementPlace {
+        handle: u32,
+        element: u32,
+    },
+    /// The part at an element of a body, every frame.
+    ElementFollow {
         handle: u32,
         element: u32,
     },
@@ -1217,6 +1224,7 @@ impl Effect {
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
+                Job::MeteorBall => e.meteor_ball(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {
@@ -1372,6 +1380,10 @@ impl Effect {
                 f.parts[i].offset = [p[0], p[1], p[2], 1.0];
                 f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
                 f.parts[i].each_frame = None;
+            }
+            Callback::ElementFollow { handle, element } => {
+                let Some(p) = api.element_place(handle, element) else { return no_element(self.magic) };
+                f.parts[i].offset = [p[0], p[1], p[2], 1.0];
             }
             Callback::ElementPlace { handle, element } => {
                 let Some(p) = api.element_place(handle, element) else { return no_element(self.magic) };

@@ -32,6 +32,7 @@ pub mod geneaux;
 pub mod kilika;
 pub mod lancet;
 pub mod lunge;
+pub mod meteor_strike;
 pub mod monster_moves;
 pub mod overdrives;
 pub mod particle_model;
