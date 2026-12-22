@@ -282,6 +282,7 @@ impl FieldState {
     /// The worker's body gone (Ch_Dispose; its binding stays).
     fn body_gone(&mut self, w: usize) {
         self.chrs[w] = None;
+        self.cloth_gone(w);
         let a = self.actor(w);
         (a.model, a.player) = (None, None);
         self.workers.list[w].set_u32(workers::CHR, 0);
@@ -354,6 +355,12 @@ impl FieldState {
             a.yaw = ch.f32(crate::chr::FACING);
             ch.set_f32(crate::chr::SPEED, 0.0);
             self.chrs[w] = Some(ch);
+            // (The same body: its cloth goes on as the battle left it.)
+            self.cloth_gone(w);
+            let cloth_id = self.model_cloth.get(&from.model).and_then(|c| c.as_ref()).map(|c| c.id);
+            if let (Some(id), Some(state), Some(cloth)) = (cloth_id, &from.cloth, self.cloth.get_mut(w)) {
+                *cloth = Some((id, state.clone()));
+            }
             if hidden {
                 let wk = &mut self.workers.list[w];
                 wk.set_u8(BODY, wk.u8(BODY) | body::HIDDEN);
@@ -531,6 +538,7 @@ impl FieldState {
         let wk = &self.workers.list[w];
         let model = wk.u16(workers::BIND_ID);
         if wk.u32(workers::CHR) == 0 || wk.u8(BODY) & body::AGAIN != 0 {
+            self.cloth_gone(w);
             let mut ch = self.allocate_body(model);
             let wk = &mut self.workers.list[w];
             ch.set_i32(0x190, i32::from(wk.id()));

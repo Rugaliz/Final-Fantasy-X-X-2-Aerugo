@@ -1855,6 +1855,17 @@ impl FieldState {
         }
     }
 
+    /// Worker `w`'s body is another one, or none: the cloth it had went with the old body's packet (Ch_Dispose), and a
+    /// new body starts its own (Ch_ModelCreatePacket), also when it is of the same model.
+    pub(crate) fn cloth_gone(&mut self, w: usize) {
+        if let Some(cloth) = self.cloth.get_mut(w) {
+            *cloth = None;
+        }
+        if let Some(draw) = self.cloth_draws.get_mut(w) {
+            *draw = None;
+        }
+    }
+
     /// The cloth of every body with a frame (after the batch: the draw's set-up and the cloth job).
     fn cloth_step(&mut self, save: &[u8]) {
         let n = self.actors.len();
@@ -8678,6 +8689,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         if g.chrs.len() <= c.worker {
             g.chrs.resize(c.worker + 1, None);
         }
+        g.cloth_gone(c.worker);
         let mut ch = g.allocate_body(id as u16);
         ch.set_i32(0x190, i32::from(g.workers.list.get(c.worker).map_or(0, crate::workers::Worker::id)));
         // The body takes the worker's slot (+0xaf), and a slot below 16 names the worker.

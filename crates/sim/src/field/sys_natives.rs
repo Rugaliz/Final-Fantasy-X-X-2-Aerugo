@@ -850,6 +850,7 @@ fn unbind(g: &mut FieldState, w: usize, dispose: bool) {
             wk.set_u16(workers::PLACE, wk.u16(workers::PLACE) & 0xffef);
         }
         g.chrs[w] = None;
+        g.cloth_gone(w);
         let a = g.actor(w);
         a.model = None;
         a.player = None;
