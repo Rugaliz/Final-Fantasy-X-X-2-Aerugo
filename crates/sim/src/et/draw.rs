@@ -189,6 +189,7 @@ impl Machine {
                 }
                 7 => self.draw_radial_blur(&mut d, obj),
                 9 => self.draw_sprites(&mut d, obj),
+                0x81 if self.own_draw(&d, 1) => self.draw_optic_laser(&mut d, obj),
                 kind => {
                     if !self.kinds_seen.contains(&kind) {
                         self.kinds_seen.push(kind);
@@ -360,6 +361,99 @@ impl Machine {
             semi: false,
             finish: false,
             fade: None,
+        })));
+    }
+
+    /// opp_main's draw kinds with bit 7: the overlay table's own array (header +0x50 → +0x78) has entry `k`.
+    fn own_draw(&self, d: &Drawing, k: u32) -> bool {
+        let table = d.m.u32(d.inst + 0x50);
+        let own = if table == 0 { 0 } else { d.m.u32(table + 0x78) };
+        own != 0 && d.m.u32(own + 4 * k) != 0
+    }
+
+    /// opp2_optic_laser (the overlay files' own kind 1, engine call 0xb60): the front of a path drawn as a row of
+    /// one shape's first frame. The object's words at +0xa8: the object with the path (+0xbc; 0: its own), the shape
+    /// (OEF2 kind 4), and the object put at the beam's end. Points at every 1 / (+0x48) of the path, as many as
+    /// +0x40 says, each drawn at the object's size (+0x3c / 4096) under its parent's matrix, up to the first that,
+    /// turned and moved by the parent object, lies lower than the object's height +0x94: there both objects' +0xb0
+    /// takes 0x1000. Nothing but the points without an end object.
+    fn draw_optic_laser(&mut self, d: &mut Drawing, obj: u32) {
+        let m = &mut *d.m;
+        let head = d.ctx + frame::HEADER;
+        let words = m.u32(obj + 0xa8);
+        let id = m.u16(words);
+        let holder = if id == 0 { obj } else { ops::no_get(self, m, head, obj, id) };
+        let path = m.u32(holder + 0xbc);
+        let step = (1.0 / f64::from(m.f32(obj + 0x48))) as f32;
+        let count = ops::ftol(m.f32(obj + 0x40));
+        let mut at = 0.0f32;
+        let mut points = Vec::new();
+        for _ in 0..count.max(0) {
+            points.push(ops::spline_point(m, at, m.u32(path + 8), m.u32(path + 0xc), s16(m, path)));
+            at += step;
+        }
+        let three = |m: &Space, at: u32| std::array::from_fn(|k| m.f32(at + k as u32 * 4));
+        let parent = ops::no_get(self, m, head, obj, m.u16(obj + 0xb8));
+        let aim = ops::rt_m(&crate::chr::elements::IDENTITY, three(m, parent + 0x30), three(m, parent + 0x90));
+        let end = ops::no_get(self, m, head, obj, m.u16(words + 4));
+        if end == m.u32(head + header::OBJECTS) {
+            return;
+        }
+        let file = m.u32(d.inst + header::FILES + u32::from(m.u8(obj + object::FILE)) * 4);
+        let shape = ops::oef2_get(m, file, 4, s16(m, words + 2) as u32);
+        let colour: [u8; 4] = std::array::from_fn(|k| m.u8(obj + 0xc8 + k as u32));
+        let world = get_mat(m, ops::parent_matrix(self, m, d.ctx, obj));
+        m.set_u8(obj + 0x16, 0x10);
+        if i32::from(m.u8(obj + 0x17)) < count {
+            m.set_u8(obj + 0x17, count as u8);
+        }
+        let size = (f64::from(m.f32(obj + 0x3c)) * 0.000_244_140_625) as f32;
+        let ground = m.f32(obj + 0x94);
+        let mut sprites = Vec::new();
+        let mut last = None;
+        for (k, p) in points.iter().enumerate() {
+            let p = [p[0], p[1], p[2], 1.0];
+            last = Some(p);
+            if ground < crate::chr::elements::apply4(&aim, p)[1] {
+                for o in [obj, end] {
+                    let v = m.u16(o + 0xb0);
+                    m.set_u16(o + 0xb0, v | 0x1000);
+                }
+                break;
+            }
+            let mut matrix: Mat = [0.0; 16];
+            matrix[0] = size;
+            matrix[5] = size;
+            matrix[10] = size;
+            matrix[12..16].copy_from_slice(&crate::chr::elements::apply4(&world, p));
+            // (Its second matrix is the first itself: no correction.)
+            sprites.push(crate::ppp::FieldSprite {
+                frame: 0,
+                colour,
+                matrix,
+                work_matrix: None,
+                slot: k as u32,
+                age: 0,
+            });
+        }
+        match last {
+            Some(p) => {
+                for k in 0..3u32 {
+                    m.set_f32(end + 0x90 + k * 4, p[k as usize]);
+                    m.set_f32(end + 0x40 + k * 4, p[k as usize] * 16.0);
+                }
+            }
+            None => log::error!("GAP: an ET laser of {count} points: its end is read before the scratch memory"),
+        }
+        let pieces = shape.wrapping_add(s16(m, shape + 0x10) as u32);
+        let blend = m.u8(pieces.wrapping_add(m.u32(pieces + 4)) + 4);
+        d.out.push(RenderCall::ShapeField(Box::new(crate::ppp::ShapeFieldDraw {
+            object: obj,
+            ref_index: 0,
+            shape,
+            flags: 0x80,
+            create: crate::ppp::programs::blend_state(blend),
+            sprites,
         })));
     }
 

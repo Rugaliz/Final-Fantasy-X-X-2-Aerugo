@@ -5,6 +5,7 @@
 //! The PS2 copy itself (803360 / 803220: each shown part's DMA packets and a pointer to its bone's base matrix) is
 //! never drawn on PC: only its parts' bones are read again (op1_mdc_draw). The port keeps those, not the bytes.
 
+use super::ops::{oef2_get, oef2_set, op_free, op_malloc};
 use super::{Hooks, Machine, frame, object};
 use crate::chr::elements::{Mat, mul, vu0_inverse};
 use crate::ppp::Space;
@@ -18,6 +19,8 @@ pub struct Copy {
     pub oef2: u32,
     pub slot: u16,
     pub body: u32,
+    /// Its room on the effect's op heap.
+    pub at: u32,
     pub kind: i16,
     pub bones: Vec<u16>,
 }
@@ -47,9 +50,34 @@ fn copy_byte(m: &Space, ctx: u32) -> usize {
     if m.u16(ctx + frame::HEADER) == 1 { 0x15 } else { 0x14 }
 }
 
+/// 8037c0: a copy's size: a record a part and one more, then each shown part's packets, and with kind 2 its edge
+/// lists (12 bytes for so many sixteenths of its vertices).
+fn copy_size(parts: &[(u16, bool)], sizes: &[u32], kind: i16) -> u32 {
+    let shown = parts.iter().zip(sizes).filter(|((_, hidden), _)| !hidden);
+    let packets: u32 = shown
+        .map(|(_, size)| {
+            let size = (size + 0xf) & !0xf;
+            let edges = if kind == 2 {
+                ((((size - size / 7) >> 1) + size / 7) >> 4).wrapping_mul(0xc).wrapping_add(0xf) & !0xf
+            } else {
+                0
+            };
+            size + edges
+        })
+        .sum();
+    (parts.len() as u32 + 1) * 0x10 + packets
+}
+
 /// opus_mdc_free (8061a0): the copy the body's status entry names let go (the byte 0xff, its texture records and
 /// palettes back to their own: −1 / −1, then the copy freed and its OEF2 slot cleared).
-fn free(machine: &mut Machine, m: &Space, ctx: u32, oef2: u32, body: u32, api: &mut Option<&mut (dyn EffectApi + '_)>) {
+fn free(
+    machine: &mut Machine,
+    m: &mut Space,
+    ctx: u32,
+    oef2: u32,
+    body: u32,
+    api: &mut Option<&mut (dyn EffectApi + '_)>,
+) {
     if body == 0 {
         return;
     }
@@ -66,6 +94,12 @@ fn free(machine: &mut Machine, m: &Space, ctx: u32, oef2: u32, body: u32, api: &
     }
     if slot != 0xff {
         machine.mdc.retain(|c| !(c.oef2 == oef2 && c.slot == u16::from(slot)));
+        let at = oef2_get(m, oef2, 4, u32::from(slot));
+        if at != 0 {
+            let heap = m.u32(ctx + 0x3a8);
+            op_free(m, heap, at);
+            oef2_set(m, oef2, 4, i32::from(slot), 0);
+        }
     }
 }
 
@@ -99,15 +133,19 @@ pub fn opu_mdc(
                 return Some(pc + 6);
             }
             // (832110(body, 1) makes the PS2 skinned vertices the copy takes: nothing of them is drawn on PC.)
-            log::error!(
-                "GAP: ET opcode 89 0: the copy's room on the effect's op heap (8037c0: 842c80's packet sizes) is not taken"
-            );
+            let Some(sizes) = a.part_packet_sizes(body) else {
+                log::error!("GAP: ET opcode 89 0: body {body:#x}'s PS2 mesh is not read: its copy has no size");
+                return Some(pc + 6);
+            };
+            let heap = m.u32(ctx + 0x3a8);
+            let at = op_malloc(m, heap, copy_size(&parts, &sizes, kind));
             let slot = s16(m, pc, 2) as u16;
             // 803220 (word bit 0x800) keeps every part, 803360 the shown ones.
             let all = word & 0x800 != 0;
             let bones = parts.iter().filter(|(_, hidden)| all || !hidden).map(|(b, _)| *b).collect();
             machine.mdc.retain(|c| !(c.oef2 == oef2 && c.slot == slot));
-            machine.mdc.push(Copy { oef2, slot, body, kind, bones });
+            oef2_set(m, oef2, 4, i32::from(slot as i16), at);
+            machine.mdc.push(Copy { oef2, slot, body, at, kind, bones });
             if word & 0x400 == 0 {
                 let e = machine.status_entry(body, 0, 0, false);
                 if e < 0 {
@@ -385,6 +423,14 @@ mod tests {
         assert_eq!(ambient_bytes([0.5, 1.0, -0.1, f32::NAN]), [128, 255, 0, 255]);
         // (Rounded to the nearest even: 0.501953125 × 256 = 128.5.)
         assert_eq!(ambient_bytes([0.501_953_1, 0.0, 0.0, 0.0])[0], 128);
+    }
+
+    #[test]
+    fn a_copy_takes_its_shown_parts() {
+        let parts = [(4, false), (2, true), (3, false)];
+        assert_eq!(copy_size(&parts, &[0x6c, 0x100, 0x70], 0), 0x40 + 0x70 + 0x70);
+        // 0x70: 0x10 + (0x60 >> 1) = 0x40, >> 4 = 4, × 12 + 15 = 0x3f → 0x30.
+        assert_eq!(copy_size(&parts[..1], &[0x6c], 2), 0x20 + 0x70 + 0x30);
     }
 
     #[test]

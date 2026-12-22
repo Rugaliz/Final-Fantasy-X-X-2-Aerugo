@@ -114,9 +114,13 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
 /// the start's end, 80a4a0; 0xcc4 in the end, 80a460) and, in group ffa3321225, the end turning the effect's
 /// actor back to its battle facing first; rows read by re/tools/et_layout_of.py (OEF2 the immediate the start
 /// stores, the program table the bind hook's array's first entry). (magic, OEF2, overlay table, program table,
-/// the end turns the actor back.) Valefor's entrance (148) and an aeon falling (279: ET opcode 0x89's modes 0–2,
-/// its own opcode 7 = 0xb80 opp_dbg_draw_line still a GAP). Not listed: Energy Blast (151: 10004e70, 100b46b0,
-/// 100b4730; 604: 10004660, 100b3ea0, 100b3f20), whose scripts also run ET opcode 0xac 2 and objects of draw
-/// kind 0x81, not ported: they would stop there and the battle with them.
+/// the end turns the actor back.) Valefor's entrance (148), her Energy Blast (151; 604 the same file again: the
+/// OEF2 is byte for byte its own) and an aeon falling (279: its own opcode 7 = 0xb80 opp_dbg_draw_line still a
+/// GAP).
 pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] =
-    &[(148, 0x10004680, 0x10100a70, 0x10100af0, true), (279, 0x10004990, 0x10071580, 0x10071600, false)];
+    &[
+        (148, 0x10004680, 0x10100a70, 0x10100af0, true),
+        (151, 0x10004e70, 0x100b46b0, 0x100b4730, false),
+        (279, 0x10004990, 0x10071580, 0x10071600, false),
+        (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
+    ];

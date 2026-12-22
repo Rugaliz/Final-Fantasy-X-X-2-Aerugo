@@ -46,7 +46,7 @@ fn s16(m: &Space, at: u32) -> i32 {
 }
 
 /// op_random_per: a symmetric draw whose size is at least `per` of `p`.
-fn random_per(vu: &mut VuRand, p: f32, per: f32) -> f32 {
+pub(super) fn random_per(vu: &mut VuRand, p: f32, per: f32) -> f32 {
     let l = ops::vu_step(vu);
     vu.seed = (l - 1.887_241_4).to_bits();
     let v = l * 2.0 - 3.0;

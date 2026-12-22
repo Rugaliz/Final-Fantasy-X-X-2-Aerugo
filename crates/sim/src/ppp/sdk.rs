@@ -641,6 +641,13 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("model_parts");
         Some(Vec::new())
     }
+    /// 830450: the bytes each of the body's model parts takes copied as PS2 packets; none when its model's mesh is not
+    /// read.
+    fn part_packet_sizes(&self, handle: u32) -> Option<Vec<u32>> {
+        let _ = handle;
+        outside_battle("part_packet_sizes");
+        None
+    }
     /// The element matrix table's own entry (chr +0x328 + 0x88 + element × 0x160, what 830500 points at): as the
     /// last batch left it, its translation as kept (not × 1000).
     fn element_raw(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {

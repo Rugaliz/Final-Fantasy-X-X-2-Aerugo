@@ -3062,8 +3062,25 @@ pub fn run(
                 xyz_scale(m, obj + 0x90, ctx, 0.0625);
                 pc + 2
             }
+            // 2: the place +0x40 moved by three draws, each within the words at pc + 2.. and at least their share
+            // (pc + 8.., / 256), turned about y by the object's float at the word pc + 0xe (op_cir_y2).
             0x2000 => {
-                log::error!("GAP: ET opcode ac 2 (op_random_per, op_cir_y2) is not ported");
+                let mut v = [0.0f32; 3];
+                for (k, x) in v.iter_mut().enumerate() {
+                    let k = 2 * k as u32;
+                    let per = f32::from(s16(m, pc, 8 + k) as i16) * 0.00390625;
+                    *x = super::encount::random_per(hooks.vu(), f32::from(s16(m, pc, 2 + k) as i16), per);
+                }
+                let angle = m.f32(obj.wrapping_add(u32::from(m.u16(pc + 0xe))));
+                let r = point_through(&turn(&IDENTITY, b'y', angle), v);
+                for (k, x) in r.iter().enumerate() {
+                    m.set_f32(ctx + 4 * k as u32, *x);
+                }
+                for k in 0..3u32 {
+                    let p = m.f32(ctx + k * 4) + m.f32(obj + 0x40 + k * 4);
+                    m.set_f32(obj + 0x40 + k * 4, p);
+                }
+                xyz_scale(m, obj + 0x90, obj + 0x40, 0.0625);
                 pc + 0x10
             }
             _ => pc,
@@ -5295,7 +5312,7 @@ pub(super) fn oef2_get(m: &Space, file: u32, kind: u32, n: u32) -> u32 {
 
 /// op_oef2_a_set (7e38a0): an OEF2 table entry set (not kinds 2 / 3 / 6, within the kind's count rounded up
 /// to four).
-fn oef2_set(m: &mut Space, file: u32, kind: u32, n: i32, v: u32) {
+pub(super) fn oef2_set(m: &mut Space, file: u32, kind: u32, n: i32, v: u32) {
     if kind == 8 {
         log::error!("ET: op_oef2_a_set of kind 8 (dbg_printf)");
     }

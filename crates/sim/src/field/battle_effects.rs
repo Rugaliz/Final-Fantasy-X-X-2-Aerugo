@@ -597,6 +597,10 @@ impl EffectApi for BattleEngine<'_> {
                 .collect(),
         )
     }
+    fn part_packet_sizes(&self, handle: u32) -> Option<Vec<u32>> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        Some(self.st.model_solids.get(&body.model)?.as_ref()?.packet_sizes())
+    }
     fn set_hide_battle(&mut self, handle: u32, hide: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_BATTLE);

@@ -126,6 +126,13 @@ impl SolidModel {
         Some(SolidModel { parts, skin: skin_records(d, model)? })
     }
 
+    /// 830450: the bytes each part's copy as PS2 packets takes (842c80 without a place to write to): a head, each run's
+    /// head, its triangles, an end.
+    pub fn packet_sizes(&self) -> Vec<u32> {
+        let run = |r: &Vec<Triangle>| 0x20 + 0x1c * r.len() as u32;
+        self.parts.iter().map(|p| 0x30 + p.runs.iter().map(run).sum::<u32>()).collect()
+    }
+
     /// 832110(chr, 1): every part's vertices as the body stands, in its bone's space (thousandths).
     pub fn vertices(&self, elems: &[Mat]) -> Vec<Vec<[f32; 4]>> {
         let mut out: Vec<Vec<[f32; 4]>> = self.parts.iter().map(|p| p.bind.clone()).collect();
