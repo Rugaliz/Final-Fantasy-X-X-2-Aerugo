@@ -187,6 +187,11 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("chr_ground");
         Default::default()
     }
+    /// 0x940 (7b7f20): the gil the running command pays.
+    fn paid_gil(&self) -> i32 {
+        outside_battle("paid_gil");
+        0
+    }
     /// 0x618 (795610): the slot's character id (record +4).
     fn chr_id(&self, slot: u8) -> u32 {
         outside_battle("chr_id");

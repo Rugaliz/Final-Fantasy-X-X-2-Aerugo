@@ -101,6 +101,8 @@ pub enum Overdrive {
     Provoke,
     /// 0055 and 0067 ([`super::bribe`]).
     Bribe,
+    /// 0018 and 0019 ([`super::spare_change`]).
+    SpareChange,
     /// 0009 Lancet ([`super::lancet`]).
     Lancet,
     /// 0284 to 0287, the Oblitzerator's balls ([`super::balls`]).
@@ -1068,6 +1070,14 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_6ee0, table: 0x1000_6120, work: 0x1009_cdf0, work_size: 0x4_0000 },
         ),
+        18 => plain(
+            Overdrive::SpareChange,
+            Layout { oef2: 0x1000_85b0, table: 0x1000_7130, work: 0x1007_9f20, work_size: 0x4_0000 },
+        ),
+        19 => plain(
+            Overdrive::SpareChange,
+            Layout { oef2: 0x1000_85b0, table: 0x1000_71a8, work: 0x1007_eb70, work_size: 0x4_0000 },
+        ),
         55 => plain(
             Overdrive::Bribe,
             Layout { oef2: 0x1000_8240, table: 0x1000_70f8, work: 0x1003_fb00, work_size: 0x4_0000 },
@@ -1454,6 +1464,8 @@ pub struct OverdriveState {
     pub provoke: Option<Box<super::party_skills::Provoke>>,
     /// 0055 and 0067.
     pub bribe: Option<Box<super::bribe::Bribe>>,
+    /// 0018 and 0019: the coins thrown.
+    pub coins: Vec<super::spare_change::Coin>,
     /// The attacker's voice was started (or there is none).
     pub voice_started: bool,
     /// A thrown item.
@@ -1831,6 +1843,7 @@ impl OverdriveState {
             threaten: None,
             provoke: None,
             bribe: None,
+            coins: Vec::new(),
             voice_started: false,
             throw: None,
             streaks: None,
@@ -1855,7 +1868,7 @@ fn facing_turn(a: f32) -> f32 {
 }
 
 /// A turn wrapped into ±π.
-fn wrap(v: f32) -> f32 {
+pub(super) fn wrap(v: f32) -> f32 {
     if v > std::f32::consts::PI {
         v - 6.283_185_5
     } else if v < -std::f32::consts::PI {
@@ -1987,6 +2000,7 @@ impl Effect {
             Overdrive::Threaten => Some(Effect::threaten_set_up as _),
             Overdrive::Provoke => Some(Effect::provoke_set_up as _),
             Overdrive::Bribe => Some(Effect::bribe_set_up as _),
+            Overdrive::SpareChange => Some(Effect::spare_change_set_up as _),
             Overdrive::ThrowOne => Some(Effect::throw_one_set_up as _),
             Overdrive::ThrowSeveral => Some(Effect::throw_several_set_up as _),
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
@@ -2262,6 +2276,7 @@ impl Effect {
             | Overdrive::Threaten
             | Overdrive::Provoke
             | Overdrive::Bribe
+            | Overdrive::SpareChange
             | Overdrive::ThrowOne
             | Overdrive::ThrowSeveral
             | Overdrive::Lancet

@@ -35,6 +35,7 @@ pub mod overdrives;
 pub mod particle_model;
 pub mod bribe;
 pub mod party_skills;
+pub mod spare_change;
 pub mod programs;
 pub mod quake;
 pub mod rcef;

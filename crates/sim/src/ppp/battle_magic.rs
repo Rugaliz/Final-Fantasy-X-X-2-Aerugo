@@ -252,6 +252,11 @@ pub enum Job {
     /// Bribe ([`super::bribe`]): its frame, and the paid-off target's way out.
     Bribe,
     WayOut,
+    /// Spare Change ([`super::spare_change`]): the landed coins, the throw, a coin on its way (its index), the end.
+    CoinBounces,
+    ThrowCoins,
+    Coin(usize),
+    SpareChangeEnd,
     Threaten,
     /// Banishing Blade: a blade's flight along its path and its trail (its record).
     BladeTrail(usize),
@@ -927,6 +932,16 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::WayOut => e.way_out_step(t, h),
+                Job::CoinBounces => e.coin_bounces(t, h),
+                Job::ThrowCoins => {
+                    e.throw_coins(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::Coin(n) => e.coin_step(t, h, n),
+                Job::SpareChangeEnd => {
+                    e.spare_change_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::ProvokeEnd => {
                     e.provoke_end(t, h, task);
                     TaskEnd::Keep

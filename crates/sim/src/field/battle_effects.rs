@@ -184,6 +184,9 @@ impl EffectApi for BattleEngine<'_> {
             .and_then(|s| self.b.bodies.get(s))
             .map_or(0.0, |body| body.chr.f32(crate::chr::GROUND))
     }
+    fn paid_gil(&self) -> i32 {
+        self.b.globals.paid_gil
+    }
     fn chr_id(&self, slot: u8) -> u32 {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS { self.b.records.get(s).u32_at(4) } else { 0 }
