@@ -216,42 +216,53 @@ fn scroll(a: &Segment, b: &mut Segment, t: f32) {
 /// the matrix between the two steps' does; `worlds`: the meshes' worlds a step ago and now, and the inverse.
 fn part_moved(p: &Placed, part: &Placed, worlds: (&Mat4, &Mat4, &Mat4), b: &mut Segment, t: f32) {
     let (w0, w1, unworld) = worlds;
-    let between = |a: &Mat, b: &Mat| -> Option<Mat4> {
-        let (mut from, mut to) = (Mat4::from_cols_array(a), Mat4::from_cols_array(b));
-        // (The pieces are flat: their matrices' third axes may be nothing, and do not show.)
-        let flat = |m: &Mat4| m.determinant().abs() < 1e-9;
-        if flat(&from) || flat(&to) {
-            for m in [&mut from, &mut to] {
-                let across = m.x_axis.xyz().cross(m.y_axis.xyz());
-                m.z_axis = across.normalize_or_zero().extend(0.0);
-            }
-        }
-        // (A matrix that has no width left, or is not a placement.)
-        if to.determinant().abs() < 1e-12 || from.determinant().abs() < 1e-12 {
-            return None;
-        }
+    // Where the matrix between places the piece's own points; none when it jumped.
+    let between = |from: Mat4, to: Mat4| -> Option<Mat4> {
         let (from, to) = (*w0 * from, *w1 * to);
         if (to.w_axis - from.w_axis).xyz().length() > JUMP {
             return None;
         }
-        let m = *unworld * matrix(&from, &to, t, EFFECT_TURN) * to.inverse() * *w1;
+        let m = *unworld * matrix(&from, &to, t, EFFECT_TURN);
         m.is_finite().then_some(m)
     };
-    let Some(drawn) = between(&p.drawn, &part.drawn) else { return };
+    let (Some(from), Some(to)) = (upright(&p.drawn), upright(&part.drawn)) else { return };
+    let own = to.inverse();
+    let Some(place) = between(from, to) else { return };
+    let drawn = place * own;
     let range = part.first as usize..(part.first + part.count) as usize;
     if let Some(places) = b.positions.get_mut(range.clone()) {
         for at in places {
             *at = drawn.transform_point3(Vec3::from(*at)).to_array();
         }
     }
+    // (The matrix of the depth corners often has no area, every axis along one line: it cannot be undone. The
+    // piece's own corners come from the drawn ones.)
     let work = match (&p.work, &part.work) {
-        (Some(a), Some(b)) => between(a, b).unwrap_or(drawn),
-        _ => drawn,
+        (Some(a), Some(b)) => between(Mat4::from_cols_array(a), Mat4::from_cols_array(b)),
+        _ => None,
     };
     for q in b.z_quads.iter_mut().filter(|q| range.contains(&usize::from(q.first))) {
-        q.drawn = (drawn * Mat4::from_cols_array(&q.drawn)).to_cols_array();
-        q.work = (work * Mat4::from_cols_array(&q.work)).to_cols_array();
+        let corners = Mat4::from_cols_array(&q.drawn);
+        q.drawn = (drawn * corners).to_cols_array();
+        q.work = match work {
+            Some(work) => work * (own * corners),
+            None => drawn * Mat4::from_cols_array(&q.work),
+        }
+        .to_cols_array();
     }
+}
+
+/// The matrix of a flat piece with its third axis, which does not show, made upright; none when the piece has no
+/// area.
+fn upright(m: &Mat) -> Option<Mat4> {
+    let mut m = Mat4::from_cols_array(m);
+    let (x, y) = (m.x_axis.xyz(), m.y_axis.xyz());
+    let across = x.cross(y);
+    if across.length() <= x.length() * y.length() * 1e-4 {
+        return None;
+    }
+    m.z_axis = across.normalize_or_zero().extend(0.0);
+    (m.determinant().abs() >= 1e-12).then_some(m)
 }
 
 #[cfg(test)]
@@ -337,5 +348,49 @@ mod tests {
         let a = quad(v0, Mat4::from_translation(Vec3::X), 8);
         let b = quad(v0, Mat4::from_translation(Vec3::Y), 0);
         assert_eq!(effects(&[a], std::slice::from_ref(&b), 0.5)[0], b);
+    }
+
+    /// A sprite whose depth matrix has every axis along one line keeps its depth corners between their two places.
+    #[test]
+    fn flat_depth_matrices_move_between_steps() {
+        let line = |y: f32| {
+            Mat4::from_cols_array(&[
+                -1.167_233_5,
+                -0.087_897_666,
+                0.374_141_78,
+                0.0,
+                0.692_335_7,
+                0.052_135_833,
+                -0.221_919_36,
+                0.0,
+                0.144_592_61,
+                0.010_888_441,
+                -0.046_347_316,
+                0.0,
+                120.0,
+                y,
+                457.0,
+                1.0,
+            ])
+        };
+        let corners = Mat4::from_cols_array(&[
+            -1.0, -1.0, 0.0, 1.0, 1.0, -1.0, 0.0, 1.0, -1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0,
+        ]);
+        let at = |y: f32, age: u32| {
+            let drawn = Mat4::from_translation(Vec3::new(120.0, y, 457.0)) * Mat4::from_rotation_z(0.3);
+            let mut m = quad(Mat4::IDENTITY, drawn, age);
+            m.segments[0].z_quads = vec![aerugo_sim::ppp::vfx::ZQuad {
+                first: 0,
+                drawn: (drawn * corners).to_cols_array(),
+                work: (line(y) * corners).to_cols_array(),
+                fade: None,
+            }];
+            let Motion::Parts(parts) = &mut m.motion else { unreachable!() };
+            parts[0].work = Some(line(y).to_cols_array());
+            m
+        };
+        let out = &effects(&[at(-58.0, 1)], &[at(-57.0, 2)], 0.5)[0];
+        let work = Mat4::from_cols_array(&out.segments[0].z_quads[0].work);
+        assert!(work.abs_diff_eq(line(-57.5) * corners, 1e-3), "{work:?}");
     }
 }
