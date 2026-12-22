@@ -642,6 +642,10 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
+        if matches!(shape, Shape::Ego(_)) {
+            // The engine's target lists, which an Ego file's EgoTgts keeps the address of.
+            space.regions.push(super::Region { base: super::ego::TARGET_LISTS, bytes: vec![0; 0x20 * 0x20] });
+        }
         use super::event_effects_route::RouteEvent;
         let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
         if matches!(shape, Shape::BitParts | Shape::Scan | Shape::EventEffect(_)) || simple_route {

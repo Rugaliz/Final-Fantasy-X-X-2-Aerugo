@@ -108,11 +108,23 @@ impl Space {
         })
     }
 
+    /// An access outside every region: counted, the first of an effect's named in the log.
+    #[cold]
+    fn fault(&self, at: u32) {
+        let n = self.faults.get();
+        self.faults.set(n + 1);
+        if n == 0 {
+            log::error!(
+                "GAP: an effect reads or writes {at:#x}, outside its memory (its first; more are only counted)"
+            );
+        }
+    }
+
     pub fn u8(&self, at: u32) -> u8 {
         match self.find(at, 1) {
             Some((i, o)) => self.regions[i].bytes[o],
             None => {
-                self.faults.set(self.faults.get() + 1);
+                self.fault(at);
                 0
             }
         }
@@ -125,7 +137,7 @@ impl Space {
                 u16::from_le_bytes([b[o], b[o + 1]])
             }
             None => {
-                self.faults.set(self.faults.get() + 1);
+                self.fault(at);
                 0
             }
         }
@@ -138,7 +150,7 @@ impl Space {
                 u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
             }
             None => {
-                self.faults.set(self.faults.get() + 1);
+                self.fault(at);
                 0
             }
         }
@@ -151,21 +163,21 @@ impl Space {
     pub fn set_u8(&mut self, at: u32, v: u8) {
         match self.find(at, 1) {
             Some((i, o)) => self.regions[i].bytes[o] = v,
-            None => self.faults.set(self.faults.get() + 1),
+            None => self.fault(at),
         }
     }
 
     pub fn set_u16(&mut self, at: u32, v: u16) {
         match self.find(at, 2) {
             Some((i, o)) => self.regions[i].bytes[o..o + 2].copy_from_slice(&v.to_le_bytes()),
-            None => self.faults.set(self.faults.get() + 1),
+            None => self.fault(at),
         }
     }
 
     pub fn set_u32(&mut self, at: u32, v: u32) {
         match self.find(at, 4) {
             Some((i, o)) => self.regions[i].bytes[o..o + 4].copy_from_slice(&v.to_le_bytes()),
-            None => self.faults.set(self.faults.get() + 1),
+            None => self.fault(at),
         }
     }
 

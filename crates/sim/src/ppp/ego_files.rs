@@ -835,8 +835,8 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if let Some(v) = burst_j_values(m) {
             return job_burst_h(c, v, false, task, data);
         }
-        if let Some((v, motion)) = hits_values(m) {
-            return job_hits(c, v, motion, task, data);
+        if let Some(v) = hits_values(m) {
+            return job_hits(c, v, task, data);
         }
         if m == 144 {
             return job_0144(c, task, data);
@@ -857,11 +857,12 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             return job_0333(c, task, data);
         }
     }
-    if let Some((v, _)) = hits_values(m)
+    if let Some(v) = hits_values(m)
         && job == v.sub_job
     {
         return match v.spawn_kind {
             1 => hit_burst_end(c, task, data),
+            4 | 7 => hit_burst_bolt_run(c, v, task, data),
             _ => hit_burst_end_late(c, task, data, f32::from_bits(v.late)),
         };
     }
@@ -3065,16 +3066,20 @@ fn job_burst_h(c: &mut Ctx, v: JobBurstH, ground: bool, task: u32, o: u32) {
     }
 }
 
-/// 100064a0 in 0399 (100062b0 in 0333): whether the target is kept up (its kind 0x1071 0x1081 0x1083
-/// 0x1088–0x108a 0x108c, or a height mode (0x858)); the place its option point 0x11, a target on the ground's
+/// Whether the target is kept up (its kind 0x1071 0x1081 0x1083 0x1088–0x108a 0x108c, or a height mode (0x858)).
+fn kept_up(c: &Ctx, slot: u8) -> bool {
+    c.h.api.as_deref().is_some_and(|x| {
+        matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
+            || x.height_mode(slot) != 0
+    })
+}
+
+/// 100064a0 in 0399 (100062b0 in 0333): whether the target is kept up ([`kept_up`]); the place its option point 0x11, a target on the ground's
 /// lowered to its ground 0.2 up.
 fn raised_place(c: &mut Ctx, chr: u32, place: u32) -> bool {
     let slot = c.u32(chr + 0x50) as u8;
     let h = c.u32(chr + 0x54);
-    let raised = c.h.api.as_deref().is_some_and(|x| {
-        matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
-            || x.height_mode(slot) != 0
-    });
+    let raised = kept_up(c, slot);
     let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
     c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
     if !raised {
@@ -3134,6 +3139,11 @@ pub struct JobHits {
     pub spawner: u32,
     /// The colour ramp's target (bits).
     pub dim: u32,
+    /// The frames from a hit to the next and from the last one to the colours back; the attacker's motion after
+    /// the last hit (0 for none: the job ends at once instead of with the motion).
+    pub wait: u32,
+    pub end: u32,
+    pub motion: u32,
     pub sub_job: u32,
     /// The spawner's kind (by its shape; 0 unknown) and the burst slots' geometry in the task object (the first
     /// slot, the stride, the free marker's offset in a slot).
@@ -3147,25 +3157,20 @@ pub struct JobHits {
     pub late: u32,
 }
 
-/// The spawner kinds ported.
-fn spawn_kind_ported(kind: u32) -> bool {
-    matches!(kind, 1..=3 | 5 | 6 | 8)
-}
-
-/// The hit-shaped files' values (0620's shape; 0412's: the attacker's motion 0x6a after the last hit, the end
-/// once it is over), those whose spawner is ported.
-pub fn hits_values(magic: u32) -> Option<(JobHits, bool)> {
-    let a = super::ego_layouts::JOBS_HITS.iter().find(|j| j.0 == magic).map(|j| (j.1, false));
-    let b = super::ego_layouts::JOBS_HITS2.iter().find(|j| j.0 == magic).map(|j| (j.1, true));
-    a.or(b).filter(|(v, _)| spawn_kind_ported(v.spawn_kind))
+/// The hit-shaped files' values (0620's shape; 0412's: a motion of the attacker's after the last hit, the end once
+/// it is over).
+pub fn hits_values(magic: u32) -> Option<JobHits> {
+    let (a, b) = (super::ego_layouts::JOBS_HITS, super::ego_layouts::JOBS_HITS2);
+    a.iter().chain(b).find(|j| j.0 == magic).map(|j| j.1)
 }
 
 /// The hit job (10006d80 in 0620): the targets and a colour ramp to `dim` (0.1 a frame); each target's hits
-/// (0x48c's count) weight a random choice of target, and every 20 frames one hit's burst starts in one of five
-/// burst slots (the task object +0x70 + k·0x310, k the hits left mod 5) when it is free; after the last, 40
+/// (0x48c's count) weight a random choice of target, and every `wait` frames one hit's burst starts in one of five
+/// burst slots (the task object +0x70 + k·the stride, k the hits left mod 5) when it is free; after the last, `end`
 /// frames later the colours back (0.05 a frame, to 1) and the task ends. Its object: +0x18 the state, +0x1c..
 /// the weights, +0x3c the wait, +0x40 the frames, +0x44 the hits left, +0x48.. each target's.
-fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
+fn job_hits(c: &mut Ctx, v: JobHits, task: u32, o: u32) {
+    let motion = v.motion != 0;
     let f = c.eg.layout.file;
     let end = |c: &mut Ctx| {
         let n = c.u32(o + 0x40).wrapping_add(1);
@@ -3238,6 +3243,7 @@ fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
             match v.spawn_kind {
                 1 | 3 | 8 => hit_burst_a(c, v, slot, chr, scale),
                 2 | 5 | 6 => hit_burst_b(c, v, slot, chr, scale),
+                4 | 7 => hit_burst_bolt(c, v, slot, chr, scale),
                 _ => c.gap("a hit burst's spawner of this kind"),
             }
             let left = c.u32(o + 0x44).wrapping_sub(1);
@@ -3246,7 +3252,7 @@ fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
                 if motion {
                     let attacker = c.u32(f.attacker) as u8;
                     if let Some(api) = c.h.api.as_deref_mut() {
-                        api.effect_motion(attacker, 0x6a);
+                        api.effect_motion(attacker, v.motion);
                     }
                 }
                 c.set_u32(o + 0x18, 12);
@@ -3255,12 +3261,12 @@ fn job_hits(c: &mut Ctx, v: JobHits, motion: bool, task: u32, o: u32) {
             }
             let at = o + 0x48 + 4 * pick as u32;
             c.set_u32(at, c.u32(at).wrapping_sub(1));
-            c.set_u32(o + 0x3c, 0x14);
+            c.set_u32(o + 0x3c, v.wait);
             weights(c);
             end(c);
         }
         12 => {
-            if (c.u32(o + 0x40) as i32) >= 0x28 {
+            if (c.u32(o + 0x40) as i32) >= v.end as i32 {
                 for k in 0..3 {
                     c.set_f32(v.colour + 0x2c + 4 * k, 1.0);
                 }
@@ -3418,6 +3424,99 @@ fn hit_burst_end_late(c: &mut Ctx, task: u32, s: u32, late: f32) {
             }
             c.item_remove(task);
             c.set_u32(s + 0x2d0, 0xff);
+        }
+        _ => {}
+    }
+}
+
+/// A lightning hit's burst (spawner kinds 4 and 7: 10006cd0 in 0682 and 0439, 10006c30 in 0683): its task, its place at
+/// the target's option point 0x11, its scale, its matrix, the bolt's part and sound 0. A target kept up (kind 7:
+/// every one) has the place's height shaken by ±10, the size k · 1.2 · 0.9 and part 2; one on the ground its ground
+/// 0.2 up, the size k · 0.3 · 0.8 and part 1. The place is then shaken in x and z by ±10. Slot: +0x20 the bolt's part, +0x120
+/// the flash's, +0x220 and +0x24c their places, +0x278 and +0x2a4 their scales, +0x2d0 and +0x41c their matrices,
+/// +0x568 the time, +0x56c k, +0x574 the state (0xff free), +0x578 the character node, +0x57c the sound.
+fn hit_burst_bolt(c: &mut Ctx, v: JobHits, s: u32, chr: u32, k: f32) {
+    let f = c.eg.layout.file;
+    c.set_u32(s + 8, s);
+    c.set_u32(s + 4, s);
+    c.task_add(s, v.sub_job, s);
+    let place = s + 0x220;
+    c.node_init(place, Class::Vec, f.roots[0]);
+    let scale = s + 0x278;
+    c.vec_init(scale, Class::Vec, f.roots[0], [1.0; 4]);
+    let m = s + 0x2d0;
+    c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+    let raised = if v.spawn_kind == 7 {
+        let h = c.u32(chr + 0x54);
+        let p = c.h.api.as_deref().map_or([0.0; 4], |x| x.chr_point(h, 0x11));
+        c.set_vec(place + 0x1c, [p[0], p[1], p[2], 1.0]);
+        true
+    } else {
+        raised_place(c, chr, place)
+    };
+    let shake = |c: &mut Ctx, at: u32| {
+        let v = ((random_unit(c) - 0.99) * 20.0 - 10.0) + c.f32(at);
+        c.set_f32(at, v);
+    };
+    let (size, part) = if raised {
+        shake(c, place + 0x20);
+        (k * 1.2 * 0.9, 2)
+    } else {
+        (k * 0.3 * 0.8, 1)
+    };
+    c.set_f32(scale + 0x28, size);
+    let group = c.eg.group;
+    c.part_init(s + 0x20, f.roots[1], m, group, f.env, part);
+    let se = s + 0x57c;
+    c.se_init(se, f.roots[0], f.parts_mat, place, f.oef2, 0);
+    let fl = c.u32(se + 0x2c) | 1;
+    c.set_u32(se + 0x2c, fl);
+    c.set_u32(se + 0x30, 0);
+    shake(c, place + 0x1c);
+    shake(c, place + 0x24);
+    c.set_u32(s + 0x578, chr);
+    c.set_u32(s + 0x568, 0);
+    c.set_u32(s + 0x570, 0);
+    c.set_u32(s + 0x574, 0);
+    c.set_f32(s + 0x56c, k);
+}
+
+/// A lightning burst's task (10006a90 in 0682 and 0439, 10006a20 in 0683): `late` s on, the flash (part 0, its size
+/// k · 0.3 · 0.8) under the bolt's place, 20 down for a target kept up (kind 7: every one) and 4 for one on the
+/// ground, and the target's hits (0x3bc(attacker, its slot, 0x20)); once both parts are done its nodes out of the
+/// tree, its task gone and the slot free.
+fn hit_burst_bolt_run(c: &mut Ctx, v: JobHits, task: u32, s: u32) {
+    let f = c.eg.layout.file;
+    let t = c.f32(s + 0x568) + 0.033_333_335;
+    c.set_f32(s + 0x568, t);
+    match c.u32(s + 0x574) {
+        0 if f32::from_bits(v.late) <= t => {
+            let place = s + 0x24c;
+            c.node_init(place, Class::Vec, f.roots[0]);
+            let at = c.vec(s + 0x220 + 0x1c);
+            c.set_vec(place + 0x1c, at);
+            let chr = c.u32(s + 0x578);
+            let down = if v.spawn_kind == 7 || kept_up(c, c.u32(chr + 0x50) as u8) { 20.0 } else { 4.0 };
+            c.set_f32(place + 0x20, at[1] + down);
+            let scale = s + 0x2a4;
+            let size = c.f32(s + 0x56c) * 0.3 * 0.8;
+            c.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, size]);
+            let m = s + 0x41c;
+            c.std_mat_init(m, f.roots[0], f.parts_mat, place, f.parts_angles, scale);
+            let group = c.eg.group;
+            c.part_init(s + 0x120, f.roots[1], m, group, f.env, 0);
+            let (attacker, slot) = (c.u32(f.attacker) as u8, c.u32(chr + 0x50) as i32);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_damage_all(attacker, slot, 0x20);
+            }
+            c.set_u32(s + 0x574, 1);
+        }
+        1 if c.u8(s + 0x108) & 4 != 0 && c.u8(s + 0x208) & 4 != 0 => {
+            for n in [0x220, 0x278, 0x2d0, 0x24c, 0x2a4, 0x41c, 0x57c] {
+                c.unlink(s + n);
+            }
+            c.item_remove(task);
+            c.set_u32(s + 0x574, 0xff);
         }
         _ => {}
     }
@@ -4685,6 +4784,35 @@ mod tests {
 
     /// The elemental items' and spells' files load with every program they name, hold the part records their parts
     /// take, and their sounds.
+    /// The files with an EgoTgts keep the engine's target list in their memory, and a lightning burst's parts exist.
+    #[test]
+    fn the_hit_files_hold_their_targets() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        for magic in [412, 414, 425, 439, 441, 620, 621, 676, 677, 678, 679, 682, 683, 684, 685] {
+            let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+            let mut e = Effect::load(magic, &dll).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+            let list = super::super::ego::TARGET_LISTS;
+            e.space.set_u8(list + 0x1f * 0x20 + 0x1f, 0x14);
+            assert_eq!((e.space.u8(list + 0x1f * 0x20 + 0x1f), e.space.faults.get()), (0x14, 0), "{magic}");
+            let v = hits_values(magic).unwrap();
+            let f = super::super::ego_layouts::EGO_GLOBALS.iter().find(|g| g.0 == magic).unwrap().1.unwrap();
+            relocate::oef2_set(&mut e.space, f.oef2);
+            let group = relocate::oef2_get(&e.space, f.oef2, 8, f.group);
+            relocate::bind(&mut e.space, group, f.table);
+            let records = e.space.u32(group + 0x10);
+            let parts = match v.spawn_kind {
+                1 | 2 | 5 | 6 => 0..1,
+                3 | 8 => 1..2,
+                _ => 0..3,
+            };
+            for k in parts {
+                assert_ne!(e.space.u32(records + 4 * k), 0, "{magic}: part record {k}");
+            }
+        }
+    }
+
     #[test]
     fn the_elemental_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
