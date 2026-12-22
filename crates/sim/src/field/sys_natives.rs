@@ -956,9 +956,19 @@ pub(super) fn hold_body(g: &mut FieldState, w: usize, k: usize, model: u16, moun
         a.parts_hidden[1] = true;
     }
     let parent_tag = chr_of(g, w).map_or(-1, |p| p.i32(0x190));
+    // chr_attach (832630): the mount is a key of the body's option points, which give the element and the offset.
+    let (element, offset) = g
+        .model_optpos
+        .get(&bind_id)
+        .and_then(Option::as_ref)
+        .and_then(|o| o.element(mount as u32))
+        .map_or((0, [0.0, 0.0, 0.0, 1.0]), |(e, off, _)| (e, off));
     ch.set_u32(crate::chr::PARENT, w as u32 + 1);
     ch.set_i32(0x1b8, parent_tag);
-    ch.set_i32(0x1a0, mount);
+    ch.set_i32(0x1a0, element);
+    for (at, v) in (0x1a4..).step_by(4).zip(offset) {
+        ch.set_f32(at, v);
+    }
     ch.set_u8(crate::chr::HEIGHT_MODE, 0);
     // The body off the walk mesh (bit 0x80), ground normal (0, −1, 0), no walk-mesh shade.
     ch.set_f32(0x7c, 0.0);
