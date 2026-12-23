@@ -115,11 +115,12 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
 /// actor back to its battle facing first; rows read by re/tools/et_layout_of.py (OEF2 the immediate the start
 /// stores, the program table the bind hook's array's first entry). (magic, OEF2, overlay table, program table,
 /// the end turns the actor back.) Valefor's entrance (148), her Energy Blast (151; 604 the same file again: the
-/// OEF2 is byte for byte its own) and an aeon falling (279: its own opcode 7 = 0xb80 opp_dbg_draw_line still a
+/// OEF2 is byte for byte its own), Ifrit falling (161) and an aeon falling (279: its own opcode 7 = 0xb80 opp_dbg_draw_line still a
 /// GAP).
 pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[
     (148, 0x10004680, 0x10100a70, 0x10100af0, true),
     (151, 0x10004e70, 0x100b46b0, 0x100b4730, false),
+    (161, 0x10004800, 0x10071740, 0x100717c0, false),
     (279, 0x10004990, 0x10071580, 0x10071600, false),
     (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
 ];
