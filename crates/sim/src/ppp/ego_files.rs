@@ -794,6 +794,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {
+            m0178::JOB if kimahris(c) => return job_0420(c, task),
             m0178::JOB => return job_0178(c, task),
             m0178::THROWN_JOB => return job_thrown_0178(c, task, data),
             _ => {}
@@ -3833,7 +3834,27 @@ fn hit_burst_four_run(c: &mut Ctx, task: u32, s: u32) {
     }
 }
 
-// 0178: the attacker throws a model at the first target.
+// 0178: the attacker throws a model at the first target. 0420: Kimahri does, from a shot of three motions.
+
+/// 0420's globals: its data and working memory its own, the rest laid out as 0178's (nothing in its data points there).
+pub fn seed_cannon_file(own: super::ego::EgoFile, of_178: super::ego::EgoFile) -> super::ego::EgoFile {
+    let super::ego::EgoFile { oef2, table, env, heap, heap_size, held, state, .. } = own;
+    super::ego::EgoFile { oef2, table, env, heap, heap_size, held, state, ..of_178 }
+}
+
+/// Whether the file is 0420.
+fn kimahris(c: &Ctx) -> bool {
+    c.eg.layout.magic == 420
+}
+
+/// The file's pad shake on or off.
+fn throw_vibration(c: &mut Ctx, n: u32) {
+    let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
+    let bytes = super::sdk::vibration_bytes(&c.e.space, table, 0);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.vibration(7, n, bytes);
+    }
+}
 
 mod m0178 {
     /// The attacker's and the first target's character nodes.
@@ -3855,23 +3876,24 @@ mod m0178 {
     pub const TASK: u32 = 0x102e_f1e0;
     pub const JOB: u32 = 0x1000_7020;
     pub const TIME: u32 = 0x102e_f964;
-    /// The hand: its place (the attacker's matrix by (0, −7.5, −10)), scale, matrix and part.
-    pub const HAND: u32 = 0x1006_e830;
-    pub const HAND_SCALE: u32 = 0x1006_e85c;
-    pub const HAND_MAT: u32 = 0x1006_e888;
-    pub const HAND_PART: u32 = 0x1006_e730;
+    /// The hand: its place (the attacker's matrix by (0, −7.5, −10)), scale, matrix and part. (From here to the speed 0x280000
+    /// up from 0178's own, over the buffer nothing uses, clear of 0420's data.)
+    pub const HAND: u32 = 0x102e_e830;
+    pub const HAND_SCALE: u32 = 0x102e_e85c;
+    pub const HAND_MAT: u32 = 0x102e_e888;
+    pub const HAND_PART: u32 = 0x102e_e730;
     /// The thrown model: its place, scale, angles (and their spin), matrix, its aim, the throw, the launch speed
     /// kept, the model node, its task and job.
-    pub const THROWN_PLACE: u32 = 0x1006_ea14;
-    pub const THROWN_SCALE: u32 = 0x1006_ea40;
-    pub const THROWN_ANGLES: u32 = 0x1006_ea6c;
-    pub const THROWN_SPIN: u32 = 0x1006_ea98;
-    pub const THROWN_MAT: u32 = 0x1006_eac4;
-    pub const AIM: u32 = 0x1006_ec58;
-    pub const THROW: u32 = 0x1006_ec10;
-    pub const SPEED: u32 = 0x1006_ef18;
-    pub const MODEL: u32 = 0x1006_e9ec;
-    pub const THROWN_TASK: u32 = 0x1006_e9d4;
+    pub const THROWN_PLACE: u32 = 0x102e_ea14;
+    pub const THROWN_SCALE: u32 = 0x102e_ea40;
+    pub const THROWN_ANGLES: u32 = 0x102e_ea6c;
+    pub const THROWN_SPIN: u32 = 0x102e_ea98;
+    pub const THROWN_MAT: u32 = 0x102e_eac4;
+    pub const AIM: u32 = 0x102e_ec58;
+    pub const THROW: u32 = 0x102e_ec10;
+    pub const SPEED: u32 = 0x102e_ef18;
+    pub const MODEL: u32 = 0x102e_e9ec;
+    pub const THROWN_TASK: u32 = 0x102e_e9d4;
     pub const THROWN_JOB: u32 = 0x1000_66e0;
     /// The thrown task's fields, from the hand part (its data): the time, the state, the landing place,
     /// angles, matrix and part.
@@ -3962,7 +3984,8 @@ pub fn throw_start(c: &mut Ctx, id: u32) {
             api.set_chr_facing(handle, angle);
         }
     }
-    c.vec_init(LANDING_SCALE, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, f32::from_bits(0x3f4c_cccd)]);
+    let landing = if kimahris(c) { 2.0 } else { f32::from_bits(0x3f4c_cccd) };
+    c.vec_init(LANDING_SCALE, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, landing]);
     c.file_init();
     c.task_add(TASK, JOB, 0);
     c.set_u32(f.id + 4, 0);
@@ -4039,24 +4062,77 @@ fn job_0178(c: &mut Ctx, task: u32) {
     }
 }
 
+/// 0420's task (10007040): the attacker's motions 0xb8, 0xb9 with the throw once that is over, 0xba 0.8 s after the
+/// first began, and the end.
+fn job_0420(c: &mut Ctx, task: u32) {
+    use m0178::*;
+    let f = c.eg.layout.file;
+    let attacker = c.u32(f.attacker) as u8;
+    let state = f.id + 4;
+    let over = c.h.api.as_deref().map_or(0, |x| x.motion_check(attacker)) != 0;
+    let play = |c: &mut Ctx, motion: u32| {
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.effect_motion(attacker, motion);
+        }
+    };
+    match c.u32(state) {
+        0 | 1 => {
+            play(c, 0xb8);
+            c.set_f32(TIME, 0.0);
+            c.set_u32(state, 2);
+        }
+        2 if over => {
+            play(c, 0xb9);
+            throw_0178(c);
+            c.set_u32(state, 3);
+        }
+        3 if 0.8 <= c.f32(TIME) => {
+            play(c, 0xba);
+            c.set_u32(state, 4);
+        }
+        4 if over => {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.end_motion(attacker, 0);
+            }
+            c.item_remove(task);
+        }
+        _ => {}
+    }
+    let t = c.f32(TIME) + 0.033_333_335;
+    c.set_f32(TIME, t);
+}
+
 /// 0178's throw (100069a0): the hand (the attacker's matrix by (0, −7.5, −10)) with its part (record 1, scale
 /// 0.6); the thrown model from there (scale 0.002, spun 0x2000 / 0x1000 a frame) on a throw to the target's
 /// option point (gravity 0.63, longer than 3 frames, ground the target's, bounces halved) drawn as the file's
-/// model 0 (colour 0x80808080), its task; the throw's sounds 0 (at the target) and 2 (at the hand).
+/// model 0 (colour 0x80808080), its task; the throw's sounds 0 (at the target) and 2 (at the hand). (0420: from element 0xb
+/// of the attacker, the model at 0.0015, and the pad shaken.)
 fn throw_0178(c: &mut Ctx) {
     use m0178::*;
     let f = c.eg.layout.file;
     let root = f.roots[0];
     c.node_init(HAND, Class::Vec, root);
-    let at = crate::chr::elements::apply4(&c.mat(ATTACKER_MAT + 0x9c), [0.0, -7.5, -10.0, 1.0]);
+    let kimahris = kimahris(c);
+    let at = if kimahris {
+        let body = c.u32(ATTACKER + 0x54);
+        let place = c.h.api.as_deref().and_then(|x| x.element_place(body, 0xb));
+        let Some(p) = place else { return c.gap("0x3b4: the shooter's element place") };
+        [p[0], p[1], p[2], 1.0]
+    } else {
+        crate::chr::elements::apply4(&c.mat(ATTACKER_MAT + 0x9c), [0.0, -7.5, -10.0, 1.0])
+    };
     c.set_vec(HAND + 0x1c, at);
     c.vec_init(HAND_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3f19_999a)]);
     c.std_mat_init(HAND_MAT, root, f.parts_mat, HAND, ATTACKER_ANGLES, HAND_SCALE);
     let (group, env) = (c.eg.group, f.env);
     c.part_init(HAND_PART, f.roots[1], HAND_MAT, group, env, 1);
+    if kimahris {
+        throw_vibration(c, 0);
+    }
+    let size = f32::from_bits(if kimahris { 0x3ac4_9ba6 } else { 0x3b03_126f });
     c.node_init(THROWN_PLACE, Class::Vec, root);
     c.set_vec(THROWN_PLACE + 0x1c, at);
-    c.vec_init(THROWN_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3b03_126f)]);
+    c.vec_init(THROWN_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, size]);
     c.node_init(THROWN_ANGLES, Class::IVec, root);
     c.set_u32(THROWN_ANGLES + 0x1c, 0);
     c.set_u32(THROWN_ANGLES + 0x24, 0);
@@ -4132,6 +4208,9 @@ fn job_thrown_0178(c: &mut Ctx, task: u32, o: u32) {
     c.std_mat_init(mat, root, f.parts_mat, place, angles, LANDING_SCALE);
     let (group, env) = (c.eg.group, f.env);
     c.part_init(o + LANDING_PART, f.roots[1], mat, group, env, 0);
+    if kimahris(c) {
+        throw_vibration(c, 1);
+    }
     let k = f32::from_bits(0xbe4c_cccd);
     for at in [0x1c, 0x24] {
         let v = c.f32(THROW + at) * k;

@@ -244,6 +244,10 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
         603 => super::energy_ray::SHORT_FILE,
+        420 => {
+            let row = |m| super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == m)?.1;
+            super::ego_files::seed_cannon_file(row(420)?, row(178)?)
+        }
         493 => super::ego_files::fire_fury_file(
             super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
         ),
@@ -258,7 +262,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         150 | 603 => Dll::EnergyRay,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
-        178 => Dll::Throw,
+        178 | 420 => Dll::Throw,
         m if super::ego_files::is_element(m) => Dll::Element,
         // A task file whose job is ported.
         _ if file.task != 0
