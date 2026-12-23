@@ -67,13 +67,13 @@ pub fn start(c: &mut Ctx, id: u32) {
     log::trace!("Ultima: 0x8fc sets the ET machine's flag [11a006e] bit 1 (nothing ported reads it)");
 }
 
-fn part(c: &mut Ctx, n: u32, matrix: u32, record: u32) {
+pub(super) fn part(c: &mut Ctx, n: u32, matrix: u32, record: u32) {
     let (root, group, env) = (c.eg.layout.file.roots[1], c.eg.group, c.eg.layout.file.env);
     c.part_init(n, root, matrix, group, env, record);
 }
 
 /// A sound of the file, started at once (`flags` past the start: 2 without a place).
-fn sound(c: &mut Ctx, n: u32, matrix: u32, place: u32, index: u32, flags: u32) {
+pub(super) fn sound(c: &mut Ctx, n: u32, matrix: u32, place: u32, index: u32, flags: u32) {
     let f = c.eg.layout.file;
     c.se_init(n, f.roots[0], matrix, place, f.oef2, index);
     let now = c.u32(n + 0x2c) | 1 | flags;
@@ -81,16 +81,70 @@ fn sound(c: &mut Ctx, n: u32, matrix: u32, place: u32, index: u32, flags: u32) {
     c.set_u32(n + 0x30, 0);
 }
 
-/// The slots faded away.
-fn away(c: &Ctx) -> Vec<u8> {
-    (0..u32::from(c.u16(TASK + task::AWAY_COUNT))).map(|k| c.u16(TASK + task::AWAY + 2 * k) as u8).collect()
+/// Everyone but the targets, faded away and back: the list of their slots (two bytes each) and how many.
+#[derive(Clone, Copy)]
+pub(super) struct Others {
+    pub list: u32,
+    pub count: u32,
 }
 
-/// The colours sent to `to`.
-fn colour_ends(c: &mut Ctx, to: f32) {
-    for at in COLOUR_ENDS {
-        c.set_f32(COLOURS + at, to);
+const OTHERS: Others = Others { list: TASK + task::AWAY, count: TASK + task::AWAY_COUNT };
+
+impl Others {
+    fn slots(self, c: &Ctx) -> Vec<u8> {
+        (0..u32::from(c.u16(self.count))).map(|k| c.u16(self.list + 2 * k) as u8).collect()
     }
+
+    /// Everyone in the battle but `targets` fades away over 15 frames.
+    pub fn fade(self, c: &mut Ctx, targets: u32) {
+        let count = c.u32(targets + 0x4dc);
+        let targets: Vec<u32> = (0..count).map(|i| c.u32(targets + 0x1c + i * 0x98 + 0x50)).collect();
+        let all = c.h.api.as_deref().map_or(Vec::new(), |x| x.battle_list(0x10));
+        let mut n = 0u16;
+        for slot in all.into_iter().filter(|&s| !targets.contains(&u32::from(s))) {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.shade(slot, 0, 0xf);
+            }
+            c.set_u16(self.list + 2 * u32::from(n), u16::from(slot));
+            n += 1;
+        }
+        c.set_u16(self.count, n);
+    }
+
+    /// Faded: not drawn any more.
+    pub fn hide(self, c: &mut Ctx) {
+        for slot in self.slots(c) {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_visible(slot, 2, 0);
+            }
+        }
+    }
+
+    /// Drawn again, back over 15 frames.
+    pub fn show(self, c: &mut Ctx) {
+        for slot in self.slots(c) {
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.set_visible(slot, 2, 1);
+                api.shade(slot, 1.0f32.to_bits() as i32, 0xf);
+            }
+        }
+    }
+}
+
+/// The scene's colours sent to black, `STEP` of the way a frame.
+pub(super) fn darken(c: &mut Ctx, colours: u32) {
+    for at in COLOUR_ENDS {
+        c.set_f32(colours + at, 0.0);
+    }
+    c.colour_ramp(colours, STEP);
+}
+
+/// The scene's colours back, their node gone then.
+pub(super) fn lighten(c: &mut Ctx, colours: u32) {
+    for at in COLOUR_ENDS {
+        c.set_f32(colours + at, 1.0);
+    }
+    c.colour_ramp_end(colours, STEP, 1.0);
 }
 
 /// 10006c30: the script.
@@ -116,9 +170,8 @@ pub fn job(c: &mut Ctx, item: u32, d: u32) {
                 None
             }
             41 if frames > 9 => {
-                colour_ends(c, 0.0);
-                c.colour_ramp(COLOURS, STEP);
-                others_fade(c);
+                darken(c, COLOURS);
+                OTHERS.fade(c, TARGETS);
                 next(c);
                 c.set_u32(d + task::APART, 1);
                 None
@@ -128,11 +181,7 @@ pub fn job(c: &mut Ctx, item: u32, d: u32) {
                     clears_depth(c, true);
                 }
                 (frames >= 0x28).then(|| {
-                    for slot in away(c) {
-                        if let Some(api) = c.h.api.as_deref_mut() {
-                            api.set_visible(slot, 2, 0);
-                        }
-                    }
+                    OTHERS.hide(c);
                     state::GATHER
                 })
             }
@@ -147,7 +196,9 @@ pub fn job(c: &mut Ctx, item: u32, d: u32) {
                     sound(c, n, OVER_MAT, f.parts_place, index, 0);
                 }
                 part(c, BURST_PART, OVER_MAT, 0);
-                flash_start(c, [255.0, 255.0, 255.0, 128.0], [0.0, 0.0, 0.0, 128.0], STEP);
+                flash_white(c, FLASH);
+                let ends = c.u16(FLASH + flash::ENDS) | 1;
+                c.set_u16(FLASH + flash::ENDS, ends);
                 next(c);
                 None
             }
@@ -163,18 +214,12 @@ pub fn job(c: &mut Ctx, item: u32, d: u32) {
                 None
             }
             51 if frames > 0xe => {
-                for slot in away(c) {
-                    if let Some(api) = c.h.api.as_deref_mut() {
-                        api.set_visible(slot, 2, 1);
-                        api.shade(slot, 1.0f32.to_bits() as i32, 0xf);
-                    }
-                }
+                OTHERS.show(c);
                 next(c);
                 None
             }
             52 => (frames >= 0xf).then(|| {
-                colour_ends(c, 1.0);
-                c.colour_ramp_end(COLOURS, STEP, 1.0);
+                lighten(c, COLOURS);
                 c.set_u32(d + task::APART, 0);
                 clears_depth(c, false);
                 state::END
@@ -197,7 +242,7 @@ pub fn job(c: &mut Ctx, item: u32, d: u32) {
     c.set_u32(d + task::FRAMES, frames.wrapping_add(1));
 }
 
-fn clears_depth(c: &mut Ctx, on: bool) {
+pub(super) fn clears_depth(c: &mut Ctx, on: bool) {
     if let Some(m) = c.h.et.as_deref_mut() {
         m.clears_depth = on;
     }
@@ -213,29 +258,19 @@ fn begin(c: &mut Ctx) {
     c.vec_init(MIDDLE, Class::Vec, f.roots[0], middle);
     sound(c, SOUND, f.parts_mat, MIDDLE, 0, 6);
     c.colour_init(COLOURS, f.roots[1]);
-    c.node_init(FLASH, Class::Flash, f.roots[1]);
-    for at in [flash::ALONG, flash::STEP] {
-        c.set_f32(FLASH + at, 0.0);
-    }
-    c.set_u32(FLASH + flash::COUNT, 0);
-    c.set_u16(FLASH + flash::ENDS, 0);
-    c.set_u16(FLASH + flash::BLEND, 0x48);
+    flash_init(c, FLASH);
 }
 
-/// Everyone in the battle but the targets fades away over 15 frames.
-fn others_fade(c: &mut Ctx) {
-    let count = c.u32(TARGETS + 0x4dc);
-    let targets: Vec<u32> = (0..count).map(|i| c.u32(TARGETS + 0x1c + i * 0x98 + 0x50)).collect();
-    let all = c.h.api.as_deref().map_or(Vec::new(), |x| x.battle_list(0x10));
-    let mut n = 0u16;
-    for slot in all.into_iter().filter(|&s| !targets.contains(&u32::from(s))) {
-        if let Some(api) = c.h.api.as_deref_mut() {
-            api.shade(slot, 0, 0xf);
-        }
-        c.set_u16(TASK + task::AWAY + 2 * u32::from(n), u16::from(slot));
-        n += 1;
+/// 10006a90: a flash, not on yet.
+pub(super) fn flash_init(c: &mut Ctx, n: u32) {
+    let root = c.eg.layout.file.roots[1];
+    c.node_init(n, Class::Flash, root);
+    for at in [flash::ALONG, flash::STEP] {
+        c.set_f32(n + at, 0.0);
     }
-    c.set_u16(TASK + task::AWAY_COUNT, n);
+    c.set_u32(n + flash::COUNT, 0);
+    c.set_u16(n + flash::ENDS, 0);
+    c.set_u16(n + flash::BLEND, 0x48);
 }
 
 /// The sphere gathers, 10 over the targets' middle.
@@ -267,19 +302,18 @@ mod flash {
     pub const BLEND: u32 = 0x5a;
 }
 
-/// 10006be0: the flash runs once, `step` of its way a frame, then goes.
-fn flash_start(c: &mut Ctx, from: [f32; 4], to: [f32; 4], step: f32) {
-    c.set_vec(FLASH + flash::NOW, from);
-    c.set_vec(FLASH + flash::TO, to);
-    c.set_vec(FLASH + flash::WAY, std::array::from_fn(|k| to[k] - from[k]));
-    let ends = c.u16(FLASH + flash::ENDS) | 1;
-    c.set_u16(FLASH + flash::ENDS, ends);
-    c.set_u32(FLASH + flash::COUNT, 1);
-    c.set_f32(FLASH + flash::STEP, step);
-    c.set_f32(FLASH + flash::ALONG, 0.0);
+/// 10006be0: the flash from white runs once, `STEP` of its way a frame.
+pub(super) fn flash_white(c: &mut Ctx, n: u32) {
+    let (from, to) = ([255.0, 255.0, 255.0, 128.0], [0.0, 0.0, 0.0, 128.0]);
+    c.set_vec(n + flash::NOW, from);
+    c.set_vec(n + flash::TO, to);
+    c.set_vec(n + flash::WAY, std::array::from_fn(|k| to[k] - from[k]));
+    c.set_u32(n + flash::COUNT, 1);
+    c.set_f32(n + flash::STEP, STEP);
+    c.set_f32(n + flash::ALONG, 0.0);
 }
 
-/// EgoFlash's run (100034c0).
+/// EgoFlash's run (100034c0). In 0445 it draws through 0x3f0, which does nothing in the remaster.
 pub fn flash_run(c: &mut Ctx, n: u32) {
     let count = c.u32(n + flash::COUNT);
     if count == 0 {
@@ -297,6 +331,7 @@ pub fn flash_run(c: &mut Ctx, n: u32) {
     let blend = super::programs::blend_state(c.u16(n + flash::BLEND) as u8);
     let shown = [now[0] / 255.0, now[1] / 255.0, now[2] / 255.0, now[3] * 0.007_812_5];
     match c.h.et.as_deref_mut() {
+        _ if c.e.magic == 445 => {}
         Some(m) => m.screen_fade(shown, blend),
         None => c.gap("0xe4c: a screen fade without the engine's ET machine"),
     }

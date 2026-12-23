@@ -113,7 +113,7 @@ pub enum Overdrive {
     Provoke,
     /// 0055 and 0067 ([`super::bribe`]).
     Bribe,
-    /// 0132 to 0135, Drain and Osmose ([`super::drain`]).
+    /// 0132 to 0135, Drain and Osmose, 0347 and 0491, their Furies ([`super::drain`]).
     Drain,
     /// 0018 and 0019 ([`super::spare_change`]).
     SpareChange,
@@ -1134,6 +1134,14 @@ pub fn layout(
             Overdrive::Drain,
             Layout { oef2: 0x1000_8510, table: 0x1000_70e0, work: 0x100a_8ca0, work_size: 0x4_0000 },
         ),
+        347 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_7ec0, table: 0x1000_70a0, work: 0x1009_5760, work_size: 0x4_0000 },
+        ),
+        491 => plain(
+            Overdrive::Drain,
+            Layout { oef2: 0x1000_7f40, table: 0x1000_70a0, work: 0x100a_8f40, work_size: 0x4_0000 },
+        ),
         304 => plain(
             Overdrive::IfritSummon,
             Layout { oef2: 0x1009_c7e0, table: 0x1000_b718, work: 0x1018_d160, work_size: 0x5_0000 },
@@ -1564,8 +1572,8 @@ pub struct OverdriveState {
     pub provoke: Option<Box<super::party_skills::Provoke>>,
     /// 0055 and 0067.
     pub bribe: Option<Box<super::bribe::Bribe>>,
-    /// Drain's and Osmose's streak.
-    pub drain: Option<Box<super::drain::Drain>>,
+    /// Drain's and Osmose's streaks.
+    pub drains: Vec<super::drain::Drain>,
     /// 0018 and 0019: the coins thrown.
     pub coins: Vec<super::spare_change::Coin>,
     /// The attacker's voice was started (or there is none).
@@ -1952,7 +1960,7 @@ impl OverdriveState {
             threaten: None,
             provoke: None,
             bribe: None,
-            drain: None,
+            drains: Vec::new(),
             coins: Vec::new(),
             voice_started: false,
             throw: None,

@@ -198,6 +198,11 @@ pub trait EffectApi: std::fmt::Debug {
         Default::default()
     }
     /// 0x48c MsGetDamageInfo(attacker, target): (hits, and the three sums).
+    /// 0x9a4: the slots a draining technique's hits come back from, in the order drawn when they were worked out.
+    fn drain_order(&self, attacker: u8) -> Vec<u8> {
+        outside_battle("drain_order");
+        Default::default()
+    }
     fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4] {
         outside_battle("damage_info");
         Default::default()

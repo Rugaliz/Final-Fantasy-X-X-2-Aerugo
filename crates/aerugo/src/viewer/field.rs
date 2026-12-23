@@ -3768,7 +3768,7 @@ impl BattleKeys {
 
 /// Buttons by step from `AERUGO_INPUT`, for runs with nobody at the keyboard: entries separated by `;`, each
 /// `<first step>-<last step>:<keys>` (keys: `U` `D` `L` `R` the stick, `E` confirm, `B` cancel, `T` Triangle,
-/// `^` / `V` the menus' up and down, `[` / `]` L1 / R1, `S` Start; a button is
+/// `^` / `V` / `<` / `>` the directional buttons, `[` / `]` L1 / R1, `S` Start; a button is
 /// pressed on the first step and held to the last), `auto=<n>` (confirm pressed every n steps, not on the
 /// title) or `title=<n>` / `title=<n>d` (once the title's choice has been up n steps: confirm, after a push
 /// down with `d` — New Game), `menu=<mode>@<step>` (the menu of that mode, hexadecimal, asked for once the
@@ -3936,11 +3936,13 @@ impl ScriptedInput {
                         out.held |= 0x40;
                         out.cancel |= now == *first;
                     }
-                    'T' | '^' | 'V' | '[' | ']' | 'S' => {
+                    'T' | '^' | 'V' | '<' | '>' | '[' | ']' | 'S' => {
                         let bit = match k {
                             'T' => 0x10,
                             'S' => 0x800,
                             '^' => 0x1000,
+                            '<' => 0x8000,
+                            '>' => 0x2000,
                             '[' => 4,
                             ']' => 8,
                             _ => 0x4000,

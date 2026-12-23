@@ -1,6 +1,7 @@
 //! Drain (0132 and 0133) and Osmose (0134 and 0135), with the items that cast them: a part on the target with its hits, a
 //! streak that comes over to the attacker along a wide bend with puffs about it, and there a burst of sprites and a part
 //! with the attacker's own hits (what it gains), both by how much that is. Decompile: work/decomp/magic0132 to 0135.
+//! Drain Fury (0347) and Osmose Fury (0491): the same for every hit, 25 frames apart.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
@@ -32,6 +33,8 @@ struct DrainFile {
     mp: bool,
     /// The puffs rise.
     rising: bool,
+    /// A Fury: a streak for every hit, the attacker's closing motions at this list, and a gain weighed in all.
+    fury: Option<u32>,
 }
 
 fn file(magic: u32) -> DrainFile {
@@ -44,10 +47,12 @@ fn file(magic: u32) -> DrainFile {
         streak: 8,
         mp: false,
         rising: false,
+        fury: None,
     };
     match magic {
         132 => base,
         133 => DrainFile { taken: 1, small: 0, more: 2, sounds: 0x1000_7568, rising: true, ..base },
+        347 => DrainFile { sounds: 0x1000_7528, fury: Some(0x1000_7540), ..base },
         134 => DrainFile {
             small: 1,
             more: 2,
@@ -55,6 +60,16 @@ fn file(magic: u32) -> DrainFile {
             sounds: 0x1000_7568,
             streak: 4,
             mp: true,
+            ..base
+        },
+        491 => DrainFile {
+            small: 1,
+            more: 2,
+            scale: 0x1000_628c,
+            sounds: 0x1000_75a0,
+            streak: 4,
+            mp: true,
+            fury: Some(0x1000_75b8),
             ..base
         },
         _ => DrainFile {
@@ -73,6 +88,8 @@ fn file(magic: u32) -> DrainFile {
 /// The streak on its way.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drain {
+    /// The target it comes from.
+    target: usize,
     /// The frames before the part on the target, then before the streak starts, then until it is there.
     wait: i32,
     start: i32,
@@ -114,15 +131,17 @@ impl Effect {
             return;
         }
         let list = self.space.u32(self.group + 0x18);
+        let f = file(self.magic);
         od.sprites = Some(SpritePool::with_size(SPRITES));
-        od.drain = Some(Box::new(Drain {
-            wait: 1,
+        let streak = |target: usize, wait: i32| Drain {
+            target,
+            wait,
             start: 0,
             left: FRAMES,
             points: [[0.0; 4]; 4],
             along: 0.0,
             trail: Trail {
-                shape: self.space.u32(list + 4 * file(self.magic).streak),
+                shape: self.space.u32(list + 4 * f.streak),
                 animating: true,
                 frame: -1,
                 frame_time: 0x200,
@@ -135,23 +154,40 @@ impl Effect {
                 head: 0,
                 count: TRAIL as i32,
             },
-        }));
-        t.frame.tasks.add(0, Job::Drain);
-        self.dim_scene(t, h, [0.5; 3], 0x36);
+        };
+        let mut back = 0x36;
+        if let Some(motions) = f.fury {
+            let order =
+                h.api.as_deref().map_or_else(Vec::new, |api| api.drain_order(t.frame.targets.attacker));
+            let mut wait = 1;
+            for slot in order {
+                let target = t.frame.targets.slots.iter().position(|&s| s == slot).unwrap_or(0);
+                od.drains.push(streak(target, wait));
+                t.frame.tasks.add(0, Job::Drain(od.drains.len() - 1));
+                wait += 0x19;
+            }
+            self.close_after(t, motions, wait - 0x19);
+            back = wait + 0x14;
+        } else {
+            od.drains.push(streak(0, 1));
+            t.frame.tasks.add(0, Job::Drain(0));
+        }
+        self.dim_scene(t, h, [0.5; 3], back);
         t.frame.tasks.add(1, Job::SpriteParams);
         t.frame.tasks.add(0, Job::Sprites);
         t.frame.tasks.add(2, Job::DrainEnd);
     }
 
     /// 10002210 (0133: 10004ac0, 0135: 10004bc0).
-    pub(super) fn drain_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+    pub(super) fn drain_step(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
-        let (Some(mut d), Some(mut pool)) = (od.drain.take(), od.sprites.take()) else {
+        let (Some(mut d), Some(mut pool)) = (od.drains.get(n).cloned(), od.sprites.take()) else {
             return TaskEnd::Free;
         };
-        let end = self.drain_frame(t, h, &mut d, &mut pool);
+        let first = SPRITES as u32 + n as u32 * TRAIL;
+        let end = self.drain_frame(t, h, &mut d, &mut pool, first);
         if let Some(od) = t.overdrive.as_mut() {
-            od.drain = Some(d);
+            od.drains[n] = d;
             od.sprites = Some(pool);
         }
         end
@@ -163,6 +199,7 @@ impl Effect {
         h: &mut Host,
         d: &mut Drain,
         pool: &mut SpritePool,
+        first: u32,
     ) -> TaskEnd {
         if d.wait > 0 {
             d.wait -= 1;
@@ -189,7 +226,7 @@ impl Effect {
             }
             self.drain_puffs(h, pool, at);
         }
-        self.draw_trail_back(&mut d.trail, WIDTH, SPRITES as u32, pool.param_flags, at, h);
+        self.draw_trail_back(&mut d.trail, WIDTH, first, pool.param_flags, at, h);
         TaskEnd::Keep
     }
 
@@ -197,19 +234,19 @@ impl Effect {
     /// there: out by up to 40 to a side and up to 20 down a third of the way, as far the other way at two thirds.
     fn drain_take(&mut self, t: &mut Toolkit, h: &mut Host, d: &mut Drain) {
         let f = file(self.magic);
-        let (target, attacker) = (t.frame.targets.handle(0), t.frame.targets.attacker_handle);
+        let (target, attacker) = (t.frame.targets.handle(d.target as i32), t.frame.targets.attacker_handle);
         let Some(api) = h.api.as_deref() else { return };
         let point = |handle: u32| {
             let p = api.chr_point(handle, 0x11);
             [p[0], p[1], p[2], 1.0]
         };
         let (from, to) = (point(target), point(attacker));
-        let (yaw, ground) = (turned(api.chr_facing(target)), api.chr_ground(target));
+        let (yaw, ground) = (turned(api.chr_facing(t.frame.targets.handle(0))), api.chr_ground(target));
         let scale = self.file_f32(f.scale);
         let mut p = self.start_sdk_part(h, f.taken, scale, 0x10, Some(Callback::TargetHits));
         p.offset = from;
         p.turn[1] = yaw;
-        p.value = u32::from(t.frame.targets.slots[0]);
+        p.value = u32::from(t.frame.targets.slots[d.target]);
         p.sounds = Some(self.file_sounds(&mut t.frame, f.sounds));
         t.frame.parts.push(p);
         t.frame.list_part(t.frame.parts.len() - 1);
@@ -266,7 +303,8 @@ impl Effect {
         let (attacker, handle) = (t.frame.targets.attacker, t.frame.targets.attacker_handle);
         let Some(api) = h.api.as_deref() else { return };
         let info = api.damage_info(attacker, attacker);
-        let strong = strength(info[if f.mp { 2 } else { 1 }], t.frame.targets.total_hits);
+        let hits = if f.fury.is_some() { 1 } else { t.frame.targets.total_hits };
+        let strong = strength(info[if f.mp { 2 } else { 1 }], hits);
         let p = api.chr_point(handle, 0x11);
         let at = [p[0], p[1], p[2], 1.0];
         let yaw = turned(api.chr_facing(handle));
@@ -307,14 +345,20 @@ impl Effect {
         let mut frame = std::mem::take(&mut t.frame);
         let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
         t.frame = frame;
+        let mut motions = std::mem::take(&mut t.motions);
+        let moved = file(self.magic).fury.is_none() || self.step_motion_list(t, &mut motions, h);
+        t.motions = motions;
         let Some(od) = t.overdrive.as_ref() else { return true };
-        let (Some(pool), Some(d)) = (od.sprites.as_ref(), od.drain.as_ref()) else { return true };
-        if !none || t.lights.last().is_some_and(|l| l.left > 0) || pool.live != 0 {
+        let Some(pool) = od.sprites.as_ref() else { return true };
+        if !none || !moved || t.lights.last().is_some_and(|l| l.left > 0) || pool.live != 0 {
             return false;
         }
         self.release_sprite_pool(pool);
-        for i in 0..TRAIL {
-            self.render.push(RenderCall::SpriteRelease { index: SPRITES as u32 + i, shape: d.trail.shape });
+        for (n, d) in od.drains.iter().enumerate() {
+            for i in 0..TRAIL {
+                let index = SPRITES as u32 + n as u32 * TRAIL + i;
+                self.render.push(RenderCall::SpriteRelease { index, shape: d.trail.shape });
+            }
         }
         true
     }
@@ -350,7 +394,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in 132..=135 {
+        for magic in [132, 133, 134, 135, 347, 491] {
             let bytes = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&bytes).unwrap();
             let e = Effect::load(magic, &dll).unwrap();

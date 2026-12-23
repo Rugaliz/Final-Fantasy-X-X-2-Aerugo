@@ -61,6 +61,9 @@ pub enum Kind {
     IceEach(Ice, i32, Option<u32>),
     /// Blizzard Fury (0494): a part for each hit, 15 frames apart, and the attacker's closing motions at this place.
     BlizzardEach(u32),
+    /// Demi Fury (0442) and Flare Fury (0444).
+    DemiEach,
+    FlareEach,
     /// An overdrive's timeline driver ([`super::overdrives`]).
     Overdrive,
 }
@@ -209,6 +212,15 @@ const BIO_101: Ice = Ice {
     ..BIO_100
 };
 
+/// 0492 (Bio Fury): 0100's part again for each hit, turned, that target green for a while.
+const BIO_492: Ice = Ice {
+    ground: &[IcePart { on_ground: true, ..ice_part(0, 0x1000_5230, 0x1e, None) }],
+    air: &[ice_part(1, 0x1000_5230, 0x1e, None)],
+    back: 0x14,
+    turned: true,
+    ..BIO_100
+};
+
 /// Which targets get a part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Whom {
@@ -237,6 +249,9 @@ pub enum Place {
     /// A monster's point 16; a character's place at the height 2 over its point 6; tilted back 15 degrees.
     Face,
 }
+
+/// The bodies high up (ids, −1 ended) of 0442 and 0444.
+const HIGH_BODIES: u32 = 0x1000_605c;
 
 /// The scene's light while the parts run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -337,8 +352,8 @@ pub enum Job {
     ProvokeEnd,
     /// Bribe ([`super::bribe`]): its frame, and the paid-off target's way out.
     Bribe,
-    /// Drain and Osmose ([`super::drain`]): the streak, the end.
-    Drain,
+    /// Drain and Osmose ([`super::drain`]): a streak (its index), the end.
+    Drain(usize),
     DrainEnd,
     WayOut,
     /// Spare Change ([`super::spare_change`]): the landed coins, the throw, a coin on its way (its index), the end.
@@ -679,6 +694,18 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         440 => (
             simple(Kind::IceEach(ICE_440, 0x2d, Some(0x1000_64c8)), 0x1000_5248, 0x1000_64b0),
             Layout { oef2: 0x1000_8480, table: 0x1000_6060, work: 0x100a_57a0, work_size: 0x4_0000 },
+        ),
+        442 => (
+            simple(Kind::DemiEach, 0x1000_5308, 0x1000_60b0),
+            Layout { oef2: 0x1000_86e0, table: 0x1000_60c8, work: 0x1009_8740, work_size: 0x4_0000 },
+        ),
+        444 => (
+            simple(Kind::FlareEach, 0x1000_52ac, 0x1000_60b0),
+            Layout { oef2: 0x1000_85d0, table: 0x1000_60c8, work: 0x100a_2600, work_size: 0x4_0000 },
+        ),
+        492 => (
+            simple(Kind::IceEach(BIO_492, 0x3c, Some(0x1000_64c8)), 0x1000_5230, 0x1000_60a0),
+            Layout { oef2: 0x1000_8480, table: 0x1000_60b8, work: 0x1005_8b40, work_size: 0x4_0000 },
         ),
         494 => (
             simple(Kind::BlizzardEach(0x1000_53d4), 0x1000_41e8, 0x1000_5098),
@@ -1090,6 +1117,8 @@ impl Effect {
                 Kind::Ice(ice) => self.ice_set_up(t, h, ice),
                 Kind::IceEach(ice, step, motions) => self.ice_each_set_up(t, h, ice, step, motions),
                 Kind::BlizzardEach(motions) => self.blizzard_each_set_up(t, h, motions),
+                Kind::DemiEach => self.demi_each_set_up(t, h),
+                Kind::FlareEach => self.flare_each_set_up(t, h),
                 Kind::Overdrive => self.overdrive_set_up(t, h),
             }
             t.set_up = true;
@@ -1121,7 +1150,11 @@ impl Effect {
                     let none =
                         e.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
                     t.frame = frame;
-                    if none && moved && !t.lights.iter().any(|l| l.left > 0) {
+                    if none
+                        && moved
+                        && !t.lights.iter().any(|l| l.left > 0)
+                        && t.flashes.last().is_none_or(|f| f.over)
+                    {
                         task.count = 3;
                         task.job = Job::Ending;
                     }
@@ -1159,7 +1192,7 @@ impl Effect {
                 Job::FollowSounds(n) => e.follow_sounds(t, h, n),
                 Job::TargetSounds(n) => e.target_sounds(t, h, n),
                 Job::Provoked => e.provoked_step(t, h),
-                Job::Drain => e.drain_step(t, h),
+                Job::Drain(n) => e.drain_step(t, h, n),
                 Job::DrainEnd => {
                     if e.drain_end(t, h) {
                         task.count = 3;
@@ -1861,6 +1894,11 @@ impl Effect {
                 p.value = u32::from(slot);
                 self.list_target_part(t, p, part.sounds);
             }
+            if let Some(to) = ice.tint {
+                let flash = super::party_skills::Flash::new(i as i32, to, [0x20, delay + 0xc, 0x10, 0x3a]);
+                t.flashes.push(flash);
+                t.frame.tasks.add(0, Job::Flash(t.flashes.len() - 1));
+            }
             delay += step;
         }
         self.dim_scene(t, h, ice.light, delay + ice.back);
@@ -1874,9 +1912,83 @@ impl Effect {
 
     /// The attacker's closing motions at `list` once the last part starts: its first entry waits those frames, or
     /// is left out when there are none.
-    fn close_after(&mut self, t: &mut Toolkit, list: u32, wait: i32) {
+    pub(super) fn close_after(&mut self, t: &mut Toolkit, list: u32, wait: i32) {
         self.space.set_u32(list + 4, wait as u32);
         t.motions = super::geneaux::motions(t, if wait > 0 { list } else { list + 8 });
+    }
+
+    /// 0442's 100027f0: Demi's two parts for every hit in all, 75 frames apart, each pair up to 10 off the targets'
+    /// middle; every hit of the frame's on the first part's frame 30; the scene brightened until the last is over.
+    fn demi_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(api) = h.api.as_deref() else { return };
+        let targets = &t.frame.targets;
+        let n = targets.slots.len();
+        let Some(&first) = targets.slots.first() else { return };
+        let mut amid = [0.0f32; 3];
+        for i in 0..n {
+            let p = api.chr_position(targets.handle(i as i32));
+            amid = std::array::from_fn(|c| amid[c] + p[c]);
+        }
+        let mut amid = amid.map(|v| v / n as f32);
+        let handle = targets.handle(0);
+        if listed(self, HIGH_BODIES, api.chr_id(first)) {
+            let p = api.chr_point(handle, 0x11);
+            amid = [p[0], p[1], p[2]];
+        } else {
+            amid[1] = api.chr_ground(handle) - 40.0;
+        }
+        let turn = super::overdrives::turned(api.chr_facing(targets.attacker_handle));
+        let mut at = amid;
+        let mut delay = 0;
+        for _ in 0..targets.total_hits.max(0) {
+            let size = self.reel_unit(h, 0.2) + 1.0;
+            let scale = self.file_f32(t.layout.scale) * size;
+            for (record, frame, hits) in [(0, 0x1e, Some(Callback::AllHits)), (1, 0, None)] {
+                let mut p = self.start_sdk_part(h, record, scale, frame, hits);
+                p.delay = delay;
+                p.offset = [at[0], at[1], at[2], 1.0];
+                p.turn[1] = turn;
+                self.list_target_part(t, p, record == 0);
+            }
+            let x = self.reel_random(h, 10.0);
+            let y = self.reel_unit(h, 10.0);
+            let z = self.reel_random(h, 10.0);
+            at = [amid[0] + x, amid[1] - y, amid[2] + z];
+            delay += 0x4b;
+        }
+        self.close_after(t, 0x1000_6730, delay - 0x4b);
+        self.dim_scene(t, h, [1.5; 3], delay + 5);
+        t.frame.tasks.add(0, Job::ClosingParts);
+    }
+
+    /// 0444's 10002a10: a flare for every hit, 35 frames apart, half over the ground under its target (over the option
+    /// point of some bodies high up), landing one hit of it; the scene reddened.
+    fn flare_each_set_up(&mut self, t: &mut Toolkit, h: &mut Host) {
+        if t.frame.targets.slots.is_empty() {
+            return;
+        }
+        let mut delay = 0;
+        for i in self.hits_shuffled(t, h) {
+            let size = self.reel_unit(h, 0.2) + 1.0;
+            let scale = self.file_f32(t.layout.scale) * size;
+            let (slot, handle) = (t.frame.targets.slots[i], t.frame.targets.handle(i as i32));
+            let Some(api) = h.api.as_deref() else { return };
+            let turn = super::overdrives::turned(api.chr_facing(t.frame.targets.attacker_handle));
+            let mut at = api.chr_point(handle, 0x11);
+            if !listed(self, HIGH_BODIES, api.chr_id(slot)) {
+                at[1] = api.chr_ground(handle);
+            }
+            let mut p = self.start_sdk_part(h, 0, scale, 0x1e, Some(Callback::TargetHits));
+            p.delay = delay;
+            p.offset = [at[0], at[1] - 0.5, at[2], 1.0];
+            p.turn[1] = turn;
+            p.value = u32::from(slot);
+            self.list_target_part(t, p, true);
+            delay += 0x23;
+        }
+        self.close_after(t, 0x1000_6618, delay - 0x23);
+        self.dim_scene(t, h, [0.45, 0.33, 0.33], delay + 0x1e);
+        t.frame.tasks.add(0, Job::ClosingParts);
     }
 
     /// 0494's 10002550.
@@ -2024,7 +2136,7 @@ mod tests {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
             10, 14, 32, 40, 46, 48, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
-            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 619, 675, 680, 681,
+            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 442, 444, 492, 494, 619, 675, 680, 681,
         ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();

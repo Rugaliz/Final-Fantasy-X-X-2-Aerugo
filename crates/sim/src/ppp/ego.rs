@@ -235,6 +235,8 @@ pub enum Dll {
     WaterPlunge,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
+    /// 0445 (see [`super::ultima_fury`]).
+    UltimaFury,
     /// 0106 (see [`super::ultima`]).
     Ultima,
 }
@@ -249,6 +251,10 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         106 => {
             let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
             super::ultima::file(row)
+        }
+        445 => {
+            let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
+            super::ultima_fury::file(row)
         }
         420 => {
             let row = |m| super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == m)?.1;
@@ -267,6 +273,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         374 => Dll::WaterPlunge,
         150 | 603 => Dll::EnergyRay,
         106 => Dll::Ultima,
+        445 => Dll::UltimaFury,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 | 420 => Dll::Throw,
@@ -2200,6 +2207,7 @@ impl Effect {
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
+            Dll::UltimaFury => super::ultima_fury::start(&mut c, id),
         }
     }
 
@@ -2217,9 +2225,13 @@ impl Effect {
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Element | Dll::Task | Dll::RisingSummon | Dll::Ultima => {
-                super::ego_files::ready(&mut c, 1)
-            }
+            Dll::Fire
+            | Dll::Strike
+            | Dll::Element
+            | Dll::Task
+            | Dll::RisingSummon
+            | Dll::Ultima
+            | Dll::UltimaFury => super::ego_files::ready(&mut c, 1),
             Dll::Throw => super::ego_files::throw_ready(&mut c),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_ready(&mut c),
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
@@ -2237,6 +2249,7 @@ impl Effect {
             | Dll::Throw
             | Dll::RisingSummon
             | Dll::Ultima
+            | Dll::UltimaFury
             | Dll::WaterPlunge => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
         }

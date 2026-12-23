@@ -813,6 +813,15 @@ pub fn target_random_list(
     out
 }
 
+/// 7b7280: the attacker's list [`target_random_list`] kept (+0xd80), as long as the last drain's.
+pub fn drain_order(b: &Battle, attacker: u8) -> Vec<u8> {
+    if usize::from(attacker) >= r::FULL_SLOTS {
+        return Vec::new();
+    }
+    let rec = b.records.get(usize::from(attacker));
+    (0..usize::from(b.globals.drain_returns)).map(|i| rec.u8_at(0xd80 + i)).collect()
+}
+
 /// MsGetDamageInfo(attacker, target): over the target's two hit buffers (+0x774, 0x2d8 each) that hold the
 /// attacker's current command's hits, the number of hits and the sums of their +0x37 / +0x3b / +0x3f words.
 pub fn damage_info(b: &Battle, attacker: u8, target: u8) -> [i32; 4] {

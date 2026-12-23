@@ -191,6 +191,9 @@ impl EffectApi for BattleEngine<'_> {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS { self.b.records.get(s).u32_at(4) } else { 0 }
     }
+    fn drain_order(&self, attacker: u8) -> Vec<u8> {
+        crate::battle::effects::drain_order(self.b, attacker)
+    }
     fn damage_info(&self, attacker: u8, target: u8) -> [i32; 4] {
         crate::battle::effects::damage_info(self.b, attacker, target)
     }
