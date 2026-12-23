@@ -89,6 +89,7 @@ pub fn start(
     );
     let texts = inputs.vfs.read(&texts_path).ok();
     let mut b = Battle {
+        chosen_for_monsters: Vec::new(),
         encounter,
         file,
         monster_files: Vec::new(),

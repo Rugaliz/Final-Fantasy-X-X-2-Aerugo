@@ -3,7 +3,11 @@
 //! ground (eighteen pieces drawn by the effect itself) and hurls it up, where it bursts; the targets fall back with
 //! their hits. Ifrit's body is held by a matrix of the effect's, the targets' by one each. 0605 is its short version (a
 //! known command with short animations): from Ifrit's landing on, the targets already in the air. Decompiles:
-//! work/decomp/magic0307 and magic0605.
+//! work/decomp/magic0307 and magic0605. Belgemine's Ifrit has files of its own ([`foe`]).
+
+mod foe;
+
+pub(super) use foe::FoeStep;
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::camera_rig::CameraRig;
@@ -24,15 +28,23 @@ struct HellfireFile {
     script: u32,
     /// The file's sounds, pad shakes and later textures (its particles lie in another OEF2 file).
     sounds: u32,
-    /// The rock's first image record; the shape of its dust in the particle group.
+    /// The rock's first image record; the shapes of its dust and of the flames in the particle group.
     first_piece: u32,
     dust: u32,
+    flame: u32,
+    /// The part records of the circle, the fire in the hands and its streams, and of Ifrit's landing.
+    circle: u32,
+    hand: u32,
+    stream: u32,
+    foot: u32,
     /// The part records of the pillar's end, the burst and a target's landing.
     pillar_end: u32,
     burst: u32,
     landing: u32,
     /// The last view's point, put at the targets' middle.
     last_view: u32,
+    /// Belgemine's Ifrit's.
+    foe: Option<foe::FoeFile>,
 }
 
 const FULL: HellfireFile = HellfireFile {
@@ -41,10 +53,16 @@ const FULL: HellfireFile = HellfireFile {
     sounds: 0x1001_1920,
     first_piece: 0x1a,
     dust: 2,
+    flame: 0,
+    circle: 7,
+    hand: 0xb,
+    stream: 1,
+    foot: 2,
     pillar_end: 4,
     burst: 0,
     landing: 0xd,
     last_view: 0x1001_0fb8,
+    foe: None,
 };
 const SHORT: HellfireFile = HellfireFile {
     short: true,
@@ -52,21 +70,29 @@ const SHORT: HellfireFile = HellfireFile {
     sounds: 0x1000_e010,
     first_piece: 0xd,
     dust: 5,
+    flame: 0,
+    circle: 0,
+    hand: 0,
+    stream: 0,
+    foot: 0,
     pillar_end: 6,
     burst: 4,
     landing: 5,
     last_view: 0x1000_d400,
+    foe: None,
 };
 
 fn hellfire_file(magic: u32) -> Option<&'static HellfireFile> {
     match magic {
         307 => Some(&FULL),
         605 => Some(&SHORT),
+        563 => Some(&foe::FULL),
+        612 => Some(&foe::SHORT),
         _ => None,
     }
 }
 
-/// The second OEF2 of file `magic`, when it is one of the two.
+/// The second OEF2 of file `magic`, when it is one of them.
 pub(super) fn sounds(magic: u32) -> Option<u32> {
     hellfire_file(magic).map(|f| f.sounds)
 }
@@ -87,7 +113,7 @@ const PART_GROUND: u32 = 0x101a_2960;
 
 /// Ifrit's elements: the hands, the feet the dust follows, the mouth.
 const HANDS: [u32; 2] = [0x11, 0x37];
-const FOOT: u32 = 0x92;
+const FEET: [u32; 2] = [0x92, 0xa3];
 const MOUTH: u32 = 0x5c;
 
 /// The rock's pieces: how many, their size.
@@ -99,7 +125,13 @@ const PIECE_CREATE: u32 = 0x248;
 
 /// The texture page the map is drawn into, and the corners it is seen between.
 const MAP_PAGE: u32 = 0x3900;
-const MAP_REACH: f32 = 4.8;
+const MAP_ASKED: WorldToTexture = WorldToTexture {
+    page: MAP_PAGE,
+    matrix: IDENTITY,
+    from: [-4.9, 0.0, -4.9, 1.0],
+    to: [4.8, 0.0, 4.8, 1.0],
+    asked: 0,
+};
 
 /// The heights of the camera way that differ on some battles' grounds.
 const CAMERA_HEIGHTS: [u32; 5] = [0x1001_00d4, 0x1001_00e0, 0x1001_00ec, 0x1001_00f8, 0x1001_0104];
@@ -279,6 +311,9 @@ struct Rock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hellfire {
     file: &'static HellfireFile,
+    /// The camera's own timeline and the frames run (Belgemine's Ifrit's).
+    camera_script: Script,
+    frames: i32,
     pub(super) rig: CameraRig,
     /// The matrix Ifrit is held by, its turns, its speed up and down and how that changes.
     held: Mat,
@@ -369,7 +404,80 @@ fn job(t: &mut Toolkit, j: HellfireJob) {
     t.frame.tasks.add(0, Job::Hellfire(j));
 }
 
+/// The timeline, the sprites and the parts of a file set up.
+fn hellfire_tasks(t: &mut Toolkit, od: &mut OverdriveState, s: Hellfire) {
+    od.script = Script { pc: s.file.script, ..Script::default() };
+    od.motions = MotionSeq { done: true, ..MotionSeq::default() };
+    od.sprites = Some(SpritePool::with_size(SPRITES));
+    od.hellfire = Some(Box::new(s));
+    t.frame.tasks.add(1, Job::Hellfire(HellfireJob::Scene));
+    t.frame.tasks.add(0, Job::Sprites);
+    t.frame.tasks.add(2, Job::Hellfire(HellfireJob::Parts));
+}
+
+/// The place the map is seen from for the rock's texture: `beside` from `at`, Ifrit's turn, a tenth of the size.
+fn map_place(at: [f32; 4], yaw: f32, beside: [f32; 4]) -> Mat {
+    let v = apply4(&rot_y(&rot_x(&IDENTITY, 0.0), wrap(yaw - 1.221_730_6)), beside);
+    let mut place = rot_y(&IDENTITY, wrap(yaw - 1.745_329_3));
+    for k in 0..3 {
+        place[12 + k] = (at[k] + v[k]) * 0.1;
+    }
+    place
+}
+
 impl Hellfire {
+    /// The state at the start: Ifrit at `ground` turned `yaw`, the camera seen from there.
+    fn new(
+        file: &'static HellfireFile,
+        api: &mut dyn super::sdk::EffectApi,
+        t: &Toolkit,
+        pieces: [Piece; PIECES],
+        yaw: f32,
+        ground: [f32; 4],
+    ) -> Hellfire {
+        let mut rig = CameraRig::start(api, t.frame.targets.actor);
+        let mut seen = rot_y(&IDENTITY, yaw);
+        seen[12..16].copy_from_slice(&ground);
+        rig.set_local(seen);
+        Hellfire {
+            file,
+            camera_script: Script::default(),
+            frames: 0,
+            rig,
+            held: IDENTITY,
+            turn: [0.0, yaw, 0.0],
+            velocity: 0.0,
+            pull: 0.0,
+            yaw,
+            ground,
+            middle: [0.0; 4],
+            above: [0.0; 4],
+            perch: [0.0; 4],
+            release: [0.0; 4],
+            landing: [0.0; 4],
+            streams: Vec::new(),
+            targets: vec![Lifted::default(); t.frame.targets.slots.len()],
+            thrown: None,
+            drift: ([0.0; 4], [0.0; 3], 0),
+            hand_dust: [0; 2],
+            pieces,
+            rock: Rock {
+                there: false,
+                state: RockState::Held,
+                left: 0,
+                yaw: 0.0,
+                pitch: 0.0,
+                matrix: IDENTITY,
+                place: [0.0; 3],
+                velocity: [0.0; 3],
+                pull: [0.0; 3],
+                dust: [0; 2],
+            },
+            all_down: false,
+            over: false,
+        }
+    }
+
     /// Ifrit's matrix made again for its turns (10009820 and the turns), at `at`.
     fn hold(&mut self, api: &dyn super::sdk::EffectApi, attacker: u32, at: [f32; 4]) {
         self.held = held_body_matrix(api, attacker, self.turn);
@@ -413,62 +521,14 @@ impl Effect {
         perch[1] -= 50.0;
         let landing = ahead(centre, yaw, -20.0);
 
-        // The map drawn into the rock's texture from over a point beside Ifrit.
-        let beside = apply4(
-            &rot_y(&rot_x(&IDENTITY, 0.0), wrap(yaw - 1.221_730_6)),
-            [f32::from_bits(0x41bb_779b), 0.0, f32::from_bits(0xc0f2_9924), 1.0],
-        );
-        let mut place = rot_y(&IDENTITY, wrap(yaw - 1.745_329_3));
-        for k in 0..3 {
-            place[12 + k] = (ground[k] + beside[k]) * 0.1;
-        }
+        let beside = [f32::from_bits(0x41bb_779b), 0.0, f32::from_bits(0xc0f2_9924), 1.0];
         api.world_to_texture(WorldToTexture {
             page: MAP_PAGE,
-            matrix: rigid_inverse(&place),
-            from: [-f32::from_bits(0x409c_cccd), 0.0, -f32::from_bits(0x409c_cccd), 1.0],
-            to: [MAP_REACH, 0.0, MAP_REACH, 1.0],
-            asked: 0,
+            matrix: rigid_inverse(&map_place(ground, yaw, beside)),
+            ..MAP_ASKED
         });
-
-        let mut rig = CameraRig::start(api, t.frame.targets.actor);
-        let mut seen = rot_y(&IDENTITY, yaw);
-        seen[12..16].copy_from_slice(&ground);
-        rig.set_local(seen);
-        let mut s = Hellfire {
-            file,
-            rig,
-            held: IDENTITY,
-            turn: [0.0, yaw, 0.0],
-            velocity: 0.0,
-            pull: 0.0,
-            yaw,
-            ground,
-            middle,
-            above,
-            perch,
-            release: [0.0; 4],
-            landing,
-            streams: Vec::new(),
-            targets: vec![Lifted::default(); t.frame.targets.slots.len()],
-            thrown: None,
-            drift: ([0.0; 4], [0.0; 3], 0),
-            hand_dust: [0; 2],
-            pieces,
-            rock: Rock {
-                there: false,
-                state: RockState::Held,
-                left: 0,
-                yaw: 0.0,
-                pitch: 0.0,
-                matrix: IDENTITY,
-                place: [0.0; 3],
-                velocity: [0.0; 3],
-                pull: [0.0; 3],
-                dust: [0; 2],
-            },
-            all_down: false,
-            over: false,
-        };
+        let mut s = Hellfire::new(file, api, t, pieces, yaw, ground);
+        (s.middle, s.above, s.perch, s.landing) = (middle, above, perch, landing);
         s.hold(api, attacker, ground);
         api.set_org(attacker, Some(s.held));
         api.display_set(4);
@@ -485,13 +545,7 @@ impl Effect {
         for (at, by) in CAMERA_HEIGHTS.into_iter().zip(raise).filter(|(_, by)| *by != 0.0) {
             self.space.set_f32(at, self.space.f32(at) + by);
         }
-        od.script = Script { pc: file.script, ..Script::default() };
-        od.motions = MotionSeq { done: true, ..MotionSeq::default() };
-        od.sprites = Some(SpritePool::with_size(SPRITES));
-        od.hellfire = Some(Box::new(s));
-        t.frame.tasks.add(1, Job::Hellfire(HellfireJob::Scene));
-        t.frame.tasks.add(0, Job::Sprites);
-        t.frame.tasks.add(2, Job::Hellfire(HellfireJob::Parts));
+        hellfire_tasks(t, od, s);
     }
 
     /// The model of the rock's piece `k`.
@@ -575,6 +629,9 @@ impl Effect {
             pool.param_flags = 0x0080_0000;
         }
         let ended = self.step_overdrive_script(t, od, h);
+        if od.hellfire.as_ref().is_some_and(|s| s.file.foe.is_some()) {
+            self.foe_camera_script(t, od, h);
+        }
         if !ended {
             self.step_motions(t, od, h);
         }
@@ -585,7 +642,7 @@ impl Effect {
         }
         if !ended {
             self.rig_step(&mut s.rig, h);
-        } else if s.all_down {
+        } else if s.all_down || s.file.foe.is_some() {
             s.over = true;
             return TaskEnd::Free;
         }
@@ -600,6 +657,9 @@ impl Effect {
         s: &mut Hellfire,
         h: &mut Host,
     ) -> TaskEnd {
+        if s.file.foe.is_some() {
+            foe::ask_map(s, h);
+        }
         let mut frame = std::mem::take(&mut t.frame);
         let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| match c {
             Callback::Hellfire(c) => e.hellfire_callback(f, od, s, h, i, c),
@@ -797,24 +857,28 @@ impl Effect {
             }
             HellfireStep::Circle => {
                 let at = [s.ground[0], s.ground[1] - 1.0, s.ground[2], s.ground[3]];
-                self.fire_part(t, h, PART_CIRCLE, 7, self.file_f32(0x1000_f46c), 0, at, [0.0, s.yaw]);
+                self.fire_part(t, h, PART_CIRCLE, s.file.circle, 0.12, 0, at, [0.0, s.yaw]);
             }
             HellfireStep::HandFire => {
                 for hand in HANDS {
                     let zero = [0.0, 0.0, 0.0, 1.0];
-                    let i = self.fire_part(t, h, 0, 0xb, 0.05, 0, zero, [0.0; 2]);
+                    let i = self.fire_part(t, h, 0, s.file.hand, 0.05, 0, zero, [0.0; 2]);
                     t.frame.parts[i].each_frame = Some(Callback::Hellfire(HellfireCall::Hand));
                     t.frame.parts[i].value = hand;
                 }
             }
             HellfireStep::Streams => {
                 s.streams.clear();
+                let mut to = s.middle;
+                if s.file.foe.is_some() {
+                    to[1] -= 30.0;
+                }
                 for (hand, bend) in HANDS.into_iter().zip([90.0, -90.0]) {
                     let Some(from) = self.ifrit_element(attacker, h, hand) else { continue };
-                    let part = self.fire_part(t, h, 0, 1, 0.05, 0, from, [0.0; 2]);
+                    let part = self.fire_part(t, h, 0, s.file.stream, 0.05, 0, from, [0.0; 2]);
                     s.streams.push(Stream {
                         part,
-                        points: stream_points(from, s.middle, bend),
+                        points: stream_points(from, to, bend),
                         along: 0.0,
                         left: 0x1e,
                     });
@@ -877,7 +941,9 @@ impl Effect {
                     p.flags |= 1;
                 } else {
                     p.flags &= !1;
-                    p.part.place[8..12].fill(0.18);
+                    if s.file.foe.is_none() {
+                        p.part.place[8..12].fill(0.18);
+                    }
                 }
             }
             HellfireStep::EndPillar => {
@@ -895,8 +961,7 @@ impl Effect {
                     return add_zoom(t, od, 0x28, 0x50);
                 }
                 let at = [s.landing[0], s.landing[1] - 1.0, s.landing[2], s.landing[3]];
-                let scale = self.file_f32(0x1000_f46c);
-                let i = self.fire_part(t, h, PART_LANDING, 2, scale, 0x11, at, [0.0, s.turn[1]]);
+                let i = self.fire_part(t, h, PART_LANDING, s.file.foot, 0.12, 0x11, at, [0.0, s.turn[1]]);
                 t.frame.parts[i].origin[0] = 10.0;
                 t.frame.parts[i].origin[2] = 30.0;
                 add_shake(t, od, [2.0, 1.0, 0.0], 0.0625, 0xf, 0x10);
@@ -1123,7 +1188,7 @@ impl Effect {
             } else {
                 one.left -= 1;
             }
-            let shape = self.fire_shape(0);
+            let shape = self.fire_shape(s.file.flame);
             let Some(mut pool) = od.sprites.take() else { continue };
             for _ in 0..4 {
                 let Some(i) = pool.take() else { break };
@@ -1246,7 +1311,7 @@ impl Effect {
         let Some(ground) = h.api.as_deref().map(|a| a.chr_ground(attacker) - 2.0) else {
             return TaskEnd::Keep;
         };
-        let shape = self.fire_shape(2);
+        let shape = self.fire_shape(s.file.dust);
         let Some(mut pool) = od.sprites.take() else { return TaskEnd::Keep };
         for hand in HANDS {
             let Some(at) = self.ifrit_element(attacker, h, hand) else { continue };
@@ -1367,10 +1432,12 @@ impl Effect {
             *p += v;
         }
         let ground = h.api.as_deref().map_or(0.0, |a| a.chr_ground(attacker));
-        if let Some(foot) = self.ifrit_element(attacker, h, FOOT)
-            && let Some(mut pool) = od.sprites.take()
-        {
-            if let Some(i) = pool.take() {
+        // (Belgemine's Ifrit's has a puff at each foot.)
+        let feet = if s.file.foe.is_some() { &FEET[..] } else { &FEET[..1] };
+        if let Some(mut pool) = od.sprites.take() {
+            for &foot in feet {
+                let Some(foot) = self.ifrit_element(attacker, h, foot) else { continue };
+                let Some(i) = pool.take() else { break };
                 let mut e = pool.sprites[i];
                 let m = rot_y(&IDENTITY, self.reel_random(h, PI));
                 let v = apply4(&m, [0.0, 0.0, self.reel_random(h, 10.0), 1.0]);
@@ -1386,9 +1453,17 @@ impl Effect {
         let r = &mut s.rock;
         r.left -= 1;
         if r.left == 0 {
-            let d: [f32; 3] = std::array::from_fn(|c| (s.above[c] - r.place[c]) / 29.0);
+            let mut to = s.above;
+            if s.file.foe.is_some() {
+                to[1] -= 20.0;
+            }
+            let d: [f32; 3] = std::array::from_fn(|c| (to[c] - r.place[c]) / 29.0);
             r.velocity = d.map(|v| v * 2.0);
             r.pull = d.map(|v| (v * -2.0) / 29.0);
+            if s.file.foe.is_some() {
+                r.velocity[1] -= 5.517_241_5;
+                r.pull[1] += 0.394_088_7;
+            }
             r.left = 0x1e;
             r.state = RockState::Hurled;
         }
@@ -1396,12 +1471,15 @@ impl Effect {
 
     /// 10006450: the rock on its way up; there it bursts.
     fn rock_hurled(&mut self, t: &mut Toolkit, od: &mut OverdriveState, s: &mut Hellfire, h: &mut Host) {
+        // (How it tilts on its way, how its pieces are thrown.)
+        let (tilt, out_by, spread, up_by) =
+            if s.file.foe.is_some() { (0xbdb2_b8c3, 0.12, 1.0, 6.0) } else { (0xbdfa_35de, 0.05, 0.5, 2.0) };
         let r = &mut s.rock;
         for c in 0..3 {
             r.velocity[c] += r.pull[c];
             r.place[c] += r.velocity[c];
         }
-        r.matrix = mul(&r.matrix, &rot_x(&IDENTITY, f32::from_bits(0xbdfa_35de)));
+        r.matrix = mul(&r.matrix, &rot_x(&IDENTITY, f32::from_bits(tilt)));
         r.left -= 1;
         if r.left != 0 {
             return;
@@ -1411,10 +1489,10 @@ impl Effect {
         for k in 0..PIECES {
             let v = apply4(&matrix, s.pieces[k].middle);
             let out: [f32; 3] = std::array::from_fn(|c| v[c] * PIECE_SIZE);
-            let up = self.reel_random(h, 0.5) - 2.0;
+            let up = self.reel_random(h, spread) - up_by;
             let p = &mut s.pieces[k];
             p.shift = out.map(|v| v * 0.2);
-            p.velocity = [out[0] * 0.05, up, out[2] * 0.05];
+            p.velocity = [out[0] * out_by, up, out[2] * out_by];
             p.pull = [out[0] * 0.001, 0.3, out[2] * 0.001];
             p.spin = std::array::from_fn(|_| self.reel_random(h, f32::from_bits(0x3db2_b8c3)));
         }

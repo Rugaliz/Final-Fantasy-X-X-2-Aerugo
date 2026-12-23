@@ -4786,6 +4786,10 @@ pub fn register(n: &mut Natives<Battle>) {
                 return Value::Int(0);
             }
             let targets = select(b, slot, target, false, true);
+            let (command, targets) = match b.chosen_for_monsters.iter().find(|c| c.0 == slot) {
+                Some(&(_, command, on)) => (command, if on == 0 { targets } else { on }),
+                None => (command, targets),
+            };
             super::commands::script_command_with(b, slot, command, targets, false, -1);
             Value::Int(1)
         }),

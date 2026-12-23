@@ -383,6 +383,8 @@ impl ReadCueEntry {
 /// A battle.
 #[derive(Debug, Clone)]
 pub struct Battle {
+    /// A scripted run's choice for monsters: slot, command, the slots it is used on (0: what the script chose).
+    pub chosen_for_monsters: Vec<(u8, u16, u32)>,
     pub encounter: Encounter,
     pub file: ChunkFile,
     /// The monster files read, in read order (a record's [`records::MONSTER_FILE`] is an index here + 1).

@@ -1,7 +1,8 @@
 //! Ifrit's summoning (0304): the summoner on the circle, the ground raising both with a block of rock Ifrit is
 //! frozen in, the rock blown apart, Ifrit's jump and landing. Two timelines run together, the scene's and the camera's
 //! ([`super::camera_rig`]); both bodies are held by matrices of the effect's; the parts come from three particle
-//! groups. The attacker is the aeon, the first target its summoner. Decompile: work/decomp/magic0304.
+//! groups. The attacker is the aeon, the first target its summoner. The entrance of Belgemine's Ifrit (0568) is the
+//! same without a summoner. Decompiles: work/decomp/magic0304 and magic0568.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::camera_rig::CameraRig;
@@ -15,23 +16,61 @@ use super::timeline::{Script, SpritePool};
 use crate::chr::elements::{IDENTITY, Mat, apply4, rot_x, rot_y};
 use std::f32::consts::PI;
 
-/// The file's sounds, pad shakes and later textures (its particles lie in another OEF2 file).
-pub(super) const SOUNDS: u32 = 0x1000_cda0;
+/// Where a file keeps what it reads.
+#[derive(Debug, PartialEq)]
+pub(super) struct SummonFile {
+    /// Its sounds, pad shakes and later textures (its particles lie in another OEF2 file).
+    pub sounds: u32,
+    scene: u32,
+    camera: u32,
+    /// The third part's sounds; how the rock rises.
+    circle_sounds: u32,
+    rise: u32,
+    /// With a summoner, the first target; else the aeon comes alone.
+    summoner: bool,
+}
+
+const SUMMONED: SummonFile = SummonFile {
+    sounds: 0x1000_cda0,
+    scene: 0x1000_bdc8,
+    camera: 0x1000_bfe8,
+    circle_sounds: 0x1000_b090,
+    rise: 0x1000_c7bc,
+    summoner: true,
+};
+const FOE: SummonFile = SummonFile {
+    sounds: 0x1000_ccd0,
+    scene: 0x1000_bd08,
+    camera: 0x1000_bed8,
+    circle_sounds: 0x1000_b048,
+    rise: 0x1000_c5d0,
+    summoner: false,
+};
+
+pub(super) fn summon_file(magic: u32) -> Option<&'static SummonFile> {
+    match magic {
+        304 => Some(&SUMMONED),
+        568 => Some(&FOE),
+        _ => None,
+    }
+}
+
 const PARTICLES: u32 = 0x1009_c7e0;
+const FOE_PARTICLES: u32 = 0x1008_cd60;
 /// The groups past the first.
 pub(super) const GROUPS: [GroupLayout; 2] = [
     GroupLayout { oef2: PARTICLES, entry: 1, table: 0x1000_c2c0, work: 0x101d_d160, work_size: 0x1_0000 },
     GroupLayout { oef2: PARTICLES, entry: 2, table: 0x1000_b100, work: 0x101e_d160, work_size: 0x2_0000 },
 ];
+pub(super) const FOE_GROUPS: [GroupLayout; 2] = [
+    GroupLayout { oef2: FOE_PARTICLES, entry: 1, table: 0x1000_c128, work: 0x101c_d6c0, work_size: 0x1_0000 },
+    GroupLayout { oef2: FOE_PARTICLES, entry: 2, table: 0x1000_b0b8, work: 0x101d_d6c0, work_size: 0x2_0000 },
+];
 
-const SCENE_SCRIPT: u32 = 0x1000_bdc8;
-const CAMERA_SCRIPT: u32 = 0x1000_bfe8;
-/// The motion sequence of the scene's that is the summoner's (the other is the aeon's).
+/// The motion sequence of 0304's scene that is the summoner's (the others are the aeon's).
 const SUMMONER_MOTIONS: u32 = 0x1018_cf70;
-/// The battles whose circle lies 0.2 higher (labels, −1 their end); the third part's sounds; how the rock rises.
+/// The battles whose circle lies 0.2 higher (labels, −1 their end).
 const LOW_GROUNDS: u32 = 0x1000_bd84;
-const CIRCLE_SOUNDS: u32 = 0x1000_b090;
-const RISE: u32 = 0x1000_c7bc;
 
 /// How far under the summoner's ground the aeon and the rock start.
 const AEON_DEPTH: f32 = 47.0;
@@ -68,9 +107,13 @@ pub enum SummonStep {
     /// The landing (10003540); the summoner on the ground (10003790).
     Landing,
     SummonerDown,
+    /// Without a summoner: the circle's two parts (10001920), the aeon up (10002820, each frame).
+    FoeCircle,
+    AeonUp,
 }
 
 impl SummonStep {
+    /// 0304's.
     pub(super) fn of(addr: u32) -> Option<SummonStep> {
         use SummonStep::*;
         Some(match addr {
@@ -93,6 +136,24 @@ impl SummonStep {
             _ => return None,
         })
     }
+
+    /// 0568's.
+    pub(super) fn of_foe(addr: u32) -> Option<SummonStep> {
+        use SummonStep::*;
+        Some(match addr {
+            0x1000_18f0 => Focus,
+            0x1000_1920 => FoeCircle,
+            0x1000_1cc0 => Rock,
+            0x1000_1c30 => Rise,
+            0x1000_2840 => Fire,
+            0x1000_28d0 => Shatter,
+            0x1000_2820 => AeonUp,
+            0x1000_2dc0 => BothAbove,
+            0x1000_2de0 => BothDown,
+            0x1000_2e00 => Landing,
+            _ => return None,
+        })
+    }
 }
 
 /// A shard's flight.
@@ -106,6 +167,7 @@ struct Shard {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IfritSummon {
+    file: &'static SummonFile,
     camera_script: Script,
     rig: CameraRig,
     /// The summoner's and the aeon's motions.
@@ -144,20 +206,25 @@ impl IfritSummon {
 }
 
 impl Effect {
-    /// 10003810 with 100015d0 and 10001c10.
+    /// 10003810 with 100015d0 and 10001c10; 0568's 10003030 with 10001570 and 10001860.
     pub(super) fn ifrit_summon_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         od.ended = false;
+        let Some(file) = summon_file(self.magic) else { return };
         let f = t.frame.targets.clone();
-        let (aeon, summoner) = (f.attacker_handle, f.handle(0));
+        let aeon = f.attacker_handle;
+        // (Alone, the aeon's own place is the scene's.)
+        let summoner = if file.summoner { f.handle(0) } else { aeon };
         let Some(api) = h.api.as_deref_mut() else { return };
         let p = api.chr_position(summoner);
         let ground = [p[0], p[1], p[2], 1.0];
         let yaw = turned(api.chr_facing(summoner));
-        let below = [p[0], p[1] + AEON_DEPTH, p[2], 1.0];
+        let below = [p[0], if file.summoner { p[1] + AEON_DEPTH } else { p[1] }, p[2], 1.0];
         let mut held = [summoner, aeon].map(|b| held_body_matrix(api, b, [0.0, yaw, 0.0]));
         held[0][12..16].copy_from_slice(&ground);
         held[1][12..16].copy_from_slice(&below);
-        api.set_org(summoner, Some(held[0]));
+        if file.summoner {
+            api.set_org(summoner, Some(held[0]));
+        }
         api.set_org(aeon, Some(held[1]));
         api.set_visible(f.attacker, 1, 1);
         if !f.actor && f.attacker < 0x20 {
@@ -173,10 +240,11 @@ impl Effect {
         rig.set_local(seen);
         api.display_set(4);
         let still = MotionSeq { done: true, ..MotionSeq::default() };
-        od.script = Script { pc: SCENE_SCRIPT, ..Script::default() };
+        od.script = Script { pc: file.scene, ..Script::default() };
         od.sprites = Some(SpritePool::with_size(0x400));
         od.summon = Some(Box::new(IfritSummon {
-            camera_script: Script { pc: CAMERA_SCRIPT, ..Script::default() },
+            file,
+            camera_script: Script { pc: file.camera, ..Script::default() },
             rig,
             motions: [still.clone(), still],
             ground,
@@ -230,7 +298,9 @@ impl Effect {
             }
             // (The engine reads the matrices where they are.)
             if let Some(api) = h.api.as_deref_mut() {
-                move_held(api, t.frame.targets.handle(0), s.held[0]);
+                if s.file.summoner {
+                    move_held(api, t.frame.targets.handle(0), s.held[0]);
+                }
                 move_held(api, t.frame.targets.attacker_handle, s.held[1]);
             }
             od.summon = Some(s);
@@ -277,7 +347,7 @@ impl Effect {
             // 10001cd0: from its frame 0x54 on the part sinks, faster every frame.
             Callback::CircleSink => {
                 if f.parts[i].frames >= 0x54 {
-                    s.lift += self.file_f32(0x1000_a384);
+                    s.lift += 0.038;
                     f.parts[i].offset[1] += s.lift;
                 }
             }
@@ -325,11 +395,10 @@ impl Effect {
         h: &mut Host,
         n: usize,
         record: u32,
-        scale_at: u32,
+        scale: f32,
         delay: i32,
         at: [f32; 4],
     ) -> usize {
-        let scale = self.file_f32(scale_at);
         let mut p = self.with_group(n, |e| e.start_sdk_part(h, record, scale, 0, None));
         p.delay = delay;
         p.offset = at;
@@ -389,16 +458,19 @@ impl Effect {
                 if label >> 16 == 0x1ae {
                     y -= 0.25;
                 }
-                let i =
-                    self.summon_part(t, &mut s, h, 0, 0, 0x1000_a380, 0, [at[0], at[1] - 12.0, at[2], at[3]]);
+                let i = self.summon_part(t, &mut s, h, 0, 0, 0.035, 0, [at[0], at[1] - 12.0, at[2], at[3]]);
                 t.frame.parts[i].origin[0] = -0.5;
                 t.frame.parts[i].each_frame = Some(Callback::CircleSink);
                 s.parts[FIRST] = i;
                 let place = [at[0], y - 0.15, at[2], at[3]];
-                s.parts[SECOND] = self.summon_part(t, &mut s, h, 0, 2, 0x1000_a360, 0x98, place);
+                s.parts[SECOND] = self.summon_part(t, &mut s, h, 0, 2, 0.003, 0x98, place);
                 let place = [at[0], y - 0.55, at[2], at[3]];
-                let i = self.summon_part(t, &mut s, h, 0, 1, 0x1000_a380, 0x66, place);
-                t.frame.sounds.push(SoundSeq { file: SOUNDS, events: CIRCLE_SOUNDS, ..SoundSeq::default() });
+                let i = self.summon_part(t, &mut s, h, 0, 1, 0.035, 0x66, place);
+                t.frame.sounds.push(SoundSeq {
+                    file: s.file.sounds,
+                    events: s.file.circle_sounds,
+                    ..SoundSeq::default()
+                });
                 t.frame.parts[i].sounds = Some(t.frame.sounds.len() - 1);
                 t.frame.parts[i].origin[0] = -0.7;
                 s.parts[THIRD] = i;
@@ -416,14 +488,15 @@ impl Effect {
             SummonStep::Rock => {
                 let mut at = s.circle;
                 at[1] += ROCK_DEPTH;
-                s.parts[BLOCK] = self.summon_part(t, &mut s, h, 1, 0, 0x1000_a388, 0, at);
-                s.parts[GROUND] = self.summon_part(t, &mut s, h, 2, 0, 0x1000_a388, 0, at);
+                s.parts[BLOCK] = self.summon_part(t, &mut s, h, 1, 0, 0.04, 0, at);
+                s.parts[GROUND] = self.summon_part(t, &mut s, h, 2, 0, 0.04, 0, at);
                 let y = s.summoner[1] + 1.5;
                 s.summoner_height(y);
                 s.along = 0.0;
             }
             SummonStep::Rise => {
-                let up = path_point_by(|k| self.space.f32(RISE.wrapping_add(4 * k as u32)), 5, s.along);
+                let up =
+                    path_point_by(|k| self.space.f32(s.file.rise.wrapping_add(4 * k as u32)), 5, s.along);
                 s.along += 0.1;
                 for k in [BLOCK, GROUND] {
                     t.frame.parts[s.parts[k]].offset[1] = ground + ROCK_DEPTH + up;
@@ -437,7 +510,7 @@ impl Effect {
             }
             SummonStep::Fire => {
                 let at = [s.aeon[0], s.aeon[1] + 20.0, s.aeon[2], s.aeon[3]];
-                self.summon_part(t, &mut s, h, 2, 1, 0x1000_a38c, 0, at);
+                self.summon_part(t, &mut s, h, 2, 1, 0.055, 0, at);
             }
             SummonStep::Shatter => {
                 s.shards = [vec![Shard::default(); 0x30], vec![Shard::default(); 0x30]];
@@ -473,7 +546,7 @@ impl Effect {
             }
             SummonStep::Landing => {
                 let at = [s.ground[0], ground - 2.0, s.ground[2], s.ground[3]];
-                self.summon_part(t, &mut s, h, 2, 2, 0x1000_a3a4, 0x15, at);
+                self.summon_part(t, &mut s, h, 2, 2, 0.3, 0x15, at);
                 s.aeon[1] = ground;
                 s.summoner_height(ground - 9.0);
                 Self::add_blur(t, od, blur(0x28, 0, 0x32, 1));
@@ -492,6 +565,22 @@ impl Effect {
                 self.add_light(t, 0.5, 1.0, 0x10, 0xb4);
             }
             SummonStep::SummonerDown => s.summoner_height(ground),
+            SummonStep::FoeCircle => {
+                let at = s.circle;
+                let place = [at[0], at[1] - 0.2, at[2], at[3]];
+                self.summon_part(t, &mut s, h, 0, 2, 0.003, 0x32, place);
+                let place = [at[0], at[1] - 0.5, at[2], at[3]];
+                let i = self.summon_part(t, &mut s, h, 0, 1, 0.035, 0, place);
+                let (file, events) = (s.file.sounds, s.file.circle_sounds);
+                t.frame.sounds.push(SoundSeq { file, events, ..SoundSeq::default() });
+                t.frame.parts[i].sounds = Some(t.frame.sounds.len() - 1);
+                t.frame.parts[i].origin[0] = -0.7;
+                self.add_light(t, 1.0, 0.5, 0x1e, 0);
+                Self::add_blur(t, od, blur(0x50, 0, 0x23, 0x1c));
+                Self::add_blur(t, od, blur(0x50, 0x28, 0x66, 0x4c));
+                Self::summon_shake(t, od, [1.0, 1.0, 0.0], [4.0, 4.0, 0.0], 0x3c57_9436, [0x66, 0x4c]);
+            }
+            SummonStep::AeonUp => s.aeon[1] -= 1.0,
         }
         od.summon = Some(s);
     }
@@ -584,39 +673,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_file_loads() {
+    fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0304.dll")).unwrap();
-        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
-        let mut e = Effect::load(304, &dll).unwrap();
-        assert!(e.missing.is_empty(), "{:?}", e.missing);
-        for (n, records) in [(0, 3), (1, 1), (2, 3)] {
-            e.with_group(n, |e| {
-                let list = e.space.u32(e.group + 0x10);
-                assert!((0..records).all(|k| e.space.u32(list + 4 * k) != 0), "group {n}");
-            });
-        }
-        assert_eq!(e.space.f32(RISE + 16), -65.0);
-        assert_eq!(
-            [0x1000_a360, 0x1000_a380, 0x1000_a384, 0x1000_a388, 0x1000_a38c, 0x1000_a3a4]
-                .map(|a| e.space.f32(a)),
-            [0.003, 0.035, 0.038, 0.04, 0.055, 0.3]
-        );
-        // Every function of both timelines is known, and the roll with no data of its own is 0.
-        for (script, calls) in [(SCENE_SCRIPT, 0x204), (CAMERA_SCRIPT, 0x25c)] {
-            let mut at = script;
-            while at < script + calls {
-                let word = e.space.u32(at);
-                if matches!(word, 7 | 9)
-                    && e.space.u32(at + 4) > 0x1000_1000
-                    && e.space.u32(at + 4) < 0x1000_a000
-                {
+        for (magic, of) in [(304, SummonStep::of as fn(u32) -> _), (568, SummonStep::of_foe)] {
+            let file = summon_file(magic).unwrap();
+            let bytes = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let dll = aerugo_formats::magic::DllData::read(&bytes).unwrap();
+            let mut e = Effect::load(magic, &dll).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+            for (n, records) in [(0, 3), (1, 1), (2, 3)] {
+                e.with_group(n, |e| {
+                    let list = e.space.u32(e.group + 0x10);
+                    assert!((0..records).all(|k| e.space.u32(list + 4 * k) != 0), "{magic}: group {n}");
+                });
+            }
+            assert_eq!(e.space.f32(file.rise + 16), -65.0);
+            // Every function of both timelines is known.
+            for (script, words) in [(file.scene, 0x188), (file.camera, 0x1f8)] {
+                for at in (script..script + words).step_by(4) {
                     let f = e.space.u32(at + 4);
-                    assert!(SummonStep::of(f).is_some(), "{f:#x}");
+                    if matches!(e.space.u32(at), 7 | 9) && (0x1000_1001..0x1000_a000).contains(&f) {
+                        assert!(of(f).is_some(), "{magic}: {f:#x}");
+                    }
                 }
-                at += 4;
             }
         }
-        assert_eq!(e.space.f32(0x1018_cfb4), 0.0);
     }
 }

@@ -86,10 +86,13 @@ pub enum Overdrive {
     /// 0311 (the Bomb's Self Destruct) and 0508 (Kimahri's Jump).
     SelfDestruct,
     Jump,
-    /// 0304, Ifrit's summoning ([`super::ifrit_summon`]).
+    /// 0304 and 0568, Ifrit's summoning ([`super::ifrit_summon`]).
     IfritSummon,
+    IfritFoeSummon,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
+    /// 0563 and 0612, that of Belgemine's Ifrit.
+    HellfireFoe,
     /// 0305, Ifrit's Meteor Strike ([`super::meteor_strike`]).
     MeteorStrike,
     /// 0417, Kimahri's Stone Breath ([`super::stone_breath`]), and 0419, his Self-Destruct ([`super::lunge`]).
@@ -228,6 +231,7 @@ pub enum Handler {
     Eater(super::eater_death::EaterStep),
     /// Hellfire's.
     Hellfire(super::hellfire::HellfireStep),
+    HellfireFoe(super::hellfire::FoeStep),
     /// Ifrit's summoning's.
     Summon(super::ifrit_summon::SummonStep),
 }
@@ -260,8 +264,14 @@ impl Overdrive {
         if self == Overdrive::IfritSummon {
             return super::ifrit_summon::SummonStep::of(addr).map(Summon);
         }
+        if self == Overdrive::IfritFoeSummon {
+            return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
+        }
         if self == Overdrive::Hellfire {
             return super::hellfire::HellfireStep::of(addr).map(Hellfire);
+        }
+        if self == Overdrive::HellfireFoe {
+            return super::hellfire::FoeStep::of(addr).map(HellfireFoe);
         }
         if self == Overdrive::EaterDeath {
             return super::eater_death::EaterStep::of(addr).map(Eater);
@@ -408,6 +418,7 @@ fn plain(
 pub(super) fn more_groups(magic: u32) -> &'static [super::driver::GroupLayout] {
     match magic {
         304 => &super::ifrit_summon::GROUPS,
+        568 => &super::ifrit_summon::FOE_GROUPS,
         _ => &[],
     }
 }
@@ -1127,9 +1138,21 @@ pub fn layout(
             Overdrive::IfritSummon,
             Layout { oef2: 0x1009_c7e0, table: 0x1000_b718, work: 0x1018_d160, work_size: 0x5_0000 },
         ),
+        568 => plain(
+            Overdrive::IfritFoeSummon,
+            Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
+        ),
         307 => plain(
             Overdrive::Hellfire,
             Layout { oef2: 0x100c_bba0, table: 0x1001_0148, work: 0x101a_2d20, work_size: 0x4_0000 },
+        ),
+        563 => plain(
+            Overdrive::HellfireFoe,
+            Layout { oef2: 0x100b_8dd0, table: 0x1000_e0e8, work: 0x1016_8d50, work_size: 0x4_0000 },
+        ),
+        612 => plain(
+            Overdrive::HellfireFoe,
+            Layout { oef2: 0x1002_83b0, table: 0x1000_c1f0, work: 0x100c_b7a0, work_size: 0x4_0000 },
         ),
         605 => plain(
             Overdrive::Hellfire,
@@ -2094,8 +2117,9 @@ impl Effect {
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
-            Overdrive::IfritSummon => Some(Effect::ifrit_summon_set_up as _),
+            Overdrive::IfritSummon | Overdrive::IfritFoeSummon => Some(Effect::ifrit_summon_set_up as _),
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
+            Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
@@ -2376,7 +2400,9 @@ impl Effect {
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon
+            | Overdrive::IfritFoeSummon
             | Overdrive::Hellfire
+            | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
             | Overdrive::Breath => {}
             Overdrive::EnergyRain if self.rain_water() => {
@@ -3121,7 +3147,7 @@ impl Effect {
                         0
                     },
                 };
-                if od.layout.kind == Overdrive::IfritSummon {
+                if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) {
                     Effect::summon_motions(od, word(self, 1), motions);
                 } else {
                     od.motions = motions;
@@ -3129,8 +3155,12 @@ impl Effect {
                 pc + 0xc
             }
             // 23–31: the camera's (the files with the toolkit's camera rig).
-            23..=31 if od.layout.kind == Overdrive::IfritSummon => return self.summon_camera(od, op, pc),
-            23..=31 if od.layout.kind == Overdrive::Hellfire => return self.hellfire_camera(od, op, pc),
+            23..=31 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) => {
+                return self.summon_camera(od, op, pc);
+            }
+            23..=31 if matches!(od.layout.kind, Overdrive::Hellfire | Overdrive::HellfireFoe) => {
+                return self.hellfire_camera(od, op, pc);
+            }
             // 36: a sound stream cued (the file's OEF2 kind-6 entry `arg` in place `+8`, 0x89c).
             36 => {
                 let record =
@@ -3747,6 +3777,7 @@ impl Effect {
             Handler::Eater(s) => self.eater_step(t, od, h, s),
             Handler::Summon(s) => self.summon_step(t, od, h, s),
             Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
+            Handler::HellfireFoe(s) => self.hellfire_foe_step(t, od, h, s),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {

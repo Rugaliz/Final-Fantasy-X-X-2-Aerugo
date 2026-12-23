@@ -1624,6 +1624,47 @@ impl FieldView {
                         script.menu = None;
                         script.opened_menu = Some(mode);
                     }
+                    // `battle=<name>@<step>`: that battle started as a script would (7002).
+                    if let Some((name, at)) = &script.battle
+                        && script.step >= *at
+                        && event.state.user_control
+                        && event.state.battle.is_none()
+                    {
+                        let table = event.state.encounters.clone();
+                        let found = table.as_ref().and_then(|t| match name.rsplit_once('_') {
+                            Some((area, n)) => {
+                                let area = t.areas.iter().find(|a| a.name == area)?;
+                                t.label(u32::from(area.id) << 16 | n.parse::<u32>().ok()?)
+                            }
+                            None => t.label(u32::from_str_radix(name, 16).ok()?),
+                        });
+                        if found.is_none() {
+                            log::error!("scripted run: no battle {name}");
+                        }
+                        event.state.battle_flag = 0;
+                        event.state.battle = found.map(|b| (b, false));
+                        script.battle = None;
+                    }
+                    // `AERUGO_BATTLE_COMMANDS` for monsters: `<slot>:<command>[:<target slot, ff the party>]`.
+                    if let Some(b) = event.state.battle_state.as_mut()
+                        && b.chosen_for_monsters.is_empty()
+                        && let Ok(text) = std::env::var("AERUGO_BATTLE_COMMANDS")
+                    {
+                        let chosen = text.split(',').filter_map(|entry| {
+                            let mut v = entry.split(':').map(|x| u16::from_str_radix(x.trim(), 16));
+                            let (slot, command) = (v.next()?.ok()?, v.next()?.ok()?);
+                            let on = match v.next().and_then(Result::ok) {
+                                None => 0,
+                                Some(0xff) => (0..3)
+                                    .map(|k| b.front_line[k])
+                                    .filter(|&s| s != 0xff)
+                                    .fold(0, |all, s| all | 1 << s),
+                                Some(s) => 1 << s,
+                            };
+                            (slot >= 0x14).then_some((slot as u8, command, on))
+                        });
+                        b.chosen_for_monsters = chosen.collect();
+                    }
                     // Where a scripted run stands, every five seconds (for a run nobody watches).
                     if script.step.is_multiple_of(150) {
                         let st = &event.state;
@@ -3730,7 +3771,8 @@ impl BattleKeys {
 /// pressed on the first step and held to the last), `auto=<n>` (confirm pressed every n steps, not on the
 /// title) or `title=<n>` / `title=<n>d` (once the title's choice has been up n steps: confirm, after a push
 /// down with `d` — New Game), `menu=<mode>@<step>` (the menu of that mode, hexadecimal, asked for once the
-/// player has control from that step on: shops, name entry). Steps count from the view's start.
+/// player has control from that step on: shops, name entry) or `battle=<name>@<step>` (`mihn00_60`, or its label in
+/// hexadecimal). Steps count from the view's start.
 ///
 /// With `AERUGO_WALK_MAP` = `a,b` and `AERUGO_WALK` = `route a|route b`, the player walks a route while it has
 /// control in an event whose path contains the map's name: waypoints `x,z` separated by `;`, or
@@ -3748,6 +3790,8 @@ struct ScriptedInput {
     /// run's input instead of closing at once).
     menu: Option<(u32, u32)>,
     opened_menu: Option<u32>,
+    /// `battle`: the battle to start and the step from which.
+    battle: Option<(String, u32)>,
     /// The routes by map name, the event the walk is in, its next waypoint and the steps left to stay.
     routes: Vec<(String, Vec<[f32; 5]>)>,
     walking_in: String,
@@ -3775,6 +3819,9 @@ impl ScriptedInput {
             } else if let Some(m) = entry.strip_prefix("menu=") {
                 let (mode, at) = m.split_once('@').unwrap_or((m, "0"));
                 out.menu = u32::from_str_radix(mode.trim_start_matches("0x"), 16).ok().zip(at.parse().ok());
+            } else if let Some(b) = entry.strip_prefix("battle=") {
+                let (name, at) = b.split_once('@').unwrap_or((b, "0"));
+                out.battle = at.parse().ok().map(|at| (name.to_owned(), at));
             } else if let Some(n) = entry.strip_prefix("title=") {
                 let down = n.ends_with('d');
                 out.title = n.trim_end_matches('d').parse().ok().map(|n| (n, down));

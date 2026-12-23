@@ -332,16 +332,15 @@ impl EffectApi for BattleEngine<'_> {
         }
     }
     fn camera_get(&mut self, owner: u32, n: u32, kind: u32) -> u32 {
-        // 7877d0: effect camera n kept once taken (MsCameraGet); the effects' camera is the same one the field's
-        // effects keep.
-        if n >= 8 {
-            return 0;
+        // 7877d0: effect camera n kept once taken; one the field's effects kept is the same table's first.
+        let field = std::mem::take(&mut self.st.effects.camera);
+        if field != 0 && self.b.globals.effect_cameras[0] == 0 {
+            self.b.globals.effect_cameras[0] = field;
         }
-        if self.st.effects.camera == 0 {
-            let c = self.cam().camera_get(owner, n, kind);
-            self.st.effects.camera = c;
-        }
-        self.st.effects.camera
+        let mut cam = std::mem::take(self.cam());
+        let h = crate::battle::camera::effect_camera(self.b, &mut cam, owner, n, kind);
+        *self.cam() = cam;
+        h
     }
     fn camera_move_stop(&mut self, handle: u32, side: u32) {
         self.cam().move_stop(handle, side);
