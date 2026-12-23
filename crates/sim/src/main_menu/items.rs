@@ -89,6 +89,8 @@ pub struct Entry {
 pub enum ItemsAsk {
     Play(u32),
     Help(Option<super::HelpRef>),
+    /// The world map opens over the screen, which waits for it ([`Items::map_open`]).
+    WorldMap,
     /// The module ends; the top menu wakes.
     End,
 }
@@ -130,6 +132,8 @@ pub struct Items {
     state: u8,
     /// 186a40c: 0, 1 an item of its own module, 2 an item used on characters.
     use_mode: u8,
+    /// The world map is up (the menu puts it off once it is over).
+    pub map_open: bool,
     pub list: Option<ListWindow>,
     pub key_list: Option<ListWindow>,
     /// The equipment list (186a37c), its entries (id, kind 0 empty / 1 held, may move) and whether two are being
@@ -163,6 +167,7 @@ impl Items {
         let mut m = Items {
             state: 0,
             use_mode: 0,
+            map_open: false,
             list: None,
             key_list: None,
             equipment_list: None,
@@ -489,12 +494,18 @@ impl Items {
                 }
                 7 => {
                     // 8aa100(0x17): the Map's module.
-                    log::error!("GAP: the Map (menu module 0x17, the world map) is not ported");
                     self.refresh(save, t, 0);
-                    self.state = 9;
+                    out.push(ItemsAsk::WorldMap);
+                    self.map_open = true;
+                    self.state = 8;
+                }
+                8 => {
+                    if !self.map_open {
+                        self.state = 9;
+                    }
                     return;
                 }
-                8 | 9 => {
+                9 => {
                     self.state = 10;
                 }
                 10 => {
@@ -2223,6 +2234,7 @@ impl Items {
         Items {
             state: 0,
             use_mode: 0,
+            map_open: false,
             list: None,
             key_list: None,
             equipment_list: None,

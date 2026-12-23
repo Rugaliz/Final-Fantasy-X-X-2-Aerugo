@@ -19,6 +19,7 @@ pub mod status;
 pub mod tables;
 pub mod weapon_shop;
 pub mod widgets;
+pub mod world_map;
 
 use aerugo_formats::KernelTable;
 
@@ -447,6 +448,8 @@ pub struct MainMenu {
     pub status_pages: Vec<status::SlideWindow>,
     /// Module 3, the Items screen, with its windows.
     pub items: Option<Box<items::Items>>,
+    /// Module 0x17, the world map over it.
+    pub world_map: Option<Box<world_map::WorldMap>>,
     /// Module 2, the Abilities screen.
     pub abilities: Option<Box<abilities::Abilities>>,
     /// Module 4, the Equip screen.
@@ -521,6 +524,7 @@ impl MainMenu {
             status_window: None,
             status_pages: Vec::new(),
             items: None,
+            world_map: None,
             abilities: None,
             equip: None,
             overdrive: None,
@@ -699,6 +703,9 @@ impl MainMenu {
         // The help window (8a91d0).
         self.help_time = (self.help_time + 0x555).min(FULL);
         self.command_window();
+        if let Some(m) = self.world_map.as_mut() {
+            m.window(tables.menu.and_then(|t| t.script.as_ref()), save);
+        }
         // The windows of update group 0 (the Items screen's lists and two-choice window).
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
@@ -753,6 +760,7 @@ impl MainMenu {
         if self.name_entry.is_some() {
             self.name_entry_update(tables, save, &mut out);
         }
+        self.world_map_update(&mut out);
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
             let choosable = if self.all_characters { self.party.list.len() } else { self.party.with_reserve };
@@ -1412,10 +1420,28 @@ impl MainMenu {
             match a {
                 items::ItemsAsk::Play(n) => out.push(Ask::Play(n)),
                 items::ItemsAsk::Help(h) => self.refresh_help(h),
+                // (Its first frame runs as it opens.)
+                items::ItemsAsk::WorldMap => {
+                    self.world_map = Some(Box::default());
+                    self.world_map_update(out);
+                }
                 items::ItemsAsk::End => {
                     self.items = None;
                     self.wake(save, out);
                 }
+            }
+        }
+    }
+
+    /// Module 0x17's frame.
+    fn world_map_update(&mut self, out: &mut Vec<Ask>) {
+        let Some(m) = self.world_map.as_mut() else { return };
+        let (sound, over) = m.update(self.pad.pressed);
+        out.extend(sound.map(Ask::Play));
+        if over {
+            self.world_map = None;
+            if let Some(i) = self.items.as_mut() {
+                i.map_open = false;
             }
         }
     }
@@ -1670,6 +1696,7 @@ impl MainMenu {
                 .abilities
                 .as_ref()
                 .and_then(|m| Some(m.view(tables?, save, &self.party, self.choosable()))),
+            world_map: self.world_map.as_ref().and_then(|m| m.view()),
             items: self.items.as_ref().and_then(|m| {
                 let t = items::Tables {
                     items: &tables?.items,
@@ -1754,6 +1781,7 @@ pub struct MainMenuView {
     pub status: Option<status::StatusView>,
     pub frames: u32,
     pub items: Option<items::ItemsView>,
+    pub world_map: Option<world_map::WorldMapView>,
     pub abilities: Option<abilities::AbilitiesView>,
     pub equip: Option<equip::EquipView>,
     pub config: Option<config::ConfigView>,

@@ -561,6 +561,18 @@ pub(crate) fn status_image(
         }
         return;
     }
+    // The world map's pointer, a piece of the message window texture of its own size.
+    if part == 0xf0 {
+        let at = [
+            (f64::from(at[0]) - remap_x(10.0)) as f32,
+            (f64::from(at[1]) - remap_y(185.0)) as f32,
+            remap_x(89.0) as f32,
+            remap_y(186.0) as f32,
+        ];
+        let uv = [0.007_812_5, 0.0, 0.094_726_56, 0.181_640_62];
+        out.push(UiCommand::Image { image: Image::Meswin, at, uv, rgba: [0x80; 4] });
+        return;
+    }
     if !(400..600).contains(&part) {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {

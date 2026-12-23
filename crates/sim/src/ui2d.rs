@@ -52,6 +52,8 @@ pub enum Image {
     MenuFrame,
     MenuGround,
     Titles,
+    /// The world map (`worldmap`, per language).
+    WorldMap,
     /// A page of the base font, or of its shadow (`base_ftc/font_0_<page>`, `shadow_0_<page>`).
     Font {
         page: u8,
@@ -88,6 +90,7 @@ impl Image {
             Image::MenuFrame => format!("{root}/menu/d3d11/menu_new.dds.phyre"),
             Image::MenuGround => format!("{root}/menu/d3d11/ffx_bg.dds.phyre"),
             Image::Titles => format!("{root}/menu_{lang}/d3d11/strtex.dds.phyre"),
+            Image::WorldMap => format!("{root}/menu_{lang}/d3d11/worldmap.dds.phyre"),
             Image::Stone => format!("{root}/menu/d3d11/stonetexture.dds.phyre"),
             Image::Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
