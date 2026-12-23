@@ -998,8 +998,7 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
-        if self.magic == 307 {
-            let file = super::hellfire::SOUNDS;
+        if let Some(file) = super::hellfire::sounds(self.magic) {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
         }
         let stream = match t.layout.kind {

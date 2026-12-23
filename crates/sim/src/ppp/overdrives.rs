@@ -88,7 +88,7 @@ pub enum Overdrive {
     Jump,
     /// 0304, Ifrit's summoning ([`super::ifrit_summon`]).
     IfritSummon,
-    /// 0307, Ifrit's Hellfire ([`super::hellfire`]).
+    /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0305, Ifrit's Meteor Strike ([`super::meteor_strike`]).
     MeteorStrike,
@@ -1130,6 +1130,10 @@ pub fn layout(
         307 => plain(
             Overdrive::Hellfire,
             Layout { oef2: 0x100c_bba0, table: 0x1001_0148, work: 0x101a_2d20, work_size: 0x4_0000 },
+        ),
+        605 => plain(
+            Overdrive::Hellfire,
+            Layout { oef2: 0x1002_9c80, table: 0x1000_d428, work: 0x100a_8b70, work_size: 0x4_0000 },
         ),
         305 => plain(
             Overdrive::MeteorStrike,
