@@ -1594,6 +1594,10 @@ impl FieldState {
             FieldCall::FogFar(v) => fog::set_far(self, v),
             FieldCall::FogLimit(v) => fog::set_limit(self, v),
             FieldCall::FogColour([r, g, b]) => fog::set_colour(self, [r, g, b, 0]),
+            FieldCall::Fog(v) => fog::set_all(self, v),
+            FieldCall::FogChannel(k, v) => fog::set_channel(self, k, v),
+            FieldCall::FirstLayer => self.pre_bg.layer0(true),
+            FieldCall::ShadowPair(pair) => self.shadow_pair = pair,
             FieldCall::MapObject { object, rotation, place } => {
                 self.keyframes.place(self.map_objects.as_deref(), 5, object, rotation, place);
             }

@@ -92,8 +92,7 @@ fn tiles_setup(r: &mut Run, key: u32, w: u32, model: u32) -> bool {
     r.m.set_u32(w + tiles::REST, 0);
     r.m.set_u32(w + tiles::KEY, key);
     r.m.set_u8(w + tiles::FRAME_WAIT, r.m.u8(key + 0x81));
-    // (With the map's texture animation object its frame count goes here twice; see `draw_tiles`.)
-    r.m.set_u16(w + tiles::FRAME, 0);
+    super::transfer_start(r, r.m.u8(key + 0x80), w + tiles::FRAME);
     let any = |r: &Run, at: u32| (0..3).any(|k| r.m.f32(key + at + 4 * k) != 0.0);
     let waves = u8::from(any(r, 0x20)) | u8::from(any(r, 0x50)) << 1;
     r.m.set_u8(w + tiles::WAVES, waves);
@@ -318,20 +317,9 @@ fn tiles_step(r: &mut Run, o: u32, key: u32, w: u32, model: u32) {
             tiles_wave(r, key, w, model, (0x50, tiles::SWELL), &across);
         }
     }
-    if r.m.u8(key + 0x81) != 0 {
-        let wait = r.m.u8(w + tiles::FRAME_WAIT).wrapping_add(1);
-        r.m.set_u8(w + tiles::FRAME_WAIT, wait);
-        if r.m.u8(key + 0x81) <= wait {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| {
-                log::error!(
-                    "GAP: map {:#x}'s sea tiles step the map's texture animation {} (the map's texture transfer \
-                     objects 0x20006 are not ported)",
-                    r.map_id,
-                    r.m.u8(key + 0x80)
-                );
-            });
-        }
+    let (id, every) = (r.m.u8(key + 0x80), r.m.u8(key + 0x81));
+    if every != 0 {
+        super::transfer_wait(r, id, every, w + tiles::FRAME_WAIT, w + tiles::FRAME);
     }
 }
 
@@ -638,6 +626,7 @@ mod tests {
                 map_id: 0x1883,
                 vertex_ap_slow: false,
                 vertex_lc_extend: false,
+                transfers: &[],
                 draw_hook: None,
                 magic: u32::MAX,
                 scene: Scene::default(),

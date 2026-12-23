@@ -406,6 +406,47 @@ const TAGS: [&[u8; 4]; 13] = [
     b"YNGM", b"YNED",
 ];
 
+/// A map's texture transfer (its background object 0x20006, a `YNFT` chunk): the picture's size and its frames. The
+/// PS2 sends a frame to the texture's page; the remaster shows the file `trxtex_<frame>_<width>_<height>` instead,
+/// and only for the seas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureTransfer {
+    pub size: [i16; 2],
+    pub frames: i32,
+}
+
+/// The texture transfers of a map's package, in their order (921c60 takes them by it).
+pub fn texture_transfers(vpa: &[u8]) -> Vec<TextureTransfer> {
+    let mut out = Vec::new();
+    if !vpa.starts_with(b"MAP1") {
+        return out;
+    }
+    let word = |at: usize| {
+        let b = vpa.get(at..at + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    for start in [0x10, 0x40, 0x3c].into_iter().filter_map(word).filter(|&at| at != 0) {
+        let mut at = start as usize + 0x10;
+        if vpa.get(start as usize..start as usize + 4) != Some(&TAGS[0][..]) {
+            continue;
+        }
+        while let (Some(tag), Some(size)) = (vpa.get(at..at + 4), word(at + 4)) {
+            if tag == TAGS[12] || !TAGS.iter().any(|t| &t[..] == tag) {
+                break;
+            }
+            let body = at + 0x10;
+            // (The size; 0xc skipped; the picture's transfer 92b710: three pairs, its frames, a frame's bytes.)
+            if tag == TAGS[10]
+                && let (Some(size), Some(frames)) = (word(body), word(body + 0x28))
+            {
+                out.push(TextureTransfer { size: [size as i16, (size >> 16) as i16], frames: frames as i32 });
+            }
+            at = body + size as usize * 0x10;
+        }
+    }
+    out
+}
+
 impl PreBg {
     pub fn scene(&self) -> Option<&Scene> {
         self.main.then(|| self.scenes.get(self.current)).flatten()
@@ -716,7 +757,7 @@ impl PreBg {
     }
 
     /// Layer 0's flag, then all of the remaster's 2D layers the other way.
-    fn layer0(&mut self, on: bool) {
+    pub(crate) fn layer0(&mut self, on: bool) {
         let Some(l) = self.scene_mut().and_then(|s| s.layers.first_mut()) else { return };
         let f = l.u32(0);
         l.set_u32(0, if on { f & !1 } else { f | 1 });
@@ -1290,5 +1331,29 @@ mod tests {
         assert_eq!(n.pixels(), ([6.0, 6.0], [mx + 6.0, my + 12.0]));
         n.set_scale([512, 448], [1.0, 1.0]);
         assert_eq!(n.pixels(), ([1.0, 1.0], [6.0, 12.0]));
+    }
+
+    /// The texture transfers read from the seas' maps against the pictures the game has for them.
+    #[test]
+    fn the_seas_have_their_transfers() {
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        for map in ["bsil00", "bsil01", "bsil03", "slik11", "bltz02", "lchb08", "swin02", "znkd06", "bjyt00"]
+        {
+            let place = &map[..4];
+            let package = format!("ffx_ps2/ffx/master/jppc/map/{place}/{map}/bin/mapout.vpa");
+            let transfers = crate::field::pre_bg::texture_transfers(&vfs.read(&package).unwrap());
+            assert!(!transfers.is_empty(), "{map}");
+            let folder = format!("ffx_data/gamedata/ps3data/map/{place}/{map}/fp/tex");
+            let lookup = crate::ppp::textures::Lookup {
+                map: crate::ppp::textures::read_list(&vfs, &folder).into(),
+                ..Default::default()
+            };
+            let [w, h] = transfers[0].size;
+            let found = |frame: i32| lookup.map_file(&format!("trxtex_{frame}_{w}_{h}")).is_some();
+            assert!((0..transfers[0].frames).all(found), "{map}: {transfers:?}");
+            assert!(!found(transfers[0].frames), "{map}: {transfers:?}");
+        }
     }
 }

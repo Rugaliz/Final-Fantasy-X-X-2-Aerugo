@@ -3922,6 +3922,33 @@ fn draw_shape_field_free(r: &mut Run, o: u32, rf: u32) {
     }
 }
 
+/// A model's step of the map's texture transfer `id`: its frame and their count, a byte each at `at`, both the count at
+/// first (0 without one), so the first step comes to frame 0.
+fn transfer_start(r: &mut Run, id: u8, at: u32) {
+    let frames = r.transfers.get(usize::from(id)).map_or(0, |t| t.frames as u8);
+    r.m.set_u8(at, frames);
+    r.m.set_u8(at + 1, frames);
+}
+
+/// The transfer's next frame, if the map has it. (Only the sea shows it: the PS2's transfer itself, 9221e0, goes
+/// into a packet the remaster never sends.)
+fn transfer_step(r: &mut Run, id: u8, at: u32) -> Option<crate::field::pre_bg::TextureTransfer> {
+    let t = *r.transfers.get(usize::from(id))?;
+    let next = r.m.u8(at).wrapping_add(1);
+    r.m.set_u8(at, if next < r.m.u8(at + 1) { next } else { 0 });
+    Some(t)
+}
+
+/// A model's wait of `every` steps (its count at `wait`) and then its transfer's step; the count goes on where the
+/// map has no such transfer.
+fn transfer_wait(r: &mut Run, id: u8, every: u8, wait: u32, at: u32) {
+    let n = r.m.u8(wait).wrapping_add(1);
+    r.m.set_u8(wait, n);
+    if every <= n && transfer_step(r, id, at).is_some() {
+        r.m.set_u8(wait, 0);
+    }
+}
+
 /// Maps with a sea (pppDrawMdlSea draws only there).
 fn sea_map(map: u32) -> bool {
     matches!(
@@ -4014,9 +4041,10 @@ fn draw_mdl_sea(r: &mut Run, o: u32, key: u32, rf: u32) {
             let w = r.m.u8(c + 0x74).wrapping_add(1);
             r.m.set_u8(c + 0x74, w);
             if r.m.u8(key + 0x51) <= w {
-                // The texture animation's next frame (the map's texture animation objects, which drive the
-                // remaster's texture swap) goes to the renderer.
-                r.render.push(super::RenderCall::TextureStep { id: u32::from(r.m.u8(key + 0x50)) });
+                if let Some(t) = transfer_step(r, r.m.u8(key + 0x50), c + 0x75) {
+                    let name = format!("trxtex_{}_{}_{}", r.m.u8(c + 0x75), t.size[0], t.size[1]);
+                    r.render.push(super::RenderCall::Texture { object: o, ref_index: r.ref_index, name });
+                }
                 r.m.set_u8(c + 0x74, 0);
             }
         }
@@ -4070,7 +4098,7 @@ fn sea_setup(r: &mut Run, key: u32, c: u32, model: u32) -> bool {
     r.m.set_u32(c + 0x6c, 0);
     r.m.set_u32(c + 0x70, key);
     r.m.set_u8(c + 0x74, r.m.u8(key + 0x51));
-    r.m.set_u16(c + 0x75, 0);
+    transfer_start(r, r.m.u8(key + 0x50), c + 0x75);
     let waves = !(r.m.f32(key + 0x20) == 0.0 && r.m.f32(key + 0x24) == 0.0 && r.m.f32(key + 0x28) == 0.0);
     r.m.set_u8(c + 0x77, u8::from(waves));
     if waves {

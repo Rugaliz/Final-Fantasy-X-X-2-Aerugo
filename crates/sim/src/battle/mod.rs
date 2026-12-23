@@ -299,6 +299,12 @@ pub enum FieldCall {
     FogFar(f32),
     FogLimit(f32),
     FogColour([i32; 3]),
+    /// 8037(near, far, limit): all three at once. 803f, 8040, 8041: one channel of the colour.
+    Fog([f32; 3]),
+    FogChannel(usize, i32),
+    /// 802d: the map's first 2D layer shown, the remaster's hidden. 4043(a, b): the shadow pair.
+    FirstLayer,
+    ShadowPair([i32; 2]),
     /// A sound of the battle's.
     Sound(sounds::SoundCall),
     /// 0189(page): the walk mesh page switch.

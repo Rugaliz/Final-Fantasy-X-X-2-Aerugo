@@ -212,6 +212,15 @@ impl ShapeEntries {
                 }
                 return;
             }
+            RenderCall::Texture { object, ref_index, name } => {
+                // 645aa0: the textured segments' names in the entry made.
+                if let Some(e) = self.models.get_mut(&(*object, *ref_index))
+                    && let Some(file) = textures.map_file(name)
+                {
+                    e.files.iter_mut().flatten().for_each(|f| f.file = file.clone());
+                }
+                return;
+            }
             RenderCall::ShapeField(d) => {
                 let key = ShapeKey::Program { object: d.object, ref_index: d.ref_index };
                 let entry = match self.shapes.entry(key) {

@@ -392,6 +392,14 @@ impl Lookup {
         found
     }
 
+    /// The map's own file of this name (645400 and 661c80, for the names the remaster makes itself).
+    pub fn map_file(&self, name: &str) -> Option<Arc<str>> {
+        self.map
+            .iter()
+            .find(|l| l.file.rsplit('/').next().is_some_and(|f| f.split('.').next() == Some(name)))
+            .map(|l| l.file.clone())
+    }
+
     /// The file of the texture `q` names for a draw of the map effect `map_effect` (its index; none for others):
     /// none when it is not loaded.
     pub fn find(&self, q: &Query, map_effect: Option<u32>) -> Option<Arc<str>> {

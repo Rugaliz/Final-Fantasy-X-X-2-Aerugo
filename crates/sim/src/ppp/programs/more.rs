@@ -1119,16 +1119,8 @@ fn draw_mdl_camera_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
         r.m.set_u8(c + 0x1c, u8::from(scrolls));
         r.m.set_u8(c + 0x1d, r.m.u8(key + 0x23));
         r.m.set_u16(c + 0x1e, 0);
-        // (7400f0: with key +0x21 the map's texture transfer object 0x20006 of id +0x22, 921c60, takes the model's
-        // texture words, 922210, and +0x1e / +0x1f its frame count, 92d4c0; 73fa50 then steps its frame, 9221e0,
-        // every +0x23 frames. Unlike the sea's, 73abe0, no trxtex swap follows.)
         if r.m.u8(key + 0x21) != 0 {
-            log::error!(
-                "GAP: map {:#x}: a camera-bound effect model steps the map's texture animation {} (the map's \
-                 texture transfer objects 0x20006 are not ported)",
-                r.map_id,
-                r.m.u8(key + 0x22)
-            );
+            super::transfer_start(r, r.m.u8(key + 0x22), c + 0x1e);
         }
     }
     if !r.paused && r.m.u8(c + 0x1c) != 0 {
@@ -1144,6 +1136,10 @@ fn draw_mdl_camera_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
             let v = s + r.m.f32(c + place);
             r.m.set_f32(c + place, (f64::from(v) % 32768.0) as f32);
         }
+    }
+    if !r.paused && r.m.u8(key + 0x21) != 0 {
+        let (id, every) = (r.m.u8(key + 0x22), r.m.u8(key + 0x23));
+        super::transfer_wait(r, id, every, c + 0x1d, c + 0x1e);
     }
     let colour = packed_colour(r, at(o, wa));
     if colour[3] == 0 {
@@ -1216,14 +1212,7 @@ fn draw_mdl_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
         set(r, c + 0x70, &[0; 6]);
         r.m.set_u32(c + 0x88, o);
         r.m.set_u32(c + 0x8c, u32::from(r.m.u8(key + 0x21)));
-        if r.m.u8(key + 0x21) != 0 {
-            log::error!(
-                "GAP: map {:#x}: a camera-bound effect model steps the map's texture animation {} (the map's \
-                 texture animation objects are not ported)",
-                r.map_id,
-                r.m.u8(key + 0x20)
-            );
-        }
+        super::transfer_start(r, r.m.u8(key + 0x20), c + 0x8d);
     }
     if !r.paused {
         if r.m.u8(c + 0x8f) == 0 {
@@ -1245,6 +1234,10 @@ fn draw_mdl_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
         for base in [0x70, 0x7c] {
             let v = (f64::from(r.m.f32(c + base)) % 32768.0) as f32;
             r.m.set_f32(c + base, v);
+        }
+        let (id, every) = (r.m.u8(key + 0x20), r.m.u8(key + 0x21));
+        if every != 0 {
+            super::transfer_wait(r, id, every, c + 0x8c, c + 0x8d);
         }
     }
     let colour = packed_colour(r, at(o, wa));

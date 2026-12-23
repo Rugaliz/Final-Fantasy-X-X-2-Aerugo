@@ -464,6 +464,8 @@ pub struct Run<'a> {
     /// and the engine's link value set): a parent ending before its new child lives a frame longer. The host
     /// sets it.
     pub vertex_lc_extend: bool,
+    /// The map's texture transfers.
+    pub transfers: &'a [crate::field::pre_bg::TextureTransfer],
     /// The engine's current magic number (some programs leave effect 0x2a9 alone; the remaster's draw
     /// adjustments test it). `u32::MAX` when no magic file is loaded.
     pub magic: u32,
@@ -822,9 +824,12 @@ pub enum RenderCall {
     Restart {
         object: u32,
     },
-    /// The map texture animation `id` steps to its next frame (the remaster swaps the texture).
-    TextureStep {
-        id: u32,
+    /// Every texture of the model's render entry becomes the map's file of this name, if the entry is made and the map
+    /// has it.
+    Texture {
+        object: u32,
+        ref_index: u32,
+        name: String,
     },
     /// The render entry of (object, reference index) made invisible this frame.
     Hide {

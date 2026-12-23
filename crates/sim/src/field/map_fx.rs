@@ -699,6 +699,8 @@ pub struct MapRuntime {
     pub missing: Vec<&'static str>,
     /// Some record draws through the wood matrix (draw kind 2).
     pub wood: bool,
+    /// The map's texture transfers (what its models may step).
+    pub transfers: Vec<super::pre_bg::TextureTransfer>,
     /// The engine matrices of the last effect run (the lens and thunder programs read the screen and the
     /// camera position).
     pub render: Vec<RenderCall>,
@@ -883,6 +885,7 @@ impl MapRuntime {
             table,
             missing,
             wood,
+            transfers: super::pre_bg::texture_transfers(vpa),
             render: Vec::new(),
             shape_entries: Default::default(),
             reported: Vec::new(),
@@ -1090,6 +1093,7 @@ impl MapRuntime {
             map_id: h.map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            transfers: &self.transfers,
             draw_hook: None,
             magic: h.magic,
             scene,

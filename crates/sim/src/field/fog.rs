@@ -338,14 +338,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let limit = c.stack.pop_float();
             let far = c.stack.pop_float();
             let near = c.stack.pop_float();
-            ps_set(g, near, far, limit);
-            if g.scene == Some(0x140) {
-                let h = &mut g.globals.hd_scene;
-                h.set_near(near);
-                h.set_far(far);
-                h.set_limit((f64::from(limit) / 255.0) as f32);
-                h.set_curve(1.0);
-            }
+            set_all(g, [near, far, limit]);
             Value::Int(1)
         }),
     );
@@ -440,10 +433,27 @@ fn ps_set(g: &mut FieldState, near: f32, far: f32, limit: f32) {
 }
 
 fn one_channel(g: &mut FieldState, c: &mut NativeCall<'_>, k: usize) -> Value {
-    let mut col = colour(g);
-    col[k] = c.stack.pop_int();
-    set_colour(g, col);
+    set_channel(g, k, c.stack.pop_int());
     Value::Int(0)
+}
+
+/// 803f / 8040 / 8041: one channel over the fog's colour.
+pub(crate) fn set_channel(g: &mut FieldState, k: usize, v: i32) {
+    let mut col = colour(g);
+    col[k] = v;
+    set_colour(g, col);
+}
+
+/// 8037: near, far and limit in the PS2 block; on event 0x140 the remaster's too, its curve 1.
+pub(crate) fn set_all(g: &mut FieldState, [near, far, limit]: [f32; 3]) {
+    ps_set(g, near, far, limit);
+    if g.scene == Some(0x140) {
+        let h = &mut g.globals.hd_scene;
+        h.set_near(near);
+        h.set_far(far);
+        h.set_limit((f64::from(limit) / 255.0) as f32);
+        h.set_curve(1.0);
+    }
 }
 
 #[cfg(test)]

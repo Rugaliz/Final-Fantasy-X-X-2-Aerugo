@@ -939,6 +939,7 @@ impl Effect {
             map_id: h.map_id,
             vertex_ap_slow: false,
             vertex_lc_extend: false,
+            transfers: &[],
             draw_hook: self.draw_hook,
             magic: self.magic,
             scene: Scene { event: h.event, own_magic: own, map_part: None, map_part_id: 0 },

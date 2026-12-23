@@ -19,6 +19,14 @@ fn save_i32(c: &NativeCall, at: usize) -> i32 {
     c.memory.global[0].get(at..at + 4).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+/// 0130(i, v): one of the save's eight counters (clamped index; below 0: 0); returns the index.
+pub(crate) fn set_save_counter(c: &mut NativeCall) -> Value {
+    let v = c.stack.pop_int();
+    let i = c.stack.pop_int().clamp(0, 7);
+    set_save_u32(c, 0x2c + i as usize * 4, v.max(0) as u32);
+    Value::Int(i)
+}
+
 fn set_save_u32(c: &mut NativeCall, at: usize, v: u32) {
     if let Some(b) = c.memory.global[0].get_mut(at..at + 4) {
         b.copy_from_slice(&v.to_le_bytes());
@@ -1960,17 +1968,9 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 0130(i, v): one of the save's eight counters (clamped index; below 0: 0); returns the index. 012e(i, d) adds
+    // 0130(i, v): one of the save's eight counters. 012e(i, d) adds
     // (below 0: the first); returns the new value.
-    n.register(
-        0x0130,
-        Native::result(|_, c| {
-            let v = c.stack.pop_int();
-            let i = c.stack.pop_int().clamp(0, 7);
-            set_save_u32(c, 0x2c + i as usize * 4, v.max(0) as u32);
-            Value::Int(i)
-        }),
-    );
+    n.register(0x0130, Native::result(|_, c| set_save_counter(c)));
     n.register(
         0x012E,
         Native::result(|_, c| {

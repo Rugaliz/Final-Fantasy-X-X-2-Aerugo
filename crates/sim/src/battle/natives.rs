@@ -3377,6 +3377,48 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
+    // 8037(near, far, limit); 803f(r), 8040(g), 8041(b): the fog, as the field's (their results undefined: 0).
+    n.register(
+        0x8037,
+        call(|b, c| {
+            let limit = c.stack.pop_float();
+            let far = c.stack.pop_float();
+            let near = c.stack.pop_float();
+            b.field_calls.push(super::FieldCall::Fog([near, far, limit]));
+            Value::Int(1)
+        }),
+    );
+    n.register(0x803f, call(|b, c| fog_channel(b, c, 0)));
+    n.register(0x8040, call(|b, c| fog_channel(b, c, 1)));
+    n.register(0x8041, call(|b, c| fog_channel(b, c, 2)));
+    // 802d: the map's first 2D layer shown, the remaster's 2D layers hidden; returns 1. 4043(a, b): the shadow
+    // pair; 4044(a, b, c): takes its arguments and does nothing.
+    n.register(
+        0x802d,
+        call(|b, _| {
+            b.field_calls.push(super::FieldCall::FirstLayer);
+            Value::Int(1)
+        }),
+    );
+    n.register(
+        0x4043,
+        call(|b, c| {
+            let second = c.stack.pop_int();
+            let first = c.stack.pop_int();
+            b.field_calls.push(super::FieldCall::ShadowPair([first, second]));
+            Value::Int(0)
+        }),
+    );
+    n.register(
+        0x4044,
+        call(|_, c| {
+            for _ in 0..3 {
+                c.stack.pop_int();
+            }
+            Value::Int(0)
+        }),
+    );
+    n.register(0x0130, call(|_, c| crate::field::sys_natives::set_save_counter(c)));
     n.register(
         0x0189,
         call(|b, c| {
@@ -4959,4 +5001,10 @@ pub fn register(n: &mut Natives<Battle>) {
             Value::Int(0)
         }),
     );
+}
+/// One channel of the fog's colour.
+fn fog_channel(b: &mut Battle, c: &mut NativeCall<'_>, k: usize) -> Value {
+    let v = c.stack.pop_int();
+    b.field_calls.push(super::FieldCall::FogChannel(k, v));
+    Value::Int(0)
 }
