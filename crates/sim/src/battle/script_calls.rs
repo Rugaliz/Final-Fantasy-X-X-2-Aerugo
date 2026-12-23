@@ -1815,18 +1815,22 @@ pub fn register(n: &mut Natives<Battle>) {
             int(0)
         }),
     );
-    // 711a(target, x, y, z): the first slot's body's cloth wind (Ch_WindSet, 824c90).
+    // 711a(target, strength, heading, pitch): the first slot's body has a cloth wind of its own (824c90).
     n.register(
         0x711A,
         call(|b, c| {
-            let z = c.stack.pop_float();
-            let y = c.stack.pop_float();
-            let x = c.stack.pop_float();
+            let pitch = c.stack.pop_float();
+            let heading = c.stack.pop_float();
+            let strength = c.stack.pop_float();
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
             let s = select_first(b, slot, target) as u8 as usize;
-            if b.bodies.get(s).is_some() {
-                log::error!("GAP: battle a body's cloth wind ({x}, {y}, {z}; Ch_WindSet) is the renderer's");
+            if let Some(body) = b.bodies.get_mut(s) {
+                body.chr.set_f32(0x804, heading);
+                body.chr.set_f32(0x808, pitch);
+                body.chr.set_f32(0x80c, strength);
+                let flags = body.chr.u32(crate::chr::FLAGS2) | 2;
+                body.chr.set_u32(crate::chr::FLAGS2, flags);
             }
             int(0)
         }),

@@ -140,6 +140,7 @@ pub fn start(
         waited_effect: 0,
         effect_wait: false,
         effect_pause: false,
+        menu_dim: 0,
         summon_variant: 0,
         texts,
         text_variant: save.u8_at(crate::items::offset::TEXT_VARIANT) & 8 != 0,

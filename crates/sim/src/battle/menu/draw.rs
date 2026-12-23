@@ -41,6 +41,22 @@ struct Draw<'a, 'b> {
 }
 
 impl Draw<'_, '_> {
+    /// TODrawAlphaBG: the picture darkened at its top and foot, each fading out toward the middle.
+    fn dim(&mut self) {
+        if self.v.dim == 0 {
+            return;
+        }
+        let dark = u32::from(self.v.dim) << 24;
+        for (y, h, top, bottom) in [
+            (40.0, 80.0, dark, 0),
+            (296.0, 80.0, 0, dark),
+            (0.0, 40.0, dark, dark),
+            (376.0, 40.0, dark, dark),
+        ] {
+            self.c.gradient_box(0.0, y, 512.0, h, top, bottom);
+        }
+    }
+
     // ---- Places in HD units. ----
 
     /// A part of the battle frames (in its texture's 2048 × 1024 pixels).
@@ -596,6 +612,7 @@ const ENTRY_W: f32 = 112.0;
 pub fn draw(c: &mut Canvas, view: &MenuView, screen: &Screen<'_>) {
     let mut d = Draw { c, s: screen, v: view };
     d.whole();
+    d.dim();
     // 89b360: the scenes of layer 0 first.
     d.scene_ui(&view.scene_ui[0]);
     d.whole();

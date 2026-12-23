@@ -608,8 +608,7 @@ impl EffectApi for BattleEngine<'_> {
         self.b.effect_pause
     }
     fn set_menu_dim(&mut self, v: i32) {
-        let _ = v;
-        gap_once("the menu dim (DAT c59f38, 8ab570) has no ported reader");
+        self.b.menu_dim = v;
     }
     fn vibration(&mut self, channel: i32, n: u32, table: std::sync::Arc<[u8]>) {
         self.st.vibration.play_from(channel, n, table);
