@@ -1655,6 +1655,27 @@ pub struct Trail {
     pub count: i32,
 }
 
+impl Trail {
+    /// A trail not drawn yet, every place `at` (each file sets its own up so): the group's shape `shape` (the address of
+    /// its list's entry), `count` sprites.
+    pub fn new(shape: u32, at: [f32; 4], count: i32) -> Trail {
+        Trail {
+            shape,
+            animating: true,
+            frame: -1,
+            frame_time: 0x200,
+            places: [at; 32],
+            colour_from: [0x80; 4],
+            colour_to: [0; 4],
+            width_from: 1.0,
+            width_to: 1.0,
+            spacing: 0.5,
+            head: 0,
+            count,
+        }
+    }
+}
+
 /// One ramp of 0480's light task (0x38 bytes): the current value, the one it ramps from and to, the frames left
 /// and the frames in all.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1716,15 +1737,34 @@ pub struct Rain {
 }
 
 /// An Energy Rain beam (0x3a0 bytes at +0x1200): its curve's start, bend and end, its frames left and in all,
-/// the trail's length.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// its trail; under water, once it is there, the frames its trail drifts on, its place then and its last step.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Beam {
     pub start: [f32; 4],
     pub mid: [f32; 4],
     pub end: [f32; 4],
     pub frames: i32,
     pub total: i32,
-    pub trail: i32,
+    pub trail: Trail,
+    pub drift: i32,
+    pub place: [f32; 4],
+    pub step: [f32; 3],
+}
+
+impl Beam {
+    /// The point `k` of the way back from its end along its curve.
+    fn point(&self, k: f32) -> [f32; 4] {
+        let r = 1.0 - k;
+        let kk = k * k;
+        let mut at = [1.0; 4];
+        for c in 0..3 {
+            at[c] = r * k * r * 3.0 * self.mid[c]
+                + r * r * r * self.end[c]
+                + kk * r * 3.0 * self.mid[c]
+                + kk * k * self.start[c];
+        }
+        at
+    }
 }
 
 /// A target Energy Rain bounces (0xe0 bytes at +0x4c10): its slot, frames left and in all, whether it moves (not
@@ -1863,8 +1903,8 @@ pub struct Lift {
 /// A Banishing Blade blade (its 0x540-byte block): its part, its path (seven points at +0x488, the last
 /// repeated), the frames before it flies (+0x528) and the flight's frames left (+0x52c, 50; −1 once a trailing
 /// blade has struck), how it ends (+0x530: 0 / 1 / 2 the strike's record 4 / 5 / 3; 2 trails), whether its
-/// strike lands the hits (+0x534), the trail's length (+0x484, 64, two less a frame after the strike).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// strike lands the hits (+0x534), a trailing blade's trail (+0x260: 64 sprites, two less a frame after the strike).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Blade {
     pub part: usize,
     pub points: [[f32; 4]; 8],
@@ -1872,7 +1912,7 @@ pub struct Blade {
     pub count: i32,
     pub mode: i32,
     pub hits: bool,
-    pub trail: i32,
+    pub trail: Option<Trail>,
 }
 
 /// A blade as 10005740 / 10006eb0 set it up: its record and scale, its start beside the attacker (x, z before
@@ -4527,12 +4567,11 @@ impl Effect {
             t.frame.parts.push(p);
             let k = t.frame.parts.len() - 1;
             t.frame.list_part(k);
-            if b.mode == 2 {
-                log::error!(
-                    "GAP: effect {}: a blade's trail shape (its 32 points, InitVFXRenderDataShp) is not drawn",
-                    self.magic
-                );
-            }
+            let trail = (b.mode == 2).then(|| {
+                let mut trail = Trail::new(self.group_shape(3), start, 64);
+                trail.colour_from = [0x40; 4];
+                trail
+            });
             od.blades.push(Blade {
                 part: k,
                 points: [start, low, q1, q2, q3, end, end, end],
@@ -4540,7 +4579,7 @@ impl Effect {
                 count: 50,
                 mode: b.mode,
                 hits: b.hits,
-                trail: if b.mode == 2 { 64 } else { 0 },
+                trail,
             });
             let i = od.blades.len() - 1;
             t.frame.tasks.add(0, Job::BladeTrail(i));
@@ -4562,15 +4601,19 @@ impl Effect {
         if b.count > 0 {
             b.count -= 1;
         }
-        let b = *b;
+        let mut b = b.clone();
+        const WIDTH: f32 = 0.1;
+        let first = n as u32 * 0x40;
+        let flags = od.sprites.as_ref().map_or(0, |p| p.param_flags);
         if b.count < 0 {
-            if b.trail > 1 {
-                if let Some(od) = t.overdrive.as_mut() {
-                    od.blades[n].trail -= 2;
-                }
-                return TaskEnd::Keep;
+            let Some(mut trail) = b.trail.filter(|tr| tr.count > 1) else { return TaskEnd::Free };
+            trail.count -= 2;
+            let at = t.frame.parts[b.part].offset;
+            self.draw_trail_back(&mut trail, WIDTH, first, flags, at, h);
+            if let Some(od) = t.overdrive.as_mut() {
+                od.blades[n].trail = Some(trail);
             }
-            return TaskEnd::Free;
+            return TaskEnd::Keep;
         }
         let k = b.count as f32 / 50.0;
         let r = 1.0 - k;
@@ -4583,17 +4626,23 @@ impl Effect {
         let pos: [f32; 3] = std::array::from_fn(|c| path_point(&b.points, c, 7, at));
         let part = &mut t.frame.parts[b.part];
         if b.mode == 2 {
-            let dx = part.offset[0] - pos[0];
-            let dy = part.offset[1] - pos[1];
-            let dz = part.offset[2] - pos[2];
-            if ((dy * dy + dx * dx + dz * dz) as f64).sqrt() as f32 > 0.0 {
-                log::error!(
-                    "GAP: effect {}: a blade's turn along its path (10003910) is not computed",
-                    self.magic
-                );
+            let d: [f32; 3] = std::array::from_fn(|c| pos[c] - part.offset[c]);
+            if ((d[1] * d[1] + d[0] * d[0] + d[2] * d[2]) as f64).sqrt() as f32 > 0.0 {
+                // 10003910: turned along its way.
+                let level = f64::from(d[2] * d[2] + d[0] * d[0]).sqrt();
+                part.turn[0] = f64::from(d[1]).atan2(level) as f32;
+                part.turn[1] = turned(f64::from(d[2]).atan2(f64::from(d[0])) as f32);
+                part.turn[2] = 0.0;
             }
         }
         part.offset[..3].copy_from_slice(&pos);
+        if let Some(mut trail) = b.trail.take() {
+            self.draw_trail_back(&mut trail, WIDTH, first, flags, [pos[0], pos[1], pos[2], 1.0], h);
+            if let Some(od) = t.overdrive.as_mut() {
+                od.blades[n].trail = Some(trail);
+            }
+        }
+        let part = &t.frame.parts[b.part];
         if b.count != 0 {
             return TaskEnd::Keep;
         }
@@ -6146,7 +6195,22 @@ impl Effect {
                 mid[c] += o[c];
             }
             let frames = h.crt.rand() % 6 + 0x14;
-            beams.push(Beam { start, mid, end, frames, total: frames, trail: 0x32 });
+            let mut trail = Trail::new(self.group_shape(4), start, 0x32);
+            trail.colour_from = [0x20, 0x20, 0x80, 0x80];
+            trail.colour_to = [0x40, 0, 0x20, 0];
+            trail.width_to = 2.0;
+            trail.spacing = 0.75;
+            beams.push(Beam {
+                start,
+                mid,
+                end,
+                frames,
+                total: frames,
+                trail,
+                drift: 0,
+                place: end,
+                step: [0.0; 3],
+            });
         }
         od.rain.beams = beams;
         t.frame.tasks.add(0, Job::RainBeams);
@@ -6154,34 +6218,48 @@ impl Effect {
         if let Some(l) = t.lights.last_mut() {
             l.to[0] = 0.6;
         }
-        log::error!(
-            "GAP: effect {}: the beams' trail shapes (InitVFXRenderDataShp) are not drawn",
-            self.magic
-        );
     }
 
     /// The beams' frame (100025e0, kind 0): each along its curve (a cubic from its start through its bend to its
     /// end) while frames are left, at its end part 1 (scale (1 + VU ±0.5) × 0.3) there, turned to the air turn,
-    /// 0.5 up; after it the trail halves a frame.
+    /// 0.5 up; after it the trail halves a frame. Under water (10006110) it drifts on along its last step instead,
+    /// fading over 16 frames.
     pub(super) fn rain_beams_step(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let Some(mut od) = t.overdrive.take() else { return TaskEnd::Keep };
         let turn = od.rain.air_turn;
         let water = self.rain_water();
+        const WIDTH: f32 = 0.06;
+        let flags = od.sprites.as_ref().map_or(0, |p| p.param_flags);
         for n in 0..od.rain.beams.len() {
             let b = &mut od.rain.beams[n];
+            let first = n as u32 * 0x40;
             if b.frames < 1 {
-                if b.trail > 0 {
-                    b.trail /= 2;
+                if water && b.drift > 0 {
+                    b.drift -= 1;
+                    b.trail.colour_from[3] = (b.drift * 0x80 / 16) as u8;
+                    for c in 0..3 {
+                        b.place[c] += b.step[c];
+                    }
+                    let at = b.place;
+                    self.draw_trail_back(&mut b.trail, WIDTH, first, flags, at, h);
+                } else if !water && b.trail.count > 0 {
+                    b.trail.count /= 2;
+                    let at = b.end;
+                    self.draw_trail_back(&mut b.trail, WIDTH, first, flags, at, h);
                 }
                 continue;
             }
             b.frames -= 1;
             let end = b.end;
+            let at = b.point(b.frames as f32 / b.total as f32);
+            self.draw_trail_back(&mut b.trail, WIDTH, first, flags, at, h);
             if b.frames == 0 {
+                let before = b.point(1.0 / b.total as f32);
+                b.step = std::array::from_fn(|c| end[c] - before[c]);
+                b.drift = 0x10;
                 let mut dummy = super::Part::default();
                 let r = self.run_part(h, false, &mut dummy, |r, _| r.vu_sym(0.5)) as f32;
-                // (Under water, 10006110: part 2 at the end itself; its trail then drifts on along the last step
-                // and fades over 16 frames: the trail's drawing is not ported.)
+                // (Under water, 10006110: part 2 at the end itself.)
                 let (one, k) = if water { (0x1000_9388, 0x1000_9378) } else { (0x1000_9384, 0x1000_937c) };
                 let scale = (r + self.file_f32(one)) * self.file_f32(k);
                 let mut p = self.start_sdk_part(h, if water { 2 } else { 1 }, scale, 0, None::<Callback>);
@@ -6781,6 +6859,11 @@ impl Effect {
         t.frame.parts.push(p);
         let k = t.frame.parts.len() - 1;
         t.frame.list_part(k);
+    }
+
+    /// The group's `n`th shape (its list's entry).
+    fn group_shape(&self, n: u32) -> u32 {
+        self.space.u32(self.space.u32(self.group + 0x18) + 4 * n)
     }
 
     /// A shot's trail drawn ([`Effect::draw_trail_back`]), each 0x40 entries.
