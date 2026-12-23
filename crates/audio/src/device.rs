@@ -133,3 +133,35 @@ impl AudioOutput {
         self.status.lock().map(|s| s.peak).unwrap_or(0.0)
     }
 }
+
+impl Drop for AudioOutput {
+    /// The sdl3 crate frees the callback (the mixer) before it destroys the stream, so the sound thread could still
+    /// be in it. Pausing takes the device's lock, which that thread holds through a whole turn: once this returns the
+    /// callback is not running and is not called again.
+    fn drop(&mut self) {
+        if let Err(e) = self._stream.pause() {
+            log::error!("stopping the audio output: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Closed again and again while it mixes, with voices whose samples are freed with the mixer.
+    #[test]
+    fn it_closes_while_it_plays() {
+        aerugo_platform::sdl3::hint::set("SDL_AUDIO_DRIVER", "dummy");
+        let sdl = aerugo_platform::sdl3::init().unwrap();
+        for i in 0..20 {
+            let out = AudioOutput::open(&sdl).unwrap();
+            let sound = Sound::from_i16(&vec![1000; 2_000_000], 2, 44_100, Some((0, 1_000_000)));
+            for _ in 0..200 {
+                out.play(sound.clone(), VoiceParams::default());
+            }
+            drop(sound);
+            std::thread::sleep(std::time::Duration::from_millis(20 + i % 11));
+        }
+    }
+}
