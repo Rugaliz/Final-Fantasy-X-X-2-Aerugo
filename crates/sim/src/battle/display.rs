@@ -261,6 +261,11 @@ fn hit_status_look(b: &mut Battle, slot: u8, n: u32, thread: u32) {
     b.globals.hit_looks += 1;
 }
 
+/// 79ed00 / 79ed20: the look of an item or gil taken, one of the hits' status looks.
+pub fn stolen_look(b: &mut Battle, slot: u8, thread: u32) {
+    hit_status_look(b, slot, 0, thread);
+}
+
 /// 79ee20(_, slot, bits): a hit's status looks by the bits it gave (0x20 thread 0xd, 0x40 0xe, 8 0x15, 0x10 0x4b,
 /// 0x200..0x4000 threads 2..7, 0x8000 0x49); how many.
 pub fn hit_status_looks(b: &mut Battle, slot: u8, bits: u32) -> u32 {

@@ -1136,7 +1136,9 @@ pub fn set_damage(
                     0x23,
                 );
                 if b.records.get(target).u16_at(buffer + 8) as i16 > 0 {
-                    super::natives::gap_once(b, "the steal's look (79ed00) is not shown");
+                    // (79ed00: the look by the hit's +1.)
+                    let other = b.records.get(target).u8_at(buffer + 1) != 0;
+                    super::display::stolen_look(b, target as u8, 9 + u32::from(other));
                     super::sounds::reg_play_on(b, target as u8, 0x41);
                 }
                 let rec = b.records.get_mut(target);
@@ -1150,7 +1152,9 @@ pub fn set_damage(
                 super::notices::cue(b, super::notices::Notice::Gil(gil), 0x1b, 0x23);
                 if gil > 0 {
                     pay_gil(save, -gil);
-                    super::natives::gap_once(b, "the gil's look (79ed20) is not shown");
+                    // (79ed20.)
+                    let other = b.records.get(target).u8_at(buffer + 1) != 0;
+                    super::display::stolen_look(b, target as u8, 0x4c + u32::from(other));
                     super::sounds::reg_play_on(b, target as u8, 0x41);
                 }
                 let rec = b.records.get_mut(target);
