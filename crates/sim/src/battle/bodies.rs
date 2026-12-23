@@ -1172,6 +1172,17 @@ pub fn set_motion_now(b: &mut Battle, slot: usize, number: i32) {
     }
 }
 
+/// 82b080, 837d00(body, 1, number), 836af0: a body no record holds plays the motion `number` of its set 1; its length.
+pub fn own_body_motion(b: &mut Battle, at: usize, number: i32) -> i32 {
+    let groups = &b.bodies.groups;
+    let Some(body) = b.bodies.slots.get_mut(at).and_then(Option::as_mut) else { return -1 };
+    body.chr.stop_motion();
+    if let Some(id) = motion_id(&body.data, 1, number) {
+        body.player.set_motion(&mut body.chr, groups, body.model, &body.data.relations, id);
+    }
+    body.player.sequence_length(&body.chr)
+}
+
 /// atel_btl_play_motion (7007): the record plays its motion `number` (bit 15: without a blend) unless its
 /// motions are held. Returns the motion's length in frames at its speed (×256), or 1.
 pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {

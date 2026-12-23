@@ -16,6 +16,7 @@ pub mod own;
 pub mod pieces;
 pub mod plane;
 pub mod radial_lines;
+mod scene_ops;
 pub mod status;
 pub mod trail;
 pub mod wave;
@@ -304,6 +305,10 @@ pub struct Machine {
     /// The scene's depth is cleared after the post-process, before those characters and the effects (0xdb8 641e40:
     /// PhyreScene +3), until an effect turns it off.
     pub clears_depth: bool,
+    /// The scene's focus switch as opcode a8 3 found it, until a8 4 puts it back (DAT 11a0068 / 69).
+    pub focus_before: Option<bool>,
+    /// The bodies opcode fe made, by their character number.
+    pub own_bodies: Vec<(u16, u32)>,
     pub radial_lines: radial_lines::RadialLines,
     pub kinds_seen: Vec<u8>,
     /// The battle the transition waits for is ready (781650).
@@ -369,6 +374,8 @@ impl Default for Machine {
             radial_blur: draw::RadialBlur::default(),
             characters_apart: false,
             clears_depth: false,
+            focus_before: None,
+            own_bodies: Vec::new(),
             radial_lines: radial_lines::RadialLines::default(),
             kinds_seen: Vec::new(),
         }

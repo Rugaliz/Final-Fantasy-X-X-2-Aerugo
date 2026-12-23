@@ -3279,9 +3279,7 @@ pub fn run(
                         if slot < 0x20 {
                             api.effect_motion(slot, motion);
                         } else if handle != 0 {
-                            log::error!(
-                                "GAP: ET opcode 3f: a non-battle body's motion (chr_motion_stop, 837d00) is not ported"
-                            );
+                            api.own_body_motion(handle, motion);
                         }
                     }
                     pc + len
@@ -3314,12 +3312,7 @@ pub fn run(
                         }
                         Some(api) if slot < 0x20 => api.effect_motion(slot, motion) as f32,
                         Some(_) if handle == 0 => motion as f32,
-                        Some(_) => {
-                            log::error!(
-                                "GAP: ET opcode 3f 3: a non-battle body's motion length (836af0) is not ported"
-                            );
-                            0.0
-                        }
+                        Some(api) => api.own_body_motion(handle, motion) as f32,
                     };
                     m.set_f32(at, v);
                     pc + 6
@@ -4317,6 +4310,58 @@ pub fn run(
         // 89 (803c00 opu_mdc): a copy of the body's PS2 mesh of the effect's own (0 made, 1 freed, 2 / 6 drawn); 4 the
         // body's texture records and palettes put back, 5 its textures loaded again (the PS2 models').
         0x89 => return super::mdc::opu_mdc(machine, m, ctx, pc, word, api, hooks),
+        // a8 (opu_ffxlight): the scene's lights (0 kept, 1 put back, 2 from up to four objects) and its focus (3 off, 4 as
+        // it was).
+        0xa8 => return super::scene_ops::lights(machine, m, ctx, obj, pc, word, api),
+        // d2 (819a20): the parts of one of the object's vectors negated (bits 12..15), with bit 15 of the operand the
+        // place's (+0x90) as well.
+        0xd2 => {
+            const VECTORS: [u32; 16] =
+                [0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0, 0, 0x1000, 0, 0x1000, 0, 0x1000, 0, 0x1000, 0];
+            let which = m.u16(pc + 2);
+            let v = obj + VECTORS[usize::from(which & 0xf)];
+            let place = which & 0x8000 != 0;
+            for k in (0..4u32).filter(|k| word & 0x1000 << k != 0) {
+                m.set_f32(v + 4 * k, 0.0 - m.f32(v + 4 * k));
+                if place && k < 3 {
+                    let at = obj + 0x90 + 4 * k;
+                    m.set_f32(at, 0.0 - m.f32(at));
+                }
+            }
+            pc + 4
+        }
+        // d3 (804b70): 0 the body's draw situation, 1 the characters of one drawn here, 2 / 3 its clip on / off.
+        0xd3 => {
+            let body = machine.chr(m.u8(obj + object::TARGET), api);
+            match word & 0xf000 {
+                0 => {
+                    if let Some(a) = api.as_deref_mut() {
+                        a.set_draw_situation(body, m.u8(pc + 2));
+                    }
+                    pc + 4
+                }
+                0x1000 => {
+                    // (Ch_SysDrawSetSituation, as [`Effect::draw_situation`]; the context it keeps and puts back is
+                    // the PS2 draw's.)
+                    let situation = m.u8(pc + 2);
+                    if situation != 0 {
+                        machine.characters_apart = true;
+                        hooks.release_render(crate::ppp::RenderCall::Situation(situation));
+                    }
+                    pc + 4
+                }
+                0x2000 | 0x3000 => {
+                    if let Some(a) = api.as_deref_mut() {
+                        a.set_chr_clip(body, word & 0xf000 == 0x2000);
+                    }
+                    pc + 2
+                }
+                _ => pc,
+            }
+        }
+        // fe (opu_dvd): a character model of the effect's own, read (0, 1 waited for; 2, 3 its motions), made (4), let
+        // go (5).
+        0xfe => return super::scene_ops::own_body(machine, m, pc, api),
         // 39 (opu_debug_check): the effect camera by the word's top nibble.
         0x39 => return effect_camera(machine, m, ctx, pc, word, api),
         _ => {

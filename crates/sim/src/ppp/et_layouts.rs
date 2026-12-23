@@ -3,7 +3,8 @@
 //! re/tools/et_layouts.py (the OEF2 the start sends, the overlay table it gives the instance, the program table
 //! its bind hook binds the file's one particle group to).
 
-/// (magic, OEF2, overlay table, program table).
+/// (magic, OEF2, overlay table, program table). Among them Impulse (169), Mega Flare (170), Oblivion (154), Nova (283; 422
+/// Kimahri's), Mimic (256), a Poison Breath (261).
 pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (21, 0x10006fe0, 0x1006fe30, 0x1006feb0),
     (22, 0x10006fe0, 0x1006bfe0, 0x1006c060),
@@ -40,8 +41,11 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (141, 0x10006e50, 0x1007f290, 0x1007f310),
     (142, 0x10006e50, 0x100801b0, 0x10080230),
     (143, 0x10006e50, 0x100801b0, 0x10080230),
+    (154, 0x10004570, 0x1014ba60, 0x1014bae0),
     (157, 0x10006fe0, 0x100a8000, 0x100a8080),
     (158, 0x10006fe0, 0x100a8000, 0x100a8080),
+    (169, 0x10004e50, 0x10091630, 0x100916b0),
+    (170, 0x10005d90, 0x10132060, 0x101320e0),
     (175, 0x10006e50, 0x1006bfa0, 0x1006c020),
     (190, 0x10004900, 0x1007c750, 0x1007c7d0),
     (208, 0x10004020, 0x100d1680, 0x100d1700),
@@ -49,7 +53,9 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (236, 0x10006e50, 0x1004c970, 0x1004c9f0),
     (237, 0x10006e50, 0x100502f0, 0x10050370),
     (238, 0x10006e50, 0x100502f0, 0x10050370),
+    (256, 0x10004830, 0x1007dd80, 0x1007de00),
     (259, 0x10004a90, 0x100a3450, 0x10004608),
+    (261, 0x10004660, 0x100a30a0, 0x100a3120),
     (264, 0x10004660, 0x100b50e8, 0x100b4b70),
     (265, 0x100049d0, 0x1009b8b0, 0x1009b930),
     (277, 0x10004f70, 0x100a4d40, 0x100a4dc0),
@@ -57,6 +63,7 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (280, 0x10004a10, 0x100b19b0, 0x100b1a30),
     (281, 0x10004be0, 0x100c3710, 0x100c3790),
     (282, 0x10004e50, 0x10081880, 0x10081290),
+    (283, 0x10004ba0, 0x1010ed60, 0x1010ede0),
     (289, 0x100048c0, 0x1009f310, 0x1009f390),
     (290, 0x10004a00, 0x1009dcf0, 0x1009dd70),
     (291, 0x10004590, 0x100af870, 0x100af8f0),
@@ -79,6 +86,7 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (358, 0x10004900, 0x1008ccf0, 0x1008cd70),
     (386, 0x100048c0, 0x100ceef0, 0x100cef70),
     (418, 0x10006e50, 0x1006bfa0, 0x1006c020),
+    (422, 0x10004ba0, 0x1010ed60, 0x1010ede0),
     (437, 0x10004820, 0x1009fca0, 0x1009fd20),
     (438, 0x10004820, 0x1009ebc0, 0x1009ec40),
     (485, 0x10004660, 0x1002ca00, 0x1002ca80),
@@ -135,3 +143,10 @@ pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[
     (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
     (615, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
 ];
+
+/// The files whose start joins the entries of a second header to their directory's (0x2b4), and where it is.
+pub const ET_SECOND_HEADERS: &[(u32, u32)] =
+    &[(154, 0x100a_2940), (170, 0x1007_1320), (283, 0x100a_04a0), (422, 0x100a_04a0)];
+
+/// The files that ask for twice the work memory (0x1f4000).
+pub const ET_LARGE_WORK: &[u32] = &[283, 422];

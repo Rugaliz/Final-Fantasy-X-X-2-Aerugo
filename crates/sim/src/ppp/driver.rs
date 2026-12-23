@@ -225,9 +225,11 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
                 if std::env::var_os("AERUGO_NO_ET").is_some() {
                     return None;
                 }
+                let large = super::et_layouts::ET_LARGE_WORK.contains(&magic);
+                let work_size = if large { 2 * ET_WORK_SIZE } else { ET_WORK_SIZE };
                 return Some((
                     Shape::EtOverlay { overlay, faces_back },
-                    Layout { oef2, table, work: ET_WORK, work_size: ET_WORK_SIZE },
+                    Layout { oef2, table, work: ET_WORK, work_size },
                 ));
             }
             if let Some((r, l)) = super::rcef::layout(magic) {
@@ -666,7 +668,7 @@ impl Effect {
         }
         space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
         if matches!(shape, Shape::EtOverlay { .. }) {
-            space.regions.push(super::Region { base: ET_WORK, bytes: vec![0; ET_WORK_SIZE as usize] });
+            space.regions.push(super::Region { base: ET_WORK, bytes: vec![0; layout.work_size as usize] });
             space
                 .regions
                 .push(super::Region { base: ET_PARTS, bytes: vec![0; (ET_PART_COUNT * 0x80) as usize] });
@@ -701,6 +703,9 @@ impl Effect {
             log::error!("GAP: effect {magic}: particle programs not ported: {missing:?}");
         }
         relocate::oef2_set(&mut space, layout.oef2);
+        if let Some(&(_, second)) = super::et_layouts::ET_SECOND_HEADERS.iter().find(|s| s.0 == magic) {
+            relocate::oef2_set_from(&mut space, layout.oef2, second);
+        }
         // An ET overlay's groups are bound by its script (0xb1c), an rcef file's at its start (rcefMainInit),
         // not at the load.
         let et_shape = matches!(shape, Shape::EtOverlay { .. } | Shape::Rcef(_) | Shape::Ego(_));

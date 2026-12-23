@@ -19,6 +19,12 @@ const TABLES: [(u32, u32, u32, u32); 7] = [
 /// header's +0x40 flag), each entry of the second header's tables becomes an address in the directory's table.
 pub fn oef2_set(m: &mut Space, file: u32) {
     let second = file.wrapping_add(m.u32(file + 0x3c));
+    oef2_set_from(m, file, second);
+}
+
+/// op_oef2_set (7e3b70; effect API 0x2b4): the same from a second header anywhere (some files keep the data of a part of
+/// their directory's entries apart).
+pub fn oef2_set_from(m: &mut Space, file: u32, second: u32) {
     if m.u16(second + 0x40) != 0 {
         return;
     }

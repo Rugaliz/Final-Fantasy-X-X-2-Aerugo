@@ -602,6 +602,12 @@ pub trait EffectApi: std::fmt::Debug {
     fn chr_set_motion(&mut self, handle: u32, motion: u32) {
         outside_battle("chr_set_motion");
     }
+    /// In the battle, a body no record holds: 837d00's motion of its set 1 played (stopped first); its length.
+    fn own_body_motion(&mut self, handle: u32, motion: u32) -> i32 {
+        outside_battle("own_body_motion");
+        let _ = (handle, motion);
+        -1
+    }
     fn chr_motion_length(&self, handle: u32) -> i32 {
         outside_battle("chr_motion_length");
         Default::default()
@@ -1166,6 +1172,18 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_focus(&mut self, channel: usize, value: i32) {
         outside_battle("set_focus");
         let _ = (channel, value);
+    }
+    /// Sg_EnFocus (82cb60): the scene's focus switched; what it was.
+    fn switch_focus(&mut self, on: bool) -> bool {
+        outside_battle("switch_focus");
+        let _ = on;
+        false
+    }
+    /// The own ET data of a model's character file.
+    fn model_effect_data(&mut self, model: u16) -> Option<std::sync::Arc<Vec<u8>>> {
+        outside_battle("model_effect_data");
+        let _ = model;
+        None
     }
     /// 0xa1c MsRestartMagicCamera(slot): the magic camera's entry 0x88 asked for again.
     fn restart_magic_camera(&mut self, slot: u8) {

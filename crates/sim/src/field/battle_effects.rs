@@ -504,6 +504,9 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_motion(&mut self, slot: u8, motion: u32) -> i32 {
         crate::battle::bodies::effect_motion(self.b, slot, motion)
     }
+    fn own_body_motion(&mut self, handle: u32, motion: u32) -> i32 {
+        handle_slot(handle).map_or(-1, |s| crate::battle::bodies::own_body_motion(self.b, s, motion as i32))
+    }
     fn effect_speed(&mut self, slot: u8, speed: i32) {
         let s = usize::from(slot);
         if s >= r::FULL_SLOTS {
@@ -737,8 +740,7 @@ impl EffectApi for BattleEngine<'_> {
         }
     }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
-        let slot = handle.checked_sub(1).map(|s| s as usize).filter(|&s| s < r::SLOTS);
-        if let Some(body) = slot.and_then(|s| self.b.bodies.get_mut(s)) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
         }
     }
@@ -998,6 +1000,12 @@ impl EffectApi for BattleEngine<'_> {
             g.focus_bits |= 1 << (value as u32 & 31);
             g.scene_focus = true;
         }
+    }
+    fn switch_focus(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.b.globals.scene_focus, on)
+    }
+    fn model_effect_data(&mut self, model: u16) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.st.battle_model_data(model).effect
     }
     fn restart_magic_camera(&mut self, slot: u8) {
         self.b.motion_requests.push(crate::battle::moves::Deferred::MagicCamera { slot, entry: 0x88 });
@@ -1263,6 +1271,19 @@ impl EffectApi for BattleEngine<'_> {
         match i {
             0..=2 => self.st.lights.0[i as usize].dir,
             _ => [0.0; 4],
+        }
+    }
+    fn set_light_dir(&mut self, i: i32, v: [f32; 4]) {
+        if (0..=2).contains(&i) {
+            self.st.lights.0[i as usize].dir = v;
+        }
+    }
+    fn set_light_colour3(&mut self, i: i32, c: [f32; 4]) {
+        if let Some(i) = usize::try_from(i).ok().filter(|&i| i < 4) {
+            let l = &mut self.st.lights.0[i];
+            l.color = [c[0], c[1], c[2]];
+            l.color_w = c[3];
+            self.st.light_colour_set(i);
         }
     }
     fn light_colour(&self, i: i32) -> [f32; 4] {
