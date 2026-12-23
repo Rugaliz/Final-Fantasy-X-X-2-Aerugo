@@ -3,7 +3,8 @@
 //! re/tools/et_layouts.py (the OEF2 the start sends, the overlay table it gives the instance, the program table
 //! its bind hook binds the file's one particle group to).
 
-/// (magic, OEF2, overlay table, program table). Among them Impulse (169), Mega Flare (170), Oblivion (154), Nova (283; 422
+/// (magic, OEF2, overlay table, program table). Among them Impulse (169), Mega Flare (170; 607
+/// short), Oblivion (154; 608 short), Judgment Day (706), Appearance (709: no particles), Nova (283; 422
 /// Kimahri's), Mimic (256), a Poison Breath (261).
 pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (21, 0x10006fe0, 0x1006fe30, 0x1006feb0),
@@ -95,6 +96,8 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (582, 0x10004630, 0x100bd190, 0x100bd210),
     (592, 0x10004610, 0x1002c9c0, 0x1002ca40),
     (595, 0x10004620, 0x10100a10, 0x10100a90),
+    (607, 0x10005ec0, 0x10132190, 0x10005628),
+    (608, 0x10004630, 0x1014bb20, 0x1014bba0),
     (622, 0x10004620, 0x10086970, 0x100869f0),
     (623, 0x10004620, 0x10086d50, 0x10086dd0),
     (624, 0x10004620, 0x10086890, 0x10086910),
@@ -113,6 +116,8 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (637, 0x100047e0, 0x100b9c10, 0x100b9c90),
     (670, 0x10004630, 0x1004a590, 0x1004a610),
     (699, 0x10006fe0, 0x1006aa20, 0x1006aaa0),
+    (706, 0x10004680, 0x10127400, 0x10127480),
+    (709, 0x10004680, 0x10015e80, 0x0),
     (710, 0x10004680, 0x1004c460, 0x1004c4e0),
     (712, 0x10004630, 0x10051910, 0x10051990),
 ];
@@ -145,8 +150,15 @@ pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[
 ];
 
 /// The files whose start joins the entries of a second header to their directory's (0x2b4), and where it is.
-pub const ET_SECOND_HEADERS: &[(u32, u32)] =
-    &[(154, 0x100a_2940), (170, 0x1007_1320), (283, 0x100a_04a0), (422, 0x100a_04a0)];
+pub const ET_SECOND_HEADERS: &[(u32, u32)] = &[
+    (154, 0x100a_2940),
+    (170, 0x1007_1320),
+    (283, 0x100a_04a0),
+    (422, 0x100a_04a0),
+    (607, 0x1007_1450),
+    (608, 0x100a_2a00),
+    (706, 0x1003_6220),
+];
 
 /// The files that ask for twice the work memory (0x1f4000).
 pub const ET_LARGE_WORK: &[u32] = &[283, 422];

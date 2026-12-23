@@ -106,9 +106,12 @@ impl Effect {
             t.frame.parts[i].offset = [at[0], at[1], at[2], 1.0];
             t.frame.parts[i].turn[1] = turned(facing);
         }
-        let sounds = self.file_sounds(&mut t.frame, 0x1000_503c);
+        // (0660, the shell's other way out: the same with these two elsewhere.)
+        let (events, sequence) =
+            if self.magic == 660 { (0x1000_50f4, 0x1000_50dc) } else { (0x1000_503c, 0x1000_5024) };
+        let sounds = self.file_sounds(&mut t.frame, events);
         t.frame.tasks.add(0, Job::FollowSounds(sounds));
-        od.motions = motions(t, 0x1000_5024);
+        od.motions = motions(t, sequence);
         t.frame.tasks.add(0, Job::GeneauxEnd);
     }
 

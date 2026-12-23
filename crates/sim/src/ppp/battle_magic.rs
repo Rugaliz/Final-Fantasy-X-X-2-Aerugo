@@ -784,6 +784,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             simple(Kind::Over(over(Whom::First, 0)), 0x1000_4254, 0x1000_5068),
             Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1008_2590, work_size: 0x4_0000 },
         ),
+        48 => (
+            simple(Kind::Over(over(Whom::First, 0x14)), 0x1000_4254, 0x1000_5068),
+            Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1007_f3d0, work_size: 0x4_0000 },
+        ),
         50 => (
             simple(Kind::Over(over(Whom::First, 0x14)), 0x1000_4254, 0x1000_5068),
             Layout { oef2: 0x1000_6430, table: 0x1000_5080, work: 0x1008_2790, work_size: 0x4_0000 },
@@ -2019,7 +2023,7 @@ mod tests {
     fn the_small_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
-            10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
+            10, 14, 32, 40, 46, 48, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
             126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 619, 675, 680, 681,
         ];
         for magic in small {

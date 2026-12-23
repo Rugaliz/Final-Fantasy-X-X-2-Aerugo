@@ -1146,6 +1146,14 @@ pub fn layout(
             Overdrive::Hellfire,
             Layout { oef2: 0x100c_bba0, table: 0x1001_0148, work: 0x101a_2d20, work_size: 0x4_0000 },
         ),
+        659 => plain(
+            Overdrive::StaccatoSprays,
+            Layout { oef2: 0x1000_6b60, table: 0x1000_60a0, work: 0x1006_7b10, work_size: 0x4_0000 },
+        ),
+        660 => plain(
+            Overdrive::Transform,
+            Layout { oef2: 0x1000_5a80, table: 0x1000_5118, work: 0x1005_b9f0, work_size: 0x4_0000 },
+        ),
         563 => plain(
             Overdrive::HellfireFoe,
             Layout { oef2: 0x100b_8dd0, table: 0x1000_e0e8, work: 0x1016_8d50, work_size: 0x4_0000 },
