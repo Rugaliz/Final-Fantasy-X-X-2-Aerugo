@@ -439,6 +439,9 @@ impl EffectApi for BattleEngine<'_> {
             self.ask_sound(SoundCall::Fade { sound: sound.sequence, frames, volume: 0 });
         }
     }
+    fn music_fade(&mut self, frames: i32) {
+        self.ask_sound(SoundCall::MusicVolume { volume: 0, frames });
+    }
     fn rcef_main(&mut self) -> &mut Vec<u8> {
         &mut self.st.rcef_main
     }

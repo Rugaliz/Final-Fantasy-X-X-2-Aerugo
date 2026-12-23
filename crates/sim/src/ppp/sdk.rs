@@ -448,6 +448,10 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
         outside_battle("sound_fade");
     }
+    /// 8863f0 / 886b40: the music that plays faded to nothing over `frames`.
+    fn music_fade(&mut self, frames: i32) {
+        outside_battle("music_fade");
+    }
     /// The rcef framework's main context as the last rcef effect left it (the engine's global).
     fn rcef_main(&mut self) -> &mut Vec<u8>;
     /// 0xd68 (642fe0): the map drawn once into a texture, which every texture of its page then shows.

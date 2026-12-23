@@ -305,6 +305,10 @@ impl EffectApi for FieldEngine<'_> {
             super::sound::sound_volume(&mut self.st.sound, sound.sequence, frames, 0);
         }
     }
+    fn music_fade(&mut self, frames: i32) {
+        let music = self.st.sound.music_slot;
+        self.st.sound.volume_over(music, frames, 0);
+    }
     fn effect_random(&mut self) -> u32 {
         self.st.rng_streams.next_master()
     }

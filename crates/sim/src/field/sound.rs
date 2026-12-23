@@ -172,7 +172,7 @@ impl SoundState {
     }
 
     /// A music's volume over frames (cmd 0x22; the driver keeps the volume).
-    fn volume_over(&mut self, n: i32, frames: i32, vol: i32) {
+    pub(super) fn volume_over(&mut self, n: i32, frames: i32, vol: i32) {
         if (0..0x100).contains(&n) {
             self.cmd(0x22, [n, frames, vol, 0]);
             self.music_volume[n as usize] = vol as u8;
@@ -286,6 +286,7 @@ pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::Soun
         SoundCall::StreamPan(v) => s.cmd(0x0c, [v, 0, 0, 0]),
         SoundCall::Shout(n) => s.cmd(0x06, [i32::from(n), 0x3f, 0x7f, 0]),
         SoundCall::StreamStop => s.cmd(0x0a, [0, 0, 0, 0]),
+        SoundCall::MusicVolume { volume, frames } => s.volume_over(s.music_slot, frames, volume),
         SoundCall::Load(project) => {
             s.load_projects(&[project]);
             if starting {

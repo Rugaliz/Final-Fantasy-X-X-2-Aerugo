@@ -35,6 +35,11 @@ pub enum SoundCall {
     Load(i32),
     /// A shout of the battle voices.
     Shout(u8),
+    /// The music that plays, to a volume over frames.
+    MusicVolume {
+        volume: i32,
+        frames: i32,
+    },
 }
 
 /// Which point of a record a sound sits on.
@@ -132,6 +137,11 @@ pub fn volume_pan(view: &Mat, place: [f32; 4], share: i32) -> (i32, i32) {
         -((4096.0 - turn) * K)
     };
     (volume, (side + 64.0).clamp(32.0, 96.0) as i32)
+}
+
+/// MsMusicVolume (7a0090): the music that plays to `volume` over `frames`.
+pub fn music_volume(b: &mut Battle, volume: i32, frames: i32) {
+    ask(b, SoundCall::MusicVolume { volume, frames });
 }
 
 fn ask(b: &mut Battle, call: SoundCall) {

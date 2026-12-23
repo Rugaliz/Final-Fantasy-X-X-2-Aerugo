@@ -800,7 +800,7 @@ pub fn run(
         }
         // opu_se (2b): the file's sounds (OEF2 kind 6; the mask 0x10000 << the file slot, or 8 with bit 11): 0 on,
         // 1 the banks cued, 2 freed, 3 wait for the loading, 4 one at the object's place, 5 moved there, 6 a stream,
-        // 7 / 8 the body's footsteps on / off, 9 / a every body's, b a fade, c 8863f0's.
+        // 7 / 8 the body's footsteps on / off, 9 / a every body's, b a fade, c the music faded out.
         0x2b => {
             let slot_f = u32::from(m.u8(obj + object::FILE));
             let file = m.u32(ctx + frame::HEADER + header::FILES + slot_f * 4);
@@ -861,7 +861,7 @@ pub fn run(
                     pc + 6
                 }
                 0xc000 => {
-                    log::error!("GAP: ET opcode 2b c (8863f0 / 886b40) is not ported");
+                    a.music_fade(s16(m, pc, 2));
                     pc + 4
                 }
                 _ => pc,

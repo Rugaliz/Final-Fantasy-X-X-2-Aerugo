@@ -1193,7 +1193,9 @@ fn finish(
     b.globals.target_display = false;
     b.globals.between_commands = true;
     // The music back up (MsMusicVolume 0x7f) and the command choice let go (DAT ca04 / ca05).
-    b.globals.music_lowered = false;
+    if std::mem::take(&mut b.globals.music_lowered) {
+        super::sounds::music_volume(b, 0x7f, 0x1e);
+    }
     b.globals.choice_held = false;
     // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
     let rec = b.records.get_mut(usize::from(slot));
@@ -1674,7 +1676,7 @@ fn command_start(
     let targets = if rec.u8_at(r::AFTER_COMMAND) == 1 { 0 } else { rec.u32_at(r::TARGETS) };
     b.globals.effect_targets = rec.u32_at(r::TARGETS);
     if b.globals.music_lowered {
-        super::natives::gap_once(b, "the music's volume (MsMusicVolume) is not changed");
+        super::sounds::music_volume(b, 0x65, 0x1e);
     }
     // 7969f0: the facings toward the command.
     super::places::face_command(b, usize::from(slot), targets);
