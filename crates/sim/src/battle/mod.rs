@@ -542,12 +542,31 @@ pub struct Battle {
     pub menu_dim: i32,
     /// The summons' effect variant as the field left it (DAT 1330830, native c05d).
     pub summon_variant: i8,
+    /// The remaster's id of the map the battle is on.
+    pub map_id: u32,
+    /// The remaster's own order in the Chocobo Eater's battle (its label, its map): a body told to go hides only
+    /// when the camera next cuts. A 7018 on stat 0x54 or 0xed stands for the next body to go; the camera of the
+    /// magic before the cut; the bodies waiting.
+    pub late_hide: LateHide,
+}
+
+/// See [`Battle::late_hide`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LateHide {
+    pub asked: bool,
+    pub before_cut: bool,
+    pub bodies: Vec<usize>,
 }
 
 impl Battle {
     /// The battle's label (MsDamageCheckDeath, 7024): the area id << 16 | the formation.
     pub fn label(&self) -> u32 {
         u32::from(self.area_id) << 16 | u32::from(self.encounter.battle.formation_id)
+    }
+
+    /// The battle and map [`Battle::late_hide`] is for.
+    pub fn hides_late(&self) -> bool {
+        self.label() == 0xd4_0000 && self.map_id == 0x200f
     }
 
     /// The formation chunk's flag the record set-up reads.

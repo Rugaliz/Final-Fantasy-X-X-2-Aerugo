@@ -447,12 +447,40 @@ pub fn run(
             m.set_u16(obj + if word & 0x1000 != 0 { 0xc4 } else { 0xc6 }, v);
             pc + 4
         }
-        // 53: a trail object's next point (7e6110) from this one's scaled place.
+        // 4a (81b9b0): a chain of sprites: a trail (0: the shape, its length) or drool (1: the tip's object and the
+        // ground too).
+        0x4a => {
+            let file = m.u32(ctx + frame::HEADER + header::FILES + u32::from(m.u8(obj + object::FILE)) * 4);
+            let shape = oef2_get(m, file, 4, u32::from(m.u16(pc + 2)));
+            let drool = word & 0x1000 != 0;
+            draw_on(m, ctx + frame::HEADER, m.u16(ctx + frame::OBJECT_INDEX));
+            let heap = m.u32(ctx + frame::HEADER + 0xa8);
+            super::chain::make(m, heap, obj, shape, m.u16(pc + 4), drool);
+            match word & 0xf000 {
+                0 => pc + 6,
+                0x1000 => {
+                    let v = m.u32(pc + 6);
+                    m.set_u32(obj + 0xa8, v);
+                    pc + 10
+                }
+                _ => pc,
+            }
+        }
+        // 53 (8171a0): the object's place another point of a chain's (its own: the last; a drool takes its own chain).
         0x53 => {
             let t = no_get(machine, m, ctx + frame::HEADER, obj, m.u16(pc + 2));
-            let kind = m.u8(t + 0xbb);
-            if (kind == 10 || kind == 0x11) && m.u16(ctx + 0x212) == 0 {
-                log::error!("GAP: ET opcode 53: the trail's point list (7e6110) is not ported");
+            if m.u16(ctx + 0x212) == 0 {
+                let place = std::array::from_fn(|k| m.f32(obj + 0x90 + 4 * k as u32));
+                match m.u8(t + 0xbb) {
+                    super::chain::TRAIL => {
+                        let owner =
+                            (obj.wrapping_sub(m.u32(ctx + frame::HEADER + header::OBJECTS)) >> 8) as u16;
+                        let owner = if t == obj { 0 } else { owner };
+                        super::chain::add_point(m, m.u32(t + 0xbc), place, t == obj, owner);
+                    }
+                    super::chain::DROOL => super::chain::add_point(m, m.u32(obj + 0xbc), place, false, 0),
+                    _ => {}
+                }
             }
             pc + 4
         }

@@ -2927,19 +2927,18 @@ pub fn set_visible(b: &mut Battle, slot: usize, part: usize, on: u8) {
     // body skips this.
     if has_body {
         let (map, norm) = (rec.u8_at(r::MAP_ID) as i8, rec.u8_at(0x33) as i8);
-        // The remaster's patch for one battle (label 0xd40000 on map 0x200f): once 7a5110 (args 0x54 / 0xed) and
-        // a camera call of magic 0xfa (7bb7d1) set DAT 11363b8 and 1136b58, a hidden body's battle hide waits in
-        // a list (DAT 2311060, count 11334d0) for 7baed4. Not ported.
-        if !shown && b.area_id == 0xd4 && b.encounter.battle.formation_id == 0 {
-            gap_once(
-                b,
-                "797080's hide list of battle 0xd40000 (DAT 11363b8 / 1136b58, 7baed4) is not ported",
-            );
+        // (The remaster's: this one waits for the camera's cut.)
+        let late = !shown && b.late_hide.asked && b.late_hide.before_cut;
+        if late {
+            b.late_hide.asked = false;
+            b.late_hide.bodies.push(slot);
         }
         if let Some(body) = b.bodies.get_mut(slot) {
             // Ch_SetHideBattle, Ch_SetHideEffect.
-            super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_BATTLE);
-            super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_EFFECT);
+            if !late {
+                super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_BATTLE);
+                super::bodies::set_hide_bits(&mut body.chr, !shown, super::bodies::HIDE_EFFECT);
+            }
             super::bodies::set_map_id(&mut body.chr, if shown { i32::from(map) } else { 0 });
             super::bodies::set_calc_norm(&mut body.chr, if shown { i32::from(norm) } else { 0 });
         }
@@ -4316,6 +4315,9 @@ pub fn register(n: &mut Natives<Battle>) {
             let stat = c.stack.pop_int();
             let target = c.stack.pop_int();
             let slot = own_slot(b, c);
+            if matches!(stat, 0x54 | 0xed) && b.hides_late() {
+                b.late_hide.asked = true;
+            }
             Value::Int(set_stat(b, slot, stat, target, value, &mut c.memory.global[0]))
         }),
     );

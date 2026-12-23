@@ -142,6 +142,8 @@ pub fn start(
         effect_pause: false,
         menu_dim: 0,
         summon_variant: 0,
+        map_id: 0,
+        late_hide: Default::default(),
         texts,
         text_variant: save.u8_at(crate::items::offset::TEXT_VARIANT) & 8 != 0,
         field_calls: Vec::new(),

@@ -115,13 +115,13 @@ fn random_whole(vu: &mut VuRand, p: i32) -> i32 {
 }
 
 /// What a draw works on.
-struct Drawing<'a, 'b> {
-    m: &'a mut Space,
+pub(super) struct Drawing<'a, 'b> {
+    pub m: &'a mut Space,
     inst: u32,
-    ctx: u32,
-    api: Option<&'a mut (dyn EffectApi + 'b)>,
+    pub ctx: u32,
+    pub api: Option<&'a mut (dyn EffectApi + 'b)>,
     vu: &'a mut VuRand,
-    out: &'a mut Vec<RenderCall>,
+    pub out: &'a mut Vec<RenderCall>,
 }
 
 impl Machine {
@@ -189,6 +189,8 @@ impl Machine {
                 }
                 7 => self.draw_radial_blur(&mut d, obj),
                 9 => self.draw_sprites(&mut d, obj),
+                super::chain::TRAIL => self.draw_trail_chain(&mut d, obj),
+                super::chain::DROOL => self.draw_drool(&mut d, obj),
                 0x81 if self.own_draw(&d, 1) => self.draw_optic_laser(&mut d, obj),
                 kind => {
                     if !self.kinds_seen.contains(&kind) {
@@ -460,7 +462,7 @@ impl Machine {
         })));
     }
 
-    fn part_mask(&self, target: u8) -> u8 {
+    pub(super) fn part_mask(&self, target: u8) -> u8 {
         self.part_masks.get(usize::from(target)).copied().unwrap_or(0)
     }
 

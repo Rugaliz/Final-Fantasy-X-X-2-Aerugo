@@ -7,6 +7,7 @@
 //! engine's scratch stack) in a region of their own, so the handlers read the same offsets the original does.
 
 pub mod broken_screen;
+mod chain;
 pub mod draw;
 pub mod encount;
 pub mod eternal;

@@ -4939,6 +4939,7 @@ impl Event {
         scripts.machine = Some(crate::battle::scripts::machine(&scripts, &battle)?);
         battle.request_tables = Some(crate::battle::scripts::request_tables(&scripts));
         battle.summon_variant = self.state.summon_variant;
+        battle.map_id = self.state.map_id;
         crate::battle::scripts::bind_slots(&scripts, &mut battle);
         battle.camera_worker = crate::battle::scripts::camera_worker(&scripts);
         std::mem::swap(&mut battle.cam, &mut self.state.cam);

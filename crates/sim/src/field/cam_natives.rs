@@ -126,6 +126,10 @@ pub trait CamHost {
     fn take_coin(&mut self) -> bool {
         false
     }
+    /// The remaster's corrections of a side's place (6002, 6020) for one scene: `story` the story's value.
+    fn place_fix(&mut self, _side: u32, _at: &mut [f32; 3], _story: u16) {}
+    /// Those of a side held to characters (6040, 6041, 6044, 6045, 604c, 604d): its share and distance.
+    fn attach_fix(&mut self, _side: u32, _kind: u32, _share: &mut f32, _size: &mut f32) {}
     /// A draw from a random stream.
     fn draw(&mut self, stream: usize) -> u32;
     /// The screen's blur (607d).
@@ -177,6 +181,19 @@ impl CamHost for FieldState {
     }
     fn camera_worker(&self) -> u16 {
         self.camera_worker
+    }
+    fn place_fix(&mut self, _side: u32, at: &mut [f32; 3], story: u16) {
+        // 79e2a0: on the S.S. Liki, three of the map's objects back at its origin, unturned, for this camera.
+        if *at == [-390.0, -82.0, 480.0] && self.map_id == 0x6e1 && story == 0x104 {
+            let origin = [0.0, 0.0, 0.0, 1.0];
+            for object in 0x1c..0x1f {
+                self.battle_field_call(crate::battle::FieldCall::MapObject {
+                    object,
+                    rotation: origin,
+                    place: origin,
+                });
+            }
+        }
     }
     fn magic_file(&self) -> Option<i32> {
         (self.magic.slot != -1).then_some(self.magic.file)
@@ -311,9 +328,10 @@ fn set_place<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32) -> Value {
     let z = c.stack.pop_float();
     let y = c.stack.pop_float();
     let x = c.stack.pop_float();
-    // The handler's scene fixes (map, story value and battle conditions) need values only a battle or particular
-    // maps set; outside them they do nothing.
-    g.cam().set_vec(h, side, [x, y, z, 0.0]);
+    let story = c.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+    let mut at = [x, y, z];
+    g.place_fix(side, &mut at, story);
+    g.cam().set_vec(h, side, [at[0], at[1], at[2], 0.0]);
     Value::Int(0)
 }
 
@@ -439,10 +457,13 @@ fn attach<H: CamHost>(g: &mut H, c: &mut NativeCall, side: u32, variant: u32) ->
     let b = c.stack.pop_int();
     let a = c.stack.pop_int();
     let (mut share, mut size) = (share, size);
+    if variant != 0 {
+        g.attach_fix(side, variant, &mut share, &mut size);
+    }
     if variant != 0
         && let Some(file) = g.magic_file()
     {
-        // The remaster's fixes for two magic effects' cameras (others need a battle's script).
+        // The remaster's fixes for two magic effects' cameras.
         let off = |v: f32, k: f64| ((v as f64 - k) as i32).wrapping_abs() as f32 as f64;
         const NEAR: f64 = 9.999_999_747_378_752e-5;
         match file {

@@ -102,6 +102,53 @@ impl CamHost for Battle {
     fn magic_file(&self) -> Option<i32> {
         self.magic_file
     }
+    fn place_fix(&mut self, side: u32, at: &mut [f32; 3], _story: u16) {
+        const BEFORE_CUT: [f32; 3] = [164.686_52, -37.04, 48.669_38];
+        if self.hides_late() && self.magic_file == Some(0xfa) && *at == BEFORE_CUT {
+            self.late_hide.before_cut = true;
+        }
+        let x = (f64::from(at[0]) * 1000.0) as i32;
+        if side == 1 && self.event == Some(0xf8) && self.label() == 0x139_0000 && x == -71056 {
+            at[0] = f32::from_bits(0xc288_1cb3);
+        }
+    }
+    fn attach_fix(&mut self, side: u32, kind: u32, share: &mut f32, size: &mut f32) {
+        // (Compared in single precision, as the exe's floating-point unit runs.)
+        let is = |v: f32, hundredfold: f32| v * 100.0 == hundredfold;
+        let add = |v: f32, by: f64| (f64::from(v) + by) as f32;
+        let magic = self.magic_file;
+        match self.label() {
+            0xd4_0000 => {
+                if self.hides_late() && magic == Some(0xfb) && is(*size, -150.0) && is(*share, 88.999_99) {
+                    for slot in std::mem::take(&mut self.late_hide.bodies) {
+                        if let Some(b) = self.bodies.get_mut(slot) {
+                            super::bodies::set_hide_bits(&mut b.chr, true, super::bodies::HIDE_BATTLE);
+                        }
+                    }
+                    self.late_hide.before_cut = false;
+                }
+            }
+            0x1a3_0004 if magic == Some(0x58) && is(*size, 228.999_97) => *size = add(*size, -0.9),
+            0x1f6_0004 if magic == Some(0xc9) && is(*share, 3.999_999) => *share = add(*share, 0.9),
+            0x25c_0013 if side == 1 && kind == 2 && matches!(magic, Some(0x4c | 0x137)) => {
+                let actor = self.bodies.get(usize::from(self.globals.actor));
+                if actor.is_some_and(|b| b.chr.u16(0) == 0x10c1) && *size == 1.5 {
+                    *size *= 3.0;
+                }
+            }
+            0x159_0000 if magic == Some(0xa3) && side == 1 && kind == 2 => {
+                if (f64::from(*size) * 100.0 + 0.5) as i32 == 0x208 {
+                    *size = add(*size, -0.5);
+                }
+            }
+            0x1ae_000a if magic == Some(0x92) => {
+                if (*share * 100.0) as i32 == 0x12 && (*size * 100.0) as i32 == 1000 {
+                    (*share, *size) = (0.222_099_8, 9.0);
+                }
+            }
+            _ => {}
+        }
+    }
     fn with_env(&mut self, current: i32, f: &mut dyn FnMut(&mut CamMem, &mut dyn CamEnv)) {
         let mut cam = std::mem::take(&mut self.cam);
         let mut random = std::mem::take(&mut self.random);
