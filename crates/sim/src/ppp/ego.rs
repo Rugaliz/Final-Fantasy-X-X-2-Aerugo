@@ -233,7 +233,7 @@ pub enum Dll {
     RisingSummon,
     /// 0374 (Baaj, an event effect): actor 0 falling into the water (see [`super::event_effects_bjyt`]).
     WaterPlunge,
-    /// 0150 Energy Ray (see [`super::energy_ray`]).
+    /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
 }
 
@@ -243,6 +243,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let file = match magic {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
+        603 => super::energy_ray::SHORT_FILE,
         493 => super::ego_files::fire_fury_file(
             super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
         ),
@@ -254,7 +255,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let dll = match magic {
         42 => Dll::RisingSummon,
         374 => Dll::WaterPlunge,
-        150 => Dll::EnergyRay,
+        150 | 603 => Dll::EnergyRay,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 => Dll::Throw,
@@ -875,7 +876,7 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             // (These files' EgdBlur is drawn too, each its own way.)
-            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 533 | 570 | 597 | 601 | 603) => {
+            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 533 | 570 | 597 | 601) => {
                 self.gap("this file's EgdBlur draw");
                 self.children_first(w);
             }

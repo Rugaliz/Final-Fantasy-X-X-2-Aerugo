@@ -1425,6 +1425,17 @@ fn draw_matrix_front(r: &mut Run, o: u32, _key: u32, _rf: u32) {
     put_mat(r, o + 0x50, &m);
 }
 
+/// PppDrawMatrixNoRot (734c50): the facing matrix with the position scaled by the part's scale and moved by the camera's own
+/// place alone (the kind byte left as it is).
+fn draw_matrix_no_rot(r: &mut Run, o: u32, _key: u32, _rf: u32) {
+    let mut m = front(r, o);
+    for c in 0..3 {
+        m[12 + c] = r.camera[12 + c] + r.m.f32(o + 0x40 + 4 * c as u32) * r.part_scale[c];
+    }
+    m[15] = r.m.f32(o + 0x4c) * r.part_scale[3];
+    put_mat(r, o + 0x50, &m);
+}
+
 /// PppKeDMatFr: the facing matrix (the kind byte left as it is), also copied into work B.
 fn ke_d_mat_fr(r: &mut Run, o: u32, _key: u32, rf: u32) {
     let m = front(r, o);
@@ -1683,6 +1694,38 @@ fn draw_mdl_semi3(r: &mut Run, o: u32, key: u32, rf: u32) {
     emit_model(r, o, args);
 }
 
+/// PppDrawMdlSemi2 (738a40): pppDrawMdlSemi3's draw with the object's draw matrix as the entry's, its plain blends and no
+/// more of its switches.
+fn draw_mdl_semi2(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let (wa, _) = works(r, rf);
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    let sw = r.m.u8(key + 0xa);
+    let f = model_flags(sw & 2 != 0, sw & 1 != 0, r.m.u8(model));
+    let blend = r.m.u8(key + 8);
+    let textured = if f & 8 != 0 { 0x40 } else { 0 };
+    let args = ModelArgs {
+        model_no: n,
+        flags: f,
+        blend,
+        texture_word: 0,
+        offsets: (0, 0),
+        colour,
+        work: o + 0x50,
+        create: blend_state(blend) | 1 | textured,
+        finish: false,
+        fade: None,
+    };
+    emit_model_as(r, o, args, false);
+}
+
 /// Three floats ramping: v1 += v2, v0 += v1; on the key's time each += the key's three floats at `k`.
 fn ramp3(r: &mut Run, o: u32, key: u32, v: u32, k: u32, accel: Option<f32>) {
     if r.paused {
@@ -1722,7 +1765,44 @@ fn ke_mdl_tfd2(r: &mut Run, o: u32, key: u32, rf: u32) {
     fading_model(r, o, key, rf, sw, 0);
 }
 
+/// PppKeMdlTfdUv (749950), pppKeMdlTfdUv2 (749c90) and pppKeMdlTfdUv3 (749ff0): pppKeMdlTfd's three with the texture moved
+/// along by two more ramps (third work +0x10 / +0x1c, key +0x20 / +0x2c), their switches from key +0x38.
+fn ke_mdl_tfd_uv(r: &mut Run, o: u32, key: u32, rf: u32) {
+    moving_model(r, o, key, rf, 1, 0);
+}
+
+fn ke_mdl_tfd_uv2(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let sw = r.m.u8(key + 0x38);
+    moving_model(r, o, key, rf, sw, 0);
+}
+
+fn ke_mdl_tfd_uv3(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let wd = r.m.u32(r.m.u32(rf + 0xc) + 0xc);
+    let sw = (0x38..=0x3c).fold(0u8, |acc, b| acc | r.m.u8(key + b));
+    moving_model(r, o, key, rf, sw, at(o, wd));
+}
+
+fn moving_model(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32) {
+    let (_, _, wc) = works3(r, rf);
+    let (u, v) = (at(o, wc) + 0x10, at(o, wc) + 0x1c);
+    ramp3(r, o, key, u, key + 0x20, None);
+    ramp3(r, o, key, v, key + 0x2c, None);
+    let moved = (r.m.f32(u) as i32 as u32, r.m.f32(v) as i32 as u32);
+    fading_model_at(r, o, key, rf, sw, work_at, moved);
+}
+
+fn ke_mdl_tfd_uv_init(r: &mut Run, o: u32, rf: u32) {
+    let (_, _, wc) = works3(r, rf);
+    let c = at(o, wc);
+    set(r, c, &[0; 3]);
+    set(r, c + 0x10, &[0; 6]);
+}
+
 fn fading_model(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32) {
+    fading_model_at(r, o, key, rf, sw, work_at, (0, 0));
+}
+
+fn fading_model_at(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32, moved: (u32, u32)) {
     let (wa, _, wc) = works3(r, rf);
     let c = at(o, wc);
     ramp3(r, o, key, c, key + 8, None);
@@ -1732,7 +1812,7 @@ fn fading_model(r: &mut Run, o: u32, key: u32, rf: u32, sw: u8, work_at: u32) {
     }
     let fade = (r.m.u32(key + 0x14), r.m.u32(key + 0x18), r.m.f32(c));
     let word = u16::from(r.m.u8(key + 0x1c)) << 2;
-    draw_mdl(r, o, n, at(o, wa), word, (0, 0), sw, work_at, fade);
+    draw_mdl(r, o, n, at(o, wa), word, moved, sw, work_at, fade);
 }
 
 /// PppDrawMdl (the model draw other programs call): switches `sw` as pppKeMdlTfd3 gives them; the blend is the
@@ -3156,6 +3236,44 @@ fn ke_shp_tail3_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
     r.m.set_u32(a + 0x1f0, r.m.u32(a + 0x1f0).wrapping_add(r.m.u32(key + 8)));
 }
 
+/// PppKeShpTail3X (update 751ca0): as pppKeShpTail3, every rate taking its acceleration before its value takes the rate.
+fn ke_shp_tail3x(r: &mut Run, o: u32, key: u32, rf: u32) {
+    if r.paused {
+        return;
+    }
+    let (wa, _) = works(r, rf);
+    let a = at(o, wa);
+    tail_ring(r, o, a + 0x30, a + TAIL3X.index, TAIL3X.entries);
+    let on_time = r.m.u32(o + 0xc) == r.m.u32(key);
+    for set in [0u32, 8] {
+        let (value, rate, more) = (a + set, a + 0x10 + 2 * set, a + 0x18 + 2 * set);
+        for c in (0..8).step_by(2) {
+            let step = r.m.u16(rate + c).wrapping_add(r.m.u16(more + c));
+            r.m.set_u16(rate + c, step);
+            r.m.set_u16(value + c, r.m.u16(value + c).wrapping_add(step));
+            if on_time {
+                for (at, k) in [(value, 0x20 + set), (rate, 0x30 + 2 * set), (more, 0x38 + 2 * set)] {
+                    r.m.set_u16(at + c, r.m.u16(at + c).wrapping_add(r.m.u16(key + k + c)));
+                }
+            }
+        }
+    }
+}
+
+/// PppKeShpTail3X (draw 751fc0, also while paused): the trail, then its time when unpaused.
+fn ke_shp_tail3x_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    if r.m.u32(key + 4) == 0xffff {
+        return;
+    }
+    let draw = tail3_instances(r, o, key, rf, &TAIL3X);
+    r.render.push(super::RenderCall::ShapeField(Box::new(draw)));
+    if !r.paused {
+        let (wa, _) = works(r, rf);
+        let time = at(o, wa) + TAIL3X.time;
+        r.m.set_u32(time, r.m.u32(time).wrapping_add(r.m.u32(key + 8)));
+    }
+}
+
 /// The tail's random generator step (a 16-bit linear congruence).
 fn tail_random(seed: u32) -> u32 {
     seed.wrapping_mul(0x80d).wrapping_add(7) & 0xffff
@@ -3172,6 +3290,9 @@ struct RandomTail {
     first: u32,
     /// PppKeShpTailPht: the colours as they are in the works, without the part's.
     photon: bool,
+    /// PppKeShpTail3X: whole colours, the draw flags (key +0x50 0x800, +0x51 0x400) and, with key +0x52, the fourth work
+    /// as the entry's matrix.
+    extra: bool,
 }
 
 const TAIL3: RandomTail = RandomTail {
@@ -3182,7 +3303,9 @@ const TAIL3: RandomTail = RandomTail {
     count: 0x1c,
     first: 0x1d,
     photon: false,
+    extra: false,
 };
+const TAIL3X: RandomTail = RandomTail { extra: true, ..TAIL3 };
 const TAIL_PHOTON: RandomTail = RandomTail {
     entries: 0x1b,
     index: 0x1f4,
@@ -3191,6 +3314,7 @@ const TAIL_PHOTON: RandomTail = RandomTail {
     count: 0x60,
     first: 0x61,
     photon: true,
+    extra: false,
 };
 
 /// PppKeShpTail3's draw: copies of the shape along the object's position history, each showing a frame picked
@@ -3218,11 +3342,24 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32, l: &RandomTail) -> su
         create,
         sprites: Vec::new(),
     };
+    let mut work_matrix = None;
+    if l.extra {
+        for (switch, flag) in [(0x50, 0x800), (0x51, 0x400)] {
+            if r.m.u8(key + switch) != 0 {
+                draw.flags |= flag;
+            }
+        }
+        if r.m.u8(key + 0x52) != 0 {
+            let work = at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc));
+            work_matrix = Some(get_mat(r, work));
+        }
+    }
     let mut count = u32::from(r.m.u8(key + l.count));
     let steps = (count as i32 - 1) as f32;
     let alpha = f32::from(r.m.u16(colour_work + 6) as i16) * 6.103_515_6e-5;
     let tinted = |r: &Run, at: u32, c: usize| {
-        (i32::from(r.m.u16(at) as i16).wrapping_mul(i32::from(r.part_colour[c]))) as f32 * 1.907_348_6e-6
+        let v = i32::from(r.m.u16(at) as i16).wrapping_mul(i32::from(r.part_colour[c]));
+        if l.extra { (v >> 19) as f32 } else { v as f32 * 1.907_348_6e-6 }
     };
     let plain = |r: &Run, at: u32| f32::from(r.m.u16(at) as i16 >> 7);
     let (mut colour, mut end): ([f32; 4], [f32; 4]) = if l.photon {
@@ -3308,14 +3445,7 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32, l: &RandomTail) -> su
         }
         let packed = colour.map(|c| c.round_ties_even() as i32 as u8);
         let slot = draw.sprites.len() as u32;
-        draw.sprites.push(super::FieldSprite {
-            frame,
-            colour: packed,
-            matrix,
-            work_matrix: None,
-            slot,
-            age: 0,
-        });
+        draw.sprites.push(super::FieldSprite { frame, colour: packed, matrix, work_matrix, slot, age: 0 });
     };
     if r.m.u8(key + l.first) != 0 {
         place_copy(&mut draw, colour, scale, point);
@@ -4063,6 +4193,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         ..Program::default()
     };
     let upd = |update: Upd| Program { name, update: Some(update), ..Program::default() };
+    let moving = |name, second: Upd| Program {
+        name,
+        second: Some(second),
+        init: Some(ke_mdl_tfd_uv_init),
+        restart: Some(ke_mdl_tfd_uv_init),
+        ..Program::default()
+    };
     if let Some(program) =
         more::by_name(name).or_else(|| threads::by_name(name)).or_else(|| sea::by_name(name))
     {
@@ -4197,6 +4334,14 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(ke_shp_tail3_restart),
             ..Program::default()
         },
+        "pppKeShpTail3X" => Program {
+            name,
+            update: Some(ke_shp_tail3x),
+            second: Some(ke_shp_tail3x_draw),
+            init: Some(ke_shp_tail3_init),
+            restart: Some(ke_shp_tail3_restart),
+            ..Program::default()
+        },
         "pppKeShpTailPht" => Program {
             name,
             update: Some(ke_shp_tail_pht),
@@ -4252,6 +4397,8 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppDrawMatrixFront" => Program { name, second: Some(draw_matrix_front), ..Program::default() },
         "pppKeDMatFr" => Program { name, second: Some(ke_d_mat_fr), ..Program::default() },
         "pppDrawMdl3" => Program { name, second: Some(draw_mdl3), ..Program::default() },
+        "pppDrawMatrixNoRot" => Program { name, second: Some(draw_matrix_no_rot), ..Program::default() },
+        "pppDrawMdlSemi2" => Program { name, second: Some(draw_mdl_semi2), ..Program::default() },
         "pppDrawMdlSemi3" => Program { name, second: Some(draw_mdl_semi3), ..Program::default() },
         "pppKeZCrct" => Program { name, second: Some(ke_z_crct), ..Program::default() },
         "pppKeMdlDtt" => Program {
@@ -4289,6 +4436,9 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(ke_mdl_tfd3_init),
             ..Program::default()
         },
+        "pppKeMdlTfdUv" => moving(name, ke_mdl_tfd_uv),
+        "pppKeMdlTfdUv2" => moving(name, ke_mdl_tfd_uv2),
+        "pppKeMdlTfdUv3" => moving(name, ke_mdl_tfd_uv3),
         "pppVtMime" => Program {
             name,
             second: Some(vt_mime),

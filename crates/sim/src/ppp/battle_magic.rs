@@ -187,6 +187,9 @@ const ICE_413: Ice = Ice {
     stream: false,
     ..ICE_84
 };
+/// Their short version (0619): one kind of part, at every target's point.
+const ICE_619: Ice = Ice { ground: SNOW_619, air: SNOW_619, ..ICE_413 };
+const SNOW_619: &[IcePart] = &[ice_part(0, 0x1000_522c, 0x14, hook(15, 7, 0x136))];
 /// Blizzaga Fury (0440): Icefall's (0680) with its own closing motion.
 const ICE_440: Ice = ICE_680;
 
@@ -668,6 +671,10 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
         675 => (
             simple(Kind::IceEach(ICE_413, 0x14, None), 0x1000_522c, 0x1000_6068),
             Layout { oef2: 0x1000_8440, table: 0x1000_6080, work: 0x1007_dcd0, work_size: 0x4_0000 },
+        ),
+        619 => (
+            simple(Kind::IceEach(ICE_619, 0x14, None), 0x1000_522c, 0x1000_60e0),
+            Layout { oef2: 0x1000_8440, table: 0x1000_60f8, work: 0x1007_8670, work_size: 0x4_0000 },
         ),
         440 => (
             simple(Kind::IceEach(ICE_440, 0x2d, Some(0x1000_64c8)), 0x1000_5248, 0x1000_64b0),
@@ -2013,7 +2020,7 @@ mod tests {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         let small = [
             10, 14, 32, 40, 46, 50, 54, 84, 85, 92, 93, 100, 101, 103, 104, 105, 112, 116, 117, 120, 121,
-            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 675, 680, 681,
+            126, 127, 128, 217, 219, 229, 231, 233, 413, 440, 494, 619, 675, 680, 681,
         ];
         for magic in small {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();

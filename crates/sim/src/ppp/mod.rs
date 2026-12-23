@@ -37,6 +37,7 @@ pub mod lancet;
 pub mod lunge;
 pub mod meteor_strike;
 pub mod monster_moves;
+pub mod one_part;
 pub mod overdrives;
 pub mod particle_model;
 pub mod party_skills;

@@ -5,6 +5,8 @@
 //!
 //! The big bodies (Sin's fin on the S.S. Liki, the two fins and Sin itself) are hit where the beam meets their mesh
 //! instead of on the ground.
+//!
+//! The short version (0603) starts with Valefor already up and turned, and the beam at once.
 
 use super::ego::{Class, Ctx, EgoFile, W, add4, heading_of, mat, node, sub4, turn};
 use super::ego_files::{FRAME_TIME, facing_units, random_unit};
@@ -12,7 +14,8 @@ use super::rcef::{cross, vu0_normalize};
 use super::{ModelDraw, RenderCall, ShapeDraw, relocate};
 use crate::chr::elements::{Mat, apply4, mul};
 
-/// The file's globals (its start's own shape, so the generator reads none).
+/// The file's globals (its start's own shape, so the generator reads none). Those of 0150 at 0x1053d000 to e030 lie
+/// 0x1000 lower here, in the buffer before them nothing uses, so that 0603's shorter memory holds the same places.
 pub const FILE: EgoFile = EgoFile {
     oef2: 0x1001_1da0,
     table: 0x1001_1740,
@@ -21,62 +24,70 @@ pub const FILE: EgoFile = EgoFile {
     heap_size: 0x8_0000,
     group: 0,
     stream: 4,
-    tag: 0x1053_d760,
-    roots: [0x1053_d300, 0x1053_d780],
-    parts_mat: 0x1053_dea0,
-    frame: 0x1053_dbe0,
+    tag: 0x1053_c760,
+    roots: [0x1053_c300, 0x1053_c780],
+    parts_mat: 0x1053_cea0,
+    frame: 0x1053_cbe0,
     held: 0x100c_57e8,
     state: 0x100c_57ec,
-    id: 0x1053_d774,
-    screen: 0x1053_dc40,
-    view: 0x1053_de60,
-    view_copy: 0x1053_de00,
-    fog: 0x1053_e020,
-    light: 0x1053_dff0,
-    lights: [0x1053_dff0, 0x1053_e000, 0x1053_e010],
-    parts_place: 0x1053_d360,
-    parts_angles: 0x1053_db60,
-    parts_scale: 0x1053_d3a0,
-    attacker: 0x1053_da94,
-    target_count: 0x1053_d93c,
-    targets: 0x1053_dc90,
-    places: 0x1053_d3e0,
-    ground: 0x1053_de40,
+    id: 0x1053_c774,
+    screen: 0x1053_cc40,
+    view: 0x1053_ce60,
+    view_copy: 0x1053_ce00,
+    fog: 0x1053_d020,
+    light: 0x1053_cff0,
+    lights: [0x1053_cff0, 0x1053_d000, 0x1053_d010],
+    parts_place: 0x1053_c360,
+    parts_angles: 0x1053_cb60,
+    parts_scale: 0x1053_c3a0,
+    attacker: 0x1053_ca94,
+    target_count: 0x1053_c93c,
+    targets: 0x1053_cc90,
+    places: 0x1053_c3e0,
+    ground: 0x1053_ce40,
     task: 0,
     job: 0,
 };
 
+/// The short version's: only its data lies elsewhere.
+pub const SHORT_FILE: EgoFile = EgoFile { oef2: 0x1001_1d80, table: 0x1001_1720, ..FILE };
+const SHORT: u32 = 603;
+
+fn short(c: &Ctx) -> bool {
+    c.eg.layout.magic == SHORT
+}
+
 /// The camera's tag and roots (run with the scripts, before the frame's camera is made).
-const CAMERA_TAG: u32 = 0x1053_d2e0;
-const CAMERA_ROOTS: [u32; 2] = [0x1053_d920, 0x1053_d8e0];
+const CAMERA_TAG: u32 = 0x1053_c2e0;
+const CAMERA_ROOTS: [u32; 2] = [0x1053_c920, 0x1053_c8e0];
 
 /// The attacker: its place, that place on the ground, its body, its rising place, its turn, scale and matrix,
 /// the matrix on its beak's element and a point before it.
-const ATTACKER_PLACE: u32 = 0x1053_dbf0;
-const ON_GROUND: u32 = 0x1053_db20;
-const ATTACKER_BODY: u32 = 0x1053_d91c;
-const BODY_PLACE: u32 = 0x1053_dae0;
-const BODY_ANGLES: u32 = 0x1053_daa0;
-const BODY_SCALE: u32 = 0x1053_d2a0;
-const BODY_MAT: u32 = 0x1053_dca0;
-const BEAK_MAT: u32 = 0x1053_d940;
-const BEAK_POINT: u32 = 0x1053_dba0;
+const ATTACKER_PLACE: u32 = 0x1053_cbf0;
+const ON_GROUND: u32 = 0x1053_cb20;
+const ATTACKER_BODY: u32 = 0x1053_c91c;
+const BODY_PLACE: u32 = 0x1053_cae0;
+const BODY_ANGLES: u32 = 0x1053_caa0;
+const BODY_SCALE: u32 = 0x1053_c2a0;
+const BODY_MAT: u32 = 0x1053_cca0;
+const BEAK_MAT: u32 = 0x1053_c940;
+const BEAK_POINT: u32 = 0x1053_cba0;
 const BEAK_ELEMENT: u32 = 0x10;
 
 /// The targets' middle, the way to it, the first target's id and what kind of target it is.
-const MIDDLE: u32 = 0x1053_dc00;
-const TO_MIDDLE: u32 = 0x1053_d7a0;
-const TARGET_ID: u32 = 0x1053_d280;
-const TARGET_KIND: u32 = 0x1053_d2f4;
+const MIDDLE: u32 = 0x1053_cc00;
+const TO_MIDDLE: u32 = 0x1053_c7a0;
+const TARGET_ID: u32 = 0x1053_c280;
+const TARGET_KIND: u32 = 0x1053_c2f4;
 /// The target kinds: hit on the ground, a big body hit on its mesh, a Sinscale (as the ground, the camera higher).
 const KIND_GROUND: u32 = 0;
 const KIND_BODY: u32 = 1;
 const KIND_SCALE: u32 = 2;
 
 /// Where the beam starts to run, its way along, and the point it aims at now.
-const RUN_START: u32 = 0x1053_d390;
-const RUN_WAY: u32 = 0x1053_dc80;
-const AIM: u32 = 0x1053_d320;
+const RUN_START: u32 = 0x1053_c390;
+const RUN_WAY: u32 = 0x1053_cc80;
+const AIM: u32 = 0x1053_c320;
 
 /// The scene's script: its task (the data itself) and the fields and nodes in it.
 const SCENE: u32 = 0x100c_57f0;
@@ -101,10 +112,10 @@ mod scene {
     pub const RISE: u32 = 0x5f0;
     pub const BEAM: u32 = 0x600;
 }
-const SCENE_SOUNDS: [u32; 5] = [0x1053_d7c0, 0x1053_d7f8, 0x1053_d830, 0x1053_d868, 0x1053_d8a0];
+const SCENE_SOUNDS: [u32; 5] = [0x1053_c7c0, 0x1053_c7f8, 0x1053_c830, 0x1053_c868, 0x1053_c8a0];
 /// The summoner's and the first target's characters.
-const SUMMONER: u32 = 0x1053_d4e0;
-const TARGET: u32 = 0x1053_d578;
+const SUMMONER: u32 = 0x1053_c4e0;
+const TARGET: u32 = 0x1053_c578;
 
 /// The beam's data: the points of its path (its first 0x400 bytes), its two tasks, its nodes and the bursts'.
 const BURST_JOB: u32 = 0x1000_b210;
@@ -214,24 +225,27 @@ mod camera {
 
 /// The camera script: its task and job, time, state, the camera, the blur, the colour ramps, the node looked at late
 /// in the scene and the numbers it moves by.
-const CAMERA_TASK: u32 = 0x1053_d900;
+const CAMERA_TASK: u32 = 0x1053_c900;
 const CAMERA_JOB: u32 = 0x1000_bac0;
-const CAMERA_TIME: u32 = 0x1053_d34c;
-const CAMERA_STATE: u32 = 0x1053_d350;
-const CAMERA: u32 = 0x1053_d020;
-const BLUR: u32 = 0x1053_d720;
+const CAMERA_TIME: u32 = 0x1053_c34c;
+const CAMERA_STATE: u32 = 0x1053_c350;
+const CAMERA: u32 = 0x1053_c020;
+const BLUR: u32 = 0x1053_c720;
 const BLUR_STRENGTH: u32 = BLUR + 0x1c;
 const BLUR_SIZE: u32 = BLUR + 0x20;
-const COLOURS: u32 = 0x1053_d620;
-const COLOURS_HELD: u32 = 0x1053_da98;
-const FOCUS: u32 = 0x1053_d6e0;
-const CLOSING_FRAME: u32 = 0x1053_d000;
-const FOCUS_SPEED: u32 = 0x1053_d270;
-const ROLL_LEFT: u32 = 0x1053_db4c;
-const FOCUS_RISE: u32 = 0x1053_db0c;
-const SHAKE: u32 = 0x1053_d70c;
-const FLASH: u32 = 0x1053_d8d8;
-const FLASH_HELD: u32 = 0x1053_d918;
+const COLOURS: u32 = 0x1053_c620;
+const COLOURS_HELD: u32 = 0x1053_ca98;
+const FOCUS: u32 = 0x1053_c6e0;
+const CLOSING_FRAME: u32 = 0x1053_c000;
+const FOCUS_SPEED: u32 = 0x1053_c270;
+const ROLL_LEFT: u32 = 0x1053_cb4c;
+const FOCUS_RISE: u32 = 0x1053_cb0c;
+const SHAKE: u32 = 0x1053_c70c;
+const FLASH: u32 = 0x1053_c8d8;
+const FLASH_HELD: u32 = 0x1053_c918;
+
+/// The values a colour ramp ends at.
+const COLOUR_ENDS: [u32; 7] = [0x2c, 0x30, 0x34, 0x5c, 0x60, 0x64, 0x68];
 
 fn scale3(v: [f32; 4], k: f32) -> [f32; 4] {
     v.map(|x| x * k)
@@ -457,6 +471,7 @@ pub fn draw(c: &mut Ctx) {
 /// The file's task jobs; false for another's.
 pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) -> bool {
     match job {
+        SCENE_JOB if short(c) => short_scene_run(c, task, data),
         SCENE_JOB => scene_run(c, task, data),
         BURST_JOB => bursts(c, task, data),
         BEAM_END_JOB => beam_end(c, task, data),
@@ -469,7 +484,8 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) -> bool {
 /// A sound of the file in place `index`, started at once.
 fn sound(c: &mut Ctx, matrix: u32, place: u32, index: u32) {
     let n = SCENE_SOUNDS[index as usize];
-    c.se_init(n, FILE.roots[0], matrix, place, FILE.oef2, index);
+    let oef2 = c.eg.layout.file.oef2;
+    c.se_init(n, FILE.roots[0], matrix, place, oef2, index);
     let f = c.u32(n + 0x2c) | 1;
     c.set_u32(n + 0x2c, f);
     c.set_u32(n + 0x30, 0);
@@ -496,10 +512,12 @@ fn scene_init(c: &mut Ctx) {
     let root = FILE.roots[0];
     c.task_add(SCENE, SCENE_JOB, SCENE);
     c.set_u8(SCENE + scene::STATE, 0);
-    look_init(c, SCENE + scene::LOOK, BODY_ANGLES, MIDDLE, BODY_PLACE, [0xffff_e000, 0, 0], [0.0; 3]);
+    let ease = if short(c) { 0.1 } else { 0.0 };
+    let look = SCENE + scene::LOOK;
+    look_init(c, look, BODY_ANGLES, MIDDLE, BODY_PLACE, [0xffff_e000, 0, 0], [0.0, ease, 0.0]);
     c.set_f32(SCENE + scene::RISE, 0.0);
     c.set_f32(SCENE + scene::RISE + 4, -3.0);
-    let summoner = summoner(c);
+    let summoner = if short(c) { 1 } else { summoner(c) };
     c.chr_init(SUMMONER, root, u32::from(summoner), 0);
     let target = u32::from(c.u8(FILE.targets));
     c.chr_init(TARGET, root, target, 0);
@@ -527,7 +545,7 @@ fn scene_run(c: &mut Ctx, task: u32, d: u32) {
             (KIND_BODY, _) => 2,
             _ => 0,
         };
-        let table = relocate::oef2_get(&c.e.space, f.oef2, 5, table);
+        let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, table);
         let bytes = super::sdk::vibration_bytes(&c.e.space, table, 0);
         if let Some(api) = c.h.api.as_deref_mut() {
             api.vibration(7, 0, bytes);
@@ -597,6 +615,52 @@ fn scene_run(c: &mut Ctx, task: u32, d: u32) {
             if let Some(api) = c.h.api.as_deref_mut() {
                 api.end_motion(attacker, 0);
             }
+            for n in [SUMMONER, TARGET] {
+                c.unlink(n);
+                c.chr_end(n);
+            }
+            c.item_remove(task);
+        }
+        _ => {}
+    }
+}
+
+/// The short version's script (1000c840): the pad shaken, Valefor up at once, the beam the next frame, the end.
+fn short_scene_run(c: &mut Ctx, task: u32, d: u32) {
+    let f = FILE;
+    let t = c.f32(d + scene::TIME) + FRAME_TIME;
+    c.set_f32(d + scene::TIME, t);
+    let m = d + scene::GATHER_MAT;
+    match c.u8(d + scene::STATE) {
+        0 => {
+            let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
+            let bytes = super::sdk::vibration_bytes(&c.e.space, table, 0);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.vibration(7, 1, bytes);
+            }
+            c.set_f32(d + scene::TIME, 0.0);
+            let root = f.roots[0];
+            c.vec_init(d + scene::DUST_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.6]);
+            let (dust, size) = (d + scene::DUST_MAT, d + scene::DUST_SCALE);
+            c.std_mat_init(dust, root, f.parts_mat, ON_GROUND, f.parts_angles, size);
+            let y = c.f32(BODY_PLACE + node::VALUE + 4) - 76.0;
+            c.set_f32(BODY_PLACE + node::VALUE + 4, y);
+            c.set_f32(d + scene::LOOK_EASE, 0.1);
+            let angles = d + scene::GATHER_ANGLES;
+            c.node_init(angles, Class::IVec, root);
+            let size = [1.0, 1.0, 1.0, f32::from_bits(0x3e05_1eb8)];
+            c.vec_init(d + scene::GATHER_SCALE, Class::Vec, root, size);
+            c.std_mat_init(m, root, f.parts_mat, BEAK_POINT, angles, d + scene::GATHER_SCALE);
+            c.set_u8(m + mat::ORDER, 1);
+            look_init(c, d + scene::GATHER_LOOK, angles, MIDDLE, BEAK_POINT, [0; 3], [1.0; 3]);
+            c.set_u8(d + scene::STATE, 5);
+        }
+        5 => {
+            beam_start(c, d + scene::BEAM, m);
+            sound(c, m, f.parts_place, 2);
+            c.set_u8(d + scene::STATE, 6);
+        }
+        6 => {
             for n in [SUMMONER, TARGET] {
                 c.unlink(n);
                 c.chr_end(n);
@@ -786,8 +850,8 @@ fn laser_init(c: &mut Ctx, n: u32, path: u32, source: u32) {
     c.set_u32(n + laser::PARTS_MAT, f.parts_mat);
     c.set_u32(n + laser::PATH, path);
     c.set_u32(n + laser::SOURCE_MAT, source);
-    let shape = relocate::oef2_get(&c.e.space, f.oef2, 9, 0);
-    let model = relocate::oef2_get(&c.e.space, f.oef2, 4, 0);
+    let shape = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 9, 0);
+    let model = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 4, 0);
     c.set_u32(n + laser::SHAPE, shape);
     c.set_u32(n + laser::MODEL, model);
     c.set_u16(n + laser::SPARK_WAIT, 0);
@@ -1302,6 +1366,12 @@ fn camera_task_init(c: &mut Ctx) {
     c.set_u8(BLUR_STRENGTH, 1);
     c.set_u32(COLOURS_HELD, 1);
     c.colour_init(COLOURS, root);
+    if short(c) {
+        for at in COLOUR_ENDS {
+            c.set_f32(COLOURS + at, 0.5);
+        }
+        c.colour_ramp(COLOURS, 1.0);
+    }
 }
 
 /// EgoCamera's construction: its matrix under the parts' with its own nodes, the effects' camera taken and stopped.
@@ -1381,6 +1451,7 @@ fn camera_script(c: &mut Ctx, task: u32) {
         c.set_u32(angles + 4, v[1]);
     };
     let distance = CAMERA + camera::SCALE + 0x28;
+    let short = short(c);
     let mut state = c.u32(CAMERA_STATE);
     if state == 0 {
         camera_init(c);
@@ -1390,9 +1461,17 @@ fn camera_script(c: &mut Ctx, task: u32) {
         c.eg.orgs.push((body, BODY_MAT + mat::ROWS));
         if let Some(api) = c.h.api.as_deref_mut() {
             api.set_org(body, Some(world));
-            api.effect_motion(attacker, 0xb9);
+            if !short {
+                api.effect_motion(attacker, 0xb9);
+            }
         }
         state = 1;
+        // (The short version begins where the full one's beam does.)
+        if short {
+            c.set_f32(CAMERA_TIME, 4.5);
+            camera_to_run(c, task, 4.5);
+            return;
+        }
     }
     match state {
         1 => {
@@ -1408,7 +1487,7 @@ fn camera_script(c: &mut Ctx, task: u32) {
         }
         3 | 4 => {
             if state == 3 {
-                for at in [0x2c, 0x30, 0x34, 0x5c, 0x60, 0x64, 0x68] {
+                for at in COLOUR_ENDS {
                     c.set_f32(COLOURS + at, 0.5);
                 }
                 c.colour_ramp(COLOURS, 0.02);
@@ -1450,18 +1529,23 @@ fn camera_script(c: &mut Ctx, task: u32) {
             if i < 12 {
                 return;
             }
-            if c.u32(TARGET_KIND) == KIND_BODY {
-                camera_at_body(c);
-                c.set_u32(CAMERA_STATE, 101);
-                camera_along(c, task, t, true);
-            } else {
-                camera_at_run(c);
-                c.set_u32(CAMERA_STATE, 6);
-            }
+            camera_to_run(c, task, t);
         }
         6 => camera_along(c, task, t, false),
         101 => camera_along(c, task, t, true),
         _ => {}
+    }
+}
+
+/// The view of the beam's run taken: on a big body its first frame runs at once.
+fn camera_to_run(c: &mut Ctx, task: u32, t: f32) {
+    if c.u32(TARGET_KIND) == KIND_BODY {
+        camera_at_body(c);
+        c.set_u32(CAMERA_STATE, 101);
+        camera_along(c, task, t, true);
+    } else {
+        camera_at_run(c);
+        c.set_u32(CAMERA_STATE, 6);
     }
 }
 
@@ -1591,7 +1675,7 @@ fn camera_along(c: &mut Ctx, task: u32, t: f32, on_body: bool) {
     }
     if 6.3 <= t {
         if c.u32(COLOURS_HELD) != 0 {
-            for at in [0x2c, 0x30, 0x34, 0x5c, 0x60, 0x64, 0x68] {
+            for at in COLOUR_ENDS {
                 c.set_f32(COLOURS + at, 1.0);
             }
             c.colour_ramp_end(COLOURS, 0.02, 1.0);

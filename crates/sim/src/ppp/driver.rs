@@ -73,6 +73,8 @@ pub enum Shape {
     EventEffect(super::event_effects_bsil::EventKind),
     /// Scan's own driver (magic_0020, see [`super::scan`]).
     Scan,
+    /// The scripts' Death (magic_0429, see [`super::one_part`]).
+    OnePart,
     /// The route's event effects with a program of their own (489, 641 and 244, see
     /// [`super::event_effects_route`]).
     RouteEvent(super::event_effects_route::RouteEvent),
@@ -117,6 +119,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         20 => {
             (Shape::Scan, Layout { oef2: 0x1000_5020, table: 0x1006_8d78, work: BIT_PARTS_WORK, work_size })
         }
+        429 => (
+            Shape::OnePart,
+            Layout { oef2: 0x1000_4020, table: 0x1007_06c0, work: BIT_PARTS_WORK, work_size },
+        ),
         375 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_6020, table: 0x1006_1898, work: BIT_PARTS_WORK, work_size },
@@ -388,6 +394,7 @@ pub struct Effect {
     pub actor_parts: Option<Box<super::actor_parts::ActorParts>>,
     pub event_effect: Option<super::event_effects_bsil::EventEffect>,
     pub scan: Option<Box<super::scan::Scan>>,
+    pub one_part: Option<Box<super::one_part::OnePart>>,
     pub route: Option<Box<super::event_effects_route::RouteEffect>>,
 }
 
@@ -609,6 +616,7 @@ impl PartialEq for Effect {
             && self.toolkit == o.toolkit
             && self.rcef == o.rcef
             && self.scan == o.scan
+            && self.one_part == o.one_part
     }
 }
 
@@ -675,7 +683,9 @@ impl Effect {
         }
         use super::event_effects_route::RouteEvent;
         let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
-        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::EventEffect(_)) || simple_route {
+        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::OnePart | Shape::EventEffect(_))
+            || simple_route
+        {
             space
                 .regions
                 .push(super::Region { base: layout.work, bytes: vec![0; layout.work_size as usize] });
@@ -820,6 +830,7 @@ impl Effect {
                 | Shape::Rcef(_)
                 | Shape::Ego(_)
                 | Shape::RouteEvent(_)
+                | Shape::OnePart
                 | Shape::Scan => None,
             },
             screen_shake: None,
@@ -845,6 +856,7 @@ impl Effect {
             actor_parts,
             event_effect,
             scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
+            one_part: (shape == Shape::OnePart).then(Box::default),
             route,
         })
     }
@@ -997,6 +1009,11 @@ impl Effect {
             self.scan = Some(sc);
             return Signals::default();
         }
+        if let Some(mut o) = self.one_part.take() {
+            self.one_part_run(&mut o, h);
+            self.one_part = Some(o);
+            return Signals::default();
+        }
         if let Some(mut eg) = self.ego.take() {
             // Entry 3: the ready sequence.
             self.ego_run(&mut eg, h);
@@ -1080,6 +1097,12 @@ impl Effect {
             self.render.clear();
             self.scan_draw(&mut sc, h);
             self.scan = Some(sc);
+            return Signals::default();
+        }
+        if let Some(mut o) = self.one_part.take() {
+            self.render.clear();
+            self.one_part_draw(&mut o, h);
+            self.one_part = Some(o);
             return Signals::default();
         }
         if let Some(mut eg) = self.ego.take() {
@@ -1249,6 +1272,10 @@ impl Effect {
         if let Some(mut sc) = self.scan.take() {
             self.scan_start(&mut sc, h, id);
             self.scan = Some(sc);
+        }
+        if let Some(mut o) = self.one_part.take() {
+            self.one_part_start(&mut o, h, id);
+            self.one_part = Some(o);
         }
     }
 
