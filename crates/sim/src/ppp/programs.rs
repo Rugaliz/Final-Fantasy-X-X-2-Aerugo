@@ -3148,7 +3148,7 @@ fn ke_shp_tail3_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
         return;
     }
     if r.m.u32(key + 4) != 0xffff {
-        let draw = tail3_instances(r, o, key, rf);
+        let draw = tail3_instances(r, o, key, rf, &TAIL3);
         r.render.push(super::RenderCall::ShapeField(Box::new(draw)));
     }
     let (wa, _) = works(r, rf);
@@ -3161,6 +3161,38 @@ fn tail_random(seed: u32) -> u32 {
     seed.wrapping_mul(0x80d).wrapping_add(7) & 0xffff
 }
 
+/// Where a tail with random frames keeps its ring, its index byte, time and seed (in the first work), and its count and
+/// first-copy switch (in the key).
+struct RandomTail {
+    entries: u8,
+    index: u32,
+    time: u32,
+    seed: u32,
+    count: u32,
+    first: u32,
+    /// PppKeShpTailPht: the colours as they are in the works, without the part's.
+    photon: bool,
+}
+
+const TAIL3: RandomTail = RandomTail {
+    entries: 0x1c,
+    index: 0x1f8,
+    time: 0x1f0,
+    seed: 0x1f6,
+    count: 0x1c,
+    first: 0x1d,
+    photon: false,
+};
+const TAIL_PHOTON: RandomTail = RandomTail {
+    entries: 0x1b,
+    index: 0x1f4,
+    time: 0x1ec,
+    seed: 0x1f2,
+    count: 0x60,
+    first: 0x61,
+    photon: true,
+};
+
 /// PppKeShpTail3's draw: copies of the shape along the object's position history, each showing a frame picked
 /// by the tail's random generator (from its seed +0x1f6, the same sequence every frame: the frame its time
 /// +0x1f0 plus the random value reaches). The key gives the count (+0x1c byte), the start and end scales (+0xc /
@@ -3170,7 +3202,7 @@ fn tail_random(seed: u32) -> u32 {
 /// matrix: the object's first two axes, scaled by the part's scale and the copy's (and turned by the random
 /// angle through the engine's sine table), at the camera's transform of its point (w 1). With key +0x1d the
 /// first copy sits at the newest position.
-fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldDraw {
+fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32, l: &RandomTail) -> super::ShapeFieldDraw {
     use crate::chr::elements::{IDENTITY, Mat};
     let (wa, wb) = works(r, rf);
     let (a, colour_work) = (at(o, wa), at(o, wb));
@@ -3186,16 +3218,29 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
         create,
         sprites: Vec::new(),
     };
-    let mut count = u32::from(r.m.u8(key + 0x1c));
+    let mut count = u32::from(r.m.u8(key + l.count));
     let steps = (count as i32 - 1) as f32;
     let alpha = f32::from(r.m.u16(colour_work + 6) as i16) * 6.103_515_6e-5;
     let tinted = |r: &Run, at: u32, c: usize| {
         (i32::from(r.m.u16(at) as i16).wrapping_mul(i32::from(r.part_colour[c]))) as f32 * 1.907_348_6e-6
     };
-    let mut colour: [f32; 4] = std::array::from_fn(|c| tinted(r, a + 2 * c as u32, c));
-    let mut end: [f32; 4] = std::array::from_fn(|c| tinted(r, a + 8 + 2 * c as u32, c));
-    colour[3] *= alpha;
-    end[3] *= alpha;
+    let plain = |r: &Run, at: u32| f32::from(r.m.u16(at) as i16 >> 7);
+    let (mut colour, mut end): ([f32; 4], [f32; 4]) = if l.photon {
+        let share = plain(r, colour_work + 6) * 0.007_812_5;
+        let mut both = [0u32, 8].map(|set| std::array::from_fn(|c| plain(r, a + set + 2 * c as u32)));
+        both[0][3] *= share;
+        both[1][3] *= share;
+        both.into()
+    } else {
+        (
+            std::array::from_fn(|c| tinted(r, a + 2 * c as u32, c)),
+            std::array::from_fn(|c| tinted(r, a + 8 + 2 * c as u32, c)),
+        )
+    };
+    if !l.photon {
+        colour[3] *= alpha;
+        end[3] *= alpha;
+    }
     let colour_step: [f32; 4] = if steps == 0.0 {
         [0.0; 4]
     } else {
@@ -3214,9 +3259,9 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
     let axis_x: [f32; 3] = std::array::from_fn(|i| r.part_scale[0] * object[i]);
     let axis_y: [f32; 3] = std::array::from_fn(|i| object[4 + i] * r.part_scale[1]);
     let camera = r.camera;
-    let head = u32::from(r.m.u8(a + 0x1f8));
+    let head = u32::from(r.m.u8(a + l.index));
     let ring = |r: &Run, i: u32| vec4(r, a + 0x30 + 0x10 * i);
-    let next_index = |i: u32| if i == 0x1b { 0 } else { i + 1 };
+    let next_index = |i: u32| if i + 1 == u32::from(l.entries) { 0 } else { i + 1 };
     let mut point = ring(r, head);
     let mut previous = point;
     let mut index = next_index(head);
@@ -3225,12 +3270,12 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
     let mut ahead = length3(direction);
     let mut segment = ahead;
     let mut along = spacing;
-    let time = r.m.u32(a + 0x1f0);
-    let mut seed = u32::from(r.m.u16(a + 0x1f6));
+    let time = r.m.u32(a + l.time);
+    let mut seed = u32::from(r.m.u16(a + l.seed));
     let (duration, frames) =
         (r.m.u16(shape + 0x12) as i16 as i32 as u32, r.m.u16(shape + 6) as i16 as i32 as u32);
     let shrink = r.m.f32(key + 0x14);
-    let turned = r.m.u16(key + 0x1e) != 0;
+    let turned = if l.photon { r.m.u8(key + 0x62) != 0 } else { r.m.u16(key + 0x1e) != 0 };
     let sine = crate::traced_tables::sine();
     let mut place_copy = |draw: &mut super::ShapeFieldDraw, colour: [f32; 4], scale: f32, point: [f32; 4]| {
         seed = tail_random(seed);
@@ -3272,7 +3317,7 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
             age: 0,
         });
     };
-    if r.m.u8(key + 0x1d) != 0 {
+    if r.m.u8(key + l.first) != 0 {
         place_copy(&mut draw, colour, scale, point);
     }
     loop {
@@ -3287,7 +3332,7 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
             break;
         }
         // (The comparison walks on when either is NaN, as the x87 one does.)
-        while ahead < spacing || ahead.is_nan() || spacing.is_nan() {
+        while ahead < spacing || (!l.photon && (ahead.is_nan() || spacing.is_nan())) {
             index = next_index(index);
             if index == head {
                 return draw;
@@ -3309,6 +3354,70 @@ fn tail3_instances(r: &mut Run, o: u32, key: u32, rf: u32) -> super::ShapeFieldD
         place_copy(&mut draw, colour, scale, point);
     }
     draw
+}
+
+/// PppKeShpTailPht (update 753f10): as pppKeShpTail3 with a ring of 0x1b places, every rate taking its acceleration before
+/// its value takes the rate, and a height (+0x1e0, its rate +0x1e4 and acceleration +0x1e8; key +0x1c, +0x20, +0x24);
+/// the colours' key values start at +0x30.
+fn ke_shp_tail_pht(r: &mut Run, o: u32, key: u32, rf: u32) {
+    if r.paused {
+        return;
+    }
+    let (wa, _) = works(r, rf);
+    let a = at(o, wa);
+    tail_ring(r, o, a + 0x30, a + TAIL_PHOTON.index, TAIL_PHOTON.entries);
+    let on_time = r.m.u32(o + 0xc) == r.m.u32(key);
+    for set in [0u32, 8] {
+        let (value, rate, more) = (a + set, a + 0x10 + 2 * set, a + 0x18 + 2 * set);
+        for c in (0..8).step_by(2) {
+            let step = r.m.u16(rate + c).wrapping_add(r.m.u16(more + c));
+            r.m.set_u16(rate + c, step);
+            r.m.set_u16(value + c, r.m.u16(value + c).wrapping_add(step));
+            if on_time {
+                for (at, k) in [(value, 0x30 + set), (rate, 0x40 + 2 * set), (more, 0x48 + 2 * set)] {
+                    r.m.set_u16(at + c, r.m.u16(at + c).wrapping_add(r.m.u16(key + k + c)));
+                }
+            }
+        }
+    }
+    let rate = r.m.f32(a + 0x1e8) + r.m.f32(a + 0x1e4);
+    r.m.set_f32(a + 0x1e4, rate);
+    r.m.set_f32(a + 0x1e0, rate + r.m.f32(a + 0x1e0));
+    if on_time {
+        for k in (0..12).step_by(4) {
+            r.m.set_f32(a + 0x1e0 + k, r.m.f32(a + 0x1e0 + k) + r.m.f32(key + 0x1c + k));
+        }
+    }
+}
+
+/// PppKeShpTailPht (draw 754300, also while paused): the trail as pppKeShpTail3's, then the time. (What the height and the
+/// third work's matrix give goes into the PS2 packet's refraction only, which the remaster does not draw.)
+fn ke_shp_tail_pht_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
+    if r.m.u32(key + 4) == 0xffff {
+        return;
+    }
+    let draw = tail3_instances(r, o, key, rf, &TAIL_PHOTON);
+    r.render.push(super::RenderCall::ShapeField(Box::new(draw)));
+    let (wa, _) = works(r, rf);
+    let time = at(o, wa) + TAIL_PHOTON.time;
+    r.m.set_u32(time, r.m.u32(time).wrapping_add(r.m.u32(key + 8)));
+}
+
+fn ke_shp_tail_pht_init(r: &mut Run, o: u32, rf: u32) {
+    let v = r.crt.rand();
+    let (wa, _) = works(r, rf);
+    r.m.set_u16(at(o, wa) + TAIL_PHOTON.seed, v as u16);
+    ke_shp_tail_pht_restart(r, o, rf);
+}
+
+fn ke_shp_tail_pht_restart(r: &mut Run, o: u32, rf: u32) {
+    let (wa, _) = works(r, rf);
+    let a = at(o, wa);
+    r.m.set_u8(a + TAIL_PHOTON.index, 0);
+    r.m.set_u16(a + 0x1f0, 0);
+    r.m.set_u32(a + TAIL_PHOTON.time, 0);
+    set(r, a + 0x1e0, &[0; 3]);
+    set(r, a, &[0; 12]);
 }
 
 /// The init: the index, time and a C-runtime random seed (+0x1f6), the colours cleared.
@@ -4086,6 +4195,14 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             second: Some(ke_shp_tail3_draw),
             init: Some(ke_shp_tail3_init),
             restart: Some(ke_shp_tail3_restart),
+            ..Program::default()
+        },
+        "pppKeShpTailPht" => Program {
+            name,
+            update: Some(ke_shp_tail_pht),
+            second: Some(ke_shp_tail_pht_draw),
+            init: Some(ke_shp_tail_pht_init),
+            restart: Some(ke_shp_tail_pht_restart),
             ..Program::default()
         },
         "pppDrawShapeField" => Program {

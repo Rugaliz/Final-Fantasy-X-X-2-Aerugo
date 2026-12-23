@@ -42,6 +42,23 @@ fn ke_d_mat(r: &mut Run, o: u32, _key: u32, rf: u32) {
     put_mat(r, at(o, wb), &m);
 }
 
+/// PppKeDMatPhtFr (735020): the first work's matrix into the second, and the object's into its draw matrix, each with
+/// its rows scaled by the part's scale (no camera turn) and its place through the camera.
+fn ke_d_mat_pht_fr(r: &mut Run, o: u32, _key: u32, rf: u32) {
+    let (wa, wb) = works(r, rf);
+    for (from, to) in [(at(o, wa), at(o, wb)), (o + 0x10, o + 0x50)] {
+        let mut m = get_mat(r, from);
+        for row in 0..3 {
+            for v in &mut m[4 * row..4 * row + 4] {
+                *v *= r.part_scale[row];
+            }
+        }
+        let place = apply4(&r.camera, [m[12], m[13], m[14], m[15]]);
+        m[12..16].copy_from_slice(&place);
+        put_mat(r, to, &m);
+    }
+}
+
 /// The wood matrix (pppDrawMatrixWoodSta, run before a part's objects; the map effects' third draw-matrix
 /// kind builds the same from the view): the camera matrix's up row, the turn of it about the vertical, their
 /// cross, each normalised, and its position row.
@@ -1533,6 +1550,7 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
             ..Program::default()
         },
         "pppKeDMat" => second(ke_d_mat),
+        "pppKeDMatPhtFr" => second(ke_d_mat_pht_fr),
         "pppEiZCrctDisPos" => second(ei_z_crct_dis_pos),
         "pppDrawMatrixWood" => second(draw_matrix_wood),
         "pppDrawMdl" => second(draw_mdl),

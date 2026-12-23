@@ -10,7 +10,7 @@ use super::overdrives::{
     MotionSeq, OverdriveState, Shake, held_body_matrix, move_held, path_point_by, turned,
 };
 use super::sdk::{Frame, SoundSeq, TaskEnd};
-use super::sins_pull::{BlurRamp, Zoom};
+use super::sins_pull::{About, BlurRamp, Zoom};
 use super::timeline::{Script, SpritePool};
 use crate::chr::elements::{IDENTITY, Mat, apply4, rot_x, rot_y};
 use std::f32::consts::PI;
@@ -486,7 +486,7 @@ impl Effect {
                     fades: 8,
                     delay: 0x76,
                     size: [0x100, 0xd0],
-                    element: Some((t.frame.targets.attacker_handle, 0x5c)),
+                    about: Some(About::Element(t.frame.targets.attacker_handle, 0x5c)),
                 });
                 t.frame.tasks.add(0, Job::PullZoom);
                 self.add_light(t, 0.5, 1.0, 0x10, 0xb4);

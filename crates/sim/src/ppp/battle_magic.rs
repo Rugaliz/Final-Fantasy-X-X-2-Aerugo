@@ -416,6 +416,8 @@ pub enum Job {
     StoneBreathEnd,
     /// Meteor Strike's ball ([`super::meteor_strike`]).
     MeteorBall,
+    /// Hellfire's ([`super::hellfire`]).
+    Hellfire(super::hellfire::HellfireJob),
     /// Ifrit's summoning: its timelines, bodies and camera; its parts ([`super::ifrit_summon`]).
     SummonScene,
     SummonParts,
@@ -460,6 +462,8 @@ pub enum Callback {
     TargetHitsHeld,
     /// 0246's 100019d0, on a drop of its burst.
     VenomDrop,
+    /// Hellfire's ([`super::hellfire`]).
+    Hellfire(super::hellfire::HellfireCall),
     /// Ifrit's summoning: the circle's first part; a shard of the block (0) or of the ground (1).
     CircleSink,
     Shard(usize),
@@ -994,6 +998,10 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if self.magic == 307 {
+            let file = super::hellfire::SOUNDS;
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
+        }
         let stream = match t.layout.kind {
             Kind::Demi => Some(2),
             Kind::Spit | Kind::LifeDimmed { .. } | Kind::Middle => Some(1),
@@ -1240,6 +1248,7 @@ impl Effect {
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
                 Job::MeteorBall => e.meteor_ball(t, h),
+                Job::Hellfire(j) => e.hellfire_job(t, h, j),
                 Job::SummonScene => e.summon_scene(t, h),
                 Job::SummonParts => e.summon_parts(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
@@ -1412,6 +1421,7 @@ impl Effect {
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
             | Callback::VenomDrop
+            | Callback::Hellfire(_)
             | Callback::CircleSink
             | Callback::Shard(_)
             | Callback::TargetHeight

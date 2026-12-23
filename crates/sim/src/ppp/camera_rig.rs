@@ -86,6 +86,12 @@ impl CameraRig {
         CameraRig { camera, current: 0, cameras: [one.clone(), one.clone(), one] }
     }
 
+    /// The first camera's point (what opcode 25 and the ways of 28 / 29 with 0 move), in the world.
+    pub(super) fn point(&self) -> [f32; 4] {
+        let c = &self.cameras[0];
+        c.local.as_ref().map_or(c.eye, |m| apply4(m, c.eye))
+    }
+
     /// The first camera seen from a body's place.
     pub(super) fn set_local(&mut self, m: Mat) {
         self.cameras[0].local = Some(m);

@@ -54,8 +54,15 @@ pub struct Zoom {
     pub fades: i32,
     pub delay: i32,
     pub size: [i32; 2],
-    /// The body and its element it is about, each frame (none: the middle `size` gives).
-    pub element: Option<(u32, u32)>,
+    /// What it is about, each frame (none: the middle `size` gives).
+    pub about: Option<About>,
+}
+
+/// What a zoom is about: an element of a body, or the point the file's own camera has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum About {
+    Element(u32, u32),
+    Camera,
 }
 
 /// The file's driver functions (by the timelines' call opcodes).
@@ -228,19 +235,28 @@ impl Effect {
     /// 512 × 416, w 0); its PS2 packet goes nowhere in the remaster. After its frames its alpha halves each frame,
     /// 8 times, then the task goes.
     pub(super) fn sins_pull_zoom(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
-        let Some(z) = t.overdrive.as_mut().and_then(|od| od.zoom.as_mut()) else { return TaskEnd::Free };
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
+        let camera = od.hellfire.as_ref().map(|s| s.rig.point());
+        let Some(z) = od.zoom.as_mut() else { return TaskEnd::Free };
         if z.delay > 0 {
             z.delay -= 1;
             return TaskEnd::Keep;
         }
-        // 10007530 (0304) / 10004860: the middle, a body's element taken as it is on the screen or the size's own.
+        // 10007530 (0304) / 1000c5c0 (0307) / 10004860: the middle, a point taken as it is on the screen or the size's own.
         let mut about = None;
-        if let Some((handle, element)) = z.element {
-            let Some(p) = h.api.as_deref().and_then(|a| a.element_place(handle, element)) else {
-                log::error!("GAP: effect {}: no body element {element:#x} for its radial blur", self.magic);
+        if let Some(what) = z.about {
+            let p = match what {
+                About::Element(handle, element) => h
+                    .api
+                    .as_deref()
+                    .and_then(|a| a.element_place(handle, element))
+                    .map(|p| [p[0], p[1], p[2], 1.0]),
+                About::Camera => camera,
+            };
+            let Some(p) = p else {
+                log::error!("GAP: effect {}: nothing for its radial blur to be about ({what:?})", self.magic);
                 return TaskEnd::Free;
             };
-            let p = [p[0], p[1], p[2], 1.0];
             let on_screen = apply4(&mul(&h.screen, &h.view), p);
             z.size = [((on_screen[0] as i32) >> 4) - 0x700, ((on_screen[1] as i32) >> 4) - 0x730];
             about = Some(p);
@@ -426,7 +442,7 @@ impl Effect {
                     fades: 8,
                     delay: 0,
                     size: [0x100, 0xd0],
-                    element: None,
+                    about: None,
                 });
                 t.frame.tasks.add(0, Job::PullZoom);
             }

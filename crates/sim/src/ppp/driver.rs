@@ -754,9 +754,11 @@ impl Effect {
                 ParticleGroup { group, env, table: g.table, programs }
             })
             .collect();
-        // (0304's start sets its second file, its sounds and later textures, as well.)
-        if magic == 304 {
-            relocate::oef2_set(&mut space, super::ifrit_summon::SOUNDS);
+        // (0304's and 0307's starts set their second file, its sounds and later textures, as well.)
+        match magic {
+            304 => relocate::oef2_set(&mut space, super::ifrit_summon::SOUNDS),
+            307 => relocate::oef2_set(&mut space, super::hellfire::SOUNDS),
+            _ => {}
         }
         let actor_parts = match shape {
             Shape::ActorParts(k) => Some(Box::new(super::actor_parts::ActorParts::new(k))),

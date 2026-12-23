@@ -88,6 +88,8 @@ pub enum Overdrive {
     Jump,
     /// 0304, Ifrit's summoning ([`super::ifrit_summon`]).
     IfritSummon,
+    /// 0307, Ifrit's Hellfire ([`super::hellfire`]).
+    Hellfire,
     /// 0305, Ifrit's Meteor Strike ([`super::meteor_strike`]).
     MeteorStrike,
     /// 0417, Kimahri's Stone Breath ([`super::stone_breath`]), and 0419, his Self-Destruct ([`super::lunge`]).
@@ -224,6 +226,8 @@ pub enum Handler {
     Tros(super::tros_end::TrosStep),
     /// 0253's.
     Eater(super::eater_death::EaterStep),
+    /// Hellfire's.
+    Hellfire(super::hellfire::HellfireStep),
     /// Ifrit's summoning's.
     Summon(super::ifrit_summon::SummonStep),
 }
@@ -255,6 +259,9 @@ impl Overdrive {
         }
         if self == Overdrive::IfritSummon {
             return super::ifrit_summon::SummonStep::of(addr).map(Summon);
+        }
+        if self == Overdrive::Hellfire {
+            return super::hellfire::HellfireStep::of(addr).map(Hellfire);
         }
         if self == Overdrive::EaterDeath {
             return super::eater_death::EaterStep::of(addr).map(Eater);
@@ -1120,6 +1127,10 @@ pub fn layout(
             Overdrive::IfritSummon,
             Layout { oef2: 0x1009_c7e0, table: 0x1000_b718, work: 0x1018_d160, work_size: 0x5_0000 },
         ),
+        307 => plain(
+            Overdrive::Hellfire,
+            Layout { oef2: 0x100c_bba0, table: 0x1001_0148, work: 0x101a_2d20, work_size: 0x4_0000 },
+        ),
         305 => plain(
             Overdrive::MeteorStrike,
             Layout { oef2: 0x1000_8560, table: 0x1000_7090, work: 0x100b_e680, work_size: 0x4_0000 },
@@ -1535,6 +1546,8 @@ pub struct OverdriveState {
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
+    /// 0307.
+    pub hellfire: Option<Box<super::hellfire::Hellfire>>,
     /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
     pub zoom: Option<super::sins_pull::Zoom>,
 }
@@ -1915,6 +1928,7 @@ impl OverdriveState {
             stone_breath: None,
             meteor: None,
             summon: None,
+            hellfire: None,
             zoom: None,
         }
     }
@@ -2077,6 +2091,7 @@ impl Effect {
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
             Overdrive::IfritSummon => Some(Effect::ifrit_summon_set_up as _),
+            Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
@@ -2357,6 +2372,7 @@ impl Effect {
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon
+            | Overdrive::Hellfire
             | Overdrive::RonsoSelfDestruct
             | Overdrive::Breath => {}
             Overdrive::EnergyRain if self.rain_water() => {
@@ -3110,6 +3126,7 @@ impl Effect {
             }
             // 23–31: the camera's (the files with the toolkit's camera rig).
             23..=31 if od.layout.kind == Overdrive::IfritSummon => return self.summon_camera(od, op, pc),
+            23..=31 if od.layout.kind == Overdrive::Hellfire => return self.hellfire_camera(od, op, pc),
             // 36: a sound stream cued (the file's OEF2 kind-6 entry `arg` in place `+8`, 0x89c).
             36 => {
                 let record =
@@ -3200,6 +3217,14 @@ impl Effect {
             37 => {
                 log::trace!("effect {}: opcode 37 waits for the sound loads (done)", self.magic);
                 pc + 4
+            }
+            // 45: the attacker's own side: an aeon's summoner shown or not (0x4a0; a monster's: the others of its list).
+            45 => {
+                let on = word(self, 1) as u8;
+                if let Some(api) = h.api.as_deref_mut() {
+                    super::hellfire::show_summoner(api, t.frame.targets.attacker, on);
+                }
+                pc + 8
             }
             // 49: a file function's test; true → jump.
             49 => {
@@ -3717,6 +3742,7 @@ impl Effect {
             Handler::Tros(s) => self.tros_step(t, od, h, s),
             Handler::Eater(s) => self.eater_step(t, od, h, s),
             Handler::Summon(s) => self.summon_step(t, od, h, s),
+            Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
             Handler::HueShift => {
                 // 80 frames of the hue shift (its task 10001b80, kind 1).
                 if let Some(hf) = od.hue.as_mut() {
@@ -5768,6 +5794,9 @@ impl Effect {
         // (Under water, 100050a0: no path.)
         if od.layout.kind == Overdrive::EnergyRain && !self.rain_water() {
             self.rain_path(t, &mut od, h);
+        }
+        if od.layout.kind == Overdrive::Hellfire {
+            self.hellfire_start(t, h);
         }
         if od.layout.kind == Overdrive::Threaten {
             self.threaten_start(t, &mut od, h);

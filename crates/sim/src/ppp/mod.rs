@@ -30,6 +30,7 @@ pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
 pub mod geneaux;
+pub mod hellfire;
 pub mod ifrit_summon;
 pub mod kilika;
 pub mod lancet;

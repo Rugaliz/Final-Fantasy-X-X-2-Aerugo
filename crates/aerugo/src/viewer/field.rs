@@ -1887,7 +1887,7 @@ impl FieldView {
             // A scripted run fights by itself: the first plain command of the menus (Attack) on the first
             // enemy standing, or the command `AERUGO_BATTLE_COMMANDS` names for the character
             // (`<slot>:<command>[+<technique>][:<target slot>[:<gil>]]` separated by commas, hexadecimal but
-            // for the gil it pays).
+            // for the gil it pays; the target slot ff: every enemy).
             if self.scripted.is_some()
                 && let Some(slot) = waiting
                 && self.battle_keys.as_ref().is_none_or(|k| k.over(self.battle_waited))
@@ -1924,8 +1924,11 @@ impl FieldView {
                 }
             }
             if let (Some(target), Some((command, _))) = (chosen, pick.take()) {
-                SimCommand::BattleCommand { command, targets: 1 << target, gil: pays }
-                    .apply(&mut s.event(), None);
+                // (0xff: every enemy standing.)
+                let enemies = roster.iter().filter(|c| c.slot >= 0x14 && c.hp > 0);
+                let targets =
+                    if target == 0xff { enemies.fold(0, |all, c| all | 1 << c.slot) } else { 1 << target };
+                SimCommand::BattleCommand { command, targets, gil: pays }.apply(&mut s.event(), None);
             }
             if (skip || view.finished.is_some()) && SimCommand::FinishBattle.apply(&mut s.event(), None) {
                 self.game_over = true;
