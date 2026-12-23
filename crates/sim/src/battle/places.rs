@@ -340,6 +340,13 @@ pub fn facing(b: &Battle, slot: usize) -> Option<f32> {
     b.bodies.get(slot).map(|body| body.chr.f32(crate::chr::FACING))
 }
 
+/// MsSetEndDir (793260): the record is to face back (+0x49c the battle facing + π).
+pub fn set_end_dir(b: &mut Battle, slot: usize) {
+    let rec = b.records.get_mut(slot);
+    let f = (f64::from(battle_facing(rec)) + f64::from(std::f32::consts::PI)) as f32;
+    rec.set_f32(0x49c, f);
+}
+
 /// The record's battle facing (+0x514, or +0x518 with +0x511).
 pub fn battle_facing(rec: &[u8]) -> f32 {
     rec.f32_at(r::DIRECTION + 4 * (rec.u8_at(0x511) as i8) as usize)

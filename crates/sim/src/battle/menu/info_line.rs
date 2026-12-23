@@ -79,7 +79,7 @@ impl InfoLine {
 
 /// MsGetMenuChrInfo(slot, which) (78f7c0) in battle for `which` 1 (the sensor text) or 2 (the scan text): the
 /// record's own text (a monster's +0x90 / +0x190; a party member's ply_rom second text) unless its +0xf74 /
-/// +0xf75 names a text of the battle's own table (DAT 112a9b8: none when the table is not there).
+/// +0xf75 names a text of the battle's own table and the battle has one ([`Battle::texts`]).
 pub fn menu_chr_info(b: &Battle, slot: u8, which: u8) -> Option<Vec<u8>> {
     use crate::battle::records as r;
     let s = usize::from(slot);
@@ -89,8 +89,13 @@ pub fn menu_chr_info(b: &Battle, slot: u8, which: u8) -> Option<Vec<u8>> {
     } else {
         (rec.u8_at(0xf75), r::SCAN_TEXT, r::SCAN_TEXT_SIZE)
     };
-    if index != 0xff {
-        return None;
+    // (The entry's u16 offset, two an entry by the save's text variant.)
+    if index != 0xff
+        && let Some(t) = b.texts.as_ref()
+    {
+        let at = usize::from(t.u16_at((usize::from(b.text_variant) + usize::from(index) * 2) * 4));
+        let raw = t.get(at..).unwrap_or_default();
+        return Some(raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec());
     }
     if r::is_monster_slot(s) {
         let raw = rec.get(at..at + size).unwrap_or_default();
@@ -104,10 +109,7 @@ pub fn menu_chr_info(b: &Battle, slot: u8, which: u8) -> Option<Vec<u8>> {
 
 /// The sensor text and its width (_TOGetMessageWH(0, text, .., 0, 0)), as both set-ups read them.
 fn sensor_text(b: &Battle, target: u8) -> (Vec<u8>, f32) {
-    let text = menu_chr_info(b, target, 1).unwrap_or_else(|| {
-        log::error!("GAP: the info line: a sensor text from the table at DAT 112a9b8 (+0xf74) is not ported");
-        Vec::new()
-    });
+    let text = menu_chr_info(b, target, 1).unwrap_or_default();
     let width = match b.tables.as_ref().and_then(|t| t.font.as_ref()) {
         Some(font) => crate::msgwin::plain_width(&text, font, &crate::msgwin::Metrics::font_screen()),
         None => {

@@ -142,6 +142,7 @@ pub fn start(
         effect_pause: false,
         summon_variant: 0,
         texts,
+        text_variant: save.u8_at(crate::items::offset::TEXT_VARIANT) & 8 != 0,
         field_calls: Vec::new(),
         sounds: Default::default(),
         motion_sounds: Vec::new(),

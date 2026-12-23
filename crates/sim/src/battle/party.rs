@@ -975,7 +975,7 @@ pub fn mix_begins(b: &mut Battle, slot: u8, record: &mut [u8; 0x48]) -> bool {
     rec.set_u8(0x5c0, 1);
     // The table's read (7b0500 clears +0xdfd when it is in): the tables are in already.
     rec.set_u8(0xdfd, 0);
-    super::natives::gap_once(b, "the Mix's facing (msSetEndDir) is not ported");
+    super::places::set_end_dir(b, usize::from(slot));
     true
 }
 

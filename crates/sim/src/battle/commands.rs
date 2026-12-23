@@ -1483,11 +1483,7 @@ fn special_motion(
     id: u32,
     second: u16,
 ) -> (bool, bool, bool, i32, u8) {
-    let end_dir = |b: &mut Battle| {
-        let rec = b.records.get_mut(slot);
-        let f = (f64::from(places::battle_facing(rec)) + f64::from(std::f32::consts::PI)) as f32;
-        rec.set_f32(0x49c, f);
-    };
+    let end_dir = |b: &mut Battle| places::set_end_dir(b, slot);
     let title = |b: &mut Battle, motion: u8, entry: u16| {
         let rec = b.records.get_mut(slot);
         rec.set_u8(0xe00, motion);

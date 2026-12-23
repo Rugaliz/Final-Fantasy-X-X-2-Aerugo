@@ -5608,14 +5608,9 @@ impl Event {
         let s = &self.state.workers.sys;
         let event =
             i32::from(self.vm.memory.global[0].get(0..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])));
-        static NOTED: std::sync::Once = std::sync::Once::new();
-        NOTED.call_once(|| {
-            log::error!(
-                "GAP: the main menu's gate leaves out the field state byte [1326b80] (1 while an event effect or \
-                 movie task waits): it is not kept"
-            )
-        });
-        s.message & message::SCRIPT_SWITCH != 0
+        // ([1326b80] 1: an event effect's load asked.)
+        self.state.effects.request != 1
+            && s.message & message::SCRIPT_SWITCH != 0
             && s.state & (state::ON | state::CONTROL_ON) == state::ON | state::CONTROL_ON
             && s.message & message::MESSAGE_UP == 0
             && s.holds & (holds::BATTLE_END | holds::SYSTEM_WINDOW | holds::BATTLE_MUSIC) == 0

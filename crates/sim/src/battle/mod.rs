@@ -422,6 +422,8 @@ pub struct Battle {
     /// new_<code>pc/battle/btl/<name>/<name>.bin; none when it has none): u16 offsets 4 apart, two per entry
     /// (by the save's text variant).
     pub texts: Option<Vec<u8>>,
+    /// The save's text variant (MsGetSaveConfigHiragana) as the battle was set up.
+    pub text_variant: bool,
     /// The item and equipment tables (an equipment drop's name and model).
     pub item_tables: Option<Arc<crate::items::ItemTables>>,
     /// The Item and Use lists (DAT c6b6 / c796).

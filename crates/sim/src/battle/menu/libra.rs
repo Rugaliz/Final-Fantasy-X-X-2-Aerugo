@@ -38,16 +38,10 @@ pub fn scan_text(b: &Battle, target: u8) -> Option<Vec<u8>> {
     super::info_line::menu_chr_info(b, target, 2)
 }
 
-/// What the window's draw cannot show of this target, said once as it opens: a scan text from the battle's own
-/// table, and macros in the text (89c7d0 draws it through window 0, 9016b0's first argument, so its codes
+/// What the window's draw cannot show of this target, said once as it opens: macros in the text (89c7d0 draws it through window 0, 9016b0's first argument, so its codes
 /// 0x12..0x23, class 3 of 8df610, are drawn by 8e9ca0).
 fn report_gaps(b: &Battle, target: u8) {
-    let Some(scan) = scan_text(b, target) else {
-        log::error!(
-            "GAP: the Libra window: a scan text from the table at DAT 112a9b8 (+0xf75) is not ported"
-        );
-        return;
-    };
+    let Some(scan) = scan_text(b, target) else { return };
     let mut i = 0;
     while i < scan.len() {
         if (0x12..=0x23).contains(&scan[i]) {
