@@ -235,6 +235,8 @@ pub enum Dll {
     WaterPlunge,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
+    /// 0106 (see [`super::ultima`]).
+    Ultima,
 }
 
 /// The ported files.
@@ -244,6 +246,10 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
         603 => super::energy_ray::SHORT_FILE,
+        106 => {
+            let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
+            super::ultima::file(row)
+        }
         420 => {
             let row = |m| super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == m)?.1;
             super::ego_files::seed_cannon_file(row(420)?, row(178)?)
@@ -260,6 +266,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         42 => Dll::RisingSummon,
         374 => Dll::WaterPlunge,
         150 | 603 => Dll::EnergyRay,
+        106 => Dll::Ultima,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
         178 | 420 => Dll::Throw,
@@ -628,6 +635,11 @@ impl Ctx<'_, '_, '_> {
         match class {
             Class::Node | Class::Vec | Class::IVec | Class::Mat | Class::Tgts => {
                 self.children_first(w);
+            }
+            Class::Flash => {
+                if self.children_first(w) {
+                    super::ultima::flash_run(self, n);
+                }
             }
             Class::Ctrl => {
                 if self.u8(n + node::HELD) == 0 || !self.held() {
@@ -2187,6 +2199,7 @@ impl Effect {
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
+            Dll::Ultima => super::ultima::start(&mut c, id),
         }
     }
 
@@ -2204,7 +2217,7 @@ impl Effect {
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire | Dll::Strike | Dll::Element | Dll::Task | Dll::RisingSummon => {
+            Dll::Fire | Dll::Strike | Dll::Element | Dll::Task | Dll::RisingSummon | Dll::Ultima => {
                 super::ego_files::ready(&mut c, 1)
             }
             Dll::Throw => super::ego_files::throw_ready(&mut c),
@@ -2223,6 +2236,7 @@ impl Effect {
             | Dll::Task
             | Dll::Throw
             | Dll::RisingSummon
+            | Dll::Ultima
             | Dll::WaterPlunge => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
         }

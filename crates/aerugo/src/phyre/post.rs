@@ -95,6 +95,8 @@ pub struct PostSettings {
     /// Its order for any other magic then: after the post-process the characters of draw situation 0, the others at
     /// their situations among the effects.
     pub characters_by_situation: bool,
+    /// The scene's depth cleared before them and the effects (668930: PhyreScene +3).
+    pub clears_depth: bool,
     /// A boss's transition blur, and whether it starts with this frame.
     pub radial_lines: Option<(std::sync::Arc<RadialLines>, bool)>,
     /// The screen wave (the remaster's Distortion, 6c2dc0): the game step it belongs to, the copy it takes of
@@ -1454,6 +1456,9 @@ impl PostChain {
         // The glow, then the effects over it (one magic's the other way round).
         if !s.glow_over_effects {
             self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
+        }
+        if s.clears_depth {
+            ops.push(GameOp::ClearDepth(depth_ms, 1.0, 0, 3));
         }
         // Scan's order: BlurEffectEx::render over the scene, then the second world's Opaque and Transparent
         // passes (the characters, with the scene's depth), before the effects' draws.

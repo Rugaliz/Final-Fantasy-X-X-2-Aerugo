@@ -2737,6 +2737,7 @@ impl FieldView {
             keep_last: std::mem::replace(&mut s.broken_seen, snap.broken_captures) != snap.broken_captures,
             // A centre given as a point of the scene (6c4290): (−x, −y, z, 1) through the view-projection,
             // ((x / w + 1) / 2, (y / w + 1) / 2).
+            clears_depth: snap.clears_depth,
             characters_after_blur: snap.characters_apart == Some(0x14),
             characters_by_situation: snap.characters_apart.is_some_and(|magic| magic != 0x14),
             radial_blur: snap.radial_blur.map(|mut b| {

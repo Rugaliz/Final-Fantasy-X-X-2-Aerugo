@@ -800,6 +800,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             _ => {}
         }
     }
+    if c.eg.layout.dll == super::ego::Dll::Ultima {
+        return super::ultima::job(c, task, data);
+    }
     match (m, job) {
         (262, m0262::CARRY_JOB) => return job_carry_0262(c, task, data),
         (263, m0263::CARRY_JOB) => return job_carry_0263(c, task, data),

@@ -301,6 +301,9 @@ pub struct Machine {
     /// The characters' cluster is in the scene's second world for this frame's draw (PhyreScene +0xfb44 == 0,
     /// by 65a550; 658f00 puts it back after each frame drawn while no draw situation waits).
     pub characters_apart: bool,
+    /// The scene's depth is cleared after the post-process, before those characters and the effects (0xdb8 641e40:
+    /// PhyreScene +3), until an effect turns it off.
+    pub clears_depth: bool,
     pub radial_lines: radial_lines::RadialLines,
     pub kinds_seen: Vec<u8>,
     /// The battle the transition waits for is ready (781650).
@@ -365,6 +368,7 @@ impl Default for Machine {
             flashes: Vec::new(),
             radial_blur: draw::RadialBlur::default(),
             characters_apart: false,
+            clears_depth: false,
             radial_lines: radial_lines::RadialLines::default(),
             kinds_seen: Vec::new(),
         }
@@ -439,6 +443,7 @@ impl Machine {
             ("flashes", self.flashes != fresh.flashes),
             ("radial_blur", self.radial_blur != fresh.radial_blur),
             ("characters_apart", self.characters_apart != fresh.characters_apart),
+            ("clears_depth", self.clears_depth != fresh.clears_depth),
             ("radial_lines", self.radial_lines != fresh.radial_lines),
             ("kinds_seen", self.kinds_seen != fresh.kinds_seen),
             ("battle_ready", self.battle_ready != fresh.battle_ready),

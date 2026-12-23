@@ -245,7 +245,7 @@ const FLASH: u32 = 0x1053_c8d8;
 const FLASH_HELD: u32 = 0x1053_c918;
 
 /// The values a colour ramp ends at.
-const COLOUR_ENDS: [u32; 7] = [0x2c, 0x30, 0x34, 0x5c, 0x60, 0x64, 0x68];
+pub(super) const COLOUR_ENDS: [u32; 7] = [0x2c, 0x30, 0x34, 0x5c, 0x60, 0x64, 0x68];
 
 fn scale3(v: [f32; 4], k: f32) -> [f32; 4] {
     v.map(|x| x * k)
@@ -394,8 +394,8 @@ const STANCE: usize = 0x420;
 const AIMED_AT: usize = 0xdda;
 
 /// The middle of the targets that can be aimed at, from the attacker's place `from`.
-fn targets_middle(c: &mut Ctx, from: [f32; 4]) -> [f32; 4] {
-    let f = FILE;
+pub(super) fn targets_middle(c: &mut Ctx, from: [f32; 4]) -> [f32; 4] {
+    let f = c.eg.layout.file;
     let mut sum = [0.0f32; 3];
     let mut count = 0;
     for i in 0..c.u32(f.target_count) {

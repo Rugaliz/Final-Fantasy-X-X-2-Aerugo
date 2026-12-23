@@ -408,6 +408,8 @@ pub struct SceneSnapshot {
     /// The characters' cluster is in the scene's second world this frame (PhyreScene +0xfb44 == 0), with the
     /// battle's magic file (MagicFile_GetMagicId; −1 none), which picks the scene's order.
     pub characters_apart: Option<i32>,
+    /// The depth is cleared after the post-process (PhyreScene +3).
+    pub clears_depth: bool,
     pub motion_blur: Option<(f32, bool)>,
     pub radial_lines: Option<Arc<aerugo_sim::et::radial_lines::RadialLines>>,
     /// The screen wave this frame: the copy the remaster's Distortion takes of the scene (plain, or blended
@@ -463,6 +465,7 @@ impl SceneSnapshot {
                 .et
                 .characters_apart
                 .then(|| st.battle_state.as_ref().and_then(|b| b.magic_file).unwrap_or(-1)),
+            clears_depth: st.et.clears_depth,
             radial_lines: st.et.radial_lines.on.then(|| Arc::new(st.et.radial_lines.clone())),
             wave: st.distortion.shown.map(|copy| (copy, Arc::new(st.distortion.grid))),
             motion_blur: st.globals.screen.motion_blur.map(|w| (w, st.globals.screen.motion_blur_skip)),
