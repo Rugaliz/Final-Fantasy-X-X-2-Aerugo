@@ -350,6 +350,22 @@ impl EffectApi for BattleEngine<'_> {
         *self.cam() = cam;
         h
     }
+    fn camera_open(&mut self, owner: u32, record: u32, kind: u32) -> u32 {
+        self.cam().camera_get(owner, record, kind)
+    }
+    fn camera_free(&mut self, handle: u32) {
+        self.cam().free_handle(handle);
+    }
+    fn screen_slot(&mut self, slot: u32, on: bool, record: u8) {
+        self.cam().screen_set_on_record(slot, u8::from(on), record);
+    }
+    fn screen_rectangles(&mut self, slot: u32, rectangle: [i32; 4], kind: u32) {
+        self.cam().screen_set_rect_a(slot, rectangle, kind);
+        self.cam().screen_set_rect_b(slot, rectangle);
+    }
+    fn screen_trail(&mut self, alpha: i16, frames: i16) {
+        self.st.globals.screen.accumulation(alpha, frames);
+    }
     fn camera_move_stop(&mut self, handle: u32, side: u32) {
         self.cam().move_stop(handle, side);
     }

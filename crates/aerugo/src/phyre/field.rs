@@ -357,6 +357,8 @@ pub struct Objects<'a> {
     pub texture_video: Option<&'a aerugo_sim::field::texture_video::Shown>,
     /// The map asked to be drawn into a texture.
     pub world_texture: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
+    /// The characters' second view (PhyreScene::RenderMF152Related): what it sees them with.
+    pub second_view: Option<SceneConstants>,
     /// What the shadow manager needs for a field map (none for the viewers' bare maps and models).
     pub shadow: Option<ShadowSetup>,
 }
@@ -1246,6 +1248,9 @@ impl FieldRenderer {
         let mut world_texture_ops: Vec<GameOp> = Vec::new();
         let mut main_world = WorldLists::default();
         let mut apart_world = WorldLists::default();
+        // The characters again, seen from the second view.
+        let second = objects.second_view.map(|s| (Arc::new(s), s));
+        let mut second_world = WorldLists::default();
         if let Some(path) = map
             && self.model(vfs, renderer, path)
         {
@@ -1443,6 +1448,9 @@ impl FieldRenderer {
                     }
                 }
                 let (mut solid, mut later) = (Vec::new(), Vec::new());
+                let (mut second_solid, mut second_later) = (Vec::new(), Vec::new());
+                let second_object =
+                    second.as_ref().map(|(_, s)| Arc::new(object_values(world, s.view, s.projection)));
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let hidden = usize::try_from(fseg.part).ok().and_then(|p| a.parts_hidden.get(p).copied());
@@ -1761,10 +1769,37 @@ impl FieldRenderer {
                         z_pre_ops.extend(depth_only.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
                     // (A fading or tinted material swaps its Transparent pass and is skipped in pass Opaque.)
-                    if transparent || fading || hsv.is_some() {
+                    let late = transparent || fading || hsv.is_some();
+                    if late {
                         later.extend(draws)
                     } else {
                         solid.extend(draws)
+                    }
+                    if let (Some((seen, _)), Some(object)) = (&second, &second_object) {
+                        let (seen, object, values) = (seen.clone(), object.clone(), values.clone());
+                        let own_colour = own.is_some();
+                        let values: Arc<Values> = Arc::new(move |name: &str| {
+                            (!(own_colour && name == "MaterialColour"))
+                                .then(|| seen.value(name).or_else(|| object(name)))
+                                .flatten()
+                                .or_else(|| values(name))
+                        });
+                        let draws = segment_draws(
+                            vfs,
+                            renderer,
+                            &mut self.programs,
+                            &model,
+                            mesh,
+                            seg,
+                            pass,
+                            3,
+                            &values,
+                            anisotropy,
+                            viewport,
+                            &overrides,
+                        );
+                        let list = if late { &mut second_later } else { &mut second_solid };
+                        list.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
                     // A caster of the cascade: its instances' "Shadow" pass from the light, into the advanced map's
                     // inner square.
@@ -1866,12 +1901,6 @@ impl FieldRenderer {
                         }
                     }
                 }
-                if by_situation && a.situation != 0 {
-                    body_situation[0].append(&mut solid);
-                    body_situation[1].append(&mut later);
-                    continue;
-                }
-                let lists = if apart { &mut apart_world } else { &mut main_world };
                 // (A character's bounds follow its pose: the hand-off's updateBoundsFromSkeleton.)
                 let bounds = mesh
                     .skeleton
@@ -1879,6 +1908,26 @@ impl FieldRenderer {
                     .zip(joints.as_ref())
                     .and_then(|(sk, j)| sk.bounds_of(j))
                     .unwrap_or((source.bounds_min, source.bounds_size));
+                if let Some((_, s)) = &second {
+                    let lists = (second_solid, second_later);
+                    second_world.add(
+                        s.view,
+                        world,
+                        source,
+                        bounds,
+                        false,
+                        lists.0,
+                        lists.1,
+                        &mut self.reported,
+                        a.path,
+                    );
+                }
+                if by_situation && a.situation != 0 {
+                    body_situation[0].append(&mut solid);
+                    body_situation[1].append(&mut later);
+                    continue;
+                }
+                let lists = if apart { &mut apart_world } else { &mut main_world };
                 lists.add(scene.view, world, source, bounds, false, solid, later, &mut self.reported, a.path);
             }
             if body_situation.iter().any(|l| !l.is_empty()) {
@@ -2054,6 +2103,9 @@ impl FieldRenderer {
         let WorldLists { opaque, see_through, .. } = apart_world;
         let mut apart_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
         apart_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
+        let WorldLists { opaque, see_through, .. } = second_world;
+        let mut second_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
+        second_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
         // The advanced map: cleared, the casters drawn, then blurred across (into the temporary map) and back,
         // rectangle by rectangle of the atlas (each in the inner square, 32 texels in).
         if let Some(plan) = &shadow_plan {
@@ -2237,6 +2289,7 @@ impl FieldRenderer {
                 .chain(&mut effects.effects)
                 .chain(&mut effects.distortions)
                 .chain(&mut apart_ops)
+                .chain(&mut second_ops)
             {
                 if let GameOp::Draw(d) = op {
                     d.state.raster.cull = 1;
@@ -2260,6 +2313,7 @@ impl FieldRenderer {
                 post,
                 effects,
                 apart_ops,
+                second_ops,
                 water,
                 &mut transient,
                 &mut ops,

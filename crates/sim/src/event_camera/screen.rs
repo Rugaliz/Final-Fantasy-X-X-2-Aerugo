@@ -291,6 +291,15 @@ impl CamMem {
         [(x * 2.0 * (1.0 / 512.0)) as f32, (y * 2.0 / 416.0) as f32]
     }
 
+    /// The slot the picture is of once every one has had its step (Sg_MainLoop's last MsScreenProcess): the last one on whose
+    /// rectangles' kind is 0.
+    pub fn screen_settles(&mut self) {
+        if let Some(s) = (0..3).map(slot).rfind(|&s| self.u8(s + 0xc0) != 0 && self.u32(s + 0xc4) == 0) {
+            self.screen_record = super::RECORDS + u32::from(self.u8(s + 0xc1)) * super::RECORD;
+            self.screen_slot = s;
+        }
+    }
+
     /// The frame's settling of a slot's rectangles and shakes (the part of the screen step on the island): each
     /// rectangle takes its target, its centre offset from the frame, follows the other as asked (1: the other's
     /// size; 2: the other's place, no offset; 3: centred), runs its four channels; the shakes step; then every

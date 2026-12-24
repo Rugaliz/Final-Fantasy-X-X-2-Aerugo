@@ -2800,6 +2800,7 @@ impl FieldView {
                     smooth,
                 }
             }),
+            second_view: snap.second_view.map(|v| v.2),
             glow_over_effects: geometry.magic == Some(0x2b9),
             keep_frame: geometry.magic.is_some_and(aerugo_sim::ppp::vfx::keeps_frame),
         };
@@ -2816,6 +2817,17 @@ impl FieldView {
             sky_off: snap.sky_off,
             sea_waves: snap.sea_waves,
             map_colour: snap.map_colour,
+            // (The picture's own lens, its fog, its shift: only the place it is seen from is another.)
+            second_view: snap.second_view.map(|(eye, focus, _)| {
+                let from = crate::phyre::scene::SceneConstants::camera_lens(
+                    Vec3::from(eye),
+                    Vec3::from(focus),
+                    field_fov_y(snap.screen_distance, snap.lens_half_height),
+                    drawn_px.0 as f32,
+                    drawn_px.1 as f32,
+                );
+                crate::phyre::scene::SceneConstants { eye: from.eye, view: from.view, ..scene }
+            }),
             map_yiq: snap.map_yiq,
             map: map_model.as_deref().filter(|_| !no_camera),
             map_poses: &geometry.map_poses,

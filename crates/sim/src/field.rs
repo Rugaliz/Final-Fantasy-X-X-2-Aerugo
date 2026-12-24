@@ -43,6 +43,7 @@ pub mod pre_bg;
 pub mod rng_streams;
 pub mod screen_fx;
 pub mod sea_waves;
+pub mod second_view;
 pub mod shapes;
 pub mod ship_spray;
 pub mod sound;
@@ -1117,6 +1118,8 @@ pub struct FieldState {
     /// shape fields drawn after read it).
     pub vfx_alpha_scale: f32,
     pub cam_view: Option<[f32; 16]>,
+    /// The characters seen by another camera over the picture.
+    pub second_view: second_view::SecondView,
     /// Each worker's camera handle (the original's worker +0x3c), 0 until a camera native first needs one.
     pub cam_slots: Vec<u32>,
     /// The worker the script header names (+0x18; its camera handles are of the event camera's kind).
@@ -4547,6 +4550,7 @@ impl Event {
                 std::mem::swap(&mut battle.random, &mut self.state.rng_streams);
                 self.state.cam_publish();
             }
+            self.state.second_view_frame();
             self.battle_characters_step();
             ship_spray::frame(&mut self.state, &self.vm.memory.global[0]);
             self.state.point_light_bodies();

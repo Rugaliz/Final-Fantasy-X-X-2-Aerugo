@@ -338,6 +338,33 @@ pub trait EffectApi: std::fmt::Debug {
             self.screen_offset(x.to_bits(), y.to_bits());
         }
     }
+    /// 0xabc (7bd110): a camera of record `record`, not one of the effects' own table.
+    fn camera_open(&mut self, owner: u32, record: u32, kind: u32) -> u32 {
+        let _ = (owner, record, kind);
+        outside_battle("camera_open");
+        Default::default()
+    }
+    /// 0xab8 (7bd000): a camera let go.
+    fn camera_free(&mut self, handle: u32) {
+        let _ = handle;
+        outside_battle("camera_free");
+    }
+    /// 0xad0 (7bc950): screen slot `slot` on or off, and the camera record it shows.
+    fn screen_slot(&mut self, slot: u32, on: bool, record: u8) {
+        let _ = (slot, on, record);
+        outside_battle("screen_slot");
+    }
+    /// 0xacc (7bc890) and 0xac8 (7bc750): a screen slot's two rectangles, and the value kept with the first (1: a slot drawn before
+    /// the picture's own).
+    fn screen_rectangles(&mut self, slot: u32, rectangle: [i32; 4], kind: u32) {
+        let _ = (slot, rectangle, kind);
+        outside_battle("screen_rectangles");
+    }
+    /// 0xad4 (82bd10): the screen's trail to `alpha` over `frames`, as the scripts' 401a.
+    fn screen_trail(&mut self, alpha: i16, frames: i16) {
+        let _ = (alpha, frames);
+        outside_battle("screen_trail");
+    }
     /// 0xac4 (788dd0): the battle's hide switch (native 70d8's): a summoning is cut short.
     fn hide_switch(&self) -> bool {
         outside_battle("hide_switch");

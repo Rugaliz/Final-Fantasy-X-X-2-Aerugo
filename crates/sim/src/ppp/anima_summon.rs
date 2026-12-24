@@ -1,7 +1,9 @@
-//! 0533 Anima's Summon: a chain goes down into the ground before the summoner, Anima's shape comes up out of it on the chain, two more
+//! Anima's Summon, a foe's (0533) and the player's (0152): a chain goes down into the ground before the summoner, Anima's shape comes up out of it on the chain, two more
 //! chains pull it, and it stands there as itself.
 //!
-//! Decompile: work/magic/ego/own_533.c. Two scripts: what happens (its data is `d`), and the camera, which the first tells what to
+//! Decompile: work/magic/ego/own_533.c and own_152.c, the same file but for a few views, the summoner's two gestures, and her picture
+//! laid over the scene as the aeon comes ([`second_view_job`]). The player's file keeps what the two scripts share 0x10c0 further on;
+//! that memory starts blank in both, so here both keep it at the foe's places. Two scripts: what happens (its data is `d`), and the camera, which the first tells what to
 //! show ([`VIEW`]). What rises is a body of the effect's own, drawn by [`RISES`].
 
 use super::ego::{Class, Ctx, EgoFile, mat, node};
@@ -44,8 +46,25 @@ pub const FILE: EgoFile = EgoFile {
     job: 0,
 };
 
+/// The player's: its own tables, heap and scripts' data, the rest at the foe's places.
+pub const PLAYER_FILE: EgoFile = EgoFile {
+    oef2: 0x1001_0e20,
+    table: 0x1001_0708,
+    env: 0x1014_58f8,
+    heap: 0x1014_5930,
+    held: 0x1014_2f44,
+    state: 0x1014_2f48,
+    ..FILE
+};
+
+fn players(c: &Ctx) -> bool {
+    c.e.magic == 152
+}
+
 /// The file's second table: its sounds, the model that climbs, its vibrations.
-const SOUNDS: u32 = 0x100e_4e00;
+fn sounds_table(c: &Ctx) -> u32 {
+    if players(c) { 0x100e_5c40 } else { 0x100e_4e00 }
+}
 /// The camera's tag and roots.
 const CAMERA_TAG: u32 = 0x103c_51c0;
 const CAMERA_ROOTS: [u32; 2] = [0x103c_6160, 0x103c_5f60];
@@ -122,11 +141,16 @@ const PULL_SOUNDS: [u32; 2] = [0x103c_5d68, 0x103c_5e80];
 const LAST_SOUNDS: [u32; 2] = [0x103c_5da0, 0x103c_5eb8];
 const STANDS_SOUND: u32 = 0x103c_5dd8;
 
+/// The event script's task and data, and the camera script's (both in one); the player's camera has the second view's after its own.
 const EVENT_TASK: u32 = 0x1014_4a00;
 const EVENT_JOB: u32 = 0x1000_9520;
 const EVENT: u32 = 0x1014_2110;
 const CAMERA_TASK: u32 = 0x103c_4b60;
 const CAMERA_JOB: u32 = 0x1000_8490;
+const PLAYERS_EVENT_TASK: u32 = 0x1014_5840;
+const PLAYERS_EVENT: u32 = 0x1014_2f50;
+const PLAYERS_CAMERA_TASK: u32 = 0x103c_48e0;
+const SECOND_VIEW_JOB: u32 = 0x1000_8440;
 
 /// The event's: how its rise quickens (added to it, and to that), its spin; the ground where it comes: place, scale, matrix, light;
 /// each chain's place, how it sinks, angles; the end it holds: place, scale, matrices, lights; the sparks along the chains; its state,
@@ -175,6 +199,25 @@ mod shot {
     pub const BLUR_HELD: u32 = 0x398;
 }
 
+/// The second view's: what is left of its state, the state, the camera's handle; the eye and the focus, points in a matrix that turns
+/// about the summoner: its place, scale and angles.
+mod second {
+    pub const TASK: u32 = 0x39c;
+    pub const LEFT: u32 = 0x18;
+    pub const STATE: u32 = 0x1c;
+    pub const HANDLE: u32 = 0x20;
+    pub const EYE: u32 = 0x30;
+    pub const FOCUS: u32 = 0x70;
+    pub const PLACE: u32 = 0xb0;
+    pub const SCALE: u32 = 0xdc;
+    pub const ANGLES: u32 = 0x108;
+    pub const MATRIX: u32 = 0x134;
+    /// An EgoRtPos2's own point and its matrix.
+    pub const POINT: u32 = 0x2c;
+    pub const BY: u32 = 0x3c;
+    pub const FRAMES: u32 = 0x28;
+}
+
 const Y: u32 = node::VALUE + 4;
 const Z: u32 = node::VALUE + 8;
 const W: u32 = node::VALUE + 0xc;
@@ -185,8 +228,9 @@ pub fn start(c: &mut Ctx, id: u32) {
     c.set_u32(f.id, id);
     c.targets_init(id);
     c.file_init();
-    relocate::oef2_set(&mut c.e.space, SOUNDS);
-    let cues = sdk::EffectSound::sequences(&c.e.space, SOUNDS, 0, 1000);
+    let table = sounds_table(c);
+    relocate::oef2_set(&mut c.e.space, table);
+    let cues = sdk::EffectSound::sequences(&c.e.space, table, 0, 1000);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.sounds_cue(&cues, 2);
     }
@@ -248,8 +292,13 @@ pub fn start(c: &mut Ctx, id: u32) {
     if let Some(api) = c.h.api.as_deref_mut() {
         api.special_camera_pause(1);
     }
-    c.task_add(EVENT_TASK, EVENT_JOB, EVENT);
-    c.task_add_to(CAMERA_TAG, CAMERA_TASK, CAMERA_JOB, CAMERA_TASK);
+    let (task, event, camera) = if players(c) {
+        (PLAYERS_EVENT_TASK, PLAYERS_EVENT, PLAYERS_CAMERA_TASK)
+    } else {
+        (EVENT_TASK, EVENT, CAMERA_TASK)
+    };
+    c.task_add(task, EVENT_JOB, event);
+    c.task_add_to(CAMERA_TAG, camera, CAMERA_JOB, camera);
     c.set_u32(VIEW, 0);
 }
 
@@ -283,6 +332,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match job {
         EVENT_JOB => event_job(c, task, d),
         CAMERA_JOB => camera_job(c, task, d),
+        SECOND_VIEW_JOB => second_view_job(c, task, d),
         _ => return false,
     }
     true
@@ -290,7 +340,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
 
 /// Sound `index` stood by as the effect's stream `n`.
 fn streams(c: &mut Ctx, index: u32, n: i32) {
-    let record = relocate::oef2_get(&c.e.space, SOUNDS, 6, index);
+    let record = relocate::oef2_get(&c.e.space, sounds_table(c), 6, index);
     let sound = sdk::EffectSound::of(&c.e.space, record);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.sound_stream(sound, n);
@@ -299,14 +349,14 @@ fn streams(c: &mut Ctx, index: u32, n: i32) {
 
 /// Sound `index` in a matrix, heard wherever it is. (The file waits here until its sounds are read; the port's always are.)
 fn sounds(c: &mut Ctx, n: u32, matrix: u32, index: u32) {
-    let f = FILE;
-    c.se_init(n, f.roots[0], matrix, f.parts_place, SOUNDS, index);
+    let (f, table) = (FILE, sounds_table(c));
+    c.se_init(n, f.roots[0], matrix, f.parts_place, table, index);
     c.set_u32(n + 0x2c, 7);
     c.set_u32(n + 0x30, 0);
 }
 
 fn vibrates(c: &mut Ctx, n: u32) {
-    let table = relocate::oef2_get(&c.e.space, SOUNDS, 5, 0);
+    let table = relocate::oef2_get(&c.e.space, sounds_table(c), 5, 0);
     let bytes = sdk::vibration_bytes(&c.e.space, table, n);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.vibration(7, n, bytes);
@@ -407,14 +457,15 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         }
         // The ground lights up where it will come.
         0x5a => {
-            summoner_hides(c);
+            summoner_shows(c, false);
             set_xyz(c, SUMMONER_PLACE, [100.0, 0.0, -50.0]);
             let at = c.vec(OVER_IT + node::VALUE);
             c.vec_init(ground, Class::Vec, root, at);
             c.vec_init(ground_scale, Class::Vec, root, [1.0, 1.0, 1.0, 0.9]);
             c.std_mat_init(ground_mat, root, f.parts_mat, ground, f.parts_angles, ground_scale);
             ground_light(c, d, 4);
-            sounds(c, DOWN_SOUND, ground_mat, 6);
+            let heard = if players(c) { f.parts_mat } else { ground_mat };
+            sounds(c, DOWN_SOUND, heard, 6);
             goes(c, 0x5b);
             c.set_u32(VIEW, 0x5a);
             return true;
@@ -426,7 +477,8 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         }
         0x14 => {
             let at = [d + event::COUNT, d + event::TIME];
-            summon_scene::model_climbs(c, d, at, RISES, SOUNDS);
+            let table = sounds_table(c);
+            summon_scene::model_climbs(c, d, at, RISES, table);
             if 0x2c < frames {
                 at_the_summoner(c);
                 c.set_f32(d + event::TIME, 0.0);
@@ -623,16 +675,24 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
     false
 }
 
-/// 10008270: the summoner out of the picture.
-fn summoner_hides(c: &mut Ctx) {
+/// The summoner into the picture, or out of it.
+fn summoner_shows(c: &mut Ctx, shown: bool) {
     let actor = c.u32(SUMMONER + FLAGS) & 1 != 0;
     let (slot, body) = (c.u32(SUMMONER + SLOT) as u8, c.u32(SUMMONER + HANDLE));
     if let Some(api) = c.h.api.as_deref_mut() {
         if actor {
-            api.hide_effect(body, true);
+            api.hide_effect(body, !shown);
         } else {
-            api.set_visible(slot, 2, 0);
+            api.set_visible(slot, 2, u8::from(shown));
         }
+    }
+}
+
+/// The summoner plays a motion.
+fn summoner_moves(c: &mut Ctx, motion: u32) {
+    let summoner = c.u8(FILE.targets);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.effect_motion(summoner, motion);
     }
 }
 
@@ -666,7 +726,7 @@ fn at_the_summoner(c: &mut Ctx) {
     plays(c, RISING, UP);
 }
 
-/// It hangs in the ground; everyone but the aeon and its summoner out of the picture.
+/// It hangs in the ground; everyone but the aeon and its summoner out of the picture (the player's: the other side).
 fn hangs(c: &mut Ctx, d: u32) {
     c.set_u32(VIEW, 0x14);
     c.unlink(d + event::SPINS);
@@ -675,8 +735,10 @@ fn hangs(c: &mut Ctx, d: u32) {
     rises_by(c, d, 0.0, f32::from_bits(0xbc44_9ba6));
     plays(c, RISING, HANGING);
     let (aeon, summoner) = (c.u32(FILE.attacker) as u8, c.u8(FILE.targets));
+    let players = players(c);
     if let Some(api) = c.h.api.as_deref_mut() {
-        for slot in api.battle_list(0x10).into_iter().filter(|&s| s != aeon && s != summoner) {
+        let list = api.battle_list(if players { 0xb } else { 0x10 });
+        for slot in list.into_iter().filter(|&s| players || s != aeon && s != summoner) {
             api.set_visible(slot, 2, 0);
         }
     }
@@ -692,6 +754,9 @@ fn chains_out(c: &mut Ctx, d: u32) {
     let one = c.vec(f.parts_scale + node::VALUE);
     c.set_vec(ground_scale + node::VALUE, [one[0], one[1], one[2], 0.15]);
     add(c, ground + Y, 6.0);
+    if players(c) && in_battle(c, 0x018b_0046) {
+        add(c, ground + Y, -0.5);
+    }
     ground_light(c, d, 6);
     let size = c.f32(AEON_SCALE + W);
     c.set_f32(AEON_SCALE + W, size * 4.0);
@@ -718,6 +783,10 @@ fn chains_out(c: &mut Ctx, d: u32) {
         c.std_mat_init(end, root, CHAIN_FROM[chain], nodes[0], nodes[1], nodes[2]);
         c.part_in(d + event::END_LIGHTS + k * 0x100, end, 3);
     }
+}
+
+fn in_battle(c: &Ctx, label: u32) -> bool {
+    c.h.api.as_deref().is_some_and(|a| a.battle_label() == label)
 }
 
 /// Chain `k` back where it came out, and pulling.
@@ -938,7 +1007,12 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
             let own = d + shot::OWN_MAT;
             c.std_mat_init(own, CAMERA_ROOTS[0], HERE, f.parts_place, AEON_ANGLES, f.parts_scale);
             c.set_u32(d + shot::EYE_MAT + mat::ANGLE_NODE, AEON_ANGLES);
-            looks(c, d, (own, [0.0, 30.0, 0.0]), (FACES, [30.0, -70.0, -150.0]));
+            let eye = match players(c) {
+                false => [30.0, -70.0, -150.0],
+                true if in_battle(c, 0x0205_0000) => [30.0, -90.0, -70.0],
+                true => [30.0, -70.0, -200.0],
+            };
+            looks(c, d, (own, [0.0, 30.0, 0.0]), (FACES, eye));
             c.set_f32(ease, 1.0);
             next(c, 0x3d);
         }
@@ -968,7 +1042,14 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
             c.set_f32(d + shot::TIME, 0.0);
             next(c, view);
         }
-        0x47 if 2.0 <= time => next(c, view),
+        0x47 if 2.0 <= time => {
+            if players(c) {
+                summoner_shows(c, true);
+                summoner_moves(c, 0xb8);
+                second_view_starts(c, d + second::TASK);
+            }
+            next(c, view);
+        }
         0x50 => {
             for k in 0..3 {
                 c.set_f32(HEAD_BLUR + blur::COLOUR_TO + 4 * k, WHITE[k as usize]);
@@ -1007,7 +1088,7 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
         100 | 0x65 => {
             if view == 100 {
                 // (In one battle it faces the other way.)
-                if c.h.api.as_deref().is_some_and(|a| a.battle_label() == 0x24b_0005) {
+                if !players(c) && in_battle(c, 0x24b_0005) {
                     c.set_u32(d + shot::EYE_ANGLES + Y, 0);
                 }
                 next(c, view);
@@ -1111,7 +1192,8 @@ fn camera_starts(c: &mut Ctx, d: u32) {
         api.set_map_groups(groups);
     }
     c.colour_init(COLOURS, colours_root);
-    looks(c, d, (SUMMONER_MAT, [0.0, -15000.0, 0.0]), (SUMMONER_MAT, [4000.0, -7000.0, -10000.0]));
+    let [focus, eye] = if players(c) { [-12000.0, -5000.0] } else { [-15000.0, -7000.0] };
+    looks(c, d, (SUMMONER_MAT, [0.0, focus, 0.0]), (SUMMONER_MAT, [4000.0, eye, -10000.0]));
     colours_to(c, COLOURS, 0.0);
     c.colour_ramp(COLOURS, 0.02);
     if let Some(api) = c.h.api.as_deref_mut() {
@@ -1128,6 +1210,80 @@ fn camera_starts(c: &mut Ctx, d: u32) {
     if let Some(api) = c.h.api.as_deref_mut() {
         api.cloth_reset(body);
     }
+    if players(c) {
+        summoner_moves(c, 0xb9);
+    }
+}
+
+/// The whole picture's two rectangles.
+const WHOLE: [i32; 4] = [0, 0, 512, 416];
+
+/// 10008580: a camera of its own on the second screen slot, before the picture's one, that turns about the summoner.
+fn second_view_starts(c: &mut Ctx, d: u32) {
+    let root = CAMERA_ROOTS[0];
+    c.task_add(d, SECOND_VIEW_JOB, d);
+    let handle = c.h.api.as_deref_mut().map_or(0, |api| {
+        let handle = api.camera_open(1, 1, 7);
+        for slot in 0..2 {
+            api.screen_slot(slot, true, slot as u8);
+        }
+        for slot in 0..2 {
+            api.screen_rectangles(slot, WHOLE, slot);
+        }
+        api.screen_trail(0x28, 0x14);
+        handle
+    });
+    c.set_u32(d + second::HANDLE, handle);
+    let [place, scale, angles, matrix] =
+        [second::PLACE, second::SCALE, second::ANGLES, second::MATRIX].map(|n| d + n);
+    c.vec_init(place, Class::Vec, root, [1.0, -15.0, 0.0, 1.0]);
+    c.vec_init(scale, Class::Vec, root, [1.0, 1.0, 1.0, 1000.0]);
+    c.ivec_init(angles, root, [0x1000, 0xffff_f000, 0]);
+    c.std_mat_init(matrix, root, SUMMONER_MAT, place, angles, scale);
+    c.set_u8(matrix + mat::ORDER, 0);
+    for (n, z) in [(second::EYE, -10.0), (second::FOCUS, 0.0)] {
+        c.node_init(d + n, Class::RtPos2, root);
+        c.set_vec(d + n + second::POINT, [0.0, 0.0, z, 1.0]);
+        c.set_u32(d + n + second::BY, matrix);
+    }
+    c.set_u32(d + second::STATE, 0);
+}
+
+/// 10008440: it turns, its focus slipping aside, and is taken away again.
+fn second_view_job(c: &mut Ctx, task: u32, d: u32) {
+    let left = |c: &Ctx| c.u32(d + second::LEFT) as i32;
+    let state = |c: &Ctx| c.u32(d + second::STATE);
+    if state(c) == 0 {
+        c.set_u32(d + second::STATE, 1);
+        c.set_u32(d + second::LEFT, second::FRAMES);
+    }
+    if state(c) == 1 && left(c) <= 0 {
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.screen_trail(0, 0x1e);
+        }
+        c.set_u32(d + second::STATE, OVER + 1);
+        c.set_u32(d + second::LEFT, second::FRAMES);
+    }
+    let handle = c.u32(d + second::HANDLE);
+    if state(c) == OVER + 1 && left(c) <= 0 {
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.screen_slot(0, true, 0);
+            api.screen_slot(1, false, 1);
+            api.camera_free(handle);
+        }
+        c.item_remove(task);
+        return;
+    }
+    let (eye, focus) = (c.vec(d + second::EYE + node::VALUE), c.vec(d + second::FOCUS + node::VALUE));
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.camera_set_vec(handle, 1, eye);
+        api.camera_set_vec(handle, 0, focus);
+    }
+    let turned = c.u32(d + second::ANGLES + Y).wrapping_add(0x90);
+    c.set_u32(d + second::ANGLES + Y, turned);
+    add(c, d + second::FOCUS + second::POINT, -0.04);
+    let n = c.u32(d + second::LEFT).wrapping_sub(1);
+    c.set_u32(d + second::LEFT, n);
 }
 
 #[cfg(test)]
@@ -1135,10 +1291,12 @@ mod tests {
     use crate::ppp::driver::Effect;
 
     #[test]
-    fn the_file_loads() {
+    fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_0533.dll")).unwrap();
-        let e = Effect::load(533, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
-        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        for magic in [533, 152] {
+            let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+            let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+        }
     }
 }

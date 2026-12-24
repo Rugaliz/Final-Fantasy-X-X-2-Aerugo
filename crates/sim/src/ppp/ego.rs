@@ -248,7 +248,7 @@ pub enum Dll {
     FoeEnd,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
-    /// 0533 (see [`super::anima_summon`]).
+    /// 0533 and 0152 (see [`super::anima_summon`]).
     AnimaSummon,
     /// 0445 (see [`super::ultima_fury`]).
     UltimaFury,
@@ -263,6 +263,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
         533 => super::anima_summon::FILE,
+        152 => super::anima_summon::PLAYER_FILE,
         603 => super::energy_ray::SHORT_FILE,
         106 => {
             let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
@@ -302,7 +303,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         297 => Dll::StoneBody,
         388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
-        533 => Dll::AnimaSummon,
+        152 | 533 => Dll::AnimaSummon,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
         76 | 77 => Dll::Fire,
@@ -1049,7 +1050,7 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             // (These files' EgdBlur is drawn too, each its own way.)
-            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 570 | 597 | 601) => {
+            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 570 | 597 | 601) => {
                 self.gap("this file's EgdBlur draw");
                 self.children_first(w);
             }

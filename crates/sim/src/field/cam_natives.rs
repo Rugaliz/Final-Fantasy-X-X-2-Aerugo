@@ -59,6 +59,26 @@ impl FieldState {
         (&mut self.cam, world)
     }
 
+    /// The second view's frame (MsScreenProcess and setCameraMatrixToPhyreScene for slot 1, only with the magic files 152 and 601; then
+    /// PhyreScene::RenderMF152Related's own steps).
+    pub fn second_view_frame(&mut self) {
+        use crate::event_camera::{RECORD, RECORDS, SCREEN, SCREENS};
+        let magic = self.battle_state.as_ref().and_then(|b| b.magic_file);
+        let slot = SCREENS + SCREEN;
+        if matches!(magic, Some(0x98 | 0x259)) {
+            self.second_view.on = self.cam.u8(slot + 0xc0) != 0;
+        }
+        if self.second_view.on {
+            let r = u32::from(self.cam.u8(slot + 0xc1)).min(2);
+            if self.cam.f32(RECORDS + r * RECORD + 0xc90) != 0.0 {
+                log::error!("GAP: the second view's roll");
+            }
+            self.second_view.eye = self.cam.vec3(CamMem::side(r, 1) + 0x10);
+            self.second_view.focus = self.cam.vec3(CamMem::side(r, 0) + 0x10);
+        }
+        self.second_view.step();
+    }
+
     /// What the renderer draws from: screen slot 0's record — the eye's and the focus's view points (with their
     /// shakes), the roll and the screen distance — once a script has opened a camera on it.
     pub fn cam_publish(&mut self) {
@@ -103,6 +123,7 @@ impl FieldState {
         for i in 0..3 {
             cam.screen_step(&mut world, i);
         }
+        cam.screen_settles();
     }
 }
 

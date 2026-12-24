@@ -343,6 +343,11 @@ impl SceneSnapshot {
         if (self.roll - prev.roll).abs() <= CAMERA_TURN {
             self.roll = mix(prev.roll, self.roll);
         }
+        if let (Some(from), Some(to)) = (&prev.second_view, &mut self.second_view) {
+            to.0 = std::array::from_fn(|k| mix(from.0[k], to.0[k]));
+            to.1 = std::array::from_fn(|k| mix(from.1[k], to.1[k]));
+            to.2 = mix(from.2, to.2);
+        }
         if let (Some(from), Some(to)) = (&prev.broken_screen, &mut self.broken_screen)
             && from.captures == to.captures
             && from.blocks.len() == to.blocks.len()
@@ -383,6 +388,8 @@ pub struct SceneSnapshot {
     /// The half height the lens is built on: tan(fov_y / 2) = this / the screen distance (CamMem::lens_half_height).
     pub lens_half_height: f32,
     pub roll: f32,
+    /// The characters' second view: its eye, its focus and how strongly it lies over the picture.
+    pub second_view: Option<([f32; 3], [f32; 3], f32)>,
     /// The whole frame's shift (in halves of it, up positive): a scene's own offset, the screen's shakes.
     pub screen_offset: [f32; 2],
     /// The fog as the remaster's fog manager holds it, and the background colour the scripts set (none: the
@@ -446,6 +453,7 @@ impl SceneSnapshot {
             screen_distance: st.camera.screen_distance,
             lens_half_height: st.cam.lens_half_height(0),
             roll: st.camera.roll,
+            second_view: st.second_view.shown(),
             screen_offset: st.cam.screen_offset(),
             fog: st.globals.hd_scene.shown,
             background: if st.world_undrawn() { Some([0.0; 3]) } else { st.background },

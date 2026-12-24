@@ -271,6 +271,7 @@ impl ModelBrowser {
                 vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
                 texture_video: None,
                 world_texture: None,
+                second_view: None,
             };
             let msaa = renderer.msaa();
             let culling = self.culling;

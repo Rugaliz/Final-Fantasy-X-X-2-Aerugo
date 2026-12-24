@@ -386,6 +386,7 @@ impl MapBrowser {
             vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
             texture_video: None,
             world_texture: None,
+            second_view: None,
         };
         let light = crate::phyre::field::Lighting::default();
         let msaa = renderer.msaa();
@@ -659,6 +660,7 @@ mod tests {
                         vfx_sort: aerugo_sim::ppp::vfx::SortMode::AsDrawn,
                         texture_video: None,
                         world_texture: None,
+                        second_view: None,
                     };
                     let frame = phyre
                         .frame(

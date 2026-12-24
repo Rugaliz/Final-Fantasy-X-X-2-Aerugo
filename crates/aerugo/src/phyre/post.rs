@@ -87,6 +87,8 @@ pub struct PostSettings {
     pub keep_last: bool,
     pub broken_screen: Option<std::sync::Arc<BrokenScreen>>,
     pub motion_blur: Option<MotionBlur>,
+    /// How strongly the characters' second view lies over the picture, while there is one.
+    pub second_view: Option<f32>,
     /// The radial blur, and whether this is the first frame of its run (the frame becomes its last picture
     /// first).
     pub radial_blur: Option<(RadialBlur, bool)>,
@@ -1262,6 +1264,7 @@ impl PostChain {
         s: &PostSettings,
         mut effects: super::vfx::EffectOps,
         mut characters: Vec<GameOp>,
+        mut second_view: Vec<GameOp>,
         mut water: WaterOps,
         transient: &mut Vec<u8>,
         ops: &mut Vec<GameOp>,
@@ -1613,6 +1616,21 @@ impl PostChain {
         if keep {
             let copy = TargetRef::Target(t.frame_copy);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
+        }
+        // PhyreScene::RenderMF152Related: the characters alone from the second view, before black but with the scene's depth, and that
+        // blended over the frame as a history is.
+        if let Some(weight) = s.second_view {
+            ops.push(GameOp::ClearColor(m, [0.0; 4]));
+            ops.push(GameOp::SetTargets {
+                colors: vec![m, TargetRef::Target(normal_ms)],
+                depth: Some(depth_ms),
+            });
+            ops.append(&mut second_view);
+            ops.push(resolve(color, t.a));
+            let over = Targets { history: t.a, ..t };
+            let blended = TargetRef::Target(t.b);
+            self.blend_history(vfs, renderer, programs, game, blended, &over, full, weight, scene, an, ops);
+            std::mem::swap(&mut t.resolved, &mut t.b);
         }
         ops.push(GameOp::Mark("sharpening"));
         // Unsharp mask: the picture copied down to a quarter, blurred both ways, applied.

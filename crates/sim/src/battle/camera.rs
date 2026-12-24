@@ -210,6 +210,7 @@ pub fn frame(b: &mut Battle) {
         for i in 0..3 {
             cam.screen_step(world, i);
         }
+        cam.screen_settles();
     });
 }
 
