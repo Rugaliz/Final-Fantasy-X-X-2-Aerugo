@@ -51,6 +51,7 @@ pub mod overdrives;
 mod own_commands;
 pub mod particle_model;
 pub mod party_skills;
+mod photon_wings;
 pub mod programs;
 pub mod quake;
 pub mod rcef;

@@ -4,7 +4,7 @@
 
 use super::battle_magic::{Callback, Job, Toolkit, element_point};
 use super::driver::{Effect, Host};
-use super::overdrives::{OverdriveState, inter_xyz, motion, turned};
+use super::overdrives::{OverdriveState, inter_xyz, motion, turned, wrap};
 use super::reels::{Ribbon, RibbonStyle};
 use super::relocate;
 use super::sdk::TaskEnd;
@@ -143,7 +143,7 @@ impl Effect {
         to[1] += self.reel_random(h, 5.0);
         let behind = self.reel_unit(h, 2.0) + 1.0;
         let aside = self.reel_random(h, ASIDE);
-        let out = apply4(&rot_y(&IDENTITY, turned_on(yaw + aside)), [0.0, 0.0, behind, 1.0]);
+        let out = apply4(&rot_y(&IDENTITY, wrap(yaw + aside)), [0.0, 0.0, behind, 1.0]);
         to[0] += out[0];
         to[2] += out[2];
         let way = turned(f64::from(to[2] - from[2]).atan2(f64::from(to[0] - from[0])) as f32);
@@ -210,18 +210,6 @@ impl Effect {
             od.karma = Some(k);
         }
         end
-    }
-}
-
-/// An angle brought back between −π and π.
-fn turned_on(a: f32) -> f32 {
-    use std::f32::consts::{PI, TAU};
-    if a > PI {
-        a - TAU
-    } else if a < -PI {
-        a + TAU
-    } else {
-        a
     }
 }
 

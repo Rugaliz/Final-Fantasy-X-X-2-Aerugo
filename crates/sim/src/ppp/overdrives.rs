@@ -72,6 +72,7 @@ pub enum Overdrive {
     /// 0249 (klyt0100, after the battle with Geneaux; [`super::kilika`]).
     KilikaAfter,
     Karma,
+    PhotonWings,
     /// 0303 (cdsp0700, after the battle with Tros; [`super::tros_end`]).
     TrosEnd,
     /// 0253 (mihn02_00, the Chocobo Eater's death; [`super::eater_death`]).
@@ -1054,6 +1055,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7e40, table: 0x1000_7168, work: 0x100b_1e40, work_size: 0x4_0000 },
         ),
+        385 => (
+            OverdriveLayout { kind: Overdrive::PhotonWings, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_81d0, table: 0x1000_7120, work: 0x1008_0630, work_size: 0x4_0000 },
+        ),
         271 => (
             OverdriveLayout { kind: Overdrive::Karma, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1819,6 +1836,8 @@ pub struct OverdriveState {
     pub hue: Option<Box<HueFade>>,
     /// 0271's.
     pub karma: Option<Box<super::karma::Karma>>,
+    /// 0385's.
+    pub photon_wings: Option<Box<super::photon_wings::PhotonWings>>,
     /// 0353's.
     pub shell: Option<super::shell_end::Shell>,
     /// 0673's own state.
@@ -2328,6 +2347,7 @@ impl OverdriveState {
             shots: Vec::new(),
             hue: None,
             karma: None,
+            photon_wings: None,
             shell: None,
             pull: None,
             blitz: None,
@@ -2545,6 +2565,7 @@ impl Effect {
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
             Overdrive::KilikaAfter => Some(Effect::burst_set_up as _),
             Overdrive::Karma => Some(Effect::karma_set_up as _),
+            Overdrive::PhotonWings => Some(Effect::photon_wings_set_up as _),
             Overdrive::EchuillesEnd => Some(Effect::echuilles_end_set_up as _),
             Overdrive::Blender => Some(Effect::blender_set_up as _),
             Overdrive::TrosEnd => Some(Effect::tros_end_set_up as _),
@@ -2805,6 +2826,7 @@ impl Effect {
             | Overdrive::EchuillesEnd
             | Overdrive::KilikaAfter
             | Overdrive::Karma
+            | Overdrive::PhotonWings
             | Overdrive::TrosEnd
             | Overdrive::EaterDeath
             | Overdrive::Sigh

@@ -453,6 +453,11 @@ pub enum Job {
     /// Karma's beads as they leave, and one on its way.
     KarmaBeads,
     KarmaBead(usize),
+    /// 0385's glows, the sounds between its targets, its dust, its end.
+    WingGlows,
+    SoundsBetween(usize),
+    WingDust,
+    PhotonWingsEnd,
     BurstEnd,
     /// 0171's attacker, its balls, its end.
     Breath,
@@ -578,6 +583,8 @@ pub enum Callback {
         handle: u32,
         element: u32,
     },
+    /// 0385's part on a feather's element.
+    Feather(u32),
     /// At a point `ahead` along the attacker's element, each frame.
     ElementAhead {
         element: u32,
@@ -1409,6 +1416,16 @@ impl Effect {
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
                 Job::KarmaBeads => e.karma_beads(t, h),
                 Job::KarmaBead(n) => e.karma_bead_step(t, h, n),
+                Job::WingGlows => e.wing_glows(t, h),
+                Job::SoundsBetween(n) => e.sounds_between(t, h, n),
+                Job::WingDust => e.wing_dust(t, h),
+                Job::PhotonWingsEnd => {
+                    if e.photon_wings_end(t, h) {
+                        task.count = 3;
+                        task.job = Job::Ending;
+                    }
+                    TaskEnd::Keep
+                }
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
                 Job::MeteorBall => e.meteor_ball(t, h),
@@ -1620,6 +1637,7 @@ impl Effect {
             | Callback::Shard(_)
             | Callback::TargetHeight
             | Callback::ShadeFade(_)
+            | Callback::Feather(_)
             | Callback::CountdownFade
             | Callback::Lift
             | Callback::LiftFade
