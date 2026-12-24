@@ -302,31 +302,42 @@ pub fn blink(
     Some(i32::from(10 < ch.i16(0x4dc)))
 }
 
-/// The element loop: each element's matrix from its parent's and its values (`parents[i]` None: the root).
-pub fn element_matrices(parents: &[Option<usize>], joints: &[Joint]) -> Vec<Mat> {
-    element_matrices_with(parents, joints, None)
+/// An element's own matrix out of its values.
+pub fn element_local(j: &Joint) -> Mat {
+    let mut l = IDENTITY;
+    l[0] = j.scale[0];
+    l[5] = j.scale[1];
+    l[10] = j.scale[2];
+    l = rot_x(&l, j.rotation[0]);
+    l = rot_y(&l, j.rotation[1]);
+    l = rot_z(&l, j.rotation[2]);
+    l[12] = j.translation[0];
+    l[13] = j.translation[1];
+    l[14] = j.translation[2];
+    l
 }
 
-/// The element loop with element `neck.0` blended toward the neck matrix (after its own product).
+/// The element loop: each element's matrix from its parent's and its values (`parents[i]` None: the root).
+pub fn element_matrices(parents: &[Option<usize>], joints: &[Joint]) -> Vec<Mat> {
+    element_matrices_with(parents, joints, None, &[])
+}
+
+/// The element loop with element `neck.0` blended toward the neck matrix (after its own product), and the elements
+/// an effect drives (+0xc8, 0x24: 833e30) at the matrices it gave, which their children hang on.
 pub fn element_matrices_with(
     parents: &[Option<usize>],
     joints: &[Joint],
     neck: Option<(usize, Mat, f32)>,
+    driven: &[(usize, Mat)],
 ) -> Vec<Mat> {
     let mut out: Vec<Mat> = Vec::with_capacity(joints.len());
     for (i, j) in joints.iter().enumerate() {
-        let mut l = IDENTITY;
-        l[0] = j.scale[0];
-        l[5] = j.scale[1];
-        l[10] = j.scale[2];
-        l = rot_x(&l, j.rotation[0]);
-        l = rot_y(&l, j.rotation[1]);
-        l = rot_z(&l, j.rotation[2]);
-        l[12] = j.translation[0];
-        l[13] = j.translation[1];
-        l[14] = j.translation[2];
+        if let Some((_, m)) = driven.iter().rev().find(|(e, _)| *e == i) {
+            out.push(*m);
+            continue;
+        }
         let parent = parents.get(i).copied().flatten().and_then(|p| out.get(p).copied()).unwrap_or(IDENTITY);
-        let mut e = mul(&parent, &l);
+        let mut e = mul(&parent, &element_local(j));
         if let Some((n, m, w)) = &neck
             && *n == i
         {
@@ -850,5 +861,20 @@ mod tests {
         let m = rot_y(&IDENTITY, 0.5);
         assert_eq!(mul(&IDENTITY, &m), m);
         assert_eq!(apply4(&IDENTITY, [1.0, 2.0, 3.0, 1.0]), [1.0, 2.0, 3.0, 1.0]);
+    }
+
+    /// An element an effect drives stands at the matrix it was given, and what hangs on it goes with it; the others stay.
+    #[test]
+    fn a_driven_element_takes_its_children_along() {
+        let joint = |x: f32| Joint::at_rest([0.0; 3], [x, 0.0, 0.0], [1.0; 3]);
+        let joints = [joint(1.0), joint(2.0), joint(4.0), joint(8.0)];
+        let parents = [None, Some(0), Some(1), Some(0)];
+        let own = element_matrices(&parents, &joints);
+        let mut m = IDENTITY;
+        m[12] = 100.0;
+        let driven = element_matrices_with(&parents, &joints, None, &[(1, m)]);
+        assert_eq!(driven[1], m);
+        assert_eq!(driven[2][12] - driven[1][12], own[2][12] - own[1][12]);
+        assert_eq!((driven[0], driven[3]), (own[0], own[3]));
     }
 }

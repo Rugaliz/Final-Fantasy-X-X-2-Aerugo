@@ -86,6 +86,8 @@ pub struct ChrFrame {
     pub points: [[f32; 4]; 0x16],
     /// The element the neck turned this frame (its matrix is not its own values' alone).
     pub neck: Option<usize>,
+    /// The elements an effect drove this frame (likewise).
+    pub driven: Vec<usize>,
 }
 
 /// One body for the element batch: its model, character record (none: only the element values start), element
@@ -99,6 +101,8 @@ pub(crate) struct BatchBody<'a> {
     pub last: Option<ChrFrame>,
     /// The origin matrix an effect gives the body (Ch_SetOrgMatrix, chr +0x10c): its world matrix unless hung.
     pub org: Option<crate::chr::elements::Mat>,
+    /// The elements an effect drives this frame with their matrices, let go once used.
+    pub driven: Option<&'a mut Vec<(usize, crate::chr::elements::Mat)>>,
 }
 
 /// What the element batch reads of the world: the models' rigs, option points and motion scales, the camera's
@@ -124,7 +128,7 @@ pub(crate) fn batch_body(
     crt_rand: &mut face::CrtRand,
 ) -> (Option<i32>, Option<ChrFrame>) {
     use crate::chr::elements as el;
-    let BatchBody { model, mut chr, joints: chr_joints, player, draw_offset, last, org } = body;
+    let BatchBody { model, mut chr, joints: chr_joints, player, draw_offset, last, org, driven } = body;
     let rig = world.rigs.get(&model).cloned().flatten();
     let opt = world.optpos.get(&model).cloned().flatten();
     let (size, motion_unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
@@ -214,7 +218,9 @@ pub(crate) fn batch_body(
         rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
     let joints = chr_joints.as_ref().map_or(&[][..], |(_, j)| &j[..]);
     let neck_element = neck.map(|(e, ..)| e);
-    let elems = el::element_matrices_with(&parents, joints, neck);
+    let driven = driven.map(std::mem::take).unwrap_or_default();
+    let elems = el::element_matrices_with(&parents, joints, neck, &driven);
+    let driven = driven.into_iter().map(|(e, _)| e).collect();
     let (scale, facing) = ([ch.f32(0x5c), ch.f32(0x60), ch.f32(0x64)], ch.f32(crate::chr::FACING));
     let (hung, elem, off, hang_scale) = (
         ch.u32(crate::chr::PARENT),
@@ -270,7 +276,7 @@ pub(crate) fn batch_body(
     for (k, v) in [centre[0], feet[1] - span * 0.8, centre[2], p7[3]].into_iter().enumerate() {
         ch.set_f32(0x6c4 + k as u32 * 4, v);
     }
-    (face_frame, Some(ChrFrame { world: wm, elems, points, neck: neck_element }))
+    (face_frame, Some(ChrFrame { world: wm, elems, points, neck: neck_element, driven }))
 }
 
 /// The body's X turn one step toward the target (by at most `speed`), wrapped.
@@ -1990,6 +1996,7 @@ impl FieldState {
             draw_offset: self.actors[w].draw_offset,
             last: self.chr_frames[w].clone(),
             org: self.actors[w].org,
+            driven: None,
         };
         let (face_frame, frame) = batch_body(body, &world, &mut self.crt_rand);
         self.chrs[w] = ch;
@@ -3544,6 +3551,7 @@ fn battle_bodies_batch(
                 draw_offset: [0.0; 3],
                 last,
                 org: body.org,
+                driven: Some(&mut body.driven),
             };
             let (face_frame, frame) = batch_body(b, &world, crt);
             if let Some(f) = frame {

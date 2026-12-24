@@ -1234,6 +1234,34 @@ impl EffectApi for BattleEngine<'_> {
         }
         Some(m)
     }
+    fn drive_element(&mut self, handle: u32, element: u32, m: &crate::chr::elements::Mat) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let mut m = *m;
+        for t in &mut m[12..15] {
+            *t = (f64::from(*t) / 1000.0) as f32;
+        }
+        let e = element as usize;
+        body.driven.retain(|(d, _)| *d != e);
+        body.driven.push((e, m));
+    }
+    fn elements_again(&mut self, handle: u32) {
+        let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let Some(rig) = self.st.model_rigs.get(&body.model).cloned().flatten() else { return };
+        let (Some(f), Some((_, joints))) = (body.frame.as_mut(), body.joints.as_ref()) else { return };
+        // (The elements it drove and what hangs on them; the others are the last batch's already.)
+        let mut again = vec![false; f.elems.len()];
+        for (i, j) in joints.iter().enumerate().take(f.elems.len()) {
+            let parent = rig.bones.get(i).and_then(|b| b.parent);
+            again[i] =
+                f.driven.contains(&i) || parent.is_some_and(|p| again.get(p).copied().unwrap_or(false));
+            if again[i] {
+                let p =
+                    parent.and_then(|p| f.elems.get(p).copied()).unwrap_or(crate::chr::elements::IDENTITY);
+                f.elems[i] = crate::chr::elements::mul(&p, &crate::chr::elements::element_local(j));
+            }
+        }
+        f.driven.clear();
+    }
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
         body.frame.as_ref().map(|f| f.world)

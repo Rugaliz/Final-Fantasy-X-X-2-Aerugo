@@ -906,6 +906,27 @@ impl Ctx<'_, '_, '_> {
                     }
                 }
             }
+            Class::SpinVec => {
+                if self.children_first(w) {
+                    // EgoSpinVec (10005770 in 0186): its speed (+0x2c..) grows by +0x38.., its angles by its speed.
+                    for k in (0..12).step_by(4) {
+                        let v = self.u32(n + 0x2c + k).wrapping_add(self.u32(n + 0x38 + k));
+                        self.set_u32(n + 0x2c + k, v);
+                        let v = self.u32(n + 0x1c + k).wrapping_add(v);
+                        self.set_u32(n + 0x1c + k, v);
+                    }
+                }
+            }
+            Class::GoTgt => {
+                if self.children_first(w) {
+                    super::ego_foes::go_to_target(self, n, w.frame);
+                }
+            }
+            Class::OvrMat => {
+                if self.children_first(w) {
+                    super::ego_foes::element_driven(self, n, w.frame);
+                }
+            }
             Class::Chr => self.chr_run(w),
             Class::ChrDraw => super::ego_foes::characters_draw(self, w),
             Class::NdPart => self.part_run(w),
@@ -927,7 +948,7 @@ impl Ctx<'_, '_, '_> {
                     super::energy_ray::camera_run(self, n, w.frame);
                 }
             }
-            Class::LookAng if self.eg.layout.dll == Dll::EnergyRay => {
+            Class::LookAng if self.eg.layout.dll == Dll::EnergyRay || self.eg.layout.magic == 186 => {
                 if self.children_first(w) {
                     super::energy_ray::look_run(self, n, w.frame);
                 }

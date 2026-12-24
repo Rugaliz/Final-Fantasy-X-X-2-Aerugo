@@ -1688,7 +1688,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// EgoBonePos's construction (100023e0 in 0262): a body's element place, w 1, no offset.
-    fn bone_pos_init(&mut self, n: u32, parent: u32, handle: u32, element: u32) {
+    pub(super) fn bone_pos_init(&mut self, n: u32, parent: u32, handle: u32, element: u32) {
         self.node_init(n, Class::BonePos, parent);
         self.set_f32(n + 0x28, 1.0);
         self.set_u32(n + 0x3c, handle);

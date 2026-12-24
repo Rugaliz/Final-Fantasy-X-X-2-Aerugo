@@ -894,6 +894,17 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("element_base");
         Default::default()
     }
+    /// 0x24 (833e30): an element's matrix in the model for the body's next batch, in place of its motion's (+0xc8, let
+    /// go once used; its translation in thousandths, as the batch takes it).
+    fn drive_element(&mut self, handle: u32, element: u32, m: &crate::chr::elements::Mat) {
+        let _ = (handle, element, m);
+        outside_battle("drive_element");
+    }
+    /// 0x4 (832760): the body's element matrices worked out again, now: a driven element is its motion's again.
+    fn elements_again(&mut self, handle: u32) {
+        let _ = handle;
+        outside_battle("elements_again");
+    }
     /// opus_chara_root_m_get (833f80): the body's world matrix (+0x1d0); none before its first batch.
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
         outside_battle("chr_root");

@@ -1348,12 +1348,8 @@ pub fn look_run(c: &mut Ctx, n: u32, frame: u8) {
         let at = 4 * k as u32;
         let to = angles[k].wrapping_add(c.u32(n + look::OFFSETS + at) as i32);
         let now = c.u32(parent + node::VALUE + at) as i32;
-        let mut by = i32::from(to as i16) - i32::from(now as i16);
-        if by > 0x8000 {
-            by -= 0x1_0000;
-        } else if by < -0x8000 {
-            by += 0x1_0000;
-        }
+        // (Its turn the short way asks for more than 0x8000 and less than −0x8000 at once: it never is.)
+        let by = i32::from(to as i16) - i32::from(now as i16);
         let step = (c.f32(n + look::EASES + at) * by as f32) as i32;
         c.set_u32(parent + node::VALUE + at, now.wrapping_add(step) as u32);
     }

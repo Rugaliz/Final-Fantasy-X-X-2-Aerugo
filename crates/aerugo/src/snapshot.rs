@@ -512,10 +512,10 @@ pub struct BodySnapshot {
     pub yaw: f32,
     pub draw_offset: [f32; 3],
     /// The character engine's element values (each PS2 joint's: the motion's, the talking jaw's), with the model's
-    /// translation scale, and the element its neck turned with its matrix under its parent's.
+    /// translation scale, and the elements its neck turned or an effect drove, with their matrices under their parents'.
     pub pose: Option<Vec<Option<[f32; 9]>>>,
     pub scale: f32,
-    pub neck: Option<(usize, [f32; 16])>,
+    pub turned: Vec<(usize, [f32; 16])>,
     /// The HD model's joints kept at the model's own pose, whatever the elements do (body 0x66 in motion 0x21092:
     /// 832760's end).
     pub joints_at_rest: &'static [usize],
@@ -590,19 +590,22 @@ fn joints_at_rest(st: &FieldState, model: u16) -> &'static [usize] {
     if model == 0x66 && st.chr_globals.hd_joints_at_rest != 0 { &[0x6b, 0x6c] } else { &[] }
 }
 
-/// The element a body's neck turned this frame, with its matrix under its parent's.
-fn neck_turn(
+/// The elements a body's neck turned or an effect drove this frame, with their matrices under their parents'.
+fn turned(
     st: &FieldState,
     model: u16,
     frame: Option<&aerugo_sim::field::ChrFrame>,
-) -> Option<(usize, [f32; 16])> {
-    let frame = frame?;
-    let rig = st.model_rigs.get(&model)?.as_deref()?;
-    let e = frame.neck?;
+) -> Vec<(usize, [f32; 16])> {
+    let (Some(frame), Some(rig)) = (frame, st.model_rigs.get(&model).and_then(Option::as_deref)) else {
+        return Vec::new();
+    };
     let m = |i: usize| frame.elems.get(i).map(glam::Mat4::from_cols_array);
-    let own = m(e)?;
-    let parent = rig.bones.get(e)?.parent.and_then(m).unwrap_or(glam::Mat4::IDENTITY);
-    (parent.determinant() != 0.0).then(|| (e, (parent.inverse() * own).to_cols_array()))
+    let one = |e: usize| {
+        let own = m(e)?;
+        let parent = rig.bones.get(e)?.parent.and_then(m).unwrap_or(glam::Mat4::IDENTITY);
+        (parent.determinant() != 0.0).then(|| (e, (parent.inverse() * own).to_cols_array()))
+    };
+    frame.neck.into_iter().chain(frame.driven.iter().copied()).filter_map(one).collect()
 }
 
 /// The scale of a body the engine has no frame for yet (drawn from its place and facing): the engine's model scale
@@ -680,7 +683,7 @@ impl BodiesSnapshot {
                     yaw: a.yaw,
                     draw_offset: [0.0; 3],
                     pose: None,
-                    neck: None,
+                    turned: Vec::new(),
                     joints_at_rest: &[],
                     scale: st.model_motion_scales.get(&held.model).copied().flatten().unwrap_or(0.001),
                     shade: a.shade.value,
@@ -712,7 +715,7 @@ impl BodiesSnapshot {
                 pose: element_pose(st.chr_joints.get(w).and_then(Option::as_ref), id, motion_scale(st, id))
                     .or_else(|| a.player.as_ref().map(|p| p.pose())),
                 scale: motion_scale(st, id),
-                neck: neck_turn(st, id, st.chr_frames.get(w).and_then(Option::as_ref)),
+                turned: turned(st, id, st.chr_frames.get(w).and_then(Option::as_ref)),
                 joints_at_rest: joints_at_rest(st, id),
                 shade: a.shade.value,
                 rgb,
@@ -785,7 +788,7 @@ impl BodiesSnapshot {
                 pose: element_pose(body.joints.as_ref(), id, motion_scale(st, id))
                     .or_else(|| Some(body.player.pose())),
                 scale: motion_scale(st, id),
-                neck: neck_turn(st, id, body.frame.as_ref()),
+                turned: turned(st, id, body.frame.as_ref()),
                 joints_at_rest: joints_at_rest(st, id),
                 shade,
                 rgb: [(0xbc, 0x330), (0xc0, 0x33c), (0xc4, 0x348)]
@@ -966,10 +969,10 @@ impl BodySnapshot {
                 }
             }
         }
-        if let (Some((ea, a)), Some((eb, b))) = (&prev.neck, &mut self.neck)
-            && ea == eb
-        {
-            *b = blend_matrix(a, b, t);
+        for (e, b) in &mut self.turned {
+            if let Some((_, a)) = prev.turned.iter().find(|(p, _)| p == e) {
+                *b = blend_matrix(a, b, t);
+            }
         }
         if let (Some(a), Some(b)) = (&prev.world, &mut self.world) {
             *b = blend_matrix(a, b, t);

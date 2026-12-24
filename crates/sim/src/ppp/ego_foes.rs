@@ -6,15 +6,17 @@
 //!
 //! 0179 Seed Burst: seven seeds spat at the target one after another and an eighth that lands the hits.
 //!
-//! Decompiles: work/decomp/magic0179, 0202, 0207, 0272, 0330.
+//! 0186 Blast Punch: the attacker's fist leaves its arm, flies at the target and comes back.
+//!
+//! Decompiles: work/decomp/magic0179, 0186, 0202, 0207, 0272, 0330.
 
-use super::ego::{Class, Ctx, W, mat, sub4};
+use super::ego::{Class, Ctx, W, add4, mat, node, sub4, turn};
 use super::ego_events::colours_to;
 use super::ego_files::{angle_0178, chr_angles_scale, random_unit};
 use super::quake::rigid_inverse;
 use super::rcef::vu0_normalize;
 use super::vfx::WorldToTexture;
-use crate::chr::elements::{IDENTITY, apply4, rot_y, rot_z};
+use crate::chr::elements::{IDENTITY, apply4, mul, rot_y, rot_z};
 
 /// A task's state, and the frames since it began or the job counted anew.
 const STATE: u32 = 0x18;
@@ -173,10 +175,82 @@ mod m0179 {
     pub const BURST_MAT: u32 = 0x32c;
 }
 
+/// 0186's.
+mod m0186 {
+    pub const TASK: u32 = 0x1033_c360;
+    pub const JOB: u32 = 0x1000_77c0;
+    pub const TARGETS: u32 = 0x1033_c4a0;
+    /// The attacker's fist: its element, and its part of the model.
+    pub const FIST: u32 = 0x63;
+    pub const FIST_PART: u32 = 0;
+    /// The fist's matrix on the arm: place, scale, angles; its part and sound.
+    pub const ARM: u32 = 0x1033_d420;
+    pub const ARM_NODES: [u32; 3] = [0x1033_c16c, 0x1033_c260, 0x1033_c140];
+    pub const ARM_PART: u32 = 0x100b_bbf0;
+    pub const ARM_SOUND: u32 = 0x1033_ccd8;
+    /// Where it was as it left the arm, the blast there, its sound.
+    pub const LEFT_FROM: u32 = 0x1033_d580;
+    pub const LEAVES_PART: u32 = 0x100b_bcf0;
+    pub const LEAVES_SOUND: u32 = 0x1033_cca0;
+    /// The way to the target, how the fist turns, the fist; the trail's angles, scale, matrix and part.
+    pub const WAY: u32 = 0x1033_d6e0;
+    pub const SPIN: u32 = 0x1033_c9a0;
+    pub const FLYING: u32 = 0x1033_d1c0;
+    pub const TRAIL_SPIN: u32 = 0x1033_c9e4;
+    pub const TRAIL_SCALE: u32 = 0x1033_c198;
+    pub const TRAIL: u32 = 0x1033_cd60;
+    pub const TRAIL_PART: u32 = 0x100b_bdf0;
+    /// The hit: the fist's place, the target's, the way between them, the scale, matrix and part.
+    pub const FIST_PLACE: u32 = 0x1033_cc20;
+    pub const HIT_PLACE: u32 = 0x1033_cbc0;
+    pub const HIT_ANGLES: u32 = 0x1033_c28c;
+    pub const HIT_LOOK: u32 = 0x1033_d160;
+    pub const HIT: [u32; 3] = [0x1033_c1c4, 0x1033_ceac, 0x100b_bef0];
+    /// The fist back on the arm: how far off it still is; its steam's scale and matrix, its sound.
+    pub const BACK: u32 = 0x1033_c1f0;
+    pub const STEAM_SCALE: u32 = 0x1033_c21c;
+    pub const STEAM: u32 = 0x1033_cff8;
+    pub const BACK_SOUND: u32 = 0x1033_cd10;
+}
+
+/// An EgoGoTgt's: where it started, how far it has gone, its speed and what that grows by, the character it goes to,
+/// that one's option point, how its place is taken, whether it is there.
+mod way {
+    pub const FROM: u32 = 0x2c;
+    pub const GONE: u32 = 0x48;
+    pub const SPEED: u32 = 0x4c;
+    pub const FASTER: u32 = 0x50;
+    pub const TO: u32 = 0x54;
+    pub const POINT: u32 = 0x58;
+    pub const KIND: u32 = 0x5c;
+    pub const THERE: u32 = 0x5d;
+}
+
+/// An EgoOvrMat's beside a matrix node's: the element's matrix as it was (its rows a million times), what it hands the body,
+/// the place it had, the part's alpha (from, by, now), the character, its element, whether its place is in the element's
+/// own space, the part, whether the alpha moves, for how long and how long it takes.
+mod over {
+    pub const BASE: u32 = 0x14c;
+    pub const HANDED: u32 = 0x18c;
+    pub const PLACE_WAS: u32 = 0x1cc;
+    pub const ALPHA_FROM: u32 = 0x1dc;
+    pub const ALPHA_BY: u32 = 0x1e0;
+    pub const ALPHA: u32 = 0x1e4;
+    pub const HANDLE: u32 = 0x1e8;
+    pub const ELEMENT: u32 = 0x1ec;
+    pub const OWN_SPACE: u32 = 0x1f0;
+    pub const PART: u32 = 0x1f4;
+    pub const FADES: u32 = 0x1f8;
+    pub const FADED: u32 = 0x1fc;
+    pub const FADE: u32 = 0x200;
+    pub const MILLION: f32 = 1_000_000.0;
+}
+
 /// The task and the job of a file whose start adds them in a shape the layouts' scan does not know.
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
         179 => Some((m0179::TASK, m0179::JOB)),
+        186 => Some((m0186::TASK, m0186::JOB)),
         202 => Some((m0202::TASK, m0202::JOB)),
         207 => Some((m0207::TASK, m0207::JOB)),
         272 => Some((m0272::TASK, m0272::JOB)),
@@ -191,6 +265,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (179, m0179::JOB) => job_0179(c, task),
         (179, m0179::SPITS_JOB) => job_spits_0179(c, task, d),
         (179, m0179::SEED_JOB) => job_seed_0179(c, task, d),
+        (186, m0186::JOB) => job_0186(c, task, d),
         (202, m0202::JOB) => job_0202(c, task, d),
         (207, m0207::JOB) => job_0207(c, task, d),
         (272, m0272::JOB) => job_0272(c, task, d),
@@ -338,6 +413,284 @@ impl Ctx<'_, '_, '_> {
         self.set_u8(matrix + mat::ORDER, 1);
         self.part_in(part, matrix, record);
     }
+}
+
+/// EgoGoTgt's run (10003ce0 in 0186): faster by its step, that much further on the straight way from its start to the
+/// character. (It is there once it has gone as far as the character's x is, not as far as the character: the file
+/// compares with the place's first word.)
+pub fn go_to_target(c: &mut Ctx, n: u32, frame: u8) {
+    let to = c.u32(n + way::TO);
+    c.run_node(to, frame);
+    let (slot, handle) = (c.u32(to + SLOT) as u8, c.u32(to + HANDLE));
+    let on_field = c.u16(to + 0x90) & 1 != 0;
+    let api = c.h.api.as_deref();
+    let at = match c.u8(n + way::KIND) {
+        0 => api.map(|a| a.chr_position(handle)).map(|p| [p[0], p[1], p[2], 1.0]),
+        1 => api.map(|a| a.chr_centre(handle)),
+        2 => api.map(|a| a.chr_point(handle, c.u32(n + way::POINT))),
+        3 if !on_field => Some(c.centre_place(slot, 0.5)),
+        4 if !on_field => Some(c.centre_place(slot, 1.0)),
+        _ => None,
+    };
+    let Some(at) = at else { return c.gap("EgoGoTgt without a place to go to") };
+    let speed = c.f32(n + way::FASTER) + c.f32(n + way::SPEED);
+    c.set_f32(n + way::SPEED, speed);
+    let gone = speed + c.f32(n + way::GONE);
+    c.set_f32(n + way::GONE, gone);
+    let from = c.vec(n + way::FROM);
+    let d = sub4(at, from);
+    let long = f64::from(d[2] * d[2] + d[1] * d[1] + d[0] * d[0]).sqrt() as f32;
+    let k = 1.0 / long;
+    let place = add4([d[0] * k * gone, d[1] * k * gone, d[2] * k * gone, 1.0], from);
+    c.set_vec(n + node::VALUE, place);
+    if gone >= at[0] {
+        c.set_u8(n + way::THERE, 1);
+    }
+}
+
+/// EgoOvrMat's run (10004f00 in 0186): an element of a character put where its nodes say, turned from how it was; the
+/// matrix handed to the body in the body's own space.
+pub fn element_driven(c: &mut Ctx, n: u32, frame: u8) {
+    let [place, angles, scale] = [mat::PLACE_NODE, mat::ANGLE_NODE, mat::SCALE_NODE].map(|at| c.u32(n + at));
+    for node in [place, angles, scale] {
+        c.run_node(node, frame);
+    }
+    let handle = c.u32(n + over::HANDLE);
+    if c.u32(n + over::FADES) != 0 {
+        let (at, whole) = (c.u32(n + over::FADED) as i32, c.u32(n + over::FADE) as i32);
+        c.set_u32(n + over::FADED, at.wrapping_add(1) as u32);
+        let (from, by) = (c.f32(n + over::ALPHA_FROM), c.f32(n + over::ALPHA_BY));
+        let mut alpha = (at as f32 * by) / whole as f32 + from;
+        if whole <= at {
+            c.set_u32(n + over::FADES, 0);
+            alpha = from + by;
+        }
+        c.set_f32(n + over::ALPHA, alpha);
+        driven_alpha(c, n, alpha);
+    }
+    let a = c.ints(angles + node::VALUE);
+    let order = c.u8(n + mat::ORDER);
+    let Some(t) = turn(order, [a[0], a[1], a[2]]) else {
+        return c.gap(&format!("a driven element's rotation order {order}"));
+    };
+    c.set_mat(n + mat::TURN, &t);
+    let size = c.vec(scale + node::VALUE);
+    c.set_vec(n + mat::SCALE, size);
+    let mut base = c.mat(n + over::BASE);
+    let at = c.vec(place + node::VALUE);
+    if c.u32(n + over::OWN_SPACE) == 0 {
+        base[12..15].copy_from_slice(&at[..3]);
+    } else {
+        let mut own = base.map(|v| v * 0.1);
+        own[12..].copy_from_slice(&c.vec(n + over::PLACE_WAS));
+        base[12..].copy_from_slice(&apply4(&own, at));
+    }
+    c.set_mat(n + over::BASE, &base);
+    let world = mul(&base, &t);
+    let row = |m: &[f32; 16], r: usize| -> [f32; 4] { std::array::from_fn(|k| m[r * 4 + k]) };
+    for r in 0..3 {
+        let on = vu0_normalize(row(&world, r));
+        c.set_vec(n + mat::WORLD_TURN + 0x10 * r as u32, on);
+        c.set_vec(n + mat::WORLD + 0x10 * r as u32, on.map(|v| v * (size[r] * size[3])));
+    }
+    c.set_vec(n + mat::WORLD_PLACE, row(&world, 3));
+    let Some(root) = c.h.api.as_deref().and_then(|a| a.chr_root(handle)) else {
+        return c.gap("0x348: the matrix of a body before its first batch");
+    };
+    let mut handed = mul(&rigid_inverse(&root), &world);
+    for v in &mut handed[12..15] {
+        *v *= over::MILLION;
+    }
+    c.set_mat(n + over::HANDED, &handed);
+    let element = c.u32(n + over::ELEMENT);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.drive_element(handle, element, &handed);
+    }
+}
+
+/// 0x54: the alpha of the model part an EgoOvrMat drives.
+fn driven_alpha(c: &mut Ctx, n: u32, alpha: f32) {
+    let (handle, part) = (c.u32(n + over::HANDLE), c.u32(n + over::PART) as i32);
+    if let Some(api) = c.h.api.as_deref_mut()
+        && !api.set_part_alpha(handle, part, alpha)
+    {
+        log::warn!("effect {}: Ch_ModelSetAlpha(part {part}) over the model's parts", c.e.magic);
+    }
+}
+
+/// EgoOvrMat's construction (10004db0): element `element` of `handle` (part `part` of its model) by the nodes `place` and
+/// `angles`, from its matrix as it is now.
+fn over_mat_init(c: &mut Ctx, n: u32, [place, angles]: [u32; 2], handle: u32, [element, part]: [u32; 2]) {
+    let f = c.eg.layout.file;
+    c.node_init(n, Class::OvrMat, f.roots[0]);
+    c.set_u32(n + mat::PLACE_NODE, place);
+    c.set_u32(n + mat::ANGLE_NODE, angles);
+    c.set_u32(n + mat::SCALE_NODE, f.parts_scale);
+    c.set_u32(n + over::PART, part);
+    c.set_u32(n + over::HANDLE, handle);
+    c.set_u32(n + over::ELEMENT, element);
+    c.set_u32(n + over::FADES, 0);
+    c.set_u32(n + over::OWN_SPACE, 0);
+    c.set_f32(n + over::ALPHA, 1.0);
+    let api = c.h.api.as_deref();
+    let Some(mut base) = api.and_then(|a| Some(mul(&a.chr_root(handle)?, &a.element_base(handle, element)?)))
+    else {
+        return c.gap("0x3b0: a body's element matrix (none before its first batch)");
+    };
+    base[..12].iter_mut().for_each(|v| *v *= over::MILLION);
+    c.set_mat(n + over::BASE, &base);
+    c.set_vec(n + over::PLACE_WAS, [base[12], base[13], base[14], base[15]]);
+    c.set_vec(n + mat::ROWS + 0xf0, [0.0, 0.0, 0.0, 1.0]);
+}
+
+/// An EgoSpinVec (100056f0): no angles, speed or growth yet.
+fn spin_init(c: &mut Ctx, n: u32) {
+    let root = c.eg.layout.file.roots[0];
+    c.node_init(n, Class::SpinVec, root);
+    for at in [0x1c, 0x20, 0x24, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40] {
+        c.set_u32(n + at, 0);
+    }
+}
+
+/// 0186's job (100077c0).
+fn job_0186(c: &mut Ctx, task: u32, d: u32) {
+    use m0186::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let attacker = c.u32(f.attacker) as u8;
+    let handle = c.h.api.as_deref().map_or(0, |a| a.chr_handle(attacker));
+    let sound = |c: &mut Ctx, n: u32, matrix: u32, index: u32| {
+        c.se_init(n, root, matrix, f.parts_place, f.oef2, index);
+        c.sound_starts(n);
+    };
+    let target = TARGETS + TARGET;
+    loop {
+        let state = c.u32(d + STATE);
+        let count = c.u32(d + COUNT) as i32;
+        let next = match state {
+            0 => {
+                let id = c.u32(f.id);
+                c.tgts_init(TARGETS, root, id, 0, 1);
+                c.set_u32(d + STATE, 10);
+                continue;
+            }
+            10 => {
+                let [place, angles, scale] = ARM_NODES;
+                c.vec_init(place, Class::Vec, root, [1500.0, 0.0, 0.0, 1.0]);
+                c.vec_init(scale, Class::Vec, root, [1.0, 1.0, 1.0, 0.03]);
+                c.ivec_init(angles, root, [0, 0xffff_c000, 0]);
+                c.bone_mat_init(ARM, root, ARM_NODES, handle, FIST);
+                c.set_u8(ARM + mat::ORDER, 1);
+                c.part_in(ARM_PART, ARM, 0);
+                sound(c, ARM_SOUND, ARM, 0);
+                c.set_u32(d + COUNT, 0);
+                11
+            }
+            11 if 0x17 < count => {
+                c.attacker_motion(0xba);
+                c.fixed_mat_init(LEFT_FROM, ARM);
+                c.part_in(LEAVES_PART, LEFT_FROM, 3);
+                // (The part on the arm stays where the fist left.)
+                c.set_u32(ARM_PART + 0x4c, LEFT_FROM);
+                c.node_init(WAY, Class::GoTgt, root);
+                c.set_u32(WAY + way::TO, target);
+                c.set_f32(WAY + way::SPEED, 10.0);
+                c.set_f32(WAY + way::FASTER, 0.5);
+                c.set_f32(WAY + 0x28, 1.0);
+                c.set_u8(WAY + way::KIND, 3);
+                c.set_u8(WAY + way::THERE, 0);
+                c.set_u32(WAY + way::POINT, 6);
+                c.set_vec(WAY + 0x3c, [0.0; 4]);
+                let from = c.vec(ARM + mat::WORLD_PLACE);
+                c.set_vec(WAY + way::FROM, from);
+                spin_init(c, SPIN);
+                c.set_u32(SPIN + 0x2c, 0x1555);
+                over_mat_init(c, FLYING, [WAY, SPIN], handle, [FIST, FIST_PART]);
+                c.set_u8(FLYING + mat::ORDER, 1);
+                c.vec_init(TRAIL_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.05]);
+                spin_init(c, TRAIL_SPIN);
+                c.set_u32(TRAIL_SPIN + 0x20, 0xffff_c000);
+                c.set_u32(TRAIL_SPIN + 0x34, 0x1555);
+                c.std_mat_init(TRAIL, root, FLYING, f.parts_place, TRAIL_SPIN, TRAIL_SCALE);
+                c.part_in(TRAIL_PART, TRAIL, 2);
+                sound(c, LEAVES_SOUND, LEFT_FROM, 2);
+                0x14
+            }
+            0x14 if c.u8(WAY + way::THERE) != 0 => {
+                c.bone_pos_init(FIST_PLACE, root, handle, FIST);
+                c.chr_pos2_init(HIT_PLACE, root, target);
+                c.set_u8(HIT_PLACE + 0x40, 3);
+                c.ivec_init(HIT_ANGLES, root, [0; 3]);
+                c.node_init(HIT_LOOK, Class::LookAng, HIT_ANGLES);
+                c.set_u32(HIT_LOOK + 0x2c, HIT_PLACE);
+                c.set_u32(HIT_LOOK + 0x30, FIST_PLACE);
+                c.set_ints(HIT_LOOK + 0x34, [0xffff_c000, 0, 0, 0]);
+                c.set_vec(HIT_LOOK + 0x40, [1.0, 1.0, 1.0, 0.0]);
+                c.foe_part(HIT, HIT_PLACE, HIT_ANGLES, 0.05, 1);
+                c.all_hits_land();
+                c.set_u32(d + COUNT, 0);
+                0x15
+            }
+            0x15 if c.attacker_done() => {
+                c.set_u32(d + STATE, 0x1e);
+                continue;
+            }
+            0x1e => {
+                c.unlink(TRAIL);
+                if c.u32(TRAIL_PART + PART_FLAGS) & PART_OVER == 0 {
+                    c.part_free(TRAIL_PART);
+                }
+                c.unlink(FLYING);
+                driven_alpha(c, FLYING, 1.0);
+                c.attacker_ends_motion();
+                c.set_u32(d + STATE, 0x1f);
+                c.set_u32(d + COUNT, 0);
+                continue;
+            }
+            0x1f => {
+                // The fist comes back out of the arm: from 0.05 off, 0.005 a frame, its turn slowing.
+                c.vec_init(BACK, Class::Vec, root, [0.05, 0.0, 0.012, 1.0]);
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.elements_again(handle);
+                }
+                over_mat_init(c, FLYING, [BACK, SPIN], handle, [FIST, FIST_PART]);
+                c.set_u8(FLYING + mat::ORDER, 1);
+                c.set_u32(FLYING + over::OWN_SPACE, 1);
+                c.set_u32(SPIN + 0x1c, 0xaaab);
+                c.set_u32(SPIN + 0x2c, 0xccc);
+                c.set_u32(SPIN + 0x38, 0xffff_ff4a);
+                c.set_u32(d + COUNT, 0);
+                0x20
+            }
+            0x20 => {
+                let off = c.f32(BACK + node::VALUE);
+                if 0.0 < off {
+                    c.set_f32(BACK + node::VALUE, off - 0.005);
+                    state
+                } else {
+                    c.fixed_mat_init(LEFT_FROM, ARM);
+                    c.vec_init(STEAM_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 5.0]);
+                    c.std_mat_init(STEAM, root, LEFT_FROM, f.parts_place, f.parts_angles, STEAM_SCALE);
+                    c.part_end(LEAVES_PART);
+                    c.part_in(LEAVES_PART, STEAM, 4);
+                    c.unlink(FLYING);
+                    driven_alpha(c, FLYING, 1.0);
+                    sound(c, BACK_SOUND, STEAM, 1);
+                    c.set_u32(d + STATE, OVER);
+                    continue;
+                }
+            }
+            OVER if 0x3b < count => {
+                c.item_remove(task);
+                state
+            }
+            _ => state,
+        };
+        c.set_u32(d + STATE, next);
+        break;
+    }
+    let count = c.u32(d + COUNT).wrapping_add(1);
+    c.set_u32(d + COUNT, count);
 }
 
 /// 0272's job (10006960).
@@ -968,7 +1321,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [179, 202, 207, 272, 330] {
+        for magic in [179, 186, 202, 207, 272, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

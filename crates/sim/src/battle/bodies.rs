@@ -53,6 +53,8 @@ pub struct Body {
     pub surface: Option<crate::ppp::Surface>,
     /// The parts' alphas Ch_ModelSetAlpha set (the part table's +0x14), by part; none: as the model left it.
     pub part_alpha: Vec<Option<f32>>,
+    /// The elements an effect drives in the next batch, with their matrices in the model (0x24).
+    pub driven: Vec<(usize, crate::chr::elements::Mat)>,
     /// The parts Ch_ModelSetHide hid (the part table's +0x18 bit 0), by part.
     pub part_hidden: Vec<bool>,
     /// Its cloth (none: its model has none) and what the last frame of it gave the draw.
@@ -496,6 +498,7 @@ pub fn register_weapon(
             bone_params: Vec::new(),
             surface: None,
             part_alpha: Vec::new(),
+            driven: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
@@ -800,6 +803,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         bone_params: Vec::new(),
         surface: None,
         part_alpha: Vec::new(),
+        driven: Vec::new(),
         part_hidden: Vec::new(),
         cloth: None,
         cloth_draw: None,
@@ -850,6 +854,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             bone_params: Vec::new(),
             surface: None,
             part_alpha: Vec::new(),
+            driven: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
@@ -1844,6 +1849,7 @@ mod texture_animation_tests {
             bone_params: Vec::new(),
             surface: None,
             part_alpha: Vec::new(),
+            driven: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,
             cloth_draw: None,
