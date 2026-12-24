@@ -1,7 +1,8 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
 //! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
 //! lchb0800: one part, restarted and tinted), 0292 and 0293 (Mushroom Rock Road, kino0200: one part each);
-//! 0368, 0497, 0498 and 0617 (genk0900, bvyt0000, bvyt1300, dome0600: parts, and 0497's lights);
+//! 0368, 0497, 0498, 0523 and 0617 (genk0900, bvyt0000, bvyt1300, bika0400, dome0600: parts, and 0497's and 0523's
+//! lights);
 //! bjyt0200's (370, 371, 376) are in [`super::event_effects_bjyt`].
 //! Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
@@ -76,6 +77,11 @@ pub enum Update {
     Always,
     /// Whether the part goes on (0490's 10001070, 0375's 10001870).
     UntilDone,
+    /// Whether the part goes on, placed each update at its element of the body of [`FLAMES_ON`], drawn through the
+    /// screen matrix (0523's 10001150).
+    OnElement,
+    /// As [`Update::Restart`], drawn through the screen matrix, its light set first on every update (0523's 10001380).
+    Burning,
     /// Whether the part goes on; its draw matrix goes through the screen matrix (0368's 10001070).
     UntilDoneThroughScreen,
     /// Whether the part goes on and the event bit is clear (0375's 100010a0).
@@ -739,6 +745,62 @@ const LAYOUT_617: BitPartsLayout = BitPartsLayout {
             at: None,
             update: Update::Restart,
         },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0523's flame `k` (10001000, 10001150): record 0 on the body of actor 0x14, at an element of the file's table.
+const fn flame(k: u32) -> PartDef {
+    PartDef {
+        start: 0x1000_1000,
+        block: FLAMES + k * 0x80,
+        record: 0,
+        place: [0.0, 0.0, 0.0, 1.0],
+        angles: [0, 0, 0, 1],
+        scale: [f32::from_bits(0x3c58_383b), f32::from_bits(0x3c58_383b), f32::from_bits(0x3c58_383b), 1.0],
+        at: None,
+        update: Update::OnElement,
+    }
+}
+
+/// 0523 (bika0400: Home burns): from frame 0x14 a fire of a random size that lights actor 0x15, started again when it is
+/// done, and from there on every fifth frame a flame on actor 0x14; the end on bit 1.
+const LAYOUT_523: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1002_6320, 12)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x1000_1240,
+            block: 0x1002_6e30,
+            record: 1,
+            place: [
+                f32::from_bits(0x419f_32d4),
+                f32::from_bits(0xc143_32df),
+                f32::from_bits(0x4245_9968),
+                1.0,
+            ],
+            angles: [0, 0, 0, 1],
+            scale: [0.0, 0.0, 0.0, 1.0],
+            at: None,
+            update: Update::Burning,
+        },
+        flame(0),
+        flame(1),
+        flame(2),
+        flame(3),
+        flame(4),
+        flame(5),
+        flame(6),
+        flame(7),
+        flame(8),
+        flame(9),
+        flame(10),
     ],
     pool: None,
     end_oef2: false,
@@ -1505,6 +1567,15 @@ const EMBERS_PER_BODY: usize = 10;
 /// The diagonal of the matrix the parts' body matrix is scaled by (10001410).
 const BODY_SCALE: f32 = 100.0;
 
+/// 0523's flames: the first one's block, the body they are on, the table of their elements; the body its fire lights, the
+/// fire's size (a double) and the table of its light's reach by the schedule's frame.
+const FLAMES: u32 = 0x1002_6ec0;
+const FLAMES_ON: i32 = 0x14;
+const FLAME_ELEMENTS: u32 = 0x1002_68e8;
+const FIRE_LIGHTS: i32 = 0x15;
+const FIRE_SIZE: u32 = 0x1000_3250;
+const FIRE_REACH: u32 = 0x1002_6920;
+
 /// 0497's lights: whose body they light, how many, where.
 const LIT_ACTOR: i32 = 7;
 const LIGHTS: i32 = 3;
@@ -1528,6 +1599,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         375 => Some(&LAYOUT_375),
         561 => Some(&LAYOUT_561),
         368 => Some(&LAYOUT_368),
+        523 => Some(&LAYOUT_523),
         497 => Some(&LAYOUT_497),
         498 => Some(&LAYOUT_498),
         617 => Some(&LAYOUT_617),
@@ -1702,6 +1774,10 @@ impl Effect {
             Some(PoolKind::Embers) => {
                 b.bodies = EMBER_ACTORS.iter().map(|&a| h.bodies.actor_body(a)).collect()
             }
+            None if b.layout.parts.iter().any(|d| d.update == Update::Burning) => {
+                b.body = h.bodies.actor_body(FLAMES_ON);
+                b.bodies = vec![h.bodies.actor_body(FIRE_LIGHTS)];
+            }
             None => {
                 if let Some(actor) = b.layout.parts.iter().find_map(|d| match d.update {
                     Update::UntilDoneAtActorPoint(a) => Some(a),
@@ -1804,6 +1880,10 @@ impl Effect {
     /// An entry's end function: a part freed (505's 10001350 / 10001550, 0490's 10001100); the sparks have none.
     fn job_end(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
         if let Job::Part(p) = job {
+            if b.layout.parts[p].update == Update::Burning {
+                // 100014e0.
+                self.field_asks.push(FieldAsk::LightDispose);
+            }
             let k = b.slot(p);
             let mut part = b.parts[k];
             self.run_part(h, false, &mut part, |r, part| part.free(r));
@@ -1812,6 +1892,26 @@ impl Effect {
             // 0497's 10001150.
             self.light_body(b, 0);
             self.field_asks.push(FieldAsk::LightDispose);
+        }
+    }
+
+    /// Where the element of the flame with this block is.
+    fn flame_place(&self, b: &BitParts, block: u32, h: &Host) -> Option<[f32; 3]> {
+        let element = self.space.u32(FLAME_ELEMENTS + ((block - FLAMES) >> 7) * 4) as i32;
+        let m = b.body.and_then(|w| h.bodies.body_element_matrix(w, element));
+        if m.is_none() {
+            log::error!("GAP: effect {}: actor {FLAMES_ON:#x} has no body for its flames", self.magic);
+        }
+        m.map(|m| [m[12], m[13], m[14]])
+    }
+
+    /// 0523's fire's light, on the body it lights.
+    fn fire_light(&mut self, b: &BitParts, radius: f32, rgb: [i32; 3]) {
+        let place = [0x419f_32d4, 0xc143_32df, 0x4245_9968].map(f32::from_bits);
+        self.field_asks.push(FieldAsk::LightDefine { index: 0, place, radius, rgb, light: 0 });
+        match b.bodies.first().copied().flatten() {
+            Some(worker) => self.field_asks.push(FieldAsk::BodyLights { worker, slots: 1 }),
+            None => log::error!("GAP: effect {}: actor {FIRE_LIGHTS:#x} has no body to light", self.magic),
         }
     }
 
@@ -1879,6 +1979,25 @@ impl Effect {
                     };
                     part.place[0..4].copy_from_slice(&point);
                     part.place[1] -= f32::from_bits(0x3dcc_cccd);
+                }
+                if def.update == Update::OnElement {
+                    if let Some(at) = self.flame_place(b, def.block, h) {
+                        part.place[0..3].copy_from_slice(&at);
+                    }
+                    // (It also draws eleven random points it never uses.)
+                    for _ in 0..33 {
+                        h.master_random();
+                    }
+                }
+                if def.update == Update::Burning {
+                    let unit = (h.master_random() & 0x7fff) as f32 / 32767.0;
+                    let bits =
+                        u64::from(self.space.u32(FIRE_SIZE + 4)) << 32 | u64::from(self.space.u32(FIRE_SIZE));
+                    let size = f64::from_bits(bits);
+                    let scale = (f64::from((unit - 0.5) * 2.0) * size + size) as f32;
+                    part.place[8..11].copy_from_slice(&[scale; 3]);
+                    self.field_asks.push(FieldAsk::LightAllocate(1));
+                    self.fire_light(b, 1000.0, [0xff, 0, 0]);
                 }
                 if def.update == Update::UntilDoneRandomScale {
                     let unit = (h.master_random() & 0x7fff) as f32 / 32767.0;
@@ -1963,6 +2082,15 @@ impl Effect {
         if let Update::RestartTinted(colour) = def.update {
             part.colour = colour;
         }
+        if def.update == Update::OnElement
+            && let Some(at) = self.flame_place(b, def.block, h)
+        {
+            part.place[0..3].copy_from_slice(&at);
+        }
+        if def.update == Update::Burning {
+            let reach = self.space.f32(FIRE_REACH.wrapping_add(b.schedules[0].frame.wrapping_mul(4)));
+            self.fire_light(b, (reach * 0.1) as i32 as f32, [200, 0x80, 0x80]);
+        }
         let frame = place_frame(&part.place);
         self.world = h.view;
         if let Update::OnBodyRoot(actor) = def.update {
@@ -1977,22 +2105,25 @@ impl Effect {
         } else {
             self.frame = frame;
             self.camera = mul(&self.world, &self.frame);
-            self.view = if def.update == Update::UntilDoneThroughScreen {
-                mul(&h.screen, &self.camera)
-            } else {
-                self.camera
-            };
+            self.view =
+                if matches!(def.update, Update::UntilDoneThroughScreen | Update::OnElement | Update::Burning)
+                {
+                    mul(&h.screen, &self.camera)
+                } else {
+                    self.camera
+                };
         }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
             Update::Always | Update::Bjyt(_) => true,
             Update::UntilDone
             | Update::UntilDoneThroughScreen
+            | Update::OnElement
             | Update::OnBodyRoot(_)
             | Update::UntilDoneAtActorPoint(_)
             | Update::UntilDoneRandomScale => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
-            Update::Restart | Update::RestartTinted(_) | Update::Drifting => {
+            Update::Restart | Update::RestartTinted(_) | Update::Drifting | Update::Burning => {
                 if done {
                     self.run_part(h, false, &mut part, |r, part| part.free(r));
                     let place = part.place;
@@ -2347,6 +2478,7 @@ mod tests {
             (497, vec![(0xb9, 0x1e, Some(Job::Pool)), part(0xba, 0)]),
             (498, vec![part(0x3c, 0), part(0x3c, 1)]),
             (617, vec![part(0, 0), part(0x61, 1), part(0xc3, 2)]),
+            (523, (0..12).map(|k| part(if k == 0 { 0x14 } else { 0xf + 5 * k as u32 }, k)).collect()),
         ] {
             let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else {
                 return;

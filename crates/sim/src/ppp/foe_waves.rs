@@ -1,6 +1,7 @@
 //! Foes' attacks on the toolkit's frame that reach their targets one by one or all at once: magic_0174 (a breath from the
 //! attacker's mouth that sweeps the field with its head), magic_0299 (a wave that is at each target later the farther it
-//! stands) and magic_0475 (one great part over the field). Decompiles: work/decomp/magic0174, magic0299, magic0475.
+//! stands) and magic_0475 (one great part over the field); and the event effect 0197 (ssbt0200: Sinspawn Genais comes out).
+//! Decompiles: work/decomp/magic0174, magic0299, magic0475, magic0197.
 
 use super::battle_magic::{Callback, Job, Light, Toolkit, element_frame};
 use super::driver::{Effect, Host};
@@ -50,6 +51,10 @@ pub struct Reached {
     distance: f32,
     left: Option<i32>,
 }
+
+/// 0197: its part's size, and the frame of it the body shows on.
+const ARRIVAL_SCALE: u32 = 0x1000_41e0;
+const SHOWS_ON: i32 = 0x96;
 
 fn flat(d: [f32; 3]) -> f32 {
     f64::from(d[2] * d[2] + d[0] * d[0]).sqrt() as f32
@@ -255,6 +260,22 @@ impl Effect {
         t.frame.tasks.add(0, Job::PlainEnd);
     }
 
+    /// 0197's 10001370: the event actor's body is hidden, part record 0 half a unit over its place, turned against its
+    /// facing; on the part's 150th frame the body shows.
+    pub(super) fn arrival_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        od.motions.done = true;
+        let handle = t.frame.targets.attacker_handle;
+        let i = self.file_part(&mut t.frame, h, 0, ARRIVAL_SCALE, 0, Some((SHOWS_ON, Callback::ShowBody)));
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let at = api.chr_position(handle);
+        let p = &mut t.frame.parts[i];
+        p.offset = [at[0], at[1] - 0.5, at[2], 1.0];
+        p.turn[1] = turned(api.chr_facing(handle));
+        api.hide_effect(handle, true);
+        t.frame.tasks.add(0, Job::PlainEnd);
+    }
+
     /// 0475's 100013e0: part record 0 at the field's middle, 70 before it, turned against the attacker's facing, with every
     /// target's hits on its frame 0x82; the light down to a half over 30 frames and, from the 220th, up again; in one
     /// event's battle the camera steps back for it.
@@ -324,6 +345,7 @@ mod tests {
             (174, 3, vec![(BREATH_SCALE, 0.04), (STIR_SCALE, 0.09), (REACHED_SCALE, 0.1)], BREATH_MOTIONS),
             (299, 2, vec![(WAVE_SCALE, 0.75), (WAVE_HIT_SCALE, 0.2), (WAVE_PACE, 0.8)], WAVE_MOTIONS),
             (475, 1, vec![(VAST_SCALE, 0.35)], VAST_MOTIONS),
+            (197, 1, vec![(ARRIVAL_SCALE, 0.04)], 0),
         ] {
             let file = vfs.read(&format!("FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
@@ -334,7 +356,7 @@ mod tests {
             for (at, scale) in scales {
                 assert_eq!(e.space.f32(at), scale, "{magic}: {at:#x}");
             }
-            assert!((0xb0..0xd0).contains(&e.space.u32(list)), "{magic}: the first motion");
+            assert!(list == 0 || (0xb0..0xd0).contains(&e.space.u32(list)), "{magic}: the first motion");
         }
     }
 }

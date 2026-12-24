@@ -353,6 +353,9 @@ impl EffectApi for BattleEngine<'_> {
     fn special_camera_pause(&mut self, v: u8) {
         crate::battle::camera::special_camera_pause(self.b, v);
     }
+    fn camera_active(&self, record: u32) -> u32 {
+        self.cam_ref().active_handle(record)
+    }
     fn camera_move_time(&mut self, handle: u32, side: u32, by_angles: u8, profile: [i16; 4]) {
         self.cam().set_move_time(handle, side, by_angles, profile);
     }

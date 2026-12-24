@@ -132,6 +132,8 @@ pub enum Overdrive {
     Sweep,
     Wave,
     Vast,
+    /// 0197 (there too): an event effect.
+    Arrival,
     /// 0072 ([`super::foe_spray`]).
     Spray,
     Reach,
@@ -884,6 +886,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
+        ),
+        197 => (
+            OverdriveLayout { kind: Overdrive::Arrival, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_59a0, table: 0x1000_5068, work: 0x1007_e3f0, work_size: 0x4_0000 },
         ),
         249 => (
             OverdriveLayout { kind: Overdrive::KilikaAfter, script: 0, dim_scale: 0, actor: Some(0x14) },
@@ -2271,6 +2289,7 @@ impl Effect {
             Overdrive::Leap => Some(Effect::leap_set_up as _),
             Overdrive::Loom => Some(Effect::loom_set_up as _),
             Overdrive::Spray => Some(Effect::spray_set_up as _),
+            Overdrive::Arrival => Some(Effect::arrival_set_up as _),
             Overdrive::Sweep => Some(Effect::sweep_set_up as _),
             Overdrive::Wave => Some(Effect::wave_set_up as _),
             Overdrive::Vast => Some(Effect::vast_set_up as _),
@@ -2574,6 +2593,7 @@ impl Effect {
             | Overdrive::Leap
             | Overdrive::Loom
             | Overdrive::Spray
+            | Overdrive::Arrival
             | Overdrive::Sweep
             | Overdrive::Wave
             | Overdrive::Vast

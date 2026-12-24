@@ -502,6 +502,8 @@ pub enum Callback {
     /// 0174's breath and what it stirs, with the attacker's head.
     Breath,
     BreathStir,
+    /// 0197's 10001500: the body it hid shows again.
+    ShowBody,
     /// 0072's part at the attacker's mouth.
     Mouth,
     /// Hellfire's ([`super::hellfire`]).
@@ -1500,6 +1502,7 @@ impl Effect {
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
             Callback::Mouth => self.mouth_place(f, h, i),
+            Callback::ShowBody => api.hide_effect(f.targets.attacker_handle, false),
             Callback::Breath => self.breath_place(f, h, i),
             Callback::BreathStir => self.stir_place(f, h, i),
             Callback::PadShake(n) => {
