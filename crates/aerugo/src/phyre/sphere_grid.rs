@@ -9,6 +9,7 @@
 //! The meshes' World flips x and y, as the 2D layer's.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aerugo_formats::dxbc::ResourceKind;
 use aerugo_gfx::game::{
@@ -17,7 +18,7 @@ use aerugo_gfx::game::{
 };
 use aerugo_gfx::{Renderer, TextureHandle};
 use aerugo_sim::main_menu::sphere_grid::GridView;
-use aerugo_sim::main_menu::sphere_grid::hd::{Mesh, OBJECTS};
+use aerugo_sim::main_menu::sphere_grid::hd::{Mesh, OBJECTS, Vertex};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec3, Vec4};
 
@@ -49,6 +50,121 @@ fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
 
 fn floats(v: impl IntoIterator<Item = f32>) -> Vec<u8> {
     v.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+/// A sub-mesh as the shaders read it, in blocks, and the buffers it was made of.
+#[derive(Debug)]
+struct Encoded {
+    of: Arc<Vec<Mesh>>,
+    blocks: Vec<Block>,
+}
+
+/// Some triangles of a sub-mesh and the corners they use: what is made and sent anew when one of them changes.
+#[derive(Debug)]
+struct Block {
+    corners: std::ops::Range<usize>,
+    /// The positions, normals, colours, texture points and indices ([`STREAMS`]).
+    streams: [Vec<u8>; 5],
+    /// The pictures it has been the same for, and its buffers on the card once that is a while.
+    still: u32,
+    kept: Option<[BufferHandle; 5]>,
+}
+
+const STREAMS: [(&str, u32); 5] =
+    [("POSITION", 12), ("NORMAL", 12), ("COLOR", 16), ("TEXCOORD", 8), ("INDEX", 0)];
+/// A block's indices at most (512 quads).
+const BLOCK: usize = 512 * 6;
+/// A block that has not changed for this many pictures is kept on the card (a few a picture).
+const STILL: u32 = 20;
+const KEPT_A_PICTURE: u32 = 4;
+/// Buffers no longer drawn are let go this many at a time (the card has to be idle for it).
+const LET_GO_AT: usize = 320;
+
+impl Block {
+    fn corner_streams(v: &[Vertex]) -> [Vec<u8>; 4] {
+        fn bytes<const N: usize, const B: usize>(v: &[Vertex], f: impl Fn(&Vertex) -> [f32; N]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(v.len() * B);
+            for v in v {
+                let mut b = [0u8; B];
+                for (b, x) in b.chunks_exact_mut(4).zip(f(v)) {
+                    b.copy_from_slice(&x.to_le_bytes());
+                }
+                out.extend_from_slice(&b);
+            }
+            out
+        }
+        [
+            bytes::<3, 12>(v, |v| v.pos),
+            bytes::<3, 12>(v, |_| [0.0, 0.0, 1.0]),
+            bytes::<4, 16>(v, |v| v.color),
+            bytes::<2, 8>(v, |v| v.uv),
+        ]
+    }
+}
+
+impl Encoded {
+    fn new(of: &Arc<Vec<Mesh>>, sub: usize) -> Encoded {
+        let m = &of[sub];
+        let blocks = m
+            .indices
+            .chunks(BLOCK)
+            .filter_map(|part| {
+                let first = usize::from(*part.iter().min()?);
+                let end = usize::from(*part.iter().max()?) + 1;
+                let [p, n, c, t] = Block::corner_streams(m.verts.get(first..end)?);
+                let indices = part.iter().flat_map(|&i| (i - first as u16).to_le_bytes()).collect();
+                Some(Block { corners: first..end, streams: [p, n, c, t, indices], still: 0, kept: None })
+            })
+            .collect();
+        Encoded { of: of.clone(), blocks }
+    }
+
+    /// The sub-mesh as it is now: the blocks with a changed corner made anew; `done_with` takes what the card kept of
+    /// them.
+    fn follow(&mut self, now: &Arc<Vec<Mesh>>, sub: usize, done_with: &mut Vec<BufferHandle>) {
+        if !Arc::ptr_eq(&self.of, now) {
+            let (old, new) = (self.of.get(sub), &now[sub]);
+            let old = old.filter(|o| o.verts.len() == new.verts.len() && o.indices == new.indices);
+            let Some(old) = old else {
+                let gone = std::mem::replace(self, Encoded::new(now, sub));
+                done_with.extend(gone.blocks.into_iter().filter_map(|b| b.kept).flatten());
+                return;
+            };
+            for b in &mut self.blocks {
+                let r = b.corners.clone();
+                if old.verts[r.clone()] != new.verts[r.clone()] {
+                    let [p, n, c, t] = Block::corner_streams(&new.verts[r]);
+                    [b.streams[0], b.streams[1], b.streams[2], b.streams[3]] = [p, n, c, t];
+                    b.still = 0;
+                    done_with.extend(b.kept.take().into_iter().flatten());
+                }
+            }
+            self.of = now.clone();
+        }
+        for b in &mut self.blocks {
+            b.still = b.still.saturating_add(1);
+        }
+    }
+
+    /// The blocks that have been still for a while onto the card.
+    fn keep(&mut self, renderer: &mut Renderer, left: &mut u32, done_with: &mut Vec<BufferHandle>) {
+        for b in self.blocks.iter_mut().filter(|b| b.kept.is_none() && b.still >= STILL) {
+            if *left == 0 {
+                return;
+            }
+            *left -= 1;
+            let made: Vec<_> =
+                (0..5).map_while(|k| renderer.create_buffer(&b.streams[k], k == 4).ok()).collect();
+            match <[BufferHandle; 5]>::try_from(made) {
+                Ok(kept) => b.kept = Some(kept),
+                // (No room on the card: sent with each picture as before.)
+                Err(made) => {
+                    done_with.extend(made);
+                    b.still = 0;
+                }
+            }
+        }
+    }
 }
 
 /// 451c30: the camera's world matrix from its eye, target and up.
@@ -90,6 +206,10 @@ pub struct GridRenderer {
     targets: Option<Targets>,
     /// The grid's particle effects' renderer (dna.pdt's draws).
     vfx: super::vfx::VfxRenderer,
+    /// Each kind's sub-meshes as last sent.
+    encoded: HashMap<(u8, usize), Encoded>,
+    /// Buffers on the card that are not drawn any more.
+    done_with: Vec<BufferHandle>,
     /// What the effects could not draw, said once.
     effects_missing: Vec<String>,
 }
@@ -102,6 +222,27 @@ pub struct EffectCamera<'a> {
 }
 
 impl GridRenderer {
+    /// What it holds on the card let go (the scene it was opened in closes).
+    pub fn clear(&mut self, renderer: &mut Renderer) {
+        let kept = self
+            .encoded
+            .drain()
+            .flat_map(|(_, e)| e.blocks)
+            .filter_map(|b| b.kept)
+            .flatten()
+            .chain(self.done_with.drain(..));
+        kept.for_each(|b| renderer.destroy_buffer(b));
+        if let Some(t) = self.targets.take() {
+            for h in [t.color, t.depth, t.resolved, t.frame_copy] {
+                renderer.destroy_target(h);
+            }
+        }
+        for t in self.textures.drain().filter_map(|(_, t)| t) {
+            renderer.destroy_texture(t);
+        }
+        self.vfx.clear(renderer);
+    }
+
     fn targets(&mut self, renderer: &mut Renderer, size: (u32, u32), samples: u32) -> Option<Targets> {
         let key = (size.0.max(1), size.1.max(1), samples);
         if let Some(t) = self.targets
@@ -279,6 +420,10 @@ impl GridRenderer {
         } else {
             frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
         }
+        if self.done_with.len() >= LET_GO_AT {
+            self.done_with.drain(..).for_each(|b| renderer.destroy_buffer(b));
+        }
+        let mut keeps = KEPT_A_PICTURE;
         for (i, &(kind, effect)) in OBJECTS.iter().enumerate().filter(|(i, _)| objects.contains(i)) {
             if i == 10 {
                 // The effects (pppPartLoop's draws) into the grid's targets, after its 3D objects; then, when
@@ -326,7 +471,14 @@ impl GridRenderer {
                 self.copy_out(vfs, renderer, programs, shown, TargetRef::Output, size, frame);
             }
             let matrices = if i < 10 { (world, view, projection) } else { flat };
-            for mesh in g.hd.kinds[usize::from(kind)].iter().filter(|m| !m.indices.is_empty()) {
+            let meshes = &g.hd.kinds[usize::from(kind)];
+            for (sub, mesh) in meshes.iter().enumerate().filter(|(_, m)| !m.indices.is_empty()) {
+                let at = (kind, sub);
+                let encoded = self.encoded.entry(at).or_insert_with(|| Encoded::new(meshes, sub));
+                encoded.follow(meshes, sub, &mut self.done_with);
+                encoded.keep(renderer, &mut keeps, &mut self.done_with);
+                // (Where each block's streams are in the frame's data: both passes read them.)
+                let mut sent = HashMap::new();
                 for pass in ["Opaque", "Transparent"] {
                     let cluster = format!("{SHADERS}/{effect}.fx.phyre");
                     // (An effect without the pass is not drawn in it: the menu and ability-map shaders have one.)
@@ -334,9 +486,9 @@ impl GridRenderer {
                         continue;
                     }
                     let key = ProgramKey { cluster, pass: pass.into(), shader: 0, index: 0 };
-                    if let Some(d) = self.one(vfs, renderer, programs, &key, mesh, matrices, size, frame) {
-                        frame.ops.push(GameOp::Draw(Box::new(d)));
-                    }
+                    let draws =
+                        self.one(vfs, renderer, programs, &key, mesh, (at, &mut sent), matrices, size, frame);
+                    frame.ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                 }
             }
         }
@@ -395,38 +547,20 @@ impl GridRenderer {
         programs: &mut Programs,
         key: &ProgramKey,
         mesh: &Mesh,
+        (at, sent): ((u8, usize), &mut HashMap<(usize, usize), u64>),
         (world, view, projection): (Mat4, Mat4, Mat4),
         size: (u32, u32),
         frame: &mut GameFrame,
-    ) -> Option<GameDraw> {
-        let p = programs.get(vfs, renderer, key)?;
+    ) -> Vec<GameDraw> {
+        let Some(p) = programs.get(vfs, renderer, key) else { return Vec::new() };
         let texture = match &mesh.texture {
-            Some(path) => Some(self.texture(vfs, renderer, path)?),
+            Some(path) => match self.texture(vfs, renderer, path) {
+                Some(t) => Some(t),
+                None => return Vec::new(),
+            },
             None => None,
         };
-        let mut vertex_buffers = Vec::new();
-        let v = &mesh.verts;
-        for e in &p.inputs {
-            if vertex_buffers.iter().any(|b: &VertexBinding| b.slot == e.slot) {
-                continue;
-            }
-            let (data, stride) = match e.semantic.to_ascii_uppercase().as_str() {
-                "POSITION" => (floats(v.iter().flat_map(|v| v.pos)), 12),
-                "NORMAL" => (floats(v.iter().flat_map(|_| [0.0, 0.0, 1.0])), 12),
-                "COLOR" => (floats(v.iter().flat_map(|v| v.color)), 16),
-                "TEXCOORD" => (floats(v.iter().flat_map(|v| v.uv)), 8),
-                _ => continue,
-            };
-            let offset = push_aligned(&mut frame.transient, &data);
-            vertex_buffers.push(VertexBinding {
-                slot: e.slot,
-                buffer: BufferHandle::TRANSIENT,
-                offset,
-                stride,
-            });
-        }
-        let indices: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        let index_at = push_aligned(&mut frame.transient, &indices);
+        let Some(encoded) = self.encoded.get(&at) else { return Vec::new() };
         let world_view = view * world;
         let wvp = projection * world_view;
         let value = |name: &str| match name {
@@ -448,29 +582,55 @@ impl GridRenderer {
             }
             for r in &shader.resources {
                 match r.kind {
-                    ResourceKind::Texture => images.push((stage, r.bind_point, ImageRef::Texture(texture?))),
+                    ResourceKind::Texture => match texture {
+                        Some(t) => images.push((stage, r.bind_point, ImageRef::Texture(t))),
+                        None => return Vec::new(),
+                    },
                     ResourceKind::Sampler => samplers.push((stage, r.bind_point, sampler())),
                     _ => {}
                 }
             }
         }
-        Some(GameDraw {
-            program: p.handle,
-            state: render_state(&p.state),
-            topology: 4,
-            vertex_buffers,
-            index: Some(IndexBinding { buffer: BufferHandle::TRANSIENT, offset: index_at, wide: false }),
-            count: mesh.indices.len() as u32,
-            first: 0,
-            base_vertex: 0,
-            instances: 1,
-            constants,
-            images,
-            samplers,
-            viewport: [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0],
-            blend_factor: [1.0; 4],
-            sample_mask: u32::MAX,
-            stencil_ref: p.state.stencil_ref,
-        })
+        // (The blocks one after another: the sub-mesh's own order.)
+        let mut draws = Vec::with_capacity(encoded.blocks.len());
+        for (n, block) in encoded.blocks.iter().enumerate() {
+            let mut send = |k: usize| match block.kept {
+                Some(kept) => (kept[k], 0),
+                None => {
+                    let send = || push_aligned(&mut frame.transient, &block.streams[k]);
+                    (BufferHandle::TRANSIENT, *sent.entry((n, k)).or_insert_with(send))
+                }
+            };
+            let mut vertex_buffers = Vec::new();
+            for e in &p.inputs {
+                if vertex_buffers.iter().any(|b: &VertexBinding| b.slot == e.slot) {
+                    continue;
+                }
+                let semantic = e.semantic.to_ascii_uppercase();
+                let Some(k) = STREAMS[..4].iter().position(|&(n, _)| n == semantic) else { continue };
+                let (buffer, offset) = send(k);
+                vertex_buffers.push(VertexBinding { slot: e.slot, buffer, offset, stride: STREAMS[k].1 });
+            }
+            let (buffer, offset) = send(4);
+            draws.push(GameDraw {
+                program: p.handle,
+                state: render_state(&p.state),
+                topology: 4,
+                vertex_buffers,
+                index: Some(IndexBinding { buffer, offset, wide: false }),
+                count: (block.streams[4].len() / 2) as u32,
+                first: 0,
+                base_vertex: 0,
+                instances: 1,
+                constants: constants.clone(),
+                images: images.clone(),
+                samplers: samplers.clone(),
+                viewport: [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0],
+                blend_factor: [1.0; 4],
+                sample_mask: u32::MAX,
+                stencil_ref: p.state.stencil_ref,
+            });
+        }
+        draws
     }
 }

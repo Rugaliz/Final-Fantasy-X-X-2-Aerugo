@@ -75,6 +75,10 @@ fn image_of(e: &Element) -> Option<Image> {
     }
 }
 
+/// The most the map turns (radians), and an unexplored square moves (HD units), in a step.
+const MAP_TURN: f32 = 0.5;
+const MAP_STEP: f32 = 8.0;
+
 /// The guide map's grid, markers (list 2) and doors (list 0) into the 2D layer.
 pub fn onto(canvas: &mut Canvas, shown: &Shown) {
     for e in shown.elements.iter().filter(|e| e.kind != WIDE_KIND) {
@@ -84,6 +88,30 @@ pub fn onto(canvas: &mut Canvas, shown: &Shown) {
             canvas.guide_quad(e.corners, image_of(e), shown.corner);
         }
     }
+}
+
+/// The map `t` of the way from where it was a step ago, for its model and its unexplored ground (its lines and markers go
+/// with the 2D layer's own way between the steps).
+pub fn between(prev: &Shown, now: &Shown, t: f32) -> Shown {
+    let mut out = now.clone();
+    if prev.event != now.event || prev.corner != now.corner {
+        return out;
+    }
+    let mat = Mat4::from_cols_array;
+    if let (Some(a), Some(b)) = (&prev.model, &mut out.model) {
+        b.view = crate::blend::matrix(&mat(&a.view), &mat(&b.view), t, MAP_TURN).to_cols_array();
+        b.world = crate::blend::matrix(&mat(&a.world), &mat(&b.world), t, MAP_TURN).to_cols_array();
+        b.colour = std::array::from_fn(|k| a.colour[k] + (b.colour[k] - a.colour[k]) * t);
+    }
+    // (The same squares moved; with one more or less explored they are others.)
+    if prev.fog.len() == now.fog.len() {
+        for (a, b) in prev.fog.iter().flatten().zip(out.fog.iter_mut().flatten()) {
+            if (0..2).all(|k| (a[k] - b[k]).abs() < MAP_STEP) {
+                *b = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+            }
+        }
+    }
+    out
 }
 
 /// The scene's lens: the vertical field of view and the frame's shape.

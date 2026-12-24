@@ -957,7 +957,7 @@ impl SphereGrid {
         let t = self.turn;
         let mut hd = self.hd.clone();
         if !self.dots_shown {
-            hd.kinds[7].clear();
+            hd.kinds[7] = Default::default();
         }
         Some(GridView {
             hd,

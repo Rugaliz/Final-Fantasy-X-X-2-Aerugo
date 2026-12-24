@@ -5,6 +5,8 @@
 //! Positions are the HD space of the 2D layer (x · 3.75 − 960, y · 2.5961537 − 540, z 1); colours the game's
 //! integers / 255; v flipped (the images are stored bottom-up).
 
+use std::sync::Arc;
+
 /// The grid's textures (menu/abmap/datNN/tex/d3d11), by the texture set (0 dat00, 2 dat12 the Expert's).
 pub fn texture(name: &str, set: u8) -> String {
     let dir =
@@ -62,10 +64,11 @@ pub const OBJECTS: [(u8, &str); 15] = [
     (PAD_ICONS as u8, "menudefaultshader"),
 ];
 
-/// The buffers, a list of sub-meshes per kind.
+/// The buffers, a list of sub-meshes per kind. A kind nobody writes stays the one a picture already has (shared, not
+/// copied: the whole board is some 77,000 corners).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buffers {
-    pub kinds: Vec<Vec<Mesh>>,
+    pub kinds: Vec<Arc<Vec<Mesh>>>,
 }
 
 impl Buffers {
@@ -106,12 +109,20 @@ impl Buffers {
         kinds[0xd] = vec![mesh(None)];
         kinds[0xe] = vec![mesh(None)];
         kinds[PAD_ICONS] = vec![mesh(None)];
-        Buffers { kinds }
+        Buffers { kinds: kinds.into_iter().map(Arc::new).collect() }
+    }
+
+    /// A kind's sub-meshes to write.
+    pub fn kind_mut(&mut self, kind: usize) -> &mut Vec<Mesh> {
+        Arc::make_mut(&mut self.kinds[kind])
     }
 
     /// 6851d0's clears and the per-frame ones: a kind's sub-meshes emptied.
     pub fn clear(&mut self, kind: usize) {
-        for m in self.kinds[kind].iter_mut() {
+        if self.kinds[kind].iter().all(|m| m.verts.is_empty() && m.indices.is_empty()) {
+            return;
+        }
+        for m in self.kind_mut(kind).iter_mut() {
             m.verts.clear();
             m.indices.clear();
         }
@@ -152,7 +163,7 @@ impl Buffers {
         } else if self.kinds[kind].len() > 1 {
             sub = 0;
         }
-        let Some(m) = self.kinds[kind].get_mut(sub) else { return };
+        let Some(m) = self.kind_mut(kind).get_mut(sub) else { return };
         let base = m.verts.len() as u16;
         for c in &q {
             m.verts.push(Vertex {
@@ -386,7 +397,7 @@ pub fn wave(b: &mut Buffers, lattice: &[[i32; 2]], cells: &[bool], frame: u32) {
 /// a4ac20: each frame the wave's UVs move on (written into the buffer as it is).
 pub fn wave_frame(b: &mut Buffers, frame: u32) {
     let uvs = wave_uvs(frame);
-    for m in b.kinds[10].iter_mut() {
+    for m in b.kind_mut(10).iter_mut() {
         for (i, v) in m.verts.iter_mut().enumerate() {
             let (u, w) = uvs[(i / 4) % 2][i % 4];
             v.uv = [u, 1.0 - w];
@@ -398,7 +409,7 @@ pub fn wave_frame(b: &mut Buffers, frame: u32) {
 pub fn backdrop(b: &mut Buffers, screen: (f32, f32)) {
     b.clear(0);
     let (w, h) = (screen.0 / 0.1, screen.1 / 0.1);
-    let m = &mut b.kinds[0][0];
+    let m = &mut b.kind_mut(0)[0];
     for p in [[-w, -h], [-w, h], [w, h], [w, -h]] {
         m.verts.push(Vertex { pos: [p[0], p[1], 1.0], color: [0.0, 0.0, 0.0, 1.0], uv: [0.0, 0.0] });
     }
@@ -683,7 +694,7 @@ pub const DOTS: usize = 7;
 /// op1_md_draw_eiabm_sphe (the remaster's half): the dot as a quad in its slot of kind 7 (−10000 away when its
 /// alpha is 0); the corners from the model's two vertices scaled for the screen (1920 × 1080 over 512 × 416).
 pub fn dot(b: &mut Buffers, model: &DotModel, slot: usize, d: &Dot) {
-    let m = &mut b.kinds[7][0];
+    let m = &mut b.kind_mut(7)[0];
     if m.verts.len() < (slot + 1) * 4 {
         m.verts.resize((slot + 1) * 4, Vertex { pos: [0.0; 3], color: [0.0; 4], uv: [0.0; 2] });
         while m.indices.len() < (slot + 1) * 6 {
@@ -841,7 +852,7 @@ impl Buffers {
     /// A quad's indices on a sub-mesh's vertex count, the count up by four (`verts` written there, else the
     /// vertices left as they were: here zeros).
     pub fn append_quad(&mut self, kind: usize, sub: usize, verts: Option<[Vertex; 4]>) {
-        let m = &mut self.kinds[kind][sub];
+        let m = &mut self.kind_mut(kind)[sub];
         let base = m.verts.len() as u16;
         m.indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
         m.verts.extend(verts.unwrap_or([Vertex { pos: [0.0; 3], color: [0.0; 4], uv: [0.0; 2] }; 4]));
@@ -849,7 +860,7 @@ impl Buffers {
 
     /// A quad's vertices into slot `slot` of a sub-mesh (its indices as they are).
     pub fn set_quad(&mut self, kind: usize, sub: usize, slot: usize, verts: [Vertex; 4]) {
-        let m = &mut self.kinds[kind][sub];
+        let m = &mut self.kind_mut(kind)[sub];
         match m.verts.get_mut(slot * 4..slot * 4 + 4) {
             Some(v) => v.copy_from_slice(&verts),
             None => log::error!("GAP: the sphere grid's kind {kind} has no quad {slot} to write"),
@@ -948,7 +959,7 @@ pub fn model(b: &mut Buffers, kind: usize, d: &[u8], m: &ModelDraw) {
     let lit = m.lit;
     let mut left = i32::from(total as i16);
     let mut at = groups;
-    let mesh = &mut b.kinds[kind][0];
+    let mesh = &mut b.kind_mut(kind)[0];
     while left > 0 {
         let (Some(&kind_of), Some(count)) = (d.get(at + 1), u16_at(at + 2)) else {
             log::error!("GAP: a sphere grid model's group at {at:#x} did not read");

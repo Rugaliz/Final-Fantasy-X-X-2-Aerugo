@@ -637,6 +637,7 @@ impl FieldView {
             x.close(audio);
         }
         if let Some(mut s) = self.session.take() {
+            s.grid.clear(renderer);
             s.phyre.clear(renderer);
         }
         if let Some(mut p) = self.kept_renderer.take() {
@@ -2956,6 +2957,11 @@ impl FieldView {
                     );
                     // The guide map's frame and model, before the rest of the 2D layer.
                     if let Some(shown) = &layer2d.guide_map {
+                        let before = previous.and_then(|p| p.layer2d.guide_map.as_ref());
+                        let between = before
+                            .filter(|p| alpha < 1.0 && !std::sync::Arc::ptr_eq(p, shown))
+                            .map(|p| crate::phyre::guide_map::between(p, shown, alpha));
+                        let shown = between.as_ref().unwrap_or(shown);
                         let fov_y = own_camera.map_or_else(
                             || field_fov_y(snap.screen_distance, snap.lens_half_height),
                             |c| c.fov_y(),
@@ -3026,7 +3032,7 @@ impl FieldView {
                     if let Some(view) = &self.autosave_prompt {
                         let mut c = aerugo_sim::ui2d::Canvas::in_window(area, px);
                         view.draw(&mut c);
-                        let c = self.glides.show("autosave", c, glide);
+                        // (A film frame by frame, of thousands of small pieces: as it is, not between its frames.)
                         s.ui.draw(
                             vfs,
                             renderer,
@@ -3180,6 +3186,7 @@ impl FieldView {
                             };
                             drawn_windows =
                                 message_windows(&mut windows, layer2d, font, &metrics, lang, time, icons);
+                            let windows = self.glides.show("lesson windows", windows, glide);
                             s.ui.draw(
                                 vfs,
                                 renderer,
