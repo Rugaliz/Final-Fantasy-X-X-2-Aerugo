@@ -1801,13 +1801,7 @@ impl FieldState {
             (self.actors[i].pos, self.actors[i].yaw) = (ch.pos(), ch.f32(crate::chr::FACING));
         }
         // The motion players, then the face players, then the motions' events.
-        let alt = self.alt_clock.then_some(0x100);
-        for i in 0..self.actors.len() {
-            let Some(p) = &mut self.actors[i].player else { continue };
-            if let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut) {
-                p.frame(ch, alt);
-            }
-        }
+        self.play_motions();
         self.chr_elements();
         self.motion_events();
         // AERUGO_MOTION_TRACE: each character's motion player state, in the oracle's log form, every tick.
@@ -1820,6 +1814,18 @@ impl FieldState {
             }
             if !out.is_empty() {
                 eprintln!("MT {}", out.join(" | "));
+            }
+        }
+    }
+
+    /// A frame of every body's motion. A hidden body's motion stands still (Ch_Anim 832e10): one it was given while
+    /// hidden begins, with all its channels, when the body is shown.
+    fn play_motions(&mut self) {
+        let alt = self.alt_clock.then_some(0x100);
+        for i in 0..self.actors.len() {
+            let Some(p) = &mut self.actors[i].player else { continue };
+            if let Some(ch) = self.chrs.get_mut(i).and_then(Option::as_mut).filter(|c| crate::chr::steps(c)) {
+                p.frame(ch, alt);
             }
         }
     }
@@ -2016,7 +2022,10 @@ impl FieldState {
         for w in 0..self.actors.len() {
             events.clear();
             let Some(p) = &self.actors[w].player else { continue };
-            let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) else { continue };
+            let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut).filter(|c| crate::chr::steps(c))
+            else {
+                continue;
+            };
             p.events(ch, &mut events);
             for e in &events {
                 if e.kind == 3 && e.id >> 8 == 4 {
@@ -9673,6 +9682,39 @@ mod tests {
         assert_eq!(hide(0x1089, 0x237, 0x21e8), 1);
         assert_eq!(hide(0x108a, 0x236, 0x21e8), 1);
         assert_eq!(hide(0x108a, 0x237, 0x21e9), 1);
+    }
+
+    /// A motion given to a hidden body waits for it to be shown, and then hands over every channel: the fixed ones
+    /// (most joints' turns) come only in its first frames, and a body without them is a ball.
+    #[test]
+    fn a_hidden_bodys_motion_waits() {
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        let file = vfs.read("ffx_ps2/ffx/master/jppc/chr/pc/c001/mot/resident0.mgrp").unwrap();
+        let mut groups = motion_engine::Groups::default();
+        groups.add((0, 0, 1), aerugo_formats::motion::MotionGroup::parse_all(&file).unwrap());
+        let mut ch = crate::chr::Chr::allocate(1, crate::chr::Block::default());
+        let mut player = motion_engine::Player::new(136);
+        assert_eq!(player.set_motion(&mut ch, &groups, 1, &[], 0x11040), motion_engine::SetMotion::Set);
+        ch.set_u8(0x180, 1);
+        let mut state = FieldState {
+            actors: vec![Actor { model: Some(1), player: Some(player), ..Actor::default() }],
+            chrs: vec![Some(ch)],
+            ..FieldState::default()
+        };
+        for _ in 0..20 {
+            state.play_motions();
+        }
+        assert_eq!(state.chrs[0].as_ref().unwrap().i32(crate::chr::MOTION_CLOCK), 0);
+        state.chrs[0].as_mut().unwrap().set_u8(0x180, 0);
+        state.play_motions();
+        assert!(state.actors[0].player.as_ref().unwrap().dirty.iter().all(|d| *d));
+        // Hidden but kept moving (+0x181): it plays on.
+        state.chrs[0].as_mut().unwrap().set_u8(0x180, 1);
+        state.chrs[0].as_mut().unwrap().set_u8(0x181, 1);
+        state.play_motions();
+        assert!(state.chrs[0].as_ref().unwrap().i32(crate::chr::MOTION_CLOCK) > 0);
     }
 
     /// 015b / 01a7's give (MsFieldItemGet into the results' buffer): what fits goes into the save and clears the

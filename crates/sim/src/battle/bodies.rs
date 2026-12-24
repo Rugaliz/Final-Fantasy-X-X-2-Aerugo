@@ -1659,7 +1659,8 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
     }
     let mut fired = Vec::new();
     for (slot, body) in b.bodies.slots.iter_mut().enumerate() {
-        let Some(body) = body else { continue };
+        // A hidden body stands still: its moving values, its motion and that motion's events wait (832e10, 833498).
+        let Some(body) = body.as_mut().filter(|b| crate::chr::steps(&b.chr)) else { continue };
         step_values(&mut body.chr);
         body.player.frame(&mut body.chr, None);
         let mut events = Vec::new();
