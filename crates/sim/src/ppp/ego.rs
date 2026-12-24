@@ -276,7 +276,13 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         411 | 674 => super::ego_files::fira_fury_file(
             super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
         ),
-        _ => super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
+        _ => {
+            let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
+            match super::ego_foes::task_of(magic) {
+                Some((task, job)) => EgoFile { task, job, ..row },
+                None => row,
+            }
+        }
     };
     let dll = match magic {
         42 => Dll::RisingSummon,
@@ -652,7 +658,7 @@ impl Ctx<'_, '_, '_> {
             return;
         };
         match class {
-            Class::Node | Class::Vec | Class::IVec | Class::Mat | Class::Tgts => {
+            Class::Node | Class::Vec | Class::IVec | Class::Mat | Class::Tgts | Class::Chrs => {
                 self.children_first(w);
             }
             Class::Flash => {
@@ -886,6 +892,7 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             Class::Chr => self.chr_run(w),
+            Class::ChrDraw => super::ego_foes::characters_draw(self, w),
             Class::NdPart => self.part_run(w),
             Class::Se => self.se_run(w),
             Class::BgAmb => self.ambient_run(w),
@@ -1638,8 +1645,11 @@ impl Ctx<'_, '_, '_> {
                 m.reset_bind_effect(h);
             }
             api.set_draw_situation(h, 0);
-            if flags & 1 == 0 {
-                self.gap("0x36c MsGetWeaponHandle (the weapons' draw situation)");
+            for k in 0..if flags & 1 == 0 { 2 } else { 0 } {
+                let weapon = api.weapon_handle(slot, k);
+                if weapon != 0 {
+                    api.set_draw_situation(weapon, 0);
+                }
             }
         }
     }

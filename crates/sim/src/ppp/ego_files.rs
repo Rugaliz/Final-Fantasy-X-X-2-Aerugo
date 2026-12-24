@@ -798,6 +798,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if c.eg.layout.dll == super::ego::Dll::FoeEnd && super::ego_events::job(c, job, task, data) {
         return;
     }
+    if super::ego_foes::job(c, job, task, data) {
+        return;
+    }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {
             m0178::JOB if kimahris(c) => return job_0420(c, task),
@@ -1567,7 +1570,7 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    matches!(magic, 144 | 257 | 262 | 263 | 295 | 333 | 343)
+    super::ego_foes::task_of(magic).is_some() || matches!(magic, 144 | 257 | 262 | 263 | 295 | 333 | 343)
 }
 
 // 0257 (Geosgaeno's Death).
@@ -1701,7 +1704,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// An EgoChrAng (10006c50 in 0262) for `slot`, its values 0.
-    fn chr_ang_init(&mut self, n: u32, parent: u32, slot: u8) {
+    pub(super) fn chr_ang_init(&mut self, n: u32, parent: u32, slot: u8) {
         self.node_init(n, Class::ChrAng, parent);
         self.set_u32(n + 0x2c, 0);
         self.set_u32(n + 0x20, 0);

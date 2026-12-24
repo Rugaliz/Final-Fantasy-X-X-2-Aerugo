@@ -233,7 +233,7 @@ impl Effect {
 }
 
 /// 0x51c (705db0): the inverse of a turn and a place: its rows as columns, the place seen from it.
-fn rigid_inverse(m: &[f32; 16]) -> [f32; 16] {
+pub(super) fn rigid_inverse(m: &[f32; 16]) -> [f32; 16] {
     let x = -(m[13] * m[1] + m[12] * m[0] + m[14] * m[2]);
     let y = -(m[6] * m[14] + m[4] * m[12] + m[5] * m[13]);
     let z = -(m[9] * m[13] + m[8] * m[12] + m[10] * m[14]);
