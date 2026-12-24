@@ -24,6 +24,8 @@ pub const HEIGHT_MODE: u32 = 0x182;
 pub const MODE: u32 = 0x185;
 pub const FLAGS: u32 = 0x194;
 pub const FLAGS2: u32 = 0x198;
+/// The shadow's type (0 none, 1 a character's, 3 a weapon's; 82b820 swaps it).
+pub const SHADOW_TYPE: u32 = 0x183;
 pub const PARENT: u32 = 0x19c;
 pub const PUSH_WEIGHT: u32 = 0x500;
 /// The mode the body moves in (5013 sets it with [`MODE`]; the engine's step reads this one): 0 on the ground, 2 in

@@ -56,6 +56,7 @@ pub mod sins_pull;
 pub mod spare_change;
 mod spiral_cut_water;
 pub mod stone_breath;
+pub mod swallow;
 pub mod textures;
 pub mod throw;
 pub mod thwack;
@@ -387,6 +388,22 @@ impl Default for VuRand {
 }
 
 impl VuRand {
+    /// 0x3c4 (9dbb40): one draw in [0, 1): the seed flipped (its low 23 bits) and handed to the C runtime's srand, then
+    /// stepped as a float in [1, 2) when the generator is on (1.0 when off), less 1.
+    pub fn draw(&mut self, crt: &mut crate::field::face::CrtRand) -> f32 {
+        let s = self.seed ^ 0x7f_ffff;
+        self.seed = s;
+        *crt = crate::field::face::CrtRand(s & 0x7f_ffff);
+        let v = if self.on {
+            let n = ((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1;
+            self.seed = n;
+            f32::from_bits(n)
+        } else {
+            1.0
+        };
+        v + -1.0
+    }
+
     /// 0x650: one unit draw in [0, `p`).
     pub fn unit(&mut self, p: f32) -> f32 {
         let l = if self.on {
@@ -839,20 +856,9 @@ pub enum RenderCall {
 }
 
 impl Run<'_> {
-    /// One vector-unit draw in [0, 1): the seed flipped (its low 23 bits) and handed to the C runtime's
-    /// srand, then stepped as a float in [1, 2) when the generator is on (1.0 when off), less 1.
+    /// One vector-unit draw in [0, 1) ([`VuRand::draw`]).
     pub fn vu_draw(&mut self) -> f32 {
-        let s = self.vu.seed ^ 0x7f_ffff;
-        self.vu.seed = s;
-        *self.crt = crate::field::face::CrtRand(s & 0x7f_ffff);
-        let v = if self.vu.on {
-            let n = ((s >> 18 ^ s) >> 4 & 1) | ((s & 0x3f_ffff) | 0x1fc0_0000) << 1;
-            self.vu.seed = n;
-            f32::from_bits(n)
-        } else {
-            1.0
-        };
-        v + -1.0
+        self.vu.draw(self.crt)
     }
 
     /// The step of the vector-unit seed the engine's other two draws share: the float of the seed's LFSR step

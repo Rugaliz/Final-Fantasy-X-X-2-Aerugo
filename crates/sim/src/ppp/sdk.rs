@@ -849,6 +849,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
         outside_battle("set_shade_effect");
     }
+    /// 0x350 (82b820): the body's shadow type (0 none).
+    fn set_shadow_type(&mut self, handle: u32, v: u8) {
+        let _ = (handle, v);
+        outside_battle("set_shadow_type");
+    }
     /// The body's origin matrix (Ch_SetOrgMatrix's, chr +0x10c) as the effect machine last read it; none: off.
     fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {
         outside_battle("set_org");

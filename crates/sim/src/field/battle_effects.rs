@@ -1194,6 +1194,11 @@ impl EffectApi for BattleEngine<'_> {
         c.set_f32(0x340, rgb[1]);
         c.set_f32(0x34c, rgb[2]);
     }
+    fn set_shadow_type(&mut self, handle: u32, v: u8) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u8(crate::chr::SHADOW_TYPE, v);
+        }
+    }
     fn set_org(&mut self, handle: u32, m: Option<crate::chr::elements::Mat>) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             body.org = m;

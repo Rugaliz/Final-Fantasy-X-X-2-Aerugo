@@ -75,6 +75,8 @@ pub enum Shape {
     Scan,
     /// The scripts' Death (magic_0429, see [`super::one_part`]).
     OnePart,
+    /// Swallow and Regurgitate (magic_0183 and magic_0184, see [`super::swallow`]).
+    Swallow(super::swallow::SwallowKind),
     /// The route's event effects with a program of their own (489, 641 and 244, see
     /// [`super::event_effects_route`]).
     RouteEvent(super::event_effects_route::RouteEvent),
@@ -119,6 +121,14 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         20 => {
             (Shape::Scan, Layout { oef2: 0x1000_5020, table: 0x1006_8d78, work: BIT_PARTS_WORK, work_size })
         }
+        183 => (
+            Shape::Swallow(super::swallow::SwallowKind::Swallow),
+            Layout { oef2: 0x1001_8ff0, table: 0x1009_7c68, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
+        184 => (
+            Shape::Swallow(super::swallow::SwallowKind::Regurgitate),
+            Layout { oef2: 0x1000_f380, table: 0x100a_d8c0, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
         429 => (
             Shape::OnePart,
             Layout { oef2: 0x1000_4020, table: 0x1007_06c0, work: BIT_PARTS_WORK, work_size },
@@ -277,6 +287,11 @@ pub struct Host<'a> {
 }
 
 impl Host<'_> {
+    /// One vector-unit draw in [0, 1) (0x3c4).
+    pub fn draw(&mut self) -> f32 {
+        self.vu.draw(self.crt)
+    }
+
     /// 0x510 (7989a0): the random streams' master generator.
     pub fn master_random(&mut self) -> u32 {
         if let Some(api) = self.api.as_deref_mut() {
@@ -397,6 +412,7 @@ pub struct Effect {
     pub event_effect: Option<super::event_effects_bsil::EventEffect>,
     pub scan: Option<Box<super::scan::Scan>>,
     pub one_part: Option<Box<super::one_part::OnePart>>,
+    pub swallow: Option<Box<super::swallow::Swallow>>,
     pub route: Option<Box<super::event_effects_route::RouteEffect>>,
 }
 
@@ -619,6 +635,7 @@ impl PartialEq for Effect {
             && self.rcef == o.rcef
             && self.scan == o.scan
             && self.one_part == o.one_part
+            && self.swallow == o.swallow
     }
 }
 
@@ -685,8 +702,10 @@ impl Effect {
         }
         use super::event_effects_route::RouteEvent;
         let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
-        if matches!(shape, Shape::BitParts | Shape::Scan | Shape::OnePart | Shape::EventEffect(_))
-            || simple_route
+        if matches!(
+            shape,
+            Shape::BitParts | Shape::Scan | Shape::OnePart | Shape::Swallow(_) | Shape::EventEffect(_)
+        ) || simple_route
         {
             space
                 .regions
@@ -717,6 +736,7 @@ impl Effect {
             Shape::ActorParts(k) => {
                 k.group().unwrap_or_else(|| relocate::oef2_entry(&space, layout.oef2, 8, 0))
             }
+            Shape::Swallow(k) => k.group(),
             Shape::EventEffect(k) => {
                 k.group().unwrap_or_else(|| relocate::oef2_particle(&mut space, layout.oef2, 0))
             }
@@ -836,6 +856,7 @@ impl Effect {
                 | Shape::Ego(_)
                 | Shape::RouteEvent(_)
                 | Shape::OnePart
+                | Shape::Swallow(_)
                 | Shape::Scan => None,
             },
             screen_shake: None,
@@ -862,6 +883,10 @@ impl Effect {
             event_effect,
             scan: (shape == Shape::Scan).then(|| Box::new(super::scan::Scan::new())),
             one_part: (shape == Shape::OnePart).then(Box::default),
+            swallow: match shape {
+                Shape::Swallow(k) => Some(Box::new(super::swallow::Swallow::new(k))),
+                _ => None,
+            },
             route,
         })
     }
@@ -1020,6 +1045,11 @@ impl Effect {
             self.one_part = Some(o);
             return Signals::default();
         }
+        if let Some(mut s) = self.swallow.take() {
+            self.swallow_run(&mut s, h);
+            self.swallow = Some(s);
+            return Signals::default();
+        }
         if let Some(mut eg) = self.ego.take() {
             // Entry 3: the ready sequence.
             self.ego_run(&mut eg, h);
@@ -1109,6 +1139,12 @@ impl Effect {
             self.render.clear();
             self.one_part_draw(&mut o, h);
             self.one_part = Some(o);
+            return Signals::default();
+        }
+        if let Some(mut s) = self.swallow.take() {
+            self.render.clear();
+            self.swallow_draw(&mut s, h);
+            self.swallow = Some(s);
             return Signals::default();
         }
         if let Some(mut eg) = self.ego.take() {
@@ -1291,6 +1327,10 @@ impl Effect {
             self.one_part_start(&mut o, h, id);
             self.one_part = Some(o);
         }
+        if let Some(mut s) = self.swallow.take() {
+            self.swallow_start(&mut s, h, id);
+            self.swallow = Some(s);
+        }
     }
 
     /// A battle effect's stop (the overlay's second entry, MsEffectFree).
@@ -1316,6 +1356,10 @@ impl Effect {
                 machine.instances[1] = 0;
             }
             return;
+        }
+        if let Some(mut s) = self.swallow.take() {
+            self.swallow_stop(&mut s, h);
+            self.swallow = Some(s);
         }
         if let Some(mut t) = self.toolkit.take() {
             self.toolkit_stop(&mut t, h);
