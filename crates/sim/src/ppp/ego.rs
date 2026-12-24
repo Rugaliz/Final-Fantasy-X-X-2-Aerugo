@@ -940,17 +940,17 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
-            Class::ThTgt if self.eg.layout.magic == 649 => {
+            Class::ThTgt if matches!(self.eg.layout.magic, 578 | 649) => {
                 if self.children_first(w) {
                     super::power_wave::aim_run(self, n, w.frame);
                 }
             }
-            Class::ThCst if self.eg.layout.magic == 649 => {
+            Class::ThCst if matches!(self.eg.layout.magic, 578 | 649) => {
                 if self.children_first(w) {
                     super::power_wave::cast_run(self, n);
                 }
             }
-            Class::ChrOvr if self.eg.layout.magic == 649 => {
+            Class::ChrOvr if matches!(self.eg.layout.magic, 578 | 649) => {
                 if self.children_first(w) {
                     super::power_wave::glow_run(self, n);
                 }

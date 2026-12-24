@@ -255,7 +255,10 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
         482 => Some((super::jecht_beam::TASK, super::jecht_beam::JOB)),
         512 => Some((super::razzia::TASK, super::razzia::JOB)),
-        649 => Some((super::power_wave::TASK, super::power_wave::JOB)),
+        578 | 649 => {
+            let [task, job, ..] = super::power_wave::tasks(magic);
+            Some((task, job))
+        }
         573 => Some((super::triumphant_grasp::TASK, super::triumphant_grasp::JOB)),
         514 => Some((super::passado::TASK, super::passado::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
@@ -293,10 +296,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (573, super::triumphant_grasp::STOOPS_JOB) => super::triumphant_grasp::job_stoops(c, task, d),
         (573, super::triumphant_grasp::SEIZED_JOB) => super::triumphant_grasp::job_seized(c, task, d),
         (573, super::triumphant_grasp::GROWS_JOB) => super::triumphant_grasp::job_grows(c, task, d),
-        (649, super::power_wave::JOB) => super::power_wave::job(c, task, d),
-        (649, super::power_wave::GATHERS_JOB) => super::power_wave::job_gathers(c, task, d),
-        (649, super::power_wave::THREADS_JOB) => super::power_wave::job_threads(c, task, d),
-        (649, super::power_wave::GLOWS_JOB) => super::power_wave::job_glows(c, task, d),
+        (578 | 649, _) => return super::power_wave::run_job(c, job, task, d),
         (514, super::passado::JOB) => super::passado::job(c, task, d),
         (514, super::passado::MOVES_JOB) => super::passado::job_moves(c, task, d),
         (514, super::passado::GATHERS_JOB) => super::passado::job_gathers(c, task, d),
@@ -1389,7 +1389,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 482, 512, 514, 573, 649] {
+        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 482, 512, 514, 573, 578, 649] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
