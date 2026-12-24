@@ -640,7 +640,8 @@ pub struct BodiesSnapshot {
 impl BodiesSnapshot {
     pub fn of(event: &Event) -> BodiesSnapshot {
         let st = &event.state;
-        let mut actors = Vec::new();
+        let mut actors: Vec<BodySnapshot> = Vec::new();
+        let mut hidden = Vec::new();
         for (w, a) in st.actors.iter().enumerate() {
             let body = st.chrs.get(w).and_then(Option::as_ref);
             if body.is_some_and(|ch| !aerugo_sim::chr::drawn(ch)) {
@@ -731,15 +732,18 @@ impl BodiesSnapshot {
                     .parts_alpha
                     .map_or_else(Vec::new, |part| vec![part; st.model_parts.get(&id).copied().unwrap_or(0)]),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
-                situation: 0,
+                situation: st.chrs.get(w).and_then(Option::as_ref).map_or(0, |ch| ch.u8(0x187)),
                 hsv_pass: a.hsv_pass,
                 hsv_scale: a.hsv_scale,
                 bone_params: a.bone_params.clone(),
                 surface: a.surface.clone(),
                 path,
             });
+            if a.drawn_by_effects {
+                hidden.extend(actors.pop());
+            }
         }
-        BodiesSnapshot { actors, hidden: Vec::new() }
+        BodiesSnapshot { actors, hidden }
     }
 
     /// The bodies of a running battle: its records' character objects in use with no hide bit (+0x180: the
@@ -834,7 +838,8 @@ impl BodiesSnapshot {
                 .is_some_and(|path| path == a.path),
         };
         for a in before.actors.iter().chain(&before.hidden) {
-            if !self.actors.iter().any(|shown| shown.worker == a.worker) && in_use(a) {
+            let known = self.actors.iter().chain(&self.hidden).any(|shown| shown.worker == a.worker);
+            if !known && in_use(a) {
                 self.hidden.push(BodySnapshot { caster: None, ..a.clone() });
             }
         }

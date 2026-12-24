@@ -453,6 +453,7 @@ pub(super) fn more_groups(magic: u32) -> &'static [super::driver::GroupLayout] {
     match magic {
         304 => &super::ifrit_summon::GROUPS,
         568 => &super::ifrit_summon::FOE_GROUPS,
+        539 => &super::event_parts::GROUPS_539,
         _ => &[],
     }
 }

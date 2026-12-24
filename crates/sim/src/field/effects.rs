@@ -769,6 +769,22 @@ fn apply_field_asks(g: &mut FieldState) {
             }
             FieldAsk::DisplayFlags { on: true, flags } => g.map_display |= flags,
             FieldAsk::DisplayFlags { on: false, flags } => g.map_display &= !flags,
+            FieldAsk::Flash { rgb, frames } => g.globals.screen.colour_fade(frames, rgb),
+            FieldAsk::DrawSituation { worker, situation } => {
+                if let Some(ch) = g.chrs.get_mut(worker).and_then(Option::as_mut) {
+                    ch.set_u8(0x187, situation);
+                }
+            }
+            FieldAsk::DrawnByEffects { worker } => {
+                if let Some(ch) = g.chrs.get_mut(worker).and_then(Option::as_mut)
+                    && ch.u8(0x180) == 1
+                {
+                    ch.set_u8(0x180, 0);
+                }
+                if let Some(a) = g.actors.get_mut(worker) {
+                    a.drawn_by_effects = true;
+                }
+            }
             FieldAsk::FilterAdd { rgb, value } => g.globals.screen.filter(rgb, value, 7),
         }
     }
@@ -777,6 +793,7 @@ fn apply_field_asks(g: &mut FieldState) {
 /// The draw phase: the running effect's draw (its frame callback runs the particles; the end it reports frees
 /// the effect: state 6).
 pub fn frame_draw(g: &mut FieldState) {
+    g.actors.iter_mut().for_each(|a| a.drawn_by_effects = false);
     let (view, screen) = (
         g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
         g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),

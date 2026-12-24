@@ -43,6 +43,7 @@
 
 use super::driver::{Effect, FieldAsk, Host, Signals};
 use super::event_effects_bjyt as bjyt;
+use super::event_parts as event;
 use super::{Part, RenderCall, SpriteDraw, relocate};
 use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
 
@@ -70,10 +71,12 @@ pub enum Job {
     Shows,
     /// One of bjyt0200's effects' own (370, 371, 376).
     Bjyt(bjyt::Own),
+    /// One of the later events' own ([`super::event_parts`]).
+    Event(event::Own),
 }
 
 /// What a part's update returns, which ends an entry of length −1 when it is 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Update {
     /// 1 always (505's).
     Always,
@@ -121,6 +124,8 @@ pub enum Update {
     UntilDoneRandomScale,
     /// One of bjyt0200's effects' own (370, 376).
     Bjyt(bjyt::PartKind),
+    /// One of the later events' effects' own ([`super::event_parts`]).
+    Event(event::Kind),
 }
 
 /// A part's placing: the entry that starts it (its start function and argument, the part's block: 0 when the
@@ -1849,7 +1854,7 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         372 => Some(&LAYOUT_372),
         487 => Some(&LAYOUT_487),
         496 => Some(&LAYOUT_496),
-        _ => bjyt::layout(magic),
+        _ => bjyt::layout(magic).or_else(|| event::layout(magic)),
     }
 }
 
@@ -1916,6 +1921,8 @@ pub struct BitParts {
     pub idle: u32,
     /// What bjyt0200's effects keep beside their parts.
     pub bjyt: bjyt::State,
+    /// What the later events' keep.
+    pub event: event::State,
 }
 
 impl BitParts {
@@ -1947,6 +1954,8 @@ impl BitParts {
                             Some(Job::Shows)
                         } else if let Some(own) = bjyt::own_job(layout, space.u32(e + 0xc), arg) {
                             Some(Job::Bjyt(own))
+                        } else if let Some(own) = event::own_job(layout, start_fn, arg) {
+                            Some(Job::Event(own))
                         } else {
                             layout
                                 .parts
@@ -1971,6 +1980,7 @@ impl BitParts {
             shown: 0.0,
             idle: 0,
             bjyt: bjyt::State::new(layout),
+            event: event::State::default(),
         }
     }
 }
@@ -2056,6 +2066,9 @@ impl Effect {
             b.idle = b.idle.wrapping_add(1);
             return s;
         }
+        if let Some(signals) = self.event_draw(b, h) {
+            return signals;
+        }
         for i in 0..b.schedules.len() {
             let bit = if b.layout.all_on_bit_0 { 0 } else { i };
             if h.event_bits & (1 << bit) != 0 {
@@ -2082,7 +2095,7 @@ impl Effect {
     /// 10002e40 / 10001cb0: from its start frame each live entry updates (started on that frame); an entry
     /// ends when its update returns 0 (length −1) or on its last frame, its end run; the frame count moves on
     /// on ticking frames. 0 (false) once no entry is live.
-    fn schedule_step(&mut self, b: &mut BitParts, i: usize, h: &mut Host) -> bool {
+    pub(super) fn schedule_step(&mut self, b: &mut BitParts, i: usize, h: &mut Host) -> bool {
         if b.schedules[i].live() == 0 {
             return false;
         }
@@ -2097,12 +2110,12 @@ impl Effect {
                 continue;
             };
             if frame == e.start {
-                self.job_start(b, job, h);
+                self.in_group(b.layout, job, |e| e.job_start(b, job, i, h));
             }
-            let more = self.job_update(b, job, h);
+            let more = self.in_group(b.layout, job, |e| e.job_update(b, job, h));
             let ended = if e.length == -1 { !more } else { frame == e.start + e.length as u32 - 1 };
             if ended {
-                self.job_end(b, job, h);
+                self.in_group(b.layout, job, |e| e.job_end(b, job, h));
                 b.schedules[i].entries[k].1 = false;
                 if b.schedules[i].live() == 0 {
                     return false;
@@ -2116,12 +2129,12 @@ impl Effect {
     }
 
     /// 10002f20 / 10001da0: each live entry's end, the entry off.
-    fn schedule_end(&mut self, b: &mut BitParts, i: usize, h: &mut Host) {
+    pub(super) fn schedule_end(&mut self, b: &mut BitParts, i: usize, h: &mut Host) {
         for k in 0..b.schedules[i].entries.len() {
             let (e, live) = b.schedules[i].entries[k];
             if live {
                 if let Some(job) = e.job {
-                    self.job_end(b, job, h);
+                    self.in_group(b.layout, job, |e| e.job_end(b, job, h));
                 }
                 b.schedules[i].entries[k].1 = false;
             }
@@ -2130,7 +2143,16 @@ impl Effect {
 
     /// An entry's end function: a part freed (505's 10001350 / 10001550, 0490's 10001100); the sparks have none.
     fn job_end(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
+        if let Job::Event(own) = job {
+            return self.event_job_end(own, h);
+        }
         if let Job::Part(p) = job {
+            if let Update::Event(kind) = b.layout.parts[p].update {
+                if kind.also == event::Also::Stays {
+                    return;
+                }
+                self.event_part_end(kind, h);
+            }
             if b.layout.parts[p].update == Update::Burning {
                 // 100014e0.
                 self.field_asks.push(FieldAsk::LightDispose);
@@ -2219,7 +2241,22 @@ impl Effect {
         }
     }
 
-    fn job_start(&mut self, b: &mut BitParts, job: Job, h: &mut Host) {
+    /// `f` with the particle group the job's part is of (0539 has two).
+    fn in_group<T>(
+        &mut self,
+        layout: &'static BitPartsLayout,
+        job: Job,
+        f: impl FnOnce(&mut Effect) -> T,
+    ) -> T {
+        match job {
+            Job::Part(p) if matches!(layout.parts[p].update, Update::Event(k) if k.also == event::Also::SecondGroup) => {
+                self.with_group(1, f)
+            }
+            _ => f(self),
+        }
+    }
+
+    fn job_start(&mut self, b: &mut BitParts, job: Job, schedule: usize, h: &mut Host) {
         match job {
             Job::Part(p) => {
                 // 505's 10001180 / 10001380, 0490's 10001000: the part from its record (the own flag up), its
@@ -2300,6 +2337,9 @@ impl Effect {
                 if let Update::Bjyt(kind) = def.update {
                     self.bjyt_part_start(b, kind, &mut part, h);
                 }
+                if let Update::Event(kind) = def.update {
+                    self.event_part_start(b, kind, &def, schedule, &mut part, h);
+                }
                 if def.update == Update::Drifting {
                     // 10001170 leaves the record's scale as it was; it sets the drift's state.
                     part.place[8..12].copy_from_slice(&b.parts[b.slot(p)].place[8..12]);
@@ -2329,6 +2369,7 @@ impl Effect {
             // (10001190: from not shown.)
             Job::Shows => b.shown = 0.0,
             Job::Bjyt(own) => self.bjyt_start(b, own),
+            Job::Event(own) => self.event_job_start(b, own, h),
         }
     }
 
@@ -2337,6 +2378,7 @@ impl Effect {
         match job {
             Job::Part(p) => match b.layout.parts[p].update {
                 Update::Bjyt(kind) => self.bjyt_part_update(b, p, kind, h),
+                Update::Event(kind) => self.event_part_update(b, p, kind, h),
                 _ => self.bit_part_update(b, p, h),
             },
             Job::Shows => {
@@ -2348,6 +2390,7 @@ impl Effect {
                 self.bjyt_update(b, own, h);
                 true
             }
+            Job::Event(own) => self.event_job_update(b, own, h),
             Job::Pool => match b.layout.pool.map(|p| p.1) {
                 Some(PoolKind::Sparks) => {
                     self.sparks_update(b, h);
@@ -2427,7 +2470,7 @@ impl Effect {
         }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
-            Update::Always | Update::Bjyt(_) => true,
+            Update::Always | Update::Bjyt(_) | Update::Event(_) => true,
             Update::UntilDone
             | Update::UntilDoneThroughScreen
             | Update::UntilDoneAtElement { .. }

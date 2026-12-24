@@ -30,6 +30,7 @@ pub mod et_layouts;
 pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
+mod event_parts;
 pub mod event_toolkit;
 pub mod foe_spells;
 pub mod foe_spray;

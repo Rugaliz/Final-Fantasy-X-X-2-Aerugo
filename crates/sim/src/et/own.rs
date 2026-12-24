@@ -58,7 +58,7 @@ fn break_0582(pc: u32, word: u16, api: &mut Option<&mut (dyn EffectApi + '_)>) -
 const BY_RED: [u32; 7] = [0x117, 0xa1, 0xa0, 0xa7, 0x144, 0x1b4, 0x204];
 
 /// A place scrolled by `v` (whole texels, kept in the high half) over a texture `size` texels wide, as a share of it.
-fn scroll(v: i32, size: u32) -> f32 {
+pub(crate) fn scroll(v: i32, size: u32) -> f32 {
     let size = size as i32;
     let at = (v % (size << 16)) >> 4;
     (f64::from((at / size) as f32) * 0.000_244_140_625) as f32

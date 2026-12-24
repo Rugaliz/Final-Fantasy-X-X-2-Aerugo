@@ -45,6 +45,13 @@ pub enum FieldAsk {
     FilterAdd { rgb: [u8; 3], value: i16 },
     /// yiRenderEnable (0x43c) / graphicSkyBoxSetVisibility (0x42c): display flags put up or taken down.
     DisplayFlags { on: bool, flags: u32 },
+    /// 82cca0 (0x690): a flash of this colour fading over `frames`.
+    Flash { rgb: [u8; 3], frames: i16 },
+    /// Ch_SetDrawSituation (0x450): a body's draw situation (+0x187).
+    DrawSituation { worker: usize, situation: u8 },
+    /// A body shown (+0x180 1 to 0) whose render instance the scene does not draw this frame (0xe68 with 0): only the
+    /// effects' draws that name it do.
+    DrawnByEffects { worker: usize },
 }
 
 /// The driver shapes ported.
@@ -220,6 +227,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Layout { oef2: 0x1000_4020, table: 0x1005_62a8, work: BIT_PARTS_WORK, work_size },
         ),
         370 | 371 | 376 => (Shape::BitParts, super::event_effects_bjyt::data(magic)?),
+        45 | 206 | 486 | 539 | 540 | 661 | 664..=666 | 669 => {
+            (Shape::BitParts, super::event_parts::data(magic)?)
+        }
         662 => (
             Shape::LoopingPart,
             Layout { oef2: 0x1000_4020, table: 0x100c_0768, work: 0x100c_1340, work_size },
@@ -833,8 +843,18 @@ impl Effect {
                     missing.extend(unknown);
                 }
                 relocate::bind(&mut space, group, g.table);
+                // (A bit-parts file's: its work memory is no part of the file.)
+                let second = u32::from(space.u8(group + 1)) << 13;
+                let apart = shape == Shape::BitParts;
+                if apart {
+                    let bytes = vec![0; (g.work_size + second) as usize];
+                    space.regions.push(super::Region { base: g.work, bytes });
+                }
                 let lists = [0x14, 0x18, 0x1c].map(|o| space.u32(group + o));
-                let env = Env::new(&mut space, group, lists, g.work, g.work_size);
+                let mut env = Env::new(&mut space, group, lists, g.work, g.work_size);
+                if apart && second != 0 {
+                    env.overflow_pool = Some(super::Pool::init(&mut space, g.work + g.work_size, second));
+                }
                 ParticleGroup { group, env, table: g.table, programs }
             })
             .collect();

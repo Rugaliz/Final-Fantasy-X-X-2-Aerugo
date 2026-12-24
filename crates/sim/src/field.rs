@@ -331,6 +331,8 @@ pub struct Actor {
     pub bone_params: Vec<(String, [f32; 4])>,
     /// The effect its materials are swapped for (0xd5c).
     pub surface: Option<crate::ppp::Surface>,
+    /// This frame the scene does not draw it, only the effects' draws that name it (63c390 with 0).
+    pub drawn_by_effects: bool,
     /// The body's parts hidden (Ch_ModelSetHide: at its making, by script 5054), by part number, and the alpha all its
     /// parts were given at its making.
     pub parts_hidden: Vec<bool>,
@@ -398,6 +400,7 @@ impl Default for Actor {
             hsv_scale: None,
             bone_params: Vec::new(),
             surface: None,
+            drawn_by_effects: false,
             player: None,
             parts_hidden: Vec::new(),
             parts_alpha: None,

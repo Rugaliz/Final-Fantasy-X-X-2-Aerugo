@@ -407,6 +407,9 @@ impl Lookup {
             return Some(super::vfx::WORLD_TEXTURE.into());
         }
         let magic = self.magic.unwrap_or(u32::MAX);
+        // (6604d0: 0539 past its first variant takes another page of its list in that map.)
+        let other = self.map_id == 0x1bfe && magic == 0x21b && self.variant == 1 && q.page == 0x3600;
+        let q = &Query { page: if other { 0x3601 } else { q.page }, ..*q };
         for f in FIXED.iter().filter(|f| f.page == q.page && q.format == 0x13) {
             let holds = match f.at {
                 At::Map(m) => self.map_id == m,
