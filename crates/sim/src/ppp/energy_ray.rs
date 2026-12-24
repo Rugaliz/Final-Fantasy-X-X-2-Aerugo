@@ -896,6 +896,7 @@ fn made_model(
         semi: true,
         finish: false,
         fade: None,
+        lights: None,
     }))
 }
 
@@ -986,6 +987,7 @@ fn glow_draw(c: &mut Ctx, n: u32, at: [f32; 4], world: &Mat, view: &Mat, strengt
         semi: false,
         finish: false,
         fade: None,
+        lights: None,
     })));
 }
 

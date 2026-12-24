@@ -363,6 +363,7 @@ impl Machine {
             semi: false,
             finish: false,
             fade: None,
+            lights: None,
         })));
     }
 

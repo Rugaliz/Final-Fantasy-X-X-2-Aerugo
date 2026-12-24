@@ -1543,6 +1543,15 @@ impl Effect {
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
             Callback::Mouth => self.mouth_place(f, h, i),
+            Callback::FadeOut(n) => {
+                let p = &mut f.parts[i];
+                p.value = p.value.wrapping_sub(1);
+                let c = ((p.value as i32 * 0x1000) / n as i32) as u16;
+                p.part.colour = [c; 4];
+                if p.value == 0 {
+                    p.each_frame = None;
+                }
+            }
             Callback::ShellFades => {
                 f.parts[i].value = 0x3c;
                 f.parts[i].each_frame = Some(Callback::FadeOut(0x3c));
@@ -1602,7 +1611,6 @@ impl Effect {
             | Callback::CameraFrontOf(_)
             | Callback::CameraFrontFadeOut
             | Callback::WeaponPlace
-            | Callback::FadeOut(_)
             | Callback::BurstBody
             | Callback::BurstShells
             | Callback::WeaponMatrix => {
@@ -2279,9 +2287,7 @@ mod tests {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = Effect::load(magic, &dll).unwrap();
-            // (0014's lit model draw is not ported: the load says so, and the rest of the effect plays.)
-            let known: &[&str] = if magic == 14 { &["pppNeiDrawMdlPointLight"] } else { &[] };
-            assert_eq!(e.missing, known, "{magic}");
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
             let (lay, _) = layout(magic).unwrap();
             let parts = match lay.kind {
                 Kind::LifeDimmed { .. } | Kind::Middle | Kind::Handed => 2,

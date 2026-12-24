@@ -26,6 +26,15 @@ impl FieldEngine<'_> {
         self.st.chrs.get(w)?.as_ref()
     }
 
+    /// A body with a model that no batch has posed yet (one hidden since it was made): the matrices of its elements and its
+    /// own are as they were allocated, unit ones (828b60).
+    fn never_posed(&self, handle: u32) -> bool {
+        let w = handle.wrapping_sub(1) as usize;
+        self.body(handle).is_some()
+            && self.st.actors.get(w).is_some_and(|a| a.model.is_some())
+            && self.st.chr_frames.get(w).is_none_or(Option::is_none)
+    }
+
     fn body_mut(&mut self, handle: u32) -> Option<&mut crate::chr::Chr> {
         let w = (handle as usize).checked_sub(1)?;
         self.st.chrs.get_mut(w)?.as_mut()
@@ -144,11 +153,17 @@ impl EffectApi for FieldEngine<'_> {
         self.body_scale(handle)
     }
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        if self.never_posed(handle) {
+            return Some(crate::chr::elements::IDENTITY);
+        }
         let w = (handle as usize).checked_sub(1)?;
         crate::ppp::driver::Bodies::body_root_matrix(&*self.st, w)
     }
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
         // Ch_ElemGetBaseMatrix (833b80): a listed element's translation × 1000.
+        if self.never_posed(handle) {
+            return Some(crate::chr::elements::IDENTITY);
+        }
         let w = (handle as usize).checked_sub(1)?;
         let frame = self.st.chr_frames.get(w)?.as_ref()?;
         let mut m = *frame.elems.get(element as usize)?;
@@ -528,6 +543,21 @@ impl EffectApi for FieldEngine<'_> {
         } else {
             a.bone_params.push((name.to_string(), value));
         }
+    }
+    fn body_of_model(&self, model: u32) -> u32 {
+        let own = |b: &u32| self.st.actors[*b as usize - 1].model.map(u32::from) == Some(model);
+        self.model_bodies().into_iter().find(own).unwrap_or(0)
+    }
+    fn model_bodies(&self) -> Vec<u32> {
+        (0..self.st.actors.len())
+            .filter(|&w| {
+                self.st.actors[w].model.is_some() && self.st.chrs.get(w).is_some_and(Option::is_some)
+            })
+            .map(|w| w as u32 + 1)
+            .collect()
+    }
+    fn effect_cameras_end(&mut self) {
+        super::effects::camera_end(self.st);
     }
     fn last_part_matrix(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
         let w = (handle as usize).checked_sub(1)?;

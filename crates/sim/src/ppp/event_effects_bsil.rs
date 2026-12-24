@@ -32,6 +32,8 @@ pub enum EventKind {
     ShipWaters,
     /// 0341 (mtgz0200, [`super::flux`]).
     Flux,
+    /// 0519 (sins0600, [`super::final_aeon`]).
+    FinalAeon,
 }
 
 impl EventKind {
@@ -40,6 +42,7 @@ impl EventKind {
         match self {
             EventKind::SeaWaking => None,
             EventKind::ShipWaters | EventKind::Flux => Some(0x1000_5020),
+            EventKind::FinalAeon => Some(0x1012_9a60),
         }
     }
 
@@ -47,7 +50,7 @@ impl EventKind {
     pub fn second_pool(self) -> u32 {
         match self {
             EventKind::SeaWaking => 0x8_0000,
-            EventKind::ShipWaters | EventKind::Flux => 0x8_0400,
+            EventKind::ShipWaters | EventKind::Flux | EventKind::FinalAeon => 0x8_0400,
         }
     }
 }
@@ -58,6 +61,7 @@ pub enum EventEffect {
     SeaWaking(Box<SeaWaking>),
     ShipWaters(Box<ShipWaters>),
     Flux(Box<super::flux::Flux>),
+    FinalAeon(Box<super::final_aeon::FinalAeon>),
 }
 
 impl EventEffect {
@@ -66,6 +70,7 @@ impl EventEffect {
             EventKind::SeaWaking => EventEffect::SeaWaking(Box::new(SeaWaking::new(space))),
             EventKind::ShipWaters => EventEffect::ShipWaters(Box::default()),
             EventKind::Flux => EventEffect::Flux(Box::default()),
+            EventKind::FinalAeon => EventEffect::FinalAeon(Box::default()),
         }
     }
 }
@@ -252,7 +257,7 @@ impl SeaWaking {
 }
 
 /// A part's place block: a place (w 1), the angles as integers (the fourth 1), one scale (the fourth 1).
-fn place_block(place: [f32; 3], angles: [i32; 3], scale: f32) -> [f32; 12] {
+pub(super) fn place_block(place: [f32; 3], angles: [i32; 3], scale: f32) -> [f32; 12] {
     let angle = |a: i32| f32::from_bits(a as u32);
     [
         place[0],
@@ -277,6 +282,7 @@ impl Effect {
             EventEffect::SeaWaking(b) => self.sea_waking_draw(b, h),
             EventEffect::ShipWaters(d) => self.deck_draw(d, h),
             EventEffect::Flux(f) => self.flux_draw(f, h),
+            EventEffect::FinalAeon(o) => self.aeon_draw(o, h),
         }
     }
 
@@ -308,7 +314,7 @@ impl Effect {
         done
     }
 
-    fn event_part_free(&mut self, h: &mut Host, part: &mut Part) {
+    pub(super) fn event_part_free(&mut self, h: &mut Host, part: &mut Part) {
         #[cfg(test)]
         tests::log("free".into());
         self.run_part(h, false, part, |r, part| part.free(r));
@@ -320,6 +326,15 @@ impl Effect {
         self.frame = frame;
         self.camera = mul(&self.world, &self.frame);
         self.view = self.camera;
+        self.event_part_run(h, part)
+    }
+
+    /// A part's step with its place block in front of the camera (camera = view = frame).
+    pub(super) fn event_part_before_camera(&mut self, h: &mut Host, part: &mut Part) -> bool {
+        self.world = h.view;
+        self.frame = place_frame(&part.place);
+        self.camera = self.frame;
+        self.view = self.frame;
         self.event_part_run(h, part)
     }
 
@@ -794,11 +809,7 @@ impl Effect {
     /// frame).
     fn deck_camera_step(&mut self, d: &mut ShipWaters, h: &mut Host, k: usize) {
         let mut part = d.parts[k];
-        self.world = h.view;
-        self.frame = place_frame(&part.place);
-        self.camera = self.frame;
-        self.view = self.frame;
-        let done = self.event_part_run(h, &mut part);
+        let done = self.event_part_before_camera(h, &mut part);
         d.parts[k] = part;
         d.running[k] &= !done;
     }

@@ -846,6 +846,21 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("last_part_matrix");
         None
     }
+    /// 0x540 (7fcd10): the first body of the model numbered `model` (0 none).
+    fn body_of_model(&self, model: u32) -> u32 {
+        let _ = model;
+        outside_battle("body_of_model");
+        0
+    }
+    /// 0x53c (7fccc0): every body there is.
+    fn model_bodies(&self) -> Vec<u32> {
+        outside_battle("model_bodies");
+        Vec::new()
+    }
+    /// 0x538 MsEffectCameraEnd(0).
+    fn effect_cameras_end(&mut self) {
+        outside_battle("effect_cameras_end");
+    }
     /// 0xd5c (63d810): the character's materials swapped for those of an effect of the engine's ([`super::Surface`]).
     fn set_surface(&mut self, handle: u32, mode: u32) {
         let _ = (handle, mode);

@@ -1541,6 +1541,7 @@ impl Effect {
                 semi: true,
                 finish: false,
                 fade: None,
+                lights: None,
             })));
         }
     }

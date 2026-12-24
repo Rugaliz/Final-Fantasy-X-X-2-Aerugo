@@ -3592,6 +3592,8 @@ impl Effect {
                 let target = i32::from(arg as i16);
                 let v = word(self, 1);
                 let f = &t.frame.targets;
+                // (An event actor's body has no slot.)
+                let slotted = !f.actor;
                 let slot = if target == -1 {
                     f.attacker
                 } else {
@@ -3599,7 +3601,7 @@ impl Effect {
                 };
                 let handle = f.handle(target);
                 if let Some(api) = h.api.as_deref_mut() {
-                    if op == 19 && slot < 0x20 {
+                    if op == 19 && slotted && slot < 0x20 {
                         api.set_visible(slot, 2, v as u8);
                     } else if op == 19 {
                         api.hide_effect(handle, v == 0);
@@ -5152,15 +5154,6 @@ impl Effect {
                 if let Some(api) = h.api.as_deref_mut() {
                     api.set_damage_all(f.targets.attacker, f.parts[i].value as i32, 0);
                     api.vibration(7, 3, super::sdk::vibration_bytes(&self.space, table, 3));
-                }
-            }
-            Callback::FadeOut(n) => {
-                let p = &mut f.parts[i];
-                p.value = p.value.wrapping_sub(1);
-                let c = ((p.value as i32 * 0x1000) / n as i32) as u16;
-                p.part.colour = [c; 4];
-                if p.value == 0 {
-                    p.each_frame = None;
                 }
             }
             Callback::WeaponPlace | Callback::WeaponMatrix => {

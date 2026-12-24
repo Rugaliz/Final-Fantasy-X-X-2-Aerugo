@@ -1636,6 +1636,7 @@ fn emit_model_placed(r: &mut Run, o: u32, a: ModelArgs, semi: bool, matrix: Mat)
         semi,
         finish: a.finish,
         fade: a.fade,
+        lights: None,
     };
     r.render.push(super::RenderCall::Model(Box::new(draw)));
 }

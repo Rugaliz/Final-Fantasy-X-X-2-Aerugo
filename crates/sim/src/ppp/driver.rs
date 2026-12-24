@@ -127,6 +127,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::EventEffect(super::event_effects_bsil::EventKind::Flux),
             Layout { oef2: 0x1001_c320, table: 0x1007_ce70, work: BIT_PARTS_WORK, work_size },
         ),
+        519 => (
+            Shape::EventEffect(super::event_effects_bsil::EventKind::FinalAeon),
+            Layout { oef2: 0x1006_2380, table: 0x1020_6718, work: BIT_PARTS_WORK, work_size },
+        ),
         481 => (
             Shape::EventEffect(super::event_effects_bsil::EventKind::ShipWaters),
             Layout { oef2: 0x1006_3db0, table: 0x100c_f0f0, work: BIT_PARTS_WORK, work_size },
@@ -1167,6 +1171,12 @@ impl Effect {
             self.actor_parts = Some(a);
             s.done |= more.done;
         }
+        if let Some(mut e) = self.event_effect.take() {
+            if let super::event_effects_bsil::EventEffect::FinalAeon(o) = &mut e {
+                s.done |= self.aeon_run(o, h).done;
+            }
+            self.event_effect = Some(e);
+        }
         s
     }
 
@@ -1292,6 +1302,7 @@ impl Effect {
             || self.ego.is_some()
             || self.et.is_some()
             || self.shape == Shape::RouteEvent(RouteEvent::KilikaTemple)
+            || matches!(self.event_effect, Some(super::event_effects_bsil::EventEffect::FinalAeon(_)))
     }
 
     /// The overlay's frame final (hook +0x74, 10001220): its instance's third list (opu_main_host(1, 2)).

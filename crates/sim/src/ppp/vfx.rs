@@ -202,6 +202,7 @@ impl Flash {
             flash: Some(self),
             specular: None,
             body_copy: None,
+            lights: None,
             ps2_light: None,
             situation: None,
             segments: Vec::new(),
@@ -302,6 +303,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        lights: None,
         ps2_light: None,
         situation: None,
         segments: vec![segment],
@@ -344,6 +346,8 @@ pub struct Mesh {
     pub specular: Option<Box<Specular>>,
     /// Not a mesh: a body's model drawn here at the mesh's world (VFX draw event 5).
     pub body_copy: Option<BodyCopy>,
+    /// The lights its shader lights it by.
+    pub lights: Option<Box<ShaderLights>>,
     /// Not a mesh: a body drawn here in the PS2Lighting pass (VFX draw event 3).
     pub ps2_light: Option<Box<crate::ppp::Ps2LightDraw>>,
     /// Not a mesh: the bodies of this draw situation drawn here (VFX draw event 0).
@@ -351,6 +355,15 @@ pub struct Mesh {
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
+}
+
+/// What graphicVFXSetPointLightParameters (6a2fd0) hands a lit mesh's shader: the lights' places in the model's space
+/// (w their strength), their colours, how much of them it takes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShaderLights {
+    pub places: [[f32; 4]; 4],
+    pub colours: [[f32; 4]; 4],
+    pub taken: f32,
 }
 
 /// Where a mesh comes among the effects of its part of the frame.
@@ -634,10 +647,43 @@ fn properties(d: &ModelDraw, textured: bool, extended: bool, first_page: u32, s:
     if (p as i32) < 0 {
         p = 0x8000_0000;
     }
+    if d.flags & 0x40 != 0 && s.magic == LIT_BY_SHADER && p & 0x9000_0000 == 0 {
+        p |= aerugo_formats::vfx_shader::POINTLIGHT;
+    }
     if (s.magic == 0xbc || s.magic == 0x15f) && first_page.wrapping_sub(0x3ac0) < 0x81 {
         p |= 0x40;
     }
     p
+}
+
+/// The one magic whose lit models a shader lights (71e6f0); the others' vertices take their light as they are filled.
+const LIT_BY_SHADER: u32 = 0x207;
+
+/// 71e820: a lit draw's vertex colours by its lights: each light's strength · (its place − the vertex's) / the distance
+/// squared, along the normal (turned by the object's rows made unit), none below 0, times its colour.
+fn light_vertices(seg: &mut Segment, l: &super::ModelLights) {
+    let rows: [[f32; 3]; 3] = std::array::from_fn(|r| {
+        let row = [l.matrix[4 * r], l.matrix[4 * r + 1], l.matrix[4 * r + 2]];
+        let k = 1.0 / (row[0] * row[0] + row[1] * row[1] + row[2] * row[2]).sqrt();
+        row.map(|v| v * k)
+    });
+    let taken = f32::from(l.taken) * 0.007_812_5;
+    for ((p, n), c) in seg.positions.iter().zip(&seg.normals).zip(&mut seg.colours) {
+        let at = apply4(&l.matrix, [p[0], p[1], p[2], 1.0]);
+        let normal: [f32; 3] = std::array::from_fn(|c| (0..3).map(|r| rows[r][c] * n[r]).sum());
+        let mut lit = [0.0f32; 3];
+        for (place, colour) in l.places.iter().zip(&l.colours) {
+            let d: [f32; 3] = std::array::from_fn(|c| place[c] - at[c]);
+            let far = d[2] * d[2] + d[1] * d[1] + d[0] * d[0];
+            let along = (0..3).map(|c| place[3] * d[c] / far * normal[c]).sum::<f32>().max(0.0);
+            for (sum, v) in lit.iter_mut().zip(colour) {
+                *sum += v * along;
+            }
+        }
+        for (v, light) in c.iter_mut().zip(lit) {
+            *v *= light.max(0.0) * taken;
+        }
+    }
 }
 
 /// The alpha scale a model's update sets (updateVFXRenderData 718610; the engine keeps it for the frame's later shape
@@ -815,12 +861,6 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         f32::from(c[2]) * f32::from_bits(0x3800_0000),
         f32::from(c[3]) * (0.0078125 / alpha_scale),
     ];
-    if d.flags & 0x40 != 0 {
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!("GAP: a lit effect draw (its normals and vertex lighting) is not ported");
-        }
-    }
     let cull = d.flags & 0x40 == 0 && d.flags & 0x10 != 0 && s.map_id != 0x52b;
     let projection = d.work_matrix.map_or_else(|| mul(&s.screen, &d.matrix), |w| mul(&s.screen, &w));
     let projected = |i: u32| -> [f32; 2] {
@@ -842,6 +882,12 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         }
         let p = verts + 0x10 * i;
         [m.f32(p), m.f32(p + 4), m.f32(p + 8)]
+    };
+    // A lit draw's normals (the draw's or the model's own list, three shorts each, 0x1000 = 1).
+    let normals = if d.second != 0 { d.second } else { model.wrapping_add(m.u32(model + 0xc)) };
+    let normal = |i: u16| -> [f32; 3] {
+        let p = normals + 6 * u32::from(i);
+        std::array::from_fn(|c| f32::from(m.u16(p + 2 * c as u32) as i16) * 0.000_244_140_62)
     };
     let back = |a: u32, b: u32, c2: u32| -> bool {
         let (pa, pb, pc) = (projected(a), projected(b), projected(c2));
@@ -969,9 +1015,14 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
                     // at +0x14, normal indices at +0x20); colours +0/+4/+8, indices +0xc/+0xe/+0x10.
                     let idx = [m.u16(r + 0xc), m.u16(r + 0xe), m.u16(r + 0x10)];
                     let base = seg.positions.len() as u16;
-                    for &v in &idx {
+                    for (&v, j) in idx.iter().zip(0..) {
                         seg.positions.push(position(u32::from(v)));
-                        seg.normals.push(if kind == 0 { [0.0; 3] } else { [0.0, 0.0, 1.0] });
+                        seg.normals.push(match kind {
+                            0 => [0.0; 3],
+                            _ if d.flags & 0x40 == 0 => [0.0, 0.0, 1.0],
+                            1 => normal(m.u16(r + 0x14 + 2 * j)),
+                            _ => normal(m.u16(r + 0x20 + 2 * j)),
+                        });
                     }
                     for j in 0..3 {
                         colour(&mut seg, r + 4 * j, &mut dim);
@@ -991,9 +1042,14 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
                     // +0x18, normal indices at +0x28); colours +0…+0xc, indices +0x10…+0x16.
                     let idx = [m.u16(r + 0x10), m.u16(r + 0x12), m.u16(r + 0x14), m.u16(r + 0x16)];
                     let base = seg.positions.len() as u16;
-                    for &v in &idx {
+                    for (&v, j) in idx.iter().zip(0..) {
                         seg.positions.push(quad_position(u32::from(v)));
-                        seg.normals.push(if kind == 4 { [0.0; 3] } else { [0.0, 0.0, 1.0] });
+                        seg.normals.push(match kind {
+                            4 => [0.0; 3],
+                            _ if d.flags & 0x40 == 0 => [0.0, 0.0, 1.0],
+                            5 => normal(m.u16(r + 0x18 + 2 * j)),
+                            _ => normal(m.u16(r + 0x28 + 2 * j)),
+                        });
                     }
                     for j in 0..4 {
                         colour(&mut seg, r + 4 * j, &mut dim);
@@ -1017,6 +1073,12 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
             let _ = i;
             r += size;
         }
+        if kind & 1 != 0
+            && s.magic != LIT_BY_SHADER
+            && let Some(l) = &d.lights
+        {
+            light_vertices(&mut seg, l);
+        }
         segments.push(seg);
         packet_bands.push(prims);
         left -= i32::from(n);
@@ -1028,6 +1090,19 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
     world[11] = 0.0;
     world[15] = 1.0;
     let z_matrix = d.work_matrix.map(|w| mul(&s.inverse_view, &w));
+    // 718610: the shader's lights, each place in the object's space.
+    let lights = d.lights.as_ref().filter(|_| s.magic == LIT_BY_SHADER).map(|l| {
+        let inverse = crate::chr::elements::vu0_inverse(&l.matrix);
+        let place = |p: [f32; 4]| {
+            let [x, y, z, _] = apply4(&inverse, [p[0], p[1], p[2], 1.0]);
+            [x, y, z, p[3]]
+        };
+        Box::new(ShaderLights {
+            places: l.places.map(place),
+            colours: l.colours,
+            taken: f32::from(l.taken) / 255.0,
+        })
+    });
     let depth = if d.semi { Depth::Unsorted } else { Depth::At(model_depth(d, &projection, page, s)) };
     let mesh = Mesh {
         ref_index: d.ref_index,
@@ -1040,6 +1115,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         flash: None,
         specular: None,
         body_copy: None,
+        lights,
         ps2_light: None,
         situation: None,
         segments: Vec::new(),
@@ -1419,6 +1495,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             flash: None,
             specular: None,
             body_copy: None,
+            lights: None,
             ps2_light: None,
             situation: None,
             dim,
@@ -1567,6 +1644,7 @@ pub fn shape_field(
         flash: None,
         specular: None,
         body_copy: None,
+        lights: None,
         ps2_light: None,
         situation: None,
         segments: vec![seg],
@@ -1607,6 +1685,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         flash: None,
         specular: None,
         body_copy: None,
+        lights: None,
         ps2_light: None,
         situation: None,
         segments,
@@ -2026,6 +2105,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         flash: None,
         specular: None,
         body_copy: None,
+        lights: None,
         ps2_light: None,
         situation: None,
         segments: vec![seg],
@@ -2052,6 +2132,7 @@ pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
         flash: None,
         specular: None,
         body_copy: None,
+        lights: None,
         ps2_light: None,
         situation: None,
         segments: vec![Segment {
@@ -2319,6 +2400,7 @@ mod tests {
             semi: true,
             finish: false,
             fade: None,
+            lights: None,
         };
         let mut s = Scene {
             screen: IDENTITY,

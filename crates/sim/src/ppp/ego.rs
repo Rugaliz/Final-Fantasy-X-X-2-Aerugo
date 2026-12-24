@@ -1498,6 +1498,7 @@ impl Ctx<'_, '_, '_> {
             semi: false,
             finish: false,
             fade: None,
+            lights: None,
         };
         self.e.render.push(super::RenderCall::Model(Box::new(draw)));
     }

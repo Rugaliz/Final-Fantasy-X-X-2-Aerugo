@@ -393,6 +393,7 @@ impl VfxRenderer {
             let world = flip * Mat4::from_cols_array(&mesh.world);
             let z_matrix = mesh.z_matrix.map(|z| flip * Mat4::from_cols_array(&z));
             let (view, projection) = (scene.view, scene.projection);
+            let lights = mesh.lights.as_deref();
             let fadeout = mesh.camera_fadeout.map_or(NO_CAMERA_FADEOUT, |distance| [1.0, distance]);
             let value = |name: &str| -> Option<Value> {
                 Some(match name {
@@ -401,6 +402,9 @@ impl VfxRenderer {
                     "WorldViewProjection" => Value::Matrix(projection * view * world),
                     "ViewProjection" => Value::Matrix(projection * view),
                     "zMatrix" => Value::Matrix(z_matrix?),
+                    "LvMatrix" => Value::Matrix(Mat4::from_cols_array_2d(&lights?.places)),
+                    "LcMatrix" => Value::Matrix(Mat4::from_cols_array_2d(&lights?.colours)),
+                    "MdiLight" => Value::Floats(vec![lights?.taken]),
                     "doCameraFadeout" => Value::Floats(vec![fadeout[0]]),
                     "cameraFadeoutFactor" => Value::Floats(vec![fadeout[1]]),
                     _ => {

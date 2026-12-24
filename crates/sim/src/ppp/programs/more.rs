@@ -258,6 +258,81 @@ fn draw_mdl_ts(r: &mut Run, o: u32, key: u32, rf: u32) {
     emit_model(r, o, args);
 }
 
+/// PppNeiDrawMdlPointLight: pppDrawMdl lit by up to four of pppNeiPointLight's lights (keys +8..: each the slot of its
+/// object and its work), as much as a pppNeiLightEikyo's sixth number says (+0x28 its slot, +0x2c its work).
+fn nei_draw_mdl_point_light(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _) = works(r, rf);
+    lit_model(r, o, key, wa, 8, (0, 0));
+}
+
+/// PppNeiDrawMdlTsPointLight: the same with the texture scroll (the lights' keys from +0x20).
+fn nei_draw_mdl_ts_point_light(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _, wc) = works3(r, rf);
+    let offsets = scroll(r, o, key, at(o, wc));
+    lit_model(r, o, key, wa, 0x20, offsets);
+}
+
+fn lit_model(r: &mut Run, o: u32, key: u32, wa: u32, lights: u32, offsets: (u32, u32)) {
+    let n = r.m.u32(key + 4);
+    if n == 0xffff {
+        return;
+    }
+    let colour = packed_colour(r, at(o, wa));
+    if colour[3] == 0 {
+        return;
+    }
+    let taken = r.m.u32(key + lights + 0x20);
+    if taken == u32::MAX {
+        // (The original reads what the stack holds there.)
+        log::error!("GAP: a lit effect model with no word on how much light it takes");
+        return;
+    }
+    let influence = super::key_target(r, taken, r.m.u32(key + lights + 0x24));
+    let taken = (r.m.f32(influence + 0x14) * 128.0).round_ties_even() as i32 as u8;
+    for k in 0..4 {
+        let (slot, work) = (r.m.u32(key + lights + 8 * k), r.m.u32(key + lights + 8 * k + 4));
+        let (place, light) = (&mut r.env.lights.0[k as usize], &mut r.env.lights.1[k as usize]);
+        if slot == u32::MAX {
+            (place[0], place[1], place[3]) = (0.0, 0.0, 1.0);
+            (light[0], light[1]) = (0.0, 0.0);
+            continue;
+        }
+        let a = super::key_target(r, slot, work);
+        let (at_, rgb) = (r.m.u32(a + 0xc), r.m.u32(a + 0x10));
+        let place = [r.m.f32(at_), r.m.f32(at_ + 4), r.m.f32(at_ + 8), r.m.f32(a + 8)];
+        let light = std::array::from_fn(|c| {
+            f32::from(r.m.u16(rgb + 2 * c as u32) as i16) * f32::from_bits(0x3880_0000)
+        });
+        r.env.lights.0[k as usize] = place;
+        r.env.lights.1[k as usize] = light;
+    }
+    let model = r.m.u32(image_record(r, n) + 0x1c);
+    let f = plain_flags(r.m.u8(model)) | 0x40;
+    let blend = r.m.u8(model + 0x16);
+    let mut create = blend_state(blend);
+    if f & 8 != 0 {
+        create |= 0x40;
+    }
+    let args = ModelArgs {
+        model_no: n,
+        flags: f,
+        blend,
+        texture_word: 0,
+        offsets,
+        colour,
+        work: 0,
+        create,
+        finish: false,
+        fade: None,
+    };
+    emit_model(r, o, args);
+    let (places, colours) = r.env.lights;
+    let matrix = super::get_mat(r, o + 0x10);
+    if let Some(super::super::RenderCall::Model(d)) = r.render.last_mut() {
+        d.lights = Some(Box::new(super::super::ModelLights { places, colours, taken, matrix }));
+    }
+}
+
 /// PppDrawMdlTs2: the scrolling model with the key's switches (+0x20: 2 semi-transparent, 1 flag 0x80) and
 /// the object's own draw matrix as the entry's matrix.
 fn draw_mdl_ts2(r: &mut Run, o: u32, key: u32, rf: u32) {
@@ -1585,6 +1660,8 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
         // (The engine's entries have no function.)
         "pppDummyFunc" | "pppMatrixFront" => Program { name, ..Program::default() },
         "pppDrawMdlTs" => scrolling(draw_mdl_ts),
+        "pppNeiDrawMdlPointLight" => second(nei_draw_mdl_point_light),
+        "pppNeiDrawMdlTsPointLight" => scrolling(nei_draw_mdl_ts_point_light),
         "pppDrawMdlTs2" => scrolling(draw_mdl_ts2),
         "pppDrawMdlTs3" => scrolling(draw_mdl_ts3),
         _ => return None,

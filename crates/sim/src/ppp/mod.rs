@@ -32,6 +32,7 @@ pub mod event_effects_bsil;
 pub mod event_effects_route;
 mod event_parts;
 pub mod event_toolkit;
+pub mod final_aeon;
 pub mod flux;
 mod foe_spells;
 pub mod foe_spray;
@@ -44,7 +45,7 @@ pub mod lancet;
 pub mod lunge;
 pub mod meteor_strike;
 pub mod monster_moves;
-pub mod one_part;
+mod one_part;
 pub mod overdrives;
 pub mod particle_model;
 pub mod party_skills;
@@ -303,6 +304,8 @@ pub struct Env {
     /// What pppDrawMdl2 adds to its colour's bytes (0xe58, DAT cec1a0; its low byte), its model's own vertices then
     /// drawn: effect 0376 sets it around some parts' steps.
     pub model_tint: i32,
+    /// The four lights the lit model draws share (their places 0230fda0 and colours 0230fd60).
+    pub lights: ([[f32; 4]; 4], [[f32; 4]; 4]),
     /// The particle-simulated models (rcbgPSim's, in the engine's own memory), by the handle their program's
     /// work keeps.
     pub particle_models: std::collections::BTreeMap<u32, particle_model::ParticleModel>,
@@ -319,6 +322,7 @@ impl Env {
             alloc_failed: false,
             scratch_offset: 0,
             model_tint: 0,
+            lights: ([[0.0; 4]; 4], [[0.0; 4]; 4]),
             particle_models: std::collections::BTreeMap::new(),
         }
     }
@@ -565,6 +569,18 @@ pub struct ModelDraw {
     pub finish: bool,
     /// PppDrawMdl's fade parameters (the key's two words and the work's value).
     pub fade: Option<(u32, u32, f32)>,
+    /// The lights of a lit draw (flag 0x40).
+    pub lights: Option<Box<ModelLights>>,
+}
+
+/// The four lights of the two lit model draws: each one's place (w its strength) and colour, how much of them the model
+/// takes (0x80: all), and the object's world matrix (+0x10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelLights {
+    pub places: [[f32; 4]; 4],
+    pub colours: [[f32; 4]; 4],
+    pub taken: u8,
+    pub matrix: crate::chr::elements::Mat,
 }
 
 /// A shape draw: one frame of a shape (the group's +0x18 list: frames of sprites) for one object.
