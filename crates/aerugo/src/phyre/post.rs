@@ -75,6 +75,8 @@ pub struct PostSettings {
     /// The screen fades of this frame, in order: colour and alpha, and the blend flags (2 additive, 0x10
     /// subtractive, else normal). The remaster draws them after the post-processing, before the 2D layer.
     pub fades: Vec<([f32; 4], u32)>,
+    /// Some magics' fades go over the scene and its effects, before the screen effects (668930 at 66a267).
+    pub fades_in_scene: bool,
     /// The accumulation (PhyreScene's frame, after the glow and before the unsharp mask): this frame copies
     /// itself to the history (Sg_AccSetCurrent's capture), and the history is blended over the picture at this
     /// weight (BlendFrame: history × weight + picture × (1 − weight)) while the accumulation is on.
@@ -1491,6 +1493,10 @@ impl PostChain {
         if s.glow_over_effects {
             self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
         }
+        if s.fades_in_scene && !s.fades.is_empty() {
+            self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
+            ops.push(resolve(color, t.resolved));
+        }
         if let Some(b) = &s.broken_screen {
             self.broken_screen(vfs, renderer, programs, game, m, &t, full, b, scene, an, transient, ops);
             ops.push(resolve(color, t.resolved));
@@ -1815,7 +1821,9 @@ impl PostChain {
             ops,
         );
         self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
-        self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
+        if !s.fades_in_scene {
+            self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
+        }
         ops.push(resolve(color, t.resolved));
         // To the screen.
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));

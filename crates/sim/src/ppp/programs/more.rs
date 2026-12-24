@@ -420,6 +420,15 @@ fn ei_z_crct_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
 /// the object's age held while sprites live; unless paused, the spawn (unless the part drains), the draw and
 /// the step.
 fn draw_shape_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
+    camera_field(r, o, key, rf, false)
+}
+
+/// PppDrawShapeCameraDisPos: the same field with the part's own place taken off the third work vector.
+fn draw_shape_camera_dis_pos(r: &mut Run, o: u32, key: u32, rf: u32) {
+    camera_field(r, o, key, rf, true)
+}
+
+fn camera_field(r: &mut Run, o: u32, key: u32, rf: u32, off_part: bool) {
     let (wa, wb) = super::works(r, rf);
     let a = super::at(o, wa);
     let n = r.m.u32(key + 4);
@@ -474,7 +483,7 @@ fn draw_shape_camera(r: &mut Run, o: u32, key: u32, rf: u32) {
     if !r.part_draining {
         camera_spawn(r, a, key);
     }
-    camera_draw(r, o, key, rf, a, shape);
+    camera_draw(r, o, key, rf, a, shape, off_part);
     camera_step(r, a, key, shape);
 }
 
@@ -575,7 +584,7 @@ fn camera_step(r: &mut Run, a: u32, key: u32, shape: u32) {
 /// object's third work vector, in the world and frame; its colour the history's for its age. All sprites go to
 /// the field's one entry. The key's flags (+0xb2, +0xb3), work switch (+0xb4), work place (+0xc0), scale
 /// (+0xd0) and mode (+0xe0).
-fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
+fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32, off_part: bool) {
     let (pool, history) = (r.m.u32(a + 0x40), r.m.u32(a + 0x4c));
     sprites_draw(
         r,
@@ -583,19 +592,20 @@ fn camera_draw(r: &mut Run, o: u32, key: u32, rf: u32, a: u32, shape: u32) {
         key,
         rf,
         shape,
-        &SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false },
+        &SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false, off_part },
     );
 }
 
 /// What a field's sprites are drawn from: their pool and colour history, their size (a sprite of 0xb0 bytes has
 /// its scale and turn 0x10 farther), where the key's draw values start, and whether they lie in the world alone
-/// (not in the part's frame).
+/// (not in the part's frame) or have the part's place taken off theirs.
 struct SpritesDraw {
     pool: u32,
     history: u32,
     stride: u32,
     keys: u32,
     global: bool,
+    off_part: bool,
 }
 
 fn sprites_draw(r: &mut Run, o: u32, key: u32, rf: u32, shape: u32, d: &SpritesDraw) {
@@ -641,6 +651,7 @@ fn sprites_draw(r: &mut Run, o: u32, key: u32, rf: u32, shape: u32, d: &SpritesD
     offset[14] = r.m.f32(key + d.keys + 0x16);
     let world_frame = if d.global { r.world } else { mul(&r.world, &r.frame) };
     let (sprite_list, history, third) = (d.pool, d.history, super::at(o, wc));
+    let part_place = if d.off_part { [r.frame[12], r.frame[13], r.frame[14]] } else { [0.0; 3] };
     let far = d.stride - 0xa0;
     let mut sprites = Vec::new();
     for i in 0..r.m.u32(key + 8) {
@@ -658,7 +669,8 @@ fn sprites_draw(r: &mut Run, o: u32, key: u32, rf: u32, shape: u32, d: &SpritesD
         let facing = mul(&unturn, &own);
         let mut place = IDENTITY;
         for k in 0..3 {
-            place[12 + k] = r.m.f32(p + 0x10 + 4 * k as u32) + r.m.f32(third + 4 * k as u32);
+            place[12 + k] =
+                r.m.f32(p + 0x10 + 4 * k as u32) + (r.m.f32(third + 4 * k as u32) - part_place[k]);
         }
         let placed = mul(&place, &facing);
         let matrix = mul(&world_frame, &placed);
@@ -873,7 +885,7 @@ fn draw_shape_field_rev(r: &mut Run, o: u32, key: u32, rf: u32) {
         }
         r.m.set_u32(a + 0x48, wait.wrapping_sub(1));
     }
-    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xc2, global: false };
+    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xc2, global: false, off_part: false };
     sprites_draw(r, o, key, rf, shape, &d);
     if !r.paused {
         super::field_step(r, a, key, shape);
@@ -920,7 +932,7 @@ fn draw_shape_field_spd(r: &mut Run, o: u32, key: u32, rf: u32) {
         }
         r.m.set_u32(a + 0x48, wait.wrapping_sub(1));
     }
-    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false };
+    let d = SpritesDraw { pool, history, stride: 0xa0, keys: 0xb2, global: false, off_part: false };
     sprites_draw(r, o, key, rf, shape, &d);
     if r.paused {
         return;
@@ -994,7 +1006,7 @@ fn draw_shape_field_global(r: &mut Run, o: u32, key: u32, rf: u32) {
         }
         r.m.set_u32(a + 0x44, wait.wrapping_sub(1));
     }
-    let d = SpritesDraw { pool, history, stride: 0xb0, keys: 0xc2, global: true };
+    let d = SpritesDraw { pool, history, stride: 0xb0, keys: 0xc2, global: true, off_part: false };
     sprites_draw(r, o, key, rf, shape, &d);
     if r.paused {
         return;
@@ -1367,6 +1379,17 @@ fn draw_mdl2(r: &mut Run, o: u32, key: u32, rf: u32) {
 /// PppFpPointLightVsf: pppFpPointLight at every vertex of the group's vertex set key +0x10 (its falling-off 2 when
 /// the key's is 0).
 fn fp_point_light_vsf(r: &mut Run, o: u32, key: u32, rf: u32) {
+    lights_at_vertices(r, o, key, rf, [1.0; 3])
+}
+
+/// PppFpPointLightVsfScl: the same with the vertices scaled by the fourth work vector.
+fn fp_point_light_vsf_scl(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let scale = at(o, r.m.u32(r.m.u32(rf + 0xc) + 0xc));
+    let scale = std::array::from_fn(|i| r.m.f32(scale + 4 * i as u32));
+    lights_at_vertices(r, o, key, rf, scale)
+}
+
+fn lights_at_vertices(r: &mut Run, o: u32, key: u32, rf: u32, scale: [f32; 3]) {
     let (_, wb, wc) = works3(r, rf);
     let (colour, place) = (at(o, wb), at(o, wc));
     let set = r.env.lists[2].wrapping_add((r.m.u16(key + 0x10) as i16 as i32 as u32).wrapping_mul(8));
@@ -1389,7 +1412,7 @@ fn fp_point_light_vsf(r: &mut Run, o: u32, key: u32, rf: u32) {
     for i in 0..i32::from(r.m.u16(set + 2) as i16).max(0) as u32 {
         let v = vertices + u32::from(r.m.u16(list + i * 2)) * 6;
         let request = crate::field::point_lights::Request {
-            place: std::array::from_fn(|k| f32::from(r.m.u16(v + 2 * k as u32) as i16) + from[k]),
+            place: std::array::from_fn(|k| f32::from(r.m.u16(v + 2 * k as u32) as i16) * scale[k] + from[k]),
             radius: r.m.f32(key + 4),
             colour: rgb,
             attenuation,
@@ -1505,6 +1528,16 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
             ..Program::default()
         },
         "pppFpPointLightVsf" => Program { name, update: Some(fp_point_light_vsf), ..Program::default() },
+        "pppFpPointLightVsfScl" => {
+            Program { name, update: Some(fp_point_light_vsf_scl), ..Program::default() }
+        }
+        "pppDrawShapeCameraDisPos" => Program {
+            name,
+            second: Some(draw_shape_camera_dis_pos),
+            init: Some(draw_shape_camera_init),
+            free: Some(draw_shape_camera_free),
+            ..Program::default()
+        },
         "pppDrawMdl2" => second(draw_mdl2),
         "pppDrawMdlCamera" => Program {
             name,

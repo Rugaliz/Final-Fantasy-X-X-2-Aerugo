@@ -2717,6 +2717,14 @@ impl FieldView {
         // The steps gone by since the last picture.
         let now = snap.tick as f64 + f64::from(alpha);
         let gone = (now - std::mem::replace(&mut s.picture_at, now)).clamp(0.0, 8.0) as f32;
+        // With a shape of the scripts or the guide map on the screen (the 2D effects' list, PhyreScene +0x3860) the
+        // fades come after the whole 2D layer, and none while the game is paused; not in events 0x163 and 0x164
+        // ([ccb9c4]) and not for the magics that fade the scene itself (668930 at 66a7bb, 66ac94).
+        let fades_in_scene = aerugo_sim::ppp::vfx::fades_in_scene(geometry.magic);
+        let fades_last = self.game
+            && !fades_in_scene
+            && !matches!(snap.event, 0x163 | 0x164)
+            && (!layer2d.shapes.is_empty() || layer2d.guide_map.is_some());
         let post = crate::phyre::post::PostSettings {
             hdao,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
@@ -2728,7 +2736,8 @@ impl FieldView {
             fxaa: picture.fxaa && picture.smaa == 0 && !matches!(snap.event, 0x17 | 0x15c),
             brightness,
             anisotropy,
-            fades: snap.fades.clone(),
+            fades: if fades_last { Vec::new() } else { snap.fades.clone() },
+            fades_in_scene,
             // (A capture is taken by the first frame drawn that has not seen its number.)
             accumulation_capture: std::mem::replace(&mut s.captures_seen, snap.accumulation_captures)
                 != snap.accumulation_captures,
@@ -2960,7 +2969,7 @@ impl FieldView {
                     drawn_windows = drawn;
                     // Over a movie the screen fades come after the 2D layer (653960: 6ae450's delegations, else
                     // 697490), not in the post chain.
-                    if movie_path {
+                    if movie_path || fades_last && !snap.game_paused {
                         let game = self.movie.playing_path().map_or(Game::Ffx, crate::assets::game_of_path);
                         s.phyre.movie_fades(
                             vfs,

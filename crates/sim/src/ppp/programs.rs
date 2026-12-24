@@ -874,6 +874,93 @@ fn born_walk(
     true
 }
 
+/// PppKeBornRnd: when a draw's bits (its second byte) miss key byte +9's, key byte +8 children in slot key +0xc at the
+/// vertices of mesh key +4, in order from the first work's cursor or at random (key byte +0xa): their place (work key
+/// +0x10) the vertex through the spawner's matrix, their speed (work key +0x18) from the spawner's place to the same
+/// vertex of mesh key +6 through it. Both meshes have as many vertices.
+fn born_between(r: &mut Run, o: u32, key: u32, rf: u32) {
+    use crate::chr::elements::apply4;
+    if r.paused {
+        return;
+    }
+    let mut drawn = r.vu_int();
+    let mask = r.m.u8(key + 9);
+    let slot = r.m.u32(key + 0xc);
+    if mask == 0xff || mask & (drawn >> 8) as u8 != 0 || slot == u32::MAX || r.m.u32(key + 0x14) == u32::MAX {
+        return;
+    }
+    let mesh = |r: &Run, off: u32| {
+        r.env.lists[2].wrapping_add((r.m.u16(key + off) as i16 as i32 as u32).wrapping_mul(8))
+    };
+    let vertices = |r: &Run, mesh: u32| {
+        let record = (r.m.u16(mesh) as i16 as i32 as u32).wrapping_mul(0x20);
+        r.m.u32(r.env.lists[0].wrapping_add(record) + 0x14)
+    };
+    let (from, to) = (mesh(r, 4), mesh(r, 6));
+    let n = i32::from(r.m.u16(from + 2) as i16);
+    if n != i32::from(r.m.u16(to + 2) as i16) {
+        return;
+    }
+    let from_vertices = match r.m.u32(o + 0x90) {
+        0 => vertices(r, from),
+        v => v,
+    };
+    let to_vertices = vertices(r, to);
+    let (wa, _) = works(r, rf);
+    let cursor = at(o, wa);
+    let random = r.m.u8(key + 0xa) != 0;
+    // (A mesh without vertices would divide by zero in the original.)
+    let pick = |drawn: i32| drawn.checked_rem(n).unwrap_or(0) as u32;
+    let mut index = if random { pick(drawn) } else { u32::from(r.m.u16(cursor)) };
+    let turn = get_mat(r, o + 0x10);
+    for _ in 0..r.m.u8(key + 8) {
+        let vertex = u32::from(r.m.u16(r.m.u32(from + 4).wrapping_add(index.wrapping_mul(2)))) * 6;
+        let c = child(r, o, slot);
+        if c == 0 {
+            return;
+        }
+        let place = apply4(&turn, vertex4(r, from_vertices + vertex));
+        set(r, at(c, r.m.u32(key + 0x10)), &place.map(f32::to_bits));
+        let goal = apply4(&turn, vertex4(r, to_vertices + vertex));
+        let own = vec4(r, o + 0x40);
+        set3(r, at(c, r.m.u32(key + 0x18)), &[goal[0] - own[0], goal[1] - own[1], goal[2] - own[2]]);
+        index = if random {
+            drawn = r.vu_int();
+            pick(drawn)
+        } else if n <= index as i32 + 1 {
+            0
+        } else {
+            index + 1
+        };
+    }
+    r.m.set_u16(cursor, index as u16);
+}
+
+/// PppSclMoveLoop: the rate kept through the object's restarts of the loop: the key's step onto the second work's
+/// three values on its time, these onto the first's.
+fn scl_move_loop(r: &mut Run, o: u32, key: u32, rf: u32) {
+    if r.paused {
+        return;
+    }
+    let (a, b) = works(r, rf);
+    let (a, b) = (at(o, a), at(o, b));
+    let add3 = |r: &mut Run, to: u32, from: u32| {
+        for i in 0..3 {
+            let v = r.m.f32(from + 4 * i) + r.m.f32(to + 4 * i);
+            r.m.set_f32(to + 4 * i, v);
+        }
+    };
+    if r.m.u32(key) == r.m.u32(o + 0xc) {
+        add3(r, b, key + 0x10);
+    }
+    add3(r, a, b);
+}
+
+fn scl_move_loop_init(r: &mut Run, o: u32, rf: u32) {
+    let (_, b) = works(r, rf);
+    set(r, at(o, b), &[0; 3]);
+}
+
 /// The vertex as a point (x, y, z, 1).
 fn vertex4(r: &Run, v: u32) -> [f32; 4] {
     let p = vertex_at(r, v, 0);
@@ -4500,6 +4587,16 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         "pppKeBornRnd6" => {
             Program { name, update: Some(born6), init: Some(born_init_timed), ..Program::default() }
         }
+        "pppKeBornRnd" => {
+            Program { name, update: Some(born_between), init: Some(born_init), ..Program::default() }
+        }
+        "pppSclMoveLoop" => Program {
+            name,
+            update: Some(scl_move_loop),
+            init: Some(scl_move_loop_init),
+            restart: Some(scl_move_loop_init),
+            ..Program::default()
+        },
         "pppKeBornRnd2" => Program { name, update: Some(born2), init: Some(born_init), ..Program::default() },
         "pppKeBornRnd3" => Program { name, update: Some(born3), init: Some(born_init), ..Program::default() },
         "pppPointRAp" => {

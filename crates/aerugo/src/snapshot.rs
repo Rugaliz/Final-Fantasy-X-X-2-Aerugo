@@ -396,6 +396,8 @@ pub struct SceneSnapshot {
     pub scene_glow: [f32; 4],
     /// The screen's fade passes this step: colour and alpha, and the blend flags.
     pub fades: Vec<([f32; 4], u32)>,
+    /// The game's own pause holds the field.
+    pub game_paused: bool,
     /// The accumulation: the captures so far (a frame that has not seen this number copies itself to the
     /// history) and this step's blend of the history over the picture (its weight), while it is on.
     pub accumulation_captures: u32,
@@ -458,6 +460,7 @@ impl SceneSnapshot {
                 .map(|p| ([p.rgb[0], p.rgb[1], p.rgb[2], p.alpha], p.flags))
                 .chain(st.et.fades.iter().copied())
                 .collect(),
+            game_paused: st.pause.pausing,
             broken_screen: st.et.broken_screen.active.then(|| Arc::new(st.et.broken_screen.clone())),
             broken_captures: st.et.broken_screen.captures,
             radial_blur: Some(st.et.radial_blur).filter(|b| b.on),

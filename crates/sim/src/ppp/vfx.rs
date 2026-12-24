@@ -381,6 +381,12 @@ const SORTED_IN_STEPS: [u32; 22] = [
     0x264, 0x20a, 0x29c, 0x1bd, 0xe, 0x49, 0x9d,
 ];
 
+/// The magics whose screen fades go into the scene itself, before the screen effects and the brightness (65f1f0).
+#[must_use]
+pub fn fades_in_scene(magic: Option<u32>) -> bool {
+    matches!(magic, Some(0x6a | 0x10e | 0x119 | 0x1bd | 0x203 | 0x20a | 0x241 | 0x29b))
+}
+
 pub fn sort_mode(magic: Option<u32>, map_id: u32) -> SortMode {
     match magic {
         Some(m) if SORTED_IN_STEPS.contains(&m) => SortMode::Steps,
@@ -2266,6 +2272,7 @@ mod tests {
         assert_eq!(draw_order(&effects, SortMode::Steps), [1, 3, 0, 4, 2]);
         assert_eq!(draw_order(&effects, SortMode::AsDrawn), [1, 0, 3, 4, 2]);
         assert_eq!(sort_mode(None, 0x482), SortMode::AsDrawn);
+        assert!(fades_in_scene(Some(0x6a)) && !fades_in_scene(Some(0x94)) && !fades_in_scene(None));
         assert_eq!(sort_mode(Some(0x203), 0x482), SortMode::Exact);
         assert_eq!(sort_mode(Some(0xe), 0x482), SortMode::Steps);
         // Long enough for the quicksort's partitions, with repeats.
