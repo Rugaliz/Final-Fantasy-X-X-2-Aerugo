@@ -209,7 +209,11 @@ pub fn part_fades(c: &mut Ctx, part: u32) {
 
 /// 100075d0 in 0512: a part's colour goes in twenty frames from what it is to `to`.
 pub fn part_fades_to(c: &mut Ctx, part: u32, to: [f32; 4]) {
-    const FRAMES: u32 = 20;
+    part_fades_in(c, part, to, 20);
+}
+
+/// The same in so many frames (10008a70 in 0387).
+pub fn part_fades_in(c: &mut Ctx, part: u32, to: [f32; 4], frames: u16) {
     for k in 0..4 {
         let v = f32::from(c.u16(part + 0xd0 + 2 * k)) / 4096.0;
         c.set_f32(part + 0x2c + 4 * k, v);
@@ -217,7 +221,7 @@ pub fn part_fades_to(c: &mut Ctx, part: u32, to: [f32; 4]) {
     c.set_vec(part + 0x3c, to);
     let flags = c.u32(part + PART_FLAGS) | 1;
     c.set_u32(part + PART_FLAGS, flags);
-    c.set_u32(part + 0xe4, FRAMES << 16 | FRAMES);
+    c.set_u32(part + 0xe4, u32::from(frames) << 16 | u32::from(frames));
 }
 
 /// Whether a part's colour has gone all the way.

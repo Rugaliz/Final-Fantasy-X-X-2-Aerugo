@@ -940,14 +940,14 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
-            Class::ThTgt if matches!(self.eg.layout.magic, 578 | 649) => {
+            Class::ThTgt if matches!(self.eg.layout.magic, 387 | 578 | 649) => {
                 if self.children_first(w) {
-                    super::power_wave::aim_run(self, n, w.frame);
+                    super::ego_threads::aim_run(self, n, w.frame);
                 }
             }
-            Class::ThCst if matches!(self.eg.layout.magic, 578 | 649) => {
+            Class::ThCst if matches!(self.eg.layout.magic, 387 | 578 | 649) => {
                 if self.children_first(w) {
-                    super::power_wave::cast_run(self, n);
+                    super::ego_threads::cast_run(self, n);
                 }
             }
             Class::ChrOvr if matches!(self.eg.layout.magic, 578 | 649) => {
@@ -958,6 +958,26 @@ impl Ctx<'_, '_, '_> {
             Class::MovMat if self.eg.layout.magic == 573 => {
                 if self.children_first(w) {
                     super::triumphant_grasp::carry_run(self, n, w.frame);
+                }
+            }
+            Class::MovMat if self.eg.layout.magic == 387 => {
+                if self.children_first(w) {
+                    super::total_annihilation::heading_run(self, n, w.frame);
+                }
+            }
+            Class::LinePos if self.eg.layout.magic == 387 => {
+                if self.children_first(w) {
+                    super::total_annihilation::tip_run(self, n, w.frame);
+                }
+            }
+            Class::LzrMv if self.eg.layout.magic == 387 => {
+                if self.children_first(w) {
+                    super::total_annihilation::line_run(self, n, w.frame);
+                }
+            }
+            Class::Lzr if self.eg.layout.magic == 387 => {
+                if self.children_first(w) {
+                    super::total_annihilation::sparks_run(self, n, w.frame);
                 }
             }
             Class::MovMat if matches!(self.eg.layout.magic, 482 | 512) => {

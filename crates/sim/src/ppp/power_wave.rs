@@ -5,11 +5,11 @@
 
 use super::ego::{Class, Ctx, mat, node};
 use super::ego_events::flash_init;
+use super::ego_threads::*;
 use super::ego_walk::*;
-use super::programs::threads::{self, Cast};
 use super::ultima::flash;
 use super::{RenderCall, SpecularDraw, SpecularParameters, relocate};
-use crate::chr::elements::{IDENTITY, mul};
+use crate::chr::elements::IDENTITY;
 
 /// The first task and its job, the pagodas' job, the threads', the glow's.
 pub const TASKS_0578: [u32; 5] = [0x100b_15b0, 0x1000_8110, 0x1000_6fc0, 0x1000_7320, 0x1000_7e30];
@@ -451,32 +451,8 @@ struct Thread {
     pool: u32,
 }
 
-/// An EgoThCst's: its colour, the emitter's threads and flags; its values, the node it leaves from, the matrix it leaves by, its
-/// target, its pool, whether a thread is still to be sent.
-mod cast {
-    pub const COLOUR: u32 = 0x1c;
-    pub const THREADS: u32 = 0x30;
-    pub const FLAGS: u32 = 0x34;
-    pub const VALUES: u32 = 0x40;
-    pub const FROM: u32 = 0x44;
-    pub const BY: u32 = 0x48;
-    pub const TARGET: u32 = 0x4c;
-    pub const POOL: u32 = 0x50;
-    pub const SENDS: u32 = 0x54;
-    /// A thread's heading a unit, its start where the node is.
-    pub const AS_IT_GOES: u8 = 0x18;
-}
-
-/// An EgoThTgt's beside its place (a target as the threads read it): its reach, pull, core and the next one; the node it is at,
-/// the next target's node.
-mod aim {
-    pub const REACH: u32 = 0x2c;
-    pub const PULL: u32 = 0x30;
-    pub const CORE: u32 = 0x34;
-    pub const NEXT: u32 = 0x38;
-    pub const AT: u32 = 0x3c;
-    pub const NEXT_NODE: u32 = 0x40;
-}
+/// How far the hearts draw a thread, how hard, and how near it is there.
+const AIM: [f32; 3] = [100.0, 1.0, 5.0];
 
 /// 10007710: a thread from the target's point 0x11 to pagoda `k`'s heart.
 fn sends_0649(c: &mut Ctx, d: u32, target: u32, k: u32, [heart, stands]: [u32; 2]) {
@@ -498,8 +474,8 @@ fn sends_0649(c: &mut Ctx, d: u32, target: u32, k: u32, [heart, stands]: [u32; 2
     c.node_init(d + wave::HEART, Class::RtPos, root);
     c.set_u32(d + wave::HEART + 0x2c, heart);
     c.set_u32(d + wave::HEART + 0x30, stands);
-    aim_init(c, d + wave::TARGET_0649, d + wave::HEART);
-    cast_init(c, d, t, d + wave::TARGET_0649, k);
+    aim_init(c, d + wave::TARGET_0649, d + wave::HEART, AIM);
+    casts(c, d, t, d + wave::TARGET_0649, k);
     c.set_u32(d + wave::WHICH, k);
     c.set_u32(d + STATE, 0);
 }
@@ -524,9 +500,9 @@ fn sends_0578(c: &mut Ctx, d: u32, target: u32, k: u32, heart: u32) {
         let index = c.u32(END_PARTS + 4 * k);
         c.part_in(d + t.part, d + t.matrix, index);
     }
-    aim_init(c, d + wave::TARGET_0578, heart);
+    aim_init(c, d + wave::TARGET_0578, heart, AIM);
     for t in both {
-        cast_init(c, d, t, d + wave::TARGET_0578, k);
+        casts(c, d, t, d + wave::TARGET_0578, k);
     }
     c.set_u32(d + wave::WHICH, k);
     c.set_u32(d + STATE, 0);
@@ -546,45 +522,16 @@ fn leaves(c: &mut Ctx, d: u32, target: u32, t: Thread, turn: u32, size: f32) {
     c.set_u8(d + t.matrix + mat::ORDER, 1);
 }
 
-fn aim_init(c: &mut Ctx, n: u32, at: u32) {
-    let root = c.eg.layout.file.roots[0];
-    c.node_init(n, Class::ThTgt, root);
-    c.set_u32(n + aim::AT, at);
-    c.set_u32(n + aim::NEXT_NODE, 0);
-    for (at, v) in [(aim::REACH, 100.0), (aim::PULL, 1.0), (aim::CORE, 5.0)] {
-        c.set_f32(n + at, v);
-    }
-}
-
-/// An EgoThCst's construction (100064b0), its pool of two threads made; one is to be sent.
-fn cast_init(c: &mut Ctx, d: u32, t: Thread, aim: u32, k: u32) {
-    let n = d + t.cast;
-    let parts = c.eg.layout.file.roots[1];
-    c.node_init(n, Class::ThCst, parts);
-    for (at, v) in [
-        (cast::TARGET, aim),
-        (cast::FROM, d + t.point),
-        (cast::BY, d + t.matrix),
-        (cast::POOL, d + t.pool),
-        (cast::VALUES, VALUES + VALUES_SIZE * k),
-    ] {
-        c.set_u32(n + at, v);
-    }
-    c.set_vec(n + cast::COLOUR, [1.0; 4]);
-    let emitter = emitter(c, n);
-    c.threads_with(|r| threads::cast_init(r, emitter, 2, 0x40));
-    c.set_u8(n + cast::FLAGS, cast::AS_IT_GOES);
-    c.set_u8(n + cast::SENDS, 1);
-}
-
-fn emitter(c: &Ctx, n: u32) -> Cast {
-    Cast {
-        threads: n + cast::THREADS,
-        // (The threads' module counts the values from 0x10 before the first of them.)
-        values: c.u32(n + cast::VALUES) - 0x10,
-        pool: c.u32(n + cast::POOL),
-        target: c.u32(n + cast::TARGET) + node::VALUE,
-    }
+/// Two threads of 64 points, one of them to be sent.
+fn casts(c: &mut Ctx, d: u32, t: Thread, aim: u32, k: u32) {
+    let nodes = CastNodes {
+        from: d + t.point,
+        by: d + t.matrix,
+        target: aim,
+        pool: d + t.pool,
+        values: VALUES + VALUES_SIZE * k,
+    };
+    cast_init(c, d + t.cast, nodes, [2, 0x40], AS_IT_GOES);
 }
 
 /// Their job (10007380): they straighten, stay a while and fade over nineteen frames.
@@ -639,50 +586,9 @@ fn fades(c: &mut Ctx, task: u32, d: u32, values: u32) {
     }
     let threads: &[Thread] = if c.eg.layout.magic == 578 { &wave::BOTH_0578 } else { &[wave::FIRST_0649] };
     for t in threads {
-        let n = d + t.cast;
-        c.unlink(n);
-        c.e.render.push(RenderCall::Destroy { object: n, ref_index: 0 });
+        cast_end(c, d + t.cast);
     }
     gone(c, task, d);
-}
-
-/// EgoThTgt's run (10006830), its children run: where its node is, and the next target.
-pub fn aim_run(c: &mut Ctx, n: u32, frame: u8) {
-    let (at, next) = (c.u32(n + aim::AT), c.u32(n + aim::NEXT_NODE));
-    c.run_node(at, frame);
-    if next != 0 {
-        c.run_node(next, frame);
-    }
-    c.set_u32(n + aim::NEXT, if next == 0 { 0 } else { next + node::VALUE });
-    for k in (0..12).step_by(4) {
-        let v = c.u32(at + node::VALUE + k);
-        c.set_u32(n + node::VALUE + k, v);
-    }
-}
-
-/// EgoThCst's run (10006540), its children run: a thread sent out if one is to be; its threads step (not while the frames are
-/// held) and are drawn.
-pub fn cast_run(c: &mut Ctx, n: u32) {
-    let by = c.vec(c.u32(n + cast::BY) + mat::WORLD + 0x20);
-    let heading = super::rcef::vu0_normalize(by.map(|v| v * -1.0));
-    let heading = [heading[0], heading[1], heading[2], 1.0];
-    let from = c.vec(c.u32(n + cast::FROM) + node::VALUE);
-    let emitter = emitter(c, n);
-    let sends = c.u8(n + cast::SENDS);
-    let colour = c.vec(n + cast::COLOUR);
-    c.set_u8(n + cast::SENDS, sends & !1);
-    let held = c.held();
-    let f = c.eg.layout.file;
-    let clip = mul(&c.mat(f.screen), &c.mat(f.view_copy));
-    c.threads_with(|r| {
-        if sends & 1 != 0 {
-            threads::cast_add(r, emitter, from, heading);
-        }
-        if !held {
-            threads::threads_step(r, emitter, from, heading);
-        }
-        threads::cast_draw(r, emitter, n, colour, clip, !held);
-    });
 }
 
 /// The glow's: how fast its texture goes over the body and how that grows (both ways), the character, the glow itself.
