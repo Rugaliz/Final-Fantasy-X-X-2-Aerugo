@@ -128,6 +128,11 @@ pub enum Overdrive {
     /// 0338 and 0377 ([`super::foe_spells`]).
     Spatter,
     Smoke,
+    /// 0177, 0180 and 0474 (there too), 0200 ([`super::lunge`]).
+    Reach,
+    Bolt,
+    Loom,
+    Leap,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1348,6 +1353,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_5b40, table: 0x1000_50a8, work: 0x1007_c280, work_size: 0x4_0000 },
         ),
+        177 => plain(
+            Overdrive::Reach,
+            Layout { oef2: 0x10006170, table: 0x10005120, work: 0x100834a0, work_size: 0x4_0000 },
+        ),
+        180 => plain(
+            Overdrive::Bolt,
+            Layout { oef2: 0x10007dd0, table: 0x10007138, work: 0x10083cf0, work_size: 0x4_0000 },
+        ),
+        200 => plain(
+            Overdrive::Leap,
+            Layout { oef2: 0x10007130, table: 0x100060c0, work: 0x10072fb0, work_size: 0x4_0000 },
+        ),
+        474 => plain(
+            Overdrive::Loom,
+            Layout { oef2: 0x10006cb0, table: 0x100060c0, work: 0x1009f910, work_size: 0x4_0000 },
+        ),
         338 => plain(
             Overdrive::Spatter,
             Layout { oef2: 0x1000_5ed0, table: 0x1000_5080, work: 0x1009_49e0, work_size: 0x4_0000 },
@@ -1550,6 +1571,8 @@ pub struct OverdriveState {
     pub sprites: Option<super::timeline::SpritePool>,
     /// 0377's clouds.
     pub clouds: Vec<super::foe_spells::Cloud>,
+    /// 0180's bolt.
+    pub bolt: Option<Box<super::foe_spells::Bolt>>,
     /// Banishing Blade's blades.
     pub blades: Vec<Blade>,
     /// Tornado: where it whirls (+0x1900: the first target's point 0x10 in the battles listed at 10009130, else
@@ -1997,6 +2020,7 @@ impl OverdriveState {
             ended: false,
             end_asked: false,
             clouds: Vec::new(),
+            bolt: None,
             window: 0,
             counter: 0,
             paused: false,
@@ -2213,6 +2237,10 @@ impl Effect {
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
             Overdrive::Balls => Some(Effect::balls_set_up as _),
             Overdrive::Charge => Some(Effect::charge_set_up as _),
+            Overdrive::Reach => Some(Effect::reach_set_up as _),
+            Overdrive::Bolt => Some(Effect::bolt_set_up as _),
+            Overdrive::Leap => Some(Effect::leap_set_up as _),
+            Overdrive::Loom => Some(Effect::loom_set_up as _),
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
@@ -2508,6 +2536,10 @@ impl Effect {
             | Overdrive::Lancet
             | Overdrive::Balls
             | Overdrive::Charge
+            | Overdrive::Reach
+            | Overdrive::Bolt
+            | Overdrive::Leap
+            | Overdrive::Loom
             | Overdrive::Spatter
             | Overdrive::Smoke
             | Overdrive::StoneBreath

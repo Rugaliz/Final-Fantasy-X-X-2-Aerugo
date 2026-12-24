@@ -429,6 +429,9 @@ pub enum Job {
     ChargeBubbles,
     /// 0377's cloud over a target.
     Cloud(usize),
+    /// 0180's bolt; 0200's parts, motions and way back.
+    Bolt,
+    LeapEnd,
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
@@ -1323,6 +1326,11 @@ impl Effect {
                 Job::Streaks => e.streaks_step(t, h),
                 Job::ChargeBubbles => e.charge_bubbles(t, h),
                 Job::Cloud(k) => e.cloud_step(t, h, k),
+                Job::Bolt => e.bolt_step(t, h),
+                Job::LeapEnd => {
+                    e.leap_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),

@@ -1,7 +1,7 @@
 //! Battle effects on the toolkit's frame whose attacker's body lunges at its first target: the piranhas' Gnaw (0199; m069
 //! and m070: bsil03, cdsp00, cdsp07_01), through it while three bites splash there, and the Bomb's Self Destruct (0311;
 //! m193: mihn00, mihn04), to blow up there; and Kimahri's Jump (0508; m112 in bsil04_00 and his own), there and back.
-//! And Kimahri's Self-Destruct (0419). Decompiles: work/decomp/magic0199, magic0311, magic0419, magic0508.
+//! A foe's leap there and back (0200). And Kimahri's Self-Destruct (0419). Decompiles: work/decomp/magic0199, magic0311, magic0419, magic0508.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::drain::random_one;
@@ -85,7 +85,69 @@ impl Lunge {
     }
 }
 
+/// 0200's leap: the middle points of its way there and back.
+const LEAP: [f32; 3] = [0.5, 0.7, f32::from_bits(0x3f7d_70a4)];
+const LEAP_BACK: [f32; 3] = [0.5, 0.75, f32::from_bits(0x3f7d_70a4)];
+
 impl Effect {
+    /// 0200's 10001340: the attacker leaps in 0x1e frames to 30 beyond its first target, at the height of the target's
+    /// option point 6; four parts of record 0 about that point, turned at random, after the frames of a table (10006408),
+    /// each with the target's hits (the first three held); the sounds follow the attacker.
+    pub(super) fn leap_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let (handle, target) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let attacker = t.frame.targets.attacker;
+        let slot = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+        let Some(api) = h.api.as_deref() else { return };
+        let (here, there) = (api.chr_position(handle), api.chr_position(target));
+        let there = [there[0], api.chr_point(target, 6)[1], there[2], 1.0];
+        let from = api.home_place_now(attacker);
+        for n in 0..4 {
+            let hits = if n == 3 { Callback::TargetHits } else { Callback::TargetHitsHeld };
+            let delay = self.space.u32(0x1000_6408 + n * 4) as i32;
+            let i = self.file_part(&mut t.frame, h, 0, 0x1000_51f4, delay, Some((0, hits)));
+            let p = &mut t.frame.parts[i];
+            p.offset = there;
+            p.turn = std::array::from_fn(|_| h.vu.sym(std::f32::consts::TAU));
+            for (c, reach) in [4.0, 3.0, 4.0].into_iter().enumerate() {
+                p.origin[c] += h.vu.sym(reach);
+            }
+            p.value = u32::from(slot);
+        }
+        let way = f64::from(there[2] - here[2]).atan2(f64::from(there[0] - here[0])) as f32;
+        let past = apply4(&rot_y(&IDENTITY, turned(way)), [0.0, 0.0, 30.0, 1.0]);
+        let to = std::array::from_fn(|c| there[c] + past[c]);
+        od.lunges = vec![Lunge::run(from, to, LEAP, 0, 0x1e)];
+        t.frame.tasks.add(1, Job::Lunge(0));
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_6090);
+        t.frame.tasks.add(0, Job::FollowSounds(sounds));
+        od.motions = motions(t, 0x1000_6024);
+        t.frame.tasks.add(2, Job::LeapEnd);
+    }
+
+    /// 0200's 10001840: there, the attacker leaps back to its battle place in 0x18 frames, 0x28 later; with that, its
+    /// motions and the parts done, three frames more.
+    pub(super) fn leap_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        let attacker = t.frame.targets.attacker;
+        let back = od.lunges.get(1).is_some_and(|l| l.done);
+        if od.lunges.len() == 1
+            && od.lunges[0].done
+            && let Some(api) = h.api.as_deref()
+        {
+            let home = api.home_place(attacker);
+            let to = [home[0], home[1], home[2]];
+            od.lunges.push(Lunge::run(api.home_place_now(attacker), to, LEAP_BACK, 0x28, 0x18));
+            t.frame.tasks.add(1, Job::Lunge(1));
+        }
+        let moved = self.step_motions(t, &mut od, h);
+        t.overdrive = Some(od);
+        if self.toolkit_parts(t, h) && moved && back {
+            task.count = 3;
+            task.job = Job::Ending;
+        }
+    }
+
     /// 10001340: two bites (part record 0, after 0x1c frames and up to 7 more) about the first target at its option point
     /// 6's height and a third on it, with every target's hits; all turned 3π/2 less its facing. The attacker's body goes
     /// to 4 beyond the target, seen from it; the sounds (10006080) follow it, its motions are 10006024.
@@ -536,14 +598,17 @@ impl Effect {
             od.sprites = pool;
         }
         t.frame = frame;
-        // (0377's smoke has to be gone too.)
-        let smoke = t.overdrive.as_ref().is_some_and(|od| {
-            od.layout.kind == Overdrive::Smoke && od.sprites.as_ref().is_some_and(|p| p.live != 0)
+        // What else some files wait for: 0377's smoke gone, 0180's bolt there, 0474's light up again.
+        let waits = t.overdrive.as_ref().is_some_and(|od| match od.layout.kind {
+            Overdrive::Smoke => od.sprites.as_ref().is_some_and(|p| p.live != 0),
+            Overdrive::Bolt => od.bolt.as_ref().is_some_and(|s| !s.landed),
+            Overdrive::Loom => t.lights.last().is_some_and(|l| l.left > 0),
+            _ => false,
         });
-        if moved && none && there && !smoke {
-            if let Some(od) =
-                t.overdrive.as_ref().filter(|od| od.meteor.is_some() || od.layout.kind == Overdrive::Smoke)
-                && let Some(pool) = od.sprites.as_ref()
+        if moved && none && there && !waits {
+            if let Some(od) = t.overdrive.as_ref().filter(|od| {
+                od.meteor.is_some() || matches!(od.layout.kind, Overdrive::Smoke | Overdrive::Bolt)
+            }) && let Some(pool) = od.sprites.as_ref()
             {
                 self.release_sprite_pool(pool);
             }
