@@ -125,6 +125,9 @@ pub enum Overdrive {
     Balls,
     /// 0243 Nautilus Charge ([`super::charge`]).
     Charge,
+    /// 0338 and 0377 ([`super::foe_spells`]).
+    Spatter,
+    Smoke,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1345,6 +1348,14 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_5b40, table: 0x1000_50a8, work: 0x1007_c280, work_size: 0x4_0000 },
         ),
+        338 => plain(
+            Overdrive::Spatter,
+            Layout { oef2: 0x1000_5ed0, table: 0x1000_5080, work: 0x1009_49e0, work_size: 0x4_0000 },
+        ),
+        377 => plain(
+            Overdrive::Smoke,
+            Layout { oef2: 0x1000_7240, table: 0x1000_6118, work: 0x1004_6c10, work_size: 0x4_0000 },
+        ),
         508 => (
             OverdriveLayout { kind: Overdrive::Jump, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1537,6 +1548,8 @@ pub struct OverdriveState {
     pub count: i32,
     pub flight: Flight,
     pub sprites: Option<super::timeline::SpritePool>,
+    /// 0377's clouds.
+    pub clouds: Vec<super::foe_spells::Cloud>,
     /// Banishing Blade's blades.
     pub blades: Vec<Blade>,
     /// Tornado: where it whirls (+0x1900: the first target's point 0x10 in the battles listed at 10009130, else
@@ -1983,6 +1996,7 @@ impl OverdriveState {
             after_image: u32::MAX,
             ended: false,
             end_asked: false,
+            clouds: Vec::new(),
             window: 0,
             counter: 0,
             paused: false,
@@ -2199,6 +2213,8 @@ impl Effect {
             Overdrive::Lancet => Some(Effect::lancet_set_up as _),
             Overdrive::Balls => Some(Effect::balls_set_up as _),
             Overdrive::Charge => Some(Effect::charge_set_up as _),
+            Overdrive::Spatter => Some(Effect::spatter_set_up as _),
+            Overdrive::Smoke => Some(Effect::smoke_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
@@ -2492,6 +2508,8 @@ impl Effect {
             | Overdrive::Lancet
             | Overdrive::Balls
             | Overdrive::Charge
+            | Overdrive::Spatter
+            | Overdrive::Smoke
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon

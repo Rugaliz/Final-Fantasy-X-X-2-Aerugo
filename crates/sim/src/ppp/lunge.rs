@@ -7,7 +7,7 @@ use super::battle_magic::{Callback, Job, Toolkit};
 use super::drain::random_one;
 use super::driver::{Effect, Host};
 use super::geneaux::motions;
-use super::overdrives::{Fade, OverdriveState, Shake, turned};
+use super::overdrives::{Fade, Overdrive, OverdriveState, Shake, turned};
 use super::sdk::{Frame, Task, TaskEnd};
 use super::timeline::SpritePool;
 use crate::chr::elements::{IDENTITY, apply4, rot_x, rot_y};
@@ -522,10 +522,27 @@ impl Effect {
         let there = od.lunges.iter().all(|l| l.done) && self.meteor_there(&od);
         t.overdrive = Some(od);
         let mut frame = std::mem::take(&mut t.frame);
-        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| e.toolkit_callback(f, h, i, c));
+        let mut pool = t.overdrive.as_mut().and_then(|od| od.sprites.take());
+        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| match c {
+            Callback::GroundMark(ground) => e.ground_mark(f, h, i, f32::from_bits(ground)),
+            Callback::Smoke => {
+                if let Some(pool) = pool.as_mut() {
+                    e.smoke_puffs(pool, f, h, i);
+                }
+            }
+            _ => e.toolkit_callback(f, h, i, c),
+        });
+        if let Some(od) = t.overdrive.as_mut() {
+            od.sprites = pool;
+        }
         t.frame = frame;
-        if moved && none && there {
-            if let Some(od) = t.overdrive.as_ref().filter(|od| od.meteor.is_some())
+        // (0377's smoke has to be gone too.)
+        let smoke = t.overdrive.as_ref().is_some_and(|od| {
+            od.layout.kind == Overdrive::Smoke && od.sprites.as_ref().is_some_and(|p| p.live != 0)
+        });
+        if moved && none && there && !smoke {
+            if let Some(od) =
+                t.overdrive.as_ref().filter(|od| od.meteor.is_some() || od.layout.kind == Overdrive::Smoke)
                 && let Some(pool) = od.sprites.as_ref()
             {
                 self.release_sprite_pool(pool);

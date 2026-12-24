@@ -241,6 +241,8 @@ pub enum Place {
     Ground(f32),
     /// This much lower too, but not under the ground (then half over it).
     AboveGround(f32),
+    /// Its place, this much higher, and this much behind that (its facing the front).
+    Behind { up: f32, back: f32 },
     /// Half over the ground under it (under the attacker for some of the great, 0x1077 and 0x1158 to 0x115a), for the
     /// Sinspawn high up half over the option point.
     Flare,
@@ -278,6 +280,8 @@ pub struct Over {
     pub stream: bool,
     /// The part record for a target in the air.
     pub air_record: u32,
+    /// A character's pads shake as each part starts (not a monster's).
+    pub shakes: bool,
 }
 
 /// [`Over`] as the Potion has it: each target, overhead, nothing more.
@@ -292,6 +296,7 @@ const fn over(whom: Whom, hit_frame: i32) -> Over {
         by_height: false,
         stream: false,
         air_record: 0,
+        shakes: false,
     }
 }
 
@@ -422,6 +427,8 @@ pub enum Job {
     BallsEnd,
     /// Nautilus Charge's bubbles.
     ChargeBubbles,
+    /// 0377's cloud over a target.
+    Cloud(usize),
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
@@ -480,6 +487,9 @@ pub enum Callback {
     TargetHitsHeld,
     /// 0246's 100019d0, on a drop of its burst.
     VenomDrop,
+    /// 0338's drops on the ground at this height (a float's bits), and 0377's smoke.
+    GroundMark(u32),
+    Smoke,
     /// Hellfire's ([`super::hellfire`]).
     Hellfire(super::hellfire::HellfireCall),
     /// Ifrit's summoning: the circle's first part; a shard of the block (0) or of the ground (1).
@@ -916,6 +926,31 @@ pub fn layout(magic: u32) -> Option<(ToolkitLayout, super::driver::Layout)> {
             ),
             Layout { oef2: 0x1000_8390, table: 0x1000_5080, work: 0x1006_62a0, work_size: 0x4_0000 },
         ),
+        571 => (
+            simple(
+                Kind::Over(Over {
+                    place: Place::Behind { up: 35.0, back: 25.0 },
+                    turned: true,
+                    ..over(Whom::Each, 0x14)
+                }),
+                0x1000_4280,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_5ef0, table: 0x1000_5080, work: 0x1008_2ac0, work_size: 0x4_0000 },
+        ),
+        572 => (
+            simple(
+                Kind::Over(Over {
+                    place: Place::Behind { up: 13.0, back: 6.0 },
+                    turned: true,
+                    shakes: true,
+                    ..over(Whom::Each, 0x14)
+                }),
+                0x1000_4280,
+                0x1000_5068,
+            ),
+            Layout { oef2: 0x1000_8410, table: 0x1000_5080, work: 0x1008_5120, work_size: 0x4_0000 },
+        ),
         229 => (
             simple(Kind::Potion { hit_frame: 0x14 }, 0x1000_420c, 0x1000_5068),
             Layout { oef2: 0x1000_82d0, table: 0x1000_5080, work: 0x1008_d840, work_size: 0x4_0000 },
@@ -1287,6 +1322,7 @@ impl Effect {
                 Job::ItemFlight => e.item_flight(t, h),
                 Job::Streaks => e.streaks_step(t, h),
                 Job::ChargeBubbles => e.charge_bubbles(t, h),
+                Job::Cloud(k) => e.cloud_step(t, h, k),
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
@@ -1464,6 +1500,8 @@ impl Effect {
             | Callback::TargetHitsRumble
             | Callback::PointElement(_)
             | Callback::VenomDrop
+            | Callback::GroundMark(_)
+            | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink
             | Callback::Shard(_)
@@ -1785,6 +1823,11 @@ impl Effect {
                     }
                     p.offset[1] -= 0.5;
                 }
+                Place::Behind { up, back } => {
+                    let at = api.chr_position(handle);
+                    p.offset = [at[0], at[1] - up, at[2], 1.0];
+                    p.origin[2] = -back;
+                }
                 Place::Chest => {
                     let at = api.chr_position(handle);
                     let half = api.body_scale(handle)[1] * api.chr_model_height(handle) * 0.5;
@@ -1800,6 +1843,10 @@ impl Effect {
                     }
                     p.turn[0] = f32::from_bits(0xbe86_0a92);
                 }
+            }
+            if over.shakes && !crate::battle::records::is_monster_slot(usize::from(t.frame.targets.attacker))
+            {
+                p.each_frame = Some(Callback::PadShake(0));
             }
             if over.turned {
                 p.turn[1] = super::overdrives::turned(api.chr_facing(handle));

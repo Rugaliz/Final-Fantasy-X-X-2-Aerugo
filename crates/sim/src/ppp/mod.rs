@@ -29,6 +29,7 @@ pub mod et_layouts;
 pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
+pub mod foe_spells;
 pub mod geneaux;
 pub mod hellfire;
 pub mod ifrit_summon;
