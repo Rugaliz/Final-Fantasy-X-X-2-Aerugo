@@ -658,7 +658,13 @@ impl Ctx<'_, '_, '_> {
             return;
         };
         match class {
-            Class::Node | Class::Vec | Class::IVec | Class::Mat | Class::Tgts | Class::Chrs => {
+            Class::Node
+            | Class::Vec
+            | Class::IVec
+            | Class::Mat
+            | Class::Tgts
+            | Class::Chrs
+            | Class::FixMat => {
                 self.children_first(w);
             }
             Class::Flash => {

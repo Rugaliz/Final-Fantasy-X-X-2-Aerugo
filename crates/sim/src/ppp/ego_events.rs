@@ -702,7 +702,7 @@ fn job_burst(c: &mut Ctx, task: u32, b: u32) {
 }
 
 /// A colour ramp's targets: the multipliers (not the fourth) and the offsets all `to`.
-fn colours_to(c: &mut Ctx, n: u32, to: f32) {
+pub(super) fn colours_to(c: &mut Ctx, n: u32, to: f32) {
     for k in 0..4 {
         if k < 3 {
             c.set_f32(n + 0x2c + 4 * k, to);
