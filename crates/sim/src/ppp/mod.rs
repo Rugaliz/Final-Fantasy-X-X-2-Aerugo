@@ -57,6 +57,7 @@ mod own_commands;
 mod pain;
 pub mod particle_model;
 pub mod party_skills;
+mod passado;
 mod photon_wings;
 pub mod programs;
 pub mod quake;
