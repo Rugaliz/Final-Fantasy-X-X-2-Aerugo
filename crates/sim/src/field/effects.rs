@@ -765,6 +765,11 @@ fn apply_field_asks(g: &mut FieldState) {
                     ch.set_u32(crate::chr::FLAGS, f & !1 | u32::from(on));
                 }
             }
+            FieldAsk::Transparency { worker, to, frames } => {
+                if let Some(ch) = g.chrs.get_mut(worker).and_then(Option::as_mut) {
+                    crate::battle::bodies::move_value(ch, crate::chr::TRANSPARENCY, to, frames);
+                }
+            }
             FieldAsk::DisplayFlags { on: true, flags } => g.map_display |= flags,
             FieldAsk::DisplayFlags { on: false, flags } => g.map_display &= !flags,
             FieldAsk::FilterAdd { rgb, value } => g.globals.screen.filter(rgb, value, 7),

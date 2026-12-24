@@ -66,6 +66,8 @@ const PARAM_FLAGS: u32 = 0x0080_0000;
 pub enum Job {
     Part(usize),
     Pool,
+    /// 0536's actor shows, a step a frame (100011a0).
+    Shows,
     /// One of bjyt0200's effects' own (370, 371, 376).
     Bjyt(bjyt::Own),
 }
@@ -77,6 +79,17 @@ pub enum Update {
     Always,
     /// Whether the part goes on (0490's 10001070, 0375's 10001870).
     UntilDone,
+    /// Whether the part goes on, placed each update at an element of an actor's body (0255's 10001230, 0527's 10001070).
+    UntilDoneAtElement { actor: i32, element: i32 },
+    /// Whether the part goes on; it is at another place once bit 2 is set (0255's 100010a0).
+    UntilDoneMoved,
+    /// Whether the part goes on; the effects' depth is cleared before it (0536's 100012a0).
+    UntilDoneOverAll,
+    /// Whether the part goes on; its start places it at a random element of an actor's body and sizes it at random
+    /// (0536's 10001000).
+    UntilDoneSomewhereOn(i32),
+    /// As [`Update::Restart`]; its start sizes it at random and takes its place from the file's table (0537's 100010c0).
+    RestartRandomScale,
     /// Whether the part goes on, placed each update at its element of the body of [`FLAMES_ON`], drawn through the
     /// screen matrix (0523's 10001150).
     OnElement,
@@ -144,7 +157,7 @@ pub struct BitPartsLayout {
     pub draw_ticking_gate: bool,
     /// Each schedule's entry table and entry count (schedule `i` steps while event bit `i` is set).
     pub schedules: &'static [(u32, u32)],
-    /// The bit that ends every schedule and the effect.
+    /// The bit that ends every schedule and the effect (with `done_when_empty` the one that steps them).
     pub end_bit: u32,
     /// The effect is done once schedule 0 has no live entry left (0372's draw 10001490: no end bit).
     pub done_when_empty: bool,
@@ -746,6 +759,223 @@ const LAYOUT_617: BitPartsLayout = BitPartsLayout {
             update: Update::Restart,
         },
     ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0255 (sins0600): a part on element 0x20 of actor 0x17's body from frame 0x23, and one from 0x122 that moves over once
+/// bit 2 is set; the end on bit 1.
+const LAYOUT_255: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1005f800, 2)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x10001190,
+            block: 0x100602c0,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x1554, 0x0, 1],
+            scale: [f32::from_bits(0x3c5b8bac), f32::from_bits(0x3c5b8bac), f32::from_bits(0x3c5b8bac), 1.0],
+            at: None,
+            update: Update::UntilDoneAtElement { actor: 0x17, element: 0x20 },
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10060340,
+            record: 0,
+            place: [f32::from_bits(0xc0000000), f32::from_bits(0xbf800000), f32::from_bits(0xc2860000), 1.0],
+            angles: [0x0, 0x71c, 0x0, 1],
+            scale: [f32::from_bits(0x3dd914f5), f32::from_bits(0x3dd914f5), f32::from_bits(0x3dd914f5), 1.0],
+            at: None,
+            update: Update::UntilDoneMoved,
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0527 (mcfr0100): a part on element 0x2b of actor 0's body from frame 0x3e until it is done; the end on bit 1.
+const LAYOUT_527: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: true,
+    schedules: &[(0x1003f328, 1)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x10001000,
+        block: 0x0,
+        record: 0,
+        place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+        angles: [0x0, 0x0, 0x0, 1],
+        scale: [f32::from_bits(0x3e0f5c29), f32::from_bits(0x3e0f5c29), f32::from_bits(0x3e0f5c29), 1.0],
+        at: None,
+        update: Update::UntilDoneAtElement { actor: 0, element: 0x2b },
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0536 (azit0400): a part from the start, its draws over the scene's depth cleared; actor 0x14 shows over 0x78 frames from
+/// 0x50; five parts of a random size at random elements of it from 0xc8 on, 24 frames apart; the end on bit 1.
+const LAYOUT_536: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x10031ac0, 7)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x10001200,
+            block: 0x10031f00,
+            record: 0,
+            place: [f32::from_bits(0xc2d2b601), f32::from_bits(0xc1c43d42), f32::from_bits(0x42b47f94), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3e19999a), f32::from_bits(0x3e19999a), f32::from_bits(0x3e19999a), 1.0],
+            at: None,
+            update: Update::UntilDoneOverAll,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10031f80,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::UntilDoneSomewhereOn(0x14),
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10032000,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::UntilDoneSomewhereOn(0x14),
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10032080,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::UntilDoneSomewhereOn(0x14),
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10032100,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::UntilDoneSomewhereOn(0x14),
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10032180,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::UntilDoneSomewhereOn(0x14),
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0537 (azit0400): a part twice, from the frames 0x41 and 0x78, each at its place of the file's table and started again
+/// when it is done; the end on bit 1.
+const LAYOUT_537: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: true,
+    schedules: &[(0x100303b0, 2)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x100010c0,
+            block: 0x100308a8,
+            record: 0,
+            place: [f32::from_bits(0x42940000), f32::from_bits(0xc0000000), f32::from_bits(0xc21c0000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::RestartRandomScale,
+        },
+        PartDef {
+            start: 0x100010c0,
+            block: 0x100308ac,
+            record: 0,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x00000000), f32::from_bits(0x00000000), f32::from_bits(0x00000000), 1.0],
+            at: None,
+            update: Update::RestartRandomScale,
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0616 (dome0600): a part while bit 1 is set, the effect over with it.
+const LAYOUT_616: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x100806b0, 1)],
+    end_bit: 1,
+    done_when_empty: true,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x10001000,
+        block: 0x10080a90,
+        record: 0,
+        place: [f32::from_bits(0x00000000), f32::from_bits(0x358637bd), f32::from_bits(0x411ccc34), 1.0],
+        angles: [0x0, 0x0, 0x0, 1],
+        scale: [f32::from_bits(0x3c3923a3), f32::from_bits(0x3c3923a3), f32::from_bits(0x3c3923a3), 1.0],
+        at: None,
+        update: Update::UntilDone,
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0658 (sins0300): a part until it is done; the end on bit 1.
+const LAYOUT_658: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1003b310, 1)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x10001000,
+        block: 0x1003bcc0,
+        record: 0,
+        place: [f32::from_bits(0x00000000), f32::from_bits(0xc0000000), f32::from_bits(0xc1f4ccc7), 1.0],
+        angles: [0x0, 0x0, 0x0, 1],
+        scale: [f32::from_bits(0x3e550ebb), f32::from_bits(0x3e550ebb), f32::from_bits(0x3e550ebb), 1.0],
+        at: None,
+        update: Update::UntilDone,
+    }],
     pool: None,
     end_oef2: false,
 };
@@ -1475,7 +1705,7 @@ const LAYOUT_372: BitPartsLayout = BitPartsLayout {
     run_ticking_gate: true,
     draw_ticking_gate: false,
     schedules: &[(0x1004_01a0, 2)],
-    end_bit: 1,
+    end_bit: 0,
     done_when_empty: true,
     one_part: false,
     all_on_bit_0: false,
@@ -1567,6 +1797,12 @@ const EMBERS_PER_BODY: usize = 10;
 /// The diagonal of the matrix the parts' body matrix is scaled by (10001410).
 const BODY_SCALE: f32 = 100.0;
 
+/// 0537's parts: the first one's block (4 bytes apart), the table of their places. 0536's entry that shows its actor.
+const GLOWS: u32 = 0x1003_08a8;
+const GLOW_PLACES: u32 = 0x1003_08b0;
+const SHOWS_START: u32 = 0x1000_1190;
+const SHOWN_ACTOR: i32 = 0x14;
+
 /// 0523's flames: the first one's block, the body they are on, the table of their elements; the body its fire lights, the
 /// fire's size (a double) and the table of its light's reach by the schedule's frame.
 const FLAMES: u32 = 0x1002_6ec0;
@@ -1600,6 +1836,12 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         561 => Some(&LAYOUT_561),
         368 => Some(&LAYOUT_368),
         523 => Some(&LAYOUT_523),
+        255 => Some(&LAYOUT_255),
+        527 => Some(&LAYOUT_527),
+        536 => Some(&LAYOUT_536),
+        537 => Some(&LAYOUT_537),
+        616 => Some(&LAYOUT_616),
+        658 => Some(&LAYOUT_658),
         497 => Some(&LAYOUT_497),
         498 => Some(&LAYOUT_498),
         617 => Some(&LAYOUT_617),
@@ -1668,6 +1910,8 @@ pub struct BitParts {
     /// 0488: the bodies of its actors (the parts' and the embers').
     pub bodies: Vec<Option<usize>>,
     pub shape: u32,
+    /// How far 0536's actor shows.
+    pub shown: f32,
     /// Frames drawn without a bit (the original's idle count).
     pub idle: u32,
     /// What bjyt0200's effects keep beside their parts.
@@ -1698,6 +1942,9 @@ impl BitParts {
                         let (start_fn, arg) = (space.u32(e + 8), space.u32(e + 0x14));
                         let job = if layout.pool.is_some_and(|p| p.0 == start_fn) {
                             Some(Job::Pool)
+                        } else if start_fn == SHOWS_START && arg == 0 && layout.schedules[0].0 == 0x1003_1ac0
+                        {
+                            Some(Job::Shows)
                         } else if let Some(own) = bjyt::own_job(layout, space.u32(e + 0xc), arg) {
                             Some(Job::Bjyt(own))
                         } else {
@@ -1721,6 +1968,7 @@ impl BitParts {
             body: None,
             bodies: Vec::new(),
             shape: 0,
+            shown: 0.0,
             idle: 0,
             bjyt: bjyt::State::new(layout),
         }
@@ -1764,6 +2012,9 @@ impl Effect {
         }
         b.set_up = true;
         b.bjyt_bodies(h);
+        if b.schedules[0].entries.iter().any(|(e, _)| e.job == Some(Job::Shows)) {
+            self.show_actor(0.0, h);
+        }
         match b.layout.pool.map(|p| p.1) {
             Some(PoolKind::Sparks) => {
                 b.body = h.bodies.actor_body(SPARK_ACTOR);
@@ -1798,7 +2049,7 @@ impl Effect {
         }
         self.render.clear();
         if b.layout.done_when_empty {
-            if h.event_bits & 1 != 0 && !self.schedule_step(b, 0, h) {
+            if h.event_bits & (1 << b.layout.end_bit) != 0 && !self.schedule_step(b, 0, h) {
                 s.done = true;
                 return s;
             }
@@ -1895,6 +2146,27 @@ impl Effect {
         }
     }
 
+    /// 0537's place `n`: the file's own, the first a fifth of the way to the second (its set-up, 100012a0), ten times as far
+    /// and the last two the other way.
+    fn glow_place(&self, n: u32) -> [f32; 3] {
+        let of = |k: u32| [0, 4, 8].map(|o| self.space.f32(GLOW_PLACES + 0x10 * k + o));
+        let mut at = of(n);
+        if n == 0 {
+            let to = of(1);
+            at = std::array::from_fn(|c| (to[c] - at[c]) * 0.2 + at[c]);
+        }
+        [at[0] * 10.0, at[1] * -10.0, at[2] * -10.0]
+    }
+
+    /// Where an element of an actor's body is (0x3b4).
+    fn actor_element(&self, actor: i32, element: i32, h: &Host) -> Option<[f32; 3]> {
+        let m = h.bodies.actor_body(actor).and_then(|w| h.bodies.body_element_matrix(w, element));
+        if m.is_none() {
+            log::error!("GAP: effect {}: actor {actor:#x}'s element {element:#x} has no place", self.magic);
+        }
+        m.map(|m| [m[12], m[13], m[14]])
+    }
+
     /// Where the element of the flame with this block is.
     fn flame_place(&self, b: &BitParts, block: u32, h: &Host) -> Option<[f32; 3]> {
         let element = self.space.u32(FLAME_ELEMENTS + ((block - FLAMES) >> 7) * 4) as i32;
@@ -1912,6 +2184,14 @@ impl Effect {
         match b.bodies.first().copied().flatten() {
             Some(worker) => self.field_asks.push(FieldAsk::BodyLights { worker, slots: 1 }),
             None => log::error!("GAP: effect {}: actor {FIRE_LIGHTS:#x} has no body to light", self.magic),
+        }
+    }
+
+    /// 0536's actor shown this far (0x98 with no frames).
+    fn show_actor(&mut self, to: f32, h: &Host) {
+        match h.bodies.actor_body(SHOWN_ACTOR) {
+            Some(worker) => self.field_asks.push(FieldAsk::Transparency { worker, to, frames: 0 }),
+            None => log::error!("GAP: effect {}: actor {SHOWN_ACTOR:#x} has no body to show", self.magic),
         }
     }
 
@@ -1980,6 +2260,19 @@ impl Effect {
                     part.place[0..4].copy_from_slice(&point);
                     part.place[1] -= f32::from_bits(0x3dcc_cccd);
                 }
+                if def.update == Update::RestartRandomScale {
+                    let unit = (h.master_random() & 0x7fff) as f32 / 32767.0;
+                    part.place[8..11].copy_from_slice(&[unit * f32::from_bits(0x3cf5_c290) + 0.07; 3]);
+                    part.place[0..3].copy_from_slice(&self.glow_place((def.block - GLOWS) / 4));
+                }
+                if let Update::UntilDoneSomewhereOn(actor) = def.update {
+                    let element = h.crt.rand() % 0xb8;
+                    if let Some(at) = self.actor_element(actor, element, h) {
+                        part.place[0..3].copy_from_slice(&at);
+                    }
+                    let unit = (h.master_random() & 0x7fff) as f32 / 32767.0;
+                    part.place[8..11].copy_from_slice(&[unit * 0.039 + 0.091; 3]);
+                }
                 if def.update == Update::OnElement {
                     if let Some(at) = self.flame_place(b, def.block, h) {
                         part.place[0..3].copy_from_slice(&at);
@@ -2033,6 +2326,8 @@ impl Effect {
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, kind, entry);
                 b.sparks = vec![Spark::default(); n];
             }
+            // (10001190: from not shown.)
+            Job::Shows => b.shown = 0.0,
             Job::Bjyt(own) => self.bjyt_start(b, own),
         }
     }
@@ -2044,6 +2339,11 @@ impl Effect {
                 Update::Bjyt(kind) => self.bjyt_part_update(b, p, kind, h),
                 _ => self.bit_part_update(b, p, h),
             },
+            Job::Shows => {
+                b.shown = (b.shown + f32::from_bits(0x3c08_8889)).min(1.0);
+                self.show_actor(b.shown, h);
+                true
+            }
             Job::Bjyt(own) => {
                 self.bjyt_update(b, own, h);
                 true
@@ -2087,6 +2387,18 @@ impl Effect {
         {
             part.place[0..3].copy_from_slice(&at);
         }
+        if let Update::UntilDoneAtElement { actor, element } = def.update
+            && let Some(at) = self.actor_element(actor, element, h)
+        {
+            part.place[0..3].copy_from_slice(&at);
+        }
+        if def.update == Update::UntilDoneMoved && h.event_bits & 4 != 0 {
+            part.place[0..4].copy_from_slice(&[7.0, 3.0, -61.0, 1.0]);
+        }
+        if def.update == Update::UntilDoneOverAll {
+            // op_zbuf_clear(0).
+            self.render.push(RenderCall::DepthClear(1.0));
+        }
         if def.update == Update::Burning {
             let reach = self.space.f32(FIRE_REACH.wrapping_add(b.schedules[0].frame.wrapping_mul(4)));
             self.fire_light(b, (reach * 0.1) as i32 as f32, [200, 0x80, 0x80]);
@@ -2118,12 +2430,20 @@ impl Effect {
             Update::Always | Update::Bjyt(_) => true,
             Update::UntilDone
             | Update::UntilDoneThroughScreen
+            | Update::UntilDoneAtElement { .. }
+            | Update::UntilDoneMoved
+            | Update::UntilDoneOverAll
+            | Update::UntilDoneSomewhereOn(_)
             | Update::OnElement
             | Update::OnBodyRoot(_)
             | Update::UntilDoneAtActorPoint(_)
             | Update::UntilDoneRandomScale => !done,
             Update::UntilDoneOrBit(bit) => !done && h.event_bits & (1 << bit) == 0,
-            Update::Restart | Update::RestartTinted(_) | Update::Drifting | Update::Burning => {
+            Update::Restart
+            | Update::RestartTinted(_)
+            | Update::RestartRandomScale
+            | Update::Drifting
+            | Update::Burning => {
                 if done {
                     self.run_part(h, false, &mut part, |r, part| part.free(r));
                     let place = part.place;
@@ -2478,6 +2798,15 @@ mod tests {
             (497, vec![(0xb9, 0x1e, Some(Job::Pool)), part(0xba, 0)]),
             (498, vec![part(0x3c, 0), part(0x3c, 1)]),
             (617, vec![part(0, 0), part(0x61, 1), part(0xc3, 2)]),
+            (255, vec![part(0x23, 0), part(0x122, 1)]),
+            (527, vec![part(0x3e, 0)]),
+            (536, {
+                let late = (1..6).map(|k| part(0xb0 + 24 * k as u32, k));
+                [part(0, 0), (0x50, 0x78, Some(Job::Shows))].into_iter().chain(late).collect()
+            }),
+            (537, vec![part(0x41, 0), part(0x78, 1)]),
+            (616, vec![part(0, 0)]),
+            (658, vec![part(0, 0)]),
             (523, (0..12).map(|k| part(if k == 0 { 0x14 } else { 0xf + 5 * k as u32 }, k)).collect()),
         ] {
             let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else {

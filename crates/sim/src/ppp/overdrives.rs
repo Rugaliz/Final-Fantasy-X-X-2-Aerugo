@@ -132,7 +132,13 @@ pub enum Overdrive {
     Sweep,
     Wave,
     Vast,
-    /// 0197 (there too): an event effect.
+    /// Event effects ([`super::event_toolkit`]).
+    Bursts,
+    GroundPart,
+    Pair,
+    PlacedPart,
+    Turning,
+    /// 0197 ([`super::foe_waves`]): an event effect.
     Arrival,
     /// 0072 ([`super::foe_spray`]).
     Spray,
@@ -887,6 +893,86 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
         ),
+        325 => (
+            OverdriveLayout { kind: Overdrive::Bursts, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x10006df0, table: 0x10006100, work: 0x100baa60, work_size: 0x80000 },
+        ),
+        369 => (
+            OverdriveLayout { kind: Overdrive::GroundPart, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x10006b70, table: 0x10006028, work: 0x100352f0, work_size: 0x40000 },
+        ),
+        381 => (
+            OverdriveLayout { kind: Overdrive::Pair, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x10006b70, table: 0x10006078, work: 0x10078cf0, work_size: 0x40000 },
+        ),
+        383 => (
+            OverdriveLayout { kind: Overdrive::PlacedPart, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x10006cb0, table: 0x10006068, work: 0x10060330, work_size: 0x40000 },
+        ),
+        476 => (
+            OverdriveLayout { kind: Overdrive::Turning, script: 0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x10006df0, table: 0x10006068, work: 0x1008c850, work_size: 0x40000 },
+        ),
         197 => (
             OverdriveLayout { kind: Overdrive::Arrival, script: 0, dim_scale: 0, actor: Some(0x14) },
             ToolkitLayout {
@@ -1610,6 +1696,9 @@ pub struct OverdriveState {
     pub sprites: Option<super::timeline::SpritePool>,
     /// 0377's clouds.
     pub clouds: Vec<super::foe_spells::Cloud>,
+    /// What an event effect counts down, and its other body's motions.
+    pub counts: [i32; 2],
+    pub other_motions: MotionSeq,
     /// 0072's spray.
     pub spray: Option<Box<super::foe_spray::Spray>>,
     /// 0174's targets; where 0475's camera has stepped back to.
@@ -2066,6 +2155,8 @@ impl OverdriveState {
             clouds: Vec::new(),
             bolt: None,
             reached: Vec::new(),
+            counts: [0; 2],
+            other_motions: MotionSeq::default(),
             spray: None,
             stepped_eye: None,
             window: 0,
@@ -2289,6 +2380,11 @@ impl Effect {
             Overdrive::Leap => Some(Effect::leap_set_up as _),
             Overdrive::Loom => Some(Effect::loom_set_up as _),
             Overdrive::Spray => Some(Effect::spray_set_up as _),
+            Overdrive::Bursts => Some(Effect::bursts_set_up as _),
+            Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
+            Overdrive::Pair => Some(Effect::pair_set_up as _),
+            Overdrive::PlacedPart => Some(Effect::placed_part_set_up as _),
+            Overdrive::Turning => Some(Effect::turning_set_up as _),
             Overdrive::Arrival => Some(Effect::arrival_set_up as _),
             Overdrive::Sweep => Some(Effect::sweep_set_up as _),
             Overdrive::Wave => Some(Effect::wave_set_up as _),
@@ -2593,6 +2689,11 @@ impl Effect {
             | Overdrive::Leap
             | Overdrive::Loom
             | Overdrive::Spray
+            | Overdrive::Bursts
+            | Overdrive::GroundPart
+            | Overdrive::Pair
+            | Overdrive::PlacedPart
+            | Overdrive::Turning
             | Overdrive::Arrival
             | Overdrive::Sweep
             | Overdrive::Wave

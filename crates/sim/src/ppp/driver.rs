@@ -35,6 +35,8 @@ pub enum FieldAsk {
     LightDefine { index: i32, place: [f32; 3], radius: f32, rgb: [i32; 3], light: u8 },
     /// Sg_PLightDispose (0x648).
     LightDispose,
+    /// chr_set_shade_a (0x98): a body's transparency to `to` over `frames`.
+    Transparency { worker: usize, to: f32, frames: i32 },
     /// Ch_PLightSetEnable (0x638): a body's light slots (+0x188).
     BodyLights { worker: usize, slots: u8 },
     /// Ch_SetCalcNorm (0x63c): a body's flag bit 0 (+0x194).
@@ -156,6 +158,30 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
         561 => (
             Shape::BitParts,
             Layout { oef2: 0x1000_4020, table: 0x1001_11d8, work: BIT_PARTS_WORK, work_size },
+        ),
+        255 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1005f870, work: BIT_PARTS_WORK, work_size },
+        ),
+        527 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1003f380, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
+        536 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x10031610, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
+        537 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x10030420, work: BIT_PARTS_WORK, work_size },
+        ),
+        616 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x10080200, work: BIT_PARTS_WORK, work_size },
+        ),
+        658 => (
+            Shape::BitParts,
+            Layout { oef2: 0x1000_4020, table: 0x1003b368, work: BIT_PARTS_WORK, work_size },
         ),
         523 => (
             Shape::BitParts,

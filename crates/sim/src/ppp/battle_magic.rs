@@ -438,6 +438,11 @@ pub enum Job {
     /// 0072's drops; its spray, parts, motions and end ([`super::foe_spray`]).
     SprayDrops,
     SprayEnd,
+    /// The event effects' own steps and ends ([`super::event_toolkit`]).
+    BurstsStep,
+    PairEnd,
+    Turning,
+    TurningEnd,
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
@@ -504,6 +509,8 @@ pub enum Callback {
     BreathStir,
     /// 0197's 10001500: the body it hid shows again.
     ShowBody,
+    /// 0381's two bodies fade away.
+    PairFades,
     /// 0072's part at the attacker's mouth.
     Mouth,
     /// Hellfire's ([`super::hellfire`]).
@@ -1341,6 +1348,19 @@ impl Effect {
                 Job::Cloud(k) => e.cloud_step(t, h, k),
                 Job::Bolt => e.bolt_step(t, h),
                 Job::SprayDrops => e.spray_drops(t, h),
+                Job::Turning => e.turning_step(t, h),
+                Job::BurstsStep => {
+                    e.bursts_step(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::PairEnd => {
+                    e.pair_end(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::TurningEnd => {
+                    e.turning_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::SprayEnd => {
                     e.spray_end(t, h, task);
                     TaskEnd::Keep
@@ -1502,6 +1522,7 @@ impl Effect {
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
             Callback::Mouth => self.mouth_place(f, h, i),
+            Callback::PairFades => self.pair_fades(f, h),
             Callback::ShowBody => api.hide_effect(f.targets.attacker_handle, false),
             Callback::Breath => self.breath_place(f, h, i),
             Callback::BreathStir => self.stir_place(f, h, i),
