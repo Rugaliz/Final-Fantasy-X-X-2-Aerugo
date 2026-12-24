@@ -3961,8 +3961,8 @@ pub(super) fn chr_angles_scale(c: &mut Ctx, angles: u32, scale: u32, slot: u8) {
 
 /// 0178's start (10007100): the targets (10006530), the task tag and the roots; the attacker's and the first
 /// target's characters; the attacker's place, angles, scale and matrix; the target's option point 0x11, its
-/// angles, scale and matrix; the attacker turned to face the target (0xa68 MsSetChrDir by the arc tangent of
-/// their places' difference); the landing scale; the file; the task.
+/// angles, scale and matrix; the attacker turned to face the target (0xa68 MsSetChrDir by the arc tangent of the
+/// way to it); the landing scale; the file; the task.
 pub fn throw_start(c: &mut Ctx, id: u32) {
     use m0178::*;
     let f = c.eg.layout.file;
@@ -3990,7 +3990,7 @@ pub fn throw_start(c: &mut Ctx, id: u32) {
     if let Some(api) = c.h.api.as_deref_mut() {
         let a = api.home_place_now(attacker as u8);
         let t = api.home_place_now(target as u8);
-        let d: [f32; 4] = std::array::from_fn(|i| a[i] - t[i]);
+        let d: [f32; 4] = std::array::from_fn(|i| t[i] - a[i]);
         let angle = angle_0178(d[0], d[2]);
         // MsSetChrDir: the slot's body's facing, when it has one.
         let handle = api.chr_handle(attacker as u8);

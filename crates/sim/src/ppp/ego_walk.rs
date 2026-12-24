@@ -57,7 +57,7 @@ pub fn faces(c: &mut Ctx, chr: u32, to: u32) {
     }
     let (slot, handle, to) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE), c.vec(to));
     if let Some(api) = c.h.api.as_deref_mut() {
-        let heading = heading_of(sub4(api.home_place_now(slot), to));
+        let heading = heading_of(sub4(to, api.home_place_now(slot)));
         if handle != 0 {
             api.set_chr_facing(handle, heading);
         }

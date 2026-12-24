@@ -1419,7 +1419,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The angles that turn a character toward a place (10002970 in 0202): x and z 0; a slot's y from the heading
-    /// of (its place − `at`) (3π/2 − heading, in 0x10000-a-turn units); an actor's y untouched.
+    /// of the way from it to `at` (3π/2 − heading, in 0x10000-a-turn units); an actor's y untouched.
     pub fn toward_angles(&mut self, chr: u32, out: u32, at: u32) {
         self.set_u32(out + 8, 0);
         self.set_u32(out, 0);

@@ -875,7 +875,7 @@ fn start_0179(c: &mut Ctx) {
     c.ivec_init(SEED_ANGLES, root, [0; 3]);
     let mut heading = 0.0;
     if let Some(api) = c.h.api.as_deref_mut() {
-        let d = sub4(api.home_place_now(attacker), api.home_place_now(target));
+        let d = sub4(api.home_place_now(target), api.home_place_now(attacker));
         heading = angle_0178(d[0], d[2]);
         let handle = api.chr_handle(attacker);
         if handle != 0 {
