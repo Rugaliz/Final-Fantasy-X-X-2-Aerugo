@@ -381,7 +381,7 @@ pub fn start(c: &mut Ctx, id: u32) {
     let way = sub4(run_end, run_start);
     c.set_vec(RUN_WAY, [way[0], 0.0, way[2], way[3]]);
 
-    c.file_init_for(2);
+    c.file_init();
     scene_init(c);
     camera_task_init(c);
     if let Some(api) = c.h.api.as_deref_mut() {

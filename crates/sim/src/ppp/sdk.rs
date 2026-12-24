@@ -280,6 +280,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_light_colour(&mut self, c: [f32; 3]) {
         outside_battle("set_light_colour");
     }
+    /// 0xc60 (641230): the same as they are.
+    fn ambient(&self) -> [f32; 3] {
+        outside_battle("ambient");
+        Default::default()
+    }
     /// 0xc5c (643270): the scene context's first three floats (the application's +0x50..+0x58), which the fog
     /// colour getter (908980 through 641230) takes while the colour transform (display bit 2) is on.
     fn set_ambient(&mut self, c: [f32; 3]) {

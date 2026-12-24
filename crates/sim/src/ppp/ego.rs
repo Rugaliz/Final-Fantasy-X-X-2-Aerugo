@@ -848,6 +848,11 @@ impl Ctx<'_, '_, '_> {
                     super::ego_events::scatter_run(self, n, w.frame);
                 }
             }
+            Class::AncBld if self.eg.layout.magic == 153 => {
+                if self.children_first(w) {
+                    super::pain::pieces_run(self, n, w.frame);
+                }
+            }
             Class::ChrMat2 if self.eg.layout.dll == Dll::StoneBody => {
                 if self.children_first(w) {
                     super::stone_body::character_mat_run(self, w);
@@ -956,7 +961,9 @@ impl Ctx<'_, '_, '_> {
                     super::energy_ray::camera_run(self, n, w.frame);
                 }
             }
-            Class::LookAng if self.eg.layout.dll == Dll::EnergyRay || self.eg.layout.magic == 186 => {
+            Class::LookAng
+                if self.eg.layout.dll == Dll::EnergyRay || matches!(self.eg.layout.magic, 153 | 186) =>
+            {
                 if self.children_first(w) {
                     super::energy_ray::look_run(self, n, w.frame);
                 }
@@ -974,6 +981,11 @@ impl Ctx<'_, '_, '_> {
             Class::EgdBlur if self.eg.layout.dll == Dll::EnergyRay => {
                 if self.children_first(w) {
                     super::energy_ray::blur_run(self, n);
+                }
+            }
+            Class::EgdBlur if self.eg.layout.magic == 153 => {
+                if self.children_first(w) {
+                    super::pain::blur_run(self, n, w.frame);
                 }
             }
             // (These files' EgdBlur is drawn too, each its own way.)
@@ -1047,8 +1059,13 @@ impl Ctx<'_, '_, '_> {
                 m.blur_params(c, [scale, scale], [p[0], p[1], p[2], 1.0]);
             }
         }
+        self.blur_steps(n, self.u32(n + 0x68) & 2 != 0);
+    }
+
+    /// A blur's colour and size (+0x5c) a frame on: eased, or by their steps.
+    pub fn blur_steps(&mut self, n: u32, eased: bool) {
         let k = self.f32(n + 0x4c);
-        if self.u32(n + 0x68) & 2 != 0 {
+        if eased {
             for i in 0..4 {
                 let at = n + 0x1c + 4 * i;
                 let v = (self.f32(n + 0x2c + 4 * i) - self.f32(at)) * k + self.f32(at);
@@ -2139,6 +2156,18 @@ impl Ctx<'_, '_, '_> {
             (self.f32(n + 0x1c + 4 * c as u32) * 0.007_812_5 + self.f32(n + 0x5c + 4 * c as u32)) - 1.0
         });
         self.ambient(rgb);
+    }
+
+    /// EgoBgAmb's construction (10002150 in 0153): 128 and still, the scene's ambient kept (0xc60).
+    pub fn ambient_init(&mut self, n: u32, parent: u32) {
+        self.node_init(n, Class::BgAmb, parent);
+        self.set_vec(n + 0x1c, [128.0; 4]);
+        self.set_vec(n + 0x2c, [128.0; 4]);
+        let kept = self.h.api.as_deref().map_or([0.0; 3], |x| x.ambient());
+        for (k, v) in kept.into_iter().enumerate() {
+            self.set_f32(n + 0x5c + 4 * k as u32, v);
+        }
+        self.set_u32(n + 0x54, 1);
     }
 
     /// EgoBgAmb's end (10001110): out of the tree, the kept ambient (+0x5c) back.

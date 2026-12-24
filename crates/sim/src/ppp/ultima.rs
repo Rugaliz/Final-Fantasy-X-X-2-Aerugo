@@ -61,7 +61,7 @@ pub fn start(c: &mut Ctx, id: u32) {
     c.tag_init();
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
-    c.file_init_for(2);
+    c.file_init();
     c.task_add(TASK, JOB, TASK);
     c.set_u32(TASK + task::STATE, state::BEGIN);
     log::trace!("Ultima: 0x8fc sets the ET machine's flag [11a006e] bit 1 (nothing ported reads it)");

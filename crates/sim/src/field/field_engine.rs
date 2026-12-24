@@ -239,6 +239,9 @@ impl EffectApi for FieldEngine<'_> {
     fn set_light_colour(&mut self, c: [f32; 3]) {
         self.st.map_colour = Some(c);
     }
+    fn ambient(&self) -> [f32; 3] {
+        self.st.globals.hd_scene.transformed_fog_colour
+    }
     fn set_ambient(&mut self, c: [f32; 3]) {
         // 643270: a plain store (no fog manager copy).
         self.st.globals.hd_scene.transformed_fog_colour = c;

@@ -249,6 +249,7 @@ mod over {
 /// The task and the job of a file whose start adds them in a shape the layouts' scan does not know.
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
+        153 => Some((super::pain::TASK, super::pain::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
         186 => Some((m0186::TASK, m0186::JOB)),
         202 => Some((m0202::TASK, m0202::JOB)),
@@ -262,6 +263,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
 /// The files' jobs; false: `job` is none of them.
 pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match (c.eg.layout.magic, job) {
+        (153, super::pain::JOB) => super::pain::job(c, task, d),
         (179, m0179::JOB) => job_0179(c, task),
         (179, m0179::SPITS_JOB) => job_spits_0179(c, task, d),
         (179, m0179::SEED_JOB) => job_seed_0179(c, task, d),
@@ -379,7 +381,7 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
-    fn sound_starts(&mut self, n: u32) {
+    pub(super) fn sound_starts(&mut self, n: u32) {
         let flags = self.u32(n + 0x2c) | 1;
         self.set_u32(n + 0x2c, flags);
         self.set_u32(n + 0x30, 0);
@@ -1326,7 +1328,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [179, 186, 202, 207, 272, 330] {
+        for magic in [153, 179, 186, 202, 207, 272, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

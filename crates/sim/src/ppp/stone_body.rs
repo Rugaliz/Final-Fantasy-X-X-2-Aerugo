@@ -67,7 +67,7 @@ pub fn start(c: &mut Ctx, id: u32) {
     c.tag_init();
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
-    c.file_init_for(2);
+    c.file_init();
     c.task_add(TASK, JOB, TASK);
     for at in [STATE, FRAME, 0x1c] {
         c.set_u32(TASK + at, 0);

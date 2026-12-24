@@ -50,6 +50,7 @@ pub mod monster_moves;
 mod one_part;
 pub mod overdrives;
 mod own_commands;
+mod pain;
 pub mod particle_model;
 pub mod party_skills;
 mod photon_wings;

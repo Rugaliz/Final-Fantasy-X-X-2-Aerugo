@@ -29,7 +29,7 @@ const STATE: u32 = 0x18;
 const FRAME: u32 = 0x28;
 
 /// EgoAncBld: pieces thrown out about an element of a character, in a ring of them.
-mod scatter {
+pub(super) mod scatter {
     /// How many the ring holds and a piece's size; the pieces (after the node itself).
     pub const HOLDS: u32 = 0x1c;
     pub const SIZE: u32 = 0x1e;
@@ -115,7 +115,7 @@ pub fn start(c: &mut Ctx, id: u32) {
     c.tag_init();
     c.root_init(f.roots[0], true);
     c.root_init(f.roots[1], false);
-    c.file_init_for(2);
+    c.file_init();
     if c.eg.layout.magic == 388 {
         c.task_add(m0388::TASK, m0388::JOB, m0388::TASK);
         c.set_u32(m0388::TASK + STATE, 0);
@@ -726,7 +726,7 @@ fn scatter_init(c: &mut Ctx, n: u32, parent: u32, character: u32) {
 }
 
 /// 10001830: `count` more pieces of the ring (the oldest give way): their two runs; the live ones' runs set.
-fn scatter_more(c: &mut Ctx, n: u32, count: u16) -> [(u32, u16); 2] {
+pub(super) fn scatter_more(c: &mut Ctx, n: u32, count: u16) -> [(u32, u16); 2] {
     let holds = c.u16(n + scatter::HOLDS);
     if holds < count {
         return [(0, 0); 2];
@@ -799,7 +799,7 @@ pub(super) fn scatter_run(c: &mut Ctx, n: u32, frame: u8) {
                 c.set_f32(p + piece::OUT, if 1.0 < out { f32::from_bits(0x3f33_3333) } else { out });
             }
             let shape = c.u32(n + scatter::SHAPES + 4 * c.u32(p + piece::SHAPE));
-            let lives = piece_draw(c, p, shape, m);
+            let lives = piece_draw(c, p, shape, m, false);
             c.set_u8(p + piece::LIVES, u8::from(lives));
             let fall = c.f32(p + piece::FALL);
             let y = fall + c.f32(p + 4);
@@ -812,7 +812,7 @@ pub(super) fn scatter_run(c: &mut Ctx, n: u32, frame: u8) {
 }
 
 /// The master generator's next (0x510).
-fn random(c: &mut Ctx) -> u32 {
+pub(super) fn random(c: &mut Ctx) -> u32 {
     c.h.api.as_deref_mut().map_or(0, |x| x.effect_random())
 }
 
@@ -850,8 +850,9 @@ fn scatter_throw(c: &mut Ctx, n: u32, chr: u32) {
     }
 }
 
-/// 10001110: a piece's sprite drawn at its shape's frame, then its time on; false (its entry given back) past the last.
-fn piece_draw(c: &mut Ctx, p: u32, shape: u32, m: crate::chr::elements::Mat) -> bool {
+/// 10001110: a piece's sprite drawn at its shape's frame, then its time on (`again`: 0153's 10001650, from the first after
+/// the last); false (its entry given back) past the last.
+pub(super) fn piece_draw(c: &mut Ctx, p: u32, shape: u32, m: crate::chr::elements::Mat, again: bool) -> bool {
     let key = p + piece::FRAME;
     let frame = c.u16(key);
     if i32::from(c.u16(shape + 6) as i16) <= i32::from(frame) {
@@ -883,6 +884,9 @@ fn piece_draw(c: &mut Ctx, p: u32, shape: u32, m: crate::chr::elements::Mat) -> 
     if i32::from(lasts as i16) <= i32::from(time) {
         c.set_u16(p + piece::TIME, time.wrapping_sub(lasts));
         c.set_u16(key, frame + 1);
+        if again && i32::from(c.u16(shape + 6) as i16) <= i32::from(frame) + 1 {
+            c.set_u32(key, 0);
+        }
     } else {
         c.set_u16(p + piece::TIME, time);
     }

@@ -97,12 +97,7 @@ impl Ctx<'_, '_, '_> {
         self.parts_mat_init();
     }
 
-    fn file_init(&mut self) -> u32 {
-        self.file_init_for(1)
-    }
-
-    /// The same with its sounds cued in bank set `mask`.
-    pub(super) fn file_init_for(&mut self, mask: u32) -> u32 {
+    pub(super) fn file_init(&mut self) -> u32 {
         let f = self.eg.layout.file;
         let (group, stream) = (f.group, f.stream);
         relocate::oef2_set(&mut self.e.space, f.oef2);
@@ -116,7 +111,8 @@ impl Ctx<'_, '_, '_> {
         self.set_u32(f.env + 0x14, 0);
         log::trace!("Ego effect {}: its textures (7e4830) are the renderer's", self.e.magic);
         if let Some(api) = self.h.api.as_deref_mut() {
-            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, f.oef2, 0, 1000), mask);
+            // (0x374: every file of the toolkit cues its sounds in bank set 2.)
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, f.oef2, 0, 1000), 2);
         }
         if stream != u32::MAX {
             let s = relocate::oef2_get(&self.e.space, f.oef2, 6, stream);
@@ -3868,7 +3864,7 @@ fn kimahris(c: &Ctx) -> bool {
 /// The file's pad shake on or off.
 fn throw_vibration(c: &mut Ctx, n: u32) {
     let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
-    let bytes = super::sdk::vibration_bytes(&c.e.space, table, 0);
+    let bytes = super::sdk::vibration_bytes(&c.e.space, table, n);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.vibration(7, n, bytes);
     }
