@@ -59,7 +59,8 @@ pub mod sigh;
 pub mod sins_pull;
 pub mod spare_change;
 mod spiral_cut_water;
-pub mod stone_breath;
+pub mod stone_body;
+mod stone_breath;
 pub mod swallow;
 pub mod textures;
 pub mod throw;
@@ -584,6 +585,29 @@ pub struct ShapeDraw {
     pub path3: bool,
     /// How old the thing drawn is, when it is one of a field's sprites (a younger one took its place).
     pub age: u32,
+}
+
+/// The effect a character's materials are swapped for while an effect file has it so (0xd5c = 63d810 → 6dfad0, its
+/// modes 0 to 2): each material a new one of the cluster's effect with the parameters the two share, and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Surface {
+    /// The effect's id, as a model's material names its own.
+    pub effect: &'static str,
+    /// The textures set on it by name (0xe28 = 63d8e0 → 6df950), as files.
+    pub textures: Vec<(&'static str, std::sync::Arc<str>)>,
+}
+
+impl Surface {
+    /// The three effects (6df3f0): 0 the character from its feet up, 1 magic 0249's, 2 magic 0297's.
+    pub fn new(mode: u32) -> Option<Surface> {
+        let effect = match mode {
+            0 => "PS3Data/Shaders/CharacterBtmToTop.fx",
+            1 => "PS3Data/Shaders/MagicFile249.fx",
+            2 => "PS3Data/Shaders/MagicFile297.fx",
+            _ => return None,
+        };
+        Some(Surface { effect, textures: Vec::new() })
+    }
 }
 
 /// An effect's specular slot as it asks for it (0xe24 = 642e00 → 6c5b80 and the like): the body, the slot's mode,

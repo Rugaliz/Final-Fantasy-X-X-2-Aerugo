@@ -529,8 +529,38 @@ impl EffectApi for FieldEngine<'_> {
             a.bone_params.push((name.to_string(), value));
         }
     }
+    fn put_away(&mut self, handle: u32) {
+        if let Some(c) = self.body_mut(handle) {
+            c.set_u8(0x180, 1);
+            for k in 0..3 {
+                c.set_f32(crate::chr::POS + 4 * k, 100_000.0);
+            }
+        }
+    }
+    fn set_surface(&mut self, handle: u32, mode: u32) {
+        let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) else {
+            return;
+        };
+        // (6dfad0: characters swapped already keep what they have.)
+        if a.surface.is_none() {
+            a.surface = crate::ppp::Surface::new(mode);
+        }
+    }
+    fn set_surface_texture(&mut self, handle: u32, magic: u32, name: &'static str, page: u32) {
+        let asked = crate::ppp::vfx::Texture { page, format: 0x13, width: 0, height: 0 };
+        let file = super::effects::texture_lookup(self.st, Some(magic), true).file_of(asked, None);
+        let Some(a) = (handle as usize).checked_sub(1).and_then(|w| self.st.actors.get_mut(w)) else {
+            return;
+        };
+        let (Some(surface), Some(file)) = (a.surface.as_mut(), file) else { return };
+        match surface.textures.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = file,
+            None => surface.textures.push((name, file)),
+        }
+    }
     fn clear_bone_params(&mut self) {
         for a in &mut self.st.actors {
+            a.surface = None;
             a.bone_params.clear();
         }
     }

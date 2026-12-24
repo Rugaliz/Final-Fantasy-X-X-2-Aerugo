@@ -550,6 +550,8 @@ pub struct BodySnapshot {
     pub hsv_scale: Option<[f32; 4]>,
     /// Named mesh parameters an effect wrote this frame (0xd64).
     pub bone_params: Vec<(String, [f32; 4])>,
+    /// The effect its materials are swapped for.
+    pub surface: Option<aerugo_sim::ppp::Surface>,
 }
 
 /// The remaster's World of a body from the character engine's world matrix for it (chr +0x1d0), as
@@ -697,6 +699,7 @@ impl BodiesSnapshot {
                     hsv_pass: false,
                     hsv_scale: None,
                     bone_params: Vec::new(),
+                    surface: None,
                     path,
                 });
             }
@@ -732,6 +735,7 @@ impl BodiesSnapshot {
                 hsv_pass: a.hsv_pass,
                 hsv_scale: a.hsv_scale,
                 bone_params: a.bone_params.clone(),
+                surface: a.surface.clone(),
                 path,
             });
         }
@@ -797,6 +801,7 @@ impl BodiesSnapshot {
                 hsv_pass: body.hsv_pass,
                 hsv_scale: body.hsv_scale,
                 bone_params: body.vertex_colours.map_or_else(Vec::new, vertex_colour_params),
+                surface: None,
                 path,
             });
         }

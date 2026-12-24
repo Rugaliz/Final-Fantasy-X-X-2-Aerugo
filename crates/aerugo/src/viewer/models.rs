@@ -222,6 +222,7 @@ impl ModelBrowser {
                 hsv_pass: false,
                 hsv_scale: None,
                 bone_params: &[],
+                surface: None,
                 body: None,
                 only_effects: false,
                 path,

@@ -621,9 +621,6 @@ pub fn frame_after_scripts(g: &mut FieldState) {
     );
     et_frame(g, false, None, view, screen);
     if matches!(g.effects.state, 4 | 5) {
-        for a in &mut g.actors {
-            a.bone_params.clear();
-        }
         et_bodies(g, true);
         let result = with_driver(g, |e, h| e.run(h));
         apply_field_asks(g);

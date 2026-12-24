@@ -98,6 +98,8 @@ pub struct ActorDraw<'a> {
     pub hsv_scale: Option<[f32; 4]>,
     /// Named mesh parameters an effect wrote (0xd64).
     pub bone_params: &'a [(String, [f32; 4])],
+    /// The effect its materials are swapped for (0xd5c).
+    pub surface: Option<&'a aerugo_sim::ppp::Surface>,
     /// Its key among the frame's bodies (what an effect's specular slot or copy names; none: none can name it).
     pub body: Option<usize>,
     /// A hidden body, here for the effects' draws that name it: nothing else of it is drawn.
@@ -1374,8 +1376,15 @@ impl FieldRenderer {
                 // order, has the switch ADDITIONAL_ZPREPASS and is swapped to FakeTransparent (a fading one's:
                 // 651400), no material up to it has BUILT_IN_ZPREPASS, and the event is not 0x180.
                 let mut z_pre = false;
+                // (An effect's swapped materials: the model's with that effect.)
+                let swapped = a.surface.map(|s| {
+                    let mut list = source.materials.clone();
+                    list.iter_mut().for_each(|m| s.effect.clone_into(&mut m.effect));
+                    list
+                });
+                let materials = swapped.as_deref().unwrap_or(&source.materials);
                 if objects.shadow.map(|s| s.event) != Some(0x180) {
-                    for (m, material) in source.materials.iter().enumerate() {
+                    for (m, material) in materials.iter().enumerate() {
                         let (additional, built_in) = self.programs.z_pre_switches(vfs, model.game, material);
                         if built_in {
                             break;
@@ -1413,7 +1422,7 @@ impl FieldRenderer {
                     {
                         continue;
                     }
-                    let Some(material) = source.materials.get(fseg.material as usize) else { continue };
+                    let Some(material) = materials.get(fseg.material as usize) else { continue };
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
@@ -1446,8 +1455,13 @@ impl FieldRenderer {
                         let uv = uv_animation(&mut self.uv_effects, vfs, model.game, &material.effect);
                         face::shown_layers(a.face_layers, &material.tex_anim_id, uv)
                     });
-                    let mut overrides = Overrides::default();
+                    let mut overrides =
+                        Overrides { effect: a.surface.map(|s| s.effect), ..Overrides::default() };
                     shadow_textures(&mut overrides);
+                    for (name, file) in a.surface.iter().flat_map(|s| &s.textures) {
+                        let texture = runtime_texture(&mut self.swaps, vfs, renderer, file);
+                        overrides.textures.push((name, texture.map(ImageRef::Texture)));
+                    }
                     // A cloth segment: its cloth stream (the shaders' COLOR1) is the frame's cloth places, and
                     // ClothWorld takes them to the world: the body's World × its part's cloth matrix.
                     let mut cloth_stream = None;
@@ -1750,6 +1764,7 @@ impl FieldRenderer {
                             };
                             let shadow_overrides = Overrides {
                                 streams: cloth_stream.into_iter().collect(),
+                                effect: overrides.effect,
                                 ..Overrides::default()
                             };
                             let inner = (plan.size - 64) as f32;
@@ -1798,6 +1813,7 @@ impl FieldRenderer {
                             };
                             let shadow_overrides = Overrides {
                                 streams: cloth_stream.into_iter().collect(),
+                                effect: overrides.effect,
                                 ..Overrides::default()
                             };
                             let eighth = (plan.size / 8) as f32;

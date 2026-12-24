@@ -792,6 +792,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     {
         return;
     }
+    if c.eg.layout.dll == super::ego::Dll::StoneBody && super::stone_body::job(c, job, task, data) {
+        return;
+    }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {
             m0178::JOB if kimahris(c) => return job_0420(c, task),
@@ -4344,7 +4347,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// 10008400: an actor character's motion (0x78 stop, 0x90 set; +0x90 |= 0x300, +0x60 the motion).
-    fn chr_motion(&mut self, chr: u32, motion: u32) {
+    pub(super) fn chr_motion(&mut self, chr: u32, motion: u32) {
         let body = self.u32(chr + 0x54);
         if self.u16(chr + 0x90) & 1 == 0 {
             self.gap("10008400 for a slot's character (0x390 MsEffectSetMotion)");

@@ -78,6 +78,7 @@ impl Effect {
             t.frame.list_part(t.frame.parts.len() - 1);
         }
         if let Some(api) = h.api.as_deref_mut() {
+            api.set_surface(handle, 1);
             api.set_texture_base(handle, false, -1, 0x3c00);
             api.set_texture_base(handle, true, -1, 12000);
             api.chr_bit13(handle, true);
@@ -185,6 +186,8 @@ impl Effect {
     }
 
     /// 10001f30: the shells' sizes on the body's model; true once every one is full.
+    /// (The remaster gives its shader the places as the PS2's model had them, a hundred times the units of its own: none of
+    /// the holes meets the body, there as here, and the body goes all at once at the end.)
     fn burst_shells(&mut self, b: &mut Burst, handle: u32, h: &mut Host) -> bool {
         if !b.started {
             return false;

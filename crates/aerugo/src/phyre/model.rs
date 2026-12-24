@@ -278,6 +278,8 @@ pub struct Overrides {
     /// Vertex streams the engine writes each frame (a cloth segment's): the stream's semantic, its data's
     /// offset in the frame's transient bytes and its stride.
     pub streams: Vec<(&'static str, u64, u32)>,
+    /// The effect the material is swapped for ([`aerugo_sim::ppp::Surface`]).
+    pub effect: Option<&'static str>,
 }
 
 /// The draws of one segment in one scene pass of its material's effect (`shader` picks the light count).
@@ -300,7 +302,8 @@ pub fn segment_draws(
     let source = &model.model.meshes[mesh.source];
     let fseg: &Segment = &source.segments[seg.source];
     let Some(material) = source.materials.get(fseg.material as usize) else { return Vec::new() };
-    let Some(cluster) = effect_cluster_path(model.game, &material.effect) else { return Vec::new() };
+    let effect = overrides.effect.unwrap_or(&material.effect);
+    let Some(cluster) = effect_cluster_path(model.game, effect) else { return Vec::new() };
     // Effects without one shader per light count take their only one.
     let shader = if programs.has_pass(vfs, &cluster, pass, shader, 0) { shader } else { 0 };
     let mut out = Vec::new();
@@ -396,6 +399,10 @@ fn draw(
                         });
                     match state {
                         Some(s) => samplers.push((stage, r.bind_point, d3d_sampler(&s, anisotropy))),
+                        // A swapped material's own sampler parameter nobody set: Direct3D's default state.
+                        None if overrides.effect.is_some() => {
+                            samplers.push((stage, r.bind_point, SamplerDesc::default()));
+                        }
                         None => missing.push(format!("sampler {}", r.name)),
                     }
                 }

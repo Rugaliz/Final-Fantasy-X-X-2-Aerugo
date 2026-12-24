@@ -835,7 +835,23 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, name, value);
         outside_battle("set_bone_param");
     }
-    /// 0xd60 (63d870): every named parameter let go.
+    /// A body hidden by its hide byte (+0x180) and put 100000 away on each axis, as 0297's stop writes them itself.
+    fn put_away(&mut self, handle: u32) {
+        let _ = handle;
+        outside_battle("put_away");
+    }
+    /// 0xd5c (63d810): the character's materials swapped for those of an effect of the engine's ([`super::Surface`]).
+    fn set_surface(&mut self, handle: u32, mode: u32) {
+        let _ = (handle, mode);
+        outside_battle("set_surface");
+    }
+    /// 0xdd4 (645450) for the running magic's texture of this page (format 0x13, no size asked), then 0xe28 (63d8e0):
+    /// the texture put on the swapped materials' parameter `name`; not found: the parameter as it was.
+    fn set_surface_texture(&mut self, handle: u32, magic: u32, name: &'static str, page: u32) {
+        let _ = (handle, magic, name, page);
+        outside_battle("set_surface_texture");
+    }
+    /// 0xd60 (63d870): every character's own materials back, the parameters set gone with the swapped ones.
     fn clear_bone_params(&mut self) {
         outside_battle("clear_bone_params");
     }

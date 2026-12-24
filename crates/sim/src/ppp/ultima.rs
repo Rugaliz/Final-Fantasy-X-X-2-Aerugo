@@ -290,7 +290,7 @@ fn gather(c: &mut Ctx) {
 }
 
 /// EgoFlash: a screen fade from one colour to another (0 to 255, the alpha to 128).
-mod flash {
+pub(super) mod flash {
     pub const NOW: u32 = 0x1c;
     pub const TO: u32 = 0x2c;
     pub const WAY: u32 = 0x3c;

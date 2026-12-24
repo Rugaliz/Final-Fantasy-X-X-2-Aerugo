@@ -329,6 +329,8 @@ pub struct Actor {
     pub hsv_scale: Option<[f32; 4]>,
     /// Named mesh parameters an effect wrote (0xd64: bone name, x, y, z, scale).
     pub bone_params: Vec<(String, [f32; 4])>,
+    /// The effect its materials are swapped for (0xd5c).
+    pub surface: Option<crate::ppp::Surface>,
     /// The body's parts hidden (Ch_ModelSetHide: at its making, by script 5054), by part number, and the alpha all its
     /// parts were given at its making.
     pub parts_hidden: Vec<bool>,
@@ -395,6 +397,7 @@ impl Default for Actor {
             hsv_pass: false,
             hsv_scale: None,
             bone_params: Vec::new(),
+            surface: None,
             player: None,
             parts_hidden: Vec::new(),
             parts_alpha: None,
