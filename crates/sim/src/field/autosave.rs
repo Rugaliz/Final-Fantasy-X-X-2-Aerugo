@@ -71,6 +71,19 @@ pub struct SceneStart<'a> {
     pub party: &'a [u8],
 }
 
+/// The save's music word (+0xa8): the event's music ([1327130], −1 none) and its volume above it.
+pub fn music_word(music: i32, volumes: &[u8; 256]) -> u16 {
+    let volume = if music == -1 {
+        0
+    } else {
+        volumes.get(music as usize).copied().unwrap_or_else(|| {
+            log::error!("GAP: music {music} past the volume table for a save's music");
+            0
+        })
+    };
+    u16::from(volume) << 8 | music as u16
+}
+
 impl AutoSave {
     /// TK:Init Scene's end (88e070) for event `s.event`; `counter` is the save counter (8b3e60 adds one).
     pub fn scene_start(&mut self, save: &mut [u8], s: &SceneStart, counter: &mut u32) {
@@ -96,15 +109,7 @@ impl AutoSave {
         let entrance = u16::from(save.get(0xc).copied().unwrap_or(0));
         set_u16(save, 0xb8, entrance);
         set_u16(save, 0xba, u16_at(save, 0));
-        let volume = if s.music == -1 {
-            0
-        } else {
-            s.music_volume.get(s.music as usize).copied().unwrap_or_else(|| {
-                log::error!("GAP: music {} past the volume table at an event's start", s.music);
-                0
-            })
-        };
-        set_u16(save, 0xa8, u16::from(volume) << 8 | s.music as u16);
+        set_u16(save, 0xa8, music_word(s.music, s.music_volume));
         set_u16(save, 0xaa, s.texture_video.wrapping_add(1));
         push_ev_status(save);
         // TkMenuPreSave: the save file (8b3e60 with the counter one up). Its location, play time and icon go to

@@ -122,6 +122,7 @@ impl SaveScreen {
         let movie: Arc<Movie> = Movie::new(PATH, swf);
         let view = SaveLoadView::new(movie)?;
         let data = if save {
+            event.saves_music();
             event.state.globals.save_counter = event.state.globals.save_counter.saturating_add(1);
             let counter = event.state.globals.save_counter;
             let lang = event.state.language_type.unwrap_or(0) as u8;

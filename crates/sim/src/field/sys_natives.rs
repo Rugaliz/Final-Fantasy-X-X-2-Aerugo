@@ -2697,14 +2697,22 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 0254(v): settings bits 14–15 = v (then the ability data is set up again, eiAbmDataInit, battle side); returns
-    // v.
+    // 0254(v): the sphere grid's type (settings bits 14–15: 1 Standard, 2 Expert, as the title asks), then the grid
+    // laid out for it, everyone on its start (eiAbmDataInit); returns v.
     n.register(
         0x0254,
-        Native::result(|_, c| {
+        Native::result(|g, c| {
             let v = c.stack.pop_int();
             let s = save_i32(c, 0x3d0c) as u32;
             set_save_u32(c, 0x3d0c, s ^ ((v as u32) << 14 ^ s) & 0xc000);
+            match (g.new_game_tables.clone(), g.stat_tables.clone()) {
+                (Some(t), Some(st)) => {
+                    crate::new_game::sphere_grid_chosen(&t, &st, &mut g.stats, &mut c.memory.global[0])
+                }
+                _ => {
+                    log::error!("GAP: the sphere grid of type {v} is not laid out: its tables are not loaded")
+                }
+            }
             Value::Int(v)
         }),
     );

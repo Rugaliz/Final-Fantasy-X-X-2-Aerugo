@@ -157,3 +157,58 @@ fn record_own_run() {
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("trace.bin"), encode(&recs)).unwrap();
 }
+
+/// The boot: the title is the system event, so nothing before a game's second scene writes the autosave (the attract
+/// demo's bodies would, over the player's own); and a save made at a sphere names the music playing then, not the one the
+/// scene began with.
+#[test]
+fn the_attract_demo_leaves_the_autosave_and_a_save_names_its_music() {
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let load = |name: &str| {
+        let path = format!("ffx_ps2/ffx/master/jppc/event/obj/{}/{name}/{name}.ebp", &name[..2]);
+        Event::load(&vfs, Game::Ffx, &path, Language::English).unwrap()
+    };
+    let mut ev = load("test20");
+    ev.boot();
+    assert_eq!(ev.vm.memory.global[0][..2], [0x17, 0]);
+    let mut seen = Vec::new();
+    for next in ["memochek", "loopdemo"] {
+        for _ in 0..2000 {
+            ev.load_motion_frames(&vfs);
+            ev.step(Input::default());
+            assert!(ev.state.autosave_file.is_none(), "{} writes an autosave", ev.name);
+            if ev.state.jump.is_some() {
+                break;
+            }
+        }
+        assert!(ev.state.jump.is_some(), "{} goes on to {next}", ev.name);
+        let (save, kept) = (ev.save(), ev.hand_over());
+        let mut new = load(next);
+        new.take_over(kept);
+        new.restore(&save);
+        ev = new;
+        seen.push(ev.state.scene);
+    }
+    assert_eq!(seen, [Some(0x15c), Some(0x15d)]);
+    for _ in 0..600 {
+        ev.load_motion_frames(&vfs);
+        ev.step(Input::default());
+        assert!(ev.state.autosave_file.is_none(), "the demo writes an autosave");
+    }
+    // Kilika's dock after the landing: the scene began with the ship's music and has faded it.
+    let word = |ev: &Event| u16::from_le_bytes([ev.vm.memory.global[0][0xa8], ev.vm.memory.global[0][0xa9]]);
+    let mut dock = load("ptkl0100");
+    dock.vm.memory.global[0][0xa8..0xaa].copy_from_slice(&0x7f0fu16.to_le_bytes());
+    dock.state.sound.music = -1;
+    dock.saves_music();
+    assert_eq!(word(&dock), 0xffff);
+    dock.state.sound.music = 0x16;
+    dock.state.sound.music_volume[0x16] = 0x30;
+    dock.saves_music();
+    assert_eq!(word(&dock), 0x3016);
+}

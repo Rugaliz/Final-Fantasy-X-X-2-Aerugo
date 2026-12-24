@@ -729,8 +729,12 @@ impl FieldView {
             // The title fades out before it loads a save or starts a game; the event fades in.
             event.state.globals.screen.fade(1, false, false);
         }
+        let boots = kept.is_none() && self.pending_restore.is_none();
         if let Some(k) = kept {
             event.take_over(k);
+        }
+        if boots {
+            event.boot();
         }
         if matches!(self.pending_restore, Some(Restore::Loaded(_))) || from_title {
             event.state.motion_groups.party_pending = true;
@@ -1256,7 +1260,11 @@ impl FieldView {
             note = Some(format!("game speed {}x", self.play_speed));
         }
         if f8 && let Some(s) = &self.session {
-            let bytes = s.event().save().to_bytes();
+            let bytes = {
+                let mut event = s.event();
+                event.saves_music();
+                event.save().to_bytes()
+            };
             note = Some(match write_atomically(&path, &bytes) {
                 Ok(()) => "quick save written".to_owned(),
                 Err(e) => format!("quick save failed: {e}"),
@@ -1847,11 +1855,14 @@ impl FieldView {
         // (The results screen and the main menu are the game's own.)
         use aerugo_sim::field::menu_mode;
         // The save / load screen (the remaster's own) on the game screen: a step of it a game step. A scripted run
-        // leaves save spheres at once unless it asked for the menu itself (`menu=`).
+        // leaves save spheres at once unless it asked for the menu itself (`menu=`); the title's Load screen it plays.
         let save_mode = host.open_menu.filter(|&m| {
             self.game
                 && matches!(menu_mode::kind(m), menu_mode::SAVE | menu_mode::LOAD)
-                && self.scripted.as_ref().is_none_or(|s| s.opened_menu == Some(m))
+                && self
+                    .scripted
+                    .as_ref()
+                    .is_none_or(|s| s.opened_menu == Some(m) || menu_mode::kind(m) == menu_mode::LOAD)
         });
         // 01c5 on worker 0x5045: the save screen in its Al Bhed mode while the field holds for it.
         let albhed = self.game

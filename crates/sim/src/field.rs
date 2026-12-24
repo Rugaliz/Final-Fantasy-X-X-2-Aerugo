@@ -4096,9 +4096,35 @@ impl Event {
             language_type: st.language_type.unwrap_or(0) as u8,
             party: &st.globals.menu_party,
         };
+        log::debug!(
+            "event {event} starts with music {:#x} at {} (kept {:#x}, waiting {:#x})",
+            start.music,
+            usize::try_from(start.music).map_or(0, |m| start.music_volume[m & 0xff]),
+            st.sound.music_slot,
+            st.sound.pending_music
+        );
         let mut autosave = std::mem::take(&mut st.globals.autosave);
         autosave.scene_start(save, &start, &mut st.globals.save_counter);
         st.globals.autosave = autosave;
+    }
+
+    /// The player saves: the save's music word is the music playing now. (Aerugo's own: the original writes the word
+    /// only as a scene starts, so a save made after the scene has faded its music brings that music back when it is
+    /// loaded: Kilika's dock, after the landing, plays the ship's.)
+    pub fn saves_music(&mut self) {
+        let sound = &self.state.sound;
+        let word = autosave::music_word(sound.music, &sound.music_volume);
+        self.vm.memory.global[0][0xa8..0xaa].copy_from_slice(&word.to_le_bytes());
+    }
+
+    /// The boot's jump to its first event (820a91: 88ea60(0x17, 0) before the scene's start): the save names the event
+    /// and the entrance. (Without it the title's start is not the system event's: the autosave is not held back, and the
+    /// attract demo writes an empty one over the player's.)
+    pub fn boot(&mut self) {
+        let event = self.state.scene.unwrap_or(0).to_le_bytes();
+        let save = &mut self.vm.memory.global[0];
+        save[..2].copy_from_slice(&event);
+        save[ENTRANCE_INDEX] = 0;
     }
 
     /// A save file was loaded (648540(3)): its music is the one to start next, and the title's script starts it as it

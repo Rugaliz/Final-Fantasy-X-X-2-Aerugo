@@ -160,6 +160,9 @@ pub struct MusicLayer {
     props: std::collections::HashMap<String, (f32, bool)>,
     bank: Option<(String, Bank)>,
     gaps: Vec<u32>,
+    /// The commands behind a music whose waveform is still being read, in order: the original's driver has a music
+    /// ready before it goes on (0102's standby), so a volume, a fade or a stop never meets one that is not.
+    held: std::collections::VecDeque<SoundCmd>,
     /// Updates so far (for the debug log).
     ticks: u32,
 }
@@ -178,6 +181,7 @@ impl MusicLayer {
             props,
             bank,
             gaps: Vec::new(),
+            held: Default::default(),
             ticks: 0,
         }
     }
@@ -185,12 +189,18 @@ impl MusicLayer {
     /// Take the music commands out of the sound queue and run them (the queue's other commands stay).
     pub fn run(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, event: u32, cmds: &mut Vec<SoundCmd>) {
         self.poll();
-        let mut rest = Vec::with_capacity(cmds.len());
-        for c in cmds.drain(..) {
+        self.start_ready(audio, event);
+        let (musics, rest) = cmds
+            .drain(..)
+            .partition::<Vec<_>, _>(|c| (0x13..=0x2f).contains(&c.id) || (c.id == 0 && c.args[1] == 1));
+        *cmds = rest;
+        self.held.extend(musics);
+        // (Another music's read does not wait: they are read side by side.)
+        while self.held.front().is_some_and(|c| c.id == 0x28 || !self.loading())
+            && let Some(c) = self.held.pop_front()
+        {
             let (m, a, b) = (c.args[0] as u32, c.args[1], c.args[2]);
-            if (0x13..=0x2f).contains(&c.id) {
-                log::debug!("music: command {:#x} {:?} (event {event:#x})", c.id, c.args);
-            }
+            log::debug!("music: command {:#x} {:?} (event {event:#x})", c.id, c.args);
             match c.id {
                 // 707b90 → 7072f0(on, which): which 1 the musics' mute (709520); 2 is the voice layer's.
                 0x00 if c.args[1] == 1 => self.set_mute(audio, c.args[0] == 1),
@@ -239,10 +249,14 @@ impl MusicLayer {
                         log::error!("GAP: music command {:#x} is not ported", c.id);
                     }
                 }
-                _ => rest.push(c),
+                _ => {}
             }
         }
-        *cmds = rest;
+    }
+
+    /// Whether a music's waveform is still being read.
+    fn loading(&self) -> bool {
+        self.musics.iter().any(|r| r.event.as_ref().is_some_and(|e| matches!(e.wave, Wave::Loading(_))))
     }
 
     /// 709c80: the other set of music: everything stops, the musics read are read again and those that played play.
@@ -697,7 +711,11 @@ impl MusicLayer {
                 }
             }
         }
-        // 709270: the current music starts once its event is ready.
+        self.start_ready(audio, event);
+    }
+
+    /// 709270: the current music starts once its event is ready.
+    fn start_ready(&mut self, audio: Option<&AudioOutput>, event: u32) {
         let m = self.current;
         if self.start_pending && m != 0 && (m as usize) < MUSICS {
             let r = &mut self.musics[m as usize];
@@ -724,6 +742,7 @@ impl MusicLayer {
         }
         self.current = 0;
         self.start_pending = false;
+        self.held.clear();
     }
 }
 
@@ -776,6 +795,7 @@ mod tests {
             l.run(&vfs, None, 0, &mut cmds);
             let plays = |l: &mut MusicLayer| {
                 for _ in 0..400 {
+                    l.run(&vfs, None, 0, &mut Vec::new());
                     l.tick(None, 0);
                     if l.musics[m as usize].playing {
                         return true;
@@ -794,5 +814,44 @@ mod tests {
                 assert!(plays(&mut l), "music {m:#x} goes on in the other set ({original})");
             }
         }
+    }
+
+    /// A scene's start: the music comes in and is turned down at once, then another faded before it has sounded
+    /// (slik1000: 0x17 then 0x22 to 48; the commands come in one frame, long before the waveform is read).
+    #[test]
+    fn commands_wait_for_the_waveform() {
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        let vfs = Arc::new(vfs);
+        let mut l = MusicLayer::new(&vfs, false);
+        let cmd = |id: u32, a: i32, b: i32, c: i32| SoundCmd { id, args: [a, b, c, 0] };
+        let settle = |l: &mut MusicLayer| {
+            for _ in 0..600 {
+                l.run(&vfs, None, 0, &mut Vec::new());
+                l.tick(None, 0);
+                if l.held.is_empty() && !l.loading() && l.musics.iter().all(|r| !r.fading) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the music does not settle");
+        };
+        let other = SoundCmd { id: 0x33, args: [1, 0, 0, 0] };
+        let mut cmds = vec![cmd(0x28, 15, 0, 0), cmd(0x17, 15, 240, 0), other, cmd(0x22, 15, 120, 48)];
+        l.run(&vfs, None, 0, &mut cmds);
+        assert_eq!(
+            cmds.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [0x33],
+            "the other layers' commands do not wait"
+        );
+        settle(&mut l);
+        assert!(l.musics[15].playing);
+        assert!((l.musics[15].level - 48.0 / 127.0).abs() < 0.01, "level {}", l.musics[15].level);
+        // Another played and faded out in one frame: both are silent in the end.
+        let mut cmds = vec![cmd(0x28, 22, 0, 0), cmd(0x27, 22, 0, 0), cmd(0x1c, 22, 30, 0)];
+        l.run(&vfs, None, 0, &mut cmds);
+        settle(&mut l);
+        assert!(l.musics.iter().all(|r| !r.playing), "a music faded before it was read plays on");
     }
 }

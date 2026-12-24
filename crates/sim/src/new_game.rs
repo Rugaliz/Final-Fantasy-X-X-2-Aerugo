@@ -199,6 +199,13 @@ fn init_save_work(save: &mut [u8]) {
     save[0x1ec..0x1ec + 0x1000].fill(0);
 }
 
+/// 0254's second half (EiAbmDataInit a53de0 with a54860 at its end): the grid laid out anew for the type now in the
+/// settings (the title asks Standard or Expert after the new game's save is set up), and the stats with it.
+pub fn sphere_grid_chosen(t: &NewGameTables, st: &StatTables, stats_state: &mut StatsState, save: &mut [u8]) {
+    sphere_grid_init(t, save);
+    stats::recompute(st, save, stats_state);
+}
+
 /// EiAbmDataInit on the save's sphere grid (+0x21ec): the layout of the type the settings pick (node kinds),
 /// each character's starting nodes and start positions.
 fn sphere_grid_init(t: &NewGameTables, save: &mut [u8]) {
@@ -221,5 +228,57 @@ fn sphere_grid_init(t: &NewGameTables, save: &mut [u8]) {
     }
     for (chr, &s) in GRID_STARTS[ty].iter().enumerate() {
         put(save, GRID + 0xf00 + chr * 2, &s.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The title's script sets a new game up (023d), then asks for the grid (0254 with 1 Standard or 2 Expert):
+    /// everyone stands on that grid's start, its panels are the save's, and Tidus can step to a node beside him.
+    #[test]
+    fn the_grid_chosen_after_the_set_up_is_the_one_in_the_save() {
+        let Some(install) = aerugo_vfs::install_from_env() else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        let lang = aerugo_vfs::Language::English;
+        let t = NewGameTables::load(&vfs, lang).unwrap();
+        let items = ItemTables::load(&vfs, lang).unwrap();
+        let st = StatTables::load(&vfs, lang).unwrap();
+        for (choice, layout) in [(1usize, "dat02"), (2, "dat03")] {
+            let mut save = vec![0u8; SAVE_SIZE];
+            let mut stats_state = StatsState::default();
+            save_ram_init(&t, &items, &st, &mut stats_state, &mut save, 1);
+            let w = u32::from_le_bytes(save[0x3d0c..0x3d10].try_into().unwrap());
+            put(&mut save, 0x3d0c, &(w & !0xc000 | (choice as u32) << 14).to_le_bytes());
+            sphere_grid_chosen(&t, &st, &mut stats_state, &mut save);
+            for (c, &start) in GRID_STARTS[choice].iter().enumerate() {
+                assert_eq!(u16_at(&save, 0x21ec + 0xf00 + c * 2), start, "grid {choice}, character {c}");
+            }
+            let file = vfs.read(&format!("ffx_ps2/ffx/master/jppc/menu/abmap/{layout}.dat")).unwrap();
+            let grid = crate::main_menu::sphere_grid::layout::Layout::parse(&file).unwrap();
+            let panel = |n: u16| save[0x21ec + usize::from(n) * 2];
+            assert_eq!(
+                usize::from(u16_at(&t.grids[choice], 2)),
+                grid.nodes.len(),
+                "grid {choice}: its nodes"
+            );
+            for n in 0..grid.nodes.len() {
+                assert_eq!(panel(n as u16), t.grids[choice][8 + n], "grid {choice}: node {n}'s panel");
+            }
+            // The locks' panels (panel.bin's +0x10 bit 15).
+            const LOCKS: [u8; 4] = [0, 0x27, 0x28, 0x29];
+            let tidus = GRID_STARTS[choice][0];
+            let open = grid
+                .links
+                .iter()
+                .filter(|l| l.a == tidus || l.b == tidus)
+                .any(|l| !LOCKS.contains(&panel(l.other(tidus))));
+            assert!(open, "grid {choice}: every way from Tidus's node is locked");
+        }
     }
 }
