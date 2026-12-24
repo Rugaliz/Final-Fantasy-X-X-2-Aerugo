@@ -226,6 +226,7 @@ impl Effect {
         let Some(body) = h.api.as_deref().and_then(|a| a.body_key(attacker)) else { return };
         // (0xe24 as 0672's shell hands it: see hue_shell.)
         self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
+            last: false,
             body,
             mode: 3,
             texture: super::vfx::Texture::from_words(self.space.u32(record), self.space.u32(record + 4)),

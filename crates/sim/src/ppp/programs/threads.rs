@@ -169,7 +169,10 @@ fn or_flags(r: &mut Run, t: u32, flags: u32) {
 /// PppKeThRes*'s pool: `threads` threads of `points` points, all free.
 fn pool_init(r: &mut Run, o: u32, rf: u32, threads: u8, points: u8) {
     let (wa, _) = works(r, rf);
-    let p = at(o, wa);
+    pool_lay(r, at(o, wa), threads, points);
+}
+
+fn pool_lay(r: &mut Run, p: u32, threads: u8, points: u8) {
     let size = u16::from(points.wrapping_sub(1)) * 0x30 + 0x80;
     r.m.set_u8(p + pool::THREADS, threads);
     r.m.set_u8(p + pool::POINTS, points);
@@ -407,7 +410,7 @@ fn cut_rest(r: &mut Run, t: u32, mut index: u32, ring: u32, left: i32, flags: u3
 /// One frame of a thread (KeThBP_Update): how far it grows (and what it sheds at its start), then every point
 /// from its start again — pulled toward its targets, turned at random, blended with where it headed — and the
 /// new ones, which may branch.
-fn thread_step(r: &mut Run, w: u32, p: u32, root_target: u32, t: u32) {
+fn thread_step(r: &mut Run, values: u32, p: u32, root_target: u32, t: u32) {
     let mut flags = u32::from(r.m.u16(t + thread::FLAGS));
     let unit = flags & flag::UNIT_HEADING != 0;
     if flags & flag::REACHED_END != 0 {
@@ -426,10 +429,10 @@ fn thread_step(r: &mut Run, w: u32, p: u32, root_target: u32, t: u32) {
     let mut shed_total = i32::from(r.m.u16(t + thread::SHED));
     let length_before = length as i32;
     let ring = u32::from(r.m.u8(t + thread::RING));
-    let branch_mask = i32::from(r.m.u8(w + emitter::BRANCH_MASK));
-    let depth_limit = r.m.u8(w + emitter::BRANCH_DEPTH);
+    let branch_mask = i32::from(r.m.u8(values + emitter::BRANCH_MASK));
+    let depth_limit = r.m.u8(values + emitter::BRANCH_DEPTH);
     let mut may_branch = branch_mask != 0xff && r.m.u8(t + thread::DEPTH) < depth_limit;
-    let grown = d(r.m.f32(w + emitter::GROWTH)) + d(length);
+    let grown = d(r.m.f32(values + emitter::GROWTH)) + d(length);
     let mut gained = grown as i32 - length_before;
     let fraction = ((grown - f64::from(length_before as f32)) - f64::from(gained as f32)) as f32;
     if (0.999_999..=1.0).contains(&d(fraction)) {
@@ -441,7 +444,7 @@ fn thread_step(r: &mut Run, w: u32, p: u32, root_target: u32, t: u32) {
     } else {
         length = grown as f32;
         if flags & flag::FULL == 0 {
-            let span = i32::from(r.m.u8(w + emitter::SPAN));
+            let span = i32::from(r.m.u8(values + emitter::SPAN));
             let reached = length as i32;
             if span <= reached {
                 if flags & flag::RUNS_OUT != 0 {
@@ -489,12 +492,12 @@ fn thread_step(r: &mut Run, w: u32, p: u32, root_target: u32, t: u32) {
     let stepped = shed as f32 + r.m.f32(t + thread::STEPPED);
     r.m.set_f32(t + thread::STEPPED, stepped);
 
-    let segment = r.m.f32(w + emitter::SEGMENT);
+    let segment = r.m.f32(values + emitter::SEGMENT);
     let steering = Steering {
-        follow: r.m.f32(w + emitter::FOLLOW),
-        wander: r.m.f32(w + emitter::WANDER),
-        pull: r.m.f32(w + emitter::PULL),
-        roughening: r.m.f32(w + emitter::ROUGHENING),
+        follow: r.m.f32(values + emitter::FOLLOW),
+        wander: r.m.f32(values + emitter::WANDER),
+        pull: r.m.f32(values + emitter::PULL),
+        roughening: r.m.f32(values + emitter::ROUGHENING),
     };
     let mut target = Target::read(r, target_at);
     let mut last_at = t + thread::POINTS + index * point::SIZE;
@@ -625,10 +628,47 @@ fn t_point(r: &Run, t: u32) -> u32 {
     t + thread::POINTS + u32::from(r.m.u16(t + thread::FIRST)) * point::SIZE
 }
 
+/// An emitter whose parts are not all in one place: its threads and flags, its values (0x10 before them: they are named by
+/// their places in pppKeTh's work), its pool, its target.
+#[derive(Debug, Clone, Copy)]
+pub struct Cast {
+    pub threads: u32,
+    pub values: u32,
+    pub pool: u32,
+    pub target: u32,
+}
+
+/// 764bb0 and 764800: `threads` threads of `points` points for it, none sent out yet, no flags.
+pub fn cast_init(r: &mut Run, c: Cast, threads: u8, points: u8) {
+    pool_lay(r, c.pool, threads, points);
+    r.m.set_u32(c.threads + emitter::THREADS, 0);
+    r.m.set_u8(c.threads + emitter::FLAGS, 0);
+}
+
+/// Its thread sent out (7644d0).
+pub fn cast_add(r: &mut Run, c: Cast, place: [f32; 4], heading: [f32; 4]) {
+    add_root(r, c.threads, c.pool, place, heading);
+}
+
+/// 7645e0 (InitVFXPath3RenderData): its threads drawn, as `object`; `stepped`: they stepped this frame.
+pub fn cast_draw(r: &mut Run, c: Cast, object: u32, colour: [f32; 4], clip: Mat, stepped: bool) {
+    let draw = threads_draw(r, c, stepped);
+    let draw = ThreadsDraw {
+        object,
+        ref_index: 0,
+        create: super::blend_state(0x48),
+        scale: [1.0, f32::from_bits(0x3f8a_aaab)],
+        colour,
+        clip,
+        ..draw
+    };
+    r.render.push(RenderCall::Threads(Box::new(draw)));
+}
+
 /// One frame of an emitter's threads: those that follow the object start at its place and heading, each
 /// steps, and those that are over go back to the pool.
-fn threads_step(r: &mut Run, w: u32, place: [f32; 4], heading: [f32; 4]) {
-    let (root_target, p) = (r.m.u32(w + emitter::TARGET), r.m.u32(w + emitter::POOL));
+pub fn threads_step(r: &mut Run, c: Cast, place: [f32; 4], heading: [f32; 4]) {
+    let Cast { threads: w, values, pool: p, target: root_target } = c;
     let own = r.m.u8(w + emitter::FLAGS);
     let mut asked = 0;
     if own & emitter_flag::RUN_OUT != 0 {
@@ -646,7 +686,7 @@ fn threads_step(r: &mut Run, w: u32, place: [f32; 4], heading: [f32; 4]) {
         if flags & flag::ROOT != 0 {
             or_flags(r, t, asked);
         }
-        thread_step(r, w, p, root_target, t);
+        thread_step(r, values, p, root_target, t);
         let next = r.m.u32(t + thread::NEXT);
         if u32::from(r.m.u16(t + thread::FLAGS)) & flag::OVER != 0 {
             let back = r.m.u32(t + thread::LINK);
@@ -826,7 +866,12 @@ fn emit(r: &mut Run, o: u32, key: u32, rf: u32) {
             r.m.set_u8(w + colour + i, v as u8);
         }
     }
-    threads_step(r, w, place, heading);
+    threads_step(r, own_cast(r, w), place, heading);
+}
+
+/// The emitter with everything in its own work.
+fn own_cast(r: &Run, w: u32) -> Cast {
+    Cast { threads: w, values: w, pool: r.m.u32(w + emitter::POOL), target: r.m.u32(w + emitter::TARGET) }
 }
 
 /// The values the emitter takes from a key.
@@ -870,8 +915,16 @@ fn emit_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
         1 => super::blend_state(0x42),
         _ => super::blend_state(0xa8),
     };
+    let stepped = !r.paused && r.m.u32(w + emitter::TARGET) != SCRATCH_VECTOR;
+    let draw = ThreadsDraw { object: o, create, ..threads_draw(r, own_cast(r, w), stepped) };
+    r.render.push(RenderCall::Threads(Box::new(draw)));
+}
+
+/// An emitter's threads as the part draws them.
+fn threads_draw(r: &Run, c: Cast, stepped: bool) -> ThreadsDraw {
+    let w = c.values;
     let mut lists = Vec::new();
-    let mut t = r.m.u32(w + emitter::THREADS);
+    let mut t = r.m.u32(c.threads + emitter::THREADS);
     while t != 0 {
         lists.extend(drawn_thread(r, t));
         t = r.m.u32(t + thread::NEXT);
@@ -890,24 +943,18 @@ fn emit_draw(r: &mut Run, o: u32, key: u32, rf: u32) {
     };
     // A new entry holds as many threads as the pool (as there are, when the step did not run).
     let threads = lists.len() as u32;
-    let stepped = !r.paused && r.m.u32(w + emitter::TARGET) != SCRATCH_VECTOR;
-    let held = if stepped {
-        threads.max(u32::from(r.m.u8(r.m.u32(w + emitter::POOL) + pool::THREADS)))
-    } else {
-        threads
-    };
-    let draw = ThreadsDraw {
-        object: o,
+    let held = if stepped { threads.max(u32::from(r.m.u8(c.pool + pool::THREADS))) } else { threads };
+    ThreadsDraw {
+        object: 0,
         ref_index: r.ref_index,
-        create,
+        create: 0,
         held,
         clip: mul(&r.screen, &r.view),
         scale: [r.part_scale[0], (d(r.part_scale[1]) * 1.083_333_373_069_763_2) as f32],
         colour: r.part_colour.map(|c| (f64::from(c) * 0.000_244_140_625) as f32),
         style,
         threads: lists,
-    };
-    r.render.push(RenderCall::Threads(Box::new(draw)));
+    }
 }
 
 /// A thread's points in the order they are drawn (its two runs); none with fewer than three.

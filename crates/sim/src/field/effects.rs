@@ -178,7 +178,7 @@ impl ShapeEntries {
                         file,
                         parameters: d.parameters,
                     };
-                    vfx.push(slot.mesh(false));
+                    vfx.push(slot.mesh(d.last));
                 }
                 return;
             }

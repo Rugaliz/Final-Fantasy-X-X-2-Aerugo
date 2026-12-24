@@ -325,6 +325,7 @@ impl Effect {
             let alpha = alpha as f32 * 0.007_812_5;
             let tiny = f32::from_bits(0x37fb_a882);
             self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
+                last: false,
                 body,
                 mode: 4,
                 texture: super::vfx::Texture::from_words(self.space.u32(words), self.space.u32(words + 4)),

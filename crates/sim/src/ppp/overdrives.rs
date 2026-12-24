@@ -3194,6 +3194,7 @@ impl Effect {
         } else if let Some(body) = h.api.as_deref().and_then(|api| api.body_key(handle)) {
             let tiny = f32::from_bits(0x37fb_a882);
             self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
+                last: false,
                 body,
                 mode: 3,
                 texture: super::vfx::Texture::from_words(self.space.u32(record), self.space.u32(record + 4)),

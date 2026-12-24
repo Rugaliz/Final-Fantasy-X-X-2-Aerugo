@@ -584,6 +584,7 @@ impl Effect {
         if let Some(body) = body {
             let there = (s.shown * 128.0) as i32 as f32 / 128.0;
             self.render.push(RenderCall::Specular(Box::new(SpecularDraw {
+                last: false,
                 body,
                 mode: 0,
                 texture,

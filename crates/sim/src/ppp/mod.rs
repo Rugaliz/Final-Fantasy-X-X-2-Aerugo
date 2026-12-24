@@ -60,6 +60,7 @@ pub mod particle_model;
 pub mod party_skills;
 mod passado;
 mod photon_wings;
+mod power_wave;
 pub mod programs;
 pub mod quake;
 mod razzia;
@@ -648,6 +649,9 @@ impl Surface {
 /// its texture (the lookup's, 645450) and its parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpecularDraw {
+    /// Drawn once every other effect is (668930 over the picture as it is then: magics 0578, 0581, 0649 and 0661 alone, which
+    /// 6c56f0 gives no event of their own), not at its place among them.
+    pub last: bool,
     pub body: usize,
     pub mode: u8,
     pub texture: vfx::Texture,

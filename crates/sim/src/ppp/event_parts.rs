@@ -1160,6 +1160,7 @@ impl Effect {
         let texture = super::vfx::Texture::from_words(self.space.u32(words), self.space.u32(words + 4));
         let (w, h) = (texture.width, texture.height);
         self.render.push(RenderCall::Specular(Box::new(SpecularDraw {
+            last: true,
             body,
             mode: 0,
             texture,

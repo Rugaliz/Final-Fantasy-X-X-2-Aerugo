@@ -23,7 +23,7 @@ use super::{Program, Run};
 
 pub(crate) mod more;
 mod sea;
-mod threads;
+pub(super) mod threads;
 
 /// The reference's two work offsets (A, B).
 fn works(r: &Run, rf: u32) -> (u32, u32) {

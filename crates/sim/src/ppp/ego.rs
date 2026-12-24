@@ -940,6 +940,21 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
+            Class::ThTgt if self.eg.layout.magic == 649 => {
+                if self.children_first(w) {
+                    super::power_wave::aim_run(self, n, w.frame);
+                }
+            }
+            Class::ThCst if self.eg.layout.magic == 649 => {
+                if self.children_first(w) {
+                    super::power_wave::cast_run(self, n);
+                }
+            }
+            Class::ChrOvr if self.eg.layout.magic == 649 => {
+                if self.children_first(w) {
+                    super::power_wave::glow_run(self, n);
+                }
+            }
             Class::MovMat if self.eg.layout.magic == 573 => {
                 if self.children_first(w) {
                     super::triumphant_grasp::carry_run(self, n, w.frame);
@@ -1911,6 +1926,11 @@ impl Ctx<'_, '_, '_> {
         let out = self.e.run_part_on(&mut space, self.h, own, screen, part, f);
         self.e.space = space;
         out
+    }
+
+    /// Run `f` in the particle runtime for the threads of an EgoThCst.
+    pub(super) fn threads_with<T>(&mut self, f: impl FnOnce(&mut super::Run) -> T) -> T {
+        self.part_with(&mut Part::default(), false, |r, _| f(r))
     }
 
     /// EgoNdPart's run (10003660): after its delay (+0xec) and unless stopped (+0xe8 bit 1): a colour fade

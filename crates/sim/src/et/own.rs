@@ -171,6 +171,7 @@ fn specular_slot(
     };
     let Some(body) = a.body_key(owner) else { return Some(next) };
     hooks.release_render(RenderCall::Specular(Box::new(SpecularDraw {
+        last: matches!(magic, 578 | 581 | 649 | 661),
         body,
         mode,
         texture,

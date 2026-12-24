@@ -449,7 +449,7 @@ fn part_0388(c: &mut Ctx, d: u32, k: usize, size: f32, at: u32, record: u32) {
 }
 
 /// EgoFlash's construction (100067a0), under root 1: nothing to run, it stays.
-fn flash_init(c: &mut Ctx, n: u32) {
+pub(super) fn flash_init(c: &mut Ctx, n: u32) {
     c.node_init(n, Class::Flash, c.eg.layout.file.roots[1]);
     for at in [flash::ALONG, flash::STEP, flash::COUNT] {
         c.set_u32(n + at, 0);
