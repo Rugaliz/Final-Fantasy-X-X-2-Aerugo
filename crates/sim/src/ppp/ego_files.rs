@@ -3928,7 +3928,7 @@ mod m0178 {
 }
 
 /// The arc tangent 0178's start inlines (of (x, z)): 2π at the origin.
-fn angle_0178(x: f32, z: f32) -> f32 {
+pub(super) fn angle_0178(x: f32, z: f32) -> f32 {
     let pi = f32::from_bits(0x4049_0fdb);
     let half = f32::from_bits(0x3fc9_0fdb);
     if x * z > 0.0 {
@@ -3952,7 +3952,7 @@ fn angle_0178(x: f32, z: f32) -> f32 {
 }
 
 /// A character's angle and scale nodes (EgoChrAng / EgoChrScl of `slot`: angles 0, scale 1) under the first root.
-fn chr_angles_scale(c: &mut Ctx, angles: u32, scale: u32, slot: u8) {
+pub(super) fn chr_angles_scale(c: &mut Ctx, angles: u32, scale: u32, slot: u8) {
     let root = c.eg.layout.file.roots[0];
     c.node_init(angles, Class::ChrAng, root);
     c.set_ints(angles + 0x1c, [0, 0, 0, c.u32(angles + 0x28)]);
@@ -4009,9 +4009,9 @@ pub fn throw_start(c: &mut Ctx, id: u32) {
     c.set_u32(f.id + 4, 0);
 }
 
-/// 0178's run (10007990): the effect system free (0x384), the textures in (0x4e4), the sounds in (0x894), then
-/// MsEffectReady(id, 0) — with no wait on the motion level.
-pub fn throw_ready(c: &mut Ctx) {
+/// The ready sequence without a wait (0178's 10007990): the effect system free (0x384), the textures in (0x4e4), the sounds in
+/// (0x894), then MsEffectReady(id, 0).
+pub fn ready_at_once(c: &mut Ctx) {
     let f = c.eg.layout.file;
     let id = c.u32(f.id);
     loop {

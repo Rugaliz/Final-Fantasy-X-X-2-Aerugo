@@ -425,7 +425,7 @@ pub fn stop(c: &mut Ctx) {
 /// The run entry: the ready sequence, then every frame the camera's script and nodes.
 pub fn ready(c: &mut Ctx) {
     let f = FILE;
-    super::ego_files::throw_ready(c);
+    super::ego_files::ready_at_once(c);
     if c.u32(f.state) < 4 {
         return;
     }

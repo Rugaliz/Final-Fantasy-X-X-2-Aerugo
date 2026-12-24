@@ -212,6 +212,15 @@ pub struct EgoFile {
     pub job: u32,
 }
 
+/// The files whose run entry waits for the attacker's second motion once it has said the effect ready (0x38c after 0x388 with
+/// 1); every other says so with 0 and goes on at once.
+#[rustfmt::skip]
+const EGO_WAITS: [u32; 64] = [
+    3, 4, 5, 6, 7, 8, 42, 70, 76, 77, 78, 79, 80, 81, 82, 83, 86, 87, 88, 89, 90, 91, 94, 95, 96, 97, 106, 144, 146, 150, 310, 330,
+    332, 333, 342, 379, 398, 399, 400, 401, 402, 404, 405, 424, 426, 427, 428, 459, 478, 570, 597, 603, 618, 620, 621, 674, 676,
+    677, 678, 679, 682, 683, 684, 685,
+];
+
 /// Where the target lists the engine gives (MsGetTargetList: the record's +0xd40) live: 0x20 bytes a slot.
 pub const TARGET_LISTS: u32 = 0x7e90_0000;
 
@@ -2245,7 +2254,10 @@ impl Effect {
         match c.eg.layout.dll {
             Dll::Fire | Dll::Strike => super::ego_files::fire_start(&mut c, id),
             Dll::Element => super::ego_files::element_start(&mut c, id),
-            Dll::Task => super::ego_files::task_start(&mut c, id),
+            Dll::Task => {
+                super::ego_files::task_start(&mut c, id);
+                super::ego_foes::start(&mut c);
+            }
             Dll::Throw => super::ego_files::throw_start(&mut c, id),
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
@@ -2272,18 +2284,9 @@ impl Effect {
     pub(super) fn ego_run(&mut self, eg: &mut Ego, h: &mut Host) {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
-            Dll::Fire
-            | Dll::Strike
-            | Dll::Element
-            | Dll::Task
-            | Dll::RisingSummon
-            | Dll::Ultima
-            | Dll::UltimaFury => super::ego_files::ready(&mut c, 1),
-            Dll::Throw => super::ego_files::throw_ready(&mut c),
-            Dll::WaterPlunge | Dll::StoneBody | Dll::FoeEnd => {
-                super::event_effects_bjyt::plunge_ready(&mut c)
-            }
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
+            _ if EGO_WAITS.contains(&c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
+            _ => super::ego_files::ready_at_once(&mut c),
         }
     }
 

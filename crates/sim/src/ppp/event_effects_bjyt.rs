@@ -113,25 +113,6 @@ pub fn plunge_start(c: &mut Ctx, id: u32) {
     }
 }
 
-/// 0374's run (10007f80): the effect system free (0x384), its textures in (0x4e4: the renderer's), the sounds in
-/// (0x894), then the ready call, and at once past it (no wait for the ready answer).
-pub fn plunge_ready(c: &mut Ctx) {
-    let f = c.eg.layout.file;
-    if c.u32(f.state) == 0 {
-        if c.h.api.as_deref().is_some_and(|x| x.busy()) {
-            return;
-        }
-        c.set_u32(f.state, 2);
-    }
-    if c.u32(f.state) == 2 && !c.h.api.as_deref().is_some_and(|x| x.sounds_loading()) {
-        let id = c.u32(f.id);
-        if let Some(api) = c.h.api.as_deref_mut() {
-            api.effect_ready(id, 0);
-        }
-        c.set_u32(f.state, 4);
-    }
-}
-
 /// 0374's jobs; false: `job` is none of them.
 pub fn plunge_job(c: &mut Ctx, job: u32, task: u32, data: u32) -> bool {
     match job {

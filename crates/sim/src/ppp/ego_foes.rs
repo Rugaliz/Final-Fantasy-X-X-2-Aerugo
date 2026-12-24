@@ -4,14 +4,17 @@
 //! 0330 the great foes' Fire: four bursts about each target. 0207 Electrocute: lightning between the attacker's hands and out of
 //! them. 0202 Tail: the attacker's tail goes round and bursts at each target it reaches.
 //!
-//! Decompiles: work/decomp/magic0202, 0207, 0272, 0330.
+//! 0179 Seed Burst: seven seeds spat at the target one after another and an eighth that lands the hits.
+//!
+//! Decompiles: work/decomp/magic0179, 0202, 0207, 0272, 0330.
 
 use super::ego::{Class, Ctx, W, mat, sub4};
 use super::ego_events::colours_to;
-use super::ego_files::random_unit;
+use super::ego_files::{angle_0178, chr_angles_scale, random_unit};
 use super::quake::rigid_inverse;
 use super::rcef::vu0_normalize;
 use super::vfx::WorldToTexture;
+use crate::chr::elements::{IDENTITY, apply4, rot_y, rot_z};
 
 /// A task's state, and the frames since it began or the job counted anew.
 const STATE: u32 = 0x18;
@@ -125,9 +128,55 @@ mod m0202 {
     pub const LEFT: u32 = 0x30;
 }
 
+/// 0179's.
+mod m0179 {
+    pub const TASK: u32 = 0x102d_8ea0;
+    pub const JOB: u32 = 0x1000_7120;
+    /// The job's own state and time (it has no data).
+    pub const STATE: u32 = 0x102d_93d0;
+    pub const TIME: u32 = 0x102d_9494;
+    /// The attacker's place, angles, scale and matrix; the target's.
+    pub const ATTACKER: [u32; 4] = [0x102d_8ec0, 0x102d_8e60, 0x102d_9420, 0x102d_8f40];
+    pub const TARGET: [u32; 4] = [0x102d_90a0, 0x102d_94a0, 0x102d_9520, 0x102d_8d00];
+    /// A seed's scale and angles, its burst's.
+    pub const SEED_SCALE: u32 = 0x102d_9460;
+    pub const SEED_ANGLES: u32 = 0x102d_9560;
+    pub const BURST_SCALE: u32 = 0x102d_9620;
+    pub const BURST_ANGLES: u32 = 0x102d_95e0;
+    pub const SOUND: u32 = 0x102d_93e0;
+    /// The spitting's task: its time, the next one's, how many went; its parts, the mouth, its scale and matrix, what they
+    /// are spat at, the seeds.
+    pub const SPITS: u32 = 0x1005_5df0;
+    pub const SPITS_JOB: u32 = 0x1000_6cc0;
+    pub const AGE: u32 = 0x18;
+    pub const NEXT: u32 = 0x1c;
+    pub const WENT: u32 = 0x20;
+    pub const PARTS: u32 = 0x30;
+    pub const MOUTH: u32 = 0x830;
+    pub const MOUTH_SCALE: u32 = 0x85c;
+    pub const MOUTH_MAT: u32 = 0x888;
+    pub const AIM: u32 = 0x9d4;
+    pub const SEEDS: u32 = 0x9f0;
+    pub const SEED_SIZE: u32 = 0x480;
+    pub const SEED_COUNT: u32 = 8;
+    /// A seed's task: whether it has burst, whether it is the last, its place, matrix, throw, aim; its burst's part, place and
+    /// matrix.
+    pub const SEED_JOB: u32 = 0x1000_69c0;
+    pub const BURST: u32 = 0x1c;
+    pub const LAST: u32 = 0x1e;
+    pub const SEED_PLACE: u32 = 0x48;
+    pub const SEED_MAT: u32 = 0x74;
+    pub const SEED_THROW: u32 = 0x1c0;
+    pub const SEED_AIM: u32 = 0x1f0;
+    pub const BURST_PART: u32 = 0x200;
+    pub const BURST_PLACE: u32 = 0x300;
+    pub const BURST_MAT: u32 = 0x32c;
+}
+
 /// The task and the job of a file whose start adds them in a shape the layouts' scan does not know.
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
+        179 => Some((m0179::TASK, m0179::JOB)),
         202 => Some((m0202::TASK, m0202::JOB)),
         207 => Some((m0207::TASK, m0207::JOB)),
         272 => Some((m0272::TASK, m0272::JOB)),
@@ -139,6 +188,9 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
 /// The files' jobs; false: `job` is none of them.
 pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match (c.eg.layout.magic, job) {
+        (179, m0179::JOB) => job_0179(c, task),
+        (179, m0179::SPITS_JOB) => job_spits_0179(c, task, d),
+        (179, m0179::SEED_JOB) => job_seed_0179(c, task, d),
         (202, m0202::JOB) => job_0202(c, task, d),
         (207, m0207::JOB) => job_0207(c, task, d),
         (272, m0272::JOB) => job_0272(c, task, d),
@@ -409,6 +461,212 @@ fn ground_seen(c: &mut Ctx, n: u32) {
         api.world_to_texture(seen);
     }
     c.set_u32(n + 0x18, 0);
+}
+
+/// What a file's start does beside the shared one.
+pub fn start(c: &mut Ctx) {
+    if c.eg.layout.magic == 179 {
+        start_0179(c);
+    }
+}
+
+/// 0179's start (100072a0): the attacker's and the first target's places, angles, scales and matrices; the attacker turned to
+/// its target (0xa68).
+fn start_0179(c: &mut Ctx) {
+    use m0179::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let (attacker, target) = (c.u32(f.attacker) as u8, c.u8(f.targets));
+    for ([place, angles, scale, matrix], slot) in [(ATTACKER, attacker), (m0179::TARGET, target)] {
+        c.node_init(place, Class::ChrPos, root);
+        c.set_f32(place + 0x28, 1.0);
+        c.set_u8(place + 0x2d, 0);
+        c.set_u8(place + 0x2c, slot);
+        chr_angles_scale(c, angles, scale, slot);
+        c.std_mat_init(matrix, root, f.parts_mat, place, angles, scale);
+    }
+    c.vec_init(SEED_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.1]);
+    c.vec_init(BURST_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.6]);
+    c.ivec_init(SEED_ANGLES, root, [0; 3]);
+    let mut heading = 0.0;
+    if let Some(api) = c.h.api.as_deref_mut() {
+        let d = sub4(api.home_place_now(attacker), api.home_place_now(target));
+        heading = angle_0178(d[0], d[2]);
+        let handle = api.chr_handle(attacker);
+        if handle != 0 {
+            api.set_chr_facing(handle, heading);
+        }
+    }
+    let turn = (((4.712_389 - heading) * 32768.0) / std::f32::consts::PI) as i32;
+    c.ivec_init(BURST_ANGLES, root, [0, turn as u32, 0]);
+    c.set_u32(m0179::STATE, 0);
+}
+
+/// 0179's job (10007120): the attacker's three motions, the spitting 0.75 s into the first.
+fn job_0179(c: &mut Ctx, task: u32) {
+    use m0179::{STATE, TIME};
+    let later = |c: &mut Ctx| {
+        let time = c.f32(TIME) + SECONDS;
+        c.set_f32(TIME, time);
+        time
+    };
+    let mut state = c.u32(STATE);
+    if state == 0 {
+        c.attacker_motion(0xba);
+        c.set_f32(TIME, 0.0);
+        c.set_u32(STATE, 1);
+        return;
+    }
+    if state == 1 {
+        if later(c) < 0.75 {
+            return;
+        }
+        spit_0179(c);
+        state = 2;
+    }
+    match state {
+        2 if c.attacker_done() => {
+            c.attacker_motion(0xbb);
+            c.set_f32(TIME, 0.0);
+            state = 3;
+        }
+        3 if 1.4 <= later(c) => {
+            c.attacker_motion(0xbc);
+            state = 4;
+        }
+        4 if c.attacker_done() => {
+            c.attacker_ends_motion();
+            c.item_remove(task);
+        }
+        _ => {}
+    }
+    c.set_u32(STATE, state);
+}
+
+/// 10006e80: the spitting begins, from before the attacker's face, at a point over the target's feet.
+fn spit_0179(c: &mut Ctx) {
+    use m0179::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    c.task_add(SPITS, SPITS_JOB, SPITS);
+    c.set_f32(SPITS + AGE, 0.0);
+    c.set_f32(SPITS + NEXT, 0.0);
+    c.set_u32(SPITS + WENT, 0);
+    let mouth = apply4(&c.mat(ATTACKER[3] + mat::WORLD), [0.0, -7.5, -10.0, 1.0]);
+    c.vec_init(SPITS + MOUTH, Class::Vec, root, mouth);
+    c.vec_init(SPITS + MOUTH_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.36]);
+    c.std_mat_init(SPITS + MOUTH_MAT, root, f.parts_mat, SPITS + MOUTH, ATTACKER[1], SPITS + MOUTH_SCALE);
+    c.se_init(SOUND, root, m0179::TARGET[3], f.parts_place, f.oef2, 0);
+    c.sound_starts(SOUND);
+    let mut aim = c.vec(m0179::TARGET[0] + 0x1c);
+    aim[1] -= c.f32(m0179::TARGET[2] + 0x20) * 10.0;
+    c.set_vec(SPITS + AIM, aim);
+}
+
+/// 10006cc0: a seed every fifth of a second, each up to 2 beside the aim (10006b60).
+fn job_spits_0179(c: &mut Ctx, task: u32, d: u32) {
+    use m0179::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let age = c.f32(d + AGE) + SECONDS;
+    c.set_f32(d + AGE, age);
+    let next = c.f32(d + NEXT);
+    if age < next {
+        return;
+    }
+    let n = u32::from(c.u16(d + WENT));
+    c.part_in(d + PARTS + 0x100 * n, d + MOUTH_MAT, 1);
+    let mut aim = c.vec(d + AIM);
+    for v in &mut aim[..3] {
+        *v += (random_unit(c) - 1.0) * 4.0 - 2.0;
+    }
+    let seed = d + SEEDS + SEED_SIZE * n;
+    c.task_add(seed, SEED_JOB, seed);
+    c.set_u16(seed + BURST, 0);
+    c.set_f32(seed + AGE, 0.0);
+    c.set_vec(seed + SEED_AIM, aim);
+    let mouth = c.vec(d + MOUTH + 0x1c);
+    c.vec_init(seed + SEED_PLACE, Class::Vec, root, mouth);
+    c.std_mat_init(seed + SEED_MAT, root, f.parts_mat, seed + SEED_PLACE, SEED_ANGLES, SEED_SCALE);
+    c.throw_at_speed(seed + SEED_THROW, seed + SEED_PLACE, aim, 15.0, 0.05);
+    c.set_u16(seed + LAST, u16::from(SEED_COUNT - 1 <= n));
+    c.set_u16(d + WENT, n as u16 + 1);
+    if SEED_COUNT <= n + 1 {
+        c.item_remove(task);
+    }
+    c.set_f32(d + NEXT, next + 0.2);
+}
+
+/// 100069c0: a seed is there on its first frame: the target staggers one way or the other, or with the last takes the hits.
+fn job_seed_0179(c: &mut Ctx, task: u32, d: u32) {
+    use m0179::*;
+    let f = c.eg.layout.file;
+    let age = c.f32(d + AGE) + SECONDS;
+    c.set_f32(d + AGE, age);
+    if 1.0 <= age {
+        c.set_u16(d + BURST, 1);
+    }
+    if c.u16(d + BURST) == 0 {
+        if age < 0.02 {
+            return;
+        }
+        if c.u16(d + LAST) == 0 {
+            let target = c.u8(f.targets);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                let way = if api.effect_random() & 1 == 0 { 0xe } else { 0xd };
+                api.damage_motion(target, way, 1);
+            }
+        } else {
+            c.all_hits_land();
+        }
+        let aim = c.vec(d + SEED_AIM);
+        c.vec_init(d + BURST_PLACE, Class::Vec, f.roots[0], aim);
+        c.std_mat_init(d + BURST_MAT, f.roots[0], f.parts_mat, d + BURST_PLACE, BURST_ANGLES, BURST_SCALE);
+        c.part_in(d + BURST_PART, d + BURST_MAT, 0);
+        for at in [0x1c, 0x24] {
+            let v = c.f32(d + SEED_THROW + at) * -0.01;
+            c.set_f32(d + SEED_THROW + at, v);
+        }
+        c.set_u16(d + BURST, 1);
+    }
+    c.item_remove(task);
+}
+
+impl Ctx<'_, '_, '_> {
+    /// An EgoVecThrow (10006020 in 0179): the parent's place thrown at `to` at `speed` a frame (9 more until it gets there)
+    /// under `gravity`, by the flatter of the two ways.
+    fn throw_at_speed(&mut self, n: u32, parent: u32, to: [f32; 4], mut speed: f32, gravity: f32) {
+        self.node_init(n, Class::VecThrow, parent);
+        let from = self.vec(parent + 0x1c);
+        let [x, y, z, _] = sub4(to, from);
+        let far = f64::from(z * z + x * x).sqrt() as f32;
+        let heading = angle_0178(x, z);
+        let (pull, fall) = (gravity * gravity, y * gravity);
+        let reach = far * pull * far;
+        // (Should no speed do, the file is left with the way's z for its rise.)
+        let mut rise = z;
+        for _ in 0..0x20 {
+            let square = speed * speed;
+            let under = square * square - reach - fall * square;
+            if 0.0 <= under {
+                let root = f64::from(under).sqrt() as f32;
+                let (late, soon) = ((square - fall + root) / pull, (square - fall - root) / pull);
+                if 0.0 < late || 0.0 < soon {
+                    let time = if 0.0 < late && late <= soon { late } else { soon };
+                    let frames = f64::from(time).sqrt() as f32;
+                    let up = (y - time * gravity) / speed / frames;
+                    let along = far / speed / frames;
+                    rise = -(f64::from(up).atan2(f64::from(along)) as f32);
+                    break;
+                }
+            }
+            speed += 9.0;
+        }
+        let turn = rot_y(&rot_z(&IDENTITY, rise), -heading);
+        let way = apply4(&turn, [speed, 0.0, 0.0, 0.0]);
+        self.set_vec(n + 0x1c, way);
+        self.set_f32(n + 0x2c, gravity);
+    }
 }
 
 /// 0330's job (10006a40): a task of bursts for each target, one every thirteen frames.
@@ -710,7 +968,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [202, 207, 272, 330] {
+        for magic in [179, 202, 207, 272, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
