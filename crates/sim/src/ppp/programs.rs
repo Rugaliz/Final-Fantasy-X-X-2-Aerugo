@@ -1996,8 +1996,14 @@ fn ke_mdl_dtt(r: &mut Run, o: u32, key: u32, rf: u32) {
         work,
         work_matrix: get_mat(r, work),
         vertices: r.m.u32(o + 0x90),
+        // (Set anew by whoever set it: the draw itself leaves it past its own triangles.)
         pointer: (mode >= 4 && pointer != 0).then(|| (pointer, r.m.u32(pointer))),
     };
+    // (72ded0's end: the next draw's coordinates go after this one's.)
+    if let Some((cell, kept)) = draw.pointer {
+        let bytes = super::vfx::model_triangles(r.m, model) * super::vfx::KEPT_TRIANGLE;
+        r.m.set_u32(cell, kept.wrapping_add(bytes));
+    }
     r.render.push(super::RenderCall::Distort(Box::new(draw)));
 }
 

@@ -828,8 +828,8 @@ pub struct DistortDraw {
     pub work_matrix: crate::chr::elements::Mat,
     /// The object's vertex buffer (+0x90; 0: the model's own).
     pub vertices: u32,
-    /// For modes 4 and up, the word the work's +8 points to (and that pointer), which the draw may change and
-    /// which is put back after it.
+    /// For modes 4 and up, the pointer at the work's +8 and the word there: where the draw's triangles keep the texture
+    /// coordinates they show (mode bit 8: they show the ones kept).
     pub pointer: Option<(u32, u32)>,
 }
 

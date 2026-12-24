@@ -1976,18 +1976,29 @@ fn distorts_in_one(magic: u32) -> bool {
     matches!(magic, 0x46 | 0x15c | 0x15e | 0x182 | 0x1db | 0x203 | 0x20a | 0x23a | 0x241 | 0x29b)
 }
 
+/// The texture coordinates distortions keep, a triangle's by its place in the effect's memory (the original keeps them there).
+pub type KeptCoordinates = std::collections::HashMap<u32, [[f32; 2]; 3]>;
+
+/// The room a triangle's coordinates take there.
+pub const KEPT_TRIANGLE: u32 = 0x30;
+
+/// How many triangles the packets a model distortion draws have.
+pub fn model_triangles(m: &Space, model: u32) -> u32 {
+    let mut packet = model.wrapping_add(m.u32(model + 4));
+    let mut all = 0;
+    while m.u8(packet + 1) == 0 {
+        let count = (m.u16(packet + 2) as i16).max(0) as u32;
+        all += count;
+        packet = packet.wrapping_add(0x10 + count * 0x14);
+    }
+    all
+}
+
 /// A model distortion's geometry (JobSchedule_pppPart_fillBuffer_drawMdlDtt): the model's triangles that are
 /// whole on the engine's screen, in four bands by their depth, each vertex showing the frame's copy moved on the
 /// screen away from the model's middle.
-pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
-    if d.pointer.is_some() {
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::error!(
-                "GAP: a distortion that keeps its texture coordinates (modes 4 and up) is drawn without them"
-            );
-        }
-    }
+pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene, kept: &mut KeptCoordinates) -> Vec<Mesh> {
+    let mut keeps = d.pointer.map(|p| p.1);
     let mut screen = d.screen;
     screen[8] -= s.shake[0];
     screen[9] -= s.shake[1];
@@ -2022,6 +2033,8 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
         for t in 0..count {
             let record = packet + 0x10 + t * 0x14;
             let corners: [u16; 3] = std::array::from_fn(|j| m.u16(record + 0xc + 2 * j as u32));
+            let keep = keeps;
+            keeps = keeps.map(|at| at.wrapping_add(KEPT_TRIANGLE));
             let band = if one {
                 0
             } else {
@@ -2071,6 +2084,14 @@ pub fn model_distortion(m: &Space, d: &DistortDraw, s: &Scene) -> Vec<Mesh> {
                     (u + f64::from(s.screen_offset[0]) * 0.5) as f32,
                     (v + f64::from(s.screen_offset[1]) * 0.5) as f32,
                 ]);
+            }
+            if let Some(at) = keep {
+                let shown = seg.uvs.len() - 3;
+                if d.mode & 8 == 0 {
+                    kept.insert(at, std::array::from_fn(|k| seg.uvs[shown + k]));
+                } else if let Some(uvs) = kept.get(&at) {
+                    seg.uvs[shown..].copy_from_slice(uvs);
+                }
             }
         }
         packet += 0x10 + count * 0x14;

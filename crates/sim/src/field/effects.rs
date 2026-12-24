@@ -65,6 +65,8 @@ pub struct ShapeEntries {
     shapes: std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
     models: std::collections::BTreeMap<(u32, u32), ModelEntry>,
     threads: std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
+    /// The texture coordinates distortions keep.
+    kept: crate::ppp::vfx::KeptCoordinates,
     /// The lives of the things drawn, numbered at their first draw.
     lives: std::collections::BTreeMap<ShapeKey, u64>,
 }
@@ -236,7 +238,7 @@ impl ShapeEntries {
                 return;
             }
             RenderCall::Distort(d) => {
-                vfx.extend(model_distortion(space, d, scene));
+                vfx.extend(model_distortion(space, d, scene, &mut self.kept));
                 return;
             }
             RenderCall::ShapeDistort(d) => {
