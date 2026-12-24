@@ -4304,6 +4304,8 @@ impl Event {
                 // The sound layer's voice stream, as the battle's scripts ask of it (SndGetStreamState).
                 battle.globals.voice_stream = self.state.voice.playing > 0;
                 crate::battle::scripts::run_frame(scripts, battle, &mut self.vm.memory.global);
+                // What the frame's hits brought (the counters, the falls, the turn's end).
+                crate::battle::commands::run_reactions(scripts, battle, &mut self.vm.memory.global);
                 // The battle events the frame's natives asked for (703c).
                 crate::battle::commands::pending_events(scripts, battle);
                 // The damage motions the frame's hits asked for (78ca20's 7ab360, run here as they come).
@@ -4409,6 +4411,7 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::commands::run(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                crate::battle::commands::run_reactions(scripts, battle, globals);
                 // MsLimitTypeProcess.
                 crate::battle::overdrive::learning(battle, &mut globals[0]);
                 // The notices.
@@ -4419,6 +4422,7 @@ impl Event {
                 let mut random = std::mem::take(&mut battle.random);
                 crate::battle::effects::step(scripts, battle, globals, &mut random, &percents);
                 battle.random = random;
+                crate::battle::commands::run_reactions(scripts, battle, globals);
                 crate::battle::moves::run_motion_requests(scripts, battle, globals);
                 if let Some(t) = self.state.stat_tables.clone() {
                     for chr in std::mem::take(&mut battle.save_param_requests) {

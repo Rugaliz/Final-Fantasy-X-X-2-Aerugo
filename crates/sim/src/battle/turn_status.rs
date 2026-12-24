@@ -457,7 +457,12 @@ pub fn poison(b: &mut Battle, slot: usize, random: &mut RngStreams, save: &mut [
             (u32::from(rec.u8_at(r::POISON_PERCENT)).wrapping_mul(rec.u32_at(r::MAX_HP)) / 100) as i32;
         rec.set_u8(0x41c, 1);
         change_hp(b, slot, amount, ShownAs { other: amount, shown: 1, mode: 0x82 });
-        b.reactions.push((slot as u8, slot as u8, super::commands::action::POISONED, 1));
+        b.reactions.push(super::commands::Reaction::Action {
+            slot: slot as u8,
+            by: slot as u8,
+            entry: super::commands::action::POISONED,
+            kind: 1,
+        });
         let rec = b.records.get_mut(slot);
         super::setup::weak_state(rec, special);
         check_auto_status_shown(b, slot);

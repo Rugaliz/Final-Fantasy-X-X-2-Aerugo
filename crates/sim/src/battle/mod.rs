@@ -449,8 +449,8 @@ pub struct Battle {
     /// Slots whose save stats the field recomputes after the frame (MsSetSaveParam, after an equipment change).
     pub save_param_requests: Vec<usize>,
     /// Action requests the record steps make (the record, by whom, the action entry: MsSetDamage's 3, 78c740's
-    /// 4, MsDeleteInputCue's 6; the request's kind), run when the frame next can.
-    pub reactions: Vec<(u8, u8, usize, u8)>,
+    /// 4, MsDeleteInputCue's 6; the request's kind) and the turns their last hits end, run as soon as the step is over.
+    pub reactions: Vec<commands::Reaction>,
     /// Motion requests (7ab360: the record, the motion, wait, mode) the hits' damage motions make (78ca20), run
     /// when the frame next can.
     pub motion_requests: Vec<moves::Deferred>,

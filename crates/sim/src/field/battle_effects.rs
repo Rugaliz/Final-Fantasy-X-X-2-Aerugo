@@ -202,14 +202,16 @@ impl EffectApi for BattleEngine<'_> {
         log::trace!(
             "battle: effect hits on slot {target:#x} by {attacker:#x} ({flags:#x}) at effect run {run}"
         );
-        crate::battle::hits::set_damage_all(
+        let left = crate::battle::hits::set_damage_all(
             self.b,
             attacker,
             target,
             flags,
             &mut self.st.rng_streams,
             &mut self.globals[0],
-        )
+        );
+        self.with_scripts(crate::battle::commands::run_reactions);
+        left
     }
     fn colour_mul(&self) -> [f32; 4] {
         self.st.globals.colour_mul
@@ -1556,7 +1558,9 @@ fn et_calls(e: &mut BattleEngine) {
                         e.st.et.record_file(slot, h)
                     }
                 };
-                e.st.et.bind_effect(f, n, thread, id);
+                let mut et = crate::et::lend(&mut e.st.et);
+                et.bind_effect(f, n, thread, id, Some(e));
+                crate::et::give_back(&mut e.st.et, et, "battle bind effect");
             }
             EtCall::BindFlags(id, flags) => e.st.et.bind_owner_flags(id, flags),
             EtCall::StatusLook { slot, look } => {

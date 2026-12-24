@@ -16,6 +16,8 @@ pub type CommandRecord = [u8; COMMAND_SIZE];
 mod command {
     pub const SLOT: usize = 0;
     pub const KIND: usize = 1;
+    /// Which of its commands runs (of SET).
+    pub const INDEX: usize = 2;
     pub const SET: usize = 3;
     pub const STATE: usize = 4;
 }
@@ -107,15 +109,34 @@ pub mod action {
     pub const AEON_TURN_START: usize = 0xc;
 }
 
-/// The action requests the record steps left (MsSetDamage's reactions, 78c740's falls, the turn ends of
-/// dropped inputs), in order.
+/// What the record steps leave for the scripts, in the order it came: the original asks for each at once, from inside
+/// the hit; here they run as soon as the step that landed it is over ([`run_reactions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reaction {
+    /// MsActionRequest: a record's action entry, by whom, and the request's kind (0 a command, 1 a counter).
+    Action { slot: u8, by: u8, entry: usize, kind: u8 },
+    /// The record's turn ends at its command's last hit (78d980's MsDeleteInputCue, marking poison): after the counters of
+    /// those it hit, which cut in behind its input and command while these are still in the cues.
+    TurnEnd { slot: u8 },
+}
+
+/// The reactions the record steps left (MsSetDamage's, 78c740's falls, the turns' ends), in order; what one of them
+/// brings comes before the rest.
 pub fn run_reactions(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>; 2]) {
     super::moves::run_motion_requests(scripts, b, globals);
     while !b.reactions.is_empty() {
-        for (slot, by, entry, kind) in std::mem::take(&mut b.reactions) {
-            action_request(scripts, b, globals, slot, by, entry, false, Some(kind));
-            request_tail(b, &mut globals[0], slot, by, kind);
+        let mut rest = std::mem::take(&mut b.reactions);
+        match rest.remove(0) {
+            Reaction::Action { slot, by, entry, kind } => {
+                action_request(scripts, b, globals, slot, by, entry, false, Some(kind));
+                request_tail(b, &mut globals[0], slot, by, kind);
+            }
+            Reaction::TurnEnd { slot } => {
+                let at = usize::from(b.records.get(usize::from(slot)).u8_at(r::INPUT_INDEX));
+                delete_input(b, Some(&mut globals[0]), slot, at, true, false);
+            }
         }
+        b.reactions.append(&mut rest);
     }
 }
 
@@ -420,6 +441,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
         b.commands.outcome = outcome(b);
         if b.records.get(usize::from(slot)).u8_at(r::DEATH_STATE) != 0 || b.commands.outcome != 0 {
             end_turn(b, Some(&mut globals[0]), slot, false);
+            run_reactions(scripts, b, globals);
             continue;
         }
         b.globals.paid_gil = 0;
@@ -1093,6 +1115,9 @@ fn effect_end(
             &mut globals[0],
         ) != 0
         {}
+        std::mem::swap(&mut b.random, random);
+        run_reactions(scripts, b, globals);
+        std::mem::swap(&mut b.random, random);
         let command = chr_command(b, slot);
         if command[3] <= command[2].wrapping_add(1) {
             super::turn_status::poison(b, usize::from(slot), random, &mut globals[0]);
@@ -1165,11 +1190,14 @@ fn finish(
     super::camera::screen_focus_reset_all(b, &mut cam);
     b.cam = cam;
     b.commands.outcome = outcome(b);
-    b.commands.cue.remove(0);
-    let rec = b.records.get_mut(usize::from(slot));
-    let n = rec.u8_at(r::IN_COMMAND_CUE).saturating_sub(1);
-    rec.set_u8(r::IN_COMMAND_CUE, n);
-    rec.set_u8(r::COMMAND_INDEX, 0xff);
+    // The record's own copy of the command is cleared; a turn of several commands goes on to its next one (its entry
+    // stays in the cue, not begun), else the entry goes.
+    b.records.get_mut(usize::from(slot))[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
+    let more = next_of_turn(b, slot);
+    if !more {
+        let current = usize::from(b.records.get(usize::from(slot)).u8_at(r::COMMAND_INDEX));
+        drop_command(b, usize::from(slot), current);
+    }
     // The hits' reactions (MsSetDamage's requests: each target's entry 3, by the attacker).
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
@@ -1197,18 +1225,37 @@ fn finish(
         super::sounds::music_volume(b, 0x7f, 0x1e);
     }
     b.globals.choice_held = false;
-    // MsMagicEffectEnd's end: the record's own copy of the command is cleared; its last command is over (+0xdf0).
-    let rec = b.records.get_mut(usize::from(slot));
-    rec[OWN_COMMAND..OWN_COMMAND + COMMAND_SIZE].fill(0);
-    rec.set_u8(r::COMMAND_RUNNING, 0);
-    // Its last run: +0x6d0 and the count (DAT ca15) cleared.
-    rec.set_u8(0x6d0, 0);
-    b.globals.end_rule = 0;
+    // MsMagicEffectEnd's end: with the turn's last command over (+0xdf0 0) +0x6d0, the count (DAT ca15) and +0x450 are
+    // cleared and the weak state is found again (78d7f0); between two (+0xdf0 4) they stay.
+    if more {
+        b.records.get_mut(usize::from(slot)).set_u8(r::COMMAND_RUNNING, 4);
+    } else {
+        let special = b.special();
+        let rec = b.records.get_mut(usize::from(slot));
+        rec.set_u8(r::COMMAND_RUNNING, 0);
+        rec.set_u8(0x6d0, 0);
+        rec.set_u8(0x450, 0);
+        super::setup::weak_state(rec, special);
+        b.globals.end_rule = 0;
+    }
     b.globals.effect_targets = 0;
     std::mem::swap(&mut b.random, random);
     run_reactions(scripts, b, globals);
     std::mem::swap(&mut b.random, random);
     end_camera(scripts, b, slot, summon_returned);
+}
+
+/// MsMagicEffectEnd: the slot's current cue entry goes on to its next command (+2, of +3), not begun (+4). Whether it
+/// has one.
+fn next_of_turn(b: &mut Battle, slot: u8) -> bool {
+    let at = usize::from(b.records.get(usize::from(slot)).u8_at(r::COMMAND_INDEX));
+    let Some(entry) = b.commands.cue.get_mut(at).filter(|c| c[command::SLOT] == slot) else { return false };
+    entry[command::INDEX] = entry[command::INDEX].wrapping_add(1);
+    let more = entry[command::INDEX] < entry[command::SET];
+    if more {
+        entry[command::STATE] = 0;
+    }
+    more
 }
 
 /// The battle event a command's end shows its camera with (797bc0 space 0).
@@ -1733,9 +1780,7 @@ pub fn end_turn(b: &mut Battle, save: Option<&mut [u8]>, slot: u8, poison_mark: 
 /// 7b20b0: a record's input-cue entries go, from the last (with `keep_current`, all but its current one).
 pub fn drop_inputs(b: &mut Battle, slot: u8, keep_current: bool) {
     for at in (0..b.turns.input_cue.len()).rev() {
-        if delete_input(b, None, slot, at, false, keep_current) {
-            b.reactions.push((slot, 0xff, action::TURN_END, 0));
-        }
+        delete_input(b, None, slot, at, false, keep_current);
     }
 }
 
@@ -1773,8 +1818,8 @@ fn drop_command(b: &mut Battle, slot: usize, at: usize) {
 /// MsDeleteInputCue: the input-cue entry `at` if it is the slot's (with `keep_current`, not its current one,
 /// +0xde4): out of the cue, the statuses after an input, and for a turn (kind 0) its next wait (the command's
 /// rank, +0xde8, × its turn ticks, halved and doubled by its status counters), the statuses after its action,
-/// the command's MP and overdrive paid, and with `poison_mark` a poisoned record marked. (The turn-end action,
-/// entry 6, is requested by the caller.)
+/// the command's MP and overdrive paid, and with `poison_mark` a poisoned record marked. Then its turn-end
+/// action (entry 6) is asked for.
 pub fn delete_input(
     b: &mut Battle,
     save: Option<&mut [u8]>,

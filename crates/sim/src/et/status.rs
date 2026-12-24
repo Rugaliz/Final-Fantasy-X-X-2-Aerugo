@@ -858,19 +858,28 @@ impl Machine {
                     self.unit_from_file_in(m, file, 0, 4 + k, id, None);
                     self.last_bind_effect = id;
                 }
-                None => self.bind_effect(file, 0, 4 + k, id),
+                None => self.bind_effect(file, 0, 4 + k, id, None),
             }
         }
         let f = self.status.flags(i);
         self.status.set_flags(i, f & 0xfffd | 1);
     }
 
-    /// op_et_bindeff (7fc2e0) with the debug switch off: 7fd7f0(file, n, thread, id); DAT c48d78 = id.
-    pub fn bind_effect(&mut self, file: u32, n: u32, thread: u32, id: u32) {
+    /// op_et_bindeff (7fc2e0) with the debug switch off: 7fd7f0(file, n, thread, id); DAT c48d78 = id. A look of
+    /// the battle's (an id without a top nibble) needs the battle at hand: its bind takes the record's targets from it, and a
+    /// body's hit look plays on these.
+    pub fn bind_effect(
+        &mut self,
+        file: u32,
+        n: u32,
+        thread: u32,
+        id: u32,
+        api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
+    ) {
         if self.debug {
             log::error!("GAP: ET op_et_bindeff's debug-switch files (DAT 023215c0..) are not ported");
         }
-        self.unit_from_file(file, n, thread, id, None);
+        self.unit_from_file(file, n, thread, id, api);
         self.last_bind_effect = id;
     }
 

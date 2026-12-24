@@ -1221,7 +1221,12 @@ pub fn set_damage(
                 rec.set_u8(0x6dd, 0);
                 rec.set_u8(buffer + 5, done | 2);
                 // MsActionRequest: the target's reaction (its entry 3, by the attacker).
-                b.reactions.push((target as u8, attacker as u8, super::commands::action::COUNTER, 1));
+                b.reactions.push(super::commands::Reaction::Action {
+                    slot: target as u8,
+                    by: attacker as u8,
+                    entry: super::commands::action::COUNTER,
+                    kind: 1,
+                });
             }
             let rec = b.records.get_mut(target);
             if flags & damage_flags::RELEASE == 0 {
@@ -1599,8 +1604,7 @@ pub fn set_damage_all(
         }
         b.records.get_mut(slot).set_u8(r::TURN_ENDS_AT_HITS, 0);
         b.globals.settle_frames = 6;
-        let at = usize::from(b.records.get(slot).u8_at(r::INPUT_INDEX));
-        super::commands::delete_input(b, Some(save), attacker, at, true, false);
+        b.reactions.push(super::commands::Reaction::TurnEnd { slot: attacker });
     }
     left
 }
@@ -1698,7 +1702,12 @@ pub fn falls(
     if rec.u8_at(0x3f5) != 0 {
         rec.set_u8(r::ACTIVE, 0);
     }
-    b.reactions.push((target as u8, attacker as u8, super::commands::action::FALLEN, 1));
+    b.reactions.push(super::commands::Reaction::Action {
+        slot: target as u8,
+        by: attacker as u8,
+        entry: super::commands::action::FALLEN,
+        kind: 1,
+    });
     // 7990d0 (only a monster has a rewards record, +0xf88).
     if r::is_monster_slot(target) {
         super::end::monster_rewards(b, attacker, target, status2, random, save);
