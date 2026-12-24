@@ -795,6 +795,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if c.eg.layout.dll == super::ego::Dll::StoneBody && super::stone_body::job(c, job, task, data) {
         return;
     }
+    if c.eg.layout.dll == super::ego::Dll::FoeEnd && super::ego_events::job(c, job, task, data) {
+        return;
+    }
     if c.eg.layout.dll == super::ego::Dll::Throw {
         match job {
             m0178::JOB if kimahris(c) => return job_0420(c, task),
@@ -1803,7 +1806,7 @@ impl Ctx<'_, '_, '_> {
 
     /// The character held by matrix node `m` (0x34c: the body follows its world matrix, read each frame; +0x90
     /// |= 0x10, +0x4c the node).
-    fn chr_hold_by(&mut self, chr: u32, m: u32) {
+    pub(super) fn chr_hold_by(&mut self, chr: u32, m: u32) {
         let body = self.u32(chr + 0x54);
         let world = self.mat(m + mat::WORLD);
         if let Some(api) = self.h.api.as_deref_mut() {

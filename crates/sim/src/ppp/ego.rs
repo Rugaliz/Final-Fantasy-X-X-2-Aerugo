@@ -235,6 +235,8 @@ pub enum Dll {
     WaterPlunge,
     /// 0297 (kino0300, an event effect): a body turns to stone (see [`super::stone_body`]).
     StoneBody,
+    /// 0388 (mtgz0200) and 0389 (mcfr0300), event effects: a foe's end (see [`super::ego_events`]).
+    FoeEnd,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
     /// 0445 (see [`super::ultima_fury`]).
@@ -274,6 +276,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         42 => Dll::RisingSummon,
         374 => Dll::WaterPlunge,
         297 => Dll::StoneBody,
+        388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
@@ -805,6 +808,11 @@ impl Ctx<'_, '_, '_> {
             }
             Class::ChrMat => self.std_mat(w, 0.001, 1000.0),
             Class::BoneMat => self.bone_mat(w),
+            Class::AncBld if self.eg.layout.dll == Dll::FoeEnd => {
+                if self.children_first(w) {
+                    super::ego_events::scatter_run(self, n, w.frame);
+                }
+            }
             Class::ChrMat2 if self.eg.layout.dll == Dll::StoneBody => {
                 if self.children_first(w) {
                     super::stone_body::character_mat_run(self, w);
@@ -2219,6 +2227,7 @@ impl Effect {
             Dll::RisingSummon => super::ego_files::rising_start(&mut c, id),
             Dll::WaterPlunge => super::event_effects_bjyt::plunge_start(&mut c, id),
             Dll::StoneBody => super::stone_body::start(&mut c, id),
+            Dll::FoeEnd => super::ego_events::start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
             Dll::UltimaFury => super::ultima_fury::start(&mut c, id),
@@ -2248,7 +2257,9 @@ impl Effect {
             | Dll::Ultima
             | Dll::UltimaFury => super::ego_files::ready(&mut c, 1),
             Dll::Throw => super::ego_files::throw_ready(&mut c),
-            Dll::WaterPlunge | Dll::StoneBody => super::event_effects_bjyt::plunge_ready(&mut c),
+            Dll::WaterPlunge | Dll::StoneBody | Dll::FoeEnd => {
+                super::event_effects_bjyt::plunge_ready(&mut c)
+            }
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
         }
     }
@@ -2266,7 +2277,8 @@ impl Effect {
             | Dll::Ultima
             | Dll::UltimaFury
             | Dll::WaterPlunge
-            | Dll::StoneBody => super::ego_files::draw(&mut c),
+            | Dll::StoneBody
+            | Dll::FoeEnd => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
         }
     }
