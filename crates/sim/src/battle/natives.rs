@@ -91,6 +91,8 @@ pub struct BattleGlobals {
     pub map_centre: Option<[u32; 4]>,
     /// The effect camera's buffer (DAT 1136b18, 16 words; effect API 0x82c writes it, 70c6 reads it).
     pub camera_buf: [i32; 16],
+    /// Its numbers (DAT 1136ad8, 16; effect API 0x614 writes them, 70c7 reads them).
+    pub camera_floats: [f32; 16],
     /// The battle menu on (7070 / 7071).
     pub menu_on: bool,
     /// The scripts' guard switch (DAT ca12; 1 at the start).
@@ -339,6 +341,7 @@ impl Default for BattleGlobals {
             party_away: false,
             map_centre: None,
             camera_buf: [0; 16],
+            camera_floats: [0.0; 16],
             special_camera_on: true,
             special_camera_paused: 0,
             pause_kept: false,

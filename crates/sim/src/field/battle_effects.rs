@@ -1148,6 +1148,9 @@ impl EffectApi for BattleEngine<'_> {
         // 788b20: MsEffectStart's hold (DAT c9d6; 792e80 and MsBattleProcess read it too).
         self.b.globals.hold_switch = on;
     }
+    fn chr_thickness(&self, handle: u32) -> f32 {
+        handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0.0, |b| b.data.block.thickness)
+    }
     fn chr_model_height(&self, handle: u32) -> f32 {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or(0.0, |b| b.chr.f32(0x4f0))
     }
@@ -1489,6 +1492,21 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn battle_centre(&self) -> [f32; 4] {
         self.b.globals.map_centre.map_or_else(|| self.st.ps_fog.map_centre(), |c| c.map(f32::from_bits))
+    }
+    fn set_camera_float(&mut self, i: u32, v: f32) {
+        if let Some(w) = self.b.globals.camera_floats.get_mut(i as usize) {
+            *w = v;
+        }
+    }
+    fn screen_filter(&mut self, rgb: [u8; 3], value: i16) {
+        self.st.globals.screen.filter(rgb, value, 7);
+    }
+    fn stand_free(&mut self, handle: u32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u8(crate::chr::MOVE_MODE, 1);
+            body.chr.set_u8(crate::chr::MODE, 1);
+            body.chr.set_u8(crate::chr::HEIGHT_MODE, 0);
+        }
     }
     fn set_camera_buf(&mut self, i: u32, v: i32) {
         if let Some(w) = self.b.globals.camera_buf.get_mut(i as usize) {

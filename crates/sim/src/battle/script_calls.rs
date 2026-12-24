@@ -1281,12 +1281,12 @@ pub fn register(n: &mut Natives<Battle>) {
     );
     // 70c5: whether the commands wait for the places (DAT c9f5).
     n.register(0x70C5, call(|b, _| int(i32::from(b.globals.positions_wait))));
-    // 70c7(n): the effect camera's buffer word `n` as a float (MsEffectGetCameraBufFloat; 0 past 16).
+    // 70c7(n): number `n` of the effect camera's (MsEffectGetCameraBufFloat; 0 past 16).
     n.register(
         0x70C7,
         call(|b, c| {
             let i = c.stack.pop_int() as u32 as usize;
-            Value::Float(b.globals.camera_buf.get(i).map_or(0.0, |&v| f32::from_bits(v as u32)))
+            Value::Float(b.globals.camera_floats.get(i).copied().unwrap_or(0.0))
         }),
     );
     // 70cc(target) / 70cd(target) / 70ce(target): the worker's record's targets set to / added / taken out;

@@ -1018,6 +1018,22 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("battle_centre");
         Default::default()
     }
+    /// 0x614 (7b7f50): a number the effect's camera scripts read (70c7; 16 of them, apart from the whole ones).
+    fn set_camera_float(&mut self, i: u32, v: f32) {
+        outside_battle("set_camera_float");
+        let _ = (i, v);
+    }
+    /// 0x61c Sg_FilterAdd (82cc20): the screen's colour filter (mode 7) at `value`, 0 off.
+    fn screen_filter(&mut self, rgb: [u8; 3], value: i16) {
+        outside_battle("screen_filter");
+        let _ = (rgb, value);
+    }
+    /// 0x60c / 0x604 with 1, 0x608 with 0 (82b3a0, 82b1e0, 82b240): a body of the effect's own takes no motion by how it
+    /// moves and does not keep to the ground.
+    fn stand_free(&mut self, handle: u32) {
+        outside_battle("stand_free");
+        let _ = handle;
+    }
     /// 0x82c (7b7f30): word `i` of the effect camera's buffer (DAT 1136b18).
     fn set_camera_buf(&mut self, i: u32, v: i32) {
         outside_battle("set_camera_buf");
@@ -1070,6 +1086,12 @@ pub trait EffectApi: std::fmt::Debug {
     /// Sg_EnableDrawMap / Chr / Menu / Gui together.
     fn enable_draw(&mut self, on: bool) {
         outside_battle("enable_draw");
+    }
+    /// 0x4c (82ad90): the body's thickness (its model block's +0x20).
+    fn chr_thickness(&self, handle: u32) -> f32 {
+        outside_battle("chr_thickness");
+        let _ = handle;
+        0.0
     }
     /// 0x5b0 MsGetChrHeight(handle): the body's model height (+0x4f0).
     fn chr_model_height(&self, handle: u32) -> f32 {

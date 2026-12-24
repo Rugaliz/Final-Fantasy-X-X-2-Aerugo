@@ -156,6 +156,14 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::OwnCommand(super::own_commands::OwnKind::Earthquake),
             Layout { oef2: 0x1001_08a0, table: 0x1009_1898, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
         ),
+        98 => (
+            Shape::OwnCommand(super::own_commands::OwnKind::Reaper(super::reaper::Reaps::Death)),
+            Layout { oef2: 0x1000_68a0, table: 0x1000_60f8, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
+        188 => (
+            Shape::OwnCommand(super::own_commands::OwnKind::Reaper(super::reaper::Reaps::Doom)),
+            Layout { oef2: 0x1000_7540, table: 0x100c_a948, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
+        ),
         429 => (
             Shape::OnePart,
             Layout { oef2: 0x1000_4020, table: 0x1007_06c0, work: BIT_PARTS_WORK, work_size },
@@ -821,7 +829,9 @@ impl Effect {
                 k.group().unwrap_or_else(|| relocate::oef2_entry(&space, layout.oef2, 8, 0))
             }
             Shape::Swallow(k) => k.group(),
-            Shape::OwnCommand(k) => k.group(),
+            Shape::OwnCommand(k) => {
+                k.group().unwrap_or_else(|| relocate::oef2_particle(&mut space, layout.oef2, 0))
+            }
             Shape::EventEffect(k) => {
                 k.group().unwrap_or_else(|| relocate::oef2_particle(&mut space, layout.oef2, 0))
             }

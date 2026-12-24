@@ -57,6 +57,7 @@ pub mod quake;
 pub mod rcef;
 pub mod rcef_files;
 pub mod rcef_layouts;
+mod reaper;
 pub mod reel_files;
 pub mod reels;
 pub mod relocate;

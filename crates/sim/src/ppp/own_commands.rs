@@ -6,6 +6,8 @@
 //!
 //! 0185 Earthquake (work/decomp/magic0185): the attacker's three motions, dust where its hand goes, then the ground breaks
 //! before it: the targets are thrown up and stand still in the air, the picture shakes.
+//!
+//! 0098 Death and 0188 Doom: see [`super::reaper`].
 
 use super::bit_parts::place_frame;
 use super::driver::{Effect, Host};
@@ -20,14 +22,16 @@ use crate::chr::elements::{IDENTITY, Mat, apply4, mul};
 pub enum OwnKind {
     Obliteration,
     Earthquake,
+    Reaper(super::reaper::Reaps),
 }
 
 impl OwnKind {
-    /// The file's particle group (0xb1c's first argument).
-    pub(super) fn group(self) -> u32 {
+    /// The file's particle group (0xb1c's first argument), when it is not its sound and part file's own.
+    pub(super) fn group(self) -> Option<u32> {
         match self {
-            OwnKind::Obliteration => 0x1000_5020,
-            OwnKind::Earthquake => 0x1000_5620,
+            OwnKind::Obliteration => Some(0x1000_5020),
+            OwnKind::Earthquake => Some(0x1000_5620),
+            OwnKind::Reaper(_) => None,
         }
     }
 
@@ -35,6 +39,7 @@ impl OwnKind {
         match self {
             OwnKind::Obliteration => OwnCommand::Obliteration(Box::default()),
             OwnKind::Earthquake => OwnCommand::Earthquake(Box::default()),
+            OwnKind::Reaper(k) => OwnCommand::Reaper(Box::new(super::reaper::Reaper::new(k))),
         }
     }
 }
@@ -44,18 +49,25 @@ impl OwnKind {
 pub enum OwnCommand {
     Obliteration(Box<Obliteration>),
     Earthquake(Box<Earthquake>),
+    Reaper(Box<super::reaper::Reaper>),
 }
 
 /// The ready sequence each run step begins with: the effect system free, the effect said ready, its motion level up.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct Ready {
+pub(super) struct Ready {
     not_busy: bool,
     sent: bool,
-    moving: bool,
+    pub(super) moving: bool,
+    /// What the effect is said ready with.
+    with: i32,
 }
 
 impl Ready {
-    fn step(&mut self, h: &mut Host, id: u32) -> bool {
+    pub(super) fn with(n: i32) -> Ready {
+        Ready { with: n, ..Ready::default() }
+    }
+
+    pub(super) fn step(&mut self, h: &mut Host, id: u32) -> bool {
         let Some(api) = h.api.as_deref_mut() else { return false };
         if !self.not_busy {
             if api.busy() {
@@ -64,7 +76,7 @@ impl Ready {
             self.not_busy = true;
         }
         if !std::mem::replace(&mut self.sent, true) {
-            api.effect_ready(id, 0);
+            api.effect_ready(id, self.with);
         }
         self.moving = self.moving || 1 <= api.motion_level(id);
         self.moving
@@ -178,8 +190,10 @@ impl Effect {
             log::error!("GAP: effect {}: a battle effect's driver runs without the battle", self.magic);
             return;
         };
-        api.sounds_cue(&EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 0x100);
+        let mask = if matches!(o, OwnCommand::Reaper(_)) { 0x2000 } else { 0x100 };
+        api.sounds_cue(&EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), mask);
         match o {
+            OwnCommand::Reaper(s) => self.reaper_start(s, h, id),
             OwnCommand::Obliteration(o) => {
                 let slot = id as u8;
                 let targets = api.target_list(slot);
@@ -262,6 +276,7 @@ impl Effect {
                     q.run(h);
                 }
             }
+            OwnCommand::Reaper(s) => _ = s.ready_step(h),
         }
     }
 
@@ -270,16 +285,21 @@ impl Effect {
         match o {
             OwnCommand::Obliteration(o) if o.ready.moving => self.obliteration_draw(o, h),
             OwnCommand::Earthquake(q) if q.ready.moving => self.earthquake_draw(q, h),
+            OwnCommand::Reaper(s) if s.ready.moving => self.reaper_draw(s, h),
             _ => {}
         }
     }
 
     /// The stop entry: the parts freed.
     pub(super) fn own_stop(&mut self, o: &mut OwnCommand, h: &mut Host) {
-        if let OwnCommand::Earthquake(q) = o {
-            for (_, p) in &mut q.parts {
-                self.event_part_free(h, &mut p.part);
+        match o {
+            OwnCommand::Earthquake(q) => {
+                for (_, p) in &mut q.parts {
+                    self.event_part_free(h, &mut p.part);
+                }
             }
+            OwnCommand::Reaper(s) => self.reaper_stop(s, h),
+            OwnCommand::Obliteration(_) => {}
         }
     }
 
