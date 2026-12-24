@@ -1,12 +1,16 @@
 //! Event effects on the toolkit's frame, each on the body of an event's actor: 0325 and 0369, 0383 (maca0200), 0381
 //! (stbv0100: two actors fade away in it) and 0476 (ssbt0200: Sinspawn Genais turns to another colour and is gone).
-//! Decompiles: work/decomp/magic0325, magic0369, magic0381, magic0383, magic0476.
+//! 0316 (mtgz0800: a body shakes with light, bursts and is gone). Decompiles: work/decomp/magic0316, magic0325, magic0369,
+//! magic0381, magic0383, magic0476.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::driver::{Effect, Host};
 use super::geneaux::motions;
 use super::overdrives::{Fade, MotionSeq, OverdriveState, turned};
 use super::sdk::{Frame, Task, TaskEnd};
+use super::timeline::{Script, SpritePool};
+use crate::chr::elements::{IDENTITY, apply4, mul, rot_y};
+use std::f32::consts::{PI, TAU};
 
 /// 0325: its parts' sizes, and by part of the six in the middle: when it starts, where it is about the body (the third
 /// 5 more), its turn; the body's motions and the sounds that follow it.
@@ -41,7 +45,174 @@ const TURNING_PARTS: [(u32, u32, i32, f32, f32); 4] = [
 const TURNING_MOTIONS: u32 = 0x1000_67e8;
 const TURNING_FOR: i32 = 0x78;
 
+/// 0316: its parts' sizes and sounds, the body's motions; the frames its motes come for, the sprites there can be, those of
+/// a frame of its burst.
+const VANISH_SCALES: [u32; 2] = [0x1000_730c, 0x1000_7310];
+const VANISH_SOUNDS: [u32; 2] = [0x1000_80a8, 0x1000_8044];
+const VANISH_MOTIONS: u32 = 0x1000_8024;
+const MOTES_FOR: i32 = 0xa0;
+const VANISH_SPRITES: usize = 0x200;
+const BURST_A_FRAME: usize = 0x1c;
+/// The frames the light goes down and up over.
+const VANISH_LIGHT: [i32; 2] = [0x40, 0x34];
+
 impl Effect {
+    /// 0316's 10001bf0: part record 1 on the ground under the body 0xb9 frames on, on whose frame 0x78 the body goes bright;
+    /// record 0 at the body, turned the other way, 0x131 on, on whose frame 0x3c it fades away; the light down to a half
+    /// and up from the 455th; its timeline, motions, sprites and motes.
+    pub(super) fn vanish_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let handle = t.frame.targets.attacker_handle;
+        let bright = Some((0x78, Callback::BodyBright));
+        let under = self.file_part(&mut t.frame, h, 1, VANISH_SCALES[0], 0xb9, bright);
+        let away = Some((0x3c, Callback::BodyAway));
+        let over = self.file_part(&mut t.frame, h, 0, VANISH_SCALES[1], 0x131, away);
+        let sounds = VANISH_SOUNDS.map(|s| self.file_sounds(&mut t.frame, s));
+        let Some(api) = h.api.as_deref_mut() else { return };
+        let at = api.chr_position(handle);
+        let turn = turned(api.chr_facing(handle));
+        let other = if turn + PI > PI { turn + PI - TAU } else { turn + PI };
+        let ground = api.chr_ground(handle) - 0.5;
+        for (i, y, turn, sounds) in [(under, ground, turn, sounds[0]), (over, at[1] - 5.0, other, sounds[1])]
+        {
+            let p = &mut t.frame.parts[i];
+            p.offset = [at[0], y, at[2], 1.0];
+            p.turn[1] = turn;
+            p.sounds = Some(sounds);
+        }
+        api.display_set(4);
+        self.add_light(t, 1.0, 0.5, VANISH_LIGHT[0], 0);
+        self.add_light(t, 0.5, 1.0, VANISH_LIGHT[1], 0x1c7);
+        od.script = Script { pc: od.layout.script, ..Script::default() };
+        od.motions = motions(t, VANISH_MOTIONS);
+        od.sprites = Some(SpritePool::with_size(VANISH_SPRITES));
+        od.counts = [MOTES_FOR, 0];
+        t.frame.tasks.add(1, Job::VanishScript);
+        t.frame.tasks.add(0, Job::Sprites);
+        t.frame.tasks.add(0, Job::VanishMotes);
+        t.frame.tasks.add(2, Job::VanishEnd);
+    }
+
+    /// 0316's 100013e0 (kind 1): the sprites' parameters, the timeline, the motions.
+    pub(super) fn vanish_script(&mut self, t: &mut Toolkit, h: &mut Host) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        if let Some(pool) = od.sprites.as_mut() {
+            pool.param_flags = 0x0080_0000;
+        }
+        let ended = self.step_overdrive_script(t, &mut od, h);
+        let moved = self.step_motions(t, &mut od, h);
+        od.counts[1] = i32::from(ended && moved);
+        t.overdrive = Some(od);
+    }
+
+    /// 0316's 100014b0: every other frame a mote about the body, up to 50 over the ground.
+    pub(super) fn vanish_motes(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
+        let handle = t.frame.targets.attacker_handle;
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
+        od.counts[0] -= 1;
+        let end = if od.counts[0] < 1 { TaskEnd::Free } else { TaskEnd::Keep };
+        if od.counts[0] & 1 != 0 {
+            return end;
+        }
+        let (Some(pool), Some(api)) = (od.sprites.as_mut(), h.api.as_deref()) else { return end };
+        let (at, ground) = (api.chr_position(handle), api.chr_ground(handle));
+        let shape = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 0);
+        let Some(n) = pool.take() else { return end };
+        let s = &mut pool.sprites[n];
+        s.shape = shape;
+        s.animating = true;
+        s.frame = -1;
+        s.frame_time = 0x200;
+        let x = at[0] + h.vu.sym(35.0);
+        let y = (ground - h.vu.unit(50.0)) - 8.0;
+        s.position = [x, y, at[2] + h.vu.sym(35.0), 1.0];
+        s.angle = h.vu.sym(PI);
+        s.scale = (h.vu.unit(1.0) + 1.0) * 0.17;
+        s.life = -1;
+        s.fade_frames = 0;
+        end
+    }
+
+    /// 0316's 10001760, from its timeline: a flash of half white over 16 frames.
+    pub(super) fn vanish_flash(&mut self, t: &mut Toolkit, od: &mut OverdriveState) {
+        od.fades.push(Fade {
+            from: [0x80; 4],
+            to: [0; 4],
+            delay: 0,
+            left: 0x10,
+            frames: 0x10,
+            hold: 0,
+            blend: 0x48,
+        });
+        t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
+    }
+
+    /// 0316's 10001800, every frame of its timeline's last sixteen: 28 sprites on a ring before the body (a fifth longer that
+    /// way), 15 to 45 out, flying on slowly and rising.
+    pub(super) fn vanish_burst(&mut self, t: &Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        let handle = t.frame.targets.attacker_handle;
+        let (Some(pool), Some(api)) = (od.sprites.as_mut(), h.api.as_deref()) else { return };
+        let turn = turned(api.chr_facing(handle));
+        let (at, ground) = (api.chr_position(handle), api.chr_ground(handle));
+        let before = apply4(&rot_y(&IDENTITY, turn), [8.0, 0.0, 20.0, 0.0]);
+        let base = [at[0] + before[0], ground + before[1], at[2] + before[2]];
+        let mut long = IDENTITY;
+        long[10] = f32::from_bits(0x3f99_999a);
+        let long = rot_y(&long, turn);
+        let shape = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, 1);
+        for _ in 0..BURST_A_FRAME {
+            let Some(n) = pool.take() else { return };
+            let out = h.vu.unit(30.0) + 15.0;
+            let ring = mul(&long, &rot_y(&IDENTITY, h.vu.sym(PI)));
+            let v = apply4(&ring, [0.0, 0.0, out, 0.0]);
+            let speed = h.vu.unit(f32::from_bits(0x3ca3_d70a));
+            let s = &mut pool.sprites[n];
+            s.shape = shape;
+            s.animating = true;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.position = [base[0] + v[0], base[1] - 8.0, base[2] + v[2], 1.0];
+            s.acceleration = [0.0, -h.vu.unit(f32::from_bits(0x3ca3_d70a)), 0.0];
+            s.velocity = [v[0] * speed, 0.0, v[2] * speed];
+            s.angle = h.vu.sym(PI);
+            s.scale = (h.vu.unit(0.5) + 1.0) * 0.5;
+            s.life = 0x20;
+            s.fade_frames = 0x20;
+            s.colour_from[3] = 0x60;
+            s.colour_to[3] = 0;
+        }
+    }
+
+    /// 0316's part callbacks: the body to twice its colour over 16 frames (10001670); it fades away over 30 (100016b0) and
+    /// on the part's 90th frame is hidden (10001720).
+    pub(super) fn vanish_callback(&self, f: &mut Frame<Job, Callback>, h: &mut Host, i: usize, c: Callback) {
+        let handle = f.targets.attacker_handle;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        match c {
+            Callback::BodyBright => api.shade_rgb(handle, [2.0; 3], 0x10),
+            Callback::BodyAway => {
+                api.chr_transparency(handle, 0.0, 0x1e);
+                f.parts[i].callback_frame = 0x5a;
+                f.parts[i].at_frame = Some(Callback::BodyHidden);
+            }
+            _ => api.hide_effect(handle, true),
+        }
+    }
+
+    /// 0316's 10001430 (kind 2): the parts; with them, the timeline and the motions done the sprites' entries are given back,
+    /// and three frames are left.
+    pub(super) fn vanish_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        if !self.toolkit_parts(t, h) {
+            return;
+        }
+        let Some(od) = t.overdrive.as_ref().filter(|od| od.counts[1] == 1) else { return };
+        if let Some(pool) = od.sprites.as_ref() {
+            self.release_sprite_pool(pool);
+        }
+        task.count = 3;
+        task.job = Job::Ending;
+    }
+
     /// 0325's 100013e0: the light down to a half over 64 frames, a little red added, and from the 300th back; the parts
     /// after the first 64.
     pub(super) fn bursts_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
@@ -296,6 +467,7 @@ mod tests {
         let mut vfs = aerugo_vfs::Vfs::new();
         vfs.mount_install(&inst).unwrap();
         for (magic, records, scales) in [
+            (316, 2, vec![(VANISH_SCALES[0], 0.3), (VANISH_SCALES[1], 0.5)]),
             (325, 3, vec![(BURSTS_SCALES[0], 0.18), (BURSTS_SCALES[1], 0.2), (BURSTS_SCALES[2], 0.32)]),
             (369, 1, vec![(GROUND_SCALE, 0.9)]),
             (381, 2, vec![(PAIR_SCALES[0], 0.35), (PAIR_SCALES[1], 0.15)]),

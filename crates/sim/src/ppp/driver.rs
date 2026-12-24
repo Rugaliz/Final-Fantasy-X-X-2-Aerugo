@@ -535,7 +535,10 @@ impl crate::et::Hooks for EtHooks<'_, '_, '_> {
         if self.groups[i as usize] == 0 {
             self.groups[i as usize] = group;
             // 0xb1c (_pppInitData) with the own flag up: the group bound to its program table.
-            relocate::bind(m, group, self.effect.layout.table);
+            let magic = self.effect.magic;
+            let own = super::et_layouts::ET_GROUP_TABLES.iter().find(|e| e.0 == magic);
+            let table = own.and_then(|e| e.1.get(i as usize)).copied().unwrap_or(self.effect.layout.table);
+            relocate::bind(m, group, table);
         }
     }
 
@@ -1459,6 +1462,22 @@ mod tests {
 
     /// The event effects a play from New Game to the Mi'ihen Highroad starts. Each has a driver. What is
     /// still missing is inside that driver (a mesh, a pool, a bone write), not the "no driver" path.
+    /// 0640's two groups' program tables lie one after the other, and every program of both is ported.
+    #[test]
+    fn effect_640_has_both_its_groups_programs() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let dll = DllData::read(&vfs.read("FFX/magic_0640.dll").unwrap()).unwrap();
+        let e = Effect::load(640, &dll).unwrap();
+        assert!(e.missing.is_empty(), "{:?}", e.missing);
+        let tables = crate::ppp::et_layouts::ET_GROUP_TABLES[0].1;
+        let first = ((tables[0] - tables[1]) / 0x28) as usize;
+        assert_eq!((tables[0] - tables[1]) % 0x28, 0);
+        assert_eq!(e.table.len(), first + dll.program_names(tables[0]).len());
+        assert_eq!(e.table[first].name, dll.program_names(tables[0])[0]);
+    }
+
     #[test]
     fn the_route_event_effects_have_a_driver() {
         const ROUTE: &[u32] = &[

@@ -133,6 +133,7 @@ pub enum Overdrive {
     Wave,
     Vast,
     /// Event effects ([`super::event_toolkit`]).
+    Vanish,
     Bursts,
     GroundPart,
     Pair,
@@ -165,6 +166,9 @@ pub struct OverdriveLayout {
 /// per-frame callback).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
+    /// 0316's ([`super::event_toolkit`]).
+    VanishFlash,
+    VanishBurst,
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
@@ -406,6 +410,8 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
+            (Overdrive::Vanish, 0x1000_1760) => VanishFlash,
+            (Overdrive::Vanish, 0x1000_1800) => VanishBurst,
             (Overdrive::DoorBlast, 0x1000_3ba0) => ShowPart,
             (Overdrive::DoorBlast, 0x1000_3c00) => HidePart,
             (Overdrive::TempleLights, 0x1000_43e0) => LightPart,
@@ -892,6 +898,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
+        ),
+        316 => (
+            OverdriveLayout { kind: Overdrive::Vanish, script: 0x1000_86e0, dim_scale: 0, actor: Some(0x14) },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8d40, table: 0x1000_80c0, work: 0x100b_20c0, work_size: 0x4_0000 },
         ),
         325 => (
             OverdriveLayout { kind: Overdrive::Bursts, script: 0, dim_scale: 0, actor: Some(0x14) },
@@ -2380,6 +2402,7 @@ impl Effect {
             Overdrive::Leap => Some(Effect::leap_set_up as _),
             Overdrive::Loom => Some(Effect::loom_set_up as _),
             Overdrive::Spray => Some(Effect::spray_set_up as _),
+            Overdrive::Vanish => Some(Effect::vanish_set_up as _),
             Overdrive::Bursts => Some(Effect::bursts_set_up as _),
             Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
             Overdrive::Pair => Some(Effect::pair_set_up as _),
@@ -2689,6 +2712,7 @@ impl Effect {
             | Overdrive::Leap
             | Overdrive::Loom
             | Overdrive::Spray
+            | Overdrive::Vanish
             | Overdrive::Bursts
             | Overdrive::GroundPart
             | Overdrive::Pair
@@ -3799,6 +3823,8 @@ impl Effect {
         };
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
+            Handler::VanishFlash => self.vanish_flash(t, od),
+            Handler::VanishBurst => self.vanish_burst(t, od, h),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),
             Handler::Reel(s) => self.reel_step(t, od, h, s),
             Handler::AfterImageOn => {

@@ -117,6 +117,7 @@ pub const ET_OVERLAYS: &[(u32, u32, u32, u32)] = &[
     (670, 0x10004630, 0x1004a590, 0x1004a610),
     (699, 0x10006fe0, 0x1006aa20, 0x1006aaa0),
     (706, 0x10004680, 0x10127400, 0x10127480),
+    (640, 0x1000_5620, 0x100e_cb38, 0x100e_cbb8),
     (709, 0x10004680, 0x10015e80, 0x0),
     (710, 0x10004680, 0x1004c460, 0x1004c4e0),
     (712, 0x10004630, 0x10051910, 0x10051990),
@@ -148,6 +149,10 @@ pub const ET_OVERLAYS_WITH_END: &[(u32, u32, u32, u32, bool)] = &[
     (604, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
     (615, 0x10004660, 0x100b3ea0, 0x100b3f20, false),
 ];
+
+/// The files with more particle groups than one: each group's program table (they lie one after another in the file; the
+/// row above names the first of them).
+pub const ET_GROUP_TABLES: &[(u32, &[u32])] = &[(640, &[0x100e_d1d0, 0x100e_cbb8])];
 
 /// The files whose start joins the entries of a second header to their directory's (0x2b4), and where it is.
 pub const ET_SECOND_HEADERS: &[(u32, u32)] = &[
