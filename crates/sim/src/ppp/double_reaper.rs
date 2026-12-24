@@ -2,9 +2,9 @@
 //!
 //! Decompile: work/decomp/magic0273.
 
-use super::ego::{Class, Ctx, add4, heading_of, node, sub4};
-use super::ego_files::random_unit;
+use super::ego::{Class, Ctx, add4, node, sub4};
 use super::ego_foes::{APART, ground_seen};
+use super::ego_walk::*;
 
 pub const TASK: u32 = 0x1034_3a20;
 pub const JOB: u32 = 0x1000_81e0;
@@ -24,6 +24,7 @@ const OVER: u32 = 10000;
 /// The first task's: the targets' characters; what is seen of the map.
 const HIT: u32 = 0x208;
 const GROUND: u32 = 0x248;
+const SEEN: f32 = f32::from_bits(0x40c3_3333);
 
 /// The battle's characters, drawn apart; the pair (slots 0x15 and 0x14).
 const CHARACTERS: u32 = 0x1034_34a0;
@@ -48,12 +49,6 @@ const CUT_ANGLES: u32 = 0x1034_338c;
 const CUT: [u32; 3] = [0x1034_321c, 0x1034_46d8, 0x100c_2bf0];
 /// Each target's: angles, place, scale (0x2c each), matrix, part.
 const EACH: [u32; 5] = [0x1034_33b8, 0x1034_3248, 0x1034_32cc, 0x1034_4824, 0x100c_2cf0];
-
-/// A character's: its slot and body, its flags; where it goes from and to, for how long; its rise.
-const SLOT: u32 = 0x50;
-const HANDLE: u32 = 0x54;
-const MOTION: u32 = 0x60;
-const FLAGS: u32 = 0x90;
 
 /// 0273's job (100081e0): the spinner's.
 pub fn job(c: &mut Ctx, task: u32, d: u32) {
@@ -250,8 +245,7 @@ fn begins(c: &mut Ctx, d: u32) {
     }
     c.set_u32(d + TARGETS, hit);
     c.chr_init(SPINNER, root, 0x15, 0);
-    c.node_init(SHAKE, Class::Shake, root);
-    c.set_u8(SHAKE + 0x30, 0);
+    shake_init(c, SHAKE, root);
     c.node_init(DRAW, Class::ChrDraw, f.roots[1]);
     c.set_u32(DRAW + 0x1c, CHARACTERS);
     c.set_u32(DRAW + 0x20, u32::from(APART));
@@ -262,7 +256,7 @@ fn begins(c: &mut Ctx, d: u32) {
     c.vec_init(MIDDLE, Class::Vec, root, middle);
     c.node_init(ANGLES, Class::IVec, root);
     c.facing_angles(SPINNER, ANGLES + node::VALUE);
-    ground_seen(c, d + GROUND, MIDDLE, ANGLES);
+    ground_seen(c, d + GROUND, MIDDLE, ANGLES, SEEN);
 }
 
 /// 100071c0: the middle of the targets the command chose (0xab0), about the parts' place.
@@ -296,11 +290,7 @@ fn spins(c: &mut Ctx, d: u32) {
         c.set_u32(task + TARGETS, targets);
         c.set_u32(task + STATE, 0);
     }
-    for (at, v) in [(0x1c, 0.0), (0x20, 1.0), (0x24, 0.3), (0x28, 9.7), (0x2c, 20.0)] {
-        c.set_f32(SHAKE + at, v);
-    }
-    let flags = c.u8(SHAKE + 0x30) | 3;
-    c.set_u8(SHAKE + 0x30, flags);
+    shakes(c, SHAKE, 20.0, true);
 }
 
 /// 10007390 and 10002a30: a character falls about (motion 0x48, then 0x49 over and over) and is thrown up, to land once.
@@ -370,75 +360,6 @@ fn cuts(c: &mut Ctx, d: u32) {
     }
 }
 
-/// 10003310: a character's motion is over.
-fn done(c: &Ctx, chr: u32) -> bool {
-    let actor = c.u16(chr + FLAGS) & 1 != 0;
-    let (slot, handle) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE));
-    c.h.api.as_deref().is_none_or(|a| if actor { a.wait_motion(handle) } else { a.motion_check(slot) } != 0)
-}
-
-/// 10007320: a character plays its motion `n`, its end watched for.
-fn motion(c: &mut Ctx, chr: u32, n: u32) {
-    if c.u16(chr + FLAGS) & 1 != 0 {
-        return c.chr_motion(chr, n);
-    }
-    let slot = c.u32(chr + SLOT) as u8;
-    if let Some(api) = c.h.api.as_deref_mut() {
-        api.effect_motion(slot, n);
-    }
-    c.set_u32(chr + MOTION, n);
-    let flags = c.u16(chr + FLAGS) | 0x100;
-    c.set_u16(chr + FLAGS, flags);
-}
-
-/// 10007430: a slot's character turned to the place at `to`.
-fn faces(c: &mut Ctx, chr: u32, to: u32) {
-    if c.u16(chr + FLAGS) & 1 != 0 {
-        return;
-    }
-    let (slot, handle, to) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE), c.vec(to));
-    if let Some(api) = c.h.api.as_deref_mut() {
-        let heading = heading_of(sub4(api.home_place_now(slot), to));
-        if handle != 0 {
-            api.set_chr_facing(handle, heading);
-        }
-    }
-}
-
-/// 10002b70: a slot's character plays its motion `n` and goes to `to` while it does, `short` of it.
-fn goes(c: &mut Ctx, chr: u32, n: u32, to: [f32; 4], short: f32) {
-    if c.u16(chr + FLAGS) & 1 != 0 {
-        return;
-    }
-    let slot = c.u32(chr + SLOT) as u8;
-    let Some(api) = c.h.api.as_deref_mut() else { return };
-    let frames = api.effect_motion(slot, n);
-    let from = api.home_place_now(slot);
-    c.set_u32(chr + 0x5c, frames as u32);
-    c.set_f32(chr + 0x70, frames as f32);
-    c.set_vec(chr + 0x1c, from);
-    let d = sub4(to, from);
-    let long = f64::from(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt() as f32;
-    let part = (long - short) / long;
-    c.set_vec(chr + 0x2c, add4(from, d.map(|v| v * part)));
-    let flags = c.u16(chr + FLAGS) & !8 | 4;
-    c.set_u16(chr + FLAGS, flags);
-}
-
-/// It goes back to its place in the battle.
-fn goes_home(c: &mut Ctx, chr: u32, n: u32) {
-    let slot = c.u32(chr + SLOT) as u8;
-    let home = c.h.api.as_deref().map_or([0.0; 4], |a| a.home_place(slot));
-    goes(c, chr, n, home, 0.0);
-}
-
-/// A place node a little over the ground a character stands on.
-fn on_its_ground(c: &mut Ctx, chr: u32, place: u32) {
-    let at = c.on_ground(c.u32(chr + HANDLE));
-    let root = c.eg.layout.file.roots[0];
-    c.vec_init(place, Class::Vec, root, [at[0], at[1] - 0.1, at[2], 1.0]);
-}
-
 /// 10007730: sound `index` of the file's at a place, begun.
 fn sound(c: &mut Ctx, n: u32, place: u32, index: u32) {
     let f = c.eg.layout.file;
@@ -469,33 +390,5 @@ pub fn blur_run(c: &mut Ctx, n: u32) {
     c.set_u8(n + blur::FLAGS, flags & !1);
     if flags & 2 != 0 {
         c.unlink(n);
-    }
-}
-
-/// EgoShake's run (10004d40), its children run: the screen shaken each frame, across by up to its first two values and down by up
-/// to the other two, until its frames are over; then still.
-pub fn shake_run(c: &mut Ctx, n: u32) {
-    let flags = c.u8(n + 0x30);
-    if flags & 1 == 0 {
-        return;
-    }
-    let left = c.f32(n + 0x2c);
-    c.set_f32(n + 0x2c, left - 1.0);
-    let by = if left == 0.0 {
-        c.set_u8(n + 0x30, flags & !1);
-        if flags & 2 == 0 {
-            return;
-        }
-        c.unlink(n);
-        [0.0; 2]
-    } else {
-        let k = random_unit(c) - 0.99;
-        [0x1c, 0x24].map(|at| {
-            let side = 1 - (super::ego_events::random(c) & 2) as i32;
-            (c.f32(n + at + 4) * k + c.f32(n + at)) * side as f32
-        })
-    };
-    if let Some(api) = c.h.api.as_deref_mut() {
-        api.screen_offset(by[0].to_bits(), by[1].to_bits());
     }
 }

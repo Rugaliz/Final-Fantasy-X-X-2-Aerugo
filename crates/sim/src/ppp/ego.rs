@@ -937,7 +937,7 @@ impl Ctx<'_, '_, '_> {
             }
             Class::Shake => {
                 if self.children_first(w) {
-                    super::double_reaper::shake_run(self, n);
+                    super::ego_walk::shake_run(self, n);
                 }
             }
             Class::OvrMat => {

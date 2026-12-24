@@ -250,6 +250,7 @@ mod over {
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
         153 => Some((super::pain::TASK, super::pain::JOB)),
+        201 => Some((super::heave::TASK, super::heave::JOB)),
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
         186 => Some((m0186::TASK, m0186::JOB)),
@@ -264,6 +265,8 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
 /// The files' jobs; false: `job` is none of them.
 pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match (c.eg.layout.magic, job) {
+        (201, super::heave::JOB) => super::heave::job(c, task, d),
+        (201, super::heave::FLIES_JOB) => super::heave::job_flies(c, task, d),
         (273, super::double_reaper::JOB) => super::double_reaper::job(c, task, d),
         (273, super::double_reaper::CUTS_JOB) => super::double_reaper::job_cuts(c, task, d),
         (273, super::double_reaper::LANDS_JOB) => super::double_reaper::job_lands(c, task, d),
@@ -761,7 +764,7 @@ fn job_0272(c: &mut Ctx, task: u32, d: u32) {
                 12
             }
             12 if c.attacker_done() => {
-                ground_seen(c, d + GROUND, PLACE, ANGLES);
+                ground_seen(c, d + GROUND, PLACE, ANGLES, f32::from_bits(0x40c3_3333));
                 c.set_u32(d + STATE, 0x14);
                 continue;
             }
@@ -809,11 +812,11 @@ fn job_0272(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + COUNT, count);
 }
 
-/// 100067a0 (in 0273 10007770): the map about a place taken into the parts' texture (0xd68, 0xd6c), turned by `angles`.
-pub(super) fn ground_seen(c: &mut Ctx, n: u32, about: u32, angles: u32) {
+/// 100067a0 (in 0273 10007770): the map about a place as far as `reach` taken into the parts' texture (0xd68,
+/// 0xd6c), turned by `angles`.
+pub(super) fn ground_seen(c: &mut Ctx, n: u32, about: u32, angles: u32, reach: f32) {
     use m0272::{GROUND_MAT, GROUND_PLACE};
     const PAGE: u32 = 0x3800;
-    const REACH: f32 = f32::from_bits(0x40c3_3333);
     let f = c.eg.layout.file;
     let (place, matrix) = (n + GROUND_PLACE, n + GROUND_MAT);
     let at = c.vec(about + 0x1c).map(|v| v * 0.1);
@@ -824,8 +827,8 @@ pub(super) fn ground_seen(c: &mut Ctx, n: u32, about: u32, angles: u32) {
     let seen = WorldToTexture {
         page: PAGE,
         matrix: rigid_inverse(&c.mat(matrix + mat::WORLD)),
-        from: [-REACH, 0.0, -REACH, 1.0],
-        to: [REACH, 0.0, REACH, 1.0],
+        from: [-reach, 0.0, -reach, 1.0],
+        to: [reach, 0.0, reach, 1.0],
         asked: 0,
     };
     if let Some(api) = c.h.api.as_deref_mut() {
@@ -1339,7 +1342,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 202, 207, 272, 273, 330] {
+        for magic in [153, 179, 186, 201, 202, 207, 272, 273, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
