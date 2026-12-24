@@ -1053,6 +1053,22 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_7e40, table: 0x1000_7168, work: 0x100b_1e40, work_size: 0x4_0000 },
         ),
+        562 => (
+            OverdriveLayout { kind: Overdrive::KilikaAfter, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_7d70, table: 0x1000_7168, work: 0x100b_1d80, work_size: 0x4_0000 },
+        ),
         253 => (
             OverdriveLayout { kind: Overdrive::EaterDeath, script: 0x1000_8620, dim_scale: 0, actor: None },
             ToolkitLayout {

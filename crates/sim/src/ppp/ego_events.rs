@@ -1,6 +1,7 @@
 //! Event effects on the Ego toolkit ([`super::ego`]) that show a foe's end: 0389 (mcfr0300: the light goes down, the body
 //! plays its last motion and scatters pieces about its element 0x32); 0388 (mtgz0200: the body drifts off on the effect's
 //! own matrix, bursts about its element 0x70 over and over, and fades). Decompiles: work/decomp/magic0388, magic0389.
+//! And the Spherimorph's end in its battle, 0343 (work/decomp/magic0343).
 
 use super::ego::{Class, Ctx, mat, node};
 use super::ego_files::random_unit;
@@ -124,6 +125,125 @@ pub fn start(c: &mut Ctx, id: u32) {
     for at in [STATE, FRAME, 0x1c] {
         c.set_u32(m0389::TASK + at, 0);
     }
+}
+
+pub const SPHERIMORPH_TASK: u32 = 0x1035_98e0;
+pub const SPHERIMORPH_JOB: u32 = 0x1000_6ad0;
+
+/// 0343's objects.
+mod m0343 {
+    pub const TGTS: u32 = 0x1035_9a60;
+    pub const CHARACTER: u32 = 0x1035_9f60;
+    pub const COLOURS: u32 = 0x1035_a000;
+    /// Its three bursts: place, scale, matrix, part and sound.
+    pub const BURSTS: [[u32; 5]; 3] = [
+        [0x1035_9720, 0x1035_974c, 0x1035_a320, 0x100d_92d0, 0x1035_a260],
+        [0x1035_9778, 0x1035_97a4, 0x1035_a46c, 0x100d_93d0, 0x1035_a298],
+        [0x1035_97d0, 0x1035_97fc, 0x1035_a5b8, 0x100d_94d0, 0x1035_a2d0],
+    ];
+    /// The element the first two are at.
+    pub const MIDDLE: u32 = 1;
+}
+
+/// 0343's job (10006ad0), a state machine whose frames count since its start (+0x28) and since the state began (+0x2c): the
+/// attacker's motion, the colours down to a half and part 1 at its middle; after 0xaa frames its second motion and part 0
+/// there; at the 0x118th it sinks 30 (an easing of 0.02), at the 0x14ath part 2 lies on its ground; the colours back,
+/// and it fades over 30.
+pub fn job_0343(c: &mut Ctx, task: u32, d: u32) {
+    use m0343::*;
+    const SINCE: u32 = 0x2c;
+    let f = c.eg.layout.file;
+    let [root, parts] = f.roots;
+    let (frame, since) = (c.u32(d + FRAME) as i32, c.u32(d + SINCE) as i32);
+    let attacker = c.u32(f.attacker);
+    let body = c.u32(CHARACTER + 0x54);
+    let burst = |c: &mut Ctx, k: usize, at: [f32; 3], size: u32, record: u32| {
+        let [place, scale, matrix, part, sound] = BURSTS[k];
+        c.vec_init(place, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+        c.vec_init(scale, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(size)]);
+        c.std_mat_init(matrix, root, f.parts_mat, place, f.parts_angles, scale);
+        c.set_u8(matrix + 0x148, 1);
+        let group = c.eg.group;
+        c.part_init(part, parts, matrix, group, f.env, record);
+        c.se_init(sound, root, matrix, f.parts_place, f.oef2, k as u32);
+        let flags = c.u32(sound + 0x2c) | 1;
+        c.set_u32(sound + 0x2c, flags);
+        c.set_u32(sound + 0x30, 0);
+    };
+    let middle = |c: &Ctx| c.h.api.as_deref().and_then(|a| a.element_place(body, MIDDLE)).unwrap_or([0.0; 3]);
+    let motion = |c: &mut Ctx, n: u32| {
+        if let Some(api) = c.h.api.as_deref_mut() {
+            api.effect_motion(attacker as u8, n);
+        }
+    };
+    let state = c.u32(d + STATE);
+    let mut next = match state {
+        10 => {
+            colours_to(c, COLOURS, 0.5);
+            c.colour_ramp(COLOURS, f32::from_bits(0x3ca3_d70a));
+            let at = middle(c);
+            burst(c, 0, at, 0x3e85_1eb8, 1);
+            0x1e
+        }
+        0x1e if 0xaa <= since => {
+            motion(c, 0x4a);
+            0x3c
+        }
+        // (0x4e4: once the file's second textures are in; they are the renderer's.)
+        0x3c => {
+            let at = middle(c);
+            burst(c, 1, at, 0x3e80_0000, 0);
+            0x32
+        }
+        0x32 if 0x118 <= frame => {
+            // 100069e0: from where it stands to 30 further down.
+            let slot = c.u32(CHARACTER + 0x50) as u8;
+            let at = c.h.api.as_deref().map_or([0.0; 4], |a| a.home_place_now(slot));
+            c.set_vec(CHARACTER + 0x1c, at);
+            c.set_vec(CHARACTER + 0x2c, [at[0], at[1] + 30.0, at[2], at[3]]);
+            c.set_f32(CHARACTER + 0x74, f32::from_bits(0x3ca3_d70a));
+            let flags = c.u16(CHARACTER + 0x90) | 8;
+            c.set_u16(CHARACTER + 0x90, flags);
+            0x33
+        }
+        0x33 if 0x14a <= frame => {
+            let (at, ground) =
+                c.h.api.as_deref().map_or(([0.0; 3], 0.0), |a| (a.chr_position(body), a.chr_ground(body)));
+            burst(c, 2, [at[0], ground - 4.0, at[2]], 0x3eb3_3333, 2);
+            0x34
+        }
+        0x34 if 0x5a <= since => {
+            colours_to(c, COLOURS, 1.0);
+            c.colour_ramp_end(COLOURS, f32::from_bits(0x3c23_d70a), 1.0);
+            0x35
+        }
+        0x35 if 0x78 <= since => {
+            c.chr_fade(CHARACTER, 0.0, 0x1e);
+            10000
+        }
+        10000 if 0x1e <= since => {
+            c.unlink(CHARACTER);
+            c.chr_end(CHARACTER);
+            c.item_remove(task);
+            state
+        }
+        _ => state,
+    };
+    let since = if next == state { since } else { 0 };
+    if state == 0 {
+        let id = c.u32(f.id);
+        c.tgts_init(TGTS, root, id, 0, 1);
+        c.chr_init(CHARACTER, root, attacker, 0);
+        c.colour_init(COLOURS, parts);
+        motion(c, 0x49);
+        c.set_u32(CHARACTER + 0x60, 0x49);
+        let flags = c.u16(CHARACTER + 0x90) | 0x120;
+        c.set_u16(CHARACTER + 0x90, flags);
+        next = 10;
+    }
+    c.set_u32(d + STATE, next);
+    c.set_u32(d + FRAME, frame.wrapping_add(1) as u32);
+    c.set_u32(d + SINCE, since.wrapping_add(1) as u32);
 }
 
 /// The files' jobs; false: `job` is none of them.

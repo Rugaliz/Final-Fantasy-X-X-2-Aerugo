@@ -804,8 +804,10 @@ impl BodiesSnapshot {
                 situation: ch.u8(0x187),
                 hsv_pass: body.hsv_pass,
                 hsv_scale: body.hsv_scale,
-                bone_params: body.vertex_colours.map_or_else(Vec::new, vertex_colour_params),
-                surface: None,
+                bone_params: (body.bone_params.iter().cloned())
+                    .chain(body.vertex_colours.map_or_else(Vec::new, vertex_colour_params))
+                    .collect(),
+                surface: body.surface.clone(),
                 path,
             });
         }

@@ -1,6 +1,7 @@
 //! 0249 (klyt0100, after the battle with Geneaux): the body of actor 0x14 bursts. Six parts on it, its shell swelling at
 //! six places until they reach their full size, motes streaming from its element 0x45, a screen fade, the scene dimmed;
 //! the end waits for the motions, the parts and the shells, and hides the body. Decompile: work/decomp/magic0249.
+//! 0562 (ssbt0200: Sinspawn Genais's end) is the same on the battle slot that dies, with motions of its own.
 
 use super::battle_magic::{Callback, Job, Toolkit, element_frame, element_point};
 use super::driver::{Effect, Host};
@@ -118,7 +119,7 @@ impl Effect {
         if let Some(api) = h.api.as_deref_mut() {
             api.display_set(4);
         }
-        od.motions = motion(t, MOTIONS, 1);
+        od.motions = motion(t, MOTIONS, u16::from(t.frame.targets.actor));
         od.sprites = Some(SpritePool::with_size(0x100));
         od.burst = Some(Box::new(Burst {
             shells,
@@ -271,7 +272,11 @@ impl Effect {
             api.chr_bit13(handle, false);
             api.set_texture_base(handle, false, -1, -1);
             api.set_texture_base(handle, true, -1, -1);
-            api.hide_effect(handle, true);
+            if t.frame.targets.actor {
+                api.hide_effect(handle, true);
+            } else {
+                api.set_visible(t.frame.targets.attacker, 1, 0);
+            }
             api.clear_bone_params();
         }
         true

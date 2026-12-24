@@ -857,6 +857,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         if m == 295 {
             return job_0295(c, task, data);
         }
+        if m == 343 {
+            return super::ego_events::job_0343(c, task, data);
+        }
         if m == 257 {
             return job_0257(c, task, data);
         }
@@ -1564,7 +1567,7 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    matches!(magic, 144 | 257 | 262 | 263 | 295 | 333)
+    matches!(magic, 144 | 257 | 262 | 263 | 295 | 333 | 343)
 }
 
 // 0257 (Geosgaeno's Death).

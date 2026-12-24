@@ -48,6 +48,9 @@ pub struct Body {
     pub frame: Option<crate::field::ChrFrame>,
     /// The origin matrix an effect object gives the body (Ch_SetOrgMatrix), as last read: its world matrix.
     pub org: Option<crate::chr::elements::Mat>,
+    /// The values an effect gave its materials' parameters, and the effect it put on them (see [`crate::ppp::Surface`]).
+    pub bone_params: Vec<(String, [f32; 4])>,
+    pub surface: Option<crate::ppp::Surface>,
     /// The parts' alphas Ch_ModelSetAlpha set (the part table's +0x14), by part; none: as the model left it.
     pub part_alpha: Vec<Option<f32>>,
     /// The parts Ch_ModelSetHide hid (the part table's +0x18 bit 0), by part.
@@ -490,6 +493,8 @@ pub fn register_weapon(
             joints: None,
             frame: None,
             org: None,
+            bone_params: Vec::new(),
+            surface: None,
             part_alpha: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,
@@ -792,6 +797,8 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         joints: None,
         frame: None,
         org: None,
+        bone_params: Vec::new(),
+        surface: None,
         part_alpha: Vec::new(),
         part_hidden: Vec::new(),
         cloth: None,
@@ -840,6 +847,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             joints: None,
             frame: None,
             org: None,
+            bone_params: Vec::new(),
+            surface: None,
             part_alpha: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,
@@ -1832,6 +1841,8 @@ mod texture_animation_tests {
             joints: None,
             frame: None,
             org: None,
+            bone_params: Vec::new(),
+            surface: None,
             part_alpha: Vec::new(),
             part_hidden: Vec::new(),
             cloth: None,

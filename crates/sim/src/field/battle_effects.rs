@@ -514,6 +514,38 @@ impl EffectApi for BattleEngine<'_> {
             body.chr.set_u16(crate::chr::MOTION_SPEED, speed);
         }
     }
+    fn set_bone_param(&mut self, handle: u32, name: &str, value: [f32; 4]) {
+        let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        match b.bone_params.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = value,
+            None => b.bone_params.push((name.to_string(), value)),
+        }
+    }
+    fn set_surface(&mut self, handle: u32, mode: u32) {
+        let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        // (6dfad0: characters swapped already keep what they have.)
+        if b.surface.is_none() {
+            b.surface = crate::ppp::Surface::new(mode);
+        }
+    }
+    fn set_surface_texture(&mut self, handle: u32, magic: u32, name: &'static str, page: u32) {
+        let asked = crate::ppp::vfx::Texture { page, format: 0x13, width: 0, height: 0 };
+        let file = super::effects::texture_lookup(self.st, Some(magic), true).file_of(asked, None);
+        let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let (Some(surface), Some(file)) = (b.surface.as_mut(), file) else { return };
+        match surface.textures.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = file,
+            None => surface.textures.push((name, file)),
+        }
+    }
+    fn clear_bone_params(&mut self) {
+        for s in 0..r::FULL_SLOTS {
+            if let Some(b) = self.b.bodies.get_mut(s) {
+                b.surface = None;
+                b.bone_params.clear();
+            }
+        }
+    }
     fn chr_heading(&self, handle: u32) -> f32 {
         handle_slot(handle)
             .and_then(|s| self.b.bodies.get(s))

@@ -264,6 +264,12 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
             let row = |m| super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == m)?.1;
             super::ego_files::seed_cannon_file(row(420)?, row(178)?)
         }
+        // (Its start adds the task itself, in the shape the scan does not know.)
+        343 => EgoFile {
+            task: super::ego_events::SPHERIMORPH_TASK,
+            job: super::ego_events::SPHERIMORPH_JOB,
+            ..super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?
+        },
         493 => super::ego_files::fire_fury_file(
             super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?,
         ),
