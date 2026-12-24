@@ -1342,8 +1342,7 @@ pub fn segment_places(
 // A model's cloth as the game runs it.
 
 /// Everything a model's cloth needs: the PS2 model's data, the `.cdf`'s triangles, the remaster segments'
-/// maps, the model block's cloth scale (+0x3c: 1000 over its size) and its world scale (its size over its
-/// motion unit over 100).
+/// maps and the model block's cloth scale (+0x3c: 1000 over its size).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClothData {
     pub id: u16,
@@ -1351,12 +1350,11 @@ pub struct ClothData {
     pub triangles: ClothTriangles,
     pub maps: Vec<SegmentMap>,
     pub scale: f32,
-    pub world_scale: f32,
 }
 
 /// What a frame of a body's cloth gives the draw: per PS2 part with cloth the matrix that takes a cloth place
 /// to the body's model space as the remaster draws it (the part's bone's element matrix, its place in
-/// thousandths, times the model's world scale: the body's World × this is the shaders' ClothWorld), and per
+/// thousandths, over a thousand: the body's World, which has the model's size in it, × this is the shaders' ClothWorld), and per
 /// remaster cloth segment its vertices' cloth places.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClothDraw {
@@ -1368,7 +1366,7 @@ pub struct ClothDraw {
 impl ClothData {
     /// A model's cloth from its files: the PS2 model (`chr`), the `.cdf` beside the remaster's model and that
     /// model's cluster (its cloth segments' rest places and loaded cloth values). `rest` are the model's
-    /// element matrices at rest, `size` and `motion_unit` its block's. None when the model has no cloth; a
+    /// element matrices at rest, `size` its block's. None when the model has no cloth; a
     /// model with cloth and no `.cdf`, or no cloth segment, is reported.
     pub fn load(
         id: u16,
@@ -1377,7 +1375,6 @@ impl ClothData {
         cluster: Option<&aerugo_formats::phyre::Cluster>,
         rest: &[Mat],
         size: f32,
-        motion_unit: f32,
     ) -> Option<ClothData> {
         let model = ClothModel::from_chr(chr)?;
         let Some(triangles) = cdf.and_then(ClothTriangles::from_cdf) else {
@@ -1429,14 +1426,7 @@ impl ClothData {
             maps.iter().flat_map(|m| &m.vertices).filter(|v| v.triangle != 0xffff).count(),
             maps.iter().map(|m| m.vertices.len()).sum::<usize>(),
         );
-        Some(ClothData {
-            id,
-            model,
-            triangles,
-            maps,
-            scale: 1000.0 / size,
-            world_scale: size / motion_unit * 0.01,
-        })
+        Some(ClothData { id, model, triangles, maps, scale: 1000.0 / size })
     }
 
     /// A frame of a body's cloth (the draw's set-up and the cloth job: 832110, Ch_Cloth,
@@ -1452,7 +1442,6 @@ impl ClothData {
     ) -> ClothDraw {
         state.skin(&self.model, elems);
         step(state, chr, &self.model, world, elems, self.scale, env);
-        let s = self.world_scale;
         let parts = self
             .model
             .parts
@@ -1464,7 +1453,7 @@ impl ClothData {
                 let mut m = in_thousandths(elems.get(usize::from(p.bone))?);
                 for c in 0..4 {
                     for r in 0..3 {
-                        m[c * 4 + r] *= s;
+                        m[c * 4 + r] *= 0.001;
                     }
                 }
                 Some(m)

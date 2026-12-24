@@ -47,6 +47,21 @@ pub fn aim_init(c: &mut Ctx, n: u32, at: u32, values: [f32; 3]) {
     }
 }
 
+/// The target after it.
+pub fn aim_next(c: &mut Ctx, n: u32, next: u32) {
+    c.set_u32(n + aim::NEXT_NODE, next);
+}
+
+/// It is at another node from now on.
+pub fn aim_moves(c: &mut Ctx, n: u32, at: u32) {
+    c.set_u32(n + aim::AT, at);
+}
+
+/// An EgoThCst's threads go to another target from now on.
+pub fn cast_aims(c: &mut Ctx, n: u32, target: u32) {
+    c.set_u32(n + cast::TARGET, target);
+}
+
 /// What an EgoThCst has: the node its threads leave from, the matrix they leave by, their target, the pool's place, their values.
 pub struct CastNodes {
     pub from: u32,

@@ -212,7 +212,11 @@ impl Ctx<'_, '_, '_> {
     /// The run entry of a file with a camera tag: the ready sequence, then every frame the camera's script and nodes.
     pub(super) fn run_with_camera(&mut self, tag: u32, roots: [u32; 2]) {
         let f = self.eg.layout.file;
-        ready_at_once(self);
+        if super::ego::waits(self.eg.layout.magic) {
+            self.ready_run(1);
+        } else {
+            ready_at_once(self);
+        }
         if self.u32(f.state) < 4 {
             return;
         }
@@ -821,6 +825,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         }
     }
     if c.eg.layout.dll == super::ego::Dll::AnimaSummon && super::anima_summon::job(c, job, task, data) {
+        return;
+    }
+    if c.eg.layout.dll == super::ego::Dll::IxionSummon && super::ixion_summon::job(c, job, task, data) {
         return;
     }
     if c.eg.layout.dll == super::ego::Dll::EnergyRay && super::energy_ray::job(c, job, task, data) {
@@ -1762,7 +1769,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// An EgoMoveVec (10006e90 in 0262) toward `goal`: no start, way, speed, quickening or frames, w 1.
-    fn move_vec_init(&mut self, n: u32, parent: u32, goal: u32) {
+    pub(super) fn move_vec_init(&mut self, n: u32, parent: u32, goal: u32) {
         self.node_init(n, Class::MoveVec, parent);
         self.set_u32(n + 0x3c, goal);
         for at in [0x40, 0x44, 0x48, 0x4c, 0x50] {

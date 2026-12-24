@@ -221,6 +221,11 @@ const EGO_WAITS: [u32; 64] = [
     677, 678, 679, 682, 683, 684, 685,
 ];
 
+/// Whether an Ego file's effect waits to be let go (MsEffectReady with 1).
+pub(super) fn waits(magic: u32) -> bool {
+    EGO_WAITS.contains(&magic)
+}
+
 /// Where the target lists the engine gives (MsGetTargetList: the record's +0xd40) live: 0x20 bytes a slot.
 pub const TARGET_LISTS: u32 = 0x7e90_0000;
 
@@ -252,6 +257,8 @@ pub enum Dll {
     AnimaSummon,
     /// 0445 (see [`super::ultima_fury`]).
     UltimaFury,
+    /// 0070 and 0570 (see [`super::ixion_summon`]).
+    IxionSummon,
     /// 0106 (see [`super::ultima`]).
     Ultima,
 }
@@ -262,6 +269,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let file = match magic {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
+        70 => super::ixion_summon::FILE,
+        570 => super::ixion_summon::FOES_FILE,
         533 => super::anima_summon::FILE,
         152 => super::anima_summon::PLAYER_FILE,
         603 => super::energy_ray::SHORT_FILE,
@@ -303,6 +312,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         297 => Dll::StoneBody,
         388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
+        70 | 570 => Dll::IxionSummon,
         152 | 533 => Dll::AnimaSummon,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
@@ -853,6 +863,11 @@ impl Ctx<'_, '_, '_> {
                     super::ego_events::scatter_run(self, n, w.frame);
                 }
             }
+            Class::AncBld if self.eg.layout.dll == Dll::IxionSummon => {
+                if self.children_first(w) {
+                    super::ixion_summon::flies_run(self, n);
+                }
+            }
             Class::AncBld if self.eg.layout.magic == 153 => {
                 if self.children_first(w) {
                     super::pain::pieces_run(self, n, w.frame);
@@ -945,12 +960,17 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
-            Class::ThTgt if matches!(self.eg.layout.magic, 387 | 578 | 649) => {
+            Class::Cam => {
+                if self.children_first(w) {
+                    super::ego_camera::run(self, n, w.frame);
+                }
+            }
+            Class::ThTgt if matches!(self.eg.layout.magic, 70 | 387 | 578 | 649) => {
                 if self.children_first(w) {
                     super::ego_threads::aim_run(self, n, w.frame);
                 }
             }
-            Class::ThCst if matches!(self.eg.layout.magic, 387 | 578 | 649) => {
+            Class::ThCst if matches!(self.eg.layout.magic, 70 | 387 | 578 | 649) => {
                 if self.children_first(w) {
                     super::ego_threads::cast_run(self, n);
                 }
@@ -996,6 +1016,11 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             Class::Chr => self.chr_run(w),
+            Class::ChrDraw if self.eg.layout.dll == Dll::IxionSummon => {
+                if self.children_first(w) {
+                    super::ixion_summon::characters_draw(self, n);
+                }
+            }
             Class::ChrDraw => super::ego_foes::characters_draw(self, w),
             Class::NdPart => self.part_run(w),
             Class::NdPartL if self.eg.layout.magic == 203 => self.lit_part_run(w),
@@ -1034,7 +1059,9 @@ impl Ctx<'_, '_, '_> {
                     super::energy_ray::laser_run(self, n, w.frame);
                 }
             }
-            Class::EgdBlur if matches!(self.eg.layout.dll, Dll::EnergyRay | Dll::AnimaSummon) => {
+            Class::EgdBlur
+                if matches!(self.eg.layout.dll, Dll::EnergyRay | Dll::AnimaSummon | Dll::IxionSummon) =>
+            {
                 if self.children_first(w) {
                     super::energy_ray::blur_run(self, n);
                 }
@@ -1050,7 +1077,7 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             // (These files' EgdBlur is drawn too, each its own way.)
-            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 570 | 597 | 601) => {
+            Class::EgdBlur if matches!(self.eg.layout.magic, 597 | 601) => {
                 self.gap("this file's EgdBlur draw");
                 self.children_first(w);
             }
@@ -1059,7 +1086,7 @@ impl Ctx<'_, '_, '_> {
             Class::EgdBlur | Class::DttTail => {
                 self.children_first(w);
             }
-            Class::EgdBlur2 if self.eg.layout.dll == Dll::AnimaSummon => {
+            Class::EgdBlur2 if matches!(self.eg.layout.dll, Dll::AnimaSummon | Dll::IxionSummon) => {
                 if self.children_first(w) {
                     super::summon_scene::blur_run(self, n);
                 }
@@ -2024,7 +2051,9 @@ impl Ctx<'_, '_, '_> {
             let f = self.u32(n + 0xe8) | 4;
             self.set_u32(n + 0xe8, f);
         }
-        if !paused && self.u32(n + 0xe0) != 0 {
+        if !paused && self.u32(n + 0xe0) != 0 && self.eg.layout.dll == Dll::IxionSummon {
+            super::ixion_summon::pieces(self, n);
+        } else if !paused && self.u32(n + 0xe0) != 0 {
             self.gap("0x280 (716710): a part's per-object functions");
         }
     }
@@ -2454,6 +2483,7 @@ impl Effect {
             Dll::StoneBody => super::stone_body::start(&mut c, id),
             Dll::FoeEnd => super::ego_events::start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
+            Dll::IxionSummon => super::ixion_summon::start(&mut c, id),
             Dll::AnimaSummon => super::anima_summon::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
             Dll::UltimaFury => super::ultima_fury::start(&mut c, id),
@@ -2467,6 +2497,7 @@ impl Effect {
             Dll::Throw => super::ego_files::throw_stop(&mut c),
             Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
             Dll::EnergyRay => super::energy_ray::stop(&mut c),
+            Dll::IxionSummon => super::ixion_summon::stop(&mut c),
             Dll::AnimaSummon => super::anima_summon::stop(&mut c),
             Dll::StoneBody => super::stone_body::stop(&mut c),
             _ => {}
@@ -2478,7 +2509,8 @@ impl Effect {
         match c.eg.layout.dll {
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
             Dll::AnimaSummon => super::anima_summon::ready(&mut c),
-            _ if EGO_WAITS.contains(&c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
+            Dll::IxionSummon => super::ixion_summon::ready(&mut c),
+            _ if waits(c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
             _ => super::ego_files::ready_at_once(&mut c),
         }
     }
@@ -2499,6 +2531,7 @@ impl Effect {
             | Dll::StoneBody
             | Dll::FoeEnd => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
+            Dll::IxionSummon => super::ixion_summon::draw(&mut c),
             Dll::AnimaSummon => super::anima_summon::draw(&mut c),
         }
     }

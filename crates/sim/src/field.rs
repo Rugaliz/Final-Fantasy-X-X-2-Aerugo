@@ -1844,7 +1844,7 @@ impl FieldState {
         let cluster = vfs.read(&path).ok().and_then(|d| aerugo_formats::phyre::Cluster::parse(d).ok());
         let rig = self.model_rigs.get(&m).cloned().flatten()?;
         let opt = self.model_optpos.get(&m).cloned().flatten();
-        let (size, unit) = opt.as_ref().map_or((1.0, 1.0), |o| (o.size, o.motion_unit));
+        let size = opt.as_ref().map_or(1.0, |o| o.size);
         let joints: Vec<crate::chr::elements::Joint> = rig
             .bones
             .iter()
@@ -1852,7 +1852,7 @@ impl FieldState {
             .collect();
         let parents: Vec<Option<usize>> = rig.bones.iter().map(|b| b.parent).collect();
         let rest = crate::chr::elements::element_matrices(&parents, &joints);
-        crate::chr::cloth::ClothData::load(m, chr, cdf.as_deref(), cluster.as_ref(), &rest, size, unit)
+        crate::chr::cloth::ClothData::load(m, chr, cdf.as_deref(), cluster.as_ref(), &rest, size)
     }
 
     /// What the bodies take from the effects' point lights (the draw's set-up).

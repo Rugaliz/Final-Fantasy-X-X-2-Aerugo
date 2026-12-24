@@ -148,6 +148,9 @@ pub fn model_climbs(c: &mut Ctx, d: u32, [count, time]: [u32; 2], rises: u32, mo
 pub mod blur {
     pub const COLOUR: u32 = 0x1c;
     pub const COLOUR_TO: u32 = 0x2c;
+    /// From what it was to that (not eased), and by how much of it a frame (eased: of what is left).
+    pub const COLOUR_WAY: u32 = 0x3c;
+    pub const SIZE_WAY: u32 = 0x64;
     pub const FAST: [u32; 2] = [0x4c, 0x54];
     pub const SIZE: u32 = 0x5c;
     pub const SIZE_TO: u32 = 0x60;

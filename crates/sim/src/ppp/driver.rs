@@ -786,6 +786,11 @@ impl Effect {
         if matches!(shape, Shape::Ego(_)) {
             // The engine's target lists, which an Ego file's EgoTgts keeps the address of.
             space.regions.push(super::Region { base: super::ego::TARGET_LISTS, bytes: vec![0; 0x20 * 0x20] });
+            if magic == 570 {
+                let base = dll.va + dll.bytes.len() as u32;
+                let more = super::ixion_summon::MEMORY_END - base;
+                space.regions.push(super::Region { base, bytes: vec![0; more as usize] });
+            }
         }
         use super::event_effects_route::RouteEvent;
         let simple_route = matches!(shape, Shape::RouteEvent(RouteEvent::LikiWaters | RouteEvent::JechtShot));
