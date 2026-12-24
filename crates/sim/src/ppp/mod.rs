@@ -40,7 +40,8 @@ pub mod foe_waves;
 pub mod geneaux;
 pub mod hellfire;
 pub mod ifrit_summon;
-pub mod kilika;
+pub mod karma;
+mod kilika;
 pub mod lancet;
 pub mod lunge;
 pub mod meteor_strike;
@@ -824,8 +825,8 @@ pub struct ShapeDistortDraw {
     pub colour: [f32; 4],
     /// The rim keeps the middle's alpha (else it fades out).
     pub solid_rim: bool,
-    /// Which frame it shows (the key's mode byte).
-    pub mode: u8,
+    /// Which frame it shows (the key's mode byte; none: as it was last set).
+    pub mode: Option<u8>,
 }
 
 /// A value rounded to single and taken as its bits.

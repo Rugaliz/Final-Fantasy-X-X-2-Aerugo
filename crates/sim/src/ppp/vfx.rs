@@ -2159,7 +2159,7 @@ pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
 /// nothing while the middle is off the remaster's frame.
 pub fn shape_distortion(d: &ShapeDistortDraw, s: &Scene) -> Mesh {
     let own = s.map_part.is_none();
-    let distortion = Distortion { mode: Some(d.mode), last: !(s.magic == 0x92 && own) };
+    let distortion = Distortion { mode: d.mode, last: !(s.magic == 0x92 && own) };
     let key = (d.object, d.ref_index);
     let clip = apply4(&d.screen, d.place);
     let nearness = (1.0 / f64::from(clip[3])) as f32;

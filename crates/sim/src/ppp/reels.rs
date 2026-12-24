@@ -206,6 +206,21 @@ pub struct Ribbon {
     pub placed: [bool; 32],
 }
 
+/// How a ribbon is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RibbonStyle {
+    /// A sprite's size at width 1; what makes its seed an angle (half turns, then radians).
+    pub unit: f32,
+    pub turns: [f32; 2],
+    /// Through the screen matrix too, and with a work matrix 3 nearer.
+    pub screen: bool,
+    pub nearer: bool,
+    /// Every sprite a render entry of its own (else they share the shape's).
+    pub keyed: bool,
+    /// The picture bent about each sprite, this much wider than it.
+    pub bends: Option<f32>,
+}
+
 /// A hits storm's ball: in flight (10005470), bouncing away (10004f00, 0x11's) or back to the actor (10005220,
 /// 0x10's).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1357,7 +1372,15 @@ impl Effect {
     /// not kept: every frame turns the sprites alike. The special variant's (1000acd0) also takes a work matrix: the
     /// camera-space matrix 3 nearer, through the screen matrix (the parameters' +0x1c, so the entry is made with
     /// 0xc24's bit).
-    fn draw_ribbon(&mut self, r: &mut Ribbon, count: i32, at: [f32; 4], view: &Mat, screen: &Mat) {
+    pub(super) fn draw_ribbon(
+        &mut self,
+        r: &mut Ribbon,
+        style: &RibbonStyle,
+        count: i32,
+        at: [f32; 4],
+        view: &Mat,
+        screen: &Mat,
+    ) {
         use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
         let newest = r.head;
         r.places[newest] = at;
@@ -1371,8 +1394,7 @@ impl Effect {
             &mut r.frame,
             &mut r.frame_time,
         );
-        let unit = 0.2f32;
-        let (half_turn, to_radians) = (self.reel_f32(0x1000_d428), self.reel_f32(0x1000_d488));
+        let unit = style.unit;
         let frames = i32::from(self.space.u16(r.shape + 6) as i16);
         if frames < 1 {
             // (The file's idiv by the frames would fault.)
@@ -1426,14 +1448,16 @@ impl Effect {
                 sized[0] = unit * size;
                 sized[5] = unit * size;
                 sized[10] = unit * size;
-                let mut matrix = rot_z(&sized, (seed as i32 - 0x7fff) as f32 * half_turn * to_radians);
+                let mut matrix =
+                    rot_z(&sized, (seed as i32 - 0x7fff) as f32 * style.turns[0] * style.turns[1]);
                 matrix[12..16].copy_from_slice(&apply4(view, [p[0], p[1], p[2], 1.0]));
-                let work_matrix = self.rf().second.then(|| {
+                let place = [matrix[12], matrix[13], matrix[14], matrix[15]];
+                let work_matrix = style.nearer.then(|| {
                     let mut nearer = matrix;
                     nearer[14] -= 3.0;
                     mul(screen, &nearer)
                 });
-                let matrix = mul(screen, &matrix);
+                let matrix = if style.screen { mul(screen, &matrix) } else { matrix };
                 if colour[3] != 0 {
                     let mut picked = i32::from(r.frame) + seed as i32 % frames;
                     if frames <= picked {
@@ -1443,7 +1467,7 @@ impl Effect {
                     let sprites = r.shape.wrapping_add(self.space.u16(record) as i16 as i32 as u32);
                     let blend = self.space.u8(sprites.wrapping_add(self.space.u32(sprites + 4)) + 4);
                     draws.push(super::RenderCall::Sprite(Box::new(super::SpriteDraw {
-                        index: 0,
+                        index: if style.keyed { (r.head as u32) << 16 | i as u32 } else { 0 },
                         shape: r.shape,
                         frame: r.frame as u16,
                         param_flags: 0,
@@ -1452,11 +1476,39 @@ impl Effect {
                         work_matrix,
                         create: super::programs::blend_state(blend) | u32::from(work_matrix.is_some()),
                     })));
+                    // 0x96c, 0x970: an octagon of the picture behind, drawn out along the world's Z.
+                    if let Some(wider) = style.bends {
+                        let mut level = *view;
+                        level[12..16].copy_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+                        let shift = apply4(&level, [0.0, 0.0, 1.0, 1.0]);
+                        draws.push(super::RenderCall::ShapeDistort(Box::new(super::ShapeDistortDraw {
+                            object: (r.head as u32 + 160_000) << 8 | i as u32,
+                            ref_index: u32::MAX,
+                            place,
+                            screen: *screen,
+                            shift: [shift[0], shift[1], shift[2], 0.0],
+                            size: [size * wider; 2],
+                            colour: [136.0, 120.0, 128.0, 128.0],
+                            solid_rim: false,
+                            mode: None,
+                        })));
+                    }
                 }
             }
             i += 1;
         }
         self.render.extend(draws);
+    }
+
+    /// The reels' ribbons.
+    fn reel_ribbon(&self) -> RibbonStyle {
+        RibbonStyle {
+            unit: 0.2,
+            turns: [self.reel_f32(0x1000_d428), self.reel_f32(0x1000_d488)],
+            screen: true,
+            nearer: self.rf().second,
+            ..RibbonStyle::default()
+        }
     }
 
     /// One spark of the sprite pool at `at` moved ±2 in x and z: drifting sideways, rising, falling back, turned
@@ -1693,7 +1745,7 @@ impl Effect {
         {
             let g = self.reels(&mut od);
             let (mut ribbon, count) = (g.ribbon, g.ribbon_left);
-            self.draw_ribbon(&mut ribbon, count, at, &h.view, &h.screen);
+            self.draw_ribbon(&mut ribbon, &self.reel_ribbon(), count, at, &h.view, &h.screen);
             self.reels(&mut od).ribbon = ribbon;
         }
         t.overdrive = Some(od);
@@ -1899,7 +1951,7 @@ impl Effect {
         if variant == 0 {
             let th = &self.reels(&mut od).throws[n];
             let (mut ribbon, count) = (th.ribbon, th.ribbon_left);
-            self.draw_ribbon(&mut ribbon, count, ribbon_at, &h.view, &h.screen);
+            self.draw_ribbon(&mut ribbon, &self.reel_ribbon(), count, ribbon_at, &h.view, &h.screen);
             self.reels(&mut od).throws[n].ribbon = ribbon;
         }
         t.overdrive = Some(od);
@@ -2580,7 +2632,8 @@ mod tests {
                 .collect();
             for (n, &(count, at)) in places.iter().enumerate() {
                 e.render.clear();
-                e.draw_ribbon(&mut r, count, at, &view, &screen);
+                let style = e.reel_ribbon();
+                e.draw_ribbon(&mut r, &style, count, at, &view, &screen);
                 let drawn: Vec<_> = e
                     .render
                     .iter()

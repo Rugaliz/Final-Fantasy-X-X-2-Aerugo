@@ -450,6 +450,9 @@ pub enum Job {
     TurningEnd,
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
+    /// Karma's beads as they leave, and one on its way.
+    KarmaBeads,
+    KarmaBead(usize),
     BurstEnd,
     /// 0171's attacker, its balls, its end.
     Breath,
@@ -574,6 +577,11 @@ pub enum Callback {
     ElementPlace {
         handle: u32,
         element: u32,
+    },
+    /// At a point `ahead` along the attacker's element, each frame.
+    ElementAhead {
+        element: u32,
+        ahead: i32,
     },
     /// The part at an element of a body, every frame.
     ElementFollow {
@@ -1399,6 +1407,8 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::BurstMotes(n) => e.burst_motes(t, h, n),
+                Job::KarmaBeads => e.karma_beads(t, h),
+                Job::KarmaBead(n) => e.karma_bead_step(t, h, n),
                 Job::Breath => e.breath_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
                 Job::MeteorBall => e.meteor_ball(t, h),
@@ -1581,6 +1591,13 @@ impl Effect {
                 f.parts[i].offset = [p[0], p[1], p[2], 1.0];
                 f.parts[i].matrix = mul(&m, &rot_z(&IDENTITY, FRAC_PI_2));
                 f.parts[i].each_frame = None;
+            }
+            Callback::ElementAhead { element, ahead } => {
+                let local = [ahead as f32, 0.0, 0.0, 1.0];
+                let Some(p) = element_point(api, f.targets.attacker_handle, element, local) else {
+                    return no_element(self.magic);
+                };
+                f.parts[i].offset = p;
             }
             Callback::ElementFollow { handle, element } => {
                 let Some(p) = api.element_place(handle, element) else { return no_element(self.magic) };

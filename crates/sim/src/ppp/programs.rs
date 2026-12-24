@@ -2030,7 +2030,7 @@ fn ke_shp_dtt(r: &mut Run, o: u32, key: u32, rf: u32) {
         size: std::array::from_fn(|i| r.m.f32(key + 0x10 + 4 * i as u32) * r.part_scale[i]),
         colour,
         solid_rim: flags & 1 != 0,
-        mode: r.m.u8(key + 0x18),
+        mode: Some(r.m.u8(key + 0x18)),
     };
     r.render.push(super::RenderCall::ShapeDistort(Box::new(draw)));
 }
