@@ -332,6 +332,17 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = v;
         outside_battle("special_camera_pause");
     }
+    /// 0xe50 (7bd860): a handle's side moves to its next place in time: the frames speeding up, steady and slowing
+    /// down, and the lead.
+    fn camera_move_time(&mut self, handle: u32, side: u32, by_angles: u8, profile: [i16; 4]) {
+        let _ = (handle, side, by_angles, profile);
+        outside_battle("camera_move_time");
+    }
+    /// 0xe54 (9db170): the number of the event the battle is fought in.
+    fn battle_event(&self) -> Option<u16> {
+        outside_battle("battle_event");
+        None
+    }
     /// cam_set_vec (7bf940): a handle's side fixed at a point.
     fn camera_set_vec(&mut self, handle: u32, side: u32, v: [f32; 4]) {
         outside_battle("camera_set_vec");

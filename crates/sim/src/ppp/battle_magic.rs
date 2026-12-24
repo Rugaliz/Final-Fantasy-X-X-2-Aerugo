@@ -432,6 +432,9 @@ pub enum Job {
     /// 0180's bolt; 0200's parts, motions and way back.
     Bolt,
     LeapEnd,
+    /// 0174's and 0475's parts, motions and ends ([`super::foe_waves`]).
+    SweepEnd,
+    VastEnd,
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
@@ -493,6 +496,9 @@ pub enum Callback {
     /// 0338's drops on the ground at this height (a float's bits), and 0377's smoke.
     GroundMark(u32),
     Smoke,
+    /// 0174's breath and what it stirs, with the attacker's head.
+    Breath,
+    BreathStir,
     /// Hellfire's ([`super::hellfire`]).
     Hellfire(super::hellfire::HellfireCall),
     /// Ifrit's summoning: the circle's first part; a shard of the block (0) or of the ground (1).
@@ -1327,6 +1333,14 @@ impl Effect {
                 Job::ChargeBubbles => e.charge_bubbles(t, h),
                 Job::Cloud(k) => e.cloud_step(t, h, k),
                 Job::Bolt => e.bolt_step(t, h),
+                Job::SweepEnd => {
+                    e.sweep_end(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::VastEnd => {
+                    e.vast_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::LeapEnd => {
                     e.leap_end(t, h, task);
                     TaskEnd::Keep
@@ -1475,6 +1489,8 @@ impl Effect {
                 let Some(m) = element_frame(api, weapon, 0) else { return no_element(self.magic) };
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
+            Callback::Breath => self.breath_place(f, h, i),
+            Callback::BreathStir => self.stir_place(f, h, i),
             Callback::PadShake(n) => {
                 let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, n);
                 api.vibration(7, 0, super::sdk::vibration_bytes(&self.space, table, 0));

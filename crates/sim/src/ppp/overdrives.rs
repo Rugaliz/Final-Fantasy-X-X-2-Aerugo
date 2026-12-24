@@ -128,7 +128,10 @@ pub enum Overdrive {
     /// 0338 and 0377 ([`super::foe_spells`]).
     Spatter,
     Smoke,
-    /// 0177, 0180 and 0474 (there too), 0200 ([`super::lunge`]).
+    /// 0174, 0299 and 0475 ([`super::foe_waves`]); 0177, 0180 and 0474 (0338's file), 0200 ([`super::lunge`]).
+    Sweep,
+    Wave,
+    Vast,
     Reach,
     Bolt,
     Loom,
@@ -1369,6 +1372,18 @@ pub fn layout(
             Overdrive::Loom,
             Layout { oef2: 0x10006cb0, table: 0x100060c0, work: 0x1009f910, work_size: 0x4_0000 },
         ),
+        174 => plain(
+            Overdrive::Sweep,
+            Layout { oef2: 0x10006f10, table: 0x10006090, work: 0x10084750, work_size: 0x4_0000 },
+        ),
+        299 => plain(
+            Overdrive::Wave,
+            Layout { oef2: 0x10006ee0, table: 0x100060a0, work: 0x10098570, work_size: 0x4_0000 },
+        ),
+        475 => plain(
+            Overdrive::Vast,
+            Layout { oef2: 0x10006df0, table: 0x10006080, work: 0x10051f90, work_size: 0x4_0000 },
+        ),
         338 => plain(
             Overdrive::Spatter,
             Layout { oef2: 0x1000_5ed0, table: 0x1000_5080, work: 0x1009_49e0, work_size: 0x4_0000 },
@@ -1571,6 +1586,9 @@ pub struct OverdriveState {
     pub sprites: Option<super::timeline::SpritePool>,
     /// 0377's clouds.
     pub clouds: Vec<super::foe_spells::Cloud>,
+    /// 0174's targets; where 0475's camera has stepped back to.
+    pub reached: Vec<super::foe_waves::Reached>,
+    pub stepped_eye: Option<[f32; 3]>,
     /// 0180's bolt.
     pub bolt: Option<Box<super::foe_spells::Bolt>>,
     /// Banishing Blade's blades.
@@ -2021,6 +2039,8 @@ impl OverdriveState {
             end_asked: false,
             clouds: Vec::new(),
             bolt: None,
+            reached: Vec::new(),
+            stepped_eye: None,
             window: 0,
             counter: 0,
             paused: false,
@@ -2241,6 +2261,9 @@ impl Effect {
             Overdrive::Bolt => Some(Effect::bolt_set_up as _),
             Overdrive::Leap => Some(Effect::leap_set_up as _),
             Overdrive::Loom => Some(Effect::loom_set_up as _),
+            Overdrive::Sweep => Some(Effect::sweep_set_up as _),
+            Overdrive::Wave => Some(Effect::wave_set_up as _),
+            Overdrive::Vast => Some(Effect::vast_set_up as _),
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
@@ -2540,6 +2563,9 @@ impl Effect {
             | Overdrive::Bolt
             | Overdrive::Leap
             | Overdrive::Loom
+            | Overdrive::Sweep
+            | Overdrive::Wave
+            | Overdrive::Vast
             | Overdrive::Spatter
             | Overdrive::Smoke
             | Overdrive::StoneBreath
