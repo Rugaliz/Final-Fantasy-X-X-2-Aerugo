@@ -453,6 +453,10 @@ pub trait EffectApi: std::fmt::Debug {
     fn sound_fade(&mut self, sound: EffectSound, frames: i32) {
         outside_battle("sound_fade");
     }
+    /// The screen's fade channel (82cdc0): in from or out to black, or white, over `frames`.
+    fn screen_fade(&mut self, frames: i16, fade_in: bool, white: bool) {
+        outside_battle("screen_fade");
+    }
     /// 8863f0 / 886b40: the music that plays faded to nothing over `frames`.
     fn music_fade(&mut self, frames: i32) {
         outside_battle("music_fade");

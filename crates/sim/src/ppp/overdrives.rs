@@ -40,6 +40,8 @@ pub enum Overdrive {
     /// 0480 (Baaj Temple, after bjyt04_01's battle): five parts before actor 0, the scene's lights turned and
     /// dimmed (their ramps, put back at the end).
     TempleLights,
+    /// The defeat Sin itself brings (magic_0671): one picture before the camera until the game over lets it go.
+    SinsVictory,
     /// 0318 (the salvage ship, after the battle with return mode 0x10504): no timeline; two parts at the actor,
     /// its motion sequence (the character engine's) and a sound sequence following it; at frame 0x98 of the
     /// first part its body fades out.
@@ -218,6 +220,9 @@ pub enum Handler {
     /// and every light's colour faded out (10004530).
     LightPart,
     LightsOut,
+    /// 0671: the picture shown; it stays until the end is asked for.
+    DefeatShow,
+    DefeatHold,
     /// 0672: the shell on (10001860), parts every 5–10 frames with program 1 (100018e0) or 0 (10001a30), the
     /// white flash (10001c30), the hue shift (10001cf0).
     ShellOn,
@@ -249,7 +254,7 @@ pub enum Final {
 impl Overdrive {
     /// An event effect on no one's body: no attacker, no targets.
     pub(super) fn alone(self) -> bool {
-        self == Overdrive::DoorBlast
+        matches!(self, Overdrive::DoorBlast | Overdrive::SinsVictory)
     }
 
     /// The handler at `addr` of the file.
@@ -384,6 +389,8 @@ impl Overdrive {
             (Overdrive::DoorBlast, 0x1000_3c00) => HidePart,
             (Overdrive::TempleLights, 0x1000_43e0) => LightPart,
             (Overdrive::TempleLights, 0x1000_4530) => LightsOut,
+            (Overdrive::SinsVictory, 0x1000_1480) => DefeatShow,
+            (Overdrive::SinsVictory, 0x1000_14e0) => DefeatHold,
             (Overdrive::HueFade, 0x1000_1860) => ShellOn,
             (Overdrive::HueFade, 0x1000_18e0) => SpawnPart1,
             (Overdrive::HueFade, 0x1000_1a30) => SpawnPart0,
@@ -769,6 +776,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_6d80, table: 0x1000_61b0, work: 0x1008_62f0, work_size: 0x4_0000 },
+        ),
+        671 => (
+            OverdriveLayout { kind: Overdrive::SinsVictory, script: 0x1000_6338, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6b00, table: 0x1000_6068, work: 0x1004_cac0, work_size: 0x4_0000 },
         ),
         480 => (
             OverdriveLayout {
@@ -1481,6 +1504,9 @@ pub struct Fade {
     pub blend: u16,
 }
 
+/// 0671's picture's size (1000_51c0, and at the shown camera's distance · 1024).
+const DEFEAT_SCALE: f32 = 0.003;
+
 /// An overdrive driver's state beside the toolkit's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverdriveState {
@@ -1496,6 +1522,8 @@ pub struct OverdriveState {
     /// The after-image's handle (+0x152c), the end (+0x1530).
     pub after_image: u32,
     pub ended: bool,
+    /// The file's own end was asked for (its table's +0x20: 0671's 10001330).
+    pub end_asked: bool,
     /// The window: its state, the frame count, the pause set (Dragon Fang: 1027d094, 100d3aa0, 100d3ae8),
     /// whether the technique's limit was reached (1027d0a0).
     pub window: u8,
@@ -1954,6 +1982,7 @@ impl OverdriveState {
             facing: 0.0,
             after_image: u32::MAX,
             ended: false,
+            end_asked: false,
             window: 0,
             counter: 0,
             paused: false,
@@ -2313,6 +2342,15 @@ impl Effect {
             t.overdrive = Some(od);
             return;
         }
+        if od.layout.kind == Overdrive::SinsVictory {
+            // 10001520: the timeline alone (its parts' task is the picture's, 100014e0 takes it off).
+            od.ended = false;
+            od.motions.done = true;
+            od.script = Script { pc: od.layout.script, ..Script::default() };
+            t.frame.tasks.add(0, Job::EventTimeline);
+            t.overdrive = Some(od);
+            return;
+        }
         if od.layout.kind == Overdrive::DoorBlast {
             self.door_blast_set_up(t, &mut od);
             t.overdrive = Some(od);
@@ -2419,6 +2457,7 @@ impl Effect {
             Overdrive::FlintSparks
             | Overdrive::DoorBlast
             | Overdrive::TempleLights
+            | Overdrive::SinsVictory
             | Overdrive::HueFade
             | Overdrive::SinsPull
             | Overdrive::Reels
@@ -3783,6 +3822,27 @@ impl Effect {
                     l.colours[2].set([0.0; 4], 5);
                 }
             }
+            Handler::DefeatShow => {
+                // 10001480: the screen in from white at once; the part (record 0) 5 before the camera (10001390).
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.screen_fade(1, true, true);
+                }
+                let mut p = self.start_sdk_part(h, 0, DEFEAT_SCALE, 0, None);
+                p.each_frame = Some(Callback::CameraFrontOf(DEFEAT_SCALE.to_bits()));
+                p.mode = 2;
+                t.frame.parts.push(p);
+                let k = t.frame.parts.len() - 1;
+                t.frame.list_part(k);
+            }
+            Handler::DefeatHold => {
+                // 100014e0: once the end is asked for (10001330) the parts go and the timeline goes on.
+                if od.end_asked {
+                    for i in 0..t.frame.parts.len() {
+                        self.free_sdk_part(&mut t.frame, h, i);
+                    }
+                    od.script.state = ScriptState::Running;
+                }
+            }
             Handler::LightsOut => {
                 if let Some(l) = od.lights.as_mut() {
                     l.turns[1].set([0.0, f32::from_bits(0xc019_07cd), 0.0, 0.0], 1);
@@ -4716,6 +4776,7 @@ impl Effect {
                 p.offset = [at[0], at[1], at[2], 1.0];
                 p.each_frame = None;
             }
+            Callback::CameraFrontOf(unit) => Self::camera_front(f, h, i, f32::from_bits(unit)),
             Callback::CameraFrontFade | Callback::CameraFrontFadeOut => {
                 Self::camera_front(f, h, i, 0.001);
                 let fade_in = c == Callback::CameraFrontFade;
@@ -7006,5 +7067,26 @@ fn log_once(magic: u32, msg: &'static str) {
     if !seen.contains(&(magic, msg)) {
         seen.push((magic, msg));
         log::error!("{msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The defeat Sin brings (0671): its file loads with every program, and its timeline shows and holds the picture.
+    #[test]
+    fn sins_victory_shows_and_holds_its_picture() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let file = vfs.read("FFX/magic_0671.dll").unwrap();
+        let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
+        let e = Effect::load(671, &dll).expect("effect 0671 loads");
+        assert!(e.missing.is_empty(), "programs missing: {:?}", e.missing);
+        for (at, handler) in [(0x1000_633c, Handler::DefeatShow), (0x1000_6348, Handler::DefeatHold)] {
+            assert!(Overdrive::SinsVictory.handler(e.space.u32(at)).is_some_and(|h| h == handler));
+        }
+        assert_eq!(e.space.f32(0x1000_51c0), DEFEAT_SCALE);
     }
 }

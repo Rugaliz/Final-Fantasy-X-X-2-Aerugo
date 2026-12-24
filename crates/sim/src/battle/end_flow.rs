@@ -453,11 +453,11 @@ fn fade(b: &mut Battle) {
         // op_ovl_effect_forced_free(c94e): 0x29f asks the program's own end (its vtable +0x20, the driver's);
         // the others let the ET go (7fe6c0(−1)) and free the program, which ends it (6, MsEventEffectProcess).
         if b.globals.end_voice == 0x29f {
-            log::error!("GAP: battle op_ovl_effect_forced_free(0x29f): the program's own end (vtable +0x20)");
+            b.program_calls.push(super::effects::ProgramCall::OwnEnd);
         } else {
             b.program_calls.push(super::effects::ProgramCall::EndLists);
+            b.globals.event_effect_state = 6;
         }
-        b.globals.event_effect_state = 6;
         b.globals.end_state = phase::EVENT_FREE;
         return;
     }

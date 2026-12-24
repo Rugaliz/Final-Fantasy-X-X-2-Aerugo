@@ -25,6 +25,8 @@ pub enum ProgramCall {
     StartEvent(u32),
     /// The running effect's ET lists ended (op_ovl_effect_forced_free at a game over).
     EndLists,
+    /// The event effect's own end asked for (the same for magic 0x29f).
+    OwnEnd,
 }
 
 /// The effect loader's key for the event effect's file.

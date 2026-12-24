@@ -1195,6 +1195,14 @@ impl Effect {
         }
     }
 
+    /// The file's own end asked for (op_ovl_effect_forced_free for magic 0x29f: its table's +0x20).
+    pub fn ask_own_end(&mut self) {
+        match self.toolkit.as_mut().and_then(|t| t.overdrive.as_mut()) {
+            Some(od) => od.end_asked = true,
+            None => log::error!("effect {}: its own end is asked for, and it has none", self.magic),
+        }
+    }
+
     /// Its instance's lists ended, with its first bound object's effect done.
     pub fn et_end_lists(&mut self, h: &mut Host) {
         if let Some(machine) = h.et.as_deref_mut() {

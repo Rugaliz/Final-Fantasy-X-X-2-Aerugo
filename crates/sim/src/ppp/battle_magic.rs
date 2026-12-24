@@ -539,6 +539,8 @@ pub enum Callback {
     /// Blitz Ace's 10002d00: the part before the camera as 0673's, a tenth its size; in over its first 8
     /// frames, out by its value over 6 after frame 0x1b.
     CameraFrontFade,
+    /// 0673's place before the camera at another size (a float's bits), nothing more.
+    CameraFrontOf(u32),
     /// Blitz Ace under water's 10006da0: the same with no fade-in.
     CameraFrontFadeOut,
     /// The reels' 10005b70, every frame: the part's value down by one, its colour that many of `n`ths; at 0 the
@@ -1472,6 +1474,7 @@ impl Effect {
             | Callback::LiftFade
             | Callback::CameraFront
             | Callback::CameraFrontFade
+            | Callback::CameraFrontOf(_)
             | Callback::CameraFrontFadeOut
             | Callback::WeaponPlace
             | Callback::FadeOut(_)

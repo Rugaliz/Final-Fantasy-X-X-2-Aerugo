@@ -444,6 +444,9 @@ impl EffectApi for BattleEngine<'_> {
             self.ask_sound(SoundCall::Fade { sound: sound.sequence, frames, volume: 0 });
         }
     }
+    fn screen_fade(&mut self, frames: i16, fade_in: bool, white: bool) {
+        self.st.globals.screen.fade(frames, fade_in, white);
+    }
     fn music_fade(&mut self, frames: i32) {
         self.ask_sound(SoundCall::MusicVolume { volume: 0, frames });
     }
@@ -1703,6 +1706,11 @@ pub fn programs(e: &mut BattleEngine, phase: Phase) {
                 with_engine(e, &mut p, |p, h| p.stop(h));
                 // (The magic file's stop gives the map its colours back.)
                 e.st.map_colour = None;
+            }
+            crate::battle::effects::ProgramCall::OwnEnd => {
+                if let Some(p) = e.b.event_program.as_mut() {
+                    p.ask_own_end();
+                }
             }
             crate::battle::effects::ProgramCall::EndLists => {
                 if let Some(mut p) = e.b.event_program.take_if(|p| p.et_running()) {

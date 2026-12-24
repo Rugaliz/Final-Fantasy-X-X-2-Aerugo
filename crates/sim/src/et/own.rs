@@ -20,6 +20,7 @@ pub fn run(
 ) -> Option<u32> {
     match word as u8 {
         7 => specular_slot(machine, m, ctx, pc, word, api, hooks),
+        0xb => break_0582(pc, word, api),
         k => {
             log::error!(
                 "GAP: ET opcode {k:#x} of the instance's own table (header +0x50 → +0x7c) is not ported"
@@ -27,6 +28,30 @@ pub fn run(
             None
         }
     }
+}
+
+/// opu2_0582 (a70910): the last foe's body broken into pieces: 0 / 6 the lists of the glints and dots made, 4 the pieces
+/// made of the body, 2 a glint joins its list, 1 / 5 / 7 the glints, the pieces and the dots drawn, 8 the screen out to
+/// white. None of them waits: the script goes on, but what the others show is not ported (said once for each).
+fn break_0582(pc: u32, word: u16, api: &mut Option<&mut (dyn EffectApi + '_)>) -> Option<u32> {
+    static SAID: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let mode = word >> 12;
+    let len = match mode {
+        0 | 1 | 2 | 5 | 6 => 4,
+        4 => 2,
+        7 => 6,
+        8 => {
+            if let Some(a) = api.as_deref_mut() {
+                a.screen_fade(1, false, true);
+            }
+            return Some(pc + 2);
+        }
+        _ => return Some(pc),
+    };
+    if SAID.fetch_or(1 << mode, std::sync::atomic::Ordering::Relaxed) >> mode & 1 == 0 {
+        log::error!("GAP: ET own opcode b {mode} (opu2_0582, a70910): the breaking body is not drawn");
+    }
+    Some(pc + len)
 }
 
 /// The magics whose lit slot is as bright as the object's red says (c88c6c.., with 0x26e–0x27d and 0x245).

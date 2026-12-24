@@ -1249,7 +1249,10 @@ fn finish(
 /// has one.
 fn next_of_turn(b: &mut Battle, slot: u8) -> bool {
     let at = usize::from(b.records.get(usize::from(slot)).u8_at(r::COMMAND_INDEX));
-    let Some(entry) = b.commands.cue.get_mut(at).filter(|c| c[command::SLOT] == slot) else { return false };
+    b.commands.cue.get_mut(at).filter(|c| c[command::SLOT] == slot).is_some_and(next_command)
+}
+
+fn next_command(entry: &mut CommandRecord) -> bool {
     entry[command::INDEX] = entry[command::INDEX].wrapping_add(1);
     let more = entry[command::INDEX] < entry[command::SET];
     if more {
@@ -1957,4 +1960,24 @@ pub fn battle_event(b: &mut Battle, n: i32) -> bool {
     b.globals.event_late = n >= 8;
     b.pending_events.push((space, n as usize, true));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_of_three_commands_plays_three() {
+        let mut entry: CommandRecord = [0; COMMAND_SIZE];
+        entry[command::SET] = 3;
+        entry[command::STATE] = 1;
+        assert!(next_command(&mut entry));
+        assert_eq!((entry[command::INDEX], entry[command::STATE]), (1, 0));
+        assert!(next_command(&mut entry));
+        assert!(!next_command(&mut entry));
+        // One command, as most turns have.
+        let mut entry: CommandRecord = [0; COMMAND_SIZE];
+        entry[command::SET] = 1;
+        assert!(!next_command(&mut entry));
+    }
 }
