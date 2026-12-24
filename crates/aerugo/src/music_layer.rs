@@ -210,6 +210,8 @@ impl MusicLayer {
                         r.hold = false;
                     }
                 }
+                // 706a80 / 706a40 (natives 01e7 / 017c) → 7096f0: played; the volume 01e7 hands on is not read.
+                0x1b | 0x21 => self.play(vfs, audio, event, m),
                 0x1c => self.fade_out(audio, event, m, a),
                 // 707ff0: the frames halved, rounded up.
                 0x22 => self.volume_over(audio, event, m, (a as f32 * 0.5).ceil() as i32, b),
@@ -229,6 +231,8 @@ impl MusicLayer {
                 0x2c => (0..MUSICS as u32).for_each(|m| self.stop(audio, m)),
                 // 7069f0 → 708810 (67a030): every music let go, each as by 0x25.
                 0x2d => (0..MUSICS as u32).for_each(|m| self.free(audio, m)),
+                // (Nothing: 706ac0, 706c10, 706c00, 706ab0, 706aa0, 706a60.)
+                0x18 | 0x1d | 0x1e | 0x1f | 0x20 | 0x24 => {}
                 0x13..=0x2f => {
                     if !self.gaps.contains(&c.id) {
                         self.gaps.push(c.id);
