@@ -2,7 +2,7 @@
 //!
 //! Decompile: work/decomp/magic0273.
 
-use super::ego::{Class, Ctx, add4, node, sub4};
+use super::ego::{Class, Ctx, node};
 use super::ego_foes::{APART, ground_seen};
 use super::ego_walk::*;
 
@@ -257,24 +257,6 @@ fn begins(c: &mut Ctx, d: u32) {
     c.node_init(ANGLES, Class::IVec, root);
     c.facing_angles(SPINNER, ANGLES + node::VALUE);
     ground_seen(c, d + GROUND, MIDDLE, ANGLES, SEEN);
-}
-
-/// 100071c0: the middle of the targets the command chose (0xab0), about the parts' place.
-fn middle_of_targets(c: &Ctx) -> [f32; 4] {
-    let f = c.eg.layout.file;
-    let about = c.vec(f.parts_place + node::VALUE);
-    let Some(api) = c.h.api.as_deref() else { return about };
-    let (mut sum, mut chosen) = ([0.0; 4], 0);
-    for k in 0..c.u32(f.target_count) {
-        let slot = c.u8(f.targets + k);
-        if api.chosen(slot) {
-            sum = add4(sub4(api.home_place(slot), about), sum);
-            chosen += 1;
-        }
-    }
-    let part = 1.0 / chosen as f32;
-    let at: [f32; 4] = std::array::from_fn(|k| about[k] + part * sum[k]);
-    [at[0], at[1], at[2], 1.0]
 }
 
 /// The party thrown up; the screen shakes.

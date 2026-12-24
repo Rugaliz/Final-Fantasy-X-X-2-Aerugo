@@ -1370,6 +1370,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("formation_special");
         Default::default()
     }
+    /// 0xae8 (784ff0): the character's ply_rom record says it is an aeon (+0x10 bit 2).
+    fn aeon(&self, slot: u8) -> bool {
+        let _ = slot;
+        outside_battle("aeon");
+        Default::default()
+    }
     /// 787c10: the record's +0xdda (a target the command chose).
     fn chosen(&self, slot: u8) -> bool {
         outside_battle("chosen");

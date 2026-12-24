@@ -199,16 +199,7 @@ fn flight_begins(c: &mut Ctx, target: u32) {
     c.set_u32(FLIES + TARGET, target);
     let actor = c.u16(target + FLAGS) & 1 != 0;
     let (slot, handle) = (c.u32(target + SLOT) as u8, c.u32(target + HANDLE));
-    if let Some(api) = c.h.api.as_deref_mut() {
-        if actor {
-            api.chr_set_motion(handle, 0x10);
-        } else {
-            api.effect_motion(slot, 0x10);
-        }
-    }
-    let flags = c.u16(target + FLAGS) | 0x120 | if actor { 0x200 } else { 0 };
-    c.set_u16(target + FLAGS, flags);
-    c.set_u32(target + MOTION, 0x10);
+    motion_then(c, target, 0x10, 0x10);
     for k in 0..c.u32(CHARACTERS + 0x4dc) {
         c.draw_apart(CHARACTERS + 0x1c + 0x98 * k);
     }

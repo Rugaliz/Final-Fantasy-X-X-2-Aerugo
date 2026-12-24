@@ -48,6 +48,7 @@ pub mod karma;
 mod kilika;
 pub mod lancet;
 pub mod lunge;
+mod meteor;
 pub mod meteor_strike;
 pub mod monster_moves;
 mod one_part;

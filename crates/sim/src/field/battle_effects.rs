@@ -1143,6 +1143,11 @@ impl EffectApi for BattleEngine<'_> {
         }
         best.0
     }
+    fn aeon(&self, slot: u8) -> bool {
+        let record =
+            self.b.tables.as_ref().and_then(|t| crate::battle::kernel_record(&t.ply_rom, u32::from(slot)));
+        record.is_some_and(|k| k.bytes.get(0x10).is_some_and(|f| f & 4 != 0))
+    }
     fn chosen(&self, slot: u8) -> bool {
         let s = usize::from(slot);
         s < r::FULL_SLOTS && self.b.records.get(s).u8_at(0xdda) != 0

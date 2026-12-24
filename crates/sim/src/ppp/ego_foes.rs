@@ -250,6 +250,7 @@ mod over {
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
         153 => Some((super::pain::TASK, super::pain::JOB)),
+        203 => Some((super::meteor::TASK, super::meteor::JOB)),
         201 => Some((super::heave::TASK, super::heave::JOB)),
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
@@ -265,6 +266,9 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
 /// The files' jobs; false: `job` is none of them.
 pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match (c.eg.layout.magic, job) {
+        (203, super::meteor::JOB) => super::meteor::job(c, task, d),
+        (203, super::meteor::CASTS_JOB) => super::meteor::job_casts(c, task, d),
+        (203, super::meteor::FALLS_JOB) => super::meteor::job_falls(c, task, d),
         (201, super::heave::JOB) => super::heave::job(c, task, d),
         (201, super::heave::FLIES_JOB) => super::heave::job_flies(c, task, d),
         (273, super::double_reaper::JOB) => super::double_reaper::job(c, task, d),
@@ -291,6 +295,9 @@ pub fn characters_draw(c: &mut Ctx, w: &mut W) {
     if !c.children_first(w) {
         return;
     }
+    // (0203's has a character of its own before the list.)
+    let own = (c.eg.layout.magic == 203).then(|| c.u32(n + 0x1c));
+    let n = if own.is_some() { n + 4 } else { n };
     let situation = c.u8(n + 0x20);
     if let Some(m) = c.h.et.as_deref_mut() {
         m.characters_apart(true);
@@ -298,7 +305,11 @@ pub fn characters_draw(c: &mut Ctx, w: &mut W) {
     c.e.render.push(super::RenderCall::Situation(situation));
     if c.u8(n + 0x24) & 1 != 0 {
         let characters = c.u32(n + 0x1c);
-        c.unlink(n);
+        c.unlink(w.node);
+        if let Some(own) = own {
+            c.unlink(own);
+            c.chr_end(own);
+        }
         for k in 0..c.u32(characters + 0x4dc) {
             let chr = characters + 0x1c + 0x98 * k;
             c.unlink(chr);
@@ -1342,7 +1353,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 201, 202, 207, 272, 273, 330] {
+        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

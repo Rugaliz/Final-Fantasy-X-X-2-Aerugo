@@ -948,6 +948,7 @@ impl Ctx<'_, '_, '_> {
             Class::Chr => self.chr_run(w),
             Class::ChrDraw => super::ego_foes::characters_draw(self, w),
             Class::NdPart => self.part_run(w),
+            Class::NdPartL if self.eg.layout.magic == 203 => self.lit_part_run(w),
             Class::Se => self.se_run(w),
             Class::BgAmb => self.ambient_run(w),
             Class::BgVal => self.colour_run(w),
@@ -1932,7 +1933,13 @@ impl Ctx<'_, '_, '_> {
             }
             self.set_u16(n + 0xe4, left.wrapping_sub(1) as u16);
         }
-        let place = self.u32(n + 0x4c);
+        self.part_step(n, 0);
+    }
+
+    /// The rest of a part's run: `by` 0x10 for an EgoNdPartL, whose fields past its value lie that much further on.
+    fn part_step(&mut self, n: u32, by: u32) {
+        let paused = *self.h.paused;
+        let place = self.u32(n + by + 0x4c);
         let v = self.vec(n + node::VALUE);
         let mut frame = self.mat(place + mat::WORLD);
         for r in 0..3 {
@@ -1941,6 +1948,7 @@ impl Ctx<'_, '_, '_> {
         }
         let k = self.f32(place + mat::SCALE + 0xc);
         let s = mul4([v[0] * k, v[1] * k, v[2] * k, v[3]], self.vec(place + mat::SCALE));
+        let n = n + by;
         self.set_vec(n + 0xc0, [s[0], s[1], s[2], 1.0]);
         self.e.frame = frame;
         self.e.camera = mul(&self.e.world, &frame);
@@ -1949,13 +1957,67 @@ impl Ctx<'_, '_, '_> {
         let done = self.part_with(&mut part, true, |r, part| part.update(r, 0x30));
         part_store(&mut self.e.space, n + 0x60, &part);
         if done {
-            self.part_free(n);
+            let mut part = part_load(&self.e.space, n + 0x60);
+            self.part_with(&mut part, false, |r, part| part.free(r));
+            part_store(&mut self.e.space, n + 0x60, &part);
+            self.unlink(n - by);
             let f = self.u32(n + 0xe8) | 4;
             self.set_u32(n + 0xe8, f);
         }
         if !paused && self.u32(n + 0xe0) != 0 {
             self.gap("0x280 (716710): a part's per-object functions");
         }
+    }
+
+    /// EgoNdPartL's construction (100041b0 in 0203): a part lit by the colour ramp `light`, its own colours 1.
+    pub fn lit_part_init(&mut self, n: u32, parent: u32, place: u32, group: u32, index: u32, light: u32) {
+        let env = self.eg.layout.file.env;
+        self.node_init(n, Class::NdPartL, parent);
+        self.set_u32(n + 0x5c, place);
+        self.set_u32(n + 0x60, env);
+        self.set_u32(n + 0xf8, 0);
+        self.set_u32(n + 0xfc, 0);
+        let records = self.u32(group + 0x10);
+        let record = self.u32(records + 4 * index);
+        let mut part = Part::default();
+        self.part_with(&mut part, true, |r, part| *part = Part::start(r, 0x1000, record));
+        part_store(&mut self.e.space, n + 0x70, &part);
+        let v = self.vec(group + (index + 2) * 0x10);
+        self.set_vec(n + node::VALUE, v);
+        self.set_u32(n + 0x104, 0);
+        self.set_u32(n + 0xf0, 0);
+        self.set_u32(n + 0x108, light);
+        self.set_vec(n + 0x4c, [4096.0; 4]);
+    }
+
+    /// EgoNdPartL's run (100042a0 in 0203): its colours the ramp's times its own, then as any part.
+    fn lit_part_run(&mut self, w: &mut W) {
+        let n = w.node;
+        if !self.children_first(w) || self.u32(n + 0xf8) & 2 != 0 {
+            return;
+        }
+        let paused = *self.h.paused;
+        let delay = self.u32(n + 0xfc);
+        if delay as i32 >= 1 {
+            if !paused {
+                self.set_u32(n + 0xfc, delay.wrapping_sub(1));
+            }
+            return;
+        }
+        let flags = self.u32(n + 0xf8);
+        if !paused && flags & 1 != 0 {
+            let left = self.u16(n + 0xf4);
+            if left == 0 {
+                self.set_u32(n + 0xf8, flags & !1);
+            }
+            self.set_u16(n + 0xf4, left.wrapping_sub(1));
+        }
+        let light = self.u32(n + 0x108);
+        for k in 0..4 {
+            let v = self.f32(light + 0x1c + 4 * k) * self.f32(n + 0x4c + 4 * k);
+            self.set_u16(n + 0xe0 + 2 * k, v as i32 as u16);
+        }
+        self.part_step(n, 0x10);
     }
 
     /// EgoNdPart's free (10003a30): the part freed and the node out of the tree.

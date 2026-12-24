@@ -5,8 +5,9 @@
 //! - pppKeThTp: a target point, at its object's place, with the next target of its chain.
 //! - pppKeThSft: rates that shift a thread emitter's values every frame.
 //! - pppKeTh: the emitter: its values, its threads, their step and their draw.
+//! - pppKeThHitBorn: an object where a thread has reached its end.
 
-use super::{at, key_target, vec4, works, works3};
+use super::{at, child, key_target, vec4, works, works3};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul, normalize, rot_x, rot_y, rot_z};
 use crate::ppp::{
     Program, RenderCall, Run, SCRATCH_VECTOR, ThreadList, ThreadPoint, ThreadStyle, ThreadsDraw,
@@ -733,6 +734,46 @@ fn shift_init(r: &mut Run, o: u32, rf: u32) {
     super::set(r, at(o, wa), &[0; 12]);
 }
 
+/// PppKeThHitBorn (759d80): each frame an object of slot key +4 for every thread of the emitter (the first work) that has reached
+/// its end, there (work key +8); without its switch (key byte +0xc, kept in the second work) only where the end is not the
+/// target, and never in magic 0xcb (Meteor).
+fn hit_born(r: &mut Run, o: u32, key: u32, rf: u32) {
+    const EVERY: u8 = 2;
+    let (wa, wb) = works(r, rf);
+    let kept = at(o, wb);
+    if r.m.u32(o + 0xc) == r.m.u32(key) {
+        let flags = r.m.u8(kept) & !EVERY | if r.m.u8(key + 0xc) != 0 { EVERY } else { 0 };
+        r.m.set_u8(kept, flags);
+    }
+    let slot = r.m.u32(key + 4);
+    if r.paused || slot == u32::MAX {
+        return;
+    }
+    let every = r.m.u8(kept) & EVERY != 0;
+    let mut t = r.m.u32(at(o, wa) + emitter::THREADS);
+    while t != 0 {
+        let flags = u32::from(r.m.u16(t + thread::FLAGS));
+        if flags & flag::REACHED_END != 0 && (every || flags & flag::ARRIVED == 0) {
+            if !every && r.magic == 0xcb {
+                return;
+            }
+            let child = child(r, o, slot);
+            if child == 0 {
+                return;
+            }
+            let end = u32::from(r.m.u8(t + thread::LAST));
+            let place = vec4(r, t + thread::POINTS + end * point::SIZE);
+            copy_xyz(r, at(child, r.m.u32(key + 8)), place);
+        }
+        t = r.m.u32(t + thread::NEXT);
+    }
+}
+
+fn hit_born_init(r: &mut Run, o: u32, rf: u32) {
+    let (_, wb) = works(r, rf);
+    r.m.set_u8(at(o, wb), 0);
+}
+
 /// PppKeTh: the emitter. On its first key it takes its targets (work key +8 of the first object of slot key
 /// +4), its pool (the second work) and its flags, and sends out its first thread from the object's place along
 /// the third work's vector turned by the object; every key changes its values; every frame its threads step.
@@ -962,6 +1003,9 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(shift_init),
             ..Program::default()
         },
+        "pppKeThHitBorn" => {
+            Program { name, update: Some(hit_born), init: Some(hit_born_init), ..Program::default() }
+        }
         "pppKeTh" => Program {
             name,
             update: Some(emit),

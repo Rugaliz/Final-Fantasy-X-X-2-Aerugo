@@ -1,7 +1,7 @@
 //! What the foes' Ego files have their characters do by themselves (their functions beside the toolkit's classes: the numbers are
 //! 0273's), and the screen's shake.
 
-use super::ego::{Class, Ctx, add4, heading_of, sub4};
+use super::ego::{Class, Ctx, add4, heading_of, node, sub4};
 use super::ego_events::random;
 use super::ego_files::random_unit;
 
@@ -31,6 +31,22 @@ pub fn motion(c: &mut Ctx, chr: u32, n: u32) {
     }
     c.set_u32(chr + MOTION, n);
     let flags = c.u16(chr + FLAGS) | 0x100;
+    c.set_u16(chr + FLAGS, flags);
+}
+
+/// 100073c0 in 0203: a character plays its motion `n`, then `then` over and over.
+pub fn motion_then(c: &mut Ctx, chr: u32, n: u32, then: u32) {
+    let actor = c.u16(chr + FLAGS) & 1 != 0;
+    let (slot, handle) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE));
+    if let Some(api) = c.h.api.as_deref_mut() {
+        if actor {
+            api.chr_set_motion(handle, n);
+        } else {
+            api.effect_motion(slot, n);
+        }
+    }
+    c.set_u32(chr + MOTION, then);
+    let flags = c.u16(chr + FLAGS) | 0x120 | if actor { 0x200 } else { 0 };
     c.set_u16(chr + FLAGS, flags);
 }
 
@@ -98,9 +114,13 @@ pub fn shake_init(c: &mut Ctx, n: u32, parent: u32) {
 
 /// The shake the foes' files start: up and down alone, for `frames`; `goes`: then out of its list.
 pub fn shakes(c: &mut Ctx, n: u32, frames: f32, goes: bool) {
-    for (at, v) in [(0x1c, 0.0), (0x20, 1.0), (0x24, 0.3), (0x28, 9.7), (0x2c, frames)] {
-        c.set_f32(n + at, v);
-    }
+    shakes_by(c, n, [0.0, 1.0, 0.3, 9.7], frames, goes);
+}
+
+/// The same, across by the first of `by` and up to the second more, down by the others.
+pub fn shakes_by(c: &mut Ctx, n: u32, by: [f32; 4], frames: f32, goes: bool) {
+    c.set_vec(n + 0x1c, by);
+    c.set_f32(n + 0x2c, frames);
     let flags = c.u8(n + SHAKE_FLAGS) | if goes { 3 } else { 1 };
     c.set_u8(n + SHAKE_FLAGS, flags);
 }
@@ -131,4 +151,22 @@ pub fn shake_run(c: &mut Ctx, n: u32) {
     if let Some(api) = c.h.api.as_deref_mut() {
         api.screen_offset(by[0].to_bits(), by[1].to_bits());
     }
+}
+
+/// 100071c0: the middle of the targets the command chose (0xab0), about the parts' place.
+pub fn middle_of_targets(c: &Ctx) -> [f32; 4] {
+    let f = c.eg.layout.file;
+    let about = c.vec(f.parts_place + node::VALUE);
+    let Some(api) = c.h.api.as_deref() else { return about };
+    let (mut sum, mut chosen) = ([0.0; 4], 0);
+    for k in 0..c.u32(f.target_count) {
+        let slot = c.u8(f.targets + k);
+        if api.chosen(slot) {
+            sum = add4(sub4(api.home_place(slot), about), sum);
+            chosen += 1;
+        }
+    }
+    let part = 1.0 / chosen as f32;
+    let at: [f32; 4] = std::array::from_fn(|k| about[k] + part * sum[k]);
+    [at[0], at[1], at[2], 1.0]
 }
