@@ -4,12 +4,15 @@
 use super::ego::{Class, Ctx, add4, heading_of, node, sub4};
 use super::ego_events::random;
 use super::ego_files::random_unit;
+use super::relocate;
 
 /// A character's: its slot and body, the motion it was given, its flags.
 pub const SLOT: u32 = 0x50;
 pub const HANDLE: u32 = 0x54;
 pub const MOTION: u32 = 0x60;
 pub const FLAGS: u32 = 0x90;
+/// A part's flags: its colour on its way (1), its end (4).
+const PART_FLAGS: u32 = 0xe8;
 /// A shake's flags: on; out of its list once over.
 const SHAKE_FLAGS: u32 = 0x30;
 
@@ -169,4 +172,53 @@ pub fn middle_of_targets(c: &Ctx) -> [f32; 4] {
     let part = 1.0 / chosen as f32;
     let at: [f32; 4] = std::array::from_fn(|k| about[k] + part * sum[k]);
     [at[0], at[1], at[2], 1.0]
+}
+
+/// 10002630: a character's scale, w its model's size / 1000.
+pub fn scale_of(c: &mut Ctx, chr: u32, n: u32) {
+    let (slot, handle) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE));
+    let (s, size) =
+        c.h.api.as_deref().map_or(([0.0; 3], 0.0), |a| (a.chr_scale(0, slot, true), a.data_scale(handle)));
+    let root = c.eg.layout.file.roots[0];
+    c.vec_init(n, Class::Vec, root, [s[0], s[1], s[2], size * 0.001]);
+}
+
+/// 0x4c8: entry `n` of the file's vibrations on the pads' channel 7.
+pub fn vibration(c: &mut Ctx, n: u32) {
+    let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
+    let bytes = super::sdk::vibration_bytes(&c.e.space, table, n);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.vibration(7, n, bytes);
+    }
+}
+
+/// The scene's colours (an EgoBgVal at `n`) on their way to `to`.
+pub fn colours_to(c: &mut Ctx, n: u32, to: f32) {
+    for k in 0..3 {
+        c.set_f32(n + 0x2c + 4 * k, to);
+    }
+    c.set_vec(n + 0x5c, [to; 4]);
+}
+
+/// 100075d0 in 0512: a part's colour goes in twenty frames from what it is to white with nothing of it left.
+pub fn part_fades(c: &mut Ctx, part: u32) {
+    const FRAMES: u32 = 20;
+    for k in 0..4 {
+        let v = f32::from(c.u16(part + 0xd0 + 2 * k)) / 4096.0;
+        c.set_f32(part + 0x2c + 4 * k, v);
+    }
+    c.set_vec(part + 0x3c, [1.0, 1.0, 1.0, 0.0]);
+    let flags = c.u32(part + PART_FLAGS) | 1;
+    c.set_u32(part + PART_FLAGS, flags);
+    c.set_u32(part + 0xe4, FRAMES << 16 | FRAMES);
+}
+
+/// Whether a part's colour has gone all the way.
+pub fn part_faded(c: &Ctx, part: u32) -> bool {
+    c.u32(part + PART_FLAGS) & 1 == 0
+}
+
+/// Whether a part has come to its end.
+pub fn part_over(c: &Ctx, part: u32) -> bool {
+    c.u32(part + PART_FLAGS) & 4 != 0
 }

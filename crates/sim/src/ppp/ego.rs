@@ -940,6 +940,11 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
+            Class::MovMat if self.eg.layout.magic == 512 => {
+                if self.children_first(w) {
+                    super::razzia::way_run(self, n, w.frame);
+                }
+            }
             Class::OvrMat => {
                 if self.children_first(w) {
                     super::ego_foes::element_driven(self, n, w.frame);

@@ -531,7 +531,7 @@ fn element_at(c: &Ctx, v: &Element) -> ElementAt {
 }
 
 /// The first target stands on the ground: not one of the bodies that float, not in the air (0x858 0).
-fn on_the_ground(c: &Ctx, slot: u8) -> bool {
+pub(super) fn on_the_ground(c: &Ctx, slot: u8) -> bool {
     c.h.api.as_deref().is_some_and(|x| {
         !matches!(x.chr_id(slot), 0x1071 | 0x1081 | 0x1083 | 0x1088 | 0x1089 | 0x108a | 0x108c)
             && x.height_mode(slot) == 0

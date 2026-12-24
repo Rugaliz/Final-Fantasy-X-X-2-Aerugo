@@ -253,6 +253,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         203 => Some((super::meteor::TASK, super::meteor::JOB)),
         201 => Some((super::heave::TASK, super::heave::JOB)),
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
+        512 => Some((super::razzia::TASK, super::razzia::JOB)),
         514 => Some((super::passado::TASK, super::passado::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
         186 => Some((m0186::TASK, m0186::JOB)),
@@ -276,6 +277,13 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (273, super::double_reaper::CUTS_JOB) => super::double_reaper::job_cuts(c, task, d),
         (273, super::double_reaper::LANDS_JOB) => super::double_reaper::job_lands(c, task, d),
         (153, super::pain::JOB) => super::pain::job(c, task, d),
+        (512, super::razzia::JOB) => super::razzia::job(c, task, d),
+        (512, super::razzia::MOVES_JOB) => super::razzia::job_moves(c, task, d),
+        (512, super::razzia::LIGHTS_JOB) => super::razzia::job_lights(c, task, d),
+        (512, super::razzia::TRAILS_JOB) => super::razzia::job_trails(c, task, d),
+        (512, super::razzia::DASHES_JOB) => super::razzia::job_dashes(c, task, d),
+        (512, super::razzia::CUTS_JOB) => super::razzia::job_cuts(c, task, d),
+        (512, super::razzia::HITS_JOB) => super::razzia::job_hits(c, task, d),
         (514, super::passado::JOB) => super::passado::job(c, task, d),
         (514, super::passado::MOVES_JOB) => super::passado::job_moves(c, task, d),
         (514, super::passado::GATHERS_JOB) => super::passado::job_gathers(c, task, d),
@@ -1362,7 +1370,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 514] {
+        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 512, 514] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

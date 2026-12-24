@@ -5,7 +5,7 @@
 use super::ego::{Class, Ctx, mat, node};
 use super::ego_events::random;
 use super::ego_files::random_unit;
-use super::ego_walk::{HANDLE, SLOT};
+use super::ego_walk::{HANDLE, SLOT, colours_to, part_faded, part_fades, part_over, scale_of, vibration};
 use super::relocate;
 
 pub const TASK: u32 = 0x100a_2150;
@@ -53,9 +53,6 @@ const HIT_SIZE: u32 = 0x2d0;
 pub const HIT_JOB: u32 = 0x1000_7260;
 /// How many of each there are.
 const EACH: u32 = 5;
-
-/// A part's flags: its colour on its way, its end.
-const PART_FLAGS: u32 = 0xe8;
 
 fn counted(c: &mut Ctx, d: u32) {
     let count = c.u32(d + COUNT).wrapping_sub(1);
@@ -121,7 +118,7 @@ pub fn job(c: &mut Ctx, task: u32, d: u32) {
                 c.set_u32(d + STATE, 0x15);
             }
             0x15 if !waits(c, d + LEFT) => {
-                colours_to(c, 1.0);
+                colours_to(c, COLOURS, 1.0);
                 c.colour_ramp_end(COLOURS, 0.02, 1.0);
                 c.set_u32(d + STATE, OVER);
                 continue;
@@ -139,14 +136,6 @@ pub fn job(c: &mut Ctx, task: u32, d: u32) {
     let (count, left) = (c.u32(d + COUNT), c.u32(d + LEFT));
     c.set_u32(d + COUNT, count.wrapping_add(1));
     c.set_u32(d + LEFT, left.wrapping_sub(1));
-}
-
-/// The scene's colours on their way to `to`.
-fn colours_to(c: &mut Ctx, to: f32) {
-    for k in 0..3 {
-        c.set_f32(COLOURS + 0x2c + 4 * k, to);
-    }
-    c.set_vec(COLOURS + 0x5c, [to; 4]);
 }
 
 /// The pair, where they are; the scene goes dark, the sound begins, the attacker moves and glows.
@@ -170,7 +159,7 @@ fn begins(c: &mut Ctx, d: u32) {
     scale_of(c, d + TARGET, d + TARGET_SCALE);
     c.std_mat_init(d + TARGET_MATRIX, root, f.parts_mat, d + TARGET_PLACE, d + ANGLES, d + TARGET_SCALE);
     c.colour_init(COLOURS, f.roots[1]);
-    colours_to(c, 0.5);
+    colours_to(c, COLOURS, 0.5);
     c.colour_ramp(COLOURS, 0.03);
     c.se_init(SOUND, root, d + MATRIX, f.parts_place, f.oef2, 0);
     c.sound_starts(SOUND);
@@ -183,24 +172,6 @@ fn begins(c: &mut Ctx, d: u32) {
     glow_point(c, glows, d + MATRIX);
     c.set_u32(glows + 0x24, d + ATTACKER);
     c.set_u32(glows + STATE, 0);
-}
-
-/// 10002630: a character's scale, w its model's size / 1000.
-fn scale_of(c: &mut Ctx, chr: u32, n: u32) {
-    let (slot, handle) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE));
-    let (s, size) =
-        c.h.api.as_deref().map_or(([0.0; 3], 0.0), |a| (a.chr_scale(0, slot, true), a.data_scale(handle)));
-    let root = c.eg.layout.file.roots[0];
-    c.vec_init(n, Class::Vec, root, [s[0], s[1], s[2], size * 0.001]);
-}
-
-/// 0x4c8: entry `n` of the file's vibrations on the pads' channel 7.
-fn vibration(c: &mut Ctx, n: u32) {
-    let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
-    let bytes = super::sdk::vibration_bytes(&c.e.space, table, n);
-    if let Some(api) = c.h.api.as_deref_mut() {
-        api.vibration(7, n, bytes);
-    }
 }
 
 /// The attacker's job (10006b40): it readies itself and holds; told to, it fires for a while and ends.
@@ -344,24 +315,16 @@ fn gathers(c: &mut Ctx, d: u32, matrix: u32) {
 
 /// Its job (10006f40): told to, it fades over twenty frames.
 pub fn job_gathers(c: &mut Ctx, task: u32, d: u32) {
-    const FADE: u32 = 20;
     let part = d + GATHERED[3];
     match c.u32(d + STATE) {
         0x14 => {
-            for k in 0..4 {
-                let v = f32::from(c.u16(part + 0xd0 + 2 * k)) / 4096.0;
-                c.set_f32(part + 0x2c + 4 * k, v);
-            }
-            c.set_vec(part + 0x3c, [1.0, 1.0, 1.0, 0.0]);
-            let flags = c.u32(part + PART_FLAGS) | 1;
-            c.set_u32(part + PART_FLAGS, flags);
-            c.set_u32(part + 0xe4, FADE << 16 | FADE);
+            part_fades(c, part);
             c.set_u32(d + STATE, 0x15);
         }
         0x15 => {}
         _ => return counted(c, d),
     }
-    if c.u32(part + PART_FLAGS) & 1 == 0 {
+    if part_faded(c, part) {
         c.part_free(part);
         c.part_end(part);
         gone(c, task, d);
@@ -443,7 +406,7 @@ pub fn job_volley(c: &mut Ctx, task: u32, d: u32) {
         }
     }
     if c.u32(d + STATE) == OVER
-        && c.u32(d + BEAM[3] + PART_FLAGS) & 4 != 0
+        && part_over(c, d + BEAM[3])
         && all_over(c, (0..EACH).map(|k| d + FLASHES + FLASH_SIZE * k))
     {
         for n in [BEAM[2], BEAM[0], BEAM[1]] {
@@ -534,7 +497,7 @@ pub fn job_hit(c: &mut Ctx, task: u32, d: u32) {
     if c.u32(d + STATE) == 1 && !waits(c, d + COUNT) {
         c.set_u32(d + STATE, OVER);
     }
-    if c.u32(d + STATE) == OVER && c.u32(d + STRUCK[3] + PART_FLAGS) & 4 != 0 {
+    if c.u32(d + STATE) == OVER && part_over(c, d + STRUCK[3]) {
         let [place, scale, matrix, _] = STRUCK.map(|n| d + n);
         for n in [matrix, place, scale] {
             c.unlink(n);

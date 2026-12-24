@@ -6,6 +6,7 @@
 use super::ego::{Class, Ctx, mat, node};
 use super::ego_events::{piece_draw, random, scatter, scatter_more};
 use super::ego_files::random_unit;
+use super::ego_walk::vibration;
 use super::relocate;
 use crate::chr::elements::{IDENTITY, apply4};
 
@@ -133,15 +134,6 @@ pub fn job(c: &mut Ctx, task: u32, d: u32) {
     c.colour_end(COLOURS);
     c.ambient_end(AMBIENT);
     c.item_remove(task);
-}
-
-/// 0x4c8: entry `n` of the file's vibrations on the pads' channel 7.
-fn vibration(c: &mut Ctx, n: u32) {
-    let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
-    let bytes = super::sdk::vibration_bytes(&c.e.space, table, n);
-    if let Some(api) = c.h.api.as_deref_mut() {
-        api.vibration(7, n, bytes);
-    }
 }
 
 fn sound(c: &mut Ctx, n: u32, matrix: u32, index: u32) {

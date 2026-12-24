@@ -61,6 +61,7 @@ mod passado;
 mod photon_wings;
 pub mod programs;
 pub mod quake;
+mod razzia;
 pub mod rcef;
 pub mod rcef_files;
 pub mod rcef_layouts;
