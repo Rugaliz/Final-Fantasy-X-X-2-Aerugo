@@ -342,13 +342,6 @@ fn cuts(c: &mut Ctx, d: u32) {
     }
 }
 
-/// 10007730: sound `index` of the file's at a place, begun.
-fn sound(c: &mut Ctx, n: u32, place: u32, index: u32) {
-    let f = c.eg.layout.file;
-    c.se_init(n, f.roots[0], f.parts_mat, place, f.oef2, index);
-    c.sound_starts(n);
-}
-
 mod blur {
     /// The frames it comes, stays and goes for.
     pub const PHASES: [u32; 3] = [0x26, 0x24, 0x28];

@@ -44,6 +44,7 @@ pub mod geneaux;
 mod heave;
 pub mod hellfire;
 pub mod ifrit_summon;
+mod jecht_beam;
 pub mod karma;
 mod kilika;
 pub mod lancet;

@@ -634,6 +634,9 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::effects::effect_second_motion(scripts, b, globals, id)
         });
     }
+    fn motion_number(&self, slot: u8) -> u8 {
+        self.b.records.get(usize::from(slot)).u8_at(r::MOTION_NUMBER)
+    }
     fn motion_check(&self, slot: u8) -> i32 {
         let s = usize::from(slot);
         if s >= r::FULL_SLOTS {

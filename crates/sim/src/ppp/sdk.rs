@@ -1058,6 +1058,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn turn(&mut self, slot: u8, mode: u8, delay: u8, other: u8, frames: i32, slow: i32) {
         outside_battle("turn");
     }
+    /// 0x67c (7a9a20): the motion the slot's character plays (its record's +0x3f0).
+    fn motion_number(&self, slot: u8) -> u8 {
+        outside_battle("motion_number");
+        Default::default()
+    }
     /// 0x610 (78ca20): the slot's damage motion.
     fn damage_motion(&mut self, slot: u8, motion: i32, flag: i32) {
         outside_battle("damage_motion");

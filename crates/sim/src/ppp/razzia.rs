@@ -5,7 +5,6 @@
 use super::ego::{Class, Ctx, mat, node, sub4};
 use super::ego_files::on_the_ground;
 use super::ego_walk::*;
-use super::rcef::{cross, vu0_normalize};
 use super::{RenderCall, ShapeDraw, relocate};
 use crate::chr::elements::{IDENTITY, apply4, mul};
 
@@ -63,13 +62,6 @@ fn waits(c: &Ctx, at: u32) -> bool {
 fn gone(c: &mut Ctx, task: u32, d: u32) {
     c.item_remove(task);
     c.set_u32(d + STATE, GONE);
-}
-
-/// 100073e0: sound `index` of the file's at a place, begun.
-fn sound(c: &mut Ctx, n: u32, place: u32, index: u32) {
-    let f = c.eg.layout.file;
-    c.se_init(n, f.roots[0], f.parts_mat, place, f.oef2, index);
-    c.sound_starts(n);
 }
 
 /// 0512's job (10009620).
@@ -142,19 +134,7 @@ fn begins(c: &mut Ctx, d: u32) {
     c.facing_angles(d + ATTACKER, d + ANGLES + node::VALUE);
     c.std_mat_init(d + MATRIX, root, f.parts_mat, d + PLACE, d + ANGLES, d + SCALE);
     for (n, element) in ARMS {
-        let n = d + n;
-        c.node_init(n, Class::BoneMat, root);
-        for (at, v) in [
-            (mat::PLACE_NODE, f.parts_place),
-            (mat::ANGLE_NODE, f.parts_angles),
-            (mat::SCALE_NODE, f.parts_scale),
-            (mat::PARENT, 0),
-            (mat::HANDLE, handle),
-            (mat::ELEMENT, element),
-        ] {
-            c.set_u32(n + at, v);
-        }
-        c.set_u8(n + mat::ORDER, 0);
+        bone_mat_init(c, d + n, handle, element);
     }
     let floats = !on_the_ground(c, c.u32(d + TARGET + SLOT) as u8);
     let at = struck_at(c, d + TARGET, floats);
@@ -508,7 +488,8 @@ fn cuts(c: &mut Ctx, d: u32, from: u32, to: u32, k: i32, floats: bool) {
     c.vec_init(d + CUT_PLACES[0], Class::Vec, root, [at[0], at[1] - up, at[2], at[3]]);
     c.vec_init(d + CUT_SCALE, Class::Vec, root, [side * f32::from_bits(0x3f51_eb85), 0.4, -0.5, 1.0]);
     for (n, way) in CUT_WAYS.into_iter().enumerate() {
-        way_init(c, d + way, d + CUT_PLACES[n], d + CUT_SCALE, to, n == 1);
+        way_init(c, d + way, d + CUT_PLACES[n], d + CUT_SCALE, to);
+        c.set_u32(d + way + way::LEVEL, n as u32);
     }
     c.set_u32(d + CUT_FLOATS, u32::from(floats));
     c.set_u32(d + CUT_STAYS, (10 - 10 * k) as u32);
@@ -551,71 +532,6 @@ fn shadow(c: &mut Ctx, part: u32, up: f32, none: f32) {
     let alpha = 1.0 - up / none;
     let alpha = if alpha < 0.0 { 0.0 } else { alpha };
     c.set_u16(part + PART_ALPHA, (alpha * 4096.0) as i32 as u16);
-}
-
-/// An EgoMovMat's beside a matrix node's: how fast it turns (of 1), whether it stays level, the place it looks to.
-mod way {
-    pub const TURNS: u32 = 0x14c;
-    pub const LEVEL: u32 = 0x150;
-    pub const TO: u32 = 0x154;
-}
-
-/// EgoMovMat's construction (10003680).
-fn way_init(c: &mut Ctx, n: u32, place: u32, scale: u32, to: u32, level: bool) {
-    let f = c.eg.layout.file;
-    c.node_init(n, Class::MovMat, f.roots[0]);
-    for (at, v) in [
-        (mat::PLACE_NODE, place),
-        (mat::SCALE_NODE, scale),
-        (mat::ANGLE_NODE, f.parts_angles),
-        (mat::PARENT, f.parts_mat),
-        (way::TO, to),
-        (way::LEVEL, u32::from(level)),
-    ] {
-        c.set_u32(n + at, v);
-    }
-    c.set_u8(n + mat::ORDER, 0);
-    c.set_f32(n + way::TURNS, 1.0);
-    c.set_vec(n + mat::WORLD + 0x10, [0.0, 1.0, 0.0, 0.0]);
-    for k in 0..3 {
-        c.set_u32(n + mat::ANGLES + 4 * k, 0);
-    }
-    for at in [mat::TURN, mat::WORLD_TURN, mat::ROWS] {
-        c.set_mat(n + at, &IDENTITY);
-    }
-    let s = c.vec(f.parts_scale + node::VALUE);
-    c.set_vec(n + mat::SCALE, s);
-}
-
-/// EgoMovMat's run (100037a0), its children run: a matrix that looks from its place to another and is as long as the way.
-pub fn way_run(c: &mut Ctx, n: u32, frame: u8) {
-    let [place, to, scale] = [mat::PLACE_NODE, way::TO, mat::SCALE_NODE].map(|at| c.u32(n + at));
-    for node in [place, to, scale] {
-        c.run_node(node, frame);
-    }
-    let v = sub4(c.vec(to + node::VALUE), c.vec(place + node::VALUE));
-    let mut long = f64::from(v[1] * v[1] + v[0] * v[0] + v[2] * v[2]).sqrt() as f32;
-    let mut v = vu0_normalize(v);
-    if c.u32(n + way::LEVEL) != 0 {
-        long *= f64::from(v[2] * v[2] + v[0] * v[0]).sqrt() as f32;
-        v[1] = 0.0;
-        v = vu0_normalize(v);
-    }
-    let rows = [0x00, 0x10, 0x20].map(|r| n + mat::ROWS + r);
-    let (turns, was) = (c.f32(n + way::TURNS), c.vec(rows[2]));
-    let ahead = vu0_normalize(std::array::from_fn(|k| was[k] * (1.0 - turns) + -v[k] * turns));
-    let across = cross([0.0, 1.0, 0.0, 1.0], ahead);
-    let up = cross(ahead, across);
-    let s = c.vec(scale + node::VALUE);
-    c.set_vec(n + mat::SCALE, s);
-    let by = [s[0] * s[3], s[1] * s[3], s[2] * s[3] * long * f32::from_bits(0x3d4c_cccd)];
-    for (k, row) in [across, up, ahead].into_iter().enumerate() {
-        c.set_vec(rows[k], row.map(|v| v * by[k]));
-    }
-    let m = c.mat(n + mat::ROWS);
-    c.set_mat(n + mat::WORLD, &m);
-    let at = c.vec(place + node::VALUE);
-    c.set_vec(n + mat::WORLD_PLACE, at);
 }
 
 /// The hit's: whether the target floats, its sound; at the target and on the ground under it: place, scale, matrix, part; the
