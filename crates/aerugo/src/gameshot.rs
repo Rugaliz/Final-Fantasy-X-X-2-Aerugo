@@ -6,8 +6,6 @@
 //! `AERUGO_GAMESHOT_MSAA` (default 8), `AERUGO_GAMESHOT_FOG` = `r,g,b;near;far;curve;limit`,
 //! `AERUGO_GAMESHOT_BG` = `r,g,b`, `AERUGO_GAMESHOT_TIME`, `AERUGO_FRAME_DUMP` = capture file.
 
-use std::collections::HashMap;
-
 use aerugo_gfx::game::{GameFrame, GameOp, TargetDesc, TargetRef};
 use aerugo_gfx::{ContextOptions, Renderer};
 use aerugo_vfs::{Vfs, install_from_env};
@@ -49,7 +47,7 @@ fn game_shot() {
             .unwrap();
     let mut vfs = Vfs::new();
     vfs.mount_install(&inst).unwrap();
-    let model = GameModel::load(&vfs, &mut renderer, path).unwrap();
+    let model = std::sync::Arc::new(GameModel::load(&vfs, &mut renderer, path).unwrap());
     let mut scene = SceneConstants::camera(eye, focus, d, w as f32, h as f32);
     if let Ok(f) = std::env::var("AERUGO_GAMESHOT_FOG") {
         let p: Vec<&str> = f.split(';').collect();
@@ -84,7 +82,6 @@ fn game_shot() {
         },
     ];
     let mut programs = Programs::default();
-    let mut missing = Vec::new();
     let viewport = [0.0, 0.0, w as f32, h as f32, 0.0, 1.0];
     // The remaster's map instances are drawn ten times their file size (its World for them is 10 × the node's).
     let mut later = Vec::new();
@@ -92,7 +89,8 @@ fn game_shot() {
         let source = &model.model.meshes[mesh.source];
         let world = Mat4::from_scale(Vec3::splat(10.0)) * Mat4::from_cols_array(&source.world);
         let object = object_values(world, scene.view, scene.projection);
-        let values = |name: &str| scene.value(name).or_else(|| object(name));
+        let values: std::sync::Arc<crate::phyre::model::Values> =
+            std::sync::Arc::new(move |name: &str| scene.value(name).or_else(|| object(name)));
         for seg in &mesh.segments {
             let fseg = &source.segments[seg.source];
             let Some(material) = source.materials.get(fseg.material as usize) else { continue };
@@ -110,7 +108,6 @@ fn game_shot() {
                 4.0,
                 viewport,
                 &crate::phyre::model::Overrides::default(),
-                &mut missing,
             );
             let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
             if transparent {
@@ -124,13 +121,7 @@ fn game_shot() {
     ops.push(GameOp::Resolve { src: color, dst: TargetRef::Target(resolved) });
     ops.push(GameOp::Copy { src: resolved, dst: TargetRef::Output });
     let frame = GameFrame { ops, transient: Vec::new() };
-    let mut missing_count: HashMap<String, usize> = HashMap::new();
-    for m in missing {
-        *missing_count.entry(m).or_default() += 1;
-    }
-    let mut missing: Vec<_> = missing_count.into_iter().collect();
-    missing.sort();
-    eprintln!("not supplied: {missing:?}");
+    crate::phyre::jobs::help();
     eprintln!("problems: {:?}", programs.problems);
     if let Ok(dump) = std::env::var("AERUGO_FRAME_DUMP") {
         dump_frame(&frame, &programs.hashes(), &dump).unwrap();

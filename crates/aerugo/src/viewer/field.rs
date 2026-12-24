@@ -2312,6 +2312,8 @@ impl FieldView {
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui, vfs: &Arc<Vfs>, renderer: &mut Renderer) {
+        use crate::phyre::parts::part;
+        part("scene, blend");
         let Some(s) = &mut self.session else { return };
         // The scene's models are read on worker threads from the moment they are known: the map and its
         // layers, and each body as the scripts bind it (shown or not yet), so that a body's first draw has only
@@ -2895,6 +2897,7 @@ impl FieldView {
             frame_started,
         );
         if let Some(mut frame) = built {
+            part("2D layer");
             // The 2D layer keeps its 16:9 frame in the middle of a window of another shape.
             let area = centred_16_9(px);
             // The event's 2D shapes (the credits), from the event's texture folder.
@@ -3201,6 +3204,9 @@ impl FieldView {
                     }
                 }
             }
+            part("waiting");
+            crate::phyre::jobs::help();
+            part("");
             // AERUGO_FRAME_DUMP=<file>: the frame is written in the oracle's capture form whenever the file does not
             // exist (delete it to take another).
             if let Ok(path) = std::env::var("AERUGO_FRAME_DUMP")

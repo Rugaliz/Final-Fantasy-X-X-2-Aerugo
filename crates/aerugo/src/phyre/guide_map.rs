@@ -11,7 +11,7 @@
 use aerugo_formats::dxbc::ResourceKind;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::game::{
-    BufferHandle, GameDraw, GameFrame, GameOp, IndexBinding, Stage, TargetDesc, TargetHandle, TargetRef,
+    BufferHandle, GameDraw, GameFrame, GameOp, IndexBinding, TargetDesc, TargetHandle, TargetRef,
     VertexBinding,
 };
 use aerugo_sim::chr::elements::vu0_inverse;
@@ -22,7 +22,7 @@ use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
 
 use super::vfx::push_aligned;
-use super::{ProgramKey, Programs, Value, fill, render_state};
+use super::{ProgramKey, Programs, Value, render_state};
 
 /// The effect of shader properties 0x802 (additive, no depth test: 712c30 of the model's blend 0x48, 7133e0).
 const EFFECT: &str = "ffx_data/gamedata/ps3data/shaders/d3d11/vfxnzadditiveshadernt.fx.phyre";
@@ -263,12 +263,8 @@ impl GuideMapRenderer {
             _ => None,
         };
         let mut missing = Vec::new();
-        let mut constants = Vec::new();
-        for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
-            for cb in &shader.constant_buffers {
-                let Some(r) = shader.resource(&cb.name) else { continue };
-                constants.push((stage, r.bind_point, fill(cb, &mut |n| value(n), &mut missing)));
-            }
+        let constants = p.constants(&mut |n| value(n), &mut |n| missing.push(n.to_owned()));
+        for shader in [&p.vs, &p.ps] {
             for r in shader.resources.iter().filter(|r| r.kind == ResourceKind::Texture) {
                 missing.push(r.name.clone());
             }
@@ -287,7 +283,7 @@ impl GuideMapRenderer {
             first: 0,
             base_vertex: 0,
             instances: 1,
-            constants,
+            constants: constants.into(),
             images: Vec::new(),
             samplers: Vec::new(),
             viewport: [left, top, area.0 as f32, area.1 as f32, 0.0, 1.0],

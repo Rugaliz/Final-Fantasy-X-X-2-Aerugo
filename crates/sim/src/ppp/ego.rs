@@ -578,8 +578,16 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
-    /// `n` linked as `parent`'s newest child.
+    /// `n` linked as `parent`'s newest child. (One already among them would close their list into a ring, which nothing
+    /// that walks it leaves: a fault of a port of ours, reported, and it is left where it is.)
     fn link(&mut self, n: u32, parent: u32) {
+        let mut child = self.u32(parent + node::LAST);
+        while child != parent && child != 0 {
+            if child == n {
+                return self.gap(&format!("node {n:#x} made again while linked"));
+            }
+            child = self.u32(child + node::NEXT);
+        }
         let last = self.u32(parent + node::LAST);
         self.set_u32(n + node::PREV, parent);
         self.set_u32(n + node::NEXT, last);

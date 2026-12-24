@@ -3,17 +3,20 @@
 //! draws of its material's effect pass.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aerugo_formats::effect::{self, effect_cluster_path};
 use aerugo_formats::mesh::{self, Material, Model, SamplerState, Segment};
 use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::TextureHandle;
-use aerugo_gfx::game::{BufferHandle, GameDraw, ImageRef, IndexBinding, SamplerDesc, Stage, VertexBinding};
+use aerugo_gfx::game::{
+    BufferHandle, Constants, GameDraw, ImageRef, IndexBinding, SamplerDesc, Stage, VertexBinding,
+};
 use aerugo_vfs::Vfs;
 use glam::Mat4;
 
-use super::{Program, ProgramKey, Programs, Value, fill, render_state};
+use super::{Program, ProgramKey, Programs, Value, by_effect, jobs, render_state, unsupplied};
 
 /// A vertex stream on the GPU.
 #[derive(Debug, Clone)]
@@ -211,11 +214,11 @@ impl GameModel {
         PreparedModel::read(vfs, path)?.upload(renderer)
     }
 
-    pub fn destroy(self, renderer: &mut Renderer) {
-        for b in self.buffers {
+    pub fn destroy(&self, renderer: &mut Renderer) {
+        for &b in &self.buffers {
             renderer.destroy_buffer(b);
         }
-        for h in self.textures.into_values().flatten() {
+        for &h in self.textures.values().flatten() {
             renderer.destroy_texture(h);
         }
     }
@@ -260,8 +263,9 @@ pub fn d3d_sampler(s: &SamplerState, anisotropy: f32) -> SamplerDesc {
     }
 }
 
-/// Per-draw values besides the material's: `name → value` (scene constants, world matrices, lights…).
-pub type Values<'a> = dyn Fn(&str) -> Option<Value> + 'a;
+/// Per-draw values besides the material's: `name → value` (scene constants, world matrices, lights…). They are asked
+/// for on other threads, after the draw is made.
+pub type Values = dyn Fn(&str) -> Option<Value> + Send + Sync;
 
 /// The material's values: numbers by name.
 fn material_value(m: &Material, name: &str) -> Option<Value> {
@@ -288,37 +292,28 @@ pub fn segment_draws(
     vfs: &Vfs,
     renderer: &mut Renderer,
     programs: &mut Programs,
-    model: &GameModel,
+    model: &Arc<GameModel>,
     mesh: &GpuMesh,
     seg: &GpuSegment,
     pass: &str,
     shader: usize,
-    values: &Values<'_>,
+    values: &Arc<Values>,
     anisotropy: f32,
     viewport: [f32; 6],
     overrides: &Overrides,
-    missing: &mut Vec<String>,
 ) -> Vec<GameDraw> {
     let source = &model.model.meshes[mesh.source];
     let fseg: &Segment = &source.segments[seg.source];
     let Some(material) = source.materials.get(fseg.material as usize) else { return Vec::new() };
     let effect = overrides.effect.unwrap_or(&material.effect);
-    let Some(cluster) = effect_cluster_path(model.game, effect) else { return Vec::new() };
-    // Effects without one shader per light count take their only one.
-    let shader = if programs.has_pass(vfs, &cluster, pass, shader, 0) { shader } else { 0 };
-    let mut out = Vec::new();
-    for index in 0.. {
-        let key = ProgramKey { cluster: cluster.clone(), pass: pass.to_owned(), shader, index };
-        let Some(p) = programs.get(vfs, renderer, &key) else { break };
-        let empty = programs.empty_textures(renderer);
-        out.push(draw(
-            &p, model, material, fseg, seg, values, anisotropy, viewport, empty, overrides, missing,
-        ));
-        if !programs.has_pass(vfs, &cluster, pass, shader, index + 1) {
-            break;
-        }
-    }
-    out
+    let Some(cluster) = programs.cluster(model.game, effect) else { return Vec::new() };
+    let passes = programs.pass(vfs, renderer, &cluster, pass, shader);
+    let empty = programs.empty_textures(renderer);
+    let place = (mesh.source, fseg.material as usize);
+    passes
+        .iter()
+        .map(|p| draw(p, model, material, place, fseg, seg, values, anisotropy, viewport, empty, overrides))
+        .collect()
 }
 
 /// The texture animation manager's parameters (AnimSampler, AnimSampler2 … AnimSampler6).
@@ -331,26 +326,25 @@ const CUBE: u32 = 9;
 
 #[allow(clippy::too_many_arguments)]
 fn draw(
-    p: &Program,
-    model: &GameModel,
+    p: &Arc<Program>,
+    model: &Arc<GameModel>,
     material: &Material,
+    (mesh, material_at): (usize, usize),
     fseg: &Segment,
     seg: &GpuSegment,
-    values: &Values<'_>,
+    values: &Arc<Values>,
     anisotropy: f32,
     viewport: [f32; 6],
     empty: [Option<aerugo_gfx::TextureHandle>; 2],
     overrides: &Overrides,
-    missing: &mut Vec<String>,
 ) -> GameDraw {
-    let mut constants = Vec::new();
-    for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
-        for cb in &shader.constant_buffers {
-            let Some(r) = shader.resource(&cb.name) else { continue };
-            let mut lookup = |name: &str| values(name).or_else(|| material_value(material, name));
-            constants.push((stage, r.bind_point, fill(cb, &mut lookup, missing)));
-        }
-    }
+    let (constants, to_come) = Constants::later();
+    let (program, of, values) = (p.clone(), model.clone(), values.clone());
+    jobs::push(Box::new(move || {
+        let material = &of.model.meshes[mesh].materials[material_at];
+        let mut value = |name: &str| values(name).or_else(|| material_value(material, name));
+        to_come.set(program.constants(&mut value, &mut |name| unsupplied(&[name])));
+    }));
     let mut images = Vec::new();
     let mut samplers = Vec::new();
     for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
@@ -361,7 +355,7 @@ fn draw(
                     if let Some((_, h)) = overrides.textures.iter().find(|(n, _)| *n == r.name) {
                         match h.or(empty.map(ImageRef::Texture)) {
                             Some(h) => images.push((stage, r.bind_point, h)),
-                            None => missing.push(format!("texture {} (run-time)", r.name)),
+                            None => unsupplied(&["texture ", &r.name, " (run-time)"]),
                         }
                         continue;
                     }
@@ -369,7 +363,7 @@ fn draw(
                     match binding.map(|t| (t, model.textures.get(&t.asset).copied().flatten())) {
                         Some((_, Some(h))) => images.push((stage, r.bind_point, ImageRef::Texture(h))),
                         Some((t, None)) => {
-                            missing.push(format!("texture {} ({} not loaded)", r.name, t.asset));
+                            unsupplied(&["texture ", &r.name, " (", &t.asset, " not loaded)"]);
                             images.extend(empty.map(|h| (stage, r.bind_point, ImageRef::Texture(h))));
                         }
                         // An empty parameter reads zeros, and the object is drawn (see `Programs::empty_textures`). One
@@ -377,7 +371,7 @@ fn draw(
                         // EnvironmentMapSampler), or the engine writes it and the port does not yet.
                         None => {
                             if !animation_slot(&r.name) {
-                                missing.push(format!("texture {} in {}", r.name, model.path));
+                                unsupplied(&["texture ", &r.name, " in ", &model.path]);
                             }
                             images.extend(empty.map(|h| (stage, r.bind_point, ImageRef::Texture(h))));
                         }
@@ -394,7 +388,7 @@ fn draw(
                             material
                                 .textures
                                 .iter()
-                                .find(|t| format!("{}State", t.parameter) == r.name)
+                                .find(|t| r.name.strip_suffix("State") == Some(t.parameter.as_str()))
                                 .and_then(|t| t.sampler)
                         });
                     match state {
@@ -403,7 +397,7 @@ fn draw(
                         None if overrides.effect.is_some() => {
                             samplers.push((stage, r.bind_point, SamplerDesc::default()));
                         }
-                        None => missing.push(format!("sampler {}", r.name)),
+                        None => unsupplied(&["sampler ", &r.name]),
                     }
                 }
                 _ => {}
@@ -448,7 +442,7 @@ fn draw(
                     offset: 0,
                     stride: 0,
                 });
-                missing.push(format!("stream {}", e.stream));
+                unsupplied(&["stream ", &e.stream]);
             }
         }
     }
@@ -504,11 +498,55 @@ impl Programs {
         vfs: &Vfs,
         game: aerugo_formats::Game,
         material: &Material,
-    ) -> Option<(String, bool)> {
-        self.main_passes
-            .entry((game, material.effect.clone()))
-            .or_insert_with(|| main_pass(vfs, game, material))
-            .clone()
+    ) -> Option<(Arc<str>, bool)> {
+        let known = by_effect(&mut self.main_passes, game);
+        if let Some(p) = known.get(&material.effect) {
+            return p.clone();
+        }
+        let p = main_pass(vfs, game, material).map(|(pass, transparent)| (Arc::from(pass), transparent));
+        known.insert(material.effect.clone(), p.clone());
+        p
+    }
+
+    /// The path of an effect's cluster ([`effect_cluster_path`]), made once.
+    pub fn cluster(&mut self, game: aerugo_formats::Game, effect: &str) -> Option<Arc<str>> {
+        let known = by_effect(&mut self.clusters, game);
+        if let Some(c) = known.get(effect) {
+            return c.clone();
+        }
+        let c: Option<Arc<str>> = effect_cluster_path(game, effect).map(Arc::from);
+        known.insert(effect.to_owned(), c.clone());
+        c
+    }
+
+    /// The programs of an effect's scene pass, one for each of its shader passes. (Effects without one shader per
+    /// light count take their only one.)
+    pub fn pass(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        cluster: &Arc<str>,
+        pass: &str,
+        shader: usize,
+    ) -> Arc<[Arc<Program>]> {
+        let known =
+            self.passes.get(cluster).and_then(|l| l.iter().find(|(k, s, _)| k == pass && *s == shader));
+        if let Some((_, _, programs)) = known {
+            return programs.clone();
+        }
+        let of = if self.has_pass(vfs, cluster, pass, shader, 0) { shader } else { 0 };
+        let mut programs = Vec::new();
+        for index in 0.. {
+            let key = ProgramKey { cluster: cluster.to_string(), pass: pass.to_owned(), shader: of, index };
+            let Some(p) = self.get(vfs, renderer, &key) else { break };
+            programs.push(p);
+            if !self.has_pass(vfs, cluster, pass, of, index + 1) {
+                break;
+            }
+        }
+        let programs: Arc<[Arc<Program>]> = programs.into();
+        self.passes.entry(cluster.clone()).or_default().push((pass.to_owned(), shader, programs.clone()));
+        programs
     }
 
     /// Whether a material's effect sets the switches ADDITIONAL_ZPREPASS and BUILT_IN_ZPREPASS (to anything
@@ -519,13 +557,19 @@ impl Programs {
         game: aerugo_formats::Game,
         material: &Material,
     ) -> (bool, bool) {
-        *self.z_pre_switches.entry((game, material.effect.clone())).or_insert_with(|| {
+        let known = by_effect(&mut self.z_pre_switches, game);
+        if let Some(&switches) = known.get(&material.effect) {
+            return switches;
+        }
+        let switches = {
             let e = crate::assets::load_effect(vfs, game, &material.effect);
             let set = |name: &str| {
                 e.as_ref().is_some_and(|e| e.switches.iter().any(|(n, v)| n == name && !v.is_empty()))
             };
             (set("ADDITIONAL_ZPREPASS"), set("BUILT_IN_ZPREPASS"))
-        })
+        };
+        known.insert(material.effect.clone(), switches);
+        switches
     }
 
     /// The pass of a material while its character fades: the remaster's override, `FakeTransparent`, where the
@@ -538,7 +582,7 @@ impl Programs {
         shader: usize,
     ) -> Option<&'static str> {
         const FADING: &str = "FakeTransparent";
-        let cluster = effect_cluster_path(game, &material.effect)?;
+        let cluster = self.cluster(game, &material.effect)?;
         (self.has_pass(vfs, &cluster, FADING, shader, 0) || self.has_pass(vfs, &cluster, FADING, 0, 0))
             .then_some(FADING)
     }
@@ -553,14 +597,15 @@ impl Programs {
         shader: usize,
     ) -> Option<&'static str> {
         const HSV: &str = "HSVPass";
-        let cluster = effect_cluster_path(game, &material.effect)?;
+        let cluster = self.cluster(game, &material.effect)?;
         (self.has_pass(vfs, &cluster, HSV, shader, 0) || self.has_pass(vfs, &cluster, HSV, 0, 0))
             .then_some(HSV)
     }
 
     pub fn has_pass(&mut self, vfs: &Vfs, cluster: &str, pass: &str, shader: usize, index: usize) -> bool {
-        let shape = self.shapes.entry(cluster.to_owned()).or_insert_with(|| {
-            vfs.read(cluster)
+        if !self.shapes.contains_key(cluster) {
+            let shape = vfs
+                .read(cluster)
                 .ok()
                 .and_then(|d| Cluster::parse(d).ok())
                 .and_then(|c| effect::read_effect(&c))
@@ -570,8 +615,10 @@ impl Programs {
                         .map(|sp| (sp.kind.clone(), sp.shaders.iter().map(Vec::len).collect()))
                         .collect()
                 })
-                .unwrap_or_default()
-        });
+                .unwrap_or_default();
+            self.shapes.insert(cluster.to_owned(), shape);
+        }
+        let shape = &self.shapes[cluster];
         shape.iter().any(|(k, counts): &(String, Vec<usize>)| {
             k == pass && counts.get(shader).is_some_and(|&n| index < n)
         })

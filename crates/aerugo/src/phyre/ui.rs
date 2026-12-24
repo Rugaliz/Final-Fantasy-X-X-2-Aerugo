@@ -14,7 +14,7 @@ use aerugo_sim::ui2d::{Canvas, Draw, HD_H, HD_W, Shading};
 use aerugo_vfs::Vfs;
 use glam::Mat4;
 
-use super::{ProgramKey, Programs, Value, fill, render_state};
+use super::{ProgramKey, Programs, Value, render_state};
 
 const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders/d3d11";
 
@@ -225,16 +225,10 @@ impl UiRenderer {
             "ColorScale" | "globalColorMask" | "globalColorMaskN" => Some(Value::Floats(vec![0.0; 4])),
             _ => None,
         };
-        let mut constants = Vec::new();
-        let mut missing = Vec::new();
+        let constants = p.constants(&mut |n| value(n), &mut |_| ());
         let mut images = Vec::new();
         let mut samplers = Vec::new();
         for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
-            for cb in &shader.constant_buffers {
-                let Some(r) = shader.resource(&cb.name) else { continue };
-                let mut lookup = |n: &str| value(n);
-                constants.push((stage, r.bind_point, fill(cb, &mut lookup, &mut missing)));
-            }
             for r in &shader.resources {
                 match r.kind {
                     ResourceKind::Texture => images.push((stage, r.bind_point, ImageRef::Texture(texture?))),
@@ -253,7 +247,7 @@ impl UiRenderer {
             first: 0,
             base_vertex: 0,
             instances: 1,
-            constants,
+            constants: constants.into(),
             images,
             samplers,
             viewport: [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0],

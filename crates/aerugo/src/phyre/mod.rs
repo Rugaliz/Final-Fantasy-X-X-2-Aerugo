@@ -7,6 +7,7 @@
 
 pub mod field;
 pub mod guide_map;
+pub mod jobs;
 pub mod model;
 pub mod order;
 pub mod post;
@@ -17,16 +18,17 @@ pub mod texture_video;
 pub mod ui;
 pub mod vfx;
 
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use aerugo_formats::dxbc::{self, ConstantBuffer, ResourceKind, Shader, VarType};
+use aerugo_formats::dxbc::{self, ResourceKind, Shader, VarType};
 use aerugo_formats::effect::{D3dState, InputElement};
 use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::game::{
-    BindingKind, BlendDesc, DepthDesc, GameDraw, GameFrame, GameOp, ProgramDesc, ProgramHandle, RasterDesc,
-    RenderState, Stage, StencilOps, TargetBlend, VertexAttribute,
+    BindingKind, BlendDesc, ConstantData, DepthDesc, GameDraw, GameFrame, GameOp, ProgramDesc, ProgramHandle,
+    RasterDesc, RenderState, Stage, StencilOps, TargetBlend, VertexAttribute,
 };
 use aerugo_vfs::Vfs;
 use glam::Mat4;
@@ -51,6 +53,82 @@ pub struct Program {
     pub ps_hash: u64,
     pub state: D3dState,
     pub inputs: Vec<InputElement>,
+    blocks: Vec<Block>,
+}
+
+/// A constant buffer of a program: its register, its size and its variables, struct members as `struct.member`.
+#[derive(Debug)]
+struct Block {
+    stage: Stage,
+    slot: u32,
+    size: usize,
+    fields: Vec<(String, usize, VarType)>,
+}
+
+fn blocks(vs: &Shader, ps: &Shader) -> Vec<Block> {
+    let mut out = Vec::new();
+    for (stage, shader) in [(Stage::Vertex, vs), (Stage::Pixel, ps)] {
+        for cb in &shader.constant_buffers {
+            let Some(r) = shader.resource(&cb.name) else { continue };
+            let mut fields = Vec::new();
+            for v in &cb.variables {
+                if v.ty.members.is_empty() {
+                    fields.push((v.name.clone(), v.offset as usize, v.ty.clone()));
+                }
+                for m in &v.ty.members {
+                    let name = format!("{}.{}", v.name, m.name);
+                    fields.push((name, (v.offset + m.offset) as usize, m.ty.clone()));
+                }
+            }
+            out.push(Block { stage, slot: r.bind_point, size: cb.size as usize, fields });
+        }
+    }
+    out
+}
+
+impl Program {
+    /// Its constant buffers filled: every variable (struct members as `struct.member`) takes `value(name)`; names
+    /// without a value stay zero and are told to `missing`.
+    pub fn constants(
+        &self,
+        value: &mut dyn FnMut(&str) -> Option<Value>,
+        missing: &mut dyn FnMut(&str),
+    ) -> Vec<ConstantData> {
+        let fill = |b: &Block| {
+            let mut out = vec![0u8; b.size];
+            for (name, at, ty) in &b.fields {
+                match value(name) {
+                    Some(v) => write_value(&mut out, *at, ty, &v),
+                    None => missing(name),
+                }
+            }
+            (b.stage, b.slot, out)
+        };
+        self.blocks.iter().map(fill).collect()
+    }
+}
+
+/// Report what nothing supplies to a shader (the pieces of its name), once.
+pub fn unsupplied(what: &[&str]) {
+    static SEEN: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+    let mut h = DefaultHasher::new();
+    what.hash(&mut h);
+    if SEEN.lock().unwrap_or_else(PoisonError::into_inner).insert(h.finish()) {
+        log::info!("game shaders: nothing supplies {}", what.concat());
+    }
+}
+
+/// The programs of an effect's scene pass, by its kind and the shader asked for.
+type PassPrograms = (String, usize, Arc<[Arc<Program>]>);
+
+/// An effect's main scene pass and whether it is transparent.
+type MainPass = Option<(Arc<str>, bool)>;
+
+/// By game (X, X-2) and effect id.
+type ByEffect<T> = [HashMap<String, T>; 2];
+
+fn by_effect<T>(maps: &mut ByEffect<T>, game: aerugo_formats::Game) -> &mut HashMap<String, T> {
+    &mut maps[usize::from(game == aerugo_formats::Game::Ffx2)]
 }
 
 /// Where a program comes from: effect cluster path, scene pass kind, shader index (number of lights for the lit
@@ -66,18 +144,23 @@ pub struct ProgramKey {
 /// Programs translated so far (failures are remembered too).
 #[derive(Debug, Default)]
 pub struct Programs {
-    map: HashMap<ProgramKey, Option<Rc<Program>>>,
+    map: HashMap<ProgramKey, Option<Arc<Program>>>,
     /// Per effect cluster: its scene passes and how many shader passes each shader has.
     shapes: HashMap<String, Vec<(String, Vec<usize>)>>,
     /// The effect variants read so far, by cluster.
-    effects: HashMap<String, Option<Rc<aerugo_formats::effect::Effect>>>,
+    effects: HashMap<String, Option<Arc<aerugo_formats::effect::Effect>>>,
     /// Programs built since the count was last taken, and the milliseconds they took (for the frame log).
     pub built: (u32, f32),
     /// Per game and effect id: its main scene pass and whether it is transparent (see [`Programs::main_pass`]).
-    main_passes: HashMap<(aerugo_formats::Game, String), Option<(String, bool)>>,
+    main_passes: ByEffect<MainPass>,
+    /// Per game and effect id: its cluster's path.
+    clusters: ByEffect<Option<Arc<str>>>,
+    /// Per effect cluster: the programs of its passes asked for so far, by pass kind and shader (see
+    /// [`Programs::pass`]).
+    passes: HashMap<Arc<str>, Vec<PassPrograms>>,
     /// Per game and effect id: whether it sets the switches ADDITIONAL_ZPREPASS and BUILT_IN_ZPREPASS (see
     /// [`Programs::z_pre_switches`]).
-    z_pre_switches: HashMap<(aerugo_formats::Game, String), (bool, bool)>,
+    z_pre_switches: ByEffect<(bool, bool)>,
     /// Problems met (logged once each).
     pub problems: Vec<String>,
     /// What an empty animation slot samples (see [`Programs::empty_texture`]).
@@ -149,7 +232,7 @@ impl Programs {
     }
 
     /// The program of an effect pass, translated on first use.
-    pub fn get(&mut self, vfs: &Vfs, renderer: &mut Renderer, key: &ProgramKey) -> Option<Rc<Program>> {
+    pub fn get(&mut self, vfs: &Vfs, renderer: &mut Renderer, key: &ProgramKey) -> Option<Arc<Program>> {
         if let Some(p) = self.map.get(key) {
             return p.clone();
         }
@@ -163,7 +246,7 @@ impl Programs {
             started,
         );
         let p = match built {
-            Ok(p) => Some(Rc::new(p)),
+            Ok(p) => Some(Arc::new(p)),
             Err(e) => {
                 let msg = format!("{} [{} #{} pass {}]: {e}", key.cluster, key.pass, key.shader, key.index);
                 log::warn!("{msg}");
@@ -185,7 +268,7 @@ impl Programs {
     }
 
     /// An effect variant, read once for all its passes' programs.
-    fn effect(&mut self, vfs: &Vfs, cluster: &str) -> Option<Rc<aerugo_formats::effect::Effect>> {
+    fn effect(&mut self, vfs: &Vfs, cluster: &str) -> Option<Arc<aerugo_formats::effect::Effect>> {
         self.effects
             .entry(cluster.to_owned())
             .or_insert_with(|| {
@@ -193,7 +276,7 @@ impl Programs {
                     .ok()
                     .and_then(|d| Cluster::parse(d).ok())
                     .and_then(|c| aerugo_formats::effect::read_effect(&c))
-                    .map(Rc::new)
+                    .map(Arc::new)
             })
             .clone()
     }
@@ -243,6 +326,7 @@ impl Programs {
             .map_err(|e| format!("{e:#}"))?;
         Ok(Program {
             handle,
+            blocks: blocks(&vs, &ps),
             vs_hash: fnv(vs_code),
             ps_hash: fnv(ps_code),
             vs,
@@ -354,7 +438,7 @@ pub enum Value {
     /// A matrix in column-vector convention (glam); written as the effects' HLSL declares it.
     Matrix(Mat4),
     /// Several matrices (an array).
-    Matrices(Vec<Mat4>),
+    Matrices(Arc<Vec<Mat4>>),
     /// Raw 32-bit words (ints, bools, switches).
     Words(Vec<u32>),
 }
@@ -370,11 +454,11 @@ fn put(out: &mut [u8], at: usize, w: u32) {
 /// transpose of `m`: HLSL element [r][c] is `m`'s [c][r].
 fn put_matrix(out: &mut [u8], at: usize, ty: &VarType, m: &Mat4) {
     let (rows, cols) = (usize::from(ty.rows), usize::from(ty.columns));
-    let hlsl = |r: usize, c: usize| m.col(r)[c];
-    for r in 0..rows {
-        for c in 0..cols {
-            let reg_at = if ty.class == 2 { at + r * 16 + c * 4 } else { at + c * 16 + r * 4 };
-            put(out, reg_at, hlsl(r, c).to_bits());
+    // Row-major: a register holds a row, `m`'s column; else a column, `m`'s row.
+    let (registers, each, m) = if ty.class == 2 { (rows, cols, *m) } else { (cols, rows, m.transpose()) };
+    for (i, register) in m.to_cols_array_2d().iter().enumerate().take(registers) {
+        for (k, x) in register.iter().enumerate().take(each) {
+            put(out, at + i * 16 + k * 4, x.to_bits());
         }
     }
 }
@@ -418,33 +502,6 @@ fn write_value(out: &mut [u8], at: usize, ty: &VarType, v: &Value) {
     }
 }
 
-/// Fill a constant buffer: every variable (struct members as `struct.member`) takes `value(name)`; names without a
-/// value stay zero and are added to `missing`.
-pub fn fill(
-    cb: &ConstantBuffer,
-    value: &mut dyn FnMut(&str) -> Option<Value>,
-    missing: &mut Vec<String>,
-) -> Vec<u8> {
-    let mut out = vec![0u8; cb.size as usize];
-    for v in &cb.variables {
-        if v.ty.members.is_empty() {
-            match value(&v.name) {
-                Some(x) => write_value(&mut out, v.offset as usize, &v.ty, &x),
-                None => missing.push(v.name.clone()),
-            }
-        } else {
-            for m in &v.ty.members {
-                let name = format!("{}.{}", v.name, m.name);
-                match value(&name) {
-                    Some(x) => write_value(&mut out, (v.offset + m.offset) as usize, &m.ty, &x),
-                    None => missing.push(name),
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Write `frame` as the oracle writes its captures (`AEGPU002`), with every draw's program hashes from
 /// `hashes` (program handle → (vertex, pixel)).
 pub fn dump_frame(
@@ -473,7 +530,7 @@ pub fn dump_frame(
         b.extend_from_slice(&vs.to_le_bytes());
         b.extend_from_slice(&ps.to_le_bytes());
         w32(&mut b, d.constants.len() as u32);
-        for (stage, slot, data) in &d.constants {
+        for (stage, slot, data) in d.constants.iter() {
             b.push(u8::from(*stage == Stage::Vertex));
             b.push(*slot as u8);
             w32(&mut b, data.len() as u32);
@@ -574,10 +631,78 @@ pub fn dump_frame(
     std::fs::write(path, b)
 }
 
+/// The processor's time for the parts of a picture, a line a second (`AERUGO_FRAME_LOG`): [`part`] begins one and
+/// ends the one before it.
+pub mod parts {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    #[derive(Default)]
+    struct Parts {
+        asked: Option<bool>,
+        now: Option<(&'static str, Instant)>,
+        all: Vec<(&'static str, f32)>,
+        pictures: u32,
+        since: Option<Instant>,
+    }
+
+    thread_local! { static PARTS: RefCell<Parts> = RefCell::default(); }
+
+    /// The part `name` begins ("": the picture's last one ends).
+    pub fn part(name: &'static str) {
+        PARTS.with_borrow_mut(|p| {
+            if !*p.asked.get_or_insert_with(|| std::env::var_os("AERUGO_FRAME_LOG").is_some()) {
+                return;
+            }
+            let t = Instant::now();
+            if let Some((was, from)) = p.now.take() {
+                let ms = (t - from).as_secs_f32() * 1000.0;
+                match p.all.iter_mut().find(|(n, _)| *n == was) {
+                    Some((_, all)) => *all += ms,
+                    None => p.all.push((was, ms)),
+                }
+            }
+            if !name.is_empty() {
+                p.now = Some((name, t));
+                return;
+            }
+            p.pictures += 1;
+            if p.since.get_or_insert(t).elapsed().as_secs() >= 1 {
+                let n = p.pictures as f32;
+                let parts: Vec<String> = p.all.iter().map(|(w, ms)| format!("{w} {:.2}", ms / n)).collect();
+                log::info!("processor: {}", parts.join(", "));
+                (p.all, p.pictures, p.since) = (Vec::new(), 0, Some(t));
+            }
+        });
+    }
+}
+
 /// With `AERUGO_FRAME_LOG`: a step of the game thread that took over 5 ms, logged (what freezes a frame).
 pub fn slow(what: &str, which: &str, started: std::time::Instant) {
     let ms = started.elapsed().as_secs_f32() * 1000.0;
     if ms > 5.0 && std::env::var_os("AERUGO_FRAME_LOG").is_some() {
         log::info!("slow: {what} took {ms:.1} ms ({which})");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A matrix as the shaders read it (`mul(v, M)`): row-major, a register holds one of glam's columns; column-major,
+    /// one of its rows; only as many as the shader declares.
+    #[test]
+    fn matrices_by_class() {
+        let m = Mat4::from_cols_array(&std::array::from_fn(|i| i as f32));
+        let written = |class: u16, rows: u16, columns: u16| {
+            let ty = VarType { class, base: 3, rows, columns, elements: 0, members: Vec::new() };
+            let mut out = vec![0u8; 64];
+            put_matrix(&mut out, 0, &ty, &m);
+            out.chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect::<Vec<_>>()
+        };
+        assert_eq!(written(2, 4, 4), (0..16).map(|i| i as f32).collect::<Vec<_>>());
+        assert_eq!(written(3, 4, 4)[..8], [0.0, 4.0, 8.0, 12.0, 1.0, 5.0, 9.0, 13.0]);
+        assert_eq!(written(3, 4, 3)[8..], [2.0, 6.0, 10.0, 14.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(written(2, 3, 3)[..8], [0.0, 1.0, 2.0, 0.0, 4.0, 5.0, 6.0, 0.0]);
     }
 }

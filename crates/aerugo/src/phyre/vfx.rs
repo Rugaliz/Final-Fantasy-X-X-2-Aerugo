@@ -19,7 +19,7 @@ use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
 
 use super::scene::SceneConstants;
-use super::{ProgramKey, Programs, Value, fill, render_state};
+use super::{ProgramKey, Programs, Value, render_state};
 
 const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders";
 
@@ -542,15 +542,10 @@ impl VfxRenderer {
         }
         let indices: Vec<u8> = seg.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let index_at = push_aligned(transient, &indices);
-        let mut constants = Vec::new();
+        let constants = p.constants(&mut |n| value(n), &mut |n| missing.push(n.to_owned()));
         let mut images = Vec::new();
         let mut samplers = Vec::new();
         for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
-            for cb in &shader.constant_buffers {
-                let Some(r) = shader.resource(&cb.name) else { continue };
-                let mut lookup = |n: &str| value(n);
-                constants.push((stage, r.bind_point, fill(cb, &mut lookup, missing)));
-            }
             for r in &shader.resources {
                 match r.kind {
                     // The depth buffer, which no effect reads: only soft particles would, and the game never
@@ -593,7 +588,7 @@ impl VfxRenderer {
             first: 0,
             base_vertex: 0,
             instances: 1,
-            constants,
+            constants: constants.into(),
             images,
             samplers,
             viewport,

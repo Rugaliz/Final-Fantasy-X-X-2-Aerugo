@@ -389,6 +389,11 @@ impl Ctx<'_, '_, '_> {
     fn fixed_mat_init(&mut self, n: u32, of: u32) {
         let root = self.eg.layout.file.roots[0];
         self.node_init(n, Class::FixMat, root);
+        self.fixed_mat_takes(n, of);
+    }
+
+    /// An EgoFixMat takes a matrix node's world as it is now.
+    fn fixed_mat_takes(&mut self, n: u32, of: u32) {
         for at in [mat::TURN, mat::WORLD, mat::WORLD_TURN] {
             let m = self.mat(of + at);
             self.set_mat(n + at, &m);
@@ -668,7 +673,7 @@ fn job_0186(c: &mut Ctx, task: u32, d: u32) {
                     c.set_f32(BACK + node::VALUE, off - 0.005);
                     state
                 } else {
-                    c.fixed_mat_init(LEFT_FROM, ARM);
+                    c.fixed_mat_takes(LEFT_FROM, ARM);
                     c.vec_init(STEAM_SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 5.0]);
                     c.std_mat_init(STEAM, root, LEFT_FROM, f.parts_place, f.parts_angles, STEAM_SCALE);
                     c.part_end(LEAVES_PART);

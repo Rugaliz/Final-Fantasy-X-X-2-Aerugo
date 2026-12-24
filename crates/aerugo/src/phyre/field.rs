@@ -10,6 +10,7 @@
 //! key and their depth ([`super::order`]).
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use aerugo_formats::skeleton::Skeleton;
 use aerugo_gfx::Renderer;
@@ -19,7 +20,7 @@ use glam::{Mat4, Vec3};
 
 use super::Programs;
 use super::Value;
-use super::model::{GameModel, Overrides, object_values, segment_draws};
+use super::model::{GameModel, Overrides, Values, object_values, segment_draws};
 use super::scene::{SceneConstants, to_hd};
 use aerugo_formats::mesh::SamplerState;
 use aerugo_sim::field::face::{self, CharFace, FaceLayer};
@@ -258,22 +259,39 @@ const LINEAR_SAMPLER: SamplerState = SamplerState { wrap: [1, 1, 1], ..ANIMATION
 /// What the layers of a face material's stack give it (6b3660): `layer1` … `layer6`, 1 for the layers filled, else 0, and
 /// each filled one's place on the model, `AnimTranslate_GAME` … `6` (its sprite's end) and `AnimScale_GAME` … `6` (its
 /// start); an empty one's place stays the file's.
-fn layer_value(name: &str, shown: &[FaceLayer], face: Option<&CharFace>) -> Option<Value> {
-    if let Some(k) = name.strip_prefix("layer") {
-        let k: usize = k.parse().ok()?;
-        return (1..=6).contains(&k).then(|| Value::Floats(vec![if k <= shown.len() { 1.0 } else { 0.0 }]));
+struct LayerPlaces(Vec<Option<LayerPlace>>);
+
+/// A layer's `AnimScale_GAME` and `AnimTranslate_GAME`.
+type LayerPlace = [[f32; 2]; 2];
+
+impl LayerPlaces {
+    fn new(shown: &[FaceLayer], face: Option<&CharFace>) -> LayerPlaces {
+        let place = |layer: &FaceLayer| {
+            if let Some(place) = layer.scroll {
+                return Some([[1.02; 2], place]);
+            }
+            let [u_start, v_start, u_end, v_end] = face?.sprites.get(layer.sprite)?.uv;
+            Some([[u_start, v_start], [u_end, v_end]])
+        };
+        LayerPlaces(shown.iter().map(place).collect())
     }
-    let (scale, k) = match name.strip_prefix("AnimScale_GAME") {
-        Some(k) => (true, k),
-        None => (false, name.strip_prefix("AnimTranslate_GAME")?),
-    };
-    let k: usize = if k.is_empty() { 1 } else { k.parse().ok()? };
-    let layer = shown.get(k.checked_sub(1)?)?;
-    if let Some(place) = layer.scroll {
-        return Some(Value::Floats(if scale { vec![1.02; 2] } else { place.to_vec() }));
+
+    fn value(&self, name: &str) -> Option<Value> {
+        let LayerPlaces(shown) = self;
+        if let Some(k) = name.strip_prefix("layer") {
+            let k: usize = k.parse().ok()?;
+            return (1..=6)
+                .contains(&k)
+                .then(|| Value::Floats(vec![if k <= shown.len() { 1.0 } else { 0.0 }]));
+        }
+        let (which, k) = match name.strip_prefix("AnimScale_GAME") {
+            Some(k) => (0, k),
+            None => (1, name.strip_prefix("AnimTranslate_GAME")?),
+        };
+        let k: usize = if k.is_empty() { 1 } else { k.parse().ok()? };
+        let place = shown.get(k.checked_sub(1)?)?.as_ref()?;
+        Some(Value::Floats(place[which].to_vec()))
     }
-    let [u_start, v_start, u_end, v_end] = face?.sprites.get(layer.sprite)?.uv;
-    Some(Value::Floats(if scale { vec![u_start, v_start] } else { vec![u_end, v_end] }))
 }
 
 /// A texture the engine shows at run time (a texture animation's frame), loaded on first use.
@@ -424,7 +442,7 @@ pub struct Lighting {
 pub struct FieldRenderer {
     pub programs: Programs,
     post: super::post::PostChain,
-    models: HashMap<String, Option<GameModel>>,
+    models: HashMap<String, Option<Arc<GameModel>>>,
     /// Models being read on worker threads (see [`FieldRenderer::prefetch`]).
     reading: HashMap<String, std::sync::mpsc::Receiver<Result<super::model::PreparedModel, String>>>,
     targets: Option<((u32, u32, u32), [TargetHandle; 4])>,
@@ -503,7 +521,7 @@ impl FieldRenderer {
                     })
                     .map_err(|e| log::warn!("{path}: {e}"))
                     .ok();
-                self.models.insert(path.to_owned(), m);
+                self.models.insert(path.to_owned(), m.map(Arc::new));
             });
             super::slow("a model's upload and asset files", path, started);
         }
@@ -549,7 +567,6 @@ impl FieldRenderer {
         path: &str,
         scene: &SceneConstants,
         view: &MapView<'_>,
-        missing: &mut Vec<String>,
     ) -> WorldLists {
         let mut map_world = WorldLists::default();
         let MapView { viewport, anisotropy, plain_passes, water: water_targets, receivers, main } = *view;
@@ -559,11 +576,10 @@ impl FieldRenderer {
                 o.textures.push(("MySMSampler2", Some(ImageRef::Target(r.map2))));
             }
         };
-        let shadow_value = |name: &str| receivers.and_then(|r| r.value(name));
-        // (66b560: the map's materials' colour scale is 1 while they draw into the texture.)
-        let colour_one =
-            |name: &str| (!main && name == "clrScaleFactor").then(|| Value::Floats(vec![1.0; 4]));
-        let model = self.models[path].as_ref().expect("loaded above");
+        let receiving = receivers.copied();
+        let told = MapColours { colour: objects.map_colour, yiq: objects.map_yiq };
+        let seen = Arc::new(*scene);
+        let model = self.models[path].clone().expect("loaded above");
         // graphicWaveStrength's sea: the first material of display object 0x1e's second instance's set.
         let sea_material = model
             .model
@@ -589,13 +605,16 @@ impl FieldRenderer {
                 .and_then(|o| objects.map_poses.get(o))
                 .map_or(world, |p| posed_world(world, p));
             let object = object_values(world, scene.view, scene.projection);
-            let values = |name: &str| {
-                colour_one(name)
-                    .or_else(|| map_value(objects, name))
-                    .or_else(|| scene.value(name))
+            let seen = seen.clone();
+            let values: Arc<Values> = Arc::new(move |name: &str| {
+                // (66b560: the map's materials' colour scale is 1 while they draw into the texture.)
+                (!main && name == "clrScaleFactor")
+                    .then(|| Value::Floats(vec![1.0; 4]))
+                    .or_else(|| told.value(name))
+                    .or_else(|| seen.value(name))
                     .or_else(|| object(name))
-                    .or_else(|| shadow_value(name))
-            };
+                    .or_else(|| receiving.and_then(|r| r.value(name)))
+            });
             let (mut solid, mut later) = (Vec::new(), Vec::new());
             let (mut post_solid, mut post_later) = (Vec::new(), Vec::new());
             for seg in &mesh.segments {
@@ -604,24 +623,30 @@ impl FieldRenderer {
                 let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                     continue;
                 };
-                let sea =
-                    (sea_material.is_some() && material.object == sea_material).then_some(&objects.sea_waves);
-                let values = |name: &str| {
-                    sea.and_then(|s| s.value(name, |n| material.value(n).is_some()))
-                        .map(|v| Value::Floats(vec![v]))
-                        .or_else(|| values(name))
+                let values = if sea_material.is_some() && material.object == sea_material {
+                    let (sea, of, values) = (objects.sea_waves, model.clone(), values.clone());
+                    let (mesh, at) = (mesh.source, fseg.material as usize);
+                    let of_sea = move |name: &str| {
+                        let material = &of.model.meshes[mesh].materials[at];
+                        sea.value(name, |n| material.value(n).is_some())
+                            .map(|v| Value::Floats(vec![v]))
+                            .or_else(|| values(name))
+                    };
+                    Arc::new(of_sea) as Arc<Values>
+                } else {
+                    values.clone()
                 };
                 // The map's world draws with the no-MSAA twins of its two passes when the scene is not
                 // multisampled (64fbb0); a material without the twin is not drawn then.
-                let pass = match (plain_passes, pass.as_str()) {
+                let pass = match (plain_passes, &*pass) {
                     (false, "Opaque" | "Transparent") => {
                         let twin = format!("{pass}NoMSAA");
-                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                            .is_some_and(|c| self.programs.has_pass(vfs, &c, &twin, 0, 0));
+                        let cluster = self.programs.cluster(model.game, &material.effect);
+                        let has = cluster.is_some_and(|c| self.programs.has_pass(vfs, &c, &twin, 0, 0));
                         if !has {
                             continue;
                         }
-                        twin
+                        Arc::from(twin)
                     }
                     _ => pass,
                 };
@@ -649,7 +674,7 @@ impl FieldRenderer {
                         post_pass_gap(&mut self.reported, &pass, path);
                         continue;
                     };
-                    let cluster = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect);
+                    let cluster = self.programs.cluster(model.game, &material.effect);
                     for kind in ["postOpaque", "postTransparent"] {
                         if !cluster.as_ref().is_some_and(|c| self.programs.has_pass(vfs, c, kind, 0, 0)) {
                             continue;
@@ -666,7 +691,7 @@ impl FieldRenderer {
                             vfs,
                             renderer,
                             &mut self.programs,
-                            model,
+                            &model,
                             mesh,
                             seg,
                             kind,
@@ -675,7 +700,6 @@ impl FieldRenderer {
                             anisotropy,
                             viewport,
                             &o,
-                            missing,
                         );
                         let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                         if kind == "postOpaque" { post_solid.extend(draws) } else { post_later.extend(draws) }
@@ -686,7 +710,7 @@ impl FieldRenderer {
                     vfs,
                     renderer,
                     &mut self.programs,
-                    model,
+                    &model,
                     mesh,
                     seg,
                     &pass,
@@ -695,7 +719,6 @@ impl FieldRenderer {
                     anisotropy,
                     viewport,
                     &overrides,
-                    missing,
                 );
                 let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                 if transparent { later.extend(draws) } else { solid.extend(draws) }
@@ -739,7 +762,7 @@ impl FieldRenderer {
             if !self.model(vfs, renderer, a.path) {
                 continue;
             }
-            let model = self.models[a.path].as_ref().expect("loaded above");
+            let model = self.models[a.path].clone().expect("loaded above");
             let placed = instance_worlds(&model.model.meshes, &a.parts, a.all_skinned, a.world);
             let instances = model
                 .meshes
@@ -996,6 +1019,7 @@ impl FieldRenderer {
         let [color, normal, depth, resolved] = self.targets(renderer, size, msaa)?;
         let bg = scene.background;
         let mut ops = vec![
+            GameOp::Mark("scene"),
             GameOp::ClearColor(TargetRef::Target(color), [bg[0], bg[1], bg[2], 1.0]),
             GameOp::ClearDepth(depth, 1.0, 0, 3),
             GameOp::ClearColor(TargetRef::Target(normal), [1.0; 4]),
@@ -1008,6 +1032,7 @@ impl FieldRenderer {
         // modes 2 and 3 the casting characters register in the manager's grid, the seen ones whose instances
         // lie in the cascade's view cast into the advanced map; the light matrices follow this frame's fit only
         // when that set of casters changed, else last frame's stay.
+        super::parts::part("shadow plan");
         let mut shadow_plan: Option<ShadowPlan> = None;
         // The faraway map's cells this frame (modes 0 to 3), and the map the ground quads show.
         let mut far_plan: Option<FarPlan> = None;
@@ -1018,7 +1043,7 @@ impl FieldRenderer {
                 let size = super::shadow::map_size(setup.quality);
                 let mut clears = Vec::new();
                 let maps = self.shadow.frame(renderer, size, path, setup.map_id, &mut clears);
-                ops.splice(0..0, clears);
+                ops.splice(0..0, std::iter::once(GameOp::Mark("shadow maps")).chain(clears));
                 match maps {
                     Some(t) => {
                         let mut second_lvp = Mat4::ZERO;
@@ -1208,12 +1233,15 @@ impl FieldRenderer {
                 o.textures.push(("MySMSampler2", Some(ImageRef::Target(r.map2))));
             }
         };
-        let shadow_value = |name: &str| receivers.as_ref().and_then(|r| r.value(name));
+        // What the draws' values are taken from on other threads.
+        let seen = Arc::new(*scene);
+        let light = *light;
         let viewport = [0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0];
         let mut missing = Vec::new();
         // The worlds' draw lists: the map's world, the main world (the placed models and the characters) and
         // the world of the characters drawn apart, each with what its opaque and its see-through pass take.
         let water_targets = post.and_then(|_| self.post.water_targets(renderer, size, msaa));
+        super::parts::part("map");
         let mut map_world = WorldLists::default();
         let mut world_texture_ops: Vec<GameOp> = Vec::new();
         let mut main_world = WorldLists::default();
@@ -1235,7 +1263,6 @@ impl FieldRenderer {
                     receivers: receivers.as_ref(),
                     main: true,
                 },
-                &mut missing,
             );
             // PhyreScene::renderWorldToTexture (66b560): once for each time it is asked for.
             if let Some(ask) = objects.world_texture
@@ -1258,7 +1285,6 @@ impl FieldRenderer {
                         receivers: receivers.as_ref(),
                         main: false,
                     },
-                    &mut missing,
                 );
                 // (No depth target: the later draw over the earlier.)
                 world_texture_ops.extend([
@@ -1277,12 +1303,14 @@ impl FieldRenderer {
             if !self.model(vfs, renderer, path) {
                 continue;
             }
-            let model = self.models[path].as_ref().expect("loaded above");
+            let model = self.models[path].clone().expect("loaded above");
             for mesh in &model.meshes {
                 let source = &model.model.meshes[mesh.source];
                 let world = place * Mat4::from_cols_array(&source.world);
                 let object = object_values(world, scene.view, scene.projection);
-                let values = |name: &str| scene.value(name).or_else(|| object(name));
+                let seen = seen.clone();
+                let values: Arc<Values> =
+                    Arc::new(move |name: &str| seen.value(name).or_else(|| object(name)));
                 let (mut solid, mut later) = (Vec::new(), Vec::new());
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
@@ -1296,7 +1324,7 @@ impl FieldRenderer {
                         vfs,
                         renderer,
                         &mut self.programs,
-                        model,
+                        &model,
                         mesh,
                         seg,
                         &pass,
@@ -1305,7 +1333,6 @@ impl FieldRenderer {
                         anisotropy,
                         viewport,
                         &overrides,
-                        &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                     if transparent { later.extend(draws) } else { solid.extend(draws) }
@@ -1325,6 +1352,7 @@ impl FieldRenderer {
             }
         }
         // The frame's own vertex bytes (the cloth segments' streams, then the effects' meshes).
+        super::parts::part("characters");
         let mut transient: Vec<u8> = vec![0; super::model::NO_STREAM_BYTES];
         // The characters drawn apart from the scene (their cluster in the scene's second world): their opaque
         // and see-through draws are kept for the post chain, which places them.
@@ -1363,14 +1391,22 @@ impl FieldRenderer {
             if !self.model(vfs, renderer, a.path) {
                 continue;
             }
-            let model = self.models[a.path].as_ref().expect("loaded above");
+            let model = self.models[a.path].clone().expect("loaded above");
             let placed = instance_worlds(&model.model.meshes, &a.parts, a.all_skinned, a.world);
-            for mesh in &model.meshes {
+            let body = Arc::new(BodyValues {
+                material: a.material,
+                shade: a.shade,
+                point_light: a.point_light,
+                hsv_scale: a.hsv_scale,
+                bone_params: a.bone_params.to_vec(),
+                light,
+            });
+            for (mesh_at, mesh) in model.meshes.iter().enumerate() {
                 let source = &model.model.meshes[mesh.source];
                 let world =
                     placed[mesh.source].unwrap_or_else(|| a.world * Mat4::from_cols_array(&source.world));
-                let object = object_values(world, scene.view, scene.projection);
-                let joints = mesh.skeleton.as_ref().map(|sk| sk.world(&(a.pose)(mesh.source, sk)));
+                let object = Arc::new(object_values(world, scene.view, scene.projection));
+                let joints = mesh.skeleton.as_ref().map(|sk| Arc::new(sk.world(&(a.pose)(mesh.source, sk))));
                 // The Z pre-pass (651070, over every visible character whatever its world): the instance draws
                 // its pass ZPrePass before the main world's see-through pass when one of its materials, in
                 // order, has the switch ADDITIONAL_ZPREPASS and is swapped to FakeTransparent (a fading one's:
@@ -1430,20 +1466,26 @@ impl FieldRenderer {
                     let own = usize::try_from(fseg.part).ok().and_then(|p| a.parts_alpha.get(p).copied());
                     let own = own.filter(|&v| v < 1.0).map(|v| {
                         let [r, g, b, alpha] = a.material;
-                        Value::Floats(vec![r, g, b, v * alpha])
+                        [r, g, b, v * alpha]
                     });
                     let fading = a.material[3] < 1.0 || own.is_some();
                     let hsv =
                         if a.hsv_pass { self.programs.hsv_pass(vfs, model.game, material, 3) } else { None };
                     let main = pass;
-                    let pass = match (hsv, self.programs.fading_pass(vfs, model.game, material, 3)) {
-                        (Some(p), _) => p.to_owned(),
-                        (None, Some(p)) if fading => p.to_owned(),
-                        _ => main.clone(),
+                    let pass: &str = match hsv {
+                        Some(p) => p,
+                        None if fading => {
+                            self.programs.fading_pass(vfs, model.game, material, 3).unwrap_or(&main)
+                        }
+                        None => &main,
                     };
-                    let bones_at = |world: Mat4| -> Option<Vec<Mat4>> {
-                        mesh.skeleton.as_ref().zip(joints.as_ref()).map(|(sk, j)| {
-                            sk.palette(j, fseg).iter().map(|m| world * Mat4::from_cols_array(m)).collect()
+                    let bones_at = |world: Mat4| {
+                        Arc::new(Bones {
+                            model: model.clone(),
+                            place: (mesh_at, seg.source),
+                            joints: joints.clone(),
+                            world,
+                            made: OnceLock::new(),
                         })
                     };
                     let bones = bones_at(world);
@@ -1508,40 +1550,34 @@ impl FieldRenderer {
                         }
                         overrides.samplers.push(("AnimSamplerState", ANIMATION_SAMPLER));
                     }
-                    let values = |name: &str| {
-                        own.clone()
-                            .filter(|_| name == "MaterialColour")
-                            .or_else(|| scene.value(name))
-                            .or_else(|| object(name))
-                            .or_else(|| shown.as_ref().and_then(|l| layer_value(name, l, a.face)))
-                            .or_else(|| {
-                                (name == "hsv_scale")
-                                    .then_some(a.hsv_scale)
-                                    .flatten()
-                                    .map(|v| Value::Floats(v.to_vec()))
-                            })
-                            .or_else(|| {
-                                a.bone_params
-                                    .iter()
-                                    .find(|(n, _)| n == name)
-                                    .map(|(_, v)| Value::Floats(v.to_vec()))
-                            })
-                            .or_else(|| character_value(name, a, light, &bones))
-                            .or_else(|| shadow_value(name))
-                            .or_else(|| {
-                                (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
-                            })
+                    let shown = shown.map(|l| LayerPlaces::new(&l, a.face));
+                    let values: Arc<Values> = {
+                        let (seen, object, body) = (seen.clone(), object.clone(), body.clone());
+                        let bones = bones.clone();
+                        Arc::new(move |name: &str| {
+                            own.filter(|_| name == "MaterialColour")
+                                .map(|c| Value::Floats(c.to_vec()))
+                                .or_else(|| seen.value(name))
+                                .or_else(|| object(name))
+                                .or_else(|| shown.as_ref().and_then(|l| l.value(name)))
+                                .or_else(|| body.value(name, &bones))
+                                .or_else(|| receivers.and_then(|r| r.value(name)))
+                                .or_else(|| {
+                                    (name == "ClothWorld").then_some(cloth_world).flatten().map(Value::Matrix)
+                                })
+                        })
                     };
                     for &(at, copy, copy_world) in
                         body_copies.iter().filter(|(_, c, _)| Some(c.body) == a.body)
                     {
                         let object = object_values(copy_world, scene.view, scene.projection);
                         let copy_bones = bones_at(copy_world);
-                        let copy_values = |name: &str| match name {
+                        let values = values.clone();
+                        let copy_values: Arc<Values> = Arc::new(move |name: &str| match name {
                             "MaterialColour" => Some(Value::Floats(vec![1.0, 1.0, 1.0, copy.alpha])),
-                            "BoneTransforms" => copy_bones.clone().map(Value::Matrices),
+                            "BoneTransforms" => copy_bones.value(),
                             _ => object(name).or_else(|| values(name)),
-                        };
+                        });
                         // (63b810 → 651400: an alpha below 1 swaps the Transparent pass for FakeTransparent, as a
                         // fading body's, and 1 puts it back.)
                         let faded = (copy.alpha < 1.0 && hsv.is_none())
@@ -1549,11 +1585,10 @@ impl FieldRenderer {
                             .flatten();
                         let first = hsv.or(faded).unwrap_or(&main).to_owned();
                         let late = transparent || copy.alpha < 1.0 || hsv.is_some();
-                        let post = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                            .is_some_and(|c| {
-                                self.programs.has_pass(vfs, &c, "postTransparent", 3, 0)
-                                    || self.programs.has_pass(vfs, &c, "postTransparent", 0, 0)
-                            });
+                        let post = self.programs.cluster(model.game, &material.effect).is_some_and(|c| {
+                            self.programs.has_pass(vfs, &c, "postTransparent", 3, 0)
+                                || self.programs.has_pass(vfs, &c, "postTransparent", 0, 0)
+                        });
                         let CopyOps(lists) = copy_ops.entry(at).or_default();
                         let passes = (!first.starts_with("post")).then_some((usize::from(late), first));
                         let passes =
@@ -1563,7 +1598,7 @@ impl FieldRenderer {
                                 vfs,
                                 renderer,
                                 &mut self.programs,
-                                model,
+                                &model,
                                 mesh,
                                 seg,
                                 &pass,
@@ -1572,18 +1607,16 @@ impl FieldRenderer {
                                 anisotropy,
                                 viewport,
                                 &overrides,
-                                &mut missing,
                             );
                             lists[list].extend(drawn.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                         }
                     }
                     for &(at, slot) in specular_slots.iter().filter(|(_, s)| Some(s.body) == a.body) {
                         let pass = slot.pass();
-                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                            .is_some_and(|c| {
-                                self.programs.has_pass(vfs, &c, pass, 3, 0)
-                                    || self.programs.has_pass(vfs, &c, pass, 0, 0)
-                            });
+                        let has = self.programs.cluster(model.game, &material.effect).is_some_and(|c| {
+                            self.programs.has_pass(vfs, &c, pass, 3, 0)
+                                || self.programs.has_pass(vfs, &c, pass, 0, 0)
+                        });
                         body_ops.entry(at).or_default();
                         if !has {
                             continue;
@@ -1603,7 +1636,8 @@ impl FieldRenderer {
                                 .push(("SpecularMapSampler", texture.map(ImageRef::Texture)));
                             slot_overrides.samplers.push(("SpecularMapSamplerState", LINEAR_SAMPLER));
                         }
-                        let slot_values = |name: &str| {
+                        let (given, values) = (*given, values.clone());
+                        let slot_values: Arc<Values> = Arc::new(move |name: &str| {
                             parameters
                                 .then(|| match name {
                                     "SpecularUvOffset" => Some(Value::Floats(given.uv_offset.to_vec())),
@@ -1619,12 +1653,12 @@ impl FieldRenderer {
                                 })
                                 .flatten()
                                 .or_else(|| values(name))
-                        };
+                        });
                         let slot_draws = segment_draws(
                             vfs,
                             renderer,
                             &mut self.programs,
-                            model,
+                            &model,
                             mesh,
                             seg,
                             pass,
@@ -1633,7 +1667,6 @@ impl FieldRenderer {
                             anisotropy,
                             viewport,
                             &slot_overrides,
-                            &mut missing,
                         );
                         body_ops
                             .entry(at)
@@ -1643,16 +1676,16 @@ impl FieldRenderer {
                     for &(at, d) in ps2_slots.iter().filter(|(_, d)| Some(d.body) == a.body) {
                         const PASS: &str = "PS2Lighting";
                         body_ops.entry(at).or_default();
-                        let has = aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                            .is_some_and(|c| {
-                                self.programs.has_pass(vfs, &c, PASS, 3, 0)
-                                    || self.programs.has_pass(vfs, &c, PASS, 0, 0)
-                            });
+                        let has = self.programs.cluster(model.game, &material.effect).is_some_and(|c| {
+                            self.programs.has_pass(vfs, &c, PASS, 3, 0)
+                                || self.programs.has_pass(vfs, &c, PASS, 0, 0)
+                        });
                         if !has {
                             continue;
                         }
                         let floats = |v: &[f32]| Some(Value::Floats(v.to_vec()));
-                        let slot_values = |name: &str| {
+                        let (d, values) = (d.clone(), values.clone());
+                        let slot_values: Arc<Values> = Arc::new(move |name: &str| {
                             match name {
                                 "LvMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.lv))),
                                 "LcMatrix" => Some(Value::Matrix(Mat4::from_cols_array(&d.lc))),
@@ -1667,12 +1700,12 @@ impl FieldRenderer {
                                 _ => None,
                             }
                             .or_else(|| values(name))
-                        };
+                        });
                         let slot_draws = segment_draws(
                             vfs,
                             renderer,
                             &mut self.programs,
-                            model,
+                            &model,
                             mesh,
                             seg,
                             PASS,
@@ -1681,7 +1714,6 @@ impl FieldRenderer {
                             anisotropy,
                             viewport,
                             &overrides,
-                            &mut missing,
                         );
                         body_ops
                             .entry(at)
@@ -1695,27 +1727,28 @@ impl FieldRenderer {
                         vfs,
                         renderer,
                         &mut self.programs,
-                        model,
+                        &model,
                         mesh,
                         seg,
-                        &pass,
+                        pass,
                         3,
                         &values,
                         anisotropy,
                         viewport,
                         &overrides,
-                        &mut missing,
                     );
                     let draws = draws.into_iter().map(|d| GameOp::Draw(Box::new(d)));
                     if z_pre
-                        && aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
+                        && self
+                            .programs
+                            .cluster(model.game, &material.effect)
                             .is_some_and(|c| self.programs.has_pass(vfs, &c, "ZPrePass", 3, 0))
                     {
                         let depth_only = segment_draws(
                             vfs,
                             renderer,
                             &mut self.programs,
-                            model,
+                            &model,
                             mesh,
                             seg,
                             "ZPrePass",
@@ -1724,7 +1757,6 @@ impl FieldRenderer {
                             anisotropy,
                             viewport,
                             &overrides,
-                            &mut missing,
                         );
                         z_pre_ops.extend(depth_only.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                     }
@@ -1744,24 +1776,19 @@ impl FieldRenderer {
                             let lf = cascade.light;
                             let lit = object_values(world, lf.view, super::shadow::d3d_depth(lf.projection));
                             let camera = super::shadow::camera_values(lf.view, lf.projection);
-                            let values = |name: &str| {
+                            let (seen, body, bones) = (seen.clone(), body.clone(), bones.clone());
+                            let values: Arc<Values> = Arc::new(move |name: &str| {
                                 lit(name)
                                     .or_else(|| camera(name))
-                                    .or_else(|| scene.value(name))
-                                    .or_else(|| {
-                                        a.bone_params
-                                            .iter()
-                                            .find(|(n, _)| n == name)
-                                            .map(|(_, v)| Value::Floats(v.to_vec()))
-                                    })
-                                    .or_else(|| character_value(name, a, light, &bones))
+                                    .or_else(|| seen.value(name))
+                                    .or_else(|| body.shadow_value(name, &bones))
                                     .or_else(|| {
                                         (name == "ClothWorld")
                                             .then_some(cloth_world)
                                             .flatten()
                                             .map(Value::Matrix)
                                     })
-                            };
+                            });
                             let shadow_overrides = Overrides {
                                 streams: cloth_stream.into_iter().collect(),
                                 effect: overrides.effect,
@@ -1772,7 +1799,7 @@ impl FieldRenderer {
                                 vfs,
                                 renderer,
                                 &mut self.programs,
-                                model,
+                                &model,
                                 mesh,
                                 seg,
                                 "Shadow",
@@ -1781,7 +1808,6 @@ impl FieldRenderer {
                                 anisotropy,
                                 [32.0, 32.0, inner, inner, 0.0, 1.0],
                                 &shadow_overrides,
-                                &mut missing,
                             );
                             shadow_draws[ci].extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                         }
@@ -1793,24 +1819,19 @@ impl FieldRenderer {
                             let lit =
                                 object_values(world, cell.view, super::shadow::d3d_depth(cell.projection));
                             let camera = super::shadow::camera_values(cell.view, cell.projection);
-                            let values = |name: &str| {
+                            let (seen, body, bones) = (seen.clone(), body.clone(), bones.clone());
+                            let values: Arc<Values> = Arc::new(move |name: &str| {
                                 lit(name)
                                     .or_else(|| camera(name))
-                                    .or_else(|| scene.value(name))
-                                    .or_else(|| {
-                                        a.bone_params
-                                            .iter()
-                                            .find(|(n, _)| n == name)
-                                            .map(|(_, v)| Value::Floats(v.to_vec()))
-                                    })
-                                    .or_else(|| character_value(name, a, light, &bones))
+                                    .or_else(|| seen.value(name))
+                                    .or_else(|| body.shadow_value(name, &bones))
                                     .or_else(|| {
                                         (name == "ClothWorld")
                                             .then_some(cloth_world)
                                             .flatten()
                                             .map(Value::Matrix)
                                     })
-                            };
+                            });
                             let shadow_overrides = Overrides {
                                 streams: cloth_stream.into_iter().collect(),
                                 effect: overrides.effect,
@@ -1821,7 +1842,7 @@ impl FieldRenderer {
                                 vfs,
                                 renderer,
                                 &mut self.programs,
-                                model,
+                                &model,
                                 mesh,
                                 seg,
                                 "Shadow",
@@ -1840,7 +1861,6 @@ impl FieldRenderer {
                                     1.0,
                                 ],
                                 &shadow_overrides,
-                                &mut missing,
                             );
                             far_draws[fi].extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                         }
@@ -1872,7 +1892,7 @@ impl FieldRenderer {
         if let Some(bg) = &objects.prebg
             && self.model(vfs, renderer, bg.model)
         {
-            let model = self.models[bg.model].as_ref().expect("loaded above");
+            let model = self.models[bg.model].clone().expect("loaded above");
             let mut shown: Vec<(f32, usize, usize)> = Vec::new();
             for (k, mesh) in model.meshes.iter().enumerate() {
                 let source = &model.model.meshes[mesh.source];
@@ -1891,17 +1911,15 @@ impl FieldRenderer {
                 let world = Mat4::from_translation(Vec3::new(mx, my, 0.0))
                     * Mat4::from_scale(Vec3::new(sx, sy, 1.0))
                     * Mat4::from_cols_array(&source.world);
-                let object = object_values(world, Mat4::IDENTITY, bg.projection);
+                let object = Arc::new(object_values(world, Mat4::IDENTITY, bg.projection));
                 for seg in &mesh.segments {
                     let fseg = &source.segments[seg.source];
                     let Some(material) = source.materials.get(fseg.material as usize) else { continue };
-                    let Some(cluster) =
-                        aerugo_formats::effect::effect_cluster_path(model.game, &material.effect)
-                    else {
+                    let Some(cluster) = self.programs.cluster(model.game, &material.effect) else {
                         continue;
                     };
                     let pass = match self.programs.has_pass(vfs, &cluster, PREBG_PASS, 0, 0) {
-                        true => PREBG_PASS.to_owned(),
+                        true => Arc::from(PREBG_PASS),
                         false => match self.programs.main_pass(vfs, model.game, material) {
                             Some((pass, _)) => pass,
                             None => continue,
@@ -1910,15 +1928,17 @@ impl FieldRenderer {
                     let colour = told.alpha.map(|a| {
                         let c = material.value("MaterialColour").map(<[f32]>::to_vec).unwrap_or_default();
                         let at = |k: usize| c.get(k).copied().unwrap_or(1.0);
-                        Value::Floats(vec![at(0), at(1), at(2), a as f32 / 128.0])
+                        vec![at(0), at(1), at(2), a as f32 / 128.0]
                     });
-                    let values = |name: &str| {
+                    let (seen, object) = (seen.clone(), object.clone());
+                    let values: Arc<Values> = Arc::new(move |name: &str| {
                         colour
                             .clone()
                             .filter(|_| name == "MaterialColour")
-                            .or_else(|| scene.value(name))
+                            .map(Value::Floats)
+                            .or_else(|| seen.value(name))
                             .or_else(|| object(name))
-                    };
+                    });
                     let swap = bg
                         .animations
                         .and_then(|t| t.texture(&material.tex_anim_id))
@@ -1934,7 +1954,7 @@ impl FieldRenderer {
                         vfs,
                         renderer,
                         &mut self.programs,
-                        model,
+                        &model,
                         mesh,
                         seg,
                         &pass,
@@ -1943,7 +1963,6 @@ impl FieldRenderer {
                         anisotropy,
                         viewport,
                         &overrides,
-                        &mut missing,
                     );
                     layer_ops.extend(draws.into_iter().map(|d| GameOp::Draw(Box::new(d))));
                 }
@@ -1956,6 +1975,7 @@ impl FieldRenderer {
         if map_alpha_fast {
             ops.append(&mut layer_ops);
         }
+        super::parts::part("effects, order");
         let WorldLists { opaque, see_through: map_see_through, post_opaque, post_see_through } = map_world;
         ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
         // The water's passes, for the post chain to place after the ambient occlusion: pass postOpaque and
@@ -2225,6 +2245,7 @@ impl FieldRenderer {
         }
         let game = map.or(objects.models.first().map(|m| m.0)).or(actors.first().map(|a| a.path));
         let game = game.map_or(aerugo_formats::Game::Ffx, crate::assets::game_of_path);
+        super::parts::part("post chain");
         match post {
             Some(post) => self.post.run(
                 vfs,
@@ -2258,6 +2279,7 @@ impl FieldRenderer {
                 log::info!("game shaders: nothing supplies {m}");
             }
         }
+        super::jobs::flush();
         Some(GameFrame { ops, transient })
     }
 }
@@ -2289,37 +2311,77 @@ struct ShadowCascade {
     blends: Vec<Option<super::shadow::BlendMesh>>,
 }
 
+/// A segment's bones in the world, made when a draw first asks for them.
+struct Bones {
+    model: Arc<GameModel>,
+    /// The mesh and its segment.
+    place: (usize, usize),
+    joints: Option<Arc<Vec<[f32; 16]>>>,
+    world: Mat4,
+    made: OnceLock<Option<Arc<Vec<Mat4>>>>,
+}
+
+impl Bones {
+    fn value(&self) -> Option<Value> {
+        let made = self.made.get_or_init(|| {
+            let mesh = &self.model.meshes[self.place.0];
+            let segment = &self.model.model.meshes[mesh.source].segments[self.place.1];
+            let (skeleton, joints) = mesh.skeleton.as_ref().zip(self.joints.as_ref())?;
+            let palette = skeleton.palette(joints, segment);
+            Some(Arc::new(palette.iter().map(|m| self.world * Mat4::from_cols_array(m)).collect()))
+        });
+        made.clone().map(Value::Matrices)
+    }
+}
+
 /// Values only characters take: their lights, colours and bones.
-fn character_value(
-    name: &str,
-    a: &ActorDraw<'_>,
-    light: &Lighting,
-    bones: &Option<Vec<Mat4>>,
-) -> Option<Value> {
-    let f = |v: &[f32]| Some(Value::Floats(v.to_vec()));
-    let light_part = |i: usize, member: &str| -> Option<Value> {
-        let (dir, color) = light.lights.get(i)?;
-        match member {
-            "m_direction" => f(&to_hd(Vec3::from(*dir)).to_array()),
-            "m_colorIntensity" => f(color),
+struct BodyValues {
+    material: [f32; 4],
+    shade: [f32; 3],
+    point_light: aerugo_sim::field::point_lights::BodyLight,
+    hsv_scale: Option<[f32; 4]>,
+    bone_params: Vec<(String, [f32; 4])>,
+    light: Lighting,
+}
+
+impl BodyValues {
+    /// What the body's own draws take.
+    fn value(&self, name: &str, bones: &Bones) -> Option<Value> {
+        (name == "hsv_scale")
+            .then_some(self.hsv_scale)
+            .flatten()
+            .map(|v| Value::Floats(v.to_vec()))
+            .or_else(|| self.shadow_value(name, bones))
+    }
+
+    /// What its draws into the shadow maps take.
+    fn shadow_value(&self, name: &str, bones: &Bones) -> Option<Value> {
+        let f = |v: &[f32]| Some(Value::Floats(v.to_vec()));
+        if let Some((_, v)) = self.bone_params.iter().find(|(n, _)| n == name) {
+            return f(v);
+        }
+        let light = &self.light;
+        if let Some(rest) = name.strip_prefix("Light")
+            && let Some((i, member)) = rest.split_once('.')
+            && let Ok(i) = i.parse::<usize>()
+        {
+            let (dir, color) = light.lights.get(i)?;
+            return match member {
+                "m_direction" => f(&to_hd(Vec3::from(*dir)).to_array()),
+                "m_colorIntensity" => f(color),
+                _ => None,
+            };
+        }
+        match name {
+            "BoneTransforms" => bones.value(),
+            "MaterialColour" => f(&self.material),
+            "CharacterShadeColor" => f(&self.shade),
+            "CharacterAmbientLight" => f(&light.ambient),
+            "CharacterShadeCoeff" => f(&[light.shade_coeff]),
+            "LgtMatVec" => f(&self.point_light.matrices().0),
+            "LgtMatClr" => f(&self.point_light.matrices().1),
             _ => None,
         }
-    };
-    if let Some(rest) = name.strip_prefix("Light")
-        && let Some((i, member)) = rest.split_once('.')
-        && let Ok(i) = i.parse::<usize>()
-    {
-        return light_part(i, member);
-    }
-    match name {
-        "BoneTransforms" => bones.clone().map(Value::Matrices),
-        "MaterialColour" => f(&a.material),
-        "CharacterShadeColor" => f(&a.shade),
-        "CharacterAmbientLight" => f(&light.ambient),
-        "CharacterShadeCoeff" => f(&[light.shade_coeff]),
-        "LgtMatVec" => f(&a.point_light.matrices().0),
-        "LgtMatClr" => f(&a.point_light.matrices().1),
-        _ => None,
     }
 }
 
@@ -2357,12 +2419,20 @@ pub fn posed_world(world: Mat4, pose: &aerugo_sim::field::map_objects::ObjectPos
 }
 
 /// What the effects give every material of the map (none while they leave it as it is).
-fn map_value(objects: &Objects<'_>, name: &str) -> Option<Value> {
-    let four = |v: [f32; 3], w: f32| Some(Value::Floats(vec![v[0], v[1], v[2], w]));
-    match name {
-        "clrScaleFactor" => objects.map_colour.and_then(|c| four(c, 1.0)),
-        "YIQscale" if objects.map_yiq != ([1.0; 3], [0.0; 3]) => four(objects.map_yiq.0, 1.0),
-        "YIQshift" if objects.map_yiq != ([1.0; 3], [0.0; 3]) => four(objects.map_yiq.1, 0.0),
-        _ => None,
+#[derive(Debug, Clone, Copy)]
+struct MapColours {
+    colour: Option<[f32; 3]>,
+    yiq: ([f32; 3], [f32; 3]),
+}
+
+impl MapColours {
+    fn value(&self, name: &str) -> Option<Value> {
+        let four = |v: [f32; 3], w: f32| Some(Value::Floats(vec![v[0], v[1], v[2], w]));
+        match name {
+            "clrScaleFactor" => self.colour.and_then(|c| four(c, 1.0)),
+            "YIQscale" if self.yiq != ([1.0; 3], [0.0; 3]) => four(self.yiq.0, 1.0),
+            "YIQshift" if self.yiq != ([1.0; 3], [0.0; 3]) => four(self.yiq.1, 0.0),
+            _ => None,
+        }
     }
 }

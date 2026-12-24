@@ -4,7 +4,7 @@
 //!
 //! Each post material keeps its parameter buffer between passes and frames, as Phyre's materials do; a new one
 //! starts zeroed. Every pass writes the values the manager's code writes (see the private notes for where each
-//! comes from) and draws one of Phyre's fullscreen geometries. Every copy clears its target first. Between the
+//! comes from) and draws one of Phyre's fullscreen geometries. (The original clears a copy's target first: the copy covers it.) Between the
 //! glow and the unsharp mask come the effects of the moment: the battle transition's broken screen, the motion
 //! blur, the radial blur, the distortions, the accumulation.
 //!
@@ -31,7 +31,7 @@ use aerugo_vfs::Vfs;
 use super::model::d3d_sampler;
 use super::scene::SceneConstants;
 use super::vfx::push_aligned;
-use super::{ProgramKey, Programs, Value, fill, render_state};
+use super::{ProgramKey, Programs, Value, render_state};
 
 /// The motion blur's frame: the kept frame blended over this one at the weight (none: not this frame), and the
 /// result kept for the next.
@@ -616,15 +616,7 @@ impl PostChain {
         };
         let Some(p) = programs.get(vfs, renderer, &key) else { return };
         let values = self.materials.entry(material).or_default().clone();
-        let mut constants = Vec::new();
-        let mut unused = Vec::new();
-        for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
-            for cb in &shader.constant_buffers {
-                let Some(r) = shader.resource(&cb.name) else { continue };
-                let mut lookup = |name: &str| values.get(name).cloned().or_else(|| scene.value(name));
-                constants.push((stage, r.bind_point, fill(cb, &mut lookup, &mut unused)));
-            }
-        }
+        let constants = p.constants(&mut |n| values.get(n).cloned().or_else(|| scene.value(n)), &mut |_| ());
         let mut images = Vec::new();
         let mut samplers = Vec::new();
         for (stage, shader) in [(Stage::Vertex, &p.vs), (Stage::Pixel, &p.ps)] {
@@ -666,7 +658,7 @@ impl PostChain {
             first: 0,
             base_vertex: 0,
             instances: 1,
-            constants,
+            constants: constants.into(),
             images,
             samplers,
             viewport: [rect[0], rect[1], rect[2], rect[3], 0.0, 1.0],
@@ -722,7 +714,6 @@ impl PostChain {
         ops: &mut Vec<GameOp>,
     ) {
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-        ops.push(GameOp::ClearColor(dst, [0.0; 4]));
         self.pass(
             vfs,
             renderer,
@@ -742,7 +733,8 @@ impl PostChain {
         );
     }
 
-    /// BlendFrame over the frame `m`: the history as its base texture, a copy of the frame as its target texture.
+    /// BlendFrame into `m`: the history as its base texture, the frame as its target texture (the original draws over
+    /// the frame itself and copies it aside first).
     #[allow(clippy::too_many_arguments)]
     fn blend_history(
         &mut self,
@@ -759,8 +751,6 @@ impl PostChain {
         ops: &mut Vec<GameOp>,
     ) {
         let tex = ImageRef::Target;
-        let copy = TargetRef::Target(t.a);
-        self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
         self.set("blendframe", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
         self.set("blendframe", "BlendWeight", floats(&[weight]));
         self.pass(
@@ -771,7 +761,7 @@ impl PostChain {
             "blendframe",
             "BlendFrame",
             "blendframe",
-            &[("BaseTexture", tex(t.history)), ("TargetTexture", tex(t.a))],
+            &[("BaseTexture", tex(t.history)), ("TargetTexture", tex(t.resolved))],
             m,
             None,
             full,
@@ -1138,7 +1128,8 @@ impl PostChain {
         renderer: &mut Renderer,
         programs: &mut Programs,
         game: Game,
-        color: TargetHandle,
+        // The multisampled scene, when the picture is still there.
+        color: Option<TargetHandle>,
         t: &Targets,
         scene: &SceneConstants,
         s: &PostSettings,
@@ -1148,7 +1139,7 @@ impl PostChain {
         let (w, h, _) = t.size;
         let full = (w, h);
         let an = s.anisotropy;
-        let m = TargetRef::Target(color);
+        let m = TargetRef::Target(color.unwrap_or(t.resolved));
         let tex = ImageRef::Target;
         if let Some([upper, lower, gain, spread]) = s.glow {
             self.set("glowmap", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
@@ -1248,11 +1239,10 @@ impl PostChain {
                     ops,
                 );
             }
-            ops.push(if msaa > 1 {
-                GameOp::Resolve { src: color, dst: TargetRef::Target(t.resolved) }
-            } else {
-                GameOp::Copy { src: color, dst: TargetRef::Target(t.resolved) }
-            });
+            ops.extend(color.map(|src| match msaa {
+                0 | 1 => GameOp::Copy { src, dst: TargetRef::Target(t.resolved) },
+                _ => GameOp::Resolve { src, dst: TargetRef::Target(t.resolved) },
+            }));
         }
     }
 
@@ -1291,6 +1281,24 @@ impl PostChain {
                 GameOp::Copy { src, dst: TargetRef::Target(dst) }
             }
         };
+        // Whether the picture is in `t.resolved` alone. The original draws every whole-screen step's result back over the
+        // multisampled scene and resolves that, which gives the same picture (all samples of a point are equal):
+        // here the step's own target becomes the resolved one, and the scene's gets the picture only when something
+        // is to be drawn over it.
+        let mut apart = false;
+        macro_rules! over_scene {
+            () => {
+                if std::mem::take(&mut apart) {
+                    self.copy(vfs, renderer, programs, game, tex(t.resolved), m, full, scene, an, ops);
+                }
+            };
+        }
+        macro_rules! now_in {
+            ($target:ident) => {
+                std::mem::swap(&mut t.resolved, &mut t.$target);
+                apart = true;
+            };
+        }
         // The broken screen's frame: the last one as it was shown.
         if s.keep_last {
             let kept = TargetRef::Target(t.broken);
@@ -1314,8 +1322,10 @@ impl PostChain {
                 ops,
             );
         }
+        ops.push(GameOp::Mark("resolve"));
         ops.push(resolve(color, t.resolved));
         ops.push(resolve(normal_ms, t.normal));
+        ops.push(GameOp::Mark("ambient occlusion"));
         // HDAO, after the depth resolve (only with 2, 4 or 8 samples).
         if s.hdao > 0 && s.broken_screen.is_none() && matches!(msaa, 2 | 4 | 8) {
             let depth_name = format!("DepthBuffer{msaa}");
@@ -1434,9 +1444,9 @@ impl PostChain {
                 an,
                 ops,
             );
-            self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
-            ops.push(resolve(color, t.resolved));
+            now_in!(b);
         }
+        ops.push(GameOp::Mark("water"));
         // The water's own passes (668930 after the ambient occlusion). The delegation of that stage (the map's
         // set-up registers it when a material takes the buffers: 6f54f0 → 6f5420) copies the scene so far
         // into the target the water refracts; the mask target is cleared to 0 and takes pass postOpaque (alpha
@@ -1451,20 +1461,24 @@ impl PostChain {
             });
             ops.append(&mut water.mask);
             ops.push(resolve(t.water_mask_ms, t.water_mask));
+            over_scene!();
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
             ops.append(&mut water.draws);
             ops.push(resolve(color, t.resolved));
         }
+        ops.push(GameOp::Mark("glow"));
         // The glow, then the effects over it (one magic's the other way round).
         if !s.glow_over_effects {
-            self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
+            self.glow(vfs, renderer, programs, game, (!apart).then_some(color), &t, scene, s, msaa, ops);
         }
+        ops.push(GameOp::Mark("characters, effects"));
         if s.clears_depth {
             ops.push(GameOp::ClearDepth(depth_ms, 1.0, 0, 3));
         }
         // Scan's order: BlurEffectEx::render over the scene, then the second world's Opaque and Transparent
         // passes (the characters, with the scene's depth), before the effects' draws.
         if s.characters_after_blur {
+            over_scene!();
             if let Some((b, first)) = &s.radial_blur {
                 if *first {
                     ops.push(resolve(color, t.resolved));
@@ -1478,6 +1492,7 @@ impl PostChain {
             }
         }
         if !characters.is_empty() {
+            over_scene!();
             ops.push(GameOp::SetTargets {
                 colors: vec![m, TargetRef::Target(normal_ms)],
                 depth: Some(depth_ms),
@@ -1486,18 +1501,22 @@ impl PostChain {
             ops.push(resolve(color, t.resolved));
         }
         if !effects.effects.is_empty() {
+            over_scene!();
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
             ops.append(&mut effects.effects);
             ops.push(resolve(color, t.resolved));
         }
         if s.glow_over_effects {
-            self.glow(vfs, renderer, programs, game, color, &t, scene, s, msaa, ops);
+            self.glow(vfs, renderer, programs, game, (!apart).then_some(color), &t, scene, s, msaa, ops);
         }
+        ops.push(GameOp::Mark("fades, blurs"));
         if s.fades_in_scene && !s.fades.is_empty() {
+            over_scene!();
             self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
             ops.push(resolve(color, t.resolved));
         }
         if let Some(b) = &s.broken_screen {
+            over_scene!();
             self.broken_screen(vfs, renderer, programs, game, m, &t, full, b, scene, an, transient, ops);
             ops.push(resolve(color, t.resolved));
         }
@@ -1506,14 +1525,16 @@ impl PostChain {
                 let next = TargetRef::Target(t.next_history);
                 self.blend_history(vfs, renderer, programs, game, next, &t, full, weight, scene, an, ops);
                 std::mem::swap(&mut t.history, &mut t.next_history);
-                self.targets = Some(t);
-                self.copy(vfs, renderer, programs, game, tex(t.history), m, full, scene, an, ops);
+                let shown = TargetRef::Target(t.b);
+                self.copy(vfs, renderer, programs, game, tex(t.history), shown, full, scene, an, ops);
             } else {
-                self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
+                let shown = TargetRef::Target(t.b);
+                self.blend_history(vfs, renderer, programs, game, shown, &t, full, weight, scene, an, ops);
             }
-            ops.push(resolve(color, t.resolved));
+            now_in!(b);
         }
         if let Some((b, fresh)) = &s.radial_lines {
+            over_scene!();
             self.radial_lines(
                 vfs, renderer, programs, game, m, &t, full, b, *fresh, scene, an, transient, ops,
             );
@@ -1523,6 +1544,7 @@ impl PostChain {
         }
         // (668930: not here for magic 0x14 with the characters apart: drawn above.)
         if let Some((b, first)) = s.radial_blur.as_ref().filter(|_| !s.characters_after_blur) {
+            over_scene!();
             if *first {
                 ops.push(resolve(color, t.resolved));
                 let kept = TargetRef::Target(t.radial);
@@ -1535,12 +1557,14 @@ impl PostChain {
         }
         // (668930: Distortion::renderDistortion, not while the broken screen is drawn.)
         if let Some(wave) = s.wave.as_ref().filter(|_| s.broken_screen.is_none()) {
+            over_scene!();
             self.wave(vfs, renderer, programs, game, m, &t, full, wave, scene, an, transient, ops);
             ops.push(resolve(color, t.resolved));
         }
         if s.broken_screen.is_some() {
             effects.distortions.clear();
         }
+        ops.push(GameOp::Mark("distortions, history"));
         // The distortions, over a copy of the frame: taken anew for the first frame of a run of them and, in
         // mode 0, for every one; with the accumulation on or past mode 4 the copy stays what it is.
         self.frame_shown = effects.frame_shown.unwrap_or(self.frame_shown);
@@ -1551,6 +1575,7 @@ impl PostChain {
                 let copy = TargetRef::Target(t.frame_copy);
                 self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
             }
+            over_scene!();
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
             ops.append(&mut effects.distortions);
             ops.push(resolve(color, t.resolved));
@@ -1576,8 +1601,9 @@ impl PostChain {
         }
         if let Some(weight) = s.accumulation_blend {
             log::trace!("post: accumulation blend {weight} (capture {})", s.accumulation_capture);
-            self.blend_history(vfs, renderer, programs, game, m, &t, full, weight, scene, an, ops);
-            ops.push(resolve(color, t.resolved));
+            let blended = TargetRef::Target(t.b);
+            self.blend_history(vfs, renderer, programs, game, blended, &t, full, weight, scene, an, ops);
+            std::mem::swap(&mut t.resolved, &mut t.b);
         }
         if s.motion_blur.is_some_and(|b| b.keep && !(b.smooth && b.weight.is_some())) {
             let kept = TargetRef::Target(t.history);
@@ -1588,6 +1614,7 @@ impl PostChain {
             let copy = TargetRef::Target(t.frame_copy);
             self.copy(vfs, renderer, programs, game, tex(t.resolved), copy, full, scene, an, ops);
         }
+        ops.push(GameOp::Mark("sharpening"));
         // Unsharp mask: the picture copied down to a quarter, blurred both ways, applied.
         if s.unsharp && s.broken_screen.is_none() {
             let (q1, q2) = ((w / 2, h / 2), (w / 4, h / 4));
@@ -1597,18 +1624,6 @@ impl PostChain {
                 programs,
                 game,
                 tex(t.resolved),
-                TargetRef::Target(t.a),
-                full,
-                scene,
-                an,
-                ops,
-            );
-            self.copy(
-                vfs,
-                renderer,
-                programs,
-                game,
-                tex(t.a),
                 TargetRef::Target(t.glow_x[0]),
                 q1,
                 scene,
@@ -1669,9 +1684,9 @@ impl PostChain {
                 an,
                 ops,
             );
-            self.copy(vfs, renderer, programs, game, tex(t.usm), m, full, scene, an, ops);
-            ops.push(resolve(color, t.resolved));
+            std::mem::swap(&mut t.resolved, &mut t.usm);
         }
+        ops.push(GameOp::Mark("SMAA"));
         // SMAA (the depth copy pass, with the quality setting).
         if s.smaa > 0 {
             if self.smaa_tables.is_none() {
@@ -1762,11 +1777,11 @@ impl PostChain {
                 an,
                 ops,
             );
-            self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
-            ops.push(resolve(color, t.resolved));
+            std::mem::swap(&mut t.resolved, &mut t.b);
         }
+        ops.push(GameOp::Mark("FXAA"));
         // FXAA (PPostProcessing::PFXAA::render a20360): the picture with its luminance as alpha (RenderRGBL) into
-        // the effect's own target, then RenderFXAA from that onto the picture; nothing is cleared. Only
+        // the effect's own target, then RenderFXAA from that over the picture (which shows through); nothing is cleared. Only
         // LinearClampSampler is set (its state +0x38: min 1, mag 1, clamped); RenderRGBL's ColorBufferState
         // is not, so Direct3D's default state samples there.
         if s.fxaa {
@@ -1779,7 +1794,7 @@ impl PostChain {
             let rect = [0.0, 0.0, w as f32, h as f32];
             for (pass, src, dst, sampler) in [
                 ("RenderRGBL", t.resolved, TargetRef::Target(t.b), SamplerDesc::default()),
-                ("RenderFXAA", t.b, m, linear_clamp),
+                ("RenderFXAA", t.b, TargetRef::Target(t.resolved), linear_clamp),
             ] {
                 self.draw_sampled(
                     vfs,
@@ -1799,8 +1814,8 @@ impl PostChain {
                     ops,
                 );
             }
-            ops.push(resolve(color, t.resolved));
         }
+        ops.push(GameOp::Mark("brightness, to the screen"));
         // Brightness.
         self.set("bright", "g_brightPara", floats(&[s.brightness]));
         self.pass(
@@ -1820,11 +1835,12 @@ impl PostChain {
             an,
             ops,
         );
-        self.copy(vfs, renderer, programs, game, tex(t.b), m, full, scene, an, ops);
+        std::mem::swap(&mut t.resolved, &mut t.b);
+        self.targets = Some(t);
         if !s.fades_in_scene {
+            let m = TargetRef::Target(t.resolved);
             self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
         }
-        ops.push(resolve(color, t.resolved));
         // To the screen.
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
         self.pass(

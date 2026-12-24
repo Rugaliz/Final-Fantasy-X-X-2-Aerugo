@@ -22,7 +22,7 @@ use aerugo_vfs::Vfs;
 use aerugo_video::{Chunked, Demuxer, Movie};
 
 use crate::phyre::model::d3d_sampler;
-use crate::phyre::{ProgramKey, Programs, fill, render_state};
+use crate::phyre::{ProgramKey, Programs, render_state};
 
 use super::filelist::FileList;
 
@@ -331,15 +331,10 @@ impl MoviePlayer {
         };
         let anisotropy = renderer.picture().anisotropy as f32;
         let planes = [("YChannel", y), ("UChannel", u), ("VChannel", v)];
-        let mut constants = Vec::new();
+        let constants = program.constants(&mut |_| None, &mut |_| ());
         let mut images = Vec::new();
         let mut samplers = Vec::new();
-        let mut unset = Vec::new();
         for (stage, shader) in [(Stage::Vertex, &program.vs), (Stage::Pixel, &program.ps)] {
-            for cb in &shader.constant_buffers {
-                let Some(r) = shader.resource(&cb.name) else { continue };
-                constants.push((stage, r.bind_point, fill(cb, &mut |_| None, &mut unset)));
-            }
             for r in &shader.resources {
                 match r.kind {
                     ResourceKind::Texture => match planes.iter().find(|(n, _)| *n == r.name) {
@@ -399,7 +394,7 @@ impl MoviePlayer {
             first: 0,
             base_vertex: 0,
             instances: 1,
-            constants,
+            constants: constants.into(),
             images,
             samplers,
             viewport: [vx, vy, vw, vh, 0.0, 1.0],

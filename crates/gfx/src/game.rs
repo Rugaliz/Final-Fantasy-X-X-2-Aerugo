@@ -10,6 +10,7 @@
 //! pixel shader's sample count as specialization constant 0.
 
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow};
 use ash::vk;
@@ -268,6 +269,52 @@ pub struct IndexBinding {
     pub wide: bool,
 }
 
+/// A constant buffer: its stage, its register, its contents.
+pub type ConstantData = (Stage, u32, Vec<u8>);
+
+/// A draw's constant buffers. They may be filled on another thread after the draw is made
+/// ([`Constants::later`]): reading them waits for that.
+#[derive(Debug, Clone, Default)]
+pub struct Constants(Arc<OnceLock<Vec<ConstantData>>>);
+
+impl Constants {
+    /// Constants to come, and what sets them (dropped without setting them, they are empty: every reader goes on).
+    pub fn later() -> (Constants, ConstantsToCome) {
+        let c = Constants::default();
+        (c.clone(), ConstantsToCome(c.0))
+    }
+}
+
+impl From<Vec<ConstantData>> for Constants {
+    fn from(v: Vec<ConstantData>) -> Self {
+        Constants(Arc::new(OnceLock::from(v)))
+    }
+}
+
+impl std::ops::Deref for Constants {
+    type Target = [ConstantData];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.wait()
+    }
+}
+
+/// The one who fills a [`Constants`].
+#[derive(Debug)]
+pub struct ConstantsToCome(Arc<OnceLock<Vec<ConstantData>>>);
+
+impl ConstantsToCome {
+    pub fn set(self, v: Vec<ConstantData>) {
+        let _ = self.0.set(v);
+    }
+}
+
+impl Drop for ConstantsToCome {
+    fn drop(&mut self) {
+        let _ = self.0.set(Vec::new());
+    }
+}
+
 /// One draw call.
 #[derive(Debug, Clone)]
 pub struct GameDraw {
@@ -281,8 +328,7 @@ pub struct GameDraw {
     pub first: u32,
     pub base_vertex: i32,
     pub instances: u32,
-    /// Constant buffers: stage, register, contents.
-    pub constants: Vec<(Stage, u32, Vec<u8>)>,
+    pub constants: Constants,
     pub images: Vec<(Stage, u32, ImageRef)>,
     pub samplers: Vec<(Stage, u32, SamplerDesc)>,
     /// `D3D11_VIEWPORT`: x, y, width, height, min depth, max depth.
@@ -315,7 +361,41 @@ pub enum GameOp {
         src: TargetHandle,
         dst: TargetRef,
     },
+    /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
+    Mark(&'static str),
 }
+
+/// The card's time for each marked part of a frame, a line a second (`AERUGO_FRAME_LOG`).
+#[derive(Debug, Default)]
+struct CardTimes {
+    frames: u32,
+    parts: Vec<(&'static str, f64)>,
+    since: Option<std::time::Instant>,
+}
+
+impl CardTimes {
+    fn add(&mut self, names: &[&'static str], times: &[u64], period: f64) {
+        for (name, t) in names.iter().zip(times.windows(2)) {
+            let ms = t[1].saturating_sub(t[0]) as f64 * period / 1e6;
+            match self.parts.iter_mut().find(|(n, _)| n == name) {
+                Some((_, all)) => *all += ms,
+                None => self.parts.push((name, ms)),
+            }
+        }
+        self.frames += 1;
+        let since = *self.since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed().as_secs() >= 1 {
+            let n = f64::from(self.frames);
+            let whole: f64 = self.parts.iter().map(|p| p.1).sum::<f64>() / n;
+            let parts: Vec<String> = self.parts.iter().map(|(p, t)| format!("{p} {:.2}", t / n)).collect();
+            log::info!("card: {whole:.2} ms a frame: {}", parts.join(", "));
+            *self = CardTimes::default();
+        }
+    }
+}
+
+/// The most marks timed in a frame.
+const MARKS: u32 = 64;
 
 /// A frame: the operations and the size of the output.
 #[derive(Debug, Clone, Default)]
@@ -565,6 +645,9 @@ struct FrameRes {
     uniforms: Option<Buffer>,
     /// This frame slot's copy of the frame's transient vertex and index data.
     transient: Option<Buffer>,
+    /// The card's clock at this slot's marks (one more than the names), when it is asked for.
+    clocks: vk::QueryPool,
+    marks: Vec<&'static str>,
 }
 
 const FRAME_SETS: u32 = 4096;
@@ -572,6 +655,8 @@ const FRAME_SETS: u32 = 4096;
 /// Everything kept for drawing with the games' shaders.
 #[derive(Debug, Default)]
 pub(crate) struct GameState {
+    card: Option<CardTimes>,
+    clock_period: f64,
     programs: HashMap<u32, Program>,
     buffers: HashMap<u32, Buffer>,
     targets: HashMap<u32, Image>,
@@ -605,6 +690,7 @@ impl GameState {
         }
         // SAFETY: valid physical device.
         let props = unsafe { ctx.instance.get_physical_device_properties(ctx.physical_device) };
+        self.clock_period = f64::from(props.limits.timestamp_period);
         self.uniform_align = props.limits.min_uniform_buffer_offset_alignment.max(16);
         // SAFETY: as above.
         let d24 = unsafe {
@@ -1114,6 +1200,41 @@ impl GameState {
         Ok(())
     }
 
+    /// The frame slot's timing pool ready for its marks, its last ones read; none unless the times are asked for.
+    fn clocks(
+        &mut self,
+        ctx: &Context,
+        cmd: vk::CommandBuffer,
+        frame: usize,
+    ) -> Result<Option<vk::QueryPool>> {
+        static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ASKED.get_or_init(|| std::env::var_os("AERUGO_FRAME_LOG").is_some()) {
+            return Ok(None);
+        }
+        let device = &ctx.device;
+        let res = &mut self.frames[frame];
+        if res.clocks == vk::QueryPool::null() {
+            let info = vk::QueryPoolCreateInfo::default()
+                .query_type(vk::QueryType::TIMESTAMP)
+                .query_count(MARKS + 1);
+            // SAFETY: valid device and create info.
+            res.clocks = unsafe { device.create_query_pool(&info, None) }?;
+        } else if !res.marks.is_empty() {
+            let mut times = vec![0u64; res.marks.len() + 1];
+            // SAFETY: the slot's last submission, which wrote these, has completed.
+            let read = unsafe {
+                device.get_query_pool_results(res.clocks, 0, &mut times, vk::QueryResultFlags::TYPE_64)
+            };
+            if read.is_ok() {
+                let names = std::mem::take(&mut res.marks);
+                self.card.get_or_insert_default().add(&names, &times, self.clock_period);
+            }
+        }
+        // SAFETY: outside any rendering.
+        unsafe { device.cmd_reset_query_pool(cmd, self.frames[frame].clocks, 0, MARKS + 1) };
+        Ok(Some(self.frames[frame].clocks))
+    }
+
     /// Record the pending frame (outside any rendering). `frame` is the frame slot whose fence was waited.
     pub fn record(
         &mut self,
@@ -1135,6 +1256,20 @@ impl GameState {
         let transient = self.frames[frame].transient.as_ref().map(|b| b.buffer);
         self.layouts.insert(out.image, out.layout);
         let device = ctx.device.clone();
+        let clocks = self.clocks(ctx, cmd, frame)?;
+        let mark = |marks: &mut Vec<&'static str>, name: Option<&'static str>| {
+            if let Some(pool) = clocks
+                && (marks.len() as u32) < MARKS
+            {
+                let at = marks.len() as u32;
+                marks.extend(name);
+                // SAFETY: the pool's queries were reset for this frame, one written once.
+                unsafe {
+                    device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, at);
+                }
+            }
+        };
+        let mut marks: Vec<&'static str> = Vec::new();
         let mut uniform_at = 0u64;
         let mut colors: Vec<TargetRef> = Vec::new();
         let mut depth_target: Option<TargetHandle> = None;
@@ -1150,6 +1285,12 @@ impl GameState {
         for op in &game.ops {
             match op {
                 GameOp::SetScissor(rect) => scissor = *rect,
+                GameOp::Mark(name) => {
+                    if clocks.is_some() {
+                        end(&mut rendering);
+                        mark(&mut marks, Some(name));
+                    }
+                }
                 GameOp::SetTargets { colors: c, depth: d } => {
                     end(&mut rendering);
                     colors = c.clone();
@@ -1621,6 +1762,10 @@ impl GameState {
             }
         }
         end(&mut rendering);
+        if !marks.is_empty() {
+            mark(&mut marks, None);
+            self.frames[frame].marks = marks;
+        }
         let out_format = out.format;
         self.transition(ctx, cmd, out.image, out_format, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         self.layouts.remove(&out.image);
@@ -1662,6 +1807,9 @@ impl GameState {
             for mut f in self.frames.drain(..) {
                 if f.pool != vk::DescriptorPool::null() {
                     device.destroy_descriptor_pool(f.pool, None);
+                }
+                if f.clocks != vk::QueryPool::null() {
+                    device.destroy_query_pool(f.clocks, None);
                 }
                 if let Some(mut u) = f.uniforms.take() {
                     u.destroy(ctx);
