@@ -30,6 +30,7 @@ pub mod event_effects_bjyt;
 pub mod event_effects_bsil;
 pub mod event_effects_route;
 pub mod foe_spells;
+pub mod foe_spray;
 pub mod foe_waves;
 pub mod geneaux;
 pub mod hellfire;

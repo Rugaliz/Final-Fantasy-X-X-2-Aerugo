@@ -435,6 +435,9 @@ pub enum Job {
     /// 0174's and 0475's parts, motions and ends ([`super::foe_waves`]).
     SweepEnd,
     VastEnd,
+    /// 0072's drops; its spray, parts, motions and end ([`super::foe_spray`]).
+    SprayDrops,
+    SprayEnd,
     /// 0249's streams of motes, and its shells, parts and end.
     BurstMotes(usize),
     BurstEnd,
@@ -499,6 +502,8 @@ pub enum Callback {
     /// 0174's breath and what it stirs, with the attacker's head.
     Breath,
     BreathStir,
+    /// 0072's part at the attacker's mouth.
+    Mouth,
     /// Hellfire's ([`super::hellfire`]).
     Hellfire(super::hellfire::HellfireCall),
     /// Ifrit's summoning: the circle's first part; a shard of the block (0) or of the ground (1).
@@ -1333,6 +1338,11 @@ impl Effect {
                 Job::ChargeBubbles => e.charge_bubbles(t, h),
                 Job::Cloud(k) => e.cloud_step(t, h, k),
                 Job::Bolt => e.bolt_step(t, h),
+                Job::SprayDrops => e.spray_drops(t, h),
+                Job::SprayEnd => {
+                    e.spray_end(t, h, task);
+                    TaskEnd::Keep
+                }
                 Job::SweepEnd => {
                     e.sweep_end(t, h, task);
                     TaskEnd::Keep
@@ -1489,6 +1499,7 @@ impl Effect {
                 let Some(m) = element_frame(api, weapon, 0) else { return no_element(self.magic) };
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
+            Callback::Mouth => self.mouth_place(f, h, i),
             Callback::Breath => self.breath_place(f, h, i),
             Callback::BreathStir => self.stir_place(f, h, i),
             Callback::PadShake(n) => {
