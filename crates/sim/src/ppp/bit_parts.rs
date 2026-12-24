@@ -1,6 +1,7 @@
 //! Event effects of particle parts on schedules switched by the event bits the scripts set: 505 (the blitzball
 //! events, bltz…: two parts and a pool of sparks), 0490 (the S.S. Liki, slik0200: one part), 0375 and 0561 (Luca,
 //! lchb0800: one part, restarted and tinted), 0292 and 0293 (Mushroom Rock Road, kino0200: one part each);
+//! 0368, 0497, 0498 and 0617 (genk0900, bvyt0000, bvyt1300, dome0600: parts, and 0497's lights);
 //! bjyt0200's (370, 371, 376) are in [`super::event_effects_bjyt`].
 //! Each file
 //! differs only in its parts' placing, its schedules' entry tables, the bit that ends them and whether its run
@@ -39,7 +40,7 @@
 //! of the frame's time each draw; the frames loop) through the engine's shape entries. Trace:
 //! re/spec/blitzball.md.
 
-use super::driver::{Effect, Host, Signals};
+use super::driver::{Effect, FieldAsk, Host, Signals};
 use super::event_effects_bjyt as bjyt;
 use super::{Part, RenderCall, SpriteDraw, relocate};
 use crate::chr::elements::{IDENTITY, apply4, mul, rot_z};
@@ -75,6 +76,8 @@ pub enum Update {
     Always,
     /// Whether the part goes on (0490's 10001070, 0375's 10001870).
     UntilDone,
+    /// Whether the part goes on; its draw matrix goes through the screen matrix (0368's 10001070).
+    UntilDoneThroughScreen,
     /// Whether the part goes on and the event bit is clear (0375's 100010a0).
     UntilDoneOrBit(u32),
     /// 1, the part started again from its record once it is done (0375's 100019a0).
@@ -123,6 +126,8 @@ pub enum PoolKind {
     Sparks,
     Motes,
     Embers,
+    /// No sprites: 0497's point lights on a body.
+    Lights,
 }
 
 /// One file's layout.
@@ -606,6 +611,135 @@ const LAYOUT_561: BitPartsLayout = BitPartsLayout {
         at: None,
         update: Update::RestartTinted([0x890, 0xd00, 0xfb8, 0xd60]),
     }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0368 (genk0900): one part from frame 0 until it is done (bit 0), its draw matrix through the screen matrix
+/// (10001070); the end on bit 1.
+const LAYOUT_368: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x1002e1e0, 1)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x10001000,
+        block: 0x0,
+        record: 0,
+        place: [f32::from_bits(0x41500000), f32::from_bits(0x428c0000), f32::from_bits(0xc2640000), 1.0],
+        angles: [0x0, 0xffffea00, 0x0, 1],
+        scale: [f32::from_bits(0x3e8f9d4e), f32::from_bits(0x3e8f9d4e), f32::from_bits(0x3e8f9d4e), 1.0],
+        at: None,
+        update: Update::UntilDoneThroughScreen,
+    }],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0497 (bvyt0000): three white point lights on actor 7's body for 30 frames from frame 0xb9 (10001000, 100010d0,
+/// 10001150), and a part from the frame after until it is done; the end on bit 1.
+const LAYOUT_497: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x10016f80, 2)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[PartDef {
+        start: 0x10001190,
+        block: 0x100176b0,
+        record: 0,
+        place: [f32::from_bits(0xc1500000), f32::from_bits(0xc2a20000), f32::from_bits(0x42440000), 1.0],
+        angles: [0x0, 0x2000, 0x0, 1],
+        scale: [f32::from_bits(0x3e33cf70), f32::from_bits(0x3e33cf70), f32::from_bits(0x3e33cf70), 1.0],
+        at: None,
+        update: Update::UntilDone,
+    }],
+    pool: Some((0x1000_1000, PoolKind::Lights, 0)),
+    end_oef2: false,
+};
+
+/// 0498 (bvyt1300): two parts from frame 0x3c until they are done; the end on bit 1.
+const LAYOUT_498: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x10031410, 2)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x10001160,
+            block: 0x10031df0,
+            record: 0,
+            place: [f32::from_bits(0x3fe66656), f32::from_bits(0xc0f99970), f32::from_bits(0xc1c0cbb3), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3dbb634e), f32::from_bits(0x3dbb634e), f32::from_bits(0x3dbb634e), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10031e80,
+            record: 1,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0xc0fffffe), f32::from_bits(0xc1d199c4), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3c391b3f), f32::from_bits(0x3c391b3f), f32::from_bits(0x3c391b3f), 1.0],
+            at: None,
+            update: Update::UntilDone,
+        },
+    ],
+    pool: None,
+    end_oef2: false,
+};
+
+/// 0617 (dome0600): the same part three times over, from the frames 0, 0x61 and 0xc3, each restarted when it is done
+/// (100010a0); the end on bit 1.
+const LAYOUT_617: BitPartsLayout = BitPartsLayout {
+    run_ticking_gate: true,
+    draw_ticking_gate: false,
+    schedules: &[(0x10033940, 3)],
+    end_bit: 1,
+    done_when_empty: false,
+    one_part: false,
+    all_on_bit_0: false,
+    parts: &[
+        PartDef {
+            start: 0x10001000,
+            block: 0x10034300,
+            record: 0,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x358637bd), f32::from_bits(0x411ccc34), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), 1.0],
+            at: None,
+            update: Update::Restart,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10034270,
+            record: 0,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x358637bd), f32::from_bits(0x411ccc34), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), 1.0],
+            at: None,
+            update: Update::Restart,
+        },
+        PartDef {
+            start: 0x10001000,
+            block: 0x10034380,
+            record: 0,
+            place: [f32::from_bits(0x00000000), f32::from_bits(0x358637bd), f32::from_bits(0x411ccc34), 1.0],
+            angles: [0x0, 0x0, 0x0, 1],
+            scale: [f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), f32::from_bits(0x3dc1bc99), 1.0],
+            at: None,
+            update: Update::Restart,
+        },
+    ],
     pool: None,
     end_oef2: false,
 };
@@ -1371,6 +1505,11 @@ const EMBERS_PER_BODY: usize = 10;
 /// The diagonal of the matrix the parts' body matrix is scaled by (10001410).
 const BODY_SCALE: f32 = 100.0;
 
+/// 0497's lights: whose body they light, how many, where.
+const LIT_ACTOR: i32 = 7;
+const LIGHTS: i32 = 3;
+const LIGHTS_AT: [u32; 3] = [0xc0f6_6556, 0xc2ad_ccc7, 0x4264_6672];
+
 /// 0375's motes: the actor whose body they start at (0x410(0)), the pool's size, the shape (OEF2 kind 4 entry 2), the alpha by the frames left (a table of
 /// the file read backwards from here: 4 · frames left before it) and the schedules' frames that gate the two
 /// kinds' spawns.
@@ -1388,6 +1527,10 @@ pub fn layout(magic: u32) -> Option<&'static BitPartsLayout> {
         293 => Some(&LAYOUT_293),
         375 => Some(&LAYOUT_375),
         561 => Some(&LAYOUT_561),
+        368 => Some(&LAYOUT_368),
+        497 => Some(&LAYOUT_497),
+        498 => Some(&LAYOUT_498),
+        617 => Some(&LAYOUT_617),
         488 => Some(&LAYOUT_488),
         372 => Some(&LAYOUT_372),
         487 => Some(&LAYOUT_487),
@@ -1463,6 +1606,11 @@ impl BitParts {
     /// The part record entry `p`'s part uses.
     pub(super) fn slot(&self, p: usize) -> usize {
         if self.layout.one_part { 0 } else { p }
+    }
+
+    /// Whether the file's pool entry is its lights (0497).
+    fn lit(&self) -> bool {
+        self.layout.pool.is_some_and(|p| p.1 == PoolKind::Lights)
     }
 
     /// The set-up's schedules (their entries read from the file) and parts.
@@ -1550,6 +1698,7 @@ impl Effect {
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, SPARK_SHAPE_KIND, 0);
             }
             Some(PoolKind::Motes) => b.body = h.bodies.actor_body(MOTE_ACTOR),
+            Some(PoolKind::Lights) => b.body = h.bodies.actor_body(LIT_ACTOR),
             Some(PoolKind::Embers) => {
                 b.bodies = EMBER_ACTORS.iter().map(|&a| h.bodies.actor_body(a)).collect()
             }
@@ -1659,6 +1808,34 @@ impl Effect {
             let mut part = b.parts[k];
             self.run_part(h, false, &mut part, |r, part| part.free(r));
             b.parts[k] = part;
+        } else if job == Job::Pool && b.lit() {
+            // 0497's 10001150.
+            self.light_body(b, 0);
+            self.field_asks.push(FieldAsk::LightDispose);
+        }
+    }
+
+    /// 0497's lights on its body: its normals for them, the light slots it takes.
+    fn light_body(&mut self, b: &BitParts, slots: u8) {
+        let Some(worker) = b.body else {
+            log::error!("GAP: effect {}: actor {LIT_ACTOR} has no body for the lights", self.magic);
+            return;
+        };
+        let on = slots != 0;
+        self.field_asks.push(FieldAsk::BodyLights { worker, slots });
+        self.field_asks.push(FieldAsk::CalcNorm { worker, on });
+    }
+
+    /// 0497's 100010d0: its lights, all three at one place.
+    fn lights_define(&mut self) {
+        for index in 0..LIGHTS {
+            self.field_asks.push(FieldAsk::LightDefine {
+                index,
+                place: LIGHTS_AT.map(f32::from_bits),
+                radius: 20.0,
+                rgb: [0xff; 3],
+                light: index as u8,
+            });
         }
     }
 
@@ -1719,6 +1896,12 @@ impl Effect {
                 let k = b.slot(p);
                 b.parts[k] = part;
             }
+            Job::Pool if b.lit() => {
+                // 0497's 10001000.
+                self.field_asks.push(FieldAsk::LightAllocate(LIGHTS));
+                self.lights_define();
+                self.light_body(b, 7);
+            }
             Job::Pool => {
                 // 505's 10001580 (gravity on) / 0375's 10001670 (no gravity, no drag): the pool cleared (its old
                 // entries are not given back), its shape.
@@ -1726,7 +1909,7 @@ impl Effect {
                     Some((_, PoolKind::Sparks, n)) => (SPARK_SHAPE_KIND, 0, n),
                     Some((_, PoolKind::Motes, n)) => (SPARK_SHAPE_KIND, MOTE_SHAPE, n),
                     Some((_, PoolKind::Embers, n)) => (SPARK_SHAPE_KIND, 0, n),
-                    None => return,
+                    Some((_, PoolKind::Lights, _)) | None => return,
                 };
                 b.shape = relocate::oef2_get(&self.space, self.layout.oef2, kind, entry);
                 b.sparks = vec![Spark::default(); n];
@@ -1754,6 +1937,10 @@ impl Effect {
                 Some(PoolKind::Motes) => self.motes_update(b, h),
                 Some(PoolKind::Embers) => {
                     self.embers_update(b, h);
+                    true
+                }
+                Some(PoolKind::Lights) => {
+                    self.lights_define();
                     true
                 }
                 None => true,
@@ -1790,12 +1977,17 @@ impl Effect {
         } else {
             self.frame = frame;
             self.camera = mul(&self.world, &self.frame);
-            self.view = self.camera;
+            self.view = if def.update == Update::UntilDoneThroughScreen {
+                mul(&h.screen, &self.camera)
+            } else {
+                self.camera
+            };
         }
         let done = self.run_part(h, true, &mut part, |r, part| part.update(r, 0x30));
         let more = match def.update {
             Update::Always | Update::Bjyt(_) => true,
             Update::UntilDone
+            | Update::UntilDoneThroughScreen
             | Update::OnBodyRoot(_)
             | Update::UntilDoneAtActorPoint(_)
             | Update::UntilDoneRandomScale => !done,
@@ -2142,6 +2334,29 @@ mod tests {
             assert!(live);
             assert_eq!((entry.start, entry.length, entry.job), (start, -1, Some(Job::Part(0))));
             assert_eq!(b.layout.parts[0].update, update);
+        }
+    }
+
+    /// The schedules of 0368, 0497, 0498 and 0617 as their files hold them; every program bound.
+    #[test]
+    fn the_later_events_schedules_run_their_parts() {
+        let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+        let part = |start, k| (start, -1, Some(Job::Part(k)));
+        for (magic, want) in [
+            (368, vec![part(0, 0)]),
+            (497, vec![(0xb9, 0x1e, Some(Job::Pool)), part(0xba, 0)]),
+            (498, vec![part(0x3c, 0), part(0x3c, 1)]),
+            (617, vec![part(0, 0), part(0x61, 1), part(0xc3, 2)]),
+        ] {
+            let Ok(file) = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")) else {
+                return;
+            };
+            let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
+            assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+            let b = e.bit_parts.as_ref().unwrap();
+            let got: Vec<_> =
+                b.schedules[0].entries.iter().map(|(e, _)| (e.start, e.length, e.job)).collect();
+            assert_eq!(got, want, "{magic}");
         }
     }
 
