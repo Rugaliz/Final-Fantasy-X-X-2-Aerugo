@@ -134,6 +134,7 @@ pub enum Overdrive {
     Vast,
     /// Event effects ([`super::event_toolkit`]).
     Vanish,
+    ShellEnd,
     Bursts,
     GroundPart,
     Pair,
@@ -169,6 +170,8 @@ pub enum Handler {
     /// 0316's ([`super::event_toolkit`]).
     VanishFlash,
     VanishBurst,
+    /// 0353's.
+    ShellEnd(super::shell_end::ShellStep),
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
@@ -410,6 +413,7 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14a0) => GlowPart,
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
+            (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
             (Overdrive::Vanish, 0x1000_1760) => VanishFlash,
             (Overdrive::Vanish, 0x1000_1800) => VanishBurst,
             (Overdrive::DoorBlast, 0x1000_3ba0) => ShowPart,
@@ -899,6 +903,27 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
+        ),
+        353 => (
+            OverdriveLayout {
+                kind: Overdrive::ShellEnd,
+                script: 0x1000_9088,
+                dim_scale: 0,
+                actor: Some(0x14),
+            },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_9ec0, table: 0x1000_9140, work: 0x1008_b0b0, work_size: 0x4_0000 },
         ),
         316 => (
             OverdriveLayout { kind: Overdrive::Vanish, script: 0x1000_86e0, dim_scale: 0, actor: Some(0x14) },
@@ -1759,6 +1784,8 @@ pub struct OverdriveState {
     pub shots: Vec<Shot>,
     /// 0672's block.
     pub hue: Option<Box<HueFade>>,
+    /// 0353's.
+    pub shell: Option<super::shell_end::Shell>,
     /// 0673's own state.
     pub pull: Option<Box<super::sins_pull::Pull>>,
     /// Blitz Ace's driver values.
@@ -1837,6 +1864,41 @@ pub struct HueFade {
 /// 0672's part pool size.
 const HUE_POOL: usize = 0x20;
 
+impl HueFade {
+    pub(super) fn with_pool() -> HueFade {
+        HueFade { pool: vec![None; HUE_POOL], ..HueFade::default() }
+    }
+
+    /// 100037b0: from the cursor, the first record never used or no longer live.
+    pub(super) fn take(&mut self, frame: &super::sdk::Frame<Job, Callback>) -> Option<usize> {
+        let free = |r: Option<usize>| r.is_none_or(|p| frame.parts[p].flags & 0x8000 == 0);
+        let i = (0..HUE_POOL).map(|k| (self.cursor + k) % HUE_POOL).find(|&i| free(self.pool[i]))?;
+        self.cursor = (i + 1) % HUE_POOL;
+        Some(i)
+    }
+
+    /// A part in the record taken, and among the frame's.
+    pub(super) fn put(
+        &mut self,
+        slot: usize,
+        frame: &mut super::sdk::Frame<Job, Callback>,
+        p: super::sdk::SdkPart<Callback>,
+    ) {
+        let k = match self.pool[slot] {
+            Some(k) => {
+                frame.parts[k] = p;
+                k
+            }
+            None => {
+                frame.parts.push(p);
+                frame.parts.len() - 1
+            }
+        };
+        self.pool[slot] = Some(k);
+        frame.list_part(k);
+    }
+}
+
 /// One of 0260's shots (0x3a0 bytes from 1005_85c0): its part (record 2; the part's offset +0xd0 is where the
 /// shot is, its turns +0xc0 / +0xc4 the way it flies), where it goes (+0x358), its step a frame (+0x368) and
 /// speed (+0x384: also how near counts as there), the frames before it starts (+0x38c; −1 once moving), its
@@ -1909,7 +1971,7 @@ pub struct Ramp {
 
 impl Ramp {
     /// 10002880 / 10002910: from the current value to `to` over `frames`.
-    fn set(&mut self, to: [f32; 4], frames: i32) {
+    pub(super) fn set(&mut self, to: [f32; 4], frames: i32) {
         self.from = self.current;
         self.to = to;
         self.left = frames;
@@ -1925,6 +1987,27 @@ pub struct LightRamps {
     pub colours: [Ramp; 4],
     pub dirs_kept: [[f32; 4]; 3],
     pub colours_kept: [[f32; 4]; 4],
+}
+
+impl LightRamps {
+    /// Every light's direction and colour back to what they were over `frames`.
+    pub(super) fn back_over(&mut self, frames: i32) {
+        for (i, r) in self.turns.iter_mut().enumerate() {
+            let d = self.dirs_kept[i];
+            r.set(light_turn(d), frames);
+        }
+        for (r, c) in self.colours.iter_mut().zip(self.colours_kept) {
+            r.set(c, frames);
+        }
+    }
+}
+
+/// A light's turn from its direction reversed (pitch atan2(−y, √(z² + x²)), yaw 3π/2 − atan2(−z, −x), wrapped).
+fn light_turn(d: [f32; 4]) -> [f32; 4] {
+    let (x, y, z) = (0.0 - d[0], 0.0 - d[1], 0.0 - d[2]);
+    let len = f64::from(z * z + x * x).sqrt();
+    let pitch = f64::from(y).atan2(len) as f32;
+    [pitch, facing_turn(f64::from(z).atan2(f64::from(x)) as f32), 0.0, 0.0]
 }
 
 /// Energy Rain's path (its driver block): the battle's own entry (+0x539c), the target it starts from (+0x537c)
@@ -2209,6 +2292,7 @@ impl OverdriveState {
             lights: None,
             shots: Vec::new(),
             hue: None,
+            shell: None,
             pull: None,
             blitz: None,
             reels: None,
@@ -2404,6 +2488,7 @@ impl Effect {
             Overdrive::Loom => Some(Effect::loom_set_up as _),
             Overdrive::Spray => Some(Effect::spray_set_up as _),
             Overdrive::Vanish => Some(Effect::vanish_set_up as _),
+            Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
             Overdrive::Bursts => Some(Effect::bursts_set_up as _),
             Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
             Overdrive::Pair => Some(Effect::pair_set_up as _),
@@ -2714,6 +2799,7 @@ impl Effect {
             | Overdrive::Loom
             | Overdrive::Spray
             | Overdrive::Vanish
+            | Overdrive::ShellEnd
             | Overdrive::Bursts
             | Overdrive::GroundPart
             | Overdrive::Pair
@@ -3108,21 +3194,7 @@ impl Effect {
         let n = self.run_part(h, false, &mut dummy, |r, _| r.crt.rand() % 6 + 5);
         od.script.registers[0] = n as u32;
         let Some(hf) = od.hue.as_mut() else { return };
-        // 100037b0: from the cursor, the first record never used or no longer live.
-        let mut slot = None;
-        for k in 0..HUE_POOL {
-            let i = (hf.cursor + k) % HUE_POOL;
-            let free = match hf.pool[i] {
-                None => true,
-                Some(p) => t.frame.parts[p].flags & 0x8000 == 0,
-            };
-            if free {
-                hf.cursor = (i + 1) % HUE_POOL;
-                slot = Some(i);
-                break;
-            }
-        }
-        let Some(slot) = slot else { return };
+        let Some(slot) = hf.take(&t.frame) else { return };
         let scale = self.run_part(h, false, &mut dummy, |r, _| ((r.vu_sym(0.2) as f32) + 1.0) * 0.3);
         let mut p = self.start_sdk_part(h, program, scale, 0, None);
         p.offset = hf.place;
@@ -3134,24 +3206,13 @@ impl Effect {
             [x, y, z]
         });
         p.origin = [origin[0], origin[1], origin[2], 1.0];
-        let k = match hf.pool[slot] {
-            Some(k) => {
-                t.frame.parts[k] = p;
-                k
-            }
-            None => {
-                t.frame.parts.push(p);
-                t.frame.parts.len() - 1
-            }
-        };
-        hf.pool[slot] = Some(k);
-        t.frame.list_part(k);
+        hf.put(slot, &mut t.frame, p);
     }
 
     /// 0480's light set-up (100023d0): each light's direction and colour (and the ambient's) kept; each light's
     /// turn from its direction reversed (pitch atan2(−y, √(z² + x²)), yaw 3π/2 − atan2(−z, −x), wrapped), the
     /// ramps at their values.
-    fn temple_lights_init(&mut self, h: &mut Host) -> Option<LightRamps> {
+    pub(super) fn temple_lights_init(&mut self, h: &mut Host) -> Option<LightRamps> {
         let api = h.api.as_deref()?;
         let mut l = LightRamps::default();
         for i in 0..3 {
@@ -3160,12 +3221,7 @@ impl Effect {
         }
         l.colours_kept[3] = api.light_colour(3);
         for i in 0..3 {
-            let d = l.dirs_kept[i];
-            let (x, y, z) = (0.0 - d[0], 0.0 - d[1], 0.0 - d[2]);
-            let len = f64::from(z * z + x * x).sqrt();
-            let pitch = f64::from(y).atan2(len) as f32;
-            let yaw = facing_turn(f64::from(z).atan2(f64::from(x)) as f32);
-            let v = [pitch, yaw, 0.0, 0.0];
+            let v = light_turn(l.dirs_kept[i]);
             l.turns[i] = Ramp { current: v, from: v, to: v, left: 0, total: 1 };
         }
         for i in 0..4 {
@@ -3645,6 +3701,18 @@ impl Effect {
                 }
                 pc + 4
             }
+            // 34: a target's bit 13 (82eb60) and its hold in the ET's status table (0x890), or both off.
+            34 => {
+                let on = word(self, 1) != 0;
+                let handle = t.frame.targets.handle(i32::from(arg as i16));
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.chr_bit13(handle, on);
+                }
+                if let Some(m) = h.et.as_deref_mut() {
+                    if on { m.status_hold(handle) } else { m.reset_bind_effect(handle) }
+                }
+                pc + 8
+            }
             // 35: a sound on (the file's OEF2 kind-6 entry `arg`, its two values).
             35 => {
                 let record =
@@ -3824,6 +3892,7 @@ impl Effect {
         };
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
+            Handler::ShellEnd(s) => self.shell_step(t, od, h, s),
             Handler::VanishFlash => self.vanish_flash(t, od),
             Handler::VanishBurst => self.vanish_burst(t, od, h),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),

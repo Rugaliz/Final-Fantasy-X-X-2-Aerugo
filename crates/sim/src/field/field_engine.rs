@@ -529,6 +529,15 @@ impl EffectApi for FieldEngine<'_> {
             a.bone_params.push((name.to_string(), value));
         }
     }
+    fn last_part_matrix(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        let w = (handle as usize).checked_sub(1)?;
+        let a = self.st.actors.get(w)?;
+        let solid = self.st.model_solids.get(&a.model?)?.as_ref()?;
+        let frame = self.st.chr_frames.get(w)?.as_ref()?;
+        let shown = |k: usize| !a.parts_hidden.get(k).copied().unwrap_or(false);
+        let part = solid.parts.iter().enumerate().rev().find(|(k, _)| shown(*k))?.1;
+        Some(crate::chr::elements::mul(&frame.world, frame.elems.get(usize::from(part.bone))?))
+    }
     fn put_away(&mut self, handle: u32) {
         if let Some(c) = self.body_mut(handle) {
             c.set_u8(0x180, 1);

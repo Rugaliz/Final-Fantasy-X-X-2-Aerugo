@@ -441,6 +441,8 @@ pub enum Job {
     /// The event effects' own steps and ends ([`super::event_toolkit`]).
     BurstsStep,
     VanishScript,
+    /// 0353's.
+    Shell(super::shell_end::ShellJob),
     VanishMotes,
     VanishEnd,
     PairEnd,
@@ -513,6 +515,8 @@ pub enum Callback {
     /// 0197's 10001500: the body it hid shows again.
     ShowBody,
     /// 0316's body goes bright, fades away, is hidden.
+    /// 0353's burst fades away over 60 frames.
+    ShellFades,
     BodyBright,
     BodyAway,
     BodyHidden,
@@ -1356,6 +1360,7 @@ impl Effect {
                 Job::Bolt => e.bolt_step(t, h),
                 Job::SprayDrops => e.spray_drops(t, h),
                 Job::Turning => e.turning_step(t, h),
+                Job::Shell(j) => e.shell_job(t, h, task, j),
                 Job::VanishScript => {
                     e.vanish_script(t, h);
                     TaskEnd::Keep
@@ -1538,6 +1543,10 @@ impl Effect {
                 f.parts[i].offset = apply4(&m, [0.0, 7.0, 0.0, 1.0]);
             }
             Callback::Mouth => self.mouth_place(f, h, i),
+            Callback::ShellFades => {
+                f.parts[i].value = 0x3c;
+                f.parts[i].each_frame = Some(Callback::FadeOut(0x3c));
+            }
             Callback::BodyBright | Callback::BodyAway | Callback::BodyHidden => {
                 self.vanish_callback(f, h, i, c)
             }

@@ -840,6 +840,12 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = handle;
         outside_battle("put_away");
     }
+    /// The body's world matrix by the matrix of the last of its model parts that is shown (803360, 0x348).
+    fn last_part_matrix(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
+        let _ = handle;
+        outside_battle("last_part_matrix");
+        None
+    }
     /// 0xd5c (63d810): the character's materials swapped for those of an effect of the engine's ([`super::Surface`]).
     fn set_surface(&mut self, handle: u32, mode: u32) {
         let _ = (handle, mode);

@@ -30,6 +30,8 @@ pub enum EventKind {
     SeaWaking,
     /// 0481 (cdsp0000).
     ShipWaters,
+    /// 0341 (mtgz0200, [`super::flux`]).
+    Flux,
 }
 
 impl EventKind {
@@ -37,7 +39,7 @@ impl EventKind {
     pub fn group(self) -> Option<u32> {
         match self {
             EventKind::SeaWaking => None,
-            EventKind::ShipWaters => Some(0x1000_5020),
+            EventKind::ShipWaters | EventKind::Flux => Some(0x1000_5020),
         }
     }
 
@@ -45,7 +47,7 @@ impl EventKind {
     pub fn second_pool(self) -> u32 {
         match self {
             EventKind::SeaWaking => 0x8_0000,
-            EventKind::ShipWaters => 0x8_0400,
+            EventKind::ShipWaters | EventKind::Flux => 0x8_0400,
         }
     }
 }
@@ -55,6 +57,7 @@ impl EventKind {
 pub enum EventEffect {
     SeaWaking(Box<SeaWaking>),
     ShipWaters(Box<ShipWaters>),
+    Flux(Box<super::flux::Flux>),
 }
 
 impl EventEffect {
@@ -62,6 +65,7 @@ impl EventEffect {
         match kind {
             EventKind::SeaWaking => EventEffect::SeaWaking(Box::new(SeaWaking::new(space))),
             EventKind::ShipWaters => EventEffect::ShipWaters(Box::default()),
+            EventKind::Flux => EventEffect::Flux(Box::default()),
         }
     }
 }
@@ -272,6 +276,7 @@ impl Effect {
         match e {
             EventEffect::SeaWaking(b) => self.sea_waking_draw(b, h),
             EventEffect::ShipWaters(d) => self.deck_draw(d, h),
+            EventEffect::Flux(f) => self.flux_draw(f, h),
         }
     }
 
@@ -283,7 +288,7 @@ impl Effect {
     }
 
     /// Part record `record` started (0xb28 through the file's wrapper: the own flag up).
-    fn event_part(&mut self, h: &mut Host, record: u32) -> Part {
+    pub(super) fn event_part(&mut self, h: &mut Host, record: u32) -> Part {
         let group = self.group;
         let mut part = Part::default();
         self.run_part(h, true, &mut part, |r, part| {
@@ -310,7 +315,7 @@ impl Effect {
     }
 
     /// A part's step in the world under `frame` (camera = view = world · frame); whether it is done.
-    fn event_part_step(&mut self, h: &mut Host, part: &mut Part, frame: Mat) -> bool {
+    pub(super) fn event_part_step(&mut self, h: &mut Host, part: &mut Part, frame: Mat) -> bool {
         self.world = h.view;
         self.frame = frame;
         self.camera = mul(&self.world, &self.frame);

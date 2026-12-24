@@ -123,6 +123,10 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::EventEffect(super::event_effects_bsil::EventKind::SeaWaking),
             Layout { oef2: 0x1000_6020, table: 0x1004_9618, work: BIT_PARTS_WORK, work_size },
         ),
+        341 => (
+            Shape::EventEffect(super::event_effects_bsil::EventKind::Flux),
+            Layout { oef2: 0x1001_c320, table: 0x1007_ce70, work: BIT_PARTS_WORK, work_size },
+        ),
         481 => (
             Shape::EventEffect(super::event_effects_bsil::EventKind::ShipWaters),
             Layout { oef2: 0x1006_3db0, table: 0x100c_f0f0, work: BIT_PARTS_WORK, work_size },
