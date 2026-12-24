@@ -223,7 +223,8 @@ pub fn magic_camera_blocked(event_running: u8, effect_wait: bool, force: bool) -
 /// first of `entry` / `entry2` (and the kind's own by the command id's kind: 2 → 0x44, 3 → 0x41, 4 → 0x47, 6 →
 /// 0x4a, at the id's number) that the battle's script, the slot's monster script, the effect's camera script or
 /// system_01 has. Not while the camera is held (DAT a8fe, only ever cleared here) or, without `force`, while a
-/// battle event is in state 2 (DAT a8e4) or the battle waits on an effect (DAT c9d7).
+/// battle event is in state 2 (DAT a8e4) or the battle waits on an effect (DAT c9d7). Returns whose script the camera runs
+/// (none when none comes).
 #[allow(clippy::too_many_arguments)]
 pub fn request_magic_camera(
     scripts: &mut BattleScripts,
@@ -234,10 +235,10 @@ pub fn request_magic_camera(
     command: u32,
     entry: u32,
     entry2: u32,
-) -> bool {
+) -> Option<Target> {
     // The callers here pass force 0. The hold byte stays 0: every writer found clears it.
     if magic_camera_blocked(b.globals.event_running, b.effect_wait, false) {
-        return false;
+        return None;
     }
     let own = match command >> 12 {
         2 => Some(0x44),
@@ -284,13 +285,9 @@ pub fn request_magic_camera(
             add(Target::BattleScript(0), space, e as usize);
         }
     }
-    match scripts::request_exe(scripts, b, Target::BattleScript(0), space, &targets) {
-        Some(worker) => {
-            scripts::run_now(scripts, b, globals, worker);
-            true
-        }
-        None => false,
-    }
+    let (worker, from) = scripts::request_exe_from(scripts, b, Target::BattleScript(0), space, &targets)?;
+    scripts::run_now(scripts, b, globals, worker);
+    Some(from)
 }
 
 /// MsBattleSpecialCameraPause(v) (79ddb0): the special camera paused or not; the value before the first pause is

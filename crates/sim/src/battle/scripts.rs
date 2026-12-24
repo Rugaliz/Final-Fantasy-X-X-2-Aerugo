@@ -219,6 +219,17 @@ pub fn request_exe(
     space: usize,
     targets: &[(Target, usize, usize)],
 ) -> Option<usize> {
+    request_exe_from(scripts, b, owner, space, targets).map(|(worker, _)| worker)
+}
+
+/// The same, with whose script the entry came from.
+pub fn request_exe_from(
+    scripts: &mut BattleScripts,
+    b: &Battle,
+    owner: Target,
+    space: usize,
+    targets: &[(Target, usize, usize)],
+) -> Option<(usize, Target)> {
     let (table, _, base) = target_table(scripts, b, owner)?;
     let (local, _) = exec_space(table, space, 0)?;
     let worker = base + usize::from(local);
@@ -234,7 +245,7 @@ pub fn request_exe(
              worker {descriptor} entry {run}){}",
             if queued { "" } else { " refused" }
         );
-        return Some(worker);
+        return Some((worker, t));
     }
     None
 }

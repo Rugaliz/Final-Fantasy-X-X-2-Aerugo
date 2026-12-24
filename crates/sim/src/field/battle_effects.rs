@@ -509,6 +509,16 @@ impl EffectApi for BattleEngine<'_> {
     fn facing(&self, slot: u8) -> Option<f32> {
         crate::battle::places::facing(self.b, usize::from(slot))
     }
+    fn set_body_motion_speed(&mut self, handle: u32, speed: u16) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_u16(crate::chr::MOTION_SPEED, speed);
+        }
+    }
+    fn chr_heading(&self, handle: u32) -> f32 {
+        handle_slot(handle)
+            .and_then(|s| self.b.bodies.get(s))
+            .map_or(0.0, |body| body.chr.f32(crate::chr::HEADING))
+    }
     fn chr_facing(&self, handle: u32) -> f32 {
         handle_slot(handle)
             .and_then(|s| self.b.bodies.get(s))

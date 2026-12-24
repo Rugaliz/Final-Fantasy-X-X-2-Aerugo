@@ -1381,7 +1381,13 @@ fn effect_camera(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec
             u32::from(e06),
             u32::from(e0a),
         );
-        b.records.get_mut(slot).set_u8(0xdfe, u8::from(asked));
+        // (0 the battle's own script's camera, 1 the monster's, 2 the effect's: MsEffectFree ends that one.)
+        let from = asked.map_or(0xff, |t| match t {
+            super::scripts::Target::BattleScript(_) => 0,
+            super::scripts::Target::Monster(_) => 1,
+            super::scripts::Target::Magic => 2,
+        });
+        b.records.get_mut(slot).set_u8(0xdfe, from);
     }
     b.effect_wait = true;
 }

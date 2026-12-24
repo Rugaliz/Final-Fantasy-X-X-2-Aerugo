@@ -502,6 +502,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("facing");
         Default::default()
     }
+    /// 0x3d8 (82ab80): the way the character travels.
+    fn chr_heading(&self, handle: u32) -> f32 {
+        let _ = handle;
+        outside_battle("chr_heading");
+        0.0
+    }
     /// 0x534 (82ace0): the character's facing.
     fn chr_facing(&self, handle: u32) -> f32 {
         outside_battle("chr_facing");
@@ -896,6 +902,11 @@ pub trait EffectApi: std::fmt::Debug {
     /// Ch_SetShadeColEffect (82b6e0): the body's shade effect colour (chr +0xbc.. and +0x334 / +0x340 / +0x34c).
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
         outside_battle("set_shade_effect");
+    }
+    /// 0x3e4 (82b380): how fast a body's motions play (0x100: as they are).
+    fn set_body_motion_speed(&mut self, handle: u32, speed: u16) {
+        let _ = (handle, speed);
+        outside_battle("set_body_motion_speed");
     }
     /// 0x350 (82b820): the body's shadow type (0 none).
     fn set_shadow_type(&mut self, handle: u32, v: u8) {

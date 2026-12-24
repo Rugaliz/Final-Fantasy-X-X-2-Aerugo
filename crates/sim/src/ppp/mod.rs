@@ -47,6 +47,7 @@ pub mod meteor_strike;
 pub mod monster_moves;
 mod one_part;
 pub mod overdrives;
+mod own_commands;
 pub mod particle_model;
 pub mod party_skills;
 pub mod programs;

@@ -49,7 +49,7 @@ struct FilePart {
 
 /// A puff of dust: its place, size and how far its shape's frame has played.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Dust {
+pub(super) struct Dust {
     place: [f32; 4],
     size: f32,
     time: i16,
@@ -114,6 +114,19 @@ fn turn_x(angle: i32) -> Mat {
     let mut m = IDENTITY;
     (m[5], m[6], m[9], m[10]) = (c, s, -s, c);
     m
+}
+
+pub(super) fn turn_y(angle: i32) -> Mat {
+    let (c, s) = cos_sin(angle);
+    let mut m = IDENTITY;
+    (m[0], m[2], m[8], m[10]) = (c, -s, s, c);
+    m
+}
+
+impl Dust {
+    pub(super) fn new(place: [f32; 4], size: f32) -> Dust {
+        Dust { place, size, time: 0, frame: 0 }
+    }
 }
 
 fn turn_z(angle: i32) -> Mat {
@@ -353,7 +366,7 @@ impl Effect {
         if s.frame >= 0xf1 {
             let m = s.on_ground;
             self.swallow_part(s, h, 1, &m, 1.0);
-            self.swallow_dust(s, h);
+            self.dust_draw(&mut s.dust, DUST_COLOUR, h);
         }
         if s.frame > 0x11d
             && let Some(api) = h.api.as_deref_mut()
@@ -366,9 +379,9 @@ impl Effect {
     }
 
     /// 10001030: the dust facing the camera, each puff's shape played through once (0x200 a frame).
-    fn swallow_dust(&mut self, s: &mut Swallow, h: &mut Host) {
+    pub(super) fn dust_draw(&mut self, dust: &mut [Option<Dust>], colour: [u8; 4], h: &mut Host) {
         let frames = self.space.u16(DUST + 6);
-        for (i, slot) in s.dust.iter_mut().enumerate() {
+        for (i, slot) in dust.iter_mut().enumerate() {
             let Some(d) = slot else { continue };
             let mut matrix = IDENTITY;
             (matrix[0], matrix[5], matrix[10]) = (d.size, d.size, d.size);
@@ -381,7 +394,7 @@ impl Effect {
                 shape: DUST,
                 frame: d.frame,
                 param_flags: DUST_FLAGS,
-                colour: DUST_COLOUR,
+                colour,
                 matrix,
                 work_matrix: Some(matrix),
                 create: super::programs::blend_state(blend) | 1,

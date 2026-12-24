@@ -583,8 +583,19 @@ impl Vm {
             self.memory.work_buffers.truncate(self.controls.len());
         }
         self.memory.registers.truncate(start);
-        self.scripts.truncate(first_script);
-        self.memory.group_scripts.truncate(first_script.saturating_sub(1));
+        // (A worker of another control may still run an entry of it: the original's code stays in memory, so the script
+        // stays here until nothing runs in it.)
+        let used = |s: usize| {
+            self.workers.iter().any(|w| {
+                w.script == s
+                    || w.contexts.iter().any(|c| c.space.0 == s)
+                    || w.queue.iter().any(|r| r.code.is_some_and(|c| usize::from(c.0) == s))
+            })
+        };
+        let kept =
+            (first_script..self.scripts.len()).rev().find(|&s| used(s)).map_or(first_script, |s| s + 1);
+        self.scripts.truncate(kept);
+        self.memory.group_scripts.truncate(kept.saturating_sub(1));
     }
 
     /// Queue a request whose entry runs in other code (a battle exec space: `code` = script, descriptor).
