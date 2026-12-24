@@ -248,6 +248,8 @@ pub enum Dll {
     FoeEnd,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
+    /// 0533 (see [`super::anima_summon`]).
+    AnimaSummon,
     /// 0445 (see [`super::ultima_fury`]).
     UltimaFury,
     /// 0106 (see [`super::ultima`]).
@@ -260,6 +262,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
     let file = match magic {
         42 => super::ego_files::RISING_FILE,
         150 => super::energy_ray::FILE,
+        533 => super::anima_summon::FILE,
         603 => super::energy_ray::SHORT_FILE,
         106 => {
             let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
@@ -299,6 +302,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         297 => Dll::StoneBody,
         388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
+        533 => Dll::AnimaSummon,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
         76 | 77 => Dll::Fire,
@@ -1029,7 +1033,7 @@ impl Ctx<'_, '_, '_> {
                     super::energy_ray::laser_run(self, n, w.frame);
                 }
             }
-            Class::EgdBlur if self.eg.layout.dll == Dll::EnergyRay => {
+            Class::EgdBlur if matches!(self.eg.layout.dll, Dll::EnergyRay | Dll::AnimaSummon) => {
                 if self.children_first(w) {
                     super::energy_ray::blur_run(self, n);
                 }
@@ -1045,7 +1049,7 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             // (These files' EgdBlur is drawn too, each its own way.)
-            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 533 | 570 | 597 | 601) => {
+            Class::EgdBlur if matches!(self.eg.layout.magic, 70 | 152 | 570 | 597 | 601) => {
                 self.gap("this file's EgdBlur draw");
                 self.children_first(w);
             }
@@ -1053,6 +1057,11 @@ impl Ctx<'_, '_, '_> {
             // out its points: neither draws in the remaster (op_ot_add is an empty function).
             Class::EgdBlur | Class::DttTail => {
                 self.children_first(w);
+            }
+            Class::EgdBlur2 if self.eg.layout.dll == Dll::AnimaSummon => {
+                if self.children_first(w) {
+                    super::summon_scene::blur_run(self, n);
+                }
             }
             Class::EgdBlur2 => {
                 if self.children_first(w) {
@@ -2444,6 +2453,7 @@ impl Effect {
             Dll::StoneBody => super::stone_body::start(&mut c, id),
             Dll::FoeEnd => super::ego_events::start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
+            Dll::AnimaSummon => super::anima_summon::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
             Dll::UltimaFury => super::ultima_fury::start(&mut c, id),
         }
@@ -2456,6 +2466,7 @@ impl Effect {
             Dll::Throw => super::ego_files::throw_stop(&mut c),
             Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
             Dll::EnergyRay => super::energy_ray::stop(&mut c),
+            Dll::AnimaSummon => super::anima_summon::stop(&mut c),
             Dll::StoneBody => super::stone_body::stop(&mut c),
             _ => {}
         }
@@ -2465,6 +2476,7 @@ impl Effect {
         let mut c = Ctx { e: self, eg, h };
         match c.eg.layout.dll {
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
+            Dll::AnimaSummon => super::anima_summon::ready(&mut c),
             _ if EGO_WAITS.contains(&c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
             _ => super::ego_files::ready_at_once(&mut c),
         }
@@ -2486,6 +2498,7 @@ impl Effect {
             | Dll::StoneBody
             | Dll::FoeEnd => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
+            Dll::AnimaSummon => super::anima_summon::draw(&mut c),
         }
     }
 }

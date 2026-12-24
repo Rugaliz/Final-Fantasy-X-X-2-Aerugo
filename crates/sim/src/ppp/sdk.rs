@@ -332,6 +332,21 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, side);
         outside_battle("camera_move_stop");
     }
+    /// 0xa88 (7bc0e0): the screen's shake offsets (0x3e8's), if this camera is the one shown.
+    fn camera_screen_offset(&mut self, handle: u32, x: f32, y: f32) {
+        if self.camera_active(handle & 0xff) == handle {
+            self.screen_offset(x.to_bits(), y.to_bits());
+        }
+    }
+    /// 0xac4 (788dd0): the battle's hide switch (native 70d8's): a summoning is cut short.
+    fn hide_switch(&self) -> bool {
+        outside_battle("hide_switch");
+        Default::default()
+    }
+    /// 0xac0 MsEffectSetMotionFlag(slot): the slot's record is held in an effect motion and plays none (+0x3f3, +0x3f0).
+    fn motion_flag(&mut self, slot: u8) {
+        outside_battle("motion_flag");
+    }
     /// 0x464 (79ddb0): the battle's special camera paused.
     fn special_camera_pause(&mut self, v: u8) {
         let _ = v;

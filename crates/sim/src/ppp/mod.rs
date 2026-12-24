@@ -9,6 +9,7 @@
 //! - The programs are in [`programs`], by name; an effect's driver lists the ones its table holds.
 
 pub mod actor_parts;
+mod anima_summon;
 pub mod balls;
 pub mod battle_magic;
 pub mod bit_parts;
@@ -81,6 +82,7 @@ pub mod spare_change;
 mod spiral_cut_water;
 mod stone_body;
 mod stone_breath;
+mod summon_scene;
 pub mod swallow;
 pub mod textures;
 pub mod throw;

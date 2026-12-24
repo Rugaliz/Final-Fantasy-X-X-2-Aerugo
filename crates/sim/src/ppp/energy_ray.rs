@@ -8,7 +8,7 @@
 //!
 //! The short version (0603) starts with Valefor already up and turned, and the beam at once.
 
-use super::ego::{Class, Ctx, EgoFile, W, add4, heading_of, mat, node, sub4, turn};
+use super::ego::{Class, Ctx, EgoFile, add4, heading_of, mat, node, sub4, turn};
 use super::ego_files::{FRAME_TIME, facing_units, random_unit};
 use super::rcef::{cross, vu0_normalize};
 use super::{ModelDraw, RenderCall, ShapeDraw, relocate};
@@ -424,48 +424,21 @@ pub fn stop(c: &mut Ctx) {
 
 /// The run entry: the ready sequence, then every frame the camera's script and nodes.
 pub fn ready(c: &mut Ctx) {
-    let f = FILE;
-    super::ego_files::ready_at_once(c);
-    if c.u32(f.state) < 4 {
-        return;
-    }
-    let frame = c.u8(f.frame).wrapping_add(1);
-    c.set_u8(f.frame, frame);
-    c.task_tag_run(CAMERA_TAG);
-    for n in CAMERA_ROOTS {
-        c.run(&mut W { node: n, frame, ran: false });
-    }
-    c.orgs_follow();
+    c.run_with_camera(CAMERA_TAG, CAMERA_ROOTS);
 }
 
 /// The draw entry: the camera's matrices, the tasks, the parts' matrix and the roots, then what is drawn at the
 /// frame's end; done once neither tag has a task and no part is left.
 pub fn draw(c: &mut Ctx) {
-    let f = FILE;
-    if c.u32(f.state) < 4 {
-        return;
-    }
-    c.camera_matrices();
-    let frame = c.u8(f.frame);
-    c.task_tag_run(f.tag);
-    for n in [f.parts_mat, f.roots[0], f.roots[1]] {
-        c.run(&mut W { node: n, frame, ran: false });
-    }
-    c.orgs_follow();
-    let laser = SCENE + scene::BEAM + beam::LASER;
-    if c.u32(laser + laser::BEAM_ON) != 0 {
-        beam_draw(c, laser);
-    }
-    if c.u32(laser + laser::FAN_ON) != 0 {
-        fan_draw(c, laser);
-    }
-    let both = c.u32(CAMERA_TAG + 0x10) & c.u32(f.tag + 0x10) & 1 != 0;
-    if both && c.u16(f.roots[1] + node::COUNT) == 0 {
-        let id = c.u32(f.id);
-        if let Some(api) = c.h.api.as_deref_mut() {
-            api.effect_done(id);
+    c.draw_with_camera(CAMERA_TAG, |c| {
+        let laser = SCENE + scene::BEAM + beam::LASER;
+        if c.u32(laser + laser::BEAM_ON) != 0 {
+            beam_draw(c, laser);
         }
-    }
+        if c.u32(laser + laser::FAN_ON) != 0 {
+            fan_draw(c, laser);
+        }
+    });
 }
 
 /// The file's task jobs; false for another's.

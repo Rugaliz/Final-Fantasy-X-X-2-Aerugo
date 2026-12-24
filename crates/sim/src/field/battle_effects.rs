@@ -566,6 +566,33 @@ impl EffectApi for BattleEngine<'_> {
     fn effect_motion(&mut self, slot: u8, motion: u32) -> i32 {
         crate::battle::bodies::effect_motion(self.b, slot, motion)
     }
+    fn chr_motion_stop(&mut self, handle: u32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.stop_motion();
+        }
+    }
+    fn chr_motion_blend(&mut self, handle: u32, frames: i32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_blend(frames);
+        }
+    }
+    fn map_groups(&self) -> u32 {
+        // DAT 18ded0c: a bit per group drawn (Aerugo keeps the groups not drawn).
+        !self.st.hidden_map_groups
+    }
+    fn set_map_groups(&mut self, v: u32) {
+        self.st.hidden_map_groups = !v;
+    }
+    fn hide_switch(&self) -> bool {
+        self.b.globals.hide_switch
+    }
+    fn motion_flag(&mut self, slot: u8) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            let rec = self.b.records.get_mut(usize::from(slot));
+            rec.set_u8(0x3f3, 1);
+            rec.set_u8(r::MOTION_NUMBER, 0xff);
+        }
+    }
     fn own_body_motion(&mut self, handle: u32, motion: u32) -> i32 {
         handle_slot(handle).map_or(-1, |s| crate::battle::bodies::own_body_motion(self.b, s, motion as i32))
     }

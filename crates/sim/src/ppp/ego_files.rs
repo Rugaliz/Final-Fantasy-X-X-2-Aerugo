@@ -209,6 +209,46 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
+    /// The run entry of a file with a camera tag: the ready sequence, then every frame the camera's script and nodes.
+    pub(super) fn run_with_camera(&mut self, tag: u32, roots: [u32; 2]) {
+        let f = self.eg.layout.file;
+        ready_at_once(self);
+        if self.u32(f.state) < 4 {
+            return;
+        }
+        let frame = self.u8(f.frame).wrapping_add(1);
+        self.set_u8(f.frame, frame);
+        self.task_tag_run(tag);
+        for n in roots {
+            self.run_node(n, frame);
+        }
+        self.orgs_follow();
+    }
+
+    /// The draw entry of such a file: the camera's matrices, the tasks, the parts' matrix and the roots, then `last`; done once
+    /// neither tag has a task and no part is left.
+    pub(super) fn draw_with_camera(&mut self, tag: u32, last: impl FnOnce(&mut Self)) {
+        let f = self.eg.layout.file;
+        if self.u32(f.state) < 4 {
+            return;
+        }
+        self.camera_matrices();
+        let frame = self.u8(f.frame);
+        self.task_tag_run(f.tag);
+        for n in [f.parts_mat, f.roots[0], f.roots[1]] {
+            self.run_node(n, frame);
+        }
+        self.orgs_follow();
+        last(self);
+        let both = self.u32(tag + 0x10) & self.u32(f.tag + 0x10) & 1 != 0;
+        if both && self.u16(f.roots[1] + super::ego::node::COUNT) == 0 {
+            let id = self.u32(f.id);
+            if let Some(api) = self.h.api.as_deref_mut() {
+                api.effect_done(id);
+            }
+        }
+    }
+
     /// The parts' matrix (10006180): an EgoStdMat at (0, 0, 0, 1), no turn, scale 1.
     pub(super) fn parts_mat_init(&mut self) {
         let f = self.eg.layout.file;
@@ -779,6 +819,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
             m0042::EVENT_JOB => return job_rising_event(c, task, data),
             _ => {}
         }
+    }
+    if c.eg.layout.dll == super::ego::Dll::AnimaSummon && super::anima_summon::job(c, job, task, data) {
+        return;
     }
     if c.eg.layout.dll == super::ego::Dll::EnergyRay && super::energy_ray::job(c, job, task, data) {
         return;
@@ -4328,13 +4371,15 @@ mod m0042 {
     pub const SE_CAMERA: u32 = 0x1039_9e08;
     /// 0xca's matrix.
     pub const LATE_MAT: u32 = 0x1039_aec0;
-    /// The trail chains (two): offset vectors, sums, placed points, stacks, trails.
-    pub const CHAIN_VEC: u32 = 0x1039_96c0;
-    pub const CHAIN_SUM: u32 = 0x1039_ac20;
-    pub const CHAIN_POINT: u32 = 0x1039_9900;
-    pub const CHAIN_STACK: u32 = 0x1039_9ec0;
-    pub const CHAIN_BUFFER: u32 = 0x1039_a420;
-    pub const CHAIN_TRAIL: u32 = 0x1039_9e60;
+    /// The two trails.
+    pub const TRAILS: super::super::summon_scene::Trails = super::super::summon_scene::Trails {
+        out: 0x1039_96c0,
+        sum: 0x1039_ac20,
+        point: 0x1039_9900,
+        stack: 0x1039_9ec0,
+        buffer: 0x1039_a420,
+        trail: 0x1039_9e60,
+    };
 }
 
 /// 3π/2 less a facing in the sine table's turn units (10003de0).
@@ -4476,19 +4521,7 @@ fn rising_camera_init(c: &mut Ctx) {
         c.h.api.as_deref().map_or(([0.0; 3], [0.0; 3]), |x| (x.camera_shown(1), x.camera_shown(0)));
     c.vec_init(CAM_EYE, Class::Vec, root, [eye[0], eye[1], eye[2], 1.0]);
     c.vec_init(CAM_FOCUS, Class::Vec, root, [focus[0], focus[1], focus[2], 1.0]);
-    // 10003960: the camera matrix with its own place, scale and turn nodes as children.
-    c.std_mat_init(CAM, root, f.parts_mat, CAM + 0x17c, CAM + 0x1d4, CAM + 0x1a8);
-    let d = c.descriptor(Class::CamMat);
-    c.set_u32(CAM, d);
-    c.ivec_init(CAM + 0x1d4, CAM, [0; 3]);
-    c.set_u32(CAM + 0x1fc, 1);
-    c.vec_init(CAM + 0x1a8, Class::Vec, CAM, [1.0; 4]);
-    c.vec_init(CAM + 0x17c, Class::Vec, CAM, [0.0, 0.0, 0.0, 1.0]);
-    c.set_u32(CAM + 0x15c, RISE_MAT);
-    c.set_u32(CAM + 0x164, CAM_FOCUS);
-    c.set_u32(CAM + 0x160, f.parts_mat);
-    c.set_u32(CAM + 0x168, CAM_EYE);
-    c.set_u8(CAM + 0x178, 0);
+    super::summon_scene::camera_mat_init(c, CAM, root, [RISE_MAT, CAM_FOCUS], [f.parts_mat, CAM_EYE]);
     let cam = c.h.api.as_deref().map_or(0, |x| x.camera_active(0));
     c.set_u32(CAM + 0x170, cam);
     c.set_f32(CAM + 0x16c, 1.0);
@@ -5021,7 +5054,7 @@ fn job_rising_event(c: &mut Ctx, task: u32, d: u32) {
 fn rising_carry(c: &mut Ctx, d: u32) {
     use m0042::*;
     let f = c.eg.layout.file;
-    let (root, root1) = (f.roots[0], f.roots[1]);
+    let root = f.roots[0];
     c.chr_init(CARRIED, root, 0x15, 1);
     let body = c.body_of(CARRIED);
     let org = c.mat(RISE_MAT + 0x9c);
@@ -5047,35 +5080,7 @@ fn rising_carry(c: &mut Ctx, d: u32) {
     c.set_vec(d + 0x1c, [0.0, 3.0, 0.0, 0.0]);
     c.node_init(d + 0x2c, Class::AddVec, d);
     c.set_vec(d + 0x48, [0.0, f32::from_bits(0x3ee6_6667), 0.0, 0.0]);
-    for k in 0..2u32 {
-        let v = CHAIN_VEC + k * 0x2c;
-        c.node_init(v, Class::Vec, root);
-        c.set_f32(v + 0x20, f32::from_bits(0x479e_b100));
-        c.set_f32(v + 0x28, 1.0);
-        let sum = CHAIN_SUM + k * 0x34;
-        c.node_init(sum, Class::SumVec, root);
-        c.set_u32(sum + 0x2c, v);
-        c.set_u32(sum + 0x30, RISE_SUM);
-        let point = CHAIN_POINT + k * 0x34;
-        c.node_init(point, Class::RtPos, root);
-        c.set_u32(point + 0x2c, v);
-        c.set_u32(point + 0x30, RISE_MAT);
-        let stack = CHAIN_STACK + k * 0x3c;
-        c.node_init(stack, Class::VecStk, root);
-        c.set_u32(stack + 0x20, CHAIN_BUFFER + k * 0x400);
-        c.set_u32(stack + 0x30, 0);
-        c.set_u16(stack + 0x34, 0);
-        c.set_u32(stack + 0x1c, 0x10_0040);
-        c.set_u32(stack + 0x38, point);
-        let trail = CHAIN_TRAIL + k * 0x24;
-        c.node_init(trail, Class::DttTail, root1);
-        c.set_u32(trail + 0x1c, stack);
-        c.set_u16(trail + 0x20, (k * 3 + 4) as u16);
-    }
-    c.set_f32(CHAIN_VEC + 0x1c, -6000.0);
-    c.set_f32(CHAIN_VEC + 0x24, 3000.0);
-    c.set_f32(CHAIN_VEC + 0x2c + 0x1c, 4000.0);
-    c.set_f32(CHAIN_VEC + 0x2c + 0x24, 0.0);
+    TRAILS.init(c, [RISE_SUM, RISE_MAT]);
     c.set_u32(d + 0x2a94, 0);
     c.set_u32(d + 0x2a98, 0);
     c.set_f32(d + 0x2a90, 0.0);
@@ -5091,38 +5096,7 @@ fn rising_carry(c: &mut Ctx, d: u32) {
 fn rising_models(c: &mut Ctx, d: u32) -> bool {
     use m0042::*;
     let f = c.eg.layout.file;
-    let (root, root1, parts) = (f.roots[0], f.roots[1], f.parts_mat);
-    let k = c.u32(d + 0x2a94);
-    if (k as i32) < 4 && f32::from_bits(0x3e2e_147b) <= c.f32(d + 0x2a90) {
-        let rnd = c.h.api.as_deref_mut().map_or(0, |x| x.effect_random());
-        let place = d + (k + 3) * 0x2c;
-        let p = c.vec(RISE_MAT + 0xcc);
-        c.vec_init(place, Class::Vec, root, [p[0], p[1] + 320.0, p[2], p[3]]);
-        let size = d + (k + 7) * 0x2c;
-        let s = c.vec(f.parts_scale + 0x1c);
-        c.vec_init(size, Class::Vec, root, [s[0], 2.0, s[2], 0.0]);
-        let turn = d + (k + 0xf) * 0x2c;
-        c.ivec_init(turn, root, [0x8000, rnd & 0xffff, 0]);
-        let spin = d + (k + 0x13) * 0x2c;
-        c.node_init(spin, Class::AddIVec, turn);
-        c.set_u32(spin + 0x1c, 0);
-        c.set_u32(spin + 0x20, (rnd & 0x400) + 0x200);
-        c.set_u32(spin + 0x24, 0);
-        let grow = d + (k + 0xb) * 0x2c;
-        c.node_init(grow, Class::AddVec, size);
-        let pp = c.vec(f.parts_place + 0x1c);
-        let w = (random_unit(c) - f32::from_bits(0x3f7d_70a4)) * f32::from_bits(0x39d1_b717)
-            + f32::from_bits(0x38d1_b717);
-        c.set_vec(grow + 0x1c, [pp[0], pp[1], pp[2], w]);
-        let mat = d + 0x3f4 + k * 0x14c;
-        c.std_mat_init(mat, root, parts, place, turn, size);
-        let model = relocate::oef2_get(&c.e.space, OEF2_B, 4, 0);
-        let omd = d + 0x924 + k * 0x28;
-        c.omd_init(omd, root1, mat, model, 0x8080_8080);
-        c.set_u8(omd + 0x27, 0x40);
-        c.set_u32(d + 0x2a94, k + 1);
-        c.set_f32(d + 0x2a90, 0.0);
-    }
+    super::summon_scene::model_climbs(c, d, [d + 0x2a94, d + 0x2a90], RISE_MAT, OEF2_B);
     let carried = c.body_of(CARRIED);
     if c.h.api.as_deref().map_or(0, |x| x.wait_motion(carried)) != 0 {
         return false;
@@ -5141,13 +5115,7 @@ fn rising_models(c: &mut Ctx, d: u32) -> bool {
     for k in 0..4 {
         c.omd_end(d + 0x924 + k * 0x28);
     }
-    for k in 0..2 {
-        c.unlink(CHAIN_VEC + k * 0x2c);
-        c.unlink(CHAIN_SUM + k * 0x34);
-        c.unlink(CHAIN_POINT + k * 0x34);
-        c.unlink(CHAIN_STACK + k * 0x3c);
-        c.unlink(CHAIN_TRAIL + k * 0x24);
-    }
+    TRAILS.end(c);
     c.set_f32(d + 0x2a90, 0.0);
     c.set_u32(d + 0x2a98, 0);
     c.set_u32(d + 0x2a88, 0x1e);
