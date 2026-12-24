@@ -23,7 +23,7 @@ const STATE: u32 = 0x18;
 const COUNT: u32 = 0x2c;
 const OVER: u32 = 10000;
 /// The draw situation of the characters an EgoChrDraw draws.
-const APART: u8 = 0xff;
+pub(super) const APART: u8 = 0xff;
 /// A part's flags, and the bit it has once it is over.
 const PART_FLAGS: u32 = 0xe8;
 const PART_OVER: u32 = 4;
@@ -250,6 +250,7 @@ mod over {
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
         153 => Some((super::pain::TASK, super::pain::JOB)),
+        273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
         186 => Some((m0186::TASK, m0186::JOB)),
         202 => Some((m0202::TASK, m0202::JOB)),
@@ -263,6 +264,9 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
 /// The files' jobs; false: `job` is none of them.
 pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
     match (c.eg.layout.magic, job) {
+        (273, super::double_reaper::JOB) => super::double_reaper::job(c, task, d),
+        (273, super::double_reaper::CUTS_JOB) => super::double_reaper::job_cuts(c, task, d),
+        (273, super::double_reaper::LANDS_JOB) => super::double_reaper::job_lands(c, task, d),
         (153, super::pain::JOB) => super::pain::job(c, task, d),
         (179, m0179::JOB) => job_0179(c, task),
         (179, m0179::SPITS_JOB) => job_spits_0179(c, task, d),
@@ -303,7 +307,7 @@ pub fn characters_draw(c: &mut Ctx, w: &mut W) {
 
 impl Ctx<'_, '_, '_> {
     /// An EgoChrs (100032c0 in 0272): a character for each of the battle's list `kind`.
-    fn characters_init(&mut self, n: u32, parent: u32, kind: u32) {
+    pub(super) fn characters_init(&mut self, n: u32, parent: u32, kind: u32) {
         self.node_init(n, Class::Chrs, parent);
         self.set_u32(n + 0x4e0, kind);
         let list = self.h.api.as_deref().map(|a| a.battle_list(kind)).unwrap_or_default();
@@ -315,7 +319,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// 100023f0: a character and its weapons drawn apart from the scene.
-    fn draw_apart(&mut self, chr: u32) {
+    pub(super) fn draw_apart(&mut self, chr: u32) {
         let (slot, handle) = (self.u32(chr + 0x50) as u8, self.u32(chr + 0x54));
         let Some(api) = self.h.api.as_deref_mut() else { return };
         api.set_draw_situation(handle, APART);
@@ -331,7 +335,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// The attacker plays its motion `n`; that one's frames.
-    fn attacker_motion(&mut self, n: u32) -> i32 {
+    pub(super) fn attacker_motion(&mut self, n: u32) -> i32 {
         let attacker = self.u32(self.eg.layout.file.attacker) as u8;
         self.h.api.as_deref_mut().map_or(1, |a| a.effect_motion(attacker, n))
     }
@@ -359,7 +363,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// Every target's hits land (0x3bc with −5).
-    fn all_hits_land(&mut self) {
+    pub(super) fn all_hits_land(&mut self) {
         let attacker = self.u32(self.eg.layout.file.attacker) as u8;
         if let Some(api) = self.h.api.as_deref_mut() {
             api.set_damage_all(attacker, -5, 0);
@@ -367,7 +371,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// Part `part` of record `record` in matrix `matrix`.
-    fn part_in(&mut self, part: u32, matrix: u32, record: u32) {
+    pub(super) fn part_in(&mut self, part: u32, matrix: u32, record: u32) {
         let (f, group) = (self.eg.layout.file, self.eg.group);
         self.part_init(part, f.roots[1], matrix, group, f.env, record);
     }
@@ -405,7 +409,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// A body's place on its ground.
-    fn on_ground(&self, handle: u32) -> [f32; 4] {
+    pub(super) fn on_ground(&self, handle: u32) -> [f32; 4] {
         self.h.api.as_deref().map_or([0.0; 4], |a| {
             let p = a.chr_position(handle);
             [p[0], a.chr_ground(handle), p[2], 1.0]
@@ -413,7 +417,14 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// Part record `record` in a matrix of `place`, `angles` and a scale of its own (`size` its w).
-    fn foe_part(&mut self, [scale, matrix, part]: [u32; 3], place: u32, angles: u32, size: f32, record: u32) {
+    pub(super) fn foe_part(
+        &mut self,
+        [scale, matrix, part]: [u32; 3],
+        place: u32,
+        angles: u32,
+        size: f32,
+        record: u32,
+    ) {
         let f = self.eg.layout.file;
         self.vec_init(scale, Class::Vec, f.roots[0], [1.0, 1.0, 1.0, size]);
         self.std_mat_init(matrix, f.roots[0], f.parts_mat, place, angles, scale);
@@ -750,7 +761,7 @@ fn job_0272(c: &mut Ctx, task: u32, d: u32) {
                 12
             }
             12 if c.attacker_done() => {
-                ground_seen(c, d + GROUND);
+                ground_seen(c, d + GROUND, PLACE, ANGLES);
                 c.set_u32(d + STATE, 0x14);
                 continue;
             }
@@ -798,16 +809,16 @@ fn job_0272(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + COUNT, count);
 }
 
-/// 100067a0: the map about the target taken into the parts' texture (0xd68, 0xd6c), as the attacker faces.
-fn ground_seen(c: &mut Ctx, n: u32) {
-    use m0272::*;
+/// 100067a0 (in 0273 10007770): the map about a place taken into the parts' texture (0xd68, 0xd6c), turned by `angles`.
+pub(super) fn ground_seen(c: &mut Ctx, n: u32, about: u32, angles: u32) {
+    use m0272::{GROUND_MAT, GROUND_PLACE};
     const PAGE: u32 = 0x3800;
     const REACH: f32 = f32::from_bits(0x40c3_3333);
     let f = c.eg.layout.file;
     let (place, matrix) = (n + GROUND_PLACE, n + GROUND_MAT);
-    let at = c.vec(PLACE + 0x1c).map(|v| v * 0.1);
+    let at = c.vec(about + 0x1c).map(|v| v * 0.1);
     c.vec_init(place, Class::Vec, f.roots[0], [at[0], at[1], at[2], 1.0]);
-    c.std_mat_init(matrix, f.roots[0], f.parts_mat, place, ANGLES, f.parts_scale);
+    c.std_mat_init(matrix, f.roots[0], f.parts_mat, place, angles, f.parts_scale);
     let frame = c.u8(f.frame);
     c.run_node(matrix, frame);
     let seen = WorldToTexture {
@@ -1328,7 +1339,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 202, 207, 272, 330] {
+        for magic in [153, 179, 186, 202, 207, 272, 273, 330] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

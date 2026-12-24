@@ -17,6 +17,7 @@ pub mod breath;
 pub mod bribe;
 pub mod camera_rig;
 pub mod charge;
+mod double_reaper;
 pub mod drain;
 pub mod driver;
 pub mod eater_death;

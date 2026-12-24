@@ -935,6 +935,11 @@ impl Ctx<'_, '_, '_> {
                     super::ego_foes::go_to_target(self, n, w.frame);
                 }
             }
+            Class::Shake => {
+                if self.children_first(w) {
+                    super::double_reaper::shake_run(self, n);
+                }
+            }
             Class::OvrMat => {
                 if self.children_first(w) {
                     super::ego_foes::element_driven(self, n, w.frame);
@@ -981,6 +986,11 @@ impl Ctx<'_, '_, '_> {
             Class::EgdBlur if self.eg.layout.dll == Dll::EnergyRay => {
                 if self.children_first(w) {
                     super::energy_ray::blur_run(self, n);
+                }
+            }
+            Class::EgdBlur if self.eg.layout.magic == 273 => {
+                if self.children_first(w) {
+                    super::double_reaper::blur_run(self, n);
                 }
             }
             Class::EgdBlur if self.eg.layout.magic == 153 => {
