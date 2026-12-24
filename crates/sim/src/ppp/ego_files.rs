@@ -1822,7 +1822,7 @@ impl Ctx<'_, '_, '_> {
 
     /// The character let go (10006aa0 in 0262), a slot's only: the body its own again (0x34c 0), flag 0x10 off,
     /// the record's place where the holding matrix put it (0x3fc, its world place).
-    fn chr_let_go(&mut self, chr: u32) {
+    pub(super) fn chr_let_go(&mut self, chr: u32) {
         if self.u16(chr + 0x90) & 1 != 0 {
             return;
         }

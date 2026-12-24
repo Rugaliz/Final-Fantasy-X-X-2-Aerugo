@@ -940,6 +940,11 @@ impl Ctx<'_, '_, '_> {
                     super::ego_walk::shake_run(self, n);
                 }
             }
+            Class::MovMat if self.eg.layout.magic == 573 => {
+                if self.children_first(w) {
+                    super::triumphant_grasp::carry_run(self, n, w.frame);
+                }
+            }
             Class::MovMat if matches!(self.eg.layout.magic, 482 | 512) => {
                 if self.children_first(w) {
                     super::ego_walk::way_run(self, n, w.frame);

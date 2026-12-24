@@ -255,6 +255,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
         482 => Some((super::jecht_beam::TASK, super::jecht_beam::JOB)),
         512 => Some((super::razzia::TASK, super::razzia::JOB)),
+        573 => Some((super::triumphant_grasp::TASK, super::triumphant_grasp::JOB)),
         514 => Some((super::passado::TASK, super::passado::JOB)),
         179 => Some((m0179::TASK, m0179::JOB)),
         186 => Some((m0186::TASK, m0186::JOB)),
@@ -287,6 +288,10 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (512, super::razzia::DASHES_JOB) => super::razzia::job_dashes(c, task, d),
         (512, super::razzia::CUTS_JOB) => super::razzia::job_cuts(c, task, d),
         (512, super::razzia::HITS_JOB) => super::razzia::job_hits(c, task, d),
+        (573, super::triumphant_grasp::JOB) => super::triumphant_grasp::job(c, task, d),
+        (573, super::triumphant_grasp::STOOPS_JOB) => super::triumphant_grasp::job_stoops(c, task, d),
+        (573, super::triumphant_grasp::SEIZED_JOB) => super::triumphant_grasp::job_seized(c, task, d),
+        (573, super::triumphant_grasp::GROWS_JOB) => super::triumphant_grasp::job_grows(c, task, d),
         (514, super::passado::JOB) => super::passado::job(c, task, d),
         (514, super::passado::MOVES_JOB) => super::passado::job_moves(c, task, d),
         (514, super::passado::GATHERS_JOB) => super::passado::job_gathers(c, task, d),
@@ -325,6 +330,12 @@ pub fn characters_draw(c: &mut Ctx, w: &mut W) {
     c.e.render.push(super::RenderCall::Situation(situation));
     if c.u8(n + 0x24) & 1 != 0 {
         let characters = c.u32(n + 0x1c);
+        // (0573 draws one character alone.)
+        if c.eg.layout.magic == 573 {
+            c.unlink(characters);
+            c.chr_end(characters);
+            return c.unlink(n);
+        }
         c.unlink(w.node);
         if let Some(own) = own {
             c.unlink(own);
@@ -1373,7 +1384,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 482, 512, 514] {
+        for magic in [153, 179, 186, 201, 202, 203, 207, 272, 273, 330, 482, 512, 514, 573] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

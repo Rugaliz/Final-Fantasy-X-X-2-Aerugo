@@ -84,6 +84,7 @@ pub mod textures;
 pub mod throw;
 pub mod thwack;
 pub mod timeline;
+mod triumphant_grasp;
 pub mod tros_end;
 pub mod ultima;
 pub mod ultima_fury;
