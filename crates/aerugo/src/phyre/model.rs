@@ -177,6 +177,9 @@ impl PreparedModel {
                     count: seg.index_count,
                 });
             }
+            // (Drawn in four rounds: 5b9a90.)
+            segments.retain(|s: &GpuSegment| m.segments[s.source].render_order < 4);
+            segments.sort_by_key(|s| m.segments[s.source].render_order);
             meshes.push(GpuMesh { source: mi, segments, skeleton });
         }
         let mut textures: HashMap<String, Option<TextureHandle>> = HashMap::new();

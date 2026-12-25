@@ -80,6 +80,9 @@ pub struct Segment {
     /// The PS2 model part this segment belongs to (`m_modeIndex`): a character's part matrices go to the
     /// instances whose segments name the part.
     pub part: i32,
+    /// The round its mesh draws it in (`m_segmentRenderOrder`): 0 to 3, each round's segments in their order
+    /// (5b9a90); in none past those.
+    pub render_order: u32,
     /// The cloth this segment is drawn from (`m_clothmodelIndex`, `m_clothIndex`: the PS2 model's part and its
     /// cloth group; none when either is 0xffff).
     pub cloth: Option<(u16, u16)>,
@@ -450,6 +453,7 @@ fn segment(cluster: &Cluster, index: usize, seg: ObjectId) -> Result<Segment, Me
         max_index: cluster.u32(seg, "m_indexData.m_maximumIndex").unwrap_or(0),
         skin_bones,
         part: cluster.u32(seg, "m_modeIndex").unwrap_or(0) as i32,
+        render_order: cluster.u32(seg, "m_segmentRenderOrder").unwrap_or(0),
         cloth: match (cluster.u32(seg, "m_clothmodelIndex"), cluster.u32(seg, "m_clothIndex")) {
             (Some(part), Some(group)) if part as u16 != 0xffff && group as u16 != 0xffff => {
                 Some((part as u16, group as u16))
