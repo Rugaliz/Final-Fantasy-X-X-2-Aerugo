@@ -116,7 +116,7 @@ impl FieldState {
 
 /// Place a worker (870b20 atel_worker_set_pos): its body goes there too, the player's tracked place moves, and
 /// unless placements keep the previous place (engine flag 0x10, `keep_prev` off) the previous place is the new one.
-pub(super) fn place_worker(
+pub(crate) fn place_worker(
     g: &mut FieldState,
     image: &mut [u8],
     w: usize,
@@ -188,6 +188,37 @@ fn worker_placed(g: &mut FieldState, image: &mut [u8], w: usize, pos: [f32; 3], 
     }
     g.workers.sys.scene |= crate::workers::scene::PLAYER_PLACED;
     g.show_worker(w);
+}
+
+/// 0019(mask, mode, id): start the running level's turn (the body's auto-face switch off first). `share`: how much of a
+/// turn by `angle` one frame makes at `speed` (the games multiply in another order).
+pub(crate) fn turn_start(g: &mut FieldState, c: &mut NativeCall<'_>, share: fn(f32, f32) -> f32) -> Value {
+    let id = c.stack.pop_int();
+    let mode = c.stack.pop_int() as u32;
+    let mask = c.stack.pop_int() as u32;
+    body_flag_400_off(g, c.worker);
+    let w = wk(g, c);
+    let r = w.rot_of(i32::from(c.level));
+    let m = mode & 0xffff_001f;
+    if m == 2 {
+        const TAU: f32 = 2.0 * std::f32::consts::PI;
+        let mut n = ftol(w.f32(r + rt::DELTA));
+        if mode & 0x800 != 0 && 0.0 < n as f32 {
+            n = ftol(n as f32 - TAU);
+        }
+        if mode & 0x400 != 0 && (n as f32) < 0.0 {
+            n = ftol(n as f32 + TAU);
+        }
+        w.set_f32(r + rt::T, 0.0);
+        let x = n as f32;
+        let total = if x == 0.0 { 0.0 } else { share(w.f32(r + rt::SPEED), x) };
+        w.set_f32(r + rt::TOTAL, total);
+    } else if !(2 < m && m < 5) && w.f32(r + rt::TOTAL) != 0.0 {
+        let t = w.f32(r + rt::TOTAL);
+        w.set_f32(r + rt::TOTAL, 1.0 / t);
+    }
+    w.rot_start(mask, mode, id as u16);
+    Value::Int(0)
 }
 
 pub fn register(n: &mut Natives<FieldState>) {
@@ -284,40 +315,12 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 0019(mask, mode, id): start the running level's turn (the body's auto-face switch off first).
     n.register(
         0x0019,
         Native::result(|g, c| {
-            let id = c.stack.pop_int();
-            let mode = c.stack.pop_int() as u32;
-            let mask = c.stack.pop_int() as u32;
-            body_flag_400_off(g, c.worker);
-            let w = wk(g, c);
-            let r = w.rot_of(i32::from(c.level));
-            let m = mode & 0xffff_001f;
-            if m == 2 {
-                const TAU: f32 = 2.0 * std::f32::consts::PI;
-                let mut n = ftol(w.f32(r + rt::DELTA));
-                if mode & 0x800 != 0 && 0.0 < n as f32 {
-                    n = ftol(n as f32 - TAU);
-                }
-                if mode & 0x400 != 0 && (n as f32) < 0.0 {
-                    n = ftol(n as f32 + TAU);
-                }
-                w.set_f32(r + rt::T, 0.0);
-                let x = n as f32;
-                let total = if x == 0.0 {
-                    0.0
-                } else {
-                    ((f64::from(w.f32(r + rt::SPEED)) * f64::from(5.0f32 / 6.0)) / f64::from(x)).abs() as f32
-                };
-                w.set_f32(r + rt::TOTAL, total);
-            } else if !(2 < m && m < 5) && w.f32(r + rt::TOTAL) != 0.0 {
-                let t = w.f32(r + rt::TOTAL);
-                w.set_f32(r + rt::TOTAL, 1.0 / t);
-            }
-            w.rot_start(mask, mode, id as u16);
-            Value::Int(0)
+            turn_start(g, c, |speed, angle| {
+                ((f64::from(speed) * f64::from(5.0f32 / 6.0)) / f64::from(angle)).abs() as f32
+            })
         }),
     );
     // 001a / 001b: wait for the running level's move / turn.

@@ -31,7 +31,8 @@ pub struct Cli {
     #[arg(long)]
     pub viewer: bool,
 
-    /// Open the viewer's field runner on this event script (an archive path ending in `.ebp`).
+    /// Open the viewer's field runner on this event script (an archive path ending in `.ebp`). With `--game ffx2`:
+    /// FFX-2's game screen at an event, `NAME[@ENTRANCE[,STORY]]` (`open0100`; what is left out is a new game's).
     #[arg(long, value_name = "EVENT")]
     pub field: Option<String>,
 

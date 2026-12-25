@@ -141,6 +141,17 @@ impl<G> Natives<G> {
         n
     }
 
+    /// Forget every native `keep` does not take: another game's that share the id but not the code.
+    pub fn retain(&mut self, keep: impl Fn(u16) -> bool) {
+        self.table.retain(|id, _| keep(*id));
+        self.stubs.retain(|id| keep(*id));
+    }
+
+    /// The native registered for an id.
+    pub fn get(&self, id: u16) -> Option<Native<G>> {
+        self.table.get(&id).copied()
+    }
+
     #[track_caller]
     pub fn register(&mut self, id: u16, native: Native<G>) {
         self.sites.push((id, std::panic::Location::caller()));

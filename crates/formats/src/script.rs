@@ -527,6 +527,15 @@ impl Script {
         seen.into_values().collect()
     }
 
+    /// The natives the script's workers can call.
+    pub fn natives_called(&self) -> std::collections::BTreeSet<u16> {
+        (0..self.workers.len())
+            .flat_map(|w| self.walk(w))
+            .filter(|i| i.info().operand == Operand::Native)
+            .filter_map(|i| i.operand)
+            .collect()
+    }
+
     /// A text listing of one worker: header, variables, then the reachable code with entries and labels.
     pub fn disassemble(&self, worker: usize, game: Game) -> String {
         let mut out = String::new();

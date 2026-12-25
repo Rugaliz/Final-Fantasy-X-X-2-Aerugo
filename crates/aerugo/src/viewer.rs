@@ -212,6 +212,13 @@ impl Viewer {
         Ok(())
     }
 
+    /// FFX-2's game screen at an event instead of FFX's title.
+    pub fn open_ffx2(&mut self, place: &str) -> Result<(), String> {
+        let Some(vfs) = &self.vfs else { return Err("no game files".into()) };
+        self.field = FieldView::game_ffx2(self.field.language(), vfs, place)?;
+        Ok(())
+    }
+
     /// Show the field runner on an event.
     pub fn open_field(&mut self, event: String) {
         self.tab = Tab::Field;

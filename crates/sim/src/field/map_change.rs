@@ -12,9 +12,12 @@
 use aerugo_script::vm::NativeCall;
 
 use super::FieldState;
+use crate::rules::Rules;
 
 /// The map the original's map change treats as the software reset (the title).
 const RESET_TARGET: i32 = 399;
+/// The title's event, in both games.
+const TITLE: u16 = 0x17;
 
 /// A map change under way: the frames left and the one extra frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,11 +66,19 @@ pub fn set_map_and_page(save: &mut [u8], map: u16, page: u16) {
     set_u16(save, 8, page);
 }
 
+/// Whether the save's event becomes the target: in FFX-2 the title's name stays but for the film player and Last
+/// Mission's first event (what comes after the title's own events is a save's business).
+fn takes_the_name(rules: &Rules, now: u16, target: u16) -> bool {
+    rules
+        .title_keeps_its_name
+        .is_none_or(|l| l.contains(&i32::from(target)) || target != 0 && now != TITLE)
+}
+
 /// The save's place words for a change to `target` by `entrance` (TkSetEventJump 88ea60): the map and entrance
 /// before it move to +2 / +0xd and the new ones go to +0 / +0xc. Target −1 resumes a loaded file: the map and
 /// entrance it was saved for (+0xba, +0xb8, which is then cleared), and the map and entrance before them
 /// (+0xc2, +0xce).
-pub fn shift_place(save: &mut [u8], target: i32, entrance: i8) {
+pub fn shift_place(save: &mut [u8], rules: &Rules, target: i32, entrance: i8) {
     let (map, entrance) = if target < 0 {
         let back = u16_at(save, 0xb8);
         set_u16(save, 0xb8, 0);
@@ -77,7 +88,9 @@ pub fn shift_place(save: &mut [u8], target: i32, entrance: i8) {
     };
     set_byte(save, 0xd, byte(save, 0xc));
     set_u16(save, 2, u16_at(save, 0));
-    set_u16(save, 0, map);
+    if takes_the_name(rules, u16_at(save, 0), map) {
+        set_u16(save, 0, map);
+    }
     set_byte(save, 0xc, entrance);
     if target < 0 {
         set_u16(save, 2, u16_at(save, 0xc2));
@@ -87,7 +100,8 @@ pub fn shift_place(save: &mut [u8], target: i32, entrance: i8) {
 
 /// The save's map and entrance for the change (the save's place words shifted, as the original's map change does).
 fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
-    if target == RESET_TARGET {
+    let rules = g.rules();
+    if target == RESET_TARGET && rules.title_keeps_its_name.is_none() {
         log::error!("GAP: map change to the software reset target {RESET_TARGET} (soft reset not ported)");
         g.soft_reset = true;
         return;
@@ -96,7 +110,7 @@ fn shift_save(g: &mut FieldState, save: &mut [u8], target: i32, entrance: i8) {
         // 645310 → 69f000: clear every VFX the remaster's instance list is holding.
         clear_vfx(g);
     }
-    shift_place(save, target, entrance);
+    shift_place(save, rules, target, entrance);
     g.map_change = Some(MapChange { frames: 0, extra: 0 });
 }
 
@@ -143,7 +157,7 @@ pub fn request_with(g: &mut FieldState, save: &mut [u8], target: i32, entrance: 
             g.globals.screen.fade(i16::from(frames), false, white);
         }
         i32::from(frames)
-    } else if u16_at(save, 2) == 0x109 {
+    } else if u16_at(save, 2) == g.rules().slow_to_leave {
         0x1e
     } else {
         0
@@ -185,7 +199,7 @@ mod tests {
         save[0xba..0xbc].copy_from_slice(&63u16.to_le_bytes());
         save[0xc2..0xc4].copy_from_slice(&63u16.to_le_bytes());
         save[0xce] = 1;
-        shift_place(&mut save, -1, 0);
+        shift_place(&mut save, Rules::of(aerugo_formats::Game::Ffx), -1, 0);
         assert_eq!((u16_at(&save, 0), save[0xc], u16_at(&save, 0xb8)), (63, 4, 0));
         assert_eq!((u16_at(&save, 2), save[0xd]), (63, 1));
     }

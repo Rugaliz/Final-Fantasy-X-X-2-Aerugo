@@ -36,6 +36,8 @@ pub struct StartOptions {
     pub viewer: bool,
     /// Open the viewer's field runner on this event.
     pub field: Option<String>,
+    /// Open FFX-2's game screen on this event.
+    pub ffx2_field: Option<String>,
     /// Start a new game of FFX on the game screen.
     pub new_game: bool,
     /// A save file of the original release to continue from on the game screen.
@@ -201,7 +203,15 @@ impl App {
             renderer,
         };
         let ffx_ready = entry_status(app.ui.launcher.current(), GameId::Ffx) == EntryStatus::Ready;
-        if let Some(path) = load_steam.filter(|_| ffx_ready) {
+        if let Some(place) = opts.ffx2_field {
+            app.open_game();
+            if let Some(Err(e)) = app.ui.viewer.as_mut().map(|v| v.open_ffx2(&place)) {
+                log::error!("{e}");
+                app.ui.viewer = None;
+                app.ui.screen = Screen::Launcher;
+                app.ui.launcher.notice = Some(e);
+            }
+        } else if let Some(path) = load_steam.filter(|_| ffx_ready) {
             app.open_game();
             let started = std::fs::read(&path)
                 .map_err(|e| e.to_string())

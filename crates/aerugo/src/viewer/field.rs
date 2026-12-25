@@ -208,6 +208,8 @@ pub struct FieldView {
     voices: Option<crate::voice_layer::VoiceLayer>,
     /// The remaster's sound-effect layer.
     sfx: Option<crate::sfx_layer::SfxLayer>,
+    /// FFX-2's silence was reported.
+    ffx2_silence: bool,
     /// The game screen: no developer panels, the scene camera, game message boxes, a pause menu.
     game: bool,
     /// The pause menu is open (game screen).
@@ -388,6 +390,7 @@ const LOAD_GAME_MENU: u32 = 0x4010_0000;
 
 /// The first event of a new game: the title script (it checks the memory card, shows the title menu and starts
 /// the opening).
+const FFX2_EVENTS: &str = "ffx_ps2/ffx2/master/jppc/event/obj";
 const FFX_TITLE_EVENT: &str = "ffx_ps2/ffx/master/jppc/event/obj/te/test20/test20.ebp";
 /// The events the title script goes through before its menu: the logos and the credits scene.
 const LOGOS_EVENT: &str = "/memochek.ebp";
@@ -515,6 +518,7 @@ impl FieldView {
             music: None,
             voices: None,
             sfx: None,
+            ffx2_silence: false,
             game: false,
             pause_menu: false,
             open_settings: false,
@@ -542,6 +546,19 @@ impl FieldView {
         v.open_later(FFX_TITLE_EVENT.to_owned());
         v.opening_due = true;
         v
+    }
+
+    /// The game screen at an event of FFX-2 (`NAME[@ENTRANCE[,STORY]]`), as a new game arrives there.
+    pub fn game_ffx2(lang: Language, vfs: &Vfs, place: &str) -> Result<FieldView, String> {
+        use aerugo_sim::ffx2::start;
+        let table = aerugo_sim::field::FileTable::of(vfs, Game::Ffx2).ok_or("FFX-2's file table does not read")?;
+        let arrival = start::parse(place, |name| table.event_number(&format!("{FFX2_EVENTS}/{}/{name}/{name}.ebp", name.get(..2)?)))
+            .ok_or_else(|| format!("{place}: no such event of FFX-2 (NAME[@ENTRANCE[,STORY]], as open0100@0,510)"))?;
+        let mut v = FieldView::game(lang);
+        v.opening_due = false;
+        v.pending_open = table.event_script(usize::from(arrival.event));
+        v.pending_restore = Some(Restore::MapChange(start::new_game(arrival)));
+        Ok(v)
     }
 
     /// The game screen continuing from a save file of the original release (read, never written): the event
@@ -1061,6 +1078,17 @@ impl FieldView {
     /// sound play" (sound command 0x3f) for the game.
     fn sound_step(&mut self, vfs: &Arc<Vfs>, audio: Option<&AudioOutput>, steps: u32) {
         let Some(s) = &mut self.session else { return };
+        {
+            // (The layers read FFX's sound projects: FFX-2's numbers name other sounds.)
+            let st = &mut s.event().state;
+            if st.game == Some(Game::Ffx2) {
+                let asked = std::mem::take(&mut st.sound.cmds);
+                if !asked.is_empty() && !std::mem::replace(&mut self.ffx2_silence, true) {
+                    log::error!("GAP: FFX-2's music, voices and sound effects do not play yet");
+                }
+                return;
+            }
+        }
         let music =
             self.music.get_or_insert_with(|| crate::music_layer::MusicLayer::new(vfs, self.original_music));
         let mut locked = s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2035,12 +2063,11 @@ impl FieldView {
 
     /// Events whose header names map `n` (variants for other platforms and test events left out).
     fn jump_candidates(&mut self, vfs: &Vfs, game: Game, n: i16) -> Vec<String> {
-        // FFX's event numbers name scripts through the engine's file table.
-        if game == Game::Ffx
-            && let Some(path) = usize::try_from(n)
-                .ok()
-                .and_then(|n| aerugo_sim::field::FileTable::load(vfs)?.event_script(n))
-                .or_else(|| ffx_event_path(i32::from(n)))
+        // Event numbers name scripts through the engine's file table.
+        if let Some(path) = usize::try_from(n)
+            .ok()
+            .and_then(|n| aerugo_sim::field::FileTable::of(vfs, game)?.event_script(n))
+            .or_else(|| ffx_event_path(i32::from(n)).filter(|_| game == Game::Ffx))
         {
             return vec![path];
         }
@@ -4037,7 +4064,7 @@ fn trigger_from_pad(pressed: u32, held_before: u32, pause: bool, covered: bool, 
 /// file's +0xba / +0xb8. A save of the viewer's own (with its event named) keeps its image as it is.
 fn resume_place(save: &mut SaveGame) {
     if save.event.is_none() {
-        aerugo_sim::field::map_change::shift_place(&mut save.image, -1, 0);
+        aerugo_sim::field::map_change::shift_place(&mut save.image, aerugo_sim::rules::Rules::of(save.game), -1, 0);
     }
 }
 

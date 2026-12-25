@@ -1,0 +1,57 @@
+//! What the two games' shared runtime takes from the game it runs: folders, numbers and the few engine rules that
+//! differ. FFX's values are the ones the runtime was built on; FFX-2's natives are in [`crate::ffx2`].
+
+use aerugo_formats::Game;
+
+/// A game's values.
+#[derive(Debug, PartialEq)]
+pub struct Rules {
+    /// The numbered files' folder (`cdrom.fid`, `cdrom.fnd`).
+    pub file_numbers: &'static str,
+    /// The original data's folder: `{master}/jppc`, `{master}/new_uspc`, …
+    pub master: &'static str,
+    /// The remaster's data folder.
+    pub remaster: &'static str,
+    /// The bit of a map number that marks a map made for battles (FFX-2's numbers use it as any other).
+    pub battle_map_bit: u16,
+    /// The save image's three party slots.
+    pub party_slots: usize,
+    /// Player control turned on or off also ends every move and turn of the player's worker, and stands its body
+    /// still, facing where the worker does.
+    pub control_rests_the_player: bool,
+    /// The event a map change without a fade takes 30 frames to leave.
+    pub slow_to_leave: u16,
+    /// While the save names the title, a map change leaves that name but for these events.
+    pub title_keeps_its_name: Option<&'static [i32]>,
+}
+
+const FFX: Rules = Rules {
+    file_numbers: "ffx_ps2/ffx/proj/battle/jp/cddata",
+    master: "ffx_ps2/ffx/master",
+    remaster: "ffx_data",
+    battle_map_bit: 0x400,
+    party_slots: 0x3d58,
+    control_rests_the_player: false,
+    slow_to_leave: 0x109,
+    title_keeps_its_name: None,
+};
+
+const FFX2: Rules = Rules {
+    file_numbers: "ffx_ps2/ffx2/proj/battle/jp/cddata",
+    master: "ffx_ps2/ffx2/master",
+    remaster: "ffx-2_data",
+    battle_map_bit: 0,
+    party_slots: 0x77e8,
+    control_rests_the_player: true,
+    slow_to_leave: 0x17,
+    title_keeps_its_name: Some(&[0x11e, 0x164]),
+};
+
+impl Rules {
+    pub fn of(game: Game) -> &'static Rules {
+        match game {
+            Game::Ffx => &FFX,
+            Game::Ffx2 => &FFX2,
+        }
+    }
+}

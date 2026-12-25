@@ -9,6 +9,7 @@ use aerugo_formats::text::{self, Charset};
 use aerugo_script::natives::{Native, World, wrap_angle};
 
 use crate::control::PlayerControl;
+use crate::rules::Rules;
 use crate::trigger::{self, Talk};
 use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 use aerugo_script::{Natives, Phase, RequestMode, Vm};
@@ -1087,8 +1088,10 @@ impl Default for MagicState {
 pub struct FieldState {
     /// Values natives set for engine parts, kept as the original keeps them.
     pub engine: EngineValues,
-    /// The engine's scene number (the event number) when known.
+    /// The engine's scene number (the event number) when known: FFX's only, whose scenes' own rules go by it.
     pub scene: Option<u16>,
+    /// The event number of either game.
+    pub event_number: Option<u16>,
     /// Map groups not drawn (bit per mesh instance `m_groupID`): group 3 from the map's load; native 8000 turns
     /// groups on and off.
     pub hidden_map_groups: u32,
@@ -1225,6 +1228,8 @@ pub struct FieldState {
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
+    /// The map has particle programs that do not run (FFX-2's).
+    pub map_effects_waiting: bool,
     /// What graphicWaveStrength (66e850, from 805c / 806b) set in the loaded map's sea.
     pub sea_waves: sea_waves::SeaWaves,
     /// The particle runtime's pause (8066 sets it; an effect may too).
@@ -2345,9 +2350,6 @@ impl FieldState {
 /// Offset of the entrance the party arrived by in the save image.
 const ENTRANCE_INDEX: usize = 0xC;
 
-/// Offset of the three party slots in the save image.
-const PARTY_SLOTS: usize = 0x3D58;
-
 /// A running field event.
 pub struct Event {
     pub game: Game,
@@ -2464,7 +2466,12 @@ pub struct FileTable {
 impl FileTable {
     /// FFX's file table.
     pub fn load(vfs: &Vfs) -> Option<FileTable> {
-        let dir = "ffx_ps2/ffx/proj/battle/jp/cddata";
+        FileTable::of(vfs, Game::Ffx)
+    }
+
+    /// A game's file table.
+    pub fn of(vfs: &Vfs, game: Game) -> Option<FileTable> {
+        let dir = Rules::of(game).file_numbers;
         let fid = vfs.read(&format!("{dir}/cdrom.fid")).ok()?;
         let names = vfs.read(&format!("{dir}/cdrom.fnd")).ok()?;
         let sets = fid.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
@@ -2487,8 +2494,8 @@ impl FileTable {
         (!name.is_empty()).then(|| format!("ffx_ps2/{}", name.to_ascii_lowercase()))
     }
 
-    /// The script of FFX event number `n` (what map changes and the save image name): set 0xC holds 18 files per
-    /// event, the script first.
+    /// The script of event number `n` (what map changes and the save image name): set 0xC holds 18 files per
+    /// event, the script first (both games).
     pub fn event_script(&self, n: usize) -> Option<String> {
         self.path(0xC, n * 18).filter(|p| p.ends_with(".ebp"))
     }
@@ -3148,20 +3155,23 @@ fn transition_of(flag: i8, under_water: bool) -> Option<(u32, u32)> {
     }
 }
 
-/// The HD map of FFX map number `m`: the engine reads files 2m (textures) and 2m + 1 (the map package) of set
-/// 0x13 (a battle's own map, bit 10 of the number: of set 0x1a), whose folder (`map/<area>/<id>/`, or
-/// `btlmap/…`) names the map.
+/// The HD map of FFX map number `m`.
 pub fn map_paths_by_number(vfs: &Vfs, table: &FileTable, m: u16) -> (Option<String>, Option<String>) {
-    let (set, folder) = if m & BATTLE_MAP != 0 { (0x1a, "btlmap") } else { (0x13, "map") };
-    let Some(pkg) = table.path(set, usize::from(m & 0x3ff) * 2 + 1) else { return (None, None) };
+    map_paths_of(vfs, Game::Ffx, table, m)
+}
+
+/// The HD map of a game's map number `m`: the engine reads files 2m (textures) and 2m + 1 (the map package) of set
+/// 0x13 (in FFX a battle's own map, bit 10 of the number: of set 0x1a), whose folder (`map/<area>/<id>/`, or
+/// `btlmap/…`) names the map.
+pub fn map_paths_of(vfs: &Vfs, game: Game, table: &FileTable, m: u16) -> (Option<String>, Option<String>) {
+    let battle = Rules::of(game).battle_map_bit;
+    let (set, folder) = if m & battle != 0 { (0x1a, "btlmap") } else { (0x13, "map") };
+    let Some(pkg) = table.path(set, usize::from(m & battle.wrapping_sub(1)) * 2 + 1) else { return (None, None) };
     let Some((_, rest)) = pkg.split_once(&format!("/{folder}/")) else { return (None, None) };
     let mut parts = rest.split('/');
     let (Some(area), Some(id)) = (parts.next(), parts.next()) else { return (None, None) };
-    map_folder_paths(vfs, Game::Ffx, folder, area, id)
+    map_folder_paths(vfs, game, folder, area, id)
 }
-
-/// The bit of a map number that marks a map made for battles.
-const BATTLE_MAP: u16 = 0x400;
 
 fn map_folder_paths(
     vfs: &Vfs,
@@ -3170,10 +3180,7 @@ fn map_folder_paths(
     area: &str,
     id: &str,
 ) -> (Option<String>, Option<String>) {
-    let root = match game {
-        Game::Ffx => "ffx_data",
-        Game::Ffx2 => "ffx-2_data",
-    };
+    let root = Rules::of(game).remaster;
     let model = format!("{root}/gamedata/ps3data/{folder}/{area}/{id}/mdl/d3d11/{id}.dae.phyre");
     let layers = format!("{root}/gamedata/ps3data/{folder}/{area}/{id}/2d/mdl/d3d11/{id}.dae.phyre");
     let exists = |p: String| vfs.size(&p).is_some().then_some(p);
@@ -3351,6 +3358,55 @@ impl Distortion {
 }
 
 impl FieldState {
+    /// What sets the game that runs apart from the other.
+    pub fn rules(&self) -> &'static Rules {
+        Rules::of(self.game.unwrap_or(Game::Ffx))
+    }
+
+    /// FFX's text tables: the macros, the special codes, the Al Bhed letters.
+    fn read_text_tables(&mut self, vfs: &Vfs, lang: Language) {
+        let state = self;
+        state.texts.macrodic =
+            vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/macrodic.dcp", lang).ok().map(Into::into);
+        // TOInit's special codes: TODVDFileRead(set, 6), set 0x12 (4 for language types 9 and 0x11), read by the
+        // file table's own path — the English game reads jppc's (":" alone; a probe of the running original
+        // confirmed it), not the uspc copy.
+        let special_set = if matches!(language_type(lang), Some(9 | 0x11)) { 4 } else { 0x12 };
+        state.texts.spcodedic = FileTable::load(vfs)
+            .and_then(|t| t.path(special_set, 6))
+            .and_then(|p| vfs.read(&p).ok())
+            .map(Into::into);
+        state.texts.albheddic = vfs
+            .read(&format!("ffx_ps2/ffx/master/new_{}pc/menu/albheddic.bin", lang.master_code()))
+            .ok()
+            .map(Into::into);
+        if state.texts.albheddic.is_none() {
+            log::error!(
+                "GAP: new_{}pc/menu/albheddic.bin (the Al Bhed letters) does not read",
+                lang.master_code()
+            );
+        }
+        if state.texts.spcodedic.is_none() {
+            log::error!(
+                "GAP: menu/spcodedic.bin (the {{12:50+}} macros, the subtitles' name separator) does not read"
+            );
+        }
+    }
+
+    /// What an FFX-2 event will be without, said once as it opens: its scene's own rules, and the parts of the engine
+    /// that were not compared with FFX's yet.
+    fn report_ffx2_gaps(&self, script: &Script) {
+        let called = script.natives_called();
+        for (id, what) in
+            crate::ffx2::natives::scene_rules(self.event_number, self.map_id, |id| called.contains(&id))
+        {
+            log::error!("GAP: event {:?}, native {id:04x}: {what}", self.event_number);
+        }
+        if self.map_effects_waiting {
+            log::error!("GAP: the map's particle programs (FFX-2's are not compared with FFX's yet) do not run");
+        }
+    }
+
     /// The game's file table.
     pub fn file_table(vfs: &Vfs) -> Option<FileTable> {
         FileTable::load(vfs)
@@ -3400,9 +3456,47 @@ impl FieldState {
                 }
             }
         }
+        if let Some(w) = controlled
+            && self.rules().control_rests_the_player
+        {
+            let facing = self.chrs[w].as_ref().map_or(0.0, |ch| ch.f32(crate::chr::FACING));
+            self.rest_player(w, facing, true);
+        }
         self.controlled = controlled;
         self.workers.sys.state |= crate::workers::state::CONTROL_ON;
         self.user_control = true;
+    }
+
+    /// FFX-2's control switches: the player's body stands at `facing`, and so do all seven levels of its worker, whose
+    /// moves and turns end. Taking control also stops the motion a script set and the body's own turning.
+    fn rest_player(&mut self, w: usize, facing: f32, taken: bool) {
+        use crate::workers::{p, rt};
+        let wk = &mut self.workers.list[w];
+        let level = wk.u8(crate::workers::LEVEL);
+        for l in 0..7u8 {
+            wk.set_u8(crate::workers::LEVEL, l);
+            wk.rot_reset(-1);
+            wk.move_reset(-1);
+            let r = crate::workers::ROTS + u32::from(l) * crate::workers::ROT;
+            wk.set_u16(r + rt::MODE, 0);
+            for f in [rt::T, rt::TOTAL] {
+                wk.set_f32(r + f, 0.0);
+            }
+            for f in [rt::TARGET, rt::TARGET + 4, rt::DELTA, rt::DELTA + 4] {
+                wk.set_f32(r + f, facing);
+            }
+        }
+        wk.set_u8(crate::workers::LEVEL, level);
+        wk.set_pf(p::DIR_YAW, facing);
+        wk.set_pf(if taken { p::PITCH } else { p::YAW }, facing);
+        if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
+            if taken {
+                ch.stop_motion();
+                ch.set_u32(crate::chr::FLAGS, ch.u32(crate::chr::FLAGS) & !(1 << crate::chr::AUTO_FACE));
+            }
+            ch.set_facing(facing);
+            ch.set_f32(crate::chr::HEADING, facing);
+        }
     }
 
     /// Control off: every taken-over kind-1 worker with a body is let go (its record's +0x564 and its body's
@@ -3413,8 +3507,12 @@ impl FieldState {
             if wk.kind == 1 && wk.u8(crate::workers::BIND) == 1 && wk.u16(0x34) & 0x20 != 0 {
                 wk.set_u16(0x34, wk.u16(0x34) & !0x20);
                 wk.set_u32(0x564, 0);
+                let facing = wk.pf(crate::workers::p::DIR_YAW);
                 if let Some(ch) = self.chrs.get_mut(w).and_then(Option::as_mut) {
                     ch.set_f32(crate::chr::SPEED, 0.0);
+                    if self.rules().control_rests_the_player {
+                        self.rest_player(w, facing, false);
+                    }
                 }
             }
         }
@@ -3963,42 +4061,23 @@ impl Event {
             state.charset = Some(std::sync::Arc::new(cs.clone()));
             state.texts.event = Some(bytes.clone().into());
         }
-        state.texts.macrodic =
-            vfs.read_localized("ffx_ps2/ffx/master/jppc/menu/macrodic.dcp", lang).ok().map(Into::into);
-        // TOInit's special codes: TODVDFileRead(set, 6), set 0x12 (4 for language types 9 and 0x11), read by the
-        // file table's own path — the English game reads jppc's (":" alone; a probe of the running original
-        // confirmed it), not the uspc copy.
-        let special_set = if matches!(language_type(lang), Some(9 | 0x11)) { 4 } else { 0x12 };
-        state.texts.spcodedic = FileTable::load(vfs)
-            .and_then(|t| t.path(special_set, 6))
-            .and_then(|p| vfs.read(&p).ok())
-            .map(Into::into);
-        state.texts.albheddic = vfs
-            .read(&format!("ffx_ps2/ffx/master/new_{}pc/menu/albheddic.bin", lang.master_code()))
-            .ok()
-            .map(Into::into);
-        if state.texts.albheddic.is_none() {
-            log::error!(
-                "GAP: new_{}pc/menu/albheddic.bin (the Al Bhed letters) does not read",
-                lang.master_code()
-            );
+        if game == Game::Ffx {
+            state.read_text_tables(vfs, lang);
         }
-        if state.texts.spcodedic.is_none() {
-            log::error!(
-                "GAP: menu/spcodedic.bin (the {{12:50+}} macros, the subtitles' name separator) does not read"
-            );
-        }
-        // FFX events load the map their header names; FFX-2 still goes by the event name.
-        let by_number = (game == Game::Ffx)
-            .then(|| FileTable::load(vfs).zip(event_map_number(&data)))
-            .flatten()
-            .map(|(table, m)| map_paths_by_number(vfs, &table, m));
-        let (mut map_model, mut map_layers) = by_number.unwrap_or_else(|| map_paths(vfs, game, &name));
+        // An event loads the map its header names.
+        let table = FileTable::of(vfs, game);
+        let by_number =
+            table.as_ref().zip(event_map_number(&data)).map(|(table, m)| map_paths_of(vfs, game, table, m));
+        let (mut map_model, mut map_layers) = by_number.unwrap_or_else(|| match game {
+            Game::Ffx => map_paths(vfs, game, &name),
+            Game::Ffx2 => (None, None),
+        });
         // The remaster turns the map-alpha switch off at the set-up of one of six maps
         // (DepthBiasHooks::onSceneLoaded 6e4470, from fieldMapInitialize: the level name holds the map's name).
         state.map_alpha_off_at_setup = game == Game::Ffx;
+        state.event_number = table.as_ref().and_then(|t| t.event_number(path));
         if game == Game::Ffx {
-            state.scene = FileTable::load(vfs).and_then(|t| t.event_number(path));
+            state.scene = state.event_number;
             // The vibration data (set 0x18, file 8).
             state.vibration.data = FileTable::load(vfs)
                 .and_then(|t| t.path(0x18, 8))
@@ -4024,7 +4103,9 @@ impl Event {
                 .map(Arc::new);
         }
         // The video lists (movie numbers to files; the audio's or the text's, per movie, at play).
-        state.movies = MovieLists::load(vfs);
+        if game == Game::Ffx {
+            state.movies = MovieLists::load(vfs);
+        }
         // The walk mesh from the PS2 map package next to the drawn map.
         // (Maps drawn as pre-rendered backgrounds have no 3D model but still have a walk mesh.)
         state.shapes.file_base = file_base;
@@ -4049,18 +4130,18 @@ impl Event {
             state.pre_bg = pre_bg::PreBg::from_map_package(d, name.get(..6).unwrap_or(&name));
             (map_model, map_layers) = map_scenes(d, map_model, map_layers);
         }
-        // AtelEventSetUp loads a map when the header's number is above 0 (86dca0); FFX-2 still goes by a map
-        // found for the event's name.
-        state.map_named = match game {
-            Game::Ffx => event_map_number(&data).is_some_and(|m| m > 0),
-            _ => map_model.is_some() || map_layers.is_some(),
-        };
+        // AtelEventSetUp loads a map when the header's number is above 0 (86dca0).
+        state.map_named = event_map_number(&data).is_some_and(|m| m > 0);
         state.load_map(vfs, map_model.as_deref(), map_layers.as_deref(), package);
         if let Some(m) = &mut state.guide_map {
             m.event_setup_pending = Some(state.map_named);
         }
         let mut natives = Natives::new(game);
         register(&mut natives);
+        if game == Game::Ffx2 {
+            crate::ffx2::natives::register(&mut natives);
+            state.report_ffx2_gaps(&script);
+        }
         Ok(Event {
             game,
             name,
@@ -4108,6 +4189,10 @@ impl Event {
     /// TK:Init Scene's end (88e070) for the event the save names: the way back, the music and the autosave's copy.
     fn scene_start(&mut self) {
         let st = &mut self.state;
+        if self.game == Game::Ffx2 {
+            log::error!("GAP: FFX-2's autosave and the words a scene's start keeps in the save");
+            return;
+        }
         let save = &mut self.vm.memory.global[0];
         let event = u16::from_le_bytes([save[0], save[1]]);
         let start = autosave::SceneStart {
@@ -4143,7 +4228,7 @@ impl Event {
     /// and the entrance. (Without it the title's start is not the system event's: the autosave is not held back, and the
     /// attract demo writes an empty one over the player's.)
     pub fn boot(&mut self) {
-        let event = self.state.scene.unwrap_or(0).to_le_bytes();
+        let event = self.state.event_number.unwrap_or(0).to_le_bytes();
         let save = &mut self.vm.memory.global[0];
         save[..2].copy_from_slice(&event);
         save[ENTRANCE_INDEX] = 0;
@@ -4264,7 +4349,8 @@ impl Event {
         // (PhyreScene::clearChrDrawSituationArrays 658f00, while no draw situation waits: 6564a0's are not ported).
         self.state.et.characters_apart = false;
         let image = &self.vm.memory.global[0];
-        if let Some(p) = image.get(PARTY_SLOTS..PARTY_SLOTS + 3) {
+        let slots = self.state.rules().party_slots;
+        if let Some(p) = image.get(slots..slots + 3) {
             self.state.party = [p[0], p[1], p[2]];
         }
         if let Some(pos) = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos) {
@@ -5672,8 +5758,9 @@ impl Event {
         let s = &self.state.workers.sys;
         let event =
             i32::from(self.vm.memory.global[0].get(0..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])));
-        // ([1326b80] 1: an event effect's load asked.)
-        self.state.effects.request != 1
+        // ([1326b80] 1: an event effect's load asked; FFX-2's menu is not ported.)
+        self.game == Game::Ffx
+            && self.state.effects.request != 1
             && s.message & message::SCRIPT_SWITCH != 0
             && s.state & (state::ON | state::CONTROL_ON) == state::ON | state::CONTROL_ON
             && s.message & message::MESSAGE_UP == 0
@@ -6701,6 +6788,9 @@ impl FieldState {
         self.special_shot = None;
         self.ship_spray = ship_spray::ShipSpray::New;
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
+        if self.game == Some(Game::Ffx2) {
+            self.map_effects_waiting = self.map_runtime.take().is_some();
+        }
         self.map_colour = None;
         self.map_display = 0x11 | if self.pre_bg.main { 0x4000 } else { 0 };
         // Map setup attaches the objects' and texture slots' own tracks.
