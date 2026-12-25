@@ -1197,7 +1197,7 @@ mod burst {
 
 /// A spark: its shape's frame and time, its way a frame, size, shape, colour (the alpha its life), how far it is out, its angle,
 /// whether it lives.
-mod spark {
+pub(super) mod spark {
     pub const FRAME: u32 = 0x10;
     pub const TIME: u32 = 0x12;
     pub const WAY: u32 = 0x14;
@@ -1243,10 +1243,18 @@ pub fn flies_run(c: &mut Ctx, n: u32) {
         }
         return;
     }
-    let view = c.mat(FILE.view);
+    let list = sparks(c, n);
+    let drawn = sparks_drawn(c, list, n + burst::SHAPES);
+    c.set_u32(n + burst::DRAWN, drawn);
+    add(c, n + burst::AGE, FRAME_TIME);
+}
+
+/// Sparks drawn by the shapes at `shapes`, each then growing, fading, slowing and rising; how many there were.
+pub(super) fn sparks_drawn(c: &mut Ctx, list: Vec<u32>, shapes: u32) -> u32 {
+    let view = c.mat(c.eg.layout.file.view);
     let sine = crate::traced_tables::sine();
     let mut drawn = 0;
-    for p in sparks(c, n) {
+    for p in list {
         if c.u8(p + spark::LIVES) == 0 || c.u8(p + spark::LIFE) == 0 {
             continue;
         }
@@ -1263,7 +1271,7 @@ pub fn flies_run(c: &mut Ctx, n: u32) {
         if out < 4.0 {
             c.set_f32(p + spark::OUT, (out + 0.2).min(4.0));
         }
-        let shape = c.u32(n + burst::SHAPES + 4 * c.u32(p + spark::SHAPE));
+        let shape = c.u32(shapes + 4 * c.u32(p + spark::SHAPE));
         let lives = piece_draw(c, p, shape, m, false);
         c.set_u8(p + spark::LIVES, u8::from(lives));
         let life = c.u8(p + spark::LIFE).wrapping_sub(4);
@@ -1275,12 +1283,11 @@ pub fn flies_run(c: &mut Ctx, n: u32) {
         }
         drawn += 1;
     }
-    c.set_u32(n + burst::DRAWN, drawn);
-    add(c, n + burst::AGE, FRAME_TIME);
+    drawn
 }
 
 /// The live sparks of the ring, the oldest first.
-fn sparks(c: &Ctx, n: u32) -> Vec<u32> {
+pub(super) fn sparks(c: &Ctx, n: u32) -> Vec<u32> {
     let run = |k: usize| {
         let first = c.u32(n + scatter::RUNS[k]);
         (0..u32::from(c.u16(n + scatter::COUNTS[k]))).map(move |i| first + u32::from(burst::SPARK) * i)

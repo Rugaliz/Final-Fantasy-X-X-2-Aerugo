@@ -11,6 +11,7 @@
 pub mod actor_parts;
 mod aeon_leaves;
 pub mod aeon_returns;
+mod aerospark;
 mod anima_summon;
 mod bahamut_summon;
 pub mod balls;

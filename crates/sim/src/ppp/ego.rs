@@ -694,6 +694,7 @@ impl Ctx<'_, '_, '_> {
         match class {
             Class::Node
             | Class::Vec
+            | Class::CirLine
             | Class::IVec
             | Class::Mat
             | Class::Tgts
@@ -868,6 +869,16 @@ impl Ctx<'_, '_, '_> {
             Class::AncBld if self.eg.layout.dll == Dll::IxionSummon => {
                 if self.children_first(w) {
                     super::ixion_summon::flies_run(self, n);
+                }
+            }
+            Class::AncBld if self.eg.layout.magic == 71 => {
+                if self.children_first(w) {
+                    super::aerospark::sparks_run(self, n);
+                }
+            }
+            Class::CirPos => {
+                if self.children_first(w) {
+                    super::aerospark::place_run(self, n, w.frame);
                 }
             }
             Class::AncBld if self.eg.layout.magic == 153 => {
