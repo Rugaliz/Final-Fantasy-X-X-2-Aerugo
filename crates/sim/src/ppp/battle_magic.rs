@@ -487,6 +487,12 @@ pub enum Job {
     YojimboParts,
     YojimboPetals,
     YojimboFadeIn,
+    /// The Magus Sisters' ([`super::magus_summon`]): their timelines, their parts, the light from the staff; one zoom of
+    /// several.
+    MagusScene,
+    MagusParts,
+    MagusLight,
+    NextZoom(usize),
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -525,6 +531,9 @@ pub enum Callback {
     /// 0430's: the part at the summoner's staff, petals from it (100022e0); there once (10002450).
     StaffPetals,
     StaffPlace,
+    /// 0511's: the effects' depth cleared before the part (10002b20); the part at the summoner's staff (10003df0).
+    DepthClear,
+    AtStaff,
     /// Potion: the part's target's hits land.
     TargetHits,
     /// 0247's 10002be0: the part's target's hits, held (0x3bc with 8).
@@ -1151,6 +1160,9 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::magus_summon::magus_file(self.magic) {
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
+        }
         if let Some(file) = super::bahamut_summon::bahamut_file(self.magic) {
             for n in 0..2 {
                 let record = super::relocate::oef2_get(&self.space, file.sounds, 6, n);
@@ -1481,6 +1493,10 @@ impl Effect {
                 Job::YojimboParts => e.yojimbo_parts(t, h),
                 Job::YojimboPetals => e.yojimbo_petals(t, h),
                 Job::YojimboFadeIn => e.yojimbo_fade_in(t, h),
+                Job::MagusScene => e.magus_scene(t, h),
+                Job::MagusParts => e.magus_parts(t, h),
+                Job::MagusLight => e.magus_light(t, h),
+                Job::NextZoom(n) => e.next_zoom(t, h, n),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {
@@ -1685,6 +1701,8 @@ impl Effect {
             | Callback::CircleSink
             | Callback::StaffPetals
             | Callback::StaffPlace
+            | Callback::DepthClear
+            | Callback::AtStaff
             | Callback::Shard(_)
             | Callback::TargetHeight
             | Callback::ShadeFade(_)

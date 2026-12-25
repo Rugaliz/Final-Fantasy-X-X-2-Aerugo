@@ -288,6 +288,19 @@ impl Effect {
         TaskEnd::Keep
     }
 
+    /// [`Effect::sins_pull_zoom`] for one of several zooms.
+    pub(super) fn next_zoom(&mut self, t: &mut Toolkit, h: &mut Host, n: usize) -> TaskEnd {
+        let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
+        let before = od.zoom.replace(od.zooms[n]);
+        let end = self.sins_pull_zoom(t, h);
+        if let Some(od) = t.overdrive.as_mut()
+            && let Some(z) = std::mem::replace(&mut od.zoom, before)
+        {
+            od.zooms[n] = z;
+        }
+        end
+    }
+
     /// Part `n` of the file's part table started (10001520): its record, scale, place and turn about Y; in its
     /// slot (a part started again in a slot still live takes its place).
     fn pull_part(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host, n: u32) -> Option<usize> {

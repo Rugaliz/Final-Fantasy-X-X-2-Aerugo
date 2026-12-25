@@ -54,6 +54,7 @@ pub mod karma;
 mod kilika;
 pub mod lancet;
 pub mod lunge;
+mod magus_summon;
 mod meteor;
 pub mod meteor_strike;
 pub mod monster_moves;

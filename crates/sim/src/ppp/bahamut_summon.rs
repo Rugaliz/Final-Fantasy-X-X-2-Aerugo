@@ -727,7 +727,8 @@ impl OverdriveState {
     pub(super) fn summon_rig(&mut self) -> Option<&mut CameraRig> {
         let shiva = self.shiva.as_mut().map(|s| &mut s.rig);
         let bahamut = self.bahamut.as_mut().map(|s| &mut s.rig);
-        shiva.or(bahamut).or(self.yojimbo.as_mut().map(|s| &mut s.rig))
+        let yojimbo = self.yojimbo.as_mut().map(|s| &mut s.rig);
+        shiva.or(bahamut).or(yojimbo).or(self.magus.as_mut().map(|s| &mut s.rig))
     }
 }
 

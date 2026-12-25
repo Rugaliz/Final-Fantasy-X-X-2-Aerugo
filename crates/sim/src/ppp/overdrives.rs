@@ -102,6 +102,9 @@ pub enum Overdrive {
     /// 0430 and 0588, Yojimbo's ([`super::yojimbo_summon`]).
     YojimboSummon,
     YojimboFoeSummon,
+    /// 0511 and 0589, the Magus Sisters' ([`super::magus_summon`]).
+    MagusSummon,
+    MagusFoeSummon,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0563 and 0612, that of Belgemine's Ifrit.
@@ -281,6 +284,7 @@ pub enum Handler {
     Shiva(super::shiva_summon::ShivaStep),
     Bahamut(super::bahamut_summon::BahamutStep),
     Yojimbo(super::yojimbo_summon::YojimboStep),
+    Magus(super::magus_summon::MagusStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -315,6 +319,12 @@ impl Overdrive {
         }
         if self == Overdrive::IfritFoeSummon {
             return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
+        }
+        if self == Overdrive::MagusSummon {
+            return super::magus_summon::MagusStep::of(addr).map(Magus);
+        }
+        if self == Overdrive::MagusFoeSummon {
+            return super::magus_summon::MagusStep::of_foe(addr).map(Magus);
         }
         if self == Overdrive::YojimboSummon {
             return super::yojimbo_summon::YojimboStep::of(addr).map(Yojimbo);
@@ -1420,6 +1430,14 @@ pub fn layout(
             Overdrive::IfritFoeSummon,
             Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
         ),
+        511 => plain(
+            Overdrive::MagusSummon,
+            Layout { oef2: 0x1007_3790, table: 0x1000_da98, work: 0x1014_fbe0, work_size: 0x4_0000 },
+        ),
+        589 => plain(
+            Overdrive::MagusFoeSummon,
+            Layout { oef2: 0x1007_1f30, table: 0x1000_c7d8, work: 0x1014_e380, work_size: 0x4_0000 },
+        ),
         430 => plain(
             Overdrive::YojimboSummon,
             Layout { oef2: 0x1003_0d20, table: 0x1000_b6a0, work: 0x100f_f7b0, work_size: 0x4_0000 },
@@ -1949,6 +1967,9 @@ pub struct OverdriveState {
     pub shiva: Option<Box<super::shiva_summon::ShivaSummon>>,
     pub bahamut: Option<Box<super::bahamut_summon::BahamutSummon>>,
     pub yojimbo: Option<Box<super::yojimbo_summon::YojimboSummon>>,
+    pub magus: Option<Box<super::magus_summon::MagusSummon>>,
+    /// The zooms of the files that run several at once.
+    pub zooms: Vec<super::sins_pull::Zoom>,
     /// 0307.
     pub hellfire: Option<Box<super::hellfire::Hellfire>>,
     /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
@@ -2444,6 +2465,8 @@ impl OverdriveState {
             shiva: None,
             bahamut: None,
             yojimbo: None,
+            magus: None,
+            zooms: Vec::new(),
             hellfire: None,
             zoom: None,
         }
@@ -2628,6 +2651,7 @@ impl Effect {
             Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon => Some(Effect::shiva_set_up as _),
             Overdrive::BahamutSummon | Overdrive::BahamutFoeSummon => Some(Effect::bahamut_set_up as _),
             Overdrive::YojimboSummon | Overdrive::YojimboFoeSummon => Some(Effect::yojimbo_set_up as _),
+            Overdrive::MagusSummon | Overdrive::MagusFoeSummon => Some(Effect::magus_set_up as _),
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
@@ -2949,6 +2973,8 @@ impl Effect {
             | Overdrive::BahamutFoeSummon
             | Overdrive::YojimboSummon
             | Overdrive::YojimboFoeSummon
+            | Overdrive::MagusSummon
+            | Overdrive::MagusFoeSummon
             | Overdrive::Hellfire
             | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
@@ -3674,6 +3700,8 @@ impl Effect {
                     od.bahamut_motions(word(self, 1), motions);
                 } else if od.yojimbo.is_some() {
                     od.yojimbo_motions(word(self, 1), motions);
+                } else if od.magus.is_some() {
+                    od.magus_motions(word(self, 1), motions);
                 } else {
                     od.motions = motions;
                 }
@@ -4395,6 +4423,7 @@ impl Effect {
             Handler::Shiva(s) => self.shiva_step(t, od, h, s),
             Handler::Bahamut(s) => self.bahamut_step(t, od, h, s),
             Handler::Yojimbo(s) => self.yojimbo_step(t, od, h, s),
+            Handler::Magus(s) => self.magus_step(t, od, h, s),
             Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
             Handler::HellfireFoe(s) => self.hellfire_foe_step(t, od, h, s),
             Handler::HueShift => {
@@ -7419,7 +7448,7 @@ impl Effect {
     }
 
     /// The group's `n`th shape (its list's entry).
-    fn group_shape(&self, n: u32) -> u32 {
+    pub(super) fn group_shape(&self, n: u32) -> u32 {
         self.space.u32(self.space.u32(self.group + 0x18) + 4 * n)
     }
 
