@@ -444,6 +444,8 @@ pub enum Job {
     /// The event effects' own steps and ends ([`super::event_toolkit`]).
     BurstsStep,
     VanishScript,
+    /// 0431's.
+    Kozuka(super::kozuka::KozukaJob),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonJob),
     /// 0353's.
@@ -556,6 +558,8 @@ pub enum Callback {
     /// 0316's body goes bright, fades away, is hidden.
     /// 0353's burst fades away over 60 frames.
     ShellFades,
+    /// 0431's 10003d30: the burst where a knife strikes (the part's value the knife).
+    KnifeStrikes,
     BodyBright,
     BodyAway,
     BodyHidden,
@@ -1439,6 +1443,7 @@ impl Effect {
                 Job::Turning => e.turning_step(t, h),
                 Job::Shell(j) => e.shell_job(t, h, task, j),
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
+                Job::Kozuka(j) => e.kozuka_job(t, h, j),
                 Job::VanishScript => {
                     e.vanish_script(t, h);
                     TaskEnd::Keep
@@ -1712,6 +1717,7 @@ impl Effect {
             | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink
+            | Callback::KnifeStrikes
             | Callback::StaffPetals
             | Callback::StaffPlace
             | Callback::DepthClear

@@ -55,6 +55,7 @@ mod ixion_summon;
 mod jecht_beam;
 pub mod karma;
 mod kilika;
+mod kozuka;
 pub mod lancet;
 pub mod lunge;
 mod magus_summon;

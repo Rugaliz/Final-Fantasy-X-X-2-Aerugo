@@ -156,6 +156,8 @@ pub enum Overdrive {
     /// Event effects ([`super::event_toolkit`]).
     Vanish,
     ShellEnd,
+    /// 0431, Yojimbo's Kozuka ([`super::kozuka`]).
+    Kozuka,
     /// 0473, Sin's Giga-Graviton ([`super::giga_graviton`]).
     GigaGraviton,
     Bursts,
@@ -197,6 +199,8 @@ pub enum Handler {
     ShellEnd(super::shell_end::ShellStep),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonStep),
+    /// 0431's.
+    Kozuka(super::kozuka::KozukaStep),
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
@@ -484,6 +488,7 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
+            (Overdrive::Kozuka, f) => Kozuka(super::kozuka::KozukaStep::of(f)?),
             (Overdrive::GigaGraviton, f) => Graviton(super::giga_graviton::GravitonStep::of(f)?),
             (Overdrive::Vanish, 0x1000_1760) => VanishFlash,
             (Overdrive::Vanish, 0x1000_1800) => VanishBurst,
@@ -1532,6 +1537,10 @@ pub fn layout(
             Overdrive::MagusFoeSummon,
             Layout { oef2: 0x1007_1f30, table: 0x1000_c7d8, work: 0x1014_e380, work_size: 0x4_0000 },
         ),
+        431 => plain(
+            Overdrive::Kozuka,
+            Layout { oef2: 0x1000_b270, table: 0x1000_a170, work: 0x1008_cb10, work_size: 0x4_0000 },
+        ),
         430 => plain(
             Overdrive::YojimboSummon,
             Layout { oef2: 0x1003_0d20, table: 0x1000_b6a0, work: 0x100f_f7b0, work_size: 0x4_0000 },
@@ -2072,6 +2081,8 @@ pub struct OverdriveState {
     pub photon_wings: Option<Box<super::photon_wings::PhotonWings>>,
     /// 0353's.
     pub shell: Option<super::shell_end::Shell>,
+    /// 0431's.
+    pub kozuka: Option<Box<super::kozuka::Kozuka>>,
     /// 0473's.
     pub graviton: Option<super::giga_graviton::Graviton>,
     /// 0673's own state.
@@ -2594,6 +2605,7 @@ impl OverdriveState {
             photon_wings: None,
             shell: None,
             graviton: None,
+            kozuka: None,
             pull: None,
             blitz: None,
             reels: None,
@@ -2798,6 +2810,7 @@ impl Effect {
             Overdrive::Vanish => Some(Effect::vanish_set_up as _),
             Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
             Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
+            Overdrive::Kozuka => Some(Effect::kozuka_set_up as _),
             Overdrive::Bursts => Some(Effect::bursts_set_up as _),
             Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
             Overdrive::Pair => Some(Effect::pair_set_up as _),
@@ -3129,6 +3142,7 @@ impl Effect {
             | Overdrive::Vanish
             | Overdrive::ShellEnd
             | Overdrive::GigaGraviton
+            | Overdrive::Kozuka
             | Overdrive::Bursts
             | Overdrive::GroundPart
             | Overdrive::Pair
@@ -3884,6 +3898,8 @@ impl Effect {
                     od.yojimbo_motions(word(self, 1), motions);
                 } else if od.magus.is_some() {
                     od.magus_motions(word(self, 1), motions);
+                } else if od.kozuka.is_some() {
+                    od.kozuka_motions(word(self, 1), motions);
                 } else {
                     od.motions = motions;
                 }
@@ -4300,6 +4316,7 @@ impl Effect {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::ShellEnd(s) => self.shell_step(t, od, h, s),
             Handler::Graviton(s) => self.graviton_step(t, od, h, s),
+            Handler::Kozuka(s) => self.kozuka_step(t, od, h, s),
             Handler::VanishFlash => self.vanish_flash(t, od),
             Handler::VanishBurst => self.vanish_burst(t, od, h),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),
