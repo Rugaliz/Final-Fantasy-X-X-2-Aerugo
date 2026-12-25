@@ -1,7 +1,9 @@
 //! Ixion's Summon, the player's (0070) and a foe's (0570): the summoner beside a light on the ground, the aeon up out of it in a shower
 //! of the glass it breaks through, its horn alight, and out into the battle.
 //!
-//! Decompile: work/magic/ego/own_70.c and own_570.c. Two scripts: what happens (its data is `d`), and the camera, which the first tells
+//! The short summoning (0597) is the end alone: the aeon beside the summoner, its horn alight.
+//!
+//! Decompile: work/magic/ego/own_70.c, own_570.c and own_597.c. Two scripts: what happens (its data is `d`), and the camera, which the first tells
 //! what to show ([`VIEW`]). The foe's file is the player's with less in it (the summoner has no gestures, the staff no light, no
 //! threads); its memory starts blank where the player's keeps its nodes, so here both keep them at the player's places.
 
@@ -51,11 +53,16 @@ pub const FILE: EgoFile = EgoFile {
 };
 
 pub const FOES_FILE: EgoFile = EgoFile { table: 0x1001_0740, ..FILE };
+pub const SHORT_FILE: EgoFile = EgoFile { oef2: 0x1000_f140, table: 0x1000_e738, stream: 2, ..FILE };
 /// The end of what the player's file keeps, past the foe's own memory.
 pub const MEMORY_END: u32 = 0x1038_a000;
 
 fn players(c: &Ctx) -> bool {
     c.e.magic == 70
+}
+
+fn short(c: &Ctx) -> bool {
+    c.e.magic == 597
 }
 
 /// The camera's tag and roots.
@@ -200,6 +207,9 @@ pub fn start(c: &mut Ctx, id: u32) {
     }
     c.task_add(EVENT, EVENT_JOB, EVENT);
     c.task_add_to(CAMERA_TAG, SHOTS, SHOTS_JOB, SHOTS);
+    if short(c) {
+        return c.set_u32(VIEW, 900);
+    }
     c.set_u32(VIEW, 0x96);
     aeons_situation(c, APART);
 }
@@ -355,7 +365,7 @@ fn staff(c: &Ctx) -> u32 {
 }
 
 fn sounds(c: &mut Ctx, n: u32, matrix: u32, place: u32, flags: u32) {
-    let f = FILE;
+    let f = c.eg.layout.file;
     c.se_init(sound(n), f.roots[0], matrix, place, f.oef2, n);
     let flags = c.u32(sound(n) + 0x2c) | flags;
     c.set_u32(sound(n) + 0x2c, flags);
@@ -363,7 +373,7 @@ fn sounds(c: &mut Ctx, n: u32, matrix: u32, place: u32, flags: u32) {
 }
 
 fn vibrates(c: &mut Ctx, n: u32) {
-    let table = relocate::oef2_get(&c.e.space, FILE.oef2, 5, 0);
+    let table = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 5, 0);
     let bytes = sdk::vibration_bytes(&c.e.space, table, n);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.vibration(7, n, bytes);
@@ -426,15 +436,19 @@ fn blur_strength(c: &mut Ctx, from: Option<f32>, to: f32) {
     c.set_f32(CAMERA_BLUR + blur::COLOUR_TO + 0xc, to);
 }
 
-/// The battles the player's file knows.
+/// The battles the player's files know.
 fn label(c: &Ctx) -> u32 {
-    if players(c) { c.h.api.as_deref().map_or(0, |a| a.battle_label()) } else { 0 }
+    if players(c) || short(c) { c.h.api.as_deref().map_or(0, |a| a.battle_label()) } else { 0 }
 }
 
 // What happens.
 
 fn event_job(c: &mut Ctx, task: u32, d: u32) {
-    while event_step(c, task, d) {}
+    if short(c) {
+        while short_step(c, task, d) {}
+    } else {
+        while event_step(c, task, d) {}
+    }
     for at in [event::ALL, event::FRAMES] {
         let n = c.u32(d + at).wrapping_add(1);
         c.set_u32(d + at, n);
@@ -750,6 +764,112 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
     false
 }
 
+/// One state of the short summoning's script (0597's 1000a0a0); whether the next one runs in the same frame.
+fn short_step(c: &mut Ctx, task: u32, d: u32) -> bool {
+    let f = FILE;
+    let frames = c.u32(d + event::FRAMES) as i32;
+    let aeon = c.u32(f.attacker) as u8;
+    let next = |c: &mut Ctx| {
+        let state = c.u32(d + event::STATE) + 1;
+        c.set_u32(d + event::STATE, state);
+    };
+    let again = |c: &mut Ctx| c.set_u32(d + event::FRAMES, 0);
+    let [_, light_scale, light_mat] = LIGHT;
+    match c.u32(d + event::STATE) {
+        0 => {
+            point_at(c, BREAKS, f.roots[0], GROUND_MAT, [0.0, -50.0, 70.0]);
+            again(c);
+            next(c);
+        }
+        1 if 1 < frames => c.set_u32(d + event::STATE, 0x5a),
+        0x5a => {
+            vibrates(c, 2);
+            stands_out(c, aeon);
+            next(c);
+        }
+        0x5b => {
+            before_the_summoner(c, aeon);
+            again(c);
+            next(c);
+        }
+        0x5c if 0x1f < frames => {
+            hooves(c);
+            again(c);
+            next(c);
+        }
+        0x5d if 0x32 <= frames => {
+            horn_blurs(c);
+            next(c);
+        }
+        0x5e if 0x35 <= frames => {
+            scale_at(c, light_scale, f32::from_bits(0x3dfa_e147));
+            c.std_mat_init(light_mat, f.roots[0], f.parts_mat, HORN, f.parts_angles, light_scale);
+            c.set_f32(HORN + POINT + 4, 2.5);
+            sounds(c, 2, light_mat, f.parts_place, 1);
+            next(c);
+        }
+        0x5f if 0x3c <= frames => {
+            c.part_in(part(0), light_mat, 8);
+            sounds(c, 0, light_mat, f.parts_place, 1);
+            next(c);
+        }
+        0x60 if 100 <= frames => {
+            colours_to(c, COLOURS, 1.0);
+            c.colour_ramp_end(COLOURS, 0.05, 1.0);
+            next(c);
+        }
+        0x61 if 0x7c < frames => {
+            again(c);
+            c.set_u32(VIEW, OVER);
+            c.set_u32(d + event::STATE, OVER + 2);
+        }
+        0x2712 => {
+            c.unlink(CAMERA_BLUR);
+            let ended = c.u32(part(0) + PART_FLAGS) & 4 != 0;
+            if !ended {
+                part_goes(c, part(0));
+            }
+            go_home(c);
+            c.item_remove(task);
+            c.set_u32(d + event::STATE, 20000);
+        }
+        _ => {}
+    }
+    false
+}
+
+/// 0597's: the aeon there to be seen, where the full summoning has it come out; the blur the camera is to make.
+fn stands_out(c: &mut Ctx, aeon: u8) {
+    let f = FILE;
+    let root = f.roots[0];
+    let p = c.vec(BREAKS + POINT);
+    vec_at(c, AEON_PLACE, [p[0], p[1] + 5.0, p[2] + 45.0, 1.0]);
+    c.ivec_init(AEON_ANGLES, root, [0xffff_e800, 0, 0]);
+    c.node_init(AEON_SCALE, Class::Vec, root);
+    c.std_mat_init(AEON_MAT, root, GROUND_MAT, AEON_PLACE, AEON_ANGLES, AEON_SCALE);
+    c.chr_init(AEON, root, u32::from(aeon), 0);
+    c.chr_hold_by(AEON, AEON_MAT);
+    plays_on(c, AEON, 0xb0);
+    let size = size_of(c, AEON);
+    c.set_vec(AEON_SCALE + node::VALUE, size);
+    let body = c.u32(AEON + HANDLE);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_visible(aeon, 2, 1);
+        api.chr_bit13(body, false);
+        // 0xe68 with 0: not in this frame's picture yet.
+        api.drawn_by_effects(body);
+    }
+    if let Some(m) = c.h.et.as_deref_mut() {
+        m.bind_effects_on(body);
+    }
+    bone_at(c, HORN_MAT, body, HORN_ELEMENT);
+    point_at(c, HORN, root, HORN_MAT, [0.5, 5.0, 0.0]);
+    sounds(c, 1, HORN_MAT, f.parts_place, 1);
+    blur_init(c, CAMERA_BLUR, f.parts_place);
+    blur_is(c, CAMERA_BLUR, [[128.0, 0.0], [128.0, 0.0]], [1.0; 2]);
+    blur_goes(c, CAMERA_BLUR, 1.0, 1.0);
+}
+
 /// The aeon, hidden, on the summoner's ground, where it is to come out.
 fn aeon_comes(c: &mut Ctx, aeon: u8) {
     let f = FILE;
@@ -905,6 +1025,10 @@ fn lands(c: &mut Ctx, aeon: u8, him: u8) {
         goes_to(c, SUMMONER, p);
         no_blend(c, SUMMONER);
     }
+    before_the_summoner(c, aeon);
+}
+
+fn before_the_summoner(c: &mut Ctx, aeon: u8) {
     c.set_vec(AEON_PLACE + node::VALUE, [-10.0, 0.0, -60.0, 1.0]);
     c.set_u32(AEON_ANGLES + X, 0);
     plays(c, aeon, 0xb3);
@@ -950,6 +1074,11 @@ fn ends(c: &mut Ctx) {
     part_goes(c, part(0));
     c.unlink(DRAW);
     c.unlink(LIGHT_BLUR);
+    go_home(c);
+}
+
+/// Both characters back where they stand in the battle.
+fn go_home(c: &mut Ctx) {
     c.set_u32(AEON + 0x68, 0);
     for chr in [SUMMONER, AEON] {
         let slot = c.u32(chr + SLOT) as u8;
@@ -1096,7 +1225,7 @@ fn flies_init(c: &mut Ctx) {
     c.set_vec(n + burst::WAY, way);
     c.set_f32(n + burst::AGE, 0.0);
     c.set_f32(n + burst::DRAWN + 4, 0.0);
-    let shape = relocate::oef2_get(&c.e.space, FILE.oef2, 9, 0);
+    let shape = relocate::oef2_get(&c.e.space, c.eg.layout.file.oef2, 9, 0);
     for k in 0..2 {
         c.set_u32(n + burst::SHAPES + 4 * k, shape);
     }
@@ -1381,18 +1510,23 @@ fn shots_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         }
         0x2c0 => goes(c, 0x2c1),
         900 => {
-            if !players(c) {
+            if short(c) {
+                short_begins(c);
+            } else if !players(c) {
                 blur_init(c, CAMERA_BLUR, f.parts_place);
                 blur_is(c, CAMERA_BLUR, [[128.0, 0.0], [128.0, 0.0]], [1.0; 2]);
             }
-            blur_strength(c, None, 0.0);
-            blur_goes(c, CAMERA_BLUR, 1.0, 1.0);
+            if !short(c) {
+                blur_strength(c, None, 0.0);
+                blur_goes(c, CAMERA_BLUR, 1.0, 1.0);
+            }
             glides(c, [-2.0, -20.0, -70.0], 0.01);
             goes_round(c, [-7.0, -10.0, -70.0], [0; 3], [0.0, 0.0, 130.0]);
             cam::shifts(c, CAMERA, [0.0; 2], [0.0; 2]);
             cam::distance_goes(c, CAMERA, 400.0, 0.0);
             goes(c, 0x385);
             again(c);
+            return short(c);
         }
         0x385 => {
             add(c, z, -1.2);
@@ -1405,11 +1539,10 @@ fn shots_step(c: &mut Ctx, task: u32, d: u32) -> bool {
                 c.set_f32(CAMERA + cam::ROLL, tilted);
                 c.set_u16(CAMERA + cam::TURNS + 4, 0xf800);
                 c.set_f32(CAMERA + cam::LEFT + 8, 0.0);
-                blur_strength(c, Some(0.0), 80.0);
-                c.set_f32(CAMERA_BLUR + blur::SIZE, 1.0);
-                c.set_f32(CAMERA_BLUR + blur::SIZE_TO, 0.95);
-                c.set_u32(CAMERA_BLUR + blur::ABOUT, HORN);
-                blur_goes(c, CAMERA_BLUR, f32::from_bits(0x3cb6_0b61), 1.0);
+                // (0597's comes from what happens, a little earlier.)
+                if !short(c) {
+                    horn_blurs(c);
+                }
                 goes(c, 0x386);
                 c.set_f32(d + shot::SPEED, 0.0);
                 again(c);
@@ -1468,7 +1601,8 @@ fn shots_step(c: &mut Ctx, task: u32, d: u32) -> bool {
             cam::looks_at(c, CAMERA, at);
         }
         OVER => {
-            for n in [CAMERA_BLUR, BLUR, CAMERA] {
+            let nodes = [CAMERA, CAMERA_BLUR, BLUR];
+            for &n in if short(c) { &nodes[..1] } else { &nodes[..] } {
                 c.unlink(n);
             }
             c.item_remove(task);
@@ -1476,6 +1610,35 @@ fn shots_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         _ => {}
     }
     false
+}
+
+/// The picture drawn to the horn.
+fn horn_blurs(c: &mut Ctx) {
+    blur_strength(c, Some(0.0), 80.0);
+    c.set_f32(CAMERA_BLUR + blur::SIZE, 1.0);
+    c.set_f32(CAMERA_BLUR + blur::SIZE_TO, 0.95);
+    c.set_u32(CAMERA_BLUR + blur::ABOUT, HORN);
+    blur_goes(c, CAMERA_BLUR, f32::from_bits(0x3cb6_0b61), 1.0);
+}
+
+/// 0597's: the summoner in the battle's middle and out of the light's way, the matrix the eye goes round in, the scene dim.
+fn short_begins(c: &mut Ctx) {
+    let f = FILE;
+    let root = CAMERA_ROOTS[0];
+    begins(c);
+    set_xyz(c, SUMMONER_PLACE, [0.0, 0.0, 30.0]);
+    let him = summoner(c);
+    plays(c, him, 0xdf);
+    no_blend(c, SUMMONER);
+    c.set_u32(CAMERA + cam::FOCUS_NODE, 0);
+    c.ivec_init(ROUND_ANGLES, root, [0; 3]);
+    c.vec_init(ROUND, Class::Vec, root, [-7.0, -10.0, -70.0, 1.0]);
+    c.std_mat_init(ROUND_MAT, root, GROUND_MAT, ROUND, ROUND_ANGLES, f.parts_scale);
+    c.set_u8(ROUND_MAT + mat::ORDER, 2);
+    point_at(c, ROUND_EYE, root, ROUND_MAT, [0.0, 0.0, 130.0]);
+    c.colour_init(COLOURS, CAMERA_ROOTS[1]);
+    colours_to(c, COLOURS, 0.5);
+    c.colour_ramp(COLOURS, 1.0);
 }
 
 /// The eye no more turned by the camera itself.
@@ -1568,7 +1731,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [70, 570] {
+        for magic in [70, 570, 597] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

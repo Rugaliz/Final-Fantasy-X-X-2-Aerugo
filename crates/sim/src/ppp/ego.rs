@@ -253,11 +253,11 @@ pub enum Dll {
     FoeEnd,
     /// 0150 Energy Ray and its short version 0603 (see [`super::energy_ray`]).
     EnergyRay,
-    /// 0533 and 0152 (see [`super::anima_summon`]).
+    /// 0533, 0152 and 0601 (see [`super::anima_summon`]).
     AnimaSummon,
     /// 0445 (see [`super::ultima_fury`]).
     UltimaFury,
-    /// 0070 and 0570 (see [`super::ixion_summon`]).
+    /// 0070, 0570 and 0597 (see [`super::ixion_summon`]).
     IxionSummon,
     /// 0106 (see [`super::ultima`]).
     Ultima,
@@ -271,8 +271,10 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         150 => super::energy_ray::FILE,
         70 => super::ixion_summon::FILE,
         570 => super::ixion_summon::FOES_FILE,
+        597 => super::ixion_summon::SHORT_FILE,
         533 => super::anima_summon::FILE,
         152 => super::anima_summon::PLAYER_FILE,
+        601 => super::anima_summon::SHORT_FILE,
         603 => super::energy_ray::SHORT_FILE,
         106 => {
             let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
@@ -312,8 +314,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         297 => Dll::StoneBody,
         388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
-        70 | 570 => Dll::IxionSummon,
-        152 | 533 => Dll::AnimaSummon,
+        70 | 570 | 597 => Dll::IxionSummon,
+        152 | 533 | 601 => Dll::AnimaSummon,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
         76 | 77 => Dll::Fire,

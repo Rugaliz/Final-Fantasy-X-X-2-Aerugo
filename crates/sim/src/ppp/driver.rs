@@ -788,9 +788,14 @@ impl Effect {
         if matches!(shape, Shape::Ego(_)) {
             // The engine's target lists, which an Ego file's EgoTgts keeps the address of.
             space.regions.push(super::Region { base: super::ego::TARGET_LISTS, bytes: vec![0; 0x20 * 0x20] });
-            if magic == 570 {
+            let end = match magic {
+                570 | 597 => super::ixion_summon::MEMORY_END,
+                601 => super::anima_summon::MEMORY_END,
+                _ => 0,
+            };
+            if end != 0 {
                 let base = dll.va + dll.bytes.len() as u32;
-                let more = super::ixion_summon::MEMORY_END - base;
+                let more = end - base;
                 space.regions.push(super::Region { base, bytes: vec![0; more as usize] });
             }
         }

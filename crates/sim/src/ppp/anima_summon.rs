@@ -4,7 +4,7 @@
 //! Decompile: work/magic/ego/own_533.c and own_152.c, the same file but for a few views, the summoner's two gestures, and her picture
 //! laid over the scene as the aeon comes ([`second_view_job`]). The player's file keeps what the two scripts share 0x10c0 further on;
 //! that memory starts blank in both, so here both keep it at the foe's places. Two scripts: what happens (its data is `d`), and the camera, which the first tells what to
-//! show ([`VIEW`]). What rises is a body of the effect's own, drawn by [`RISES`].
+//! show ([`VIEW`]). The short summoning (0601, own_601.c) is the end alone: the aeon with what it hangs on already. What rises is a body of the effect's own, drawn by [`RISES`].
 
 use super::ego::{Class, Ctx, EgoFile, mat, node};
 use super::ego_events::random;
@@ -57,13 +57,26 @@ pub const PLAYER_FILE: EgoFile = EgoFile {
     ..FILE
 };
 
+/// The short summoning's (its memory ends before the others').
+pub const SHORT_FILE: EgoFile = EgoFile { oef2: 0x1000_de20, table: 0x1000_d708, ..PLAYER_FILE };
+/// The end of what the files keep.
+pub const MEMORY_END: u32 = 0x103c_8000;
+
 fn players(c: &Ctx) -> bool {
-    c.e.magic == 152
+    matches!(c.e.magic, 152 | 601)
+}
+
+fn brief(c: &Ctx) -> bool {
+    c.e.magic == 601
 }
 
 /// The file's second table: its sounds, the model that climbs, its vibrations.
 fn sounds_table(c: &Ctx) -> u32 {
-    if players(c) { 0x100e_5c40 } else { 0x100e_4e00 }
+    match c.e.magic {
+        152 => 0x100e_5c40,
+        601 => 0x100e_2e00,
+        _ => 0x100e_4e00,
+    }
 }
 /// The camera's tag and roots.
 const CAMERA_TAG: u32 = 0x103c_51c0;
@@ -234,8 +247,9 @@ pub fn start(c: &mut Ctx, id: u32) {
     if let Some(api) = c.h.api.as_deref_mut() {
         api.sounds_cue(&cues, 2);
     }
-    streams(c, 6, 0);
-    streams(c, 7, 1);
+    let first = if brief(c) { 1 } else { 6 };
+    streams(c, first, 0);
+    streams(c, first + 1, 1);
     c.tag_init();
     c.tag_init_at(CAMERA_TAG);
     let root = f.roots[0];
@@ -300,6 +314,10 @@ pub fn start(c: &mut Ctx, id: u32) {
     c.task_add(task, EVENT_JOB, event);
     c.task_add_to(CAMERA_TAG, camera, CAMERA_JOB, camera);
     c.set_u32(VIEW, 0);
+    if brief(c) {
+        c.chr_init(SUMMONER, root, u32::from(summoner), 0);
+        c.set_u32(VIEW, 0x3c);
+    }
 }
 
 /// The stop (1000c0e0): the effect's own bodies let go, the aeon and its summoner drawn where they are again.
@@ -440,6 +458,11 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
     let goes = |c: &mut Ctx, state: u32| c.set_u32(d + event::STATE, state);
     let short = c.h.api.as_deref().is_some_and(|a| a.hide_switch());
     match state {
+        0 if brief(c) => {
+            is_there(c, d);
+            goes(c, 0x39);
+            return true;
+        }
         0 => {
             vibrates(c, u32::from(short));
             goes(c, 100);
@@ -655,7 +678,11 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         0x47 if 0xb2 <= frames => {
             c.set_u32(VIEW, 0x6e);
             plays(c, AEON, AEON_STANDS);
-            sounds(c, STANDS_SOUND, f.parts_mat, 0);
+            if brief(c) {
+                sounds(c, STANDS_SOUND, ground_mat, 2);
+            } else {
+                sounds(c, STANDS_SOUND, f.parts_mat, 0);
+            }
             goes(c, 0x50);
             c.set_u32(d + event::FRAMES, 0);
         }
@@ -673,6 +700,37 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
         _ => {}
     }
     false
+}
+
+/// 0601's start (10008f50's states 0x36 to 0x38): what rises with the aeon out of the ground already, its light, hung on it.
+fn is_there(c: &mut Ctx, d: u32) {
+    let f = FILE;
+    let root = f.roots[0];
+    let [ground, ground_scale, ground_mat, _] = event::GROUND.map(|n| d + n);
+    own_body(c, RISING, RISING_MODEL);
+    drawn_by(c, RISING, RISES + mat::WORLD);
+    // (Hidden while its matrix is given, 0x404.)
+    set_xyz(c, SUMMONER_PLACE, [100.0, 0.0, -50.0]);
+    plays(c, RISING, COMES);
+    c.vec_init(d + event::FASTER, Class::AddVec, RISE, [0.0, 3.0, 0.0, 0.0]);
+    let aeon = c.u32(f.attacker) as u8;
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_visible(aeon, 2, 1);
+    }
+    plays(c, AEON, AEON_OUT);
+    drawn_by(c, AEON, AEON_MAT + mat::ROWS);
+    let size = c.f32(AEON_SCALE + W);
+    c.set_f32(AEON_SCALE + W, size * 4.0);
+    let p = c.vec(PLACE_KEPT);
+    c.vec_init(ground, Class::Vec, root, [p[0], p[1] - 3.5, p[2], p[3]]);
+    c.vec_init(ground_scale, Class::Vec, root, [1.0, 1.0, 1.0, f32::from_bits(0x3eb3_3333)]);
+    c.std_mat_init(ground_mat, root, f.parts_mat, ground, f.parts_angles, ground_scale);
+    ground_light(c, d, 2);
+    hangs_on_the_aeon(c, d);
+    sounds(c, LAST_SOUNDS[0], ground_mat, 0);
+    sounds(c, LAST_SOUNDS[1], ground_mat, 1);
+    c.set_u32(d + event::FRAMES, 0);
+    c.set_f32(d + event::TIME, 0.0);
 }
 
 /// The summoner into the picture, or out of it.
@@ -907,6 +965,14 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
     let (focus_y, eye_y) = (d + shot::FOCUS + Y, d + shot::EYE + Y);
     let ease = CAMERA + camera::EASE;
     let next = |c: &mut Ctx, view: u32| c.set_u32(VIEW, view + 1);
+    if brief(c) && matches!(view, 0x3c | 0x3d) {
+        if view == 0x3c {
+            brief_starts(c, d);
+        } else {
+            camera_blurs(c, d);
+        }
+        return next(c, view);
+    }
     match view {
         OVER => {
             c.unlink(HEAD_BLUR);
@@ -1003,17 +1069,7 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
             if view == 0x3c {
                 vibrates(c, 2);
             }
-            let f = FILE;
-            let own = d + shot::OWN_MAT;
-            c.std_mat_init(own, CAMERA_ROOTS[0], HERE, f.parts_place, AEON_ANGLES, f.parts_scale);
-            c.set_u32(d + shot::EYE_MAT + mat::ANGLE_NODE, AEON_ANGLES);
-            let eye = match players(c) {
-                false => [30.0, -70.0, -150.0],
-                true if in_battle(c, 0x0205_0000) => [30.0, -90.0, -70.0],
-                true => [30.0, -70.0, -200.0],
-            };
-            looks(c, d, (own, [0.0, 30.0, 0.0]), (FACES, eye));
-            c.set_f32(ease, 1.0);
+            behind_its_head(c, d);
             next(c, 0x3d);
         }
         0x3e => {
@@ -1129,6 +1185,9 @@ fn camera_job(c: &mut Ctx, task: u32, d: u32) {
                 }
                 c.set_f32(HEAD_BLUR + blur::SIZE, f32::from_bits(0x3f59_999a));
                 head_blurs(c, 60.0, Some(f32::from_bits(0x3f78_51ec)), 0.1);
+                if brief(c) {
+                    c.set_u8(d + shot::BLUR_STRENGTH, 0);
+                }
                 c.set_u32(d + shot::FRAMES, 0);
                 next(c, view);
             } else if 0x4a < frames {
@@ -1152,11 +1211,42 @@ fn turns_more(c: &mut Ctx, d: u32) -> i32 {
 /// The camera, the blurs and the scene's colours (black at first); the summoner alone in the picture, before a sky far away.
 fn camera_starts(c: &mut Ctx, d: u32) {
     let f = FILE;
-    let [camera_root, colours_root] = CAMERA_ROOTS;
+    let colours_root = CAMERA_ROOTS[1];
     let (aeon, summoner) = (c.u32(f.attacker) as u8, u32::from(c.u8(f.targets)));
     if let Some(api) = c.h.api.as_deref_mut() {
         api.effect_speed(aeon, 0x100);
     }
+    camera_taken(c, d);
+    camera_blurs(c, d);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        let groups = api.map_groups() & !4;
+        api.set_map_groups(groups);
+    }
+    c.colour_init(COLOURS, colours_root);
+    let [focus, eye] = if players(c) { [-12000.0, -5000.0] } else { [-15000.0, -7000.0] };
+    looks(c, d, (SUMMONER_MAT, [0.0, focus, 0.0]), (SUMMONER_MAT, [4000.0, eye, -10000.0]));
+    colours_to(c, COLOURS, 0.0);
+    c.colour_ramp(COLOURS, 0.02);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_visible(aeon, 1, 1);
+        api.set_visible(aeon, 2, 0);
+        api.shadow_part(aeon, 0);
+    }
+    c.chr_init(SUMMONER, f.roots[0], summoner, 0);
+    summoner_held(c);
+    let body = c.u32(SUMMONER + HANDLE);
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.cloth_reset(body);
+    }
+    if players(c) {
+        summoner_moves(c, 0xb9);
+    }
+}
+
+/// The camera's matrix, its eye and focus, the effect's camera taken from the battle.
+fn camera_taken(c: &mut Ctx, d: u32) {
+    let f = FILE;
+    let camera_root = CAMERA_ROOTS[0];
     c.ivec_init(d + shot::EYE_ANGLES, camera_root, [0; 3]);
     let eye_mat = d + shot::EYE_MAT;
     c.std_mat_init(eye_mat, camera_root, FACES, f.parts_place, d + shot::EYE_ANGLES, f.parts_scale);
@@ -1177,6 +1267,11 @@ fn camera_starts(c: &mut Ctx, d: u32) {
     c.set_u32(CAMERA + camera::HANDLE, handle);
     c.set_f32(CAMERA + camera::EASE, 1.0);
     camera_does(c, |api, handle| api.camera_set_distance(handle, 900.0));
+}
+
+/// The blur of the whole picture and the one about the aeon's head.
+fn camera_blurs(c: &mut Ctx, d: u32) {
+    let f = FILE;
     c.node_init(d + shot::BLUR, Class::EgdBlur, f.roots[1]);
     c.set_u32(d + shot::BLUR_HELD, 0);
     c.set_f32(d + shot::BLUR_SIZE, 1.0);
@@ -1187,31 +1282,54 @@ fn camera_starts(c: &mut Ctx, d: u32) {
     {
         c.set_u32(HEAD_BLUR + at, v);
     }
+}
+
+/// The summoner drawn by a matrix of the effect's.
+fn summoner_held(c: &mut Ctx) {
+    drawn_by(c, SUMMONER + HANDLE, SUMMONER_MAT + mat::WORLD);
+    let flags = c.u16(SUMMONER + FLAGS) | 0x10;
+    c.set_u16(SUMMONER + FLAGS, flags);
+    c.set_u32(SUMMONER + 0x4c, SUMMONER_MAT);
+}
+
+/// The camera behind the aeon's head.
+fn behind_its_head(c: &mut Ctx, d: u32) {
+    let f = FILE;
+    let own = d + shot::OWN_MAT;
+    c.std_mat_init(own, CAMERA_ROOTS[0], HERE, f.parts_place, AEON_ANGLES, f.parts_scale);
+    c.set_u32(d + shot::EYE_MAT + mat::ANGLE_NODE, AEON_ANGLES);
+    let eye = match players(c) {
+        false => [30.0, -70.0, -150.0],
+        true if in_battle(c, 0x0205_0000) => [30.0, -90.0, -70.0],
+        true => [30.0, -70.0, -200.0],
+    };
+    looks(c, d, (own, [0.0, 30.0, 0.0]), (FACES, eye));
+    c.set_f32(CAMERA + camera::EASE, 1.0);
+}
+
+/// 0601's: the camera behind the aeon's head at once, the scene dim, the foes out of the picture.
+fn brief_starts(c: &mut Ctx, d: u32) {
+    let f = FILE;
+    let aeon = c.u32(f.attacker) as u8;
     if let Some(api) = c.h.api.as_deref_mut() {
-        let groups = api.map_groups() & !4;
-        api.set_map_groups(groups);
+        api.effect_speed(aeon, 0x100);
     }
-    c.colour_init(COLOURS, colours_root);
-    let [focus, eye] = if players(c) { [-12000.0, -5000.0] } else { [-15000.0, -7000.0] };
-    looks(c, d, (SUMMONER_MAT, [0.0, focus, 0.0]), (SUMMONER_MAT, [4000.0, eye, -10000.0]));
-    colours_to(c, COLOURS, 0.0);
-    c.colour_ramp(COLOURS, 0.02);
+    vibrates(c, 2);
     if let Some(api) = c.h.api.as_deref_mut() {
         api.set_visible(aeon, 1, 1);
         api.set_visible(aeon, 2, 0);
         api.shadow_part(aeon, 0);
     }
-    c.chr_init(SUMMONER, f.roots[0], summoner, 0);
-    drawn_by(c, SUMMONER + HANDLE, SUMMONER_MAT + mat::WORLD);
-    let flags = c.u16(SUMMONER + FLAGS) | 0x10;
-    c.set_u16(SUMMONER + FLAGS, flags);
-    c.set_u32(SUMMONER + 0x4c, SUMMONER_MAT);
-    let body = c.u32(SUMMONER + HANDLE);
+    summoner_held(c);
+    camera_taken(c, d);
+    c.colour_init(COLOURS, CAMERA_ROOTS[1]);
+    colours_to(c, COLOURS, 0.5);
+    c.colour_ramp(COLOURS, 1.0);
+    behind_its_head(c, d);
     if let Some(api) = c.h.api.as_deref_mut() {
-        api.cloth_reset(body);
-    }
-    if players(c) {
-        summoner_moves(c, 0xb9);
+        for slot in api.battle_list(0xb) {
+            api.set_visible(slot, 2, 0);
+        }
     }
 }
 
@@ -1293,7 +1411,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [533, 152] {
+        for magic in [533, 152, 601] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
