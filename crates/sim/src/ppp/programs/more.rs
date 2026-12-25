@@ -333,6 +333,48 @@ fn lit_model(r: &mut Run, o: u32, key: u32, wa: u32, lights: u32, offsets: (u32,
     }
 }
 
+/// PppNeiChrPointLight: the four lights of [`lit_model`] put in the first work for a character instead (places from the
+/// part's, then colours, then how much of two of a pppNeiLightEikyo's numbers it takes), once something has given the work
+/// its character (+0x80).
+fn nei_chr_point_light(r: &mut Run, o: u32, key: u32, rf: u32) {
+    let (wa, _) = works(r, rf);
+    let a = at(o, wa);
+    let influence = r.m.u32(key + 0x28);
+    if influence == u32::MAX || r.m.f32(a + 0x80) == 0.0 {
+        return;
+    }
+    let influence = super::key_target(r, influence, r.m.u32(key + 0x2c));
+    for (k, off) in [8, 0x14].into_iter().enumerate() {
+        let taken = (r.m.f32(influence + off) * 128.0).round_ties_even() as i32 as u8;
+        r.m.set_u8(a + 0x88 + k as u32, taken);
+    }
+    for k in 0..4 {
+        let (place, light) = (a + 0x40 + 0x10 * k, a + 0x10 * k);
+        let (slot, work) = (r.m.u32(key + 8 + 8 * k), r.m.u32(key + 0xc + 8 * k));
+        if slot == u32::MAX {
+            for (at, v) in
+                [(place, 0.0), (place + 0xc, 1.0), (place + 4, 0.0), (light, 0.0), (light + 4, 0.0)]
+            {
+                r.m.set_f32(at, v);
+            }
+            continue;
+        }
+        let from = super::key_target(r, slot, work);
+        let (at_, rgb) = (r.m.u32(from + 0xc), r.m.u32(from + 0x10));
+        let p: [f32; 3] = std::array::from_fn(|c| r.m.f32(at_ + 4 * c as u32));
+        for c in 0..3 {
+            let f = &r.frame;
+            let v = p[0] * f[c] + p[1] * f[4 + c] + p[2] * f[8 + c] + f[12 + c];
+            r.m.set_f32(place + 4 * c as u32, v);
+        }
+        r.m.set_f32(place + 0xc, r.part_scale[0] * r.m.f32(from + 8));
+        for c in 0..4 {
+            let v = f32::from(r.m.u16(rgb + 2 * c) as i16) * f32::from_bits(0x3880_0000);
+            r.m.set_f32(light + 4 * c, v);
+        }
+    }
+}
+
 /// PppDrawMdlTs2: the scrolling model with the key's switches (+0x20: 2 semi-transparent, 1 flag 0x80) and
 /// the object's own draw matrix as the entry's matrix.
 fn draw_mdl_ts2(r: &mut Run, o: u32, key: u32, rf: u32) {
@@ -1628,6 +1670,7 @@ pub(super) fn by_name(name: &'static str) -> Option<Program> {
             restart: Some(draw_shape_rev_init),
             ..Program::default()
         },
+        "pppNeiChrPointLight" => Program { name, second: Some(nei_chr_point_light), ..Program::default() },
         "pppFpPointLight" => Program { name, update: Some(fp_point_light), ..Program::default() },
         "pppDrawMdlCameraLoop" => Program {
             name,

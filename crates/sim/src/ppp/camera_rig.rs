@@ -22,11 +22,19 @@ struct Run {
     along: f32,
     step: f32,
     left: i32,
+    /// Five numbers a quartic takes the way at (none: evenly, a point every so many frames).
+    pace: Option<u32>,
 }
 
 impl Run {
     fn new(from: u32, n: i32, frames: i32) -> Run {
-        Run { from, n, along: 0.0, step: 1.0 / frames as f32, left: n.wrapping_mul(frames) }
+        Run { from, n, along: 0.0, step: 1.0 / frames as f32, left: n.wrapping_mul(frames), pace: None }
+    }
+
+    /// The same over all its frames at once, how far along by the quartic of the five numbers at `pace`.
+    fn paced(from: u32, n: i32, frames: i32, pace: u32) -> Run {
+        let left = n.wrapping_mul(frames);
+        Run { from, n, along: 0.0, step: 1.0 / left as f32, left, pace: Some(pace) }
     }
 
     /// A frame on: whether it goes on past this one.
@@ -143,7 +151,19 @@ impl Effect {
         let (from, n) = (run.from, run.n);
         let at = |k: i32, c: u32| self.space.f32(from.wrapping_add((k * 12) as u32 + 4 * c));
         let going = run.advance();
-        let (along, points) = (run.along, *points);
+        // 100048d0 and 10004b70 (0430): how far along by a quartic.
+        let along = run.pace.map_or(run.along, |k| {
+            let k: [f32; 5] = std::array::from_fn(|i| self.space.f32(k + 4 * i as u32));
+            let t = run.along;
+            let r = 1.0 - t;
+            let (rr, tt) = (r * r, t * t);
+            r * t * rr * 4.0 * k[1]
+                + rr * rr * k[0]
+                + tt * rr * 4.0 * k[2]
+                + tt * r * t * 4.0 * k[3]
+                + tt * tt * k[4]
+        });
+        let points = *points;
         let place = |c: u32| if going { path_point_by(|k| at(k, c), n, along) } else { at(n - 1, c) };
         let angle = |c: u32| if going { path_angle_by(|k| at(k, c), n, along) } else { at(n - 1, c) };
         match points {
@@ -206,7 +226,7 @@ impl Effect {
         }
     }
 
-    /// The timeline's camera opcodes (23–31, 40 and 41): the next opcode's place; none where the camera is not one of the three.
+    /// The timeline's camera opcodes (23–31, 40, 41, 46 and 47): the next opcode's place; none where the camera is not one of the three.
     pub(super) fn rig_opcode(&self, rig: &mut CameraRig, op: u16, pc: u32) -> Option<u32> {
         let arg = self.space.u16(pc + 2);
         let n = if arg == 0xffff && op != 23 { rig.current } else { usize::from(arg) };
@@ -258,6 +278,16 @@ impl Effect {
                     c.distance_way = run
                 }
                 pc + 0x10
+            }
+            46 | 47 => {
+                let points = if op == 46 { Points::Places } else { Points::Orbit };
+                let way = Some((points, Run::paced(word(2), word(4) as i32, word(5) as i32, word(3))));
+                if word(1) == 0 {
+                    c.eye_way = way
+                } else {
+                    c.target_way = way
+                }
+                pc + 0x18
             }
             40 => {
                 let reach = |k: u32| word(k) as i32 as f32 * 0.000_244_140_62;

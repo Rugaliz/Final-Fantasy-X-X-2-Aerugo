@@ -99,6 +99,9 @@ pub enum Overdrive {
     /// 0168 and 0587, Bahamut's ([`super::bahamut_summon`]).
     BahamutSummon,
     BahamutFoeSummon,
+    /// 0430 and 0588, Yojimbo's ([`super::yojimbo_summon`]).
+    YojimboSummon,
+    YojimboFoeSummon,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0563 and 0612, that of Belgemine's Ifrit.
@@ -277,6 +280,7 @@ pub enum Handler {
     Summon(super::ifrit_summon::SummonStep),
     Shiva(super::shiva_summon::ShivaStep),
     Bahamut(super::bahamut_summon::BahamutStep),
+    Yojimbo(super::yojimbo_summon::YojimboStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -287,6 +291,8 @@ pub enum Final {
     /// The reels' dim task (100013f0) and their draw (10002e80).
     ReelDim,
     ReelDraw,
+    /// 0430's picture turned into itself (10002580).
+    Ripple,
 }
 
 impl Overdrive {
@@ -309,6 +315,12 @@ impl Overdrive {
         }
         if self == Overdrive::IfritFoeSummon {
             return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
+        }
+        if self == Overdrive::YojimboSummon {
+            return super::yojimbo_summon::YojimboStep::of(addr).map(Yojimbo);
+        }
+        if self == Overdrive::YojimboFoeSummon {
+            return super::yojimbo_summon::YojimboStep::of_foe(addr).map(Yojimbo);
         }
         if self == Overdrive::BahamutSummon {
             return super::bahamut_summon::BahamutStep::of(addr).map(Bahamut);
@@ -1408,6 +1420,14 @@ pub fn layout(
             Overdrive::IfritFoeSummon,
             Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
         ),
+        430 => plain(
+            Overdrive::YojimboSummon,
+            Layout { oef2: 0x1003_0d20, table: 0x1000_b6a0, work: 0x100f_f7b0, work_size: 0x4_0000 },
+        ),
+        588 => plain(
+            Overdrive::YojimboFoeSummon,
+            Layout { oef2: 0x1002_9c00, table: 0x1000_a368, work: 0x100f_8640, work_size: 0x4_0000 },
+        ),
         168 => plain(
             Overdrive::BahamutSummon,
             Layout { oef2: 0x100f_7060, table: 0x1000_c8c0, work: 0x101d_3d70, work_size: 0x4_0000 },
@@ -1928,6 +1948,7 @@ pub struct OverdriveState {
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
     pub shiva: Option<Box<super::shiva_summon::ShivaSummon>>,
     pub bahamut: Option<Box<super::bahamut_summon::BahamutSummon>>,
+    pub yojimbo: Option<Box<super::yojimbo_summon::YojimboSummon>>,
     /// 0307.
     pub hellfire: Option<Box<super::hellfire::Hellfire>>,
     /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
@@ -2422,6 +2443,7 @@ impl OverdriveState {
             summon: None,
             shiva: None,
             bahamut: None,
+            yojimbo: None,
             hellfire: None,
             zoom: None,
         }
@@ -2605,6 +2627,7 @@ impl Effect {
             Overdrive::IfritSummon | Overdrive::IfritFoeSummon => Some(Effect::ifrit_summon_set_up as _),
             Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon => Some(Effect::shiva_set_up as _),
             Overdrive::BahamutSummon | Overdrive::BahamutFoeSummon => Some(Effect::bahamut_set_up as _),
+            Overdrive::YojimboSummon | Overdrive::YojimboFoeSummon => Some(Effect::yojimbo_set_up as _),
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
@@ -2924,6 +2947,8 @@ impl Effect {
             | Overdrive::ShivaFoeSummon
             | Overdrive::BahamutSummon
             | Overdrive::BahamutFoeSummon
+            | Overdrive::YojimboSummon
+            | Overdrive::YojimboFoeSummon
             | Overdrive::Hellfire
             | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
@@ -3647,6 +3672,8 @@ impl Effect {
                     od.shiva_motions(word(self, 1), motions);
                 } else if od.bahamut.is_some() {
                     od.bahamut_motions(word(self, 1), motions);
+                } else if od.yojimbo.is_some() {
+                    od.yojimbo_motions(word(self, 1), motions);
                 } else {
                     od.motions = motions;
                 }
@@ -3656,7 +3683,7 @@ impl Effect {
             23..=31 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) => {
                 return self.summon_camera(od, op, pc);
             }
-            23..=31 | 40 | 41 if od.summon_rig().is_some() => {
+            23..=31 | 40 | 41 | 46 | 47 if od.summon_rig().is_some() => {
                 return od.summon_rig().and_then(|rig| self.rig_opcode(rig, op, pc));
             }
             23..=31 if matches!(od.layout.kind, Overdrive::Hellfire | Overdrive::HellfireFoe) => {
@@ -4367,6 +4394,7 @@ impl Effect {
             Handler::Summon(s) => self.summon_step(t, od, h, s),
             Handler::Shiva(s) => self.shiva_step(t, od, h, s),
             Handler::Bahamut(s) => self.bahamut_step(t, od, h, s),
+            Handler::Yojimbo(s) => self.yojimbo_step(t, od, h, s),
             Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
             Handler::HellfireFoe(s) => self.hellfire_foe_step(t, od, h, s),
             Handler::HueShift => {
@@ -4699,6 +4727,7 @@ impl Effect {
                 // (× 1/128 alpha) and 8ab570 at (10 − count) · 128 / 10.
                 Final::ReelDim => self.reels_dim(&mut od, h),
                 Final::ReelDraw => self.reels_draw(&mut od, h),
+                Final::Ripple => self.yojimbo_ripple(&mut od),
                 Final::WindowDim => {
                     let Some(api) = h.api.as_deref_mut() else { continue };
                     if !od.paused {

@@ -907,6 +907,9 @@ impl Effect {
             None if let Some(file) = super::shiva_summon::shiva_file(magic) => {
                 relocate::oef2_set(&mut space, file.sounds);
             }
+            None if let Some(file) = super::yojimbo_summon::yojimbo_file(magic) => {
+                relocate::oef2_set(&mut space, file.sounds);
+            }
             None if let Some(file) = super::bahamut_summon::bahamut_file(magic) => {
                 relocate::oef2_set(&mut space, file.sounds);
             }

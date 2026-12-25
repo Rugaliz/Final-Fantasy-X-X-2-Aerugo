@@ -98,6 +98,7 @@ pub mod tros_end;
 pub mod ultima;
 pub mod ultima_fury;
 pub mod vfx;
+mod yojimbo_summon;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
 pub const TEXTURE_VIDEO_MAGIC: u32 = 0x296;
@@ -715,6 +716,22 @@ pub struct BodyCopyDraw {
     pub depth_only: bool,
 }
 
+/// The frame's picture over the whole screen, each point of a grid of 33 × 33 showing another place of it (0xd78 = 711750).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RippleDraw {
+    /// Its render entry's number.
+    pub object: u32,
+    /// Row by row, the first the lowest on the screen.
+    pub points: Vec<[f32; 2]>,
+    /// How light the picture is.
+    pub light: f32,
+}
+
+impl RippleDraw {
+    /// The entry of Yojimbo's.
+    pub const YOJIMBO: u32 = 0x1ae;
+}
+
 /// A model drawn as its surroundings would show in it (0xcf0 = 7117c0, the remaster's fake environment): its own
 /// texture, the frame as it stands and a fixed reflection over each other.
 #[derive(Debug, Clone, PartialEq)]
@@ -917,6 +934,7 @@ pub enum RenderCall {
     /// The frame copied at this point of the effects' draws, for their textures of it (0xec4).
     CopyFrame,
     Environment(Box<EnvironmentDraw>),
+    Ripple(Box<RippleDraw>),
     /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
     Situation(u8),
     /// A body's specular slot set at this point of the effects' draws (its texture still to be found).

@@ -482,6 +482,11 @@ pub enum Job {
     BahamutScene,
     BahamutParts,
     BahamutTrails,
+    /// Yojimbo's ([`super::yojimbo_summon`]): its timelines, its parts, the ground's petals, the aeon fading in.
+    YojimboScene,
+    YojimboParts,
+    YojimboPetals,
+    YojimboFadeIn,
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -517,6 +522,9 @@ pub enum Callback {
     AllHitsPushed,
     /// 0176: the part at the attacker's element 0x34.
     MouthFollow,
+    /// 0430's: the part at the summoner's staff, petals from it (100022e0); there once (10002450).
+    StaffPetals,
+    StaffPlace,
     /// Potion: the part's target's hits land.
     TargetHits,
     /// 0247's 10002be0: the part's target's hits, held (0x3bc with 8).
@@ -1136,6 +1144,13 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::yojimbo_summon::yojimbo_file(self.magic) {
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
+            for (n, &entry) in file.streams.iter().enumerate() {
+                let record = super::relocate::oef2_get(&self.space, file.sounds, 6, entry);
+                api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
+            }
+        }
         if let Some(file) = super::bahamut_summon::bahamut_file(self.magic) {
             for n in 0..2 {
                 let record = super::relocate::oef2_get(&self.space, file.sounds, 6, n);
@@ -1462,6 +1477,10 @@ impl Effect {
                 Job::BahamutScene => e.bahamut_scene(t, h),
                 Job::BahamutParts => e.bahamut_parts(t, h),
                 Job::BahamutTrails => e.bahamut_trails_step(t, h),
+                Job::YojimboScene => e.yojimbo_scene(t, h),
+                Job::YojimboParts => e.yojimbo_parts(t, h),
+                Job::YojimboPetals => e.yojimbo_petals(t, h),
+                Job::YojimboFadeIn => e.yojimbo_fade_in(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {
@@ -1664,6 +1683,8 @@ impl Effect {
             | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink
+            | Callback::StaffPetals
+            | Callback::StaffPlace
             | Callback::Shard(_)
             | Callback::TargetHeight
             | Callback::ShadeFade(_)

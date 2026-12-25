@@ -106,6 +106,7 @@ impl ShapeEntries {
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
+                RenderCall::Ripple(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Environment(d) => ShapeKey::Program { object: d.model, ref_index: 0 },
                 RenderCall::BodyCopy(d) => ShapeKey::BodyCopy { body: d.body, thing: d.thing },
                 RenderCall::Destroy { object, ref_index } => {
@@ -195,6 +196,10 @@ impl ShapeEntries {
             }
             RenderCall::CopyFrame => {
                 vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Copy));
+                return;
+            }
+            RenderCall::Ripple(d) => {
+                vfx.push(crate::ppp::vfx::ripple(d));
                 return;
             }
             RenderCall::Environment(d) => {

@@ -725,7 +725,9 @@ impl OverdriveState {
 
     /// The camera rig the summonings' second timelines drive.
     pub(super) fn summon_rig(&mut self) -> Option<&mut CameraRig> {
-        self.shiva.as_mut().map(|s| &mut s.rig).or(self.bahamut.as_mut().map(|s| &mut s.rig))
+        let shiva = self.shiva.as_mut().map(|s| &mut s.rig);
+        let bahamut = self.bahamut.as_mut().map(|s| &mut s.rig);
+        shiva.or(bahamut).or(self.yojimbo.as_mut().map(|s| &mut s.rig))
     }
 }
 

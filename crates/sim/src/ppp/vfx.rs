@@ -2181,6 +2181,36 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
     }
 }
 
+/// The picture over the whole screen (715a40 makes its entry, 71ce20 fills it), with the frame's distortions, showing
+/// their copy of the frame. (The other distortions count the places up the screen as this grid does, and their shader turns
+/// them over for the copy; the screen filter's does not: the picture stands on its head.)
+pub fn ripple(d: &super::RippleDraw) -> Mesh {
+    const SIDE: usize = 33;
+    let mut seg = Segment::default();
+    for (n, uv) in d.points.iter().enumerate() {
+        let at = |k: usize| k as f32 * 2.0 * 0.03125 - 1.0;
+        seg.positions.push([at(n % SIDE), at(n / SIDE), 0.0]);
+        seg.normals.push([0.0; 3]);
+        seg.colours.push([d.light, d.light, d.light, 1.0]);
+        seg.uvs.push(*uv);
+        if n % SIDE + 1 < SIDE && n / SIDE + 1 < SIDE {
+            let n = n as u16;
+            let up = n + SIDE as u16;
+            seg.indices.extend([n, n + 1, up, n + 1, up + 1, up]);
+        }
+    }
+    Mesh {
+        ref_index: 0,
+        object: d.object,
+        properties: aerugo_formats::vfx_shader::SCREEN_FILTER,
+        depth: Depth::At(0.0),
+        flash: None,
+        segments: vec![seg],
+        distortion: Some(Distortion { mode: Some(0), last: true }),
+        ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+    }
+}
+
 /// The page of the reflection of the remaster's fake environment.
 const REFLECTION: u32 = 15040;
 
