@@ -765,7 +765,7 @@ impl BodiesSnapshot {
     pub fn of_battle(event: &Event, battle: &aerugo_sim::battle::Battle) -> BodiesSnapshot {
         use aerugo_sim::battle::records::FULL_SLOTS;
         let st = &event.state;
-        let mut actors = Vec::new();
+        let (mut actors, mut hidden) = (Vec::new(), Vec::new());
         for (slot, body) in battle.bodies.slots.iter().enumerate() {
             let Some(body) = body else { continue };
             let ch = &body.chr;
@@ -821,8 +821,11 @@ impl BodiesSnapshot {
                 surface: body.surface.clone(),
                 path,
             });
+            if body.by_effects {
+                hidden.extend(actors.pop());
+            }
         }
-        BodiesSnapshot { actors, hidden: Vec::new() }
+        BodiesSnapshot { actors, hidden }
     }
 
     /// The bodies handed over the step before (`before`) and not shown in this one that are still in use with the

@@ -259,6 +259,7 @@ pub fn mesh(d: &WaveDraw, s: &Scene) -> Mesh {
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: vec![seg],
         dim,
         z_correction: None,

@@ -1599,8 +1599,18 @@ impl FieldRenderer {
                         });
                         let CopyOps(lists) = copy_ops.entry(at).or_default();
                         let passes = (!first.starts_with("post")).then_some((usize::from(late), first));
-                        let passes =
-                            passes.into_iter().chain(post.then(|| (2, "postTransparent".to_owned())));
+                        let passes: Vec<_> = if copy.depth_only {
+                            let has = self
+                                .programs
+                                .cluster(model.game, &material.effect)
+                                .is_some_and(|c| self.programs.has_pass(vfs, &c, "ZPrePass", 3, 0));
+                            has.then(|| (0, "ZPrePass".to_owned())).into_iter().collect()
+                        } else {
+                            passes
+                                .into_iter()
+                                .chain(post.then(|| (2, "postTransparent".to_owned())))
+                                .collect()
+                        };
                         for (list, pass) in passes {
                             let drawn = segment_draws(
                                 vfs,
@@ -1657,6 +1667,15 @@ impl FieldRenderer {
                                     }
                                     "Specular_SpecialVector2" => Some(Value::Floats(given.vector2.to_vec())),
                                     "Specular_SpecialFloat1" => Some(Value::Floats(vec![given.float1])),
+                                    "ffxLvMatrix" => {
+                                        given.lit.map(|l| Value::Matrix(Mat4::from_cols_array(&l.directions)))
+                                    }
+                                    "ffxLcMatrix" => {
+                                        given.lit.map(|l| Value::Matrix(Mat4::from_cols_array(&l.colours)))
+                                    }
+                                    "MaterialColour" => {
+                                        given.lit.map(|l| Value::Floats(vec![1.0, 1.0, 1.0, l.alpha]))
+                                    }
                                     _ => None,
                                 })
                                 .flatten()

@@ -181,6 +181,7 @@ fn specular_slot(
             matrix,
             vector1,
             vector2: [w as f32, h as f32, special, model_size],
+            lit: None,
         },
     })));
     Some(next)

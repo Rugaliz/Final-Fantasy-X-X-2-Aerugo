@@ -78,6 +78,7 @@ pub mod relocate;
 pub mod scan;
 pub mod sdk;
 mod shell_end;
+mod shiva_summon;
 pub mod sigh;
 pub mod sins_pull;
 pub mod spare_change;
@@ -673,12 +674,30 @@ pub struct SpecularParameters {
     pub matrix: crate::chr::elements::Mat,
     pub vector1: Option<[f32; 4]>,
     pub vector2: [f32; 4],
+    /// What mode 5 sets on the body's materials besides.
+    pub lit: Option<SpecularLit>,
+}
+
+/// The lights of a specular slot of mode 5 (0xe40: ffxLvMatrix, ffxLcMatrix) and the alpha its body's MaterialColour
+/// has then (63b810).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpecularLit {
+    pub directions: crate::chr::elements::Mat,
+    pub colours: crate::chr::elements::Mat,
+    pub alpha: f32,
 }
 
 impl SpecularParameters {
     /// Modes 3 to 5's (6c5ec0): no offset and a first float of 1.
     pub fn still(matrix: crate::chr::elements::Mat, vector1: [f32; 4], vector2: [f32; 4]) -> Self {
-        SpecularParameters { uv_offset: [0.0; 2], float1: 1.0, matrix, vector1: Some(vector1), vector2 }
+        SpecularParameters {
+            uv_offset: [0.0; 2],
+            float1: 1.0,
+            matrix,
+            vector1: Some(vector1),
+            vector2,
+            lit: None,
+        }
     }
 }
 
@@ -691,6 +710,24 @@ pub struct BodyCopyDraw {
     pub thing: u32,
     pub matrix: crate::chr::elements::Mat,
     pub alpha: f32,
+    /// Only its depth is drawn (0xea8).
+    pub depth_only: bool,
+}
+
+/// A model drawn as its surroundings would show in it (0xcf0 = 7117c0, the remaster's fake environment): its own
+/// texture, the frame as it stands and a fixed reflection over each other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvironmentDraw {
+    /// The OEF2 model; its matrix (the view · its world).
+    pub model: u32,
+    pub matrix: crate::chr::elements::Mat,
+    /// Where each corner of its triangles lies in the frame's picture.
+    pub picture: std::sync::Arc<[[f32; 2]]>,
+    /// The strength of its own texture and of the reflection (of 0x80 and of 0x100).
+    pub own: f32,
+    pub reflection: f32,
+    /// How its normals are turned for the reflection.
+    pub turn: crate::chr::elements::Mat,
 }
 
 /// A body drawn lit by an effect's point lights (ET opcode 0x89 → 642750 → graphicPS2LightingSetupEffect 6e5c90:
@@ -874,6 +911,11 @@ pub enum RenderCall {
     },
     /// op_zbuf_clear's draw: the depth cleared to this value at this point of the effects' draws.
     DepthClear(f32),
+    /// Everything drawn so far, sorted or not, comes before what follows (0xe90).
+    Sync,
+    /// The frame copied at this point of the effects' draws, for their textures of it (0xec4).
+    CopyFrame,
+    Environment(Box<EnvironmentDraw>),
     /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
     Situation(u8),
     /// A body's specular slot set at this point of the effects' draws (its texture still to be found).

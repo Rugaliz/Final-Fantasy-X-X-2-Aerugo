@@ -48,6 +48,8 @@ fn floats<const N: usize>(v: &[[f32; N]]) -> Vec<u8> {
 pub struct EffectOps {
     /// The effects, in order.
     pub effects: Vec<GameOp>,
+    /// Where among them the frame is copied for those after to show.
+    pub frame_copies: Vec<usize>,
     /// The distortions, drawn after them, and which frame they show (none asked this frame).
     pub distortions: Vec<GameOp>,
     pub frame_shown: Option<u8>,
@@ -315,9 +317,10 @@ impl VfxRenderer {
             (p, inverse)
         };
         // The distortions of the frame's end show in the order drawn; the others are sorted.
-        let keys: Vec<(bool, Option<f32>)> = meshes
+        let keys: Vec<_> = meshes
             .iter()
-            .map(|mesh| {
+            .zip(aerugo_sim::ppp::vfx::frame_parts(meshes))
+            .map(|(mesh, part)| {
                 let depth = match (mesh.depth, &mesh.z_correction) {
                     _ if mesh.distortion.is_some_and(|d| d.last) => None,
                     (Depth::Unsorted, _) => None,
@@ -336,12 +339,18 @@ impl VfxRenderer {
                         Some(aerugo_sim::ppp::vfx::quad_depth(&screen, &quad.drawn))
                     }
                 };
-                (mesh.finals, depth)
+                (part, depth)
             })
             .collect();
         out.frame_shown = meshes.iter().filter_map(|m| m.distortion?.mode).next_back();
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
+            if let Some(event) = mesh.frame_event {
+                if event == aerugo_sim::ppp::vfx::FrameEvent::Copy {
+                    out.frame_copies.push(out.effects.len());
+                }
+                continue;
+            }
             // A specular slot's event or a body's copy: its body's draws (made with the characters' draws).
             if let Some(body) = mesh
                 .specular

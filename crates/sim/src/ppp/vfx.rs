@@ -146,6 +146,8 @@ pub struct BodyCopy {
     pub body: usize,
     /// The alpha of its MaterialColour (1, 1, 1, alpha: 63b810).
     pub alpha: f32,
+    /// Only its depth (0xea8 = 644cf0: kind 6, its meshes in pass ZPrePass).
+    pub depth_only: bool,
 }
 
 impl BodyCopy {
@@ -156,6 +158,7 @@ impl BodyCopy {
             flash: None,
             body_copy: Some(self),
             situation: None,
+            frame_event: None,
             world,
             motion: Motion::World,
             ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
@@ -205,6 +208,7 @@ impl Flash {
             lights: None,
             ps2_light: None,
             situation: None,
+            frame_event: None,
             segments: Vec::new(),
             dim: false,
             z_correction: None,
@@ -261,6 +265,20 @@ pub fn ps2_light(d: crate::ppp::Ps2LightDraw) -> Mesh {
     Mesh { ps2_light: Some(Box::new(d)), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
 }
 
+/// What an effect has done to the frame at a place among the effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameEvent {
+    /// Everything drawn so far, sorted or not, comes before everything after (graphicVFXSyncPath 654cc0).
+    Sync,
+    /// The frame as it stands is copied: the frame the effects' textures show from here on (VFX draw event 1, 6568a0).
+    Copy,
+}
+
+/// A frame event at this place among the frame's unsorted effects.
+pub fn frame_event(event: FrameEvent) -> Mesh {
+    Mesh { frame_event: Some(event), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
+}
+
 /// The bodies of draw situation `n` at this place among the frame's unsorted effects (6564a0).
 pub fn situation(n: u8) -> Mesh {
     Mesh { situation: Some(n), flash: None, ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false) }
@@ -306,6 +324,7 @@ pub fn depth_clear(depth: f32) -> Mesh {
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: vec![segment],
         dim: false,
         z_correction: None,
@@ -352,6 +371,8 @@ pub struct Mesh {
     pub ps2_light: Option<Box<crate::ppp::Ps2LightDraw>>,
     /// Not a mesh: the bodies of this draw situation drawn here (VFX draw event 0).
     pub situation: Option<u8>,
+    /// Not a mesh: something done to the frame here.
+    pub frame_event: Option<FrameEvent>,
     /// The life of the thing drawn (no two lives share a number; 0: not numbered yet).
     pub life: u64,
     pub motion: Motion,
@@ -409,12 +430,28 @@ pub fn sort_mode(magic: Option<u32>, map_id: u32) -> SortMode {
     }
 }
 
-/// The order a frame's effects are drawn in: each is (by the frame's end callbacks, its depth when sorted).
-/// Both parts of the frame show their unsorted effects first, as drawn, then the sorted ones.
-pub fn draw_order(effects: &[(bool, Option<f32>)], mode: SortMode) -> Vec<usize> {
+/// The part of the frame each effect belongs to: those of the frame's end after the others, both split where an effect
+/// asked for it ([`FrameEvent::Sync`]).
+pub fn frame_parts(meshes: &[Mesh]) -> Vec<FramePart> {
+    let mut syncs = [0; 2];
+    let part = |m: &Mesh| {
+        let n = &mut syncs[usize::from(m.finals)];
+        *n += u32::from(m.frame_event == Some(FrameEvent::Sync));
+        (m.finals, *n)
+    };
+    meshes.iter().map(part).collect()
+}
+
+/// A part of the frame's effects, in the order they are drawn: whether by the frame's end callbacks, which of those.
+pub type FramePart = (bool, u32);
+
+/// The order a frame's effects are drawn in: each is (its part, its depth when sorted).
+/// Every part of the frame shows its unsorted effects first, as drawn, then the sorted ones.
+pub fn draw_order(effects: &[(FramePart, Option<f32>)], mode: SortMode) -> Vec<usize> {
     let mut order = Vec::with_capacity(effects.len());
-    for finals in [false, true] {
-        let part = || (0..effects.len()).filter(|&i| effects[i].0 == finals);
+    let parts: std::collections::BTreeSet<FramePart> = effects.iter().map(|e| e.0).collect();
+    for this in parts {
+        let part = || (0..effects.len()).filter(|&i| effects[i].0 == this);
         order.extend(part().filter(|&i| effects[i].1.is_none()));
         let mut sorted: Vec<usize> = part().filter(|&i| effects[i].1.is_some()).collect();
         let depth = |i: usize| effects[i].1.unwrap_or(-1.0);
@@ -1118,6 +1155,7 @@ pub fn model(m: &Space, d: &ModelDraw, s: &Scene) -> Vec<Mesh> {
         lights,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: Vec::new(),
         dim,
         z_correction: None,
@@ -1498,6 +1536,7 @@ pub fn shape(m: &Space, d: &ShapeInput, entry: &ShapeEntry, s: &Scene) -> Vec<Me
             lights: None,
             ps2_light: None,
             situation: None,
+            frame_event: None,
             dim,
             z_correction,
             camera_fadeout: None,
@@ -1647,6 +1686,7 @@ pub fn shape_field(
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: vec![seg],
         dim,
         z_correction: z_correction_for(work_used, s),
@@ -1688,6 +1728,7 @@ pub fn threads(d: &ThreadsDraw, entry: &ThreadsEntry, s: &Scene) -> Option<Mesh>
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments,
         dim: false,
         z_correction: None,
@@ -2129,6 +2170,7 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: vec![seg],
         dim: false,
         z_correction: None,
@@ -2137,6 +2179,93 @@ fn distortion_mesh(key: (u32, u32), seg: Segment, distortion: Distortion, depth:
         life: 0,
         motion: Motion::Vertices,
     }
+}
+
+/// The page of the reflection of the remaster's fake environment.
+const REFLECTION: u32 = 15040;
+
+/// The three layers of a fake environment (715af0 makes their entries, 71cf90 fills them): the model's own texture and
+/// the reflection added, the frame's picture as it is between them. None is made while a texture is not loaded.
+pub fn environment(
+    m: &Space,
+    d: &super::EnvironmentDraw,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Vec<Mesh> {
+    use aerugo_formats::vfx_shader::{ALPHA_ADDITIVE, ALPHA_NO_BLENDING, ENABLE_TEXTURE};
+    let vertices = d.model.wrapping_add(m.u32(d.model + 8));
+    let normals = d.model.wrapping_add(m.u32(d.model + 0xc));
+    let shorts = |at: u32| [0, 2, 4].map(|o| f32::from(m.u16(at + o) as i16));
+    let mut world = mul(&s.inverse_view, &d.matrix);
+    (world[3], world[7], world[11], world[15]) = (0.0, 0.0, 0.0, 1.0);
+    let mut layers = Vec::new();
+    for layer in 0..3u32 {
+        let mut segments = Vec::new();
+        let mut picture = d.picture.iter();
+        let mut left = i32::from(m.u16(d.model + 0x10) as i16);
+        let mut packet = d.model.wrapping_add(m.u32(d.model + 4));
+        while left > 0 {
+            let count = m.u16(packet + 2) as i16;
+            if m.u8(packet + 1) != 3 || count <= 0 {
+                log::error!("GAP: a fake environment's packet of kind {}", m.u8(packet + 1));
+                return Vec::new();
+            }
+            let texture = match layer {
+                0 => Texture::from_words(m.u32(packet + 8), m.u32(packet + 0xc)),
+                1 => Texture { page: 0x1a00, format: 0, width: 0, height: 0 },
+                _ => Texture { page: REFLECTION, format: 0x13, width: 0x80, height: 0x80 },
+            };
+            let file = match layer {
+                1 => None,
+                _ => {
+                    let Some(file) = lookup.file_of(texture, s.map_part) else { return Vec::new() };
+                    Some(file)
+                }
+            };
+            let mut seg =
+                Segment { texture: Some(texture), file, wraps: segments.is_empty(), ..Segment::default() };
+            for corner in 0..count as u32 * 3 {
+                let record = packet + 0x10 + corner / 3 * 0x28;
+                let j = corner % 3;
+                let [x, y, z] = shorts(vertices + 6 * u32::from(m.u16(record + 0xc + 2 * j)));
+                let y = (f64::from(y) / 1.777_777_791_023_254_4 - 350.0) as f32;
+                let (uv, alpha) = match layer {
+                    0 => {
+                        let uv =
+                            [0, 2].map(|o| f32::from(m.u16(record + 0x14 + 4 * j + o)) * 0.000_244_140_62);
+                        (uv, f32::from(m.u8(record + 4 * j + 3)) * d.own * 0.007_812_5)
+                    }
+                    1 => (picture.next().copied().unwrap_or_default(), 128.0),
+                    _ => {
+                        let n = shorts(normals + 6 * u32::from(m.u16(record + 0x20 + 2 * j)))
+                            .map(|v| v * 0.000_244_140_62);
+                        let n = apply4(&d.turn, [n[0], n[1], n[2], 1.0]);
+                        ([(n[0] + 1.0) * 0.5, (n[1] + 1.0) * 0.5], d.reflection)
+                    }
+                };
+                let c = [0, 1, 2].map(|o| f32::from(m.u8(record + 4 * j + o)) * 0.003_906_25);
+                seg.positions.push([x, y, z]);
+                seg.uvs.push(uv);
+                seg.colours.push([c[0], c[1], c[2], alpha * 0.003_906_25]);
+                seg.indices.push(corner as u16);
+            }
+            seg.normals = vec![[0.0; 3]; seg.positions.len()];
+            segments.push(seg);
+            left -= i32::from(count);
+            packet = packet.wrapping_add(0x10 + count as u32 * 0x28);
+        }
+        layers.push(Mesh {
+            ref_index: layer,
+            object: d.model,
+            properties: ENABLE_TEXTURE | if layer == 1 { ALPHA_NO_BLENDING } else { ALPHA_ADDITIVE },
+            world,
+            depth: Depth::At(0.0),
+            flash: None,
+            segments,
+            ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+        });
+    }
+    layers
 }
 
 /// A broken body's pieces: places in the world, the body's texture in greys.
@@ -2156,6 +2285,7 @@ pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
         lights: None,
         ps2_light: None,
         situation: None,
+        frame_event: None,
         segments: vec![Segment {
             positions: d.positions.clone(),
             normals: vec![[0.0; 3]; n],
@@ -2365,11 +2495,11 @@ mod tests {
     fn effects_order() {
         // Three sorted draws (two in one step of depth), one unsorted, and one of the frame's end.
         let effects = [
-            (false, Some(2000.0)),
-            (false, None),
-            (true, Some(0.0)),
-            (false, Some(100.0)),
-            (false, Some(2000.5)),
+            ((false, 0), Some(2000.0)),
+            ((false, 0), None),
+            ((true, 0), Some(0.0)),
+            ((false, 0), Some(100.0)),
+            ((false, 0), Some(2000.5)),
         ];
         assert_eq!(draw_order(&effects, SortMode::Steps), [1, 3, 0, 4, 2]);
         assert_eq!(draw_order(&effects, SortMode::AsDrawn), [1, 0, 3, 4, 2]);
@@ -2378,12 +2508,21 @@ mod tests {
         assert_eq!(sort_mode(Some(0x203), 0x482), SortMode::Exact);
         assert_eq!(sort_mode(Some(0xe), 0x482), SortMode::Steps);
         // Long enough for the quicksort's partitions, with repeats.
-        let many: Vec<(bool, Option<f32>)> = (0..40).map(|i| (false, Some(((i * 7) % 13) as f32))).collect();
+        let many: Vec<(FramePart, Option<f32>)> =
+            (0..40).map(|i| ((false, 0), Some(((i * 7) % 13) as f32))).collect();
         let order = draw_order(&many, SortMode::Exact);
         assert!(order.windows(2).all(|w| many[w[0]].1 <= many[w[1]].1));
         let mut all = order.clone();
         all.sort();
         assert_eq!(all, (0..40).collect::<Vec<_>>());
+        // What comes after a split is drawn after everything before it, however far.
+        let mut meshes =
+            vec![depth_clear(0.0), frame_event(FrameEvent::Sync), depth_clear(0.0), depth_clear(0.0)];
+        meshes[0].depth = Depth::At(9000.0);
+        meshes[3].depth = Depth::At(1.0);
+        let depths = [Some(9000.0), None, None, Some(1.0)];
+        let keys: Vec<_> = frame_parts(&meshes).into_iter().zip(depths).collect();
+        assert_eq!(draw_order(&keys, SortMode::Steps), [0, 1, 2, 3]);
     }
 
     /// The textures given to untextured packets (magics 0x18d and 0x207), and the alpha scale of 0x203's fifth

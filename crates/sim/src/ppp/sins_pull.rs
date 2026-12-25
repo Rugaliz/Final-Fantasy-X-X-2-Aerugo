@@ -237,6 +237,7 @@ impl Effect {
     pub(super) fn sins_pull_zoom(&mut self, t: &mut Toolkit, h: &mut Host) -> TaskEnd {
         let Some(od) = t.overdrive.as_mut() else { return TaskEnd::Free };
         let camera = od.hellfire.as_ref().map(|s| s.rig.point());
+        let camera = camera.or(od.shiva.as_ref().map(|s| s.rig.point()));
         let Some(z) = od.zoom.as_mut() else { return TaskEnd::Free };
         if z.delay > 0 {
             z.delay -= 1;

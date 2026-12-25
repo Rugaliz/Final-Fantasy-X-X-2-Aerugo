@@ -76,6 +76,8 @@ pub struct Body {
     pub anim_timer: Option<u8>,
     /// op_chara_hsv_make (0x574): its meshes draw with HSVPass, and the hsv_scale the effect last set (0x570).
     pub hsv_pass: bool,
+    /// Hidden from the scene's own draw this frame (0xe68 = 63c390 with 0): only what the effects ask for shows it.
+    pub by_effects: bool,
     pub hsv_scale: Option<[f32; 4]>,
     /// Its materials' vertex colours as an effect last set them (0xcc8); none: the model's own.
     pub vertex_colours: Option<crate::ppp::party_skills::VertexColours>,
@@ -510,6 +512,7 @@ pub fn register_weapon(
             face_sprites: None,
             face_known: false,
             hsv_pass: false,
+            by_effects: false,
             hsv_scale: None,
             vertex_colours: None,
         });
@@ -815,6 +818,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         face_sprites: None,
         face_known: false,
         hsv_pass: false,
+        by_effects: false,
         hsv_scale: None,
         vertex_colours: None,
     }));
@@ -866,6 +870,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             face_sprites: None,
             face_known: false,
             hsv_pass: false,
+            by_effects: false,
             hsv_scale: None,
             vertex_colours: None,
         });
@@ -1195,6 +1200,46 @@ pub fn own_body_motion(b: &mut Battle, at: usize, number: i32) -> i32 {
         body.player.set_motion(&mut body.chr, groups, body.model, &body.data.relations, id);
     }
     body.player.sequence_length(&body.chr)
+}
+
+/// chr_motion_update (835bb0) of the bodies no record holds, which keep the character engine's own motion mode: each
+/// turns towards its heading, then, with no motion an effect set, stands, walks or runs by its speed.
+pub fn effect_body_motions(b: &mut Battle) {
+    use crate::chr::{FLAGS, MOTION_WAIT, MOVE_MODE, RUN_AT, SPEED};
+    let groups = &b.bodies.groups;
+    for body in b.bodies.slots.iter_mut().skip(r::SLOTS).flatten() {
+        let ch = &mut body.chr;
+        let shown = ch.u8(0x180) & 0x13 == 0 || ch.u8(0x181) != 0;
+        if ch.u8(2) == 0 || !shown || ch.u32(FLAGS) & 0x40 != 0 || ch.u8(MOVE_MODE) != 0 {
+            continue;
+        }
+        crate::chr::turn_to_heading(ch);
+        let speed = ch.f32(SPEED);
+        let plays = ch.motion_plays();
+        ch.set_flag(27, !plays && speed != 0.0);
+        if plays {
+            continue;
+        }
+        let slot = if speed == 0.0 {
+            0
+        } else if speed <= ch.f32(RUN_AT) {
+            1
+        } else {
+            2
+        };
+        let value = ch.motion_slot(slot);
+        let id = if value & 0xffff < 0x1000 {
+            motion_id(&body.data, 0, (value & 0xffff) as i32)
+        } else {
+            Some(value as i32)
+        };
+        if let Some(id) = id {
+            body.player.set_motion(ch, groups, body.model, &body.data.relations, id);
+        }
+        ch.set_u8(MOTION_WAIT, 0);
+        ch.set_flag(26, speed == 0.0 || ch.u32(FLAGS) & 0x400_0000 != 0);
+        ch.set_i16(crate::chr::NEXT_PLAYS, 0);
+    }
 }
 
 /// atel_btl_play_motion (7007): the record plays its motion `number` (bit 15: without a blend) unless its
@@ -1862,6 +1907,7 @@ mod texture_animation_tests {
             face_sprites: None,
             face_known: true,
             hsv_pass: false,
+            by_effects: false,
             hsv_scale: None,
             vertex_colours: None,
         }

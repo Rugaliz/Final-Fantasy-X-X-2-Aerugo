@@ -365,17 +365,17 @@ fn scaled(mut m: Mat, k: f32) -> Mat {
     m
 }
 
-fn fade(from: [u8; 4], to: [u8; 4], delay: i32, frames: i32, hold: i32) -> Fade {
+pub(super) fn fade(from: [u8; 4], to: [u8; 4], delay: i32, frames: i32, hold: i32) -> Fade {
     Fade { from, to, delay, left: frames, frames, hold, blend: 0x48 }
 }
 
-fn add_fade(t: &mut Toolkit, od: &mut OverdriveState, f: Fade) {
+pub(super) fn add_fade(t: &mut Toolkit, od: &mut OverdriveState, f: Fade) {
     od.fades.push(f);
     t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
 }
 
 /// A ramp of the motion blur (to `frame`'s tasks: also from a part's callback).
-fn add_blur(frame: &mut Frame<Job, Callback>, od: &mut OverdriveState, ramp: [i32; 4]) {
+pub(super) fn add_blur(frame: &mut Frame<Job, Callback>, od: &mut OverdriveState, ramp: [i32; 4]) {
     let [from, to, delay, frames] = ramp;
     od.blurs.push(BlurRamp { from, to, delay, left: frames, frames, flags: 0 });
     frame.tasks.add(1, Job::Blur(od.blurs.len() - 1));

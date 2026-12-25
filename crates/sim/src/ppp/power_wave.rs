@@ -725,6 +725,7 @@ pub fn glow_run(c: &mut Ctx, n: u32) {
                     matrix,
                     vector1: Some(colour),
                     vector2: [w as f32, h as f32, 1.0, 0.0],
+                    lit: None,
                 },
             })));
         }

@@ -3622,10 +3622,11 @@ fn battle_bodies_step(
     if battle.effect_pause {
         return;
     }
+    crate::battle::bodies::effect_body_motions(battle);
     let mut chrs: Vec<Option<crate::chr::Chr>> =
         battle.bodies.slots.iter().map(|s| s.as_ref().map(|body| body.chr.clone())).collect();
     let eligible = |ch: &crate::chr::Chr| ch.u8(2) != 0 && (ch.u8(0x180) == 0 || ch.u8(0x181) != 0);
-    for ch in chrs.iter_mut().flatten() {
+    for (slot, ch) in chrs.iter_mut().enumerate().filter_map(|(s, ch)| Some((s, ch.as_mut()?))) {
         if ch.u8(2) == 0 {
             continue;
         }
@@ -3635,11 +3636,12 @@ fn battle_bodies_step(
             continue;
         }
         // The motion pick (+0x194 bit 0x40 clear: +0x186 0 chr_motion_update 835bb0, 2 the water one 835d30) never
-        // runs for a battle body: 796f70 sets +0x186 from the record's +0x20 right after Ch_Allocate (in
+        // runs for a record's body (an effect's own: bodies::effect_body_motions): 796f70 sets +0x186 from the record's +0x20 right after Ch_Allocate (in
         // MsBtlChrRegist), and MsSetRamChrData 79c110 (its one writer) makes that 1, or 3 for slots under 0x12 in
         // special battles; 82b3a0's other callers are native 5013 (no battle script calls it) and debug tools
         // (re/spec/battle-bodies.md).
-        if ch.u32(FLAGS) & 0x40 == 0 && matches!(ch.u8(0x186), 0 | 2) {
+        if slot < crate::battle::records::SLOTS && ch.u32(FLAGS) & 0x40 == 0 && matches!(ch.u8(0x186), 0 | 2)
+        {
             log::error!(
                 "battle: a body with engine motion type {} (only 1 or 3 are set: 79c110)",
                 ch.u8(0x186)
@@ -6486,6 +6488,7 @@ impl FieldState {
                 lights: None,
                 ps2_light: None,
                 situation: None,
+                frame_event: None,
                 segments: vec![seg.clone()],
                 dim: false,
                 z_correction: None,

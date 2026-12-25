@@ -846,6 +846,11 @@ impl EffectApi for BattleEngine<'_> {
             crate::battle::bodies::set_calc_norm(&mut body.chr, i32::from(on));
         }
     }
+    fn drawn_by_effects(&mut self, handle: u32) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.by_effects = true;
+        }
+    }
     fn hide_effect(&mut self, handle: u32, hide: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_EFFECT);
@@ -1058,6 +1063,9 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn effect_body(&mut self, model: u16) -> u32 {
         let data = self.st.battle_model_data(model);
+        // (Every file asks for the model's motions with it: 0x6c(model, 1).)
+        self.st.read_motion_file((0, 1, model));
+        self.b.bodies.groups = self.st.motion_groups.clone();
         let slot = crate::battle::bodies::allocate_effect_body(self.b, model, data);
         log::trace!(
             "battle effect: body {slot:#x} of model {model:#x} (its ET status entry, op_et_monster_init, is not made)"
@@ -1813,6 +1821,9 @@ pub fn frame_draw(g: &mut FieldState) {
 /// The program calls the battle made (the starts and stops), then op_effect_run_after(`phase`): every record's
 /// program at state 4 or 5 runs (or draws).
 pub fn programs(e: &mut BattleEngine, phase: Phase) {
+    if matches!(phase, Phase::Draw) {
+        e.b.bodies.slots.iter_mut().flatten().for_each(|body| body.by_effects = false);
+    }
     // The ET base table's run / draw (800610 / 800670): instance 0 first, after the ET calls the battle made.
     crate::field::effects::et_boot(e.st);
     et_calls(e);

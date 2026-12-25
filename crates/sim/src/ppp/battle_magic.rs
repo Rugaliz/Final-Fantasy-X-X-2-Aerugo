@@ -473,6 +473,11 @@ pub enum Job {
     /// Ifrit's summoning: its timelines, bodies and camera; its parts ([`super::ifrit_summon`]).
     SummonScene,
     SummonParts,
+    /// Shiva's ([`super::shiva_summon`]): its timelines, its parts, the sheen, the fragments.
+    ShivaScene,
+    ShivaParts,
+    ShivaSheen,
+    ShivaFragments,
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -1120,6 +1125,13 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::shiva_summon::shiva_file(self.magic) {
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
+            for (n, &entry) in file.streams.iter().enumerate() {
+                let record = super::relocate::oef2_get(&self.space, file.sounds, 6, entry);
+                api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
+            }
+        }
         if let Some(file) = super::hellfire::sounds(self.magic) {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
         }
@@ -1140,6 +1152,7 @@ impl Effect {
 
     /// The overlay's stop entry (MsEffectFree).
     pub(super) fn toolkit_stop(&mut self, t: &mut Toolkit, h: &mut Host) {
+        self.shiva_stop(t, h);
         let Some(api) = h.api.as_deref_mut() else { return };
         api.set_colour_mul(t.kept.colour_mul);
         api.set_colour_add(t.kept.colour_add);
@@ -1432,6 +1445,10 @@ impl Effect {
                 Job::Hellfire(j) => e.hellfire_job(t, h, j),
                 Job::SummonScene => e.summon_scene(t, h),
                 Job::SummonParts => e.summon_parts(t, h),
+                Job::ShivaScene => e.shiva_scene(t, h),
+                Job::ShivaParts => e.shiva_parts(t, h),
+                Job::ShivaSheen => e.shiva_sheen(t, h),
+                Job::ShivaFragments => e.shiva_fragments(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {

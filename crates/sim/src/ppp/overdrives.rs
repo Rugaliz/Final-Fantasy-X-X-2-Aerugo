@@ -93,6 +93,9 @@ pub enum Overdrive {
     /// 0304 and 0568, Ifrit's summoning ([`super::ifrit_summon`]).
     IfritSummon,
     IfritFoeSummon,
+    /// 0162 and 0586, Shiva's ([`super::shiva_summon`]).
+    ShivaSummon,
+    ShivaFoeSummon,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0563 and 0612, that of Belgemine's Ifrit.
@@ -269,6 +272,7 @@ pub enum Handler {
     HellfireFoe(super::hellfire::FoeStep),
     /// Ifrit's summoning's.
     Summon(super::ifrit_summon::SummonStep),
+    Shiva(super::shiva_summon::ShivaStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -301,6 +305,12 @@ impl Overdrive {
         }
         if self == Overdrive::IfritFoeSummon {
             return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
+        }
+        if self == Overdrive::ShivaSummon {
+            return super::shiva_summon::ShivaStep::of(addr).map(Shiva);
+        }
+        if self == Overdrive::ShivaFoeSummon {
+            return super::shiva_summon::ShivaStep::of_foe(addr).map(Shiva);
         }
         if self == Overdrive::Hellfire {
             return super::hellfire::HellfireStep::of(addr).map(Hellfire);
@@ -1388,6 +1398,14 @@ pub fn layout(
             Overdrive::IfritFoeSummon,
             Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
         ),
+        162 => plain(
+            Overdrive::ShivaSummon,
+            Layout { oef2: 0x1004_e330, table: 0x1000_d658, work: 0x1010_a380, work_size: 0x4_0000 },
+        ),
+        586 => plain(
+            Overdrive::ShivaFoeSummon,
+            Layout { oef2: 0x1003_56c0, table: 0x1000_c458, work: 0x100f_16e0, work_size: 0x4_0000 },
+        ),
         307 => plain(
             Overdrive::Hellfire,
             Layout { oef2: 0x100c_bba0, table: 0x1001_0148, work: 0x101a_2d20, work_size: 0x4_0000 },
@@ -1890,6 +1908,7 @@ pub struct OverdriveState {
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
+    pub shiva: Option<Box<super::shiva_summon::ShivaSummon>>,
     /// 0307.
     pub hellfire: Option<Box<super::hellfire::Hellfire>>,
     /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
@@ -2379,6 +2398,7 @@ impl OverdriveState {
             stone_breath: None,
             meteor: None,
             summon: None,
+            shiva: None,
             hellfire: None,
             zoom: None,
         }
@@ -2560,6 +2580,7 @@ impl Effect {
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
             Overdrive::IfritSummon | Overdrive::IfritFoeSummon => Some(Effect::ifrit_summon_set_up as _),
+            Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon => Some(Effect::shiva_set_up as _),
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
@@ -2875,6 +2896,8 @@ impl Effect {
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon
             | Overdrive::IfritFoeSummon
+            | Overdrive::ShivaSummon
+            | Overdrive::ShivaFoeSummon
             | Overdrive::Hellfire
             | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
@@ -3594,6 +3617,8 @@ impl Effect {
                 };
                 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) {
                     Effect::summon_motions(od, word(self, 1), motions);
+                } else if od.shiva.is_some() {
+                    od.shiva_motions(word(self, 1), motions);
                 } else {
                     od.motions = motions;
                 }
@@ -3602,6 +3627,9 @@ impl Effect {
             // 23–31: the camera's (the files with the toolkit's camera rig).
             23..=31 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) => {
                 return self.summon_camera(od, op, pc);
+            }
+            23..=31 if od.shiva.is_some() => {
+                return od.shiva.as_mut().and_then(|s| self.rig_opcode(&mut s.rig, op, pc));
             }
             23..=31 if matches!(od.layout.kind, Overdrive::Hellfire | Overdrive::HellfireFoe) => {
                 return self.hellfire_camera(od, op, pc);
@@ -3756,6 +3784,22 @@ impl Effect {
                 }
                 pc + 8
             }
+            // 52: the attacker's own side (its summoner's) hidden, but in the battles the file lists.
+            52 if super::shiva_summon::shiva_file(self.magic).is_some() => {
+                let list = super::shiva_summon::shiva_file(self.magic).map_or(0, |f| f.crowds);
+                let label = h.api.as_deref().map_or(0, |a| a.battle_label());
+                let listed = (0..)
+                    .map(|k| self.space.u32(list + 4 * k))
+                    .take_while(|&l| l != u32::MAX)
+                    .any(|l| l == label);
+                if !listed && let Some(api) = h.api.as_deref_mut() {
+                    let monster = (0x14..0x1c).contains(&t.frame.targets.attacker);
+                    for s in api.battle_list(if monster { 9 } else { 0xb }) {
+                        api.set_visible(s, 2, 0);
+                    }
+                }
+                pc + 4
+            }
             // 44: a target's (arg; −1 the attacker) bind effects reset (0x834 MsResetBindEffect).
             44 => {
                 let handle = t.frame.targets.handle(i32::from(arg as i16));
@@ -3875,6 +3919,8 @@ impl Effect {
                             api.chr_set_motion(m.handle, motion as u32);
                             api.chr_motion_length(m.handle)
                         }
+                        // (837d00: the number in the body's motion set 1.)
+                        2 => api.own_body_motion(m.handle, motion as u32),
                         _ => {
                             log::error!(
                                 "GAP: effect {}: a motion sequence's mode {} (0x94) is not ported",
@@ -4259,6 +4305,7 @@ impl Effect {
             Handler::Tros(s) => self.tros_step(t, od, h, s),
             Handler::Eater(s) => self.eater_step(t, od, h, s),
             Handler::Summon(s) => self.summon_step(t, od, h, s),
+            Handler::Shiva(s) => self.shiva_step(t, od, h, s),
             Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
             Handler::HellfireFoe(s) => self.hellfire_foe_step(t, od, h, s),
             Handler::HueShift => {

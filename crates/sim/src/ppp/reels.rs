@@ -1332,8 +1332,13 @@ impl Effect {
         let Some(body) = api.body_key(weapon) else { return };
         let mut m = super::overdrives::sized_body_matrix(api, weapon, [th.turn[0], th.turn[1], 0.0], 1000.0);
         m[12..16].copy_from_slice(&at);
-        let copy =
-            BodyCopyDraw { body, thing: th.number as u32, matrix: m, alpha: alpha as f32 * 0.007_812_5 };
+        let copy = BodyCopyDraw {
+            body,
+            thing: th.number as u32,
+            matrix: m,
+            alpha: alpha as f32 * 0.007_812_5,
+            depth_only: false,
+        };
         let last_alpha = &mut self.reels(od).copy_alpha;
         add_copy(&mut self.render, last_alpha, copy);
     }
@@ -2464,7 +2469,7 @@ mod tests {
         let drawn = |own: &[f32]| -> Vec<f32> {
             let (mut render, mut last) = (Vec::new(), 0.0);
             for &alpha in own {
-                let copy = BodyCopyDraw { body: 1, thing: 0, matrix: m, alpha };
+                let copy = BodyCopyDraw { body: 1, thing: 0, matrix: m, alpha, depth_only: false };
                 add_copy(&mut render, &mut last, copy);
             }
             let alpha = |c: &RenderCall| if let RenderCall::BodyCopy(d) = c { d.alpha } else { -1.0 };

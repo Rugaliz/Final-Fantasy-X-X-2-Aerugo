@@ -305,6 +305,7 @@ mod tests {
             lights: None,
             ps2_light: None,
             situation: None,
+            frame_event: None,
             segments: vec![seg],
             dim: false,
             z_correction: None,

@@ -1145,6 +1145,7 @@ impl Effect {
                 thing: 0,
                 matrix,
                 alpha: 1.0,
+                depth_only: false,
             })));
         }
         true
@@ -1170,6 +1171,7 @@ impl Effect {
                 matrix: sized(f32::from_bits(0x3a83_126f)),
                 vector1: Some([255.0 / 128.0, 255.0 / 128.0, 255.0 / 128.0, 0.5]),
                 vector2: [w as f32, h as f32, 1.0, 0.0],
+                lit: None,
             },
         })));
     }

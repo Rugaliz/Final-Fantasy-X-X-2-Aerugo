@@ -1118,6 +1118,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn hide_effect(&mut self, handle: u32, hide: bool) {
         outside_battle("hide_effect");
     }
+    /// 0xe68 (63c390) with 0: this frame the scene does not draw the body, only the effect's own draws of it do.
+    fn drawn_by_effects(&mut self, handle: u32) {
+        let _ = handle;
+        outside_battle("drawn_by_effects");
+    }
     /// Ch_EffectGetEffectLevel / Ch_EffectSetEffectLevel: a body's effect level (+0x408).
     fn chr_effect_level(&self, handle: u32) -> u32 {
         outside_battle("chr_effect_level");

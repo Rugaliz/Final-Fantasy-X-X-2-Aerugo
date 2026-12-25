@@ -902,6 +902,9 @@ impl Effect {
         // (0304's, 0568's, 0307's and 0605's starts set their second file, its sounds and later textures, as well.)
         match super::ifrit_summon::summon_file(magic) {
             Some(file) => relocate::oef2_set(&mut space, file.sounds),
+            None if let Some(file) = super::shiva_summon::shiva_file(magic) => {
+                relocate::oef2_set(&mut space, file.sounds);
+            }
             None => {
                 if let Some(file) = super::hellfire::sounds(magic) {
                     relocate::oef2_set(&mut space, file);

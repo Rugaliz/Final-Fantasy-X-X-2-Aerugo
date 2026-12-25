@@ -594,6 +594,7 @@ impl Effect {
                     matrix: sized(IDENTITY, MODEL_UNIT),
                     vector1: Some([OVER[0], OVER[1], OVER[2], there]),
                     vector2: [texture.width as f32, texture.height as f32, 1.0, 0.0],
+                    lit: None,
                 },
             })));
         }

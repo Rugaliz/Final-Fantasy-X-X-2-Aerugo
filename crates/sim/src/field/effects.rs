@@ -106,6 +106,7 @@ impl ShapeEntries {
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
+                RenderCall::Environment(d) => ShapeKey::Program { object: d.model, ref_index: 0 },
                 RenderCall::BodyCopy(d) => ShapeKey::BodyCopy { body: d.body, thing: d.thing },
                 RenderCall::Destroy { object, ref_index } => {
                     self.lives.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
@@ -188,8 +189,21 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::ps2_light((**d).clone()));
                 return;
             }
+            RenderCall::Sync => {
+                vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Sync));
+                return;
+            }
+            RenderCall::CopyFrame => {
+                vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Copy));
+                return;
+            }
+            RenderCall::Environment(d) => {
+                vfx.extend(crate::ppp::vfx::environment(space, d, scene, textures));
+                return;
+            }
             RenderCall::BodyCopy(d) => {
-                let copy = crate::ppp::vfx::BodyCopy { body: d.body, alpha: d.alpha };
+                let copy =
+                    crate::ppp::vfx::BodyCopy { body: d.body, alpha: d.alpha, depth_only: d.depth_only };
                 vfx.push(copy.mesh(d.thing, d.matrix));
                 return;
             }

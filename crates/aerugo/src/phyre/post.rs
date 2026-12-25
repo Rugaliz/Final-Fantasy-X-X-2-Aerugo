@@ -1506,6 +1506,38 @@ impl PostChain {
         if !effects.effects.is_empty() {
             over_scene!();
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
+            // (A copy among them: 666e40's kind 1, left out while the accumulation is on or past the distortions' mode 4.)
+            let shown = effects.frame_shown.unwrap_or(self.frame_shown);
+            let copies = shown <= 4 && s.accumulation_blend.is_none();
+            let mut done = 0;
+            for at in std::mem::take(&mut effects.frame_copies) {
+                ops.extend(effects.effects.drain(..at - done));
+                done = at;
+                if copies {
+                    ops.push(resolve(color, t.resolved));
+                    // (Its colours alone: opaque whatever was drawn.)
+                    self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+                    self.set("copy", "ColorScale", floats(&[1.0; 4]));
+                    self.pass(
+                        vfs,
+                        renderer,
+                        programs,
+                        game,
+                        "copybuffer",
+                        "CopyRGBBufferWithAlphaBlend",
+                        "copy",
+                        &[("ColorBuffer", tex(t.resolved))],
+                        TargetRef::Target(t.frame_copy),
+                        None,
+                        full,
+                        Shape::Triangle,
+                        scene,
+                        an,
+                        ops,
+                    );
+                    ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
+                }
+            }
             ops.append(&mut effects.effects);
             ops.push(resolve(color, t.resolved));
         }
