@@ -157,7 +157,7 @@ fn job_0578(c: &mut Ctx, task: u32, d: u32) {
         if let Some(api) = c.h.api.as_deref_mut() {
             api.end_motion(slot, 0);
             for slot in others {
-                api.set_visible(slot, 1, 1);
+                api.set_visible(slot, 2, 1);
             }
         }
         c.set_u32(d + STATE, OVER);

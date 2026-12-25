@@ -121,6 +121,8 @@ pub enum Overdrive {
     SonicBoom,
     SonicWave,
     Crane,
+    /// 0166, 0308, 0435 and 0564 ([`super::aeon_returns`]).
+    AeonReturn,
     /// The thrown items, on one target and on several ([`super::throw`]).
     ThrowOne,
     ThrowSeveral,
@@ -1586,6 +1588,70 @@ pub fn layout(
             },
             Layout { oef2: 0x1000_74b0, table: 0x1000_6110, work: 0x1008_6c70, work_size: 0x8_0000 },
         ),
+        166 => (
+            OverdriveLayout { kind: Overdrive::AeonReturn, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5cb0, table: 0x1000_5090, work: 0x1004_2e70, work_size: 0x4_0000 },
+        ),
+        308 => (
+            OverdriveLayout { kind: Overdrive::AeonReturn, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5d40, table: 0x1000_5090, work: 0x1004_57f0, work_size: 0x4_0000 },
+        ),
+        435 => (
+            OverdriveLayout { kind: Overdrive::AeonReturn, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_6da0, table: 0x1000_60b8, work: 0x1004_5100, work_size: 0x4_0000 },
+        ),
+        564 => (
+            OverdriveLayout { kind: Overdrive::AeonReturn, script: 0, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_5ea0, table: 0x1000_5080, work: 0x1003_5f40, work_size: 0x4_0000 },
+        ),
         182 => (
             OverdriveLayout { kind: Overdrive::SonicBoom, script: 0, dim_scale: 0, actor: None },
             ToolkitLayout {
@@ -1943,6 +2009,7 @@ pub struct OverdriveState {
     pub pad_shakes: Vec<(i32, u32)>,
     /// 0288.
     pub crane: Option<Box<super::monster_moves::Crane>>,
+    pub returning: Option<Box<super::aeon_returns::Return>>,
     pub threaten: Option<Box<super::party_skills::Threaten>>,
     pub provoke: Option<Box<super::party_skills::Provoke>>,
     /// 0055 and 0067.
@@ -2448,6 +2515,7 @@ impl OverdriveState {
             quake: None,
             pad_shakes: Vec::new(),
             crane: None,
+            returning: None,
             threaten: None,
             provoke: None,
             bribe: None,
@@ -2616,6 +2684,7 @@ impl Effect {
             Overdrive::SonicWings => Some(Effect::sonic_wings_set_up as _),
             Overdrive::SonicWave => Some(Effect::sonic_wave_set_up as _),
             Overdrive::Crane => Some(Effect::crane_set_up as _),
+            Overdrive::AeonReturn => Some(Effect::return_set_up as _),
             Overdrive::Threaten => Some(Effect::threaten_set_up as _),
             Overdrive::Provoke => Some(Effect::provoke_set_up as _),
             Overdrive::Bribe => Some(Effect::bribe_set_up as _),
@@ -2935,6 +3004,7 @@ impl Effect {
             | Overdrive::SonicBoom
             | Overdrive::SonicWave
             | Overdrive::Crane
+            | Overdrive::AeonReturn
             | Overdrive::Threaten
             | Overdrive::Provoke
             | Overdrive::Bribe

@@ -226,7 +226,7 @@ fn aeon_lost(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u8>
         let killer = b.records.get(usize::from(aeon)).u8_at(0xdee);
         super::party::entrance(b, &mut globals[0], aeon, killer, 2);
     } else {
-        super::party::return_summon(b, false);
+        super::party::return_summon(scripts, b, false);
         super::effects::return_status_all(scripts, b, globals, false);
     }
 }

@@ -198,7 +198,7 @@ impl BlitzStep {
 /// key `x` along the table, each end of its span pulled toward the middle of its neighbours by its distance from
 /// the span's middle (over 1.51), then the two ends mixed by the fraction; the angles offset by π and taken the
 /// short way round, the result in a turn less π.
-fn table_curve(keys: &[f32], x: f32) -> f32 {
+pub(super) fn table_curve(keys: &[f32], x: f32) -> f32 {
     let n = keys.len() as i32;
     let i = x as i32;
     let key = |k: i32| keys.get(k.clamp(0, n - 1) as usize).copied().unwrap_or(0.0);
@@ -216,7 +216,7 @@ fn table_curve(keys: &[f32], x: f32) -> f32 {
     if f == 0.0 { a } else { (b - a) / (1.0 / f) + a }
 }
 
-fn table_angle(keys: &[f32], x: f32) -> f32 {
+pub(super) fn table_angle(keys: &[f32], x: f32) -> f32 {
     use std::f32::consts::PI;
     const TAU: f32 = 6.283_185_5;
     let n = keys.len() as i32;

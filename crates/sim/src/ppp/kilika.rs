@@ -275,7 +275,8 @@ impl Effect {
             if t.frame.targets.actor {
                 api.hide_effect(handle, true);
             } else {
-                api.set_visible(t.frame.targets.attacker, 1, 0);
+                // 0249: 0x4a0 MsSetMonVisible; 0562: 0x3b8 MsSetChrVisibleAppear.
+                api.set_visible(t.frame.targets.attacker, if self.magic == 562 { 1 } else { 2 }, 0);
             }
             api.clear_bone_params();
         }

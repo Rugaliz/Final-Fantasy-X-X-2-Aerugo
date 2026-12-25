@@ -337,8 +337,8 @@ pub fn command_end(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, 
         }
         after::SWITCHED_OUT => super::bodies::free(scripts, b, slot, 0xc),
         after::RAISED => b.globals.positions_wait = true,
-        2 => return_summon(b, false),
-        3 => return_summon(b, true),
+        2 => return_summon(scripts, b, false),
+        3 => return_summon(scripts, b, true),
         1 => {
             // DAT ca10 cleared, MsSetChrPosAfterSummon(the summoner), the aeon's motion entry 0xc (7a07b0).
             b.globals.party_away = false;
@@ -391,6 +391,8 @@ pub fn summon(b: &mut Battle, save: &mut [u8], summoner: u8, aeon: u8) {
     if (0xf..=0x11).contains(&aeon) {
         exchange(b, summoner, aeon, 1, false);
         for s in 0xf..0x12u8 {
+            // (The three are the front line's first places.)
+            b.front_line[usize::from(s - 0xf)] = s;
             if s != aeon {
                 b.records.get_mut(usize::from(s)).set_u8(0x6d1, summoner);
                 exchange(b, 0xff, s, 1, false);
@@ -406,7 +408,7 @@ pub fn summon(b: &mut Battle, save: &mut [u8], summoner: u8, aeon: u8) {
 /// MsReturnSummon: the aeons go (their overdrives back from the call, MsUseChrMpLimit; with `raise` a fallen
 /// one stands first; off the field, their inputs dropped, freed), the party as it was comes back (7aeec0,
 /// 7adf10: the summoner to its place, the others too), the monsters face again.
-pub fn return_summon(b: &mut Battle, raise: bool) {
+pub fn return_summon(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, raise: bool) {
     if b.globals.called_aeon == 0 {
         return;
     }
@@ -432,7 +434,9 @@ pub fn return_summon(b: &mut Battle, raise: bool) {
         if b.globals.poisoned == s {
             b.globals.poisoned = 0xff;
         }
-        super::natives::set_visible(b, usize::from(s), 1, 0);
+        if b.bodies.get(usize::from(s)).is_some() {
+            super::bodies::free(scripts, b, usize::from(s), 7);
+        }
     }
     restore_called_from(b);
     let summoner = b.globals.summoner;

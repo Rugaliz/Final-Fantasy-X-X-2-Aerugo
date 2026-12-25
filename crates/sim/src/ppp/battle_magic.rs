@@ -416,6 +416,9 @@ pub enum Job {
     QuakeEnd,
     /// 0288's whole course ([`super::monster_moves`]).
     Crane,
+    /// An aeon that leaves, and Yojimbo's dog on its way ([`super::aeon_returns`]).
+    Return,
+    DogLeaves,
     /// A thrown item's flight ([`super::throw`]).
     ItemFlight,
     /// Lancet's streaks on their way, and its parts and end.
@@ -1418,6 +1421,11 @@ impl Effect {
                     e.crane_step(t, h, task);
                     TaskEnd::Keep
                 }
+                Job::Return => {
+                    e.return_step(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::DogLeaves => e.dog_leaves(t, h),
                 Job::ItemFlight => e.item_flight(t, h),
                 Job::Streaks => e.streaks_step(t, h),
                 Job::ChargeBubbles => e.charge_bubbles(t, h),

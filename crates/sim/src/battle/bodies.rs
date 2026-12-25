@@ -371,7 +371,7 @@ pub fn transparency_all(b: &mut Battle, slot: usize, to: f32, frames: i32) {
     }
 }
 
-/// MsBtlChrFree (793410)(slot, flags), as a switch's end uses it (flags 0xc): the body hidden
+/// MsBtlChrFree (793410)(slot, flags), as a switch's end uses it (flags 0xc) and an aeon's going (7): the body hidden
 /// (MsSetChrVisibleAppear 0); 788e60 (+0x1f 0, its effect level 0, its bind effects reset); its status looks ended
 /// (79f110); the battle script's requests on its space (slot + 5) cancelled (MsAtelRequestCancel(2, 0, ·)); 796dc0 and
 /// MsWeaponDispose on it and its two weapons; 793570's record fields cleared.
@@ -422,16 +422,21 @@ pub fn free(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, slot: u
     clear_free_fields(b, slot);
 }
 
-/// Ch_ModelPurgePacket(body, 1) with flag 8 (796dc0 / 7ad750): the body's packet let go and remade at its next
-/// registration (+0x3a, 793d90: Ch_ModelCreatePacket 827280, which starts the cloth from the rest vertices).
+/// 796dc0 / 7ad750: with flag 8 the body's packet let go (Ch_ModelPurgePacket(body, 1)) and remade at its next
+/// registration (+0x3a, 793d90: Ch_ModelCreatePacket 827280, which starts the cloth from the rest vertices); with
+/// flag 1 the body itself (Ch_Dispose; the record has none until it is registered again).
 fn dispose_packet(b: &mut Battle, slot: usize, flags: u32) {
-    if flags & 8 == 0 {
-        return;
-    }
-    if let Some(body) = b.bodies.get_mut(slot) {
+    if flags & 8 != 0
+        && let Some(body) = b.bodies.get_mut(slot)
+    {
         body.cloth = None;
         body.cloth_draw = None;
         b.records.get_mut(slot).set_u8(0x3a, 1);
+    }
+    if flags & 1 != 0 && b.bodies.get(slot).is_some() {
+        // 7fc650: its looks and its own ET data end with it.
+        b.et_calls.push(crate::et::status::EtCall::Dispose(slot as u8));
+        b.bodies.slots[slot] = None;
     }
 }
 

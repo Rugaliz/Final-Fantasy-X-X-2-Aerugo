@@ -250,6 +250,8 @@ mod over {
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
     match magic {
         153 => Some((super::pain::TASK, super::pain::JOB)),
+        159 => Some((super::aeon_leaves::ixion::TASK, super::aeon_leaves::ixion::JOB)),
+        310 => Some((super::aeon_leaves::anima::TASK, super::aeon_leaves::anima::JOB)),
         203 => Some((super::meteor::TASK, super::meteor::JOB)),
         201 => Some((super::heave::TASK, super::heave::JOB)),
         273 => Some((super::double_reaper::TASK, super::double_reaper::JOB)),
@@ -284,6 +286,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (273, super::double_reaper::CUTS_JOB) => super::double_reaper::job_cuts(c, task, d),
         (273, super::double_reaper::LANDS_JOB) => super::double_reaper::job_lands(c, task, d),
         (153, super::pain::JOB) => super::pain::job(c, task, d),
+        (159 | 310, _) => return super::aeon_leaves::job(c, job, task, d),
         (387, _) => return super::total_annihilation::run_job(c, job, task, d),
         (482, super::jecht_beam::JOB) => super::jecht_beam::job(c, task, d),
         (482, super::jecht_beam::MOVES_JOB) => super::jecht_beam::job_moves(c, task, d),

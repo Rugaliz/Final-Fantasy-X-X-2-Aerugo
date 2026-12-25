@@ -1751,7 +1751,7 @@ impl Ctx<'_, '_, '_> {
         }
     }
 
-    /// EgoChr's fade (100023f0 in 0257): a slot's shown again (0x4a0 MsSetMonVisible part 1) and its shade to
+    /// EgoChr's fade (100023f0 in 0257): a slot's shown again (0x4a0 MsSetMonVisible) and its shade to
     /// `to` over `frames` (0x874), else the body's effects shown (0x404) and its transparency so (0x98); to 0
     /// the node hides it once the count (+0x58 = `frames`, flag 2) runs out.
     pub fn chr_fade(&mut self, n: u32, to: f32, frames: i32) {
@@ -1759,7 +1759,7 @@ impl Ctx<'_, '_, '_> {
         let (slot, h) = (self.u32(n + 0x50) as u8, self.u32(n + 0x54));
         if let Some(api) = self.h.api.as_deref_mut() {
             if flags & 1 == 0 {
-                api.set_visible(slot, 1, 1);
+                api.set_visible(slot, 2, 1);
                 api.shade(slot, to.to_bits() as i32, frames);
             } else {
                 api.hide_effect(h, false);
