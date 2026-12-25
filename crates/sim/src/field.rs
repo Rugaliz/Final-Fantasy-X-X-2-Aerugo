@@ -3406,6 +3406,10 @@ impl FieldState {
         {
             log::error!("GAP: event {:?}, native {id:04x}: {what}", self.event_number);
         }
+        log::error!(
+            "GAP: the workers' turns, the camera's channels, the push of bodies, the scene's set-up and lighting run as \
+             FFX's (not compared with FFX-2's yet)"
+        );
         if self.map_effects_waiting {
             log::error!(
                 "GAP: the map's particle programs (FFX-2's are not compared with FFX's yet) do not run"
