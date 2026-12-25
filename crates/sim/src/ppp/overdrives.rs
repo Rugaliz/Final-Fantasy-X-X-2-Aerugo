@@ -156,6 +156,8 @@ pub enum Overdrive {
     /// Event effects ([`super::event_toolkit`]).
     Vanish,
     ShellEnd,
+    /// 0473, Sin's Giga-Graviton ([`super::giga_graviton`]).
+    GigaGraviton,
     Bursts,
     GroundPart,
     Pair,
@@ -193,6 +195,8 @@ pub enum Handler {
     VanishBurst,
     /// 0353's.
     ShellEnd(super::shell_end::ShellStep),
+    /// 0473's.
+    Graviton(super::giga_graviton::GravitonStep),
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
@@ -480,6 +484,7 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
+            (Overdrive::GigaGraviton, f) => Graviton(super::giga_graviton::GravitonStep::of(f)?),
             (Overdrive::Vanish, 0x1000_1760) => VanishFlash,
             (Overdrive::Vanish, 0x1000_1800) => VanishBurst,
             (Overdrive::DoorBlast, 0x1000_3ba0) => ShowPart,
@@ -1000,6 +1005,22 @@ pub fn layout(
                 light_high: 0,
             },
             Layout { oef2: 0x1000_7ea0, table: 0x1000_70b0, work: 0x1009_9940, work_size: 0x4_0000 },
+        ),
+        473 => (
+            OverdriveLayout { kind: Overdrive::GigaGraviton, script: 0x1000_8068, dim_scale: 0, actor: None },
+            ToolkitLayout {
+                kind: Kind::Overdrive,
+                ready_arg: 0,
+                scale: 0,
+                sounds: 0,
+                own_sounds: 0,
+                point_ids: 0,
+                own_ids: 0,
+                ground_drop: 0,
+                light_low: 0,
+                light_high: 0,
+            },
+            Layout { oef2: 0x1000_8e30, table: 0x1000_80c0, work: 0x1007_eaf0, work_size: 0x4_0000 },
         ),
         353 => (
             OverdriveLayout {
@@ -2051,6 +2072,8 @@ pub struct OverdriveState {
     pub photon_wings: Option<Box<super::photon_wings::PhotonWings>>,
     /// 0353's.
     pub shell: Option<super::shell_end::Shell>,
+    /// 0473's.
+    pub graviton: Option<super::giga_graviton::Graviton>,
     /// 0673's own state.
     pub pull: Option<Box<super::sins_pull::Pull>>,
     /// Blitz Ace's driver values.
@@ -2570,6 +2593,7 @@ impl OverdriveState {
             karma: None,
             photon_wings: None,
             shell: None,
+            graviton: None,
             pull: None,
             blitz: None,
             reels: None,
@@ -2773,6 +2797,7 @@ impl Effect {
             Overdrive::Spray => Some(Effect::spray_set_up as _),
             Overdrive::Vanish => Some(Effect::vanish_set_up as _),
             Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
+            Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
             Overdrive::Bursts => Some(Effect::bursts_set_up as _),
             Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
             Overdrive::Pair => Some(Effect::pair_set_up as _),
@@ -3103,6 +3128,7 @@ impl Effect {
             | Overdrive::Spray
             | Overdrive::Vanish
             | Overdrive::ShellEnd
+            | Overdrive::GigaGraviton
             | Overdrive::Bursts
             | Overdrive::GroundPart
             | Overdrive::Pair
@@ -4273,6 +4299,7 @@ impl Effect {
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::ShellEnd(s) => self.shell_step(t, od, h, s),
+            Handler::Graviton(s) => self.graviton_step(t, od, h, s),
             Handler::VanishFlash => self.vanish_flash(t, od),
             Handler::VanishBurst => self.vanish_burst(t, od, h),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),

@@ -399,7 +399,7 @@ impl Effect {
 
 impl LightRamps {
     /// 100052e0: the lights' directions and colours as they were.
-    fn put_back(&self, api: &mut dyn super::sdk::EffectApi) {
+    pub(super) fn put_back(&self, api: &mut dyn super::sdk::EffectApi) {
         for (i, d) in self.dirs_kept.iter().enumerate() {
             api.set_light_dir(i as i32, *d);
         }

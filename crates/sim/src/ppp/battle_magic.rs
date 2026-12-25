@@ -444,6 +444,8 @@ pub enum Job {
     /// The event effects' own steps and ends ([`super::event_toolkit`]).
     BurstsStep,
     VanishScript,
+    /// 0473's.
+    Graviton(super::giga_graviton::GravitonJob),
     /// 0353's.
     Shell(super::shell_end::ShellJob),
     VanishMotes,
@@ -1436,6 +1438,7 @@ impl Effect {
                 Job::SprayDrops => e.spray_drops(t, h),
                 Job::Turning => e.turning_step(t, h),
                 Job::Shell(j) => e.shell_job(t, h, task, j),
+                Job::Graviton(j) => e.graviton_job(t, h, task, j),
                 Job::VanishScript => {
                     e.vanish_script(t, h);
                     TaskEnd::Keep

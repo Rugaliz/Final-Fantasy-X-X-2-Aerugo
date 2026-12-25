@@ -47,6 +47,7 @@ mod foe_spells;
 pub mod foe_spray;
 pub mod foe_waves;
 pub mod geneaux;
+mod giga_graviton;
 mod heave;
 pub mod hellfire;
 pub mod ifrit_summon;
