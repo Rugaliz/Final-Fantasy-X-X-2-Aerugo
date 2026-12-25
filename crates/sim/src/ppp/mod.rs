@@ -10,6 +10,7 @@
 
 pub mod actor_parts;
 mod anima_summon;
+mod bahamut_summon;
 pub mod balls;
 pub mod battle_magic;
 pub mod bit_parts;

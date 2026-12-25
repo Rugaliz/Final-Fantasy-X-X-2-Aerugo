@@ -478,6 +478,10 @@ pub enum Job {
     ShivaParts,
     ShivaSheen,
     ShivaFragments,
+    /// Bahamut's ([`super::bahamut_summon`]): its timelines, its parts, the trails.
+    BahamutScene,
+    BahamutParts,
+    BahamutTrails,
     /// Kimahri's Self-Destruct ([`super::lunge`]): the sparks off him, the end.
     BodySparks,
     RonsoEnd,
@@ -1132,6 +1136,12 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::bahamut_summon::bahamut_file(self.magic) {
+            for n in 0..2 {
+                let record = super::relocate::oef2_get(&self.space, file.sounds, 6, n);
+                api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
+            }
+        }
         if let Some(file) = super::hellfire::sounds(self.magic) {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
         }
@@ -1449,6 +1459,9 @@ impl Effect {
                 Job::ShivaParts => e.shiva_parts(t, h),
                 Job::ShivaSheen => e.shiva_sheen(t, h),
                 Job::ShivaFragments => e.shiva_fragments(t, h),
+                Job::BahamutScene => e.bahamut_scene(t, h),
+                Job::BahamutParts => e.bahamut_parts(t, h),
+                Job::BahamutTrails => e.bahamut_trails_step(t, h),
                 Job::StoneDust => e.stone_dust(t, h),
                 Job::StoneBreathEnd => {
                     if e.stone_breath_end(t, h) {

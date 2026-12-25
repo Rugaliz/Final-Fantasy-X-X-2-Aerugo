@@ -53,6 +53,8 @@ struct Camera {
     distance_way: Option<Run>,
     distance: f32,
     on: bool,
+    /// Its trembling: how far a draw moves the target and the eye at most, and how many draws each takes.
+    trembles: Option<[(f32, i32); 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +84,7 @@ impl CameraRig {
             distance_way: None,
             distance: 1024.0,
             on: false,
+            trembles: None,
         };
         CameraRig { camera, current: 0, cameras: [one.clone(), one.clone(), one] }
     }
@@ -183,6 +186,13 @@ impl Effect {
                     c.distance_way = None;
                 }
             }
+            // 100048b0 in 0304: the target and the eye each moved along all three axes by the same sum of draws.
+            if let Some(trembles) = c.trembles {
+                for ((reach, draws), at) in trembles.into_iter().zip([&mut c.target, &mut c.eye]) {
+                    let by: f32 = (0..draws).map(|_| self.reel_random(h, reach)).fold(0.0, |a, b| b + a);
+                    at[..3].iter_mut().for_each(|v| *v += by);
+                }
+            }
             if !c.on {
                 continue;
             }
@@ -196,7 +206,7 @@ impl Effect {
         }
     }
 
-    /// The timeline's camera opcodes (23–31): the next opcode's place; none where the camera is not one of the three.
+    /// The timeline's camera opcodes (23–31, 40 and 41): the next opcode's place; none where the camera is not one of the three.
     pub(super) fn rig_opcode(&self, rig: &mut CameraRig, op: u16, pc: u32) -> Option<u32> {
         let arg = self.space.u16(pc + 2);
         let n = if arg == 0xffff && op != 23 { rig.current } else { usize::from(arg) };
@@ -248,6 +258,16 @@ impl Effect {
                     c.distance_way = run
                 }
                 pc + 0x10
+            }
+            40 => {
+                let reach = |k: u32| word(k) as i32 as f32 * 0.000_244_140_62;
+                let draws = |k: u32| i32::from(self.space.u16(pc + k));
+                c.trembles = Some([(reach(1), draws(0xc)), (reach(2), draws(0xe))]);
+                pc + 0x10
+            }
+            41 => {
+                c.trembles = None;
+                pc + 4
             }
             _ => return None,
         })

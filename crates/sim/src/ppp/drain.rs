@@ -145,7 +145,8 @@ impl Effect {
                 animating: true,
                 frame: -1,
                 frame_time: 0x200,
-                places: [[0.0; 4]; 32],
+                places: vec![[0.0; 4]; 32],
+                known: 32,
                 colour_from: [0x40; 4],
                 colour_to: [0; 4],
                 width_from: 1.0,
@@ -267,7 +268,7 @@ impl Effect {
         d.along = 0.0;
         d.left = FRAMES;
         d.start = 0x10;
-        d.trail.places = [from; 32];
+        d.trail.places = vec![from; 32];
     }
 
     /// Six puffs about the streak.

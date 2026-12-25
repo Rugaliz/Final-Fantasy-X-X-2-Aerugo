@@ -821,6 +821,9 @@ impl EffectApi for BattleEngine<'_> {
     fn body_hits(&mut self, slot: u8, on: u8) {
         crate::battle::bodies::set_shadow_part_all(self.b, usize::from(slot), 2, on);
     }
+    fn pause_effects(&mut self, on: bool) {
+        self.b.et_calls.extend((0..0x1f).map(|s| crate::et::status::EtCall::Pause(s, on)));
+    }
     fn shade(&mut self, slot: u8, a: i32, frames: i32) {
         let s = usize::from(slot);
         if s < r::FULL_SLOTS {

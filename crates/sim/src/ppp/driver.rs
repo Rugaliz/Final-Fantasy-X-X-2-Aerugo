@@ -770,7 +770,9 @@ impl Effect {
         if !dll.rdata.is_empty() {
             space.regions.push(super::Region { base: dll.rdata_va, bytes: dll.rdata.clone() });
         }
-        space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 16] });
+        // (A thread emitter whose key names no target reads a whole one there: the words after the vector, d523a8 on,
+        // which nothing writes.)
+        space.regions.push(super::Region { base: SCRATCH_VECTOR, bytes: vec![0; 32] });
         if matches!(shape, Shape::EtOverlay { .. }) {
             space.regions.push(super::Region { base: ET_WORK, bytes: vec![0; layout.work_size as usize] });
             space
@@ -903,6 +905,9 @@ impl Effect {
         match super::ifrit_summon::summon_file(magic) {
             Some(file) => relocate::oef2_set(&mut space, file.sounds),
             None if let Some(file) = super::shiva_summon::shiva_file(magic) => {
+                relocate::oef2_set(&mut space, file.sounds);
+            }
+            None if let Some(file) = super::bahamut_summon::bahamut_file(magic) => {
                 relocate::oef2_set(&mut space, file.sounds);
             }
             None => {

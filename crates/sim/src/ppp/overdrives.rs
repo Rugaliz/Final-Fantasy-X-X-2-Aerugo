@@ -96,6 +96,9 @@ pub enum Overdrive {
     /// 0162 and 0586, Shiva's ([`super::shiva_summon`]).
     ShivaSummon,
     ShivaFoeSummon,
+    /// 0168 and 0587, Bahamut's ([`super::bahamut_summon`]).
+    BahamutSummon,
+    BahamutFoeSummon,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0563 and 0612, that of Belgemine's Ifrit.
@@ -273,6 +276,7 @@ pub enum Handler {
     /// Ifrit's summoning's.
     Summon(super::ifrit_summon::SummonStep),
     Shiva(super::shiva_summon::ShivaStep),
+    Bahamut(super::bahamut_summon::BahamutStep),
 }
 
 /// A frame-final callback a file registers (op_func_final_set kind 0x20).
@@ -305,6 +309,12 @@ impl Overdrive {
         }
         if self == Overdrive::IfritFoeSummon {
             return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
+        }
+        if self == Overdrive::BahamutSummon {
+            return super::bahamut_summon::BahamutStep::of(addr).map(Bahamut);
+        }
+        if self == Overdrive::BahamutFoeSummon {
+            return super::bahamut_summon::BahamutStep::of_foe(addr).map(Bahamut);
         }
         if self == Overdrive::ShivaSummon {
             return super::shiva_summon::ShivaStep::of(addr).map(Shiva);
@@ -1398,6 +1408,14 @@ pub fn layout(
             Overdrive::IfritFoeSummon,
             Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
         ),
+        168 => plain(
+            Overdrive::BahamutSummon,
+            Layout { oef2: 0x100f_7060, table: 0x1000_c8c0, work: 0x101d_3d70, work_size: 0x4_0000 },
+        ),
+        587 => plain(
+            Overdrive::BahamutFoeSummon,
+            Layout { oef2: 0x100f_6140, table: 0x1000_b7e8, work: 0x101d_2cf0, work_size: 0x4_0000 },
+        ),
         162 => plain(
             Overdrive::ShivaSummon,
             Layout { oef2: 0x1004_e330, table: 0x1000_d658, work: 0x1010_a380, work_size: 0x4_0000 },
@@ -1909,6 +1927,7 @@ pub struct OverdriveState {
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
     pub shiva: Option<Box<super::shiva_summon::ShivaSummon>>,
+    pub bahamut: Option<Box<super::bahamut_summon::BahamutSummon>>,
     /// 0307.
     pub hellfire: Option<Box<super::hellfire::Hellfire>>,
     /// The remaster's radial blur as a zoom (0673, Ifrit's landing).
@@ -2000,7 +2019,9 @@ pub struct Trail {
     pub animating: bool,
     pub frame: i16,
     pub frame_time: i16,
-    pub places: [[f32; 4]; 32],
+    /// The last places, a ring, and how many of them it has been given.
+    pub places: Vec<[f32; 4]>,
+    pub known: usize,
     pub colour_from: [u8; 4],
     pub colour_to: [u8; 4],
     pub width_from: f32,
@@ -2019,7 +2040,8 @@ impl Trail {
             animating: true,
             frame: -1,
             frame_time: 0x200,
-            places: [at; 32],
+            places: vec![at; 32],
+            known: 32,
             colour_from: [0x80; 4],
             colour_to: [0; 4],
             width_from: 1.0,
@@ -2399,6 +2421,7 @@ impl OverdriveState {
             meteor: None,
             summon: None,
             shiva: None,
+            bahamut: None,
             hellfire: None,
             zoom: None,
         }
@@ -2581,6 +2604,7 @@ impl Effect {
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
             Overdrive::IfritSummon | Overdrive::IfritFoeSummon => Some(Effect::ifrit_summon_set_up as _),
             Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon => Some(Effect::shiva_set_up as _),
+            Overdrive::BahamutSummon | Overdrive::BahamutFoeSummon => Some(Effect::bahamut_set_up as _),
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
@@ -2898,6 +2922,8 @@ impl Effect {
             | Overdrive::IfritFoeSummon
             | Overdrive::ShivaSummon
             | Overdrive::ShivaFoeSummon
+            | Overdrive::BahamutSummon
+            | Overdrive::BahamutFoeSummon
             | Overdrive::Hellfire
             | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
@@ -3619,6 +3645,8 @@ impl Effect {
                     Effect::summon_motions(od, word(self, 1), motions);
                 } else if od.shiva.is_some() {
                     od.shiva_motions(word(self, 1), motions);
+                } else if od.bahamut.is_some() {
+                    od.bahamut_motions(word(self, 1), motions);
                 } else {
                     od.motions = motions;
                 }
@@ -3628,8 +3656,8 @@ impl Effect {
             23..=31 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) => {
                 return self.summon_camera(od, op, pc);
             }
-            23..=31 if od.shiva.is_some() => {
-                return od.shiva.as_mut().and_then(|s| self.rig_opcode(&mut s.rig, op, pc));
+            23..=31 | 40 | 41 if od.summon_rig().is_some() => {
+                return od.summon_rig().and_then(|rig| self.rig_opcode(rig, op, pc));
             }
             23..=31 if matches!(od.layout.kind, Overdrive::Hellfire | Overdrive::HellfireFoe) => {
                 return self.hellfire_camera(od, op, pc);
@@ -3643,6 +3671,38 @@ impl Effect {
                     api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n);
                 }
                 pc + 0xc
+            }
+            // 39: a slot's (the target's; −1 the attacker's) shadow part 2 (0x49c).
+            39 => {
+                let f = &t.frame.targets;
+                let slot = if arg == 0xffff {
+                    f.attacker
+                } else {
+                    f.slots.get(usize::from(arg)).copied().unwrap_or(0xff)
+                };
+                let v = word(self, 1) as u8;
+                if slot < 0x20
+                    && let Some(api) = h.api.as_deref_mut()
+                {
+                    api.shadow_part(slot, v);
+                }
+                pc + 8
+            }
+            // 42: the focus's side `arg` (0x5cc).
+            42 => {
+                let v = word(self, 1) as i32;
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.set_focus(usize::from(arg), v);
+                }
+                pc + 8
+            }
+            // 48: the display's bit 0 on (1) or off (0x43c, 0x42c).
+            48 => {
+                let on = word(self, 1) == 1;
+                if let Some(api) = h.api.as_deref_mut() {
+                    if on { api.display_set(1) } else { api.display_clear(1) }
+                }
+                pc + 8
             }
             // 43: a target's (arg; −1 the attacker) bind effects on (0x888).
             43 => {
@@ -4306,6 +4366,7 @@ impl Effect {
             Handler::Eater(s) => self.eater_step(t, od, h, s),
             Handler::Summon(s) => self.summon_step(t, od, h, s),
             Handler::Shiva(s) => self.shiva_step(t, od, h, s),
+            Handler::Bahamut(s) => self.bahamut_step(t, od, h, s),
             Handler::Hellfire(s) => self.hellfire_step(t, od, h, s),
             Handler::HellfireFoe(s) => self.hellfire_foe_step(t, od, h, s),
             Handler::HueShift => {
@@ -7213,7 +7274,8 @@ impl Effect {
                     animating: true,
                     frame: -1,
                     frame_time: 0x200,
-                    places: [from; 32],
+                    places: vec![from; 32],
+                    known: 32,
                     colour_from: [0x20, 0x40, 0xc0, 0x80],
                     colour_to: [0; 4],
                     width_from: 1.0,
@@ -7340,7 +7402,7 @@ impl Effect {
     }
 
     /// A trail drawn (10001080 in 0260, 100024f0 in 0009) with `at` its newest place: the shape's frame stepped; then
-    /// from the newest place back, up to 32 places, a sprite every `spacing` along the way, `count` in all (a place
+    /// from the newest place back, up to all its places (32; 128 in 0168), a sprite every `spacing` along the way, `count` in all (a place
     /// as far as the one before it starts no sprite), each coloured from the head's colour to the tail's, sized `width`
     /// times its own (from the head's to the tail's) and drawn at its point through the camera view when its alpha is
     /// not 0. Its render entries are numbered from `first`.
@@ -7361,11 +7423,13 @@ impl Effect {
             &mut tr.frame,
             &mut tr.frame_time,
         );
-        tr.head = if tr.head + 1 > 0x1f { 0 } else { tr.head + 1 };
+        let ring = tr.places.len();
+        tr.head = (tr.head + 1) % ring;
         tr.places[tr.head] = at;
+        tr.known = (tr.known + 1).min(ring);
         let count = tr.count;
         let mut idx = tr.head;
-        let mut budget = 0x20;
+        let mut budget = ring;
         let (mut length, mut along) = (0.0f32, 0.0f32);
         let mut base = [0.0f32; 4];
         let mut delta = [0.0f32; 3];
@@ -7375,8 +7439,11 @@ impl Effect {
             let draw = if along < length {
                 true
             } else {
-                let prev = if idx == 0 { 0x1f } else { idx - 1 };
+                let prev = if idx == 0 { ring - 1 } else { idx - 1 };
                 along -= length;
+                if ring - budget + 1 >= tr.known {
+                    break;
+                }
                 base = tr.places[idx];
                 let q = tr.places[prev];
                 delta = [q[0] - base[0], q[1] - base[1], q[2] - base[2]];

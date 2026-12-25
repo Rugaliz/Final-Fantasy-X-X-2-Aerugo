@@ -840,6 +840,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_visible(&mut self, slot: u8, part: usize, on: u8) {
         outside_battle("set_visible");
     }
+    /// 0x8d8 (79eae0): every battle character's bind effects drawn, or not.
+    fn pause_effects(&mut self, on: bool) {
+        let _ = on;
+        outside_battle("pause_effects");
+    }
     /// 0x49c (7962d0): the slot's body hits (Ch_EnBodyHit).
     fn body_hits(&mut self, slot: u8, on: u8) {
         outside_battle("body_hits");

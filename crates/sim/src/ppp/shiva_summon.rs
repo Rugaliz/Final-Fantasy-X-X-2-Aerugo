@@ -206,20 +206,20 @@ impl Sheen {
 
 /// A body the effect holds by a matrix of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Held {
-    handle: u32,
-    turn: [f32; 3],
-    at: [f32; 4],
-    matrix: Mat,
+pub(super) struct Held {
+    pub handle: u32,
+    pub turn: [f32; 3],
+    pub at: [f32; 4],
+    pub matrix: Mat,
 }
 
 impl Held {
-    fn new(handle: u32) -> Held {
+    pub(super) fn new(handle: u32) -> Held {
         Held { handle, turn: [0.0; 3], at: [0.0, 0.0, 0.0, 1.0], matrix: IDENTITY }
     }
 
     /// Its matrix made for this turn, at its place.
-    fn build(&mut self, api: &dyn super::sdk::EffectApi, turn: [f32; 3]) {
+    pub(super) fn build(&mut self, api: &dyn super::sdk::EffectApi, turn: [f32; 3]) {
         self.matrix = held_body_matrix(api, self.handle, turn);
         self.matrix[12..16].copy_from_slice(&self.at);
     }
@@ -255,12 +255,12 @@ pub struct ShivaSummon {
 }
 
 /// `at` moved by `v` turned by `yaw`.
-fn beside(at: [f32; 4], yaw: f32, v: [f32; 3]) -> [f32; 4] {
+pub(super) fn beside(at: [f32; 4], yaw: f32, v: [f32; 3]) -> [f32; 4] {
     let d = turned_by(yaw, [v[0], v[1], v[2], 1.0]);
     [at[0] + d[0], at[1] + d[1], at[2] + d[2], 1.0]
 }
 
-fn lifted(at: [f32; 4], by: f32) -> [f32; 4] {
+pub(super) fn lifted(at: [f32; 4], by: f32) -> [f32; 4] {
     [at[0], at[1] - by, at[2], at[3]]
 }
 
@@ -636,7 +636,7 @@ impl Effect {
         od.shiva = Some(s);
     }
 
-    fn shiva_focus(h: &mut Host, to: [i32; 2]) {
+    pub(super) fn shiva_focus(h: &mut Host, to: [i32; 2]) {
         if let Some(api) = h.api.as_deref_mut() {
             api.set_focus(0, to[0]);
             api.set_focus(1, to[1]);
