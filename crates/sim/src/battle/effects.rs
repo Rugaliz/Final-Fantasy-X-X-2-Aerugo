@@ -133,7 +133,7 @@ pub fn set_knows_command(save: &mut [u8], slot: usize, id: u32, on: bool) {
 }
 
 /// chr_knows_command: the character's bit for the command in save +0x6034 (0x2c bytes each).
-fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
+pub(super) fn knows_command(save: &[u8], slot: usize, id: u32) -> bool {
     if id & 0xffff_f000 != 0x3000 || slot >= 0x12 {
         return false;
     }

@@ -2,7 +2,8 @@
 //! frozen in, the rock blown apart, Ifrit's jump and landing. Two timelines run together, the scene's and the camera's
 //! ([`super::camera_rig`]); both bodies are held by matrices of the effect's; the parts come from three particle
 //! groups. The attacker is the aeon, the first target its summoner. The entrance of Belgemine's Ifrit (0568) is the
-//! same without a summoner. Decompiles: work/decomp/magic0304 and magic0568.
+//! same without a summoner; the short summoning (0596) is the landing alone. Decompiles: work/decomp/magic0304, magic0568
+//! and magic0596.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::camera_rig::CameraRig;
@@ -26,6 +27,9 @@ pub(super) struct SummonFile {
     /// The third part's sounds; how the rock rises.
     circle_sounds: u32,
     rise: u32,
+    /// The streams cued at its start; the motion sequence that is the summoner's (the others are the aeon's).
+    pub streams: u32,
+    summoner_motions: u32,
     /// With a summoner, the first target; else the aeon comes alone.
     summoner: bool,
 }
@@ -36,6 +40,8 @@ const SUMMONED: SummonFile = SummonFile {
     camera: 0x1000_bfe8,
     circle_sounds: 0x1000_b090,
     rise: 0x1000_c7bc,
+    streams: 2,
+    summoner_motions: 0x1018_cf70,
     summoner: true,
 };
 const FOE: SummonFile = SummonFile {
@@ -44,13 +50,26 @@ const FOE: SummonFile = SummonFile {
     camera: 0x1000_bed8,
     circle_sounds: 0x1000_b048,
     rise: 0x1000_c5d0,
+    streams: 2,
+    summoner_motions: 0,
     summoner: false,
+};
+const SHORT: SummonFile = SummonFile {
+    sounds: 0x1000_9fc0,
+    scene: 0x1000_97c0,
+    camera: 0x1000_9890,
+    circle_sounds: 0,
+    rise: 0,
+    streams: 1,
+    summoner_motions: 0x1008_6048,
+    summoner: true,
 };
 
 pub(super) fn summon_file(magic: u32) -> Option<&'static SummonFile> {
     match magic {
         304 => Some(&SUMMONED),
         568 => Some(&FOE),
+        596 => Some(&SHORT),
         _ => None,
     }
 }
@@ -67,8 +86,6 @@ pub(super) const FOE_GROUPS: [GroupLayout; 2] = [
     GroupLayout { oef2: FOE_PARTICLES, entry: 2, table: 0x1000_b0b8, work: 0x101d_d6c0, work_size: 0x2_0000 },
 ];
 
-/// The motion sequence of 0304's scene that is the summoner's (the others are the aeon's).
-const SUMMONER_MOTIONS: u32 = 0x1018_cf70;
 /// The battles whose circle lies 0.2 higher (labels, −1 their end).
 const LOW_GROUNDS: u32 = 0x1000_bd84;
 
@@ -110,6 +127,8 @@ pub enum SummonStep {
     /// Without a summoner: the circle's two parts (10001920), the aeon up (10002820, each frame).
     FoeCircle,
     AeonUp,
+    /// 0596's start: the focus, the scene dimmed (100070f0).
+    ShortFocus,
 }
 
 impl SummonStep {
@@ -133,6 +152,17 @@ impl SummonStep {
             0x1000_3500 => BothDown,
             0x1000_3540 => Landing,
             0x1000_3790 => SummonerDown,
+            _ => return None,
+        })
+    }
+
+    /// 0596's.
+    pub(super) fn of_short(addr: u32) -> Option<SummonStep> {
+        use SummonStep::*;
+        Some(match addr {
+            0x1000_70f0 => ShortFocus,
+            0x1000_7150 => Landing,
+            0x1000_7340 => SummonerDown,
             _ => return None,
         })
     }
@@ -434,7 +464,10 @@ impl Effect {
         let ground = s.ground[1];
         let blur = |from, to, delay, frames| BlurRamp { from, to, delay, left: frames, frames, flags: 0 };
         match step {
-            SummonStep::Focus => {
+            SummonStep::Focus | SummonStep::ShortFocus => {
+                if step == SummonStep::ShortFocus {
+                    self.add_light(t, 1.0, 0.5, 0x14, 0);
+                }
                 if let Some(api) = h.api.as_deref_mut() {
                     api.set_focus(0, 0x1_0000);
                     api.set_focus(1, 0x2_0000);
@@ -546,7 +579,9 @@ impl Effect {
             }
             SummonStep::Landing => {
                 let at = [s.ground[0], ground - 2.0, s.ground[2], s.ground[3]];
-                self.summon_part(t, &mut s, h, 2, 2, 0.3, 0x15, at);
+                // (0596 has the one group, and in it the dust as well.)
+                let group = if self.magic == 596 { 0 } else { 2 };
+                self.summon_part(t, &mut s, h, group, 2, 0.3, 0x15, at);
                 s.aeon[1] = ground;
                 s.summoner_height(ground - 9.0);
                 Self::add_blur(t, od, blur(0x28, 0, 0x32, 1));
@@ -658,7 +693,7 @@ impl Effect {
     /// The timelines' motion opcode: the summoner's sequence or the aeon's.
     pub(super) fn summon_motions(od: &mut OverdriveState, sequence: u32, m: MotionSeq) {
         if let Some(s) = od.summon.as_mut() {
-            s.motions[usize::from(sequence != SUMMONER_MOTIONS)] = m;
+            s.motions[usize::from(sequence != s.file.summoner_motions)] = m;
         }
     }
 
@@ -671,6 +706,13 @@ impl Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_short_file_loads() {
+        super::super::overdrives::short_file_loads(596, SHORT.scene, SHORT.camera, &[2], |f| {
+            SummonStep::of_short(f).is_some()
+        });
+    }
 
     #[test]
     fn the_files_load() {

@@ -46,11 +46,20 @@ const FOE: MagusFile = MagusFile {
     sequences: [0, 0x1014_e1b4, 0x1014_e194, 0x1014_e1d8],
     summoner: false,
 };
+/// The short summoning: the sisters out of flowers already grown (work/decomp/magic0602).
+const SHORT: MagusFile = MagusFile {
+    sounds: 0x1000_c4a0,
+    scene: 0x1000_b2b0,
+    camera: 0x1000_b470,
+    sequences: [0x100d_bf50, 0x100d_bf2c, 0x100d_bf08, 0x100d_bf70],
+    summoner: true,
+};
 
 pub(super) fn magus_file(magic: u32) -> Option<&'static MagusFile> {
     match magic {
         511 => Some(&SUMMONED),
         589 => Some(&FOE),
+        602 => Some(&SHORT),
         _ => None,
     }
 }
@@ -62,6 +71,10 @@ const FLOWERS: [u16; 3] = [0x301a, 0x301b, 0x301c];
 const SISTERS: usize = 1;
 const FIRST_FLOWER: usize = 4;
 const BODIES: usize = 7;
+
+/// Where the flowers stand about the summoner, and how much larger than their models.
+const PLACES: [[f32; 3]; 3] = [[-16.5, 0.0, -0.8], [0.0, 0.0, 15.5], [16.5, 0.0, -0.8]];
+const FULL: [f32; 3] = [2.2, 2.0, 2.0];
 
 /// The staff's point the light comes from.
 const STAFF_POINT: u32 = 0xe;
@@ -110,6 +123,9 @@ pub enum MagusStep {
     Together,
     Places,
     Walk,
+    /// 0602's flowers, grown (100078b0); the focus, the scene dimmed at once (10008460).
+    FlowersGrown,
+    ShortBegin,
 }
 
 impl MagusStep {
@@ -139,6 +155,22 @@ impl MagusStep {
             0x1000_49c0 => Together,
             0x1000_4d80 => Places,
             0x1000_5200 => Walk,
+            _ => return None,
+        })
+    }
+
+    /// 0602's.
+    pub(super) fn of_short(addr: u32) -> Option<MagusStep> {
+        use MagusStep::*;
+        Some(match addr {
+            0x1000_78b0 => FlowersGrown,
+            0x1000_8460 => ShortBegin,
+            0x1000_84c0 => Second,
+            0x1000_8740 => First,
+            0x1000_88f0 => Third,
+            0x1000_8aa0 => Together,
+            0x1000_8e60 => Places,
+            0x1000_92e0 => Walk,
             _ => return None,
         })
     }
@@ -347,7 +379,7 @@ impl Effect {
             api.display_set(1);
         }
         s.light = None;
-        if s.file.summoner {
+        if self.magic == 511 {
             let shape = self.group_shape(10);
             for index in 0..LIGHT as u32 {
                 self.render.push(RenderCall::SpriteRelease { index, shape });
@@ -488,7 +520,17 @@ impl Effect {
         match step {
             // (The bodies' models are read as they are made.)
             MagusStep::Load => log::trace!("effect {}: models {FLOWERS:x?} asked for", self.magic),
-            MagusStep::Flowers => self.magus_flowers(t, &mut s, h),
+            MagusStep::Flowers => self.magus_flowers(t, &mut s, h, [0.0; 3]),
+            MagusStep::FlowersGrown => {
+                for (sister, from) in s.held[SISTERS..FIRST_FLOWER].iter_mut().zip(PLACES) {
+                    sister.at = beside(ground, yaw, from);
+                }
+                self.magus_flowers(t, &mut s, h, FULL);
+            }
+            MagusStep::ShortBegin => {
+                Self::shiva_focus(h, [0x1_0000, 0x2_0000]);
+                self.add_light(t, 1.0, 0.34, 1, 0);
+            }
             MagusStep::Begin => self.add_light(t, 1.0, 1.2, 0x1e, 0),
             MagusStep::BeginFoe => {
                 self.add_light(t, 1.0, 1.2, 1, 0);
@@ -535,11 +577,7 @@ impl Effect {
                 t.frame.parts[i].origin[2] = -5.0;
             }
             MagusStep::Circles => {
-                let places = [
-                    (8, [-16.5, 0.0, -0.8], -FRAC_PI_4),
-                    (7, [0.0, 0.0, 15.5], 0.0),
-                    (6, [16.5, 0.0, -0.8], FRAC_PI_4),
-                ];
+                let places = [(8, PLACES[0], -FRAC_PI_4), (7, PLACES[1], 0.0), (6, PLACES[2], FRAC_PI_4)];
                 for (k, (record, from, turn)) in places.into_iter().enumerate() {
                     let at = beside(ground, yaw, from);
                     s.held[SISTERS + k].at = at;
@@ -565,7 +603,7 @@ impl Effect {
                     }
                 }
                 if let Some(api) = h.api.as_deref() {
-                    for (flower, full) in s.held[FIRST_FLOWER..].iter_mut().zip([2.2, 2.0, 2.0]) {
+                    for (flower, full) in s.held[FIRST_FLOWER..].iter_mut().zip(FULL) {
                         flower.build(api, flower.turn);
                         // (0x7c Ch_SetOrgMatrixScale: only the cloth reads it, and the flowers have none.)
                         let size = k * 0.0 + (1.0 - k) * full;
@@ -633,8 +671,8 @@ impl Effect {
         od.magus = Some(s);
     }
 
-    /// 10002240: the flowers at the sisters' places, a little above, as good as nothing in size.
-    fn magus_flowers(&mut self, t: &mut Toolkit, s: &mut MagusSummon, h: &mut Host) {
+    /// 10002240, 0602's 100078b0: the flowers at the sisters' places, a little above, of these sizes.
+    fn magus_flowers(&mut self, t: &mut Toolkit, s: &mut MagusSummon, h: &mut Host, sizes: [f32; 3]) {
         let Some(api) = h.api.as_deref_mut() else { return };
         let f = &mut t.frame.targets;
         for (k, model) in FLOWERS.into_iter().enumerate() {
@@ -646,7 +684,7 @@ impl Effect {
             let flower = &mut s.held[FIRST_FLOWER + k];
             (flower.handle, flower.turn, flower.at) = (handle, turn, lifted(at, 1.0));
             flower.build(api, turn);
-            flower.matrix[..12].iter_mut().for_each(|v| *v *= 0.0);
+            flower.matrix[..12].iter_mut().for_each(|v| *v *= sizes[k]);
             api.set_org(handle, Some(flower.matrix));
         }
     }
@@ -696,6 +734,13 @@ impl OverdriveState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_short_file_loads() {
+        super::super::overdrives::short_file_loads(602, SHORT.scene, SHORT.camera, &[0, 1, 2, 3, 13], |f| {
+            MagusStep::of_short(f).is_some()
+        });
+    }
 
     #[test]
     fn the_files_load() {

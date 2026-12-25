@@ -499,16 +499,17 @@ fn defense_end(b: &mut Battle) {
     }
 }
 
-/// 7af060: an aeon's effect for its entrance (`mode` 0: the first one, or once it has come before (its Summon
-/// Aeon command, 0x3100, learned) the other, unless the save's short-summon option, save +0x3d0c bit 11), its
+/// 7af060: an aeon's effect for its entrance (`mode` 0: the full one, or the short one once the full one was seen
+/// (chr_knows_command: its Summon Aeon command, 0x3100), unless the save asks for full ones, +0x3d0c bit 11), its
 /// return with a raise (1) or its dismissal (2); with the music bit and what the command's end does (1, 3, 2).
 fn entrance_effect(save: &[u8], aeon: usize, mode: u8) -> (u16, u8, u8) {
     let Some(e) = crate::traced_tables::AEON_ENTRANCES.get(aeon.wrapping_sub(8)) else { return (0, 0, 0) };
     let at = |k: usize| (u16::from_le_bytes([e[4 * k], e[4 * k + 1]]), e[4 * k + 2]);
     match mode {
         0 => {
-            let short = save.u32_at(SAVE_OPTIONS) & 0x800 != 0;
-            let k = if !short && crate::stats::has_command(save, aeon, 0x3100) { 1 } else { 0 };
+            let full = save.u32_at(SAVE_OPTIONS) & 0x800 != 0;
+            let seen = super::effects::knows_command(save, aeon, 0x3100);
+            let k = usize::from(!full && seen);
             let (v, m) = at(k);
             (v, m, 1)
         }

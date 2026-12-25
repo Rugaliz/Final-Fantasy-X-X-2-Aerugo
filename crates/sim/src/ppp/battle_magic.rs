@@ -1142,9 +1142,11 @@ impl Effect {
         let Some(api) = h.api.as_deref_mut() else { return };
         log::trace!("effect {}: its textures (7e4830) come from its HD texture folder", self.magic);
         api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), 1);
-        if let Some(file) = super::ifrit_summon::summon_file(self.magic).map(|f| f.sounds) {
+        if let Some((file, streams)) =
+            super::ifrit_summon::summon_file(self.magic).map(|f| (f.sounds, f.streams))
+        {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
-            for n in 0..2 {
+            for n in 0..streams {
                 let record = super::relocate::oef2_get(&self.space, file, 6, n);
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
@@ -1167,7 +1169,7 @@ impl Effect {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
         }
         if let Some(file) = super::bahamut_summon::bahamut_file(self.magic) {
-            for n in 0..2 {
+            for n in 0..file.streams {
                 let record = super::relocate::oef2_get(&self.space, file.sounds, 6, n);
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }

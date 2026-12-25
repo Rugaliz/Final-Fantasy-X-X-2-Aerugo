@@ -2,7 +2,8 @@
 //! ice bursting into fragments that show the frame's picture; a third body for the cloth she throws off, brought to
 //! the summoner's shoulders. Two timelines run together as in Ifrit's ([`super::ifrit_summon`]). The attacker is the
 //! aeon, the first target its summoner, the second and third the effect's own bodies. The entrance of Belgemine's
-//! Shiva (0586) is the same from the ice on, without a summoner. Decompiles: work/decomp/magic0162 and magic0586.
+//! Shiva (0586) is the same from the ice on, without a summoner; the short summoning (0598) from the bursts on.
+//! Decompiles: work/decomp/magic0162, magic0586 and magic0598.
 
 use super::battle_magic::{Job, Toolkit};
 use super::camera_rig::CameraRig;
@@ -32,6 +33,8 @@ pub(super) struct ShivaFile {
     pub crowds: u32,
     /// The motion sequences of the summoner, the aeon and the two bodies.
     sequences: [u32; 4],
+    /// The bodies the effect brings: where it keeps each, its model.
+    bodies: &'static [(usize, u16)],
     /// With a summoner, the first target; else the aeon comes alone.
     summoner: bool,
 }
@@ -44,6 +47,7 @@ const SUMMONED: ShivaFile = ShivaFile {
     camera: 0x1000_d3d0,
     crowds: 0x1000_dd70,
     sequences: [0x1010_a1fc, 0x1010_a1d8, 0x1010_a1b4, 0x1010_a194],
+    bodies: &MODELS,
     summoner: true,
 };
 const FOE: ShivaFile = ShivaFile {
@@ -54,19 +58,32 @@ const FOE: ShivaFile = ShivaFile {
     camera: 0x1000_c290,
     crowds: 0x1000_cb3c,
     sequences: [0, 0x100f_1558, 0x100f_1534, 0x100f_1514],
+    bodies: &MODELS,
     summoner: false,
+};
+const SHORT: ShivaFile = ShivaFile {
+    sounds: 0x1000_b0f0,
+    streams: &[2, 3],
+    particles: 0x1003_b940,
+    scene: 0x1000_a230,
+    camera: 0x1000_a308,
+    crowds: 0,
+    sequences: [0x100f_4070, 0x100f_404c, 0, 0x100f_402c],
+    bodies: &[(CLOTH, 0x3013)],
+    summoner: true,
 };
 
 pub(super) fn shiva_file(magic: u32) -> Option<&'static ShivaFile> {
     match magic {
         162 => Some(&SUMMONED),
         586 => Some(&FOE),
+        598 => Some(&SHORT),
         _ => None,
     }
 }
 
-/// The models of the two bodies the effect brings: the ice about Shiva, the cloth.
-const MODELS: [u16; 2] = [0x3011, 0x3013];
+/// The two bodies the effect brings: the ice about Shiva, the cloth.
+const MODELS: [(usize, u16); 2] = [(ICE, 0x3011), (CLOTH, 0x3013)];
 /// The sheen's texture among the particles file's.
 const SHEEN: u32 = 0xe;
 /// The ice fragments: the particles file's first models.
@@ -90,8 +107,9 @@ pub enum ShivaStep {
     /// The bodies' models read (10002d60), the bodies made (10002db0).
     Load,
     Bodies,
-    /// The scene dimmed (10002e40); the snow about the summoner (10002f10); the ring of ice before them (10002f90).
+    /// The scene dimmed (10002e40; 0598's 100077f0 at once); the snow about the summoner (10002f10); the ring of ice before them (10002f90).
     Dim,
+    DimAtOnce,
     Snow,
     Ring,
     /// Shiva above (100030d0), coming down (10003990, each frame), down (100039c0).
@@ -135,6 +153,21 @@ impl ShivaStep {
             0x1000_48a0 => ClothDrift,
             0x1000_4b60 => ToSummoner,
             0x1000_4f30 => WeaponOff,
+            _ => return None,
+        })
+    }
+
+    /// 0598's.
+    pub(super) fn of_short(addr: u32) -> Option<ShivaStep> {
+        use ShivaStep::*;
+        Some(match addr {
+            0x1000_77a0 => Bodies,
+            0x1000_77f0 => DimAtOnce,
+            0x1000_78c0 => Bursts,
+            0x1000_7e30 => ClothUp,
+            0x1000_7ef0 => ClothDrift,
+            0x1000_81b0 => ToSummoner,
+            0x1000_8580 => WeaponOff,
             _ => return None,
         })
     }
@@ -274,7 +307,8 @@ impl Effect {
     pub(super) fn shiva_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         od.ended = false;
         let Some(file) = shiva_file(self.magic) else { return };
-        let pictures = (0..FRAGMENTS).map(|n| self.fragment_picture(file, n)).collect();
+        let fragments = if self.magic == 598 { 0 } else { FRAGMENTS };
+        let pictures = (0..fragments).map(|n| self.fragment_picture(file, n)).collect();
         let f = t.frame.targets.clone();
         let aeon = f.attacker_handle;
         let first = if file.summoner { f.handle(0) } else { aeon };
@@ -451,10 +485,10 @@ impl Effect {
         let slots = [(SUMMONER, first), (AEON, f.attacker)];
         let slotted = |slot: u8| !f.actor && slot < 0x20;
         if let Some(api) = h.api.as_deref_mut() {
-            for k in [ICE, CLOTH] {
+            for (n, &(k, _)) in s.file.bodies.iter().enumerate() {
                 let body = &mut s.held[k];
                 if std::mem::take(&mut body.handle) != 0 {
-                    api.free_effect_body(f.handle(k as i32 - 1));
+                    api.free_effect_body(f.handle(n as i32 + 1));
                 }
             }
             for (k, slot) in slots.into_iter().skip(usize::from(!s.file.summoner)) {
@@ -494,7 +528,7 @@ impl Effect {
         if let Some(pool) = od.sprites.take() {
             self.release_sprite_pool(&pool);
         }
-        for n in 0..FRAGMENTS {
+        for n in 0..s.pictures.len() as u32 {
             let object = relocate::oef2_get(&self.space, s.file.particles, 4, n);
             for ref_index in 0..3 {
                 self.render.push(RenderCall::Destroy { object, ref_index });
@@ -533,22 +567,22 @@ impl Effect {
         let yaw = s.yaw;
         match step {
             // (The bodies' models are read as they are made.)
-            ShivaStep::Load => log::trace!("effect {}: models {MODELS:x?} asked for", self.magic),
+            ShivaStep::Load => log::trace!("effect {}: models {:x?} asked for", self.magic, s.file.bodies),
             ShivaStep::Bodies => {
                 let f = &mut t.frame.targets;
-                f.slots.resize(3, 0xff);
+                f.slots.resize(1 + s.file.bodies.len(), 0xff);
                 if let Some(api) = h.api.as_deref_mut() {
-                    for (k, model) in MODELS.into_iter().enumerate() {
+                    for (k, &(body, model)) in s.file.bodies.iter().enumerate() {
                         let handle = api.effect_body(model);
                         let own = 0x20 + k as u8;
                         f.slots[k + 1] = own;
                         f.own.push((own, handle));
-                        s.held[ICE + k].handle = handle;
+                        s.held[body].handle = handle;
                     }
                 }
             }
-            ShivaStep::Dim => {
-                self.add_light(t, 1.0, 0.5, 0x1e, 0);
+            ShivaStep::Dim | ShivaStep::DimAtOnce => {
+                self.add_light(t, 1.0, 0.5, if step == ShivaStep::Dim { 0x1e } else { 1 }, 0);
                 add_blur(&mut t.frame, od, [0, 100, 0, 0x96]);
                 Self::shiva_focus(h, [0x1_0000, 0x8000]);
             }
@@ -680,7 +714,7 @@ impl Effect {
         }
         if let Some(api) = h.api.as_deref_mut() {
             let aeon = &mut s.held[AEON];
-            if s.aside {
+            if s.aside || self.magic == 598 {
                 aeon.at = s.far;
                 aeon.build(api, aeon.turn);
             }
@@ -871,6 +905,13 @@ mod tests {
         assert_eq!(at(0x6e), (2, 0, 0x80));
         assert_eq!(at(0x10), (2, 0x40, 0x40));
         assert_eq!(at(0x20), (3, 0x80, 0));
+    }
+
+    #[test]
+    fn the_short_file_loads() {
+        super::super::overdrives::short_file_loads(598, SHORT.scene, SHORT.camera, &[0], |f| {
+            ShivaStep::of_short(f).is_some()
+        });
     }
 
     #[test]

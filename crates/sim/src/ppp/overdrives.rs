@@ -93,18 +93,23 @@ pub enum Overdrive {
     /// 0304 and 0568, Ifrit's summoning ([`super::ifrit_summon`]).
     IfritSummon,
     IfritFoeSummon,
+    IfritShort,
     /// 0162 and 0586, Shiva's ([`super::shiva_summon`]).
     ShivaSummon,
     ShivaFoeSummon,
+    ShivaShort,
     /// 0168 and 0587, Bahamut's ([`super::bahamut_summon`]).
     BahamutSummon,
     BahamutFoeSummon,
+    BahamutShort,
     /// 0430 and 0588, Yojimbo's ([`super::yojimbo_summon`]).
     YojimboSummon,
     YojimboFoeSummon,
+    YojimboShort,
     /// 0511 and 0589, the Magus Sisters' ([`super::magus_summon`]).
     MagusSummon,
     MagusFoeSummon,
+    MagusShort,
     /// 0307 and 0605, Ifrit's Hellfire ([`super::hellfire`]).
     Hellfire,
     /// 0563 and 0612, that of Belgemine's Ifrit.
@@ -319,11 +324,17 @@ impl Overdrive {
         if self == Overdrive::IfritSummon {
             return super::ifrit_summon::SummonStep::of(addr).map(Summon);
         }
+        if self == Overdrive::IfritShort {
+            return super::ifrit_summon::SummonStep::of_short(addr).map(Summon);
+        }
         if self == Overdrive::IfritFoeSummon {
             return super::ifrit_summon::SummonStep::of_foe(addr).map(Summon);
         }
         if self == Overdrive::MagusSummon {
             return super::magus_summon::MagusStep::of(addr).map(Magus);
+        }
+        if self == Overdrive::MagusShort {
+            return super::magus_summon::MagusStep::of_short(addr).map(Magus);
         }
         if self == Overdrive::MagusFoeSummon {
             return super::magus_summon::MagusStep::of_foe(addr).map(Magus);
@@ -331,17 +342,26 @@ impl Overdrive {
         if self == Overdrive::YojimboSummon {
             return super::yojimbo_summon::YojimboStep::of(addr).map(Yojimbo);
         }
+        if self == Overdrive::YojimboShort {
+            return super::yojimbo_summon::YojimboStep::of_short(addr).map(Yojimbo);
+        }
         if self == Overdrive::YojimboFoeSummon {
             return super::yojimbo_summon::YojimboStep::of_foe(addr).map(Yojimbo);
         }
         if self == Overdrive::BahamutSummon {
             return super::bahamut_summon::BahamutStep::of(addr).map(Bahamut);
         }
+        if self == Overdrive::BahamutShort {
+            return super::bahamut_summon::BahamutStep::of_short(addr).map(Bahamut);
+        }
         if self == Overdrive::BahamutFoeSummon {
             return super::bahamut_summon::BahamutStep::of_foe(addr).map(Bahamut);
         }
         if self == Overdrive::ShivaSummon {
             return super::shiva_summon::ShivaStep::of(addr).map(Shiva);
+        }
+        if self == Overdrive::ShivaShort {
+            return super::shiva_summon::ShivaStep::of_short(addr).map(Shiva);
         }
         if self == Overdrive::ShivaFoeSummon {
             return super::shiva_summon::ShivaStep::of_foe(addr).map(Shiva);
@@ -496,6 +516,37 @@ fn plain(
         light_high: 0,
     };
     (OverdriveLayout { kind, script: 0, dim_scale: 0, actor: None }, toolkit, layout)
+}
+
+/// A short summoning's file: its programs are ported, its parts there, every function its two timelines call known.
+#[cfg(test)]
+pub(super) fn short_file_loads(
+    magic: u32,
+    scene: u32,
+    camera: u32,
+    parts: &[u32],
+    known: impl Fn(u32) -> bool,
+) {
+    let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
+    let bytes = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
+    let dll = aerugo_formats::magic::DllData::read(&bytes).unwrap();
+    let e = Effect::load(magic, &dll).unwrap();
+    assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
+    let list = e.space.u32(e.group + 0x10);
+    for &k in parts {
+        assert_ne!(e.space.u32(list + 4 * k), 0, "{magic}: part record {k}");
+    }
+    let mut called = 0;
+    for script in [scene, camera] {
+        for at in (script..script + 0x1c0).step_by(4) {
+            let f = e.space.u32(at + 4);
+            if matches!(e.space.u32(at), 7 | 9) && (0x1000_1001..0x1000_9500).contains(&f) {
+                assert!(known(f), "{magic}: {f:#x}");
+                called += 1;
+            }
+        }
+    }
+    assert!(called > 2, "{magic}: {called} functions called");
 }
 
 /// The particle groups file `magic` has past its first.
@@ -1431,6 +1482,26 @@ pub fn layout(
         568 => plain(
             Overdrive::IfritFoeSummon,
             Layout { oef2: 0x1008_cd60, table: 0x1000_b6c0, work: 0x1017_d6c0, work_size: 0x5_0000 },
+        ),
+        596 => plain(
+            Overdrive::IfritShort,
+            Layout { oef2: 0x1002_f3d0, table: 0x1000_91e8, work: 0x100e_d170, work_size: 0x2_0000 },
+        ),
+        598 => plain(
+            Overdrive::ShivaShort,
+            Layout { oef2: 0x1003_b940, table: 0x1000_a420, work: 0x100f_b170, work_size: 0x4_0000 },
+        ),
+        599 => plain(
+            Overdrive::BahamutShort,
+            Layout { oef2: 0x1001_9e40, table: 0x1000_a4f8, work: 0x100e_e800, work_size: 0x4_0000 },
+        ),
+        600 => plain(
+            Overdrive::YojimboShort,
+            Layout { oef2: 0x1002_9840, table: 0x1000_a3e8, work: 0x100f_f2c0, work_size: 0x4_0000 },
+        ),
+        602 => plain(
+            Overdrive::MagusShort,
+            Layout { oef2: 0x1002_74d0, table: 0x1000_b718, work: 0x100e_1070, work_size: 0x4_0000 },
         ),
         511 => plain(
             Overdrive::MagusSummon,
@@ -2716,11 +2787,21 @@ impl Effect {
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
-            Overdrive::IfritSummon | Overdrive::IfritFoeSummon => Some(Effect::ifrit_summon_set_up as _),
-            Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon => Some(Effect::shiva_set_up as _),
-            Overdrive::BahamutSummon | Overdrive::BahamutFoeSummon => Some(Effect::bahamut_set_up as _),
-            Overdrive::YojimboSummon | Overdrive::YojimboFoeSummon => Some(Effect::yojimbo_set_up as _),
-            Overdrive::MagusSummon | Overdrive::MagusFoeSummon => Some(Effect::magus_set_up as _),
+            Overdrive::IfritSummon | Overdrive::IfritFoeSummon | Overdrive::IfritShort => {
+                Some(Effect::ifrit_summon_set_up as _)
+            }
+            Overdrive::ShivaSummon | Overdrive::ShivaFoeSummon | Overdrive::ShivaShort => {
+                Some(Effect::shiva_set_up as _)
+            }
+            Overdrive::BahamutSummon | Overdrive::BahamutFoeSummon | Overdrive::BahamutShort => {
+                Some(Effect::bahamut_set_up as _)
+            }
+            Overdrive::YojimboSummon | Overdrive::YojimboFoeSummon | Overdrive::YojimboShort => {
+                Some(Effect::yojimbo_set_up as _)
+            }
+            Overdrive::MagusSummon | Overdrive::MagusFoeSummon | Overdrive::MagusShort => {
+                Some(Effect::magus_set_up as _)
+            }
             Overdrive::Hellfire => Some(Effect::hellfire_set_up as _),
             Overdrive::HellfireFoe => Some(Effect::hellfire_foe_set_up as _),
             Overdrive::RonsoSelfDestruct => Some(Effect::ronso_self_destruct_set_up as _),
@@ -3037,14 +3118,19 @@ impl Effect {
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon
             | Overdrive::IfritFoeSummon
+            | Overdrive::IfritShort
             | Overdrive::ShivaSummon
             | Overdrive::ShivaFoeSummon
+            | Overdrive::ShivaShort
             | Overdrive::BahamutSummon
             | Overdrive::BahamutFoeSummon
+            | Overdrive::BahamutShort
             | Overdrive::YojimboSummon
             | Overdrive::YojimboFoeSummon
+            | Overdrive::YojimboShort
             | Overdrive::MagusSummon
             | Overdrive::MagusFoeSummon
+            | Overdrive::MagusShort
             | Overdrive::Hellfire
             | Overdrive::HellfireFoe
             | Overdrive::RonsoSelfDestruct
@@ -3762,7 +3848,7 @@ impl Effect {
                         0
                     },
                 };
-                if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) {
+                if od.summon.is_some() {
                     Effect::summon_motions(od, word(self, 1), motions);
                 } else if od.shiva.is_some() {
                     od.shiva_motions(word(self, 1), motions);
@@ -3778,7 +3864,7 @@ impl Effect {
                 pc + 0xc
             }
             // 23–31: the camera's (the files with the toolkit's camera rig).
-            23..=31 if matches!(od.layout.kind, Overdrive::IfritSummon | Overdrive::IfritFoeSummon) => {
+            23..=31 if od.summon.is_some() => {
                 return self.summon_camera(od, op, pc);
             }
             23..=31 | 40 | 41 | 46 | 47 if od.summon_rig().is_some() => {
@@ -3993,7 +4079,7 @@ impl Effect {
                 }
                 pc + 4
             }
-            // 34: a target's bit 13 (82eb60) and its hold in the ET's status table (0x890), or both off.
+            // 34: a target's bit 13 (82eb60) and its hold in the ET's status table (0x890), or both off (0x88c).
             34 => {
                 let on = word(self, 1) != 0;
                 let handle = t.frame.targets.handle(i32::from(arg as i16));
@@ -4001,7 +4087,7 @@ impl Effect {
                     api.chr_bit13(handle, on);
                 }
                 if let Some(m) = h.et.as_deref_mut() {
-                    if on { m.status_hold(handle) } else { m.reset_bind_effect(handle) }
+                    if on { m.status_hold(handle) } else { m.status_release(handle) }
                 }
                 pc + 8
             }

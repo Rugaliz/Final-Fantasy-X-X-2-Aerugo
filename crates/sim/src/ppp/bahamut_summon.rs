@@ -1,7 +1,8 @@
 //! Bahamut's summoning (0168): the summoner's beam to the sky, Bahamut turning in the dark over the circle, his fall and dive
 //! through it, his rise out of the light and his descent, the stone wheel let go under him. Two timelines run together as in
 //! Ifrit's ([`super::ifrit_summon`]). The attacker is the aeon, the first target its summoner. The entrance of Belgemine's
-//! Bahamut (0587) is the same from the dark on, without a summoner. Decompiles: work/decomp/magic0168 and magic0587.
+//! Bahamut (0587) is the same from the dark on, without a summoner; the short summoning (0599) from the wheel on.
+//! Decompiles: work/decomp/magic0168, magic0587 and magic0599.
 
 use super::battle_magic::{Job, Toolkit};
 use super::camera_rig::CameraRig;
@@ -26,6 +27,10 @@ pub(super) struct BahamutFile {
     sequences: [u32; 2],
     /// The elements of the aeon the trails follow.
     elements: u32,
+    /// The streams cued at its start.
+    pub streams: u32,
+    /// Heights of its last pictures that some battlefields change: three 5 lower, one 2 lower, one −0.8.
+    views: Option<([u32; 3], u32, u32)>,
     /// With a summoner, the first target; else the aeon comes alone.
     summoner: bool,
 }
@@ -36,6 +41,8 @@ const SUMMONED: BahamutFile = BahamutFile {
     camera: 0x1000_c3d8,
     sequences: [0x101d_3be8, 0x101d_3bc4],
     elements: 0x1000_c8a4,
+    streams: 2,
+    views: Some(([0x1000_c878, 0x1000_c86c, 0x1000_c860], 0x1000_c3d0, 0x1000_c83c)),
     summoner: true,
 };
 const FOE: BahamutFile = BahamutFile {
@@ -44,13 +51,26 @@ const FOE: BahamutFile = BahamutFile {
     camera: 0x1000_b380,
     sequences: [0, 0x101d_2b60],
     elements: 0x1000_b7d8,
+    streams: 2,
+    views: None,
     summoner: false,
+};
+const SHORT: BahamutFile = BahamutFile {
+    sounds: 0x1000_b2f0,
+    scene: 0x1000_a210,
+    camera: 0x1000_a318,
+    sequences: [0x100e_9710, 0x100e_96ec],
+    elements: 0x1000_a4e8,
+    streams: 1,
+    views: Some(([0x1000_a4c8, 0x1000_a4bc, 0x1000_a4b0], 0x1000_a43c, 0x1000_a490)),
+    summoner: true,
 };
 
 pub(super) fn bahamut_file(magic: u32) -> Option<&'static BahamutFile> {
     match magic {
         168 => Some(&SUMMONED),
         587 => Some(&FOE),
+        599 => Some(&SHORT),
         _ => None,
     }
 }
@@ -73,6 +93,8 @@ pub enum BahamutStep {
     /// The shadows and the characters' own effects off (10002370); the white-outs (100023a0).
     Begin,
     WhiteOuts,
+    /// 0599's trails, from the start (10006e70).
+    ShortTrails,
     /// The background's colour on its way to the registers' (10002550).
     Background,
     /// The aeon in the dark over the circle (100026f0), turning towards it (10002c70, each frame).
@@ -123,6 +145,23 @@ impl BahamutStep {
             0x1000_4230 => BackgroundBack,
             0x1000_4330 => ColoursBack,
             0x1000_43d0 => Landing,
+            _ => return None,
+        })
+    }
+
+    /// 0599's.
+    pub(super) fn of_short(addr: u32) -> Option<BahamutStep> {
+        use BahamutStep::*;
+        Some(match addr {
+            0x1000_6e40 => Begin,
+            0x1000_6e70 => ShortTrails,
+            0x1000_7050 => Background,
+            0x1000_71c0 => Wheel,
+            0x1000_7720 => Descent,
+            0x1000_7ac0 => BackgroundBack,
+            0x1000_7bc0 => ColoursBack,
+            0x1000_7c60 => Landing,
+            0x1000_7110 => TrailsOff,
             _ => return None,
         })
     }
@@ -244,7 +283,7 @@ impl Effect {
         seen[12..16].copy_from_slice(&ground);
         rig.set_local(seen);
         api.display_set(4);
-        if file.summoner {
+        if let Some((lower, less, last)) = file.views {
             // Some battlefields' last pictures are moved.
             let label = api.battle_label();
             let mut by = |at: u32, d: f32| {
@@ -252,14 +291,12 @@ impl Effect {
                 self.space.set_f32(at, v);
             };
             match label {
-                0x209_0000 | 0x209_0046 => {
-                    [0x1000_c878, 0x1000_c86c, 0x1000_c860].map(|at| by(at, 5.0)).len()
-                }
-                0x205_0000 => [0x1000_c3d0].map(|at| by(at, 2.0)).len(),
-                _ => 0,
-            };
+                0x209_0000 | 0x209_0046 => lower.into_iter().for_each(|at| by(at, 5.0)),
+                0x205_0000 => by(less, 2.0),
+                _ => {}
+            }
             if label >> 16 == 0xdc {
-                self.space.set_f32(0x1000_c83c, -0.8);
+                self.space.set_f32(last, -0.8);
             }
         }
         let still = MotionSeq { done: true, ..MotionSeq::default() };
@@ -381,7 +418,7 @@ impl Effect {
             }
         }
         if let Some(m) = h.et.as_deref_mut() {
-            m.reset_bind_effect(aeon);
+            m.status_release(aeon);
         }
         Self::bahamut_shown(t, h, 1.0, 1);
         self.bahamut_quiet(h, false);
@@ -510,6 +547,13 @@ impl Effect {
                 } else {
                     add_fade(t, od, fade(white, clear, 0, 0x28, 0));
                 }
+            }
+            BahamutStep::ShortTrails => {
+                // (The file fills in a fade out of white here as well, and never starts it.)
+                Self::shiva_focus(h, [0x1_0000, 0x2_0000]);
+                self.bahamut_trails(&mut s, 4.0);
+                s.trails_shown = true;
+                t.frame.tasks.add(0, Job::BahamutTrails);
             }
             BahamutStep::Background => {
                 let [r, g, b, frames] = std::array::from_fn(|k| od.script.registers[k] as i32);
@@ -744,6 +788,13 @@ mod tests {
         assert_eq!(b.step(), [1, 3, 12, 0x80]);
         (0..9).for_each(|_| _ = b.step());
         assert_eq!(b.step(), [10, 0x20, 0x80, 0x80]);
+    }
+
+    #[test]
+    fn the_short_file_loads() {
+        super::super::overdrives::short_file_loads(599, SHORT.scene, SHORT.camera, &[0, 2, 6, 7], |f| {
+            BahamutStep::of_short(f).is_some()
+        });
     }
 
     #[test]

@@ -1773,7 +1773,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// EgoChr's end (100024b0): the gravity mode and the motion back (a slot's), the origin matrix off (flag
-    /// 0x10), the scale and facing back; flag 0x800: the bind effect reset and the draw situation 0 (and the
+    /// 0x10), the scale and facing back; flag 0x800: its hold let go (0x88c) and the draw situation 0 (and the
     /// slot's weapons').
     pub fn chr_end(&mut self, n: u32) {
         let flags = self.u16(n + 0x90);
@@ -1796,7 +1796,7 @@ impl Ctx<'_, '_, '_> {
         api.set_chr_facing(h, facing);
         if flags & 0x800 != 0 {
             if let Some(m) = self.h.et.as_deref_mut() {
-                m.reset_bind_effect(h);
+                m.status_release(h);
             }
             api.set_draw_situation(h, 0);
             for k in 0..if flags & 1 == 0 { 2 } else { 0 } {

@@ -46,11 +46,21 @@ const FOE: YojimboFile = YojimboFile {
     sequences: [0, 0x100f_84b0, 0, 0x100f_8490],
     summoner: false,
 };
+/// The short summoning: the aeon in his blossoms, out of white (work/decomp/magic0600); his dog stands where it does.
+const SHORT: YojimboFile = YojimboFile {
+    sounds: 0x1000_b1c0,
+    streams: &[1],
+    scene: 0x1000_a1f8,
+    camera: 0x1000_a2a8,
+    sequences: [0, 0x100f_81a8, 0, 0x100f_8188],
+    summoner: true,
+};
 
 pub(super) fn yojimbo_file(magic: u32) -> Option<&'static YojimboFile> {
     match magic {
         430 => Some(&SUMMONED),
         588 => Some(&FOE),
+        600 => Some(&SHORT),
         _ => None,
     }
 }
@@ -101,6 +111,8 @@ pub enum YojimboStep {
     Aside,
     Before,
     Higher,
+    /// 0600's start (10007160): the focus, the scene dimmed at once, out of white.
+    ShortBegin,
 }
 
 impl YojimboStep {
@@ -128,6 +140,22 @@ impl YojimboStep {
             0x1000_38e0 => Aside,
             0x1000_39c0 => Before,
             0x1000_3860 => Higher,
+            _ => return None,
+        })
+    }
+
+    /// 0600's.
+    pub(super) fn of_short(addr: u32) -> Option<YojimboStep> {
+        use YojimboStep::*;
+        Some(match addr {
+            0x1000_70f0 => Body,
+            0x1000_7160 => ShortBegin,
+            0x1000_73e0 => AboutFoe,
+            0x1000_7630 => Textures,
+            0x1000_7340 => MorePetals,
+            0x1000_73b0 => NoMorePetals,
+            0x1000_7690 => Aside,
+            0x1000_7770 => Before,
             _ => return None,
         })
     }
@@ -557,6 +585,13 @@ impl Effect {
                     self.add_light(t, 1.0, 0.5, 0x1e, 0);
                 }
             }
+            YojimboStep::ShortBegin => {
+                Self::shiva_focus(h, [0x1_0000, 0x2_0000]);
+                self.add_light(t, 1.0, 0.3, 1, 0);
+                let mut white = fade([0xff, 0xff, 0xff, 0x80], [0xff, 0xff, 0xff, 0], 0, 0x14, 0);
+                white.blend = 0x44;
+                add_fade(t, od, white);
+            }
             YojimboStep::Staff => {
                 self.yojimbo_part(t, h, 4, f32::from_bits(0x3c44_9ba6), 0, lifted(ground, 0.7), yaw);
                 for (record, each) in [(3, Callback::StaffPetals), (2, Callback::StaffPlace)] {
@@ -682,6 +717,13 @@ impl OverdriveState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_short_file_loads() {
+        super::super::overdrives::short_file_loads(600, SHORT.scene, SHORT.camera, &[0, 1], |f| {
+            YojimboStep::of_short(f).is_some()
+        });
+    }
 
     #[test]
     fn the_picture_turns_and_comes_back() {

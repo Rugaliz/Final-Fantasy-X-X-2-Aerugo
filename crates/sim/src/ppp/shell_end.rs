@@ -178,7 +178,7 @@ impl Effect {
                 api.clear_bone_params();
             }
             if let Some(m) = h.et.as_deref_mut() {
-                m.reset_bind_effect(handle);
+                m.status_release(handle);
             }
         }
         t.overdrive = Some(od);
