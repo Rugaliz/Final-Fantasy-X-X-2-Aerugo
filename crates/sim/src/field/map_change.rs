@@ -69,9 +69,7 @@ pub fn set_map_and_page(save: &mut [u8], map: u16, page: u16) {
 /// Whether the save's event becomes the target: in FFX-2 the title's name stays but for the film player and Last
 /// Mission's first event (what comes after the title's own events is a save's business).
 fn takes_the_name(rules: &Rules, now: u16, target: u16) -> bool {
-    rules
-        .title_keeps_its_name
-        .is_none_or(|l| l.contains(&i32::from(target)) || target != 0 && now != TITLE)
+    rules.title_keeps_its_name.is_none_or(|l| l.contains(&i32::from(target)) || target != 0 && now != TITLE)
 }
 
 /// The save's place words for a change to `target` by `entrance` (TkSetEventJump 88ea60): the map and entrance
@@ -202,5 +200,20 @@ mod tests {
         shift_place(&mut save, Rules::of(aerugo_formats::Game::Ffx), -1, 0);
         assert_eq!((u16_at(&save, 0), save[0xc], u16_at(&save, 0xb8)), (63, 4, 0));
         assert_eq!((u16_at(&save, 2), save[0xd]), (63, 1));
+    }
+
+    /// FFX-2's title keeps its name in the save on a map change, but for the film player New Game goes to.
+    #[test]
+    fn the_title_keeps_its_name_in_ffx2() {
+        let rules = Rules::of(aerugo_formats::Game::Ffx2);
+        let change = |from: u16, to: i32| {
+            let mut save = vec![0u8; 0x100];
+            save[0..2].copy_from_slice(&from.to_le_bytes());
+            shift_place(&mut save, rules, to, 0);
+            (u16_at(&save, 0), u16_at(&save, 2))
+        };
+        assert_eq!(change(0x17, 0x11e), (0x11e, 0x17));
+        assert_eq!(change(0x17, 0xb8), (0x17, 0x17));
+        assert_eq!(change(0xb8, 0xb9), (0xb9, 0xb8));
     }
 }

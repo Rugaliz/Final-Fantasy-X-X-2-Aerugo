@@ -551,9 +551,14 @@ impl FieldView {
     /// The game screen at an event of FFX-2 (`NAME[@ENTRANCE[,STORY]]`), as a new game arrives there.
     pub fn game_ffx2(lang: Language, vfs: &Vfs, place: &str) -> Result<FieldView, String> {
         use aerugo_sim::ffx2::start;
-        let table = aerugo_sim::field::FileTable::of(vfs, Game::Ffx2).ok_or("FFX-2's file table does not read")?;
-        let arrival = start::parse(place, |name| table.event_number(&format!("{FFX2_EVENTS}/{}/{name}/{name}.ebp", name.get(..2)?)))
-            .ok_or_else(|| format!("{place}: no such event of FFX-2 (NAME[@ENTRANCE[,STORY]], as open0100@0,510)"))?;
+        let table =
+            aerugo_sim::field::FileTable::of(vfs, Game::Ffx2).ok_or("FFX-2's file table does not read")?;
+        let arrival = start::parse(place, |name| {
+            table.event_number(&format!("{FFX2_EVENTS}/{}/{name}/{name}.ebp", name.get(..2)?))
+        })
+        .ok_or_else(|| {
+            format!("{place}: no such event of FFX-2 (NAME[@ENTRANCE[,STORY]], as open0100@0,510)")
+        })?;
         let mut v = FieldView::game(lang);
         v.opening_due = false;
         v.pending_open = table.event_script(usize::from(arrival.event));
@@ -4064,7 +4069,12 @@ fn trigger_from_pad(pressed: u32, held_before: u32, pause: bool, covered: bool, 
 /// file's +0xba / +0xb8. A save of the viewer's own (with its event named) keeps its image as it is.
 fn resume_place(save: &mut SaveGame) {
     if save.event.is_none() {
-        aerugo_sim::field::map_change::shift_place(&mut save.image, aerugo_sim::rules::Rules::of(save.game), -1, 0);
+        aerugo_sim::field::map_change::shift_place(
+            &mut save.image,
+            aerugo_sim::rules::Rules::of(save.game),
+            -1,
+            0,
+        );
     }
 }
 

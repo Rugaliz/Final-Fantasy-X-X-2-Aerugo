@@ -34,7 +34,12 @@ pub const NEW_GAME: [Arrival; 6] = [
 
 /// How a new game arrives at an event; any other event by its first entrance with nothing done yet.
 pub fn arrival(event: u16) -> Arrival {
-    NEW_GAME.into_iter().find(|a| a.event == event).unwrap_or(Arrival { event, entrance: 0, from: 0, story: 0 })
+    NEW_GAME.into_iter().find(|a| a.event == event).unwrap_or(Arrival {
+        event,
+        entrance: 0,
+        from: 0,
+        story: 0,
+    })
 }
 
 /// The save image a new game has at an arrival: what the title's New Game writes (the shared variables' word 0xf6c

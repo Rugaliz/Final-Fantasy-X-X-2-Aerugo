@@ -422,7 +422,8 @@ impl PostChain {
     }
 
     /// The screen fades (697490, screenfade.fx) into `target` (alpha 0 draws nothing): ScreenFadeColor and the
-    /// technique for the blend flags (2 ScreenFadeAdditive, 0x10 ScreenFadeSubtract, else ScreenFade).
+    /// technique for the blend flags (2 ScreenFadeAdditive, 0x10 ScreenFadeSubtract, else ScreenFade, whose name in
+    /// FFX-2 is ScreenFadeBlend).
     #[allow(clippy::too_many_arguments)]
     pub fn screen_fades(
         &mut self,
@@ -445,6 +446,7 @@ impl PostChain {
             let technique = match flags {
                 2 => "ScreenFadeAdditive",
                 0x10 => "ScreenFadeSubtract",
+                _ if game == Game::Ffx2 => "ScreenFadeBlend",
                 _ => "ScreenFade",
             };
             self.pass(

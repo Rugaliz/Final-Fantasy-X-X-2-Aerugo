@@ -2825,7 +2825,9 @@ pub fn walk_mesh_path(map_model: &str) -> Option<String> {
         ["map", "btlmap"].iter().find_map(|f| Some((f, map_model.split_once(&format!("/{f}/"))?.1)))?;
     let mut parts = rest.split('/');
     let (area, map) = (parts.next()?, parts.next()?);
-    Some(format!("ffx_ps2/ffx/master/jppc/{folder}/{area}/{map}/bin/mapout.vpa"))
+    let game = if map_model.starts_with(Rules::of(Game::Ffx2).remaster) { Game::Ffx2 } else { Game::Ffx };
+    let master = Rules::of(game).master;
+    Some(format!("{master}/jppc/{folder}/{area}/{map}/bin/mapout.vpa"))
 }
 
 /// The menu's dummy controller: on ([186a430]: the menu reads it in place of the pad), the buttons asked for
@@ -3166,7 +3168,9 @@ pub fn map_paths_by_number(vfs: &Vfs, table: &FileTable, m: u16) -> (Option<Stri
 pub fn map_paths_of(vfs: &Vfs, game: Game, table: &FileTable, m: u16) -> (Option<String>, Option<String>) {
     let battle = Rules::of(game).battle_map_bit;
     let (set, folder) = if m & battle != 0 { (0x1a, "btlmap") } else { (0x13, "map") };
-    let Some(pkg) = table.path(set, usize::from(m & battle.wrapping_sub(1)) * 2 + 1) else { return (None, None) };
+    let Some(pkg) = table.path(set, usize::from(m & battle.wrapping_sub(1)) * 2 + 1) else {
+        return (None, None);
+    };
     let Some((_, rest)) = pkg.split_once(&format!("/{folder}/")) else { return (None, None) };
     let mut parts = rest.split('/');
     let (Some(area), Some(id)) = (parts.next(), parts.next()) else { return (None, None) };
@@ -3403,7 +3407,9 @@ impl FieldState {
             log::error!("GAP: event {:?}, native {id:04x}: {what}", self.event_number);
         }
         if self.map_effects_waiting {
-            log::error!("GAP: the map's particle programs (FFX-2's are not compared with FFX's yet) do not run");
+            log::error!(
+                "GAP: the map's particle programs (FFX-2's are not compared with FFX's yet) do not run"
+            );
         }
     }
 
@@ -4048,6 +4054,7 @@ impl Event {
             vfs: Some(vfs.clone()),
             game: Some(game),
             event_path: path.to_owned(),
+            rng_streams: rng_streams::RngStreams::seeded_for(game, 1),
             ..FieldState::default()
         };
         let kinds = state.kinds.clone();
@@ -4297,7 +4304,7 @@ impl Event {
         // The random streams are seeded from the clock as the game starts (MsBattleInit), and by a new game (023d).
         self.state.input.clock = input.clock;
         if !self.arrived && !self.follows && input.clock != 0 {
-            self.state.rng_streams = rng_streams::RngStreams::seeded(input.clock, 0);
+            self.state.rng_streams = rng_streams::RngStreams::seeded_for(self.game, input.clock);
         }
         // Arriving: the entrance the save image names picks the entrance worker's entry (read on the first step,
         // once a loaded or restored image is in place; the tick count itself goes on across map changes).

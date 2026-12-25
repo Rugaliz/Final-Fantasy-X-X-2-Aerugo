@@ -717,7 +717,7 @@ pub fn native(game: Game, id: u16) -> Native {
 pub fn arity(game: Game, id: u16) -> Option<(u8, u8, Ret)> {
     let corrections: &[arity::Arity] = match game {
         Game::Ffx => arity::FFX_CORRECTIONS,
-        Game::Ffx2 => &[],
+        Game::Ffx2 => arity::FFX2_CORRECTIONS,
     };
     let table = match game {
         Game::Ffx => arity::FFX,

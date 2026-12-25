@@ -2138,7 +2138,7 @@ impl FieldRenderer {
                     GameOp::SetTargets { colors: vec![TargetRef::Target(adv)], depth: None },
                 ]);
                 pre.append(&mut shadow_draws[ci]);
-                let game = aerugo_formats::Game::Ffx;
+                let game = map.map_or(aerugo_formats::Game::Ffx, crate::assets::game_of_path);
                 self.post.set_value(
                     "shadowblur",
                     "GaussianBlurBufferSize",
@@ -2220,7 +2220,7 @@ impl FieldRenderer {
             for draws in &mut far_draws {
                 pre.append(draws);
             }
-            let game = aerugo_formats::Game::Ffx;
+            let game = map.map_or(aerugo_formats::Game::Ffx, crate::assets::game_of_path);
             let eighth = (plan.size / 8) as f32;
             let whole = (plan.size & !7) as f32;
             self.post.set_value(
