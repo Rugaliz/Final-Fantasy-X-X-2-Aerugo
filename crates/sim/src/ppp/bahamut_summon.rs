@@ -772,7 +772,8 @@ impl OverdriveState {
         let shiva = self.shiva.as_mut().map(|s| &mut s.rig);
         let bahamut = self.bahamut.as_mut().map(|s| &mut s.rig);
         let yojimbo = self.yojimbo.as_mut().map(|s| &mut s.rig);
-        shiva.or(bahamut).or(yojimbo).or(self.magus.as_mut().map(|s| &mut s.rig))
+        let zanmato = self.zanmato.as_mut().and_then(|s| s.rig.as_mut());
+        shiva.or(bahamut).or(yojimbo).or(zanmato).or(self.magus.as_mut().map(|s| &mut s.rig))
     }
 }
 

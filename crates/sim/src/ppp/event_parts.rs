@@ -1146,6 +1146,8 @@ impl Effect {
                 matrix,
                 alpha: 1.0,
                 depth_only: false,
+                parts: false,
+                cut: None,
             })));
         }
         true

@@ -428,6 +428,7 @@ impl Chr {
 }
 
 pub mod cloth;
+pub mod drawn_bounds;
 pub mod elements;
 pub mod solid;
 

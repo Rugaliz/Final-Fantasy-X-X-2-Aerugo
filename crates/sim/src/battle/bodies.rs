@@ -78,6 +78,11 @@ pub struct Body {
     pub hsv_pass: bool,
     /// Hidden from the scene's own draw this frame (0xe68 = 63c390 with 0): only what the effects ask for shows it.
     pub by_effects: bool,
+    /// Its drawn parts an effect places itself this frame (0xd28 = 63c430), with their matrices in the world.
+    pub placed_parts: Vec<(usize, crate::chr::elements::Mat)>,
+    /// The steps its motions made since they were last asked after (chr +0x7f8, set by 0x90c: called with each motion
+    /// event of kind 2, with its number); none: nobody asks.
+    pub steps: Option<Vec<u16>>,
     pub hsv_scale: Option<[f32; 4]>,
     /// Its materials' vertex colours as an effect last set them (0xcc8); none: the model's own.
     pub vertex_colours: Option<crate::ppp::party_skills::VertexColours>,
@@ -215,6 +220,7 @@ pub fn weapon_special(slot: usize, k: usize) -> Option<usize> {
 }
 
 /// The hide bits of a body (+0x180): Ch_SetHideEffect's and Ch_SetHideBattle's (82b2a0, 82b260).
+pub const HIDE_BY_SCRIPT: u8 = 1;
 pub const HIDE_EFFECT: u8 = 2;
 pub const HIDE_BATTLE: u8 = 0x10;
 
@@ -518,6 +524,8 @@ pub fn register_weapon(
             face_known: false,
             hsv_pass: false,
             by_effects: false,
+            placed_parts: Vec::new(),
+            steps: None,
             hsv_scale: None,
             vertex_colours: None,
         });
@@ -824,6 +832,8 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         face_known: false,
         hsv_pass: false,
         by_effects: false,
+        placed_parts: Vec::new(),
+        steps: None,
         hsv_scale: None,
         vertex_colours: None,
     }));
@@ -876,6 +886,8 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             face_known: false,
             hsv_pass: false,
             by_effects: false,
+            placed_parts: Vec::new(),
+            steps: None,
             hsv_scale: None,
             vertex_colours: None,
         });
@@ -1181,11 +1193,20 @@ pub fn motion_speed(b: &mut Battle, slot: usize) -> u16 {
     speed
 }
 
+/// [`motion_number`]; for a body Zanmato cuts none of its own any more: it is held (+0x3f3) at motion 0.
+fn motion_unless_cut(b: &mut Battle, slot: usize, number: i32) -> i32 {
+    if b.cut.iter().any(|&s| usize::from(s) == slot) {
+        b.records.get_mut(slot).set_u8(r::MOTIONS_HELD, 1);
+        return 0;
+    }
+    motion_number(b.records.get(slot), number)
+}
+
 /// 82b080 then 837d00 (native 702f): the body's motion stopped (+0x730 1, +0x736 0, +0x728 0) and motion
 /// `number` (as the record plays it) set at once, without the record's motion bookkeeping.
 pub fn set_motion_now(b: &mut Battle, slot: usize, number: i32) {
+    let translated = motion_unless_cut(b, slot, number);
     let rec = b.records.get(slot);
-    let translated = motion_number(rec, number);
     let set = rec.u8_at(r::MOTION_SET) as i8;
     let at = b.bodies.slot_of(slot);
     let groups = &b.bodies.groups;
@@ -1260,8 +1281,8 @@ pub fn play_motion(b: &mut Battle, slot: u8, number: i32, flag: u8) -> i32 {
         log::trace!("battle: slot {slot:#x} motion {number:#x}: no body or not shown");
         return 1;
     }
-    let translated = motion_number(rec, number & !0x8000);
-    log::trace!("battle: the effects' held bodies (DAT 1133398, magic 0x1b2 / 0x262) are not checked");
+    let translated = motion_unless_cut(b, slot, number & !0x8000);
+    let rec = b.records.get(slot);
     if rec.u8_at(r::MOTIONS_HELD) != 0 || translated < 0 {
         log::trace!("battle: slot {slot:#x} motion {number:#x}: held or none ({translated})");
         return 1;
@@ -1700,8 +1721,7 @@ pub fn read_monster(
 
 /// The bodies' frame (the character engine's step): each motion plays on, and the events its frames reach fire
 /// (Ch_MotEvent): 5 the record's motion signal (7b74d0), 1 a sound (Ch_Sound), 3 a texture animation request
-/// (77e940). Kind 2 calls the pointer at chr +0x7f8 only when it is set; nothing in a battle stores one
-/// (the special-battle place clears it), so the event does nothing.
+/// (77e940), 2 a step for the effect that asks after them.
 pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &mut dyn FnMut(&mut Bodies)) {
     // Ch_Anim: the bodies hold while an effect's pause (DAT 12fbbbb) is set.
     if b.effect_pause {
@@ -1728,13 +1748,10 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
                 super::hits::motion_signal(b, slot, i32::from(e.id as i16), random, save)
             }
             1 => b.motion_sounds.push((slot, e.id)),
-            // The pointer at +0x7f8 is null unless something stored a callback. A null pointer is not called.
+            // The pointer at +0x7f8 (0x90c): only an effect stores one.
             2 => {
-                if motion_callback_set() {
-                    super::natives::gap_once(
-                        b,
-                        "a body's motion event kind 2 has a callback, and that callback is not ported",
-                    );
+                if let Some(steps) = b.bodies.get_mut(slot).and_then(|body| body.steps.as_mut()) {
+                    steps.push(e.id);
                 }
             }
             // Ch_MotEvent 834350 kind 3 (with a texture animation slot, +0x6fc): tex_anim_no_set(slot, id >> 8,
@@ -1750,12 +1767,6 @@ pub fn frame(b: &mut Battle, random: &mut RngStreams, save: &mut [u8], batch: &m
             _ => {}
         }
     }
-}
-
-/// Whether a battle body has a motion callback (chr +0x7f8). None is stored: the special-battle place
-/// clears the pointer, and no other battle path writes it.
-pub(crate) fn motion_callback_set() -> bool {
-    false
 }
 
 /// 795c40: each record under 0x1f whose raise marker (+0x3d) is set clears it, then 7969c0 sets calc-norm 2
@@ -1913,6 +1924,8 @@ mod texture_animation_tests {
             face_known: true,
             hsv_pass: false,
             by_effects: false,
+            placed_parts: Vec::new(),
+            steps: None,
             hsv_scale: None,
             vertex_colours: None,
         }
@@ -1954,11 +1967,6 @@ mod texture_animation_tests {
         // Any non-zero index is the second weapon (MsGetWeapon).
         assert_eq!(weapon_body(3, 5), Some(second));
         assert_eq!(weapon_body(0x1f, 0), None);
-    }
-
-    #[test]
-    fn a_motion_event_kind_2_calls_nothing_without_a_callback() {
-        assert!(!motion_callback_set());
     }
 
     #[test]

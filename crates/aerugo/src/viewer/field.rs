@@ -2672,10 +2672,16 @@ impl FieldView {
                     crate::phyre::field::character_world(drawn, yaw) * Mat4::from_scale(Vec3::from(a.size))
                 }
             };
-            let (parts, all_skinned) = match &a.rig {
+            let (mut parts, mut all_skinned) = match &a.rig {
                 Some(r) => (rig_parts(r, pose.as_ref(), world), r.skinned.iter().all(|&s| s)),
                 None => (Vec::new(), false),
             };
+            for (k, m) in &a.parts_placed {
+                if let Some(part) = parts.get_mut(*k) {
+                    *part = Mat4::from_cols_array(m);
+                    all_skinned = false;
+                }
+            }
             paths.push((
                 a.path.clone(),
                 (world, parts, all_skinned),

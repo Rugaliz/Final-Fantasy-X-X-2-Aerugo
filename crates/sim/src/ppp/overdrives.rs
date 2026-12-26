@@ -160,6 +160,9 @@ pub enum Overdrive {
     Kozuka,
     /// 0432, his Wakizashi ([`super::wakizashi`]).
     Wakizashi,
+    /// 0434 and 0610, his Zanmato ([`super::zanmato`]).
+    Zanmato,
+    ZanmatoShort,
     /// 0473, Sin's Giga-Graviton ([`super::giga_graviton`]).
     GigaGraviton,
     Bursts,
@@ -205,6 +208,8 @@ pub enum Handler {
     Kozuka(super::kozuka::KozukaStep),
     /// 0432's.
     Wakizashi(super::wakizashi::WakizashiStep),
+    /// Zanmato's.
+    Zanmato(super::zanmato::ZanmatoStep),
     /// 0673's own ([`super::sins_pull::PullStep`]).
     Pull(super::sins_pull::PullStep),
     /// Blitz Ace's own ([`super::blitz_ace::BlitzStep`]).
@@ -494,6 +499,8 @@ impl Overdrive {
             (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
             (Overdrive::Kozuka, f) => Kozuka(super::kozuka::KozukaStep::of(f)?),
             (Overdrive::Wakizashi, f) => Wakizashi(super::wakizashi::WakizashiStep::of(f)?),
+            (Overdrive::Zanmato, f) => Zanmato(super::zanmato::ZanmatoStep::of(f)?),
+            (Overdrive::ZanmatoShort, f) => Zanmato(super::zanmato::ZanmatoStep::of_short(f)?),
             (Overdrive::GigaGraviton, f) => Graviton(super::giga_graviton::GravitonStep::of(f)?),
             (Overdrive::Vanish, 0x1000_1760) => VanishFlash,
             (Overdrive::Vanish, 0x1000_1800) => VanishBurst,
@@ -1550,6 +1557,14 @@ pub fn layout(
             Overdrive::Wakizashi,
             Layout { oef2: 0x1000_a8f0, table: 0x1000_9020, work: 0x100a_e810, work_size: 0xe_0000 },
         ),
+        434 => plain(
+            Overdrive::Zanmato,
+            Layout { oef2: 0x1001_43e0, table: 0x1001_2198, work: 0x1010_3150, work_size: 0x4_0000 },
+        ),
+        610 => plain(
+            Overdrive::ZanmatoShort,
+            Layout { oef2: 0x1001_12a0, table: 0x1001_0248, work: 0x1010_6b70, work_size: 0x4_0000 },
+        ),
         430 => plain(
             Overdrive::YojimboSummon,
             Layout { oef2: 0x1003_0d20, table: 0x1000_b6a0, work: 0x100f_f7b0, work_size: 0x4_0000 },
@@ -2094,6 +2109,8 @@ pub struct OverdriveState {
     pub kozuka: Option<Box<super::kozuka::Kozuka>>,
     /// 0432's.
     pub wakizashi: Option<Box<super::wakizashi::Wakizashi>>,
+    /// Zanmato's.
+    pub zanmato: Option<Box<super::zanmato::Zanmato>>,
     /// 0473's.
     pub graviton: Option<super::giga_graviton::Graviton>,
     /// 0673's own state.
@@ -2618,6 +2635,7 @@ impl OverdriveState {
             graviton: None,
             kozuka: None,
             wakizashi: None,
+            zanmato: None,
             pull: None,
             blitz: None,
             reels: None,
@@ -2824,6 +2842,7 @@ impl Effect {
             Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
             Overdrive::Kozuka => Some(Effect::kozuka_set_up as _),
             Overdrive::Wakizashi => Some(Effect::wakizashi_set_up as _),
+            Overdrive::Zanmato | Overdrive::ZanmatoShort => Some(Effect::zanmato_set_up as _),
             Overdrive::Bursts => Some(Effect::bursts_set_up as _),
             Overdrive::GroundPart => Some(Effect::ground_part_set_up as _),
             Overdrive::Pair => Some(Effect::pair_set_up as _),
@@ -3157,6 +3176,8 @@ impl Effect {
             | Overdrive::GigaGraviton
             | Overdrive::Kozuka
             | Overdrive::Wakizashi
+            | Overdrive::Zanmato
+            | Overdrive::ZanmatoShort
             | Overdrive::Bursts
             | Overdrive::GroundPart
             | Overdrive::Pair
@@ -3910,6 +3931,8 @@ impl Effect {
                     od.bahamut_motions(word(self, 1), motions);
                 } else if od.yojimbo.is_some() {
                     od.yojimbo_motions(word(self, 1), motions);
+                } else if od.zanmato.is_some() {
+                    od.zanmato_motions(word(self, 1), motions);
                 } else if od.magus.is_some() {
                     od.magus_motions(word(self, 1), motions);
                 } else if od.kozuka.is_some() {
@@ -4303,6 +4326,9 @@ impl Effect {
         match od.layout.kind.handler(f) {
             // 100063e0: the technique's limit was not reached; Blitz Ace's 10002f70: the reel window's result 0.
             Some(Handler::NoLimit | Handler::Blitz(super::blitz_ace::BlitzStep::InputFailed)) => !od.limit,
+            Some(Handler::Zanmato(super::zanmato::ZanmatoStep::NothingCut)) => {
+                od.zanmato.as_deref().is_none_or(super::zanmato::Zanmato::nothing_cut)
+            }
             // Blitz Ace's 100024b0: no partner model.
             Some(Handler::Blitz(super::blitz_ace::BlitzStep::NoPartner)) => {
                 od.blitz.as_deref().is_none_or(|b| b.partner_model == -1)
@@ -4332,6 +4358,7 @@ impl Effect {
             Handler::Graviton(s) => self.graviton_step(t, od, h, s),
             Handler::Kozuka(s) => self.kozuka_step(t, od, h, s),
             Handler::Wakizashi(s) => self.wakizashi_step(t, od, h, s),
+            Handler::Zanmato(s) => self.zanmato_step(t, od, h, s),
             Handler::VanishFlash => self.vanish_flash(t, od),
             Handler::VanishBurst => self.vanish_burst(t, od, h),
             Handler::Blitz(s) => self.blitz_step(t, od, h, s),
@@ -6706,6 +6733,9 @@ impl Effect {
         }
         if od.layout.kind == Overdrive::Bribe {
             self.bribe_start(t, &mut od, h);
+        }
+        if matches!(od.layout.kind, Overdrive::Zanmato | Overdrive::ZanmatoShort) {
+            self.zanmato_start(t, &mut od, h);
         }
         t.overdrive = Some(od);
     }

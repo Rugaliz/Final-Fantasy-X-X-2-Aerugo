@@ -1701,10 +1701,11 @@ mod tests {
     #[test]
     fn a_ray_meets_the_first_wall() {
         let wall = |x: f32| [[x, -5.0, -5.0, 1.0], [x, 5.0, -5.0, 1.0], [x, 0.0, 9.0, 1.0]];
-        let triangle = |k: u16| Triangle { vertices: [k, k + 1, k + 2], uvs: [[0.0; 2]; 3] };
+        let triangle = |k: u16| Triangle { vertices: [k, k + 1, k + 2], normals: [0; 3], uvs: [[0.0; 2]; 3] };
         let mesh = Standing {
             texture: "".into(),
             parts: vec![StandingPart {
+                normals: Vec::new(),
                 bone: IDENTITY,
                 vertices: wall(2.0).into_iter().chain(wall(6.0)).collect(),
                 runs: vec![vec![triangle(0), triangle(3)]],

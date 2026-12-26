@@ -103,6 +103,7 @@ impl ShapeEntries {
                 RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Trail(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
+                RenderCall::Sheen(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
@@ -207,8 +208,13 @@ impl ShapeEntries {
                 return;
             }
             RenderCall::BodyCopy(d) => {
-                let copy =
-                    crate::ppp::vfx::BodyCopy { body: d.body, alpha: d.alpha, depth_only: d.depth_only };
+                let copy = crate::ppp::vfx::BodyCopy {
+                    body: d.body,
+                    alpha: d.alpha,
+                    depth_only: d.depth_only,
+                    parts: d.parts,
+                    cut: d.cut,
+                };
                 vfx.push(copy.mesh(d.thing, d.matrix));
                 return;
             }
@@ -266,6 +272,10 @@ impl ShapeEntries {
             }
             RenderCall::Trail(d) => {
                 vfx.push(crate::et::trail::mesh(d));
+                return;
+            }
+            RenderCall::Sheen(d) => {
+                vfx.extend(crate::ppp::vfx::sheen(d, textures));
                 return;
             }
             RenderCall::Wave(d) => {

@@ -1340,6 +1340,8 @@ impl Effect {
             matrix: m,
             alpha: alpha as f32 * 0.007_812_5,
             depth_only: false,
+            parts: false,
+            cut: None,
         };
         let last_alpha = &mut self.reels(od).copy_alpha;
         add_copy(&mut self.render, last_alpha, copy);
@@ -2471,7 +2473,15 @@ mod tests {
         let drawn = |own: &[f32]| -> Vec<f32> {
             let (mut render, mut last) = (Vec::new(), 0.0);
             for &alpha in own {
-                let copy = BodyCopyDraw { body: 1, thing: 0, matrix: m, alpha, depth_only: false };
+                let copy = BodyCopyDraw {
+                    body: 1,
+                    thing: 0,
+                    matrix: m,
+                    alpha,
+                    depth_only: false,
+                    parts: false,
+                    cut: None,
+                };
                 add_copy(&mut render, &mut last, copy);
             }
             let alpha = |c: &RenderCall| if let RenderCall::BodyCopy(d) = c { d.alpha } else { -1.0 };

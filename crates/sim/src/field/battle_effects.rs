@@ -339,6 +339,15 @@ impl EffectApi for BattleEngine<'_> {
             // MsBattleGetStatus: a battle runs while its effects do, so MsEffectCameraEnd(0) is not called here.
         }
     }
+    fn effect_cameras_end(&mut self) {
+        let mut cam = std::mem::take(self.cam());
+        let owed = crate::battle::camera::effect_camera_end(self.b, &mut cam, false, true);
+        *self.cam() = cam;
+        let end = crate::battle::commands::END_CAMERA;
+        if owed && crate::battle::scripts::request(self.scripts, self.b, 0, Some(0), end).is_none() {
+            log::trace!("battle: no script has the end camera event an effect asks for");
+        }
+    }
     fn camera_get(&mut self, owner: u32, n: u32, kind: u32) -> u32 {
         // 7877d0: effect camera n kept once taken; one the field's effects kept is the same table's first.
         let field = std::mem::take(&mut self.st.effects.camera);
@@ -1284,6 +1293,40 @@ impl EffectApi for BattleEngine<'_> {
         let path = crate::field::model_path(self.st.game?, body.model)?;
         solid.standing(&body.frame.as_ref()?.elems, &body.part_hidden, &path)
     }
+    fn drawn_reach(&self, handle: u32, joints: bool) -> Option<crate::chr::drawn_bounds::Reach> {
+        use crate::chr::drawn_bounds::{DrawnModel, part_places};
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let elems = &body.frame.as_ref()?.elems;
+        let rig = self.st.model_rigs.get(&body.model)?.as_ref()?;
+        let path = crate::field::model_path(self.st.game?, body.model)?;
+        let model = DrawnModel::read(self.st.vfs.as_ref()?.read(&path).ok()?)?;
+        let places = part_places(rig, elems);
+        let reach = if joints { model.joints_reach(&places, elems) } else { model.reach(&places, elems) };
+        Some(reach.map(|c| c.map(|v| v * 1000.0)))
+    }
+    fn place_part(&mut self, handle: u32, part: usize, m: crate::chr::elements::Mat) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.placed_parts.retain(|(k, _)| *k != part);
+            body.placed_parts.push((part, m));
+        }
+    }
+    fn listen_to_steps(&mut self, handle: u32, on: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.steps = on.then(Vec::new);
+        }
+    }
+    fn steps_made(&mut self, handle: u32) -> Vec<u16> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s));
+        body.and_then(|b| b.steps.as_mut()).map(std::mem::take).unwrap_or_default()
+    }
+    fn hold_cut(&mut self, slots: &[u8]) {
+        self.b.cut = slots.to_vec();
+    }
+    fn hide_as_scripts(&mut self, handle: u32, hide: bool) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            crate::battle::bodies::set_hide_bits(&mut body.chr, hide, crate::battle::bodies::HIDE_BY_SCRIPT);
+        }
+    }
     fn clut_copy(&mut self, _handle: u32, _on: bool) {
         // (The PS2 texture records' palettes: the remaster's draw takes the character's own materials.)
     }
@@ -1825,7 +1868,10 @@ pub fn frame_draw(g: &mut FieldState) {
 /// program at state 4 or 5 runs (or draws).
 pub fn programs(e: &mut BattleEngine, phase: Phase) {
     if matches!(phase, Phase::Draw) {
-        e.b.bodies.slots.iter_mut().flatten().for_each(|body| body.by_effects = false);
+        for body in e.b.bodies.slots.iter_mut().flatten() {
+            body.by_effects = false;
+            body.placed_parts.clear();
+        }
     }
     // The ET base table's run / draw (800610 / 800670): instance 0 first, after the ET calls the battle made.
     crate::field::effects::et_boot(e.st);

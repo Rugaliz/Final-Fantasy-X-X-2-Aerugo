@@ -529,9 +529,13 @@ mod tests {
         for k in 0..4u16 {
             let y = f32::from(k) * 1000.0 - 4000.0;
             vertices.extend([[-500.0, y, 0.0, 1.0], [500.0, y, 0.0, 1.0], [0.0, y + 900.0, 0.0, 1.0]]);
-            run.push(Triangle { vertices: [3 * k, 3 * k + 2, 3 * k + 1], uvs: [[0.0; 2]; 3] });
+            run.push(Triangle {
+                vertices: [3 * k, 3 * k + 2, 3 * k + 1],
+                normals: [0; 3],
+                uvs: [[0.0; 2]; 3],
+            });
         }
-        let part = StandingPart { bone: IDENTITY, vertices, runs: vec![run] };
+        let part = StandingPart { bone: IDENTITY, vertices, normals: Vec::new(), runs: vec![run] };
         let mut mesh = Standing { texture: "".into(), parts: vec![part] };
         let mut small = IDENTITY;
         (small[0], small[5], small[10]) = (0.001, 0.001, 0.001);

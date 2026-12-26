@@ -553,6 +553,8 @@ pub struct BodySnapshot {
     pub parts_hidden: Vec<bool>,
     /// The parts' own alphas (none set past the last).
     pub parts_alpha: Vec<f32>,
+    /// The parts an effect places itself, with their matrices as [`BodySnapshot::world`]'s.
+    pub parts_placed: Vec<(usize, [f32; 16])>,
     /// What it takes from the effects' point lights.
     pub point_light: aerugo_sim::field::point_lights::BodyLight,
     /// Its draw situation (+0x187).
@@ -572,9 +574,14 @@ pub struct BodySnapshot {
 /// then 66d810 negates x and y of every column before PhyreScene's setMeshInstanceWorldMatrix. (The model's size
 /// over its motion unit and the body's scale are in the engine's matrix: body_world.)
 fn engine_world(world: &[f32; 16]) -> [f32; 16] {
+    let sized = glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0));
+    flipped(&sized.to_cols_array())
+}
+
+/// 66d810: x and y of every column the other way.
+fn flipped(m: &[f32; 16]) -> [f32; 16] {
     let flip = glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0));
-    (flip * glam::Mat4::from_cols_array(world) * glam::Mat4::from_scale(glam::Vec3::splat(1000.0)))
-        .to_cols_array()
+    (flip * glam::Mat4::from_cols_array(m)).to_cols_array()
 }
 
 /// A model's translation scale.
@@ -711,6 +718,7 @@ impl BodiesSnapshot {
                     cloth: None,
                     parts_hidden: held.parts_hidden.clone(),
                     parts_alpha: Vec::new(),
+                    parts_placed: Vec::new(),
                     point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                     situation: 0,
                     hsv_pass: false,
@@ -747,6 +755,7 @@ impl BodiesSnapshot {
                 parts_alpha: a
                     .parts_alpha
                     .map_or_else(Vec::new, |part| vec![part; st.model_parts.get(&id).copied().unwrap_or(0)]),
+                parts_placed: Vec::new(),
                 point_light: st.point_lit.get(w).copied().unwrap_or_default(),
                 situation: st.chrs.get(w).and_then(Option::as_ref).map_or(0, |ch| ch.u8(0x187)),
                 hsv_pass: a.hsv_pass,
@@ -816,6 +825,7 @@ impl BodiesSnapshot {
                 cloth: body.cloth_draw.clone(),
                 parts_hidden: body.part_hidden.clone(),
                 parts_alpha: body.part_alpha.iter().map(|a| a.unwrap_or(1.0)).collect(),
+                parts_placed: body.placed_parts.iter().map(|(k, m)| (*k, flipped(m))).collect(),
                 point_light: body.point_light,
                 situation: ch.u8(0x187),
                 hsv_pass: body.hsv_pass,
@@ -992,6 +1002,11 @@ impl BodySnapshot {
         }
         if let (Some(a), Some(b)) = (&prev.world, &mut self.world) {
             *b = blend_matrix(a, b, t);
+        }
+        for (k, b) in &mut self.parts_placed {
+            if let Some((_, a)) = prev.parts_placed.iter().find(|(p, _)| p == k) {
+                *b = blend_matrix(a, b, t);
+            }
         }
         if let (Some(a), Some(b)) = (&prev.cloth, &mut self.cloth)
             && a.segments.len() == b.segments.len()

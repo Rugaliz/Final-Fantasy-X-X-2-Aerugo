@@ -106,6 +106,7 @@ pub mod ultima_fury;
 pub mod vfx;
 mod wakizashi;
 mod yojimbo_summon;
+mod zanmato;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
 pub const TEXTURE_VIDEO_MAGIC: u32 = 0x296;
@@ -721,6 +722,23 @@ pub struct BodyCopyDraw {
     pub alpha: f32,
     /// Only its depth is drawn (0xea8).
     pub depth_only: bool,
+    /// Its rigid parts where their bones have them under that matrix (0xd28 for each part; else the whole body's
+    /// matrix is every part's: 0xd2c).
+    pub parts: bool,
+    /// Cut (0xe8c with flag 1): only what lies on the positive side of this plane (0xe88 = 63d710; in the remaster's
+    /// space, x and y the other way).
+    pub cut: Option<[f32; 4]>,
+}
+
+/// A layer over triangles in the world, each corner with its place on the texture and its strength (0xcf4 / 0xcf8 =
+/// 712ec0, 712690: the sheen on Zanmato's blade).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheenDraw {
+    /// Its render entry's object.
+    pub object: u32,
+    /// The page of its texture.
+    pub page: u32,
+    pub corners: Vec<([f32; 3], [f32; 2], f32)>,
 }
 
 /// The frame's picture over the whole screen, each point of a grid of 33 × 33 showing another place of it (0xd78 = 711750).
@@ -959,6 +977,8 @@ pub enum RenderCall {
     Threads(Box<ThreadsDraw>),
     /// A broken body's pieces.
     Pieces(Box<crate::et::pieces::PiecesDraw>),
+    /// The sheen on a blade.
+    Sheen(Box<SheenDraw>),
     /// A weapon's trail.
     Trail(Box<crate::et::trail::TrailDraw>),
     /// The wave transition's sheet.

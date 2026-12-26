@@ -195,9 +195,10 @@ mod tests {
         let standing = Standing {
             texture: "t".into(),
             parts: vec![StandingPart {
+                normals: Vec::new(),
                 bone: IDENTITY,
                 vertices: vec![[10.0, 0.0, 0.0, 1.0], [13.0, 0.0, 0.0, 1.0], [10.0, -3.0, 0.0, 1.0]],
-                runs: vec![vec![Triangle { vertices: [0, 1, 2], uvs: [[0.0; 2]; 3] }]],
+                runs: vec![vec![Triangle { vertices: [0, 1, 2], normals: [0; 3], uvs: [[0.0; 2]; 3] }]],
             }],
         };
         let mut numbers = [0i16; 16];

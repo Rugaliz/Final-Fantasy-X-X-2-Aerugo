@@ -324,7 +324,7 @@ pub fn effect_camera(b: &mut Battle, cam: &mut CamMem, owner: u32, n: u32, kind:
 
 /// MsEffectCameraEnd(keep) (787760): every effect camera freed (MsCameraFree). Without `keep`, in a battle whose
 /// command still owes its end camera, that is owed no more and battle event 0x1c is asked for (797bc0(0, 0, 0x1c)):
-/// returns whether to ask. (Its only caller without `keep`, ET opcode 39 2, calls it when no battle runs.)
+/// returns whether to ask.
 pub fn effect_camera_end(b: &mut Battle, cam: &mut CamMem, keep: bool, in_battle: bool) -> bool {
     for h in &mut b.globals.effect_cameras {
         if *h != 0 {

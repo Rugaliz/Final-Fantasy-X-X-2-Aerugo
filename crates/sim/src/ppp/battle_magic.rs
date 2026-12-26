@@ -447,6 +447,8 @@ pub enum Job {
     /// 0431's.
     Kozuka(super::kozuka::KozukaJob),
     Wakizashi(super::wakizashi::WakizashiJob),
+    /// Zanmato's ([`super::zanmato`]).
+    Zanmato(super::zanmato::ZanmatoJob),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonJob),
     /// 0353's.
@@ -641,6 +643,8 @@ pub enum Callback {
     CameraFrontFade,
     /// 0673's place before the camera at another size (a float's bits), nothing more.
     CameraFrontOf(u32),
+    /// Zanmato's parts before the camera.
+    BeforeCamera(super::zanmato::BeforeCamera),
     /// Blitz Ace under water's 10006da0: the same with no fade-in.
     CameraFrontFadeOut,
     /// The reels' 10005b70, every frame: the part's value down by one, its colour that many of `n`ths; at 0 the
@@ -1212,6 +1216,9 @@ impl Effect {
     pub(super) fn toolkit_stop(&mut self, t: &mut Toolkit, h: &mut Host) {
         self.shiva_stop(t, h);
         let Some(api) = h.api.as_deref_mut() else { return };
+        if t.overdrive.as_ref().is_some_and(|od| od.zanmato.is_some()) {
+            api.hold_cut(&[]);
+        }
         api.set_colour_mul(t.kept.colour_mul);
         api.set_colour_add(t.kept.colour_add);
         api.set_back_colour(t.kept.back);
@@ -1455,6 +1462,7 @@ impl Effect {
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
                 Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
+                Job::Zanmato(j) => e.zanmato_job(t, h, j),
                 Job::VanishScript => {
                     e.vanish_script(t, h);
                     TaskEnd::Keep
@@ -1748,6 +1756,7 @@ impl Effect {
             | Callback::CameraFront
             | Callback::CameraFrontFade
             | Callback::CameraFrontOf(_)
+            | Callback::BeforeCamera(_)
             | Callback::CameraFrontFadeOut
             | Callback::WeaponPlace
             | Callback::BurstBody

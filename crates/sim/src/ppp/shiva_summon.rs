@@ -875,7 +875,15 @@ fn own_draw(
     for v in matrix.iter_mut().enumerate().filter(|(i, _)| i % 4 != 3 && *i < 12).map(|(_, v)| v) {
         *v *= 1000.0;
     }
-    Some(RenderCall::BodyCopy(Box::new(BodyCopyDraw { body, thing: 0, matrix, alpha, depth_only })))
+    Some(RenderCall::BodyCopy(Box::new(BodyCopyDraw {
+        body,
+        thing: 0,
+        matrix,
+        alpha,
+        depth_only,
+        parts: false,
+        cut: None,
+    })))
 }
 
 impl OverdriveState {

@@ -49,11 +49,14 @@ impl WakizashiStep {
 const PLACES: usize = 9;
 const STEPS: usize = 16;
 
-/// The cut's trail: the sword's ends, the newest first, and how strong its outer edge still is.
+/// A cut's trail: the sword's ends, the newest first, how strong its outer edge still is, the colours of its inner edge,
+/// which is never seen, and of its outer one, and its render entry.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct CutTrail {
+pub(super) struct CutTrail {
     ends: Vec<[[f32; 3]; 2]>,
     strength: u8,
+    edges: [[f32; 3]; 2],
+    entry: u32,
 }
 
 /// A shock on its way.
@@ -83,10 +86,10 @@ const SOUNDS: u32 = 0x1000_960c;
 /// The gleam's element on him, and how far before it.
 const HILT: u32 = 0xe2;
 const BEFORE_HILT: i32 = -30;
-/// The sword's ends (his option points): the trail's inner edge, which is never seen, and its outer one.
+/// The sword's ends (his option points): the trail's inner edge and its outer one; their colours.
 const SWORDS_ENDS: [u32; 2] = [0xb, 0xc];
-const INNER: [f32; 4] = [0.0, 128.0 / 255.0, 128.0 / 255.0, 0.0];
-const OUTER: [f32; 3] = [96.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0];
+const EDGES: [[f32; 3]; 2] =
+    [[0.0, 128.0 / 255.0, 128.0 / 255.0], [96.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0]];
 const TRAIL_STRENGTH: u8 = 0x80;
 const TRAIL_FADES: u8 = 2;
 /// The trail's render entry.
@@ -176,9 +179,22 @@ fn bends(t: &[f32], y: &[f32]) -> Vec<f32> {
 }
 
 impl CutTrail {
+    pub(super) fn new(entry: u32, edges: [[f32; 3]; 2]) -> CutTrail {
+        CutTrail { ends: Vec::new(), strength: TRAIL_STRENGTH, edges, entry }
+    }
+
+    /// A frame weaker; false when it is gone.
+    pub(super) fn fade(&mut self) -> bool {
+        if self.strength < TRAIL_FADES {
+            return false;
+        }
+        self.strength -= TRAIL_FADES;
+        true
+    }
+
     /// 100014d0: the sword's ends now, and the trail as it is drawn: from three places on, pieces along the curves through
     /// each end's places, the outer edge fading from the newest to the oldest.
-    fn step(&mut self, ends: [[f32; 3]; 2]) -> Option<TrailDraw> {
+    pub(super) fn step(&mut self, ends: [[f32; 3]; 2]) -> Option<TrailDraw> {
         self.ends.insert(0, ends);
         self.ends.truncate(PLACES);
         let edges = [0, 1].map(|k| self.ends.iter().map(|e| e[k]).collect::<Vec<[f32; 3]>>());
@@ -187,16 +203,17 @@ impl CutTrail {
         let pieces = whole - STEPS;
         let mut before = [inner.at(0.0), outer.at(0.0)];
         let mut pairs = Vec::with_capacity(pieces * 2);
+        let [[r, g, b], outside] = self.edges;
         for i in 0..pieces {
             let strength = usize::from(self.strength) * (pieces - i) / pieces;
-            let colour = [OUTER[0], OUTER[1], OUTER[2], strength as f32 / 128.0];
+            let colour = [outside[0], outside[1], outside[2], strength as f32 / 128.0];
             let s = (i + 1) as f32 / whole as f32;
             let now = [inner.at(s), outer.at(s)];
             // (A piece is of one colour, so each has its own ends.)
             pairs.extend([(before, colour), (now, colour)]);
             before = now;
         }
-        Some(TrailDraw { object: TRAIL_ENTRY, pairs, inner: INNER, across: true, blend: 2 })
+        Some(TrailDraw { object: self.entry, pairs, inner: [r, g, b, 0.0], across: true, blend: 2 })
     }
 }
 
@@ -295,11 +312,10 @@ impl Effect {
             let [x, y, z, _] = api.chr_point(him, point);
             [x, y, z]
         });
-        if trail.strength < TRAIL_FADES {
+        if !trail.fade() {
             self.render.push(RenderCall::Release { object: TRAIL_ENTRY });
             return TaskEnd::Free;
         }
-        trail.strength -= TRAIL_FADES;
         self.render.extend(trail.step(ends).map(|d| RenderCall::Trail(Box::new(d))));
         TaskEnd::Keep
     }
@@ -326,7 +342,7 @@ impl Effect {
                 part.offset = [x, y - CUT_HEIGHT, z, 1.0];
                 part.turn = [CUT_PITCH, wrapped(w.facing + CUT_TURN), CUT_ROLL];
                 (part.origin[0], part.origin[2]) = (5.0, 5.0);
-                w.trail = CutTrail { ends: Vec::new(), strength: TRAIL_STRENGTH };
+                w.trail = CutTrail::new(TRAIL_ENTRY, EDGES);
                 t.frame.tasks.add(0, Job::Wakizashi(WakizashiJob::Trail));
             }
             WakizashiStep::Shocks => self.wakizashi_shocks(t, h, &mut w),
@@ -412,7 +428,8 @@ mod tests {
 
     #[test]
     fn the_trail_needs_three_places_and_fades_to_its_end() {
-        let mut trail = CutTrail { ends: Vec::new(), strength: 126 };
+        let mut trail = CutTrail::new(TRAIL_ENTRY, EDGES);
+        assert!(trail.fade());
         let end = |k: f32| [[k, 0.0, 0.0], [k, -10.0, 0.0]];
         assert!(trail.step(end(0.0)).is_none() && trail.step(end(1.0)).is_none());
         let d = trail.step(end(3.0)).unwrap();

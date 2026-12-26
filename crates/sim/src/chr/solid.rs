@@ -12,10 +12,11 @@ fn u32_at(d: &[u8], o: usize) -> Option<usize> {
     d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
 }
 
-/// Three of a part's vertices and where each is on the texture.
+/// Three of a part's vertices, their normals and where each is on the texture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Triangle {
     pub vertices: [u16; 3],
+    pub normals: [u16; 3],
     pub uvs: [[f32; 2]; 3],
 }
 
@@ -24,6 +25,7 @@ pub struct Part {
     pub bone: u16,
     /// The part's vertices at rest (thousandths).
     pub bind: Vec<[f32; 4]>,
+    pub normals: Vec<[f32; 4]>,
     /// Its triangles in runs of one texture and one kind of packet.
     pub runs: Vec<Vec<Triangle>>,
 }
@@ -35,11 +37,15 @@ pub struct SolidModel {
 }
 
 /// A vertex of a packet: its place and normal in the part's lists, its place on the texture in sixteenths of a texel.
-/// With its top bit set an index is that many vertices back (three corners of 4 thirds each).
-fn corner(d: &[u8], at: usize) -> Option<[u16; 3]> {
+/// With its top bit set an index is that many vertices back (three corners of 4 thirds each; a normal's counts from one
+/// place further on).
+fn corner(d: &[u8], at: usize) -> Option<[u16; 4]> {
+    let back = |v: u16| 2 * (usize::from(v & 0x7fff) * 4 / 3);
     let v = u16_at(d, at)?;
-    let v = if v & 0x8000 != 0 { u16_at(d, at - 2 * (usize::from(v & 0x7fff) * 4 / 3))? } else { v };
-    Some([v, u16_at(d, at + 4)?, u16_at(d, at + 6)?])
+    let v = if v & 0x8000 != 0 { u16_at(d, at - back(v))? } else { v };
+    let n = u16_at(d, at + 2)?;
+    let n = if n & 0x8000 != 0 { u16_at(d, (at + 2).checked_sub(4 + back(n))?)? } else { n };
+    Some([v, n, u16_at(d, at + 4)?, u16_at(d, at + 6)?])
 }
 
 impl SolidModel {
@@ -74,6 +80,14 @@ impl SolidModel {
                     [c(0), c(1), c(2), 1.0]
                 })
                 .collect();
+            let normals_at = model + u32_at(d, at + 0xc)?;
+            let normals = (0..usize::from(u16_at(d, at + 0x16)?))
+                .map(|n| {
+                    let c =
+                        |c: usize| u16_at(d, normals_at + n * 6 + 2 * c).map_or(0.0, |x| f32::from(x as i16));
+                    crate::ppp::rcef::vu0_normalize([c(0), c(1), c(2), 1.0])
+                })
+                .collect();
             let packets = model + u32_at(d, at + 0x10)?;
             let mut runs: Vec<Vec<Triangle>> = Vec::new();
             let mut last = None;
@@ -81,7 +95,7 @@ impl SolidModel {
                 let p = packets + 12 * j;
                 let head = [*d.get(p)?, *d.get(p + 1)?, *d.get(p + 2)?];
                 let size = *sizes.get(usize::from(head[2]))?;
-                let mut add = |t: [[u16; 3]; 3]| {
+                let mut add = |t: [[u16; 4]; 3]| {
                     if last != Some(head) {
                         runs.push(Vec::new());
                         last = Some(head);
@@ -91,8 +105,12 @@ impl SolidModel {
                         let w = (f64::from(v) * 4096.0 / (f64::from(size) * 16.0)).round_ties_even();
                         f32::from(w as i32 as u16) * 0.000_244_140_62
                     };
-                    let uvs = t.map(|c| [on(c[1], size[0]), on(c[2], size[1])]);
-                    runs.last_mut()?.push(Triangle { vertices: t.map(|c| c[0]), uvs });
+                    let uvs = t.map(|c| [on(c[2], size[0]), on(c[3], size[1])]);
+                    runs.last_mut()?.push(Triangle {
+                        vertices: t.map(|c| c[0]),
+                        normals: t.map(|c| c[1]),
+                        uvs,
+                    });
                     Some(())
                 };
                 let count = usize::from(u16_at(d, p + 4)?);
@@ -108,7 +126,7 @@ impl SolidModel {
                     let byte = |o: usize| d.get(data + o).copied().map(usize::from);
                     let mut v = data + byte(1)?;
                     for s in 0..byte(2)? {
-                        let mut strip: Vec<[u16; 3]> = Vec::new();
+                        let mut strip: Vec<[u16; 4]> = Vec::new();
                         for i in 0..byte(4 + s)? {
                             strip.push(corner(d, v)?);
                             v += 8;
@@ -121,7 +139,7 @@ impl SolidModel {
                     data += byte(0)? * 0x10;
                 }
             }
-            parts.push(Part { bone: u16_at(d, at)?, bind, runs });
+            parts.push(Part { bone: u16_at(d, at)?, bind, normals, runs });
         }
         Some(SolidModel { parts, skin: skin_records(d, model)? })
     }
@@ -177,6 +195,8 @@ pub struct StandingPart {
     /// The part's bone's element matrix.
     pub bone: Mat,
     pub vertices: Vec<[f32; 4]>,
+    /// (At rest: the skin does not turn them.)
+    pub normals: Vec<[f32; 4]>,
     pub runs: Vec<Vec<Triangle>>,
 }
 
@@ -196,6 +216,7 @@ impl SolidModel {
                     Some(StandingPart {
                         bone: *elems.get(usize::from(p.bone))?,
                         vertices,
+                        normals: p.normals.clone(),
                         runs: p.runs.clone(),
                     })
                 })

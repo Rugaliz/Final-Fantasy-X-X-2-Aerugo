@@ -148,6 +148,9 @@ pub struct BodyCopy {
     pub alpha: f32,
     /// Only its depth (0xea8 = 644cf0: kind 6, its meshes in pass ZPrePass).
     pub depth_only: bool,
+    /// See [`super::BodyCopyDraw`].
+    pub parts: bool,
+    pub cut: Option<[f32; 4]>,
 }
 
 impl BodyCopy {
@@ -2209,6 +2212,30 @@ pub fn ripple(d: &super::RippleDraw) -> Mesh {
         distortion: Some(Distortion { mode: Some(0), last: true }),
         ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
     }
+}
+
+/// A sheen's mesh: added to the picture, sorted by a key that is never set. (712690 makes a second one of another texture,
+/// but reads its corners 16 bytes before the place 0434 has them at: they all fall on one point, and it is never seen.)
+pub fn sheen(d: &super::SheenDraw, lookup: &super::textures::Lookup) -> Option<Mesh> {
+    use aerugo_formats::vfx_shader::{ALPHA_ADDITIVE, ENABLE_TEXTURE};
+    let texture = Texture { page: d.page, format: 0x13, width: 0x80, height: 0x80 };
+    let file = lookup.file_of(texture, None)?;
+    let mut seg = Segment { texture: Some(texture), file: Some(file), wraps: true, ..Segment::default() };
+    for (n, &(at, uv, strength)) in d.corners.iter().enumerate() {
+        seg.positions.push(at);
+        seg.normals.push([0.0; 3]);
+        seg.colours.push([128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, strength]);
+        seg.uvs.push(uv);
+        seg.indices.push(n as u16);
+    }
+    let bare = crate::et::trail::mesh(&crate::et::trail::TrailDraw {
+        object: d.object,
+        pairs: Vec::new(),
+        inner: [0.0; 4],
+        across: false,
+        blend: ENABLE_TEXTURE | ALPHA_ADDITIVE,
+    });
+    Some(Mesh { segments: vec![seg], motion: Motion::World, ..bare })
 }
 
 /// The page of the reflection of the remaster's fake environment.

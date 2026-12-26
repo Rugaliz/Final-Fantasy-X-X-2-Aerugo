@@ -952,6 +952,41 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, element, m);
         outside_battle("drive_element");
     }
+    /// 0xe70 / 0xe98 (63a410, 63a610) of the body with its parts where its elements have them and nowhere else (0xd28 with
+    /// the unit matrix): the least and greatest corners of its drawn model, or (`joints`) of the joints in it, in
+    /// thousandths.
+    fn drawn_reach(&self, handle: u32, joints: bool) -> Option<crate::chr::drawn_bounds::Reach> {
+        let _ = (handle, joints);
+        outside_battle("drawn_reach");
+        None
+    }
+    /// 0xd28 (63c430): a drawn part of the body's this frame at `m` in the world.
+    fn place_part(&mut self, handle: u32, part: usize, m: crate::chr::elements::Mat) {
+        let _ = (handle, part, m);
+        outside_battle("place_part");
+    }
+    /// 0x90c (833940): whether the steps of the body's motions are listened to; the numbers of those made since.
+    fn listen_to_steps(&mut self, handle: u32, on: bool) {
+        let _ = (handle, on);
+        outside_battle("listen_to_steps");
+    }
+    fn steps_made(&mut self, handle: u32) -> Vec<u16> {
+        let _ = handle;
+        outside_battle("steps_made");
+        Vec::new()
+    }
+    /// The targets of a Zanmato that cuts them (their count and handles at 0xe5c = 1133398): from then on the battle makes
+    /// none of their motions (7a8c80).
+    fn hold_cut(&mut self, slots: &[u8]) {
+        let _ = slots;
+        outside_battle("hold_cut");
+    }
+    /// 0xa7c (82b2c0): a body hidden as the scripts hide one (024b). (Model 0x108a in the battle 0x2370000 never hides:
+    /// none of the effects that call this can reach it.)
+    fn hide_as_scripts(&mut self, handle: u32, hide: bool) {
+        let _ = (handle, hide);
+        outside_battle("hide_as_scripts");
+    }
     /// 0x4 (832760): the body's element matrices worked out again, now: a driven element is its motion's again.
     fn elements_again(&mut self, handle: u32) {
         let _ = handle;

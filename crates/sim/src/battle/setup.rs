@@ -140,6 +140,7 @@ pub fn start(
         waited_effect: 0,
         effect_wait: false,
         effect_pause: false,
+        cut: Vec::new(),
         menu_dim: 0,
         summon_variant: 0,
         map_id: 0,

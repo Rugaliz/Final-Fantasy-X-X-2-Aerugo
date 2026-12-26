@@ -124,6 +124,12 @@ fn effect(prev: &Mesh, m: &mut Mesh, t: f32) {
                 return;
             }
             m.world = matrix(&w0, &w1, t, EFFECT_TURN).to_cols_array();
+            if let (Some(a), Some(b)) = (&prev.body_copy, &mut m.body_copy) {
+                b.alpha = mix(a.alpha, b.alpha, t);
+                if let (Some(a), Some(b)) = (a.cut, &mut b.cut) {
+                    *b = std::array::from_fn(|k| mix(a[k], b[k], t));
+                }
+            }
             if let (Some(a), Some(b)) = (&prev.z_matrix, &mut m.z_matrix) {
                 let (a, to) = (Mat4::from_cols_array(a), Mat4::from_cols_array(b));
                 *b = matrix(&a, &to, t, EFFECT_TURN).to_cols_array();

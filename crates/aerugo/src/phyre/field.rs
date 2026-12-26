@@ -1578,12 +1578,17 @@ impl FieldRenderer {
                     for &(at, copy, copy_world) in
                         body_copies.iter().filter(|(_, c, _)| Some(c.body) == a.body)
                     {
+                        let copy_world = match placed[mesh.source] {
+                            Some(part) if copy.parts => copy_world * a.world.inverse() * part,
+                            _ => copy_world,
+                        };
                         let object = object_values(copy_world, scene.view, scene.projection);
                         let copy_bones = bones_at(copy_world);
                         let values = values.clone();
                         let copy_values: Arc<Values> = Arc::new(move |name: &str| match name {
                             "MaterialColour" => Some(Value::Floats(vec![1.0, 1.0, 1.0, copy.alpha])),
                             "BoneTransforms" => copy_bones.value(),
+                            "clipPlane" if copy.cut.is_some() => copy.cut.map(|c| Value::Floats(c.to_vec())),
                             _ => object(name).or_else(|| values(name)),
                         });
                         // (63b810 → 651400: an alpha below 1 swaps the Transparent pass for FakeTransparent, as a
@@ -1605,6 +1610,16 @@ impl FieldRenderer {
                                 .cluster(model.game, &material.effect)
                                 .is_some_and(|c| self.programs.has_pass(vfs, &c, "ZPrePass", 3, 0));
                             has.then(|| (0, "ZPrePass".to_owned())).into_iter().collect()
+                        } else if copy.cut.is_some() {
+                            // All its instances in TransparentClipY, then all again. (The culling asked for before
+                            // each, 5bb2e0, is the renderer's own state for its plain draws: a shader's pass binds the
+                            // state it brings, 59ad20.)
+                            const CUT: &str = "TransparentClipY";
+                            let has = self.programs.cluster(model.game, &material.effect).is_some_and(|c| {
+                                self.programs.has_pass(vfs, &c, CUT, 3, 0)
+                                    || self.programs.has_pass(vfs, &c, CUT, 0, 0)
+                            });
+                            if has { vec![(0, CUT.to_owned()), (1, CUT.to_owned())] } else { Vec::new() }
                         } else {
                             passes
                                 .into_iter()

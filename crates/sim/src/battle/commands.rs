@@ -1262,7 +1262,7 @@ fn next_command(entry: &mut CommandRecord) -> bool {
 }
 
 /// The battle event a command's end shows its camera with (797bc0 space 0).
-const END_CAMERA: usize = 0x1c;
+pub(crate) const END_CAMERA: usize = 0x1c;
 
 /// MsMagicEffectEnd's end camera: a command that owes one (DAT c023) gets it unless the battle is over with no
 /// input waiting, no summon returning and none kept (ca13); the frame count starts over. While commands still wait
