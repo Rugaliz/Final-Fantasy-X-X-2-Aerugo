@@ -112,6 +112,7 @@ pub mod tros_end;
 pub mod ultima;
 pub mod ultima_fury;
 pub mod vfx;
+mod voodoo;
 mod wakizashi;
 mod yojimbo_summon;
 mod zanmato;

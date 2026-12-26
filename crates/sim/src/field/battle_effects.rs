@@ -167,6 +167,11 @@ impl EffectApi for BattleEngine<'_> {
     fn chr_position(&self, handle: u32) -> [f32; 3] {
         handle_slot(handle).and_then(|s| self.b.bodies.get(s)).map_or([0.0; 3], |body| body.chr.pos())
     }
+    fn place_chr(&mut self, handle: u32, p: [f32; 3]) {
+        if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            body.chr.set_pos(p);
+        }
+    }
     fn chr_point(&self, handle: u32, point: u32) -> [f32; 4] {
         // 8354f0 over the body's last batch: the option point when any of it is set, else the body's draw place
         // (w 1) when point 0 has no w, else point 0 (chr::elements::point).

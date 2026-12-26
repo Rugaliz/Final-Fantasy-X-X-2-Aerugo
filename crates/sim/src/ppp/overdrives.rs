@@ -188,6 +188,8 @@ pub enum Overdrive {
     SonicTail,
     /// 0354 ([`super::lunge`]).
     Bulldoze,
+    /// 0275 ([`super::voodoo`]).
+    Voodoo,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1937,6 +1939,10 @@ pub fn layout(
             Overdrive::Bulldoze,
             Layout { oef2: 0x1000_80c0, table: 0x1000_7110, work: 0x100a_b590, work_size: 0x4_0000 },
         ),
+        275 => plain(
+            Overdrive::Voodoo,
+            Layout { oef2: 0x1000_71c0, table: 0x1000_6130, work: 0x1009_43d0, work_size: 0x4_0000 },
+        ),
         338 => plain(
             Overdrive::Spatter,
             Layout { oef2: 0x1000_5ed0, table: 0x1000_5080, work: 0x1009_49e0, work_size: 0x4_0000 },
@@ -2243,6 +2249,7 @@ pub struct OverdriveState {
     /// 0171.
     pub breath: Option<Box<super::breath::Breath>>,
     pub haze: Option<super::foe_moves::Haze>,
+    pub doll: Option<super::voodoo::Doll>,
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
@@ -2748,6 +2755,7 @@ impl OverdriveState {
             burst: None,
             breath: None,
             haze: None,
+            doll: None,
             stone_breath: None,
             meteor: None,
             summon: None,
@@ -2941,6 +2949,7 @@ impl Effect {
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
             Overdrive::Bulldoze => Some(Effect::bulldoze_set_up as _),
+            Overdrive::Voodoo => Some(Effect::voodoo_set_up as _),
             Overdrive::FoeMove | Overdrive::SonicTail => Some(Effect::foe_move_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
@@ -3282,6 +3291,7 @@ impl Effect {
             | Overdrive::Smoke
             | Overdrive::FoeMove
             | Overdrive::Bulldoze
+            | Overdrive::Voodoo
             | Overdrive::SonicTail
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
