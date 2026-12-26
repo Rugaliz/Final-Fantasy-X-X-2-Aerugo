@@ -259,6 +259,8 @@ pub enum Dll {
     UltimaFury,
     /// 0070, 0570 and 0597 (see [`super::ixion_summon`]).
     IxionSummon,
+    /// 0155, 0609, 0164 and 0613 (see [`super::thors_hammer`]).
+    ThorsHammer,
     /// 0106 (see [`super::ultima`]).
     Ultima,
 }
@@ -272,6 +274,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         70 => super::ixion_summon::FILE,
         570 => super::ixion_summon::FOES_FILE,
         597 => super::ixion_summon::SHORT_FILE,
+        155 | 164 | 609 | 613 => super::thors_hammer::file(magic),
         533 => super::anima_summon::FILE,
         152 => super::anima_summon::PLAYER_FILE,
         601 => super::anima_summon::SHORT_FILE,
@@ -315,6 +318,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         388 | 389 => Dll::FoeEnd,
         150 | 603 => Dll::EnergyRay,
         70 | 570 | 597 => Dll::IxionSummon,
+        155 | 164 | 609 | 613 => Dll::ThorsHammer,
         152 | 533 | 601 => Dll::AnimaSummon,
         106 => Dll::Ultima,
         445 => Dll::UltimaFury,
@@ -692,6 +696,11 @@ impl Ctx<'_, '_, '_> {
             return;
         };
         match class {
+            Class::Tgts if self.eg.layout.dll == Dll::ThorsHammer => {
+                if self.children_first(w) {
+                    super::thors_hammer::targets_run(self, n);
+                }
+            }
             Class::Node
             | Class::Vec
             | Class::CirLine
@@ -701,6 +710,16 @@ impl Ctx<'_, '_, '_> {
             | Class::Chrs
             | Class::FixMat => {
                 self.children_first(w);
+            }
+            Class::GrpPos if self.eg.layout.dll == Dll::ThorsHammer => {
+                if self.children_first(w) {
+                    super::thors_hammer::middle_run(self, n, w.frame);
+                }
+            }
+            Class::ThLine if self.eg.layout.dll == Dll::ThorsHammer => {
+                if self.children_first(w) {
+                    super::thors_hammer::bolt_run(self, n);
+                }
             }
             Class::Flash => {
                 if self.children_first(w) {
@@ -978,12 +997,12 @@ impl Ctx<'_, '_, '_> {
                     super::ego_camera::run(self, n, w.frame);
                 }
             }
-            Class::ThTgt if matches!(self.eg.layout.magic, 70 | 387 | 578 | 649) => {
+            Class::ThTgt if matches!(self.eg.layout.magic, 70 | 155 | 164 | 387 | 578 | 609 | 613 | 649) => {
                 if self.children_first(w) {
                     super::ego_threads::aim_run(self, n, w.frame);
                 }
             }
-            Class::ThCst if matches!(self.eg.layout.magic, 70 | 387 | 578 | 649) => {
+            Class::ThCst if matches!(self.eg.layout.magic, 70 | 155 | 164 | 387 | 578 | 609 | 613 | 649) => {
                 if self.children_first(w) {
                     super::ego_threads::cast_run(self, n);
                 }
@@ -1099,7 +1118,9 @@ impl Ctx<'_, '_, '_> {
             Class::EgdBlur | Class::DttTail => {
                 self.children_first(w);
             }
-            Class::EgdBlur2 if matches!(self.eg.layout.dll, Dll::AnimaSummon | Dll::IxionSummon) => {
+            Class::EgdBlur2
+                if matches!(self.eg.layout.dll, Dll::AnimaSummon | Dll::IxionSummon | Dll::ThorsHammer) =>
+            {
                 if self.children_first(w) {
                     super::summon_scene::blur_run(self, n);
                 }
@@ -2497,6 +2518,7 @@ impl Effect {
             Dll::FoeEnd => super::ego_events::start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
             Dll::IxionSummon => super::ixion_summon::start(&mut c, id),
+            Dll::ThorsHammer => super::thors_hammer::start(&mut c, id),
             Dll::AnimaSummon => super::anima_summon::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
             Dll::UltimaFury => super::ultima_fury::start(&mut c, id),
@@ -2511,6 +2533,7 @@ impl Effect {
             Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
             Dll::EnergyRay => super::energy_ray::stop(&mut c),
             Dll::IxionSummon => super::ixion_summon::stop(&mut c),
+            Dll::ThorsHammer => super::thors_hammer::stop(&mut c),
             Dll::AnimaSummon => super::anima_summon::stop(&mut c),
             Dll::StoneBody => super::stone_body::stop(&mut c),
             _ => {}
@@ -2523,6 +2546,7 @@ impl Effect {
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
             Dll::AnimaSummon => super::anima_summon::ready(&mut c),
             Dll::IxionSummon => super::ixion_summon::ready(&mut c),
+            Dll::ThorsHammer => super::thors_hammer::ready(&mut c),
             _ if waits(c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
             _ => super::ego_files::ready_at_once(&mut c),
         }
@@ -2545,6 +2569,7 @@ impl Effect {
             | Dll::FoeEnd => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
             Dll::IxionSummon => super::ixion_summon::draw(&mut c),
+            Dll::ThorsHammer => super::thors_hammer::draw(&mut c),
             Dll::AnimaSummon => super::anima_summon::draw(&mut c),
         }
     }

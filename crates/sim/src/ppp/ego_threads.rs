@@ -91,6 +91,18 @@ pub fn cast_init(c: &mut Ctx, n: u32, nodes: CastNodes, [threads, points]: [u8; 
     c.set_u8(n + cast::SENDS, 1);
 }
 
+/// Whether an EgoThCst sends a thread out as it runs next.
+pub fn cast_sends(c: &mut Ctx, n: u32, sends: bool) {
+    c.set_u8(n + cast::SENDS, u8::from(sends));
+}
+
+/// Where the first of its threads is `along` it, and whether that is its end or past it (10008060 in 0155); none is out: none.
+pub fn cast_point(c: &mut Ctx, n: u32, along: f32) -> Option<([f32; 3], bool)> {
+    let emitter = emitter(c, n);
+    let step = c.f32(c.u32(n + cast::VALUES) + 0x20);
+    c.threads_with(|r| threads::point_along(r, emitter, (along / step) as i32))
+}
+
 /// Its end (10007e50 in 0387): out of the tree, what the renderer keeps for it let go.
 pub fn cast_end(c: &mut Ctx, n: u32) {
     c.unlink(n);

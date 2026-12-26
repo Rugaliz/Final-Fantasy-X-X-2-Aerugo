@@ -827,6 +827,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if c.eg.layout.dll == super::ego::Dll::AnimaSummon && super::anima_summon::job(c, job, task, data) {
         return;
     }
+    if c.eg.layout.dll == super::ego::Dll::ThorsHammer && super::thors_hammer::job(c, job, task, data) {
+        return;
+    }
     if c.eg.layout.dll == super::ego::Dll::IxionSummon && super::ixion_summon::job(c, job, task, data) {
         return;
     }

@@ -650,6 +650,17 @@ pub fn cast_add(r: &mut Run, c: Cast, place: [f32; 4], heading: [f32; 4]) {
     add_root(r, c.threads, c.pool, place, heading);
 }
 
+/// The place of the first thread's point `n`, or of its last one (and true) when it is not that long yet.
+pub fn point_along(r: &Run, c: Cast, n: i32) -> Option<([f32; 3], bool)> {
+    let t = r.m.u32(c.threads + emitter::THREADS);
+    if t == 0 {
+        return None;
+    }
+    let length = r.m.f32(t + thread::LENGTH) as i32;
+    let at = t + thread::POINTS + n.min(length) as u32 * point::SIZE;
+    Some((std::array::from_fn(|k| r.m.f32(at + 4 * k as u32)), length <= n))
+}
+
 /// The place of its first thread's last point, once that thread has reached its end.
 pub fn first_arrived(r: &Run, c: Cast) -> Option<[f32; 3]> {
     let t = r.m.u32(c.threads + emitter::THREADS);
