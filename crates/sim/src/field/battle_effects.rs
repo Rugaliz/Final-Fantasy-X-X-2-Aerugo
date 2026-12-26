@@ -1163,6 +1163,14 @@ impl EffectApi for BattleEngine<'_> {
     fn depth_clear(&mut self, value: i32, in_entry: bool) -> Option<f32> {
         crate::battle::effects::depth_clear(self.b, value, in_entry)
     }
+    fn summon_variant(&self) -> i32 {
+        i32::from(self.b.summon_variant)
+    }
+    fn clear_doubled_wait(&mut self, slot: u8) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            self.b.records.get_mut(usize::from(slot)).set_u8(r::DOUBLES_WAIT, 0);
+        }
+    }
     fn target_link_list(&mut self, slot: u8) -> Vec<u8> {
         crate::battle::effects::target_link_list(self.b, slot)
     }

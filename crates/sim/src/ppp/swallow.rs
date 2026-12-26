@@ -129,7 +129,7 @@ impl Dust {
     }
 }
 
-fn turn_z(angle: i32) -> Mat {
+pub(super) fn turn_z(angle: i32) -> Mat {
     let (c, s) = cos_sin(angle);
     let mut m = IDENTITY;
     (m[0], m[1], m[4], m[5]) = (c, s, -s, c);

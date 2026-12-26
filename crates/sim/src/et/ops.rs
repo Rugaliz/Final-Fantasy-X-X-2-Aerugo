@@ -4616,12 +4616,53 @@ fn two_point_m(a: [f32; 4], b: [f32; 4]) -> Mat {
 /// (op_spline_xyz_table), n floats each.
 pub(crate) fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
     let count = n.max(0) as usize;
-    let mut t = vec![0.0f32; count.max(1)];
     let p = |m: &Space, i: usize, axis: u32| m.f32(points + i as u32 * 0x10 + axis * 4);
+    let places: Vec<[f32; 3]> = (0..count).map(|i| [0, 1, 2].map(|axis| p(m, i, axis))).collect();
+    let t = spline_knots(&places);
+    for (i, v) in t.iter().take(count).enumerate() {
+        m.set_f32(coeffs + 4 * i as u32, *v);
+    }
+    for axis in 0..3u32 {
+        let y: Vec<f32> = places.iter().map(|p| p[axis as usize]).collect();
+        let table = spline_xyz_table(&t[..count], &y);
+        let at = coeffs + (axis + 1) * count as u32 * 4;
+        for (i, v) in table.into_iter().enumerate() {
+            m.set_f32(at + 4 * i as u32, v);
+        }
+    }
+}
+
+/// A path through points with its tables, for a driver that keeps them itself (the same as [`spline_tables`] and
+/// [`spline_point`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SplinePath {
+    knots: Vec<f32>,
+    values: [Vec<f32>; 3],
+    tables: [Vec<f32>; 3],
+}
+
+impl SplinePath {
+    pub(crate) fn new(points: &[[f32; 4]]) -> SplinePath {
+        let places: Vec<[f32; 3]> = points.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let knots = spline_knots(&places);
+        let values: [Vec<f32>; 3] = std::array::from_fn(|axis| places.iter().map(|p| p[axis]).collect());
+        let tables = std::array::from_fn(|axis| spline_xyz_table(&knots[..places.len()], &values[axis]));
+        SplinePath { knots, values, tables }
+    }
+
+    pub(crate) fn at(&self, s: f32) -> [f32; 3] {
+        std::array::from_fn(|axis| spline_xyz(s, &self.values[axis], &self.knots, &self.tables[axis]))
+    }
+}
+
+/// A path's knots: 0, then the running sum of the chord lengths between the points, over the whole.
+fn spline_knots(p: &[[f32; 3]]) -> Vec<f32> {
+    let count = p.len();
+    let mut t = vec![0.0f32; count.max(1)];
     for i in 1..count {
-        let dx = p(m, i, 0) - p(m, i - 1, 0);
-        let dy = p(m, i, 1) - p(m, i - 1, 1);
-        let dz = p(m, i, 2) - p(m, i - 1, 2);
+        let dx = p[i][0] - p[i - 1][0];
+        let dy = p[i][1] - p[i - 1][1];
+        let dz = p[i][2] - p[i - 1][2];
         let d = f64::from;
         let len = (d(dx) * d(dx) + d(dy) * d(dy) + d(dz) * d(dz)).sqrt() as f32;
         t[i] = (f64::from(len) + f64::from(t[i - 1])) as f32;
@@ -4636,17 +4677,7 @@ pub(crate) fn spline_tables(m: &mut Space, coeffs: u32, points: u32, n: i32) {
             }
         }
     }
-    for (i, v) in t.iter().take(count).enumerate() {
-        m.set_f32(coeffs + 4 * i as u32, *v);
-    }
-    for axis in 0..3u32 {
-        let y: Vec<f32> = (0..count).map(|i| p(m, i, axis)).collect();
-        let table = spline_xyz_table(&t[..count], &y);
-        let at = coeffs + (axis + 1) * count as u32 * 4;
-        for (i, v) in table.into_iter().enumerate() {
-            m.set_f32(at + 4 * i as u32, v);
-        }
-    }
+    t
 }
 
 /// op_spline_xyz_table (7e9f20)(table, knots, values, n): the natural cubic spline's second-derivative table

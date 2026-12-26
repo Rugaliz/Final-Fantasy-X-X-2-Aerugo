@@ -90,7 +90,7 @@ impl VfxRenderer {
                 .map(|d| aerugo_formats::vfx_shader::parse_table(&String::from_utf8_lossy(&d)))
                 .unwrap_or_default()
         });
-        let file = aerugo_formats::vfx_shader::shader_for(table, properties)?;
+        let file = aerugo_formats::vfx_shader::shader_or_plain(table, properties)?;
         Some(format!("{SHADERS}/d3d11/{}", file.to_ascii_lowercase()))
     }
 

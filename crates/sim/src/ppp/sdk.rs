@@ -1418,6 +1418,16 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (value, in_entry);
         None
     }
+    /// 0x45c (887d00): the variant of the summonings the battle plays.
+    fn summon_variant(&self) -> i32 {
+        outside_battle("summon_variant");
+        Default::default()
+    }
+    /// The slot's status counter that doubles the wait for its turn (its record's +0x614) at nothing.
+    fn clear_doubled_wait(&mut self, slot: u8) {
+        outside_battle("clear_doubled_wait");
+        let _ = slot;
+    }
     /// 0x5c0 MsGetTargetLinkList(slot): the attacker's targets, then the bodies linked to them (7b7440) in slot
     /// order.
     fn target_link_list(&mut self, slot: u8) -> Vec<u8> {

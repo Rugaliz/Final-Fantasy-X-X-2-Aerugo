@@ -101,6 +101,12 @@ pub fn shader_for(table: &[(u32, String)], bits: u32) -> Option<&str> {
     table.iter().find(|(b, _)| *b == bits).map(|(_, f)| f.as_str())
 }
 
+/// The effect file an entry is drawn with: that of its property set, or, when no line has it, the plain one with or
+/// without a texture (6a48d0).
+pub fn shader_or_plain(table: &[(u32, String)], bits: u32) -> Option<&str> {
+    shader_for(table, bits).or_else(|| shader_for(table, bits & ENABLE_TEXTURE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +132,9 @@ mod tests {
         assert_eq!(shader_for(&t, ENABLE_TEXTURE), Some("VfxDefaultShader.fx.phyre"));
         assert_eq!(shader_for(&t, ZMAT | ENABLE_TEXTURE), Some("VfxShapeShader.fx.phyre"));
         assert_eq!(shader_for(&t, ALPHA_ADDITIVE), None);
+        assert_eq!(
+            shader_or_plain(&t, ENABLE_TEXTURE | ZWRITE_ENABLE | EXTENDED_ALPHA),
+            Some("VfxDefaultShader.fx.phyre")
+        );
     }
 }

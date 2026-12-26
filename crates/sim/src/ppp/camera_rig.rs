@@ -24,17 +24,27 @@ struct Run {
     left: i32,
     /// Five numbers a quartic takes the way at (none: evenly, a point every so many frames).
     pace: Option<u32>,
+    /// The quartic never takes it past the last point.
+    stops: bool,
 }
 
 impl Run {
     fn new(from: u32, n: i32, frames: i32) -> Run {
-        Run { from, n, along: 0.0, step: 1.0 / frames as f32, left: n.wrapping_mul(frames), pace: None }
+        Run {
+            from,
+            n,
+            along: 0.0,
+            step: 1.0 / frames as f32,
+            left: n.wrapping_mul(frames),
+            pace: None,
+            stops: false,
+        }
     }
 
     /// The same over all its frames at once, how far along by the quartic of the five numbers at `pace`.
     fn paced(from: u32, n: i32, frames: i32, pace: u32) -> Run {
         let left = n.wrapping_mul(frames);
-        Run { from, n, along: 0.0, step: 1.0 / left as f32, left, pace: Some(pace) }
+        Run { from, n, along: 0.0, step: 1.0 / left as f32, left, pace: Some(pace), stops: false }
     }
 
     /// A frame on: whether it goes on past this one.
@@ -63,7 +73,31 @@ struct Camera {
     on: bool,
     /// Its trembling: how far a draw moves the target and the eye at most, and how many draws each takes.
     trembles: Option<[(f32, i32); 2]>,
+    /// A shot's: the roll straight to another, what the distance grows by each frame, and how far a draw moves each axis of
+    /// the eye and the target.
+    roll_to: Option<RollTo>,
+    distance_by: Option<f32>,
+    shakes: Option<f32>,
 }
+
+/// A roll from one to another, the short way round, and the one it ends at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RollTo {
+    from: f32,
+    to: f32,
+    last: f32,
+    left: i32,
+    frames: i32,
+}
+
+/// A shot of an effect whose camera has a list of them (0515's 0x28-byte records): the points of its two ways, the numbers its
+/// pace is by (0: evenly), its distances and its rolls, and the frame of the list it ends at.
+const SHOT_TARGET: u32 = 8;
+const SHOT_PACE: u32 = 0x10;
+const SHOT_DISTANCES: u32 = 0x14;
+const SHOT_ROLLS: u32 = 0x1c;
+const SHOT_ENDS: u32 = 0x24;
+pub(super) const SHOT: u32 = 0x28;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CameraRig {
@@ -75,7 +109,12 @@ pub struct CameraRig {
 impl CameraRig {
     /// 10003ae0: the effect camera taken, its own moves stopped, the battle's special camera held.
     pub(super) fn start(api: &mut dyn super::sdk::EffectApi, actor: bool) -> CameraRig {
-        let camera = api.camera_get(0, 0, 7);
+        CameraRig::start_for(api, 0, actor)
+    }
+
+    /// The same for an owner of the effect cameras.
+    pub(super) fn start_for(api: &mut dyn super::sdk::EffectApi, owner: u32, actor: bool) -> CameraRig {
+        let camera = api.camera_get(owner, 0, 7);
         api.camera_move_stop(camera, 0);
         api.camera_move_stop(camera, 1);
         if !actor {
@@ -93,6 +132,9 @@ impl CameraRig {
             distance: 1024.0,
             on: false,
             trembles: None,
+            roll_to: None,
+            distance_by: None,
+            shakes: None,
         };
         CameraRig { camera, current: 0, cameras: [one.clone(), one.clone(), one] }
     }
@@ -101,6 +143,17 @@ impl CameraRig {
     pub(super) fn point(&self) -> [f32; 4] {
         let c = &self.cameras[0];
         c.local.as_ref().map_or(c.eye, |m| apply4(m, c.eye))
+    }
+
+    /// The first camera on.
+    pub(super) fn turn_on(&mut self) {
+        self.cameras[0].on = true;
+    }
+
+    /// The first camera's eye and target moved on each axis by a draw of at most this, each frame (10001b40 in 0515); none: no
+    /// more.
+    pub(super) fn shake(&mut self, reach: Option<f32>) {
+        self.cameras[0].shakes = reach;
     }
 
     /// The first camera seen from a body's place.
@@ -151,18 +204,7 @@ impl Effect {
         let (from, n) = (run.from, run.n);
         let at = |k: i32, c: u32| self.space.f32(from.wrapping_add((k * 12) as u32 + 4 * c));
         let going = run.advance();
-        // 100048d0 and 10004b70 (0430): how far along by a quartic.
-        let along = run.pace.map_or(run.along, |k| {
-            let k: [f32; 5] = std::array::from_fn(|i| self.space.f32(k + 4 * i as u32));
-            let t = run.along;
-            let r = 1.0 - t;
-            let (rr, tt) = (r * r, t * t);
-            r * t * rr * 4.0 * k[1]
-                + rr * rr * k[0]
-                + tt * rr * 4.0 * k[2]
-                + tt * r * t * 4.0 * k[3]
-                + tt * tt * k[4]
-        });
+        let along = self.rig_along(run);
         let points = *points;
         let place = |c: u32| if going { path_point_by(|k| at(k, c), n, along) } else { at(n - 1, c) };
         let angle = |c: u32| if going { path_angle_by(|k| at(k, c), n, along) } else { at(n - 1, c) };
@@ -183,6 +225,53 @@ impl Effect {
         }
     }
 
+    /// How far along a run is: evenly, or by its quartic (100048d0 and 10004b70 in 0430).
+    fn rig_along(&self, run: &Run) -> f32 {
+        let Some(k) = run.pace else { return run.along };
+        let k: [f32; 5] = std::array::from_fn(|i| self.space.f32(k + 4 * i as u32));
+        let t = run.along;
+        let r = 1.0 - t;
+        let (rr, tt) = (r * r, t * t);
+        let v = r * t * rr * 4.0 * k[1]
+            + rr * rr * k[0]
+            + tt * rr * 4.0 * k[2]
+            + tt * r * t * 4.0 * k[3]
+            + tt * tt * k[4];
+        if run.stops && run.n as f32 <= v { run.n as f32 - 1e-6 } else { v }
+    }
+
+    /// 0515's 10003f70: the first camera on the shot at `at`, `clock` frames after its list began.
+    pub(super) fn rig_shot(&self, rig: &mut CameraRig, at: u32, clock: i32) {
+        let left = self.space.u32(at + SHOT_ENDS) as i32 - clock;
+        let pace = Some(self.space.u32(at + SHOT_PACE)).filter(|p| *p != 0);
+        let way = |at: u32| {
+            let (from, n) = (self.space.u32(at), self.space.u32(at + 4) as i32);
+            let step = if pace.is_some() { 1.0 / left as f32 } else { 1.0 / (left as f32 / n as f32) };
+            Some((Points::Places, Run { from, n, along: 0.0, step, left, pace, stops: true }))
+        };
+        let c = &mut rig.cameras[0];
+        c.eye_way = way(at);
+        c.target_way = way(at + SHOT_TARGET);
+        let distances = at + SHOT_DISTANCES;
+        (c.distance_way, c.distance_by) = if pace.is_some() {
+            let step = 1.0 / left as f32;
+            (Some(Run { from: distances, n: 2, along: 0.0, step, left: left * 2, pace, stops: true }), None)
+        } else {
+            let [from, to] = [0, 4].map(|o| self.space.f32(distances + o));
+            c.distance = from;
+            (None, Some((to - from) / left as f32))
+        };
+        let [from, last] = [0, 4].map(|o| self.space.f32(at + SHOT_ROLLS + o));
+        let to = if 0.0 <= from {
+            if last < 0.0 && PI < from - last { last + PI + PI } else { last }
+        } else if 0.0 < last && PI < last - from {
+            -PI - (PI - last)
+        } else {
+            last
+        };
+        c.roll_to = Some(RollTo { from, to, last, left, frames: left });
+    }
+
     /// 10003d80: every camera's frame, and the one that is on put on the screen.
     pub(super) fn rig_step(&mut self, rig: &mut CameraRig, h: &mut Host) {
         for c in &mut rig.cameras {
@@ -198,14 +287,34 @@ impl Effect {
                     c.roll_way = None;
                 }
             }
+            if let Some(r) = &mut c.roll_to {
+                r.left -= 1;
+                if r.left == 0 {
+                    c.roll = r.last;
+                    c.roll_to = None;
+                } else {
+                    let k = r.left as f32 / r.frames as f32;
+                    let v = (1.0 - k) * r.to + r.from * k;
+                    c.roll = if PI < v {
+                        v - TAU
+                    } else if v < -PI {
+                        v + TAU
+                    } else {
+                        v
+                    };
+                }
+            }
             if let Some(run) = &mut c.distance_way {
                 let going = run.advance();
+                let along = self.rig_along(run);
                 let at = |k: i32| self.space.f32(run.from.wrapping_add(4 * k as u32));
-                c.distance = if going { path_point_by(at, run.n, run.along) } else { at(run.n - 1) };
+                c.distance = if going { path_point_by(at, run.n, along) } else { at(run.n - 1) };
                 if !going {
                     c.distance_way = None;
                 }
             }
+            // (The first frame of a shot has its first distance.)
+            let grown = c.distance_by.map(|by| c.distance + by);
             // 100048b0 in 0304: the target and the eye each moved along all three axes by the same sum of draws.
             if let Some(trembles) = c.trembles {
                 for ((reach, draws), at) in trembles.into_iter().zip([&mut c.target, &mut c.eye]) {
@@ -213,6 +322,13 @@ impl Effect {
                     at[..3].iter_mut().for_each(|v| *v += by);
                 }
             }
+            if let Some(reach) = c.shakes {
+                for at in [&mut c.eye, &mut c.target] {
+                    at[..3].iter_mut().for_each(|v| *v += self.reel_random(h, reach));
+                }
+            }
+            let distance = c.distance;
+            c.distance = grown.unwrap_or(distance);
             if !c.on {
                 continue;
             }
@@ -221,7 +337,7 @@ impl Effect {
                 api.camera_set_vec(rig.camera, 1, seen(c.eye));
                 api.camera_set_vec(rig.camera, 0, seen(c.target));
                 api.camera_set_roll(rig.camera, c.roll);
-                api.camera_set_distance(rig.camera, c.distance);
+                api.camera_set_distance(rig.camera, distance);
             }
         }
     }
