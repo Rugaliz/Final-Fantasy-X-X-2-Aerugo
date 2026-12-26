@@ -28,6 +28,10 @@ pub struct TrailDraw {
     pub object: u32,
     /// The pairs from the oldest shown, and the outer end's colour at each.
     pub pairs: Vec<([[f32; 3]; 2], [f32; 4])>,
+    /// The inner end's colour.
+    pub inner: [f32; 4],
+    /// Its pieces cut from the outer end to the next inner one (else from the inner to the next outer).
+    pub across: bool,
     pub blend: u32,
 }
 
@@ -132,20 +136,25 @@ pub fn draw(m: &Space, rec: u32, offset: i32, colours: [u32; 2], blend: u8) -> O
             ([end(0), end(1)], colour)
         })
         .collect();
-    Some(TrailDraw { object: rec, pairs, blend: if blend == 0x42 { 0x10 } else { 2 } })
+    let blend = if blend == 0x42 { 0x10 } else { 2 };
+    Some(TrailDraw { object: rec, pairs, inner: [0.0; 4], across: false, blend })
 }
 
-/// The trail's strip: its inner edge dark.
+/// The trail's strip.
 pub fn mesh(d: &TrailDraw) -> Mesh {
     let mut seg = Segment::default();
     for (i, (pair, colour)) in d.pairs.iter().enumerate() {
         seg.positions.extend(pair);
         seg.normals.extend([[0.0, 0.0, 1.0]; 2]);
-        seg.colours.extend([[0.0; 4], *colour]);
+        seg.colours.extend([d.inner, *colour]);
         seg.uvs.extend([[0.0; 2]; 2]);
         if i > 0 {
             let n = i as u16 * 2;
-            seg.indices.extend([n - 2, n - 1, n + 1, n - 2, n + 1, n]);
+            seg.indices.extend(if d.across {
+                [n - 2, n, n - 1, n, n + 1, n - 1]
+            } else {
+                [n - 2, n - 1, n + 1, n - 2, n + 1, n]
+            });
         }
     }
     Mesh {

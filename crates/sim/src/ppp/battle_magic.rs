@@ -446,6 +446,7 @@ pub enum Job {
     VanishScript,
     /// 0431's.
     Kozuka(super::kozuka::KozukaJob),
+    Wakizashi(super::wakizashi::WakizashiJob),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonJob),
     /// 0353's.
@@ -613,6 +614,11 @@ pub enum Callback {
     CameraFront,
     /// The pad shakes (0x4c8, channel 7) by the first entry of the file's table `n` (OEF2 kind 9); no every-frame callback after it.
     PadShake(u32),
+    /// The same by another entry of the table.
+    PadShakeEntry {
+        table: u32,
+        entry: u32,
+    },
     /// Blitz Ace's 10002370 / 10002f80: once, the part at the body's element (its place, w 1).
     ElementPlace {
         handle: u32,
@@ -1448,6 +1454,7 @@ impl Effect {
                 Job::Shell(j) => e.shell_job(t, h, task, j),
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
+                Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
                 Job::VanishScript => {
                     e.vanish_script(t, h);
                     TaskEnd::Keep
@@ -1680,6 +1687,11 @@ impl Effect {
             Callback::PadShake(n) => {
                 let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, n);
                 api.vibration(7, 0, super::sdk::vibration_bytes(&self.space, table, 0));
+                f.parts[i].each_frame = None;
+            }
+            Callback::PadShakeEntry { table, entry } => {
+                let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, table);
+                api.vibration(7, entry, super::sdk::vibration_bytes(&self.space, table, entry));
                 f.parts[i].each_frame = None;
             }
             Callback::GlowFadeStart => {

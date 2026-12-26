@@ -342,7 +342,7 @@ impl Effect {
         TaskEnd::Keep
     }
 
-    fn kozuka_part(
+    pub(super) fn kozuka_part(
         &mut self,
         t: &mut Toolkit,
         h: &mut Host,

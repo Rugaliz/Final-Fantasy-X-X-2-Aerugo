@@ -104,6 +104,7 @@ pub mod tros_end;
 pub mod ultima;
 pub mod ultima_fury;
 pub mod vfx;
+mod wakizashi;
 mod yojimbo_summon;
 
 /// The magic whose parts show the texture video (pppRunPartStd 716c40's test of MagicFile_GetMagicId 9da3b0).
