@@ -22,7 +22,7 @@ Still missing or not tried:
 
 - Some of the later spells' and attacks' effects are not drawn yet (about one effect file in ten is left).
 - Every map and battle has been run automatically, but only the early game has been played by hand. Expect faults
-  after it, and in Blitzball, which has not been tried.
+  after it. A Blitzball match runs, but nobody has played one yet, and part of its display is drawn wrongly.
 - Text and voices: the Western languages come first; Japanese, Korean and Chinese text follow later.
 
 **FINAL FANTASY X-2**: the first fields open, with their scenes, messages and people to talk to. No battles, no sound.
