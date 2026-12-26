@@ -437,6 +437,8 @@ pub enum Job {
     LeapEnd,
     /// 0174's and 0475's parts, motions and ends ([`super::foe_waves`]).
     SweepEnd,
+    /// 0354's end ([`super::lunge`]).
+    BulldozeEnd,
     /// 0276's haze ([`super::foe_moves::Haze`]).
     Haze,
     VastEnd,
@@ -1514,6 +1516,10 @@ impl Effect {
                 }
                 Job::SweepEnd => {
                     e.sweep_end(t, h, task);
+                    TaskEnd::Keep
+                }
+                Job::BulldozeEnd => {
+                    e.bulldoze_end(t, h, task);
                     TaskEnd::Keep
                 }
                 Job::VastEnd => {

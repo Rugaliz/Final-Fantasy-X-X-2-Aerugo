@@ -1,7 +1,8 @@
 //! Battle effects on the toolkit's frame whose attacker's body lunges at its first target: the piranhas' Gnaw (0199; m069
 //! and m070: bsil03, cdsp00, cdsp07_01), through it while three bites splash there, and the Bomb's Self Destruct (0311;
 //! m193: mihn00, mihn04), to blow up there; and Kimahri's Jump (0508; m112 in bsil04_00 and his own), there and back.
-//! A foe's leap there and back (0200). And Kimahri's Self-Destruct (0419). Decompiles: work/decomp/magic0199, magic0311, magic0419, magic0508.
+//! A foe's leap there and back (0200). Kimahri's Self-Destruct (0419). Bulldoze (0354): the attacker's run back to its place,
+//! dust under it. Decompiles: work/decomp/magic0199, magic0311, magic0354, magic0419, magic0508.
 
 use super::battle_magic::{Callback, Job, Toolkit};
 use super::drain::random_one;
@@ -41,6 +42,8 @@ pub struct Lunge {
     moves: bool,
     /// The frames before the attacker is hidden (10064404; 0 never).
     hide_in: i32,
+    /// Dust comes from under the body each frame (+0x90: 0354's 100047a0).
+    dust: bool,
 }
 
 /// 100023d0's curve: the points 0, `middle` of the way and all of it, weighed u⁴, 4u³t, 4u²t², 4ut³ and t⁴ (the file's
@@ -84,6 +87,11 @@ impl Lunge {
         place
     }
 }
+
+/// 0354's run: its middle points, how far it goes in a frame, the frames before its end the body turns.
+const CHARGE: [f32; 3] = [0.2, 1.1, 1.0];
+const CHARGE_PACE: f32 = 5.0;
+const CHARGE_TURNS: i32 = 0x14;
 
 /// 0200's leap: the middle points of its way there and back.
 const LEAP: [f32; 3] = [0.5, 0.7, f32::from_bits(0x3f7d_70a4)];
@@ -210,12 +218,112 @@ impl Effect {
         if let Some(api) = h.api.as_deref_mut() {
             api.set_place(attacker, [place[0], place[1], place[2], 1.0]);
         }
+        if lunge.dust {
+            self.charge_dust(&mut od, h, t.frame.targets.attacker_handle);
+        }
         let moved = !lunge.moves || self.step_motions(t, &mut od, h);
         lunge.done = lunge.left < 1 && moved;
         let done = lunge.done;
         od.lunges[n] = lunge;
         t.overdrive = Some(od);
         if done { TaskEnd::Free } else { TaskEnd::Keep }
+    }
+
+    /// 0354's (100042b0): the attacker's body runs to its battle place at the height it is at, 5 of the way a frame, dust under
+    /// it. Part record 2 is 15 over the first target after 10 frames, turned against the run, with its sounds (100076b0) and
+    /// every hit on its frame 1; record 1 where the run ends, 16 frames before that. Its motion is 100076c8, and 0x14 frames
+    /// before the end it turns to its target, with the motions 100070f4.
+    pub(super) fn bulldoze_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let (handle, target) = (t.frame.targets.attacker_handle, t.frame.targets.handle(0));
+        let attacker = t.frame.targets.attacker;
+        let Some(api) = h.api.as_deref() else { return };
+        let (here, there) = (api.chr_position(handle), api.chr_position(target));
+        let home = api.home_place(attacker);
+        let to = [home[0], here[1], home[2]];
+        let from = api.home_place_now(attacker);
+        let d: [f32; 3] = std::array::from_fn(|c| to[c] - here[c]);
+        let far = f64::from(d[1] * d[1] + d[0] * d[0] + d[2] * d[2]).sqrt() as f32;
+        let frames = (far / CHARGE_PACE) as i32;
+        let turn = turned(f64::from(d[2]).atan2(f64::from(d[0])) as f32);
+        od.lunges = vec![Lunge { dust: true, ..Lunge::run(from, to, CHARGE, 0, frames) }];
+        t.frame.tasks.add(1, Job::Lunge(0));
+        od.jump_counts[0] = (frames - CHARGE_TURNS).max(1);
+        let i = self.file_part(&mut t.frame, h, 2, 0x1000_62c4, 10, Some((1, Callback::AllHits)));
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_76b0);
+        let p = &mut t.frame.parts[i];
+        p.offset = [there[0], there[1] - 15.0, there[2], 1.0];
+        p.turn[1] = super::monster_moves::half_turned(turn);
+        p.sounds = Some(sounds);
+        let i = self.file_part(&mut t.frame, h, 1, 0x1000_62c8, od.jump_counts[0] + 4, None);
+        t.frame.parts[i].offset = [to[0], to[1] - 0.5, to[2], home[3]];
+        t.frame.parts[i].turn[1] = turn;
+        let sounds = self.file_sounds(&mut t.frame, 0x1000_70dc);
+        t.frame.tasks.add(0, Job::FollowSounds(sounds));
+        od.motions = motions(t, 0x1000_76c8);
+        t.frame.tasks.add(1, Job::SpriteParams);
+        od.sprites = Some(SpritePool::with_size(0x200));
+        t.frame.tasks.add(0, Job::Sprites);
+        t.frame.tasks.add(2, Job::BulldozeEnd);
+    }
+
+    /// 0354's 100047a0: a puff that rises and hangs, and a clod thrown up, from about the attacker's place.
+    fn charge_dust(&mut self, od: &mut OverdriveState, h: &mut Host, handle: u32) {
+        let at = h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+        let shapes = self.space.u32(self.group + 0x18);
+        let Some(pool) = od.sprites.as_mut() else { return };
+        for clod in [false, true] {
+            let Some(i) = pool.take() else { return };
+            let s = &mut pool.sprites[i];
+            s.shape = self.space.u32(shapes + if clod { 4 } else { 0 });
+            s.animating = true;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.position = [at[0] + h.vu.sym(2.0), at[1] - 2.0, at[2] + h.vu.sym(2.0), 1.0];
+            s.damping = 1.0;
+            if clod {
+                s.velocity = [h.vu.sym(0.5), h.vu.sym(0.5) - 2.0, h.vu.sym(0.5)];
+                s.angle = h.vu.sym(std::f32::consts::PI);
+                let [x, y, z] = s.velocity;
+                s.acceleration = [x * -0.01, -((h.vu.sym(0.02) + 0.1) * y), z * -0.01];
+                s.scale = (h.vu.sym(0.5) + 1.0) * 0.03;
+                (s.life, s.fade_frames) = (0x18, 0);
+            } else {
+                s.velocity = [h.vu.sym(0.2), h.vu.sym(0.1) - 0.3, h.vu.sym(0.2)];
+                s.angle = h.vu.sym(std::f32::consts::PI);
+                s.acceleration = s.velocity.map(|v| v * 0.02);
+                s.scale = (h.vu.sym(0.5) + 1.0) * 0.5;
+                (s.life, s.fade_frames) = (0x20, 0x20);
+                s.colour_from[..3].copy_from_slice(&[0xfa; 3]);
+                s.colour_to = [0xfa, 0xfa, 0xfa, 0];
+            }
+        }
+    }
+
+    /// 0354's 10004710: on its frame the attacker turns to its first target, with the motions that end the run; with those
+    /// and the parts done three frames are left, and the dust's entries given back.
+    pub(super) fn bulldoze_end(&mut self, t: &mut Toolkit, h: &mut Host, task: &mut Task<Job>) {
+        let Some(mut od) = t.overdrive.take() else { return };
+        if od.jump_counts[0] > 0 {
+            od.jump_counts[0] -= 1;
+            if od.jump_counts[0] == 0 {
+                od.motions = motions(t, 0x1000_70f4);
+                let target = t.frame.targets.slots.first().copied().unwrap_or(0xff);
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.turn(t.frame.targets.attacker, 2, 0, target, 10, 0x14);
+                }
+            }
+        }
+        let moved = self.step_motions(t, &mut od, h);
+        let turned = od.jump_counts[0] == 0;
+        t.overdrive = Some(od);
+        if self.toolkit_parts(t, h) && turned && moved {
+            task.count = 3;
+            task.job = Job::Ending;
+            if let Some(pool) = t.overdrive.as_ref().and_then(|od| od.sprites.as_ref()) {
+                self.release_sprite_pool(pool);
+            }
+        }
     }
 
     /// 0311's (100013e0): the attacker's body goes to 10 beyond its first target, at its own height, with its motions
@@ -644,7 +752,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [199, 298, 311, 419, 508] {
+        for magic in [199, 298, 311, 354, 419, 508] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let dll = aerugo_formats::magic::DllData::read(&file).unwrap();
             let e = super::super::driver::Effect::load(magic, &dll).unwrap();

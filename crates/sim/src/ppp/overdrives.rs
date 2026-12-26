@@ -186,6 +186,8 @@ pub enum Overdrive {
     /// Foes' moves of their parts and motions alone ([`super::foe_moves`]); 0276 waits for its haze too.
     FoeMove,
     SonicTail,
+    /// 0354 ([`super::lunge`]).
+    Bulldoze,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1931,6 +1933,10 @@ pub fn layout(
             Overdrive::FoeMove,
             Layout { oef2: 0x1000_5a70, table: 0x1000_5108, work: 0x1004_6730, work_size: 0x4_0000 },
         ),
+        354 => plain(
+            Overdrive::Bulldoze,
+            Layout { oef2: 0x1000_80c0, table: 0x1000_7110, work: 0x100a_b590, work_size: 0x4_0000 },
+        ),
         338 => plain(
             Overdrive::Spatter,
             Layout { oef2: 0x1000_5ed0, table: 0x1000_5080, work: 0x1009_49e0, work_size: 0x4_0000 },
@@ -2934,6 +2940,7 @@ impl Effect {
             Overdrive::Vast => Some(Effect::vast_set_up as _),
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
+            Overdrive::Bulldoze => Some(Effect::bulldoze_set_up as _),
             Overdrive::FoeMove | Overdrive::SonicTail => Some(Effect::foe_move_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
@@ -3274,6 +3281,7 @@ impl Effect {
             | Overdrive::Spatter
             | Overdrive::Smoke
             | Overdrive::FoeMove
+            | Overdrive::Bulldoze
             | Overdrive::SonicTail
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike

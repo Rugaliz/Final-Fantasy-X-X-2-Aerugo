@@ -164,7 +164,7 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::OwnCommand(super::own_commands::OwnKind::Reaper(super::reaper::Reaps::Death)),
             Layout { oef2: 0x1000_68a0, table: 0x1000_60f8, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
         ),
-        188 => (
+        188 | 690 => (
             Shape::OwnCommand(super::own_commands::OwnKind::Reaper(super::reaper::Reaps::Doom)),
             Layout { oef2: 0x1000_7540, table: 0x100c_a948, work: BIT_PARTS_WORK, work_size: 0x10_0000 },
         ),
