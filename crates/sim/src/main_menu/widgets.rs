@@ -191,8 +191,8 @@ impl CommandBar {
                             return;
                         }
                     }
-                    // L1 / R1 change the character (+0x44 0; the aeons for 1 are not on the route).
-                    if self.turns == 0 && choosable >= 2 {
+                    // L1 / R1 change the character (+0x44 0) or the aeon (1).
+                    if self.turns < 2 && choosable >= 2 {
                         if rep & pad::L1 != 0 && held == pad::L1 {
                             out.push(WindowAsk::Play(sound::BACK));
                             out.push(WindowAsk::Turn(-1));

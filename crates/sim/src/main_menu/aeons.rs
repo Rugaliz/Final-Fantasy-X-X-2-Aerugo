@@ -416,7 +416,7 @@ impl Aeons {
     ) {
         let mut asks = Vec::new();
         if let Some(b) = self.bar.as_mut() {
-            b.update(input, &|_| true, 0, &mut asks);
+            b.update(input, &|_| true, aeons.list.len(), &mut asks);
             super::items::bar_line_frame(&mut self.bar_line, b);
         }
         self.pick_update(aeons, input, turn, out);
@@ -465,7 +465,10 @@ impl Aeons {
         for a in asks {
             match a {
                 WindowAsk::Play(n) => out.push(AeonsAsk::Play(n)),
-                WindowAsk::Help | WindowAsk::Turn(_) => {}
+                // (L1 TkMenuSetNextSummon, R1 TkMenuSetPrevSummon: the bar's.)
+                WindowAsk::Turn(-1) => aeons.next(turn),
+                WindowAsk::Turn(_) => aeons.previous(turn),
+                WindowAsk::Help => {}
             }
         }
     }
