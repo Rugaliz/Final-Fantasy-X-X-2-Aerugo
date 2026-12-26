@@ -8,7 +8,8 @@
 //! before it: the targets are thrown up and stand still in the air, the picture shakes.
 //!
 //! 0098 Death and 0188 Doom: see [`super::reaper`]. 0515 and 0611 Delta Attack: see [`super::delta_attack`]. 0700 to
-//! 0703, the Extract abilities: see [`super::extract`].
+//! 0703, the Extract abilities: see [`super::extract`]. 0707 Separation, 0704 Immolation, 0198 Self Destruct: see
+//! [`super::foe_commands`].
 
 use super::bit_parts::place_frame;
 use super::driver::{Effect, Host};
@@ -26,6 +27,9 @@ pub enum OwnKind {
     Reaper(super::reaper::Reaps),
     Delta(super::delta_attack::DeltaForm),
     Extract(super::extract::Extracts),
+    Separation,
+    Immolation,
+    SelfDestruct,
 }
 
 impl OwnKind {
@@ -36,7 +40,8 @@ impl OwnKind {
             OwnKind::Earthquake => Some(0x1000_5620),
             OwnKind::Reaper(_) => None,
             OwnKind::Delta(form) => Some(form.file().group),
-            OwnKind::Extract(_) => Some(0x1000_4020),
+            OwnKind::Extract(_) | OwnKind::Separation | OwnKind::SelfDestruct => Some(0x1000_4020),
+            OwnKind::Immolation => Some(0x1000_5020),
         }
     }
 
@@ -47,6 +52,9 @@ impl OwnKind {
             OwnKind::Reaper(k) => OwnCommand::Reaper(Box::new(super::reaper::Reaper::new(k))),
             OwnKind::Delta(form) => OwnCommand::Delta(Box::new(super::delta_attack::DeltaAttack::new(form))),
             OwnKind::Extract(k) => OwnCommand::Extract(Box::new(super::extract::Extract::new(k))),
+            OwnKind::Separation => OwnCommand::Separation(Box::default()),
+            OwnKind::Immolation => OwnCommand::Immolation(Box::default()),
+            OwnKind::SelfDestruct => OwnCommand::SelfDestruct(Box::default()),
         }
     }
 }
@@ -59,6 +67,9 @@ pub enum OwnCommand {
     Reaper(Box<super::reaper::Reaper>),
     Delta(Box<super::delta_attack::DeltaAttack>),
     Extract(Box<super::extract::Extract>),
+    Separation(Box<super::foe_commands::Separation>),
+    Immolation(Box<super::foe_commands::Immolation>),
+    SelfDestruct(Box<super::foe_commands::SelfDestruct>),
 }
 
 /// The ready sequence each run step begins with: the effect system free, the effect said ready, its motion level up.
@@ -94,18 +105,18 @@ impl Ready {
 
 /// A file's part and whether it plays.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct OwnPart {
-    part: Part,
-    on: bool,
+pub(super) struct OwnPart {
+    pub(super) part: Part,
+    pub(super) on: bool,
 }
 
 /// An angle in turns of 0x10000.
-fn turns(radians: f32) -> i32 {
+pub(super) fn turns(radians: f32) -> i32 {
     (radians * 32768.0 / std::f32::consts::PI) as i32
 }
 
 /// An element's own matrix (0x3b0).
-fn element_matrix(h: &Host, body: u32, n: u32) -> Mat {
+pub(super) fn element_matrix(h: &Host, body: u32, n: u32) -> Mat {
     h.api
         .as_deref()
         .and_then(|a| Some(mul(&a.chr_root(body)?, &a.element_base(body, n)?)))
@@ -205,6 +216,9 @@ impl Effect {
             OwnCommand::Reaper(s) => self.reaper_start(s, h, id),
             OwnCommand::Delta(d) => self.delta_start(d, h, id),
             OwnCommand::Extract(e) => self.extract_start(e, h, id),
+            OwnCommand::Separation(s) => self.separation_start(s, h, id),
+            OwnCommand::Immolation(s) => self.immolation_start(s, h, id),
+            OwnCommand::SelfDestruct(s) => self.self_destruct_start(s, h, id),
             OwnCommand::Obliteration(o) => {
                 let slot = id as u8;
                 let targets = api.target_list(slot);
@@ -290,6 +304,9 @@ impl Effect {
             OwnCommand::Reaper(s) => _ = s.ready_step(h),
             OwnCommand::Delta(d) => self.delta_run(d, h),
             OwnCommand::Extract(e) => self.extract_run(e, h),
+            OwnCommand::Separation(s) => self.separation_run(s, h),
+            OwnCommand::Immolation(s) => self.immolation_run(s, h),
+            OwnCommand::SelfDestruct(s) => self.self_destruct_run(s, h),
         }
     }
 
@@ -301,6 +318,9 @@ impl Effect {
             OwnCommand::Reaper(s) if s.ready.moving => self.reaper_draw(s, h),
             OwnCommand::Delta(d) => self.delta_draw(d, h),
             OwnCommand::Extract(e) => self.extract_draw(e, h),
+            OwnCommand::Separation(s) => self.separation_draw(s, h),
+            OwnCommand::Immolation(s) => self.immolation_draw(s, h),
+            OwnCommand::SelfDestruct(s) => self.self_destruct_draw(s, h),
             _ => {}
         }
     }
@@ -316,6 +336,9 @@ impl Effect {
             OwnCommand::Reaper(s) => self.reaper_stop(s, h),
             OwnCommand::Delta(d) => self.delta_stop(d),
             OwnCommand::Extract(e) => self.event_part_free(h, e.part()),
+            OwnCommand::Separation(s) => self.separation_stop(s, h),
+            OwnCommand::Immolation(s) => self.immolation_stop(s, h),
+            OwnCommand::SelfDestruct(s) => self.self_destruct_stop(s, h),
             OwnCommand::Obliteration(_) => {}
         }
     }
@@ -327,13 +350,20 @@ impl Effect {
         }
     }
 
-    fn own_part(&mut self, h: &mut Host, record: u32, at: [f32; 3], turn: [i32; 3], size: f32) -> OwnPart {
+    pub(super) fn own_part(
+        &mut self,
+        h: &mut Host,
+        record: u32,
+        at: [f32; 3],
+        turn: [i32; 3],
+        size: f32,
+    ) -> OwnPart {
         let mut part = self.event_part(h, record);
         part.place = place_block(at, turn, size);
         OwnPart { part, on: true }
     }
 
-    fn own_step(&mut self, h: &mut Host, p: &mut OwnPart, frame: Mat) {
+    pub(super) fn own_step(&mut self, h: &mut Host, p: &mut OwnPart, frame: Mat) {
         if p.on {
             p.on = !self.event_part_step(h, &mut p.part, frame);
         }

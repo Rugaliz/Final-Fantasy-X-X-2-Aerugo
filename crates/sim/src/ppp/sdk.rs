@@ -1007,6 +1007,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
         outside_battle("set_shade_effect");
     }
+    /// 0x3f8 Ch_DisableBodyHit: whether the bodies push each other apart at this one.
+    fn take_pushes(&mut self, handle: u32, on: bool) {
+        let _ = (handle, on);
+        outside_battle("take_pushes");
+    }
     /// 0x3e4 (82b380): how fast a body's motions play (0x100: as they are).
     fn set_body_motion_speed(&mut self, handle: u32, speed: u16) {
         let _ = (handle, speed);

@@ -193,6 +193,10 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::ps2_light((**d).clone()));
                 return;
             }
+            RenderCall::Flash(flash) => {
+                vfx.push(flash.mesh(false));
+                return;
+            }
             RenderCall::Sync => {
                 vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Sync));
                 return;

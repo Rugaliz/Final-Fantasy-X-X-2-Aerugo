@@ -47,6 +47,7 @@ pub mod event_toolkit;
 mod extract;
 pub mod final_aeon;
 pub mod flux;
+mod foe_commands;
 mod foe_spells;
 pub mod foe_spray;
 pub mod foe_waves;
@@ -984,6 +985,8 @@ pub enum RenderCall {
     DepthClear(f32),
     /// Everything drawn so far, sorted or not, comes before what follows (0xe90).
     Sync,
+    /// A colour over everything drawn so far (0x580, op_flash_path3).
+    Flash(vfx::Flash),
     /// The frame copied at this point of the effects' draws, for their textures of it (0xec4).
     CopyFrame,
     Environment(Box<EnvironmentDraw>),

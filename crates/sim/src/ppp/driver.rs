@@ -107,7 +107,11 @@ const ET_PART_COUNT: u32 = 0x40;
 
 /// The driver and data layout of magic file `magic`, when its shape is ported.
 pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
+    use super::own_commands::OwnKind;
     let work_size = 0x8_0000;
+    let own = |kind, oef2, table, work_size| {
+        (Shape::OwnCommand(kind), Layout { oef2, table, work: BIT_PARTS_WORK, work_size })
+    };
     Some(match magic {
         483 => (
             Shape::ActorParts(super::actor_parts::ActorKind::SalvageShip),
@@ -172,6 +176,9 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::OwnCommand(super::own_commands::OwnKind::Delta(super::delta_attack::DeltaForm::Short)),
             Layout { oef2: 0x1014_f1d0, table: 0x1023_85c8, work: BIT_PARTS_WORK, work_size: 0x13_b800 },
         ),
+        707 => own(OwnKind::Separation, 0x1001_5420, 0x1008_7a50, 0x10_0000),
+        704 => own(OwnKind::Immolation, 0x1001_94b0, 0x1008_2338, 0x10_0000),
+        198 => own(OwnKind::SelfDestruct, 0x1000_bc30, 0x1007_4f10, 0x10_0000),
         700..=703 => {
             use super::extract::Extracts::{Ability, Mana, Power, Speed};
             let (kind, table) =
