@@ -444,6 +444,7 @@ fn choose_head(scripts: &mut BattleScripts, b: &mut Battle, globals: &mut [Vec<u
             run_reactions(scripts, b, globals);
             continue;
         }
+        b.menu.first_item = 0;
         b.globals.paid_gil = 0;
         b.globals.voice_id = 0;
         b.globals.chosen = slot;
@@ -768,6 +769,7 @@ pub fn run(
     b.commands.from_scripts = [0; COMMAND_SIZE];
     b.globals.actor = slot;
     b.globals.chosen = slot;
+    b.globals.last_read = slot;
     // MsBtlReadManage: an end camera put off until the cue emptied is asked for now (797bc0(0, slot, 0x1c)).
     if b.globals.end_camera_deferred {
         super::natives::visibility_refresh(b);

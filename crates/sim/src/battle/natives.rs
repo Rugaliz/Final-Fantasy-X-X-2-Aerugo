@@ -154,8 +154,6 @@ pub struct BattleGlobals {
     /// MsMoveSplineRegist).
     pub spline_counts: [i32; 3],
     pub splines: [[[f32; 4]; 0x21]; 3],
-    /// The item the command running takes (DAT c948; 7904b0 counts one fewer of it).
-    pub item_in_use: u16,
     /// A number 7a8ad0's rolls pass for (DAT 1136410: 70fa; 0 none).
     pub forced_roll: u32,
     /// The move-away state 7a8f20 clears (DAT 11363c0..11363e4).
@@ -171,8 +169,6 @@ pub struct BattleGlobals {
     pub target_display: bool,
     /// The battle's hide switch (DAT ca06, 70d8; 788dd0 reads it).
     pub hide_switch: bool,
-    /// The battle's monster rule (DAT c9dc, 783020).
-    pub monster_rule: u8,
     /// The battle's frame limit (DAT c8fc, −1 at the start; MsBattleProcess counts it down).
     pub frame_limit: i32,
     /// The targets 70ff keeps (DAT c8d0; 7ae2e0 reads them).
@@ -368,7 +364,6 @@ impl Default for BattleGlobals {
             reel_results: [[0; 4]; 4],
             spline_counts: [0; 3],
             splines: [[[0.0; 4]; 0x21]; 3],
-            item_in_use: 0,
             forced_roll: 0,
             away_state: [0; 10],
             running_started: 0,
@@ -376,7 +371,6 @@ impl Default for BattleGlobals {
             voice_id: 0,
             target_display: false,
             hide_switch: false,
-            monster_rule: 0,
             frame_limit: -1,
             kept_targets: 0,
             config_switch: 0,

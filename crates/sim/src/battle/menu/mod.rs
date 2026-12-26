@@ -161,7 +161,7 @@ pub struct BattleMenu {
     pub gil: GilInput,
     paid_gil: i32,
     /// The item picked first of two.
-    first_item: u16,
+    pub(crate) first_item: u16,
     pub pad: MenuPad,
     /// Seconds of the menu's clock.
     pub clock: f32,
@@ -272,12 +272,17 @@ pub(super) fn command_bytes(tables: &BattleTables, id: u16) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// 7904b0: how many of an item there are to use: the first of two picked to be mixed counts as used.
+pub(crate) fn held(b: &Battle, save: &[u8], id: u16) -> u8 {
+    crate::items::item_count(save, id).saturating_sub(u8::from(id == b.menu.first_item))
+}
+
 /// Whether a command has left its window: an entry for a character who cannot come, the item just picked when
 /// none of it is left, or a command its user's command flags hold back.
 fn left_window(b: &Battle, save: &[u8], slot: usize, id: u16) -> bool {
     match id >> 12 {
         0 => character_away(b, usize::from(id & 0xfff)),
-        2 => id == b.menu.first_item && crate::items::item_count(save, id) == 0,
+        2 => id == b.menu.first_item && held(b, save, id) == 0,
         3 => {
             let rec = b.records.get(slot);
             let word = rec.u16_at(r::COMMAND_FLAGS + usize::from((id & 0xfff) >> 4) * 2);

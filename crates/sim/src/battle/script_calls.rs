@@ -301,23 +301,9 @@ pub(super) fn ball_spline(b: &mut Battle, slot: usize) {
     add(b, target);
 }
 
-/// The item counts of the inventory (save +0x3ecc ids, +0x40cc counts).
-fn item_slot(save: &[u8], id: u32) -> Option<usize> {
-    use crate::items::offset;
-    (0..crate::items::ITEM_SLOTS).find(|&i| {
-        u32::from(save.u16_at(offset::ITEM_IDS + i * 2)) == id && save.u8_at(offset::ITEM_COUNTS + i) != 0
-    })
-}
-
-/// 7904b0(id): how many of an item the party holds (less the one the command running takes, DAT c948; never
-/// below 0).
+/// 7904b0(id): how many of an item the party holds (less the first of two being mixed, DAT c948).
 fn item_count(b: &Battle, save: &[u8], id: u32) -> i32 {
-    let Some(i) = item_slot(save, id) else { return 0 };
-    let mut n = i32::from(save.u8_at(crate::items::offset::ITEM_COUNTS + i));
-    if id == u32::from(b.globals.item_in_use) {
-        n -= 1;
-    }
-    n.max(0)
+    u16::try_from(id).map_or(0, |id| i32::from(super::menu::held(b, save, id)))
 }
 
 /// 7a8ad0(n, chance): whether a roll passes: always with a negative chance; with no forced number (DAT
@@ -1392,8 +1378,8 @@ pub fn register(n: &mut Natives<Battle>) {
             int(on)
         }),
     );
-    // 70da: the battle's monster count rule (DAT c9dc, 783020 sets it).
-    n.register(0x70DA, call(|b, _| int(i32::from(b.globals.monster_rule as i8))));
+    // 70da: who struck first (DAT c9dc: MsGetFirstAttack's at the battle's set-up, or 7022's).
+    n.register(0x70DA, call(|b, _| int(i32::from(b.first_attack as i8))));
     // 70dd(n): the battle's frame limit (DAT c8fc; MsBattleProcess counts it down).
     n.register(
         0x70DD,

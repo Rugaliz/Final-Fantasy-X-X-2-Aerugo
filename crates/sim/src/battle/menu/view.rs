@@ -336,7 +336,7 @@ fn window_view(b: &Battle, save: &[u8], w: &Window) -> WindowView {
                 },
                 count: match counts {
                     Counts::Cost => crate::battle::hits::mp_cost(b.records.get(slot), &cmd),
-                    Counts::Held => i32::from(crate::items::item_count(save, id)),
+                    Counts::Held => i32::from(super::held(b, save, id)),
                     Counts::None => 0,
                 },
                 equipped: gear.is_some_and(|e| e.u8_at(4) == e.u8_at(6)),
