@@ -26,12 +26,12 @@ mod sea;
 pub(super) mod threads;
 
 /// The reference's two work offsets (A, B).
-fn works(r: &Run, rf: u32) -> (u32, u32) {
+pub(super) fn works(r: &Run, rf: u32) -> (u32, u32) {
     let pair = r.m.u32(rf + 0xc);
     (r.m.u32(pair), r.m.u32(pair + 4))
 }
 
-fn at(o: u32, w: u32) -> u32 {
+pub(super) fn at(o: u32, w: u32) -> u32 {
     o.wrapping_add(w).wrapping_add(0xa0)
 }
 
@@ -4385,6 +4385,13 @@ pub fn by_name(name: &'static str) -> Option<Program> {
             group: Some(draw_shape),
             init: Some(zero_a1),
             restart: Some(zero_a1),
+            ..Program::default()
+        },
+        "pppDrawRain" => Program {
+            name,
+            second: Some(super::rain::draw_rain),
+            init: Some(super::rain::draw_rain_init),
+            free: Some(super::rain::draw_rain_free),
             ..Program::default()
         },
         "pppDrawShapeX" => Program {

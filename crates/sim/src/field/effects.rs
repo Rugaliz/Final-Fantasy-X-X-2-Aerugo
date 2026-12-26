@@ -110,6 +110,7 @@ impl ShapeEntries {
                 RenderCall::Ripple(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Environment(d) => ShapeKey::Program { object: d.model, ref_index: 0 },
                 RenderCall::ScrollModel(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
+                RenderCall::Rain(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::BodyCopy(d) => ShapeKey::BodyCopy { body: d.body, thing: d.thing },
                 RenderCall::Destroy { object, ref_index } => {
                     self.lives.remove(&ShapeKey::Program { object: *object, ref_index: *ref_index });
@@ -206,6 +207,10 @@ impl ShapeEntries {
             }
             RenderCall::Environment(d) => {
                 vfx.extend(crate::ppp::vfx::environment(space, d, scene, textures));
+                return;
+            }
+            RenderCall::Rain(d) => {
+                vfx.push(d.mesh());
                 return;
             }
             RenderCall::ScrollModel(d) => {

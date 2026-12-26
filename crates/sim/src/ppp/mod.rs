@@ -76,6 +76,7 @@ mod photon_wings;
 mod power_wave;
 pub mod programs;
 pub mod quake;
+mod rain;
 mod razzia;
 pub mod rcef;
 pub mod rcef_files;
@@ -984,6 +985,8 @@ pub enum RenderCall {
     CopyFrame,
     Environment(Box<EnvironmentDraw>),
     ScrollModel(Box<ScrollModelDraw>),
+    /// The drops of a rain.
+    Rain(Box<rain::RainDraw>),
     Ripple(Box<RippleDraw>),
     /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
     Situation(u8),

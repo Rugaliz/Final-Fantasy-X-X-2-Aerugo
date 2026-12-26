@@ -66,6 +66,8 @@ pub struct Segment {
     pub file: Option<std::sync::Arc<str>>,
     /// Its texture repeats past its edges (else it is held at them).
     pub wraps: bool,
+    /// Two corners a line, not three a triangle.
+    pub lines: bool,
     /// Quads whose depth the renderer corrects (shape pieces drawn with a work matrix).
     pub z_quads: Vec<ZQuad>,
 }

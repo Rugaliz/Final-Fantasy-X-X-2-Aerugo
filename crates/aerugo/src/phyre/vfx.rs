@@ -590,7 +590,7 @@ impl VfxRenderer {
         Some(GameDraw {
             program: p.handle,
             state: render_state(&p.state),
-            topology: 4,
+            topology: if seg.lines { 2 } else { 4 },
             vertex_buffers,
             index: Some(IndexBinding { buffer: BufferHandle::TRANSIENT, offset: index_at, wide: false }),
             count: seg.indices.len() as u32,

@@ -188,6 +188,17 @@ fn same_vertices(a: &Segment, b: &Segment) -> bool {
 /// The vertices between; `false` (and none moved) when some jumped.
 fn lerp_places(a: &Segment, b: &mut Segment, moved: Option<Mat4>, t: f32) -> bool {
     let from = |p: &[f32; 3]| moved.map_or(Vec3::from(*p), |m| m.transform_point3(Vec3::from(*p)));
+    if b.lines {
+        // (Drops of rain, each on its own: one that has jumped came in again on the other side.)
+        for (a, b) in a.positions.chunks(2).zip(b.positions.chunks_mut(2)) {
+            if (from(&a[0]) - Vec3::from(b[0])).length() <= JUMP {
+                for (a, b) in a.iter().zip(b) {
+                    *b = from(a).lerp(Vec3::from(*b), t).to_array();
+                }
+            }
+        }
+        return true;
+    }
     if a.positions.iter().zip(&b.positions).any(|(a, b)| (from(a) - Vec3::from(*b)).length() > JUMP) {
         return false;
     }
