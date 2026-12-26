@@ -196,7 +196,7 @@ fn crossing(a: [f32; 2], b: [f32; 2], c: [f32; 2], e: [f32; 2]) -> Option<[f32; 
     let ce = [e[0] - c[0], e[1] - c[1]];
     let (p, q) = (d(ce[0]) * d(ab[1]), d(ab[0]) * d(ce[1]));
     let across = (p - q) as f32;
-    if across <= 1e-5 && across >= -1e-5 {
+    if (-1e-5..=1e-5).contains(&across) {
         return None;
     }
     let on = ((d(c[1] - a[1]) * d(ab[0]) - d(c[0] - a[0]) * d(ab[1])) / d(across)) as f32;

@@ -70,14 +70,6 @@ enum Command {
     FsbExport { bank: String, index: usize, out: PathBuf },
     /// Count vertex stream layouts, primitive and index types over all model clusters.
     ModelCensus,
-    /// Compare a recording of the original game (the oracle's output folder) with Aerugo, event by event.
-    OracleCompare {
-        /// Folder with `trace.bin` and `saves/`.
-        dir: PathBuf,
-        /// Only the event run with this index in the recording (0 = first).
-        #[arg(long)]
-        run: Option<usize>,
-    },
     /// Measure native argument counts on a version-2 recording and list those that disagree with the table.
     OracleArity { dir: PathBuf },
     /// List every turn in a recording: its speed arguments, mode, start and target yaw, and how long it took.
@@ -227,7 +219,6 @@ fn main() -> Result<()> {
         Command::ModelCensus => model_census(&install),
         Command::EffectCensus { top } => effect_census(&install, top),
         Command::NativeCoverage { frames } => native_coverage(&install, frames),
-        Command::OracleCompare { dir, run } => oracle_compare(&install, &dir, run),
         Command::OracleArity { dir } => oracle_arity(&dir),
         Command::OracleTurns { dir } => oracle_turns(&install, &dir),
         Command::OracleInput { dir, run } => oracle_input(&dir, run),
@@ -268,7 +259,7 @@ fn main() -> Result<()> {
             .map_err(|e| anyhow::anyhow!(e))?;
             for i in messages {
                 if let Some(m) = ev.state.messages.get(i) {
-                    println!("{i}: {:?}\n   reveal {:?}", m.raw, m.reveal);
+                    println!("{i}: {:?}", m.raw);
                 }
             }
             Ok(())
@@ -766,103 +757,6 @@ fn field_run(install: &Install, event: &str, plan: &FieldRunPlan) -> Result<()> 
     let path = archive_event_path(event).unwrap_or_else(|| event.to_owned());
     let game = if path.contains("/ffx2/") { Game::Ffx2 } else { Game::Ffx };
     let mut ev = Event::load(&vfs, game, &path, aerugo_vfs::Language::English).map_err(anyhow::Error::msg)?;
-    // Event::load reads the walk mesh; without one, the drawn map's triangles.
-    if ev.state.ground.is_some() && std::env::var("FIELD_PROBE_MAP").is_err() {
-        println!("ground from the walk mesh");
-    } else if let Some(p) = &ev.map_model
-        && let Ok(d) = vfs.read(p)
-        && let Ok(c) = aerugo_formats::phyre::Cluster::parse(d)
-        && let Ok(model) = aerugo_formats::mesh::read_model(&c)
-    {
-        ev.state.ground = Some(aerugo_sim::field::collision::Ground::from_model(&c, &model));
-        println!("ground from {p}");
-    }
-    // FIELD_ALIGN: how many walk-mesh triangle centres have a floor of the drawn map at their height, with the map
-    // turned half round X (as drawn) or mirrored in Y only.
-    if std::env::var("FIELD_ALIGN").is_ok()
-        && let Some(walk) = ev.state.ground.as_ref()
-        && let Some(p) = &ev.map_model
-        && let Ok(d) = vfs.read(p)
-        && let Ok(c) = aerugo_formats::phyre::Cluster::parse(d)
-        && let Ok(model) = aerugo_formats::mesh::read_model(&c)
-    {
-        let map = aerugo_sim::field::collision::Ground::from_model(&c, &model);
-        let (mut n, mut turned, mut mirrored) = (0, 0, 0);
-        for t in walk.triangles().iter().step_by(3) {
-            let m: [f32; 3] = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0);
-            n += 1;
-            if map.heights(m[0], m[2]).any(|h| (h - m[1]).abs() < 1.0) {
-                turned += 1;
-            }
-            if map.heights(m[0], -m[2]).any(|h| (h - m[1]).abs() < 1.0) {
-                mirrored += 1;
-            }
-        }
-        println!("align: {n} walk triangles, floor matches turned {turned}, mirrored {mirrored}");
-        // Scales: map = game / s (with z kept or mirrored); a match is a map floor within 0.2 map units.
-        let mut best: Vec<(usize, f32, i32, i32)> = Vec::new();
-        for i in 0..400 {
-            let sc = (0.2f32.ln() + (20f32.ln() - 0.2f32.ln()) * i as f32 / 399.0).exp();
-            for (mz, mx) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
-                let hits = walk
-                    .triangles()
-                    .iter()
-                    .filter(|t| {
-                        let m: [f32; 3] = std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0 / sc);
-                        map.heights(m[0] * mx as f32, m[2] * mz as f32).any(|h| (h - m[1]).abs() < 0.2)
-                    })
-                    .count();
-                best.push((hits, sc, mx, mz));
-            }
-        }
-        best.sort_by_key(|b| std::cmp::Reverse(b.0));
-        println!("best scales (hits, s, mirror x, mirror z): {:?}", &best[..6]);
-        if let Ok(out) = std::env::var("FIELD_ALIGN_DUMP") {
-            let flat = |tris: &[[[f32; 3]; 3]]| -> Vec<u8> {
-                tris.iter().flatten().flatten().flat_map(|v| v.to_le_bytes()).collect()
-            };
-            std::fs::write(format!("{out}.walk"), flat(walk.triangles()))?;
-            std::fs::write(format!("{out}.map"), flat(map.triangles()))?;
-        }
-        let bounds = |tris: &[[[f32; 3]; 3]]| {
-            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for v in tris.iter().flatten() {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(v[k]);
-                    hi[k] = hi[k].max(v[k]);
-                }
-            }
-            (lo, hi)
-        };
-        println!("walk bounds {:?}", bounds(walk.triangles()));
-        // Map triangles that are near level (floors), outside the sky.
-        let floors: Vec<[[f32; 3]; 3]> = map
-            .triangles()
-            .iter()
-            .filter(|t| t.iter().all(|v| v[0].abs() < 250.0 && v[2].abs() < 250.0))
-            .filter(|t| {
-                let (a, b) = (
-                    [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]],
-                    [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]],
-                );
-                let nrm = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-                let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
-                len > 0.0 && nrm[1].abs() / len > 0.9
-            })
-            .copied()
-            .collect();
-        println!("map floor bounds {:?} ({} tris)", bounds(&floors), floors.len());
-    }
-    // FIELD_PROBE="x z;x z": floor heights there.
-    if let (Ok(probe), Some(g)) = (std::env::var("FIELD_PROBE"), ev.state.ground.as_ref()) {
-        for pt in probe.split(';') {
-            let v: Vec<f32> = pt.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            if let [x, z] = v[..] {
-                let hs: Vec<f32> = g.heights(x, z).collect();
-                println!("floor at {x} {z}: {hs:?}");
-            }
-        }
-    }
     if let Some(img) = image {
         let img = std::fs::read(img)?;
         let n = img.len().min(ev.vm.memory.global[0].len());
@@ -900,22 +794,20 @@ fn field_run(install: &Install, event: &str, plan: &FieldRunPlan) -> Result<()> 
             ev.set_movie_frames(ticks);
         }
         ev.step(input);
-        // FIELD_ACTORS=N: every N ticks, each actor with a model: worker, model, position, yaw, motion, visible.
+        // FIELD_ACTORS=N: every N ticks, each actor with a model: worker, model, position, yaw, motion.
         if let Some(every) = std::env::var("FIELD_ACTORS").ok().and_then(|v| v.parse::<u32>().ok())
             && every > 0
             && t % every == 0
         {
             for (w, a) in ev.state.actors.iter().enumerate().filter(|(_, a)| a.model.is_some()) {
                 println!(
-                    "t{t} w{w} model {:04x} pos {:.1},{:.1},{:.1} yaw {:.2} motion {:?} visible {} alpha {:.2}",
+                    "t{t} w{w} model {:04x} pos {:.1},{:.1},{:.1} yaw {:.2} motion {:?}",
                     a.model.unwrap_or(0),
                     a.pos[0],
                     a.pos[1],
                     a.pos[2],
                     a.yaw,
-                    a.motion,
-                    a.visible,
-                    a.color[3].value
+                    a.motion
                 );
             }
         }
@@ -933,8 +825,8 @@ fn field_run(install: &Install, event: &str, plan: &FieldRunPlan) -> Result<()> 
                 .windows
                 .iter()
                 .enumerate()
-                .filter(|(_, w)| w.open)
-                .map(|(i, w)| format!("{i}:{:?} {}/{}", w.message, w.shown, w.reveal))
+                .filter(|(_, w)| w.to.open)
+                .map(|(i, w)| format!("{i}:{:?} {}/{}", w.message, w.to.text.shown, w.to.text.count))
                 .collect();
             let talking: Vec<String> = ev
                 .vm
@@ -1280,487 +1172,6 @@ fn archive_event_path(recorded: &str) -> Option<String> {
     Some(format!("ffx_ps2/ffx/master/jppc/event/obj/{dir}/{name}/{name}.ebp"))
 }
 
-/// A recorded step of the player longer than this (on the ground plane) is a placement, not a walk.
-const PLACEMENT_JUMP: f32 = 6.0;
-
-fn oracle_compare(install: &Install, dir: &std::path::Path, only: Option<usize>) -> Result<()> {
-    use aerugo_formats::Game;
-    use aerugo_script::recording::{event_runs, first_divergence, parse};
-    use aerugo_sim::field::{Event, Input};
-    let data = std::fs::read(dir.join("trace.bin"))?;
-    let records = parse(&data)?;
-    let runs = event_runs(&records);
-    println!("{} records, {} event runs", records.len(), runs.len());
-    let mut vfs = aerugo_vfs::Vfs::new();
-    vfs.mount_install(install)?;
-    for (i, run) in runs.iter().enumerate() {
-        if only.is_some_and(|o| o != i) {
-            continue;
-        }
-        // CAMERA_DUMP: the original's camera points per frame (focus, eye), without comparing.
-        if std::env::var("CAMERA_DUMP").is_ok() {
-            for (f, c) in run.cameras.iter().enumerate() {
-                if let Some((a, b)) = c {
-                    println!("cam {} f{f} focus {:?} eye {:?}", run.path, &a[..3], &b[..3]);
-                }
-            }
-            continue;
-        }
-        let Some(path) = archive_event_path(&run.path) else {
-            println!("run {i}: event {} {:?}: path not understood", run.index, run.path);
-            continue;
-        };
-        let game = if path.contains("/ffx2/") { Game::Ffx2 } else { Game::Ffx };
-        let mut ev = match Event::load(&vfs, game, &path, aerugo_vfs::Language::English) {
-            Ok(e) => e,
-            Err(e) => {
-                println!("run {i}: {path}: {e}");
-                continue;
-            }
-        };
-        // Start from the save image the original had and hand out its random numbers.
-        let name = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".ebp").to_owned();
-        let image = dir.join("saves").join(format!("{:08}-{name}.img", run.start_frame));
-        if !image.exists() {
-            println!("run {i}: no save image {}", image.display());
-        }
-        if let Ok(img) = std::fs::read(&image) {
-            let n = img.len().min(ev.vm.memory.global[0].len());
-            ev.vm.memory.global[0][..n].copy_from_slice(&img[..n]);
-        }
-        ev.state.rng_replay = run.random.iter().copied().collect();
-        // Natives Aerugo lacks report what the original's did.
-        ev.natives.replay = Some(run.replay.clone());
-        // Menus last as long as the player keeps them open: replay them.
-        ev.natives.remove(0x401D);
-        // Motion waits: replayed from the recording unless MOTION_WAITS=engine (the character engine's own state;
-        // which motion files the original has registered differs in some runs, see the notes).
-        if !std::env::var("MOTION_WAITS").is_ok_and(|v| v == "engine") {
-            ev.natives.remove(0x5003);
-            ev.natives.remove(0x501E);
-        }
-        ev.vm.trace = Some(Vec::new());
-        // Compare as we go and stop at the first difference: a run that has gone astray can loop at the run
-        // limit every frame, and its trace would not fit in memory.
-        let mut ours = Vec::new();
-        let mut found = None;
-        // PLAYER_SIM: run the player controller on the recorded pad and compare its steps with the recorded ones.
-        let mut control = aerugo_sim::control::PlayerControl::default();
-        let mut step_errors: Vec<f32> = Vec::new();
-        for f in 0..run.frames.len() {
-            // Battles (recordings with battle records): the battle's own script runs in the original; skip
-            // those frames, then end Aerugo's placeholder battle with it.
-            let in_battle = run.battles.iter().rev().find(|b| b.0 as usize <= f).is_some_and(|b| b.1);
-            if in_battle {
-                ours.push(Vec::new());
-                continue;
-            }
-            if ev.state.battle.is_some() {
-                if run.battles.iter().any(|b| b.1 && (b.0 as usize) < f) {
-                    ev.finish_battle();
-                } else {
-                    // Aerugo holds from the request; the original's battle flag goes up a few frames later
-                    // (one field worker runs meanwhile): skip those frames too.
-                    ours.push(Vec::new());
-                    continue;
-                }
-            }
-            if std::env::var("PLAYER_SIM").is_ok()
-                && let Some(p) = ev.state.player
-                && let Some(d) = run.inputs.get(f).filter(|d| d.len() >= 0x30)
-            {
-                let held = u32::from_le_bytes(d[0..4].try_into().expect("four bytes"));
-                // Pad 0's stick: x at +0xE, y at +0xF (0 up), 0x80 centred. The controller reads it two frames
-                // ahead of the recorded pad block.
-                let d = run.inputs.get(f + 2).filter(|d| d.len() >= 0x30).unwrap_or(d);
-                let stick =
-                    [(f32::from(d[0x2e]) * 2.0 - 256.0) / 256.0, (128.0 - f32::from(d[0x2f])) * 2.0 / 256.0];
-                let predicted = control
-                    .tick(stick, held & 0x40 != 0, std::env::var("PLAYER_SWIM").is_ok())
-                    .map_or(0.0, |p| p.step);
-                let find = |k: usize| {
-                    run.positions
-                        .get(k)
-                        .and_then(|ps| ps.iter().find(|q| usize::from(q.worker) == p))
-                        .map(|q| q.pos)
-                };
-                if ev.state.user_control
-                    && let (Some(a), Some(b)) = (find(f + 1), find(f + 2))
-                {
-                    let got = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
-                    step_errors.push(got - predicted);
-                    if (got - predicted).abs() > 0.05 {
-                        eprintln!("step f{f}: predicted {predicted:.4} recorded {got:.4}");
-                    }
-                }
-            }
-            // The player goes where the original's went (the stick is not replayed). The original moves
-            // the player in its own turn, before other workers' triggers test it: by the position recorded at the
-            // start of the next frame.
-            // Not a jump without control: that is a script placing the player, which it does itself (a placement
-            // late in the tick must not be seen early by the triggers: bjyt0400 f1435).
-            if let Some(p) = ev.state.player
-                && let Some(rec) =
-                    run.positions.get(f + 1).and_then(|ps| ps.iter().find(|q| usize::from(q.worker) == p))
-                && let Some(a) = ev.state.actors.get_mut(p)
-                && (ev.state.user_control
-                    || (rec.pos[0] - a.pos[0]).hypot(rec.pos[2] - a.pos[2]) <= PLACEMENT_JUMP)
-            {
-                a.pos = rec.pos;
-                a.yaw = rec.yaw;
-            }
-            // Bodies walking go where the original's went: the character engine moves them by the real frame
-            // time, which the recordings do not carry (walks after a map load run long, and a stopping body
-            // slides on). Their recorded positions are the input here, as the player's are.
-            if let Some(ps) = run.positions.get(f + 1) {
-                for q in ps {
-                    let w = usize::from(q.worker);
-                    if Some(w) != ev.state.player
-                        && let Some(a) = ev.state.actors.get_mut(w)
-                        && a.model.is_some()
-                        && a.is_walking()
-                    {
-                        a.pos = q.pos;
-                    }
-                }
-            }
-            // Buttons the scripts saw pressed this frame (the original's pressed word).
-            let pressed = run
-                .inputs
-                .get(f)
-                .and_then(|d| d.get(0x10..0x14))
-                .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
-            // The d-pad (up 0x1000, down 0x4000) moves choice cursors on the frame it is first pressed.
-            let pressed_before = f
-                .checked_sub(1)
-                .and_then(|p| run.inputs.get(p))
-                .and_then(|d| d.get(0x10..0x14))
-                .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
-            let fresh = pressed & !pressed_before;
-            // COMPARE_INPUT=from,to: the pressed words of those frames.
-            if let Ok(spec) = std::env::var("COMPARE_INPUT")
-                && let Some((a, b)) = spec.split_once(',')
-                && (a.parse().unwrap_or(0)..=b.parse().unwrap_or(0)).contains(&f)
-                && pressed != 0
-            {
-                eprintln!("f{f} pressed {pressed:#06x} fresh {fresh:#06x}");
-            }
-            let dpad = if fresh & 0x1000 != 0 {
-                1.0
-            } else if fresh & 0x4000 != 0 {
-                -1.0
-            } else {
-                0.0
-            };
-            let held = run
-                .inputs
-                .get(f)
-                .and_then(|d| d.get(0..4))
-                .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("four bytes")));
-            let input = Input {
-                pad: pressed,
-                held,
-                confirm: pressed & 0x20 != 0,
-                cancel: pressed & 0x40 != 0,
-                alt: pressed & 0x80 != 0,
-                stick: [0.0, dpad],
-                stick_pressed: dpad != 0.0,
-
-                ..Input::default()
-            };
-            ev.load_motion_frames(&vfs);
-            if let Some(path) = ev.movie_needing_length() {
-                let ticks = movie_ticks(&vfs, path).unwrap_or(0);
-                ev.set_movie_frames(ticks);
-            }
-            ev.step(input);
-            // PLAYER_DIR: the stick, the player's recorded step and the camera, per frame (for fitting the
-            // player controller).
-            if std::env::var("PLAYER_DIR").is_ok()
-                && let Some(p) = ev.state.player
-                && let Some(d) = run.inputs.get(f)
-                && d.len() >= 0x30
-            {
-                let find = |k: usize| {
-                    run.positions
-                        .get(k)
-                        .and_then(|ps| ps.iter().find(|q| usize::from(q.worker) == p))
-                        .map(|q| q.pos)
-                };
-                if let (Some(a), Some(b)) = (find(f + 1), find(f + 2)) {
-                    let cam = &ev.state.camera;
-                    eprintln!(
-                        "dir f{f} stick {} {} buttons {:02x}{:02x} step {:.4} {:.4} {:.4} eye {:?} focus {:?}",
-                        d[0x2e],
-                        d[0x2f],
-                        d[0x23],
-                        d[0x22],
-                        b[0] - a[0],
-                        b[1] - a[1],
-                        b[2] - a[2],
-                        cam.position,
-                        cam.focus
-                    );
-                }
-            }
-            // CAMERA_CMP: the original's camera points next to Aerugo's script camera, per frame.
-            if std::env::var("CAMERA_CMP").is_ok()
-                && let Some(Some((a, b))) = run.cameras.get(f + 1)
-            {
-                let cam = &ev.state.camera;
-                eprintln!(
-                    "cam {} f{f} orig {:?} {:?} aerugo {:?} {:?}",
-                    run.path.rsplit('/').next().unwrap_or(&run.path),
-                    &a[..3],
-                    &b[..3],
-                    cam.position,
-                    cam.focus
-                );
-            }
-            if let Ok(spec) = std::env::var("COMPARE_DEBUG")
-                && let Some((w, from, to)) = (|| {
-                    let mut it = spec.split(',').map(|x| x.parse::<usize>().ok());
-                    Some((it.next()??, it.next()??, it.next()??))
-                })()
-                && (from..=to).contains(&f)
-            {
-                let a = &ev.state.actors[w];
-                eprintln!(
-                    "f{f} control {} talk reach {} windows open {} ground {:?}",
-                    ev.state.user_control,
-                    ev.state.talk_reach,
-                    ev.state.windows.iter().filter(|w| w.open || w.closing > 0).count(),
-                    ev.state.ground.as_ref().map(|g| (g.is_empty(), g.standing(ev.state.actors[w].pos)))
-                );
-                eprintln!(
-                    "f{f} w{w} level {} queue {:?}",
-                    ev.vm.workers[w].level,
-                    ev.vm.workers[w].queue.iter().map(|r| (r.level, r.entry, r.running)).collect::<Vec<_>>()
-                );
-                eprintln!(
-                    "f{f} player {:?} prev {:?} pos {:?}; w{w} model {:?} character {:?} radius {} pos {:?} yaw {} flags {:#x} {:?}",
-                    ev.state.player,
-                    ev.state.player_prev,
-                    ev.state.player.map(|p| ev.state.actors[p].pos),
-                    a.model,
-                    a.character,
-                    a.collision_radius(),
-                    a.pos,
-                    a.yaw,
-                    a.flags,
-                    a.trigger
-                );
-                if let Some(g) = ev.state.ground.as_ref() {
-                    eprintln!("  floors under w{w}: {:?}", g.heights(a.pos[0], a.pos[2]).collect::<Vec<_>>());
-                }
-                if let Some(ps) = run.positions.get(f)
-                    && let Some(me) = ps.iter().find(|q| usize::from(q.worker) == w)
-                {
-                    eprintln!("  recorded w{w} at {:?}", me.pos);
-                    for q in ps.iter().filter(|q| usize::from(q.worker) != w) {
-                        let (dx, dz) = (q.pos[0] - me.pos[0], q.pos[2] - me.pos[2]);
-                        if dx * dx + dz * dz < 100.0 {
-                            eprintln!("  recorded near w{} kind {} at {:?}", q.worker, q.kind, q.pos);
-                        }
-                    }
-                }
-                for (k, b) in ev.state.actors.iter().enumerate() {
-                    let (dx, dz) = (b.pos[0] - a.pos[0], b.pos[2] - a.pos[2]);
-                    if k != w && b.model.is_some() && dx * dx + dz * dz < 64.0 {
-                        let rec = run
-                            .positions
-                            .get(f)
-                            .and_then(|ps| ps.iter().find(|q| usize::from(q.worker) == k));
-                        eprintln!(
-                            "  near w{k}: model {:?} pos {:?} recorded {:?} visible {} no hit {}",
-                            b.model,
-                            b.pos,
-                            rec.map(|q| q.pos),
-                            b.visible,
-                            b.no_body_hit
-                        );
-                    }
-                }
-                for (k, win) in ev.state.windows.iter().enumerate().filter(|(_, w)| w.open || w.closing > 0) {
-                    let len = win.message.and_then(|m| ev.state.messages.get(m)).map_or(0, |m| m.len());
-                    eprintln!("  window {k}: {win:?} length {len}");
-                }
-            }
-            ours.push(std::mem::take(ev.vm.trace.as_mut().expect("tracing")));
-            // COMPARE_SHOW=f: both traces of frame f, side by side.
-            if std::env::var("COMPARE_SHOW").ok().and_then(|v| v.parse::<usize>().ok()) == Some(f) {
-                let fmt = |t: Option<&aerugo_script::TraceEvent>| {
-                    t.map_or(String::new(), |t| {
-                        format!(
-                            "w{} l{} {:05x} {} {}",
-                            t.worker,
-                            t.level,
-                            t.pc,
-                            aerugo_formats::script::op_info(t.op).mnemonic,
-                            t.operand.map(|v| format!("{v:#x}")).unwrap_or_default()
-                        )
-                    })
-                };
-                for k in 0..run.frames[f].len().max(ours[f].len()) {
-                    eprintln!("{k:>4} {:<40} {}", fmt(run.frames[f].get(k)), fmt(ours[f].get(k)));
-                }
-            }
-            // The recording's last frame may be cut short (the session ended mid-frame): nothing recorded there
-            // is no difference.
-            let cut = f + 1 == run.frames.len() && run.frames[f].is_empty();
-            if !cut && let Some(d) = first_divergence(&run.frames[f..=f], &ours[f..=f]) {
-                found = Some(aerugo_script::recording::Divergence { frame: f, ..d });
-                break;
-            }
-        }
-        if !step_errors.is_empty() {
-            let close = step_errors.iter().filter(|e| e.abs() <= 0.005).count();
-            println!(
-                "run {i}: player steps within 0.005 of the controller: {close} of {}",
-                step_errors.len()
-            );
-        }
-        let total: usize = run.frames.iter().map(Vec::len).sum();
-        match found {
-            None => println!("run {i}: {name}: {} frames, {total} instructions: identical", run.frames.len()),
-            Some(d) => {
-                let script = ev.vm.script.clone();
-                let show = |t: Option<aerugo_script::TraceEvent>| match t {
-                    Some(t) => {
-                        let mnemonic = aerugo_formats::script::op_info(t.op).mnemonic;
-                        let mut operand = t.operand.map(|v| format!("{v:#x}")).unwrap_or_default();
-                        if mnemonic == "push.float"
-                            && let Some(f) = t.operand.and_then(|v| {
-                                script.workers.get(usize::from(t.worker))?.floats.get(usize::from(v))
-                            })
-                        {
-                            operand += &format!(" ({f})");
-                        }
-                        format!("w{} l{} {:05x} {mnemonic} {operand}", t.worker, t.level, t.pc)
-                    }
-                    None => "(nothing)".into(),
-                };
-                let matched: usize = run.frames[..d.frame].iter().map(Vec::len).sum::<usize>() + d.index;
-                let before = &run.frames[d.frame][d.index.saturating_sub(8)..d.index];
-                for t in before {
-                    println!("    {}", show(Some(*t)));
-                }
-                println!(
-                    "run {i}: {name}: {} frames, {total} instructions; first difference at frame {} \
-                     instruction {} ({matched} matched)\n  original: {}\n  aerugo:   {}",
-                    run.frames.len(),
-                    d.frame,
-                    d.index,
-                    show(d.expected),
-                    show(d.got)
-                );
-                if let Some(t) = d.expected.or(d.got) {
-                    // The same worker's recent instructions in the original, across frames.
-                    let mut history = Vec::new();
-                    'back: for f in (0..=d.frame).rev() {
-                        let end = if f == d.frame { d.index } else { run.frames[f].len() };
-                        for e in run.frames[f][..end].iter().rev().filter(|e| e.worker == t.worker) {
-                            history.push((f, *e));
-                            if history.len() == 24 {
-                                break 'back;
-                            }
-                        }
-                    }
-                    println!("  worker {} in the original before that:", t.worker);
-                    for (f, e) in history.iter().rev() {
-                        println!("    f{f:<5} {}", show(Some(*e)));
-                    }
-                    println!("  and after:");
-                    let after = (d.frame..run.frames.len())
-                        .flat_map(|f| {
-                            let start = if f == d.frame { d.index } else { 0 };
-                            run.frames[f][start..].iter().map(move |e| (f, e))
-                        })
-                        .filter(|(_, e)| e.worker == t.worker)
-                        .take(16);
-                    for (f, e) in after {
-                        println!("    f{f:<5} {}", show(Some(*e)));
-                    }
-                    describe_worker(&mut ev.vm, usize::from(t.worker), before);
-                    if let Some(g) = d.got {
-                        // Aerugo's side: the same worker's last instructions, with where they changed level.
-                        println!("  worker {} in aerugo before that:", g.worker);
-                        let mut history = Vec::new();
-                        'ours: for f in (0..=d.frame).rev() {
-                            let end = if f == d.frame { d.index } else { ours[f].len() };
-                            for e in ours[f][..end].iter().rev().filter(|e| e.worker == g.worker) {
-                                if history.last().is_none_or(|(_, l): &(usize, aerugo_script::TraceEvent)| {
-                                    l.level != e.level || history.len() < 12
-                                }) {
-                                    history.push((f, *e));
-                                }
-                                if history.len() == 40 {
-                                    break 'ours;
-                                }
-                            }
-                        }
-                        for (f, e) in history.iter().rev() {
-                            println!("    f{f:<5} {}", show(Some(*e)));
-                        }
-                        if d.expected.is_some_and(|e| e.worker != g.worker) {
-                            describe_worker(&mut ev.vm, usize::from(g.worker), &[]);
-                        }
-                    }
-                }
-            }
-        }
-        for (f, t, e) in &run.map_changes {
-            println!("  map change at frame {f}: target {t} entrance {e}");
-        }
-    }
-    Ok(())
-}
-
-/// Entries of worker `w` and the variables `recent` instructions touched, with their values in Aerugo now.
-fn describe_worker(vm: &mut aerugo_script::Vm, w: usize, recent: &[aerugo_script::TraceEvent]) {
-    use aerugo_formats::script::{Operand, op_info};
-    let script = vm.script.clone();
-    let Some(desc) = script.workers.get(w) else { return };
-    let entries: Vec<String> = desc.entries.iter().map(|e| format!("{e:05x}")).collect();
-    println!("  worker {w}: kind {} entries [{}]", desc.kind, entries.join(" "));
-    if let Some(state) = vm.workers.get(w) {
-        let pcs: Vec<String> =
-            state.contexts.iter().enumerate().map(|(l, c)| format!("l{l}:{:05x}", c.pc)).collect();
-        println!("  aerugo level {} contexts {}", state.level, pcs.join(" "));
-        for r in &state.queue {
-            println!(
-                "    request from {:?} {:?} level {} entry {}{}",
-                r.from,
-                r.mode,
-                r.level,
-                r.entry,
-                if r.running { " running" } else { "" }
-            );
-        }
-    }
-    let mut seen = Vec::new();
-    for t in recent {
-        if op_info(t.op).operand != Operand::Var {
-            continue;
-        }
-        let Some(idx) = t.operand.map(usize::from) else { continue };
-        if seen.contains(&idx) {
-            continue;
-        }
-        seen.push(idx);
-        let Some(var) = desc.vars.get(idx) else { continue };
-        let place = vm.memory.place(var, 0, w, desc.data_areas, script.shared_data());
-        let value = vm.memory.load_int(place, var.ty);
-        println!(
-            "  var {idx:#x}: area {} offset {:#x} {} x{} = {value} ({value:#x}) at {place:?}",
-            var.area,
-            var.offset,
-            var.ty.name(),
-            var.count
-        );
-    }
-}
-
 fn oracle_arity(dir: &std::path::Path) -> Result<()> {
     use aerugo_formats::Game;
     use aerugo_formats::script::{arity, native};
@@ -1868,19 +1279,12 @@ fn movie_demuxer<'a>(
 }
 
 fn movie_info(install: &Install, movie: &str) -> Result<()> {
-    use aerugo_formats::Game;
     let mut vfs = aerugo_vfs::Vfs::new();
     vfs.mount_install(install)?;
     let path = match movie.parse::<u32>() {
         Ok(n) => {
-            let ev = aerugo_sim::field::Event::load(
-                &vfs,
-                Game::Ffx,
-                "ffx_ps2/ffx/master/jppc/event/obj/bj/bjyt0000/bjyt0000.ebp",
-                aerugo_vfs::Language::English,
-            )
-            .map_err(|e| anyhow::anyhow!(e))?;
-            ev.state.videos.get(&n).cloned().ok_or_else(|| anyhow::anyhow!("movie {n} is not in the list"))?
+            let lists = aerugo_sim::field::MovieLists::load(&vfs);
+            lists.us.get(&n).cloned().ok_or_else(|| anyhow::anyhow!("movie {n} is not in the list"))?
         }
         Err(_) => movie.to_owned(),
     };

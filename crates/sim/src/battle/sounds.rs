@@ -403,24 +403,6 @@ pub fn register_data(b: &mut Battle, slot: usize, data: &[u8]) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A place ahead is in the middle; beside it, to that side; far ones are quieter, never under 96.
-    #[test]
-    fn places_are_heard_where_they_are() {
-        let (v, p) = volume_pan(&IDENTITY, [0.0, 0.0, 10.0, 1.0], 0x100);
-        assert_eq!((v, p), (127, 64));
-        let (far, _) = volume_pan(&IDENTITY, [0.0, 0.0, 5000.0, 1.0], 0x100);
-        assert_eq!(far, 96);
-        let side = |x: f32| volume_pan(&IDENTITY, [x, 0.0, 10.0, 1.0], 0x100).1;
-        assert_eq!(side(5.0) + side(-5.0), 127);
-        assert!(side(5.0) < side(-5.0) || side(5.0) > side(-5.0));
-        assert_eq!(volume_pan(&IDENTITY, [0.0, 0.0, 10.0, 1.0], 0x80).0, 63);
-    }
-}
-
 /// The shouts a party member (0–7) has (DAT c42510; 0xff none).
 const SHOUTS: [[u8; 8]; 8] = [
     [1, 2, 3, 4, 5, 6, 7, 0xff],
@@ -466,5 +448,23 @@ pub fn effect_banks_free(b: &mut Battle, mask: u32) {
     });
     for s in stopped {
         ask(b, SoundCall::Stop(s));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A place ahead is in the middle; beside it, to that side; far ones are quieter, never under 96.
+    #[test]
+    fn places_are_heard_where_they_are() {
+        let (v, p) = volume_pan(&IDENTITY, [0.0, 0.0, 10.0, 1.0], 0x100);
+        assert_eq!((v, p), (127, 64));
+        let (far, _) = volume_pan(&IDENTITY, [0.0, 0.0, 5000.0, 1.0], 0x100);
+        assert_eq!(far, 96);
+        let side = |x: f32| volume_pan(&IDENTITY, [x, 0.0, 10.0, 1.0], 0x100).1;
+        assert_eq!(side(5.0) + side(-5.0), 127);
+        assert!(side(5.0) < side(-5.0) || side(5.0) > side(-5.0));
+        assert_eq!(volume_pan(&IDENTITY, [0.0, 0.0, 10.0, 1.0], 0x80).0, 63);
     }
 }

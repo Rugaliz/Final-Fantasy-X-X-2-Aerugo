@@ -1254,11 +1254,7 @@ pub fn effect_body_motions(b: &mut Battle) {
             2
         };
         let value = ch.motion_slot(slot);
-        let id = if value & 0xffff < 0x1000 {
-            motion_id(&body.data, 0, (value & 0xffff) as i32)
-        } else {
-            Some(value as i32)
-        };
+        let id = if value & 0xffff < 0x1000 { motion_id(&body.data, 0, value & 0xffff) } else { Some(value) };
         if let Some(id) = id {
             body.player.set_motion(ch, groups, body.model, &body.data.relations, id);
         }

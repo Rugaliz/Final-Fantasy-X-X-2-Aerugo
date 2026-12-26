@@ -2939,7 +2939,7 @@ fn movie_camera_load(g: &mut FieldState, vfs: &Vfs, map_path: &str) {
         0xa6c => Some((0x46, 0x29388)),
         _ => None,
     };
-    g.movie_camera = film.and_then(|(film, size)| {
+    g.movie_camera = film.map(|(film, size)| {
         let path = format!("ffx_data/gamedata/ps3data/video/{film}.dat");
         match vfs.read(&path) {
             Ok(d) => {
@@ -2947,13 +2947,13 @@ fn movie_camera_load(g: &mut FieldState, vfs: &Vfs, map_path: &str) {
                 let mut table = vec![0u8; size];
                 let n = whole.min(size);
                 table[..n].copy_from_slice(&d[..n]);
-                Some(std::sync::Arc::new(table))
+                std::sync::Arc::new(table)
             }
             Err(e) => {
                 log::error!(
                     "GAP: the film camera's table {path} does not read ({e}); the original goes on without it"
                 );
-                Some(std::sync::Arc::new(vec![0u8; size]))
+                std::sync::Arc::new(vec![0u8; size])
             }
         }
     });
@@ -4295,7 +4295,7 @@ impl Event {
             globals: st.globals.clone(),
             sound,
             rng_streams: st.rng_streams.clone(),
-            crt_rand: st.crt_rand.clone(),
+            crt_rand: st.crt_rand,
             heading: SgControl { fixed_on: false, fixed: 0.0, ..st.sg },
             pad_prev_held: st.pad_prev_held,
             summon_variant: st.summon_variant,
@@ -4901,7 +4901,7 @@ impl Event {
         self.state.map_animations();
         // (The frame's render: what the Distortion does with it.)
         self.state.distortion.render();
-        if self.tick % 100 == 0 && self.state.distortion.on {
+        if self.tick.is_multiple_of(100) && self.state.distortion.on {
             let d = &self.state.distortion;
             log::debug!(
                 "wave: shown {:?}, flags {}, strength {}, surface {}, wave {:?}, rgb {:?}, point 40 {:?}",
@@ -9584,6 +9584,18 @@ pub fn register(n: &mut Natives<FieldState>) {
     );
 }
 
+/// Auto Battle's readers left: the Scan window's confirm (891a30; Scan, magic_0020 and its window 89bc80, is not
+/// ported) and the windows it leaves undrawn that are not drawn at all yet (the sensor window 893a30, the info
+/// line 895140, the info windows TOBtlDrawInfoWin). Said once while it is on in a battle.
+fn gap_once_auto_battle() {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::error!(
+            "GAP: Auto Battle is on; the Scan window's forced confirm (891a30) is not ported (Scan is not either)"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -10074,17 +10086,5 @@ mod tests {
         assert!(vfs.read(&t.event_script(371).unwrap()).is_ok());
         assert!(chr_listed(&vfs, Game::Ffx, 0x0001));
         assert!(chr_listed(&vfs, Game::Ffx, 0x6004));
-    }
-}
-
-/// Auto Battle's readers left: the Scan window's confirm (891a30; Scan, magic_0020 and its window 89bc80, is not
-/// ported) and the windows it leaves undrawn that are not drawn at all yet (the sensor window 893a30, the info
-/// line 895140, the info windows TOBtlDrawInfoWin). Said once while it is on in a battle.
-fn gap_once_auto_battle() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        log::error!(
-            "GAP: Auto Battle is on; the Scan window's forced confirm (891a30) is not ported (Scan is not either)"
-        );
     }
 }

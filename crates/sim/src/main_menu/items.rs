@@ -2178,6 +2178,35 @@ mod paint {
 }
 
 #[cfg(test)]
+impl Items {
+    fn open_bare() -> Items {
+        Items {
+            state: 0,
+            use_mode: 0,
+            map_open: false,
+            list: None,
+            key_list: None,
+            equipment_list: None,
+            equipment: Vec::new(),
+            arranging: false,
+            target: None,
+            bar: None,
+            choice: None,
+            bar_line: Underline::default(),
+            choice_line: Underline::default(),
+            item: 0,
+            restores: 0,
+            single: false,
+            usable: 0,
+            remembered: [0; 2],
+            entries: Vec::new(),
+            key_items: Vec::new(),
+            key_places: 0,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2225,34 +2254,5 @@ mod tests {
             })
             .collect();
         assert_eq!(order, [(0, 0), (0, 1), (1, 0), (1, 1)]);
-    }
-}
-
-#[cfg(test)]
-impl Items {
-    fn open_bare() -> Items {
-        Items {
-            state: 0,
-            use_mode: 0,
-            map_open: false,
-            list: None,
-            key_list: None,
-            equipment_list: None,
-            equipment: Vec::new(),
-            arranging: false,
-            target: None,
-            bar: None,
-            choice: None,
-            bar_line: Underline::default(),
-            choice_line: Underline::default(),
-            item: 0,
-            restores: 0,
-            single: false,
-            usable: 0,
-            remembered: [0; 2],
-            entries: Vec::new(),
-            key_items: Vec::new(),
-            key_places: 0,
-        }
     }
 }

@@ -689,11 +689,11 @@ impl Effect {
             }
             ReelStep::StormSet => {
                 // 10005b00: from the weapon it is hidden; no wait, the first ball next, one per hit, none done.
-                if self.reels(od).from_weapon {
-                    if let Some(api) = h.api.as_deref_mut() {
-                        let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
-                        api.hide_effect(weapon, true);
-                    }
+                if self.reels(od).from_weapon
+                    && let Some(api) = h.api.as_deref_mut()
+                {
+                    let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+                    api.hide_effect(weapon, true);
                 }
                 let g = self.reels(od);
                 let hits = g.playing.and_then(|n| g.results.get(n)).map_or(0, |e| usize::from(e.hits));
@@ -2418,11 +2418,11 @@ impl Effect {
                 };
                 self.reels(od).hit_delay = if self.rf().second { 0x27 } else { 0x1f };
             }
-            if th.left == 0 {
-                if let Some(api) = h.api.as_deref_mut() {
-                    let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
-                    api.hide_effect(weapon, false);
-                }
+            if th.left == 0
+                && let Some(api) = h.api.as_deref_mut()
+            {
+                let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
+                api.hide_effect(weapon, false);
             }
         }
         if th.left < 1 {

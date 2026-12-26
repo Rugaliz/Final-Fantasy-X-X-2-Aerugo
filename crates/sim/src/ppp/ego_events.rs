@@ -326,7 +326,7 @@ fn job_0389(c: &mut Ctx, task: u32, d: u32) {
     c.set_u32(d + FRAME, next as u32);
 }
 
-/// 10007770. First the character on its own matrix (0x34c), the point on it its parts are at, its motions, bursts and
+/// 10007770: first the character on its own matrix (0x34c), the point on it its parts are at, its motions, bursts and
 /// drift. Thirty frames on, then 135: part 2; 64 on: part 3 where the point is now, a flash, the effect level cleared; nine on:
 /// part 1; 100 on: the body fades in 60; 89 on: the other tasks end and the parts stay where they are.
 fn job_0388(c: &mut Ctx, task: u32, d: u32) {

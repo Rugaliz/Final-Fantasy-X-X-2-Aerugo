@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2022]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Toolchain
         run: rustup show
@@ -34,17 +34,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Each check runs even when one before it failed, so that a lint never hides what the tests say.
       - name: Format
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --features aerugo/sdl-from-source -- -D warnings
 
+      # A debug build: overflows are caught. Tests that need the game's files pass without checking anything here.
       - name: Tests (no game data on CI)
-        run: cargo test --workspace --features aerugo/sdl-from-source
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --no-fail-fast --features aerugo/sdl-from-source
 
   licenses:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2

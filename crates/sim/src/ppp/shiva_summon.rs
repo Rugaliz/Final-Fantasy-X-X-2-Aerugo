@@ -342,7 +342,7 @@ impl Effect {
             file,
             camera_script: Script { pc: file.camera, ..Script::default() },
             rig,
-            motions: std::array::from_fn(|_| still.clone()),
+            motions: std::array::from_fn(|_| still),
             held,
             yaw,
             near: beside(ground, yaw, [0.0, 0.0, 15.0]),

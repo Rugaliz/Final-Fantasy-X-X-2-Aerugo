@@ -372,8 +372,8 @@ impl Effect {
     fn scan_call(&mut self, s: &mut Scan, h: &mut Host, step: Step, call: Call) -> bool {
         let Some(api) = h.api.as_deref_mut() else { return false };
         match (step, call) {
-            (Step::RingA, _) => return self.scan_ring(s, h, 0, call),
-            (Step::RingB, _) => return self.scan_ring(s, h, 1, call),
+            (Step::RingA, _) => self.scan_ring(s, h, 0, call),
+            (Step::RingB, _) => self.scan_ring(s, h, 1, call),
             (Step::GridStep, Call::Run) => {
                 if s.schedules[2].frame % 5 == 0 {
                     s.grid_step += 1;

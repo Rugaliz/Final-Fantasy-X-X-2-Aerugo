@@ -156,7 +156,8 @@ pub fn button_picture(code: u8, nth: usize) -> Option<(u8, [f32; 2])> {
     if code == DIRECTIONS {
         // Right, left, down, up.
         let off = [[5.0, -7.0], [21.0, -1.0], [16.0, -4.0], [-5.0, -4.0]];
-        return Some((3 - nth as u8, *off.get(nth)?));
+        let off = *off.get(nth)?;
+        return Some((3 - nth as u8, off));
     }
     let slot = SLOTS.iter().find(|(c, _)| *c == code)?.1;
     let off = match code {

@@ -180,7 +180,7 @@ impl Effect {
             });
             let angle = if k == 0 { self.reel_random(h, PI) } else { 0.0 };
             let (spread, least) = if k == 0 { (0x21, 0x20) } else { (0x19, 0x18) };
-            let life = (h.crt.rand() % spread & !1) + least;
+            let life = ((h.crt.rand() % spread) & !1) + least;
             let s = &mut pool.sprites[i];
             s.shape = shape;
             s.animating = true;

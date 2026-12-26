@@ -7460,7 +7460,6 @@ pub(super) fn motion(t: &Toolkit, list: u32, mode: u16) -> MotionSeq {
         wait: 1,
         count: 0,
         mode,
-        ..MotionSeq::default()
     }
 }
 

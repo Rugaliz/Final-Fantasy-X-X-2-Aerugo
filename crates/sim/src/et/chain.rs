@@ -24,6 +24,7 @@ const TIP: u32 = 0xa8;
 const FLOOR: u32 = 0xaa;
 
 /// A chain's words, then its ring of points (16 bytes each: the place and how far along the ring it lies).
+#[allow(clippy::module_inception)]
 mod chain {
     pub const FLAGS: u32 = 2;
     pub const SIZE: u32 = 4;

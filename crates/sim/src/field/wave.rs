@@ -45,7 +45,7 @@ fn sin(x: f32) -> f32 {
 }
 
 impl Distortion {
-    /// 913200. `camera` is the camera matrix the main loop hands the map (90a140), `screen` the camera's
+    /// 913200: `camera` is the camera matrix the main loop hands the map (90a140), `screen` the camera's
     /// screen distance (its record's +0xc9c): with the wave's flag 1 they place the water's surface on the
     /// screen, and the wave grows from that line down.
     pub fn wave_step(&mut self, camera: &[f32; 16], screen: f32) {

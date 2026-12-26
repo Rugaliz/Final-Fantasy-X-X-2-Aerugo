@@ -305,7 +305,7 @@ impl Effect {
             file,
             camera_script: Script { pc: file.camera, ..Script::default() },
             rig,
-            motions: [still.clone(), still],
+            motions: [still, still],
             held,
             ground,
             yaw,

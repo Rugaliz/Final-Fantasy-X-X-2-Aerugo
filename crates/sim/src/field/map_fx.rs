@@ -811,14 +811,14 @@ fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
         return if e.flags & 0x100 != 0 { e.stick } else { record_frame(e) };
     }
     let mut local = IDENTITY;
-    if e.bind_target != 0 {
-        if let Some(m) = bound {
-            local = m;
-            if e.flags & 1 != 0 {
-                for col in 0..3 {
-                    for row in 0..3 {
-                        local[col * 4 + row] *= 1000.0;
-                    }
+    if e.bind_target != 0
+        && let Some(m) = bound
+    {
+        local = m;
+        if e.flags & 1 != 0 {
+            for col in 0..3 {
+                for row in 0..3 {
+                    local[col * 4 + row] *= 1000.0;
                 }
             }
         }
