@@ -8,7 +8,7 @@
 //! before it: the targets are thrown up and stand still in the air, the picture shakes.
 //!
 //! 0098 Death and 0188 Doom: see [`super::reaper`]. 0515 and 0611 Delta Attack: see [`super::delta_attack`]. 0700 to
-//! 0703, the Extract abilities: see [`super::extract`]. 0707 Separation, 0704 Immolation, 0198 Self Destruct: see
+//! 0703, the Extract abilities: see [`super::extract`]. 0707 Separation, 0704 Immolation, 0198 Self Destruct, 0530 and 0531 Blaster: see
 //! [`super::foe_commands`].
 
 use super::bit_parts::place_frame;
@@ -30,6 +30,7 @@ pub enum OwnKind {
     Separation,
     Immolation,
     SelfDestruct,
+    Blaster(super::foe_commands::Blasts),
 }
 
 impl OwnKind {
@@ -38,7 +39,7 @@ impl OwnKind {
         match self {
             OwnKind::Obliteration => Some(0x1000_5020),
             OwnKind::Earthquake => Some(0x1000_5620),
-            OwnKind::Reaper(_) => None,
+            OwnKind::Reaper(_) | OwnKind::Blaster(_) => None,
             OwnKind::Delta(form) => Some(form.file().group),
             OwnKind::Extract(_) | OwnKind::Separation | OwnKind::SelfDestruct => Some(0x1000_4020),
             OwnKind::Immolation => Some(0x1000_5020),
@@ -55,6 +56,7 @@ impl OwnKind {
             OwnKind::Separation => OwnCommand::Separation(Box::default()),
             OwnKind::Immolation => OwnCommand::Immolation(Box::default()),
             OwnKind::SelfDestruct => OwnCommand::SelfDestruct(Box::default()),
+            OwnKind::Blaster(k) => OwnCommand::Blaster(Box::new(super::foe_commands::Blaster::new(k))),
         }
     }
 }
@@ -70,6 +72,7 @@ pub enum OwnCommand {
     Separation(Box<super::foe_commands::Separation>),
     Immolation(Box<super::foe_commands::Immolation>),
     SelfDestruct(Box<super::foe_commands::SelfDestruct>),
+    Blaster(Box<super::foe_commands::Blaster>),
 }
 
 /// The ready sequence each run step begins with: the effect system free, the effect said ready, its motion level up.
@@ -219,6 +222,7 @@ impl Effect {
             OwnCommand::Separation(s) => self.separation_start(s, h, id),
             OwnCommand::Immolation(s) => self.immolation_start(s, h, id),
             OwnCommand::SelfDestruct(s) => self.self_destruct_start(s, h, id),
+            OwnCommand::Blaster(s) => self.blaster_start(s, h, id),
             OwnCommand::Obliteration(o) => {
                 let slot = id as u8;
                 let targets = api.target_list(slot);
@@ -307,6 +311,7 @@ impl Effect {
             OwnCommand::Separation(s) => self.separation_run(s, h),
             OwnCommand::Immolation(s) => self.immolation_run(s, h),
             OwnCommand::SelfDestruct(s) => self.self_destruct_run(s, h),
+            OwnCommand::Blaster(s) => self.blaster_run(s, h),
         }
     }
 
@@ -321,6 +326,7 @@ impl Effect {
             OwnCommand::Separation(s) => self.separation_draw(s, h),
             OwnCommand::Immolation(s) => self.immolation_draw(s, h),
             OwnCommand::SelfDestruct(s) => self.self_destruct_draw(s, h),
+            OwnCommand::Blaster(s) => self.blaster_draw(s, h),
             _ => {}
         }
     }
@@ -339,6 +345,7 @@ impl Effect {
             OwnCommand::Separation(s) => self.separation_stop(s, h),
             OwnCommand::Immolation(s) => self.immolation_stop(s, h),
             OwnCommand::SelfDestruct(s) => self.self_destruct_stop(s, h),
+            OwnCommand::Blaster(s) => self.blaster_stop(s, h),
             OwnCommand::Obliteration(_) => {}
         }
     }

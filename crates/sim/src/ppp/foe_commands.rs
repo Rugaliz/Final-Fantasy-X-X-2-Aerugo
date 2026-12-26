@@ -1,16 +1,17 @@
-//! Three foes' commands with drivers of their own (decompiles work/decomp/magic0707, magic0704, magic0198).
+//! Foes' commands with drivers of their own (decompiles work/decomp/magic0707, magic0704, magic0198, magic0530, magic0531).
 //!
 //! 0707 Separation: the attacker's body splits (its first part shown while it lasts), splinters of light rising about its
 //! head for five seconds. 0704 Immolation: a body and its two others move together; light gathers at its element 0x26 while
 //! the picture goes dark, a white flash, then the fire at the target. 0198 Self Destruct: the attacker flies at its target,
-//! swells red and bursts.
+//! swells red and bursts. 0530 and 0531 Blaster: a beam from the attacker's eye, and what it does to a target it works on.
 
 use super::bit_parts::place_frame;
 use super::driver::{Effect, Host};
 use super::own_commands::{OwnPart, Ready, element_matrix, turns};
+use super::sdk::EffectSound;
 use super::swallow::turn_y;
 use super::vfx::Flash;
-use crate::chr::elements::apply4;
+use crate::chr::elements::{IDENTITY, Mat, apply4};
 
 /// A body and the effect motion it plays: its length and its frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -112,6 +113,106 @@ pub struct SelfDestruct {
     to: [f32; 4],
     clock: i32,
     burst: OwnPart,
+}
+
+/// Which status a Blaster is for: 0531's death, 0530's petrification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blasts {
+    Death,
+    Stone,
+}
+
+/// What a Blaster's schedules do: the attacker's motion, its eye's part, the target's, the hits, the light that goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Blast {
+    Fires,
+    Eye,
+    Struck,
+    Hits,
+    Light,
+}
+
+impl Blasts {
+    /// 0531's 10095640 and 100955b0, 0530's 1008d488 and 1008d3f8 (the same for both stances): the frame each begins at.
+    fn schedules(self) -> [(i32, Blast); 5] {
+        let (hits, light) = match self {
+            Blasts::Death => (32, 32),
+            Blasts::Stone => (52, 37),
+        };
+        [
+            (0, Blast::Fires),
+            (22, Blast::Eye),
+            (hits, Blast::Struck),
+            (hits, Blast::Hits),
+            (light, Blast::Light),
+        ]
+    }
+
+    /// The bit of the status its hits put on.
+    fn status(self) -> u32 {
+        match self {
+            Blasts::Death => 1,
+            Blasts::Stone => 4,
+        }
+    }
+}
+
+const EYE_SIZE: f32 = f32::from_bits(0x3ea3_d70a);
+const STRUCK_SIZE: f32 = f32::from_bits(0x3e6b_851f);
+/// The attacker's eye from its body, as it stands and as it rears.
+const EYE: [[f32; 2]; 2] = [[-10.0, -29.0], [f32::from_bits(0xc0fc_ccc2), f32::from_bits(0xc21a_662a)]];
+/// The option point of a target that is struck.
+const MIDDLE: u32 = 0x10;
+
+/// 0530's and 0531's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blaster {
+    kind: Blasts,
+    id: u32,
+    ready: Ready,
+    slot: u8,
+    body: u32,
+    target: u8,
+    target_body: u32,
+    /// Whether the attacker fires from its hind legs.
+    rears: bool,
+    works: bool,
+    /// Where the target was struck (0531's part stays there).
+    struck: [f32; 4],
+    light: i32,
+    frame: i32,
+    on: [bool; 5],
+    eye: OwnPart,
+    hit: OwnPart,
+}
+
+impl Blaster {
+    pub(super) fn new(kind: Blasts) -> Blaster {
+        Blaster {
+            kind,
+            id: 0,
+            ready: Ready::default(),
+            slot: 0,
+            body: 0,
+            target: 0,
+            target_body: 0,
+            rears: false,
+            works: false,
+            struck: [0.0; 4],
+            light: 0,
+            frame: 0,
+            on: [true; 5],
+            eye: OwnPart::default(),
+            hit: OwnPart::default(),
+        }
+    }
+}
+
+/// A body's matrix freed of its model's size, at `size`.
+fn body_frame(h: &Host, body: u32, size: f32) -> Mat {
+    let mut m = h.api.as_deref().and_then(|a| a.chr_root(body)).unwrap_or(IDENTITY);
+    m[..12].iter_mut().for_each(|v| *v = *v * 1000.0 * size);
+    m
 }
 
 /// The dark over the picture at a frame of Immolation's light (to 0x40 over half a second).
@@ -371,6 +472,144 @@ impl Effect {
     pub(super) fn self_destruct_stop(&mut self, s: &mut SelfDestruct, h: &mut Host) {
         self.event_part_free(h, &mut s.burst.part);
     }
+
+    /// 100016c0.
+    pub(super) fn blaster_start(&mut self, s: &mut Blaster, h: &mut Host, id: u32) {
+        *s = Blaster::new(s.kind);
+        (s.id, s.slot) = (id, id as u8);
+        let Some(api) = h.api.as_deref_mut() else { return };
+        s.body = api.chr_handle(s.slot);
+        // (Of another motion than these two the file keeps the stance of its last use: the first.)
+        s.rears = api.motion_number(s.slot) == 0xb9;
+        s.target = api.target_list(s.slot).first().copied().unwrap_or(0);
+        s.target_body = api.chr_handle(s.target);
+        s.works = api.damage_status(s.slot, s.target).words_on[0] & s.kind.status() != 0;
+    }
+
+    /// 10001a20.
+    pub(super) fn blaster_run(&mut self, s: &mut Blaster, h: &mut Host) {
+        if h.ticking {
+            s.ready.step(h, s.id);
+        }
+    }
+
+    /// 10001ac0: the schedules whose frame has come (100027c0); with the last over, the parts go and the command is done.
+    pub(super) fn blaster_draw(&mut self, s: &mut Blaster, h: &mut Host) {
+        if !s.ready.moving {
+            return;
+        }
+        for (n, (at, act)) in s.kind.schedules().into_iter().enumerate() {
+            if !s.on[n] || s.frame < at {
+                continue;
+            }
+            if s.frame == at {
+                self.blast_begins(s, h, act);
+            }
+            s.on[n] = self.blast_goes_on(s, h, act);
+        }
+        if s.on.contains(&true) {
+            if h.ticking {
+                s.frame += 1;
+            }
+        } else if let Some(api) = h.api.as_deref_mut() {
+            api.effect_done(s.id);
+        }
+    }
+
+    fn blast_begins(&mut self, s: &mut Blaster, h: &mut Host, act: Blast) {
+        match act {
+            Blast::Fires => {
+                let Some(api) = h.api.as_deref_mut() else { return };
+                match api.motion_number(s.slot) {
+                    0xb1 | 0xb2 => _ = api.effect_motion(s.slot, 0xb2),
+                    0xb9 | 0xba => _ = api.effect_motion(s.slot, 0xba),
+                    _ => {}
+                }
+            }
+            Blast::Eye => {
+                let m = body_frame(h, s.body, EYE_SIZE);
+                s.eye = self.own_part(h, 1, [0.0; 3], [0; 3], EYE_SIZE);
+                self.blaster_sound(h, 0, [m[12], m[13], m[14], m[15]]);
+            }
+            Blast::Struck => {
+                s.struck = h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(s.target_body, MIDDLE));
+                let [x, y, z, _] = s.struck;
+                s.hit = self.own_part(h, 0, [x, y, z], [0; 3], STRUCK_SIZE);
+                if s.works {
+                    self.blaster_sound(h, 1, s.struck);
+                }
+            }
+            Blast::Hits => {
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.set_damage_all(s.id as u8, i32::from(s.target), 0);
+                }
+            }
+            Blast::Light => s.light = 0x80,
+        }
+    }
+
+    /// A schedule's frame: whether it goes on.
+    fn blast_goes_on(&mut self, s: &mut Blaster, h: &mut Host, act: Blast) -> bool {
+        match act {
+            // 10001100.
+            Blast::Fires => {
+                let Some(api) = h.api.as_deref_mut() else { return false };
+                if api.motion_check(s.slot) == -1 {
+                    api.end_motion(s.slot, 0);
+                    return false;
+                }
+                true
+            }
+            // 100014e0.
+            Blast::Eye => {
+                let mut m = body_frame(h, s.body, 1.0);
+                let [y, z] = EYE[usize::from(s.rears)];
+                let at = apply4(&m, [0.0, y, z, 1.0]);
+                m[..12].iter_mut().for_each(|v| *v *= EYE_SIZE);
+                m[12..16].copy_from_slice(&at);
+                self.own_step(h, &mut s.eye, m);
+                s.eye.on
+            }
+            // 10001220, 0530's 10001200.
+            Blast::Struck => {
+                if !s.works {
+                    return false;
+                }
+                let at = match s.kind {
+                    Blasts::Death => s.struck,
+                    Blasts::Stone => {
+                        h.api.as_deref().map_or([0.0; 4], |a| a.chr_point(s.target_body, MIDDLE))
+                    }
+                };
+                let mut m = body_frame(h, s.target_body, STRUCK_SIZE);
+                m[12..16].copy_from_slice(&at);
+                self.own_step(h, &mut s.hit, m);
+                s.hit.on
+            }
+            Blast::Hits => false,
+            // 10001010.
+            Blast::Light => {
+                s.light = ((s.light as f32 - 12.8) as i32).clamp(0, 0x80);
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.screen_filter([0x60; 3], s.light as i16);
+                }
+                s.light != 0
+            }
+        }
+    }
+
+    fn blaster_sound(&self, h: &mut Host, n: u32, at: [f32; 4]) {
+        let sound = super::relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
+        if let Some(api) = h.api.as_deref_mut() {
+            api.sound_play(EffectSound::of(&self.space, sound), at, 0x100);
+        }
+    }
+
+    pub(super) fn blaster_stop(&mut self, s: &mut Blaster, h: &mut Host) {
+        for p in [&mut s.eye, &mut s.hit] {
+            self.event_part_free(h, &mut p.part);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -385,7 +624,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for (magic, parts) in [(707, 1), (704, 2), (198, 1)] {
+        for (magic, parts) in [(707, 1), (704, 2), (198, 1), (530, 2), (531, 2)] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
