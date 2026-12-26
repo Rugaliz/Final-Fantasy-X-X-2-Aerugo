@@ -1152,8 +1152,6 @@ pub struct FieldState {
     pub voice: voice::VoiceState,
     /// The event's 2D shapes.
     pub shapes: shapes::Shapes,
-    /// The offset of the script's data shared by all workers.
-    pub shared_data: u32,
     /// The worker records the engine steps (the original's layout).
     pub workers: crate::workers::Workers,
     /// Each worker's character record (the original's layout), once it binds a body.
@@ -1428,6 +1426,8 @@ pub struct FieldState {
     /// whether the map's films carry their own camera ([scene +0x10d2e]: lchb12).
     pub movie_camera: Option<std::sync::Arc<Vec<u8>>>,
     pub movie_own_camera: bool,
+    /// PhyreScene +0 (65cbf0): the map is Luca's stadium pool, whose guide map has a place and margins of its own.
+    pub in_stadium_pool: bool,
     /// A menu the scripts asked for (save, shop, name entry, ... by mode) and whether it is open; scripts stop
     /// while it is open. The result scripts read afterwards.
     pub menu: Option<MenuRequest>,
@@ -1527,8 +1527,6 @@ pub struct FieldState {
     pub settings: std::collections::HashMap<(u16, usize), Vec<Value>>,
     /// The shop price rate in percent, when scripts changed it from 100.
     pub shop_rate: Option<i32>,
-    /// Each worker's three data areas in the script (for natives that take tables there).
-    pub data_areas: Vec<[u32; 3]>,
     /// Each worker's kind.
     pub kinds: Vec<u8>,
     /// The event's entrance records (the save image says which one the party arrived by).
@@ -2987,6 +2985,7 @@ fn movie_camera_load(g: &mut FieldState, vfs: &Vfs, map_path: &str) {
         }
     });
     g.movie_own_camera = map_path.contains("lchb12");
+    g.in_stadium_pool = map_path.contains("lchb08");
 }
 
 /// 76efc0: the film path takes the scene and the film camera (no camera of the film's own, one of the four films).
@@ -4069,9 +4068,7 @@ impl Event {
             },
             actors,
             entrances: script.entrances(),
-            data_areas: script.workers.iter().map(|w| w.data_areas).collect(),
             battle_returns: script.battle_returns(),
-            shared_data: script.shared_data(),
             guide_markers: guide_map::markers::EventMarkers::read(script.data()),
             kinds: script.workers.iter().map(|w| w.kind).collect(),
             cam_slots: vec![0; script.workers.len()],
@@ -7469,9 +7466,8 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             } else {
                 [wk.pf(0), wk.pf(4), wk.pf(8)]
             };
-            let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
             for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                store_float_var(c, areas, g.shared_data, desc, v);
+                store_float_var(c, desc, v);
             }
             Value::Int(0)
         }),
@@ -7555,9 +7551,8 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
         {
             let body = [f.world[12], f.world[13], f.world[14]];
             let p = crate::chr::elements::point(&f.points, part.max(0) as usize, body);
-            let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
             for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                store_float_var(c, areas, g.shared_data, desc, v);
+                store_float_var(c, desc, v);
             }
         }
     }
@@ -7587,9 +7582,8 @@ fn register_fixed_results(n: &mut Natives<FieldState>) {
             let w = c.stack.pop_int().max(0) as usize;
             if let Some(m) = g.body_element_matrix(w, e) {
                 let p = [m[12], m[13], m[14]];
-                let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
                 for (desc, v) in [(x, p[0]), (y, p[1]), (z, p[2])] {
-                    store_float_var(c, areas, g.shared_data, desc, v);
+                    store_float_var(c, desc, v);
                 }
             }
             Value::Int(0)
@@ -7652,19 +7646,11 @@ fn register_worker_switches(n: &mut Natives<FieldState>) {
     );
 }
 
-/// Store a float into the variable a descriptor names (type bits 28–31, area 25–27, offset 0–23), as the calling
-/// worker sees it (areas 6 and 7: the script's shared data at `shared`).
-fn store_float_var(c: &mut NativeCall<'_>, areas: [u32; 3], shared: u32, desc: i32, v: f32) {
-    use aerugo_formats::script::{Var, VarType};
-    let d = desc as u32;
-    let var = Var {
-        ty: VarType::from_nibble((d >> 28) as u8),
-        area: ((d >> 25) & 7) as u8,
-        offset: d & 0xFF_FFFF,
-        count: 1,
-    };
-    let place = c.memory.place(&var, 0, c.worker, 0, areas, shared);
-    c.memory.store_float(place, var.ty, v, false);
+/// Store a float into the variable whose address a script gave, as the calling worker sees it.
+fn store_float_var(c: &mut NativeCall<'_>, address: i32, v: f32) {
+    let ty = aerugo_formats::script::VarType::from_nibble((address as u32 >> 28) as u8);
+    let place = c.place(address);
+    c.memory.store_float(place, ty, v, false);
 }
 
 /// A window's place as 0065 sets it: three windows move by event and language type.

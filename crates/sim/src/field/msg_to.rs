@@ -352,10 +352,14 @@ fn language_rate(language_type: Option<u32>, rate: i32) -> i32 {
     }
 }
 
-/// A macro's text length (kind 3): its bytes up to the NUL, page leads and the extension prefix not
-/// counted (they start two-byte characters).
+/// A macro's text length (8b6b00, its own macros already texts): its characters up to the NUL; codes do not count.
 fn text_len(bytes: &[u8]) -> i32 {
-    bytes.iter().take_while(|&&b| b != 0).filter(|&&b| !matches!(b, 0x04 | 0x2C..=0x2F)).count() as i32
+    let (mut at, mut count) = (0, 0);
+    while let Some(&b) = bytes.get(at).filter(|&&b| b != 0) {
+        count += i32::from(b > 0x25 || b == 4);
+        at += step_len(&bytes[at..]).max(1);
+    }
+    count
 }
 
 /// TOIntToMes (8b8290) mode 0: the value (0 when negative) as "%d"; longer than `digits`: value % 10^digits
@@ -500,7 +504,33 @@ fn to_nul(bytes: &[u8]) -> Vec<u8> {
 /// - {19:30+n}–{22:30+n}: the macro dictionary's tables 6–15 (the code − 0x13, the first dictionary: the
 ///   original's dictionary choice is always 0), entry n·2 plus the text's dictionary variant.
 /// - {12:50+}: the special-code dictionary's entry (the text's dictionary variant + (arg − 0x50)·2).
+///
+/// The text's own macros (a player's name in the match's dictionary is the save's name) are given as their texts: the
+/// draw (8b5960), the count (8b6b00) and the measure (8b9650) all go into them.
 pub fn macro_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> Result<Vec<u8>, String> {
+    let text = macro_own_text(g, image, w, code, arg)?;
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let len = step_len(&text[at..]).max(1).min(text.len() - at);
+        if kind(text[at]) == 3 {
+            let inner = text.get(at + 1).copied().unwrap_or(0);
+            if (text[at], inner) == (code, arg) {
+                return Err(format!(
+                    "macro {{{code:02x}:{arg:02x}}} holds itself (the original's draw does not end)"
+                ));
+            }
+            out.extend(macro_text(g, image, w, text[at], inner)?);
+        } else {
+            out.extend_from_slice(&text[at..at + len]);
+        }
+        at += len;
+    }
+    Ok(out)
+}
+
+/// The text a macro stands for, as TOGetChangeMacroAddress gives it.
+fn macro_own_text(g: &FieldState, image: &[u8], w: usize, code: u8, arg: u8) -> Result<Vec<u8>, String> {
     // The text's dictionary variant (the text object's +0x20): setting a window's text clears it and nothing
     // else writes it.
     const DICTIONARY_VARIANT: i32 = 0;

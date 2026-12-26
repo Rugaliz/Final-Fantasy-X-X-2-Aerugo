@@ -3005,11 +3005,7 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     fn sys_slot(g: &mut FieldState, c: &mut NativeCall, mode: u32) -> Value {
         let var = c.stack.pop_int();
         let slot = c.stack.pop_int().clamp(0, 7) as usize;
-        let addr = if var == 0 {
-            0
-        } else {
-            aerugo_script::memory::encode_address(super::shapes::var_place(g, c, var))
-        };
+        let addr = if var == 0 { 0 } else { aerugo_script::memory::encode_address(c.place(var)) };
         g.sys_slots[slot] = (addr, mode);
         Value::Int(0)
     }
@@ -3210,9 +3206,9 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
     // c058(variable): its address (the handler leaves the variable lookup's result); c05b(v): a debug print; returns v.
     n.register(
         0xC058,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let v = c.stack.pop_int();
-            Value::Int(aerugo_script::memory::encode_address(super::shapes::var_place(g, c, v)))
+            Value::Int(aerugo_script::memory::encode_address(c.place(v)))
         }),
     );
     n.register(0xC05B, Native::result(|_, c| Value::Int(c.stack.pop_int())));
@@ -3960,12 +3956,12 @@ fn register_party(n: &mut Natives<FieldState>) {
     // 00e8(a, b, c): the three active slots into variables (empty: −1).
     n.register(
         0x00E8,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let vars = [c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int()];
             for (k, desc) in vars.into_iter().enumerate() {
                 let v = img(c, PARTY + 2 - k);
                 let v = if v == 0xff { -1 } else { i32::from(v) };
-                let place = super::shapes::var_place(g, c, desc);
+                let place = c.place(desc);
                 c.memory.write_u32(place, v as u32);
             }
             Value::Int(1)

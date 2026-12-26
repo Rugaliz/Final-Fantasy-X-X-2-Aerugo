@@ -70,6 +70,9 @@ pub struct Metrics {
     /// Windows may stand past the screen's left and right edges (8af850: in events 0x5e and 0x12e while magic 0x281,
     /// the Jecht Shot's effect, is loaded: its words go out to the marks at the sides of the wide screen).
     pub past_sides: bool,
+    /// Frame type 1's texts are not fitted to the wide screen ([1327100], [133c948], [1340824]: [`event_keeps_texts`], a
+    /// battle, the main menu).
+    pub texts_kept: bool,
 }
 
 impl Metrics {
@@ -91,6 +94,7 @@ impl Metrics {
             width: width as f32,
             height: height as f32,
             past_sides: false,
+            texts_kept: false,
         }
     }
 
@@ -107,10 +111,16 @@ impl Metrics {
     /// Frame type 1 windows are laid out for the PS2's 4:3 screen and drawn into the widescreen: their measured
     /// advances grow by the screen's aspect over the PS2 frame's, and their text starts at a mapped x.
     pub(crate) fn widescreen_scale(&self) -> f32 {
+        if self.texts_kept {
+            return 1.0;
+        }
         (self.width / self.height) / 1.230_769_3
     }
 
     fn widescreen_x(&self, x: f32) -> f32 {
+        if self.texts_kept {
+            return x;
+        }
         let fit = self.height / 416.0;
         (self.width - fit * 512.0) / (self.k + self.k) + x * (fit / self.k)
     }
@@ -127,6 +137,12 @@ pub struct TextKind {
     /// dialogue line step (8dee00: 16 × it). The event's load sets it (873105): 0.9 when the event's name has
     /// "bltz" in it, else 1 ([`event_text_scale`]); the movie subtitles' draw sets 0.8 (6dac50), not ported.
     pub full_scale: f32,
+}
+
+/// [1327100] as the event's load sets it (873063): a Blitzball match, the airship's second hall and the events 17, 5d
+/// and 123 keep their dialogue texts where the PS2 has them on its own 512 units, stretched with the screen.
+pub fn event_keeps_texts(event_name: &str, event: u16) -> bool {
+    event_name.contains("bltz") || event_name.contains("hiku2") || matches!(event, 0x17 | 0x5d | 0x123)
 }
 
 /// [c5d784] as the event's load sets it (873105, strstr of the event's name).
@@ -1178,6 +1194,20 @@ fn draw_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matchs_texts_are_kept() {
+        assert!(
+            event_keeps_texts("bltz0200", 347)
+                && event_keeps_texts("hiku2100", 1)
+                && event_keeps_texts("x", 0x5d)
+        );
+        assert!(!event_keeps_texts("mihn0200", 58));
+        let m = Metrics::new(1920, 1080);
+        let kept = Metrics { texts_kept: true, ..m };
+        assert!(m.widescreen_scale() > 1.4 && m.widescreen_x(100.0) > 140.0);
+        assert_eq!((kept.widescreen_scale(), kept.widescreen_x(100.0)), (1.0, 100.0));
+    }
 
     #[test]
     fn blitz_macro_places_match_the_original() {

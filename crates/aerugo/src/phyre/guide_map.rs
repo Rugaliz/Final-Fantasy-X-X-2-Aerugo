@@ -16,7 +16,7 @@ use aerugo_gfx::game::{
 };
 use aerugo_sim::chr::elements::vu0_inverse;
 use aerugo_sim::field::guide_map::draw::{CIRCLE_PATH, Element, PLAIN_KIND, Texture, WIDE_KIND};
-use aerugo_sim::field::guide_map::{Shown, ShownModel};
+use aerugo_sim::field::guide_map::{POOL, Shown, ShownModel};
 use aerugo_sim::ui2d::{Canvas, HD_H, HD_W, Image};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
@@ -34,24 +34,33 @@ const OFFSET_X_APART: f32 = -0.666_898;
 const APART: [u16; 2] = [0x66, 0xdf];
 const OFFSET_Y: f32 = 0.599;
 const FLAT_OFFSET: [f32; 2] = [-0.661, 0.589];
+/// In Luca's stadium pool (c3418c, c34190), whatever the corner.
+const POOL_OFFSET: [f32; 2] = [0.657, -0.233];
 
 /// The guide map's place in its screen corner, for an area of these pixels: x, y, width, height (65e3f0, 65e4a0,
 /// 65e560, 65e320).
 pub fn place(corner: u32, (width, height): (u32, u32)) -> [u32; 4] {
     let (w, h) = (f64::from(width), f64::from(height));
-    let left: f64 = match corner {
+    let pool = corner & POOL != 0;
+    let left: f64 = match corner & !POOL {
         1 | 2 => 39.0,
+        3 | 4 if pool => 368.75,
         3 | 4 => 377.0,
         _ => 0.0,
     };
-    let bottom: f64 = match corner {
+    let bottom: f64 = match corner & !POOL {
+        1..=4 if pool => 316.125,
         1 | 3 => 136.0,
         2 | 4 => 384.0,
         _ => 0.0,
     };
     let x = (f64::from((w * left) as f32) * 0.001_953_125) as u32;
-    let across = (f64::from((w * 96.0) as f32) * 0.001_953_125) as u32;
-    let down = (f64::from((width * 0x68) as f32) * 0.0625 * 9.0 / 416.0) as u32;
+    let across = (f64::from((w * if pool { 111.0 } else { 96.0 }) as f32) * 0.001_953_125) as u32;
+    let down = if pool {
+        (w * 120.25 * 0.0625 * 9.0 / 416.0) as u32
+    } else {
+        (f64::from((width * 0x68) as f32) * 0.0625 * 9.0 / 416.0) as u32
+    };
     let y = height as i32 - (h - bottom * h / 416.0) as i32 - down as i32;
     [x, y.max(0) as u32, across, down]
 }
@@ -296,12 +305,16 @@ impl GuideMapRenderer {
 
 /// 6a5070: where on the screen the model is moved to (clip space, y up).
 fn offset(shown: &Shown) -> [f32; 2] {
+    if shown.three_d && shown.corner & POOL != 0 {
+        return POOL_OFFSET;
+    }
+    let corner = shown.corner & !POOL;
     let [x, y] = match (shown.three_d, APART.contains(&shown.event)) {
         (true, true) => [OFFSET_X_APART, OFFSET_Y],
         (true, false) => [OFFSET_X, OFFSET_Y],
         (false, _) => FLAT_OFFSET,
     };
-    [if matches!(shown.corner, 3 | 4) { -x } else { x }, if matches!(shown.corner, 2 | 4) { -y } else { y }]
+    [if matches!(corner, 3 | 4) { -x } else { x }, if matches!(corner, 2 | 4) { -y } else { y }]
 }
 
 /// The model's clip space: its world (66d810: the remaster's space flips x and y) through the guide camera, which
@@ -357,5 +370,10 @@ mod tests {
             corners((1366, 768)),
             [[104, 60, 256, 192], [104, 517, 256, 192], [1005, 60, 256, 192], [1005, 517, 256, 192]]
         );
+        // The stadium pool's (the scene's first byte set).
+        let pool = |size| [1, 2, 3, 4].map(|c| place(c | POOL, size));
+        let sides = |l, r| [l, l, r, r];
+        assert_eq!(pool((1920, 1080)), sides([146, 509, 416, 312], [1382, 509, 416, 312]));
+        assert_eq!(pool((1366, 768)), sides([104, 362, 296, 222], [983, 362, 296, 222]));
     }
 }

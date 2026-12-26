@@ -213,6 +213,49 @@ fn the_attract_demo_leaves_the_autosave_and_a_save_names_its_music() {
     assert_eq!(word(&dock), 0x3016);
 }
 
+/// Before a match the players are chosen from a list the script builds of its own variables (0140), and Tidus' name in the
+/// match's dictionary is the save's: a text within a text.
+#[test]
+fn a_match_lists_its_players() {
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    const STORY: usize = 0xbec;
+    const NAMES: usize = 0x634c;
+    let text = |s: &str| -> Vec<u8> {
+        s.bytes().map(|b| if b.is_ascii_uppercase() { b - b'A' + 0x50 } else { b - b'a' + 0x70 }).collect()
+    };
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let path = "ffx_ps2/ffx/master/jppc/event/obj/bl/bltz0200/bltz0200.ebp";
+    let mut ev = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+    let mut save = ev.save();
+    save.image[STORY..STORY + 2].copy_from_slice(&580u16.to_le_bytes());
+    // (The team's players, by the match's dictionary, and how many they are.)
+    save.image[0x162e..0x1634].copy_from_slice(&[0, 2, 3, 4, 5, 6]);
+    save.image[0xc79] = 6;
+    save.image[NAMES..NAMES + 6].copy_from_slice(&[text("Meena"), vec![0]].concat());
+    ev.restore(&save);
+    let mut listed = None;
+    for step in 0..260 {
+        ev.step(Input { confirm: step % 30 == 29, ..Input::default() });
+        let image = &ev.vm.memory.global[0];
+        listed = (0..8)
+            .map(|w| aerugo_sim::field::msg_to::page_bytes(&ev.state, image, w))
+            // (The one with a choice marker, and a player's name.)
+            .find(|page| {
+                page.windows(2).any(|b| b == [0x10, 0x30]) && page.windows(5).any(|b| b == text("Datto"))
+            })
+            .or(listed);
+    }
+    let listed = listed.expect("the list of the players");
+    for name in ["Meena", "Datto", "Letty", "Jassu", "Botta", "Keepa"] {
+        let name = text(name);
+        assert_eq!(listed.windows(name.len()).filter(|w| *w == name).count(), 1, "{listed:02x?}");
+    }
+}
+
 /// The Ochu of Kilika's woods (klyt0000): its script asks how the battle ended (7035). Beaten, it is gone and stays gone;
 /// fled from, it is still there.
 #[test]

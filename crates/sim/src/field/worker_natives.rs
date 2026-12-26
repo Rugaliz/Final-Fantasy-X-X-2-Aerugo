@@ -650,7 +650,7 @@ pub(super) fn register_shapes(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let b = c.stack.pop_int();
             let a = c.stack.pop_int();
-            let (pa, pb) = (super::shapes::var_place(g, c, a), super::shapes::var_place(g, c, b));
+            let (pa, pb) = (c.place(a), c.place(b));
             let at = |p: aerugo_script::memory::Place, k: usize| p.offset(4 * k);
             let mut v = [0.0f32; 6];
             for k in 0..3 {

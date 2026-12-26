@@ -21,11 +21,7 @@ fn text_at(g: &FieldState, c: &mut NativeCall, addr: u32) -> Vec<u8> {
         return Vec::new();
     }
     // A script's own address argument is a variable descriptor (its type nibble set).
-    let place = if addr >> 28 != 0 {
-        super::shapes::var_place(g, c, addr as i32)
-    } else {
-        decode_address(addr as i32)
-    };
+    let place = if addr >> 28 != 0 { c.place(addr as i32) } else { decode_address(addr as i32) };
     c.memory.c_string(place, 0x1000)
 }
 
@@ -60,8 +56,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             let list_v = c.stack.pop_int();
             let mask = c.stack.pop_int() as u32;
             let n = c.stack.pop_int();
-            let out_p = super::shapes::var_place(g, c, out_v);
-            let list_p = super::shapes::var_place(g, c, list_v);
+            let out_p = c.place(out_v);
+            let list_p = c.place(list_v);
             let mut out = b"\t0".to_vec();
             let (mut prev, mut count) = (-1, 0u8);
             for i in 0..n.max(0) {
@@ -90,8 +86,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             let n = c.stack.pop_int();
             c.stack.pop_int();
             let table = c.stack.pop_int();
-            let out_p = super::shapes::var_place(g, c, out_v);
-            let ids_p = super::shapes::var_place(g, c, ids_v);
+            let out_p = c.place(out_v);
+            let ids_p = c.place(ids_v);
             let alt = (c.memory.global[0].get(0x3d0c).copied().unwrap_or(0) >> 3 & 1) as i32;
             let mut out = b"\t0".to_vec();
             let (mut prev, mut count) = (-1, 0u8);
@@ -113,11 +109,11 @@ pub fn register(n: &mut Natives<FieldState>) {
     // not kept here). Returns the choices << 8.
     n.register(
         0x01F3,
-        Native::result(|g, c| {
+        Native::result(|_, c| {
             let out_v = c.stack.pop_int();
             let listed = c.stack.pop_int() as u32;
             let choosable = c.stack.pop_int() as u32;
-            let out_p = super::shapes::var_place(g, c, out_v);
+            let out_p = c.place(out_v);
             let mut out = b"\t0".to_vec();
             let (mut lines, mut count) = (0, 0u8);
             for i in 8..16usize {
@@ -177,7 +173,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let var = c.stack.pop_int();
             let word = c.stack.pop_int();
             let w = c.stack.pop_int().clamp(0, 7) as usize;
-            let p = super::shapes::var_place(g, c, var);
+            let p = c.place(var);
             let bytes = c.memory.c_string(p, 0x1000);
             if let Some(cs) = g.charset.clone() {
                 g.messages.push(super::message_from_bytes(bytes, word as u16, &cs));

@@ -172,6 +172,8 @@ pub struct Layer2dSnapshot {
     pub al_bhed_known: u32,
     /// The message windows may stand past the screen's sides ([`aerugo_sim::msgwin::Metrics::past_sides`]).
     pub windows_past_sides: bool,
+    /// The dialogue texts are not fitted to the wide screen ([`aerugo_sim::msgwin::Metrics::texts_kept`]).
+    pub texts_kept: bool,
 }
 
 impl Layer2dSnapshot {
@@ -282,6 +284,9 @@ impl Layer2dSnapshot {
             event_name: event.name.clone(),
             albheddic: st.texts.albheddic.clone(),
             windows_past_sides: st.windows_past_sides(),
+            texts_kept: event.running_battle().is_some()
+                || st.main_menu.is_some()
+                || aerugo_sim::msgwin::event_keeps_texts(&event.name, st.scene.unwrap_or(0)),
             al_bhed_known: image
                 .get(aerugo_sim::items::offset::PRIMERS..aerugo_sim::items::offset::PRIMERS + 4)
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),

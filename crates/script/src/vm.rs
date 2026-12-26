@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use aerugo_formats::script::{Script, VarType};
 
-use crate::memory::{Memory, encode_address};
+use crate::memory::{Memory, Place};
 
 /// Most instructions one worker may run in one frame before it is stopped as stuck. The original interpreter
 /// (8641e0) has no such count: a worker runs until it yields. This only catches a loop that never yields, set far
@@ -251,6 +251,18 @@ pub struct NativeCall<'a> {
     pub effects: &'a mut Vec<Effect>,
     /// Per worker, the levels it has requests at (bit n: a non-signal request at level n).
     pub requests: &'a [u16],
+    /// The code the caller runs in: its script in the group, its data areas (2–4) and that script's shared data (6).
+    pub script: usize,
+    pub areas: [u32; 3],
+    pub shared: u32,
+}
+
+impl NativeCall<'_> {
+    /// Where a variable's address given to the native points, as the calling worker sees it (atel_var_addr 86c2e0).
+    pub fn place(&self, address: i32) -> Place {
+        let var = aerugo_formats::script::Var::from_word(address as u32, 1);
+        self.memory.place(&var, 0, self.worker, self.script, self.areas, self.shared)
+    }
 }
 
 impl std::fmt::Debug for NativeCall<'_> {
@@ -1161,7 +1173,7 @@ impl Vm {
                 let place = self.memory.place(&var, index, w, si, desc.data_areas, script.shared_data());
                 let s = &mut self.workers[w].stack;
                 if insn.op == 0x27 {
-                    s.push(Value::Int(encode_address(place)));
+                    s.push(Value::Int(var.word(index) as i32));
                 } else if var.ty == VarType::F32 {
                     s.push(Value::Float(self.memory.load_float(place, var.ty)));
                 } else {
@@ -1277,6 +1289,9 @@ impl Vm {
                     frame: self.frame,
                     effects: &mut self.effects,
                     requests: &requests,
+                    script: si,
+                    areas: desc.data_areas,
+                    shared: script.shared_data(),
                 };
                 if first {
                     host.native_init(arg, &mut call);

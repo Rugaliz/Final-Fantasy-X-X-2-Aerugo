@@ -278,7 +278,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             let desc = c.stack.pop_int();
             let sound = c.stack.pop_int();
             let i = slot_index(c.stack.pop_int());
-            let place = super::shapes::var_place(g, c, desc);
+            let place = c.place(desc);
             let s = &mut g.pos_sounds.slots[i];
             s.sound = sound;
             s.source = Some(place);

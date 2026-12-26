@@ -85,12 +85,16 @@ pub struct Fade {
 /// PhyreScene +0xf9c6: the "EnableStencilTest" pass counts the stencil up where it draws).
 const STENCIL_EVENTS: [u16; 4] = [0x10a, 0xdf, 0xcd, 0xdd];
 
+/// Set beside the corner in Luca's stadium pool: a match's map stands at the right, lower than its corner.
+pub const POOL: u32 = 8;
+
 /// What the guide map hands the remaster in a frame: its 2D pieces (graphicDrawUIElement), its model and the
 /// unexplored squares.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
     pub elements: Vec<draw::Element>,
-    /// The screen corner it stands in (PhyreScene +0x74: 1 top left, 2 bottom left, 3 top right, 4 bottom right).
+    /// The screen corner it stands in (PhyreScene +0x74: 1 top left, 2 bottom left, 3 top right, 4 bottom right), with [`POOL`]
+    /// the stadium pool's own place.
     pub corner: u32,
     pub model: Option<ShownModel>,
     pub fog: Vec<[[f32; 3]; 4]>,
@@ -418,7 +422,9 @@ fn draw_frame(g: &mut FieldState, image: &mut [u8], three_d: bool) -> Option<Sho
     let camera = camera::camera(&model, scale, [x, y], farthest, &around);
 
     let alpha = gl.fade.alpha;
-    let mut shapes = draw::Shapes::new(draw::Margins::SCENE_UNSET);
+    let pool = g.in_stadium_pool;
+    let margins = if pool { draw::Margins::SCENE_SET } else { draw::Margins::SCENE_UNSET };
+    let mut shapes = draw::Shapes::new(margins);
     let frame = draw::frame_box(gl.size, gl.pos);
     draw::frame(&mut shapes, gl.size, gl.pos, alpha);
     let corner = shapes.elements.last().and_then(|e| e.screen_corner).unwrap_or(0);
@@ -466,6 +472,7 @@ fn draw_frame(g: &mut FieldState, image: &mut [u8], three_d: bool) -> Option<Sho
         _ => None,
     }
     .filter(|_| g.map_has_layers);
+    let corner = if pool { corner | POOL } else { corner };
     Some(Shown { elements: shapes.elements, corner, model: shown_model, fog, event, three_d, lens })
 }
 

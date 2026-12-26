@@ -8,10 +8,9 @@
 //! step until it reaches the frame's duration, then the next frame starts; past the last frame the slot starts
 //! over, and turns off unless that last frame loops.
 
-use aerugo_formats::script::{Var, VarType};
 use aerugo_script::memory::{Memory, Place};
 use aerugo_script::natives::{Native, Natives};
-use aerugo_script::vm::{NativeCall, Value};
+use aerugo_script::vm::Value;
 
 use super::FieldState;
 
@@ -117,6 +116,38 @@ impl Default for Shapes {
     }
 }
 
+/// The events of a Blitzball match, whose sheet lies in a folder of every language's.
+const MATCHES: [&str; 5] = ["bltz0000", "bltz0005", "bltz0006", "bltz0200", "bltz0201"];
+
+/// The folder of an event's own sheet (getEventLocTexListPath 874c50): beside the others' for French, Spanish, German and
+/// Italian (one of the events inside Sin has only the common one), for a match each language's.
+pub fn texture_folder(event_path: &str, lang: aerugo_vfs::Language) -> Option<String> {
+    use aerugo_vfs::Language::*;
+    let (_, rest) = event_path.split_once("/event/")?;
+    let (event, _) = rest.rsplit_once('/')?;
+    let own = match lang {
+        French => "fr/",
+        Spanish => "sp/",
+        German => "de/",
+        Italian => "it/",
+        _ => "",
+    };
+    let folder = if MATCHES.iter().any(|m| event.contains(m)) {
+        match lang {
+            Japanese => "",
+            Korean => "kr/",
+            ChineseTraditional => "ch/",
+            English | ChineseSimplified => "us/",
+            _ => own,
+        }
+    } else if event.contains("sins05") {
+        ""
+    } else {
+        own
+    };
+    Some(format!("ffx_data/gamedata/ps3data/event/{folder}{event}/tex/d3d11"))
+}
+
 fn bytes(mem: &Memory, p: Place, off: usize, n: usize) -> Option<&[u8]> {
     mem.bytes_at(p.offset(off), n)
 }
@@ -184,7 +215,7 @@ impl Shapes {
                 bytes(mem, data, off, 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             };
             let headers = shape + u32_at(at(4)) as usize;
-            let tex = crate::ppp::vfx::Texture::from_words(u32_at(at(0x10)), u32_at(at(0x14)));
+            let tex = crate::ppp::vfx::Texture::shape_query(u32_at(at(0x10)), u32_at(at(0x14)));
             let pieces = (0..n.max(0) as usize)
                 .map(|k| {
                     let p = at(0x20) + k * 0x10;
@@ -218,19 +249,6 @@ impl Shapes {
     }
 }
 
-/// Where a variable descriptor (type bits 28–31, area 25–27, offset 0–23) points for the calling worker.
-pub(super) fn var_place(g: &FieldState, c: &NativeCall, desc: i32) -> Place {
-    let d = desc as u32;
-    let var = Var {
-        ty: VarType::from_nibble((d >> 28) as u8),
-        area: ((d >> 25) & 7) as u8,
-        offset: d & 0xFF_FFFF,
-        count: 1,
-    };
-    let areas = g.data_areas.get(c.worker).copied().unwrap_or_default();
-    c.memory.place(&var, 0, c.worker, 0, areas, g.shared_data)
-}
-
 /// A float times `by` (in double precision) truncated as the original converts it (out of range: 0), kept to
 /// 16 bits.
 fn ftol16(f: f32, by: f64) -> u16 {
@@ -246,8 +264,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             let b = c.stack.pop_int();
             let count = c.stack.pop_int();
             let a = c.stack.pop_int();
-            let tex = var_place(g, c, b);
-            let base = var_place(g, c, a);
+            let tex = c.place(b);
+            let base = c.place(a);
             let s = &mut g.shapes;
             s.base_plus = count.wrapping_sub(0xa0);
             s.base = Some(base);
@@ -263,7 +281,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         Native::result(|g, c| {
             let desc = c.stack.pop_int();
             let n = c.stack.pop_int();
-            let data = var_place(g, c, desc);
+            let data = c.place(desc);
             let s = &mut g.shapes;
             let slot = s.slot(n);
             slot.data = Some(data);
@@ -366,6 +384,29 @@ mod tests {
         s.step(&mem);
         assert!(!s.slots[0].on);
         assert_eq!(s.slots[0].frame, 0);
+    }
+
+    /// A match's sheet is there for every western language under the name its shapes ask for (a sheet 128 high asks as 8).
+    #[test]
+    fn the_matches_have_their_sheets() {
+        use aerugo_vfs::Language::*;
+        let path = |e: &str| format!("ffx_ps2/ffx/master/jppc/event/obj/{}/{e}/{e}.ebp", &e[..2]);
+        let folder = |e: &str, l| texture_folder(&path(e), l).unwrap();
+        assert_eq!(folder("loopdemo", English), "ffx_data/gamedata/ps3data/event/obj/lo/loopdemo/tex/d3d11");
+        assert_eq!(
+            folder("loopdemo", French),
+            "ffx_data/gamedata/ps3data/event/fr/obj/lo/loopdemo/tex/d3d11"
+        );
+        assert_eq!(folder("sins0500", French), "ffx_data/gamedata/ps3data/event/obj/si/sins0500/tex/d3d11");
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        for (event, sheet) in [("bltz0000", 4_660_640), ("bltz0005", 524_672), ("bltz0200", 118_336)] {
+            for lang in [English, French, Spanish, German, Italian] {
+                let file = format!("{}/{sheet}_256_8.dds.phyre", folder(event, lang));
+                assert!(vfs.exists(&file), "{file}");
+            }
+        }
     }
 
     #[test]

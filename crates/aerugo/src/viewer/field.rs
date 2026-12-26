@@ -2953,12 +2953,7 @@ impl FieldView {
             // The event's 2D shapes (the credits), from the event's texture folder.
             let shapes = &layer2d.shapes;
             if !shapes.is_empty() {
-                let dir = s
-                    .path
-                    .split_once("/event/")
-                    .map(|(_, rest)| rest.rsplit_once('/').map_or(rest, |(d, _)| d))
-                    .map(|d| format!("ffx_data/gamedata/ps3data/event/{d}/tex/d3d11"))
-                    .unwrap_or_default();
+                let dir = aerugo_sim::field::shapes::texture_folder(&s.path, self.lang).unwrap_or_default();
                 s.phyre.draw_2d_shapes(vfs, renderer, shapes, &dir, px, area, &mut frame);
             }
             if self.game {
@@ -3457,6 +3452,7 @@ fn message_windows(
     }
     let mut metrics = *metrics;
     metrics.past_sides = layer2d.windows_past_sides;
+    metrics.texts_kept = layer2d.texts_kept;
     let mut drawn = Vec::new();
     let drawn = &mut drawn;
     for w in &layer2d.windows {

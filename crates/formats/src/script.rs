@@ -104,6 +104,36 @@ pub struct Var {
     pub count: u16,
 }
 
+impl Var {
+    /// The variable a descriptor word names (type bits 28–31, area 25–27, offset 0–23), of `count` elements.
+    pub fn from_word(word: u32, count: u16) -> Var {
+        Var {
+            ty: VarType::from_nibble((word >> 28) as u8),
+            area: ((word >> 25) & 7) as u8,
+            offset: word & 0xFF_FFFF,
+            count,
+        }
+    }
+
+    /// The descriptor word of element `index` (held to the variable's elements), as a script pushes a variable's
+    /// address (atel_push_var_addr 86e160).
+    pub fn word(&self, index: i32) -> u32 {
+        let index = index.clamp(0, i32::from(self.count.max(1)) - 1) as u32;
+        let ty = match self.ty {
+            VarType::U8 => 0,
+            VarType::I8 => 1,
+            VarType::U16 => 2,
+            VarType::I16 => 3,
+            VarType::U32 => 4,
+            VarType::I32 => 5,
+            VarType::F32 => 6,
+            VarType::Bits => 7,
+            VarType::Other(n) => u32::from(n),
+        };
+        (ty << 28 | u32::from(self.area) << 25 | self.offset).wrapping_add(index * self.ty.size())
+    }
+}
+
 /// One worker: a script entity with its own entry points, jump labels and variable view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Worker {
@@ -614,12 +644,7 @@ fn read_worker(d: &[u8], at: usize) -> Result<Worker> {
     let vars = (0..n_vars)
         .map(|i| {
             let word = u32_at(d, vars_at + 8 * i)?;
-            Ok(Var {
-                ty: VarType::from_nibble((word >> 28) as u8),
-                area: ((word >> 25) & 0x7) as u8,
-                offset: word & 0x00FF_FFFF,
-                count: u16_at(d, vars_at + 8 * i + 4)?,
-            })
+            Ok(Var::from_word(word, u16_at(d, vars_at + 8 * i + 4)?))
         })
         .collect::<Result<Vec<_>>>()?;
     let data_areas = [u32_at(d, at + 0x28)?, u32_at(d, at + 0x2C)?, u32_at(d, at + 0x30)?];
@@ -796,6 +821,19 @@ mod tests {
         put(&mut s, b + 0x8C, 9);
         s[b + code as usize..b + code as usize + bytes.len()].copy_from_slice(&bytes);
         s
+    }
+
+    /// atel_push_var_addr: the descriptor of the element, held to the variable's elements; read back by atel_var_addr.
+    #[test]
+    fn a_variables_address_names_its_element() {
+        let v = Var::from_word(0x5C00_0374, 8);
+        assert_eq!(v, Var { ty: VarType::I32, area: 6, offset: 0x374, count: 8 });
+        assert_eq!(
+            [v.word(0), v.word(2), v.word(-1), v.word(9)],
+            [0x5C00_0374, 0x5C00_037C, 0x5C00_0374, 0x5C00_0390]
+        );
+        let byte = Var::from_word(0x0600_0010, 4);
+        assert_eq!((byte.ty, byte.area, byte.word(3)), (VarType::U8, 3, 0x0600_0013));
     }
 
     #[test]
