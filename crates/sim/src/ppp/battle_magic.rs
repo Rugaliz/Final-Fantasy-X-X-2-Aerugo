@@ -437,6 +437,8 @@ pub enum Job {
     LeapEnd,
     /// 0174's and 0475's parts, motions and ends ([`super::foe_waves`]).
     SweepEnd,
+    /// 0276's haze ([`super::foe_moves::Haze`]).
+    Haze,
     VastEnd,
     /// 0072's drops; its spray, parts, motions and end ([`super::foe_spray`]).
     SprayDrops,
@@ -563,6 +565,10 @@ pub enum Callback {
     BreathStir,
     /// 0197's 10001500: the body it hid shows again.
     ShowBody,
+    /// The part is at this element of the attacker; from its element 0xe, once; a mote of 0314's ([`super::foe_moves`]).
+    AtElement(u32),
+    GazeOpens,
+    ConvergenceMote,
     /// 0316's body goes bright, fades away, is hidden.
     /// 0353's burst fades away over 60 frames.
     ShellFades,
@@ -1532,6 +1538,7 @@ impl Effect {
                     TaskEnd::Keep
                 }
                 Job::Breath => e.breath_step(t, h),
+                Job::Haze => e.haze_step(t, h),
                 Job::BreathBall(n) => e.breath_ball(t, h, n),
                 Job::MeteorBall => e.meteor_ball(t, h),
                 Job::Hellfire(j) => e.hellfire_job(t, h, j),
@@ -1709,6 +1716,12 @@ impl Effect {
             Callback::PairFades => self.pair_fades(f, h),
             Callback::ShowBody => api.hide_effect(f.targets.attacker_handle, false),
             Callback::Breath => self.breath_place(f, h, i),
+            Callback::AtElement(element) => self.part_on_element(f, h, i, element, [0.0, 0.0, 0.0, 1.0]),
+            Callback::GazeOpens => {
+                self.part_on_element(f, h, i, 0xe, [300.0, 400.0, 0.0, 1.0]);
+                f.parts[i].each_frame = None;
+            }
+            Callback::ConvergenceMote => self.convergence_mote(f, h, i),
             Callback::BreathStir => self.stir_place(f, h, i),
             Callback::PadShake(n) => {
                 let table = super::relocate::oef2_get(&self.space, self.layout.oef2, 9, n);

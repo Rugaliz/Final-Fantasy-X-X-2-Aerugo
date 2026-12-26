@@ -1512,7 +1512,9 @@ impl PostChain {
             let shown = effects.frame_shown.unwrap_or(self.frame_shown);
             let copies = shown <= 4 && s.accumulation_blend.is_none();
             let mut done = 0;
-            for at in std::mem::take(&mut effects.frame_copies) {
+            let before = effects.shows_frame_before.then_some((0, true));
+            let among = std::mem::take(&mut effects.frame_copies).into_iter().map(|at| (at, copies));
+            for (at, copies) in before.into_iter().chain(among) {
                 ops.extend(effects.effects.drain(..at - done));
                 done = at;
                 if copies {

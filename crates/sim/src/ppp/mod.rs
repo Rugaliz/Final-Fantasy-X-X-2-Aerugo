@@ -48,6 +48,7 @@ mod extract;
 pub mod final_aeon;
 pub mod flux;
 mod foe_commands;
+mod foe_moves;
 mod foe_spells;
 pub mod foe_spray;
 pub mod foe_waves;
@@ -764,6 +765,36 @@ impl RippleDraw {
     pub const YOJIMBO: u32 = 0x1ae;
 }
 
+/// The picture as it stood before the effects, a colour over it, and lines of it moved to the sides (0xd70 = 7116d0, filled by
+/// 71dbd0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripsDraw {
+    /// Each line's left and right ends past the screen's, where it begins up the screen and how high it is.
+    pub lines: Vec<[f32; 4]>,
+    /// The colour over the picture; its strength is also the lines'.
+    pub colour: [u8; 4],
+}
+
+impl StripsDraw {
+    /// `count` lines at random, their ends up to `shift` 512ths past the screen's.
+    pub fn new(
+        crt: &mut crate::field::face::CrtRand,
+        count: usize,
+        shift: i32,
+        colour: [u8; 4],
+    ) -> StripsDraw {
+        let lines = (0..count).map(|_| {
+            let (left, right) = (crt.rand() % shift, crt.rand() % shift);
+            crt.rand();
+            let at = crt.rand() % 0x1a0;
+            let high = crt.rand() & 0x7f;
+            let past = |v: i32| v as f32 * 2.0 * 0.001_953_125 + 1.0;
+            [-past(left), past(right), at as f32 * 2.0 / 416.0, high as f32 * 2.0 / 416.0]
+        });
+        StripsDraw { lines: lines.collect(), colour }
+    }
+}
+
 /// A model drawn as its surroundings would show in it (0xcf0 = 7117c0, the remaster's fake environment): its own
 /// texture, the frame as it stands and a fixed reflection over each other.
 #[derive(Debug, Clone, PartialEq)]
@@ -994,6 +1025,8 @@ pub enum RenderCall {
     /// The drops of a rain.
     Rain(Box<rain::RainDraw>),
     Ripple(Box<RippleDraw>),
+    /// The picture with lines of it moved to the sides.
+    Strips(Box<StripsDraw>),
     /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
     Situation(u8),
     /// A body's specular slot set at this point of the effects' draws (its texture still to be found).

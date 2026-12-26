@@ -537,6 +537,11 @@ impl EffectApi for BattleEngine<'_> {
     fn facing(&self, slot: u8) -> Option<f32> {
         crate::battle::places::facing(self.b, usize::from(slot))
     }
+    fn set_scripts_byte(&mut self, slot: u8, v: u8) {
+        if usize::from(slot) < r::FULL_SLOTS {
+            self.b.records.get_mut(usize::from(slot)).set_u8(0x420, v);
+        }
+    }
     fn take_pushes(&mut self, handle: u32, on: bool) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             let f = body.chr.u32(crate::chr::FLAGS);

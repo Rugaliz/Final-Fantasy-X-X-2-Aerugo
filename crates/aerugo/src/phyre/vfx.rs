@@ -50,6 +50,8 @@ pub struct EffectOps {
     pub effects: Vec<GameOp>,
     /// Where among them the frame is copied for those after to show.
     pub frame_copies: Vec<usize>,
+    /// Whether one of them shows the frame as it stands before them all.
+    pub shows_frame_before: bool,
     /// The distortions, drawn after them, and which frame they show (none asked this frame).
     pub distortions: Vec<GameOp>,
     pub frame_shown: Option<u8>,
@@ -342,6 +344,9 @@ impl VfxRenderer {
                 (part, depth)
             })
             .collect();
+        // (668930 at 669e26: the frame before the effects kept for them, once an entry showing it was made.)
+        out.shows_frame_before =
+            meshes.iter().any(|m| m.properties == aerugo_formats::vfx_shader::NOISE_BLUR);
         out.frame_shown = meshes.iter().filter_map(|m| m.distortion?.mode).next_back();
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];

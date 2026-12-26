@@ -108,6 +108,7 @@ impl ShapeEntries {
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Sprite(d) => ShapeKey::Sprite { index: d.index, shape: d.shape },
                 RenderCall::Ripple(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
+                RenderCall::Strips(_) => ShapeKey::Program { object: 6, ref_index: 0 },
                 RenderCall::Environment(d) => ShapeKey::Program { object: d.model, ref_index: 0 },
                 RenderCall::ScrollModel(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Rain(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
@@ -207,6 +208,10 @@ impl ShapeEntries {
             }
             RenderCall::Ripple(d) => {
                 vfx.push(crate::ppp::vfx::ripple(d));
+                return;
+            }
+            RenderCall::Strips(d) => {
+                vfx.push(crate::ppp::vfx::strips(d));
                 return;
             }
             RenderCall::Environment(d) => {

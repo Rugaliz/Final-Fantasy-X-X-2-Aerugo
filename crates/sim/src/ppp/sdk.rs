@@ -1007,6 +1007,11 @@ pub trait EffectApi: std::fmt::Debug {
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
         outside_battle("set_shade_effect");
     }
+    /// 0x86c (7960d0): the record's byte its scripts read and set (0x701c, 0x701d; +0x420).
+    fn set_scripts_byte(&mut self, slot: u8, v: u8) {
+        let _ = (slot, v);
+        outside_battle("set_scripts_byte");
+    }
     /// 0x3f8 Ch_DisableBodyHit: whether the bodies push each other apart at this one.
     fn take_pushes(&mut self, handle: u32, on: bool) {
         let _ = (handle, on);

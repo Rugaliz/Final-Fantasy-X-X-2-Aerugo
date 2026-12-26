@@ -602,6 +602,7 @@ impl Effect {
         let waits = t.overdrive.as_ref().is_some_and(|od| match od.layout.kind {
             Overdrive::Smoke => od.sprites.as_ref().is_some_and(|p| p.live != 0),
             Overdrive::Bolt => od.bolt.as_ref().is_some_and(|s| !s.landed),
+            Overdrive::SonicTail => od.haze.is_some_and(|z| !z.over),
             Overdrive::Loom => t.lights.last().is_some_and(|l| l.left > 0),
             _ => false,
         });

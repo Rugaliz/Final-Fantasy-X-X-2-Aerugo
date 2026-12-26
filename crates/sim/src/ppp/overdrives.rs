@@ -183,6 +183,9 @@ pub enum Overdrive {
     Bolt,
     Loom,
     Leap,
+    /// Foes' moves of their parts and motions alone ([`super::foe_moves`]); 0276 waits for its haze too.
+    FoeMove,
+    SonicTail,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1872,6 +1875,10 @@ pub fn layout(
             Overdrive::Spray,
             Layout { oef2: 0x1000_7ff0, table: 0x1000_70a0, work: 0x1007_a9f0, work_size: 0x4_0000 },
         ),
+        172 => plain(
+            Overdrive::Sweep,
+            Layout { oef2: 0x1000_5e20, table: 0x1000_5090, work: 0x1007_dc40, work_size: 0x4_0000 },
+        ),
         174 => plain(
             Overdrive::Sweep,
             Layout { oef2: 0x10006f10, table: 0x10006090, work: 0x10084750, work_size: 0x4_0000 },
@@ -1883,6 +1890,46 @@ pub fn layout(
         475 => plain(
             Overdrive::Vast,
             Layout { oef2: 0x10006df0, table: 0x10006080, work: 0x10051f90, work_size: 0x4_0000 },
+        ),
+        274 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_70c0, table: 0x1000_6118, work: 0x1009_2090, work_size: 0x4_0000 },
+        ),
+        276 => plain(
+            Overdrive::SonicTail,
+            Layout { oef2: 0x1000_5e50, table: 0x1000_5118, work: 0x1002_bd90, work_size: 0x4_0000 },
+        ),
+        314 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_6420, table: 0x1000_5090, work: 0x100b_0bd0, work_size: 0x4_0000 },
+        ),
+        365 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5e00, table: 0x1000_50f8, work: 0x1009_7b00, work_size: 0x4_0000 },
+        ),
+        469 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5cf0, table: 0x1000_5080, work: 0x1006_f0c0, work_size: 0x4_0000 },
+        ),
+        551 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5cf0, table: 0x1000_5080, work: 0x1006_f0c0, work_size: 0x4_0000 },
+        ),
+        470 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5b90, table: 0x1000_5080, work: 0x1008_a000, work_size: 0x4_0000 },
+        ),
+        554 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5c80, table: 0x1000_5080, work: 0x1008_a100, work_size: 0x4_0000 },
+        ),
+        590 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5b90, table: 0x1000_5080, work: 0x1008_a000, work_size: 0x4_0000 },
+        ),
+        472 => plain(
+            Overdrive::FoeMove,
+            Layout { oef2: 0x1000_5a70, table: 0x1000_5108, work: 0x1004_6730, work_size: 0x4_0000 },
         ),
         338 => plain(
             Overdrive::Spatter,
@@ -2189,6 +2236,7 @@ pub struct OverdriveState {
     pub burst: Option<Box<super::kilika::Burst>>,
     /// 0171.
     pub breath: Option<Box<super::breath::Breath>>,
+    pub haze: Option<super::foe_moves::Haze>,
     pub stone_breath: Option<Box<super::stone_breath::StoneBreath>>,
     pub meteor: Option<Box<super::meteor_strike::MeteorStrike>>,
     pub summon: Option<Box<super::ifrit_summon::IfritSummon>>,
@@ -2693,6 +2741,7 @@ impl OverdriveState {
             balls: None,
             burst: None,
             breath: None,
+            haze: None,
             stone_breath: None,
             meteor: None,
             summon: None,
@@ -2885,6 +2934,7 @@ impl Effect {
             Overdrive::Vast => Some(Effect::vast_set_up as _),
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
+            Overdrive::FoeMove | Overdrive::SonicTail => Some(Effect::foe_move_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
             Overdrive::StoneBreath => Some(Effect::stone_breath_set_up as _),
             Overdrive::MeteorStrike => Some(Effect::meteor_strike_set_up as _),
@@ -3223,6 +3273,8 @@ impl Effect {
             | Overdrive::Vast
             | Overdrive::Spatter
             | Overdrive::Smoke
+            | Overdrive::FoeMove
+            | Overdrive::SonicTail
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
             | Overdrive::IfritSummon

@@ -1,7 +1,7 @@
-//! Foes' attacks on the toolkit's frame that reach their targets one by one or all at once: magic_0174 (a breath from the
-//! attacker's mouth that sweeps the field with its head), magic_0299 (a wave that is at each target later the farther it
+//! Foes' attacks on the toolkit's frame that reach their targets one by one or all at once: magic_0172 and 0174 (breaths from
+//! the attacker's mouth that sweep the field with its head), magic_0299 (a wave that is at each target later the farther it
 //! stands) and magic_0475 (one great part over the field); and the event effect 0197 (ssbt0200: Sinspawn Genais comes out).
-//! Decompiles: work/decomp/magic0174, magic0299, magic0475, magic0197.
+//! Decompiles: work/decomp/magic0172, magic0174, magic0299, magic0475, magic0197.
 
 use super::battle_magic::{Callback, Job, Light, Toolkit, element_frame};
 use super::driver::{Effect, Host};
@@ -12,17 +12,57 @@ use super::sins_pull::BlurRamp;
 use crate::chr::elements::{IDENTITY, apply4, mul, rot_x, rot_y};
 use std::f32::consts::{PI, TAU};
 
-/// 0174: the sizes of the breath, of what it stirs on the ground and of a target's part, the breath's sounds, the
-/// attacker's motions; the element of the attacker's head, and the frames the parts follow it.
-const BREATH_SCALE: u32 = 0x1000_5284;
-const STIR_SCALE: u32 = 0x1000_5288;
-const REACHED_SCALE: u32 = 0x1000_528c;
-const BREATH_SOUNDS: u32 = 0x1000_6078;
-const BREATH_MOTIONS: u32 = 0x1000_6024;
+/// 0172's and 0174's breaths.
+struct Sweep {
+    /// The breath's part record, its size and how much deeper it is than wide; how far out of the head it begins.
+    record: u32,
+    size: u32,
+    deep: f32,
+    out: f32,
+    /// What it stirs on the ground (its record, size and depth).
+    stir: Option<(u32, u32, f32)>,
+    /// A target's part once it is reached (its record and size), and whether the target goes dark.
+    reached: (u32, u32),
+    dark: bool,
+    /// How near the breath's middle a target is reached: this much of its distance from the attacker, squared.
+    near: u32,
+    sounds: u32,
+    motions: u32,
+}
+
+impl Sweep {
+    fn of(magic: u32) -> &'static Sweep {
+        const WITH_DUST: Sweep = Sweep {
+            record: 0,
+            size: 0x1000_5284,
+            deep: f32::from_bits(0x3ff3_3333),
+            out: 3.0,
+            stir: Some((2, 0x1000_5288, f32::from_bits(0x3f99_999a))),
+            reached: (1, 0x1000_528c),
+            dark: true,
+            near: 0x1000_5280,
+            sounds: 0x1000_6078,
+            motions: 0x1000_6024,
+        };
+        const PLAIN: Sweep = Sweep {
+            record: 1,
+            size: 0x1000_4288,
+            deep: f32::from_bits(0x3ff3_3333),
+            out: -3.0,
+            stir: None,
+            reached: (0, 0x1000_4284),
+            dark: false,
+            near: 0x1000_4280,
+            sounds: 0x1000_5078,
+            motions: 0x1000_5024,
+        };
+        if magic == 172 { &PLAIN } else { &WITH_DUST }
+    }
+}
+
+/// The element of the attacker's head, and the frames the parts follow it.
 const HEAD: u32 = 0x15;
 const FOLLOWED: i32 = 0x50;
-/// How near the breath's middle a target is reached: this much of its distance from the attacker, squared.
-const NEAR: u32 = 0x1000_5280;
 /// The frames a target stays dark.
 const DARK_FOR: i32 = 0x28;
 
@@ -61,26 +101,30 @@ fn flat(d: [f32; 3]) -> f32 {
 }
 
 impl Effect {
-    /// 0174's 10001340: 0x10 frames on the breath (part record 0) and what it stirs on the ground (record 2), both with the
-    /// attacker's head; its motions; the targets where they stand.
+    /// 0172's and 0174's 10001340: 0x10 frames on the breath and what it stirs on the ground, both with the attacker's head; its motions; the targets where they stand.
     pub(super) fn sweep_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         od.ended = false;
         let handle = t.frame.targets.attacker_handle;
-        let breath = self.file_part(&mut t.frame, h, 0, BREATH_SCALE, 0x10, None);
-        let sounds = self.file_sounds(&mut t.frame, BREATH_SOUNDS);
-        let stir = self.file_part(&mut t.frame, h, 2, STIR_SCALE, 0x10, None);
+        let sweep = Sweep::of(self.magic);
+        let breath = self.file_part(&mut t.frame, h, sweep.record, sweep.size, 0x10, None);
+        let sounds = self.file_sounds(&mut t.frame, sweep.sounds);
+        let stir = sweep
+            .stir
+            .map(|(record, size, deep)| (self.file_part(&mut t.frame, h, record, size, 0x10, None), deep));
         let Some(api) = h.api.as_deref() else { return };
         let here = api.chr_position(handle);
         let ground = api.chr_ground(handle);
         let p = &mut t.frame.parts[breath];
         p.offset = [here[0], api.chr_point(handle, 6)[1], here[2], 1.0];
-        p.part.place[10] *= f32::from_bits(0x3ff3_3333);
+        p.part.place[10] *= sweep.deep;
         p.each_frame = Some(Callback::Breath);
         p.sounds = Some(sounds);
-        let p = &mut t.frame.parts[stir];
-        p.offset = [here[0], ground, here[2], 1.0];
-        p.part.place[10] *= f32::from_bits(0x3f99_999a);
-        p.each_frame = Some(Callback::BreathStir);
+        if let Some((stir, deep)) = stir {
+            let p = &mut t.frame.parts[stir];
+            p.offset = [here[0], ground, here[2], 1.0];
+            p.part.place[10] *= deep;
+            p.each_frame = Some(Callback::BreathStir);
+        }
         let from = [here[0], ground, here[2]];
         od.reached = (0..t.frame.targets.slots.len())
             .map(|k| {
@@ -91,11 +135,11 @@ impl Effect {
                 Reached { at, from, distance, left: None }
             })
             .collect();
-        od.motions = motions(t, BREATH_MOTIONS);
+        od.motions = motions(t, sweep.motions);
         t.frame.tasks.add(0, Job::SweepEnd);
     }
 
-    /// 0174's 10001ad0, for 0x51 frames: the breath 3 out of the attacker's head, tilted a little.
+    /// 0174's 10001ad0 (0172's 10001920), for 0x51 frames: the breath 3 out of the attacker's head, tilted a little.
     pub(super) fn breath_place(&self, f: &mut Frame<Job, Callback>, h: &Host, i: usize) {
         let handle = f.targets.attacker_handle;
         let p = &mut f.parts[i];
@@ -108,7 +152,7 @@ impl Effect {
             return;
         };
         let mut out = rot_x(&IDENTITY, f32::from_bits(0x3dc4_980a));
-        out[14] = 3.0;
+        out[14] = Sweep::of(self.magic).out;
         p.matrix = mul(&head, &out);
         p.offset.copy_from_slice(&p.matrix[12..16]);
         p.mode = 2;
@@ -143,13 +187,14 @@ impl Effect {
         p.mode = 2;
     }
 
-    /// 0174's 10001800: once the breath is there, every target its middle comes near takes its hits, with a part (record 1)
-    /// on it, and stays dark for 0x28 frames.
+    /// 0174's 10001800 (0172's 10001740): once the breath is there, every target its middle comes near takes its hits, with a part (record 1)
+    /// on it, and stays dark for 0x28 frames (not 0172's).
     fn sweep_targets(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
         // (The breath is the first part made.)
         if t.frame.parts.first().is_none_or(|p| p.frames < 1) {
             return;
         }
+        let sweep = Sweep::of(self.magic);
         let mut breath = t.frame.parts[0].matrix;
         breath[12..16].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
         for (k, r) in od.reached.iter_mut().enumerate() {
@@ -167,17 +212,20 @@ impl Effect {
             }
             let way = apply4(&breath, [0.0, 0.0, -r.distance, 1.0]);
             let off = flat(std::array::from_fn(|c| way[c] + r.from[c] - r.at[c]));
-            if off >= r.distance * r.distance * self.file_f32(NEAR) {
+            if off >= r.distance * r.distance * self.file_f32(sweep.near) {
                 continue;
             }
-            let i = self.file_part(&mut t.frame, h, 1, REACHED_SCALE, 0, Some((0, Callback::TargetHits)));
+            let (record, size) = sweep.reached;
+            let i = self.file_part(&mut t.frame, h, record, size, 0, Some((0, Callback::TargetHits)));
             let Some(api) = h.api.as_deref_mut() else { return };
             let at = api.chr_position(target);
             let p = &mut t.frame.parts[i];
             p.offset = [at[0], api.chr_point(target, 6)[1], at[2], 1.0];
             p.value = u32::from(t.frame.targets.slots[k]);
-            r.left = Some(DARK_FOR);
-            api.shade_rgb(target, [0.5; 3], 8);
+            r.left = Some(if sweep.dark { DARK_FOR } else { 0 });
+            if sweep.dark {
+                api.shade_rgb(target, [0.5; 3], 8);
+            }
         }
     }
 
@@ -192,7 +240,8 @@ impl Effect {
         if !(none && moved) {
             return;
         }
-        for k in 0..t.frame.targets.slots.len() {
+        let dark = Sweep::of(self.magic).dark;
+        for k in (0..t.frame.targets.slots.len()).filter(|_| dark) {
             let target = t.frame.targets.handle(k as i32);
             if let Some(api) = h.api.as_deref_mut() {
                 api.shade_rgb(target, [1.0; 3], 1);
@@ -342,7 +391,8 @@ mod tests {
         let mut vfs = aerugo_vfs::Vfs::new();
         vfs.mount_install(&inst).unwrap();
         for (magic, records, scales, list) in [
-            (174, 3, vec![(BREATH_SCALE, 0.04), (STIR_SCALE, 0.09), (REACHED_SCALE, 0.1)], BREATH_MOTIONS),
+            (174, 3, vec![(0x1000_5284, 0.04), (0x1000_5288, 0.09), (0x1000_528c, 0.1)], 0x1000_6024),
+            (172, 2, vec![(0x1000_4288, 0.14), (0x1000_4284, 0.1), (0x1000_4280, 0.0018)], 0x1000_5024),
             (299, 2, vec![(WAVE_SCALE, 0.75), (WAVE_HIT_SCALE, 0.2), (WAVE_PACE, 0.8)], WAVE_MOTIONS),
             (475, 1, vec![(VAST_SCALE, 0.35)], VAST_MOTIONS),
             (197, 1, vec![(ARRIVAL_SCALE, 0.04)], 0),

@@ -2216,6 +2216,46 @@ pub fn ripple(d: &super::RippleDraw) -> Mesh {
     }
 }
 
+/// The picture under a colour with lines of it moved (716050 makes the entry, 71dbd0 fills it): a line fades to nothing at its
+/// upper and lower ends. It shows the frame as it stood before the effects (`D3D11FrameBuffer`), among them.
+pub fn strips(d: &super::StripsDraw) -> Mesh {
+    let mut seg = Segment::default();
+    let [red, green, blue, strength] = d.colour.map(|c| f32::from(c) * 0.003_906_25);
+    for (n, &[left, right, at, high]) in d.lines.iter().enumerate() {
+        let middle = high * 0.5;
+        for (up, strength) in [(0.0, 0.0), (middle, strength), (middle, strength), (high, 0.0)] {
+            // (The middle's place is added to the lower end's, its texture's to the height.)
+            let (y, v) = (up + (at - 1.0), (at + up) * 0.5);
+            for (x, u) in [(left, 0.0), (right, 1.0)] {
+                seg.positions.push([x, y, 0.0]);
+                seg.normals.push([0.0; 3]);
+                seg.colours.push([0.5, 0.5, 0.5, strength]);
+                seg.uvs.push([u, v]);
+            }
+        }
+        let n = n as u16 * 8;
+        seg.indices.extend([0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6].map(|k| n + k));
+    }
+    let n = seg.positions.len() as u16;
+    for [u, v] in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+        seg.positions.push([u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0]);
+        seg.normals.push([0.0; 3]);
+        seg.colours.push([red, green, blue, strength]);
+        seg.uvs.push([u, v]);
+    }
+    seg.indices.extend([0, 1, 2, 1, 3, 2].map(|k| n + k));
+    Mesh {
+        ref_index: 0,
+        object: 6,
+        properties: aerugo_formats::vfx_shader::NOISE_BLUR,
+        depth: Depth::At(0.0),
+        flash: None,
+        segments: vec![seg],
+        distortion: Some(Distortion { mode: None, last: false }),
+        ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+    }
+}
+
 /// A sheen's mesh: added to the picture, sorted by a key that is never set. (712690 makes a second one of another texture,
 /// but reads its corners 16 bytes before the place 0434 has them at: they all fall on one point, and it is never seen.)
 pub fn sheen(d: &super::SheenDraw, lookup: &super::textures::Lookup) -> Option<Mesh> {

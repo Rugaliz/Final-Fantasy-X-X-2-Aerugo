@@ -21,12 +21,12 @@ pub struct Crane {
 }
 
 /// The turn that faces (dx, dz): 3π/2 less its angle.
-fn toward(dx: f32, dz: f32) -> f32 {
+pub(super) fn toward(dx: f32, dz: f32) -> f32 {
     turned(f64::from(dz).atan2(f64::from(dx)) as f32)
 }
 
 /// An angle and half a turn, within ±π.
-fn half_turned(a: f32) -> f32 {
+pub(super) fn half_turned(a: f32) -> f32 {
     let v = a + std::f32::consts::PI;
     if v > std::f32::consts::PI {
         v - std::f32::consts::TAU
