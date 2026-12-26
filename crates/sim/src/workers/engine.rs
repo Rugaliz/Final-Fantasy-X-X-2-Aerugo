@@ -1,7 +1,9 @@
 //! The per-frame engine step of one worker, run after its script's turn: a character's move and turn records
 //! advance and drive its body; lines, boxes and zones test the player and raise their signals.
 
-use super::{CTX_MOVE, CTX_ROT, FLAGS, FLAGS2, MODE9_FRAMES, SIGNAL_MASK, Worker, Workers, math, mv, p, rt};
+use super::{
+    BODY_TURN, CTX_MOVE, CTX_ROT, FLAGS, FLAGS2, MODE9_FRAMES, SIGNAL_MASK, Worker, Workers, math, mv, p, rt,
+};
 
 fn d(x: f32) -> f64 {
     f64::from(x)
@@ -19,6 +21,8 @@ pub trait Env {
     fn chr_set_speed(&mut self, w: usize, v: f32);
     fn chr_set_rise(&mut self, w: usize, v: f32);
     fn chr_set_dir(&mut self, w: usize, v: f32);
+    /// Whether the body turns towards its heading by itself.
+    fn chr_turns_itself(&mut self, w: usize, on: bool);
     fn chr_dir(&self, w: usize) -> f32;
     fn chr_yaw(&self, w: usize) -> f32;
     fn chr_set_yaw(&mut self, w: usize, v: f32);
@@ -51,11 +55,15 @@ impl Workers {
                 let wk = &mut self.list[w];
                 if wk.flags() & 0x20 == 0 {
                     apply_move(wk, w, ctx, env);
-                    if wk.chr_bound() {
-                        env.chr_set_dir(w, wk.pf(p::DIR_YAW));
-                    }
-                    if let Some(yaw) = wk.clear_move_mode_mask(ctx) {
-                        env.chr_set_yaw(w, yaw);
+                    if wk.turn_mode(wk.u32(ctx + CTX_ROT)) & BODY_TURN != 0 {
+                        body_turn(wk, w, ctx, env);
+                    } else {
+                        if wk.chr_bound() {
+                            env.chr_set_dir(w, wk.pf(p::DIR_YAW));
+                        }
+                        if let Some(yaw) = wk.clear_move_mode_mask(ctx) {
+                            env.chr_set_yaw(w, yaw);
+                        }
                     }
                     drift(wk, ctx, env);
                 } else if wk.chr_bound() {
@@ -289,7 +297,7 @@ impl Workers {
         let wk = &self.list[w];
         let r = wk.u32(ctx + CTX_ROT);
         let m = wk.u32(ctx + CTX_MOVE);
-        let mode = wk.u16(r + rt::MODE);
+        let mode = wk.turn_mode(r);
         let ease = wk.i16(r + rt::EASE);
         let mut fe = 1.0f32;
         // A turn following another worker faces where that worker stands.
@@ -311,6 +319,9 @@ impl Workers {
                 }
             }
         }
+        if mode & BODY_TURN != 0 {
+            return;
+        }
         let speed = if mode & 0x200 == 0 { wk.f32(r + rt::SPEED) } else { wk.f32(r + rt::SPEED2) };
         let mut shape = 1.0f32;
         let target_of =
@@ -323,7 +334,7 @@ impl Workers {
                     t = 0.0;
                 } else if 1.0 <= t {
                     if wk.pf(p::YAW) == wk.f32(r + rt::TARGET) {
-                        wk.set_u16(r + rt::MODE, mode & 0xffe1 | 1);
+                        wk.set_turn_word(r, mode & 0x1_ffe0 | 1);
                     }
                     t = 1.0;
                 }
@@ -339,7 +350,8 @@ impl Workers {
                 let t0 = wk.f32(r + rt::T);
                 wk.set_f32(r + rt::T, t0 + 1.0);
                 let total = wk.f32(r + rt::TOTAL);
-                let mut t = if k == 3 && total == 0.0 { 0.0 } else { (d(t0 + 1.0) / d(total)) as f32 };
+                let held = k == 3 && total == 0.0 && !self.turn_in_no_frames_is_done;
+                let mut t = if held { 0.0 } else { (d(t0 + 1.0) / d(total)) as f32 };
                 t = math::unit(t);
                 if mode & 0x8000 != 0 {
                     if let Some((id, to)) = tracked {
@@ -818,6 +830,37 @@ fn apply_move(wk: &mut Worker, w: usize, ctx: u32, env: &mut dyn Env) {
             }
         }
     }
+}
+
+/// A turn the body makes by itself (FFX-2's 72b900): once its facing has stood still for a step (it is not still
+/// turning from before) the body turns itself towards the turn's target; facing it closely enough, the worker faces
+/// where the body does and the turn ends. The turn's record keeps the facing of the step before.
+fn body_turn(wk: &mut Worker, w: usize, ctx: u32, env: &mut dyn Env) {
+    const TURN: f64 = std::f64::consts::TAU;
+    let near = f64::from(f32::from_bits(0x3b4d_e32e));
+    if wk.u32(super::CHR) == 0 {
+        return;
+    }
+    let r = wk.u32(ctx + CTX_ROT);
+    let facing = crate::chr::wrap(env.chr_yaw(w));
+    let round = |a: f32| ((d(a) + TURN) % TURN) as f32;
+    let (at, to) = (round(facing), round(wk.f32(r + rt::TARGET)));
+    let (from, till) = ((d(to) - near) as f32, (d(to) + near) as f32);
+    let there = if TURN < d(till) {
+        from <= at && d(at) <= TURN || 0.0 <= at && d(at) <= d(till) - TURN
+    } else {
+        from <= at && at <= till
+    };
+    if there {
+        wk.set_pf(p::YAW, facing);
+        wk.set_pf(p::DIR_YAW, facing);
+        wk.rot_reset(-1);
+    }
+    if wk.f32(r + rt::DELTA) == facing {
+        env.chr_turns_itself(w, true);
+        env.chr_set_dir(w, wk.f32(r + rt::TARGET));
+    }
+    wk.set_f32(r + rt::DELTA, facing);
 }
 
 /// A bound object or camera id takes the worker's facing and position.

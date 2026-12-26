@@ -2,7 +2,7 @@
 //! levels below it (or every level up to 7); an ending move or turn hands the levels that shared it back their
 //! own, carrying the position and the speeds over.
 
-use super::{CTX_MOVE, CTX_ROT, MOVE, MOVES, ROT, ROTS, Worker, math, mv, p, rt};
+use super::{BODY_TURN, CTX_MOVE, CTX_ROT, MOVE, MOVES, ROT, ROTS, Worker, math, mv, p, rt};
 
 impl Worker {
     /// The level's own move record (clamped as the original indexes it: by the level as given).
@@ -21,6 +21,22 @@ impl Worker {
 
     pub fn cur_rot(&self) -> u32 {
         ROTS + u32::from(self.level()) * ROT
+    }
+
+    /// The bit of a turn record's level (none for a worker that is no character: its contexts name no record).
+    fn turn_bit(record: u32) -> u16 {
+        record.checked_sub(ROTS).and_then(|at| 1u16.checked_shl(at / ROT)).unwrap_or(0)
+    }
+
+    /// A turn record's mode, with [`BODY_TURN`].
+    pub fn turn_mode(&self, record: u32) -> u32 {
+        let by_body = self.body_turns & Self::turn_bit(record) != 0;
+        u32::from(self.u16(record + rt::MODE)) | if by_body { BODY_TURN } else { 0 }
+    }
+
+    pub fn set_turn_word(&mut self, record: u32, mode: u32) {
+        self.set_u16(record + rt::MODE, mode as u16);
+        super::set_flag(&mut self.body_turns, Self::turn_bit(record), mode & BODY_TURN != 0);
     }
 
     fn level_arg(&self, level: i32) -> i32 {
@@ -67,7 +83,7 @@ impl Worker {
             if self.u32(c) == old {
                 let own = ROTS + l as u32 * ROT;
                 self.set_u32(c, own);
-                self.set_u16(own + rt::MODE, 0);
+                self.set_turn_word(own, 0);
                 for f in [0x20, 0x24, 0x28, 0x2c, 0x30, 0x34, rt::TOTAL, rt::T] {
                     let v = self.u32(old + f);
                     self.set_u32(own + f, v);
@@ -104,7 +120,7 @@ impl Worker {
         for l in 0..=top.max(-1) {
             let c = self.ctx(l) + CTX_ROT;
             if (mask | 1 << (level as u32 & 31)) & bit != 0
-                && (mode & 0x100 == 0 || self.u16(self.u32(c) + rt::MODE) & 0xffe0 == 0)
+                && (mode & 0x100 == 0 || self.turn_mode(self.u32(c)) & 0x1_ffe0 == 0)
             {
                 self.set_u32(c, rec);
             }
@@ -124,7 +140,7 @@ impl Worker {
     pub fn rot_start(&mut self, mask: u32, mode: u32, id: u16) {
         let r = self.cur_rot();
         self.set_u16(r + rt::ID, id);
-        self.set_u16(r + rt::MODE, mode as u16);
+        self.set_turn_word(r, mode & 0xffff);
         self.set_u16(r + rt::COUNT, 0);
         self.set_turn_mode(i32::from(self.level()), mask, mode);
     }
@@ -154,28 +170,49 @@ impl Worker {
     /// takes on.
     pub fn clear_move_mode_mask(&mut self, ctx: u32) -> Option<f32> {
         let r = self.u32(ctx + CTX_ROT);
-        let mode = self.u16(r + rt::MODE);
+        let mode = self.turn_mode(r);
         let chr_yaw = self.chr_bound().then(|| self.pf(p::YAW));
         let m = mode & 0x1f;
         if m > 2 {
             if m < 5 {
-                if self.f32(r + rt::TOTAL) < self.f32(r + rt::T) && self.u16(r + rt::MODE) & 0x4000 == 0 {
-                    self.set_u16(r + rt::MODE, self.u16(r + rt::MODE) & 0x5000);
+                if self.f32(r + rt::TOTAL) < self.f32(r + rt::T) && self.turn_mode(r) & 0x4000 == 0 {
+                    self.set_turn_word(r, self.turn_mode(r) & 0x5000);
                     self.rot_reset(-1);
                 }
             } else if m == 5 {
                 return chr_yaw;
             }
         }
-        let mode = self.u16(r + rt::MODE);
+        let mode = self.turn_mode(r);
         if self.f32(r + rt::TARGET) == self.pf(p::YAW)
             && ((mode & 0x80) == 0 || self.f32(r + rt::TARGET + 4) == self.pf(p::PITCH))
             && ((mode & 0x40) == 0 || self.f32(r + rt::TARGET + 8) == self.pf(p::ROLL))
             && mode & 0x4000 == 0
         {
-            self.set_u16(r + rt::MODE, mode & 0x5000);
+            self.set_turn_word(r, mode & 0x5000);
             self.rot_reset(-1);
         }
         chr_yaw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn the body makes is told from the same mode without it, on its own level, until the turn ends; a line's
+    /// worker, whose contexts name no turn record, takes a turn's mode without one.
+    #[test]
+    fn a_body_made_turn_is_its_levels() {
+        let mut w = Worker::setup(1, 0);
+        w.set_u8(super::super::LEVEL, 2);
+        w.rot_start(0, 0x1_1003, 0);
+        let r = w.cur_rot();
+        assert_eq!(w.turn_mode(r), 0x1003, "FFX's mode word is 16 bits");
+        w.set_turn_word(r, 0x1_1003);
+        assert_eq!((w.turn_mode(r), w.turn_mode(w.own_rot(1))), (0x1_1003, 0));
+        w.rot_reset(-1);
+        assert_eq!(w.turn_mode(r), 0);
+        Worker::setup(2, 1).set_turn_mode(0, 0, 0x100);
     }
 }

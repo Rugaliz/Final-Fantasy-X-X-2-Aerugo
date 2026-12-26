@@ -105,6 +105,9 @@ pub mod mv {
     pub const F48: u32 = 0x48;
 }
 
+/// The bit of a turn's mode with which the body makes the turn by itself (FFX-2's).
+pub const BODY_TURN: u32 = 0x1_0000;
+
 /// Turn record fields.
 pub mod rt {
     pub const ID: u32 = 0;
@@ -127,6 +130,9 @@ pub struct Worker {
     bytes: Vec<u8>,
     /// The worker's kind (its descriptor's first byte).
     pub kind: u8,
+    /// The levels whose own turn the body makes by itself (bit 16 of the turn's mode in FFX-2, whose mode word is wider
+    /// than FFX's).
+    body_turns: u16,
 }
 
 impl std::fmt::Debug for Worker {
@@ -150,7 +156,7 @@ macro_rules! access {
 
 impl Worker {
     pub fn new(kind: u8, id: u16) -> Worker {
-        let mut w = Worker { bytes: vec![0; SIZE as usize], kind };
+        let mut w = Worker { bytes: vec![0; SIZE as usize], kind, body_turns: 0 };
         w.set_u16(ID, id);
         w
     }
@@ -467,6 +473,8 @@ impl Default for System {
 pub struct Workers {
     pub list: Vec<Worker>,
     pub sys: System,
+    /// A turn timed at no frames is done at once ([`crate::rules::Rules::turn_in_no_frames_is_done`]).
+    pub turn_in_no_frames_is_done: bool,
 }
 
 impl Workers {

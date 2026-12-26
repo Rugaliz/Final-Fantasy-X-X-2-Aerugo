@@ -115,6 +115,8 @@ pub(crate) struct BatchWorld<'a> {
     pub optpos: &'a std::collections::HashMap<u16, Option<std::sync::Arc<OptPos>>>,
     pub scales: &'a std::collections::HashMap<u16, Option<f32>>,
     pub focus: Option<[f32; 3]>,
+    /// The option point of a body another one looks at (its head, 9, but in one scene).
+    pub looked_at_point: usize,
     pub ease: crate::chr::elements::EaseWorld,
     pub frame_of: &'a dyn Fn(usize) -> Option<(ChrFrame, Option<u16>)>,
     pub chr_at: &'a dyn Fn(usize) -> bool,
@@ -146,7 +148,11 @@ pub(crate) fn batch_body(
             rig.as_ref().map_or_else(Vec::new, |r| r.bones.iter().map(|b| b.parent).collect());
         let elem9 = opt.as_ref().and_then(|o| o.element(9)).map(|e| e.0).filter(|&e| e != 0);
         if let Some(ch) = chr.as_deref_mut() {
-            el::neck_init(ch, &parents, &joints, elem9.and_then(|e| usize::try_from(e).ok()));
+            let elem9 = elem9.and_then(|e| usize::try_from(e).ok()).filter(|&e| e < joints.len());
+            el::neck_init(ch, &parents, &joints, elem9);
+            if ch.is_second() && elem9.is_some() {
+                crate::ffx2::body::neck_init(ch);
+            }
         }
         *chr_joints = Some((model, joints));
     }
@@ -196,7 +202,7 @@ pub(crate) fn batch_body(
                     return None;
                 }
                 let (f, _) = (world.frame_of)(t)?;
-                Some(el::point(&f.points, 9, [f.world[12], f.world[13], f.world[14]]))
+                Some(el::point(&f.points, world.looked_at_point, [f.world[12], f.world[13], f.world[14]]))
             }),
             3 => ch.map(|c| [c.f32(0x4c0), c.f32(0x4c4), c.f32(0x4c8), c.f32(0x4cc)]),
             _ => None,
@@ -209,7 +215,8 @@ pub(crate) fn batch_body(
             side: opt.as_ref().map_or(0, |o| o.eye_block(model).0),
         };
         if let Some(ch) = chr.as_deref_mut() {
-            neck = el::neck(ch, &inp).map(|(m, wt)| (e9, m, wt));
+            let step = if ch.is_second() { crate::ffx2::body::neck } else { el::neck };
+            neck = step(ch, &inp).map(|(m, wt)| (e9, m, wt));
         }
     }
     let Some(ch) = chr else { return (face_frame, None) };
@@ -1999,6 +2006,14 @@ impl FieldState {
             optpos: &self.model_optpos,
             scales: &self.model_motion_scales,
             focus: self.camera.focus,
+            looked_at_point: if self.rules().second_bodies
+                && self.event_number == Some(0xa5)
+                && model == 0x2020
+            {
+                0
+            } else {
+                crate::ffx2::body::HEAD_POINT
+            },
             ease: self.ease_world(),
             frame_of: &|t: usize| {
                 let f = frames.get(t).cloned().flatten()?;
@@ -2083,6 +2098,9 @@ impl FieldState {
         match self.model_radii.get(&m).copied().flatten() {
             Some(r) => ch.set_f32(0x4e4, r),
             None => log::error!("GAP: model {m:#x} has no character data block (its radius base is unset)"),
+        }
+        if self.rules().second_bodies {
+            ch.make_second();
         }
         ch
     }
@@ -2279,11 +2297,17 @@ impl FieldState {
             else {
                 continue;
             };
-            let mode = ch.u8(MOVE_MODE);
+            // FFX-2's bodies have no motions of their own in water, and jump instead (508f, the walk mesh: missing).
+            let second = ch.is_second();
+            let mode = if second { 0 } else { ch.u8(MOVE_MODE) };
             if mode != 0 && mode != 2 {
                 continue;
             }
-            crate::chr::turn_to_heading(ch);
+            if second {
+                crate::ffx2::body::turn_to_heading(ch);
+            } else {
+                crate::chr::turn_to_heading(ch);
+            }
             let speed = ch.f32(SPEED);
             let plays = ch.motion_plays();
             if mode == 0 {
@@ -2305,7 +2329,8 @@ impl FieldState {
                 _ if self.water_level + 1.0 <= ch.f32(POS + 4) => (2, 19),
                 _ => (2, 18),
             };
-            let value = ch.motion_slot(slot);
+            let turns = if second && speed == 0.0 { crate::ffx2::body::turning_motion(ch) } else { None };
+            let value = turns.map_or_else(|| ch.motion_slot(slot), |t| t.key as i32);
             if mode == 2 && speed != 0.0 && ch.f32(crate::chr::DIVE) < 1.0 {
                 ch.set_f32(crate::chr::DIVE, ch.f32(crate::chr::DIVE) + 0.15);
             }
@@ -2315,6 +2340,10 @@ impl FieldState {
                 self.set_motion(w, value);
             }
             if let Some(ch) = self.chrs[w].as_mut() {
+                if turns.is_some_and(|t| t.far_about) {
+                    ch.set_blend(2);
+                    ch.set_next_blend(2);
+                }
                 ch.set_u8(MOTION_WAIT, 0);
                 if mode == 0 {
                     ch.set_flag(26, speed == 0.0 || ch.u32(FLAGS) & 0x400_0000 != 0);
@@ -3414,7 +3443,7 @@ impl FieldState {
             log::error!("GAP: event {:?}, native {id:04x}: {what}", self.event_number);
         }
         log::error!(
-            "GAP: the workers' turns, the camera's channels, the push of bodies, the scene's set-up and lighting run as \
+            "GAP: the camera's channels, the push of bodies, the scene's set-up and lighting run as \
              FFX's (not compared with FFX-2's yet)"
         );
         if crate::ffx2::window::has_rules(self.event_number) {
@@ -3501,7 +3530,7 @@ impl FieldState {
             wk.rot_reset(-1);
             wk.move_reset(-1);
             let r = crate::workers::ROTS + u32::from(l) * crate::workers::ROT;
-            wk.set_u16(r + rt::MODE, 0);
+            wk.set_turn_word(r, 0);
             for f in [rt::T, rt::TOTAL] {
                 wk.set_f32(r + f, 0.0);
             }
@@ -3670,6 +3699,7 @@ fn battle_bodies_batch(
                 optpos,
                 scales,
                 focus,
+                looked_at_point: crate::ffx2::body::HEAD_POINT,
                 ease: crate::chr::elements::EaseWorld { battle: true, ..Default::default() },
                 frame_of: &|t: usize| frames.get(t).cloned().flatten(),
                 chr_at: &|t: usize| present.get(t).copied().unwrap_or(false),

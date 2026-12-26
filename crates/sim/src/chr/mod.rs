@@ -145,16 +145,20 @@ pub fn turn_to_heading(ch: &mut Chr) {
     } else {
         0x3eb2_b8c0
     });
-    let (from, to) = (wrap(ch.f32(FACING)), wrap(ch.f32(HEADING)));
+    let facing = toward(wrap(ch.f32(FACING)), wrap(ch.f32(HEADING)), most);
+    ch.set_f32(FACING, facing);
+}
+
+/// The angle `from` turned towards `to` the short way, by at most `most`.
+pub fn toward(from: f32, to: f32, most: f32) -> f32 {
     let d = wrap((f64::from(from) - f64::from(to)) as f32);
-    let facing = if d == 0.0 {
+    if d == 0.0 {
         to
     } else if d > 0.0 {
         wrap((f64::from(from) - f64::from(if most <= d { most } else { d })) as f32)
     } else {
         wrap((f64::from(if -most < d { -d } else { most }) + f64::from(from)) as f32)
-    };
-    ch.set_f32(FACING, facing);
+    }
 }
 
 /// The start of a body's step: the running flag, the velocity this frame along the heading (speed · 0.05 · 30 · the
@@ -247,6 +251,8 @@ pub fn height_step(ch: &mut Chr, level: f32, top: f32) {
 #[derive(Clone, PartialEq)]
 pub struct Chr {
     bytes: Vec<u8>,
+    /// FFX-2's part of the record: a body with it turns, stands and looks by that game's rules.
+    second: Option<crate::ffx2::body::Body>,
 }
 
 impl std::fmt::Debug for Chr {
@@ -349,6 +355,23 @@ impl Chr {
         self.u8(MOTION_WAIT) != 0
     }
 
+    /// Makes the body one of FFX-2's.
+    pub fn make_second(&mut self) {
+        self.second = Some(crate::ffx2::body::Body::default());
+    }
+
+    pub fn is_second(&self) -> bool {
+        self.second.is_some()
+    }
+
+    pub(crate) fn second(&self) -> crate::ffx2::body::Body {
+        self.second.unwrap_or_default()
+    }
+
+    pub(crate) fn second_mut(&mut self) -> &mut crate::ffx2::body::Body {
+        self.second.get_or_insert_default()
+    }
+
     /// The record's bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -360,7 +383,7 @@ impl Chr {
 
     /// A new record for model `id` (the allocation's setter chain, as far as traced).
     pub fn allocate(id: u16, block: Block) -> Chr {
-        let mut c = Chr { bytes: vec![0; SIZE as usize] };
+        let mut c = Chr { bytes: vec![0; SIZE as usize], second: None };
         c.set_u16(0, id);
         c.set_u8(2, 1);
         for a in [0x7e4, 0x7e6, 0x190, 0x192, 0x1b8, 0x1ba] {

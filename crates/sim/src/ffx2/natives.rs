@@ -3,19 +3,21 @@
 use aerugo_script::natives::{Native, Natives};
 use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 
+use super::body::{self, Look};
 use super::same_natives::SAME_CODE;
 use crate::field::{FieldState, worker_natives};
+use crate::workers::{BODY_TURN, math, rt};
 
 /// Natives read side by side with FFX's: a fifth sub-camera to a camera record, larger records and other stores apart,
 /// they do the same (what single scenes add is in [`SCENE_RULES`]).
 #[rustfmt::skip]
-const READ_AS_SAME: [u16; 84] = [
-    0x0000, 0x0001, 0x0002, 0x0007, 0x0011, 0x0015, 0x0018, 0x003D, 0x003F, 0x0042, 0x0058, 0x005D, 0x005E, 0x0060, 0x0095, 0x00A6,
-    0x00C5, 0x010B, 0x0126, 0x0134, 0x0148, 0x4004, 0x4005, 0x4008, 0x4013, 0x4015, 0x401A, 0x4034, 0x5001, 0x5003,
-    0x5008, 0x5010, 0x501B, 0x501E, 0x5021, 0x5029, 0x502A, 0x5033, 0x5039, 0x5040, 0x504E, 0x504F, 0x5061, 0x5065,
-    0x5066, 0x5068, 0x506F, 0x5084, 0x6000, 0x6001, 0x6002, 0x6004, 0x6006, 0x6008, 0x6012, 0x6014, 0x6015, 0x6016, 0x601A,
-    0x6020, 0x6027, 0x6028, 0x6029, 0x602B, 0x602D, 0x6030, 0x6032, 0x6034, 0x6035, 0x6038, 0x603A, 0x603B, 0x6046,
-    0x6047, 0x6048, 0x6049, 0x604A, 0x604B, 0x605A, 0x605B, 0x6062, 0x6063, 0x6083, 0x6084,
+const READ_AS_SAME: [u16; 74] = [
+    0x0000, 0x0001, 0x0002, 0x0007, 0x0011, 0x0015, 0x0018, 0x0042, 0x005D, 0x005E, 0x0060, 0x0095, 0x010B, 0x0126,
+    0x0134, 0x0148, 0x4004, 0x4005, 0x4008, 0x4013, 0x4015, 0x401A, 0x4034, 0x5001, 0x5003, 0x5008, 0x5010, 0x501B,
+    0x501E, 0x5021, 0x5033, 0x5040, 0x504E, 0x504F, 0x5061, 0x5065, 0x5066, 0x5068, 0x6000, 0x6001, 0x6002, 0x6004,
+    0x6006, 0x6008, 0x6012, 0x6014, 0x6015, 0x6016, 0x601A, 0x6020, 0x6027, 0x6028, 0x6029, 0x602B, 0x602D, 0x6030,
+    0x6032, 0x6034, 0x6035, 0x6038, 0x603A, 0x603B, 0x6046, 0x6047, 0x6048, 0x6049, 0x604A, 0x604B, 0x605A, 0x605B,
+    0x6062, 0x6063, 0x6083, 0x6084,
 ];
 
 /// Where a scene's own rule applies.
@@ -77,6 +79,14 @@ pub fn scene_rules(
     })
 }
 
+/// The running worker's body looks at something.
+fn look_at(g: &mut FieldState, c: &mut NativeCall<'_>, look: Look) -> Value {
+    if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+        body::look_at(ch, look);
+    }
+    Value::Int(0)
+}
+
 /// Turn FFX's natives into FFX-2's: those without FFX-2's code behind them go, its own come in.
 pub fn register(n: &mut Natives<FieldState>) {
     n.retain(|id| SAME_CODE.binary_search(&id).is_ok() || READ_AS_SAME.contains(&id));
@@ -99,20 +109,113 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x0019,
         Native::result(|g, c| {
-            let (id, mode) = (c.stack.pop(), c.stack.pop_int());
-            if mode & 0x1_0000 != 0 {
-                c.stack.pop();
-                log::error!(
-                    "GAP: worker {}'s turn made by its body (mode {mode:#x}) does not start",
-                    c.worker
-                );
+            let (id, mode, mask) = (c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int());
+            if mode as u32 & BODY_TURN != 0 {
+                worker_natives::body_flag_400_off(g, c.worker);
+                let w = worker_natives::wk(g, c);
+                w.rot_start(mask as u32, mode as u32, id as u16);
+                w.set_turn_word(w.cur_rot(), mode as u32);
                 return Value::Int(0);
             }
-            c.stack.push(Value::Int(mode));
-            c.stack.push(id);
+            for v in [mask, mode, id] {
+                c.stack.push(Value::Int(v));
+            }
             worker_natives::turn_start(g, c, |speed, angle| {
                 (f64::from(speed) / f64::from(angle) * f64::from(5.0f32 / 6.0)).abs() as f32
             })
+        }),
+    );
+    // 0272(yaw): the target of a turn the body makes by itself: the body heads there and may turn at once (0019 holds
+    // it until the turn starts); 0273(begun, frames): the times of a turn by them.
+    n.register(
+        0x0272,
+        Native::result(|g, c| {
+            let yaw = math::wrap(c.stack.pop_float());
+            let w = worker_natives::wk(g, c);
+            let r = w.cur_rot();
+            if w.u32(crate::workers::CHR) != 0 {
+                w.set_f32(r + rt::TARGET, yaw);
+                w.set_f32(r + rt::DELTA, yaw);
+                let speed = w.f32(r + rt::TOTAL);
+                if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                    ch.set_f32(crate::chr::SPEED, speed);
+                    ch.set_flag(crate::chr::AUTO_FACE, true);
+                    ch.set_f32(crate::chr::HEADING, yaw);
+                }
+            }
+            Value::Float(yaw)
+        }),
+    );
+    n.register(
+        0x0273,
+        Native::result(|g, c| {
+            let (frames, begun) = (c.stack.pop_float(), c.stack.pop_float());
+            let w = worker_natives::wk(g, c);
+            let r = w.rot_of(i32::from(c.level));
+            w.set_f32(r + rt::TOTAL, if frames <= 0.0 { 1.0 } else { frames });
+            w.set_f32(r + rt::T, begun);
+            Value::Float(0.0)
+        }),
+    );
+    // 507a(worker), 507b(x, y, z), 507c, 507d(yaw, pitch): the body looks at another, at a point, at the camera, along
+    // angles; 5079(on): its look on or off.
+    n.register(
+        0x507A,
+        Native::result(|g, c| {
+            let i = c.stack.pop_int();
+            let other = worker_natives::by_index(g, i);
+            let there = g.chrs.get(other).and_then(Option::as_ref).map(|ch| ch.u16(0));
+            let model = g.chrs.get(c.worker).and_then(Option::as_ref).map(|ch| ch.u16(0));
+            let at_the_place = match g.event_number {
+                Some(0x51 | 0xd8) => true,
+                Some(0xfb) => model == Some(0x33),
+                Some(0x2d) => model == Some(0xcb),
+                _ => g.map_id == 0x211 && model == Some(0x212f) && there == Some(0x1a),
+            };
+            let look = if at_the_place {
+                // In single scenes the place of the other's head as it is now.
+                let place = g.chr_frames.get(other).and_then(Option::as_ref).map_or([0.0; 4], |f| {
+                    let body = [f.world[12], f.world[13], f.world[14]];
+                    crate::chr::elements::point(&f.points, body::HEAD_POINT, body)
+                });
+                Look::Point(place)
+            } else {
+                Look::Body(there.map_or(0, |_| other as u32 + 1))
+            };
+            look_at(g, c, look)
+        }),
+    );
+    n.register(
+        0x507B,
+        Native::result(|g, c| {
+            let (z, y, x) = (c.stack.pop_float(), c.stack.pop_float(), c.stack.pop_float());
+            // (The fourth value the original copies is what its stack held.)
+            look_at(g, c, Look::Point([x, y, z, 0.0]))
+        }),
+    );
+    n.register(0x507C, Native::result(|g, c| look_at(g, c, Look::Camera)));
+    n.register(
+        0x507D,
+        Native::result(|g, c| {
+            let mut angle = || {
+                let degrees = f64::from(c.stack.pop_float());
+                crate::chr::wrap((degrees * f64::from(crate::chr::BODY_PI) / 180.0) as f32)
+            };
+            let (pitch, yaw) = (angle(), angle());
+            look_at(g, c, Look::Angles(yaw, pitch))
+        }),
+    );
+    n.register(
+        0x5079,
+        Native::result(|g, c| {
+            let on = c.stack.pop_int() != 0;
+            if let Some(ch) = g.chrs.get_mut(c.worker).and_then(Option::as_mut) {
+                if on && !body::looks_at_something(ch) {
+                    log::error!("GAP: worker {}'s look goes on with nothing set to look at", c.worker);
+                }
+                body::looks(ch, on);
+            }
+            Value::Int(0)
         }),
     );
     // 4011(light, x, y, z): the direction a light shines in.

@@ -66,12 +66,19 @@ impl Env for Bridge<'_> {
     fn chr_dir(&self, w: usize) -> f32 {
         self.chr(w).map_or(0.0, |ch| ch.f32(crate::chr::HEADING))
     }
+    fn chr_turns_itself(&mut self, w: usize, on: bool) {
+        if let Some(ch) = self.chr_mut(w) {
+            ch.set_flag(crate::chr::AUTO_FACE, on);
+        }
+    }
     fn chr_yaw(&self, w: usize) -> f32 {
         self.chr(w).map_or(0.0, |ch| ch.f32(crate::chr::FACING))
     }
     fn chr_set_yaw(&mut self, w: usize, v: f32) {
-        if let Some(ch) = self.chr_mut(w) {
-            ch.set_facing(v);
+        match self.chr_mut(w) {
+            Some(ch) if ch.is_second() => crate::ffx2::body::take_facing(ch, v),
+            Some(ch) => ch.set_facing(v),
+            None => {}
         }
         self.actor(w).yaw = if v.is_finite() { v } else { 0.0 };
     }
@@ -98,6 +105,7 @@ impl FieldState {
     /// The worker records the event's script sets up.
     pub fn setup_workers(&mut self, kinds: &[u8]) {
         self.workers.list = kinds.iter().enumerate().map(|(i, &k)| Worker::setup(k, i as u16)).collect();
+        self.workers.turn_in_no_frames_is_done = self.rules().turn_in_no_frames_is_done;
     }
 
     /// Before a worker's turn (866800, for kind 1): it keeps where it was, a character worker takes its body's place

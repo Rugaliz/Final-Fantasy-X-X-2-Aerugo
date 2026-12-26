@@ -117,7 +117,7 @@ impl Worker {
         self.set_u16(m + mv::ID, 0);
         self.set_u16(r + rt::ID, 0);
         self.set_u16(m + mv::MODE, 0);
-        self.set_u16(r + rt::MODE, 0);
+        self.set_turn_word(r, 0);
         self.set_f32(m + mv::T, 0.0);
         self.set_f32(m + mv::TOTAL, 0.0);
         self.set_f32(m + mv::F14, 0.0);

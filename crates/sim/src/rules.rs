@@ -19,6 +19,10 @@ pub struct Rules {
     /// Player control turned on or off also ends every move and turn of the player's worker, and stands its body
     /// still, facing where the worker does.
     pub control_rests_the_player: bool,
+    /// A worker's evenly timed turn over no frames is done at once; otherwise it stays at its start for a frame.
+    pub turn_in_no_frames_is_done: bool,
+    /// A body turns, stands and looks by FFX-2's rules ([`crate::ffx2::body`]).
+    pub second_bodies: bool,
     /// The event a map change without a fade takes 30 frames to leave.
     pub slow_to_leave: u16,
     /// While the save names the title, a map change leaves that name but for these events.
@@ -34,6 +38,8 @@ const FFX: Rules = Rules {
     battle_map_bit: 0x400,
     party_slots: 0x3d58,
     control_rests_the_player: false,
+    turn_in_no_frames_is_done: false,
+    second_bodies: false,
     slow_to_leave: 0x109,
     title_keeps_its_name: None,
     cropped_maps: &[
@@ -50,6 +56,8 @@ const FFX2: Rules = Rules {
     battle_map_bit: 0,
     party_slots: 0x77e8,
     control_rests_the_player: true,
+    turn_in_no_frames_is_done: true,
+    second_bodies: true,
     slow_to_leave: 0x17,
     title_keeps_its_name: Some(&[0x11e, 0x164]),
     cropped_maps: &[0x1dfe, 0x229d, 0x245b, 0xa27, 0xe58, 0x1b3b, 0x28e, 0x37, 0x11ee],

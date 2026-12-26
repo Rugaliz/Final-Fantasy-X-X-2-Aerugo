@@ -5,6 +5,7 @@
 //! read and differs in nothing but a rule of certain scenes ([`natives`]). Every other native is missing here, and
 //! says so when a script calls it. Values the runtime needs from the game are [`crate::rules::Rules`].
 
+pub mod body;
 pub mod kernel;
 pub mod natives;
 mod same_natives;
@@ -121,6 +122,10 @@ mod tests {
         assert!(wait(&mut e, &|e| asked(e).stage == Stage::Asking), "she asks");
         assert!(!e.state.user_control, "the player stands while asked");
         assert_eq!(e.state.windows[2].message, Some(2));
+        // (She looks at the player: 507a.)
+        let clerk = e.state.chrs[CLERK].as_ref().expect("her body");
+        assert_eq!((clerk.u8(0x40d), clerk.u32(0x4c0)), (2, player as u32 + 1));
+        assert!(clerk.f32(0x418) > 0.5, "her head has gone over to them");
         e.step(press(0x4000));
         e.step(Input::default());
         assert_eq!(asked(&e).at, 1);
@@ -131,6 +136,42 @@ mod tests {
         let r = &e.state.ffx2_windows.records[0];
         let corner = [r.at[0] + r.size[0], r.at[1] + r.size[1]];
         assert!((corner[0] - 246.0).abs() < 12.0 && (corner[1] - 238.0).abs() < 12.0, "{corner:?}");
+        assert_eq!(e.vm.faults, vec![]);
+    }
+
+    /// A woman walking about Luca's square (worker 6), talked to: her body turns to Yuna by itself, with its own
+    /// turning motion, and back once she has spoken.
+    #[test]
+    fn a_walker_of_luca_turns_to_the_player() {
+        use crate::chr::{FACING, MOTION};
+        const WALKER: usize = 6;
+        let Some(mut e) = run("lchb0000@0,1200", 60) else { return };
+        let player = e.state.player.expect("a player");
+        // How far she is and how far she faces off the player.
+        let between = |e: &Event| {
+            let [a, b] = [WALKER, player].map(|w| e.state.workers.list[w].position());
+            let facing = e.state.chrs[WALKER].as_ref().expect("her body").f32(FACING);
+            let off = crate::chr::wrap(facing - (b[2] - a[2]).atan2(b[0] - a[0]));
+            ((b[0] - a[0]).hypot(b[2] - a[2]), off, (a[2] - b[2]).atan2(a[0] - b[0]))
+        };
+        for _ in 0..400 {
+            let (far, _, way) = between(&e);
+            if far < 14.0 {
+                break;
+            }
+            let turn = e.state.cam.heading() - way;
+            e.step(Input { stick: [turn.sin(), turn.cos()], ..Input::default() });
+        }
+        assert!(between(&e).1.abs() > 0.5, "she walks past");
+        e.step(Input::default());
+        e.step(Input { confirm: true, pad: 0x20, held: 0x20, ..Input::default() });
+        let mut motions = Vec::new();
+        for _ in 0..30 {
+            e.step(Input::default());
+            motions.push(e.state.chrs[WALKER].as_ref().expect("her body").u32(MOTION));
+        }
+        assert!(motions.contains(&0x600e_1004), "{motions:x?}");
+        assert!(between(&e).1.abs() < 0.01, "she faces the player: {}", between(&e).1);
         assert_eq!(e.vm.faults, vec![]);
     }
 

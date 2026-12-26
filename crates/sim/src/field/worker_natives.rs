@@ -9,14 +9,14 @@ use crate::workers::{self, Worker, math, mv, p, rt};
 use super::FieldState;
 
 /// The calling worker's record, at its running level.
-fn wk<'a>(g: &'a mut FieldState, c: &NativeCall) -> &'a mut Worker {
+pub(crate) fn wk<'a>(g: &'a mut FieldState, c: &NativeCall) -> &'a mut Worker {
     let w = &mut g.workers.list[c.worker];
     w.set_u8(workers::LEVEL, c.level);
     w
 }
 
 /// A worker by index as the original looks it up: out of range is worker 0.
-fn by_index(g: &FieldState, i: i32) -> usize {
+pub(crate) fn by_index(g: &FieldState, i: i32) -> usize {
     let n = g.workers.list.len();
     if i < 0 || i as usize >= n { 0 } else { i as usize }
 }
@@ -26,7 +26,7 @@ fn pos_of(g: &FieldState, w: usize) -> [f32; 3] {
 }
 
 /// The auto-face switch off: a worker bound to a body (+0xaa = 1, +0x9c set) clears the body's flag 0x400 (+0x194).
-fn body_flag_400_off(g: &mut FieldState, w: usize) {
+pub(crate) fn body_flag_400_off(g: &mut FieldState, w: usize) {
     let bound = g.workers.list.get(w).is_some_and(Worker::chr_bound);
     if let Some(ch) = g.chrs.get_mut(w).and_then(Option::as_mut).filter(|_| bound) {
         ch.set_u32(crate::chr::FLAGS, ch.u32(crate::chr::FLAGS) & !0x400);
