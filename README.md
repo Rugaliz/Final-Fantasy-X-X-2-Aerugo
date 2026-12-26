@@ -5,9 +5,30 @@ An open-source, from-scratch engine reimplementation of **FINAL FANTASY X | X-2 
 Aerugo reads the game data from your own installed copy of the Steam release and runs it with a new engine:
 a Vulkan renderer, SDL3 for windowing, input and audio, and a faithful reimplementation of the game logic.
 
-> **Status: early development.** Nothing is playable yet. The current milestone builds the foundations:
-> window, Vulkan renderer bootstrap, game detection, archive reading and the launcher.
-> See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status: in development.** The early part of FINAL FANTASY X can be played, battles included; the game has not
+> been played through to the end yet. FINAL FANTASY X-2 is at its very first steps. There are no ready-made builds
+> yet: see [Building](#building).
+
+## What works
+
+**FINAL FANTASY X**
+
+- The field: story scenes with voices and movies, walking, talking, treasure, shops, save spheres, the maps' effects.
+- Battles: the party's and the enemies' commands, overdrives, aeons and their summonings, results.
+- The menus, the Sphere Grid, the tutorials, saving and loading (saves of the original release can be read).
+- Smooth motion at the display's rate, wide screens, picture settings, keyboard and gamepads.
+
+Still missing or not tried:
+
+- Some of the later spells' and attacks' effects are not drawn yet (about one effect file in ten is left).
+- Every map and battle has been run automatically, but only the early game has been played by hand. Expect faults
+  after it, and in Blitzball, which has not been tried.
+- Text and voices: the Western languages come first; Japanese, Korean and Chinese text follow later.
+
+**FINAL FANTASY X-2**: the first fields open, with their scenes, messages and people to talk to. No battles, no sound.
+
+If something looks or behaves differently from the original, please open an issue and say where in the game it was
+(a save file helps). The plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Goals
 
@@ -41,10 +62,8 @@ cargo run --release
 The executable is `final_fantasy_x_x-2_aerugo`. `scripts/package.sh` makes a clean release build of it into
 `dist/` (and, given the game folder, copies it there: started from the game folder it finds the game by itself).
 
-In the launcher, **Final Fantasy X** starts a new game from the title screen (or start straight there with
-`cargo run --release -- --new-game`). What works so far is the field: the title, the story scripts, walking,
-talking, treasure, shops, save spheres, movies and map changes through the first chapter (Zanarkand, Baaj
-Temple, the Al Bhed ship). Battles are a placeholder that ends as won, and many maps still draw incompletely.
+In the launcher, **Final Fantasy X** opens the title screen, where you start a new game or load a save (or start a
+new game right away with `cargo run --release -- --new-game`).
 
 Keys on the game screen are the original PC version's defaults: **arrows** move (Shift: walk), **C** or
 **Enter** confirm and talk, **X** or **Backspace** cancel, **V** the menu (triangle), **Z** square, **S / D**
