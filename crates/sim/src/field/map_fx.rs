@@ -598,6 +598,28 @@ pub(crate) fn set_sea_flow(g: &mut FieldState, flow: [f32; 2]) {
 mod tests {
     use super::*;
 
+    /// A bound record's own place counts for nothing (728ac0 clears it): the light of Kilika's sphere (klyt1000's
+    /// effect 69, its record 6 above) sits in the sphere.
+    #[test]
+    fn a_bound_effect_leaves_its_own_place() {
+        let mut d = vec![0u8; 0x200];
+        d[..4].copy_from_slice(b"MAP1");
+        d[0x38..0x3c].copy_from_slice(&0x40u32.to_le_bytes());
+        d[0x44..0x46].copy_from_slice(&1u16.to_le_bytes());
+        let mut e = MapEffects::from_map_package(&d).0.remove(0);
+        e.part.place[..4].copy_from_slice(&[0.0, -6.0, 0.0, 1.0]);
+        e.part.place[8..11].fill(0.06);
+        assert_eq!(placement(&mut e, None)[12..15], [0.0, -6.0, 0.0]);
+        (e.flags, e.bind_target) = (1, 2);
+        e.stick = IDENTITY;
+        let mut body = IDENTITY;
+        for k in [0, 5, 10] {
+            body[k] = 0.001;
+        }
+        body[12..15].copy_from_slice(&[-20.0, -20.0, -202.4]);
+        assert_eq!(placement(&mut e, Some(body))[12..15], [-20.0, -20.0, -202.4]);
+    }
+
     #[test]
     fn effects_by_id() {
         let mut d = vec![0u8; 0x200];
@@ -781,7 +803,8 @@ fn culled(world: &Mat, pos: [f32; 4], cull: [f32; 3]) -> u32 {
 /// The record's frame matrix: its angles turned in its order, rows scaled by its scale, at its position.
 /// 728ac0: an effect's frame matrix. Without a bind the record's frame, or the stick alone with flag 0x100. With
 /// one: the bind's matrix (a body's element: its axes · 1000; a map object's with flags 2 / 8), its axes
-/// made unit with flag 0x20, then the frame = bind · stick · record frame, or with flag 0x40 bind · stick and the
+/// made unit with flag 0x20, then the frame = bind · stick · record frame (the record's own place left out: bound, it
+/// sits where the bind and the stick put it), or with flag 0x40 bind · stick and the
 /// part's scale read back from its axes.
 fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
     if e.flags & 0xf == 0 {
@@ -812,7 +835,9 @@ fn placement(e: &mut MapEffect, bound: Option<Mat>) -> Mat {
         }
     }
     if e.flags & 0x40 == 0 {
-        mul(&local, &mul(&e.stick, &record_frame(e)))
+        let mut own = record_frame(e);
+        own[12..15].fill(0.0);
+        mul(&local, &mul(&e.stick, &own))
     } else {
         let frame = mul(&local, &e.stick);
         // (72ab20: each axis's length, + a tiny constant, as the part's scale.)
