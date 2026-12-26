@@ -67,7 +67,7 @@ pub(super) fn place(records: &mut [Record; 8], w: usize, empty: bool, event: Opt
         r.size = [r.text_size[0] + 32.0, r.text_size[1] + 88.0];
         return;
     }
-    r.at = r.script_at.map(|v| v as f32);
+    r.at = r.from.map(|v| v as f32);
     if r.flags & super::FLAG_LARGE != 0 {
         r.flags |= super::FLAG_GOES_ON;
         r.at[1] += 416.0;
@@ -99,6 +99,9 @@ pub(super) fn place(records: &mut [Record; 8], w: usize, empty: bool, event: Opt
     r.marks.now = r.at.map(|v| v as i32);
     if !event.is_some_and(|e| NO_AVOIDANCE.contains(&e)) {
         avoid(records);
+        if !event.is_some_and(|e| e == 0x160 || (0x129..=0x131).contains(&e)) {
+            balloons_apart(records);
+        }
     }
     let r = &mut records[w];
     r.centre = [0, 1].map(|k| (f64::from(r.at[k]) + f64::from(r.size[k]) * 0.5) as f32);
@@ -207,6 +210,64 @@ fn follow(records: &mut [Record; 8], a: usize, b: usize) {
             if meets {
                 shift(records, k, b, a, b, after == (k == 1));
             }
+        }
+    }
+}
+
+/// How far apart balloons go, and a window beside one that asks (its hand stands out).
+const APART: f64 = 3.0;
+const HAND_ROOM: i32 = 0xf;
+/// The edges a balloon may go to, and a way that is shut.
+const BALLOON_FIRST: [f64; 2] = [38.400_001_525_878_906, 31.199_998_855_590_82];
+const BALLOON_LAST: [f64; 2] = [472.000_030_517_578_1, 382.874_084_472_656_25];
+const SHUT: [i32; 2] = [0x200, 0x1a0];
+
+/// Every window that meets another one, one of the two a balloon, goes the shortest way out of it that is open.
+fn balloons_apart(records: &mut [Record; 8]) {
+    for a in 0..8 {
+        for b in 0..8 {
+            let (ra, rb) = (&records[a], &records[b]);
+            let shown = |r: &Record| r.marks.listed && (r.phase as u8) < super::Phase::TextLeaves as u8;
+            if a == b
+                || ra.script_at == rb.script_at
+                || !shown(ra)
+                || !shown(rb)
+                || (ra.mode | rb.mode) & super::BALLOON == 0
+            {
+                continue;
+            }
+            let meets = |k: usize| {
+                let d = ra.marks.now[k] - rb.marks.now[k];
+                d >= 0 && f64::from(d) - f64::from(rb.size[k]) <= 0.0
+                    || d <= 0 && f64::from(-d) - f64::from(ra.size[k]) <= 0.0
+            };
+            if !(meets(0) && meets(1)) {
+                continue;
+            }
+            let [across, down] = [0, 1].map(|k| {
+                let hand = |r: &Record| if k == 0 && r.mode & super::ASKS != 0 { HAND_ROOM } else { 0 };
+                let (at, size) = (f64::from(ra.at[k]), f64::from(ra.size[k]));
+                let (start, end) = (f64::from(rb.at[k]), sum(rb.size[k], rb.at[k]));
+                let mut back = (size - start + at + APART) as i32 + hand(rb);
+                let mut on = (end - at + APART) as i32 + hand(ra);
+                if start - size < BALLOON_FIRST[k] {
+                    back = SHUT[k];
+                }
+                if end + size > BALLOON_LAST[k] {
+                    on = SHUT[k];
+                }
+                if back > on { (on, 1) } else { (back, -1) }
+            });
+            let (k, (by, way)) = match (across.0 == SHUT[0], down.0 == SHUT[1]) {
+                (true, true) => continue,
+                (true, false) => (1, down),
+                (false, true) => (0, across),
+                _ if across.0 >= down.0 => (1, down),
+                _ => (0, across),
+            };
+            let r = &mut records[a];
+            r.at[k] = (f64::from(by * way) + f64::from(r.at[k])) as f32;
+            r.marks.now[k] = r.at[k] as i32;
         }
     }
 }

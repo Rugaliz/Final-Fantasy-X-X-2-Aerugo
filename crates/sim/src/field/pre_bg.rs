@@ -23,6 +23,7 @@ use aerugo_script::vm::Value;
 
 use super::FieldState;
 use crate::event_camera::SceneView;
+use crate::rules::Rules;
 
 pub const LAYER: usize = 0xc0;
 pub const SCENE: usize = 0x110;
@@ -251,16 +252,9 @@ impl Bias {
 /// The title's maps (`titl00`, `titl01`).
 pub const TITLE_MAPS: [u32; 2] = [0xcbc, 0x199f];
 
-/// The maps with a 3D model whose picture is cropped all the same (the list at b421c8).
-const CROPPED_3D: [u32; 30] = [
-    0x159c, 0x9ce, 0xfd1, 0x37, 0xd88, 0xa5, 0xa3c, 0x2394, 0x16b1, 0x1e63, 0x8d7, 0x15ba, 0x1dfe, 0x11ee,
-    0xa27, 0x170a, 0x245b, 0x107, 0x1b3b, 0xe58, 0x2039, 0x605, 0x13c4, 0x20a7, 0x2114, 0x28e, 0x182b,
-    0x229d, 0xc58, 0x2470,
-];
-
 /// Whether the picture of a map shows 336 of its 448 rows (all of them else).
-pub fn cropped(map_id: u32, has_model: bool) -> bool {
-    !has_model || CROPPED_3D.contains(&map_id)
+pub fn cropped(rules: &Rules, map_id: u32, has_model: bool) -> bool {
+    !has_model || rules.cropped_maps.contains(&map_id)
 }
 
 /// What the 3D scene is moved by besides the picture (+0xf9c0, set by PhyreScene::fieldMapInitialize 65b8a0 from the
@@ -1302,7 +1296,10 @@ mod tests {
         assert_eq!(bias(0x11ee, "x", 1, 1, 0x1c7, false, false), Bias::Player);
         assert_eq!(bias(0x159c, "x", 1, 1, 0x7e4, false, true), Bias::Fixed(0.035));
         assert_eq!(bias(0x159c, "x", 1, 1, 0x7e5, false, true), Bias::Player);
-        assert!(cropped(0x1234, false) && !cropped(0x1234, true) && cropped(0x2470, true));
+        let of = |game| move |map, model| cropped(Rules::of(game), map, model);
+        let (ffx, ffx2) = (of(aerugo_formats::Game::Ffx), of(aerugo_formats::Game::Ffx2));
+        assert!(ffx(0x1234, false) && !ffx(0x1234, true) && ffx(0x2470, true));
+        assert!(ffx2(0x1234, false) && !ffx2(0x2470, true) && ffx2(0x37, true));
     }
 
     #[test]

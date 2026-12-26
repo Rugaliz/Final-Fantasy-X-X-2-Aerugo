@@ -450,9 +450,9 @@ impl Canvas {
         self.draws[d].quads.push(quad);
     }
 
-    /// A quad already on the screen, drawn after everything before it.
-    pub fn push_quad(&mut self, shading: Shading, image: Option<Image>, quad: [Vertex; 4]) {
-        let d = self.run_draw(shading, image);
+    /// A quad already on the screen, drawn after everything before it; `clamped`, its picture does not repeat.
+    pub fn push_quad(&mut self, shading: Shading, image: Option<Image>, quad: [Vertex; 4], clamped: bool) {
+        let d = self.run_draw_up_to(shading, image, RUN_LIMIT, !clamped, None);
         self.draws[d].quads.push(quad);
     }
 

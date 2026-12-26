@@ -3452,7 +3452,7 @@ fn message_windows(
 ) -> Vec<usize> {
     use aerugo_sim::msgwin;
     if let Some(pieces) = &layer2d.ffx2_windows {
-        aerugo_sim::ffx2::window::draw::onto(canvas, pieces);
+        aerugo_sim::ffx2::window::draw::onto(canvas, pieces, icons);
         return layer2d.windows.iter().map(|w| w.index).collect();
     }
     let mut metrics = *metrics;

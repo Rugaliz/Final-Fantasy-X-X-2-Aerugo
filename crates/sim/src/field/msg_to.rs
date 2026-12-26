@@ -225,6 +225,43 @@ impl MenuPad {
         self.pressed = pressed;
         self.repeat = repeat;
     }
+
+    /// FFX-2's: the stick counts as a direction a little sooner, and a button held repeats by the frames counted, the
+    /// seventh after its press and then every third.
+    fn frame_ffx2(&mut self, held: u32, stick: [f32; 2]) {
+        let mut held = held & 0xffff;
+        if held & 0xf000 == 0 {
+            let axis = |v: f32| (128.0 + v * 128.0).clamp(0.0, 255.0) as i32;
+            let (x, y) = (axis(stick[0]), axis(-stick[1]));
+            for (on, bit) in
+                [(y <= 0x20, 0x1000), (0xe0 <= y, 0x4000), (x <= 0x20, 0x8000), (0xe0 <= x, 0x2000)]
+            {
+                if on {
+                    held |= bit;
+                }
+            }
+        }
+        (self.pressed, self.repeat) = (held & !self.last_held, 0);
+        for (i, count) in self.fired.iter_mut().enumerate() {
+            let bit = 1u32 << i;
+            if matches!(bit, 0x800 | 0x100) {
+                continue;
+            }
+            if self.pressed & bit == 0 {
+                *count = count.wrapping_add(1);
+            } else if *count == 0 {
+                self.repeat |= bit;
+            }
+            if held & bit == 0 {
+                *count = 0;
+            }
+            if *count == 7 {
+                self.repeat |= bit;
+                *count = 4;
+            }
+        }
+        self.last_held = held;
+    }
 }
 
 /// Element kinds of the text stream: 1 end or page break, 2 a code with an argument byte, 3 a macro, 4
@@ -1263,8 +1300,9 @@ fn advance(t: &mut Text, speed: f32) {
 pub fn step(g: &mut FieldState, held: u32, image: &[u8]) {
     if g.game == Some(Game::Ffx2) {
         let stick = g.input.stick;
-        g.menu_pad.frame(held, stick);
-        return window::step(g, g.menu_pad.pressed, image);
+        g.menu_pad.frame_ffx2(held, stick);
+        let MenuPad { pressed, repeat, .. } = g.menu_pad;
+        return window::step(g, pressed, repeat, image);
     }
     let stick = g.input.stick;
     g.menu_pad.frame(held, stick);
@@ -1382,7 +1420,7 @@ const CLICK: i32 = 1;
 const CLICK_CANCEL: i32 = 4;
 
 /// SndPlayClick (886ba0; silent in a battle the player does not command).
-fn click(g: &mut FieldState, sound: i32) {
+pub(crate) fn click(g: &mut FieldState, sound: i32) {
     if !g.battle_state.as_ref().is_some_and(|b| b.globals.auto_battle) {
         g.sound.play_simple_pub(sound, 0x3f, 0x7f);
     }

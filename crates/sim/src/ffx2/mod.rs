@@ -5,6 +5,7 @@
 //! read and differs in nothing but a rule of certain scenes ([`natives`]). Every other native is missing here, and
 //! says so when a script calls it. Values the runtime needs from the game are [`crate::rules::Rules`].
 
+pub mod kernel;
 pub mod natives;
 mod same_natives;
 pub mod start;
@@ -83,6 +84,53 @@ mod tests {
         assert_eq!(e.state.jump, Some((0xb9, 0)));
         // ("Rikku" and the separator, then "Hold still!"; the original's own code gives the same place and size.)
         assert!(shown.len() > 30 && shown.iter().all(|s| *s == shown[0]), "{shown:?}");
+        assert_eq!(e.vm.faults, vec![]);
+    }
+
+    /// The clerk at the desk of Luca's square is talked to: she asks, the second answer is picked, and what she says
+    /// to it stands at her head.
+    #[test]
+    fn a_person_of_luca_asks_and_is_answered() {
+        use super::window::choice::Stage;
+        const CLERK: usize = 4;
+        let Some(mut e) = run("lchb0000@0,1200", 60) else { return };
+        let player = e.state.player.expect("a player");
+        let to = e.state.workers.list[CLERK].position();
+        // (From the entrance up to the desk.)
+        for _ in 0..400 {
+            let at = e.state.workers.list[player].position();
+            if at[0] > -293.0 {
+                break;
+            }
+            let turn = e.state.cam.heading() - (to[2] - at[2]).atan2(to[0] - at[0]);
+            e.step(Input { stick: [turn.sin(), turn.cos()], ..Input::default() });
+        }
+        let press = |pad: u32| Input { confirm: pad == 0x20, pad, held: pad, ..Input::default() };
+        // (The body's own turn takes a while; then the talk button.)
+        for _ in 0..30 {
+            e.step(Input::default());
+        }
+        e.step(press(0x20));
+        let wait = |e: &mut Event, what: &dyn Fn(&Event) -> bool| {
+            (0..200).any(|_| {
+                e.step(Input::default());
+                what(e)
+            })
+        };
+        let asked = |e: &Event| e.state.ffx2_windows.records[2].choice;
+        assert!(wait(&mut e, &|e| asked(e).stage == Stage::Asking), "she asks");
+        assert!(!e.state.user_control, "the player stands while asked");
+        assert_eq!(e.state.windows[2].message, Some(2));
+        e.step(press(0x4000));
+        e.step(Input::default());
+        assert_eq!(asked(&e).at, 1);
+        e.step(press(0x20));
+        let reply = |e: &Event| e.state.windows[0].text_state() == 3;
+        assert!(wait(&mut e, &reply), "she answers");
+        assert_eq!((asked(&e).picked, e.state.windows[0].message), (Some(1), Some(4)));
+        let r = &e.state.ffx2_windows.records[0];
+        let corner = [r.at[0] + r.size[0], r.at[1] + r.size[1]];
+        assert!((corner[0] - 246.0).abs() < 12.0 && (corner[1] - 238.0).abs() < 12.0, "{corner:?}");
         assert_eq!(e.vm.faults, vec![]);
     }
 

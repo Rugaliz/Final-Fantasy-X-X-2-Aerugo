@@ -1,5 +1,6 @@
 //! FFX-2's message windows: opening, revealing, turning pages and closing (`mod`), the texts' codes and sizes
-//! ([`text`]), where a window goes ([`place`]) and what is drawn of it ([`draw`]).
+//! ([`text`]), where a window goes ([`place`], a speaker's balloon by [`balloon`]), what it asks ([`choice`]) and what
+//! is drawn of it ([`draw`], the hand and the buttons in texts from [`pictures`]).
 //!
 //! The script side's record ([`crate::field::Window`]) is the two games' own; what the window module keeps is here,
 //! and what the shared natives and the talk checks ask of it (its frame's state, its text's) is put back on that
@@ -10,11 +11,17 @@ use std::sync::Arc;
 use aerugo_formats::ftc::Ftc;
 use aerugo_vfs::{Language, Vfs};
 
+pub mod balloon;
+pub mod choice;
 pub mod draw;
+pub mod pictures;
 pub mod place;
 pub mod text;
 
+use crate::ffx2::kernel::Table;
 use crate::field::{FieldState, Window};
+use choice::Choice;
+use pictures::Sequences;
 use text::{Macros, Setting, Size, Slots, Until};
 
 /// The screen the module lays its texts out for.
@@ -30,6 +37,10 @@ const FLAG_LARGE: u32 = 8;
 const FLAG_GOES_ON: u32 = 0x10;
 const FLAG_AL_BHED: u32 = 0x20;
 const FLAG_FADES: u32 = 0x40;
+
+/// The open mode's bits: the window asks; it is its speaker's balloon.
+const ASKS: u8 = 2;
+const BALLOON: u8 = 0x80;
 
 /// Elements shown per 30 frames of the text's clock (it runs [`crate::field::Globals::reveal_speed`] a step).
 const REVEAL_RATE: i32 = 30;
@@ -49,8 +60,35 @@ pub struct Tables {
     /// The windows' four corner colours, and the colours of the three waves that run over them.
     pub corners: [u32; 4],
     pub waves: [u32; 3],
+    /// The names and texts of the kernel's that a text can show, and the pictures of the menus.
+    pub kernel: Kernel,
+    pub pictures: Sequences,
     /// The remaster's language type.
     pub language: u32,
+}
+
+/// The kernel's tables whose names texts show, and the menus' texts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kernel {
+    pub items: Table,
+    pub accessories: Table,
+    pub abilities: Table,
+    pub key_items: Table,
+    pub menu: Table,
+}
+
+impl Kernel {
+    /// (A table that does not read is said, and its names are empty.)
+    fn read(vfs: &Vfs, lang: Language) -> Kernel {
+        let table = |name| Table::read(vfs, lang, name).unwrap_or_default();
+        Kernel {
+            items: table("item"),
+            accessories: table("accessory"),
+            abilities: table("a_ability"),
+            key_items: table("important"),
+            menu: table("menu_txt"),
+        }
+    }
 }
 
 impl Tables {
@@ -67,6 +105,11 @@ impl Tables {
         // (Every language reads these two from the Japanese folder.)
         let special = read(format!("{master}/jppc/menu/spcodedic.bin"), false)?;
         let colours = read(format!("{master}/jppc/menu/menutb.bin"), false)?;
+        let pictures = read(format!("{master}/jppc/menu/menuanm_std.bin"), false)?;
+        let Some(pictures) = Sequences::parse(pictures) else {
+            log::error!("GAP: the menus' pictures do not read, there are no message windows");
+            return None;
+        };
         let word =
             |at: usize| colours.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let colour = |id: usize| word(word(0x20) as usize + (id - 5000) * 4);
@@ -76,6 +119,8 @@ impl Tables {
             special,
             corners: [0x138d, 0x138e, 0x138f, 0x1390].map(colour),
             waves: [0x1391, 0x1392, 0x1393].map(colour),
+            kernel: Kernel::read(vfs, lang),
+            pictures,
             language: crate::field::language_type(lang).unwrap_or(1),
         })
     }
@@ -164,11 +209,15 @@ pub struct Record {
     blinks: [i16; 4],
     /// The blink the text is in.
     blink: Option<u8>,
-    /// The script's numbers for its place, its open mode, and what keeps it out of the others' way.
+    /// The script's numbers for its place, the place they give (a balloon's: by its speaker), its open mode, and what
+    /// keeps it out of the others' way.
     script_at: [i32; 2],
+    from: [i32; 2],
     mode: u8,
     marks: place::Marks,
-    slots: Slots,
+    pub choice: Choice,
+    /// The answer the script starts a choice at.
+    first_choice: u8,
 }
 
 /// The blinks' lengths.
@@ -218,9 +267,11 @@ impl Default for Record {
             blinks: [0; 4],
             blink: None,
             script_at: [99_999; 2],
+            from: [0; 2],
             mode: 0,
             marks: place::Marks::default(),
-            slots: [(0xff, -1); 32],
+            choice: Choice::default(),
+            first_choice: 0,
         }
     }
 }
@@ -257,6 +308,8 @@ pub struct Windows {
     pub tables: Option<Arc<Tables>>,
     pub records: [Record; 8],
     pub waves: draw::Waves,
+    /// The windows' steps since the start (the pictures move by it).
+    pub clock: u32,
     /// What the last draw made.
     pub drawn: Arc<Vec<draw::Piece>>,
 }
@@ -300,10 +353,39 @@ fn open_mode(win: &mut Window, mut mode: u32) -> u8 {
         win.first_choice = 0;
         win.cancel_choice = 0;
     } else {
-        win.first_choice = win.first_choice.min(choices - 1);
-        win.cancel_choice = win.cancel_choice.min(choices - 1);
+        // (−1, none, stays.)
+        for answer in [&mut win.first_choice, &mut win.cancel_choice] {
+            if i32::from(*answer as i8) >= i32::from(choices) {
+                *answer = choices - 1;
+            }
+        }
     }
     mode as u8
+}
+
+/// The types the script gave the window's slots since the last opening come into force.
+fn take_types(win: &mut Window) -> Slots {
+    win.value_types.resize(win.value_types.len().max(32), 0xff);
+    for (kept, given) in win.value_types.iter_mut().zip(&mut win.values) {
+        if given.0 != 0xff {
+            *kept = std::mem::replace(&mut given.0, 0xff);
+        }
+    }
+    live_slots(win)
+}
+
+/// The slots as they are now: their values are the script's to change while the window shows them. (A dictionary's
+/// value past its code's end goes over to the next code's.)
+fn live_slots(win: &mut Window) -> Slots {
+    let mut slots: Slots = [(0xff, -1); 32];
+    for (slot, (kind, value)) in slots.iter_mut().zip(win.value_types.iter_mut().zip(&mut win.values)) {
+        if matches!(*kind, 0x13..=0x23) && value.1 >= 0xd0 {
+            *kind = kind.wrapping_add((value.1 / 0xd0) as u8);
+            value.1 %= 0xd0;
+        }
+        *slot = (*kind, value.1);
+    }
+    slots
 }
 
 /// Opens a window on the text, the place and the flags its script gave it.
@@ -312,12 +394,9 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8], mode: u32) {
     let win = &mut g.windows[w];
     win.atel_state = 1;
     win.mode = open_mode(win, mode);
+    let asked_mode = mode as u8;
     let mode = win.mode;
-    for (bit, what) in [
-        (0x80, "a voice's bubble: it is placed as any other"),
-        (0x40, "a number entry: its digits do not come"),
-        (2, "choices: they are drawn as lines, and none can be picked"),
-    ] {
+    for (bit, what) in [(0x40, "a number entry: its digits do not come")] {
         if mode & bit != 0 {
             log::error!("GAP: message window {w} opens with {what}");
         }
@@ -327,12 +406,13 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8], mode: u32) {
         log::error!("GAP: message window {w}'s Al Bhed text is written in plain letters");
     }
     let bytes = win.message.and_then(|m| g.messages.get(m)).map(|m| m.bytes.clone()).unwrap_or_default();
-    // (The slots' values are the script's; their types come into force as the window opens.)
-    let mut slots: Slots = [(0xff, -1); 32];
-    for (slot, (i, &(kind, value))) in slots.iter_mut().zip(win.values.iter().enumerate()) {
-        let kind = if kind == 0xff { win.value_types.get(i).copied().unwrap_or(0xff) } else { kind };
-        *slot = (kind, value);
+    let slots = take_types(win);
+    // (The save's word 4 is the map the player is on.)
+    if win.align == 4 && (2..=4).contains(&w) && image.get(4..6) == Some(&0x307u16.to_le_bytes()[..]) {
+        log::error!("GAP: message window {w}'s own place on map 0x307");
     }
+    let from = if asked_mode & BALLOON != 0 { balloon::place(g, w) } else { [win.x, win.y] };
+    let win = &g.windows[w];
     let mut r = Record {
         on: true,
         active: true,
@@ -342,8 +422,14 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8], mode: u32) {
         flags: flags & 0x3ff,
         style: (flags & 0xfc00) as u16,
         script_at: [win.x, win.y],
-        mode,
-        slots,
+        from,
+        mode: asked_mode,
+        choice: if mode & 0x42 == 2 {
+            Choice::new(win.first_choice, win.cancel_choice)
+        } else {
+            Choice::default()
+        },
+        first_choice: win.first_choice,
         ..Record::default()
     };
     r.subtitle = r.frameless && flags & 0x400 != 0 && r.large() && flags & 0x24 == 0;
@@ -384,7 +470,9 @@ fn report_text(m: &Macros<'_>, bytes: &[u8]) {
                     log::error!("GAP: a message window's text goes without {what}");
                 }
             }
-            text::Kind::Icon => log::error!("GAP: a message window's icon {argument:#x} is not drawn"),
+            text::Kind::Icon if !pictures::is_button(argument) => {
+                log::error!("GAP: a message window's icon {argument:#x} is not drawn");
+            }
             text::Kind::Glyph if text::glyph(&m.tables.font, bytes, i).is_none() => {
                 log::error!(
                     "GAP: a message window's character {:02x} is of a font that is not read",
@@ -400,6 +488,7 @@ fn report_text(m: &Macros<'_>, bytes: &[u8]) {
 /// Asks a window to close: its text leaves, then its frame.
 pub fn close(g: &mut FieldState, w: usize) {
     let win = &mut g.windows[w];
+    (win.first_choice, win.cancel_choice) = (0xff, 0xff);
     if matches!(win.atel_state, 0 | 3) {
         return;
     }
@@ -422,16 +511,27 @@ pub fn activate(g: &mut FieldState, w: usize) {
     }
 }
 
-/// The step of all windows. `pressed` are the buttons that went down.
-pub fn step(g: &mut FieldState, pressed: u32, image: &[u8]) {
+/// The scenes whose choices, when their script starts them at the first answer, start at the first one on the page.
+const FROM_FIRST_MARK: [u16; 2] = [0xbd, 0x192];
+
+/// The step of all windows. `pressed` are the buttons that went down, `repeat` with the ones that repeat.
+pub fn step(g: &mut FieldState, pressed: u32, repeat: u32, image: &[u8]) {
     let clock = g.globals.reveal_speed[0];
     let Some(tables) = g.ffx2_windows.tables.clone() else { return };
     g.ffx2_windows.waves.step();
+    g.ffx2_windows.clock = g.ffx2_windows.clock.wrapping_add(1);
+    let from_first = g.event_number.is_some_and(|e| FROM_FIRST_MARK.contains(&e));
+    let mut clicks = Vec::new();
     let names = settings(image) & SHOWS_NAMES != 0;
-    for r in g.ffx2_windows.records.iter_mut().filter(|r| r.on) {
-        let slots = r.slots;
+    for (r, win) in g.ffx2_windows.records.iter_mut().zip(&mut g.windows).filter(|(r, _)| r.on) {
+        let slots = live_slots(win);
         let m = Macros { tables: &tables, image, slots: &slots };
-        while r.phase_step(&m, names, pressed, clock) {}
+        let mut s = Step { names, pressed, repeat, clock, from_first, click: None };
+        while r.phase_step(&m, &mut s) {}
+        clicks.extend(s.click);
+    }
+    for sound in clicks {
+        crate::field::msg_to::click(g, sound);
     }
     put_back(g);
 }
@@ -439,9 +539,19 @@ pub fn step(g: &mut FieldState, pressed: u32, image: &[u8]) {
 /// The buttons that turn a page.
 const CONFIRM: u32 = 0x20;
 
+/// What a step of the windows goes by, and the click it makes.
+struct Step {
+    names: bool,
+    pressed: u32,
+    repeat: u32,
+    clock: f32,
+    from_first: bool,
+    click: Option<i32>,
+}
+
 impl Record {
     /// A phase's step; true when the next phase has its step too.
-    fn phase_step(&mut self, m: &Macros<'_>, names: bool, pressed: u32, clock: f32) -> bool {
+    fn phase_step(&mut self, m: &Macros<'_>, s: &mut Step) -> bool {
         let go = |r: &mut Record, phase| {
             r.phase = phase;
             true
@@ -465,19 +575,27 @@ impl Record {
             }
             Phase::Shown => go(self, Phase::NextPage),
             Phase::NextPage => {
-                self.next_page(m, names);
+                self.next_page(m, s.names, s.from_first);
                 go(self, Phase::Revealing)
             }
             Phase::Revealing => {
-                self.reveal(m, clock);
-                matches!(self.text_state, TextState::PageShown | TextState::LastShown)
-                    && go(self, Phase::Waiting)
+                self.reveal(m, s.clock);
+                if !matches!(self.text_state, TextState::PageShown | TextState::LastShown) {
+                    return false;
+                }
+                self.choice.page_shown();
+                go(self, Phase::Waiting)
             }
             Phase::Waiting => {
                 for (t, length) in self.blinks.iter_mut().zip(BLINKS) {
                     *t = (*t + 1) % length;
                 }
-                if self.flags & FLAG_GOES_ON != 0 || self.active && pressed & CONFIRM != 0 {
+                if self.flags & FLAG_GOES_ON != 0 {
+                    self.phase = Phase::NextPage;
+                }
+                if self.active && self.choice.takes_buttons() {
+                    s.click = self.choice.buttons(s.pressed, s.repeat);
+                } else if self.active && s.pressed & CONFIRM != 0 {
                     self.phase = Phase::NextPage;
                 }
                 false
@@ -520,7 +638,7 @@ impl Record {
     }
 
     /// The next page, when there is one: its name and its sizes, and all of its elements still to show.
-    fn next_page(&mut self, m: &Macros<'_>, names: bool) {
+    fn next_page(&mut self, m: &Macros<'_>, names: bool, from_first: bool) {
         if self.pages <= self.page {
             return;
         }
@@ -545,6 +663,12 @@ impl Record {
         }
         self.lead = if names && self.names > 0 { name as i16 } else { 0 };
         self.page_size = text::measure(m, &self.text, after, self.setting(), Until::PageEnd, false).0;
+        let mut marks = text::MarkFinder { page_width: self.page_size[0], found: Vec::new() };
+        text::measure_and_find(m, &self.text, after, self.setting(), Until::PageEnd, false, Some(&mut marks));
+        self.choice.place(&marks.found, from_first && self.first_choice == 0);
+        if self.choice.asks {
+            self.choice.link(&self.text, self.page_start);
+        }
         self.shown = self.names + i32::from(self.page_rate == 0);
         self.previous_shown = 0;
         self.count_page(m);
@@ -621,9 +745,15 @@ pub fn draw_pass(g: &mut FieldState, image: &[u8]) {
         {
             r.centre[1] = limit + 30.0;
         }
-        let slots = r.slots;
+        let slots = live_slots(&mut g.windows[w]);
         let m = Macros { tables: &tables, image, slots: &slots };
         draw::text(r, &m, names, clip, &mut pieces);
+        if r.choice.stage == choice::Stage::Asking {
+            let mark = r.choice.current();
+            let at = [0, 1].map(|k| (f64::from(mark.at[k]) + f64::from(r.text_at[k])) as i32);
+            let at = choice::hand_at(g.event_number, w, r.choice.at, r.script_at, g.last_text, at);
+            draw::hand(&tables, windows.clock, at, &mut pieces);
+        }
         last = Some(r.outline_counts);
     }
     if let Some(counts) = last {

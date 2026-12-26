@@ -3,6 +3,7 @@
 use aerugo_formats::ftc::Ftc;
 
 use super::Tables;
+use crate::ffx2::kernel::Table;
 
 /// The codes a page ends at (0, 1 and 2) are below this one, a line's end.
 pub const LINE_END: u8 = 3;
@@ -191,6 +192,26 @@ pub const NAMES: usize = 0xcaec;
 pub const NAME_ROOM: usize = 0x28;
 pub const NAME_COUNT: usize = 0x17;
 
+/// The characters in the save image, one's size, which of them are creatures; the bits of the people and spheres the
+/// player knows by name, of the key items, and of the monsters seen and known.
+const CHARACTERS: usize = 0x81b0;
+const CHARACTER_SIZE: usize = 0x80;
+const CREATURES: std::ops::RangeInclusive<usize> = 0xf..=0x16;
+const NAMES_KNOWN: usize = 0x10c;
+const KEY_ITEMS: usize = 0x8120;
+const MONSTERS_SEEN: usize = 0x8020;
+const MONSTERS_KNOWN: usize = 0x80a0;
+/// The menus' text for what the player does not know.
+const NOT_KNOWN: usize = 0x1033;
+/// A blank as wide as a digit.
+const BLANK: u8 = 0xfe;
+
+/// A number (none is under 0) at least this many digits wide.
+fn number(value: i32, digits: usize) -> Vec<u8> {
+    let blank = |b: u8| if b == b' ' { BLANK } else { b };
+    format!("{:>digits$}", value.max(0)).bytes().map(blank).collect()
+}
+
 /// The text of an entry of a table of four-byte entries, each starting with its text's offset.
 fn entry(table: &[u8], i: usize) -> Option<Vec<u8>> {
     let o = table.get(i * 4..i * 4 + 2)?;
@@ -211,10 +232,12 @@ impl Macros<'_> {
                 .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
             (o != 0).then(|| d.get(o..).and_then(|t| entry(t, i))).flatten()
         };
+        let kernel = &self.tables.kernel;
+        let name = |t: &Table, id: usize| t.name(id & 0xfff).unwrap_or_default().to_vec();
         match code {
             0x12 if argument < 0x50 => match self.slots.get(i) {
                 Some((0xff, _)) | None => Ok(UNSET.to_vec()),
-                Some((t, _)) => Err(format!("a placeholder's text of type {t:#x}")),
+                Some(&(kind, value)) => self.value(kind, value),
             },
             0x12 if argument < 0xe0 => {
                 let special = &self.tables.special;
@@ -227,11 +250,92 @@ impl Macros<'_> {
                 Ok(name.iter().copied().take(NAME_ROOM - 2).take_while(|&b| b != 0).collect())
             }
             0x19..=0x1b => dictionary(usize::from(code) - 0x13, i).map_or_else(missing, Ok),
+            0x16 => Ok(name(&kernel.items, i)),
+            0x17 => Ok(name(&kernel.accessories, i)),
+            0x23 => Ok(name(&kernel.key_items, i)),
+            0x1c | 0x1d => dictionary(9, i + usize::from(code - 0x1c) * 0xd0).map_or_else(missing, Ok),
+            0x22 if self.name_known(i) => dictionary(15, i).map_or_else(missing, Ok),
+            0x22 => Ok(name(&kernel.menu, NOT_KNOWN)),
             0x24 => dictionary(6, i + 0xcf).map_or_else(missing, Ok),
             0x1e | 0x1f => dictionary(11, i + usize::from(code - 0x1e) * 0xd0).map_or_else(missing, Ok),
             0x20 | 0x21 => dictionary(13, i + usize::from(code - 0x20) * 0xd0).map_or_else(missing, Ok),
             0x14 | 0x15 | 0x18 => Ok(Vec::new()),
             _ => missing(),
+        }
+    }
+
+    /// What a placeholder shows of the value a script gave it.
+    fn value(&self, kind: u8, value: i32) -> Result<Vec<u8>, String> {
+        let kernel = &self.tables.kernel;
+        let name = |t: &Table, id: i32| Ok(t.name((id & 0xfff) as usize).unwrap_or_default().to_vec());
+        match kind {
+            // (2 was to have a comma after every three digits; the original's test for it never holds.)
+            1 | 2 => Ok(number(value, 0)),
+            // (A dictionary's code: its values go on in the codes after it.)
+            0x13..=0x23 => {
+                let code = (value / 0xd0 + i32::from(kind)) as u8;
+                self.text(code, (value % 0xd0 + 0x30) as u8)
+            }
+            0x2b..=0x32 => Ok(number(value, usize::from(kind) - 0x2a)),
+            0x33 => name(&kernel.items, value),
+            0x36 => name(&kernel.abilities, value),
+            0x35 => match value >> 12 {
+                0 => self.text(0x13, (value & 0xfff) as u8 + 0x30),
+                1 => Ok(Vec::new()),
+                2 => name(&kernel.items, value),
+                7 => name(&kernel.key_items, value),
+                8 => name(&kernel.abilities, value),
+                9 => name(&kernel.accessories, value),
+                _ => Err(format!("the name of a thing won, {value:#x}")),
+            },
+            // The creature of a kind that is with the party, by its name.
+            0x38 => {
+                let kind_of = |i: usize| {
+                    let c = self.image.get(CHARACTERS + i * CHARACTER_SIZE..)?;
+                    (*c.get(0x2c)? & 1 != 0)
+                        .then(|| i32::from(u16::from_le_bytes([c[0x78], c[0x79]])) & 0xfff)
+                };
+                match CREATURES.into_iter().find(|&i| kind_of(i) == Some(value & 0xfff)) {
+                    Some(i) => self.text(0x13, i as u8 + 0x30),
+                    None => Ok(UNSET.to_vec()),
+                }
+            }
+            0 => Err(format!("a text by its place in memory ({value:#x})")),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn bit(&self, at: usize, bit: usize) -> bool {
+        self.image.get(at + bit / 8).is_some_and(|b| b & 1 << (bit % 8) != 0)
+    }
+
+    /// Whether a name of the dictionary's fifteenth section (people, spheres) is one the player knows.
+    fn name_known(&self, i: usize) -> bool {
+        match i {
+            0..0x31 => self.bit(NAMES_KNOWN, i),
+            // (The key items that tell of the others.)
+            _ => {
+                let item = if i > 0x3f { i + 0x6fc0 } else { i + 0x6ff3 } & 0xfff;
+                item < 0x80 && self.bit(KEY_ITEMS, item)
+            }
+        }
+    }
+
+    /// A macro's text as it is drawn, with the colour it brings: a monster's name shows only once it was seen, in a
+    /// colour of its own when it is known.
+    pub fn drawn_text(&self, code: u8, argument: u8) -> (Vec<u8>, Option<u8>) {
+        let text = || self.text(code, argument).unwrap_or_default();
+        if !matches!(code, 0x1c | 0x1d) {
+            return (text(), None);
+        }
+        let i = usize::from(argument.wrapping_sub(0x30)) + usize::from(code - 0x1c) * 0xd0;
+        let marked = |at| i < 0x200 && self.bit(at, i);
+        if marked(MONSTERS_KNOWN) {
+            (text(), Some(0x50))
+        } else if marked(MONSTERS_SEEN) {
+            (text(), Some(0))
+        } else {
+            (self.tables.kernel.menu.name(NOT_KNOWN & 0xfff).unwrap_or_default().to_vec(), Some(1))
         }
     }
 
@@ -320,16 +424,36 @@ pub struct Setting {
     pub lead: i16,
 }
 
+/// The marks a measure is to find: the width of their page, and each one's argument and place.
+#[derive(Debug, Clone, Default)]
+pub struct MarkFinder {
+    pub page_width: f32,
+    pub found: Vec<(u8, [f32; 2])>,
+}
+
 /// Measures a text from `i`: its width, its height and where it stopped. The first line of a text without any line
 /// end (`one_line`) loses its first element, as the original's does: what it measures and where it goes on are off by
 /// that element.
 pub fn measure(
     m: &Macros<'_>,
     text: &[u8],
+    i: usize,
+    setting: Setting,
+    until: Until,
+    one_line: bool,
+) -> ([f32; 2], usize) {
+    measure_and_find(m, text, i, setting, until, one_line, None)
+}
+
+/// [`measure`], and the marks on the way.
+pub fn measure_and_find(
+    m: &Macros<'_>,
+    text: &[u8],
     mut i: usize,
     setting: Setting,
     until: Until,
     one_line: bool,
+    mut marks: Option<&mut MarkFinder>,
 ) -> ([f32; 2], usize) {
     let (size, mut slanted) = (setting.size, setting.slanted);
     let (mut line, mut widest, mut line_height) = (0.0f32, 0.0f32, 0.0f32);
@@ -371,6 +495,20 @@ pub fn measure(
                     (7, 0x40..=0xbd) => {
                         let place = i32::from(setting.lead) + (i32::from(argument) - 0x40) * 4;
                         line = (f64::from(place) * UNIT) as f32;
+                    }
+                    // (In the middle or at the right end: only the marks' places need it.)
+                    (7, 0x31 | 0x32) => {
+                        if let Some(f) = &marks {
+                            let rest = measure(m, text, i + 2, setting, Until::LineEnd, false).0[0];
+                            let room = f64::from(f.page_width) - f64::from(rest);
+                            let part = if argument == 0x31 { 0.5 } else { 1.0 };
+                            line = (room * part + f64::from(setting.lead)) as f32;
+                        }
+                    }
+                    (0x10, 0..0x50 | 0x57..) => {
+                        if let Some(f) = &mut marks {
+                            f.found.push((argument, [line, height]));
+                        }
                     }
                     (0xe, 0x40) => slanted = true,
                     (0xe, 0x41) => step = if std::mem::take(&mut slanted) && line > 0.0 { 2.0 } else { 0.0 },

@@ -234,7 +234,7 @@ impl Layer2dSnapshot {
             // (While a battle is still to come the field stands.)
             prebg_on: event.battle_state().is_none() && !st.map_away() && !st.world_undrawn(),
             prebg_camera: st.pre_bg.camera(),
-            prebg_cropped: pre_bg::cropped(st.map_id, event.map_model.is_some()),
+            prebg_cropped: pre_bg::cropped(st.rules(), st.map_id, event.map_model.is_some()),
             prebg_bias: st.player.filter(|&p| st.actors.get(p).is_some_and(|a| a.model.is_some())).map(
                 |_| {
                     let story = image.get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));

@@ -7,6 +7,7 @@
 use aerugo_formats::Game;
 use aerugo_vfs::{Language, Vfs};
 
+use super::kernel::Table;
 use super::window::SETTINGS;
 use super::window::text::{NAME_COUNT, NAME_ROOM, NAMES};
 use crate::save::SaveGame;
@@ -62,35 +63,6 @@ pub fn new_game(a: Arrival, vfs: &Vfs, lang: Language) -> SaveGame {
     SaveGame { game: Game::Ffx2, event: None, position: None, ticks: 0, image }
 }
 
-/// A table of the kernel's: its records and the texts after them.
-struct Table {
-    data: Vec<u8>,
-    record: usize,
-    count: usize,
-}
-
-impl Table {
-    fn read(vfs: &Vfs, lang: Language, name: &str) -> Option<Table> {
-        let path = format!("ffx_ps2/ffx2/master/jppc/battle/kernel/{name}.bin");
-        let data = vfs.read_localized(&path, lang).map_err(|e| log::error!("GAP: {path}: {e}")).ok()?;
-        let word = |at: usize| {
-            data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
-        };
-        let (count, record) = (word(0x10) + 1, word(0x14));
-        Some(Table { data, record, count })
-    }
-
-    fn record(&self, i: usize) -> Option<&[u8]> {
-        self.data.get(0x20 + i * self.record..0x20 + (i + 1) * self.record)
-    }
-
-    fn text(&self, at: u16) -> &[u8] {
-        let from = 0x20 + self.count * self.record + usize::from(at);
-        let text = self.data.get(from..).unwrap_or_default();
-        &text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())]
-    }
-}
-
 /// What New Game takes from the kernel into the save.
 fn start_kernel(image: &mut [u8], vfs: &Vfs, lang: Language) {
     if let Some(party) = Table::read(vfs, lang, "party").as_ref().and_then(|t| t.record(0)) {
@@ -98,9 +70,8 @@ fn start_kernel(image: &mut [u8], vfs: &Vfs, lang: Language) {
         image[SETTINGS + 1] &= 0x7f;
     }
     if let Some(characters) = Table::read(vfs, lang, "ply_save") {
-        for i in 0..characters.count.min(NAME_COUNT) {
-            let Some(r) = characters.record(i) else { continue };
-            let name = characters.text(u16::from_le_bytes([r[0], r[1]]));
+        for i in 0..characters.count().min(NAME_COUNT) {
+            let Some(name) = characters.name(i) else { continue };
             let room = &mut image[NAMES + i * NAME_ROOM..][..NAME_ROOM - 2];
             let n = name.len().min(room.len());
             room[..n].copy_from_slice(&name[..n]);

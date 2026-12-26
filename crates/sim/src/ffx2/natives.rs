@@ -9,11 +9,11 @@ use crate::field::{FieldState, worker_natives};
 /// Natives read side by side with FFX's: a fifth sub-camera to a camera record, larger records and other stores apart,
 /// they do the same (what single scenes add is in [`SCENE_RULES`]).
 #[rustfmt::skip]
-const READ_AS_SAME: [u16; 81] = [
-    0x0000, 0x0001, 0x0002, 0x0007, 0x0011, 0x0015, 0x0018, 0x0042, 0x0058, 0x005D, 0x005E, 0x0060, 0x0095, 0x00A6,
+const READ_AS_SAME: [u16; 84] = [
+    0x0000, 0x0001, 0x0002, 0x0007, 0x0011, 0x0015, 0x0018, 0x003D, 0x003F, 0x0042, 0x0058, 0x005D, 0x005E, 0x0060, 0x0095, 0x00A6,
     0x00C5, 0x010B, 0x0126, 0x0134, 0x0148, 0x4004, 0x4005, 0x4008, 0x4013, 0x4015, 0x401A, 0x4034, 0x5001, 0x5003,
     0x5008, 0x5010, 0x501B, 0x501E, 0x5021, 0x5029, 0x502A, 0x5033, 0x5039, 0x5040, 0x504E, 0x504F, 0x5061, 0x5065,
-    0x5066, 0x5068, 0x506F, 0x6000, 0x6001, 0x6002, 0x6004, 0x6006, 0x6008, 0x6012, 0x6014, 0x6015, 0x6016, 0x601A,
+    0x5066, 0x5068, 0x506F, 0x5084, 0x6000, 0x6001, 0x6002, 0x6004, 0x6006, 0x6008, 0x6012, 0x6014, 0x6015, 0x6016, 0x601A,
     0x6020, 0x6027, 0x6028, 0x6029, 0x602B, 0x602D, 0x6030, 0x6032, 0x6034, 0x6035, 0x6038, 0x603A, 0x603B, 0x6046,
     0x6047, 0x6048, 0x6049, 0x604A, 0x604B, 0x605A, 0x605B, 0x6062, 0x6063, 0x6083, 0x6084,
 ];
@@ -233,6 +233,45 @@ fn register_messages(n: &mut Natives<FieldState>) {
             Value::Int(i32::from(win.atel_state != 1 && (win.atel_state != 2 || win.text_state() == 3)))
         }),
     );
+    // 007d(window): the answer picked. 013b, 013c(window, message, first, cancel, x, y, align): the window asks in one
+    // call (013c with a size of its own).
+    n.register(0x007D, choice_native());
+    n.register(0x013B, Native { init: Some(|g, c| ask(g, c, 0)), ..choice_native() });
+    n.register(0x013C, Native { init: Some(|g, c| ask(g, c, 8)), ..choice_native() });
+    // 009e(window, slot, type, value): what a place left open in the window's text shows; 009f its value and 00a0 its
+    // type alone.
+    n.register(
+        0x009E,
+        Native::result(|g, c| {
+            let (value, kind) = (c.stack.pop_int(), c.stack.pop_int());
+            place_value(g, c, Some(kind), Some(value))
+        }),
+    );
+    n.register(
+        0x009F,
+        Native::result(|g, c| {
+            let value = c.stack.pop_int();
+            place_value(g, c, None, Some(value))
+        }),
+    );
+    n.register(
+        0x00A0,
+        Native::result(|g, c| {
+            let kind = c.stack.pop_int();
+            place_value(g, c, Some(kind), None)
+        }),
+    );
+    // 025b(window, worker, align, way, distance): the place of a window that is its speaker's balloon.
+    n.register(
+        0x025B,
+        Native::result(|g, c| {
+            let (far, way, align) = (c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int());
+            let speaker = c.stack.pop_int();
+            let win = &mut g.windows[window(c)];
+            (win.x, win.y, win.align, win.speaker) = (way, far, align, speaker);
+            Value::Int(0)
+        }),
+    );
     // 0084(window, flag), 007c(window): the player has read it and it closes; with the flag the wait goes on until it
     // has closed.
     n.register(
@@ -260,6 +299,25 @@ fn register_messages(n: &mut Natives<FieldState>) {
     );
 }
 
+/// The slots a window's text has for values.
+const SLOTS: usize = 32;
+
+fn place_value(g: &mut FieldState, c: &mut NativeCall<'_>, kind: Option<i32>, value: Option<i32>) -> Value {
+    let (slot, w) = (c.stack.pop_int(), c.stack.pop_int());
+    let win = usize::try_from(w).ok().and_then(|w| g.windows.get_mut(w));
+    match (win, usize::try_from(slot)) {
+        (Some(win), Ok(slot)) if slot < SLOTS => {
+            if win.values.len() < SLOTS {
+                win.values.resize(SLOTS, (0xff, -1));
+            }
+            let place = &mut win.values[slot];
+            (place.0, place.1) = (kind.map_or(place.0, |k| k as u8), value.unwrap_or(place.1));
+        }
+        _ => log::error!("GAP: a value for slot {slot} of window {w}, which is past the windows' own"),
+    }
+    Value::Int(w)
+}
+
 fn message_wait(g: &mut FieldState, c: &mut NativeCall<'_>, w: usize, flag: i32) {
     (c.scratch[0], c.scratch[1]) = (w as i32, flag);
     g.windows[w].mode |= 0x10;
@@ -280,6 +338,60 @@ fn message_waits(g: &mut FieldState, c: &mut NativeCall<'_>) -> u32 {
     }
 }
 
+/// The choice's wait and what comes of it: the answer picked, −1 when the window closed without one.
+fn choice_native() -> Native<FieldState> {
+    Native {
+        init: Some(|g, c| {
+            let w = window(c);
+            choice_starts(g, c, w);
+        }),
+        wait: Some(|g, c| {
+            let w = c.scratch[0] as usize;
+            match g.windows[w].atel_state {
+                0 | 3 | 4 => {
+                    c.scratch[1] = -1;
+                    WAIT_DONE
+                }
+                2 if g.windows[w].text_state() == 3 => match g.ffx2_windows.records[w].choice.picked {
+                    Some(answer) => {
+                        c.scratch[1] = i32::from(answer);
+                        WAIT_DONE
+                    }
+                    None => 0,
+                },
+                _ => 0,
+            }
+        }),
+        result: Some(|g, c| {
+            super::window::close(g, c.scratch[0] as usize);
+            if g.event_number == Some(0x78) {
+                log::error!("GAP: what a choice counts for in event 0x78");
+            }
+            Value::Int(c.scratch[1])
+        }),
+    }
+}
+
+fn choice_starts(g: &mut FieldState, c: &mut NativeCall<'_>, w: usize) {
+    (c.scratch[0], c.scratch[1]) = (w as i32, -1);
+    g.windows[w].mode |= 0x20;
+}
+
+/// A window given its place, its message and the answers it starts at and goes to on cancel, opened to ask.
+fn ask(g: &mut FieldState, c: &mut NativeCall<'_>, mode: u32) {
+    let (align, y, x) = (c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int());
+    let (cancel, first, message) = (c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int());
+    let w = window(c);
+    let win = &mut g.windows[w];
+    g.last_text = message;
+    (win.x, win.y, win.align, win.style, win.flags) = (x, y, align, Some(0), 0);
+    win.message = usize::try_from(message).ok();
+    win.entry_counts = win.message.and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
+    (win.first_choice, win.cancel_choice) = (first as u8, cancel as u8);
+    super::window::open(g, w, &c.memory.global[0], mode | 2);
+    choice_starts(g, c, w);
+}
+
 fn message_read(g: &mut FieldState, c: &mut NativeCall<'_>) -> Value {
     super::window::close(g, c.scratch[0] as usize);
     Value::Int(0)
@@ -298,8 +410,8 @@ mod tests {
         let lacking: Vec<_> = READ_AS_SAME.iter().filter(|&&id| !n.implemented(id)).collect();
         assert!(lacking.is_empty(), "read as FFX's but FFX has none: {lacking:04x?}");
         register(&mut n);
-        // A choice's wait differs (007d) and is not here, a plain one does not (0000).
-        assert!(n.implemented(0x0000) && !n.implemented(0x007D));
+        // A plain wait is FFX's (0000), a choice's is FFX-2's own (007d), one nobody compared is missing (004d).
+        assert!(n.implemented(0x0000) && n.implemented(0x007D) && !n.implemented(0x004D));
     }
 
     #[test]

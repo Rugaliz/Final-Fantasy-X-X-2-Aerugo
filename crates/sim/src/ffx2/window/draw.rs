@@ -1,8 +1,10 @@
 //! What is drawn of a window: the four-colour ground with its black edge, the three waves that run over it, and the
 //! text, an element at a time as it is revealed.
 
+use super::pictures::{self, PICTURE, Quad};
 use super::text::{self, Kind, Macros, Until};
 use super::{Record, Tables};
+use crate::button_icons::ButtonIcons;
 use crate::ui2d::{Canvas, HD_H, HD_W, Image, PS2_H, PS2_W, Shading, Vertex};
 use aerugo_formats::ftc;
 
@@ -19,6 +21,12 @@ pub enum Paint {
     Font {
         page: u8,
         shadow: bool,
+    },
+    /// The sheet of the hand.
+    Hand,
+    /// The picture of the key or the pad's button of a binding slot.
+    Button {
+        slot: u8,
     },
 }
 
@@ -200,6 +208,19 @@ const GLYPH_DOWN: f32 = 2.0;
 const CELL_TOP: f32 = 1.3;
 const LEAN: f32 = 5.0;
 
+/// How far under the hand's place its picture starts (Western languages).
+const HAND_DOWN: i32 = 2;
+
+/// The hand at an answer's place.
+pub(super) fn hand(tables: &Tables, clock: u32, [x, y]: [i32; 2], out: &mut Vec<Piece>) {
+    for Quad { at, uv, rgba } in tables.pictures.hand(clock, [x, y + HAND_DOWN]) {
+        out.push(boxed(Paint::Hand, at, uv, [colour(rgba); 2]));
+    }
+}
+
+/// How far under a line's top a button is (and one more in the large size).
+const BUTTON_DOWN: f32 = 3.0;
+
 /// The text's draw: what changes on the way.
 struct Pen<'a, 'b> {
     r: &'a mut Record,
@@ -253,8 +274,9 @@ impl Pen<'_, '_> {
                 Kind::Control => self.control(text, i, style),
                 Kind::Macro if self.line < 1 && !self.names => {}
                 Kind::Macro => {
-                    let t = self.m.text(text[i], argument).unwrap_or_default();
+                    let (t, own) = self.m.drawn_text(text[i], argument);
                     let colour = self.colour;
+                    self.colour = own.unwrap_or(colour);
                     self.write(&t, 0, depth + 1);
                     self.colour = colour;
                 }
@@ -265,6 +287,7 @@ impl Pen<'_, '_> {
                     self.element_shown();
                 }
                 Kind::Icon => {
+                    self.button(argument);
                     self.x += text::icon_advance(argument);
                     self.element_shown();
                 }
@@ -272,6 +295,21 @@ impl Pen<'_, '_> {
             i = text::next(text, i);
             if self.r.shown <= self.r.drawn {
                 return;
+            }
+        }
+    }
+
+    /// A button's picture: where its own first quad is, as far as the window shows that.
+    fn button(&mut self, code: u8) {
+        let y = self.y + BUTTON_DOWN + f32::from(self.r.large());
+        for (n, quad) in self.m.tables.pictures.button(code, [self.x, y]).into_iter().enumerate() {
+            let quad_at = match self.clip {
+                Some(clip) => cut(quad.at, quad.uv, clip).map(|(at, _)| at),
+                None => Some(quad.at),
+            };
+            if let (Some([x, y, ..]), Some((slot, [dx, dy]))) = (quad_at, pictures::button_picture(code, n)) {
+                let at = [x + dx, y + dy, x + dx + PICTURE[0], y + dy + PICTURE[1]];
+                self.out.push(boxed(Paint::Button { slot }, at, [0.0; 4], [colour(quad.rgba); 2]));
             }
         }
     }
@@ -481,14 +519,26 @@ impl Pen<'_, '_> {
 }
 
 /// Puts the windows' quads on the 2D layer.
-pub fn onto(canvas: &mut Canvas, pieces: &[Piece]) {
+pub fn onto(canvas: &mut Canvas, pieces: &[Piece], icons: ButtonIcons) {
     canvas.shaders = Some(aerugo_formats::Game::Ffx2);
     for p in pieces {
         let (shading, image) = match p.paint {
             Paint::Colour => (Shading::Plain, None),
             Paint::Wave => (Shading::Textured, Some(Image::Asset(WAVE_PICTURE.to_owned()))),
             Paint::Font { page, shadow } => (Shading::Font, Some(Image::Ffx2Font { page, shadow })),
+            Paint::Hand => (Shading::Textured, Some(Image::Asset(pictures::SHEET.to_owned()))),
+            Paint::Button { .. } => {
+                (Shading::Textured, Some(Image::Asset(pictures::sheet(icons).to_owned())))
+            }
         };
+        let mut corners = p.corners;
+        if let Paint::Button { slot } = p.paint {
+            let [u0, v0, u1, v1] = pictures::cell(icons, slot);
+            for (c, uv) in corners.iter_mut().zip([[u0, v0], [u1, v0], [u1, v1], [u0, v1]]) {
+                c.uv = uv;
+            }
+        }
+        let clamped = matches!(p.paint, Paint::Hand | Paint::Button { .. });
         let vertex = |c: &Corner| Vertex {
             pos: [
                 c.at[0] * (HD_W / PS2_W) + p.off[0] - HD_W / 2.0,
@@ -498,6 +548,6 @@ pub fn onto(canvas: &mut Canvas, pieces: &[Piece]) {
             color: c.rgba,
         };
         // (A quad's two triangles meet between its top right and its bottom left.)
-        canvas.push_quad(shading, image, [2, 1, 0, 3].map(|i| vertex(&p.corners[i])));
+        canvas.push_quad(shading, image, [2, 1, 0, 3].map(|i| vertex(&corners[i])), clamped);
     }
 }

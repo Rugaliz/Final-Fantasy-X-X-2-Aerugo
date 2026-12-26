@@ -633,6 +633,8 @@ pub struct Window {
     /// The slots' active types (+1), copied from the staged ones when the window opens; the {12:3n}
     /// macros read these. A slot not listed is 0xff (none).
     pub value_types: Vec<u8>,
+    /// FFX-2: the worker whose balloon the window is.
+    pub speaker: i32,
     /// The window's colour word (00a2: four bytes) and the text flags added to its flags when it opens (0256 /
     /// 0257: 0x8000 or none).
     pub color: u32,
@@ -4921,7 +4923,7 @@ impl Event {
         let held = self.state.transition_hold.saturating_sub(1);
         self.state.transition_hold = if self.state.et.broken_screen.active { 0 } else { held };
         self.state.point_lights.flicker(1.0 / 30.0);
-        let three_d = !pre_bg::cropped(self.state.map_id, self.map_model.is_some());
+        let three_d = !pre_bg::cropped(self.state.rules(), self.state.map_id, self.map_model.is_some());
         guide_map::frame(&mut self.state, &mut self.vm.memory.global[0], three_d);
         // The message draw's effects on the reveal (late in the frame).
         msg_to::draw_pass(&mut self.state, &self.vm.memory.global[0]);
