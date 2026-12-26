@@ -3611,7 +3611,7 @@ fn message_canvas(
     }
     if let Some(results) = &layer2d.results {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
-        aerugo_sim::results::draw::draw(&mut canvas, results, font, time);
+        aerugo_sim::results::draw::draw(&mut canvas, results, font);
     }
     if layer2d.windows_over_menu && !grid_up {
         drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons);

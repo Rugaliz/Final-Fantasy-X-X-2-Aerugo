@@ -234,6 +234,8 @@ pub struct Results {
     pub discard: Discard,
     /// The piece the box names.
     box_piece: Option<discard::Piece>,
+    /// The running patterns' clock (graphicGetTime) in seconds, a step at a time.
+    clock: f32,
 }
 
 /// How much of a count runs in a frame.
@@ -316,6 +318,7 @@ impl Results {
             no_room,
             discard,
             box_piece: None,
+            clock: 0.0,
             earned,
         }
     }
@@ -398,6 +401,7 @@ impl Results {
     ) -> Vec<Ask> {
         let mut out = Vec::new();
         self.pad.read(held, pressed, seconds);
+        self.clock += seconds;
         let confirm = self.pad.repeat & CONFIRM != 0;
         self.fade.step();
         self.page.step();
@@ -624,6 +628,9 @@ pub struct Prize {
 /// The screen as it is drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultsView {
+    /// The running patterns' clock: the game's steps, so that the pictures between them have all of the screen to
+    /// carry on with (a list changed in every picture stands still between its steps).
+    pub clock: f32,
     pub rows: Vec<RowView>,
     pub items: Vec<Prize>,
     pub equipment: Vec<Prize>,
@@ -650,6 +657,7 @@ impl Results {
         let message = |id: u16| words(&items.messages, id);
         let spoils = &self.earned.spoils;
         ResultsView {
+            clock: self.clock,
             rows: self
                 .rows
                 .iter()

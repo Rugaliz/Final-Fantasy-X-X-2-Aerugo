@@ -64,12 +64,11 @@ struct Draw<'a, 'b> {
     c: &'a mut Canvas,
     f: MenuFont<'b>,
     v: &'a ResultsView,
-    time: f32,
 }
 
-/// Draw the screen; `time` is the running patterns' clock in seconds.
-pub fn draw(c: &mut Canvas, view: &ResultsView, font: MenuFont<'_>, time: f32) {
-    let mut d = Draw { c, f: font, v: view, time };
+/// Draw the screen.
+pub fn draw(c: &mut Canvas, view: &ResultsView, font: MenuFont<'_>) {
+    let mut d = Draw { c, f: font, v: view };
     d.whole();
     d.c.image_box(Image::MenuGround, 0.0, 0.0, 512.0, 416.0, [0.0, 0.0, 1920.0 / 2048.0, 1.0], PLAIN, PLAIN);
     for (i, row) in view.rows.iter().enumerate() {
@@ -133,8 +132,8 @@ impl Draw<'_, '_> {
     /// A piece of the pattern running behind a row: its pixel, the pixels it runs a second.
     fn pattern(&mut self, at: [f32; 4], from: [f32; 2], speed: [f32; 2], left: u32, right: u32) {
         let part = |v: f32| v - v.trunc();
-        let u = part((self.time * speed[0] + from[0]) / 512.0);
-        let v = part((self.time * speed[1] + from[1]) / 256.0);
+        let u = part((self.v.clock * speed[0] + from[0]) / 512.0);
+        let v = part((self.v.clock * speed[1] + from[1]) / 256.0);
         let uv = [u, v, u + 250.0 / 512.0, v + 64.0 / 256.0];
         self.c.image_box(Image::Pattern, at[0], at[1], at[2], at[3], uv, left, right);
     }
@@ -368,7 +367,7 @@ impl Draw<'_, '_> {
 
     /// TOBtlDrawInfoWin 0: the pointing hand.
     fn hand(&mut self, x: f32, y: f32) {
-        let sway = (f64::from(self.time) * 8.0).cos() as f32 * 3.0;
+        let sway = (f64::from(self.v.clock) * 8.0).cos() as f32 * 3.0;
         let uv = [0.000_976_562_5, 0.634_765_6, 0.066_406_25, 0.678_710_94];
         let at = [x + sway - hx(68.0), y - hy(5.0), hx(68.0), hy(45.0)];
         self.c.image_box(Image::Battle, at[0], at[1], at[2], at[3], uv, PLAIN, PLAIN);
