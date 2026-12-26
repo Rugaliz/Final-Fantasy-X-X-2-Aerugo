@@ -172,6 +172,14 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::OwnCommand(super::own_commands::OwnKind::Delta(super::delta_attack::DeltaForm::Short)),
             Layout { oef2: 0x1014_f1d0, table: 0x1023_85c8, work: BIT_PARTS_WORK, work_size: 0x13_b800 },
         ),
+        700..=703 => {
+            use super::extract::Extracts::{Ability, Mana, Power, Speed};
+            let (kind, table) =
+                [(Power, 0x1009_0ec8), (Mana, 0x1009_1ad8), (Speed, 0x1009_1ab8), (Ability, 0x1007_c708)]
+                    [magic as usize - 700];
+            let layout = Layout { oef2: 0x1002_1ad0, table, work: BIT_PARTS_WORK, work_size: 0x10_0000 };
+            (Shape::OwnCommand(super::own_commands::OwnKind::Extract(kind)), layout)
+        }
         429 => (
             Shape::OnePart,
             Layout { oef2: 0x1000_4020, table: 0x1007_06c0, work: BIT_PARTS_WORK, work_size },

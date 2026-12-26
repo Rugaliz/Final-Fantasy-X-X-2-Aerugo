@@ -7,7 +7,8 @@
 //! 0185 Earthquake (work/decomp/magic0185): the attacker's three motions, dust where its hand goes, then the ground breaks
 //! before it: the targets are thrown up and stand still in the air, the picture shakes.
 //!
-//! 0098 Death and 0188 Doom: see [`super::reaper`]. 0515 and 0611 Delta Attack: see [`super::delta_attack`].
+//! 0098 Death and 0188 Doom: see [`super::reaper`]. 0515 and 0611 Delta Attack: see [`super::delta_attack`]. 0700 to
+//! 0703, the Extract abilities: see [`super::extract`].
 
 use super::bit_parts::place_frame;
 use super::driver::{Effect, Host};
@@ -24,6 +25,7 @@ pub enum OwnKind {
     Earthquake,
     Reaper(super::reaper::Reaps),
     Delta(super::delta_attack::DeltaForm),
+    Extract(super::extract::Extracts),
 }
 
 impl OwnKind {
@@ -34,6 +36,7 @@ impl OwnKind {
             OwnKind::Earthquake => Some(0x1000_5620),
             OwnKind::Reaper(_) => None,
             OwnKind::Delta(form) => Some(form.file().group),
+            OwnKind::Extract(_) => Some(0x1000_4020),
         }
     }
 
@@ -43,6 +46,7 @@ impl OwnKind {
             OwnKind::Earthquake => OwnCommand::Earthquake(Box::default()),
             OwnKind::Reaper(k) => OwnCommand::Reaper(Box::new(super::reaper::Reaper::new(k))),
             OwnKind::Delta(form) => OwnCommand::Delta(Box::new(super::delta_attack::DeltaAttack::new(form))),
+            OwnKind::Extract(k) => OwnCommand::Extract(Box::new(super::extract::Extract::new(k))),
         }
     }
 }
@@ -54,6 +58,7 @@ pub enum OwnCommand {
     Earthquake(Box<Earthquake>),
     Reaper(Box<super::reaper::Reaper>),
     Delta(Box<super::delta_attack::DeltaAttack>),
+    Extract(Box<super::extract::Extract>),
 }
 
 /// The ready sequence each run step begins with: the effect system free, the effect said ready, its motion level up.
@@ -199,6 +204,7 @@ impl Effect {
         match o {
             OwnCommand::Reaper(s) => self.reaper_start(s, h, id),
             OwnCommand::Delta(d) => self.delta_start(d, h, id),
+            OwnCommand::Extract(e) => self.extract_start(e, h, id),
             OwnCommand::Obliteration(o) => {
                 let slot = id as u8;
                 let targets = api.target_list(slot);
@@ -283,6 +289,7 @@ impl Effect {
             }
             OwnCommand::Reaper(s) => _ = s.ready_step(h),
             OwnCommand::Delta(d) => self.delta_run(d, h),
+            OwnCommand::Extract(e) => self.extract_run(e, h),
         }
     }
 
@@ -293,6 +300,7 @@ impl Effect {
             OwnCommand::Earthquake(q) if q.ready.moving => self.earthquake_draw(q, h),
             OwnCommand::Reaper(s) if s.ready.moving => self.reaper_draw(s, h),
             OwnCommand::Delta(d) => self.delta_draw(d, h),
+            OwnCommand::Extract(e) => self.extract_draw(e, h),
             _ => {}
         }
     }
@@ -307,6 +315,7 @@ impl Effect {
             }
             OwnCommand::Reaper(s) => self.reaper_stop(s, h),
             OwnCommand::Delta(d) => self.delta_stop(d),
+            OwnCommand::Extract(e) => self.event_part_free(h, e.part()),
             OwnCommand::Obliteration(_) => {}
         }
     }
