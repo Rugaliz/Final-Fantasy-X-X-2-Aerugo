@@ -1609,6 +1609,76 @@ mod tests {
         assert!(missing.is_empty(), "no driver: {missing:?}");
     }
 
+    /// An engine that only listens: the sequences cued.
+    #[derive(Debug, Default)]
+    struct Listens {
+        cued: Vec<i32>,
+        main: Vec<u8>,
+    }
+
+    impl super::super::sdk::EffectApi for Listens {
+        fn rcef_main(&mut self) -> &mut Vec<u8> {
+            &mut self.main
+        }
+        fn map_package_number(&self) -> u32 {
+            0
+        }
+        fn facing(&self, _: u8) -> Option<f32> {
+            Some(0.0)
+        }
+        fn sounds_cue(&mut self, sounds: &[super::super::sdk::EffectSound], _: u32) {
+            self.cued.extend(sounds.iter().map(|s| s.sequence));
+        }
+    }
+
+    /// Every ported battle effect has the sounds of its file read as it starts: one that does not is silent.
+    #[test]
+    fn every_effect_cues_its_sounds() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let (mut silent, mut heard) = (Vec::new(), 0);
+        for magic in 1..750u32 {
+            let Ok(file) = vfs.read(&format!("FFX/magic_{magic:04}.dll")) else { continue };
+            let dll = DllData::read(&file).unwrap();
+            let Some(mut e) = Effect::load(magic, &dll) else { continue };
+            let mut api = Listens::default();
+            let own = super::super::sdk::EffectSound::sequences(&e.space, e.layout.oef2, 0, 1000);
+            let (mut paused, mut vu, mut crt) = (false, VuRand::default(), Default::default());
+            let mut machine = crate::et::Machine::default();
+            let mut h = Host {
+                ticking: true,
+                busy: false,
+                event_bits: 0,
+                view: IDENTITY,
+                screen: IDENTITY,
+                paused: &mut paused,
+                vu: &mut vu,
+                crt: &mut crt,
+                event: 0,
+                map_id: 0,
+                bodies: &NoBodies,
+                api: Some(&mut api),
+                et: Some(&mut machine),
+                streams: None,
+            };
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                e.start(&mut h, 0);
+                for _ in 0..4 {
+                    e.run(&mut h);
+                }
+            }));
+            let left: Vec<i32> =
+                own.iter().map(|s| s.sequence).filter(|q| *q > 0 && !api.cued.contains(q)).collect();
+            heard += usize::from(!own.is_empty() && left.is_empty());
+            if !left.is_empty() {
+                silent.push((magic, ran.is_err(), left));
+            }
+        }
+        eprintln!("{heard} effects cue their sounds");
+        assert!(silent.is_empty(), "{} effects do not cue their sounds: {silent:?}", silent.len());
+    }
+
     #[test]
     fn rigid_inverse_undoes_a_turn_and_move() {
         let m = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 6.0, 7.0, 1.0];

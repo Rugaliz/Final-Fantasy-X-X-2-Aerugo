@@ -1752,9 +1752,11 @@ impl Ctx<'_, '_, '_> {
             }
             relocate::bind(&mut self.e.space, group, table);
         }
-        log::trace!(
-            "effect: rcef: the file's textures (op_oef2_tex_clut_cue_check, opu_texture_load) are the renderer's"
-        );
+        log::trace!("effect: rcef: the file's textures (op_oef2_tex_clut_cue_check) are the renderer's");
+        if let Some(api) = self.h.api.as_deref_mut() {
+            // (opu_texture_load: the file's sounds cued, in bank set 0x800.)
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.e.space, l.file, 0, 1000), 0x800);
+        }
         let _ = self.create(l.first);
     }
 
