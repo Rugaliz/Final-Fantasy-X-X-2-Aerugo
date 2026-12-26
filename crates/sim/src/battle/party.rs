@@ -407,7 +407,7 @@ pub fn summon(b: &mut Battle, save: &mut [u8], summoner: u8, aeon: u8) {
 
 /// MsReturnSummon: the aeons go (their overdrives back from the call, MsUseChrMpLimit; with `raise` a fallen
 /// one stands first; off the field, their inputs dropped, freed), the party as it was comes back (7aeec0,
-/// 7adf10: the summoner to its place, the others too), the monsters face again.
+/// 7adf10: the summoner as it stands, the others run in like ones switched in), the monsters face again.
 pub fn return_summon(scripts: &mut super::scripts::BattleScripts, b: &mut Battle, raise: bool) {
     if b.globals.called_aeon == 0 {
         return;
@@ -450,7 +450,7 @@ pub fn return_summon(scripts: &mut super::scripts::BattleScripts, b: &mut Battle
             let v = rec.u8_at(from);
             rec.set_u8(to, v);
         }
-        exchange(b, 0xff, s, if s != summoner { -1 } else { 0 }, false);
+        exchange(b, 0xff, s, if s == summoner { -1 } else { 0 }, false);
     }
     defense_end(b);
     b.globals.positions_wait = true;
