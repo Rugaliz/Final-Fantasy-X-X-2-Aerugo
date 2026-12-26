@@ -30,6 +30,8 @@ pub struct Timer {
     pub total: f32,
     pub left: f32,
     pub shown: f32,
+    /// Its sound asked to start (true) or to stop, until the frame's end.
+    pub sound: Option<bool>,
 }
 
 impl Timer {
@@ -314,6 +316,8 @@ pub fn frame(b: &mut Battle, input: &WindowInput) {
     for n in clicks {
         b.menu.click(n);
     }
+    let sound = w.timer.sound.take();
+    timer_sound(b, sound);
     w.pressed_before = input.pressed;
     w.stick_before = input.stick;
     if let Some((count, gained, base)) = result {
@@ -375,16 +379,33 @@ pub(crate) fn tick_timer(t: &mut Timer, pal: bool, random: &mut crate::field::rn
     t.shown = t.left;
 }
 
-/// TOBtlStartLimitTimer (the timer sound 0x8000004e not played).
+/// The running timer's sound (it loops).
+const TIMER_SOUND: i32 = 0x4e;
+
+/// TOBtlStartLimitTimer: the timer runs, and its sound with it.
 fn start_timer(t: &mut Timer) {
     if t.mode != 2 {
         t.mode = 2;
+        t.sound = Some(true);
     }
 }
 
-/// 89aba0 / 89ab20.
-fn stop_timer(t: &mut Timer) {
-    t.mode = 1;
+/// 89aba0 / 89ab20: the timer stands still (890e70: `mode` 0, off), its sound stopped.
+fn stop_timer(t: &mut Timer, mode: u8) {
+    t.mode = mode;
+    t.sound = Some(false);
+}
+
+/// What the timer's sound was last asked, given to the sound layer.
+fn timer_sound(b: &mut Battle, ask: Option<bool>) {
+    match ask {
+        Some(true) => super::sounds::ask(
+            b,
+            super::sounds::SoundCall::PlayUnlessPlaying { sound: TIMER_SOUND, pan: 0x3f, volume: 0x7f },
+        ),
+        Some(false) => super::sounds::ask(b, super::sounds::SoundCall::Stop(TIMER_SOUND)),
+        None => {}
+    }
 }
 
 /// TOBtlCtrlTidusLimitWindow: the cursor runs back and forth along the bar; circle (this frame or the last)
@@ -402,7 +423,7 @@ fn tidus(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         3 => {
-            w.timer.mode = 1;
+            stop_timer(&mut w.timer, 1);
             w.state = 4;
         }
         4 => {
@@ -435,7 +456,7 @@ fn tidus(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         5 => {
-            stop_timer(&mut w.timer);
+            stop_timer(&mut w.timer, 1);
             w.succeeded = true;
             sc.start("bgood", false);
             sc.clicks.push(0x68);
@@ -448,7 +469,7 @@ fn tidus(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         7 => {
-            stop_timer(&mut w.timer);
+            stop_timer(&mut w.timer, 1);
             w.succeeded = false;
             w.state = 8;
         }
@@ -481,7 +502,7 @@ fn auron(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         3 => {
-            w.timer.mode = 1;
+            stop_timer(&mut w.timer, 1);
             w.state = 4;
         }
         4 => {
@@ -504,7 +525,7 @@ fn auron(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         5 => {
-            stop_timer(&mut w.timer);
+            stop_timer(&mut w.timer, 1);
             w.succeeded = true;
             sc.start("bgood", false);
             sc.clicks.push(0x68);
@@ -518,7 +539,7 @@ fn auron(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f
             }
         }
         7 => {
-            stop_timer(&mut w.timer);
+            stop_timer(&mut w.timer, 1);
             w.succeeded = false;
             w.state = 8;
         }
@@ -674,9 +695,9 @@ fn lulu(w: &mut Window, input: &WindowInput, sc: &mut Scenes) -> Option<(i32, f3
         6 => {
             w.clock.1 = 0.0;
             w.keys = [false; 2];
-            stop_timer(&mut w.timer);
+            stop_timer(&mut w.timer, 1);
             // NkzGetLuluLimitTime clears the time before 7b0470 reads it.
-            w.timer = Timer::default();
+            w.timer = Timer { sound: w.timer.sound, ..Timer::default() };
             w.state = 7;
             return Some((i32::from(w.spells), 0.0, 0.0));
         }
@@ -763,7 +784,7 @@ pub fn reel_call(b: &mut Battle, call: ReelCall) {
     }
     let w = b.commands.reel_window.get_or_insert_with(ReelWindow::default);
     match call {
-        ReelCall::TimerOff => w.timer.mode = 0,
+        ReelCall::TimerOff => stop_timer(&mut w.timer, 0),
         ReelCall::Close => w.shown = false,
         ReelCall::TimerReset => {
             // NkzGetLuluLimitTime: the timer cleared and off, its place the script's dum201.
@@ -781,10 +802,12 @@ pub fn reel_call(b: &mut Battle, call: ReelCall) {
         }
         ReelCall::SetTimer(total) => w.timer.set(total),
         ReelCall::TimerPlace(x, y) => w.place = (x, y),
-        ReelCall::TimerStop => stop_timer(&mut w.timer),
+        ReelCall::TimerStop => stop_timer(&mut w.timer, 1),
         ReelCall::TimerStart => start_timer(&mut w.timer),
         ReelCall::Good => w.good = true,
     }
+    let sound = w.timer.sound.take();
+    timer_sound(b, sound);
 }
 
 /// 891ac0's part for the reels: their timer, each menu frame.

@@ -1180,6 +1180,10 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::reels::reel_file(self.magic) {
+            // (10001000's entries 0 and 1; the set-up's later: `reels_set_up`.)
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.reel_oef2, 0, 1), 1);
+        }
         if let Some(file) = super::hellfire::sounds(self.magic) {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file, 0, 1000), 1);
         }

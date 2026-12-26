@@ -277,6 +277,11 @@ pub(super) fn battle_sound(g: &mut FieldState, call: crate::battle::sounds::Soun
     let s = &mut g.sound;
     match call {
         SoundCall::Play { sound, pan, volume } => s.play_simple(sound, pan, volume),
+        SoundCall::PlayUnlessPlaying { sound, pan, volume } => {
+            if !s.is_playing(sound) {
+                s.play_simple(sound, pan, volume);
+            }
+        }
         SoundCall::Stop(sound) => s.stop_sequence(sound),
         SoundCall::Volume(sound, v) => s.cmd(0x3b, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),
         SoundCall::Pan(sound, v) => s.cmd(0x3d, [sound & 0x7FFF_FFFF, v & 0x7f, 0, 0]),

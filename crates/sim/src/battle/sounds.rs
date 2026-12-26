@@ -13,6 +13,12 @@ pub enum SoundCall {
         pan: i32,
         volume: i32,
     },
+    /// The same, unless it plays already (SndIsSepPlay).
+    PlayUnlessPlaying {
+        sound: i32,
+        pan: i32,
+        volume: i32,
+    },
     Stop(i32),
     Volume(i32, i32),
     Pan(i32, i32),
@@ -144,7 +150,7 @@ pub fn music_volume(b: &mut Battle, volume: i32, frames: i32) {
     ask(b, SoundCall::MusicVolume { volume, frames });
 }
 
-fn ask(b: &mut Battle, call: SoundCall) {
+pub(super) fn ask(b: &mut Battle, call: SoundCall) {
     b.field_calls.push(FieldCall::Sound(call));
 }
 

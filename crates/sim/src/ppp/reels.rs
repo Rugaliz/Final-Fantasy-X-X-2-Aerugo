@@ -448,6 +448,8 @@ impl Effect {
         od.motions.done = true;
         let mut g = ReelGame::default();
         if let Some(api) = h.api.as_deref_mut() {
+            // 10007920: the throws' sounds cued (the reels' own came with the start's).
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, self.rf().reel_oef2, 2, 0x16), 1);
             let weapon = api.weapon_handle(t.frame.targets.attacker, 0);
             api.set_texture_base(weapon, false, -1, 0x3c00);
             api.set_texture_base(weapon, true, -1, 12000);
