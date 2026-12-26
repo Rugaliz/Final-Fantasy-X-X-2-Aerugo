@@ -14,6 +14,7 @@ mod phyre;
 mod scene;
 mod settings;
 mod sfx_layer;
+mod smooth_ramps;
 mod snapshot;
 mod stepper;
 mod viewer;

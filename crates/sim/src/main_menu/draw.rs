@@ -554,17 +554,20 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     if view.top_drawn {
         d.top();
     }
-    // The Item Shop's windows (its module draw 8d9aa0 draws nothing of its own).
+    // The modules that run alone paint the ground first (8d9aa0 the Item Shop, 8d7560 the Weapon Shop, 8c3360 the name
+    // entry: 8f5c10), then their windows.
+    let alone = view.name_entry.is_some() && view.items.is_none();
+    if view.shop.is_some() || view.weapon_shop.is_some() || alone {
+        d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
+        d.c.finish();
+    }
     if let Some(v) = &view.shop {
         d.item_shop(v);
     }
     if let Some(v) = &view.weapon_shop {
         d.weapon_shop(v);
     }
-    if let Some(v) = view.name_entry.as_ref().filter(|_| view.items.is_none()) {
-        // 8c3360, its module's own draw: the ground.
-        d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
-        d.c.finish();
+    if let Some(v) = view.name_entry.as_ref().filter(|_| alone) {
         d.name_entry(v);
     }
     // The Config screen's module draw (8cb320).

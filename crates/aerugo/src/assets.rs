@@ -67,10 +67,10 @@ fn without_levels<'a>(mut d: TextureDesc<'a>, left_out: u32) -> TextureDesc<'a> 
 pub fn upload_texture(
     renderer: &mut Renderer,
     path: &str,
-    cluster: &Cluster,
+    data: &TextureData,
     t: &Texture,
 ) -> Result<TextureHandle, String> {
-    let desc = texture_desc(t, cluster.texture_data()).ok_or("unsupported format")?;
+    let desc = texture_desc(t, data.bytes()).ok_or("unsupported format")?;
     let desc = without_levels(desc, levels_left_out(renderer.picture().texture_quality, t));
     let handle = renderer.create_enlarged_texture(&desc).map_err(|e| format!("{e:#}"))?;
     renderer.set_texture_source(handle, path);
@@ -85,8 +85,8 @@ pub fn reload_textures(vfs: &Vfs, renderer: &mut Renderer) {
     let count = loaded.len();
     renderer.batch_uploads(|renderer| {
         for (handle, path) in loaded {
-            let read = read_texture(vfs, &path).and_then(|(cluster, t)| {
-                let desc = texture_desc(&t, cluster.texture_data()).ok_or("unsupported format")?;
+            let read = read_texture(vfs, &path).and_then(|(data, t)| {
+                let desc = texture_desc(&t, data.bytes()).ok_or("unsupported format")?;
                 let desc = without_levels(desc, levels_left_out_again(quality, &t));
                 renderer.replace_texture(handle, &desc).map_err(|e| format!("{e:#}"))
             });
@@ -98,15 +98,45 @@ pub fn reload_textures(vfs: &Vfs, renderer: &mut Renderer) {
     log::info!("texture quality {quality}: {count} textures read again in {:.1?}", started.elapsed());
 }
 
-/// Read and parse a texture cluster: the cluster and its first texture.
-pub fn read_texture(vfs: &Vfs, path: &str) -> Result<(Cluster, Texture), String> {
+/// Where a texture's levels lie: in its cluster, or made from it as it was read.
+#[derive(Debug)]
+pub enum TextureData {
+    Cluster(Cluster),
+    Made(Vec<u8>),
+}
+
+impl TextureData {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            TextureData::Cluster(c) => c.texture_data(),
+            TextureData::Made(d) => d,
+        }
+    }
+}
+
+/// Read and parse a texture cluster: its data and its first texture. The title's ground comes with its ramps even
+/// ([`crate::smooth_ramps`]).
+pub fn read_texture(vfs: &Vfs, path: &str) -> Result<(TextureData, Texture), String> {
     let cluster = Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let t = aerugo_formats::texture::read_textures(&cluster)
         .into_iter()
         .next()
         .ok_or("no texture")?
         .map_err(|e| e.to_string())?;
-    Ok((cluster, t))
+    if crate::smooth_ramps::wanted(path)
+        && t.format == Some(PixelFormat::Bc1)
+        && let [level] = &t.levels[..]
+        && (t.width % 4, t.height % 4) == (0, 0)
+        && let Some(data) = cluster.texture_data().get(level.clone())
+        && let Some(mut pixels) =
+            aerugo_formats::texture::decode_rgba8(PixelFormat::Bc1, t.width, t.height, data)
+    {
+        crate::smooth_ramps::even(&mut pixels, t.width as usize);
+        let whole = std::iter::once(0..pixels.len()).collect();
+        let t = Texture { format: Some(PixelFormat::Rgba8), levels: whole, ..t };
+        return Ok((TextureData::Made(pixels), t));
+    }
+    Ok((TextureData::Cluster(cluster), t))
 }
 
 use aerugo_formats::Game;
@@ -184,8 +214,8 @@ pub fn read_model_info(vfs: &Vfs, path: &str) -> Result<ModelInfo, String> {
 }
 
 pub fn load_texture(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<TextureHandle, String> {
-    let (cluster, t) = read_texture(vfs, path)?;
-    upload_texture(renderer, path, &cluster, &t)
+    let (data, t) = read_texture(vfs, path)?;
+    upload_texture(renderer, path, &data, &t)
 }
 
 #[cfg(test)]

@@ -59,20 +59,20 @@ pub struct GameModel {
 #[derive(Debug)]
 pub struct PreparedTexture {
     path: String,
-    cluster: Cluster,
+    data: crate::assets::TextureData,
     texture: aerugo_formats::texture::Texture,
 }
 
 impl PreparedTexture {
     /// Read and parse a texture cluster (any thread).
     pub fn read(vfs: &Vfs, path: &str) -> Result<PreparedTexture, String> {
-        let (cluster, texture) = crate::assets::read_texture(vfs, path)?;
-        Ok(PreparedTexture { path: path.to_owned(), cluster, texture })
+        let (data, texture) = crate::assets::read_texture(vfs, path)?;
+        Ok(PreparedTexture { path: path.to_owned(), data, texture })
     }
 
     /// Upload it (the render thread).
     pub fn upload(&self, renderer: &mut Renderer) -> Result<TextureHandle, String> {
-        crate::assets::upload_texture(renderer, &self.path, &self.cluster, &self.texture)
+        crate::assets::upload_texture(renderer, &self.path, &self.data, &self.texture)
     }
 }
 
